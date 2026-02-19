@@ -6,6 +6,10 @@ namespace Archetype\Mapper;
 use Archetype\Database\RetryPolicy;
 use Archetype\Database\TransactionCapabilitiesProvider;
 use Archetype\Database\TransactionExecutor;
+use Archetype\Event\EntityEventArgs;
+use Archetype\Event\EventManager;
+use Archetype\Event\Events;
+use Archetype\Event\FlushEventArgs;
 
 class UnitOfWork
 {
@@ -22,6 +26,7 @@ class UnitOfWork
     protected TransactionExecutor $transactionExecutor;
     protected SharedSnapshotMap $snapshotStore;
     private ?RetryPolicy $retryPolicy = null;
+    private ?EventManager $eventManager = null;
     private int $lastFlushRetries = 0;
     private int $totalRetries = 0;
 
@@ -32,7 +37,8 @@ class UnitOfWork
     public function __construct(
         MapperRegistry      $mapperRegistry,
         TransactionExecutor $transactionExecutor,
-        ?RetryPolicy $retryPolicy = null
+        ?RetryPolicy $retryPolicy = null,
+        ?EventManager $eventManager = null
     )
     {
         $this->mapperRegistry = $mapperRegistry;
@@ -45,11 +51,22 @@ class UnitOfWork
             maxDelayMs: 0,
             jitter: 0.0
         );
+        $this->eventManager = $eventManager;
     }
 
     public function setRetryPolicy(?RetryPolicy $retryPolicy): void
     {
         $this->retryPolicy = $retryPolicy;
+    }
+
+    public function setEventManager(?EventManager $eventManager): void
+    {
+        $this->eventManager = $eventManager;
+    }
+
+    public function getEventManager(): ?EventManager
+    {
+        return $this->eventManager;
     }
 
     /**
@@ -420,15 +437,23 @@ class UnitOfWork
     {
         $options ??= FlushOptions::perFlush();
         $this->lastFlushRetries = 0;
+        $this->dispatchFlushEventFromState(Events::PRE_FLUSH, $options);
+        $this->dispatchFlushEventFromState(Events::ON_FLUSH, $options);
+        $eventPlan = $this->buildEntityEventPlan();
+        $this->dispatchPreEntityEvents($eventPlan);
 
         if ($this->tryFastSingleStatementFlush($options)) {
             $this->clear();
+            $this->dispatchPostEntityEvents($eventPlan);
+            $this->dispatchPostFlushEvent($options, $eventPlan);
             return;
         }
 
         if ($this->shouldUseOuterTransaction($options)) {
             $this->flushOperations();
             $this->clear();
+            $this->dispatchPostEntityEvents($eventPlan);
+            $this->dispatchPostFlushEvent($options, $eventPlan);
             return;
         }
 
@@ -441,6 +466,8 @@ class UnitOfWork
                 $this->flushOperations();
                 $this->transactionExecutor->commit();
                 $this->clear();
+                $this->dispatchPostEntityEvents($eventPlan);
+                $this->dispatchPostFlushEvent($options, $eventPlan);
                 return;
             } catch (\Throwable $e) {
                 $this->transactionExecutor->rollBack();
@@ -563,6 +590,135 @@ class UnitOfWork
         $this->performAnUpdate();
         $this->performOrphanRemoval();
         $this->performAnRemove();
+    }
+
+    /**
+     * @return array{
+     *   inserts:list<object>,
+     *   updates:list<array{entity:object,fields:array<string,bool>|null}>,
+     *   removes:list<object>,
+     *   orphanCount:int
+     * }
+     */
+    private function buildEntityEventPlan(): array
+    {
+        $updates = [];
+        foreach ($this->dirtyObjects as $key => $entity) {
+            $updates[] = [
+                'entity' => $entity,
+                'fields' => $this->dirtyFields[$key] ?? null,
+            ];
+        }
+
+        return [
+            'inserts' => array_values($this->newObjects),
+            'updates' => $updates,
+            'removes' => array_values($this->removedObjects),
+            'orphanCount' => count($this->orphanRemovals) + count($this->orphanRemovalsByOwner),
+        ];
+    }
+
+    /**
+     * @param array{
+     *   inserts:list<object>,
+     *   updates:list<array{entity:object,fields:array<string,bool>|null}>,
+     *   removes:list<object>,
+     *   orphanCount:int
+     * } $eventPlan
+     */
+    private function dispatchPreEntityEvents(array $eventPlan): void
+    {
+        foreach ($eventPlan['inserts'] as $entity) {
+            $this->dispatchEntityEvent(Events::PRE_INSERT, $entity, null);
+        }
+        foreach ($eventPlan['updates'] as $update) {
+            $this->dispatchEntityEvent(Events::PRE_UPDATE, $update['entity'], $update['fields']);
+        }
+        foreach ($eventPlan['removes'] as $entity) {
+            $this->dispatchEntityEvent(Events::PRE_REMOVE, $entity, null);
+        }
+    }
+
+    /**
+     * @param array{
+     *   inserts:list<object>,
+     *   updates:list<array{entity:object,fields:array<string,bool>|null}>,
+     *   removes:list<object>,
+     *   orphanCount:int
+     * } $eventPlan
+     */
+    private function dispatchPostEntityEvents(array $eventPlan): void
+    {
+        foreach ($eventPlan['inserts'] as $entity) {
+            $this->dispatchEntityEvent(Events::POST_INSERT, $entity, null);
+        }
+        foreach ($eventPlan['updates'] as $update) {
+            $this->dispatchEntityEvent(Events::POST_UPDATE, $update['entity'], $update['fields']);
+        }
+        foreach ($eventPlan['removes'] as $entity) {
+            $this->dispatchEntityEvent(Events::POST_REMOVE, $entity, null);
+        }
+    }
+
+    private function dispatchFlushEventFromState(string $eventName, FlushOptions $options): void
+    {
+        $eventManager = $this->eventManager;
+        if ($eventManager === null || !$eventManager->hasListeners($eventName)) {
+            return;
+        }
+
+        $eventManager->dispatchEvent(
+            $eventName,
+            new FlushEventArgs(
+                $this,
+                $options,
+                count($this->newObjects),
+                count($this->dirtyObjects),
+                count($this->removedObjects),
+                count($this->orphanRemovals) + count($this->orphanRemovalsByOwner)
+            )
+        );
+    }
+
+    /**
+     * @param array{
+     *   inserts:list<object>,
+     *   updates:list<array{entity:object,fields:array<string,bool>|null}>,
+     *   removes:list<object>,
+     *   orphanCount:int
+     * } $eventPlan
+     */
+    private function dispatchPostFlushEvent(FlushOptions $options, array $eventPlan): void
+    {
+        $eventManager = $this->eventManager;
+        if ($eventManager === null || !$eventManager->hasListeners(Events::POST_FLUSH)) {
+            return;
+        }
+
+        $eventManager->dispatchEvent(
+            Events::POST_FLUSH,
+            new FlushEventArgs(
+                $this,
+                $options,
+                count($eventPlan['inserts']),
+                count($eventPlan['updates']),
+                count($eventPlan['removes']),
+                $eventPlan['orphanCount']
+            )
+        );
+    }
+
+    /**
+     * @param array<string, bool>|null $fields
+     */
+    private function dispatchEntityEvent(string $eventName, object $entity, ?array $fields): void
+    {
+        $eventManager = $this->eventManager;
+        if ($eventManager === null || !$eventManager->hasListeners($eventName)) {
+            return;
+        }
+
+        $eventManager->dispatchEvent($eventName, new EntityEventArgs($this, $entity, $fields));
     }
 
     private function tryFastSingleStatementFlush(FlushOptions $options): bool

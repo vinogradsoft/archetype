@@ -21,6 +21,7 @@
 - XML‑спека: `docs/reference/xml-spec-v1.md`
 - XML merge/override: `docs/reference/xml-merge_RU.md`
 - SQL logging: `docs/reference/sql-logging.md` / `docs/reference/sql-logging_RU.md`
+- Events / Dispatcher: `docs/reference/events-dispatcher_RU.md`
 - Concurrency (retry + locks): `docs/reference/concurrency_RU.md`
 - Diagnostics CLI: `docs/reference/diagnostics_RU.md`
 - Schema tooling: `docs/reference/schema-tooling_RU.md`

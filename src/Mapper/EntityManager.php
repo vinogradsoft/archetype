@@ -2,6 +2,8 @@
 
 namespace Archetype\Mapper;
 
+use Archetype\Event\EventManager;
+
 class EntityManager
 {
 
@@ -131,6 +133,16 @@ class EntityManager
     public function getUnitOfWork(): UnitOfWork
     {
         return $this->unitOfWork;
+    }
+
+    public function setEventManager(?EventManager $eventManager): void
+    {
+        $this->unitOfWork->setEventManager($eventManager);
+    }
+
+    public function getEventManager(): ?EventManager
+    {
+        return $this->unitOfWork->getEventManager();
     }
 
 }
