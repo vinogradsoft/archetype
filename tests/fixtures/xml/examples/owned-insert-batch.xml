@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="App\\Example\\OwnedInsertBatch" interface="App\\Example\\OwnedInsertBatch\\Repository">
+  <resultMap id="ProjectMap" type="App\\Example\\OwnedInsertBatch\\Project" insert="insertProject">
+    <id property="id" column="id"/>
+    <result property="userId" column="user_id"/>
+    <result property="name" column="name"/>
+  </resultMap>
+
+  <resultMap id="UserMap" type="App\\Example\\OwnedInsertBatch\\User" insert="insertUser">
+    <id property="id" column="id"/>
+    <result property="email" column="email"/>
+    <collection
+      property="projects"
+      resultMap="ProjectMap"
+      columnPrefix="project_"
+      ownership="owned"
+      batchChunk="1000"
+      insertBatch="insertProjectsBatch"
+      insertOrder="after"/>
+  </resultMap>
+
+  <insert id="insertUser">
+    INSERT INTO users (id, email)
+    VALUES (#{user.id}, #{user.email})
+  </insert>
+
+  <insert id="insertProject">
+    INSERT INTO projects (id, user_id, name)
+    VALUES (#{project.id}, #{project.userId}, #{project.name})
+  </insert>
+
+  <insert id="insertProjectsBatch">
+    INSERT INTO projects (id, user_id, name)
+    VALUES
+    <foreach collection="items" item="item" separator=",">
+      (#{item.id}, #{item.userId}, #{item.name})
+    </foreach>
+  </insert>
+</mapper>

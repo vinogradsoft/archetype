@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper
+  namespace="Archetype\Codegen\Policy\ExamplePolicyScopeInvalid"
+  interface="Archetype\Codegen\Policy\ExamplePolicyScopeInvalid\Repository"
+>
+  <resultMap id="UserMap" type="Archetype\Codegen\Policy\ExamplePolicyScopeInvalid\User">
+    <id property="id" column="id"/>
+    <result property="email" column="email"/>
+  </resultMap>
+
+  <select id="findUsersUnknown" resultMap="UserMap" policyScopeParam="scope">
+    SELECT id, email
+    FROM users
+  </select>
+</mapper>
+

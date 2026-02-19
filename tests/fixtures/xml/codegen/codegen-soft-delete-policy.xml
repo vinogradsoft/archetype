@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper
+  namespace="Archetype\Codegen\Policy\ExampleSoftDelete"
+  interface="Archetype\Codegen\Policy\ExampleSoftDelete\Repository"
+  softDeleteColumn="deleted_at"
+  globalFilter="tenant_id = 42"
+>
+  <resultMap id="UserMap" type="Archetype\Codegen\Policy\ExampleSoftDelete\User">
+    <id property="id" column="id"/>
+    <result property="email" column="email"/>
+  </resultMap>
+
+  <select id="findUsers" resultMap="UserMap" withDeletedParam="withDeleted">
+    SELECT id, email FROM users ORDER BY id
+  </select>
+
+  <select
+    id="findUsersForTenant"
+    resultMap="UserMap"
+    withDeletedParam="withDeleted"
+    applyGlobalFilter="false"
+    globalFilter="tenant_id = #{tenantId}"
+  >
+    SELECT id, email FROM users ORDER BY id
+  </select>
+
+  <select
+    id="findUsersForScope"
+    resultMap="UserMap"
+    withDeletedParam="withDeleted"
+    applyGlobalFilter="false"
+    globalFilter="tenant_id = #{scope.tenantId}"
+  >
+    SELECT id, email FROM users ORDER BY id
+  </select>
+
+  <select id="findUsersNoSoftDelete" resultMap="UserMap" softDelete="false">
+    SELECT id, email FROM users ORDER BY id
+  </select>
+
+  <select id="findUsersNoGlobalFilter" resultMap="UserMap" applyGlobalFilter="false">
+    SELECT id, email FROM users ORDER BY id
+  </select>
+</mapper>

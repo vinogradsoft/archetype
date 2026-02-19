@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:noNamespaceSchemaLocation="../../../resources/xsd/mapper-v1.xsd"
+  namespace="Archetype\Codegen\User\ExampleUser"
+  interface="Archetype\Codegen\User\ExampleUser\UserRepository">
+  <resultMap id="UserMap" type="Archetype\Codegen\User\ExampleUser\User">
+    <id property="id" column="id"/>
+    <result property="username" column="username"/>
+    <result property="uuid" column="uuid"/>
+  </resultMap>
+
+  <select id="getUser" resultMap="UserMap">
+    SELECT id, username, uuid
+    FROM users
+    WHERE id = #{id}
+  </select>
+
+  <insert id="insertUser">
+    INSERT INTO users (username, uuid)
+    VALUES (#{username}, #{uuid})
+  </insert>
+
+  <update id="renameUser">
+    UPDATE users
+    <set>
+      username = #{username}
+    </set>
+    WHERE id = #{id}
+  </update>
+
+  <delete id="deleteUser">
+    DELETE FROM users
+    WHERE id = #{id}
+  </delete>
+</mapper>

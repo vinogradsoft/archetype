@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper
+  namespace="Archetype\Codegen\Policy\ExampleTenant"
+  interface="Archetype\Codegen\Policy\ExampleTenant\Repository"
+  tenantColumn="tenant_id"
+  tenantParam="tenantId"
+>
+  <select id="findUsers" resultType="array">
+    SELECT id, email FROM users ORDER BY id
+  </select>
+
+  <select id="findUsersNoTenant" resultType="array" applyTenantScope="false">
+    SELECT id, email FROM users ORDER BY id
+  </select>
+
+  <insert id="insertUser">
+    INSERT INTO users (id, email) VALUES (#{id}, #{email})
+  </insert>
+
+  <update id="renameUser">
+    UPDATE users SET email = #{email} WHERE id = #{id}
+  </update>
+
+  <delete id="deleteUser">
+    DELETE FROM users WHERE id = #{id}
+  </delete>
+</mapper>

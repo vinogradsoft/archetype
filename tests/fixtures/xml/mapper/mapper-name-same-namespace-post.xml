@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\Codegen\Post\ExampleMulti" name="Post" interface="Archetype\Codegen\Post\ExampleMulti\PostRepository">
+  <resultMap id="PostMap" type="Archetype\Codegen\Post\ExampleMulti\Post">
+    <id property="id" column="id"/>
+  </resultMap>
+
+  <select id="getPost" resultMap="PostMap">
+    SELECT id
+    FROM posts
+    WHERE id = #{id}
+  </select>
+</mapper>

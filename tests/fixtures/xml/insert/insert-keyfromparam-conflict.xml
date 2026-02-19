@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\Codegen\User\ExampleUserKey" interface="Archetype\Codegen\User\ExampleUserKey\UserKeyFromParamRepository">
+  <insert id="insertUser" keyFromParam="uuid" keyProperty="uuid">
+    INSERT INTO users (username, uuid)
+    VALUES (#{username}, #{uuid})
+
+    <selectKey order="AFTER" resultType="string" keyProperty="uuid">
+      SELECT 'x'
+    </selectKey>
+  </insert>
+</mapper>

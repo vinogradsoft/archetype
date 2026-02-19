@@ -1,0 +1,103 @@
+<?php
+declare(strict_types=1);
+
+namespace Archetype\Codegen\Ir;
+
+final class EmbeddableMapIr
+{
+    /** @var FieldMapIr[] */
+    private array $fields = [];
+
+    /** @var array<string, bool> */
+    private array $propertyIndex = [];
+
+    /** @var array<string, bool> */
+    private array $columnIndex = [];
+
+    /** @var string[] */
+    private array $constructorArgs = [];
+
+    public function __construct(
+        private readonly string $id,
+        private readonly string $type,
+        private readonly ?string $readAccess = null,
+        private readonly ?string $writeAccess = null,
+        private readonly ?string $constructorMode = null,
+        private readonly bool $nullIfAll = false,
+        private readonly bool $nullIfAny = false
+    ) {}
+
+    public function getId(): string
+    {
+        return $this->id;
+    }
+
+    public function getType(): string
+    {
+        return $this->type;
+    }
+
+    public function getReadAccess(): ?string
+    {
+        return $this->readAccess;
+    }
+
+    public function getWriteAccess(): ?string
+    {
+        return $this->writeAccess;
+    }
+
+    public function getConstructorMode(): ?string
+    {
+        return $this->constructorMode;
+    }
+
+    public function isNullIfAll(): bool
+    {
+        return $this->nullIfAll;
+    }
+
+    public function isNullIfAny(): bool
+    {
+        return $this->nullIfAny;
+    }
+
+    /**
+     * @param string[] $constructorArgs
+     */
+    public function setConstructorArgs(array $constructorArgs): void
+    {
+        $this->constructorArgs = $constructorArgs;
+    }
+
+    /**
+     * @return string[]
+     */
+    public function getConstructorArgs(): array
+    {
+        return $this->constructorArgs;
+    }
+
+    public function addField(FieldMapIr $field): void
+    {
+        $property = $field->getProperty();
+        if (isset($this->propertyIndex[$property])) {
+            throw new \RuntimeException("Duplicate embeddableMap property: {$property}");
+        }
+
+        $column = $field->getColumn();
+        if (isset($this->columnIndex[$column])) {
+            throw new \RuntimeException("Duplicate embeddableMap column: {$column}");
+        }
+
+        $this->propertyIndex[$property] = true;
+        $this->columnIndex[$column] = true;
+        $this->fields[] = $field;
+    }
+
+    /** @return FieldMapIr[] */
+    public function getFields(): array
+    {
+        return $this->fields;
+    }
+}

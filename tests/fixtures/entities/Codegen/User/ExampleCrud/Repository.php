@@ -1,0 +1,15 @@
+<?php
+declare(strict_types=1);
+
+namespace Archetype\Codegen\User\ExampleCrud;
+
+interface Repository
+{
+    public function insertUser(User $user): int;
+
+    public function updateUser(User $user): int;
+
+    public function deleteUser(int $id): int;
+
+    public function getUser(int $id): User;
+}

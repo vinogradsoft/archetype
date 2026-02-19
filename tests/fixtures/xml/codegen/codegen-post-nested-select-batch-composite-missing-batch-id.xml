@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\Codegen\Post\ExampleNested">
+  <resultMap id="UserMap" type="Archetype\Codegen\Post\ExampleNested\User">
+    <id property="id" column="user_id"/>
+    <result property="tenantId" column="tenant_id"/>
+    <result property="username" column="username"/>
+  </resultMap>
+
+  <resultMap id="CommentMap" type="Archetype\Codegen\Post\ExampleNested\Comment">
+    <id property="id" column="id"/>
+    <association property="author"
+                 select="findUserByIdAndTenant"
+                 batch="true"
+                 column="{id=user_id, tenantId=tenant_id}"/>
+  </resultMap>
+</mapper>

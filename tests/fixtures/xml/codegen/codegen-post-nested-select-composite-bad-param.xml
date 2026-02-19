@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\Codegen\Post\ExampleNested" interface="Archetype\Codegen\Post\ExampleNested\PostSelectCompositeRepository">
+  <resultMap id="UserMap" type="Archetype\Codegen\Post\ExampleNested\User">
+    <id property="id" column="id"/>
+    <result property="username" column="username"/>
+  </resultMap>
+
+  <resultMap id="CommentMap" type="Archetype\Codegen\Post\ExampleNested\Comment">
+    <id property="id" column="id"/>
+    <result property="body" column="body"/>
+    <association property="author" select="findUserByIdAndTenant" column="{missing=user_id, tenantId=tenant_id}"/>
+  </resultMap>
+
+  <resultMap id="PostMap" type="Archetype\Codegen\Post\ExampleNested\Post">
+    <id property="id" column="post_id"/>
+    <result property="title" column="post_title"/>
+    <collection property="comments" resultMap="CommentMap" columnPrefix="comment_"/>
+  </resultMap>
+
+  <select id="findPostsByUser" resultMap="PostMap">
+    SELECT
+      p.id AS post_id,
+      p.title AS post_title,
+      c.id AS comment_id,
+      c.body AS comment_body,
+      c.user_id AS comment_user_id,
+      c.tenant_id AS comment_tenant_id
+    FROM posts p
+    LEFT JOIN comments c ON c.post_id = p.id
+    WHERE p.user_id = #{userId}
+  </select>
+
+  <select id="findUserByIdAndTenant" resultMap="UserMap">
+    SELECT id, username
+    FROM users
+    WHERE id = #{id} AND tenant_id = #{tenantId}
+  </select>
+</mapper>

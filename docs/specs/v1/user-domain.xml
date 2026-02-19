@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\V1\User" interface="Archetype\V1\User\Repository" name="User">
+  <resultMap id="UserMap" type="Archetype\V1\User\User">
+    <id property="id" column="id"/>
+    <result property="username" column="username"/>
+    <result property="uuid" column="uuid"/>
+    <result property="password" column="password_hash" cast="class:Archetype\V1\User\Password"/>
+    <association property="profile" select="getProfileByUserId" column="id" backref="user"/>
+    <association property="email" select="getEmailByUserId" column="id"/>
+    <association property="dna" select="getDnaByUserId" column="id" lazy="true"/>
+    <collection property="projects" select="getProjectsByUserId" column="id" collectionClass="Archetype\Util\ArrayList" lazy="true"/>
+  </resultMap>
+
+  <resultMap id="ProfileMap" type="Archetype\V1\User\Profile">
+    <id property="id" column="id"/>
+    <result property="name" column="name"/>
+    <result property="age" column="age" cast="class:Archetype\V1\User\Age"/>
+  </resultMap>
+
+  <resultMap id="EmailMap" type="Archetype\V1\User\Email">
+    <id property="id" column="id" cast="class:Archetype\V1\User\EmailId"/>
+    <result property="email" column="email"/>
+  </resultMap>
+
+  <resultMap id="DnaMap" type="Archetype\V1\User\Dna">
+    <id property="id" column="id"/>
+    <result property="userId" column="user_id"/>
+    <result property="dnaChains" column="dna_chains"/>
+  </resultMap>
+
+  <resultMap id="ProjectMap" type="Archetype\V1\User\Project">
+    <id property="id" column="id"/>
+    <result property="name" column="name"/>
+    <result property="description" column="description"/>
+  </resultMap>
+
+  <select id="getById" resultMap="UserMap" client="default">
+    SELECT id, username, uuid, password_hash
+    FROM public.users
+    WHERE id = #{id}
+  </select>
+
+  <select id="getProfileByUserId" resultMap="ProfileMap" client="default">
+    SELECT id, name, age
+    FROM public.profiles
+    WHERE user_id = #{id}
+  </select>
+
+  <select id="getEmailByUserId" resultMap="EmailMap" client="emails">
+    SELECT id, email
+    FROM emails
+    WHERE user_id = #{id}
+  </select>
+
+  <select id="getDnaByUserId" resultMap="DnaMap" client="emails">
+    SELECT id, user_id, dna_chains
+    FROM dna
+    WHERE user_id = #{id}
+  </select>
+
+  <select id="getProjectsByUserId" resultMap="ProjectMap" client="default">
+    SELECT p.id, p.name, p.description
+    FROM public.project_assignments pa
+    JOIN public.projects p ON p.id = pa.project_id
+    WHERE pa.user_id = #{id}
+  </select>
+</mapper>

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\Codegen\User\ExampleResultMap" interface="Archetype\Codegen\User\ExampleResultMap\Repository">
+  <resultMap id="UserMap" type="Archetype\Codegen\User\ExampleResultMap\User">
+    <id property="id" column="id"/>
+    <result property="uuid" column="uuid" cast="class:Archetype\Codegen\User\ExampleResultMap\Uuid::from"/>
+    <result property="active" column="active" cast="bool"/>
+  </resultMap>
+
+  <select id="getUser" resultMap="UserMap">
+    SELECT id, uuid, active
+    FROM users
+    WHERE id = #{id}
+  </select>
+</mapper>

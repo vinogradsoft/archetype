@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:noNamespaceSchemaLocation="../../xsd/mapper-v1.xsd"
+  namespace="App\\User"
+  interface="App\\User\\UserRepository">
+  <resultMap id="UserMap" type="App\\User\\User" idStrategy="assigned" insert="insertUser" update="updateUser" delete="deleteUser">
+    <id property="id" column="id"/>
+    <result property="email" column="email"/>
+  </resultMap>
+
+  <select id="getUser" resultMap="UserMap">
+    SELECT id, email FROM users WHERE id = #{id}
+  </select>
+
+  <insert id="insertUser">
+    INSERT INTO users (id, email) VALUES (#{user.id}, #{user.email})
+  </insert>
+
+  <update id="updateUser">
+    UPDATE users SET email = #{user.email} WHERE id = #{user.id}
+  </update>
+
+  <delete id="deleteUser">
+    DELETE FROM users WHERE id = #{id}
+  </delete>
+</mapper>

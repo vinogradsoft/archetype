@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\Codegen\Post\ExampleNested" interface="Archetype\Codegen\Post\ExampleNested\PostSelectBatchRepository">
+  <resultMap id="PostMap" type="Archetype\Codegen\Post\ExampleNested\Post">
+    <id property="id" column="post_id"/>
+    <result property="title" column="post_title"/>
+    <association property="author" select="findUsersByIds" column="user_id" batch="true"/>
+  </resultMap>
+
+  <select id="findPostsByUser" resultMap="PostMap">
+    SELECT p.id AS post_id, p.title AS post_title, p.user_id
+    FROM posts p
+    WHERE p.user_id = #{userId}
+  </select>
+
+  <select id="findUsersByIds" resultType="array">
+    SELECT u.id
+    FROM users u
+    WHERE u.id IN
+    <foreach collection="ids" item="id" open="(" close=")" separator=",">
+      #{id}
+    </foreach>
+  </select>
+</mapper>

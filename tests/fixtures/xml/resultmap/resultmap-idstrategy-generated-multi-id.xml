@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\Codegen\User\ExampleIdStrategy" interface="Archetype\Codegen\User\ExampleIdStrategy\Repository">
+  <resultMap id="UserMap" type="Archetype\Codegen\User\ExampleIdStrategy\User" idStrategy="generated">
+    <id property="id" column="id"/>
+    <id property="tenantId" column="tenant_id"/>
+    <result property="email" column="email"/>
+  </resultMap>
+
+  <select id="getUser" resultMap="UserMap">
+    SELECT id, tenant_id, email FROM users WHERE id = #{id}
+  </select>
+</mapper>

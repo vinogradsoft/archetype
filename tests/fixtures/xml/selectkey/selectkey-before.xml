@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\Codegen\User\ExampleUser" interface="Archetype\Codegen\User\ExampleUser\UserRepository">
+  <resultMap id="UserMap" type="Archetype\Codegen\User\ExampleUser\User">
+    <id property="id" column="id"/>
+    <result property="username" column="username"/>
+    <result property="uuid" column="uuid"/>
+  </resultMap>
+
+  <insert id="insertUser">
+    INSERT INTO users (username, uuid)
+    VALUES (#{username}, #{uuid})
+
+    <selectKey order="BEFORE" resultType="int">
+      SELECT 1
+    </selectKey>
+  </insert>
+</mapper>

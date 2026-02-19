@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\Codegen\User\ExampleUser" interface="Archetype\Codegen\User\ExampleUser\UserBindRepository">
+  <resultMap id="UserMap" type="Archetype\Codegen\User\ExampleUser\User">
+    <id property="id" column="id"/>
+  </resultMap>
+
+  <select id="findUsers" resultMap="UserMap">
+    <bind name="1bad" value="username"/>
+    SELECT id
+    FROM users
+    WHERE username LIKE #{pattern}
+  </select>
+</mapper>

@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\V1\Post" interface="Archetype\V1\Post\Repository" name="Post">
+  <resultMap id="PostMap" type="Archetype\V1\Post\Post">
+    <id property="id" column="id"/>
+    <result property="text" column="text"/>
+    <association property="author" select="getUserById" column="author_id"/>
+    <collection property="comments" select="getCommentsByPostId" column="id" collectionClass="Archetype\Util\ArrayList"/>
+  </resultMap>
+
+  <resultMap id="CommentMap" type="Archetype\V1\Comment\Comment">
+    <id property="id" column="id"/>
+    <result property="text" column="text"/>
+    <association property="author" select="getUserById" column="author_id"/>
+  </resultMap>
+
+  <resultMap id="UserMap" type="Archetype\V1\User\User">
+    <id property="id" column="id"/>
+    <result property="username" column="username"/>
+    <result property="uuid" column="uuid"/>
+  </resultMap>
+
+  <select id="getPost" resultMap="PostMap" client="default">
+    SELECT id, text, author_id
+    FROM public.posts
+    WHERE id = #{id}
+    ORDER BY id
+    LIMIT #{limit} OFFSET #{page}
+  </select>
+
+  <select id="getCommentsByPostId" resultMap="CommentMap" client="default">
+    SELECT c.id, c.text, c.user_id AS author_id
+    FROM public.comments c
+    JOIN public.assign_comments ac ON ac.comment_id = c.id
+    WHERE ac.post_id = #{id}
+    ORDER BY c.id
+  </select>
+
+  <select id="getUserById" resultMap="UserMap" client="default">
+    SELECT id, username, uuid
+    FROM public.users
+    WHERE id = #{id}
+  </select>
+</mapper>

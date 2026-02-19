@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\Codegen\Relations\ExampleLink" interface="Archetype\Codegen\Relations\ExampleLink\Repository">
+  <resultMap id="ProjectMap" type="Archetype\Codegen\Relations\ExampleLink\Project">
+    <id property="id" column="id"/>
+  </resultMap>
+
+  <resultMap id="UserMap" type="Archetype\Codegen\Relations\ExampleLink\User" insert="insertUser" update="updateUser" delete="deleteUser">
+    <id property="id" column="id"/>
+    <collection
+      property="projects"
+      resultMap="ProjectMap"
+      columnPrefix="project_"
+      ownership="link"
+      link="linkUserProject"
+      unlink="unlinkUserProject"
+      unlinkByOwner="unlinkUserProjects"/>
+  </resultMap>
+
+  <insert id="insertUser">
+    INSERT INTO users (id) VALUES (#{id})
+  </insert>
+
+  <update id="updateUser">
+    UPDATE users SET id = #{id} WHERE id = #{id}
+  </update>
+
+  <delete id="deleteUser">
+    DELETE FROM users WHERE id = #{id}
+  </delete>
+
+  <insert id="linkUserProject">
+    INSERT INTO user_projects (user_id, project_id)
+    VALUES (#{user.id}, #{project.id})
+  </insert>
+
+  <delete id="unlinkUserProject">
+    DELETE FROM user_projects WHERE user_id = #{user.id} AND project_id = #{project.id}
+  </delete>
+
+  <delete id="unlinkUserProjects">
+    DELETE FROM user_projects WHERE user_id = #{user.id}
+  </delete>
+</mapper>

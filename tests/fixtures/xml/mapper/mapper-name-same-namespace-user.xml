@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\Codegen\Post\ExampleMulti" name="User" interface="Archetype\Codegen\Post\ExampleMulti\UserRepository">
+  <resultMap id="UserMap" type="Archetype\Codegen\Post\ExampleMulti\User">
+    <id property="id" column="id"/>
+  </resultMap>
+
+  <select id="getUser" resultMap="UserMap">
+    SELECT id
+    FROM users
+    WHERE id = #{id}
+  </select>
+</mapper>

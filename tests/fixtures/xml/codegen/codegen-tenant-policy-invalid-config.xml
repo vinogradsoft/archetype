@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper
+  namespace="Archetype\Codegen\Policy\ExampleTenant"
+  interface="Archetype\Codegen\Policy\ExampleTenant\Repository"
+  tenantColumn="tenant_id"
+>
+  <select id="findUsers" resultType="array" applyTenantScope="false">
+    SELECT id, email FROM users ORDER BY id
+  </select>
+</mapper>

@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\Codegen\User\ExampleCrud" interface="Archetype\Codegen\User\ExampleCrud\Repository">
+  <resultMap id="UserMap" type="Archetype\Codegen\User\ExampleCrud\User" insert="insertUser" update="updateUser" delete="deleteUser">
+    <id property="id" column="id"/>
+    <result property="name" column="name"/>
+  </resultMap>
+
+  <insert id="insertUser">
+    INSERT INTO users (id, name) VALUES (#{user.id}, #{user.name})
+  </insert>
+
+  <update id="updateUser">
+    UPDATE users SET name = #{user.name} WHERE id = #{user.id}
+  </update>
+
+  <delete id="deleteUser">
+    DELETE FROM users WHERE id = #{id}
+  </delete>
+
+  <select id="getUser" resultMap="UserMap">
+    SELECT id, name FROM users WHERE id = #{id}
+  </select>
+</mapper>

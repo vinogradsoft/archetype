@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\Codegen\User\ExampleUser" interface="Archetype\Codegen\User\ExampleUser\UserCacheRepository">
+  <select id="getUserCached" resultType="array" cacheTtl="30">
+    SELECT id, username, uuid
+    FROM users
+    WHERE id = #{id}
+  </select>
+
+  <select id="findUsersCached" resultType="array" cacheTtl="20">
+    SELECT id, username, uuid
+    FROM users
+    <where>
+      <if test="username != null">
+        username = #{username}
+      </if>
+    </where>
+  </select>
+
+  <update id="renameUser">
+    UPDATE users
+    SET username = #{username}
+    WHERE id = #{id}
+  </update>
+</mapper>
+

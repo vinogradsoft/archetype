@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="App\Post" interface="App\Post\PostRepository">
+  <resultMap id="CommentMap" type="App\Post\Comment">
+    <id property="id" column="id"/>
+    <result property="body" column="body"/>
+  </resultMap>
+
+  <resultMap id="PostMap" type="App\Post\Post">
+    <id property="id" column="id"/>
+    <result property="title" column="title"/>
+    <collection property="comments" resultMap="CommentMap" columnPrefix="comment_"/>
+  </resultMap>
+
+  <select id="getPosts" resultMap="PostMap">
+    SELECT
+      p.id AS id,
+      p.title AS title,
+      c.id AS comment_id,
+      c.body AS comment_body
+    FROM posts p
+    LEFT JOIN comments c ON c.post_id = p.id
+  </select>
+</mapper>

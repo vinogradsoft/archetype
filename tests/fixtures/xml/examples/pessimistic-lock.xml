@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\Codegen\User\ExamplePessimistic">
+  <select id="getUser" resultType="array" lock="update">
+    SELECT id, name FROM users WHERE id = #{id}
+  </select>
+
+  <select id="findUsers" resultType="array" lock="share">
+    SELECT id, name FROM users
+    <where>
+      <if test="status != null">
+        AND status = #{status}
+      </if>
+    </where>
+  </select>
+
+  <select id="getUserNowait" resultType="array" lock="update" lockWait="nowait">
+    SELECT id, name FROM users WHERE id = #{id}
+  </select>
+
+  <select id="findUsersSkipLocked" resultType="array" lock="share" lockWait="skip_locked">
+    SELECT id, name FROM users WHERE status = #{status}
+  </select>
+</mapper>

@@ -1,0 +1,87 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\E2E\UserProjects" classPrefix="UserProjects" interface="Archetype\E2E\UserProjects\Repository">
+  <resultMap id="ProjectMap" type="Archetype\E2E\UserProjects\Project" insert="insertProject">
+    <id property="id" column="id" cast="int"/>
+    <result property="userId" column="user_id" cast="int"/>
+    <result property="name" column="name"/>
+  </resultMap>
+
+  <resultMap id="UserMap" type="Archetype\E2E\UserProjects\User" idStrategy="assigned"
+             insert="insertUser" update="updateUser" delete="deleteUser">
+    <id property="id" column="id" cast="int"/>
+    <result property="email" column="email"/>
+    <collection
+      property="projects"
+      resultMap="ProjectMap"
+      columnPrefix="project_"
+      ownership="owned"
+      batchChunk="1000"
+      insertBatch="insertProjectsBatch"
+      insertBatchParam="items"
+      deleteBatch="deleteProjectsBatch"
+      deleteBatchParam="items"
+      updateBatch="updateProjectsBatch"
+      insertOrder="after"/>
+  </resultMap>
+
+  <select id="getUser" resultMap="UserMap">
+    SELECT u.id, u.email,
+           p.id AS project_id,
+           p.user_id AS project_user_id,
+           p.name AS project_name
+      FROM archetype_e2e_users u
+      LEFT JOIN archetype_e2e_projects p ON p.user_id = u.id
+     WHERE u.id = #{id}
+  </select>
+
+  <insert id="insertUser">
+    INSERT INTO archetype_e2e_users (id, email)
+    VALUES (#{user.id}, #{user.email})
+  </insert>
+
+  <update id="updateUser">
+    UPDATE archetype_e2e_users
+    <set>
+      <if test="fields.email">email = #{user.email},</if>
+    </set>
+    WHERE id = #{user.id}
+  </update>
+
+  <delete id="deleteUser">
+    DELETE FROM archetype_e2e_users WHERE id = #{id}
+  </delete>
+
+  <insert id="insertProject">
+    INSERT INTO archetype_e2e_projects (id, user_id, name)
+    VALUES (#{project.id}, #{project.userId}, #{project.name})
+  </insert>
+
+  <insert id="insertProjectsBatch">
+    INSERT INTO archetype_e2e_projects (id, user_id, name) VALUES
+    <foreach collection="items" item="item" separator=",">
+      (#{item.id}, #{item.userId}, #{item.name})
+    </foreach>
+  </insert>
+
+  <delete id="deleteProjectsBatch">
+    DELETE FROM archetype_e2e_projects WHERE id IN
+    <foreach collection="items" item="item" open="(" close=")" separator=",">
+      #{item.id}
+    </foreach>
+  </delete>
+
+  <update id="updateProjectsBatch">
+    UPDATE archetype_e2e_projects
+    <set>
+      name = CASE id
+      <foreach collection="items" item="item" separator=" ">
+        WHEN #{item.id} THEN #{item.name}
+      </foreach>
+      END
+    </set>
+    WHERE id IN
+    <foreach collection="items" item="item" open="(" close=")" separator=",">
+      #{item.id}
+    </foreach>
+  </update>
+</mapper>

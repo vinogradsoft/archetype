@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="App\\User" interface="App\\User\\UserRepository">
+  <resultMap id="UserMap" type="App\\User\\User" idStrategy="assigned" insert="insertUser" update="updateUser" delete="deleteUser">
+    <id property="id" column="id"/>
+    <result property="email" column="email"/>
+    <collection property="projects" resultMap="ProjectMap" columnPrefix="project_" ownership="owned" orphanRemoval="true" insertOrder="after"/>
+  </resultMap>
+
+  <resultMap id="ProjectMap" type="App\\Project\\Project" insert="insertProject" update="updateProject" delete="deleteProject">
+    <id property="id" column="project_id"/>
+    <result property="userId" column="user_id"/>
+    <result property="name" column="project_name"/>
+  </resultMap>
+
+  <insert id="insertUser">
+    INSERT INTO users (id, email) VALUES (#{user.id}, #{user.email})
+  </insert>
+
+  <update id="updateUser">
+    UPDATE users SET email = #{user.email} WHERE id = #{user.id}
+  </update>
+
+  <delete id="deleteUser">
+    DELETE FROM users WHERE id = #{id}
+  </delete>
+
+  <insert id="insertProject">
+    INSERT INTO projects (id, user_id, name) VALUES (#{project.id}, #{project.userId}, #{project.name})
+  </insert>
+
+  <update id="updateProject">
+    UPDATE projects SET name = #{project.name} WHERE id = #{project.id}
+  </update>
+
+  <delete id="deleteProject">
+    DELETE FROM projects WHERE id = #{id}
+  </delete>
+</mapper>

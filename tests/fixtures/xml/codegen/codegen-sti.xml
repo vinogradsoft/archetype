@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\Codegen\Sti\ExampleSti" interface="Archetype\Codegen\Sti\ExampleSti\Repository">
+  <resultMap id="AnimalMap" type="Archetype\Codegen\Sti\ExampleSti\Animal">
+    <id property="id" column="id"/>
+    <result property="type" column="type"/>
+    <result property="name" column="name"/>
+    <discriminator column="type" default="error">
+      <case value="dog" resultMap="DogMap"/>
+      <case value="cat" resultMap="CatMap"/>
+    </discriminator>
+  </resultMap>
+
+  <resultMap id="DogMap" type="Archetype\Codegen\Sti\ExampleSti\Dog">
+    <id property="id" column="id"/>
+    <result property="type" column="type"/>
+    <result property="name" column="name"/>
+    <result property="barks" column="barks"/>
+  </resultMap>
+
+  <resultMap id="CatMap" type="Archetype\Codegen\Sti\ExampleSti\Cat">
+    <id property="id" column="id"/>
+    <result property="type" column="type"/>
+    <result property="name" column="name"/>
+    <result property="lives" column="lives"/>
+  </resultMap>
+
+  <select id="getAnimals" resultMap="AnimalMap">
+    SELECT id, type, name, barks, lives
+    FROM animals
+  </select>
+
+  <select id="getAnimal" resultMap="AnimalMap">
+    SELECT id, type, name, barks, lives
+    FROM animals
+    WHERE id = #{id}
+  </select>
+</mapper>

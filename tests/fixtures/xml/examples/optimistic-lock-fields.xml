@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\Codegen\User\ExampleOptimisticFields" interface="Archetype\Codegen\User\ExampleOptimisticFields\Repository">
+  <resultMap id="UserMap" type="Archetype\Codegen\User\ExampleOptimisticFields\User" update="updateUser">
+    <id property="id" column="id"/>
+    <result property="name" column="name"/>
+    <result property="version" column="version"/>
+  </resultMap>
+
+  <update id="updateUser" optimisticLock="true" versionProperty="version">
+    UPDATE users
+    <set>
+      <if test="fields.name">name = #{user.name},</if>
+      <if test="fields.version">version = #{user.version} + 1,</if>
+    </set>
+    WHERE id = #{user.id} AND version = #{user.version}
+  </update>
+</mapper>

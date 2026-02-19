@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\Codegen\Projection\ExampleProjection" interface="Archetype\Codegen\Projection\ExampleProjection\Repository">
+  <resultMap id="UserStatMap" type="Archetype\Codegen\Projection\ExampleProjection\UserStat" constructor="explicit">
+    <constructor>
+      <arg property="status"/>
+      <arg property="total"/>
+    </constructor>
+    <result property="status" column="status"/>
+    <result property="total" column="total"/>
+  </resultMap>
+
+  <projection id="UserStatsProjection" resultMap="UserStatMap">
+    <field name="status" column="status"/>
+    <count name="total" column="id"/>
+  </projection>
+
+  <select id="findUserStats" resultMap="UserStatMap" projection="UserStatsProjection">
+    SELECT /*projection*/
+    FROM users
+    /*groupBy*/
+  </select>
+</mapper>

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\Codegen\User\ExampleConstructorExplicit" interface="Archetype\Codegen\User\ExampleConstructorExplicit\Repository">
+  <resultMap id="UserMap" type="Archetype\Codegen\User\ExampleConstructorExplicit\User" constructor="explicit">
+    <constructor>
+      <arg property="id"/>
+      <arg property="email"/>
+    </constructor>
+    <id property="id" column="id"/>
+    <result property="email" column="email"/>
+  </resultMap>
+
+  <select id="selectUsers" resultMap="UserMap">
+    SELECT id, email
+    FROM users
+  </select>
+</mapper>

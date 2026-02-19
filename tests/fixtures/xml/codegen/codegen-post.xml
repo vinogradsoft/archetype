@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\Codegen\Post\ExamplePost" interface="Archetype\Codegen\Post\ExamplePost\Repository">
+  <resultMap id="PostMap" type="Archetype\Codegen\Post\ExamplePost\Post">
+    <id property="id" column="id"/>
+    <result property="userId" column="user_id"/>
+    <result property="title" column="title"/>
+    <result property="body" column="body"/>
+    <result property="createdAt" column="created_at"/>
+  </resultMap>
+
+  <select id="getPost" resultMap="PostMap">
+    SELECT id, user_id, title, body, created_at
+    FROM posts
+    WHERE id = #{id}
+  </select>
+
+  <select id="getPostsByUser" resultMap="PostMap">
+    SELECT id, user_id, title, body, created_at
+    FROM posts
+    WHERE user_id = #{userId}
+    ORDER BY id
+  </select>
+
+  <insert id="insertPost">
+    INSERT INTO posts (user_id, title, body, created_at)
+    VALUES (#{userId}, #{title}, #{body}, NOW())
+  </insert>
+
+  <update id="updatePost">
+    UPDATE posts
+    SET title = #{title},
+        body = #{body}
+    WHERE id = #{id}
+  </update>
+
+  <delete id="deletePost">
+    DELETE FROM posts
+    WHERE id = #{id}
+  </delete>
+</mapper>

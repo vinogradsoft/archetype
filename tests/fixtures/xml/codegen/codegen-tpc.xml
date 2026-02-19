@@ -1,0 +1,82 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\Codegen\Tpc\ExampleTpc" interface="Archetype\Codegen\Tpc\ExampleTpc\Repository">
+  <resultMap id="AnimalMap" type="Archetype\Codegen\Tpc\ExampleTpc\Animal">
+    <id property="id" column="id"/>
+    <result property="type" column="type"/>
+    <result property="name" column="name"/>
+    <discriminator column="type" default="error">
+      <case value="eagle" resultMap="EagleMap"/>
+      <case value="penguin" resultMap="PenguinMap"/>
+    </discriminator>
+  </resultMap>
+
+  <resultMap id="EagleMap" type="Archetype\Codegen\Tpc\ExampleTpc\Eagle"
+             insert="insertEagle" update="updateEagle" delete="deleteEagle">
+    <id property="id" column="id"/>
+    <result property="type" column="type"/>
+    <result property="name" column="name"/>
+    <result property="wingSpan" column="wing_span"/>
+  </resultMap>
+
+  <resultMap id="PenguinMap" type="Archetype\Codegen\Tpc\ExampleTpc\Penguin"
+             insert="insertPenguin" update="updatePenguin" delete="deletePenguin">
+    <id property="id" column="id"/>
+    <result property="type" column="type"/>
+    <result property="name" column="name"/>
+    <result property="swimSpeed" column="swim_speed"/>
+  </resultMap>
+
+  <select id="getAnimals" resultMap="AnimalMap">
+    SELECT id, 'eagle' AS type, name, wing_span, NULL AS swim_speed
+    FROM eagles
+    UNION ALL
+    SELECT id, 'penguin' AS type, name, NULL AS wing_span, swim_speed
+    FROM penguins
+  </select>
+
+  <select id="getAnimal" resultMap="AnimalMap">
+    SELECT id, 'eagle' AS type, name, wing_span, NULL AS swim_speed
+    FROM eagles
+    WHERE id = #{id}
+    UNION ALL
+    SELECT id, 'penguin' AS type, name, NULL AS wing_span, swim_speed
+    FROM penguins
+    WHERE id = #{id}
+  </select>
+
+  <insert id="insertEagle">
+    INSERT INTO eagles (id, type, name, wing_span)
+    VALUES (#{id}, #{type}, #{name}, #{wingSpan})
+  </insert>
+
+  <insert id="insertPenguin">
+    INSERT INTO penguins (id, type, name, swim_speed)
+    VALUES (#{id}, #{type}, #{name}, #{swimSpeed})
+  </insert>
+
+  <update id="updateEagle">
+    UPDATE eagles
+    SET type = #{type},
+        name = #{name},
+        wing_span = #{wingSpan}
+    WHERE id = #{id}
+  </update>
+
+  <update id="updatePenguin">
+    UPDATE penguins
+    SET type = #{type},
+        name = #{name},
+        swim_speed = #{swimSpeed}
+    WHERE id = #{id}
+  </update>
+
+  <delete id="deleteEagle">
+    DELETE FROM eagles
+    WHERE id = #{id}
+  </delete>
+
+  <delete id="deletePenguin">
+    DELETE FROM penguins
+    WHERE id = #{id}
+  </delete>
+</mapper>

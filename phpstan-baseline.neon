@@ -1,0 +1,861 @@
+parameters:
+	ignoreErrors:
+		-
+			message: "#^Property Archetype\\\\Cli\\\\CiE2eCommand\\:\\:\\$defaultName has no type specified\\.$#"
+			count: 1
+			path: src/Cli/CiE2eCommand.php
+
+		-
+			message: "#^Property Archetype\\\\Cli\\\\CodegenCommand\\:\\:\\$defaultName has no type specified\\.$#"
+			count: 1
+			path: src/Cli/CodegenCommand.php
+
+		-
+			message: "#^Property Archetype\\\\Cli\\\\DiagnosticsCommand\\:\\:\\$defaultName has no type specified\\.$#"
+			count: 1
+			path: src/Cli/DiagnosticsCommand.php
+
+		-
+			message: "#^Property Archetype\\\\Cli\\\\SchemaCommand\\:\\:\\$defaultName has no type specified\\.$#"
+			count: 1
+			path: src/Cli/SchemaCommand.php
+
+		-
+			message: "#^Property Archetype\\\\Cli\\\\SeedCommand\\:\\:\\$defaultName has no type specified\\.$#"
+			count: 1
+			path: src/Cli/SeedCommand.php
+
+		-
+			message: "#^Property Archetype\\\\Cli\\\\XmlMergeCommand\\:\\:\\$defaultName has no type specified\\.$#"
+			count: 1
+			path: src/Cli/XmlMergeCommand.php
+
+		-
+			message: "#^Method Archetype\\\\Codegen\\\\Generator\\\\CodeWriter\\:\\:addLines\\(\\) has parameter \\$lines with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Codegen/Generator/CodeWriter.php
+
+		-
+			message: "#^Method Archetype\\\\Codegen\\\\Generator\\\\CodeWriter\\:\\:fromLines\\(\\) has parameter \\$lines with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Codegen/Generator/CodeWriter.php
+
+		-
+			message: "#^Property Archetype\\\\Codegen\\\\Generator\\\\CodeWriter\\:\\:\\$lines type has no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Codegen/Generator/CodeWriter.php
+
+		-
+			message: "#^Match arm is unreachable because previous comparison is always true\\.$#"
+			count: 1
+			path: src/Codegen/Generator/DataAccessGenerator.php
+
+		-
+			message: "#^Method Archetype\\\\Codegen\\\\Generator\\\\DataAccessGenerator\\:\\:renderBindArray\\(\\) has parameter \\$params with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Codegen/Generator/DataAccessGenerator.php
+
+		-
+			message: "#^Method Archetype\\\\Codegen\\\\Generator\\\\DataAccessGenerator\\:\\:renderSelectPolicyLines\\(\\) has parameter \\$replacements with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Codegen/Generator/DataAccessGenerator.php
+
+		-
+			message: "#^Method Archetype\\\\Codegen\\\\Generator\\\\GeneratorContext\\:\\:exportArrayLiteral\\(\\) has parameter \\$value with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Codegen/Generator/GeneratorContext.php
+
+		-
+			message: "#^Method Archetype\\\\Codegen\\\\Generator\\\\GeneratorContext\\:\\:renderArrayLiteral\\(\\) has parameter \\$value with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Codegen/Generator/GeneratorContext.php
+
+		-
+			message: "#^Else branch is unreachable because previous condition is always true\\.$#"
+			count: 1
+			path: src/Codegen/Generator/ObjectConstructorGenerator.php
+
+		-
+			message: "#^Method Archetype\\\\Codegen\\\\Generator\\\\Renderer\\\\BindPlanBuilder\\:\\:buildParamKeyMap\\(\\) has parameter \\$reserved with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Codegen/Generator/Renderer/BindPlanBuilder.php
+
+		-
+			message: "#^Method Archetype\\\\Codegen\\\\Generator\\\\Renderer\\\\BindPlanBuilder\\:\\:renderBindExpr\\(\\) has parameter \\$locals with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Codegen/Generator/Renderer/BindPlanBuilder.php
+
+		-
+			message: "#^Method Archetype\\\\Codegen\\\\Generator\\\\Renderer\\\\BindPlanBuilder\\:\\:renderTestExpr\\(\\) has parameter \\$locals with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Codegen/Generator/Renderer/BindPlanBuilder.php
+
+		-
+			message: "#^Method Archetype\\\\Codegen\\\\Generator\\\\Renderer\\\\BindPlanBuilder\\:\\:uniqueParamKey\\(\\) has parameter \\$used with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Codegen/Generator/Renderer/BindPlanBuilder.php
+
+		-
+			message: "#^Method Archetype\\\\Codegen\\\\Generator\\\\Renderer\\\\MapperMethodRenderer\\:\\:joinLines\\(\\) has parameter \\$lines with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Codegen/Generator/Renderer/MapperMethodRenderer.php
+
+		-
+			message: "#^Dead catch \\- ReflectionException is never thrown in the try block\\.$#"
+			count: 1
+			path: src/Codegen/Generator/Renderer/PropertyAccessRenderer.php
+
+		-
+			message: "#^Method Archetype\\\\Codegen\\\\Generator\\\\Renderer\\\\PropertyAccessRenderer\\:\\:rewritePropertyExpressions\\(\\) has parameter \\$locals with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Codegen/Generator/Renderer/PropertyAccessRenderer.php
+
+		-
+			message: "#^Method Archetype\\\\Codegen\\\\Generator\\\\Renderer\\\\SqlNodeRenderer\\:\\:renderForeachNode\\(\\) has parameter \\$locals with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Codegen/Generator/Renderer/SqlNodeRenderer.php
+
+		-
+			message: "#^Method Archetype\\\\Codegen\\\\Generator\\\\Renderer\\\\SqlNodeRenderer\\:\\:renderSetNode\\(\\) has parameter \\$locals with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Codegen/Generator/Renderer/SqlNodeRenderer.php
+
+		-
+			message: "#^Method Archetype\\\\Codegen\\\\Generator\\\\Renderer\\\\SqlNodeRenderer\\:\\:renderSetNodeForFields\\(\\) has parameter \\$locals with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Codegen/Generator/Renderer/SqlNodeRenderer.php
+
+		-
+			message: "#^Method Archetype\\\\Codegen\\\\Generator\\\\Renderer\\\\SqlNodeRenderer\\:\\:renderSqlNodes\\(\\) has parameter \\$locals with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Codegen/Generator/Renderer/SqlNodeRenderer.php
+
+		-
+			message: "#^Method Archetype\\\\Codegen\\\\Generator\\\\Renderer\\\\SqlNodeRenderer\\:\\:renderTrimNode\\(\\) has parameter \\$locals with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Codegen/Generator/Renderer/SqlNodeRenderer.php
+
+		-
+			message: "#^Method Archetype\\\\Codegen\\\\Generator\\\\Renderer\\\\SqlNodeRenderer\\:\\:renderWhereNode\\(\\) has parameter \\$locals with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Codegen/Generator/Renderer/SqlNodeRenderer.php
+
+		-
+			message: "#^Method Archetype\\\\Codegen\\\\Generator\\\\Renderer\\\\WriteGraphRenderer\\:\\:renderStatementArgs\\(\\) has parameter \\$extraArgs with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Codegen/Generator/Renderer/WriteGraphRenderer.php
+
+		-
+			message: "#^Method Archetype\\\\Codegen\\\\Generator\\\\Renderer\\\\WriteGraphRenderer\\:\\:renderStatementCall\\(\\) has parameter \\$extraArgs with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Codegen/Generator/Renderer/WriteGraphRenderer.php
+
+		-
+			message: "#^Method Archetype\\\\Codegen\\\\Generator\\\\Renderer\\\\WriteGraphRenderer\\:\\:renderStatementCallWithTarget\\(\\) has parameter \\$extraArgs with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Codegen/Generator/Renderer/WriteGraphRenderer.php
+
+		-
+			message: "#^Method Archetype\\\\Codegen\\\\Ir\\\\RelationMapIr\\:\\:__construct\\(\\) has parameter \\$selectParamMap with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Codegen/Ir/RelationMapIr.php
+
+		-
+			message: "#^Method Archetype\\\\Codegen\\\\Ir\\\\ResultMapIr\\:\\:setDiscriminator\\(\\) has parameter \\$cases with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Codegen/Ir/ResultMapIr.php
+
+		-
+			message: "#^Else branch is unreachable because ternary operator condition is always true\\.$#"
+			count: 5
+			path: src/Codegen/Parser/MapperXmlParser.php
+
+		-
+			message: "#^Method Archetype\\\\Codegen\\\\Parser\\\\MapperXmlParser\\:\\:assertAllowedAttributes\\(\\) has parameter \\$allowed with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Codegen/Parser/MapperXmlParser.php
+
+		-
+			message: "#^Method Archetype\\\\Codegen\\\\Parser\\\\MapperXmlParser\\:\\:buildIncludeNodes\\(\\) has parameter \\$stack with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Codegen/Parser/MapperXmlParser.php
+
+		-
+			message: "#^Method Archetype\\\\Codegen\\\\Parser\\\\MapperXmlParser\\:\\:buildSqlNodes\\(\\) has parameter \\$stack with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Codegen/Parser/MapperXmlParser.php
+
+		-
+			message: "#^Method Archetype\\\\Codegen\\\\Parser\\\\MapperXmlParser\\:\\:extractSqlText\\(\\) has parameter \\$ignoreTags with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Codegen/Parser/MapperXmlParser.php
+
+		-
+			message: "#^Method Archetype\\\\Codegen\\\\Parser\\\\MapperXmlParser\\:\\:isAllowedForeachCollectionType\\(\\) has parameter \\$typeInfo with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Codegen/Parser/MapperXmlParser.php
+
+		-
+			message: "#^Method Archetype\\\\Codegen\\\\Parser\\\\MapperXmlParser\\:\\:isAllowedScalarParamType\\(\\) has parameter \\$typeInfo with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Codegen/Parser/MapperXmlParser.php
+
+		-
+			message: "#^Method Archetype\\\\Codegen\\\\Parser\\\\MapperXmlParser\\:\\:isObjectOrArrayParamType\\(\\) has parameter \\$typeInfo with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Codegen/Parser/MapperXmlParser.php
+
+		-
+			message: "#^Method Archetype\\\\Codegen\\\\Parser\\\\MapperXmlParser\\:\\:isObjectParamType\\(\\) has parameter \\$typeInfo with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Codegen/Parser/MapperXmlParser.php
+
+		-
+			message: "#^Method Archetype\\\\Codegen\\\\Parser\\\\MapperXmlParser\\:\\:isPolicyScopeProviderType\\(\\) has parameter \\$typeInfo with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Codegen/Parser/MapperXmlParser.php
+
+		-
+			message: "#^Method Archetype\\\\Codegen\\\\Parser\\\\MapperXmlParser\\:\\:parseChooseNode\\(\\) has parameter \\$stack with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Codegen/Parser/MapperXmlParser.php
+
+		-
+			message: "#^Method Archetype\\\\Codegen\\\\Parser\\\\MapperXmlParser\\:\\:parseForeachNode\\(\\) has parameter \\$stack with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Codegen/Parser/MapperXmlParser.php
+
+		-
+			message: "#^Method Archetype\\\\Codegen\\\\Parser\\\\MapperXmlParser\\:\\:parseIfNode\\(\\) has parameter \\$stack with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Codegen/Parser/MapperXmlParser.php
+
+		-
+			message: "#^Method Archetype\\\\Codegen\\\\Parser\\\\MapperXmlParser\\:\\:parseSetNode\\(\\) has parameter \\$stack with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Codegen/Parser/MapperXmlParser.php
+
+		-
+			message: "#^Method Archetype\\\\Codegen\\\\Parser\\\\MapperXmlParser\\:\\:parseTrimNode\\(\\) has parameter \\$stack with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Codegen/Parser/MapperXmlParser.php
+
+		-
+			message: "#^Method Archetype\\\\Codegen\\\\Parser\\\\MapperXmlParser\\:\\:parseWhereNode\\(\\) has parameter \\$stack with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Codegen/Parser/MapperXmlParser.php
+
+		-
+			message: "#^Method Archetype\\\\Codegen\\\\Parser\\\\MapperXmlParser\\:\\:renderInclude\\(\\) has parameter \\$stack with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Codegen/Parser/MapperXmlParser.php
+
+		-
+			message: "#^Method Archetype\\\\Codegen\\\\Parser\\\\MapperXmlParser\\:\\:renderSqlNode\\(\\) has parameter \\$ignoreTags with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Codegen/Parser/MapperXmlParser.php
+
+		-
+			message: "#^Method Archetype\\\\Codegen\\\\Parser\\\\MapperXmlParser\\:\\:renderSqlNode\\(\\) has parameter \\$stack with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Codegen/Parser/MapperXmlParser.php
+
+		-
+			message: "#^Method Archetype\\\\Codegen\\\\Parser\\\\MapperXmlParser\\:\\:rootParamName\\(\\) is unused\\.$#"
+			count: 1
+			path: src/Codegen/Parser/MapperXmlParser.php
+
+		-
+			message: "#^Method Archetype\\\\Codegen\\\\Runtime\\\\CollectionHelper\\:\\:build\\(\\) has parameter \\$items with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Codegen/Runtime/CollectionHelper.php
+
+		-
+			message: "#^Method Archetype\\\\Codegen\\\\Runtime\\\\CollectionHelper\\:\\:build\\(\\) return type has no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Codegen/Runtime/CollectionHelper.php
+
+		-
+			message: "#^Method Archetype\\\\Codegen\\\\Runtime\\\\CollectionHelper\\:\\:fill\\(\\) has parameter \\$items with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Codegen/Runtime/CollectionHelper.php
+
+		-
+			message: "#^Method Archetype\\\\Codegen\\\\Runtime\\\\CollectionHelper\\:\\:resolveWriter\\(\\) return type has no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Codegen/Runtime/CollectionHelper.php
+
+		-
+			message: "#^Method Archetype\\\\Codegen\\\\Runtime\\\\MapperHelper\\:\\:buildKey\\(\\) has parameter \\$row with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Codegen/Runtime/MapperHelper.php
+
+		-
+			message: "#^Method Archetype\\\\Codegen\\\\Runtime\\\\MapperHelper\\:\\:rowHasAnyValue\\(\\) has parameter \\$row with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Codegen/Runtime/MapperHelper.php
+
+		-
+			message: "#^Offset 'access' on array\\{type\\: string, access\\: string, properties\\: array\\<string, array\\{access\\: string\\|null, method\\: string\\|null, converter\\: string\\|null, cast\\: string\\|null\\}\\>\\} on left side of \\?\\? always exists and is not nullable\\.$#"
+			count: 1
+			path: src/Codegen/Runtime/PropertyAccessHelper.php
+
+		-
+			message: "#^Property Archetype\\\\Codegen\\\\Runtime\\\\PropertyAccessHelper\\:\\:\\$accessPlanCache type has no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Codegen/Runtime/PropertyAccessHelper.php
+
+		-
+			message: "#^Property Archetype\\\\Codegen\\\\Runtime\\\\PropertyAccessHelper\\:\\:\\$converterCache type has no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Codegen/Runtime/PropertyAccessHelper.php
+
+		-
+			message: "#^Property Archetype\\\\Codegen\\\\Runtime\\\\PropertyAccessHelper\\:\\:\\$reflectionReaders type has no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Codegen/Runtime/PropertyAccessHelper.php
+
+		-
+			message: "#^Property Archetype\\\\Codegen\\\\Runtime\\\\ResultMapHelper\\:\\:\\$converterCache type has no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Codegen/Runtime/ResultMapHelper.php
+
+		-
+			message: "#^Method Archetype\\\\Codegen\\\\Runtime\\\\SqlHelper\\:\\:identifierList\\(\\) has parameter \\$value with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Codegen/Runtime/SqlHelper.php
+
+		-
+			message: "#^Method Archetype\\\\Codegen\\\\Runtime\\\\SqlHelper\\:\\:isAssocArray\\(\\) has parameter \\$value with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Codegen/Runtime/SqlHelper.php
+
+		-
+			message: "#^Method Archetype\\\\Codegen\\\\Runtime\\\\SqlHelper\\:\\:orderBy\\(\\) has parameter \\$value with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Codegen/Runtime/SqlHelper.php
+
+		-
+			message: "#^Method Archetype\\\\Codegen\\\\Runtime\\\\SqlHelper\\:\\:selectList\\(\\) has parameter \\$value with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Codegen/Runtime/SqlHelper.php
+
+		-
+			message: "#^PHPDoc tag @param for parameter \\$value with type Archetype\\\\Codegen\\\\Runtime\\\\Stringable\\|array\\<int, Archetype\\\\Codegen\\\\Runtime\\\\Stringable\\|string\\>\\|string is not subtype of native type array\\|string\\|Stringable\\.$#"
+			count: 3
+			path: src/Codegen/Runtime/SqlHelper.php
+
+		-
+			message: "#^Parameter \\$value of method Archetype\\\\Codegen\\\\Runtime\\\\SqlHelper\\:\\:identifierList\\(\\) has invalid type Archetype\\\\Codegen\\\\Runtime\\\\Stringable\\.$#"
+			count: 2
+			path: src/Codegen/Runtime/SqlHelper.php
+
+		-
+			message: "#^Parameter \\$value of method Archetype\\\\Codegen\\\\Runtime\\\\SqlHelper\\:\\:orderBy\\(\\) has invalid type Archetype\\\\Codegen\\\\Runtime\\\\Stringable\\.$#"
+			count: 2
+			path: src/Codegen/Runtime/SqlHelper.php
+
+		-
+			message: "#^Parameter \\$value of method Archetype\\\\Codegen\\\\Runtime\\\\SqlHelper\\:\\:selectList\\(\\) has invalid type Archetype\\\\Codegen\\\\Runtime\\\\Stringable\\.$#"
+			count: 2
+			path: src/Codegen/Runtime/SqlHelper.php
+
+		-
+			message: "#^Method Archetype\\\\Diagnostics\\\\QueryLogger\\:\\:__invoke\\(\\) has parameter \\$bindValues with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Diagnostics/QueryLogger.php
+
+		-
+			message: "#^Method Archetype\\\\Diagnostics\\\\QueryLogger\\:\\:handleSlowQuery\\(\\) has parameter \\$bindValues with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Diagnostics/QueryLogger.php
+
+		-
+			message: "#^Method Archetype\\\\Diagnostics\\\\QueryLogger\\:\\:handleSlowQuery\\(\\) has parameter \\$event with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Diagnostics/QueryLogger.php
+
+		-
+			message: "#^Method Archetype\\\\Diagnostics\\\\QueryLogger\\:\\:resolveTraceContext\\(\\) return type has no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Diagnostics/QueryLogger.php
+
+		-
+			message: "#^Method Archetype\\\\Diagnostics\\\\QueryNPlusOneDetector\\:\\:bindKey\\(\\) has parameter \\$bindValues with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Diagnostics/QueryNPlusOneDetector.php
+
+		-
+			message: "#^Method Archetype\\\\Diagnostics\\\\QueryNPlusOneDetector\\:\\:isAssoc\\(\\) has parameter \\$values with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Diagnostics/QueryNPlusOneDetector.php
+
+		-
+			message: "#^Method Archetype\\\\Diagnostics\\\\QueryNPlusOneDetector\\:\\:record\\(\\) has parameter \\$bindValues with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Diagnostics/QueryNPlusOneDetector.php
+
+		-
+			message: "#^Method Archetype\\\\Diagnostics\\\\SchemaDiagnostics\\:\\:getDefaultSchema\\(\\) has parameter \\$cache with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Diagnostics/SchemaDiagnostics.php
+
+		-
+			message: "#^Method Archetype\\\\Diagnostics\\\\SchemaDiagnostics\\:\\:getTableColumns\\(\\) has parameter \\$cache with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Diagnostics/SchemaDiagnostics.php
+
+		-
+			message: "#^Method Archetype\\\\Diagnostics\\\\SchemaDiagnostics\\:\\:getTableColumns\\(\\) has parameter \\$errors with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Diagnostics/SchemaDiagnostics.php
+
+		-
+			message: "#^Method Archetype\\\\Mapper\\\\EntityManager\\:\\:removeOrphans\\(\\) has parameter \\$items with no value type specified in iterable type iterable\\.$#"
+			count: 1
+			path: src/Mapper/EntityManager.php
+
+		-
+			message: "#^Method Archetype\\\\Mapper\\\\EntitySchema\\:\\:extractPkFromRow\\(\\) has parameter \\$row with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Mapper/EntitySchema.php
+
+		-
+			message: "#^Method Archetype\\\\Mapper\\\\FastPathWriteGraphMapper\\:\\:supportsSingleStatementFastPath\\(\\) has parameter \\$fields with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Mapper/FastPathWriteGraphMapper.php
+
+		-
+			message: "#^Property Archetype\\\\Mapper\\\\IdentityMap\\:\\:\\$map type has no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Mapper/IdentityMap.php
+
+		-
+			message: "#^Property Archetype\\\\Mapper\\\\OperationState\\:\\:\\$statuses type has no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Mapper/OperationState.php
+
+		-
+			message: "#^Method Archetype\\\\Mapper\\\\SharedSnapshotMap\\:\\:get\\(\\) return type has no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Mapper/SharedSnapshotMap.php
+
+		-
+			message: "#^Method Archetype\\\\Mapper\\\\SharedSnapshotMap\\:\\:put\\(\\) has parameter \\$snapshot with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Mapper/SharedSnapshotMap.php
+
+		-
+			message: "#^Property Archetype\\\\Mapper\\\\SharedSnapshotMap\\:\\:\\$map type has no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Mapper/SharedSnapshotMap.php
+
+		-
+			message: "#^Method Archetype\\\\Mapper\\\\UnitOfWork\\:\\:diffSnapshotFields\\(\\) has parameter \\$current with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Mapper/UnitOfWork.php
+
+		-
+			message: "#^Method Archetype\\\\Mapper\\\\UnitOfWork\\:\\:diffSnapshotFields\\(\\) has parameter \\$previous with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Mapper/UnitOfWork.php
+
+		-
+			message: "#^Method Archetype\\\\Mapper\\\\UnitOfWork\\:\\:diffSnapshotFields\\(\\) return type has no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Mapper/UnitOfWork.php
+
+		-
+			message: "#^Method Archetype\\\\Mapper\\\\UnitOfWork\\:\\:entityKey\\(\\) never returns int so it can be removed from the return type\\.$#"
+			count: 1
+			path: src/Mapper/UnitOfWork.php
+
+		-
+			message: "#^Method Archetype\\\\Mapper\\\\UnitOfWork\\:\\:mapperSupportsFastPath\\(\\) has parameter \\$fields with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Mapper/UnitOfWork.php
+
+		-
+			message: "#^Method Archetype\\\\Mapper\\\\UnitOfWork\\:\\:normalizeDirtyFields\\(\\) has parameter \\$fields with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Mapper/UnitOfWork.php
+
+		-
+			message: "#^Method Archetype\\\\Mapper\\\\UnitOfWork\\:\\:removeOrphans\\(\\) has parameter \\$items with no value type specified in iterable type iterable\\.$#"
+			count: 1
+			path: src/Mapper/UnitOfWork.php
+
+		-
+			message: "#^Property Archetype\\\\Mapper\\\\UnitOfWork\\:\\:\\$dirtyFields type has no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Mapper/UnitOfWork.php
+
+		-
+			message: "#^Property Archetype\\\\Mapper\\\\UnitOfWork\\:\\:\\$dirtyFieldsExplicit type has no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Mapper/UnitOfWork.php
+
+		-
+			message: "#^Property Archetype\\\\Mapper\\\\UnitOfWork\\:\\:\\$dirtyObjects type has no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Mapper/UnitOfWork.php
+
+		-
+			message: "#^Property Archetype\\\\Mapper\\\\UnitOfWork\\:\\:\\$newObjects type has no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Mapper/UnitOfWork.php
+
+		-
+			message: "#^Property Archetype\\\\Mapper\\\\UnitOfWork\\:\\:\\$orphanRemovals type has no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Mapper/UnitOfWork.php
+
+		-
+			message: "#^Property Archetype\\\\Mapper\\\\UnitOfWork\\:\\:\\$orphanRemovalsByOwner type has no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Mapper/UnitOfWork.php
+
+		-
+			message: "#^Property Archetype\\\\Mapper\\\\UnitOfWork\\:\\:\\$removedObjects type has no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Mapper/UnitOfWork.php
+
+		-
+			message: "#^Property Archetype\\\\Mapper\\\\UnitOfWork\\:\\:\\$snapshots type has no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Mapper/UnitOfWork.php
+
+		-
+			message: "#^Method Archetype\\\\Mapper\\\\WriteGraphMapper\\:\\:removeOrphans\\(\\) has parameter \\$items with no value type specified in iterable type iterable\\.$#"
+			count: 1
+			path: src/Mapper/WriteGraphMapper.php
+
+		-
+			message: "#^Method Archetype\\\\Mapper\\\\WriteGraphMapper\\:\\:snapshotEntity\\(\\) return type has no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Mapper/WriteGraphMapper.php
+
+		-
+			message: "#^Method Archetype\\\\Mapper\\\\WriteGraphMapper\\:\\:updateFieldsAllowlist\\(\\) return type has no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Mapper/WriteGraphMapper.php
+
+		-
+			message: "#^Method Archetype\\\\Mapper\\\\WriteGraphMapper\\:\\:updateGraph\\(\\) has parameter \\$fields with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Mapper/WriteGraphMapper.php
+
+		-
+			message: "#^Method Archetype\\\\Schema\\\\SchemaDiffer\\:\\:diff\\(\\) has parameter \\$from with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Schema/SchemaDiffer.php
+
+		-
+			message: "#^Method Archetype\\\\Schema\\\\SchemaDiffer\\:\\:diff\\(\\) has parameter \\$to with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Schema/SchemaDiffer.php
+
+		-
+			message: "#^Method Archetype\\\\Schema\\\\SchemaDiffer\\:\\:diffForeignKeys\\(\\) has parameter \\$changes with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Schema/SchemaDiffer.php
+
+		-
+			message: "#^Method Archetype\\\\Schema\\\\SchemaDiffer\\:\\:diffForeignKeys\\(\\) has parameter \\$details with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Schema/SchemaDiffer.php
+
+		-
+			message: "#^Method Archetype\\\\Schema\\\\SchemaDiffer\\:\\:diffIndexes\\(\\) has parameter \\$changes with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Schema/SchemaDiffer.php
+
+		-
+			message: "#^Method Archetype\\\\Schema\\\\SchemaDiffer\\:\\:diffIndexes\\(\\) has parameter \\$details with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Schema/SchemaDiffer.php
+
+		-
+			message: "#^Method Archetype\\\\Schema\\\\SchemaDiffer\\:\\:diffPrimaryKey\\(\\) has parameter \\$changes with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Schema/SchemaDiffer.php
+
+		-
+			message: "#^Method Archetype\\\\Schema\\\\SchemaDiffer\\:\\:diffPrimaryKey\\(\\) has parameter \\$details with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Schema/SchemaDiffer.php
+
+		-
+			message: "#^Offset 'columns' on array\\{columns\\: array\\<string\\>, refTable\\: string, refColumns\\: array\\<string\\>, onUpdate\\: string\\|null, onDelete\\: string\\|null\\} on left side of \\?\\? always exists and is not nullable\\.$#"
+			count: 1
+			path: src/Schema/SchemaDiffer.php
+
+		-
+			message: "#^Offset 'columns' on array\\{columns\\: array\\<string\\>, unique\\: bool\\} on left side of \\?\\? always exists and is not nullable\\.$#"
+			count: 2
+			path: src/Schema/SchemaDiffer.php
+
+		-
+			message: "#^Offset 'nullable' on array\\{type\\: string, nullable\\: bool, default\\: mixed\\} on left side of \\?\\? always exists and is not nullable\\.$#"
+			count: 2
+			path: src/Schema/SchemaDiffer.php
+
+		-
+			message: "#^Offset 'refColumns' on array\\{columns\\: array\\<string\\>, refTable\\: string, refColumns\\: array\\<string\\>, onUpdate\\: string\\|null, onDelete\\: string\\|null\\} on left side of \\?\\? always exists and is not nullable\\.$#"
+			count: 1
+			path: src/Schema/SchemaDiffer.php
+
+		-
+			message: "#^Offset 'refTable' on array\\{columns\\: array\\<string\\>, refTable\\: string, refColumns\\: array\\<string\\>, onUpdate\\: string\\|null, onDelete\\: string\\|null\\} on left side of \\?\\? always exists and is not nullable\\.$#"
+			count: 1
+			path: src/Schema/SchemaDiffer.php
+
+		-
+			message: "#^Offset 'type' on array\\{type\\: string, nullable\\: bool, default\\: mixed\\} on left side of \\?\\? always exists and is not nullable\\.$#"
+			count: 2
+			path: src/Schema/SchemaDiffer.php
+
+		-
+			message: "#^Offset 'unique' on array\\{columns\\: array\\<string\\>, unique\\: bool\\} on left side of \\?\\? always exists and is not nullable\\.$#"
+			count: 2
+			path: src/Schema/SchemaDiffer.php
+
+		-
+			message: "#^Method Archetype\\\\Schema\\\\SchemaExporter\\:\\:exportMy\\(\\) return type has no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Schema/SchemaExporter.php
+
+		-
+			message: "#^Method Archetype\\\\Schema\\\\SchemaExporter\\:\\:exportPg\\(\\) return type has no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Schema/SchemaExporter.php
+
+		-
+			message: "#^Method Archetype\\\\Schema\\\\SchemaSqlGenerator\\:\\:addFkSql\\(\\) has parameter \\$fk with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Schema/SchemaSqlGenerator.php
+
+		-
+			message: "#^Method Archetype\\\\Schema\\\\SchemaSqlGenerator\\:\\:buildManualZones\\(\\) has parameter \\$from with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Schema/SchemaSqlGenerator.php
+
+		-
+			message: "#^Method Archetype\\\\Schema\\\\SchemaSqlGenerator\\:\\:buildManualZones\\(\\) has parameter \\$to with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Schema/SchemaSqlGenerator.php
+
+		-
+			message: "#^Method Archetype\\\\Schema\\\\SchemaSqlGenerator\\:\\:columnDefinition\\(\\) has parameter \\$col with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Schema/SchemaSqlGenerator.php
+
+		-
+			message: "#^Method Archetype\\\\Schema\\\\SchemaSqlGenerator\\:\\:createIndexSql\\(\\) has parameter \\$def with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Schema/SchemaSqlGenerator.php
+
+		-
+			message: "#^Method Archetype\\\\Schema\\\\SchemaSqlGenerator\\:\\:createTableSql\\(\\) has parameter \\$def with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Schema/SchemaSqlGenerator.php
+
+		-
+			message: "#^Method Archetype\\\\Schema\\\\SchemaSqlGenerator\\:\\:diffColumnsSql\\(\\) has parameter \\$fromTable with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Schema/SchemaSqlGenerator.php
+
+		-
+			message: "#^Method Archetype\\\\Schema\\\\SchemaSqlGenerator\\:\\:diffColumnsSql\\(\\) has parameter \\$statements with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Schema/SchemaSqlGenerator.php
+
+		-
+			message: "#^Method Archetype\\\\Schema\\\\SchemaSqlGenerator\\:\\:diffColumnsSql\\(\\) has parameter \\$toTable with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Schema/SchemaSqlGenerator.php
+
+		-
+			message: "#^Method Archetype\\\\Schema\\\\SchemaSqlGenerator\\:\\:diffForeignKeysSql\\(\\) has parameter \\$fromTable with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Schema/SchemaSqlGenerator.php
+
+		-
+			message: "#^Method Archetype\\\\Schema\\\\SchemaSqlGenerator\\:\\:diffForeignKeysSql\\(\\) has parameter \\$statements with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Schema/SchemaSqlGenerator.php
+
+		-
+			message: "#^Method Archetype\\\\Schema\\\\SchemaSqlGenerator\\:\\:diffForeignKeysSql\\(\\) has parameter \\$toTable with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Schema/SchemaSqlGenerator.php
+
+		-
+			message: "#^Method Archetype\\\\Schema\\\\SchemaSqlGenerator\\:\\:diffIndexesSql\\(\\) has parameter \\$fromTable with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Schema/SchemaSqlGenerator.php
+
+		-
+			message: "#^Method Archetype\\\\Schema\\\\SchemaSqlGenerator\\:\\:diffIndexesSql\\(\\) has parameter \\$statements with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Schema/SchemaSqlGenerator.php
+
+		-
+			message: "#^Method Archetype\\\\Schema\\\\SchemaSqlGenerator\\:\\:diffIndexesSql\\(\\) has parameter \\$toTable with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Schema/SchemaSqlGenerator.php
+
+		-
+			message: "#^Method Archetype\\\\Schema\\\\SchemaSqlGenerator\\:\\:diffPrimaryKeySql\\(\\) has parameter \\$fromTable with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Schema/SchemaSqlGenerator.php
+
+		-
+			message: "#^Method Archetype\\\\Schema\\\\SchemaSqlGenerator\\:\\:diffPrimaryKeySql\\(\\) has parameter \\$statements with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Schema/SchemaSqlGenerator.php
+
+		-
+			message: "#^Method Archetype\\\\Schema\\\\SchemaSqlGenerator\\:\\:diffPrimaryKeySql\\(\\) has parameter \\$toTable with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Schema/SchemaSqlGenerator.php
+
+		-
+			message: "#^Method Archetype\\\\Schema\\\\SchemaSqlGenerator\\:\\:diffPrimaryKeySql\\(\\) has parameter \\$warnings with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Schema/SchemaSqlGenerator.php
+
+		-
+			message: "#^Method Archetype\\\\Schema\\\\SchemaSqlGenerator\\:\\:generate\\(\\) has parameter \\$from with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Schema/SchemaSqlGenerator.php
+
+		-
+			message: "#^Method Archetype\\\\Schema\\\\SchemaSqlGenerator\\:\\:generate\\(\\) has parameter \\$to with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Schema/SchemaSqlGenerator.php
+
+		-
+			message: "#^Method Archetype\\\\Schema\\\\SchemaSqlGenerator\\:\\:generateStatements\\(\\) has parameter \\$from with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Schema/SchemaSqlGenerator.php
+
+		-
+			message: "#^Method Archetype\\\\Schema\\\\SchemaSqlGenerator\\:\\:generateStatements\\(\\) has parameter \\$to with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Schema/SchemaSqlGenerator.php
+
+		-
+			message: "#^Method Archetype\\\\Schema\\\\SchemaSqlGenerator\\:\\:joinColumns\\(\\) has parameter \\$columns with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Schema/SchemaSqlGenerator.php
+
+		-
+			message: "#^Offset 'details' on array\\{changes\\: array\\<string\\>, details\\: array\\<int, array\\<string, mixed\\>\\>\\} on left side of \\?\\? always exists and is not nullable\\.$#"
+			count: 1
+			path: src/Schema/SchemaSqlGenerator.php
+
+		-
+			message: "#^Else branch is unreachable because ternary operator condition is always true\\.$#"
+			count: 1
+			path: src/Tool/SchemaTool.php
+
+		-
+			message: "#^Method Archetype\\\\Tool\\\\SchemaTool\\:\\:connectDb\\(\\) should return Archetype\\\\Database\\\\PdoClient but returns Archetype\\\\Database\\\\Client\\.$#"
+			count: 2
+			path: src/Tool/SchemaTool.php
+
+		-
+			message: "#^Method Archetype\\\\Tool\\\\SchemaTool\\:\\:loadSnapshot\\(\\) return type has no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Tool/SchemaTool.php
+
+		-
+			message: "#^Offset 'breaking' on array\\{breaking\\: array\\<int, array\\<string, mixed\\>\\>, warnings\\: array\\<int, array\\<string, mixed\\>\\>\\} on left side of \\?\\? always exists and is not nullable\\.$#"
+			count: 2
+			path: src/Tool/SchemaTool.php
+
+		-
+			message: "#^Offset 'details' on array\\{changes\\: array\\<string\\>, details\\: array\\<int, array\\<string, mixed\\>\\>\\} on left side of \\?\\? always exists and is not nullable\\.$#"
+			count: 2
+			path: src/Tool/SchemaTool.php
+
+		-
+			message: "#^Offset 'idempotencyWarnings' on \\*NEVER\\* on left side of \\?\\? always exists and is not nullable\\.$#"
+			count: 3
+			path: src/Tool/SchemaTool.php
+
+		-
+			message: "#^Offset 'idempotent' on array\\{statements\\: array\\<string\\>, rollback\\: array\\<string\\>, warnings\\: array\\<string\\>, manual\\: array\\<int, array\\<string, mixed\\>\\>, rollbackPolicy\\: array\\{mode\\: string, reasons\\: array\\<string\\>\\}, risk\\: array\\{up\\: array\\{overall\\: string, summary\\: array\\{safe\\: int, recheck\\: int, manual\\: int\\}, steps\\: array\\<int, array\\{index\\: int, direction\\: string, level\\: string, reason\\: string, statement\\: string\\}\\>\\}, down\\: array\\{overall\\: string, summary\\: array\\{safe\\: int, recheck\\: int, manual\\: int\\}, steps\\: array\\<int, array\\{index\\: int, direction\\: string, level\\: string, reason\\: string, statement\\: string\\}\\>\\}\\}, idempotent\\: bool, idempotencyWarnings\\: array\\<string\\>\\} on left side of \\?\\? always exists and is not nullable\\.$#"
+			count: 6
+			path: src/Tool/SchemaTool.php
+
+		-
+			message: "#^Offset 'manual' on array\\{statements\\: array\\<string\\>, rollback\\: array\\<string\\>, warnings\\: array\\<string\\>, manual\\: array\\<int, array\\<string, mixed\\>\\>, rollbackPolicy\\: array\\{mode\\: string, reasons\\: array\\<string\\>\\}, risk\\: array\\{up\\: array\\{overall\\: string, summary\\: array\\{safe\\: int, recheck\\: int, manual\\: int\\}, steps\\: array\\<int, array\\{index\\: int, direction\\: string, level\\: string, reason\\: string, statement\\: string\\}\\>\\}, down\\: array\\{overall\\: string, summary\\: array\\{safe\\: int, recheck\\: int, manual\\: int\\}, steps\\: array\\<int, array\\{index\\: int, direction\\: string, level\\: string, reason\\: string, statement\\: string\\}\\>\\}\\}, idempotent\\: bool, idempotencyWarnings\\: array\\<string\\>\\} on left side of \\?\\? always exists and is not nullable\\.$#"
+			count: 3
+			path: src/Tool/SchemaTool.php
+
+		-
+			message: "#^Offset 'rollback' on array\\{statements\\: array\\<string\\>, rollback\\: array\\<string\\>, warnings\\: array\\<string\\>, manual\\: array\\<int, array\\<string, mixed\\>\\>, rollbackPolicy\\: array\\{mode\\: string, reasons\\: array\\<string\\>\\}, risk\\: array\\{up\\: array\\{overall\\: string, summary\\: array\\{safe\\: int, recheck\\: int, manual\\: int\\}, steps\\: array\\<int, array\\{index\\: int, direction\\: string, level\\: string, reason\\: string, statement\\: string\\}\\>\\}, down\\: array\\{overall\\: string, summary\\: array\\{safe\\: int, recheck\\: int, manual\\: int\\}, steps\\: array\\<int, array\\{index\\: int, direction\\: string, level\\: string, reason\\: string, statement\\: string\\}\\>\\}\\}, idempotent\\: bool, idempotencyWarnings\\: array\\<string\\>\\} on left side of \\?\\? always exists and is not nullable\\.$#"
+			count: 1
+			path: src/Tool/SchemaTool.php
+
+		-
+			message: "#^Offset 'rollbackPolicy' on array\\{statements\\: array\\<string\\>, rollback\\: array\\<string\\>, warnings\\: array\\<string\\>, manual\\: array\\<int, array\\<string, mixed\\>\\>, rollbackPolicy\\: array\\{mode\\: string, reasons\\: array\\<string\\>\\}, risk\\: array\\{up\\: array\\{overall\\: string, summary\\: array\\{safe\\: int, recheck\\: int, manual\\: int\\}, steps\\: array\\<int, array\\{index\\: int, direction\\: string, level\\: string, reason\\: string, statement\\: string\\}\\>\\}, down\\: array\\{overall\\: string, summary\\: array\\{safe\\: int, recheck\\: int, manual\\: int\\}, steps\\: array\\<int, array\\{index\\: int, direction\\: string, level\\: string, reason\\: string, statement\\: string\\}\\>\\}\\}, idempotent\\: bool, idempotencyWarnings\\: array\\<string\\>\\} on left side of \\?\\? always exists and is not nullable\\.$#"
+			count: 1
+			path: src/Tool/SchemaTool.php
+
+		-
+			message: "#^Offset 'statements' on array\\{statements\\: array\\<string\\>, rollback\\: array\\<string\\>, warnings\\: array\\<string\\>, manual\\: array\\<int, array\\<string, mixed\\>\\>, rollbackPolicy\\: array\\{mode\\: string, reasons\\: array\\<string\\>\\}, risk\\: array\\{up\\: array\\{overall\\: string, summary\\: array\\{safe\\: int, recheck\\: int, manual\\: int\\}, steps\\: array\\<int, array\\{index\\: int, direction\\: string, level\\: string, reason\\: string, statement\\: string\\}\\>\\}, down\\: array\\{overall\\: string, summary\\: array\\{safe\\: int, recheck\\: int, manual\\: int\\}, steps\\: array\\<int, array\\{index\\: int, direction\\: string, level\\: string, reason\\: string, statement\\: string\\}\\>\\}\\}, idempotent\\: bool, idempotencyWarnings\\: array\\<string\\>\\} on left side of \\?\\? always exists and is not nullable\\.$#"
+			count: 1
+			path: src/Tool/SchemaTool.php
+
+		-
+			message: "#^Strict comparison using \\=\\=\\= between non\\-empty\\-string and '' will always evaluate to false\\.$#"
+			count: 1
+			path: src/Tool/SchemaTool.php
+
+		-
+			message: "#^Method Archetype\\\\Tool\\\\SeedTool\\:\\:connectDb\\(\\) should return array\\{Archetype\\\\Database\\\\PdoClient, string\\} but returns array\\{Archetype\\\\Database\\\\Client, 'mysql'\\}\\.$#"
+			count: 1
+			path: src/Tool/SeedTool.php
+
+		-
+			message: "#^Method Archetype\\\\Tool\\\\SeedTool\\:\\:connectDb\\(\\) should return array\\{Archetype\\\\Database\\\\PdoClient, string\\} but returns array\\{Archetype\\\\Database\\\\Client, 'pg'\\}\\.$#"
+			count: 1
+			path: src/Tool/SeedTool.php
+
+		-
+			message: "#^Property Archetype\\\\Tool\\\\SeedTool\\:\\:\\$repoRoot is never read, only written\\.$#"
+			count: 1
+			path: src/Tool/SeedTool.php
+
+		-
+			message: "#^Method Archetype\\\\Util\\\\ArrayList\\:\\:keys\\(\\) return type has no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Util/ArrayList.php
+
+		-
+			message: "#^Method Archetype\\\\Util\\\\ArrayList\\:\\:merge\\(\\) has parameter \\$values with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Util/ArrayList.php
+
+		-
+			message: "#^Property Archetype\\\\Util\\\\ArrayList\\:\\:\\$elements type has no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Util/ArrayList.php
+
+		-
+			message: "#^Interface Archetype\\\\Util\\\\Collection extends generic interface IteratorAggregate but does not specify its types\\: TKey, TValue$#"
+			count: 1
+			path: src/Util/Collection.php
+
+		-
+			message: "#^Method Archetype\\\\Util\\\\Collection\\:\\:keys\\(\\) return type has no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Util/Collection.php
+
+		-
+			message: "#^Method Archetype\\\\Util\\\\Collection\\:\\:merge\\(\\) has parameter \\$values with no value type specified in iterable type array\\.$#"
+			count: 1
+			path: src/Util/Collection.php

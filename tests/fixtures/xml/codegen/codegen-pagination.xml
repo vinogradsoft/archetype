@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\Codegen\Pagination\ExamplePagination" interface="Archetype\Codegen\Pagination\ExamplePagination\Repository">
+  <resultMap id="UserMap" type="Archetype\Codegen\Pagination\ExamplePagination\User">
+    <id property="id" column="id"/>
+    <result property="email" column="email"/>
+  </resultMap>
+
+  <pagination id="UserPage"/>
+
+  <select id="findUsers" resultMap="UserMap" pagination="UserPage">
+    SELECT id, email
+    FROM users
+  </select>
+</mapper>

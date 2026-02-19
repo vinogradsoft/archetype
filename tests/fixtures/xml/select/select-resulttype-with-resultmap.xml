@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\Codegen\User\ExampleUser" interface="Archetype\Codegen\User\ExampleUser\UserScalarRepository">
+  <resultMap id="UserMap" type="Archetype\Codegen\User\ExampleUser\User">
+    <id property="id" column="id"/>
+  </resultMap>
+
+  <select id="countUsers" resultType="int" resultMap="UserMap">
+    SELECT COUNT(*)
+    FROM users
+  </select>
+</mapper>

@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\Codegen\Composite\ExampleComposite" interface="Archetype\Codegen\Composite\ExampleComposite\Repository">
+  <resultMap id="OrderLineMap" type="Archetype\Codegen\Composite\ExampleComposite\OrderLine" update="updateOrderLine">
+    <id property="orderId" column="order_id"/>
+    <id property="lineId" column="line_id"/>
+    <result property="qty" column="qty"/>
+  </resultMap>
+
+  <select id="getOrderLine" resultMap="OrderLineMap">
+    SELECT order_id, line_id, qty
+    FROM order_lines
+    WHERE order_id = #{orderId} AND line_id = #{lineId}
+  </select>
+
+  <update id="updateOrderLine">
+    UPDATE order_lines
+    SET qty = #{line.qty}
+    WHERE order_id = #{line.orderId} AND line_id = #{line.lineId}
+  </update>
+</mapper>

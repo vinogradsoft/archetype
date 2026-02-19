@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="App\Post" interface="App\Post\Repository">
+  <resultMap id="PostMap" type="App\Post\Post">
+    <id property="id" column="id"/>
+    <result property="authorId" column="author_id"/>
+    <result property="text" column="text"/>
+  </resultMap>
+
+  <select id="getPost" resultMap="PostMap">
+    SELECT id, author_id, text
+    FROM posts
+    WHERE id = #{id}
+  </select>
+
+  <insert id="insertPost">
+    INSERT INTO posts (author_id, text)
+    VALUES (#{authorId}, #{text})
+  </insert>
+
+  <update id="updatePostText">
+    UPDATE posts
+    SET text = #{text}
+    WHERE id = #{id}
+  </update>
+
+  <delete id="deletePost">
+    DELETE FROM posts
+    WHERE id = #{id}
+  </delete>
+</mapper>

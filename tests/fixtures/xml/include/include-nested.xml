@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\Codegen\User\ExampleUser" interface="Archetype\Codegen\User\ExampleUser\UserRepository">
+  <sql id="UserColumns">id, username, uuid</sql>
+
+  <sql id="SelectUser">
+    SELECT <include refid="UserColumns"/>
+  </sql>
+
+  <resultMap id="UserMap" type="Archetype\Codegen\User\ExampleUser\User">
+    <id property="id" column="id"/>
+    <result property="username" column="username"/>
+    <result property="uuid" column="uuid"/>
+  </resultMap>
+
+  <select id="getUser" resultMap="UserMap">
+    <include refid="SelectUser"/>
+    FROM users
+    WHERE id = #{id}
+  </select>
+</mapper>

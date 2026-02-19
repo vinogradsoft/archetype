@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\Codegen\Post\ExampleNested" interface="Archetype\Codegen\Post\ExampleNested\PostRepository">
+  <resultMap id="UserMap" type="Archetype\Codegen\Post\ExampleNested\User">
+    <id property="id" column="id"/>
+    <result property="username" column="username"/>
+  </resultMap>
+
+  <resultMap id="CommentMap" type="Archetype\Codegen\Post\ExampleNested\Comment">
+    <id property="id" column="id"/>
+    <result property="body" column="body"/>
+    <association property="author" resultMap="UserMap" columnPrefix="user_"/>
+  </resultMap>
+
+  <resultMap id="PostMap" type="Archetype\Codegen\Post\ExampleNested\Post">
+    <id property="id" column="post_id"/>
+    <result property="title" column="post_title"/>
+    <collection property="comments" resultMap="CommentMap" columnPrefix="comment_"/>
+  </resultMap>
+
+  <select id="findPostsByUser" resultMap="PostMap">
+    SELECT
+      p.id AS post_id,
+      p.title AS post_title,
+      c.id AS comment_id,
+      c.body AS comment_body,
+      cu.id AS comment_user_id,
+      cu.username AS comment_user_username
+    FROM posts p
+    LEFT JOIN comments c ON c.post_id = p.id
+    LEFT JOIN users cu ON cu.id = c.user_id
+    WHERE p.user_id = #{userId}
+    ORDER BY p.id
+  </select>
+</mapper>

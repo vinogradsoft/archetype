@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\Codegen\Types\ExampleTypes" interface="Archetype\Codegen\Types\ExampleTypes\Repository">
+  <resultMap id="UserMap" type="Archetype\Codegen\Types\ExampleTypes\User">
+    <id property="id" column="id" cast="strict:int"/>
+    <result property="status" column="status" cast="enum:Archetype\Codegen\Types\ExampleTypes\UserStatus"/>
+    <result property="score" column="score" cast="strict:int"/>
+  </resultMap>
+
+  <select id="getUser" resultMap="UserMap">
+    SELECT id, status, score FROM users WHERE id = #{id}
+  </select>
+</mapper>

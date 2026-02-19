@@ -1,0 +1,27 @@
+#!/usr/bin/env php
+<?php
+declare(strict_types=1);
+
+use Archetype\Cli\ArchetypeApplication;
+use Symfony\Component\Console\Input\ArgvInput;
+
+$root = dirname(__DIR__);
+$autoloadPath = $root . DIRECTORY_SEPARATOR . 'vendor' . DIRECTORY_SEPARATOR . 'autoload.php';
+if (is_file($autoloadPath)) {
+    require $autoloadPath;
+} else {
+    spl_autoload_register(static function (string $class) use ($root): void {
+        $prefix = 'Archetype\\';
+        if (str_starts_with($class, $prefix)) {
+            $rel = substr($class, strlen($prefix));
+            $path = $root . DIRECTORY_SEPARATOR . 'src' . DIRECTORY_SEPARATOR
+                . str_replace('\\', DIRECTORY_SEPARATOR, $rel) . '.php';
+            if (is_file($path)) {
+                require $path;
+            }
+        }
+    });
+}
+
+$app = new ArchetypeApplication();
+exit($app->run(new ArgvInput($argv)));

@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\E2E\User" classPrefix="User" interface="Archetype\E2E\User\Repository">
+  <resultMap id="UserMap" type="Archetype\E2E\User\User" idStrategy="assigned"
+             insert="insertUser" update="updateUser" delete="deleteUser">
+    <id property="id" column="id" cast="int"/>
+    <result property="email" column="email"/>
+    <result property="name" column="name"/>
+  </resultMap>
+
+  <select id="getUser" resultMap="UserMap">
+    SELECT id, email, name FROM archetype_e2e_users WHERE id = #{id}
+  </select>
+
+  <insert id="insertUser">
+    INSERT INTO archetype_e2e_users (id, email, name)
+    VALUES (#{user.id}, #{user.email}, #{user.name})
+  </insert>
+
+  <update id="updateUser">
+    UPDATE archetype_e2e_users
+    <set>
+      <if test="fields.email">email = #{user.email},</if>
+      <if test="fields.name">name = #{user.name},</if>
+    </set>
+    WHERE id = #{user.id}
+  </update>
+
+  <delete id="deleteUser">
+    DELETE FROM archetype_e2e_users WHERE id = #{id}
+  </delete>
+</mapper>

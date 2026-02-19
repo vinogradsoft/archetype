@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\Codegen\User\ExampleUserKey" interface="Archetype\Codegen\User\ExampleUserKey\UserKeyRepository">
+  <insert id="insertUser" keyProperty="id" returning="id">
+    INSERT INTO users (username, uuid)
+    VALUES (#{username}, #{uuid})
+  </insert>
+</mapper>

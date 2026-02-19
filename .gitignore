@@ -1,0 +1,42 @@
+# phpstorm project files
+.idea
+/.idea
+# netbeans project files
+nbproject
+perevod.md
+Dynamic_SQL.md
+cli
+# zend studio for eclipse project files
+.buildpath
+.project
+.settings
+
+# windows thumbnail cache
+Thumbs.db
+
+# composer vendor dir
+/vendor
+composer.lock
+# composer itself is not needed
+composer.phar
+
+# Mac DS_Store Files
+.DS_Store
+
+# phpunit itself is not needed
+phpunit.phar
+
+tests/_output/*
+tests/_support/_generated
+
+#vagrant folder
+/.vagrant
+/public_html
+/benchmarks/public_html
+/generated/
+/var/generated/
+/var/cache/
+__data/
+__dev/
+/.env
+/var/

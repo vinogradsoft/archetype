@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\E2E\CriteriaPagination" classPrefix="CriteriaPagination" interface="Archetype\E2E\CriteriaPagination\Repository">
+  <resultMap id="UserMap" type="Archetype\E2E\CriteriaPagination\User">
+    <id property="id" column="id" cast="int"/>
+    <result property="email" column="email"/>
+    <result property="status" column="status"/>
+  </resultMap>
+
+  <criteria id="UserCriteria" resultMap="UserMap">
+    <field name="id" column="id" ops="eq,in"/>
+    <field name="email" column="email" ops="eq,like"/>
+    <sort name="id" column="id"/>
+    <sort name="email" column="email"/>
+  </criteria>
+
+  <pagination id="UserPage"/>
+
+  <select id="findByCriteria" resultMap="UserMap" criteria="UserCriteria">
+    SELECT id, email, status
+    FROM archetype_e2e_criteria_users
+  </select>
+
+  <select id="findByPage" resultMap="UserMap" pagination="UserPage">
+    SELECT id, email, status
+    FROM archetype_e2e_criteria_users
+    ORDER BY id
+  </select>
+</mapper>

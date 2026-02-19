@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\Codegen\Post\ExampleNested" interface="Archetype\Codegen\Post\ExampleNested\PostSelectBatchCompositeRepository">
+  <resultMap id="UserMap" type="Archetype\Codegen\Post\ExampleNested\User">
+    <id property="id" column="user_id"/>
+    <result property="tenantId" column="tenant_id"/>
+    <result property="username" column="username"/>
+  </resultMap>
+
+  <resultMap id="CommentMap" type="Archetype\Codegen\Post\ExampleNested\Comment">
+    <id property="id" column="id"/>
+    <result property="body" column="body"/>
+    <association property="author"
+                 select="findUserByIdAndTenant"
+                 selectBatchId="findUsersByIdAndTenant"
+                 batch="true"
+                 batchParam="keys"
+                 column="{id=user_id, tenantId=tenant_id}"/>
+  </resultMap>
+
+  <resultMap id="PostMap" type="Archetype\Codegen\Post\ExampleNested\Post">
+    <id property="id" column="post_id"/>
+    <result property="title" column="post_title"/>
+    <collection property="comments" resultMap="CommentMap" columnPrefix="comment_"/>
+  </resultMap>
+
+  <select id="findPostsByUser" resultMap="PostMap">
+    SELECT
+      p.id AS post_id,
+      p.title AS post_title,
+      c.id AS comment_id,
+      c.body AS comment_body,
+      c.user_id AS comment_user_id,
+      c.tenant_id AS comment_tenant_id
+    FROM posts p
+    LEFT JOIN comments c ON c.post_id = p.id
+    WHERE p.user_id = #{userId}
+    ORDER BY p.id
+  </select>
+
+  <select id="findUserByIdAndTenant" resultMap="UserMap">
+    SELECT u.id AS user_id, u.tenant_id AS tenant_id, u.username
+    FROM users u
+    WHERE u.id = #{id} AND u.tenant_id = #{tenantId}
+  </select>
+
+  <select id="findUsersByIdAndTenant" resultMap="UserMap">
+    SELECT u.id AS user_id, u.tenant_id AS tenant_id, u.username
+    FROM users u
+    WHERE (u.id, u.tenant_id) IN
+    <foreach collection="keys" item="key" open="(" close=")" separator=",">
+      (#{key.id}, #{key.tenantId})
+    </foreach>
+  </select>
+</mapper>

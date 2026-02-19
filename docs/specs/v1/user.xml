@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\V1\Row" interface="Archetype\V1\Row\UserRowRepository">
+  <resultMap id="UserRowMap" type="Archetype\V1\Row\UserRow">
+    <id property="id" column="id"/>
+    <result property="username" column="username"/>
+    <result property="passwordHash" column="password_hash"/>
+    <result property="uuid" column="uuid"/>
+    <result property="profileName" column="name"/>
+    <result property="profileAge" column="age"/>
+    <result property="profileId" column="profile_id"/>
+    <result property="profileUserId" column="user_id"/>
+  </resultMap>
+
+  <resultMap id="EmailRowMap" type="Archetype\V1\Row\EmailRow">
+    <id property="id" column="id"/>
+    <result property="email" column="email"/>
+  </resultMap>
+
+  <select id="getUserRow" resultMap="UserRowMap" client="default">
+    SELECT u.id, u.username, u.password_hash, u.uuid,
+           p.name, p.age, p.id AS profile_id, p.user_id
+    FROM public.users AS u
+    LEFT OUTER JOIN public.profiles AS p ON p.user_id = u.id
+    WHERE u.id = #{id}
+  </select>
+
+  <select id="getUserEmail" resultMap="EmailRowMap" client="emails">
+    SELECT email, id
+    FROM emails
+    WHERE user_id = #{id}
+  </select>
+</mapper>

@@ -1,0 +1,134 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - master
+      - main
+  pull_request:
+
+jobs:
+  quality:
+    name: Quality (unit/integration/static/security)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      ARCHETYPE_MAPPER_FOREACH_EMPTY_BIND_ONLY: '1'
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          coverage: none
+          cache: composer
+          tools: composer:v2
+          extensions: pdo, pdo_pgsql, pdo_mysql, opcache
+
+      - name: Validate composer config
+        run: composer validate --strict --no-check-lock
+
+      - name: Install dependencies
+        run: composer install --no-interaction --prefer-dist --no-progress
+
+      - name: Run schema hook security tests
+        run: composer tests-security-hook-contract --no-interaction
+
+      - name: Run security contract tests
+        run: composer tests-security-contract --no-interaction
+
+      - name: Run unit tests
+        run: php ./vendor/bin/phpunit --colors=always tests/Unit
+
+      - name: Run integration tests
+        run: php ./vendor/bin/phpunit --colors=always tests/Integration
+
+      - name: Diagnostics (strict XML smoke)
+        run: php bin/archetype diagnostics --in tests/fixtures/xml/e2e --strict --json
+
+      - name: Static analysis (phpstan)
+        run: composer analyse --no-interaction
+
+      - name: Check Composer dependencies
+        run: composer audit --no-interaction --format=plain
+
+  e2e:
+    name: E2E (${{ matrix.db }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      ARCHETYPE_MAPPER_FOREACH_EMPTY_BIND_ONLY: '1'
+    strategy:
+      fail-fast: false
+      matrix:
+        db: [pg, mysql]
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: archetype_test
+          POSTGRES_USER: archetype
+          POSTGRES_PASSWORD: archetype
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U archetype -d archetype_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+      mysql:
+        image: mariadb:11
+        env:
+          MYSQL_DATABASE: archetype_test
+          MYSQL_USER: archetype
+          MYSQL_PASSWORD: archetype
+          MYSQL_ROOT_PASSWORD: root
+        ports:
+          - 3306/tcp
+        options: >-
+          --health-cmd "mariadb-admin ping -h 127.0.0.1 -uroot -proot --silent"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          coverage: none
+          cache: composer
+          tools: composer:v2
+          extensions: pdo, pdo_pgsql, pdo_mysql, opcache
+
+      - name: Install dependencies
+        run: composer install --no-interaction --prefer-dist --no-progress
+
+      - name: Configure E2E env (Postgres)
+        if: matrix.db == 'pg'
+        run: |
+          echo "ARCHETYPE_TEST_PG_HOST=127.0.0.1" >> "$GITHUB_ENV"
+          echo "ARCHETYPE_TEST_PG_PORT=${{ job.services.postgres.ports['5432'] }}" >> "$GITHUB_ENV"
+          echo "ARCHETYPE_TEST_PG_DB=archetype_test" >> "$GITHUB_ENV"
+          echo "ARCHETYPE_TEST_PG_USER=archetype" >> "$GITHUB_ENV"
+          echo "ARCHETYPE_TEST_PG_PASS=archetype" >> "$GITHUB_ENV"
+
+      - name: Configure E2E env (MySQL)
+        if: matrix.db == 'mysql'
+        run: |
+          echo "ARCHETYPE_TEST_MYSQL_HOST=127.0.0.1" >> "$GITHUB_ENV"
+          echo "ARCHETYPE_TEST_MYSQL_PORT=${{ job.services.mysql.ports['3306'] }}" >> "$GITHUB_ENV"
+          echo "ARCHETYPE_TEST_MYSQL_DB=archetype_test" >> "$GITHUB_ENV"
+          echo "ARCHETYPE_TEST_MYSQL_USER=archetype" >> "$GITHUB_ENV"
+          echo "ARCHETYPE_TEST_MYSQL_PASS=archetype" >> "$GITHUB_ENV"
+          echo "ARCHETYPE_TEST_MYSQL_CHARSET=utf8mb4" >> "$GITHUB_ENV"
+
+      - name: Run E2E matrix
+        run: php bin/archetype ci-e2e --allow-single-db --tests-path tests/E2E

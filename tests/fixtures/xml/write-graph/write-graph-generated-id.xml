@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\Codegen\User\ExampleGeneratedId" interface="Archetype\Codegen\User\ExampleGeneratedId\Repository">
+  <resultMap id="UserMap" type="Archetype\Codegen\User\ExampleGeneratedId\User" idStrategy="generated"
+             persistMissingId="insert"
+             insert="insertUser" update="updateUser" delete="deleteUser">
+    <id property="id" column="id"/>
+    <result property="email" column="email"/>
+  </resultMap>
+
+  <insert id="insertUser">
+    INSERT INTO users (email) VALUES (#{user.email})
+  </insert>
+
+  <update id="updateUser">
+    UPDATE users SET email = #{user.email} WHERE id = #{id}
+  </update>
+
+  <delete id="deleteUser">
+    DELETE FROM users WHERE id = #{id}
+  </delete>
+</mapper>

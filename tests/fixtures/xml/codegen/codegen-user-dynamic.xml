@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\Codegen\User\ExampleUser" interface="Archetype\Codegen\User\ExampleUser\UserDynamicRepository">
+  <resultMap id="UserMap" type="Archetype\Codegen\User\ExampleUser\User">
+    <id property="id" column="id"/>
+    <result property="username" column="username"/>
+    <result property="uuid" column="uuid"/>
+  </resultMap>
+
+  <select id="findUsers" resultMap="UserMap">
+    SELECT id, username, uuid
+    FROM users
+    <where>
+      <if test="username != null and username != ''">
+        AND username = #{username}
+      </if>
+      <if test="uuid != null">
+        AND uuid = #{uuid}
+      </if>
+    </where>
+  </select>
+
+  <select id="findByStatus" resultMap="UserMap">
+    SELECT id, username, uuid
+    FROM users
+    <where>
+      <choose>
+        <when test="status == 'active'">
+          AND status = 'active'
+        </when>
+        <when test="status == 'disabled'">
+          AND status = 'disabled'
+        </when>
+        <otherwise>
+          AND status IS NOT NULL
+        </otherwise>
+      </choose>
+    </where>
+  </select>
+
+  <update id="updateUser">
+    UPDATE users
+    <set>
+      <if test="username != null">
+        username = #{username},
+      </if>
+      <if test="uuid != null">
+        uuid = #{uuid}
+      </if>
+    </set>
+    WHERE id = #{id}
+  </update>
+</mapper>

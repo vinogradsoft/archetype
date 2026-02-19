@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="App\User" interface="App\User\Repository">
+  <resultMap id="UserMap" type="App\User\User">
+    <id property="id" column="id"/>
+    <result property="username" column="username"/>
+    <result property="uuid" column="uuid"/>
+  </resultMap>
+
+  <select id="getUser" resultMap="UserMap">
+    SELECT id, username, uuid
+    FROM users
+    WHERE id = #{id}
+  </select>
+
+  <insert id="insertUser">
+    INSERT INTO users (username, uuid)
+    VALUES (#{username}, #{uuid})
+  </insert>
+
+  <update id="renameUser">
+    UPDATE users
+    SET username = #{username}
+    WHERE id = #{id}
+  </update>
+
+  <delete id="deleteUser">
+    DELETE FROM users
+    WHERE id = #{id}
+  </delete>
+</mapper>

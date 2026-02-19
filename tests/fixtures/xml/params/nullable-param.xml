@@ -1,0 +1,13 @@
+<mapper namespace="Archetype\Codegen\User\ExampleUser\Nullable" interface="Archetype\Codegen\User\ExampleUser\Nullable\NullableRepository">
+  <resultMap id="UserMap" type="Archetype\Codegen\User\ExampleUser\User">
+    <id property="id" column="id"/>
+    <result property="username" column="username"/>
+    <result property="uuid" column="uuid"/>
+  </resultMap>
+
+  <select id="getUser" resultMap="UserMap">
+    SELECT id, username, uuid
+    FROM users
+    WHERE id = #{id}
+  </select>
+</mapper>

@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\Codegen\User\ExampleUser" interface="Archetype\Codegen\User\ExampleUser\UserDynamicRepository">
+  <resultMap id="UserMap" type="Archetype\Codegen\User\ExampleUser\User">
+    <id property="id" column="id"/>
+    <result property="username" column="username"/>
+    <result property="uuid" column="uuid"/>
+  </resultMap>
+
+  <select id="findUsers" resultMap="UserMap">
+    SELECT id, username, uuid
+    FROM users
+    <choose>
+      <otherwise>
+        AND username = 'demo'
+      </otherwise>
+    </choose>
+  </select>
+</mapper>

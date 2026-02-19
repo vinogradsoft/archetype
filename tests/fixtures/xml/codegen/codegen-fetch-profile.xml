@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\Codegen\Fetch\ExampleFetchProfile" interface="Archetype\Codegen\Fetch\ExampleFetchProfile\Repository">
+  <resultMap id="ProfileMap" type="Archetype\Codegen\Fetch\ExampleFetchProfile\Profile">
+    <id property="id" column="id"/>
+    <result property="nickname" column="nickname"/>
+  </resultMap>
+
+  <resultMap id="UserMap" type="Archetype\Codegen\Fetch\ExampleFetchProfile\User">
+    <id property="id" column="id"/>
+    <result property="email" column="email"/>
+    <association property="profile" select="getProfileByUserId" column="id" fetchProfile="detail"/>
+  </resultMap>
+
+  <select id="getUser" resultMap="UserMap">
+    SELECT id, email
+    FROM users
+    WHERE id = #{id}
+  </select>
+
+  <select id="getProfileByUserId" resultMap="ProfileMap">
+    SELECT id, nickname
+    FROM profiles
+    WHERE user_id = #{id}
+  </select>
+</mapper>

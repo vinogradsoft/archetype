@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper
+  namespace="Archetype\Codegen\Policy\ExamplePolicyScope"
+  interface="Archetype\Codegen\Policy\ExamplePolicyScope\Repository"
+  globalFilter="status = 'published'"
+>
+  <resultMap id="PostMap" type="Archetype\Codegen\Policy\ExamplePolicyScope\Post">
+    <id property="id" column="id"/>
+    <result property="authorId" column="author_id"/>
+    <result property="title" column="title"/>
+  </resultMap>
+
+  <pagination id="PostKeyset" mode="keyset">
+    <field name="id" column="id" dir="desc"/>
+  </pagination>
+
+  <select id="findVisiblePosts" resultMap="PostMap" pagination="PostKeyset" policyScopeParam="scope">
+    SELECT id, author_id, title
+    FROM posts
+  </select>
+</mapper>
+

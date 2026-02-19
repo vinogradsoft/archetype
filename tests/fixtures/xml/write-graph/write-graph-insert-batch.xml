@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\Codegen\Relations\ExampleInsertBatch" interface="Archetype\Codegen\Relations\ExampleInsertBatch\Repository">
+  <resultMap id="ProjectMap" type="Archetype\Codegen\Relations\ExampleInsertBatch\Project" insert="insertProject">
+    <id property="id" column="id"/>
+    <result property="userId" column="user_id"/>
+    <result property="name" column="name"/>
+  </resultMap>
+
+  <resultMap id="UserMap" type="Archetype\Codegen\Relations\ExampleInsertBatch\User" insert="insertUser">
+    <id property="id" column="id"/>
+    <result property="email" column="email"/>
+    <collection
+      property="projects"
+      resultMap="ProjectMap"
+      columnPrefix="project_"
+      ownership="owned"
+      batchChunk="1000"
+      insertBatch="insertProjectsBatch"
+      insertBatchParam="items"
+      insertOrder="before"/>
+  </resultMap>
+
+  <insert id="insertUser">
+    INSERT INTO users (id, email) VALUES (#{id}, #{email})
+  </insert>
+
+  <insert id="insertProject">
+    INSERT INTO projects (id, user_id, name) VALUES (#{id}, #{userId}, #{name})
+  </insert>
+
+  <insert id="insertProjectsBatch">
+    INSERT INTO projects (id, user_id, name) VALUES
+    <foreach collection="items" item="item" separator=",">
+      (#{item.id}, #{item.userId}, #{item.name})
+    </foreach>
+  </insert>
+</mapper>

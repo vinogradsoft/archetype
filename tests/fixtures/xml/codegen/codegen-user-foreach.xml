@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\Codegen\User\ExampleUser" interface="Archetype\Codegen\User\ExampleUser\UserForeachRepository">
+  <resultMap id="UserMap" type="Archetype\Codegen\User\ExampleUser\User">
+    <id property="id" column="id"/>
+    <result property="username" column="username"/>
+    <result property="uuid" column="uuid"/>
+  </resultMap>
+
+  <select id="findByIds" resultMap="UserMap">
+    SELECT id, username, uuid
+    FROM users
+    <trim prefix="WHERE" prefixOverrides="AND|OR">
+      <if test="status != null">
+        AND status = #{status}
+      </if>
+      <if test="ids != null">
+        AND id IN
+        <foreach collection="ids" item="id" open="(" close=")" separator="," empty="null">
+          #{id}
+        </foreach>
+      </if>
+    </trim>
+  </select>
+</mapper>

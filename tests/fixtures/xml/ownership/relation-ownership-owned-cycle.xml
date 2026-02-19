@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\Codegen\Relations\ExampleOwnedCycle" interface="Archetype\Codegen\Relations\ExampleOwnedCycle\Repository">
+  <resultMap id="UserMap" type="Archetype\Codegen\Relations\ExampleOwnedCycle\User">
+    <id property="id" column="id"/>
+    <association
+      property="group"
+      select="getGroup"
+      column="id"
+      ownership="owned"/>
+  </resultMap>
+
+  <resultMap id="GroupMap" type="Archetype\Codegen\Relations\ExampleOwnedCycle\Group">
+    <id property="id" column="id"/>
+    <association
+      property="owner"
+      select="getOwner"
+      column="id"
+      ownership="owned"/>
+  </resultMap>
+
+  <select id="getGroup" resultMap="GroupMap">
+    SELECT id FROM groups WHERE user_id = #{id}
+  </select>
+
+  <select id="getOwner" resultMap="UserMap">
+    SELECT id FROM users WHERE group_id = #{id}
+  </select>
+</mapper>

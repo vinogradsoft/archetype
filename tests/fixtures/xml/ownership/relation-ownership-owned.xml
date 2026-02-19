@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\Codegen\Relations\ExampleOwnership" interface="Archetype\Codegen\Relations\ExampleOwnership\Repository">
+  <writeMap id="UserDetach" type="Archetype\Codegen\Relations\ExampleOwnership\User">
+    <field property="id" column="user_id"/>
+  </writeMap>
+
+  <resultMap id="ProfileMap" type="Archetype\Codegen\Relations\ExampleOwnership\Profile">
+    <id property="id" column="id"/>
+    <result property="bio" column="bio"/>
+  </resultMap>
+
+  <resultMap id="ProjectMap" type="Archetype\Codegen\Relations\ExampleOwnership\Project">
+    <id property="id" column="id"/>
+    <result property="title" column="title"/>
+  </resultMap>
+
+  <resultMap id="UserMap" type="Archetype\Codegen\Relations\ExampleOwnership\User">
+    <id property="id" column="id"/>
+    <result property="name" column="name"/>
+    <association
+      property="profile"
+      resultMap="ProfileMap"
+      columnPrefix="profile_"
+      ownership="owned"
+      insertOrder="before"/>
+    <collection
+      property="projects"
+      resultMap="ProjectMap"
+      columnPrefix="project_"
+      ownership="owned"
+      deleteMode="detach"
+      detach="detachUserProjects"
+      orphanRemoval="true"/>
+  </resultMap>
+
+  <select id="getUser" resultMap="UserMap">
+    SELECT
+      u.id AS id,
+      u.name AS name,
+      p.id AS profile_id,
+      p.bio AS profile_bio,
+      pr.id AS project_id,
+      pr.title AS project_title
+    FROM users u
+    LEFT JOIN profiles p ON p.user_id = u.id
+    LEFT JOIN projects pr ON pr.user_id = u.id
+    WHERE u.id = #{id}
+  </select>
+
+  <delete id="detachUserProjects" writeMap="UserDetach" writeParam="user">
+    DELETE FROM user_projects WHERE user_id = #{user_id}
+  </delete>
+</mapper>

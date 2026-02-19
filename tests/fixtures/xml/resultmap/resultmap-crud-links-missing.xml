@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\Codegen\User\ExampleCrud" interface="Archetype\Codegen\User\ExampleCrud\Repository">
+  <resultMap id="UserMap" type="Archetype\Codegen\User\ExampleCrud\User" insert="insertMissing">
+    <id property="id" column="id"/>
+    <result property="name" column="name"/>
+  </resultMap>
+
+  <insert id="insertUser">
+    INSERT INTO users (id, name) VALUES (#{user.id}, #{user.name})
+  </insert>
+</mapper>

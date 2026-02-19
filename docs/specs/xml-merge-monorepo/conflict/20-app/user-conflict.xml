@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\Codegen\User\ExampleUser" interface="Archetype\Codegen\User\ExampleUser\UserRepository">
+  <update id="getUser">
+    UPDATE users
+    SET username = #{username}
+    WHERE id = #{id}
+  </update>
+</mapper>
+

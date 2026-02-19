@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="App\User" interface="App\User\UserRepository">
+  <resultMap id="ProfileMap" type="App\User\Profile">
+    <id property="id" column="id"/>
+    <result property="bio" column="bio"/>
+  </resultMap>
+
+  <resultMap id="ProjectMap" type="App\User\Project">
+    <id property="id" column="id"/>
+    <result property="title" column="title"/>
+  </resultMap>
+
+  <resultMap id="UserMap" type="App\User\User" delete="deleteUser">
+    <id property="id" column="id"/>
+    <result property="name" column="name"/>
+    <association
+      property="profile"
+      resultMap="ProfileMap"
+      columnPrefix="profile_"
+      ownership="owned"
+      insertOrder="before"/>
+    <collection
+      property="projects"
+      resultMap="ProjectMap"
+      columnPrefix="project_"
+      ownership="owned"
+      deleteMode="detach"
+      detach="detachUserProjects"
+      orphanRemoval="true"/>
+  </resultMap>
+
+  <delete id="detachUserProjects">
+    DELETE FROM user_projects WHERE user_id = #{user.id}
+  </delete>
+
+  <delete id="deleteUser">
+    DELETE FROM users WHERE id = #{id}
+  </delete>
+</mapper>

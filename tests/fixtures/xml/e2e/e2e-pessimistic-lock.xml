@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\E2E\PessimisticLock" classPrefix="PessimisticLock" interface="Archetype\E2E\PessimisticLock\Repository">
+  <select id="getUser" resultType="array" lock="update">
+    SELECT id, name
+    FROM archetype_e2e_lock_users
+    WHERE id = #{id}
+  </select>
+</mapper>

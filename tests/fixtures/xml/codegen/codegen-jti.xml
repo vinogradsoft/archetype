@@ -1,0 +1,96 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\Codegen\Jti\ExampleJti" interface="Archetype\Codegen\Jti\ExampleJti\Repository">
+  <resultMap id="AnimalMap" type="Archetype\Codegen\Jti\ExampleJti\Animal">
+    <id property="id" column="id"/>
+    <result property="type" column="type"/>
+    <result property="name" column="name"/>
+    <discriminator column="type" default="error">
+      <case value="dog" resultMap="DogMap"/>
+      <case value="cat" resultMap="CatMap"/>
+    </discriminator>
+  </resultMap>
+
+  <resultMap id="DogMap" type="Archetype\Codegen\Jti\ExampleJti\Dog"
+             insert="insertAnimal,insertDog"
+             update="updateAnimal,updateDog"
+             delete="deleteDog,deleteAnimal">
+    <id property="id" column="id"/>
+    <result property="type" column="type"/>
+    <result property="name" column="name"/>
+    <result property="barks" column="barks"/>
+  </resultMap>
+
+  <resultMap id="CatMap" type="Archetype\Codegen\Jti\ExampleJti\Cat"
+             insert="insertAnimal,insertCat"
+             update="updateAnimal,updateCat"
+             delete="deleteCat,deleteAnimal">
+    <id property="id" column="id"/>
+    <result property="type" column="type"/>
+    <result property="name" column="name"/>
+    <result property="lives" column="lives"/>
+  </resultMap>
+
+  <select id="getAnimals" resultMap="AnimalMap">
+    SELECT a.id, a.type, a.name, d.barks, c.lives
+    FROM animals a
+    LEFT JOIN dogs d ON d.id = a.id
+    LEFT JOIN cats c ON c.id = a.id
+  </select>
+
+  <select id="getAnimal" resultMap="AnimalMap">
+    SELECT a.id, a.type, a.name, d.barks, c.lives
+    FROM animals a
+    LEFT JOIN dogs d ON d.id = a.id
+    LEFT JOIN cats c ON c.id = a.id
+    WHERE a.id = #{id}
+  </select>
+
+  <insert id="insertAnimal">
+    INSERT INTO animals (id, type, name)
+    VALUES (#{id}, #{type}, #{name})
+  </insert>
+
+  <insert id="insertDog">
+    INSERT INTO dogs (id, barks)
+    VALUES (#{id}, #{barks})
+  </insert>
+
+  <insert id="insertCat">
+    INSERT INTO cats (id, lives)
+    VALUES (#{id}, #{lives})
+  </insert>
+
+  <update id="updateAnimal">
+    UPDATE animals
+    SET type = #{type},
+        name = #{name}
+    WHERE id = #{id}
+  </update>
+
+  <update id="updateDog">
+    UPDATE dogs
+    SET barks = #{barks}
+    WHERE id = #{id}
+  </update>
+
+  <update id="updateCat">
+    UPDATE cats
+    SET lives = #{lives}
+    WHERE id = #{id}
+  </update>
+
+  <delete id="deleteAnimal">
+    DELETE FROM animals
+    WHERE id = #{id}
+  </delete>
+
+  <delete id="deleteDog">
+    DELETE FROM dogs
+    WHERE id = #{id}
+  </delete>
+
+  <delete id="deleteCat">
+    DELETE FROM cats
+    WHERE id = #{id}
+  </delete>
+</mapper>

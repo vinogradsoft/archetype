@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\Codegen\Relations\ExampleInsertOrder" interface="Archetype\Codegen\Relations\ExampleInsertOrder\Repository">
+  <resultMap id="ChildMap" type="Archetype\Codegen\Relations\ExampleInsertOrder\Child" insert="insertChild" update="updateChild" delete="deleteChild">
+    <id property="id" column="id"/>
+  </resultMap>
+
+  <resultMap id="AfterChildMap" type="Archetype\Codegen\Relations\ExampleInsertOrder\AfterChild" insert="insertAfterChild" update="updateAfterChild" delete="deleteAfterChild">
+    <id property="id" column="id"/>
+  </resultMap>
+
+  <resultMap id="ParentMap" type="Archetype\Codegen\Relations\ExampleInsertOrder\ParentEntity" insert="insertParent" update="updateParent" delete="deleteParent">
+    <id property="id" column="id"/>
+    <association
+      property="child"
+      resultMap="ChildMap"
+      columnPrefix="child_"
+      ownership="owned"
+      insertOrder="before"/>
+    <association
+      property="childAfter"
+      resultMap="AfterChildMap"
+      columnPrefix="after_"
+      ownership="owned"/>
+  </resultMap>
+
+  <insert id="insertChild">
+    INSERT INTO children (id) VALUES (#{id})
+  </insert>
+
+  <update id="updateChild">
+    UPDATE children SET id = #{id} WHERE id = #{id}
+  </update>
+
+  <delete id="deleteChild">
+    DELETE FROM children WHERE id = #{id}
+  </delete>
+
+  <insert id="insertAfterChild">
+    INSERT INTO after_children (id) VALUES (#{id})
+  </insert>
+
+  <update id="updateAfterChild">
+    UPDATE after_children SET id = #{id} WHERE id = #{id}
+  </update>
+
+  <delete id="deleteAfterChild">
+    DELETE FROM after_children WHERE id = #{id}
+  </delete>
+
+  <insert id="insertParent">
+    INSERT INTO parents (id) VALUES (#{id})
+  </insert>
+
+  <update id="updateParent">
+    UPDATE parents SET id = #{id} WHERE id = #{id}
+  </update>
+
+  <delete id="deleteParent">
+    DELETE FROM parents WHERE id = #{id}
+  </delete>
+</mapper>

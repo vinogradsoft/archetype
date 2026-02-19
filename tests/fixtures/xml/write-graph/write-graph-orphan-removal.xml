@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\Codegen\Relations\ExampleOrphanRemoval" interface="Archetype\Codegen\Relations\ExampleOrphanRemoval\Repository">
+  <resultMap id="ProjectMap" type="Archetype\Codegen\Relations\ExampleOrphanRemoval\Project" delete="deleteProject">
+    <id property="id" column="id"/>
+  </resultMap>
+
+  <resultMap id="UserMap" type="Archetype\Codegen\Relations\ExampleOrphanRemoval\User" delete="deleteUser">
+    <id property="id" column="id"/>
+    <collection property="projects" resultMap="ProjectMap" columnPrefix="project_" ownership="owned" orphanRemoval="true"/>
+  </resultMap>
+
+  <delete id="deleteProject">
+    DELETE FROM projects WHERE id = #{id}
+  </delete>
+
+  <delete id="deleteUser">
+    DELETE FROM users WHERE id = #{id}
+  </delete>
+</mapper>

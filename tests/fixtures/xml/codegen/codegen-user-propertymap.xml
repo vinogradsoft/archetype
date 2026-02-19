@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\Codegen\User\ExamplePropertyMap" interface="Archetype\Codegen\User\ExamplePropertyMap\Repository">
+  <propertyMap id="UserProps" type="Archetype\Codegen\User\ExamplePropertyMap\User" access="reflection">
+    <property name="uuid" cast="class:Archetype\Codegen\User\ExamplePropertyMap\Uuid::from"/>
+  </propertyMap>
+
+  <select id="selectByUser" resultType="array">
+    SELECT id, username, uuid
+    FROM users
+    WHERE id = #{id}
+      AND uuid = #{uuid}
+  </select>
+</mapper>

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\Codegen\Pagination\ExampleKeyset" interface="Archetype\Codegen\Pagination\ExampleKeyset\Repository">
+  <resultMap id="UserMap" type="Archetype\Codegen\Pagination\ExampleKeyset\User">
+    <id property="id" column="id"/>
+    <result property="email" column="email"/>
+  </resultMap>
+
+  <pagination id="UserKeyset" mode="keyset">
+    <field name="createdAt" column="created_at" dir="desc"/>
+    <field name="id" column="id" dir="desc"/>
+  </pagination>
+
+  <select id="findUsers" resultMap="UserMap" pagination="UserKeyset">
+    SELECT id, email, created_at
+    FROM users
+  </select>
+</mapper>

@@ -1,0 +1,52 @@
+<mapper namespace="Archetype\Codegen\User\ExampleUser"
+        interface="Archetype\Codegen\User\ExampleUser\UserProfileRepository">
+  <resultMap id="UserMap" type="Archetype\Codegen\User\ExampleUser\User">
+    <id column="id" property="id"/>
+    <result column="username" property="username"/>
+    <result column="uuid" property="uuid"/>
+  </resultMap>
+
+  <insert id="insertUser" profile="pg">
+    INSERT INTO users_pg (username, uuid)
+    VALUES (#{username}, #{uuid})
+  </insert>
+
+  <insert id="insertUser">
+    INSERT INTO users (username, uuid)
+    VALUES (#{username}, #{uuid})
+  </insert>
+
+  <select id="getUser" profile="pg" resultMap="UserMap">
+    SELECT id, username, uuid
+    FROM users_pg
+    WHERE id = #{id}
+  </select>
+
+  <select id="getUser" resultMap="UserMap">
+    SELECT id, username, uuid
+    FROM users
+    WHERE id = #{id}
+  </select>
+
+  <update id="renameUser" profile="pg">
+    UPDATE users_pg
+    SET username = #{username}
+    WHERE id = #{id}
+  </update>
+
+  <update id="renameUser">
+    UPDATE users
+    SET username = #{username}
+    WHERE id = #{id}
+  </update>
+
+  <delete id="deleteUser" profile="pg">
+    DELETE FROM users_pg
+    WHERE id = #{id}
+  </delete>
+
+  <delete id="deleteUser">
+    DELETE FROM users
+    WHERE id = #{id}
+  </delete>
+</mapper>

@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="App\User" interface="App\User\UserRepository">
+  <writeMap id="UserDetach" type="App\User\User">
+    <field property="id" column="user_id"/>
+  </writeMap>
+
+  <resultMap id="ProjectMap" type="App\User\Project">
+    <id property="id" column="id"/>
+  </resultMap>
+
+  <resultMap id="UserMap" type="App\User\User" delete="deleteUser">
+    <id property="id" column="id"/>
+    <collection
+      property="projects"
+      resultMap="ProjectMap"
+      columnPrefix="project_"
+      ownership="owned"
+      deleteMode="detach"
+      detach="detachUserProjects"/>
+  </resultMap>
+
+  <delete id="detachUserProjects" writeMap="UserDetach" writeParam="user">
+    DELETE FROM user_projects WHERE user_id = #{user_id}
+  </delete>
+
+  <delete id="deleteUser">
+    DELETE FROM users WHERE id = #{id}
+  </delete>
+</mapper>

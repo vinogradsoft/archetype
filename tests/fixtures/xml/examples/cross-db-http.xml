@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\Examples\CrossDbHttp" interface="Archetype\Examples\CrossDbHttp\Repository">
+  <resultMap id="UserMap" type="Archetype\Examples\CrossDbHttp\User">
+    <id property="id" column="id"/>
+    <result property="email" column="email"/>
+    <association property="profile" column="id" select="getProfileByUserId"/>
+    <collection property="invoices" column="id" select="findInvoicesByUserId"/>
+  </resultMap>
+
+  <resultMap id="InvoiceMap" type="Archetype\Examples\CrossDbHttp\Invoice">
+    <id property="id" column="id"/>
+    <result property="userId" column="user_id"/>
+    <result property="total" column="total"/>
+  </resultMap>
+
+  <resultMap id="ProfileMap" type="Archetype\Examples\CrossDbHttp\Profile">
+    <id property="userId" column="user_id"/>
+    <result property="nickname" column="nickname"/>
+  </resultMap>
+
+  <select id="getUser" resultMap="UserMap" client="pg">
+    SELECT id, email FROM users WHERE id = #{id}
+  </select>
+
+  <select id="findInvoicesByUserId" resultMap="InvoiceMap" client="mysql">
+    SELECT id, user_id, total FROM invoices WHERE user_id = #{id}
+  </select>
+
+  <select id="getProfileByUserId" resultMap="ProfileMap" client="http">
+    SELECT user_id, nickname FROM profiles WHERE user_id = #{id}
+  </select>
+</mapper>

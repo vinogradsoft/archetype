@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\Codegen\User\ExampleTextSub" interface="Archetype\Codegen\User\ExampleTextSub\Repository">
+  <select id="selectUsers" resultType="array" textSubstitution="identifier">
+    SELECT id, username
+    FROM users
+    ORDER BY ${orderBy}
+  </select>
+</mapper>

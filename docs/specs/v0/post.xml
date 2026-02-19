@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\V0\Post" name="Post" interface="Archetype\V0\Post\Repository">
+  <resultMap id="PostMap" type="Archetype\V0\Post\Post">
+    <id property="id" column="id"/>
+    <result property="userId" column="user_id"/>
+    <result property="title" column="title"/>
+    <result property="body" column="body"/>
+    <result property="createdAt" column="created_at"/>
+  </resultMap>
+
+  <select id="getPost" resultMap="PostMap">
+    SELECT id, user_id, title, body, created_at
+    FROM v0_posts
+    WHERE id = #{id}
+  </select>
+
+  <select id="getPostsByUser" resultMap="PostMap">
+    SELECT id, user_id, title, body, created_at
+    FROM v0_posts
+    WHERE user_id = #{userId}
+    ORDER BY id
+  </select>
+
+  <select id="getPostsByIds" resultMap="PostMap">
+    SELECT id, user_id, title, body, created_at
+    FROM v0_posts
+    WHERE id IN
+    <foreach collection="ids" item="id" open="(" close=")" separator="," empty="error">
+      #{id}
+    </foreach>
+    ORDER BY id
+  </select>
+
+  <insert id="insertPost">
+    INSERT INTO v0_posts (user_id, title, body)
+    VALUES (#{userId}, #{title}, #{body})
+  </insert>
+
+  <delete id="deletePost">
+    DELETE FROM v0_posts
+    WHERE id = #{id}
+  </delete>
+</mapper>

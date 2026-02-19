@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="App\User" interface="App\User\UserRepository">
+  <resultMap id="UserMap" type="App\User\User" idStrategy="generated" insert="insertUser">
+    <id property="id" column="id"/>
+    <result property="email" column="email"/>
+  </resultMap>
+
+  <insert id="insertUser">
+    INSERT INTO users (email) VALUES (#{user.email})
+  </insert>
+</mapper>

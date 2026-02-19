@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="App\User" interface="App\User\UserRepository">
+  <resultMap id="UserMap" type="App\User\User">
+    <id property="id" column="id"/>
+    <result property="email" column="email"/>
+  </resultMap>
+
+  <select id="getUser" resultMap="UserMap">
+    SELECT id, email
+    FROM users
+    WHERE id = #{id}
+  </select>
+</mapper>

@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\V0\User" name="User" interface="Archetype\V0\User\Repository">
+  <resultMap id="UserMap" type="Archetype\V0\User\User">
+    <id property="id" column="id"/>
+    <result property="username" column="username"/>
+    <result property="email" column="email"/>
+    <result property="createdAt" column="created_at"/>
+    <collection property="posts" select="findPostsByUser" column="id"/>
+  </resultMap>
+
+  <resultMap id="PostMap" type="Archetype\V0\Post\Post">
+    <id property="id" column="id"/>
+    <result property="userId" column="user_id"/>
+    <result property="title" column="title"/>
+    <result property="body" column="body"/>
+    <result property="createdAt" column="created_at"/>
+  </resultMap>
+
+  <select id="getUser" resultMap="UserMap">
+    SELECT id, username, email, created_at
+    FROM v0_users
+    WHERE id = #{id}
+  </select>
+
+  <select id="findUsers" resultMap="UserMap">
+    SELECT id, username, email, created_at
+    FROM v0_users
+    <where>
+      <if test="email != null">
+        AND email = #{email}
+      </if>
+      <if test="username != null">
+        AND username = #{username}
+      </if>
+    </where>
+    ORDER BY id
+  </select>
+
+  <select id="findPostsByUser" resultMap="PostMap">
+    SELECT id, user_id, title, body, created_at
+    FROM v0_posts
+    WHERE user_id = #{userId}
+    ORDER BY id
+  </select>
+
+  <insert id="insertUser">
+    INSERT INTO v0_users (username, email)
+    VALUES (#{username}, #{email})
+  </insert>
+
+  <update id="updateUserEmail">
+    UPDATE v0_users
+    SET email = #{email}
+    WHERE id = #{id}
+  </update>
+
+  <delete id="deleteUser">
+    DELETE FROM v0_users
+    WHERE id = #{id}
+  </delete>
+</mapper>

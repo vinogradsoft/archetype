@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper
+  namespace="Archetype\E2E\PolicyScopeKeyset"
+  classPrefix="PolicyScopeKeyset"
+  interface="Archetype\E2E\PolicyScopeKeyset\Repository"
+  globalFilter="status = 'published'"
+>
+  <resultMap id="PostMap" type="Archetype\E2E\PolicyScopeKeyset\Post">
+    <id property="id" column="id" cast="int"/>
+    <result property="authorId" column="author_id" cast="int"/>
+    <result property="title" column="title"/>
+  </resultMap>
+
+  <pagination id="PostKeyset" mode="keyset">
+    <field name="id" column="id" dir="desc"/>
+  </pagination>
+
+  <select id="findVisiblePosts" resultMap="PostMap" pagination="PostKeyset" policyScopeParam="scope">
+    SELECT id, author_id, title
+    FROM archetype_e2e_policy_posts
+  </select>
+</mapper>

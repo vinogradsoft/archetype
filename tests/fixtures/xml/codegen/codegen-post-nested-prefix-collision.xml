@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\Codegen\Post\ExampleNested" interface="Archetype\Codegen\Post\ExampleNested\PostRepository">
+  <resultMap id="UserMap" type="Archetype\Codegen\Post\ExampleNested\User">
+    <id property="id" column="id"/>
+    <result property="username" column="username"/>
+  </resultMap>
+
+  <resultMap id="PostMap" type="Archetype\Codegen\Post\ExampleNested\Post">
+    <id property="id" column="post_id"/>
+    <result property="title" column="post_title"/>
+    <association property="author" resultMap="UserMap" columnPrefix="user_"/>
+    <association property="editor" resultMap="UserMap" columnPrefix="user_"/>
+  </resultMap>
+
+  <select id="findPostsByUser" resultMap="PostMap">
+    SELECT
+      p.id AS post_id,
+      p.title AS post_title,
+      u.id AS user_id,
+      u.username AS user_username
+    FROM posts p
+    JOIN users u ON u.id = p.user_id
+    WHERE p.user_id = #{userId}
+  </select>
+</mapper>

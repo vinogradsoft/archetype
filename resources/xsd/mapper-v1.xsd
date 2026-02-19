@@ -1,0 +1,407 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" elementFormDefault="unqualified">
+  <xs:simpleType name="identifierType">
+    <xs:restriction base="xs:string">
+      <xs:pattern value="[A-Za-z_][A-Za-z0-9_]*"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <xs:simpleType name="boolTextType">
+    <xs:restriction base="xs:string">
+      <xs:enumeration value="true"/>
+      <xs:enumeration value="false"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <xs:complexType name="LooseNodeType" mixed="true">
+    <xs:choice minOccurs="0" maxOccurs="unbounded">
+      <xs:element ref="sql"/>
+      <xs:element ref="include"/>
+      <xs:element ref="bind"/>
+      <xs:element ref="if"/>
+      <xs:element ref="choose"/>
+      <xs:element ref="when"/>
+      <xs:element ref="otherwise"/>
+      <xs:element ref="where"/>
+      <xs:element ref="set"/>
+      <xs:element ref="trim"/>
+      <xs:element ref="foreach"/>
+      <xs:element ref="selectKey"/>
+      <xs:any minOccurs="0" maxOccurs="unbounded" processContents="lax"/>
+    </xs:choice>
+    <xs:anyAttribute processContents="lax"/>
+  </xs:complexType>
+
+  <xs:element name="mapper">
+    <xs:complexType>
+      <xs:choice minOccurs="0" maxOccurs="unbounded">
+        <xs:element ref="sql"/>
+        <xs:element ref="resultMap"/>
+        <xs:element ref="embeddableMap"/>
+        <xs:element ref="writeMap"/>
+        <xs:element ref="criteria"/>
+        <xs:element ref="pagination"/>
+        <xs:element ref="select"/>
+        <xs:element ref="insert"/>
+        <xs:element ref="update"/>
+        <xs:element ref="delete"/>
+        <xs:any minOccurs="0" maxOccurs="unbounded" processContents="lax"/>
+      </xs:choice>
+      <xs:attribute name="namespace" type="xs:string" use="required"/>
+      <xs:attribute name="interface" type="xs:string"/>
+      <xs:attribute name="name" type="identifierType"/>
+      <xs:attribute name="classPrefix" type="identifierType"/>
+      <xs:attribute name="globalFilter" type="xs:string"/>
+      <xs:attribute name="tenantColumn" type="xs:string"/>
+      <xs:attribute name="tenantParam" type="identifierType"/>
+      <xs:attribute name="softDeleteColumn" type="xs:string"/>
+      <xs:attribute name="auditActorParam" type="identifierType"/>
+      <xs:attribute name="auditCreatedAtColumn" type="xs:string"/>
+      <xs:attribute name="auditUpdatedAtColumn" type="xs:string"/>
+      <xs:attribute name="auditCreatedByColumn" type="xs:string"/>
+      <xs:attribute name="auditUpdatedByColumn" type="xs:string"/>
+      <xs:attribute name="secretConverter" type="xs:string"/>
+      <xs:anyAttribute processContents="lax"/>
+    </xs:complexType>
+  </xs:element>
+
+  <xs:element name="resultMap">
+    <xs:complexType>
+      <xs:choice minOccurs="0" maxOccurs="unbounded">
+        <xs:element ref="constructor"/>
+        <xs:element ref="id"/>
+        <xs:element ref="result"/>
+        <xs:element ref="association"/>
+        <xs:element ref="collection"/>
+        <xs:element ref="embeddable"/>
+        <xs:element ref="discriminator"/>
+        <xs:any minOccurs="0" maxOccurs="unbounded" processContents="lax"/>
+      </xs:choice>
+      <xs:attribute name="id" type="identifierType" use="required"/>
+      <xs:attribute name="type" type="xs:string" use="required"/>
+      <xs:attribute name="idStrategy" type="xs:string"/>
+      <xs:attribute name="insert" type="xs:string"/>
+      <xs:attribute name="update" type="xs:string"/>
+      <xs:attribute name="delete" type="xs:string"/>
+      <xs:anyAttribute processContents="lax"/>
+    </xs:complexType>
+  </xs:element>
+
+  <xs:element name="embeddableMap">
+    <xs:complexType>
+      <xs:choice minOccurs="0" maxOccurs="unbounded">
+        <xs:element ref="constructor"/>
+        <xs:element ref="result"/>
+        <xs:any minOccurs="0" maxOccurs="unbounded" processContents="lax"/>
+      </xs:choice>
+      <xs:attribute name="id" type="identifierType" use="required"/>
+      <xs:attribute name="type" type="xs:string" use="required"/>
+      <xs:attribute name="constructor" type="xs:string"/>
+      <xs:attribute name="nullIfAll" type="boolTextType"/>
+      <xs:attribute name="nullIfAny" type="boolTextType"/>
+      <xs:anyAttribute processContents="lax"/>
+    </xs:complexType>
+  </xs:element>
+
+  <xs:element name="writeMap">
+    <xs:complexType>
+      <xs:choice minOccurs="0" maxOccurs="unbounded">
+        <xs:element ref="field"/>
+        <xs:element ref="embeddable"/>
+        <xs:any minOccurs="0" maxOccurs="unbounded" processContents="lax"/>
+      </xs:choice>
+      <xs:attribute name="id" type="identifierType" use="required"/>
+      <xs:attribute name="type" type="xs:string" use="required"/>
+      <xs:anyAttribute processContents="lax"/>
+    </xs:complexType>
+  </xs:element>
+
+  <xs:element name="criteria">
+    <xs:complexType>
+      <xs:choice minOccurs="0" maxOccurs="unbounded">
+        <xs:element ref="field"/>
+        <xs:element ref="sort"/>
+        <xs:any minOccurs="0" maxOccurs="unbounded" processContents="lax"/>
+      </xs:choice>
+      <xs:attribute name="id" type="identifierType" use="required"/>
+      <xs:attribute name="resultMap" type="identifierType"/>
+      <xs:anyAttribute processContents="lax"/>
+    </xs:complexType>
+  </xs:element>
+
+  <xs:element name="pagination">
+    <xs:complexType>
+      <xs:choice minOccurs="0" maxOccurs="unbounded">
+        <xs:element ref="field"/>
+        <xs:any minOccurs="0" maxOccurs="unbounded" processContents="lax"/>
+      </xs:choice>
+      <xs:attribute name="id" type="identifierType" use="required"/>
+      <xs:attribute name="mode" type="xs:string"/>
+      <xs:anyAttribute processContents="lax"/>
+    </xs:complexType>
+  </xs:element>
+
+  <xs:element name="select">
+    <xs:complexType mixed="true">
+      <xs:complexContent>
+        <xs:extension base="LooseNodeType">
+          <xs:attribute name="id" type="identifierType" use="required"/>
+          <xs:attribute name="resultMap" type="identifierType"/>
+          <xs:attribute name="resultType" type="xs:string"/>
+          <xs:attribute name="criteria" type="identifierType"/>
+          <xs:attribute name="pagination" type="identifierType"/>
+          <xs:attribute name="policyScopeParam" type="identifierType"/>
+          <xs:attribute name="lock" type="xs:string"/>
+          <xs:attribute name="stream" type="boolTextType"/>
+          <xs:attribute name="cacheTtl" type="xs:string"/>
+        </xs:extension>
+      </xs:complexContent>
+    </xs:complexType>
+  </xs:element>
+
+  <xs:element name="insert">
+    <xs:complexType mixed="true">
+      <xs:complexContent>
+        <xs:extension base="LooseNodeType">
+          <xs:attribute name="id" type="identifierType" use="required"/>
+          <xs:attribute name="writeMap" type="identifierType"/>
+          <xs:attribute name="bulk" type="boolTextType"/>
+          <xs:attribute name="upsert" type="boolTextType"/>
+          <xs:attribute name="returning" type="xs:string"/>
+          <xs:anyAttribute processContents="lax"/>
+        </xs:extension>
+      </xs:complexContent>
+    </xs:complexType>
+  </xs:element>
+
+  <xs:element name="update">
+    <xs:complexType mixed="true">
+      <xs:complexContent>
+        <xs:extension base="LooseNodeType">
+          <xs:attribute name="id" type="identifierType" use="required"/>
+          <xs:attribute name="writeMap" type="identifierType"/>
+          <xs:attribute name="bulk" type="boolTextType"/>
+          <xs:anyAttribute processContents="lax"/>
+        </xs:extension>
+      </xs:complexContent>
+    </xs:complexType>
+  </xs:element>
+
+  <xs:element name="delete">
+    <xs:complexType mixed="true">
+      <xs:complexContent>
+        <xs:extension base="LooseNodeType">
+          <xs:attribute name="id" type="identifierType" use="required"/>
+          <xs:attribute name="bulk" type="boolTextType"/>
+          <xs:anyAttribute processContents="lax"/>
+        </xs:extension>
+      </xs:complexContent>
+    </xs:complexType>
+  </xs:element>
+
+  <xs:element name="sql">
+    <xs:complexType mixed="true">
+      <xs:complexContent>
+        <xs:extension base="LooseNodeType">
+          <xs:attribute name="id" type="identifierType" use="required"/>
+        </xs:extension>
+      </xs:complexContent>
+    </xs:complexType>
+  </xs:element>
+
+  <xs:element name="id">
+    <xs:complexType>
+      <xs:attribute name="property" type="identifierType" use="required"/>
+      <xs:attribute name="column" type="xs:string" use="required"/>
+      <xs:attribute name="cast" type="xs:string"/>
+      <xs:attribute name="converter" type="xs:string"/>
+      <xs:anyAttribute processContents="lax"/>
+    </xs:complexType>
+  </xs:element>
+
+  <xs:element name="result">
+    <xs:complexType>
+      <xs:attribute name="property" type="identifierType" use="required"/>
+      <xs:attribute name="column" type="xs:string" use="required"/>
+      <xs:attribute name="cast" type="xs:string"/>
+      <xs:attribute name="converter" type="xs:string"/>
+      <xs:attribute name="required" type="boolTextType"/>
+      <xs:anyAttribute processContents="lax"/>
+    </xs:complexType>
+  </xs:element>
+
+  <xs:element name="field">
+    <xs:complexType>
+      <xs:attribute name="name" type="identifierType"/>
+      <xs:attribute name="property" type="identifierType"/>
+      <xs:attribute name="column" type="xs:string"/>
+      <xs:attribute name="ops" type="xs:string"/>
+      <xs:attribute name="dir" type="xs:string"/>
+      <xs:attribute name="write" type="xs:string"/>
+      <xs:anyAttribute processContents="lax"/>
+    </xs:complexType>
+  </xs:element>
+
+  <xs:element name="sort">
+    <xs:complexType>
+      <xs:attribute name="name" type="identifierType" use="required"/>
+      <xs:attribute name="column" type="xs:string" use="required"/>
+      <xs:anyAttribute processContents="lax"/>
+    </xs:complexType>
+  </xs:element>
+
+  <xs:element name="association">
+    <xs:complexType>
+      <xs:attribute name="property" type="identifierType" use="required"/>
+      <xs:attribute name="resultMap" type="identifierType"/>
+      <xs:attribute name="select" type="identifierType"/>
+      <xs:attribute name="column" type="xs:string"/>
+      <xs:attribute name="columnPrefix" type="xs:string"/>
+      <xs:anyAttribute processContents="lax"/>
+    </xs:complexType>
+  </xs:element>
+
+  <xs:element name="collection">
+    <xs:complexType>
+      <xs:attribute name="property" type="identifierType" use="required"/>
+      <xs:attribute name="resultMap" type="identifierType"/>
+      <xs:attribute name="select" type="identifierType"/>
+      <xs:attribute name="column" type="xs:string"/>
+      <xs:attribute name="columnPrefix" type="xs:string"/>
+      <xs:attribute name="ownership" type="xs:string"/>
+      <xs:attribute name="deleteMode" type="xs:string"/>
+      <xs:attribute name="orphanRemoval" type="boolTextType"/>
+      <xs:attribute name="link" type="identifierType"/>
+      <xs:attribute name="unlink" type="identifierType"/>
+      <xs:attribute name="unlinkByOwner" type="identifierType"/>
+      <xs:anyAttribute processContents="lax"/>
+    </xs:complexType>
+  </xs:element>
+
+  <xs:element name="embeddable">
+    <xs:complexType>
+      <xs:attribute name="property" type="identifierType" use="required"/>
+      <xs:attribute name="map" type="identifierType" use="required"/>
+      <xs:attribute name="columnPrefix" type="xs:string"/>
+      <xs:anyAttribute processContents="lax"/>
+    </xs:complexType>
+  </xs:element>
+
+  <xs:element name="constructor">
+    <xs:complexType>
+      <xs:choice minOccurs="0" maxOccurs="unbounded">
+        <xs:element ref="arg"/>
+        <xs:any minOccurs="0" maxOccurs="unbounded" processContents="lax"/>
+      </xs:choice>
+      <xs:anyAttribute processContents="lax"/>
+    </xs:complexType>
+  </xs:element>
+
+  <xs:element name="arg">
+    <xs:complexType>
+      <xs:attribute name="property" type="identifierType" use="required"/>
+      <xs:anyAttribute processContents="lax"/>
+    </xs:complexType>
+  </xs:element>
+
+  <xs:element name="discriminator">
+    <xs:complexType>
+      <xs:choice minOccurs="0" maxOccurs="unbounded">
+        <xs:element ref="case"/>
+      </xs:choice>
+      <xs:attribute name="column" type="xs:string" use="required"/>
+      <xs:attribute name="default" type="xs:string"/>
+      <xs:anyAttribute processContents="lax"/>
+    </xs:complexType>
+  </xs:element>
+
+  <xs:element name="case">
+    <xs:complexType>
+      <xs:attribute name="value" type="xs:string" use="required"/>
+      <xs:attribute name="resultMap" type="identifierType" use="required"/>
+      <xs:anyAttribute processContents="lax"/>
+    </xs:complexType>
+  </xs:element>
+
+  <xs:element name="include">
+    <xs:complexType>
+      <xs:attribute name="refid" type="identifierType" use="required"/>
+      <xs:anyAttribute processContents="lax"/>
+    </xs:complexType>
+  </xs:element>
+
+  <xs:element name="bind">
+    <xs:complexType>
+      <xs:attribute name="name" type="identifierType" use="required"/>
+      <xs:attribute name="value" type="xs:string" use="required"/>
+      <xs:anyAttribute processContents="lax"/>
+    </xs:complexType>
+  </xs:element>
+
+  <xs:element name="if">
+    <xs:complexType mixed="true">
+      <xs:complexContent>
+        <xs:extension base="LooseNodeType">
+          <xs:attribute name="test" type="xs:string" use="required"/>
+        </xs:extension>
+      </xs:complexContent>
+    </xs:complexType>
+  </xs:element>
+
+  <xs:element name="choose" type="LooseNodeType"/>
+
+  <xs:element name="when">
+    <xs:complexType mixed="true">
+      <xs:complexContent>
+        <xs:extension base="LooseNodeType">
+          <xs:attribute name="test" type="xs:string" use="required"/>
+        </xs:extension>
+      </xs:complexContent>
+    </xs:complexType>
+  </xs:element>
+
+  <xs:element name="otherwise" type="LooseNodeType"/>
+  <xs:element name="where" type="LooseNodeType"/>
+  <xs:element name="set" type="LooseNodeType"/>
+
+  <xs:element name="trim">
+    <xs:complexType mixed="true">
+      <xs:complexContent>
+        <xs:extension base="LooseNodeType">
+          <xs:attribute name="prefix" type="xs:string"/>
+          <xs:attribute name="suffix" type="xs:string"/>
+          <xs:attribute name="prefixOverrides" type="xs:string"/>
+          <xs:attribute name="suffixOverrides" type="xs:string"/>
+        </xs:extension>
+      </xs:complexContent>
+    </xs:complexType>
+  </xs:element>
+
+  <xs:element name="foreach">
+    <xs:complexType mixed="true">
+      <xs:complexContent>
+        <xs:extension base="LooseNodeType">
+          <xs:attribute name="collection" type="identifierType" use="required"/>
+          <xs:attribute name="item" type="identifierType"/>
+          <xs:attribute name="index" type="identifierType"/>
+          <xs:attribute name="open" type="xs:string"/>
+          <xs:attribute name="close" type="xs:string"/>
+          <xs:attribute name="separator" type="xs:string"/>
+        </xs:extension>
+      </xs:complexContent>
+    </xs:complexType>
+  </xs:element>
+
+  <xs:element name="selectKey">
+    <xs:complexType mixed="true">
+      <xs:complexContent>
+        <xs:extension base="LooseNodeType">
+          <xs:attribute name="keyProperty" type="xs:string"/>
+          <xs:attribute name="resultType" type="xs:string"/>
+          <xs:attribute name="order" type="xs:string"/>
+          <xs:anyAttribute processContents="lax"/>
+        </xs:extension>
+      </xs:complexContent>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

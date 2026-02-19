@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\E2E\PostCommentsBatch" classPrefix="PostCommentsBatch" interface="Archetype\E2E\PostCommentsBatch\Repository">
+  <resultMap id="UserMap" type="Archetype\E2E\PostCommentsBatch\User">
+    <id property="id" column="user_id" cast="int"/>
+    <result property="username" column="username"/>
+  </resultMap>
+
+  <resultMap id="CommentMap" type="Archetype\E2E\PostCommentsBatch\Comment">
+    <id property="id" column="id" cast="int"/>
+    <result property="postId" column="post_id" cast="int"/>
+    <result property="userId" column="user_id" cast="int"/>
+    <result property="body" column="body"/>
+    <association property="author" select="findUsersByIds" column="user_id" batch="true" batchChunk="2"/>
+  </resultMap>
+
+  <resultMap id="PostMap" type="Archetype\E2E\PostCommentsBatch\Post">
+    <id property="id" column="post_id" cast="int"/>
+    <result property="userId" column="post_user_id" cast="int"/>
+    <result property="title" column="post_title"/>
+    <collection property="comments" resultMap="CommentMap" columnPrefix="comment_"/>
+  </resultMap>
+
+  <select id="findPostsByUser" resultMap="PostMap">
+    SELECT
+      p.id AS post_id,
+      p.user_id AS post_user_id,
+      p.title AS post_title,
+      c.id AS comment_id,
+      c.post_id AS comment_post_id,
+      c.user_id AS comment_user_id,
+      c.body AS comment_body
+    FROM archetype_e2e_posts_batch p
+    LEFT JOIN archetype_e2e_comments_batch c ON c.post_id = p.id
+    WHERE p.user_id = #{userId}
+    ORDER BY p.id
+  </select>
+
+  <select id="findUsersByIds" resultMap="UserMap">
+    SELECT u.id AS user_id, u.username
+    FROM archetype_e2e_users_batch u
+    WHERE u.id IN
+    <foreach collection="ids" item="id" open="(" close=")" separator=",">
+      #{id}
+    </foreach>
+  </select>
+</mapper>

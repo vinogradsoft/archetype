@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\Codegen\Relations\ExampleLinkInvalid" interface="Archetype\Codegen\Relations\ExampleLinkInvalid\Repository">
+  <resultMap id="ProjectMap" type="Archetype\Codegen\Relations\ExampleLinkInvalid\Project">
+    <id property="id" column="id"/>
+  </resultMap>
+
+  <resultMap id="UserMap" type="Archetype\Codegen\Relations\ExampleLinkInvalid\User">
+    <id property="id" column="id"/>
+    <collection
+      property="projects"
+      resultMap="ProjectMap"
+      columnPrefix="project_"
+      ownership="link"/>
+  </resultMap>
+</mapper>

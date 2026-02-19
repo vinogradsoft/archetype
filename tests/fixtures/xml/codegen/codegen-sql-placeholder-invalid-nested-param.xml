@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper
+  namespace="Archetype\Codegen\Placeholder\InvalidNested"
+>
+  <resultMap id="UserMap" type="Archetype\E2E\User\User">
+    <id property="id" column="id"/>
+  </resultMap>
+
+  <select id="findUsers" resultMap="UserMap">
+    SELECT id FROM users WHERE tenant_id = #{user.org.id}
+  </select>
+</mapper>

@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\V1\Row" interface="Archetype\V1\Row\PostRowRepository">
+  <resultMap id="PostRowMap" type="Archetype\V1\Row\PostRow">
+    <id property="postId" column="post_id"/>
+    <result property="authorId" column="author_id"/>
+    <result property="text" column="text"/>
+    <result property="commentId" column="comment_id"/>
+    <result property="commentText" column="comment_text"/>
+    <result property="commentAuthorId" column="comment_author_id"/>
+  </resultMap>
+
+  <select id="getPostRows" resultMap="PostRowMap" client="default">
+    SELECT p.id AS post_id, p.author_id, p.text,
+           ac.comment_id, c.text AS comment_text, c.user_id AS comment_author_id
+    FROM public.posts p
+    LEFT OUTER JOIN public.assign_comments ac ON ac.post_id = p.id
+    LEFT OUTER JOIN public.comments c ON c.id = ac.comment_id
+    WHERE p.id = #{id}
+  </select>
+</mapper>

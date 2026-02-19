@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\Codegen\Criteria\ExampleCriteria" interface="Archetype\Codegen\Criteria\ExampleCriteria\Repository">
+  <resultMap id="UserMap" type="Archetype\Codegen\Criteria\ExampleCriteria\User">
+    <id property="id" column="id"/>
+    <result property="email" column="email"/>
+    <result property="status" column="status"/>
+  </resultMap>
+
+  <criteria id="UserCriteria" resultMap="UserMap">
+    <field name="id" column="id" ops="eq,in"/>
+    <field name="email" column="email" ops="eq,like"/>
+    <field name="status" column="status" ops="eq,in,isNull,isNotNull"/>
+    <sort name="id" column="id"/>
+    <sort name="email" column="email"/>
+  </criteria>
+
+  <select id="findUsers" resultMap="UserMap" criteria="UserCriteria">
+    SELECT id, email, status
+    FROM users
+  </select>
+</mapper>

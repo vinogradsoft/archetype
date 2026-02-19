@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper
+  namespace="Archetype\Codegen\Policy\ExampleAuditInvalidType"
+  interface="Archetype\Codegen\Policy\ExampleAuditInvalidType\Repository"
+  auditCreatedByColumn="created_by"
+  auditUpdatedByColumn="updated_by"
+  auditActorParam="actorId"
+>
+  <insert id="insertUser">
+    INSERT INTO users (id, email) VALUES (#{id}, #{email})
+  </insert>
+</mapper>

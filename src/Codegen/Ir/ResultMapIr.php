@@ -1,0 +1,300 @@
+<?php
+declare(strict_types=1);
+
+namespace Archetype\Codegen\Ir;
+
+final class ResultMapIr
+{
+    public const string ID_STRATEGY_ASSIGNED = 'assigned';
+    public const string ID_STRATEGY_GENERATED = 'generated';
+    public const string PERSIST_MISSING_ID_ERROR = 'error';
+    public const string PERSIST_MISSING_ID_INSERT = 'insert';
+    public const string DISCRIMINATOR_DEFAULT_ERROR = 'error';
+    public const string DISCRIMINATOR_DEFAULT_BASE = 'base';
+
+    /** @var FieldMapIr[] */
+    private array $fields = [];
+    /** @var RelationMapIr[] */
+    private array $associations = [];
+    /** @var RelationMapIr[] */
+    private array $collections = [];
+    /** @var EmbeddableRefIr[] */
+    private array $embeddables = [];
+
+    /** @var array<string, bool> */
+    private array $propertyIndex = [];
+
+    /** @var array<string, bool> */
+    private array $columnIndex = [];
+    /** @var string[] */
+    private array $constructorArgs = [];
+    private ?string $discriminatorColumn = null;
+    /** @var array<string, string> */
+    private array $discriminatorCases = [];
+    private string $discriminatorDefault = self::DISCRIMINATOR_DEFAULT_ERROR;
+    private ?string $discriminatorRootId = null;
+    private ?string $identityType = null;
+
+    public function __construct(
+        private readonly string $id,
+        private readonly string $type,
+        private readonly ?string $readAccess = null,
+        private readonly ?string $writeAccess = null,
+        private readonly ?string $assignAccess = null,
+        private readonly ?string $constructorMode = null,
+        private readonly string $idStrategy = self::ID_STRATEGY_ASSIGNED,
+        private readonly string $persistMissingId = self::PERSIST_MISSING_ID_ERROR,
+        private readonly ?string $insertId = null,
+        private readonly ?string $updateId = null,
+        private readonly ?string $deleteId = null
+    ) {}
+
+    public function getId(): string
+    {
+        return $this->id;
+    }
+
+    public function getType(): string
+    {
+        return $this->type;
+    }
+
+    public function setIdentityType(?string $type): void
+    {
+        $this->identityType = $type;
+    }
+
+    public function getIdentityType(): string
+    {
+        return $this->identityType ?? $this->type;
+    }
+
+    public function setDiscriminator(string $column, array $cases, string $default): void
+    {
+        $this->discriminatorColumn = $column;
+        $this->discriminatorCases = $cases;
+        $this->discriminatorDefault = $default;
+    }
+
+    public function hasDiscriminator(): bool
+    {
+        return $this->discriminatorColumn !== null;
+    }
+
+    public function getDiscriminatorColumn(): ?string
+    {
+        return $this->discriminatorColumn;
+    }
+
+    /** @return array<string, string> */
+    public function getDiscriminatorCases(): array
+    {
+        return $this->discriminatorCases;
+    }
+
+    public function getDiscriminatorDefault(): string
+    {
+        return $this->discriminatorDefault;
+    }
+
+    public function setDiscriminatorRootId(?string $id): void
+    {
+        $this->discriminatorRootId = $id;
+    }
+
+    public function getDiscriminatorRootId(): ?string
+    {
+        return $this->discriminatorRootId;
+    }
+
+    public function getIdStrategy(): string
+    {
+        return $this->idStrategy;
+    }
+
+    public function getPersistMissingId(): string
+    {
+        return $this->persistMissingId;
+    }
+
+    public function getInsertId(): ?string
+    {
+        $ids = $this->getInsertIds();
+        return $ids[0] ?? null;
+    }
+
+    public function getUpdateId(): ?string
+    {
+        $ids = $this->getUpdateIds();
+        return $ids[0] ?? null;
+    }
+
+    public function getDeleteId(): ?string
+    {
+        $ids = $this->getDeleteIds();
+        return $ids[0] ?? null;
+    }
+
+    /**
+     * @return string[]
+     */
+    public function getInsertIds(): array
+    {
+        return $this->splitStatementIds($this->insertId);
+    }
+
+    /**
+     * @return string[]
+     */
+    public function getUpdateIds(): array
+    {
+        return $this->splitStatementIds($this->updateId);
+    }
+
+    /**
+     * @return string[]
+     */
+    public function getDeleteIds(): array
+    {
+        return $this->splitStatementIds($this->deleteId);
+    }
+
+    /**
+     * @return string[]
+     */
+    private function splitStatementIds(?string $ids): array
+    {
+        if ($ids === null) {
+            return [];
+        }
+        $parts = array_map('trim', explode(',', $ids));
+        $out = [];
+        foreach ($parts as $part) {
+            if ($part === '') {
+                continue;
+            }
+            $out[] = $part;
+        }
+        return $out;
+    }
+
+    public function getReadAccess(): ?string
+    {
+        return $this->readAccess;
+    }
+
+    public function getWriteAccess(): ?string
+    {
+        return $this->writeAccess;
+    }
+
+    public function getAssignAccess(): ?string
+    {
+        return $this->assignAccess;
+    }
+
+    public function getConstructorMode(): ?string
+    {
+        return $this->constructorMode;
+    }
+
+    /**
+     * @param string[] $constructorArgs
+     */
+    public function setConstructorArgs(array $constructorArgs): void
+    {
+        $this->constructorArgs = $constructorArgs;
+    }
+
+    /**
+     * @return string[]
+     */
+    public function getConstructorArgs(): array
+    {
+        return $this->constructorArgs;
+    }
+
+    public function addField(FieldMapIr $field): void
+    {
+        $property = $field->getProperty();
+        if (isset($this->propertyIndex[$property])) {
+            throw new \RuntimeException("Duplicate resultMap property: {$property}");
+        }
+
+        $column = $field->getColumn();
+        if (isset($this->columnIndex[$column])) {
+            throw new \RuntimeException("Duplicate resultMap column: {$column}");
+        }
+
+        $this->propertyIndex[$property] = true;
+        $this->columnIndex[$column] = true;
+        $this->fields[] = $field;
+    }
+
+    public function addAssociation(RelationMapIr $relation): void
+    {
+        $this->addRelation($relation, $this->associations);
+    }
+
+    public function addCollection(RelationMapIr $relation): void
+    {
+        $this->addRelation($relation, $this->collections);
+    }
+
+    public function addEmbeddable(EmbeddableRefIr $embeddable): void
+    {
+        $property = $embeddable->getProperty();
+        if (isset($this->propertyIndex[$property])) {
+            throw new \RuntimeException("Duplicate resultMap property: {$property}");
+        }
+        $this->propertyIndex[$property] = true;
+        $this->embeddables[] = $embeddable;
+    }
+
+    /**
+     * @param RelationMapIr[] $target
+     */
+    private function addRelation(RelationMapIr $relation, array &$target): void
+    {
+        $property = $relation->getProperty();
+        if (isset($this->propertyIndex[$property])) {
+            throw new \RuntimeException("Duplicate resultMap property: {$property}");
+        }
+        $this->propertyIndex[$property] = true;
+        $target[] = $relation;
+    }
+
+    /** @return FieldMapIr[] */
+    public function getFields(): array
+    {
+        return $this->fields;
+    }
+
+    /** @return RelationMapIr[] */
+    public function getAssociations(): array
+    {
+        return $this->associations;
+    }
+
+    /** @return RelationMapIr[] */
+    public function getCollections(): array
+    {
+        return $this->collections;
+    }
+
+    /** @return EmbeddableRefIr[] */
+    public function getEmbeddables(): array
+    {
+        return $this->embeddables;
+    }
+
+    public function findEmbeddable(string $property): ?EmbeddableRefIr
+    {
+        foreach ($this->embeddables as $embeddable) {
+            if ($embeddable->getProperty() === $property) {
+                return $embeddable;
+            }
+        }
+        return null;
+    }
+}

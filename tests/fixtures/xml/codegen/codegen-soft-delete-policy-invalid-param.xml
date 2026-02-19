@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper
+  namespace="Archetype\Codegen\Policy\ExampleSoftDeleteInvalid"
+  interface="Archetype\Codegen\Policy\ExampleSoftDeleteInvalid\Repository"
+  softDeleteColumn="deleted_at"
+>
+  <resultMap id="UserMap" type="Archetype\Codegen\Policy\ExampleSoftDeleteInvalid\User">
+    <id property="id" column="id"/>
+    <result property="email" column="email"/>
+  </resultMap>
+
+  <select id="findUsers" resultMap="UserMap" withDeletedParam="withDeleted">
+    SELECT id, email FROM users
+  </select>
+</mapper>

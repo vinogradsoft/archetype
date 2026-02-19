@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="App\V1" name="User" interface="Archetype\Codegen\User\ExampleUser\UserSingleRepository">
+  <resultMap id="UserMap" type="Archetype\Codegen\User\ExampleUser\User">
+    <id property="id" column="id"/>
+  </resultMap>
+
+  <select id="getUser" resultMap="UserMap">
+    SELECT id
+    FROM users
+    WHERE id = #{id}
+  </select>
+</mapper>

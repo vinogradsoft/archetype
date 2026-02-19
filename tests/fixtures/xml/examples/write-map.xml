@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="App\User" interface="App\User\UserRepository">
+  <writeMap id="UserWrite" type="App\User\User">
+    <field property="id" column="id" write="never"/>
+    <field property="email" column="email"/>
+    <field property="status" column="status"/>
+  </writeMap>
+
+  <update id="updateUser" writeMap="UserWrite" writeParam="user">
+    UPDATE users
+    SET email = #{email}, status = #{status}
+    WHERE id = #{id}
+  </update>
+</mapper>

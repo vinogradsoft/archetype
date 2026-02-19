@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\Codegen\User\ExampleUser" interface="Archetype\Codegen\User\ExampleUser\UserForeachMapRepository">
+  <resultMap id="UserMap" type="Archetype\Codegen\User\ExampleUser\User">
+    <id property="id" column="id"/>
+    <result property="username" column="username"/>
+    <result property="uuid" column="uuid"/>
+  </resultMap>
+
+  <select id="findByPairs" resultMap="UserMap">
+    SELECT id, username, uuid
+    FROM users
+    <where>
+      <foreach collection="pairs" key="userId" value="status" separator=" OR " open="(" close=")" empty="1=0">
+        (id = #{userId} AND status = #{status})
+      </foreach>
+    </where>
+  </select>
+</mapper>

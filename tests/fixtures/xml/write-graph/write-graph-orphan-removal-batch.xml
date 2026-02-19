@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\Codegen\Relations\ExampleOrphanRemovalBatch" interface="Archetype\Codegen\Relations\ExampleOrphanRemovalBatch\Repository">
+  <resultMap id="ProjectMap" type="Archetype\Codegen\Relations\ExampleOrphanRemovalBatch\Project" delete="deleteProject">
+    <id property="id" column="id"/>
+  </resultMap>
+
+  <resultMap id="UserMap" type="Archetype\Codegen\Relations\ExampleOrphanRemovalBatch\User" delete="deleteUser">
+    <id property="id" column="id"/>
+    <collection
+      property="projects"
+      resultMap="ProjectMap"
+      columnPrefix="project_"
+      ownership="owned"
+      orphanRemoval="true"
+      batchChunk="1000"
+      deleteBatch="deleteProjectsBatch"
+      deleteBatchParam="items"/>
+  </resultMap>
+
+  <delete id="deleteUser">
+    DELETE FROM users WHERE id = #{id}
+  </delete>
+
+  <delete id="deleteProject">
+    DELETE FROM projects WHERE id = #{id}
+  </delete>
+
+  <delete id="deleteProjectsBatch">
+    DELETE FROM projects WHERE id IN
+    <foreach collection="items" item="item" open="(" close=")" separator=",">
+      #{item.id}
+    </foreach>
+  </delete>
+</mapper>

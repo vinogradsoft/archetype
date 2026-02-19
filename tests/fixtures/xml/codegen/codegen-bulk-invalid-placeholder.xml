@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\Codegen\Bulk\ExampleBulkInvalid" interface="Archetype\Codegen\Bulk\ExampleBulkInvalid\Repository">
+  <update id="updateUsersBulk" bulkParam="users">
+    UPDATE users
+    SET email = #{payload.email}
+    WHERE id = #{id}
+  </update>
+</mapper>
+

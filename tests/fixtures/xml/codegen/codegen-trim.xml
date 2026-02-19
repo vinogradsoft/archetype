@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\Codegen\Trim\ExampleTrim" interface="Archetype\Codegen\Trim\ExampleTrim\Repository">
+  <resultMap id="UserMap" type="Archetype\Codegen\Trim\ExampleTrim\User">
+    <id property="id" column="id"/>
+    <result property="email" column="email"/>
+  </resultMap>
+
+  <select id="getUser" resultMap="UserMap">
+    SELECT id, email
+    FROM users
+    <where>
+      id = #{id}
+    </where>
+  </select>
+
+  <update id="renameUser">
+    UPDATE users
+    <set>
+      email = #{email}
+    </set>
+    <trim prefix="WHERE" prefixOverrides="AND|OR">
+      id = #{id}
+    </trim>
+  </update>
+</mapper>

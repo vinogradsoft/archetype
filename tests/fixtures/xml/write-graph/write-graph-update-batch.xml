@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\Codegen\Relations\ExampleUpdateBatch" interface="Archetype\Codegen\Relations\ExampleUpdateBatch\Repository">
+  <resultMap id="ProjectMap" type="Archetype\Codegen\Relations\ExampleUpdateBatch\Project" update="updateProject">
+    <id property="id" column="id"/>
+    <result property="name" column="name"/>
+  </resultMap>
+
+  <resultMap id="UserMap" type="Archetype\Codegen\Relations\ExampleUpdateBatch\User" update="updateUser">
+    <id property="id" column="id"/>
+    <collection
+      property="projects"
+      resultMap="ProjectMap"
+      columnPrefix="project_"
+      ownership="owned"
+      batchChunk="1000"
+      updateBatch="updateProjectsBatch"
+      insertOrder="before"/>
+  </resultMap>
+
+  <update id="updateUser">
+    UPDATE users SET id = #{id} WHERE id = #{id}
+  </update>
+
+  <update id="updateProject">
+    UPDATE projects SET name = #{name} WHERE id = #{id}
+  </update>
+
+  <update id="updateProjectsBatch">
+    UPDATE projects
+    <set>
+      name = CASE id
+      <foreach collection="items" item="item" separator=" ">
+        WHEN #{item.id} THEN #{item.name}
+      </foreach>
+      END
+    </set>
+    WHERE id IN
+    <foreach collection="items" item="item" open="(" close=")" separator=",">
+      #{item.id}
+    </foreach>
+  </update>
+</mapper>

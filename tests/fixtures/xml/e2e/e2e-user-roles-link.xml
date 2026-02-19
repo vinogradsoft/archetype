@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\E2E\UserRolesLink" classPrefix="UserRolesLink" interface="Archetype\E2E\UserRolesLink\Repository">
+  <resultMap id="RoleMap" type="Archetype\E2E\UserRolesLink\Role">
+    <id property="id" column="id" cast="int"/>
+    <result property="name" column="name"/>
+  </resultMap>
+
+  <resultMap id="UserMap" type="Archetype\E2E\UserRolesLink\User" idStrategy="assigned"
+             insert="insertUser" update="updateUser" delete="deleteUser">
+    <id property="id" column="id" cast="int"/>
+    <result property="email" column="email"/>
+    <collection
+      property="roles"
+      resultMap="RoleMap"
+      columnPrefix="role_"
+      ownership="link"
+      link="linkUserRole"
+      unlink="unlinkUserRole"
+      unlinkByOwner="unlinkUserRoles"/>
+  </resultMap>
+
+  <select id="getUser" resultMap="UserMap">
+    SELECT u.id, u.email,
+           r.id AS role_id,
+           r.name AS role_name
+      FROM archetype_e2e_users u
+      LEFT JOIN archetype_e2e_user_roles ur ON ur.user_id = u.id
+      LEFT JOIN archetype_e2e_roles r ON r.id = ur.role_id
+     WHERE u.id = #{id}
+  </select>
+
+  <insert id="insertUser">
+    INSERT INTO archetype_e2e_users (id, email)
+    VALUES (#{user.id}, #{user.email})
+  </insert>
+
+  <update id="updateUser">
+    UPDATE archetype_e2e_users
+    <set>
+      <if test="fields.email">email = #{user.email},</if>
+    </set>
+    WHERE id = #{user.id}
+  </update>
+
+  <delete id="deleteUser">
+    DELETE FROM archetype_e2e_users WHERE id = #{id}
+  </delete>
+
+  <insert id="linkUserRole">
+    INSERT INTO archetype_e2e_user_roles (user_id, role_id)
+    VALUES (#{user.id}, #{role.id})
+  </insert>
+
+  <delete id="unlinkUserRole">
+    DELETE FROM archetype_e2e_user_roles WHERE user_id = #{user.id} AND role_id = #{role.id}
+  </delete>
+
+  <delete id="unlinkUserRoles">
+    DELETE FROM archetype_e2e_user_roles WHERE user_id = #{user.id}
+  </delete>
+</mapper>

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\Codegen\User\ExampleUserKey" interface="Archetype\Codegen\User\ExampleUserKey\MultiUserKeyRepository">
+  <insert id="insertUser">
+    INSERT INTO users (username, uuid)
+    VALUES (#{username}, #{uuid})
+
+    <selectKey order="AFTER" resultType="int" keyProperty="user.id">
+      SELECT LAST_INSERT_ID()
+    </selectKey>
+  </insert>
+</mapper>

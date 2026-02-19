@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\E2E\UserProjectsDetach" classPrefix="UserProjectsDetach" interface="Archetype\E2E\UserProjectsDetach\Repository">
+  <resultMap id="ProjectMap" type="Archetype\E2E\UserProjectsDetach\Project">
+    <id property="id" column="id" cast="int"/>
+    <result property="userId" column="user_id" cast="int"/>
+  </resultMap>
+
+  <resultMap id="UserMap" type="Archetype\E2E\UserProjectsDetach\User" delete="deleteUser">
+    <id property="id" column="id" cast="int"/>
+    <collection
+      property="projects"
+      resultMap="ProjectMap"
+      columnPrefix="project_"
+      ownership="owned"
+      deleteMode="detach"
+      batchChunk="1000"
+      detachBatch="detachProjectsBatch"
+      detachBatchParam="items"/>
+  </resultMap>
+
+  <delete id="deleteUser">
+    DELETE FROM archetype_e2e_users_detach WHERE id = #{id}
+  </delete>
+
+  <delete id="detachProjectsBatch">
+    DELETE FROM archetype_e2e_user_projects_detach WHERE (user_id, project_id) IN
+    <foreach collection="items" item="item" open="(" close=")" separator=",">
+      (#{item.userId}, #{item.id})
+    </foreach>
+  </delete>
+</mapper>

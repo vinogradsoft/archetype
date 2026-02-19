@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\Codegen\Relations\ExampleOwnership" interface="Archetype\Codegen\Relations\ExampleOwnership\Repository">
+  <resultMap id="ProjectMap" type="Archetype\Codegen\Relations\ExampleOwnership\Project">
+    <id property="id" column="id"/>
+    <result property="title" column="title"/>
+  </resultMap>
+
+  <resultMap id="UserMap" type="Archetype\Codegen\Relations\ExampleOwnership\User">
+    <id property="id" column="id"/>
+    <result property="name" column="name"/>
+    <collection
+      property="projects"
+      resultMap="ProjectMap"
+      columnPrefix="project_"
+      ownership="owned"
+      deleteMode="detach"
+      detach="getUser"/>
+  </resultMap>
+
+  <select id="getUser" resultMap="UserMap">
+    SELECT
+      u.id AS id,
+      u.name AS name,
+      pr.id AS project_id,
+      pr.title AS project_title
+    FROM users u
+    LEFT JOIN projects pr ON pr.user_id = u.id
+    WHERE u.id = #{id}
+  </select>
+</mapper>
