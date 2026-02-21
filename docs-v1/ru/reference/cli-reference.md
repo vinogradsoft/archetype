@@ -1,6 +1,6 @@
 # 🖥️ CLI-команды
 
-Полный справочник по CLI Archetype (`bin/archetype` / `vendor/bin/archetype`) — генерация кода, диагностика, работа со схемой и фикстурами.
+Актуальный справочник по `bin/archetype` / `vendor/bin/archetype`.
 
 ---
 
@@ -10,10 +10,11 @@
 2. [Режим запуска CLI](#-режим-запуска-cli)
 3. [codegen — генерация кода](#-codegen--генерация-кода)
 4. [diagnostics — валидация](#-diagnostics--валидация)
-5. [schema — работа со схемой БД](#-schema--работа-со-схемой-бд)
-6. [seed — загрузка фикстур](#-seed--загрузка-фикстур)
-7. [ci-e2e — запуск E2E в CI](#-ci-e2e--запуск-e2e-в-ci)
-8. [Exit-коды для CI](#-exit-коды-для-ci)
+5. [xml:merge — merge XML-мапперов](#-xmlmerge--merge-xml-мапперов)
+6. [schema — инструменты схемы](#-schema--инструменты-схемы)
+7. [seed — загрузка фикстур](#-seed--загрузка-фикстур)
+8. [ci-e2e — запуск E2E в CI](#-ci-e2e--запуск-e2e-в-ci)
+9. [Exit-коды для CI](#-exit-коды-для-ci)
 
 ---
 
@@ -23,35 +24,27 @@
 php bin/archetype <command> [options]
 ```
 
-> 💡 В примерах ниже используется форма `php bin/archetype ...` как короткая запись.
-
 | Команда | Описание |
 |---------|----------|
-| `codegen` | Генерация PHP-классов из XML-мапперов |
-| `diagnostics` | Валидация XML и SQL |
-| `schema export` | Экспорт структуры БД в JSON |
-| `schema diff` | Сравнение схем |
+| `codegen` | Генерация PHP-классов из XML |
+| `diagnostics` | Валидация XML/SQL/schema |
+| `xml:merge` | Merge XML-мапперов с override-семантикой |
+| `schema` | `export` / `diff` / `plan` / `apply` / `status` |
 | `seed` | Загрузка SQL-фикстур |
-| `ci-e2e` | Запуск E2E-набора или skip при отсутствии DB env |
+| `ci-e2e` | Запуск E2E-матрицы (или skip при отсутствии env) |
 
 ---
 
 ## 🛣️ Режим запуска CLI
 
-Выбор пути зависит от того, где выполняется команда:
-
 | Контекст | Команда |
 |----------|---------|
-| Разработка внутри репозитория Archetype | `php bin/archetype <command> ...` |
-| Consumer-проект с установкой через Composer | `php vendor/bin/archetype <command> ...` |
-
-Если в проекте есть локальная обёртка `bin/archetype`, она обычно должна делегировать в `vendor/bin/archetype`.
+| Разработка в репозитории Archetype | `php bin/archetype <command> ...` |
+| Consumer-проект через Composer | `php vendor/bin/archetype <command> ...` |
 
 ---
 
 ## ⚙️ codegen — генерация кода
-
-Генерирует PHP-классы из XML-мапперов:
 
 ```bash
 php bin/archetype codegen --in mappers/ --out var/generated
@@ -62,83 +55,26 @@ php bin/archetype codegen --in mappers/ --out var/generated
 | Опция | Обязательная | Описание |
 |-------|:---:|----------|
 | `--in <path>` | ✅ | XML-файл или директория |
-| `--out <dir>` | | Директория для сгенерированных файлов (по умолчанию `src/`) |
+| `--out <dir>` | | Директория вывода |
 | `--autoload <path>` | | Путь к `vendor/autoload.php` |
-| `--interface <fqcn>` | | Переопределить интерфейс для всех файлов |
+| `--autoload-policy <policy>` | | Политика автозагрузки: `repo` (по умолчанию) или `any` |
+| `--interface <fqcn>` | | Override интерфейса |
 | `--profile <name>` | | SQL-профиль (compile-time) |
-| `--fetch-profile <name>` | | Fetch-профиль для связей (compile-time) |
-| `--list` | | Вывести список сгенерированных файлов |
+| `--fetch-profile <name>` | | Fetch-профиль (compile-time) |
+| `--list` | | Печатать пути файлов |
 | `--dry-run` | | Не записывать файлы |
-
-### Примеры
-
-```bash
-# Один файл
-php bin/archetype codegen --in mappers/user.xml --out var/generated
-
-# Директория
-php bin/archetype codegen --in mappers/ --out var/generated
-
-# Показать что будет сгенерировано
-php bin/archetype codegen --in mappers/ --out var/generated --list --dry-run
-
-# С SQL-профилем (PostgreSQL/MySQL)
-php bin/archetype codegen --in mappers/ --out var/generated --profile pg
-```
-
-### Сгенерированные файлы
-
-Для каждого XML-маппера:
-
-```
-var/generated/
-  App/User/
-    UserMapper.php            # Логика маппинга
-    UserDataAccess.php        # Выполнение SQL
-    UserObjectConstructor.php # Создание объектов
-    UserRepository.php        # Реализация интерфейса
-    UserRegistry.php          # Фабрика маппера
-```
-
-Дополнительно (при наличии):
-- `{Name}Criteria.php` — билдер критериев
-- `{Name}Projection.php` — билдер проекций
-- `{Name}Page.php` — билдер пагинации
-- `{Prop}Lazy.php` — lazy-обёртки
-- `AggregateOrder.php` — межагрегатный порядок
 
 ### Programmatic API
 
 `CodegenTool::execute(CodegenOptions): CodegenResult`
 
-**CodegenOptions**
+`CodegenOptions`: `inPath`, `outDir`, `autoloadPath`, `autoloadPolicy`, `interface`, `profile`, `fetchProfile`, `list`, `dryRun`.
 
-| Поле | Тип | Описание |
-|------|-----|----------|
-| `inPath` | `string` | XML-файл или директория |
-| `outDir` | `?string` | Директория генерации |
-| `autoloadPath` | `?string` | Путь к `autoload.php` |
-| `interface` | `?string` | Переопределение интерфейса |
-| `profile` | `?string` | SQL-профиль |
-| `fetchProfile` | `?string` | Fetch-профиль |
-| `list` | `bool` | Вернуть список путей |
-| `dryRun` | `bool` | Без записи файлов |
-
-**CodegenResult**
-
-| Поле | Тип | Описание |
-|------|-----|----------|
-| `totalFiles` | `int` | Кол-во сгенерированных файлов |
-| `outDir` | `string` | Фактическая директория вывода |
-| `dryRun` | `bool` | Режим dry-run |
-| `generatedPaths` | `list<string>` | Все сгенерированные пути |
-| `listedPaths` | `list<string>` | Пути, выведенные при `list=true` |
+`CodegenResult`: `totalFiles`, `outDir`, `dryRun`, `generatedPaths`, `listedPaths`.
 
 ---
 
 ## 🩺 diagnostics — валидация
-
-Проверка XML и SQL без генерации кода:
 
 ```bash
 php bin/archetype diagnostics --in mappers/
@@ -149,188 +85,195 @@ php bin/archetype diagnostics --in mappers/
 | Опция | Описание |
 |-------|----------|
 | `--in <path>` | XML-файл или директория (обязательно) |
-| `--no-sql` | Только парсинг XML, без проверки SQL |
-| `--schema` | Проверить таблицы/колонки через metadata БД |
-| `--strict` | Остановиться на первой ошибке |
-| `--json` | JSON-отчёт в stdout |
-| `--list` | Вывести список XML-файлов |
+| `--autoload <path>` | Путь к `vendor/autoload.php` |
+| `--autoload-policy <policy>` | `repo` (по умолчанию) или `any` |
+| `--interface <fqcn>` | Override интерфейса |
 | `--profile <name>` | SQL-профиль |
 | `--fetch-profile <name>` | Fetch-профиль |
+| `--no-sql` | Пропустить SQL-проверку |
+| `--schema` | Включить schema-check (best-effort) |
+| `--strict` | Остановиться на первой ошибке |
+| `--list` | Вывести список XML-файлов |
+| `--json` | JSON-отчёт в stdout |
 
 ### Примеры
 
 ```bash
-# Полная проверка
 php bin/archetype diagnostics --in mappers/
-
-# Только XML (без БД)
 php bin/archetype diagnostics --in mappers/ --no-sql
-
-# Для CI с JSON-отчётом
-php bin/archetype diagnostics --in mappers/ --strict --json
-
-# С проверкой схемы
-php bin/archetype diagnostics --in mappers/ --schema
+php bin/archetype diagnostics --in mappers/ --schema --strict
+php bin/archetype diagnostics --in mappers/ --json
 ```
+
+`diagnostics` в текстовом режиме дополнительно печатает runtime summary:
+- `statementCache`
+- `returning`
+- `capabilities` (`tx/locks/upsert/returning/stream/bulk`)
+- `transactionExecutor`
 
 ### Programmatic API
 
 `DiagnosticsTool::execute(DiagnosticsOptions): DiagnosticsResult`
 
-**DiagnosticsOptions**
+`DiagnosticsOptions`: `inPath`, `autoloadPath`, `autoloadPolicy`, `interface`, `profile`, `fetchProfile`, `noSql`, `schema`, `strict`.
 
-| Поле | Тип | Описание |
-|------|-----|----------|
-| `inPath` | `string` | XML-файл или директория |
-| `autoloadPath` | `?string` | Путь к `autoload.php` |
-| `interface` | `?string` | Override интерфейса |
-| `profile` | `?string` | SQL-профиль |
-| `fetchProfile` | `?string` | Fetch-профиль |
-| `noSql` | `bool` | Отключить SQL-проверку |
-| `schema` | `bool` | Включить schema-check |
-| `strict` | `bool` | Stop-on-first-error |
-
-**DiagnosticsResult**
-
-| Поле | Тип | Описание |
-|------|-----|----------|
-| `inputPath` | `string` | Входной путь диагностики |
-| `files` | `list<string>` | Найденные XML-файлы |
-| `profile` | `?string` | Активный SQL-профиль |
-| `fetchProfile` | `?string` | Активный fetch-профиль |
-| `parsedCount` | `int` | Успешно распарсенные мапперы |
-| `parseErrors` | `list<string>` | Ошибки парсинга |
-| `sqlSkipped` | `bool` | Пропущена ли SQL-проверка |
-| `sqlSkipReason` | `?string` | Причина пропуска SQL-проверки |
-| `sqlWarnings` | `list<string>` | SQL warning |
-| `sqlErrors` | `list<string>` | SQL errors |
-| `schemaSkipped` | `bool` | Пропущен ли schema-check |
-| `schemaSkipReason` | `?string` | Причина пропуска schema-check |
-| `schemaWarnings` | `list<string>` | Schema warning |
-| `schemaErrors` | `list<string>` | Schema errors |
-| `noSqlRequested` | `bool` | Был ли передан `--no-sql` |
-| `schemaRequested` | `bool` | Был ли передан `--schema` |
-| `strict` | `bool` | Был ли включён strict-режим |
-| `strictStopped` | `bool` | Остановка из-за strict |
-| `status` | `ok/error` | Возвращается в `toReportArray()` |
+`DiagnosticsResult`:
+- базовые поля: `inputPath`, `files`, `parsedCount`, `parseErrors`
+- SQL/schema: `sqlSkipped`, `sqlSkipReason`, `sqlWarnings`, `sqlErrors`, `schemaSkipped`, `schemaSkipReason`, `schemaWarnings`, `schemaErrors`
+- флаги запуска: `noSqlRequested`, `schemaRequested`, `strict`, `strictStopped`
+- runtime: `runtimeMetrics`
+- методы: `hasErrors()`, `exitCode()`, `toReportArray()`
 
 ---
 
-## 🗄️ schema — работа со схемой БД
-
-### schema export
-
-Экспорт текущей структуры БД в JSON:
+## 🔀 xml:merge — merge XML-мапперов
 
 ```bash
-php bin/archetype schema export --out schema.json --db pg
+php bin/archetype xml:merge --in mappers/overrides --out var/merged-xml
 ```
+
+### Опции
 
 | Опция | Описание |
 |-------|----------|
-| `--out <file>` | Файл для записи (обязательно) |
-| `--db <driver>` | `pg` или `mysql` |
-| `--schema <name>` | Имя схемы/БД |
-| `--pretty` | Красивый вывод JSON |
+| `--in <path>` | XML-файл или директория (обязательно) |
+| `--out <dir>` | Куда писать merged XML |
+| `--report-out <file>` | Куда писать JSON-отчёт |
+| `--list` | Печатать записанные merged-файлы |
+| `--strict` | Падать при конфликтах merge |
+| `--json` | JSON-отчёт в stdout |
+| `--pretty` | Pretty-print для JSON |
 
-> 💡 `--json` имеет смысл для `schema diff` (структурный diff/SQL diff), для `schema export` опция не влияет на вывод.
-
-### schema diff
-
-Сравнение двух схем:
+### Примеры
 
 ```bash
-# БД → файл
-php bin/archetype schema diff --from db --to schema.json --db pg
-
-# Файл → БД
-php bin/archetype schema diff --from schema.json --to db --db pg
-
-# Файл → файл
-php bin/archetype schema diff --from old.json --to new.json
-
-# Генерация SQL-миграции
-php bin/archetype schema diff --from old.json --to new.json --sql
+php bin/archetype xml:merge --in mappers/ --json --pretty
+php bin/archetype xml:merge --in mappers/ --out var/merged --report-out var/merge-report.json --strict
 ```
 
-| Опция | Описание |
-|-------|----------|
-| `--from <source>` | Источник: `db` или путь к JSON-файлу (обязательно) |
-| `--to <target>` | Цель: `db` или путь к JSON-файлу (обязательно) |
-| `--db <driver>` | `pg` или `mysql` |
-| `--schema <name>` | Имя схемы/БД |
-| `--json` | JSON-формат diff |
-| `--sql` | SQL-миграция (best-effort) |
+### Programmatic API
 
-### Что сравнивается
+`XmlMergeTool::execute(XmlMergeOptions): XmlMergeResult`
 
-- Таблицы
-- Колонки (тип, nullable, default)
-- Первичные ключи
-- Foreign keys
-- Индексы (включая unique)
+`XmlMergeOptions`: `inPath`, `outDir`, `reportOut`, `pretty`, `strict`.
 
-### Переменные окружения
+`XmlMergeResult`: `inputPath`, `files`, `mapperKeys`, `writtenFiles`, `conflicts`, `origins`, `outDir`, `reportOut`, `toReportArray()`.
 
-**PostgreSQL:**
+---
+
+## 🗄️ schema — инструменты схемы
+
+Формат команды:
+
 ```bash
-ARCHETYPE_SCHEMA_PG_HOST=localhost
-ARCHETYPE_SCHEMA_PG_DB=myapp
-ARCHETYPE_SCHEMA_PG_USER=postgres
-ARCHETYPE_SCHEMA_PG_PASS=secret
-ARCHETYPE_SCHEMA_PG_PORT=5432
-ARCHETYPE_SCHEMA_PG_SSLMODE=prefer
+php bin/archetype schema <action> [options]
 ```
 
-**MySQL:**
+Где `<action>`: `export`, `diff`, `plan`, `apply`, `status`.
+
+### Основные действия
+
+| Действие | Назначение |
+|----------|------------|
+| `schema export` | Экспорт snapshot БД в JSON |
+| `schema diff` | Diff двух snapshot (`db`/файл) |
+| `schema plan` | Построение migration plan (JSON) |
+| `schema apply` | Применение SQL diff в БД |
+| `schema status` | Состояние `schema_migrations` |
+
+### Ключевые опции schema
+
+| Опция | Где используется | Описание |
+|-------|-------------------|----------|
+| `--db <pg\|mysql>` | все действия, где нужен `db` | Драйвер |
+| `--schema <name>` | `export/diff/plan/apply/status` | Имя схемы/БД |
+| `--out <file>` | `export/plan` | Файл для snapshot/plan |
+| `--from <db\|file>` | `diff/plan/apply` | Источник |
+| `--to <db\|file>` | `diff/plan/apply` | Цель |
+| `--json` | `diff/plan/apply/status` | JSON-вывод в stdout |
+| `--pretty` | `diff/plan/apply/status/export` | pretty JSON |
+| `--sql` | `diff` | SQL diff вместо структурного diff |
+| `--compat-strict` | `diff/apply` | Блокировать breaking compatibility |
+| `--manual-strict` | `diff/plan/apply` | Блокировать manual zones |
+| `--idempotent-strict` | `diff/plan/apply` | Блокировать non-idempotent SQL |
+| `--show-rollback` | `diff/apply` при SQL-выводе | Печатать rollback-секцию |
+| `--prev <migrationId>` | `plan` | Ссылка на previous migration |
+| `--verify` | `plan` | Проверить существующий plan-файл |
+| `--verify-chain <dir\|file\|glob>` | `plan` | Проверить непрерывность цепочки plan-файлов |
+| `--dry-run` | `apply` | Не выполнять SQL |
+| `--preflight-only` | `apply` | Рассчитать preflight/decision без выполнения |
+| `--rollback` | `apply` | Применять rollback (`down`) вместо `up` |
+| `--allow-manual` | `apply` | Разрешить apply при manual zones |
+| `--fail-on-unapproved-manual` | `apply` | Блокировать apply без подтверждённого plan |
+| `--manual-approval-plan <file>` | `apply` | Plan с approved `manualSteps` |
+| `--force` | `apply` | Игнорировать «уже применено» в истории |
+| `--lock-timeout <sec>` | `apply` | Lock timeout (PostgreSQL) |
+| `--tx-scope <auto\|all\|none>` | `apply` | Политика транзакции |
+| `--continue-on-error` | `apply` | Продолжать после ошибок (только `--tx-scope=none`) |
+| `--retry <n>` | `apply` | Кол-во retry при retriable DB ошибках |
+| `--retry-base-ms <ms>` | `apply` | База backoff |
+| `--retry-max-ms <ms>` | `apply` | Максимум backoff |
+| `--actor <name>` | `apply` | Actor для `schema_migrations` |
+| `--pre-hook <script>` | `apply` | Pre-hook (повторяемая опция) |
+| `--post-hook <script>` | `apply` | Post-hook (повторяемая опция) |
+| `--hook-env <NAME>` | `apply` | Доп. env vars для хуков (повторяемая опция) |
+| `--hook-policy <any\|repo\|repo-strict>` | `apply` | Политика безопасности хуков |
+| `--hook-allow-root <dir>` | `apply` | Доп. allowlist root для хуков (повторяемая опция) |
+| `--hook-timeout <sec>` | `apply` | Таймаут хука (`0` отключает) |
+| `--report-out <file>` | `apply` | Записать JSON-артефакт apply |
+| `--limit <n>` | `status` | Лимит строк истории (`1..5000`) |
+
+Ограничения/валидация опций:
+- `--continue-on-error` требует `--tx-scope=none`.
+- `--retry` не совместим с `--continue-on-error`.
+- `--retry-base-ms` не может быть больше `--retry-max-ms`.
+- `schema plan --verify-chain` нельзя комбинировать с `--verify`.
+- Для `schema plan` нужен `--out`, если не включён `--json`.
+
+### Примеры
+
 ```bash
-ARCHETYPE_SCHEMA_MYSQL_HOST=localhost
-ARCHETYPE_SCHEMA_MYSQL_DB=myapp
-ARCHETYPE_SCHEMA_MYSQL_USER=root
-ARCHETYPE_SCHEMA_MYSQL_PASS=root
-ARCHETYPE_SCHEMA_MYSQL_PORT=3306
-ARCHETYPE_SCHEMA_MYSQL_CHARSET=utf8mb4
-```
+# export
+php bin/archetype schema export --out schema.json --db pg --pretty
 
-> 💡 Если `ARCHETYPE_SCHEMA_*` не заданы, используются `ARCHETYPE_TEST_*`.
+# diff (структурный)
+php bin/archetype schema diff --from db --to schema.json --db pg --json
+
+# diff (SQL)
+php bin/archetype schema diff --from old.json --to new.json --sql --show-rollback
+
+# plan
+php bin/archetype schema plan --from old.json --to new.json --out plans/2026-02-20.plan.json --pretty
+php bin/archetype schema plan --verify-chain plans/*.json
+
+# apply
+php bin/archetype schema apply --from old.json --to new.json --db pg --preflight-only --json
+php bin/archetype schema apply --from old.json --to new.json --db pg --allow-manual --report-out var/apply-report.json
+
+# status
+php bin/archetype schema status --db pg --limit 50
+```
 
 ### Programmatic API
 
 `SchemaTool::execute(SchemaOptions): SchemaResult`
 
-**SchemaOptions**
+`SchemaOptions` включает:
+- базовые поля: `action`, `db`, `schema`, `out`, `from`, `to`, `prev`, `verifyChain`, `statusLimit`
+- формат: `json`, `pretty`, `sql`, `showRollback`
+- strict-политики: `compatStrict`, `manualStrict`, `idempotentStrict`
+- plan/apply: `verify`, `dryRun`, `preflightOnly`, `rollback`, `allowManual`, `failOnUnapprovedManual`, `manualApprovalPlan`, `force`
+- apply policy: `lockTimeoutSeconds`, `txScope`, `stopOnError`, `retryAttempts`, `retryBaseDelayMs`, `retryMaxDelayMs`, `actor`
+- hooks/report: `preHooks`, `postHooks`, `hookEnvAllowlist`, `hookPolicy`, `hookAllowedRoots`, `hookTimeoutSeconds`, `reportOut`
 
-| Поле | Тип | Описание |
-|------|-----|----------|
-| `action` | `string` | `export` или `diff` |
-| `db` | `?string` | `pg`/`mysql` |
-| `schema` | `?string` | Имя схемы/БД |
-| `out` | `?string` | Файл для `export` |
-| `from` | `?string` | Источник для `diff` |
-| `to` | `?string` | Цель для `diff` |
-| `pretty` | `bool` | Pretty JSON |
-| `json` | `bool` | JSON output |
-| `sql` | `bool` | SQL diff output |
-
-**SchemaResult**
-
-| Поле | Тип | Описание |
-|------|-----|----------|
-| `action` | `string` | Выполненное действие |
-| `outPath` | `?string` | Путь export-файла |
-| `diff` | `?array` | Структурный diff |
-| `sqlDiff` | `?array` | SQL diff (`warnings/statements`) |
-| `json` | `bool` | Режим JSON |
-| `pretty` | `bool` | Pretty JSON |
+`SchemaResult`: `action`, `outPath`, `diff`, `sqlDiff`, `compatibility`, `plan`, `planInfo`, `status`, `applyInfo`, `applyReportPath`, `applied`, `skipped`, `dryRun`, `direction`, `executedStatements`, `json`, `pretty`.
 
 ---
 
 ## 🌱 seed — загрузка фикстур
 
-Загрузка SQL-файлов в БД:
-
 ```bash
-php bin/archetype seed --in fixtures/seed.sql --db pg
+php bin/archetype seed --in fixtures/ --db pg
 ```
 
 ### Опции
@@ -339,109 +282,81 @@ php bin/archetype seed --in fixtures/seed.sql --db pg
 |-------|----------|
 | `--in <path>` | SQL-файл или директория (обязательно) |
 | `--db <driver>` | `pg` или `mysql` |
-| `--schema <name>` | Имя схемы/БД |
-| `--pattern <glob>` | Маска для файлов в директории (по умолчанию `*.sql`) |
-| `--truncate` | Очистить таблицы перед загрузкой |
-| `--dry-run` | Показать файлы, не выполнять |
-
-### Примеры
-
-```bash
-# Один файл
-php bin/archetype seed --in fixtures/users.sql --db pg
-
-# Директория
-php bin/archetype seed --in fixtures/ --db pg --pattern "*.sql"
-
-# С очисткой
-php bin/archetype seed --in fixtures/ --db pg --truncate
-
-# Что будет загружено
-php bin/archetype seed --in fixtures/ --db pg --dry-run
-```
-
-> 💡 Поиск файлов рекурсивный. `--pattern` применяется и к относительному пути, и к имени файла.
+| `--schema <name>` | Override schema/database |
+| `--pattern <glob>` | Маска файлов (по умолчанию `*.sql`) |
+| `--truncate` | Truncate перед загрузкой |
+| `--dry-run` | Показать план без выполнения |
 
 ### Programmatic API
 
 `SeedTool::execute(SeedOptions): SeedResult`
 
-**SeedOptions**
+`SeedOptions`: `inputPath`, `db`, `schema`, `pattern`, `truncate`, `dryRun`.
 
-| Поле | Тип | Описание |
-|------|-----|----------|
-| `inputPath` | `string` | SQL-файл или директория |
-| `db` | `?string` | `pg`/`mysql` |
-| `schema` | `?string` | Схема/БД |
-| `pattern` | `string` | Маска файлов |
-| `truncate` | `bool` | Очистка таблиц перед загрузкой |
-| `dryRun` | `bool` | Только план загрузки |
-
-**SeedResult**
-
-| Поле | Тип | Описание |
-|------|-----|----------|
-| `dryRun` | `bool` | Режим dry-run |
-| `files` | `list<string>` | Найденные SQL-файлы |
-| `appliedFiles` | `list<SeedFileResult>` | Выполненные файлы |
-| `totalStatements` | `int` | Общее число выполненных statement |
+`SeedResult`: `dryRun`, `files`, `appliedFiles`, `totalStatements`.
 
 ---
 
 ## 🧪 ci-e2e — запуск E2E в CI
 
-Команда запускает E2E-набор, но умеет корректно делать skip, если нет DB env.
-
 ```bash
 php bin/archetype ci-e2e
 ```
 
+### Опции
+
+| Опция | Описание |
+|-------|----------|
+| `--allow-single-db` | Разрешить запуск даже если настроена только одна БД |
+| `--tests <csv>` | Список тест-файлов через запятую (override matrix) |
+| `--tests-path <path>` | Путь для phpunit, если `--tests` не задан |
+
 ### Поведение
 
-- Проверяет наличие `vendor/bin/phpunit`.
-- Проверяет env для PostgreSQL/MySQL (`ARCHETYPE_TEST_*`).
-- Если env нет: выводит `E2E skipped (missing DB env)` и завершает с кодом `0`.
-- Если env есть: выполняет `phpunit --colors=always tests/E2E`.
+- По умолчанию команда требует env **и для PG, и для MySQL**.
+- Без `--allow-single-db`, если одной из БД нет: `E2E skipped (missing DB env for matrix (requires both PG and MySQL))`.
+- С `--allow-single-db` skip только когда не настроены обе БД.
+- Для каждого target формируется отдельный argv-вызов `phpunit`.
 
 ### Programmatic API
 
 `CiE2eTool::buildPlan(CiE2eOptions): CiE2ePlan`
 
-**CiE2eOptions**
+`CiE2eOptions`: `testsPath`, `phpunitRelativePath`, `requireBothDbs`, `requiredTests`.
 
-| Поле | Тип | Значение по умолчанию | Описание |
-|------|-----|------------------------|----------|
-| `testsPath` | `string` | `tests/E2E` | Путь к E2E-тестам |
-| `phpunitRelativePath` | `string` | `vendor/bin/phpunit` | Путь к phpunit |
-
-**CiE2ePlan**
-
-| Поле | Тип | Описание |
-|------|-----|----------|
-| `skip` | `bool` | Нужно ли пропустить запуск |
-| `skipReason` | `?string` | Причина skip |
-| `command` | `?string` | Готовая shell-команда запуска |
+`CiE2ePlan`: `skip`, `skipReason`, `commands` (`list<list<string>>`), `commandSignatures`.
 
 ---
 
 ## 🚦 Exit-коды для CI
 
-Сводная таблица по фактическим кодам завершения:
+Основные коды:
 
-| Команда | `0` | Ненулевые коды |
-|---------|-----|----------------|
-| `diagnostics` | Нет ошибок в parse/sql/schema | `2` — найдены ошибки валидации; `1` — missing required option; также возможен код из `ToolException` (по умолчанию `1`) |
-| `schema export` / `schema diff` | Команда успешно выполнена (включая непустой diff) | `1` — missing required argument; также возможен код из `ToolException` (по умолчанию `1`) |
-| `seed` | Успешная загрузка или `--dry-run` | `1` — missing required option; также возможен код из `ToolException` (по умолчанию `1`) |
-| `ci-e2e` | Skip без DB env или успешный `phpunit` | код `phpunit` при запуске тестов; также возможен код из `ToolException` (по умолчанию `1`) |
+| Код | Значение |
+|-----|----------|
+| `0` | Успех / корректный skip (`ci-e2e`) |
+| `1` | Общая ошибка CLI/Tool |
+| `2` | Ошибки валидации (`diagnostics`) или invalid-input в части tool-команд |
+| `20` | `schema`: compatibility block (`--compat-strict`) |
+| `21` | `schema`: manual block (`--manual-strict`/manual-zone policy) |
+| `22` | `schema`: idempotency block (`--idempotent-strict`) |
+| `23` | `schema`: rollback block |
+| `24` | `schema`: approval block |
+| `30` | I/O ошибка (`schema/xml:merge`) |
+| `40` | DB ошибка (`schema apply`) |
+| `41` | Hook ошибка (`schema apply`) |
 
-> 💡 Для `diagnostics` именно код `2` удобно использовать как сигнал «валидация не прошла».
+По командам:
+- `diagnostics`: `0` при отсутствии ошибок; `2` при parse/sql/schema errors.
+- `xml:merge`: `2` при `--strict` и конфликте merge.
+- `schema`: ненулевой код зависит от политики/фазы (таблица выше).
+- `ci-e2e`: возвращает код `phpunit`, если тесты реально выполнялись.
 
 ---
 
 ## 🔗 См. также
 
-- [Установка](installation.md) — настройка проекта
-- [Диагностика](diagnostics.md) — подробности валидации
-- [Архитектура](architecture.md) — сгенерированные классы
-- [Главная](../index.md) — навигация
+- [Диагностика](diagnostics.md)
+- [Инструменты схемы](schema-tools.md)
+- [XML-маппинг](xml-mapping.md)
+- [Главная](../index.md)

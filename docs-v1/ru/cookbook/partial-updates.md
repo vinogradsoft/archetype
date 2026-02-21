@@ -1,68 +1,72 @@
 # ✏️ Частичные обновления
 
-Обновление только изменённых полей: writeMap, markDirty, динамический `<set>`.
+Практика обновления только нужных полей через `markDirty`, `snapshot`, динамический `<set>` и `writeMap`.
 
 ---
 
 ## 📋 Содержание
 
-1. [Зачем нужны partial-updates](#-зачем-нужны-partial-updates)
-2. [XML: динамический SET](#-xml-динамический-set)
-3. [markDirty с явным списком полей](#-markdirty-с-явным-списком-полей)
-4. [Auto-diff через snapshot](#-auto-diff-через-snapshot)
-5. [writeMap с write-режимами](#-writemap-с-write-режимами)
-6. [Полный пример](#-полный-пример)
+1. [Когда partial-update действительно работает](#-когда-partial-update-действительно-работает)
+2. [Минимальный XML-шаблон](#-минимальный-xml-шаблон)
+3. [`markDirty` с явным списком полей](#-markdirty-с-явным-списком-полей)
+4. [Auto-diff через `snapshot`](#-auto-diff-через-snapshot)
+5. [`writeMap` и update-allowlist](#-writemap-и-update-allowlist)
+6. [Optimistic lock и `versionProperty`](#-optimistic-lock-и-versionproperty)
+7. [Embeddable-поля в `fields`](#-embeddable-поля-в-fields)
+8. [Типовые ошибки и как их избежать](#-типовые-ошибки-и-как-их-избежать)
 
 ---
 
-## 🎯 Зачем нужны partial-updates
+## 🎯 Когда partial-update действительно работает
 
-Обычный UPDATE обновляет все поля:
+Обычно UPDATE обновляет все разрешённые поля. Partial-update нужен, когда вы хотите точно контролировать этот набор.
 
-```sql
-UPDATE users SET email = ?, name = ?, status = ?, bio = ? WHERE id = ?
-```
+Базовые условия:
 
-Partial-update обновляет только изменённые:
+- В `resultMap` есть `update="..."` statement.
+- В SQL update есть динамический `<set>` с проверками `fields.*`.
+- Для write-path используется `markDirty($entity, [...])` или `markDirty($entity)` + `snapshot`.
+- Для explicit partial (`markDirty(..., [...])`) mapper должен поддерживать field-update (`supportsFieldUpdate=true`).
 
-```sql
-UPDATE users SET name = ? WHERE id = ?
-```
+Что делает UoW:
 
-Это полезно когда:
-- Нужно уменьшить объём передаваемых данных
-- Другие процессы параллельно обновляют другие поля
-- Используется optimistic locking
+- `markDirty($entity, ['name'])`:
+  - регистрирует explicit partial-update;
+  - валидирует поля по allowlist (`updateFieldsAllowlist`);
+  - если mapper не поддерживает field-update, ошибка на `flush()`.
+- `markDirty($entity)`:
+  - при наличии snapshot делает diff и обновляет только изменённые поля;
+  - если diff пустой, UPDATE пропускается;
+  - без snapshot делает обычный update-path (`fields = null`).
 
 ---
 
-## 📝 XML: динамический SET
+## 📝 Минимальный XML-шаблон
 
-Ключ — использование `<set>` с проверками `fields.*`:
+На базе рабочего fixture (`tests/fixtures/xml/examples/partial-update.xml`):
 
 ```xml
+<resultMap id="UserMap" type="App\User\User" update="updateUser">
+  <id property="id" column="id"/>
+  <result property="email" column="email"/>
+  <result property="name" column="name"/>
+</resultMap>
+
 <update id="updateUser">
   UPDATE users
   <set>
     <if test="fields.email">email = #{user.email},</if>
     <if test="fields.name">name = #{user.name},</if>
-    <if test="fields.status">status = #{user.status},</if>
-    <if test="fields.bio">bio = #{user.bio},</if>
   </set>
   WHERE id = #{user.id}
 </update>
 ```
 
-Когда UoW вызывает `updateGraph($entity, $fields)`, сгенерированный маппер
-передаёт `fields` как ассоциативный массив `['fieldName' => true/false]`.
-
-`<if test="fields.email">` проверяет: нужно ли обновлять это поле.
+`fields.*` здесь ключевая часть: без неё partial-путь не будет работать как ожидается.
 
 ---
 
-## 🎯 markDirty с явным списком полей
-
-Самый простой способ — указать какие поля обновить:
+## 🎯 `markDirty` с явным списком полей
 
 ```php
 $user = $userMapper->getUser(1);
@@ -70,161 +74,113 @@ $user->name = 'Alice Updated';
 
 $uow->markDirty($user, ['name']);
 $uow->flush();
-// SQL: UPDATE users SET name = ? WHERE id = ?
+// UPDATE users SET name = ? WHERE id = ?
 ```
 
-Несколько полей:
+Допустимые форматы:
 
-```php
-$user->name = 'Alice Updated';
-$user->email = 'alice.new@example.com';
+- список: `['name', 'email']`
+- map: `['name' => true, 'email' => true]`
 
-$uow->markDirty($user, ['name', 'email']);
-$uow->flush();
-// SQL: UPDATE users SET name = ?, email = ? WHERE id = ?
-```
+Нюанс:
 
-> 💡 При явном указании полей update выполняется **всегда**, даже если значения не изменились.
+- explicit-режим не сравнивает со snapshot, update будет выполнен, даже если значение фактически не изменилось.
 
 ---
 
-## 📸 Auto-diff через snapshot
-
-Archetype может сам определить изменённые поля, сравнивая текущее состояние со snapshot:
+## 📸 Auto-diff через `snapshot`
 
 ```php
-// 1. Загружаем и делаем snapshot
 $user = $userMapper->getUser(1);
 $uow->snapshot($user);
 
-// 2. Изменяем
 $user->name = 'Alice Updated';
 
-// 3. markDirty без полей — auto-diff
 $uow->markDirty($user);
 $uow->flush();
-// Archetype сравнивает snapshot с текущим состоянием
-// Обнаруживает: name изменилось
-// SQL: UPDATE users SET name = ? WHERE id = ?
 ```
 
-### Поведение auto-diff
+Поведение:
 
-| Ситуация | Результат |
-|----------|-----------|
-| Есть snapshot, нет изменений | UPDATE пропускается |
-| Есть snapshot, есть изменения | Partial-update изменённых полей |
-| Нет snapshot | Полный update (все поля) |
-| Маппер не поддерживает partial | Полный update |
+- Есть snapshot + изменения: уйдёт partial-update по diff.
+- Есть snapshot + нет изменений: update не будет.
+- Нет snapshot: `markDirty($entity)` пойдёт в обычный update-path (без вычисленного полями diff).
+- Если mapper не поддерживает field-update, `markDirty($entity)` всё равно может пройти, но update вызовется без `fields` (обычный update-path).
 
 ---
 
-## 📋 writeMap с write-режимами
+## 📋 `writeMap` и update-allowlist
 
-`<writeMap>` позволяет декларативно контролировать какие поля участвуют в каких операциях:
+`writeMap` задаёт, какие поля вообще допустимы для update.
 
 ```xml
 <writeMap id="UserWrite" type="App\User\User">
   <field property="id" column="id" write="never"/>
+  <field property="name" column="name" write="update"/>
+  <field property="status" column="status" write="insert"/>
   <field property="email" column="email" write="both"/>
-  <field property="name" column="name" write="both"/>
-  <field property="createdAt" column="created_at" write="insert"/>
-  <field property="updatedAt" column="updated_at" write="update"/>
 </writeMap>
 
-<insert id="insertUser" writeMap="UserWrite">
-  INSERT INTO users (email, name, created_at)
-  VALUES (#{user.email}, #{user.name}, #{user.createdAt})
-</insert>
-
-<update id="updateUser" writeMap="UserWrite">
+<update id="updateUser" writeMap="UserWrite" writeParam="user">
   UPDATE users
   <set>
-    <if test="fields.email">email = #{user.email},</if>
     <if test="fields.name">name = #{user.name},</if>
-    <if test="fields.updatedAt">updated_at = #{user.updatedAt},</if>
+    <if test="fields.email">email = #{user.email},</if>
   </set>
   WHERE id = #{user.id}
 </update>
 ```
 
-| write | INSERT | UPDATE |
-|-------|:---:|:---:|
-| `both` | ✅ | ✅ |
-| `insert` | ✅ | |
-| `update` | | ✅ |
-| `never` | | |
+Для `markDirty($user, [...])` allowlist строится из `write="update|both"` (или из non-id полей `resultMap`, если `writeMap` нет).
 
-### Allowlist
+Пример ошибки:
 
-Для partial-update allowlist берётся из writeMap:
-- Поля с `write="update"` или `write="both"` — разрешены
-- При `markDirty($user, ['createdAt'])` → ошибка (поле `write="insert"`)
+- `markDirty($user, ['status'])` при `write="insert"` -> `RuntimeException` (unknown update field).
 
 ---
 
-## 🎯 Полный пример
-
-### Сущность
-
-```php
-final class User
-{
-    public int $id;
-    public string $email;
-    public string $name;
-    public string $status;
-    public int $version = 0;
-}
-```
-
-### XML
+## 🔒 Optimistic lock и `versionProperty`
 
 ```xml
-<resultMap id="UserMap" type="App\User\User"
-           idStrategy="generated"
-           insert="insertUser" update="updateUser" delete="deleteUser">
-  <id property="id" column="id"/>
-  <result property="email" column="email"/>
-  <result property="name" column="name"/>
-  <result property="status" column="status"/>
-  <result property="version" column="version"/>
-</resultMap>
-
 <update id="updateUser" optimisticLock="true" versionProperty="version">
   UPDATE users
   <set>
-    <if test="fields.email">email = #{user.email},</if>
     <if test="fields.name">name = #{user.name},</if>
-    <if test="fields.status">status = #{user.status},</if>
-    version = #{user.version} + 1,
+    <if test="fields.version">version = #{user.version} + 1,</if>
   </set>
   WHERE id = #{user.id} AND version = #{user.version}
 </update>
 ```
 
-### PHP
+В partial-path поле версии автоматически добавляется в `fields`, если вы не передали его явно.
 
-```php
-$user = $userMapper->getUser(1);
-$uow->snapshot($user);
+---
 
-$user->name = 'Alice Updated';
+## 🧱 Embeddable-поля в `fields`
 
-$uow->markDirty($user);
-$uow->flush();
-// SQL: UPDATE users SET name = ?, version = ? + 1
-//      WHERE id = ? AND version = ?
-```
+Для `embeddable` в partial-update ключи `fields` соответствуют колонкам (с `columnPrefix`), а не dot-path свойств.
 
-> 💡 При `optimisticLock="true"` и `versionProperty`, поле версии автоматически
-> добавляется в `fields` (даже если вы его не указали).
+Пример:
+
+- `<embeddable property="price" ... columnPrefix="price_">`
+- поля в `<if test="...">`: `fields.price_amount`, `fields.price_currency`
+
+---
+
+## ⚠️ Типовые ошибки и как их избежать
+
+1. В update SQL нет `fields.*`-условий, но используется `markDirty(..., [...])`.
+2. В `markDirty` передано поле вне allowlist (`writeMap` / `resultMap`).
+3. Используется explicit fields, но mapper не поддерживает field-update (`supportsFieldUpdate=false`) — ошибка на `flush()`.
+4. Некорректное имя поля в `markDirty` (невалидный идентификатор) — `RuntimeException`.
+5. В update-chain несколько optimistic statements — генерация завершится ошибкой.
 
 ---
 
 ## 🔗 См. также
 
 - [Unit of Work](../reference/unit-of-work.md) — snapshot, markDirty API
+- [ResultMap и гидрация](../reference/result-mapping.md) — `resultMap` / write graph
 - [XML-маппинг (основы)](../reference/xml-mapping.md) — update оператор
 - [Динамический SQL](../reference/dynamic-sql-reference.md) — if, set
 - [Главная](../index.md) — навигация

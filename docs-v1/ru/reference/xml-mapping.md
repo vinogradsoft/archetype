@@ -14,8 +14,9 @@
 6. [delete — удаление записей](#-delete--удаление-записей)
 7. [Плейсхолдеры #{...}](#-плейсхолдеры-)
 8. [SQL-фрагменты (sql/include)](#-sql-фрагменты-sqlinclude)
-9. [Касты и конвертеры](#-касты-и-конвертеры)
-10. [Стратегии доступа](#-стратегии-доступа)
+9. [Policy-фильтры и scope](#-policy-фильтры-и-scope)
+10. [Касты и конвертеры](#-касты-и-конвертеры)
+11. [Стратегии доступа](#-стратегии-доступа)
 
 ---
 
@@ -51,10 +52,24 @@
 | `namespace` | ✅ | PHP namespace для сгенерированных классов |
 | `interface` | | FQCN интерфейса, реализацию которого сгенерирует Archetype |
 | `name` | | Префикс имён классов (по умолчанию — последний сегмент namespace) |
+| `classPrefix` | | Алиас для `name` |
 | `readAccess` | | Стратегия чтения свойств: `getter`, `reflection`, `mixed` |
 | `writeAccess` | | Стратегия записи полей: `setter`, `reflection`, `mixed` |
+| `assign` | | Стратегия присваивания связей/ключей: `setter`, `reflection` |
 | `constructor` | | Стратегия создания объекта: `auto`, `explicit`, `none` |
 | `textSubstitution` | | Режим подстановки `${}`: `raw`, `identifier`, `none` |
+| `softDeleteColumn` | | Колонка soft-delete policy (обычно `deleted_at`) |
+| `globalFilter` | | SQL-фильтр, автоматически добавляемый к `select` |
+| `tenantColumn` | | Колонка tenant-scope policy |
+| `tenantParam` | | Имя scalar-параметра метода для tenant scope |
+| `secretConverter` | | Mapper-level converter для `secret="true"` |
+| `auditCreatedAtColumn` | | Автозаполнение `CURRENT_TIMESTAMP` при `insert` |
+| `auditUpdatedAtColumn` | | Автозаполнение `CURRENT_TIMESTAMP` при `insert/update` |
+| `auditCreatedByColumn` | | Автозаполнение `:auditActorParam` при `insert` |
+| `auditUpdatedByColumn` | | Автозаполнение `:auditActorParam` при `insert/update` |
+| `auditActorParam` | | Имя scalar-параметра метода для `*_by` колонок |
+
+> ⚠️ `tenantColumn` и `tenantParam` задаются только вместе.
 
 ---
 
@@ -143,11 +158,30 @@
 | `client` | | Имя клиента (по умолчанию `default`) |
 | `lock` | | `update` или `share` — блокировка строк |
 | `lockWait` | | `nowait` или `skip_locked` |
+| `stream` | | Потоковая выборка (`iterable`/`mixed` в return type) |
+| `readOnly` | | Отключает identity map/snapshot при гидрации |
+| `noIdentity` | | Принудительно отключает identity map/snapshot |
+| `cacheTtl` | | TTL result cache (положительное число секунд) |
 | `criteria` | | ID критериев для фильтрации |
 | `projection` | | ID проекции для SELECT-листа |
 | `pagination` | | ID пагинации |
+| `softDelete` | | Вкл/выкл mapper-level soft-delete policy |
+| `withDeletedParam` | | Bool-параметр: `true` отключает soft-delete фильтр |
+| `policyScopeParam` | | Параметр с `PolicyScopeProvider` |
+| `globalFilter` | | Дополнительный policy-фильтр на statement |
+| `applyGlobalFilter` | | Применять ли mapper-level `globalFilter` (по умолчанию `true`) |
+| `applyTenantScope` | | Применять ли mapper-level tenant scope (по умолчанию `true`) |
+| `profile` | | SQL-профиль (compile-time) |
+| `textSubstitution` | | Переопределение режима `${}` для statement |
 
 > 💡 `resultMap` и `resultType` взаимоисключающие.
+
+### Ограничения для `<select>`
+
+- `stream="true"` нельзя использовать с `resultType="array"`.
+- `cacheTtl` нельзя комбинировать с `stream` и `lock`.
+- `stream/readOnly/noIdentity` не поддерживаются для `resultMap` с relations.
+- `withDeletedParam` требует активной soft-delete policy и `bool`-параметр метода.
 
 ### Примеры
 
@@ -216,7 +250,15 @@
 | `keyProperty` | Свойство, куда записать сгенерированный ID |
 | `keyFromParam` | Взять значение ключа из параметра метода |
 | `returning` | Выражение для `RETURNING` (PostgreSQL) |
+| `resultMap` | ID resultMap (для `returning="*"`) |
+| `assignToParam` | Записать результат `RETURNING *` в параметр |
 | `writeMap` | ID writeMap для параметров |
+| `writeParam` | Имя параметра для `writeMap` |
+| `bulkParam` | Параметр `array|iterable` для bulk DML |
+| `bulkChunk` | Размер чанка для bulk-режима (требует `bulkParam`) |
+| `upsert` | Диалект upsert: `pg|postgres|postgresql|mysql|mariadb` |
+| `upsertConflict` | Список conflict-колонок (только с `upsert`) |
+| `upsertUpdate` | Список update-колонок (только с `upsert`) |
 
 ### Варианты получения ID
 
@@ -247,6 +289,28 @@
   INSERT INTO users (email, name) VALUES (#{user.email}, #{user.name})
 </insert>
 ```
+
+**Upsert (PostgreSQL):**
+```xml
+<insert id="upsertUser" upsert="pg" upsertConflict="id" upsertUpdate="email,name">
+  INSERT INTO users (id, email, name)
+  VALUES (#{user.id}, #{user.email}, #{user.name})
+</insert>
+```
+
+**Bulk insert:**
+```xml
+<insert id="insertUsersBulk" bulkParam="users">
+  INSERT INTO users (id, email) VALUES (#{item.id}, #{item.email})
+</insert>
+```
+
+### Ограничения для `<insert>`
+
+- `bulkParam` не совместим с `returning`, `selectKey`, `keyProperty`, `keyFromParam`, `assignToParam`.
+- `bulkParam` и `upsert` доступны только для статического SQL (без dynamic SQL и `${...}`).
+- `upsertConflict/upsertUpdate` нельзя задавать без `upsert`.
+- `upsert` не допускается, если SQL уже содержит `ON CONFLICT` или `ON DUPLICATE KEY`.
 
 ### selectKey
 
@@ -281,6 +345,9 @@
 | `id` | Имя метода |
 | `client` | Имя клиента |
 | `writeMap` | ID writeMap для параметров |
+| `writeParam` | Имя параметра для `writeMap` |
+| `bulkParam` | Параметр `array|iterable` для bulk update |
+| `bulkChunk` | Размер чанка для bulk-режима (требует `bulkParam`) |
 | `optimisticLock` | `true` — проверять rowCount и бросать исключение при 0 |
 | `versionProperty` | Имя свойства версии (инкрементируется после update) |
 
@@ -293,6 +360,8 @@
   WHERE id = #{user.id} AND version = #{user.version}
 </update>
 ```
+
+> ⚠️ `versionProperty` допускается только вместе с `optimisticLock="true"`.
 
 ### Return type
 
@@ -319,6 +388,9 @@
 | `id` | Имя метода |
 | `client` | Имя клиента |
 | `writeMap` | ID writeMap для параметров |
+| `writeParam` | Имя параметра для `writeMap` |
+| `bulkParam` | Параметр `array|iterable` для bulk delete |
+| `bulkChunk` | Размер чанка для bulk-режима (требует `bulkParam`) |
 
 ### Return type
 
@@ -327,6 +399,12 @@
 | `void` | Ничего |
 | `int` | rowCount |
 | `bool` | rowCount > 0 |
+
+### Ограничения для `<update>/<delete>`
+
+- `writeParam` требует `writeMap`.
+- `bulkChunk` требует `bulkParam`.
+- `bulkParam` не поддерживается в dynamic SQL и с `${...}`.
 
 ---
 
@@ -401,6 +479,59 @@ Archetype использует prepared statements. Плейсхолдеры `#{
 
 > 💡 `<include>` может ссылаться на `<sql>`, который содержит вложенные `<include>`.
 > Циклические ссылки запрещены.
+
+---
+
+## 🛡️ Policy-фильтры и scope
+
+Policy-атрибуты позволяют автоматически добавлять фильтры в `select` и служебные значения в DML.
+
+### Soft-delete policy
+
+```xml
+<mapper namespace="App\User" softDeleteColumn="deleted_at">
+  <select id="findUsers" resultMap="UserMap" withDeletedParam="withDeleted">
+    SELECT id, email, deleted_at FROM users
+  </select>
+</mapper>
+```
+
+- По умолчанию к select добавляется `deleted_at IS NULL`.
+- При `withDeleted=true` фильтр не добавляется.
+- `softDelete="false"` отключает policy на конкретном select.
+
+### Global filter и tenant scope
+
+```xml
+<mapper namespace="App\User"
+        globalFilter="status <> 'archived'"
+        tenantColumn="tenant_id"
+        tenantParam="tenantId">
+  <select id="findUsers" resultMap="UserMap">
+    SELECT id, email, tenant_id FROM users
+  </select>
+</mapper>
+```
+
+- `globalFilter` можно дополнить на уровне select (`globalFilter="..."`).
+- `applyGlobalFilter="false"` и `applyTenantScope="false"` отключают mapper-level policy на statement.
+
+### Audit и secret policy
+
+```xml
+<mapper namespace="App\User"
+        secretConverter="App\Security\SecretStringConverter"
+        auditCreatedAtColumn="created_at"
+        auditUpdatedAtColumn="updated_at"
+        auditCreatedByColumn="created_by"
+        auditUpdatedByColumn="updated_by"
+        auditActorParam="actorId">
+  ...
+</mapper>
+```
+
+- `audit*` колонки добавляются автоматически для `insert/update`.
+- `secret="true"` для поля требует `secretConverter` (если не задан field-level `converter`).
 
 ---
 

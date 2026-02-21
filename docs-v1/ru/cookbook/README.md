@@ -1,26 +1,60 @@
 # 🍳 Cookbook
 
-Практические рецепты для типовых задач.
+Прикладные рецепты для типовых задач в реальном проекте.
 
-## 📋 Рецепты
+---
 
-| Файл | Описание | Статус |
-|------|----------|--------|
-| [custom-converters.md](custom-converters.md) | Кастомные конвертеры (UUID, Money) | ✅ Готово |
-| [custom-collections.md](custom-collections.md) | Кастомные коллекции | ✅ Готово |
-| [partial-updates.md](partial-updates.md) | Частичные обновления | ✅ Готово |
-| [soft-deletes.md](soft-deletes.md) | Мягкое удаление | ✅ Готово |
-| [audit-logging.md](audit-logging.md) | Аудит изменений | ✅ Готово |
-| [multi-tenancy.md](multi-tenancy.md) | Мультитенантность | ✅ Готово |
-| [read-replicas.md](read-replicas.md) | Чтение с реплик | ✅ Готово |
-| [http-transport.md](http-transport.md) | HTTP для микросервисов | ✅ Готово |
-| [testing.md](testing.md) | Тестирование | ✅ Готово |
-| [integration-laravel.md](integration-laravel.md) | Laravel интеграция | ✅ Готово |
-| [integration-symfony.md](integration-symfony.md) | Symfony интеграция | ✅ Готово |
-| [migration-from-doctrine.md](migration-from-doctrine.md) | Миграция с Doctrine | ✅ Готово |
+## 📋 Содержание
 
-## 🎯 Как использовать
+1. [Как пользоваться cookbook](#-как-пользоваться-cookbook)
+2. [Карта рецептов](#-карта-рецептов)
+3. [Быстрые входы](#-быстрые-входы)
 
-Каждый рецепт — это законченное решение конкретной задачи с примерами кода.
+---
 
-> 💡 Как выбрать путь к CLI (`bin/archetype` vs `vendor/bin/archetype`) см. в [CLI-команды → Режим запуска CLI](../reference/cli-reference.md#-режим-запуска-cli).
+## 🧭 Как пользоваться cookbook
+
+- Ищите задачу по симптомам (например, "нужен read-after-write", "нужен partial update").
+- Берите минимальный пример и адаптируйте под свой mapper/client.
+- После внедрения сверяйтесь с Reference для ограничений и edge cases.
+
+---
+
+## 🗺️ Карта рецептов
+
+### Маппинг и преобразования
+- [custom-converters.md](custom-converters.md)
+- [custom-collections.md](custom-collections.md)
+- [partial-updates.md](partial-updates.md)
+
+### Политики доступа к данным
+- [soft-deletes.md](soft-deletes.md)
+- [multi-tenancy.md](multi-tenancy.md)
+- [audit-logging.md](audit-logging.md)
+
+### Инфраструктура и интеграции
+- [read-replicas.md](read-replicas.md)
+- [http-transport.md](http-transport.md)
+- [integration-laravel.md](integration-laravel.md)
+- [integration-symfony.md](integration-symfony.md)
+
+### Качество и миграция
+- [testing.md](testing.md)
+- [migration-from-doctrine.md](migration-from-doctrine.md)
+
+---
+
+## ⚡ Быстрые входы
+
+- Нужен soft-delete policy: [soft-deletes.md](soft-deletes.md)
+- Нужен routing primary/replica: [read-replicas.md](read-replicas.md)
+- Нужны update только по изменённым полям: [partial-updates.md](partial-updates.md)
+- Нужны кастомные value objects: [custom-converters.md](custom-converters.md)
+
+---
+
+## 🔗 См. также
+
+- [Reference](../reference/README.md)
+- [Tutorials](../tutorials/README.md)
+- [Главная](../index.md)

@@ -1,115 +1,99 @@
 # 🔒 Пессимистичные блокировки
 
-Блокировка строк на уровне БД: `FOR UPDATE`, `FOR SHARE`, `NOWAIT`, `SKIP LOCKED`.
+Пессимистичный lock в Archetype задаётся только на `<select>` через `lock`/`lockWait` и превращается в SQL-хвост `FOR UPDATE`/`FOR SHARE` с опциями ожидания.
 
 ---
 
 ## 📋 Содержание
 
-1. [Принцип работы](#-принцип-работы)
-2. [XML-настройка](#-xml-настройка)
-3. [FOR UPDATE](#-for-update)
-4. [FOR SHARE](#-for-share)
-5. [lockWait](#-lockwait)
-6. [С динамическим SQL](#-с-динамическим-sql)
-7. [Когда использовать](#-когда-использовать)
+1. [Что поддерживается](#-что-поддерживается)
+2. [XML-атрибуты `<select>`](#-xml-атрибуты-select)
+3. [Какой SQL генерируется](#-какой-sql-генерируется)
+4. [Динамический SQL, criteria, pagination](#-динамический-sql-criteria-pagination)
+5. [Capability guard по провайдеру](#-capability-guard-по-провайдеру)
+6. [Ограничения и ошибки parser](#-ограничения-и-ошибки-parser)
+7. [Рабочие примеры](#-рабочие-примеры)
+8. [Когда использовать](#-когда-использовать)
 
 ---
 
-## 🎯 Принцип работы
+## 🎯 Что поддерживается
 
-Пессимистичная блокировка захватывает строку на уровне БД при SELECT, не давая другим транзакциям её изменить (или прочитать, в зависимости от режима) до завершения текущей транзакции.
+Archetype поддерживает два режима блокировки:
 
-```sql
--- Заблокировать строку для обновления
-SELECT id, name, balance FROM accounts WHERE id = 1 FOR UPDATE
+- `lock="update"` -> `FOR UPDATE`
+- `lock="share"` -> `FOR SHARE`
 
--- Теперь другие транзакции ждут, пока мы не COMMIT/ROLLBACK
-UPDATE accounts SET balance = balance - 100 WHERE id = 1
-COMMIT
-```
+И два режима ожидания:
 
----
+- `lockWait="nowait"` -> `NOWAIT`
+- `lockWait="skip_locked"` -> `SKIP LOCKED`
 
-## 📝 XML-настройка
-
-### Атрибуты `<select>`
-
-| Атрибут | Обязательный | Описание |
-|---------|:---:|----------|
-| `lock` | | Режим блокировки: `update` или `share` |
-| `lockWait` | | Поведение при занятой строке: `nowait` или `skip_locked` |
-
-> ⚠️ `lockWait` требует указания `lock`.
-
-Archetype автоматически добавляет `FOR UPDATE` / `FOR SHARE` в конец SQL при генерации кода.
+`lockWait` работает только вместе с `lock`.
 
 ---
 
-## 🔓 FOR UPDATE
+## 📝 XML-атрибуты `<select>`
 
-Эксклюзивная блокировка — другие транзакции не могут ни изменить, ни заблокировать строку:
+| Атрибут | Значения | Комментарий |
+|---------|----------|-------------|
+| `lock` | `update \| share` | Разрешён только для `<select>` |
+| `lockWait` | `nowait \| skip_locked` | Требует `lock` |
 
-```xml
-<select id="getAccountForUpdate" resultMap="AccountMap" lock="update">
-  SELECT id, name, balance FROM accounts WHERE id = #{id}
-</select>
-```
-
-Генерируемый SQL:
-
-```sql
-SELECT id, name, balance FROM accounts WHERE id = ? FOR UPDATE
-```
-
-### Использование
-
-```php
-$tx = $client->getTransactionManager();
-$tx->beginTransaction();
-
-try {
-    // Строка заблокирована — другие ждут
-    $account = $mapper->getAccountForUpdate($id);
-    $account->balance -= 100;
-    $mapper->updateAccount($account);
-    $tx->commit();
-} catch (\Throwable $e) {
-    $tx->rollBack();
-    throw $e;
-}
-```
+Нюанс parser:
+- `lockWait` нормализуется (`skip-locked`, `skip locked` -> `skip_locked`).
 
 ---
 
-## 👁️ FOR SHARE
+## ⚙️ Какой SQL генерируется
 
-Разделяемая блокировка — другие транзакции **могут читать**, но **не могут изменять**:
+Lock-клауза собирается из IR как:
 
-```xml
-<select id="findUsers" resultMap="UserMap" lock="share">
-  SELECT id, name FROM users
-  <where>
-    <if test="status != null">AND status = #{status}</if>
-  </where>
-</select>
-```
+- `update` -> `FOR UPDATE`
+- `share` -> `FOR SHARE`
+- `+ nowait` -> `... NOWAIT`
+- `+ skip_locked` -> `... SKIP LOCKED`
 
-Генерируемый SQL:
-
-```sql
-SELECT id, name FROM users WHERE status = ? FOR SHARE
-```
+Archetype добавляет lock в конец SQL через runtime helper `appendLock(...)`.
 
 ---
 
-## ⏱️ lockWait
+## 🔄 Динамический SQL, criteria, pagination
 
-Контролирует поведение при попытке заблокировать уже занятую строку.
+Lock применяется и для динамических запросов:
 
-### nowait
+- сначала строится итоговый SQL (`if/where/choose/...`, затем `criteria/pagination`, если есть);
+- после этого добавляется `FOR UPDATE/SHARE`.
 
-Не ждать — сразу бросить исключение:
+Это важно для запросов, где SQL меняется на runtime: lock всё равно попадёт в финальную строку.
+
+---
+
+## 🧩 Capability guard по провайдеру
+
+Для каждого statement с lock в сгенерированном коде есть проверка capability:
+
+- `ProviderCapabilities::FEATURE_LOCKS`
+
+Если клиент БД не поддерживает lock, выбрасывается runtime-ошибка до выполнения запроса.
+
+---
+
+## ⚠️ Ограничения и ошибки parser
+
+- `lock` и `lockWait` доступны только на `<select>`.
+- `lockWait` без `lock` -> ошибка парсинга.
+- Неподдерживаемые значения `lock`/`lockWait` -> ошибка парсинга.
+- `cacheTtl` нельзя комбинировать с `lock`.
+
+Практика:
+- lock имеет смысл использовать внутри явной транзакции (`beginTransaction ... commit/rollBack`), иначе эффект блокировки в autocommit-сценариях обычно краткоживущий.
+
+---
+
+## ✅ Рабочие примеры
+
+`FOR UPDATE NOWAIT`:
 
 ```xml
 <select id="getUserNowait" resultMap="UserMap" lock="update" lockWait="nowait">
@@ -117,53 +101,24 @@ SELECT id, name FROM users WHERE status = ? FOR SHARE
 </select>
 ```
 
+Ожидаемый SQL:
+
 ```sql
 SELECT id, name FROM users WHERE id = ? FOR UPDATE NOWAIT
 ```
 
-### skip_locked
-
-Пропустить заблокированные строки (полезно для очередей):
+`FOR SHARE SKIP LOCKED` с динамическим `where`:
 
 ```xml
-<select id="getNextTask" resultMap="TaskMap" lock="update" lockWait="skip_locked">
-  SELECT id, payload FROM tasks WHERE status = 'pending'
-  ORDER BY created_at
-  LIMIT 1
-</select>
-```
-
-```sql
-SELECT id, payload FROM tasks WHERE status = 'pending'
-ORDER BY created_at LIMIT 1
-FOR UPDATE SKIP LOCKED
-```
-
-### Таблица режимов
-
-| lockWait | Строка занята | Строка свободна |
-|----------|:---:|:---:|
-| *(не указан)* | Ожидание | Блокировка |
-| `nowait` | Исключение | Блокировка |
-| `skip_locked` | Пропуск строки | Блокировка |
-
----
-
-## 🔄 С динамическим SQL
-
-Блокировки работают и с динамическим SQL. Archetype добавляет `FOR UPDATE/SHARE` **после** построения динамического запроса:
-
-```xml
-<select id="findUsers" resultMap="UserMap" lock="share" lockWait="skip_locked">
+<select id="findUsersSkipLocked" resultMap="UserMap" lock="share" lockWait="skip_locked">
   SELECT id, name, status FROM users
   <where>
     <if test="status != null">AND status = #{status}</if>
-    <if test="name != null">AND name LIKE #{name}</if>
   </where>
 </select>
 ```
 
-Результат (если указан только status):
+Ожидаемый SQL (если `status` передан):
 
 ```sql
 SELECT id, name, status FROM users WHERE status = ? FOR SHARE SKIP LOCKED
@@ -173,38 +128,20 @@ SELECT id, name, status FROM users WHERE status = ? FOR SHARE SKIP LOCKED
 
 ## 📊 Когда использовать
 
-### Пессимистичные vs Оптимистичные
-
-| Критерий | Пессимистичные (lock) | Оптимистичные (version) |
-|----------|-----------------------|------------------------|
-| Конфликты | Предотвращает | Обнаруживает |
-| Производительность | Блокирует другие транзакции | Не блокирует |
-| Подходит для | Частые конфликты, критичные данные | Редкие конфликты |
-| Deadlock | Возможен | Невозможен |
-
-### Типичные сценарии для пессимистичных блокировок
-
-**FOR UPDATE:**
-- Снятие/перевод денег (баланс)
-- Обновление счётчика
-- Эксклюзивный доступ к ресурсу
-
-**FOR UPDATE NOWAIT:**
-- API с быстрым ответом (не ждать блокировки)
-
-**FOR UPDATE SKIP LOCKED:**
-- Очередь задач (worker берёт первую свободную)
-- Параллельная обработка пакетов
-
-**FOR SHARE:**
-- Проверка данных перед INSERT в связанную таблицу
-- Гарантия что строка не будет удалена во время чтения
+- `FOR UPDATE`:
+  денежные операции, счётчики, сценарии с обязательной сериализацией изменений.
+- `FOR UPDATE NOWAIT`:
+  когда важно быстро вернуть ошибку вместо ожидания блокировки.
+- `FOR UPDATE/SHARE SKIP LOCKED`:
+  воркеры очередей и конкурентный разбор задач.
+- `FOR SHARE`:
+  проверка согласованности перед последующим действием без эксклюзивного захвата.
 
 ---
 
 ## 🔗 См. также
 
-- [Оптимистичные блокировки](optimistic-locking.md) — версионирование
-- [Транзакции](transactions.md) — beginTransaction, commit, rollBack
-- [Динамический SQL](dynamic-sql-reference.md) — if, where
-- [Главная](../index.md) — навигация
+- [Транзакции](transactions.md)
+- [XML mapping reference](xml-mapping-reference.md)
+- [Оптимистичные блокировки](optimistic-locking.md)
+- [Диагностика](diagnostics.md)

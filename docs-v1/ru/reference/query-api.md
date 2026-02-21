@@ -1,21 +1,41 @@
 # 🔎 Criteria, Projection, Pagination
 
-Декларативные фильтры, агрегаты и пагинация поверх SQL-запросов с генерацией типизированных билдеров.
+`Query API` в Archetype — это генерация типизированных helper-классов для фильтрации (`criteria`), SELECT-листа (`projection`) и пагинации (`pagination`) с безопасной подстановкой bind-параметров.
 
 ---
 
 ## 📋 Содержание
 
-1. [Criteria — фильтрация и сортировка](#-criteria--фильтрация-и-сортировка)
-2. [Projection — SELECT-лист и агрегаты](#-projection--select-лист-и-агрегаты)
-3. [Pagination — постраничная навигация](#-pagination--постраничная-навигация)
-4. [Порядок применения](#-порядок-применения)
+1. [Что генерируется](#-что-генерируется)
+2. [Criteria](#-criteria)
+3. [Projection](#-projection)
+4. [Pagination](#-pagination)
+5. [Порядок применения в select](#-порядок-применения-в-select)
+6. [Ограничения и ошибки](#-ограничения-и-ошибки)
 
 ---
 
-## 🔍 Criteria — фильтрация и сортировка
+## ⚙️ Что генерируется
 
-### XML-описание
+Для каждого блока XML:
+
+- `<criteria id="...">` -> класс `${id}` с `where*`, `orderBy*`, `limit/offset`, `apply(...)`.
+- `<projection id="...">` -> класс `${id}` с `select*`, `groupBy*`, `apply(...)`.
+- `<pagination id="...">` -> класс `${id}` с `page/limit/offset` (offset mode) или `after*` (keyset mode), `apply(...)`.
+
+`<select ... criteria="..." projection="..." pagination="...">` подключает эти классы в сгенерированный data-access метод.
+
+Если у mapper задан `interface`, parser требует параметр соответствующего типа:
+
+- `criteria` -> параметр типа `Namespace\CriteriaId`
+- `projection` -> параметр типа `Namespace\ProjectionId`
+- `pagination` -> параметр типа `Namespace\PaginationId`
+
+---
+
+## 🔍 Criteria
+
+### XML
 
 ```xml
 <criteria id="UserCriteria" resultMap="UserMap">
@@ -27,168 +47,112 @@
 </criteria>
 ```
 
-### Атрибуты criteria
+### Атрибуты
 
-| Атрибут | Обязательный | Описание |
-|---------|:---:|----------|
-| `id` | ✅ | Имя сгенерированного класса |
-| `resultMap` | ✅ | ID resultMap для проверки полей |
-
-### field
-
-| Атрибут | Обязательный | Описание |
-|---------|:---:|----------|
-| `name` | ✅ | Имя поля для API |
-| `column` | ✅ | Колонка в SQL |
-| `ops` | ✅ | Список операций через запятую |
-
-### Доступные операции (ops)
-
-| Операция | Сгенерированный метод | SQL |
-|----------|----------------------|-----|
-| `eq` | `whereIdEq($value)` | `id = ?` |
-| `ne` | `whereIdNe($value)` | `id != ?` |
-| `gt` | `whereIdGt($value)` | `id > ?` |
-| `gte` | `whereIdGte($value)` | `id >= ?` |
-| `lt` | `whereIdLt($value)` | `id < ?` |
-| `lte` | `whereIdLte($value)` | `id <= ?` |
-| `like` | `whereEmailLike($value)` | `email LIKE ?` |
-| `in` | `whereIdIn($values)` | `id IN (?, ?, ...)` |
-| `between` | `whereIdBetween($from, $to)` | `id BETWEEN ? AND ?` |
-| `isNull` | `whereStatusIsNull()` | `status IS NULL` |
-| `isNotNull` | `whereStatusIsNotNull()` | `status IS NOT NULL` |
-
-### sort
-
-| Атрибут | Описание |
+| Элемент | Атрибуты |
 |---------|----------|
-| `name` | Имя сортировки |
-| `column` | Колонка для `ORDER BY` |
+| `<criteria>` | `id` (обяз.), `resultMap` (обяз.) |
+| `<field>` | `name` (обяз.), `column` (обяз.), `ops` (обяз.) |
+| `<sort>` | `name` (обяз.), `column` (обяз.) |
 
-Сгенерированные методы: `orderByIdAsc()`, `orderByIdDesc()`.
+Поддерживаемые `ops`:
 
-### Использование в select
+- `eq`, `ne`, `gt`, `gte`, `lt`, `lte`, `like`, `in`, `between`, `isNull`, `isNotNull`
+- parser также принимает `isnull`/`isnotnull` и нормализует в `isNull`/`isNotNull`
+
+### Поведение runtime
+
+- Все условия из `where*` объединяются через `AND`.
+- `in([])` безопасно превращается в `1=0`.
+- Все значения уходят в bind-параметры (`:__crit1`, `:__crit2`, ...).
+- `limit()`/`offset()` принимают `int` и приводят к `max(0, value)`.
+- Сортировки добавляются через `appendOrderByClauses(...)`.
+
+### Подключение к `<select>`
 
 ```xml
 <select id="findUsers" resultMap="UserMap" criteria="UserCriteria">
-  SELECT id, email, name, status FROM users
+  SELECT id, email, status
+  FROM users
 </select>
 ```
 
-Интерфейс:
-
 ```php
-interface Repository
-{
-    /** @return User[] */
-    public function findUsers(UserCriteria $criteria): array;
-}
+/** @return User[] */
+public function findUsers(UserCriteria $criteria): array;
 ```
-
-Использование:
-
-```php
-$criteria = new UserCriteria();
-$criteria->whereStatusEq('active');
-$criteria->whereEmailLike('%@example.com');
-$criteria->orderByIdDesc();
-$criteria->limit(10);
-$criteria->offset(20);
-
-$users = $userMapper->findUsers($criteria);
-```
-
-> 💡 Критерии объединяются через `AND`.
 
 ---
 
-## 📊 Projection — SELECT-лист и агрегаты
+## 📊 Projection
 
-### XML-описание
+### XML
 
 ```xml
 <projection id="UserStatsProjection" resultMap="UserStatMap">
   <field name="status" column="status"/>
   <count name="total" column="id"/>
-  <sum name="totalScore" column="score"/>
-  <avg name="avgScore" column="score"/>
-  <min name="minScore" column="score"/>
-  <max name="maxScore" column="score"/>
 </projection>
 ```
 
-### Атрибуты projection
+### Атрибуты
 
-| Атрибут | Обязательный | Описание |
-|---------|:---:|----------|
-| `id` | ✅ | Имя сгенерированного класса |
-| `resultMap` | | ID resultMap для проверки колонок |
+| Элемент | Атрибуты |
+|---------|----------|
+| `<projection>` | `id` (обяз.), `resultMap` (опц.) |
+| `<field>` | `name`, `column` |
+| `<count|sum|min|max|avg>` | `name`, `column` |
 
-### Элементы
+Нюансы:
 
-| Элемент | Атрибуты | Сгенерированный метод |
-|---------|----------|----------------------|
-| `<field>` | `name`, `column` | `selectStatus()` |
-| `<count>` | `name`, `column` | `selectTotal()` — `COUNT(id)` |
-| `<sum>` | `name`, `column` | `selectTotalScore()` — `SUM(score)` |
-| `<avg>` | `name`, `column` | `selectAvgScore()` — `AVG(score)` |
-| `<min>` | `name`, `column` | `selectMinScore()` — `MIN(score)` |
-| `<max>` | `name`, `column` | `selectMaxScore()` — `MAX(score)` |
+- Для aggregate `column` допускает SQL identifier или `*` (например, `COUNT(*)`).
+- При `projection resultMap="..."` parser валидирует, что alias-имена `name` есть в указанном `resultMap`.
 
-### Использование в select
+### Placeholder-правила
+
+В SQL должен быть placeholder `/*projection*/`.
 
 ```xml
-<select id="getUserStats" resultMap="UserStatMap" projection="UserStatsProjection">
+<select id="findUserStats" resultMap="UserStatMap" projection="UserStatsProjection">
   SELECT /*projection*/
   FROM users
   /*groupBy*/
 </select>
 ```
 
-```php
-$proj = new UserStatsProjection();
-$proj->selectStatus();
-$proj->selectTotal();
-$proj->groupByStatus();
+`/*groupBy*/` обязателен только если реально вызваны `groupBy*()` методы.
 
-$stats = $userMapper->getUserStats($proj);
-```
+### Ошибки runtime `Projection::apply(...)`
 
-**Плейсхолдеры:**
-- `/*projection*/` → заменяется на SELECT-лист
-- `/*groupBy*/` → заменяется на `GROUP BY ...` или пустую строку
-
-> ⚠️ Если выбраны и поля, и агрегаты, но ни один `groupBy*` не вызван → ошибка.
+- Не выбрано ни одного `select*` -> `Projection requires at least one field or aggregate`.
+- Выбраны и fields, и aggregates, но нет `groupBy*` -> `Projection with aggregates requires groupBy`.
+- Нет `/*projection*/` -> `Projection placeholder not found in SQL`.
+- Есть groupBy, но нет `/*groupBy*/` -> `Projection groupBy placeholder not found in SQL`.
 
 ---
 
-## 📄 Pagination — постраничная навигация
+## 📄 Pagination
 
-### Offset-пагинация
+### Offset mode (по умолчанию)
 
 ```xml
 <pagination id="UserPage"/>
 ```
 
-```php
-interface Repository
-{
-    /** @return User[] */
-    public function listUsers(UserPage $page): array;
-}
-```
+API:
 
-```php
-$page = new UserPage();
-$page->limit(25);
-$page->offset(50); // Страница 3
+- `page(int $page, int $size)` -> выставляет `limit/offset`
+- `limit(int $limit)`
+- `offset(int $offset)`
 
-$users = $userMapper->listUsers($page);
-```
+`page()` делает:
 
-### Keyset-пагинация
+- `page = max(1, page)`
+- `size = max(0, size)`
+- `limit = size`
+- `offset = (page - 1) * size`
 
-Более эффективная для больших таблиц:
+### Keyset mode
 
 ```xml
 <pagination id="UserKeyset" mode="keyset">
@@ -197,56 +161,74 @@ $users = $userMapper->listUsers($page);
 </pagination>
 ```
 
-| Атрибут | Описание |
-|---------|----------|
-| `mode` | `offset` (по умолчанию) или `keyset` |
+Ограничения parser:
 
-Для `keyset` — дочерние `<field>`:
+- `mode="offset"` -> `<field>` запрещены
+- `mode="keyset"` -> нужен минимум один `<field>`
+- `dir` только `asc|desc` (регистр не важен)
 
-| Атрибут | Описание |
-|---------|----------|
-| `name` | Имя cursor-поля и метода `after{Name}()` |
-| `column` | Колонка/выражение для сравнения |
-| `dir` | `asc` или `desc` (по умолчанию `asc`) |
+API keyset:
 
-```php
-$page = new UserKeyset();
-$page->limit(25);
-$page->afterCreatedAt('2025-01-01 00:00:00');
-$page->afterId(1000);
+- `after(array $cursor)` — принимает только объявленные field-ключи
+- `afterCreatedAt(...)`, `afterId(...)` — field-specific cursor setters
+- `offset(...)` и `page(...)` выбрасывают `RuntimeException` в keyset mode
 
-$users = $userMapper->listUsers($page);
+### Как строится keyset SQL
+
+Для полей `[created_at DESC, id DESC]` генерируется лексикографический фильтр через OR-цепочку, например:
+
+```sql
+WHERE (created_at < :__page1)
+   OR (created_at = :__page2 AND id < :__page3)
+ORDER BY created_at DESC, id DESC
 ```
 
-**Как работает keyset:**
-- `apply()` строит `WHERE (created_at, id) < (?, ?)` и `ORDER BY created_at DESC, id DESC`
-- Нет `OFFSET` — работает быстро на любом объёме данных
+Нюансы:
+
+- Все cursor-значения идут в bind (`:__page*`), без конкатенации в SQL.
+- Если cursor задан частично, `apply()` бросит `Missing cursor value for keyset field: ...`.
+- `ORDER BY` по keyset fields добавляется всегда (даже если cursor пустой).
+- `limit()` работает и в keyset mode.
 
 ---
 
-## 📐 Порядок применения
+## 📐 Порядок применения в select
 
-При комбинации criteria, projection и pagination:
+В сгенерированном data-access pipeline:
 
-```
-1. SQL (включая динамический SQL)
-2. Projection (подстановка /*projection*/ и /*groupBy*/)
-3. Criteria (добавление WHERE и ORDER BY)
-4. Pagination (добавление LIMIT/OFFSET или keyset-фильтр)
-5. Lock (FOR UPDATE / FOR SHARE)
-```
+1. Базовый SQL (static/dynamic).
+2. Statement-level модификации SQL (например, policy where, policy scope bind merge).
+3. `projection->apply($sql)`.
+4. `criteria->apply($sql, $bind)`.
+5. `pagination->apply($sql, $bind)`.
+6. Lock (`FOR UPDATE` / `FOR SHARE`), если задан.
 
-### Конфликты `limit/offset` (явное правило)
+Это значит, что при комбинации `criteria + pagination` сначала применяется criteria.
 
-- Если исходный SQL уже содержит `LIMIT`/`OFFSET`, ни Criteria, ни Pagination их не перезаписывают.
-- Если `limit/offset` заданы и в Criteria, и в Pagination, приоритет у Criteria: он применяется раньше, а Pagination видит уже добавленные части и пропускает их.
-- Это не считается ошибкой: команда не падает и валидация не ругается.
-- Для предсказуемости в одном запросе задавайте `limit/offset` в одном месте (либо Criteria, либо Pagination).
+---
+
+## ⚠️ Ограничения и ошибки
+
+- `criteria/projection/pagination` разрешены только для `<select>`.
+- `criteria` требует `resultMap` у statement и не работает с `resultType`.
+- `criteria` должен ссылаться на тот же `resultMap`, что и statement.
+- `projection` с `resultMap` должен ссылаться на тот же `resultMap`, что и statement.
+- `projection` с `resultMap` нельзя комбинировать с `resultType`.
+- Для статического SQL parser требует `/*projection*/`, если указан `projection`.
+- Валидация колонок в `criteria/projection/pagination` идёт через SQL identifier checks (защита от небезопасных значений).
+- Есть проверка коллизий имён сгенерированных методов (`Generated ... method name collision`).
+
+### Правило `limit/offset` конфликтов
+
+- `appendLimitClause(...)` и `appendOffsetClause(...)` не перезаписывают уже существующие `LIMIT/OFFSET` в SQL.
+- Если `limit/offset` заданы и в `criteria`, и в `pagination`, приоритет фактически у `criteria` (pagination применится позже и увидит уже добавленные секции).
+- Это не parser-ошибка: запрос остаётся валидным.
 
 ---
 
 ## 🔗 См. также
 
-- [XML-маппинг (основы)](xml-mapping.md) — структура маппера
-- [Динамический SQL](dynamic-sql-reference.md) — if, where, foreach
-- [Главная](../index.md) — навигация
+- [XML-маппинг (основы)](xml-mapping.md)
+- [XML-маппинг (полная спецификация)](xml-mapping-reference.md)
+- [Динамический SQL](dynamic-sql-reference.md)
+- [Пессимистичные блокировки](pessimistic-locking.md)

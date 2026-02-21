@@ -1,6 +1,6 @@
 # 📦 Пакетные операции
 
-Пошаговый туториал: batch insert, batch update, batch delete и chunking.
+Пошаговый туториал: как делать batch insert/update/delete и как подключать batch в write-graph через `UnitOfWork`.
 
 ---
 
@@ -10,93 +10,61 @@
 2. [Batch INSERT](#-batch-insert)
 3. [Batch UPDATE](#-batch-update)
 4. [Batch DELETE](#-batch-delete)
-5. [batchChunk — разбиение на пакеты](#-batchchunk--разбиение-на-пакеты)
-6. [Batch через UoW и owned-коллекции](#-batch-через-uow-и-owned-коллекции)
-7. [Batch-select](#-batch-select)
+5. [Batch через `UnitOfWork` и owned-коллекции](#-batch-через-unitofwork-и-owned-коллекции)
+6. [`batchChunk` - разбиение на пакеты](#-batchchunk---разбиение-на-пакеты)
+7. [Batch-select для чтения связей](#-batch-select-для-чтения-связей)
+8. [Подводные камни](#-подводные-камни)
 
 ---
 
 ## 🎯 Зачем нужны batch-операции
 
-Одиночные операции на каждый элемент — медленно:
+Без batch вы обычно получаете один SQL-запрос на один элемент.
 
-```
-INSERT INTO items VALUES (1, 'A');  -- 1 запрос
-INSERT INTO items VALUES (2, 'B');  -- 1 запрос
-INSERT INTO items VALUES (3, 'C');  -- 1 запрос
--- 1000 элементов = 1000 запросов
-```
+С batch можно отправлять сразу пачку, что уменьшает:
 
-Batch — за один запрос:
-
-```sql
-INSERT INTO items VALUES (1, 'A'), (2, 'B'), (3, 'C'), ...;
--- 1000 элементов = 1 запрос
-```
+- количество round-trip к БД;
+- накладные расходы на парсинг SQL;
+- время flush для больших коллекций.
 
 ---
 
 ## ➕ Batch INSERT
 
-### XML
-
 ```xml
-<insert id="insertItems">
-  INSERT INTO items (name, price, order_id) VALUES
+<insert id="insertItemsBatch">
+  INSERT INTO items (id, order_id, name, price)
+  VALUES
   <foreach collection="items" item="item" separator=",">
-    (#{item.name}, #{item.price}, #{item.orderId})
+    (#{item.id}, #{item.orderId}, #{item.name}, #{item.price})
   </foreach>
 </insert>
 ```
-
-### Интерфейс
 
 ```php
 interface OrderRepository
 {
     /** @param Item[] $items */
-    public function insertItems(array $items): void;
+    public function insertItemsBatch(array $items): void;
 }
-```
-
-### Использование
-
-```php
-$items = [
-    new Item(name: 'Widget', price: 100, orderId: 1),
-    new Item(name: 'Gadget', price: 200, orderId: 1),
-    new Item(name: 'Gizmo', price: 150, orderId: 1),
-];
-
-$mapper->insertItems($items);
-// INSERT INTO items (name, price, order_id) VALUES (?, ?, ?), (?, ?, ?), (?, ?, ?)
-```
-
-### С RETURNING (PostgreSQL)
-
-```xml
-<insert id="insertItems" keyProperty="items[].id">
-  INSERT INTO items (name, price, order_id) VALUES
-  <foreach collection="items" item="item" separator=",">
-    (#{item.name}, #{item.price}, #{item.orderId})
-  </foreach>
-  RETURNING id
-</insert>
 ```
 
 ---
 
 ## ✏️ Batch UPDATE
 
-### Вариант 1: UPDATE с CASE
+Частый шаблон - `CASE` + `IN`:
 
 ```xml
-<update id="updatePrices">
-  UPDATE items SET price = CASE id
-  <foreach collection="items" item="item">
-    WHEN #{item.id} THEN #{item.price}
-  </foreach>
-  END
+<update id="updateItemsBatch">
+  UPDATE items
+  <set>
+    price = CASE id
+    <foreach collection="items" item="item" separator=" ">
+      WHEN #{item.id} THEN #{item.price}
+    </foreach>
+    END
+  </set>
   WHERE id IN
   <foreach collection="items" item="item" open="(" close=")" separator=",">
     #{item.id}
@@ -104,149 +72,110 @@ $mapper->insertItems($items);
 </update>
 ```
 
-### Вариант 2: Поштучно через цикл в PHP
-
-Для сложных обновлений проще вызвать update в цикле, обернув в транзакцию:
-
-```php
-$tx->beginTransaction();
-try {
-    foreach ($items as $item) {
-        $mapper->updateItem($item);
-    }
-    $tx->commit();
-} catch (\Throwable $e) {
-    $tx->rollBack();
-    throw $e;
-}
-```
-
 ---
 
 ## ⚠️ Batch DELETE
 
-### По списку ID
-
 ```xml
-<delete id="deleteItems">
+<delete id="deleteItemsBatch">
   DELETE FROM items
   WHERE id IN
-  <foreach collection="ids" item="id" open="(" close=")" separator=",">
-    #{id}
+  <foreach collection="items" item="item" open="(" close=")" separator=",">
+    #{item.id}
   </foreach>
 </delete>
 ```
 
-### Использование
-
-```php
-$mapper->deleteItems(ids: [1, 2, 3, 4, 5]);
-// DELETE FROM items WHERE id IN (?, ?, ?, ?, ?)
-```
+Если удобнее удалять по массиву ID, можно использовать `collection="ids"` и `item="id"`.
 
 ---
 
-## 📏 batchChunk — разбиение на пакеты
+## 🔄 Batch через `UnitOfWork` и owned-коллекции
 
-При большом количестве элементов можно разбить на чанки с помощью `batchChunk` на уровне owned-коллекций:
+Для write-graph batch на relation используются атрибуты:
 
-```xml
-<collection property="items" resultMap="ItemMap"
-            ownership="owned"
-            insertBatchId="insertItems"
-            updateBatchId="updateItems"
-            deleteBatchId="deleteItems"
-            batchChunk="1000"/>
-```
+- `insertBatch` / `insertBatchParam`;
+- `updateBatch` / `updateBatchParam`;
+- `deleteBatch` / `deleteBatchParam`;
+- `detachBatch` / `detachBatchParam` (для `deleteMode="detach"`).
 
-При flush с 5000 элементов → 5 запросов по 1000.
-
-### Почему нужен chunking
-
-- PostgreSQL: ограничение на количество параметров (~32767)
-- MySQL: ограничение `max_allowed_packet`
-- Оптимальный размер пакета зависит от ширины строки и СУБД
-
-### Рекомендуемые размеры
-
-| Количество колонок | batchChunk |
-|--------------------|-----------|
-| 2–5 | 1000–5000 |
-| 5–10 | 500–1000 |
-| 10–20 | 200–500 |
-| 20+ | 100–200 |
-
----
-
-## 🔄 Batch через UoW и owned-коллекции
-
-UoW автоматически использует batch для owned-коллекций, если указаны `insertBatchId`/`updateBatchId`/`deleteBatchId`:
-
-### XML
+Пример owned-коллекции:
 
 ```xml
-<resultMap id="OrderMap" type="App\Order"
+<resultMap id="OrderMap" type="App\Order\Order"
            insert="insertOrder" update="updateOrder" delete="deleteOrder">
   <id property="id" column="id"/>
   <result property="total" column="total"/>
-  <collection property="items" resultMap="ItemMap"
+
+  <collection property="items"
+              resultMap="ItemMap"
               ownership="owned"
-              insertBatchId="insertItems"
-              deleteBatchId="deleteItems"
+              insertBatch="insertItemsBatch"
+              updateBatch="updateItemsBatch"
+              deleteBatch="deleteItemsBatch"
               batchChunk="1000"/>
 </resultMap>
-
-<insert id="insertItems">
-  INSERT INTO items (name, price, order_id) VALUES
-  <foreach collection="items" item="item" separator=",">
-    (#{item.name}, #{item.price}, #{item.orderId})
-  </foreach>
-</insert>
-
-<delete id="deleteItems">
-  DELETE FROM items WHERE id IN
-  <foreach collection="ids" item="id" open="(" close=")" separator=",">
-    #{id}
-  </foreach>
-</delete>
 ```
-
-### PHP
 
 ```php
-$order = new Order();
-$order->total = 450;
-$order->items = [
-    new Item(name: 'A', price: 100),
-    new Item(name: 'B', price: 200),
-    new Item(name: 'C', price: 150),
-];
-
 $uow->add($order);
 $uow->flush();
-// 1. INSERT order
-// 2. INSERT items (batch)
 ```
+
+`UnitOfWork` при flush будет использовать batch-statement-ы для этой коллекции.
 
 ---
 
-## 🔎 Batch-select
+## 📏 `batchChunk` - разбиение на пакеты
 
-Отдельная тема — пакетная **загрузка** связанных сущностей через `batch="true"` для решения N+1:
+`batchChunk` ограничивает размер одной пачки.
+
+```xml
+<collection property="items"
+            resultMap="ItemMap"
+            ownership="owned"
+            insertBatch="insertItemsBatch"
+            deleteBatch="deleteItemsBatch"
+            batchChunk="1000"/>
+```
+
+Если элементов 5000 и `batchChunk="1000"`, будет 5 batch-вызовов.
+
+Рекомендация старта:
+
+- узкие записи: `1000`;
+- широкие записи: `200-500`.
+
+---
+
+## 🔎 Batch-select для чтения связей
+
+Отдельный сценарий: `batch="true"` для relation с `select`, чтобы убрать N+1.
 
 ```xml
 <association property="author"
-             select="findUsersByIds" column="user_id"
-             batch="true" batchChunk="200"/>
+             select="findUsersByIds"
+             column="user_id"
+             batch="true"
+             batchChunk="200"/>
 ```
 
-Подробнее: [Batch-select и N+1](../reference/batch-select.md).
+Это batch для чтения, а не для write-graph.
+
+---
+
+## ⚠️ Подводные камни
+
+- Write-batch атрибуты (`insertBatch/updateBatch/deleteBatch/detachBatch`) разрешены только для `ownership="owned"` у `<collection>`.
+- `batchChunk` должен быть положительным целым.
+- Если у batch-statement параметр называется не `items`, задайте `*BatchParam` (`insertBatchParam`, `updateBatchParam` и т.д.).
+- Для `batch="true"` (select relation) нельзя одновременно включать `lazy="true"`.
 
 ---
 
 ## 🔗 См. также
 
-- [Batch-select и N+1](../reference/batch-select.md) — пакетная загрузка
-- [Динамический SQL](../reference/dynamic-sql-reference.md) — foreach
-- [Unit of Work](../reference/unit-of-work.md) — flush и owned-коллекции
-- [Главная](../index.md) — навигация
+- [Batch-select и N+1](../reference/batch-select.md)
+- [Unit of Work](../reference/unit-of-work.md)
+- [Маппинг отношений](../reference/association-mapping.md)
+- [Главная](../index.md)

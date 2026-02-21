@@ -1,6 +1,6 @@
 # 🔄 Миграция с Doctrine на Archetype
 
-Пошаговый план перехода с Doctrine ORM на Archetype без «большого взрыва».
+Практический план перехода модуль за модулем без «big bang».
 
 ---
 
@@ -8,19 +8,19 @@
 
 1. [Ключевые отличия](#-ключевые-отличия)
 2. [Маппинг концепций Doctrine → Archetype](#-маппинг-концепций-doctrine--archetype)
-3. [План миграции по шагам](#-план-миграции-по-шагам)
+3. [Стратегия миграции по шагам](#-стратегия-миграции-по-шагам)
 4. [Пример до/после](#-пример-допосле)
-5. [Транзакции и блокировки](#-транзакции-и-блокировки)
-6. [Чеклист релиза](#-чеклист-релиза)
+5. [Транзакции и конкурентность](#-транзакции-и-конкурентность)
+6. [Чеклист релиза модуля](#-чеклист-релиза-модуля)
 
 ---
 
 ## 🎯 Ключевые отличия
 
-- В Doctrine маппинг обычно живёт в атрибутах/аннотациях/конфигах, в Archetype основной источник — XML.
-- В Doctrine широко используется QueryBuilder/DQL, в Archetype вы пишете SQL явно.
-- В Archetype много логики переносится в `codegen`: в рантайме меньше динамики и рефлексии.
-- Unit of Work в Archetype явный: `add/persist/remove/flush`, `markDirty`, `removeOrphans`.
+- В Doctrine маппинг чаще в атрибутах/аннотациях, в Archetype основной контракт — XML.
+- В Doctrine типичный путь чтения — DQL/QueryBuilder, в Archetype — явный SQL + dynamic SQL.
+- В Archetype код репозиториев генерируется заранее (`codegen`), рантайм проще и предсказуемее.
+- Write-путь в Archetype обычно строится через `UnitOfWork`/`EntityManager` и generated `WriteGraphMapper`.
 
 ---
 
@@ -28,74 +28,79 @@
 
 | Doctrine | Archetype |
 |---------|-----------|
-| EntityManager | `UnitOfWork` + сгенерированные репозитории |
-| Entity Repository | Интерфейс + XML mapper + сгенерированный `*Repository.php` |
-| Attributes/Annotations mapping | XML (`<resultMap>`, `<select>`, `<writeMap>`, relations) |
-| DQL / QueryBuilder | SQL в XML + dynamic SQL (`<if>`, `<where>`, `<foreach>`) |
-| Lazy proxies | Генерируемые lazy-классы (опционально, через `lazy="true"`) |
-| Lifecycle hooks | Явные вызовы в приложении/сервисах |
-| Migrations | Внешний миграционный процесс + `schema export/diff --sql` (best-effort) |
+| `EntityManager` | `EntityManager` (обёртка) + `UnitOfWork` |
+| Repository class | интерфейс + XML + generated `*Mapper/*Repository` |
+| Mapping attributes | XML: `<resultMap>`, `<select>`, `<insert>/<update>/<delete>`, `<writeMap>` |
+| DQL / QueryBuilder | SQL в XML + `<if>/<where>/<foreach>/<trim>/<set>` |
+| Change tracking | `snapshot(...)` и `markDirty(...)` + `persist(...)` |
+| Lifecycle listeners/callbacks | `EventManager` + события `Events::*` |
+| 2nd-level cache | нет встроенного distributed L2; есть in-process result cache (`cacheTtl`) и `SharedIdentityMap` |
+| Migrations | отдельный инструмент миграций + `schema`/`diagnostics` как проверочный слой |
 
 ---
 
-## 🛠️ План миграции по шагам
+## 🛠️ Стратегия миграции по шагам
 
-### 1. Зафиксируйте SQL-контракты репозиториев
+### 1. Зафиксируйте контракт репозитория
 
-Сначала определите, какие методы реально нужны приложению.
+Сначала фиксируйте не реализацию, а интерфейс:
 
-- какие `SELECT/INSERT/UPDATE/DELETE` используются;
-- какие DTO/Entity возвращаются;
-- где есть пагинация, сортировка, блокировки.
+- какие методы реально нужны приложению;
+- какие параметры и типы возвращаются;
+- где нужны lock/retry/partial-update.
 
-### 2. Перенесите один bounded context
+Это позволяет безопасно заменить backend реализации в DI.
 
-Не мигрируйте всё сразу. Возьмите один модуль (например, `User`) и полностью перенесите:
+### 2. Выберите один bounded context
 
-- интерфейс репозитория;
-- XML-маппер;
-- генерацию кода;
+Не мигрируйте весь монолит сразу. Возьмите модуль (например, `User`) и доведите его до production-ready:
+
+- XML mapper;
+- codegen;
+- DI-подключение generated репозитория;
 - интеграционные тесты.
 
-### 3. Описывайте SQL прямо в XML
-
-Это обычно самый полезный этап: вы видите реальный SQL и сразу контролируете планы выполнения.
+### 3. Поднимите codegen+diagnostics в пайплайне
 
 ```bash
-php bin/archetype diagnostics --in mappers --strict
-php bin/archetype codegen --in mappers --out src/Generated
+php vendor/bin/archetype diagnostics --in mappers --strict
+php vendor/bin/archetype codegen --in mappers --out src/Generated
 ```
 
-> 💡 Если миграция идёт в consumer-проекте, обычно нужен `php vendor/bin/archetype ...`. См. [CLI-команды → Режим запуска CLI](../reference/cli-reference.md#-режим-запуска-cli).
+Если у проекта есть локальная обёртка `bin/archetype`, используйте её.
 
-### 4. Подключайте сгенерированные репозитории через DI
+### 4. Включите Archetype через DI, оставив Doctrine в остальных модулях
 
-Заменяйте Doctrine-репозитории адаптерами/интерфейсами по одному use-case, не ломая весь сервисный слой.
+Рабочая схема для перехода:
 
-### 5. Переведите запись на UoW
+- модуль `A` уже читает/пишет через Archetype;
+- модули `B/C` пока остаются на Doctrine;
+- переключение по сервисам/интерфейсам, а не через глобальный флаг ORM.
 
-Для операций записи используйте явный сценарий:
+### 5. Переведите write-path на `EntityManager`/`UnitOfWork`
 
-- загрузили агрегат;
-- изменили состояние;
-- `persist(...)` / `remove(...)`;
-- `flush()`.
+Базовый путь записи:
 
-Для частичных апдейтов используйте `markDirty($entity, ['field'])` и `writeMap`.
+1. загрузили агрегат через generated репозиторий;
+2. изменили поля;
+3. `persist(...)` или `delete(...)` в `EntityManager`;
+4. `flush()`.
 
-### 6. Уберите Doctrine по завершении модуля
+Для partial-update используйте `markDirty(...)` и `writeMap` (см. [partial-updates.md](partial-updates.md)).
 
-Когда модуль полностью перешёл:
+### 6. Удалите Doctrine-часть из мигрированного модуля
 
-- исключите старые mapping-файлы Doctrine;
-- удалите старые репозитории/конфиг;
-- оставьте интеграционные тесты на уровне SQL-контракта.
+После стабилизации модуля:
+
+- удалите Doctrine mapping и старые repositories для этого модуля;
+- оставьте интеграционные тесты SQL-контракта;
+- зафиксируйте новые правила в CI (`diagnostics --strict`, `codegen`, tests).
 
 ---
 
 ## 🧪 Пример до/после
 
-### До (Doctrine + QueryBuilder)
+### До (Doctrine QueryBuilder)
 
 ```php
 public function findActiveUsers(string $emailPart): array
@@ -119,7 +124,7 @@ public function findActiveUsers(string $emailPart): array
 interface UserRepository
 {
     /** @return User[] */
-    public function findActiveUsers(string $emailPart): array;
+    public function findActiveUsers(string $emailLike): array;
 }
 ```
 
@@ -138,8 +143,8 @@ XML:
     FROM users
     <where>
       active = true
-      <if test="emailPart != null and emailPart != ''">
-        AND email LIKE #{emailPart}
+      <if test="emailLike != null and emailLike != ''">
+        AND email LIKE #{emailLike}
       </if>
     </where>
     ORDER BY id DESC
@@ -155,31 +160,32 @@ $users = $userRepository->findActiveUsers('%@example.com%');
 
 ---
 
-## 🔒 Транзакции и блокировки
+## 🔒 Транзакции и конкурентность
 
-Во время миграции важно сразу зафиксировать политику конкуренции:
+При миграции важно сразу согласовать правила:
 
-- оптимистичные блокировки: `optimisticLock="true" versionProperty="version"` на `<update>`;
-- пессимистичные блокировки: `lock="update|share" lockWait="nowait|skip_locked"` на `<select>`;
-- retry-политика: через `RetryPolicy` и `TransactionExecutor`.
+- optimistic lock: `<update optimisticLock="true" versionProperty="version">`;
+- pessimistic lock: `<select lock="update|share" lockWait="nowait|skip_locked">`;
+- retry для transient ошибок: `RetryPolicy` в `UnitOfWork`.
 
-Это помогает избежать регрессий в write-path после ухода с Doctrine.
+Если write-path критичный, добавляйте эти правила в первый же релиз модуля, а не «потом».
 
 ---
 
-## ✅ Чеклист релиза
+## ✅ Чеклист релиза модуля
 
-- `diagnostics --strict` проходит без ошибок.
-- Интеграционные тесты на Postgres/MySQL зелёные.
-- SQL-логирование включено для наблюдаемости.
-- Для критичных update-путей включены optimistic lock или другая стратегия.
-- Все Doctrine-репозитории в мигрируемом модуле удалены или отключены.
+- `diagnostics --strict` проходит.
+- codegen выполняется в CI и локально воспроизводим.
+- интеграционные тесты модуля зелёные.
+- write-path покрыт блокировками/стратегией конкуренции.
+- Doctrine-компоненты удалены для мигрированного модуля.
 
 ---
 
 ## 🔗 См. также
 
-- [Быстрый старт](../tutorials/getting-started.md)
-- [Первое CRUD-приложение](../tutorials/first-crud.md)
+- [Интеграция с Laravel](integration-laravel.md)
+- [Интеграция с Symfony](integration-symfony.md)
 - [Unit of Work](../reference/unit-of-work.md)
 - [XML-маппинг (полная спецификация)](../reference/xml-mapping-reference.md)
+- [Транзакции](../reference/transactions.md)

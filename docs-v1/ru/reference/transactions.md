@@ -1,23 +1,24 @@
 # 🔄 Транзакции
 
-TransactionExecutor, savepoints, retry-политика и координация нескольких подключений.
+`TransactionExecutor`, savepoints, retry и координация нескольких клиентов.
 
 ---
 
 ## 📋 Содержание
 
-1. [TransactionExecutor](#-transactionexecutor)
-2. [Базовое использование](#-базовое-использование)
-3. [Вложенные транзакции (savepoints)](#-вложенные-транзакции-savepoints)
+1. [TransactionExecutor и capabilities](#-transactionexecutor-и-capabilities)
+2. [Базовый сценарий](#-базовый-сценарий)
+3. [Вложенные транзакции и savepoints](#-вложенные-транзакции-и-savepoints)
 4. [RetryPolicy](#-retrypolicy)
-5. [ClientRegistry.withTransaction](#-clientregistrywithtransaction)
-6. [Транзакции и UoW](#-транзакции-и-uow)
+5. [ClientRegistry::withTransaction](#-clientregistrywithtransaction)
+6. [Транзакции в UnitOfWork](#-транзакции-в-unitofwork)
+7. [Ограничения](#-ограничения)
 
 ---
 
-## 🎯 TransactionExecutor
+## 🎯 TransactionExecutor и capabilities
 
-Интерфейс для управления транзакциями:
+Базовый контракт транзакций:
 
 ```php
 interface TransactionExecutor
@@ -30,164 +31,164 @@ interface TransactionExecutor
 }
 ```
 
-Получение экземпляра:
+Проверка поддержки реальных транзакций:
 
 ```php
-$client = $clients->get('default');
-$tx = $client->getTransactionManager();
+use Archetype\Database\TransactionCapabilitiesProvider;
+
+$tx = $clients->get('default')->getTransactionManager();
+
+if ($tx instanceof TransactionCapabilitiesProvider && !$tx->supportsTransactions()) {
+    throw new RuntimeException('Executor does not support real DB transactions');
+}
 ```
+
+Важно:
+- PDO-исполнители поддерживают транзакции.
+- HTTP-клиент использует `NoopTransactionExecutor('http')` и возвращает `supportsTransactions() === false`.
 
 ---
 
-## 🔧 Базовое использование
+## 🔧 Базовый сценарий
 
 ```php
 $tx = $clients->get('default')->getTransactionManager();
 
-$tx->beginTransaction();
+if (!$tx->beginTransaction()) {
+    throw new RuntimeException('beginTransaction failed');
+}
+
 try {
     $userMapper->insertUser($user);
     $orderMapper->insertOrder($order);
-    $tx->commit();
+
+    if (!$tx->commit()) {
+        throw new RuntimeException('commit failed');
+    }
 } catch (\Throwable $e) {
     $tx->rollBack();
     throw $e;
 }
 ```
 
+`getLevel()` возвращает текущую глубину вложенности.
+
 ---
 
-## 🔗 Вложенные транзакции (savepoints)
+## 🔗 Вложенные транзакции и savepoints
 
-`PdoTransactionExecutor` поддерживает вложенные транзакции через savepoints:
+Для `PdoTransactionExecutor` вложенность реализована через savepoints:
 
-```php
-$tx->beginTransaction();       // BEGIN
-    $tx->beginTransaction();   // SAVEPOINT sp_1
-    try {
-        // опасная операция
-        $tx->commit();         // RELEASE SAVEPOINT sp_1
-    } catch (\Throwable $e) {
-        $tx->rollBack();       // ROLLBACK TO SAVEPOINT sp_1
-    }
-$tx->commit();                 // COMMIT
-```
+- `level = 0 -> 1`: `BEGIN`
+- `level > 1`: `SAVEPOINT sp_<name>_<level>`
+- nested `commit()`: `RELEASE SAVEPOINT ...`
+- nested `rollBack()`: `ROLLBACK TO SAVEPOINT ...`
 
-### Уровень вложенности
+Пример:
 
 ```php
-echo $tx->getLevel(); // 0 — нет транзакции
-$tx->beginTransaction();
-echo $tx->getLevel(); // 1
-$tx->beginTransaction();
-echo $tx->getLevel(); // 2
+$tx->beginTransaction();   // BEGIN (level=1)
+$tx->beginTransaction();   // SAVEPOINT ... (level=2)
+
+$tx->rollBack();           // ROLLBACK TO SAVEPOINT ... (level=1)
+$tx->commit();             // COMMIT (level=0)
 ```
+
+Если executor не поддерживает savepoints, nested rollback откатывает внешнюю транзакцию целиком.
 
 ---
 
 ## 🔁 RetryPolicy
 
-Автоматический повтор при deadlock / serialization failure:
+`RetryPolicy` управляет повтором при retriable-ошибках (SQLSTATE/driver code).
+
+### Конструктор по умолчанию
+
+| Параметр | Значение по умолчанию |
+|----------|------------------------|
+| `maxRetries` | `0` |
+| `baseDelayMs` | `0` |
+| `maxDelayMs` | `0` |
+| `jitter` | `0.0` |
+| `sqlStates` | `['40001', '40P01']` |
+| `driverCodes` | `['1205', '1213']` |
+
+### Фабрика для deadlock-сценариев
 
 ```php
 use Archetype\Database\RetryPolicy;
 
-// Фабричный метод для типичных сценариев
 $policy = RetryPolicy::forDeadlocks(
     maxRetries: 2,
     baseDelayMs: 50,
     maxDelayMs: 1000,
-    jitter: 0.2
+    jitter: 0.2,
 );
 ```
 
-### Кастомная политика
-
-```php
-$policy = new RetryPolicy(
-    maxRetries: 3,
-    baseDelayMs: 100,
-    maxDelayMs: 5000,
-    jitter: 0.3,
-    sqlStates: ['40001', '40P01'],    // serialization failure, deadlock (PG)
-    driverCodes: [1205, 1213],         // lock wait timeout, deadlock (MySQL)
-);
-```
-
-### Параметры
-
-| Параметр | По умолчанию | Описание |
-|----------|-------------|----------|
-| `maxRetries` | 0 | Максимальное число повторов |
-| `baseDelayMs` | 0 | Базовая задержка между повторами (мс) |
-| `maxDelayMs` | 0 | Максимальная задержка (мс) |
-| `jitter` | 0.0 | Случайный разброс (0.0–1.0) |
-| `sqlStates` | `['40001', '40P01']` | SQLSTATE коды для retry |
-| `driverCodes` | `[1205, 1213]` | Коды драйвера для retry |
-
-### Алгоритм задержки
-
-Exponential backoff: `delay = min(baseDelayMs * 2^attempt, maxDelayMs) ± jitter`
-
-### Методы
-
-```php
-$policy->shouldRetry($exception, $attempt);  // Нужен ли повтор?
-$policy->isRetriable($exception);            // Подходит ли ошибка?
-$policy->delayMs($attempt);                  // Задержка для попытки
-```
+Алгоритм задержки: экспоненциальный backoff + jitter.
 
 ---
 
-## 🌐 ClientRegistry.withTransaction
+## 🌐 ClientRegistry::withTransaction
 
-Координация транзакций нескольких клиентов:
+Координированная транзакция по нескольким клиентам:
 
 ```php
-$clients->withTransaction(['default', 'analytics'], function ($clients) {
-    // Оба клиента в транзакции
-    $default = $clients->get('default');
-    $analytics = $clients->get('analytics');
+$result = $clients->withTransaction(['default', 'analytics'], function (array $txClients) {
+    $default = $txClients['default'];
+    $analytics = $txClients['analytics'];
+
     // ...
+    return true;
 });
-// commit обоих при успехе, rollback при ошибке
 ```
 
-> ⚠️ **Важно:** Это не распределённая транзакция (2PC). При ошибке commit
-> одного клиента другой уже может быть зафиксирован.
+Поведение:
+1. `beginTransaction()` на всех клиентах;
+2. выполнение callback;
+3. `commit()` на всех клиентах;
+4. при исключении - `rollBack()` на всех.
+
+`withTransaction` использует `CompositeTransactionManager` и является best-effort координацией, не 2PC.
+При ошибке commit части клиентов возможен partial commit.
 
 ---
 
-## 💾 Транзакции и UoW
+## 💾 Транзакции в UnitOfWork
 
-UoW автоматически управляет транзакциями при `flush()`:
-
-```php
-$uow = new UnitOfWork($mapperRegistry, $tx);
-
-$uow->add($user);
-$uow->persist($order);
-$uow->flush();
-// beginTransaction → INSERT → UPDATE → commit
-// При ошибке: rollback → retry (если есть policy)
-```
-
-### С RetryPolicy
+По умолчанию `UnitOfWork` создаётся с безопасной retry-политикой:
 
 ```php
-$uow = new UnitOfWork($mapperRegistry, $tx, $policy);
-// или
-$uow->setRetryPolicy($policy);
-
-$uow->add($user);
-$uow->flush(); // При deadlock — автоматический повтор
+RetryPolicy::forDeadlocks(
+    maxRetries: 1,
+    baseDelayMs: 0,
+    maxDelayMs: 0,
+    jitter: 0.0,
+)
 ```
+
+Отключить retry можно так:
+
+```php
+$uow->setRetryPolicy(null);
+```
+
+Если executor явно сообщает `supportsTransactions() === false`, транзакционные сценарии (`flush` в per-flush режиме, `transactional`, bulk-операции с транзакцией) завершатся `RuntimeException`.
+
+---
+
+## ⚠️ Ограничения
+
+- `withTransaction(...)` не гарантирует атомарность между разными источниками данных.
+- Поведение nested rollback зависит от поддержки savepoint в конкретном executor.
+- Для детальной настройки `ClientRegistry` смотрите `configuration.md`.
 
 ---
 
 ## 🔗 См. также
 
-- [Unit of Work](unit-of-work.md) — flush, порядок операций
-- [Архитектура](architecture.md) — компоненты системы
-- [Установка](installation.md) — настройка ClientRegistry
-- [Главная](../index.md) — навигация
+- [Unit of Work](unit-of-work.md)
+- [Расширенная конфигурация](configuration.md)
+- [Архитектура](architecture.md)
+- [Главная](../index.md)

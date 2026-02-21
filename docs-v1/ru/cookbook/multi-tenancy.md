@@ -1,168 +1,148 @@
 # 🏢 Мультитенантность
 
-Рецепты для мультитенантных приложений: колонка tenant_id, схема на тенанта, динамический SQL.
+Практический рецепт для tenant-изоляции в Archetype: встроенная tenant policy (`tenantColumn/tenantParam`) и альтернатива через schema-per-tenant.
 
 ---
 
 ## 📋 Содержание
 
-1. [Подходы](#-подходы)
-2. [Колонка tenant_id](#-колонка-tenant_id)
-3. [Схема на тенанта](#-схема-на-тенанта)
+1. [Рекомендуемый подход](#-рекомендуемый-подход)
+2. [Встроенная tenant policy](#-встроенная-tenant-policy)
+3. [Контракт интерфейса и `tenantParam`](#-контракт-интерфейса-и-tenantparam)
+4. [Точечное отключение policy](#-точечное-отключение-policy)
+5. [Ограничения и edge cases](#-ограничения-и-edge-cases)
+6. [Schema per tenant (альтернатива)](#-schema-per-tenant-альтернатива)
 
 ---
 
-## 🎯 Подходы
+## 🎯 Рекомендуемый подход
 
-| Подход | Изоляция | Сложность |
-|--------|---------|-----------|
-| Колонка `tenant_id` | Логическая | Низкая |
-| Схема на тенанта | Физическая | Средняя |
-| БД на тенанта | Полная | Высокая |
+Для большинства проектов используйте встроенную policy:
+
+- mapper-level `tenantColumn` + `tenantParam`;
+- автоматическое добавление tenant-условия/значения в SQL;
+- явное отключение через `applyTenantScope="false"` только там, где это действительно нужно.
+
+Это уменьшает риск «забыли tenant-фильтр в одном запросе».
 
 ---
 
-## 🏷️ Колонка tenant_id
+## 🧩 Встроенная tenant policy
 
-Все таблицы содержат колонку `tenant_id`. Каждый запрос фильтрует по текущему тенанту.
-
-### Таблица
-
-```sql
-CREATE TABLE users (
-    id        SERIAL PRIMARY KEY,
-    tenant_id INT NOT NULL,
-    name      VARCHAR(100) NOT NULL,
-    email     VARCHAR(200) NOT NULL
-);
-
-CREATE INDEX users_tenant_id ON users (tenant_id);
-```
-
-### XML с динамическим SQL
+### XML
 
 ```xml
-<select id="getUsers" resultMap="UserMap">
-  SELECT id, name, email FROM users
-  WHERE tenant_id = #{tenantId}
-</select>
+<mapper namespace="App\User"
+        interface="App\User\Repository"
+        tenantColumn="tenant_id"
+        tenantParam="tenantId">
 
-<select id="getUser" resultMap="UserMap">
-  SELECT id, name, email FROM users
-  WHERE id = #{id} AND tenant_id = #{tenantId}
-</select>
-
-<insert id="insertUser">
-  INSERT INTO users (tenant_id, name, email)
-  VALUES (#{tenantId}, #{user.name}, #{user.email})
-</insert>
-
-<update id="updateUser">
-  UPDATE users
-  SET name = #{user.name}, email = #{user.email}
-  WHERE id = #{user.id} AND tenant_id = #{tenantId}
-</update>
-
-<delete id="deleteUser">
-  DELETE FROM users
-  WHERE id = #{id} AND tenant_id = #{tenantId}
-</delete>
-```
-
-### Интерфейс
-
-```php
-interface UserRepository
-{
-    public function getUser(int $id, int $tenantId): User;
-
-    /** @return User[] */
-    public function getUsers(int $tenantId): array;
-
-    public function insertUser(int $tenantId, User $user): void;
-    public function updateUser(int $tenantId, User $user): void;
-    public function deleteUser(int $id, int $tenantId): void;
-}
-```
-
-### Обёртка для удобства
-
-```php
-class TenantUserRepository
-{
-    public function __construct(
-        private readonly UserMapper $mapper,
-        private readonly int $tenantId,
-    ) {}
-
-    public function getUser(int $id): User
-    {
-        return $this->mapper->getUser($id, $this->tenantId);
-    }
-
-    /** @return User[] */
-    public function getUsers(): array
-    {
-        return $this->mapper->getUsers($this->tenantId);
-    }
-}
-```
-
----
-
-## 📂 Схема на тенанта
-
-Каждый тенант — отдельная PostgreSQL-схема (`tenant_1`, `tenant_2`, ...).
-
-### Настройка через textSubstitution
-
-```xml
-<mapper namespace="App\User" textSubstitution="identifier">
-  <select id="getUsers" resultMap="UserMap">
-    SELECT id, name, email FROM ${schema}.users
+  <select id="findUsers" resultType="array">
+    SELECT id, email FROM users ORDER BY id
   </select>
 
   <insert id="insertUser">
-    INSERT INTO ${schema}.users (name, email)
-    VALUES (#{user.name}, #{user.email})
+    INSERT INTO users (id, email) VALUES (#{id}, #{email})
   </insert>
+
+  <update id="renameUser">
+    UPDATE users SET email = #{email} WHERE id = #{id}
+  </update>
+
+  <delete id="deleteUser">
+    DELETE FROM users WHERE id = #{id}
+  </delete>
 </mapper>
 ```
 
-### PHP — передача схемы
+### Что добавится автоматически
+
+- `select/update/delete`: `... AND tenant_id = :tenantId` (или `WHERE tenant_id = :tenantId`, если `WHERE` ещё нет).
+- `insert`: колонка `tenant_id` и значение `:tenantId` будут добавлены в `INSERT ... VALUES`.
+
+Policy применяется и для static SQL, и для dynamic SQL (`<if>/<where>/<set>/...`), а также в bulk DML (`bulkParam`).
+
+---
+
+## 📐 Контракт интерфейса и `tenantParam`
+
+Если policy активна для statement, параметр `tenantParam` должен быть в сигнатуре метода и быть scalar-типом.
 
 ```php
-interface UserRepository
+interface Repository
 {
-    /** @return User[] */
-    public function getUsers(string $schema): array;
-    public function insertUser(string $schema, User $user): void;
+    /** @return array<int, array<string,mixed>> */
+    public function findUsers(int $tenantId): array;
+
+    public function insertUser(int $id, string $email, int $tenantId): int;
+
+    public function renameUser(int $id, string $email, int $tenantId): int;
+
+    public function deleteUser(int $id, int $tenantId): int;
 }
 ```
 
-```php
-$schema = 'tenant_' . $currentTenantId;
-$users = $mapper->getUsers(schema: $schema);
+Parser валидирует:
+
+- `tenantColumn` и `tenantParam` задаются только вместе;
+- `tenantParam` существует в интерфейсе;
+- тип `tenantParam` scalar.
+
+---
+
+## 🔧 Точечное отключение policy
+
+Для административных/cross-tenant запросов можно отключить tenant-scope на конкретном statement.
+
+```xml
+<select id="findUsersNoTenant" resultType="array" applyTenantScope="false">
+  SELECT id, email FROM users ORDER BY id
+</select>
 ```
 
-### Несколько ClientRegistry
+Важно: после отключения вы полностью отвечаете за tenant-ограничения в этом запросе.
 
-Для полной изоляции — отдельный клиент на тенанта:
+---
+
+## ⚠️ Ограничения и edge cases
+
+1. Top-level `UNION/INTERSECT/EXCEPT` не поддерживается вместе с auto-append policy-фильтрами (включая tenant-scope).
+2. Если statement уже содержит ручной tenant-фильтр и policy не отключена, условие может дублироваться.
+3. `tenantColumn` должен быть SQL-identifier (`column` или `table.column`).
+4. `tenantParam` — только identifier, без dotted-path.
+
+Практика: если используете set-операторы, отключайте `applyTenantScope` и добавляйте tenant-фильтрацию вручную в каждую ветку.
+
+---
+
+## 🗂️ Schema per tenant (альтернатива)
+
+Когда нужна физическая изоляция на уровне схемы, используйте `${...}` только в `identifier`-режиме.
+
+```xml
+<mapper namespace="App\User" textSubstitution="identifier">
+  <select id="findUsers" resultType="array">
+    SELECT id, email FROM ${schema}.users
+  </select>
+</mapper>
+```
 
 ```php
-$clients->registerPdoPg("tenant_{$tenantId}", [
-    'host'     => '127.0.0.1',
-    'dbname'   => "app_tenant_{$tenantId}",
-    'username' => 'postgres',
-    'password' => 'secret',
-]);
+interface Repository
+{
+    /** @return array<int, array<string,mixed>> */
+    public function findUsers(string $schema): array;
+}
 ```
+
+Для строгой изоляции на уровне подключения используйте разные клиенты в `ClientRegistry` (или `registerReadWrite` на каждый tenant).
 
 ---
 
 ## 🔗 См. также
 
-- [Динамический SQL](../reference/dynamic-sql-reference.md) — textSubstitution
-- [Безопасность](../reference/security.md) — режимы textSubstitution
-- [Расширенная конфигурация](../reference/configuration.md) — ClientRegistry
-- [Главная](../index.md) — навигация
+- [XML-маппинг (основы)](../reference/xml-mapping.md)
+- [Расширенная конфигурация](../reference/configuration.md)
+- [Динамический SQL](../reference/dynamic-sql-reference.md)
+- [Безопасность](../reference/security.md)
+- [Главная](../index.md)

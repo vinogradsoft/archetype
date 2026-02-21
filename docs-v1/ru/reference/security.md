@@ -1,21 +1,23 @@
 # 🛡️ Безопасность
 
-Подготовленные запросы, безопасные подстановки и рекомендации по защите данных.
+Практики безопасной работы с SQL в Archetype: bind-параметры, text substitution, secret-поля и безопасное логирование.
 
 ---
 
 ## 📋 Содержание
 
-1. [Prepared statements](#-prepared-statements)
-2. [textSubstitution и режимы](#-textsubstitution-и-режимы)
-3. [SqlHelper](#-sqlhelper)
-4. [Рекомендации](#-рекомендации)
+1. [Bind-параметры (`#{...}`)](#-bind-параметры-)
+2. [Text substitution (`${...}`)](#-text-substitution-)
+3. [SqlHelper для identifier-режима](#-sqlhelper-для-identifier-режима)
+4. [Secret fields и `secretConverter`](#-secret-fields-и-secretconverter)
+5. [Безопасное SQL-логирование](#-безопасное-sql-логирование)
+6. [Рекомендации](#-рекомендации)
 
 ---
 
-## 🔐 Prepared statements
+## 🔐 Bind-параметры (`#{...}`)
 
-Archetype использует prepared statements (`PDO::prepare()`) для **всех** SQL-запросов. Плейсхолдеры `#{...}` компилируются в именованные параметры PDO:
+`#{...}` компилируется в именованные placeholders PDO и передаётся отдельно от SQL.
 
 ```xml
 <select id="getUser" resultMap="UserMap">
@@ -23,204 +25,156 @@ Archetype использует prepared statements (`PDO::prepare()`) для **�
 </select>
 ```
 
-Генерируемый SQL:
-```php
-$stmt = $pdo->prepare('SELECT id, name FROM users WHERE id = :id');
-$stmt->execute(['id' => $id]);
-```
+Это основной механизм защиты от SQL injection по данным.
 
-Параметры **никогда** не встраиваются в строку запроса — SQL-инъекция через `#{...}` невозможна.
+### Важный нюанс выполнения
+
+- При наличии bind-параметров `PdoClient` использует `prepare + execute`.
+- Если bind пустой (`null/[]`), может использоваться прямой `query()` (для уже сформированного SQL).
+
+Поэтому безопасность зависит от того, как формируется SQL-текст (см. `textSubstitution`).
 
 ### emulate_prepares
 
-По умолчанию Archetype устанавливает `PDO::ATTR_EMULATE_PREPARES = false`:
+По умолчанию `PDO::ATTR_EMULATE_PREPARES = false`.
 
 ```php
 $clients->registerPdoPg('default', [
     // ...
-    'emulate_prepares' => false,  // по умолчанию
+    'emulate_prepares' => false,
 ]);
 ```
 
-При `false` (native prepare) параметры передаются отдельно от SQL на уровне протокола БД — максимальная защита.
+Для production обычно оставляют `false`.
 
 ---
 
-## 📝 textSubstitution и режимы
+## 📝 Text substitution (`${...}`)
 
-`textSubstitution` (`${...}`) — механизм **прямой подстановки** текста в SQL. Используется для динамических имён таблиц, колонок, ORDER BY.
+`${...}` встраивает текст напрямую в SQL. Используется только для SQL-структуры (идентификаторы, ORDER BY и т.п.).
 
-> ⚠️ В отличие от `#{...}`, значения `${...}` **встраиваются напрямую** в SQL-строку. Это потенциальный вектор инъекции при неправильном использовании.
+> ⚠️ `${...}` не экранирует значения как bind-параметры.
 
-### Режимы
+Режим задаётся `textSubstitution` на mapper или statement уровне.
 
-Атрибут `textSubstitution` на уровне `<mapper>` или statement задаёт уровень защиты:
+| Режим | Описание |
+|-------|----------|
+| `none` | Подстановка запрещена |
+| `identifier` | Разрешены только безопасные identifier-выражения |
+| `raw` | Любой текст без проверок |
 
-| Режим | Описание | Безопасность |
-|-------|----------|:---:|
-| `none` | Подстановка запрещена (по умолчанию) | Максимальная |
-| `identifier` | Только валидные SQL-идентификаторы | Высокая |
-| `raw` | Без проверки (любой текст) | Ваша ответственность |
+Если в SQL есть `${...}`, но effective mode = `none`, парсер вернёт ошибку.
 
-### none (по умолчанию)
-
-Текстовая подстановка отключена. Попытка использовать `${...}` вызовет исключение:
+### Пример безопасного режима
 
 ```xml
-<mapper namespace="App\User">
-  <!-- textSubstitution не указан → "none" -->
-  <select id="getUser" resultMap="UserMap">
-    SELECT * FROM ${table} WHERE id = #{id}
-    <!-- RuntimeException: Text substitution is disabled -->
-  </select>
-</mapper>
-```
-
-### identifier
-
-Допускает только валидные SQL-идентификаторы: имена таблиц, колонок, выражения ORDER BY:
-
-```xml
-<mapper namespace="App\User" textSubstitution="identifier">
-  <select id="getUser" resultMap="UserMap">
-    SELECT * FROM ${table} WHERE id = #{id}
-  </select>
-</mapper>
-```
-
-Что проходит проверку:
-- `users` — простое имя
-- `public.users` — qualified name
-- `id DESC` — для ORDER BY
-- `id DESC NULLS LAST` — с NULLS
-- `COUNT(id)` — функция
-
-Что **отклоняется**:
-- `users; DROP TABLE users` — SQL-инъекция
-- `' OR 1=1 --` — спецсимволы
-- пустая строка
-
-### raw
-
-Никакой проверки — значение вставляется как есть:
-
-```xml
-<mapper namespace="App\Report" textSubstitution="raw">
-  <select id="getReport" resultType="array">
-    SELECT ${columns} FROM ${table}
-  </select>
-</mapper>
-```
-
-> ⚠️ Используйте `raw` **только** когда значение полностью контролируется вашим кодом. Никогда не передавайте пользовательский ввод в `raw`.
-
-### Уровень атрибута
-
-`textSubstitution` можно указать на уровне маппера (для всех statement) или отдельного statement:
-
-```xml
-<mapper namespace="App\Report" textSubstitution="none">
-  <!-- По умолчанию запрещено -->
-
-  <select id="dynamicReport" resultType="array" textSubstitution="identifier">
-    <!-- Здесь разрешены идентификаторы -->
+<mapper namespace="App\Report" textSubstitution="identifier">
+  <select id="report" resultType="array">
     SELECT ${columns} FROM reports ORDER BY ${orderBy}
   </select>
 </mapper>
 ```
 
+### Пример опасного режима
+
+```xml
+<mapper namespace="App\Report" textSubstitution="raw">
+  <select id="report" resultType="array">
+    SELECT ${rawSql}
+  </select>
+</mapper>
+```
+
+`raw` допускается только для полностью доверенного источника.
+
 ---
 
-## 🧰 SqlHelper
+## 🧰 SqlHelper для `identifier`-режима
 
-Runtime-класс с методами для безопасной работы с SQL:
-
-### identifier()
-
-Проверяет и возвращает валидный SQL-идентификатор:
+Основные runtime-хелперы:
 
 ```php
 use Archetype\Codegen\Runtime\SqlHelper;
 
-SqlHelper::identifier('users');          // "users"
-SqlHelper::identifier('public.users');   // "public.users"
-SqlHelper::identifier('DROP TABLE x');   // RuntimeException!
+SqlHelper::identifier('users');
+SqlHelper::identifierList(['id', 'name']);
+SqlHelper::orderBy('created_at DESC, id ASC');
+SqlHelper::selectList('id, COUNT(id) AS c');
 ```
 
-### identifierList()
+Эти методы валидируют identifier-выражения и бросают исключение при недопустимом вводе.
 
-Для списков идентификаторов через запятую:
-
-```php
-SqlHelper::identifierList('id, name');           // "id, name"
-SqlHelper::identifierList(['id', 'name']);        // "id, name"
-```
-
-### orderBy()
-
-Алиас для identifierList, семантически для ORDER BY:
+Дополнительно для пользовательского ввода полезны allowlist-хелперы:
 
 ```php
-SqlHelper::orderBy('created_at DESC, id ASC');   // "created_at DESC, id ASC"
-SqlHelper::orderBy('id DESC NULLS LAST');        // "id DESC NULLS LAST"
-```
-
-### selectList()
-
-Алиас для identifierList, семантически для SELECT:
-
-```php
-SqlHelper::selectList('id, name, COUNT(id)');    // "id, name, COUNT(id)"
+SqlHelper::identifierFromAllowlist($key, $allowlist, 'order-by');
+SqlHelper::identifierListFromAllowlist($keys, $allowlist, 'projection');
 ```
 
 ---
 
-## 📋 Рекомендации
+## 🔒 Secret fields и `secretConverter`
 
-### Используйте `#{...}` для данных
-
-```xml
-<!-- Правильно: данные через prepared statement -->
-<select id="findUsers">
-  SELECT * FROM users WHERE email = #{email}
-</select>
-```
-
-### Используйте `${...}` только для структуры
+В mapping можно помечать поля как secret:
 
 ```xml
-<!-- Правильно: имя таблицы из кода (не от пользователя) -->
-<select id="getFromTable" textSubstitution="identifier">
-  SELECT * FROM ${tableName} WHERE id = #{id}
-</select>
+<mapper namespace="App\User" secretConverter="App\Security\SecretStringConverter">
+  <resultMap id="UserMap" type="App\User\User">
+    <result property="email" column="email" secret="true"/>
+  </resultMap>
+</mapper>
 ```
 
-### Никогда не передавайте пользовательский ввод в `${...}`
+Поведение:
+- `secret="true"` использует field-level `converter`, если он указан.
+- Иначе берётся mapper-level `secretConverter`.
+- Если нет ни field converter, ни `secretConverter`, парсер падает.
+
+`secret="true"` поддерживается в:
+- `resultMap` fields,
+- `embeddableMap` fields,
+- `propertyMap` properties.
+
+> Важно: `secret` — это mapping-конвертация данных, а не автоматическая маскировка логов/исключений.
+
+---
+
+## 📉 Безопасное SQL-логирование
+
+Для production используйте `QueryLogger::forProduction(...)` или явно `bindRedactor`:
 
 ```php
-// ПЛОХО:
-$mapper->getFromTable(tableName: $_GET['table'], id: 1);
+use Archetype\Diagnostics\QueryLogger;
 
-// ХОРОШО:
-$allowed = ['users', 'orders', 'products'];
-$table = in_array($_GET['table'], $allowed) ? $_GET['table'] : 'users';
-$mapper->getFromTable(tableName: $table, id: 1);
+$logger = QueryLogger::forProduction($sink);
 ```
 
-### Используйте `identifier` вместо `raw`
+Проверка policy:
 
-Режим `identifier` проверяет структуру значения и отклоняет потенциально опасные подстановки. Используйте `raw` только если `identifier` не подходит.
+```php
+use Archetype\Diagnostics\QueryLoggerPolicy;
 
-### Валидируйте SQL через diagnostics
-
-```bash
-php bin/archetype diagnostics --in mappers/ --strict
+QueryLoggerPolicy::assertProductionSafe($logger, 'db-main');
 ```
+
+Это защищает bind-значения от утечек в логах.
+
+---
+
+## ✅ Рекомендации
+
+1. Данные пользователя передавайте только через `#{...}`.
+2. Для `${...}` используйте `identifier`, не `raw`.
+3. Для динамических identifier-ов используйте allowlist (`identifierFromAllowlist`).
+4. Для чувствительных полей включайте `secret="true"` + converter policy.
+5. Для production-логов включайте bind redaction и policy-check.
 
 ---
 
 ## 🔗 См. также
 
-- [Динамический SQL](dynamic-sql-reference.md) — textSubstitution, bind
-- [Диагностика](diagnostics.md) — валидация XML и SQL
-- [Главная](../index.md) — навигация
+- [Динамический SQL](dynamic-sql-reference.md)
+- [Типы и конвертеры](type-conversion.md)
+- [SQL-логирование](logging.md)
+- [XML-маппинг (справочник)](xml-mapping-reference.md)
+- [Главная](../index.md)

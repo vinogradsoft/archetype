@@ -1,64 +1,61 @@
 # 🔗 Маппинг отношений
 
-Полный справочник по `<association>` и `<collection>`: JOIN, вложенные запросы, ownership, batch-select, lazy-загрузка.
+`<association>` и `<collection>` описывают связи между сущностями: через JOIN (`resultMap`) или отдельный select (`select`).
+
+Ниже правила сверены с parser/runtime (`MapperXmlParser`, `RelationCodeRenderer`, `WriteGraphRenderer`, `CollectionHelper`).
 
 ---
 
 ## 📋 Содержание
 
-1. [association — One-to-One / Many-to-One](#-association--one-to-one--many-to-one)
-2. [collection — One-to-Many](#-collection--one-to-many)
-3. [columnPrefix](#-columnprefix)
-4. [Вложенные запросы (select)](#-вложенные-запросы-select)
-5. [Batch-select и N+1](#-batch-select-и-n1)
-6. [Ownership](#-ownership)
-7. [orphanRemoval](#-orphanremoval)
-8. [backref](#-backref)
-9. [collectionClass](#-collectionclass)
-10. [Lazy-загрузка](#-lazy-загрузка)
-11. [Таблица атрибутов](#-таблица-атрибутов)
+1. [Два режима связей](#-два-режима-связей)
+2. [JOIN-связи (`resultMap`)](#-join-связи-resultmap)
+3. [Select-связи (`select`)](#-select-связи-select)
+4. [Batch-select (`batch`)](#-batch-select-batch)
+5. [Ownership (`reference` / `owned` / `link`)](#-ownership-reference--owned--link)
+6. [orphanRemoval](#-orphanremoval)
+7. [backref](#-backref)
+8. [collectionClass](#-collectionclass)
+9. [Lazy-загрузка (`lazy`)](#-lazy-загрузка-lazy)
+10. [fetchProfile](#-fetchprofile)
+11. [Что валидирует parser](#-что-валидирует-parser)
+12. [Таблицы атрибутов](#-таблицы-атрибутов)
 
 ---
 
-## 🔹 association — One-to-One / Many-to-One
+## 🧭 Два режима связей
 
-Связь «один к одному» или «многие к одному» через JOIN:
+У relation обязательно должен быть **один** из вариантов:
+
+- `resultMap="..."` - связь строится из текущей SQL-строки (JOIN-модель).
+- `select="..."` - связь догружается отдельным методом.
+
+`resultMap` и `select` взаимоисключающие.
+
+Пример с обоими типами:
 
 ```xml
-<resultMap id="ProfileMap" type="App\User\Profile">
-  <id property="id" column="id"/>
-  <result property="bio" column="bio"/>
-</resultMap>
-
 <resultMap id="UserMap" type="App\User\User">
   <id property="id" column="id"/>
   <result property="name" column="name"/>
+
+  <!-- JOIN-связь -->
+  <collection property="posts"
+              resultMap="PostMap"
+              columnPrefix="post_"/>
+
+  <!-- Select-связь -->
   <association property="profile"
-               resultMap="ProfileMap"
-               columnPrefix="profile_"/>
+               select="findProfileByUserId"
+               column="id"/>
 </resultMap>
-
-<select id="getUserWithProfile" resultMap="UserMap">
-  SELECT
-    u.id, u.name,
-    p.id  AS profile_id,
-    p.bio AS profile_bio
-  FROM users u
-  LEFT JOIN profiles p ON p.user_id = u.id
-  WHERE u.id = #{id}
-</select>
 ```
-
-**Поведение:**
-- Если все колонки целевого resultMap равны `NULL` → association = `null`
-- Если хотя бы одна колонка не `NULL`, но все `<id>` равны `NULL` → association = `null`
-- Иначе создаётся объект
 
 ---
 
-## 🔸 collection — One-to-Many
+## 🔗 JOIN-связи (`resultMap`)
 
-Связь «один ко многим» через JOIN:
+### Базовый пример
 
 ```xml
 <resultMap id="PostMap" type="App\Post\Post">
@@ -66,204 +63,165 @@
   <result property="title" column="title"/>
 </resultMap>
 
-<resultMap id="UserWithPostsMap" type="App\User\User">
+<resultMap id="UserMap" type="App\User\User">
   <id property="id" column="id"/>
   <result property="name" column="name"/>
+
   <collection property="posts"
               resultMap="PostMap"
               columnPrefix="post_"/>
 </resultMap>
-
-<select id="getUserWithPosts" resultMap="UserWithPostsMap">
-  SELECT
-    u.id, u.name,
-    p.id    AS post_id,
-    p.title AS post_title
-  FROM users u
-  LEFT JOIN posts p ON p.user_id = u.id
-  WHERE u.id = #{id}
-  ORDER BY p.id
-</select>
 ```
 
-**Поведение:**
-- Строки группируются по `<id>` родителя
-- Дедупликация детей по `<id>` целевого resultMap
-- Если дочерних строк нет → пустой массив `[]`
-- Для `<collection>` у целевого resultMap обязателен хотя бы один `<id>`
+```sql
+SELECT
+  u.id,
+  u.name,
+  p.id    AS post_id,
+  p.title AS post_title
+FROM users u
+LEFT JOIN posts p ON p.user_id = u.id
+```
+
+### Важные правила
+
+- Если в `resultMap` есть relation-элементы, у родительского `resultMap` должен быть минимум один `<id>`.
+- Для `<collection resultMap="...">` целевой `resultMap` обязан иметь минимум один `<id>`.
+- `columnPrefix` для sibling relations в одном `resultMap` не должен повторяться.
+- Если `columnPrefix` не задан, parser проверяет коллизии колонок между parent/target и может завершить parse ошибкой.
+- Для nested JOIN префиксы конкатенируются (`order_` + `user_` -> `order_user_`).
+
+### Поведение гидрации
+
+- Коллекции дедуплицируются по `<id>` целевого `resultMap`.
+- Для collection без дочерних строк назначается пустой список (`[]` или `collectionClass`-объект).
+- Для association значение назначается, только когда из строки можно построить дочерний объект; иначе остаётся значение по умолчанию свойства.
 
 ---
 
-## 🏷️ columnPrefix
+## 🔎 Select-связи (`select`)
 
-Префикс добавляется ко всем колонкам целевого resultMap:
-
-```xml
-<association property="author"
-             resultMap="UserMap"
-             columnPrefix="author_"/>
-```
-
-Если `UserMap` содержит `<id property="id" column="id"/>`,
-то в SQL нужен алиас: `u.id AS author_id`.
-
-### Вложенные префиксы
-
-При вложенных связях префиксы конкатенируются:
-
-```xml
-<resultMap id="OrderMap" type="App\Order">
-  <id property="id" column="id"/>
-  <association property="customer" resultMap="CustomerMap" columnPrefix="cust_"/>
-</resultMap>
-
-<resultMap id="CustomerMap" type="App\Customer">
-  <id property="id" column="id"/>
-  <association property="address" resultMap="AddressMap" columnPrefix="addr_"/>
-</resultMap>
-```
-
-Итоговый префикс для Address: `cust_addr_` → SQL: `a.city AS cust_addr_city`.
-
-> ⚠️ В одном resultMap `columnPrefix` не должен повторяться у разных связей.
-
----
-
-## 🔄 Вложенные запросы (select)
-
-Загрузка связи отдельным SELECT вместо JOIN:
+### Базовый пример
 
 ```xml
 <resultMap id="UserMap" type="App\User\User">
   <id property="id" column="id"/>
   <result property="name" column="name"/>
+
   <association property="profile"
-               select="getProfileByUserId"
+               select="findProfileByUserId"
                column="id"/>
 </resultMap>
 
-<select id="getProfileByUserId" resultMap="ProfileMap">
-  SELECT id, bio FROM profiles WHERE user_id = #{userId}
+<select id="findProfileByUserId" resultMap="ProfileMap">
+  SELECT id, bio FROM profiles WHERE user_id = #{id}
 </select>
 ```
 
-### Карта колонок
+### `column` как map
 
-Если вложенный select принимает несколько параметров:
+Для select с несколькими параметрами:
 
 ```xml
 <association property="setting"
-             select="getUserSetting"
+             select="findSetting"
              column="{userId=id, key=setting_key}"/>
 
-<select id="getUserSetting" resultMap="SettingMap">
-  SELECT * FROM settings WHERE user_id = #{userId} AND key = #{key}
+<select id="findSetting" resultMap="SettingMap">
+  SELECT *
+  FROM settings
+  WHERE user_id = #{userId}
+    AND key = #{key}
 </select>
 ```
 
-### Правила вложенных запросов
+Формат map: `{param=column, ...}`.
+И `param`, и `column` должны быть валидными identifier.
 
-| Правило | Описание |
-|---------|----------|
-| `resultMap` и `select` взаимоисключающие | Нельзя указать оба |
-| `columnPrefix` запрещён с `select` | Префикс не применяется |
-| Без карты column | select должен иметь ровно один параметр |
-| С картой column | Число пар = числу параметров select |
-| `NULL` значение column | association = `null`, collection = `[]` |
+### Правила select-связей
 
----
+- `columnPrefix` нельзя использовать вместе с `select`.
+- Для `select` обязателен `column` (обычный или map-формат).
+- `column` вне `select` запрещён.
+- Без map `select` должен использовать ровно один параметр.
+- С map число пар должно совпадать с параметрами select, и все `param` должны существовать в select.
 
-## ⚡ Batch-select и N+1
+### Return type проверки
 
-### Проблема N+1
+- Для relation-`collection` select должен возвращать `array|iterable` (или `mixed`).
+- Для relation-`association` select не должен возвращать `array|iterable`.
 
-При загрузке списка из 100 пользователей с вложенным select для профиля
-выполняется 1 + 100 = 101 запрос.
+### `NULL` поведение
 
-### Решение: batch
-
-```xml
-<collection property="posts"
-            select="getPostsByUserIds"
-            column="id"
-            batch="true"
-            batchChunk="200"/>
-
-<select id="getPostsByUserIds" resultMap="PostMap">
-  SELECT id, title, body, user_id
-  FROM posts
-  WHERE user_id IN
-  <foreach collection="ids" item="id" open="(" close=")" separator=",">
-    #{id}
-  </foreach>
-</select>
-```
-
-**Как работает:**
-1. Собираются все ключи (`user_id`) из родительских строк
-2. Выполняется один batch-запрос (или несколько чанков)
-3. Результаты распределяются по родителям
-
-### Атрибуты batch
-
-| Атрибут | Описание |
-|---------|----------|
-| `batch="true"` | Включить batch-режим |
-| `selectBatchId` | ID отдельного `<select>` для batch (если отличается от основного) |
-| `batchParam` | Имя параметра-коллекции в batch-select |
-| `batchChunk` | Размер чанка (по умолчанию все ключи одним запросом) |
-
-### Правила batch
-
-- Batch-select обязан иметь ровно один параметр-коллекцию
-- Batch-select должен возвращать `array`/`iterable` и иметь `resultMap`
-- resultMap batch-select должен содержать колонки из `column`
-- `batch="true"` несовместим с `lazy="true"`
+- Если значение `column` = `NULL`: association -> `null`, collection -> пустая коллекция.
+- Для map-формата: если любой ключевой компонент `NULL`, применяется то же поведение.
 
 ---
 
-## 🏠 Ownership
+## ⚡ Batch-select (`batch`)
 
-### ownership="reference" (по умолчанию)
-
-Внешняя ссылка без каскадов. Archetype только читает и присваивает ключи:
+`batch="true"` доступен только для relation с `select`.
 
 ```xml
 <association property="author"
-             resultMap="UserMap"
-             columnPrefix="author_"
-             ownership="reference"/>
+             select="findUserByIdAndTenant"
+             selectBatchId="findUsersByIdAndTenant"
+             batch="true"
+             batchParam="keys"
+             batchChunk="200"
+             column="{id=user_id, tenantId=tenant_id}"/>
 ```
 
-### ownership="owned" — часть агрегата
+### Атрибуты
 
-Каскадные insert/update/delete:
+- `batch="true"` - включает batch-режим.
+- `selectBatchId` - отдельный select для batch (опционально, иначе используется `select`).
+- `batchParam` - имя collection-параметра batch-select.
+- `batchChunk` - размер чанка для batch-вызовов (положительное целое).
 
-```xml
-<association property="profile"
-             resultMap="ProfileMap"
-             columnPrefix="profile_"
-             ownership="owned"
-             insertOrder="after"/>
+### Ограничения
 
-<collection property="comments"
-            resultMap="CommentMap"
-            columnPrefix="comment_"
-            ownership="owned"
-            deleteMode="cascade"
-            orphanRemoval="true"/>
-```
+- `selectBatchId` допустим только при `batch="true"`.
+- `batchParam` допустим только при `batch="true"`.
+- При composite-map (`column="{...}"`) и `batch="true"` обязателен `selectBatchId`.
+- Batch-select должен быть `<select>` и возвращать `array|iterable` (или `mixed`).
+- Batch-select должен иметь `resultMap`.
+- `resultMap` batch-select должен содержать колонки, используемые как relation key (`column`/`column-map`).
+- Batch-select должен иметь ровно один collection-параметр (или ровно тот, что указан в `batchParam`).
+- При наличии interface parser проверяет, что этот параметр имеет тип `array|iterable`.
 
-| Атрибут | Значения | Описание |
-|---------|----------|----------|
-| `insertOrder` | `before\|after` | Порядок вставки относительно родителя (по умолчанию `after`) |
-| `deleteMode` | `cascade\|detach` | Удалять детей или разрывать связь (по умолчанию `cascade`) |
-| `detach` | ID statement | Оператор для разрыва связи при `deleteMode="detach"` |
-| `orphanRemoval` | `true\|false` | Явное удаление сирот (только для collection) |
+---
 
-### ownership="link" — через link-таблицу
+## 🏠 Ownership (`reference` / `owned` / `link`)
 
-Many-to-Many через промежуточную таблицу:
+### `ownership="reference"` (по умолчанию)
+
+Связь только для чтения/привязки в объекте. Каскадных write-операций для relation нет.
+
+### `ownership="owned"`
+
+Relation считается частью aggregate, подключается в write-graph (`insertGraph/updateGraph/deleteGraph`).
+
+Ключевые атрибуты:
+
+- `insertOrder="before|after"` (default: `after`)
+- `deleteMode="cascade|detach"` (default: `cascade`)
+- `detach="..."` (только при `deleteMode="detach"`)
+- `detachBatch="..."` / `detachBatchParam="..."` (только owned collection + `deleteMode="detach"`)
+- `insertBatch` / `insertBatchParam` (owned collection)
+- `updateBatch` / `updateBatchParam` (owned collection)
+- `deleteBatch` / `deleteBatchParam` (owned collection, но не при `deleteMode="detach"`)
+
+Порядок операций:
+
+- `insertOrder="before"`: owned insert до parent insert.
+- `insertOrder="after"`: owned insert после parent insert.
+- Для `deleteMode="cascade"` порядок delete зеркалируется относительно `insertOrder`.
+- Для `deleteMode="detach"` вызываются detach-операции вместо delete children.
+
+### `ownership="link"`
+
+Many-to-many через link-операторы.
 
 ```xml
 <collection property="tags"
@@ -272,40 +230,26 @@ Many-to-Many через промежуточную таблицу:
             ownership="link"
             link="linkPostTag"
             unlink="unlinkPostTag"
-            unlinkByOwner="unlinkAllPostTags"/>
-
-<insert id="linkPostTag">
-  INSERT INTO post_tags (post_id, tag_id) VALUES (#{post.id}, #{tag.id})
-</insert>
-
-<delete id="unlinkPostTag">
-  DELETE FROM post_tags WHERE post_id = #{post.id} AND tag_id = #{tag.id}
-</delete>
-
-<delete id="unlinkAllPostTags">
-  DELETE FROM post_tags WHERE post_id = #{post.id}
-</delete>
+            unlinkByOwner="unlinkPostTags"/>
 ```
 
-| Атрибут | Описание |
-|---------|----------|
-| `link` | ID `<insert>` для создания связи (обязателен) |
-| `unlink` | ID statement для удаления связи owner+child |
-| `unlinkByOwner` | ID statement для удаления всех связей по owner |
+Правила:
 
-**Поведение при updateGraph:**
-- Если есть `unlinkByOwner` → вызывается один раз, затем `link` для всех
-- Иначе → только `link` (additive)
+- `link` обязателен и должен ссылаться на `<insert>`.
+- `unlink` и `unlinkByOwner` (если заданы) должны ссылаться на `<update>` или `<delete>`.
+- `link/unlink/unlinkByOwner` запрещены для ownership, отличного от `link`.
+- Relation должна иметь target `resultMap` (напрямую или через `select`).
 
-**Поведение при deleteGraph:**
-- Если есть `unlinkByOwner` → вызывается один раз
-- Иначе → `unlink` для каждого загруженного элемента
+Поведение write-graph:
+
+- `updateGraph`: если есть `unlinkByOwner`, сначала выполняется `unlinkByOwner`, потом `link` для текущего набора.
+- `deleteGraph`: если есть `unlinkByOwner`, выполняется он; иначе используется `unlink` по элементам.
 
 ---
 
 ## 🧹 orphanRemoval
 
-Явное удаление элементов из owned-коллекции:
+Доступно только для `ownership="owned"` + `<collection>`.
 
 ```xml
 <collection property="projects"
@@ -313,25 +257,19 @@ Many-to-Many через промежуточную таблицу:
             columnPrefix="project_"
             ownership="owned"
             orphanRemoval="true"
-            orphanRemovalByOwner="deleteAllUserProjects"/>
-
-<delete id="deleteAllUserProjects">
-  DELETE FROM projects WHERE user_id = #{user.id}
-</delete>
+            orphanRemovalByOwner="deleteProjectsByUser"/>
 ```
 
-| Атрибут | Описание |
-|---------|----------|
-| `orphanRemoval="true"` | Включить удаление сирот |
-| `orphanRemovalByOwner` | ID statement для удаления всех детей по owner |
+Правила:
 
-Использование через UoW:
+- `orphanRemovalByOwner` можно задать только вместе с `orphanRemoval="true"`.
+- `orphanRemovalByOwner` должен ссылаться на `<delete>`.
+- Parser валидирует, что `orphanRemovalByOwner` работает с owner-параметрами (не с child-параметрами).
+
+Интеграция с UoW:
 
 ```php
-// Удалить конкретные элементы
-$uow->removeOrphans($user, 'projects', [$project1, $project2]);
-
-// Удалить все элементы по владельцу
+$uow->removeOrphans($user, 'projects', $removedItems);
 $uow->removeOrphansByOwner($user, 'projects');
 ```
 
@@ -339,7 +277,7 @@ $uow->removeOrphansByOwner($user, 'projects');
 
 ## 🔙 backref
 
-Обратная ссылка — запись родителя в дочерний объект после загрузки:
+`backref` записывает parent-объект в child после гидрации relation.
 
 ```xml
 <collection property="comments"
@@ -348,115 +286,136 @@ $uow->removeOrphansByOwner($user, 'projects');
             backref="post"/>
 ```
 
-После гидрации: `$comment->post === $parentPost` (ссылка на тот же объект).
-
-Присваивание через `assign` стратегию (`setter` → `setPost()`, `reflection` → bound closure).
+Присваивание выполняется через стратегию `assign` (`setter` или reflection-path).
 
 ---
 
 ## 📦 collectionClass
 
-Обёртка массива в кастомный класс коллекции:
+`collectionClass` доступен только для `<collection>`.
 
 ```xml
 <collection property="tags"
             resultMap="TagMap"
             columnPrefix="tag_"
-            collectionClass="App\Util\ArrayList"/>
+            collectionClass="App\Collection\ObjectList"/>
 ```
 
-Класс коллекции должен принимать массив в конструкторе:
+Runtime-поведение (`CollectionHelper`):
 
-```php
-final class ArrayList
-{
-    public function __construct(private array $items = []) {}
-    public function toArray(): array { return $this->items; }
-    // ...
-}
-```
+- Создание: `new CollectionClass()` (без аргументов).
+- Наполнение: через `merge(array)` или `add(item)` или `set(key, item)` или `ArrayAccess`.
+- Если класс не найден или не поддерживает один из путей наполнения -> `RuntimeException`.
 
-> 💡 `collectionClass` обязателен для `lazy`-коллекций.
+`collectionClass` обязателен для lazy-collection.
 
 ---
 
-## 💤 Lazy-загрузка
+## 💤 Lazy-загрузка (`lazy`)
 
-Отложенная загрузка через вложенный select:
+`lazy` работает только для relation с `select`.
+
+```xml
+<association property="profile"
+             select="findProfileByUserId"
+             column="id"
+             lazy="true"/>
+
+<collection property="posts"
+            select="findPostsByUserId"
+            column="id"
+            lazy="true"
+            collectionClass="App\Collection\ObjectList"/>
+```
+
+Ограничения:
+
+- `lazy` можно включать только с `select`.
+- `lazy` несовместим с `batch="true"`.
+- Для lazy-collection обязателен `collectionClass`.
+- Select lazy-связи должен иметь `resultMap`.
+- Target `resultMap` для lazy должен быть без relation-элементов.
+
+---
+
+## 🎛️ fetchProfile
+
+Relation можно включать только для выбранных профилей codegen:
 
 ```xml
 <association property="profile"
              select="getProfileByUserId"
              column="id"
-             lazy="true"/>
-
-<collection property="posts"
-            select="getPostsByUserId"
-            column="id"
-            lazy="true"
-            collectionClass="App\Util\ArrayList"/>
+             fetchProfile="detail,full"/>
 ```
 
-**Как работает:**
-- Генерируется класс `{Property}Lazy`, наследующийся от целевого класса
-- Объект создаётся без вызова конструктора
-- При первом обращении к методам выполняется SELECT
-
-### Ограничения lazy
-
-| Ограничение | Описание |
-|-------------|----------|
-| Требует `select` | Без вложенного запроса lazy невозможен |
-| Несовместим с `batch` | `batch="true"` и `lazy="true"` нельзя вместе |
-| Целевой класс расширяемый | Не `final` (нужно наследование для Lazy-обёртки) |
-| Коллекция требует `collectionClass` | Массив нельзя сделать lazy |
-| Целевой resultMap без связей | resultMap в select не должен содержать association/collection |
+Если активный `fetchProfile` не совпал, relation исключается на parse-этапе.
 
 ---
 
-## 📊 Таблица атрибутов
+## ✅ Что валидирует parser
 
-### association
+Основные ошибки, которые ловятся заранее:
+
+- nested property path в `property` relation (`a.b`, `a[0]`) запрещены;
+- отсутствует и `resultMap`, и `select`;
+- конфликт `resultMap` + `select`;
+- неверные `ownership/deleteMode/insertOrder`;
+- неверные комбинации batch-атрибутов;
+- `batchChunk` не положительное число;
+- циклы `resultMap`-relations и отдельные циклы для owned-графа;
+- дублирующиеся `columnPrefix` у siblings;
+- неизвестные statement id или неверный тип statement (`link` не insert, `detach` не update/delete и т.п.);
+- ошибки сигнатур relation-methods (параметры/типы) при наличии `interface`.
+
+---
+
+## 📊 Таблицы атрибутов
+
+### `<association>`
 
 | Атрибут | Обязательный | Описание |
 |---------|:---:|----------|
-| `property` | ✅ | Имя свойства |
-| `resultMap` | | ID целевого resultMap (или `select`) |
-| `columnPrefix` | | Префикс колонок (только с `resultMap`) |
-| `select` | | ID `<select>` для вложенного запроса |
-| `column` | при select | Колонка или карта `{param=column}` |
-| `batch` | | `true\|false` (только с `select`) |
-| `selectBatchId` | | ID batch-select (только с `batch`) |
-| `batchParam` | | Имя параметра batch-select |
-| `batchChunk` | | Размер чанка |
-| `ownership` | | `owned\|reference\|link` (по умолчанию `reference`) |
-| `insertOrder` | | `before\|after` (только `owned`) |
-| `deleteMode` | | `cascade\|detach` (только `owned`) |
-| `detach` | | ID statement (только `deleteMode="detach"`) |
-| `backref` | | Имя свойства для обратной ссылки |
-| `lazy` | | `true\|false` (только с `select`) |
-| `fetchProfile` | | Профиль выборки (compile-time) |
+| `property` | ✅ | Имя свойства relation |
+| `resultMap` | | Target resultMap (JOIN-режим) |
+| `columnPrefix` | | Префикс колонок target resultMap (только с `resultMap`) |
+| `select` | | ID relation-select |
+| `column` | при `select` | Колонка или map `{param=column}` |
+| `batch` | | `true|false` (только с `select`) |
+| `selectBatchId` | | Отдельный select для batch |
+| `batchParam` | | Имя collection-параметра batch-select |
+| `batchChunk` | | Chunk size для batch-select / write-batch |
+| `backref` | | Имя child-свойства для обратной ссылки |
+| `lazy` | | Ленивая загрузка (только `select`) |
+| `fetchProfile` | | CSV-список профилей codegen |
+| `ownership` | | `reference|owned|link` (default `reference`) |
+| `insertOrder` | | `before|after` (только `owned`) |
+| `deleteMode` | | `cascade|detach` (только `owned`) |
+| `detach` | | Statement id для detach при `deleteMode="detach"` |
+| `link` | | Statement id `<insert>` (обязателен при `ownership="link"`) |
+| `unlink` | | Statement id `<update|delete>` (только `ownership="link"`) |
+| `unlinkByOwner` | | Statement id `<update|delete>` (только `ownership="link"`) |
 
-### collection (все атрибуты association +)
+### `<collection>` (дополнительно к `<association>`)
 
 | Атрибут | Описание |
 |---------|----------|
-| `collectionClass` | Класс-обёртка для массива |
-| `orphanRemoval` | `true\|false` (только `owned`) |
-| `orphanRemovalByOwner` | ID statement для удаления всех сирот по owner |
-| `insertBatch` / `insertBatchParam` | Batch-insert для owned-коллекции |
-| `updateBatch` / `updateBatchParam` | Batch-update для owned-коллекции |
-| `deleteBatch` / `deleteBatchParam` | Batch-delete для owned-коллекции |
-| `link` | ID `<insert>` (обязателен при `ownership="link"`) |
-| `unlink` | ID statement для удаления связи owner+child |
-| `unlinkByOwner` | ID statement для удаления всех связей по owner |
+| `collectionClass` | Класс контейнера коллекции |
+| `orphanRemoval` | `true|false` (только `ownership="owned"`) |
+| `orphanRemovalByOwner` | Statement id `<delete>` для удаления children по owner |
+| `insertBatch` / `insertBatchParam` | Batch insert owned-children |
+| `updateBatch` / `updateBatchParam` | Batch update owned-children |
+| `deleteBatch` / `deleteBatchParam` | Batch delete owned-children |
+| `detachBatch` / `detachBatchParam` | Batch detach owned-children |
 
 ---
 
 ## 🔗 См. также
 
-- [Работа с отношениями (Tutorial)](../tutorials/working-with-relations.md) — пошаговое руководство
-- [XML-маппинг (основы)](xml-mapping.md) — структура маппера
-- [XML-маппинг (полная спецификация)](xml-mapping-reference.md) — все атрибуты
-- [Unit of Work](unit-of-work.md) — каскадные операции, removeOrphans
-- [Главная](../index.md) — навигация
+- [XML-маппинг (основы)](xml-mapping.md)
+- [XML-маппинг (полная спецификация)](xml-mapping-reference.md)
+- [Batch-select и N+1](batch-select.md)
+- [Ленивая загрузка](lazy-loading.md)
+- [Unit of Work](unit-of-work.md)
+- [Работа с отношениями (tutorial)](../tutorials/working-with-relations.md)
+- [Главная](../index.md)

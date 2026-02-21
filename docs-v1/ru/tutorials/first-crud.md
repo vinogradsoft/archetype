@@ -1,6 +1,6 @@
 # 🛠️ Первое CRUD-приложение
 
-Полный цикл работы с данными: создание, чтение, обновление и удаление записей.
+Полный рабочий цикл: создать запись, прочитать, обновить и удалить через generated mapper.
 
 ---
 
@@ -11,34 +11,22 @@
 3. [Интерфейс репозитория](#-интерфейс-репозитория)
 4. [XML-маппер](#-xml-маппер)
 5. [Генерация кода](#-генерация-кода)
-6. [SELECT — чтение данных](#-select--чтение-данных)
-7. [INSERT — создание записей](#-insert--создание-записей)
-8. [UPDATE — обновление записей](#-update--обновление-записей)
-9. [DELETE — удаление записей](#-delete--удаление-записей)
-10. [Полный пример](#-полный-пример)
-11. [Что дальше?](#-что-дальше)
+6. [Bootstrap БД и маппера](#-bootstrap-бд-и-маппера)
+7. [CRUD-операции](#-crud-операции)
+8. [Полный пример](#-полный-пример)
+9. [Что дальше](#-что-дальше)
 
 ---
 
 ## 🗄️ Подготовка таблицы
 
-Создайте таблицу в PostgreSQL:
+Для первого примера используем `assigned` ID (задаём в коде сами):
 
 ```sql
 CREATE TABLE users (
-    id    SERIAL PRIMARY KEY,
+    id INT PRIMARY KEY,
     email VARCHAR(255) NOT NULL,
-    name  VARCHAR(255) NOT NULL
-);
-```
-
-Или для MySQL:
-
-```sql
-CREATE TABLE users (
-    id    INT AUTO_INCREMENT PRIMARY KEY,
-    email VARCHAR(255) NOT NULL,
-    name  VARCHAR(255) NOT NULL
+    name VARCHAR(255) NOT NULL
 );
 ```
 
@@ -62,8 +50,6 @@ final class User
 
 ## 📐 Интерфейс репозитория
 
-Определите интерфейс с методами для каждой операции:
-
 ```php
 // src/User/Repository.php
 namespace App\User;
@@ -73,7 +59,7 @@ interface Repository
     public function getUser(int $id): User;
 
     /** @return User[] */
-    public function getAllUsers(): array;
+    public function listUsers(): array;
 
     public function insertUser(User $user): void;
 
@@ -83,49 +69,40 @@ interface Repository
 }
 ```
 
-> 💡 **Совет:** Имена методов должны совпадать с `id` операторов в XML-маппере.
+`id` у statement в XML должен совпадать с именем метода в интерфейсе.
 
 ---
 
 ## 📝 XML-маппер
 
 ```xml
-<!-- mappers/user.xml -->
 <?xml version="1.0" encoding="UTF-8"?>
 <mapper namespace="App\User" interface="App\User\Repository">
 
-  <!-- Маппинг колонок на свойства сущности -->
-  <resultMap id="UserMap" type="App\User\User"
-             idStrategy="generated"
-             insert="insertUser"
-             update="updateUser"
-             delete="deleteUser">
-    <id property="id" column="id"/>
+  <resultMap id="UserMap" type="App\User\User" idStrategy="assigned"
+             insert="insertUser" update="updateUser" delete="deleteUser">
+    <id property="id" column="id" cast="int"/>
     <result property="email" column="email"/>
     <result property="name" column="name"/>
   </resultMap>
 
-  <!-- SELECT: получить одного пользователя -->
   <select id="getUser" resultMap="UserMap">
     SELECT id, email, name
     FROM users
     WHERE id = #{id}
   </select>
 
-  <!-- SELECT: получить всех пользователей -->
-  <select id="getAllUsers" resultMap="UserMap">
+  <select id="listUsers" resultMap="UserMap">
     SELECT id, email, name
     FROM users
     ORDER BY id
   </select>
 
-  <!-- INSERT: создать пользователя -->
-  <insert id="insertUser" keyProperty="id">
-    INSERT INTO users (email, name)
-    VALUES (#{user.email}, #{user.name})
+  <insert id="insertUser">
+    INSERT INTO users (id, email, name)
+    VALUES (#{user.id}, #{user.email}, #{user.name})
   </insert>
 
-  <!-- UPDATE: обновить пользователя -->
   <update id="updateUser">
     UPDATE users
     SET email = #{user.email},
@@ -133,7 +110,6 @@ interface Repository
     WHERE id = #{user.id}
   </update>
 
-  <!-- DELETE: удалить пользователя -->
   <delete id="deleteUser">
     DELETE FROM users WHERE id = #{id}
   </delete>
@@ -141,42 +117,23 @@ interface Repository
 </mapper>
 ```
 
-### Разбор ключевых элементов
-
-| Элемент / Атрибут | Назначение |
-|-------------------|------------|
-| `idStrategy="generated"` | ID генерируется БД (SERIAL / AUTO_INCREMENT) |
-| `insert="insertUser"` | Связывает resultMap с операцией вставки (для Unit of Work) |
-| `update="updateUser"` | Связывает resultMap с операцией обновления |
-| `delete="deleteUser"` | Связывает resultMap с операцией удаления |
-| `keyProperty="id"` | После INSERT записать сгенерированный ID в свойство `id` сущности |
-| `#{user.email}` | Плейсхолдер: значение свойства `email` у параметра `user` |
-| `#{id}` | Плейсхолдер: значение скалярного параметра `id` |
-
-> 💡 **Совет:** Для PostgreSQL можно использовать `RETURNING` вместо `keyProperty`:
-> ```xml
-> <insert id="insertUser" keyProperty="id" returning="id">
->   INSERT INTO users (email, name) VALUES (#{user.email}, #{user.name})
-> </insert>
-> ```
-
 ---
 
 ## ⚙️ Генерация кода
 
 ```bash
-php bin/archetype codegen --in mappers/user.xml --out var/generated
+php vendor/bin/archetype codegen --in mappers/user.xml --out var/generated
 ```
 
-Проверьте, что файлы сгенерированы:
+Проверка списка generated-файлов:
 
 ```bash
-php bin/archetype codegen --in mappers/user.xml --out var/generated --list
+php vendor/bin/archetype codegen --in mappers/user.xml --out var/generated --list
 ```
 
 ---
 
-## 🔍 SELECT — чтение данных
+## 🔌 Bootstrap БД и маппера
 
 ```php
 use Archetype\Database\ClientRegistry;
@@ -184,60 +141,57 @@ use App\User\UserRegistry;
 
 $clients = new ClientRegistry();
 $clients->registerPdoPg('default', [
-    'host'     => '127.0.0.1',
-    'dbname'   => 'myapp',
+    'host' => '127.0.0.1',
+    'dbname' => 'myapp',
     'username' => 'postgres',
     'password' => 'secret',
 ]);
 
 $userMapper = UserRegistry::create($clients);
-
-// Один пользователь по ID
-$user = $userMapper->getUser(1);
-echo $user->name;  // "Alice"
-
-// Все пользователи
-$users = $userMapper->getAllUsers();
-foreach ($users as $user) {
-    echo "{$user->id}: {$user->name} ({$user->email})\n";
-}
 ```
+
+Для MySQL/MariaDB используйте `registerPdoMy(...)`.
 
 ---
 
-## ➕ INSERT — создание записей
+## 🔄 CRUD-операции
+
+### CREATE
 
 ```php
 $user = new \App\User\User();
-$user->email = 'bob@example.com';
-$user->name = 'Bob';
+$user->id = 1;
+$user->email = 'alice@example.com';
+$user->name = 'Alice';
 
 $userMapper->insertUser($user);
-
-// ID присвоен автоматически (keyProperty="id")
-echo $user->id;  // 2
 ```
 
-> 💡 **Как работает?** После `INSERT` Archetype получает `lastInsertId` из PDO
-> и записывает его в свойство, указанное в `keyProperty`.
-
----
-
-## ✏️ UPDATE — обновление записей
+### READ
 
 ```php
-$user = $userMapper->getUser(2);
-$user->email = 'bob.new@example.com';
+$found = $userMapper->getUser(1);
+echo $found->name;
 
-$userMapper->updateUser($user);
+$all = $userMapper->listUsers();
+foreach ($all as $item) {
+    echo "{$item->id}: {$item->email}\n";
+}
 ```
 
----
-
-## 🗑️ DELETE — удаление записей
+### UPDATE
 
 ```php
-$userMapper->deleteUser(2);
+$found->email = 'alice.new@example.com';
+$found->name = 'Alice Updated';
+
+$userMapper->updateUser($found);
+```
+
+### DELETE
+
+```php
+$userMapper->deleteUser(1);
 ```
 
 ---
@@ -246,107 +200,65 @@ $userMapper->deleteUser(2);
 
 ```php
 <?php
-require_once 'vendor/autoload.php';
 
 use Archetype\Database\ClientRegistry;
 use App\User\User;
 use App\User\UserRegistry;
 
-// Подключение
 $clients = new ClientRegistry();
 $clients->registerPdoPg('default', [
-    'host'     => '127.0.0.1',
-    'dbname'   => 'myapp',
+    'host' => '127.0.0.1',
+    'dbname' => 'myapp',
     'username' => 'postgres',
     'password' => 'secret',
 ]);
 
-// Маппер
 $userMapper = UserRegistry::create($clients);
 
 // CREATE
 $user = new User();
+$user->id = 1;
 $user->email = 'alice@example.com';
 $user->name = 'Alice';
 $userMapper->insertUser($user);
-echo "Создан пользователь ID: {$user->id}\n";
 
 // READ
-$found = $userMapper->getUser($user->id);
-echo "Найден: {$found->name} ({$found->email})\n";
+$found = $userMapper->getUser(1);
+echo "READ: {$found->name} {$found->email}\n";
 
 // UPDATE
 $found->name = 'Alice Updated';
+$found->email = 'alice.updated@example.com';
 $userMapper->updateUser($found);
-echo "Обновлён: {$found->name}\n";
 
-// DELETE
-$userMapper->deleteUser($found->id);
-echo "Удалён пользователь ID: {$found->id}\n";
+$updated = $userMapper->getUser(1);
+echo "UPDATED: {$updated->name} {$updated->email}\n";
 
 // LIST
-$all = $userMapper->getAllUsers();
-echo "Всего пользователей: " . count($all) . "\n";
+foreach ($userMapper->listUsers() as $item) {
+    echo "LIST: {$item->id} {$item->name}\n";
+}
+
+// DELETE
+$userMapper->deleteUser(1);
+echo "DELETED: 1\n";
 ```
 
 ---
 
-## 🔄 CRUD с Unit of Work
-
-Для работы с несколькими сущностями в одной транзакции используйте Unit of Work:
-
-```php
-use Archetype\Mapper\MapperRegistry;
-use Archetype\Mapper\UnitOfWork;
-use App\User\User;
-use App\User\UserRegistry;
-
-// Настройка MapperRegistry
-$mapperRegistry = new MapperRegistry([
-    User::class => fn() => UserRegistry::create($clients),
-]);
-
-// Получаем TransactionExecutor
-$client = $clients->get('default');
-$tx = $client->getTransactionManager();
-
-// Создаём Unit of Work
-$uow = new UnitOfWork($mapperRegistry, $tx);
-
-// Добавляем новые сущности
-$user1 = new User();
-$user1->email = 'charlie@example.com';
-$user1->name = 'Charlie';
-$uow->add($user1);
-
-$user2 = new User();
-$user2->email = 'diana@example.com';
-$user2->name = 'Diana';
-$uow->add($user2);
-
-// Все операции выполняются в одной транзакции
-$uow->flush();
-
-echo "Создано: {$user1->id}, {$user2->id}\n";
-```
-
-> 📖 Подробнее: [Unit of Work](../reference/unit-of-work.md)
-
----
-
-## 🔜 Что дальше?
+## 🔜 Что дальше
 
 | Тема | Описание |
 |------|----------|
-| [Работа с отношениями](working-with-relations.md) | JOIN, association, collection |
-| [Unit of Work](using-unit-of-work.md) | Транзакции, add/persist/remove/flush |
-| [XML-маппинг](../reference/xml-mapping.md) | Динамический SQL, касты, конвертеры |
-| [Архитектура](../reference/architecture.md) | Как устроен Archetype изнутри |
+| [Работа с отношениями](working-with-relations.md) | association, collection, ownership |
+| [Использование Unit of Work](using-unit-of-work.md) | Транзакции и пакетные flush-режимы |
+| [XML-маппинг](../reference/xml-mapping.md) | Полная база по элементам XML |
+| [CLI-команды](../reference/cli-reference.md) | `codegen`, `diagnostics`, `ci-e2e` |
 
 ---
 
 ## 🔗 См. также
 
-- [Быстрый старт](getting-started.md) — установка и первый маппер
-- [Установка](../reference/installation.md) — детальная настройка
-- [Главная](../index.md) — навигация по документации
+- [Быстрый старт](getting-started.md)
+- [Установка](../reference/installation.md)
+- [Главная](../index.md)

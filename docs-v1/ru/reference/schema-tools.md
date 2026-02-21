@@ -1,263 +1,331 @@
 # 🗄️ Инструменты работы со схемой
 
-Экспорт схемы, сравнение версий, генерация SQL-миграций и загрузка фикстур.
+Актуальные команды для snapshot/diff/plan/apply/status и загрузки SQL-фикстур.
 
 ---
 
 ## 📋 Содержание
 
 1. [Обзор](#-обзор)
-2. [Schema export](#-schema-export)
-3. [Schema diff](#-schema-diff)
-4. [Генерация SQL-миграции](#-генерация-sql-миграции)
-5. [Ограничения SQL diff (--sql)](#-ограничения-sql-diff---sql)
-6. [Seed — загрузка фикстур](#-seed--загрузка-фикстур)
-7. [Рабочий процесс миграций](#-рабочий-процесс-миграций)
+2. [Подключение к БД и env](#-подключение-к-бд-и-env)
+3. [Schema export](#-schema-export)
+4. [Schema diff](#-schema-diff)
+5. [Schema plan](#-schema-plan)
+6. [Schema apply](#-schema-apply)
+7. [Schema status](#-schema-status)
+8. [Ограничения SQL diff (--sql)](#-ограничения-sql-diff---sql)
+9. [Seed — загрузка фикстур](#-seed--загрузка-фикстур)
+10. [Рабочий процесс](#-рабочий-процесс)
 
 ---
 
 ## 🎯 Обзор
 
-Archetype включает инструменты для работы со схемой БД:
+`schema` поддерживает 5 действий:
 
-| Инструмент | Назначение |
-|-----------|-----------|
-| `schema export` | Снимок текущей структуры БД в JSON |
-| `schema diff` | Сравнение двух схем (БД↔файл, файл↔файл) |
-| `schema diff --sql` | Генерация SQL-миграции из diff |
-| `seed` | Загрузка SQL-фикстур в БД |
+| Команда | Назначение |
+|---------|------------|
+| `schema export` | Снимок структуры БД в JSON |
+| `schema diff` | Структурный diff или SQL diff |
+| `schema plan` | Генерация/верификация migration plan |
+| `schema apply` | Применение SQL diff в БД |
+| `schema status` | История `schema_migrations` |
+
+Отдельно: `seed` для SQL-фикстур.
+
+---
+
+## 🔌 Подключение к БД и env
+
+`schema` берёт параметры из `ARCHETYPE_SCHEMA_*`, а если их нет — из `ARCHETYPE_TEST_*`.
+
+### PostgreSQL (минимум)
+
+```bash
+ARCHETYPE_SCHEMA_PG_HOST=localhost
+ARCHETYPE_SCHEMA_PG_DB=myapp
+ARCHETYPE_SCHEMA_PG_USER=postgres
+```
+
+Опционально: `ARCHETYPE_SCHEMA_PG_PASS`, `ARCHETYPE_SCHEMA_PG_PORT`, `ARCHETYPE_SCHEMA_PG_SSLMODE`.
+
+### MySQL/MariaDB (минимум)
+
+```bash
+ARCHETYPE_SCHEMA_MYSQL_HOST=localhost
+ARCHETYPE_SCHEMA_MYSQL_DB=myapp
+ARCHETYPE_SCHEMA_MYSQL_USER=root
+```
+
+Или вместо `HOST`: `ARCHETYPE_SCHEMA_MYSQL_SOCKET`.
+Опционально: `ARCHETYPE_SCHEMA_MYSQL_PASS`, `ARCHETYPE_SCHEMA_MYSQL_PORT`, `ARCHETYPE_SCHEMA_MYSQL_CHARSET`.
+
+### Дополнительно
+
+- Если `--db` не передан, драйвер пытается определиться по env (`PG` приоритетнее `MYSQL`).
+- Размер JSON snapshot/plan ограничен (по умолчанию 50 MiB), override: `ARCHETYPE_SCHEMA_MAX_JSON_BYTES`.
 
 ---
 
 ## 📤 Schema export
 
-Экспортирует текущую структуру БД в JSON-файл:
-
 ```bash
-php bin/archetype schema export --out schema.json --db pg
+php bin/archetype schema export --out schema.json --db pg --pretty
 ```
 
-### Что экспортируется
+### Что делает
 
-- Таблицы и их колонки (тип, nullable, default)
-- Первичные ключи
-- Foreign keys (ссылки, on delete/update)
-- Индексы (включая unique)
-
-### Формат JSON
-
-```json
-{
-  "tables": {
-    "users": {
-      "columns": {
-        "id": {"type": "integer", "nullable": false, "default": "nextval('users_id_seq')"},
-        "email": {"type": "varchar(200)", "nullable": false, "default": null},
-        "name": {"type": "varchar(100)", "nullable": false, "default": null}
-      },
-      "primaryKey": ["id"],
-      "foreignKeys": [],
-      "indexes": [
-        {"name": "users_email_key", "columns": ["email"], "unique": true}
-      ]
-    }
-  }
-}
-```
+- Подключается к БД.
+- Экспортирует таблицы/колонки/PK/FK/индексы.
+- Пишет JSON в `--out`.
 
 ### Опции
 
 | Опция | Описание |
 |-------|----------|
-| `--out <file>` | Файл для записи (обязательно) |
-| `--db <driver>` | `pg` или `mysql` |
-| `--schema <name>` | Имя схемы/базы (по умолчанию `public` / текущая БД) |
+| `--out <file>` | Файл snapshot (обязательно) |
+| `--db <pg\|mysql>` | Драйвер |
+| `--schema <name>` | Имя схемы/БД |
 | `--pretty` | Форматированный JSON |
-
-### Переменные окружения
-
-**PostgreSQL:**
-```bash
-ARCHETYPE_SCHEMA_PG_HOST=localhost
-ARCHETYPE_SCHEMA_PG_DB=myapp
-ARCHETYPE_SCHEMA_PG_USER=postgres
-ARCHETYPE_SCHEMA_PG_PASS=secret
-ARCHETYPE_SCHEMA_PG_PORT=5432
-```
-
-**MySQL:**
-```bash
-ARCHETYPE_SCHEMA_MYSQL_HOST=localhost
-ARCHETYPE_SCHEMA_MYSQL_DB=myapp
-ARCHETYPE_SCHEMA_MYSQL_USER=root
-ARCHETYPE_SCHEMA_MYSQL_PASS=root
-ARCHETYPE_SCHEMA_MYSQL_PORT=3306
-```
-
-> 💡 Если `ARCHETYPE_SCHEMA_*` не заданы, используются `ARCHETYPE_TEST_*`.
 
 ---
 
 ## 🔍 Schema diff
 
-Сравнение двух схем и вывод различий:
-
 ```bash
-# Файл → БД (что изменилось с последнего экспорта)
+# DB -> file
+php bin/archetype schema diff --from db --to schema.json --db pg
+
+# file -> DB
 php bin/archetype schema diff --from schema.json --to db --db pg
 
-# Файл → файл
-php bin/archetype schema diff --from v1.json --to v2.json
+# file -> file (JSON diff)
+php bin/archetype schema diff --from old.json --to new.json --json --pretty
 
-# БД → файл
-php bin/archetype schema diff --from db --to schema.json --db pg
+# file -> file (SQL diff)
+php bin/archetype schema diff --from old.json --to new.json --sql --show-rollback
 ```
-
-### Что сравнивается
-
-| Элемент | Детали |
-|---------|--------|
-| Таблицы | Добавлены, удалены |
-| Колонки | Добавлены, удалены, изменён тип/nullable/default |
-| Primary keys | Изменения |
-| Foreign keys | Добавлены, удалены |
-| Индексы | Добавлены, удалены, изменена уникальность |
 
 ### Опции
 
 | Опция | Описание |
 |-------|----------|
-| `--from <source>` | Источник: `db` или путь к JSON |
-| `--to <target>` | Цель: `db` или путь к JSON |
-| `--db <driver>` | `pg` или `mysql` |
-| `--json` | JSON-формат вывода |
-| `--sql` | Генерация SQL-миграции |
+| `--from <db\|file>` | Источник (обязательно) |
+| `--to <db\|file>` | Цель (обязательно) |
+| `--db <pg\|mysql>` | Драйвер, если участвует `db` |
+| `--schema <name>` | Имя схемы/БД |
+| `--json` | JSON-вывод |
+| `--pretty` | Pretty JSON |
+| `--sql` | SQL diff вместо структурного |
+| `--show-rollback` | Для SQL-вывода: печатать rollback секцию |
+| `--compat-strict` | Блокировать breaking compatibility (для структурного diff) |
+| `--manual-strict` | Блокировать manual migration zones (для SQL diff) |
+| `--idempotent-strict` | Блокировать non-idempotent SQL (для SQL diff) |
 
-### JSON-формат diff
+### Структурный diff
 
-```bash
-php bin/archetype schema diff --from v1.json --to v2.json --json
-```
+Сравнивает:
+- таблицы;
+- колонки (`type/nullable/default`);
+- primary keys;
+- foreign keys;
+- индексы.
+
+### SQL diff
+
+Возвращает:
+- `warnings`;
+- `manual` (manual migration zones);
+- `risk` (safe/recheck/manual);
+- `rollbackPolicy`;
+- `idempotent`, `idempotencyWarnings`;
+- `statements`, `rollback`.
 
 ---
 
-## 📝 Генерация SQL-миграции
+## 🧭 Schema plan
+
+Команда формирует `schema-migration-plan` (JSON), пригодный для хранения в VCS.
 
 ```bash
-php bin/archetype schema diff --from v1.json --to v2.json --sql
+php bin/archetype schema plan --from old.json --to new.json --out plans/2026-02-20.plan.json --pretty
 ```
 
-Генерирует SQL-команды для приведения схемы `from` к схеме `to`:
+### Опции
 
-```sql
--- Added table: orders
-CREATE TABLE orders (
-    id SERIAL PRIMARY KEY,
-    user_id INT NOT NULL REFERENCES users(id),
-    total INT NOT NULL
-);
+| Опция | Описание |
+|-------|----------|
+| `--from <db\|file>` | Источник (обязательно) |
+| `--to <db\|file>` | Цель (обязательно) |
+| `--out <file>` | Куда записать plan (обязательно, если нет `--json`) |
+| `--json` | Печатать plan в stdout |
+| `--pretty` | Pretty JSON |
+| `--prev <migrationId>` | `prev` ссылка в цепочке |
+| `--verify` | Проверить существующий `--out` plan против пересчёта |
+| `--verify-chain <dir\|file\|glob>` | Проверить связность цепочки plan-файлов |
+| `--manual-strict` | Блокировать manual zones |
+| `--idempotent-strict` | Блокировать non-idempotent SQL |
 
--- Modified table: users
-ALTER TABLE users ADD COLUMN status VARCHAR(20) DEFAULT 'active';
-ALTER TABLE users DROP COLUMN legacy_field;
+Ограничения:
+- `--verify-chain` нельзя комбинировать с `--verify`;
+- для `--verify` нужен существующий `--out`;
+- без `--json` нужен `--out`.
 
--- Added index
-CREATE UNIQUE INDEX orders_user_id_idx ON orders (user_id);
+---
+
+## 🚀 Schema apply
+
+Применяет SQL diff между `--from` и `--to` в БД и пишет историю в `schema_migrations`.
+
+```bash
+# Preflight-only
+php bin/archetype schema apply --from old.json --to new.json --db pg --preflight-only --json
+
+# Реальное применение
+php bin/archetype schema apply --from old.json --to new.json --db pg --allow-manual --actor ci-bot
 ```
 
-> ⚠️ Генерация SQL — **best-effort**. Всегда проверяйте сгенерированные миграции перед применением.
+### Режимы
+
+- Execute: обычное применение.
+- `--dry-run`: SQL не исполняется.
+- `--preflight-only`: только preflight-решение/отчёт, без hard-fail.
+- `--rollback`: применять `down` вместо `up`.
+
+### Политики и безопасные блокировки
+
+| Опция | Назначение |
+|-------|------------|
+| `--compat-strict` | Блокировать apply при breaking compatibility |
+| `--manual-strict` | Блокировать apply при manual zones |
+| `--idempotent-strict` | Блокировать apply при non-idempotent SQL |
+| `--allow-manual` | Разрешить apply при manual zones |
+| `--fail-on-unapproved-manual` | Блокировать apply, если manual steps не подтверждены в plan |
+| `--manual-approval-plan <file>` | Plan с approved `manualSteps` |
+| `--force` | Игнорировать «already applied» в истории |
+
+### Транзакции/retry
+
+| Опция | Описание |
+|-------|----------|
+| `--tx-scope <auto\|all\|none>` | Политика транзакции (`auto` по умолчанию) |
+| `--continue-on-error` | Продолжать после ошибки (только при `--tx-scope=none`) |
+| `--retry <n>` | Кол-во retry попыток |
+| `--retry-base-ms <ms>` | База backoff |
+| `--retry-max-ms <ms>` | Максимум backoff |
+| `--lock-timeout <sec>` | Lock timeout для PostgreSQL |
+
+Ограничения:
+- `--continue-on-error` требует `--tx-scope=none`;
+- `--retry` несовместим с `--continue-on-error`;
+- `--retry-base-ms <= --retry-max-ms`.
+
+### Hooks и отчёт
+
+| Опция | Описание |
+|-------|----------|
+| `--pre-hook <script>` | Pre-hook (repeatable) |
+| `--post-hook <script>` | Post-hook (repeatable) |
+| `--hook-env <NAME>` | Доп. env vars для хуков |
+| `--hook-policy <any\|repo\|repo-strict>` | Политика безопасности хуков |
+| `--hook-allow-root <dir>` | Доп. allowlist root |
+| `--hook-timeout <sec>` | Таймаут хука (`0` отключает) |
+| `--report-out <file>` | JSON-артефакт apply (`sqlDiff` + `apply`) |
+| `--actor <name>` | Actor в истории миграций |
+
+`actor` также может браться из `ARCHETYPE_SCHEMA_ACTOR`, затем fallback к `USER/USERNAME`.
+
+---
+
+## 📊 Schema status
+
+Показывает агрегированное состояние `schema_migrations`.
+
+```bash
+php bin/archetype schema status --db pg --limit 100 --json --pretty
+```
+
+### Опции
+
+| Опция | Описание |
+|-------|----------|
+| `--db <pg\|mysql>` | Драйвер |
+| `--schema <name>` | Имя схемы/БД |
+| `--limit <n>` | Лимит строк истории (по умолчанию `100`) |
+| `--json` | JSON-вывод |
+| `--pretty` | Pretty JSON |
+
+В JSON-ответе:
+- `tableExists`;
+- `summary` (`total/success/failed/running/other/lastAppliedAt`);
+- `rows` (последние записи истории).
 
 ---
 
 ## 🚧 Ограничения SQL diff --sql
 
-Короткая матрица по фактическому поведению генератора:
+Фактическое поведение генератора:
 
-| Сценарий | Статус | Что делает генератор |
-|----------|:------:|----------------------|
-| Добавление/удаление таблиц | ✅ | Генерирует `CREATE TABLE` / `DROP TABLE` |
-| Добавление/удаление колонок | ✅ | Генерирует `ALTER TABLE ... ADD/DROP COLUMN` |
-| Изменение `type`/`nullable`/`default` | ✅ | Генерирует `ALTER COLUMN` (PostgreSQL) или `MODIFY COLUMN` (MySQL) |
-| Изменения PK/индексов/FK по именам | ✅ | Генерирует drop/add для соответствующих объектов |
-| Rename table / rename column | ⚠️ | Rename не распознаётся: обычно получится `drop+create` или `drop+add` |
-| Сложные type-change (cast, перенос данных) | ⚠️ | DDL генерируется механически, но безопасная миграция данных остаётся ручной |
-| Data migration (backfill, split/merge колонок) | ❌ | Не генерируется автоматически |
-| Драйверы кроме `pg`/`mysql` | ❌ | SQL не генерируется, только warning |
+| Сценарий | Статус | Поведение |
+|----------|:------:|-----------|
+| Добавление/удаление таблиц | ✅ | `CREATE TABLE` / `DROP TABLE` |
+| Добавление/удаление колонок | ✅ | `ALTER TABLE ... ADD/DROP COLUMN` |
+| Изменение `type/nullable/default` | ✅ | `ALTER COLUMN` (PG) / `MODIFY COLUMN` (MySQL) |
+| Изменения PK/index/FK | ✅ | Drop/Add для соответствующих объектов |
+| Rename table/column | ⚠️ | Детектируется как кандидат в manual zone |
+| Backfill/data migration | ❌ | Не генерируется автоматически |
+| Драйверы кроме `pg/mysql` | ❌ | SQL generator не поддерживает |
 
-> 💡 Практика для production: воспринимать `--sql` как черновик, затем дописывать rename и data-migration вручную.
+Практика для production: воспринимать `--sql` как черновик и дописывать data migration вручную.
 
 ---
 
 ## 🌱 Seed — загрузка фикстур
 
-Загрузка SQL-файлов в БД:
+`seed` остаётся отдельной командой:
 
 ```bash
-php bin/archetype seed --in fixtures/users.sql --db pg
+php bin/archetype seed --in fixtures/ --db pg
 ```
-
-### Опции
 
 | Опция | Описание |
 |-------|----------|
 | `--in <path>` | SQL-файл или директория (обязательно) |
-| `--db <driver>` | `pg` или `mysql` |
-| `--pattern <glob>` | Маска файлов (по умолчанию `*.sql`) |
+| `--db <pg\|mysql>` | Драйвер |
+| `--schema <name>` | Override schema/database |
+| `--pattern <glob>` | Маска файлов (`*.sql` по умолчанию) |
 | `--truncate` | Очистить таблицы перед загрузкой |
-| `--dry-run` | Показать файлы без выполнения |
-
-### Пример фикстуры
-
-```sql
--- fixtures/users.sql
-INSERT INTO users (id, email, name) VALUES
-  (1, 'alice@example.com', 'Alice'),
-  (2, 'bob@example.com', 'Bob'),
-  (3, 'charlie@example.com', 'Charlie');
-```
-
-### Загрузка директории
-
-```bash
-php bin/archetype seed --in fixtures/ --db pg --truncate
-```
-
-Поиск файлов рекурсивный. `--pattern` применяется и к пути, и к имени файла.
+| `--dry-run` | Показать найденные файлы без исполнения |
 
 ---
 
-## 🔄 Рабочий процесс миграций
+## 🔄 Рабочий процесс
 
-### Начальный экспорт
+### 1) Зафиксировать baseline
 
 ```bash
-php bin/archetype schema export --out migrations/v001.json --db pg --pretty
+php bin/archetype schema export --out migrations/v001.snapshot.json --db pg --pretty
 ```
 
-### После изменения БД
+### 2) После изменений схемы
 
 ```bash
-# Экспорт новой версии
-php bin/archetype schema export --out migrations/v002.json --db pg --pretty
-
-# Генерация миграции
-php bin/archetype schema diff --from migrations/v001.json --to migrations/v002.json --sql > migrations/002.sql
+php bin/archetype schema export --out migrations/v002.snapshot.json --db pg --pretty
+php bin/archetype schema plan --from migrations/v001.snapshot.json --to migrations/v002.snapshot.json --out migrations/v002.plan.json --pretty
 ```
 
-### Проверка через diff в CI
+### 3) Проверить и применить
 
 ```bash
-# Сравнить ожидаемую схему с реальной БД
-php bin/archetype schema diff --from migrations/latest.json --to db --db pg --json
+php bin/archetype schema diff --from migrations/v001.snapshot.json --to migrations/v002.snapshot.json --sql --show-rollback
+php bin/archetype schema apply --from migrations/v001.snapshot.json --to migrations/v002.snapshot.json --db pg --allow-manual --report-out var/schema-apply.json
 ```
 
-Если diff не пустой — схема разъехалась.
-
-### С diagnostics
+### 4) Контроль в CI
 
 ```bash
-# Проверить маппинг на соответствие схеме
-php bin/archetype diagnostics --in mappers/ --schema
+php bin/archetype schema status --db pg --json
+php bin/archetype diagnostics --in mappers/ --schema --strict
 ```
 
 > 💡 `diagnostics` берёт подключение из `ARCHETYPE_TEST_*` переменных окружения.

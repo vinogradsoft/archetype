@@ -1,38 +1,35 @@
 # 🔄 Типы, касты и конвертеры
 
-Приведение типов при чтении и записи: простые касты, строгие касты, enum, class, кастомные конвертеры, propertyMap.
+Преобразование значений при чтении (`resultMap/embeddableMap`) и записи (`propertyMap`).
 
 ---
 
 ## 📋 Содержание
 
-1. [Обзор](#-обзор)
-2. [Простые касты](#-простые-касты)
-3. [Строгие касты (strict)](#-строгие-касты-strict)
-4. [Enum касты](#-enum-касты)
-5. [Class касты](#-class-касты)
-6. [Кастомные конвертеры](#-кастомные-конвертеры)
-7. [propertyMap (запись)](#-propertymap-запись)
-8. [Сводная таблица](#-сводная-таблица)
+1. [Где применяется преобразование](#-где-применяется-преобразование)
+2. [Простые cast-ы](#-простые-cast-ы)
+3. [Строгие cast-ы (`strict:*`)](#-строгие-cast-ы-strict)
+4. [Enum cast](#-enum-cast)
+5. [Class cast](#-class-cast)
+6. [Converter-классы](#-converter-классы)
+7. [`propertyMap` для записи](#-propertymap-для-записи)
+8. [Secret-поля (`secret="true"`)](#-secret-поля-secrettrue)
+9. [Ограничения и нюансы](#-ограничения-и-нюансы)
 
 ---
 
-## 🎯 Обзор
+## 🎯 Где применяется преобразование
 
-Archetype обрабатывает типы на двух этапах:
+| Контекст | Атрибуты | Назначение |
+|----------|----------|------------|
+| `resultMap` / `embeddableMap` field | `cast` или `converter` | Чтение из row в объект |
+| `propertyMap` property | `cast` или `converter` | Подготовка значения к bind перед записью |
 
-| Этап | Механизм | Где описывается |
-|------|----------|----------------|
-| **Чтение** (SELECT) | `cast` или `converter` в `<result>` / `<id>` | `<resultMap>` или `<embeddableMap>` |
-| **Запись** (INSERT/UPDATE) | `converter` или `cast` в `<property>` | `<propertyMap>` |
-
-Правило: `cast` и `converter` **взаимоисключающие** — нельзя указать оба.
+Правило во всех контекстах: `cast` и `converter` взаимоисключающие.
 
 ---
 
-## 📐 Простые касты
-
-Стандартное приведение PHP через `(type)`:
+## 📐 Простые cast-ы
 
 ```xml
 <result property="id" column="id" cast="int"/>
@@ -41,20 +38,17 @@ Archetype обрабатывает типы на двух этапах:
 <result property="active" column="active" cast="bool"/>
 ```
 
-| cast | PHP-аналог | Пример |
-|------|-----------|--------|
-| `int` | `(int)` | `"42"` → `42` |
-| `float` | `(float)` | `"3.14"` → `3.14` |
-| `string` | `(string)` | `42` → `"42"` |
-| `bool` | `(bool)` | `1` → `true`, `0` → `false` |
+Поддерживаемые базовые типы:
+- `int`
+- `float`
+- `string`
+- `bool`
 
-> 💡 Без `cast` значение из PDO приходит как `string` (для большинства драйверов).
+Это обычное PHP-приведение.
 
 ---
 
-## 🔒 Строгие касты (strict)
-
-Строгое приведение с проверкой типа. Бросает исключение если значение не соответствует ожиданиям:
+## 🔒 Строгие cast-ы (`strict:*`)
 
 ```xml
 <result property="id" column="id" cast="strict:int"/>
@@ -63,252 +57,127 @@ Archetype обрабатывает типы на двух этапах:
 <result property="code" column="code" cast="strict:string"/>
 ```
 
-| cast | Допустимые входные типы |
-|------|------------------------|
-| `strict:int` | `int`, числовая строка |
-| `strict:float` | `int`, `float`, числовая строка |
-| `strict:string` | `string` |
-| `strict:bool` | `bool`, `0`, `1`, `"0"`, `"1"` |
+Поддерживаются:
+- `strict:int`
+- `strict:float`
+- `strict:string`
+- `strict:bool`
 
-### Когда использовать strict
-
-- Когда `NULL` или нечисловые значения должны приводить к ошибке
-- В strict-mode разработке для раннего обнаружения проблем с данными
-- Когда неявное приведение `(int)"abc"` → `0` нежелательно
+Особенности:
+- при неподходящем значении бросается `RuntimeException`;
+- `strict:bool` принимает `bool`, `0/1`, строки `"0"/"1"`, а также `"true"/"false"`.
 
 ---
 
-## 🏷️ Enum касты
-
-### Стандартный (через Backed Enum)
+## 🏷️ Enum cast
 
 ```xml
 <result property="status" column="status" cast="enum:App\UserStatus"/>
-```
-
-Вызывает `App\UserStatus::from($value)`. Бросает `ValueError` при неизвестном значении.
-
-### С кастомным методом
-
-```xml
 <result property="status" column="status" cast="enum:App\UserStatus::fromDb"/>
 ```
 
-Вызывает `App\UserStatus::fromDb($value)` — можно реализовать fallback:
+Форматы:
+- `enum:<FQCN>` — для backed enum используется `::from(...)`;
+- `enum:<FQCN>::<method>` — кастомный static method.
 
-```php
-enum UserStatus: string
-{
-    case Active = 'active';
-    case Inactive = 'inactive';
-    case Unknown = 'unknown';
-
-    public static function fromDb(string $value): self
-    {
-        return self::tryFrom($value) ?? self::Unknown;
-    }
-}
-```
-
-### Формат
-
-```
-enum:<FQCN>
-enum:<FQCN>::<staticMethod>
-```
+Если enum не backed и метод не указан, будет runtime error.
 
 ---
 
-## 🏗️ Class касты
-
-Создание объекта через конструктор или статический метод:
-
-### Через конструктор
+## 🏗️ Class cast
 
 ```xml
-<result property="uuid" column="uuid" cast="class:App\ValueObject\Uuid"/>
-```
-
-Вызывает `new App\ValueObject\Uuid($value)`.
-
-### Через статический метод
-
-```xml
+<result property="uuid" column="uuid" cast="class:App\Value\Uuid"/>
 <result property="period" column="period" cast="class:App\Period::fromString"/>
 ```
 
-Вызывает `App\Period::fromString($value)`.
-
-### Формат
-
-```
-class:<FQCN>
-class:<FQCN>::<staticMethod>
-```
-
-### Пример: UUID
-
-```php
-final class Uuid
-{
-    public function __construct(
-        public readonly string $value
-    ) {}
-
-    public function __toString(): string
-    {
-        return $this->value;
-    }
-}
-```
-
-```xml
-<result property="uuid" column="uuid" cast="class:App\ValueObject\Uuid"/>
-```
+Форматы:
+- `class:<FQCN>` — `new Class($value)`;
+- `class:<FQCN>::<method>` — вызов static method.
 
 ---
 
-## 🔧 Кастомные конвертеры
+## 🔧 Converter-классы
 
-Для сложной логики преобразования — полноценный класс с методами `from()` и/или `to()`:
-
-### Конвертер для чтения (resultMap)
-
-```php
-final class JsonToArray
-{
-    public function from(mixed $value): array
-    {
-        return json_decode($value, true, 512, JSON_THROW_ON_ERROR);
-    }
-}
-```
+### Для чтения (`resultMap` / `embeddableMap`)
 
 ```xml
-<result property="metadata" column="metadata_json"
-        converter="App\Converter\JsonToArray"/>
+<result property="metadata" column="metadata_json" converter="App\Converter\JsonConverter"/>
 ```
 
-### Конвертер для записи (propertyMap)
+Runtime-логика чтения:
+- если у converter есть `from()`, используется он;
+- иначе, если есть `to()`, используется `to()`;
+- иначе исключение.
 
-```php
-final class ArrayToJson
-{
-    public function to(mixed $value): string
-    {
-        return json_encode($value, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE);
-    }
-}
-```
+### Для записи (`propertyMap`)
 
 ```xml
 <propertyMap id="UserProps" type="App\User">
-  <property name="metadata" converter="App\Converter\ArrayToJson"/>
+  <property name="metadata" converter="App\Converter\JsonConverter"/>
 </propertyMap>
 ```
 
-### Двунаправленный конвертер
-
-Можно объединить `from()` и `to()` в одном классе:
-
-```php
-final class JsonConverter
-{
-    public function from(mixed $value): array
-    {
-        return json_decode($value, true, 512, JSON_THROW_ON_ERROR);
-    }
-
-    public function to(mixed $value): string
-    {
-        return json_encode($value, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE);
-    }
-}
-```
-
-> ⚠️ Конвертеры **не вызываются** для `NULL` значений.
+Runtime-логика записи:
+- для `propertyMap` вызывается `converter->to($value)`.
 
 ---
 
-## ✏️ propertyMap (запись)
+## ✏️ `propertyMap` для записи
 
-`<propertyMap>` определяет как свойства сущности преобразуются **перед записью** в БД (INSERT/UPDATE):
+`propertyMap` задаёт, как читать значение свойства и как преобразовать его перед bind.
 
 ```xml
 <propertyMap id="UserProps" type="App\User" access="auto">
   <property name="uuid" converter="App\Converter\UuidToString"/>
-  <property name="settings" converter="App\Converter\SettingsToJson"/>
   <property name="status" cast="string"/>
 </propertyMap>
 ```
 
-### Атрибуты `<propertyMap>`
-
-| Атрибут | Обязательный | Описание |
-|---------|:---:|----------|
-| `id` | ✅ | Уникальное имя |
-| `type` | ✅ | FQCN класса сущности |
-| `access` | | Стратегия доступа по умолчанию |
-
-### Атрибуты `<property>`
-
-| Атрибут | Обязательный | Описание |
-|---------|:---:|----------|
-| `name` | ✅ | Имя свойства сущности |
-| `access` | | Стратегия доступа для этого свойства |
-| `method` | | Имя метода (при `access="method"`) |
-| `converter` | | FQCN конвертера (метод `to()`) |
-| `cast` | | Приведение типа |
-
-### Стратегии доступа (access)
-
-| Значение | Описание |
-|----------|----------|
-| `auto` | Автоматический выбор (по умолчанию) |
-| `property` | Прямой доступ к public-свойству |
-| `getter` | Через getter: `getName()` |
-| `method` | Через указанный метод |
-| `reflection` | Через Reflection (для private-свойств) |
-
-### Связь с insert/update
-
-propertyMap указывается в statement через атрибут:
-
-```xml
-<insert id="insertUser" propertyMap="UserProps">
-  INSERT INTO users (uuid, email, settings, status)
-  VALUES (#{uuid}, #{email}, #{settings}, #{status})
-</insert>
-```
-
-Перед подстановкой в `#{...}` значения свойств проходят через конвертеры/касты из propertyMap.
+Стратегии доступа свойства:
+- `auto`
+- `property`
+- `getter`
+- `method` (требует `method="..."`)
+- `reflection`
 
 ---
 
-## 📊 Сводная таблица
+## 🔐 Secret-поля (`secret="true"`)
 
-| Механизм | Формат | Применяется к | Пример |
-|----------|--------|--------------|--------|
-| `int` | Простой каст | Чтение | `cast="int"` |
-| `float` | Простой каст | Чтение | `cast="float"` |
-| `string` | Простой каст | Чтение/Запись | `cast="string"` |
-| `bool` | Простой каст | Чтение | `cast="bool"` |
-| `strict:int` | Строгий каст | Чтение | `cast="strict:int"` |
-| `strict:float` | Строгий каст | Чтение | `cast="strict:float"` |
-| `strict:string` | Строгий каст | Чтение | `cast="strict:string"` |
-| `strict:bool` | Строгий каст | Чтение | `cast="strict:bool"` |
-| `enum:FQCN` | Enum | Чтение | `cast="enum:App\Status"` |
-| `enum:FQCN::method` | Enum с методом | Чтение | `cast="enum:App\Status::fromDb"` |
-| `class:FQCN` | Конструктор | Чтение | `cast="class:App\Uuid"` |
-| `class:FQCN::method` | Статический метод | Чтение | `cast="class:App\Period::parse"` |
-| `converter="FQCN"` | Конвертер from() | Чтение | `converter="App\Conv\X"` |
-| `converter="FQCN"` | Конвертер to() | Запись | В propertyMap |
+`secret="true"` позволяет централизованно применять converter к чувствительным полям.
+
+```xml
+<mapper namespace="App\User" secretConverter="App\Security\SecretStringConverter">
+  <resultMap id="UserMap" type="App\User\User">
+    <result property="email" column="email" secret="true"/>
+  </resultMap>
+
+  <propertyMap id="UserProps" type="App\User\User">
+    <property name="email" secret="true"/>
+  </propertyMap>
+</mapper>
+```
+
+Правило:
+- если `secret="true"` и field/property-level `converter` не задан,
+  используется mapper-level `secretConverter`.
+
+---
+
+## ⚠️ Ограничения и нюансы
+
+1. `cast` и `converter` нельзя указывать вместе.
+2. Для `resultMap/embeddableMap` преобразование (`cast/converter`) выполняется только когда значение колонки не `null`.
+3. Для `propertyMap` преобразование применяется к прочитанному значению свойства (включая `null`, если так возвращает доступ к свойству).
+4. `converter` в parser проверяется на корректность FQCN синтаксиса; наличие класса/методов окончательно проверяется в runtime.
 
 ---
 
 ## 🔗 См. также
 
-- [XML-маппинг (основы)](xml-mapping.md) — cast и converter в resultMap
-- [Кастомные конвертеры](../cookbook/custom-converters.md) — рецепты конвертеров
-- [Embeddables](embeddables.md) — cast в embeddableMap
-- [Главная](../index.md) — навигация
+- [XML-маппинг (основы)](xml-mapping.md)
+- [XML-маппинг (справочник)](xml-mapping-reference.md)
+- [Безопасность](security.md)
+- [Embeddables](embeddables.md)
+- [Главная](../index.md)

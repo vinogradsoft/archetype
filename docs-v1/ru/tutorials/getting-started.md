@@ -8,12 +8,14 @@
 
 1. [Требования](#-требования)
 2. [Установка](#-установка)
-3. [Создание сущности](#-создание-сущности)
-4. [Создание XML-маппера](#-создание-xml-маппера)
-5. [Генерация кода](#-генерация-кода)
-6. [Подключение к базе данных](#-подключение-к-базе-данных)
-7. [Первый запрос](#-первый-запрос)
-8. [Что дальше?](#-что-дальше)
+3. [Подготовка структуры](#-подготовка-структуры)
+4. [Создание сущности и интерфейса](#-создание-сущности-и-интерфейса)
+5. [Создание XML-маппера](#-создание-xml-маппера)
+6. [Генерация кода](#-генерация-кода)
+7. [Автозагрузка generated-классов](#-автозагрузка-generated-классов)
+8. [Подключение к базе данных](#-подключение-к-базе-данных)
+9. [Проверка: первый запрос](#-проверка-первый-запрос)
+10. [Что дальше](#-что-дальше)
 
 ---
 
@@ -22,10 +24,12 @@
 | Компонент | Версия |
 |-----------|--------|
 | PHP | >= 8.4 |
-| ext-pdo | PostgreSQL или MySQL |
+| ext-curl | обязательно |
+| ext-pdo | обязательно |
+| ext-zend-opcache | обязательно |
+| ext-pdo_pgsql | если используете PostgreSQL |
+| ext-pdo_mysql | если используете MySQL/MariaDB |
 | Composer | >= 2.0 |
-
-> 💡 **Совет:** Для максимальной производительности включите OPcache.
 
 ---
 
@@ -35,13 +39,13 @@
 composer require vinogradsoft/archetype
 ```
 
-После установки в `vendor/bin/` будет доступна утилита `archetype`:
+Проверка CLI в consumer-проекте:
 
 ```bash
 php vendor/bin/archetype --help
 ```
 
-Или через локальный `bin/`:
+Если вы работаете внутри репозитория Archetype:
 
 ```bash
 php bin/archetype --help
@@ -49,9 +53,24 @@ php bin/archetype --help
 
 ---
 
-## 🏗️ Создание сущности
+## 📁 Подготовка структуры
 
-Создайте простой PHP-класс. Archetype работает с **чистыми сущностями** — никаких аннотаций, атрибутов или базовых классов:
+Минимально:
+
+```text
+project/
+├── mappers/
+│   └── user.xml
+├── src/
+│   └── User/
+│       ├── User.php
+│       └── Repository.php
+└── var/generated/
+```
+
+---
+
+## 🏗️ Создание сущности и интерфейса
 
 ```php
 // src/User/User.php
@@ -65,16 +84,24 @@ final class User
 }
 ```
 
-> 💡 **Совет:** Сущности могут использовать публичные свойства, геттеры/сеттеры или конструктор — Archetype поддерживает все варианты доступа.
+```php
+// src/User/Repository.php
+namespace App\User;
+
+interface Repository
+{
+    public function getUser(int $id): User;
+
+    /** @return User[] */
+    public function getAllUsers(): array;
+}
+```
 
 ---
 
 ## 📝 Создание XML-маппера
 
-Создайте XML-файл, описывающий маппинг между таблицей БД и сущностью:
-
 ```xml
-<!-- mappers/user.xml -->
 <?xml version="1.0" encoding="UTF-8"?>
 <mapper namespace="App\User" interface="App\User\Repository">
 
@@ -99,71 +126,58 @@ final class User
 </mapper>
 ```
 
-Создайте интерфейс репозитория — Archetype сгенерирует его реализацию:
-
-```php
-// src/User/Repository.php
-namespace App\User;
-
-interface Repository
-{
-    public function getUser(int $id): User;
-
-    /** @return User[] */
-    public function getAllUsers(): array;
-}
-```
-
 ### Что здесь происходит?
 
 | Элемент | Назначение |
 |---------|------------|
-| `<mapper namespace>` | Пространство имён для сгенерированных классов |
-| `<mapper interface>` | Интерфейс, реализацию которого сгенерирует Archetype |
-| `<resultMap>` | Описывает маппинг колонок таблицы на свойства сущности |
+| `<mapper namespace>` | Пространство имён generated-классов |
+| `<mapper interface>` | Интерфейс, для которого генерируется реализация |
+| `<resultMap>` | Маппинг колонок SQL на поля сущности |
 | `<id>` | Поле первичного ключа |
-| `<result>` | Обычное поле маппинга |
+| `<result>` | Обычное поле |
 | `<select>` | SQL-запрос с плейсхолдерами `#{...}` |
 
 ---
 
 ## ⚙️ Генерация кода
 
-Запустите генератор:
-
 ```bash
-php bin/archetype codegen --in mappers/user.xml --out var/generated
+php vendor/bin/archetype codegen --in mappers/user.xml --out var/generated
 ```
 
-Archetype создаст следующие файлы:
+Обычно будут сгенерированы классы вида:
 
-```
+```text
 var/generated/
   App/
     User/
-      UserMapper.php          # Логика маппинга
-      UserDataAccess.php      # Выполнение SQL
-      UserObjectConstructor.php # Создание объектов
-      UserRepository.php      # Реализация интерфейса
-      UserRegistry.php        # Фабрика маппера
+      UserMapper.php
+      UserDataAccess.php
+      UserObjectConstructor.php
+      UserRegistry.php
+      UserRepository.php
 ```
 
-> 💡 **Совет:** Добавьте `var/generated/` в `.gitignore` и генерируйте код при деплое.
+---
 
-Подключите сгенерированные классы через `composer.json`:
+## 🧩 Автозагрузка generated-классов
+
+Практичный вариант для `composer.json`:
 
 ```json
 {
     "autoload": {
         "psr-4": {
-            "App\\": "src/",
-            "App\\User\\": "var/generated/App/User/"
-        }
+            "App\\": "src/"
+        },
+        "classmap": [
+            "var/generated/"
+        ]
     }
 }
 ```
 
-Обновите автозагрузку:
+Обновите autoload:
 
 ```bash
 composer dump-autoload
@@ -180,8 +194,8 @@ use Archetype\Database\ClientRegistry;
 
 $clients = new ClientRegistry();
 $clients->registerPdoPg('default', [
-    'host'     => '127.0.0.1',
-    'dbname'   => 'myapp',
+    'host' => '127.0.0.1',
+    'dbname' => 'myapp',
     'username' => 'postgres',
     'password' => 'secret',
 ]);
@@ -192,8 +206,8 @@ $clients->registerPdoPg('default', [
 ```php
 $clients = new ClientRegistry();
 $clients->registerPdoMy('default', [
-    'host'     => '127.0.0.1',
-    'dbname'   => 'myapp',
+    'host' => '127.0.0.1',
+    'dbname' => 'myapp',
     'username' => 'root',
     'password' => 'secret',
 ]);
@@ -201,74 +215,56 @@ $clients->registerPdoMy('default', [
 
 ---
 
-## 🎉 Первый запрос
+## 🎉 Проверка: первый запрос
+
+Пример таблицы:
+
+```sql
+CREATE TABLE users (
+    id INT PRIMARY KEY,
+    email VARCHAR(255) NOT NULL,
+    name VARCHAR(255) NOT NULL
+);
+```
+
+Пример использования generated mapper:
 
 ```php
 use Archetype\Database\ClientRegistry;
 use App\User\UserRegistry;
 
-// 1. Настраиваем подключение
 $clients = new ClientRegistry();
 $clients->registerPdoPg('default', [
-    'host'     => '127.0.0.1',
-    'dbname'   => 'myapp',
+    'host' => '127.0.0.1',
+    'dbname' => 'myapp',
     'username' => 'postgres',
     'password' => 'secret',
 ]);
 
-// 2. Создаём маппер через сгенерированный Registry
 $userMapper = UserRegistry::create($clients);
 
-// 3. Выполняем запрос
 $user = $userMapper->getUser(1);
-echo $user->name;   // "Alice"
-echo $user->email;  // "alice@example.com"
+echo $user->name;
+echo $user->email;
 
-// 4. Получаем всех пользователей
 $users = $userMapper->getAllUsers();
-foreach ($users as $user) {
-    echo "{$user->id}: {$user->name}\n";
+foreach ($users as $item) {
+    echo "{$item->id}: {$item->name}\n";
 }
 ```
 
-> ✅ **Готово!** Вы создали первый маппер и выполнили запрос к базе данных.
+Это минимальный рабочий цикл: сущность -> XML -> codegen -> запрос.
 
 ---
 
-## 🔍 Структура проекта
-
-Рекомендуемая структура проекта с Archetype:
-
-```
-project/
-├── bin/
-│   └── archetype           # CLI-утилита
-├── mappers/                 # XML-маппинг файлы
-│   ├── user.xml
-│   └── order.xml
-├── src/                     # Исходный код приложения
-│   ├── User/
-│   │   ├── User.php         # Сущность
-│   │   └── Repository.php   # Интерфейс репозитория
-│   └── Order/
-│       ├── Order.php
-│       └── Repository.php
-├── var/
-│   └── generated/           # Сгенерированные классы (в .gitignore)
-├── composer.json
-└── .gitignore
-```
-
----
-
-## 🔜 Что дальше?
+## 🔜 Что дальше
 
 | Тема | Описание |
 |------|----------|
-| [Первое CRUD-приложение](first-crud.md) | INSERT, UPDATE, DELETE — полный цикл |
-| [Архитектура](../reference/architecture.md) | Как устроен Archetype изнутри |
-| [XML-маппинг](../reference/xml-mapping.md) | Полная документация по XML |
-| [Unit of Work](../reference/unit-of-work.md) | Управление изменениями |
+| [Первое CRUD-приложение](first-crud.md) | Полный цикл SELECT/INSERT/UPDATE/DELETE |
+| [Работа с отношениями](working-with-relations.md) | association, collection, ownership |
+| [XML-маппинг](../reference/xml-mapping.md) | Базовые элементы XML |
+| [CLI-команды](../reference/cli-reference.md) | Флаги `codegen/diagnostics/ci-e2e` |
 
 ---
 

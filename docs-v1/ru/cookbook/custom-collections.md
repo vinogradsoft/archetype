@@ -1,108 +1,80 @@
 # 📚 Кастомные коллекции
 
-Свой класс коллекции через `collectionClass`: типизированные списки, фильтрация, сортировка.
+`collectionClass` позволяет вернуть для `<collection>` объект-коллекцию вместо сырого `array`.
+
+Рецепт синхронизирован с текущими parser/runtime (`MapperXmlParser`, `CollectionHelper`, `LazyClassGenerator`, `RelationCodeRenderer`).
 
 ---
 
 ## 📋 Содержание
 
-1. [Зачем нужна кастомная коллекция](#-зачем-нужна-кастомная-коллекция)
-2. [Реализация коллекции](#-реализация-коллекции)
-3. [XML-настройка](#-xml-настройка)
-4. [Полный пример](#-полный-пример)
+1. [Когда нужен `collectionClass`](#-когда-нужен-collectionclass)
+2. [Реальный контракт runtime](#-реальный-контракт-runtime)
+3. [Рекомендуемый шаблон коллекции](#-рекомендуемый-шаблон-коллекции)
+4. [XML-настройка](#-xml-настройка)
+5. [Ограничения lazy-режима](#-ограничения-lazy-режима)
+6. [Типовые ошибки](#-типовые-ошибки)
 
 ---
 
-## 🎯 Зачем нужна кастомная коллекция
+## 🎯 Когда нужен `collectionClass`
 
-По умолчанию `<collection>` хранит элементы в обычном массиве. С `collectionClass` можно:
-- Типизировать коллекцию (`PostCollection` вместо `array`)
-- Добавить доменные методы (фильтрация, агрегация)
-- Реализовать `\Countable`, `\IteratorAggregate`
-- Использовать lazy-загрузку (прокси наследует `collectionClass`)
+Используйте `collectionClass`, когда нужно:
+
+- зафиксировать тип свойства (`PostList` вместо `array`);
+- добавить доменные методы (`published()`, `byAuthor()` и т.д.);
+- использовать `lazy="true"` для `<collection>` (без `collectionClass` это невалидно).
+
+Если `collectionClass` не задан, relation-коллекции остаются обычными массивами.
 
 ---
 
-## 🏗️ Реализация коллекции
+## ⚙️ Реальный контракт runtime
 
-Минимальный интерфейс для Archetype — методы `add()`, `get()`, `count()`, `getIterator()`:
+`CollectionHelper::build()` работает так:
+
+1. Класс должен существовать (`class_exists`).
+2. Класс должен создаваться без аргументов (`new $class()`).
+3. Данные заполняются первым доступным способом:
+   - `merge(array $items)`
+   - `add(object $item)`
+   - `set(int|string $key, object $item)`
+   - `ArrayAccess` (`$collection[$key] = $item`)
+4. Если ни один способ не подходит, будет `RuntimeException("Unsupported collection class: ...")`.
+
+Практический вывод: для стабильной работы коллекция должна иметь пустой конструктор и минимум один write-path из списка выше.
+
+---
+
+## 🧱 Рекомендуемый шаблон коллекции
+
+Самый безопасный путь: наследоваться от `Archetype\Util\ArrayList` и добавлять доменные методы.
 
 ```php
 namespace App\Collection;
 
-class PostCollection implements \IteratorAggregate, \Countable
-{
-    /** @var \App\Post[] */
-    private array $items = [];
+use App\Post\Post;
+use Archetype\Util\ArrayList;
 
+final class PostList extends ArrayList
+{
     public function add(object $value): void
     {
-        $this->items[] = $value;
-    }
-
-    public function get(int|string $key): ?object
-    {
-        return $this->items[$key] ?? null;
-    }
-
-    public function contains(object $value): bool
-    {
-        return in_array($value, $this->items, true);
-    }
-
-    public function remove(int|string $index): ?object
-    {
-        if (!isset($this->items[$index])) {
-            return null;
+        if (!$value instanceof Post) {
+            throw new \InvalidArgumentException('PostList accepts only Post');
         }
-        $item = $this->items[$index];
-        unset($this->items[$index]);
-        $this->items = array_values($this->items);
-        return $item;
+        parent::add($value);
     }
-
-    public function count(): int
-    {
-        return count($this->items);
-    }
-
-    public function isEmpty(): bool
-    {
-        return $this->items === [];
-    }
-
-    public function getIterator(): \Traversable
-    {
-        return new \ArrayIterator($this->items);
-    }
-
-    public function toArray(): array
-    {
-        return $this->items;
-    }
-
-    // Доменные методы
 
     public function published(): self
     {
-        $collection = new self();
-        foreach ($this->items as $post) {
-            if ($post->status === 'published') {
-                $collection->add($post);
+        $out = new self();
+        $this->each(static function (int|string $_, object $item) use ($out): void {
+            if ($item instanceof Post && $item->status === 'published') {
+                $out->add($item);
             }
-        }
-        return $collection;
-    }
-
-    public function byAuthor(int $authorId): self
-    {
-        $collection = new self();
-        foreach ($this->items as $post) {
-            if ($post->authorId === $authorId) {
-                $collection->add($post);
-            }
-        }
-        return $collection;
+        });
+        return $out;
     }
 }
 ```
@@ -111,93 +83,65 @@ class PostCollection implements \IteratorAggregate, \Countable
 
 ## 📝 XML-настройка
 
+### JOIN-связь (`resultMap`)
+
 ```xml
-<collection property="posts" resultMap="PostMap"
-            collectionClass="App\Collection\PostCollection"/>
+<collection property="posts"
+            resultMap="PostMap"
+            columnPrefix="post_"
+            collectionClass="App\Collection\PostList"/>
 ```
 
-Archetype создаёт экземпляр `PostCollection` и вызывает `add()` для каждого элемента при гидрации.
-
-### С lazy-загрузкой
+### Select-связь (`select`)
 
 ```xml
-<collection property="posts" resultMap="PostMap"
-            select="getPostsByUser" column="id=user_id"
-            collectionClass="App\Collection\PostCollection"
+<collection property="posts"
+            select="findPostsByUserId"
+            column="id"
+            collectionClass="App\Collection\PostList"/>
+```
+
+### Lazy collection
+
+```xml
+<collection property="posts"
+            select="findPostsByUserId"
+            column="id"
+            collectionClass="App\Collection\PostList"
             lazy="true"/>
 ```
 
-Генерируется `PostsLazy extends PostCollection` — прокси с отложенной загрузкой.
+---
+
+## 💤 Ограничения lazy-режима
+
+Для `<collection lazy="true">` parser/runtime требуют:
+
+- `lazy` только вместе с `select`;
+- `lazy + batch="true"` запрещено;
+- `collectionClass` обязателен.
+
+В lazy-режиме генератор создаёт прокси `...Lazy extends collectionClass` и переопределяет фиксированный набор методов:
+
+- `contains`, `getKeyOf`, `keys`, `get`, `set`, `each`, `sort`, `add`, `merge`, `remove`, `removeIf`, `clear`, `isEmpty`, `getGenerator`, `getIterator`, `count`.
+
+Поэтому `collectionClass` должен быть совместим с этим surface API. На практике это означает: используйте `ArrayList` как базу или полностью повторите его контракт.
 
 ---
 
-## 🎯 Полный пример
+## ⚠️ Типовые ошибки
 
-### Сущности
-
-```php
-class User
-{
-    public int $id;
-    public string $name;
-    public PostCollection $posts;
-}
-
-class Post
-{
-    public int $id;
-    public string $title;
-    public string $status;
-    public int $authorId;
-}
-```
-
-### XML
-
-```xml
-<resultMap id="UserMap" type="App\User">
-  <id property="id" column="id"/>
-  <result property="name" column="name"/>
-  <collection property="posts" resultMap="PostMap"
-              columnPrefix="post_"
-              collectionClass="App\Collection\PostCollection"/>
-</resultMap>
-
-<resultMap id="PostMap" type="App\Post">
-  <id property="id" column="id"/>
-  <result property="title" column="title"/>
-  <result property="status" column="status"/>
-  <result property="authorId" column="author_id"/>
-</resultMap>
-
-<select id="getUserWithPosts" resultMap="UserMap">
-  SELECT u.id, u.name,
-         p.id AS post_id, p.title AS post_title,
-         p.status AS post_status, p.author_id AS post_author_id
-  FROM users u
-  LEFT JOIN posts p ON p.author_id = u.id
-  WHERE u.id = #{id}
-</select>
-```
-
-### Использование
-
-```php
-$user = $mapper->getUserWithPosts(1);
-
-echo count($user->posts);                   // 15
-echo $user->posts->published()->count();     // 8
-echo $user->posts->isEmpty();                // false
-
-foreach ($user->posts as $post) {
-    echo $post->title . "\n";
-}
-```
+1. Класс в `collectionClass` не существует -> runtime error `Collection class not found`.
+2. У класса нет конструктора без аргументов -> ошибка при `new $class()`.
+3. Нет `merge/add/set` и класс не `ArrayAccess` -> runtime error `Unsupported collection class`.
+4. `lazy="true"` без `select` или без `collectionClass` -> parse error.
+5. `lazy="true"` вместе с `batch="true"` -> parse error.
 
 ---
 
 ## 🔗 См. также
 
-- [Маппинг отношений](../reference/association-mapping.md) — collection, collectionClass
-- [Ленивая загрузка](../reference/lazy-loading.md) — lazy-прокси для коллекций
-- [Главная](../index.md) — навигация
+- [Маппинг отношений](../reference/association-mapping.md)
+- [Ленивая загрузка](../reference/lazy-loading.md)
+- [Batch-select и N+1](../reference/batch-select.md)
+- [Главная](../index.md)

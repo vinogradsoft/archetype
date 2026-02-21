@@ -1,25 +1,33 @@
 # 🗑️ Мягкое удаление
 
-Паттерн soft-delete через `deleted_at` / `is_deleted` с динамическим SQL.
+В Archetype есть встроенная policy для soft-delete: фильтр `IS NULL` добавляется автоматически для `select`.
 
 ---
 
 ## 📋 Содержание
 
 1. [Подход](#-подход)
-2. [Через deleted_at](#-через-deleted_at)
-3. [Через is_deleted](#-через-is_deleted)
-4. [Восстановление](#-восстановление)
+2. [Встроенная policy (`deleted_at`)](#-встроенная-policy-deleted_at)
+3. [Вариант с `is_deleted`](#-вариант-с-is_deleted)
+4. [Восстановление и hard-delete](#-восстановление-и-hard-delete)
+5. [Ограничения](#-ограничения)
 
 ---
 
 ## 🎯 Подход
 
-Мягкое удаление — вместо `DELETE` ставим метку, что запись удалена. Archetype не имеет встроенной поддержки soft-delete, но это легко реализуется через динамический SQL.
+Soft-delete делится на две части:
+
+1. Политика чтения: скрывать удалённые записи по умолчанию.
+2. DML-операции: помечать запись удалённой и уметь восстановить.
+
+Для чтения используйте встроенные атрибуты:
+- `softDeleteColumn` на уровне `<mapper>`
+- `softDelete="true|false"` и `withDeletedParam` на уровне `<select>`
 
 ---
 
-## 📅 Через deleted_at
+## 📅 Встроенная policy (`deleted_at`)
 
 ### Таблица
 
@@ -32,90 +40,71 @@ CREATE TABLE users (
 );
 ```
 
-### Сущность
-
-```php
-class User
-{
-    public int $id;
-    public string $name;
-    public string $email;
-    public ?\DateTimeImmutable $deletedAt = null;
-
-    public function isDeleted(): bool
-    {
-        return $this->deletedAt !== null;
-    }
-}
-```
-
 ### XML
 
 ```xml
-<resultMap id="UserMap" type="App\User">
-  <id property="id" column="id"/>
-  <result property="name" column="name"/>
-  <result property="email" column="email"/>
-  <result property="deletedAt" column="deleted_at"
-          converter="App\Converter\DateTimeFromString"/>
-</resultMap>
+<mapper namespace="App\User"
+        softDeleteColumn="deleted_at">
 
-<!-- Выборка только активных -->
-<select id="getActiveUsers" resultMap="UserMap">
-  SELECT id, name, email, deleted_at FROM users
-  WHERE deleted_at IS NULL
-</select>
+  <resultMap id="UserMap" type="App\User\User">
+    <id property="id" column="id"/>
+    <result property="name" column="name"/>
+    <result property="email" column="email"/>
+    <result property="deletedAt" column="deleted_at"
+            converter="App\Converter\DateTimeFromString"/>
+  </resultMap>
 
-<!-- Выборка всех (включая удалённых) -->
-<select id="getAllUsers" resultMap="UserMap">
-  SELECT id, name, email, deleted_at FROM users
-</select>
+  <!-- По умолчанию soft-delete policy активна -->
+  <select id="findActiveUsers" resultMap="UserMap">
+    SELECT id, name, email, deleted_at FROM users
+  </select>
 
-<!-- Мягкое удаление -->
-<update id="softDeleteUser">
-  UPDATE users SET deleted_at = NOW() WHERE id = #{id}
-</update>
+  <!-- Переключатель "включая удалённые" -->
+  <select id="findUsers" resultMap="UserMap" withDeletedParam="withDeleted">
+    SELECT id, name, email, deleted_at FROM users
+  </select>
 
-<!-- Восстановление -->
-<update id="restoreUser">
-  UPDATE users SET deleted_at = NULL WHERE id = #{id}
-</update>
+  <!-- Можно отключить policy для конкретного select -->
+  <select id="findAllUsersRaw" resultMap="UserMap" softDelete="false">
+    SELECT id, name, email, deleted_at FROM users
+  </select>
 
-<!-- Физическое удаление (при необходимости) -->
-<delete id="hardDeleteUser">
-  DELETE FROM users WHERE id = #{id}
-</delete>
+  <update id="softDeleteUser">
+    UPDATE users SET deleted_at = NOW() WHERE id = #{id}
+  </update>
+
+  <update id="restoreUser">
+    UPDATE users SET deleted_at = NULL WHERE id = #{id}
+  </update>
+</mapper>
 ```
 
 ### Использование
 
 ```php
-// Все активные
-$users = $mapper->getActiveUsers();
-
-// Мягкое удаление
-$mapper->softDeleteUser(id: $user->id);
-
-// Восстановление
-$mapper->restoreUser(id: $user->id);
+$active = $mapper->findActiveUsers();                // deleted_at IS NULL
+$all = $mapper->findUsers(withDeleted: true);        // фильтр не добавляется
+$raw = $mapper->findAllUsersRaw();                   // фильтр отключён в XML
 ```
 
 ---
 
-## ✅ Через is_deleted
+## ✅ Вариант с `is_deleted`
 
-Если не нужна дата удаления:
-
-```sql
-ALTER TABLE users ADD COLUMN is_deleted BOOLEAN NOT NULL DEFAULT FALSE;
-```
+Для флага `is_deleted` используйте `globalFilter` (а не `softDeleteColumn`):
 
 ```xml
-<select id="getActiveUsers" resultMap="UserMap">
-  SELECT id, name, email FROM users
-  WHERE is_deleted = FALSE
-</select>
+<mapper namespace="App\User"
+        globalFilter="is_deleted = FALSE">
+  <select id="findActiveUsers" resultMap="UserMap">
+    SELECT id, name, email, is_deleted FROM users
+  </select>
+</mapper>
+```
 
+Для DML логика остаётся такой же:
+
+```xml
 <update id="softDeleteUser">
   UPDATE users SET is_deleted = TRUE WHERE id = #{id}
 </update>
@@ -127,25 +116,31 @@ ALTER TABLE users ADD COLUMN is_deleted BOOLEAN NOT NULL DEFAULT FALSE;
 
 ---
 
-## 🔄 Восстановление
+## 🔄 Восстановление и hard-delete
 
-Оба подхода поддерживают восстановление — просто сбрасываем метку:
+```xml
+<update id="restoreUser">
+  UPDATE users SET deleted_at = NULL WHERE id = #{id}
+</update>
 
-```php
-// Найти удалённого
-$users = $mapper->getAllUsers(); // включая удалённых
-$deleted = array_filter($users, fn(User $u) => $u->isDeleted());
-
-// Восстановить
-foreach ($deleted as $user) {
-    $mapper->restoreUser(id: $user->id);
-}
+<delete id="hardDeleteUser">
+  DELETE FROM users WHERE id = #{id}
+</delete>
 ```
+
+---
+
+## ⚠️ Ограничения
+
+- `withDeletedParam` требует активной soft-delete policy на select.
+- `withDeletedParam` должен ссылаться на bool-параметр метода.
+- `softDeleteColumn` используется как `<column> IS NULL`, поэтому обычно это `deleted_at`-колонка.
+- Для top-level `UNION/INTERSECT/EXCEPT` policy-фильтры не добавляются автоматически; фильтруйте каждую ветку вручную.
 
 ---
 
 ## 🔗 См. также
 
-- [Динамический SQL](../reference/dynamic-sql-reference.md) — if, where
-- [Кастомные конвертеры](custom-converters.md) — DateTimeFromString
+- [XML-маппинг (основы)](../reference/xml-mapping.md) — атрибуты mapper/select
+- [XML-маппинг — полная спецификация](../reference/xml-mapping-reference.md) — все ограничения
 - [Главная](../index.md) — навигация

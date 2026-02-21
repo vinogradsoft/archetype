@@ -1,6 +1,6 @@
 # 🩺 Диагностика и валидация
 
-Проверка XML-мапперов и SQL перед деплоем: парсинг, `prepare`, валидация схемы.
+Проверка XML-мапперов перед деплоем: парсинг, SQL-валидация, schema-check и runtime capabilities.
 
 ---
 
@@ -9,8 +9,10 @@
 1. [Запуск](#-запуск)
 2. [Опции](#-опции)
 3. [Что проверяется](#-что-проверяется)
-4. [CI-интеграция](#-ci-интеграция)
-5. [Типичные ошибки](#-типичные-ошибки)
+4. [Runtime-отчёт](#-runtime-отчёт)
+5. [JSON-формат отчёта](#-json-формат-отчёта)
+6. [CI-интеграция](#-ci-интеграция)
+7. [Типичные ошибки](#-типичные-ошибки)
 
 ---
 
@@ -33,70 +35,73 @@ php bin/archetype diagnostics --in mappers/user.xml
 | Опция | Описание |
 |-------|----------|
 | `--in <path>` | XML-файл или директория (обязательно) |
-| `--no-sql` | Только парсинг XML, без проверки SQL |
-| `--schema` | Проверить таблицы/колонки через `information_schema` |
-| `--strict` | Остановиться на первой ошибке |
-| `--json` | JSON-отчёт в stdout (для CI) |
-| `--list` | Вывести список XML-файлов |
+| `--autoload <path>` | Путь к `vendor/autoload.php` |
+| `--autoload-policy <repo\|any>` | Политика автозагрузки (`repo` по умолчанию) |
+| `--interface <fqcn>` | Override интерфейса из XML |
 | `--profile <name>` | SQL-профиль (compile-time) |
-| `--fetch-profile <name>` | Fetch-профиль для связей (compile-time) |
+| `--fetch-profile <name>` | Fetch-профиль (compile-time) |
+| `--no-sql` | Пропустить SQL-проверку |
+| `--schema` | Включить schema-check по metadata БД |
+| `--strict` | Остановиться на первой ошибке |
+| `--json` | JSON-отчёт в stdout |
+| `--list` | Вывести список входных XML-файлов |
 
 ---
 
 ## 🔍 Что проверяется
 
-### Парсинг XML
+### 1) Парсинг XML
 
-- Валидность XML-структуры
-- Все проверки `MapperXmlParser`:
-  - Дублирование property/column
-  - Ссылки на несуществующие resultMap/sql/statement
-  - Циклические include и owned-связи
-  - Несовпадение параметров с плейсхолдерами
-  - Несовместимые атрибуты (`converter` + `cast`, и т.п.)
+- Валидность XML-структуры.
+- Валидации `MapperXmlParser`:
+  - дубли property/column;
+  - неизвестные `resultMap` / `sql` / statement id;
+  - циклические `include`;
+  - несовпадение плейсхолдеров `#{...}` и параметров метода;
+  - несовместимые атрибуты и policy-ограничения.
 
-### Проверка SQL (по умолчанию)
+### 2) SQL-проверка (по умолчанию)
 
-- Для **статических** SQL: выполняется `PDO::prepare()` (без execution)
-- Для **динамических** SQL (с `<if>`, `<foreach>` и т.п.): выдаётся warning
-- Если клиент для statement не зарегистрирован: warning
+- Для статических SQL выполняется `prepare` (без `execute`).
+- Для динамических SQL (`<if>`, `<foreach>`, ...) — warnings.
+- Причины skip SQL:
+  - `--no-sql`;
+  - нет DB env;
+  - `--strict` остановил процесс ещё на parse-этапе.
 
-### Проверка схемы (`--schema`)
+### 3) Schema-check (`--schema`)
 
-- Сопоставление таблиц/колонок из DML (`INSERT`/`UPDATE`/`DELETE`) с `information_schema`
-- Для `resultMap` — best-effort (если удаётся вывести таблицу)
-- Проверяет: существование таблиц и колонок (best-effort)
+- Проверка таблиц и колонок через metadata (best-effort).
+- Для `resultMap` — best-effort, если удаётся вывести таблицу.
+- Причины skip schema:
+  - не передан `--schema`;
+  - нет DB env;
+  - `--strict` на parse-этапе.
 
 ---
 
-## 🔄 CI-интеграция
+## 📈 Runtime-отчёт
 
-### GitHub Actions
+В обычном (не-JSON) режиме после валидации команда печатает блок `Runtime:` с диагностикой подключённого клиента:
 
-```yaml
-- name: Validate mappers
-  run: php bin/archetype diagnostics --in mappers/ --strict --json > diagnostics.json
-  env:
-    ARCHETYPE_TEST_PG_HOST: postgres
-    ARCHETYPE_TEST_PG_DB: test
-    ARCHETYPE_TEST_PG_USER: postgres
-    ARCHETYPE_TEST_PG_PASS: secret
-```
+- `Statement cache`:
+  - `enabled`, `capacity`, `size`, `hits`, `misses`, `evictions`, `hitRatio`.
+- `Returning capability`:
+  - `status`, `mode`, `strict`, `driver`, `detail`.
+- `Provider capabilities`:
+  - `tx`, `locks`, `upsert`, `returning`, `stream`, `bulk`.
+- `Transaction executor`:
+  - `name`, `tx`, `level`.
 
-### Без БД (только парсинг)
+---
 
-```yaml
-- name: Validate XML
-  run: php bin/archetype diagnostics --in mappers/ --no-sql --strict
-```
-
-### JSON-формат отчёта
+## 🧾 JSON-формат отчёта
 
 ```bash
 php bin/archetype diagnostics --in mappers/ --json
 ```
 
-Формат вывода:
+Пример структуры:
 
 ```json
 {
@@ -125,13 +130,50 @@ php bin/archetype diagnostics --in mappers/ --json
   },
   "strict": false,
   "strictStopped": false,
+  "runtime": {
+    "statementCache": {},
+    "returning": {},
+    "capabilities": {},
+    "transactionExecutor": {}
+  },
   "status": "ok"
 }
 ```
 
-### Переменные окружения для SQL-проверки
+`status`:
+- `ok` — ошибок нет.
+- `error` — есть parse/sql/schema errors.
 
-**PostgreSQL:**
+Exit code:
+- `0` — успешно;
+- `2` — найдены ошибки валидации.
+
+---
+
+## 🔄 CI-интеграция
+
+### GitHub Actions
+
+```yaml
+- name: Validate mappers
+  run: php bin/archetype diagnostics --in mappers/ --strict --json > diagnostics.json
+  env:
+    ARCHETYPE_TEST_PG_HOST: postgres
+    ARCHETYPE_TEST_PG_DB: test
+    ARCHETYPE_TEST_PG_USER: postgres
+    ARCHETYPE_TEST_PG_PASS: secret
+```
+
+### Без БД (только parse)
+
+```yaml
+- name: Validate XML only
+  run: php bin/archetype diagnostics --in mappers/ --no-sql --strict
+```
+
+### Переменные окружения для SQL/schema-проверки
+
+**PostgreSQL**
 ```bash
 ARCHETYPE_TEST_PG_HOST=localhost
 ARCHETYPE_TEST_PG_DB=myapp
@@ -139,7 +181,7 @@ ARCHETYPE_TEST_PG_USER=postgres
 ARCHETYPE_TEST_PG_PASS=secret
 ```
 
-**MySQL/MariaDB:**
+**MySQL/MariaDB**
 ```bash
 ARCHETYPE_TEST_MYSQL_HOST=localhost
 ARCHETYPE_TEST_MYSQL_DB=myapp
@@ -147,48 +189,46 @@ ARCHETYPE_TEST_MYSQL_USER=root
 ARCHETYPE_TEST_MYSQL_PASS=root
 ```
 
-> 💡 Для `diagnostics` используются только `ARCHETYPE_TEST_*` переменные.
-
 ---
 
 ## ⚠️ Типичные ошибки
 
-### Дублирование property
+### Duplicate property
 
 ```
 ERROR: Duplicate property "email" in resultMap "UserMap"
 ```
 
-Решение: убедитесь, что каждое property уникально в resultMap.
+Решение: убедитесь, что property уникальны внутри одного `resultMap`.
 
-### Неизвестный resultMap
+### Unknown resultMap
 
 ```
 ERROR: Unknown resultMap "PostMap" in association
 ```
 
-Решение: проверьте, что `<resultMap id="PostMap">` существует в этом маппере.
+Решение: добавьте или исправьте `resultMap id`.
 
-### Циклическая ссылка
+### Circular include
 
 ```
 ERROR: Circular reference in <include refid="...">
 ```
 
-Решение: разорвите цикл между `<sql>` фрагментами.
+Решение: разорвите цикл между SQL-фрагментами.
 
-### Несовпадение параметров
+### Placeholder mismatch
 
 ```
 ERROR: Placeholder "userId" does not match any method parameter
 ```
 
-Решение: имя в `#{...}` должно совпадать с именем параметра метода интерфейса.
+Решение: синхронизируйте имена параметров интерфейса и `#{...}`.
 
 ---
 
 ## 🔗 См. также
 
-- [CLI-команды](cli-reference.md) — все команды bin/archetype
-- [XML-маппинг (полная спецификация)](xml-mapping-reference.md) — правила валидации
-- [Главная](../index.md) — навигация
+- [CLI-команды](cli-reference.md)
+- [XML-маппинг (полная спецификация)](xml-mapping-reference.md)
+- [Главная](../index.md)

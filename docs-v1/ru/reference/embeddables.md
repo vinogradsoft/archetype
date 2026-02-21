@@ -1,99 +1,131 @@
 # 🧩 Embeddables и Value Objects
 
-Маппинг Value Objects (Money, Address и т.п.) через `<embeddableMap>`: несколько колонок → один объект.
+`<embeddableMap>` маппит набор колонок в один value object (например `Money`, `Address`).
+Используется в `resultMap` и `writeMap`.
 
 ---
 
 ## 📋 Содержание
 
-1. [Зачем нужны Embeddables](#-зачем-нужны-embeddables)
-2. [embeddableMap](#-embeddablemap)
-3. [Использование в resultMap](#-использование-в-resultmap)
-4. [columnPrefix](#-columnprefix)
-5. [NULL-обработка](#-null-обработка)
-6. [Constructor](#-constructor)
-7. [Embeddable в writeMap](#-embeddable-в-writemap)
-8. [Вложенные Embeddables](#-вложенные-embeddables)
-9. [Полный пример](#-полный-пример)
+1. [Что такое embeddableMap](#-что-такое-embeddablemap)
+2. [Контракт embeddableMap](#-контракт-embeddablemap)
+3. [Constructor-режимы](#-constructor-режимы)
+4. [NULL-политики: nullIfAll/nullIfAny](#-null-политики-nullifallnullifany)
+5. [Использование в resultMap](#-использование-в-resultmap)
+6. [Использование в writeMap](#-использование-в-writemap)
+7. [Ограничения и подводные камни](#-ограничения-и-подводные-камни)
+8. [Рабочий пример](#-рабочий-пример)
 
 ---
 
-## 🎯 Зачем нужны Embeddables
+## 🎯 Что такое embeddableMap
 
-Value Object — объект без собственной идентичности, определяемый своими полями (Money, Address, Coordinates). В БД такой объект хранится как **несколько колонок** в таблице сущности.
-
-Без Embeddable:
-```php
-class Product
-{
-    public int $id;
-    public string $name;
-    public int $priceAmount;      // Разрозненные поля
-    public string $priceCurrency;  // вместо объекта
-}
-```
-
-С Embeddable:
-```php
-class Product
-{
-    public int $id;
-    public string $name;
-    public Money $price;  // Value Object
-}
-```
-
----
-
-## 📐 embeddableMap
-
-Описывает маппинг Value Object:
+`embeddableMap` описывает value object без собственной идентичности.
+В БД это несколько колонок, в PHP — одно свойство-объект.
 
 ```xml
-<embeddableMap id="MoneyMap" type="App\ValueObject\Money">
+<embeddableMap id="MoneyMap" type="App\Value\Money">
   <result property="amount" column="amount" cast="int"/>
   <result property="currency" column="currency"/>
 </embeddableMap>
 ```
 
-### Атрибуты
+---
 
-| Атрибут | Обязательный | Описание |
-|---------|:---:|----------|
-| `id` | ✅ | Уникальное имя (ссылка из resultMap) |
-| `type` | ✅ | FQCN класса Value Object |
-| `constructor` | | Режим создания: `auto` (по умолчанию) или `explicit` |
-| `nullIfAll` | | `true` → вернуть `null` если **все** колонки `NULL` |
-| `nullIfAny` | | `true` → вернуть `null` если **хотя бы одна** колонка `NULL` |
-| `readAccess` | | Стратегия чтения свойств (`property`, `getter`, `reflection`) |
-| `writeAccess` | | Стратегия записи свойств (`property`, `setter`, `reflection`) |
+## 📦 Контракт embeddableMap
 
-### Дочерние элементы
+```xml
+<embeddableMap id="MoneyMap"
+               type="App\Value\Money"
+               constructor="explicit"
+               nullIfAll="true"
+               readAccess="mixed"
+               writeAccess="mixed">
+  <constructor>
+    <arg property="amount"/>
+    <arg property="currency"/>
+  </constructor>
+  <result property="amount" column="amount" required="true"/>
+  <result property="currency" column="currency"/>
+</embeddableMap>
+```
 
-Такие же как в `<resultMap>`:
+### Атрибуты `embeddableMap`
 
-| Элемент | Описание |
+| Атрибут | Значение |
 |---------|----------|
-| `<result>` | Маппинг свойства на колонку |
-| `<constructor>` | Аргументы конструктора (при `constructor="explicit"`) |
+| `id` | обязательный ID map |
+| `type` | FQCN value object |
+| `constructor` | `auto \| explicit \| none` |
+| `nullIfAll` | вернуть `null`, если все поля `NULL` |
+| `nullIfAny` | вернуть `null`, если хотя бы одно поле `NULL` |
+| `readAccess` | `reflection \| getter \| mixed` |
+| `writeAccess` | `reflection \| setter \| mixed` |
 
-### result в embeddableMap
+### Внутри `embeddableMap`
 
-| Атрибут | Обязательный | Описание |
-|---------|:---:|----------|
-| `property` | ✅ | Свойство Value Object |
-| `column` | ✅ | Имя колонки (без prefix) |
-| `cast` | | Приведение типа (`int`, `float`, `bool`, `string`, `enum:...`) |
-| `converter` | | FQCN конвертера |
-| `required` | | `true` → обязательное поле |
+Поддерживаются только:
+- `<constructor>` (опционально);
+- `<result .../>` (один или больше).
 
-> ⚠️ Нельзя указать `converter` и `cast` одновременно.
+`<id>`, `<association>`, `<collection>`, `<embeddable>` внутри `embeddableMap` не поддерживаются.
+
+### Поле `<result>` в embeddableMap
+
+| Атрибут | Значение |
+|---------|----------|
+| `property`, `column` | обязательные |
+| `converter` / `cast` | взаимоисключающие |
+| `required` | `true` -> ошибка, если после гидрации значение `null` |
+| `secret` | `true` требует `mapper secretConverter` |
+| `readAccess`, `writeAccess` | field-level override |
+| `assign` | alias для `writeAccess` |
+| `getter`, `setter` | допустимы только с `readAccess="getter"` / `writeAccess="setter"` |
+
+---
+
+## 🏗️ Constructor-режимы
+
+`constructor` берётся из `embeddableMap`, а если не задан — наследуется от `mapper`.
+Если не задан ни там, ни там, фактически используется режим без вызова конструктора (`none`).
+
+### `none`
+
+- объект создаётся через reflection `newInstanceWithoutConstructor()`;
+- поля заполняются через `writeAccess`.
+
+### `auto`
+
+- генератор читает реальный `__construct` класса;
+- параметры конструктора должны совпадать по именам с `property` полей embeddable.
+
+### `explicit`
+
+- порядок аргументов задаётся в `<constructor><arg property="..."/></constructor>`;
+- parser требует наличие `<constructor>`;
+- каждое `arg property` должно ссылаться на существующее поле.
+
+---
+
+## 🔄 NULL-политики: nullIfAll/nullIfAny
+
+```xml
+<embeddableMap id="MoneyMap" type="App\Value\Money" nullIfAll="true">
+  <result property="amount" column="amount"/>
+  <result property="currency" column="currency"/>
+</embeddableMap>
+```
+
+- `nullIfAll="true"`: вернёт `null`, если все колонки embeddable равны `NULL`.
+- `nullIfAny="true"`: вернёт `null`, если хотя бы одна колонка `NULL`.
+- вместе использовать нельзя (`MapperParseException`).
+
+Нюанс порядка:
+- null-политика применяется до проверки `required`.
 
 ---
 
 ## 📎 Использование в resultMap
-
-Ссылка на embeddableMap через элемент `<embeddable>`:
 
 ```xml
 <resultMap id="ProductMap" type="App\Product">
@@ -103,241 +135,51 @@ class Product
 </resultMap>
 ```
 
-### Атрибуты `<embeddable>`
-
-| Атрибут | Обязательный | Описание |
-|---------|:---:|----------|
-| `property` | ✅ | Свойство сущности |
-| `map` | ✅ | ID `<embeddableMap>` |
-| `columnPrefix` | | Префикс для колонок (например `price_`) |
-
-При `columnPrefix="price_"` и колонке `amount` в embeddableMap → итоговое имя колонки: `price_amount`.
+`columnPrefix` добавляется к колонкам embeddable:
+- `amount` -> `price_amount`
+- `currency` -> `price_currency`
 
 ---
 
-## 🏷️ columnPrefix
+## ✏️ Использование в writeMap
 
-Позволяет использовать один embeddableMap для нескольких свойств:
-
-```xml
-<embeddableMap id="MoneyMap" type="App\ValueObject\Money">
-  <result property="amount" column="amount" cast="int"/>
-  <result property="currency" column="currency"/>
-</embeddableMap>
-
-<resultMap id="OrderMap" type="App\Order">
-  <id property="id" column="id"/>
-  <embeddable property="subtotal" map="MoneyMap" columnPrefix="subtotal_"/>
-  <embeddable property="tax" map="MoneyMap" columnPrefix="tax_"/>
-  <embeddable property="total" map="MoneyMap" columnPrefix="total_"/>
-</resultMap>
-```
-
-SQL:
-```sql
-SELECT id,
-       subtotal_amount, subtotal_currency,
-       tax_amount, tax_currency,
-       total_amount, total_currency
-FROM orders
-WHERE id = #{id}
-```
-
----
-
-## 🔄 NULL-обработка
-
-### nullIfAll (рекомендуется)
-
-Если **все** колонки embeddable равны `NULL`, свойство получает `null` вместо объекта:
-
-```xml
-<embeddableMap id="MoneyMap" type="App\ValueObject\Money"
-               nullIfAll="true">
-  <result property="amount" column="amount" cast="int"/>
-  <result property="currency" column="currency"/>
-</embeddableMap>
-```
-
-```php
-// Если price_amount = NULL И price_currency = NULL
-$product->price; // null
-
-// Если price_amount = 100, price_currency = NULL
-$product->price; // Money(amount: 100, currency: null)
-```
-
-### nullIfAny
-
-Если **хотя бы одна** колонка равна `NULL`:
-
-```xml
-<embeddableMap id="AddressMap" type="App\ValueObject\Address"
-               nullIfAny="true">
-  <result property="city" column="city"/>
-  <result property="street" column="street"/>
-  <result property="zip" column="zip"/>
-</embeddableMap>
-```
-
-```php
-// Если city = 'Moscow', street = NULL, zip = '101000'
-$user->address; // null (одна колонка NULL)
-```
-
-### Ограничение
-
-Нельзя указать `nullIfAll` и `nullIfAny` одновременно — это ошибка парсера.
-
----
-
-## 🏗️ Constructor
-
-### auto (по умолчанию)
-
-Объект создаётся без конструктора, свойства заполняются напрямую:
-
-```xml
-<embeddableMap id="MoneyMap" type="App\ValueObject\Money">
-  <result property="amount" column="amount" cast="int"/>
-  <result property="currency" column="currency"/>
-</embeddableMap>
-```
-
-### explicit
-
-Объект создаётся через конструктор. Порядок аргументов определяется элементом `<constructor>`:
-
-```xml
-<embeddableMap id="MoneyMap" type="App\ValueObject\Money"
-               constructor="explicit" nullIfAll="true">
-  <constructor>
-    <arg property="amount"/>
-    <arg property="currency"/>
-  </constructor>
-  <result property="amount" column="amount" cast="int"/>
-  <result property="currency" column="currency"/>
-</embeddableMap>
-```
-
-Для readonly-объектов `constructor="explicit"` обязателен:
-
-```php
-final class Money
-{
-    public function __construct(
-        public readonly int $amount,
-        public readonly string $currency,
-    ) {}
-}
-```
-
-### Правила
-
-- `constructor="explicit"` требует элемент `<constructor>`
-- Каждый `<arg property="...">` должен соответствовать полю в `<result>`
-- Без `constructor="explicit"` элемент `<constructor>` запрещён
-
----
-
-## ✏️ Embeddable в writeMap
-
-Для записи embeddable в `<writeMap>`:
+Embeddable можно включать в `writeMap`:
 
 ```xml
 <writeMap id="ProductWrite" type="App\Product">
-  <field property="id" column="id" write="insert"/>
-  <field property="name" column="name"/>
-  <embeddable property="price" map="MoneyMap" columnPrefix="price_"/>
+  <field property="name" column="name" write="both"/>
+  <embeddable property="price" map="MoneyMap" columnPrefix="price_" write="both"/>
 </writeMap>
 ```
 
-При partial-update поля embeddable раскрываются с учётом columnPrefix:
+Для embeddable в `writeMap` поддерживается `write="insert|update|both|never"`.
 
-```xml
-<update id="updateProduct" writeMap="ProductWrite">
-  UPDATE products
-  <set>
-    <if test="fields.name">name = #{name},</if>
-    <if test="fields.price_amount">price_amount = #{price_amount},</if>
-    <if test="fields.price_currency">price_currency = #{price_currency},</if>
-  </set>
-  WHERE id = #{id}
-</update>
-```
-
-> 💡 В `fields.*` и `#{...}` используется итоговое имя: `columnPrefix` + `column`.
+В partial-update имена полей берутся по колонкам (с префиксом):
+- `fields.price_amount`
+- `fields.price_currency`
 
 ---
 
-## 🪆 Вложенные Embeddables
+## ⚠️ Ограничения и подводные камни
 
-Embeddable может содержать другой embeddable через `columnPrefix`:
-
-```xml
-<embeddableMap id="CoordinatesMap" type="App\ValueObject\Coordinates">
-  <result property="lat" column="lat" cast="float"/>
-  <result property="lng" column="lng" cast="float"/>
-</embeddableMap>
-
-<embeddableMap id="AddressMap" type="App\ValueObject\Address">
-  <result property="city" column="city"/>
-  <result property="street" column="street"/>
-  <embeddable property="coords" map="CoordinatesMap" columnPrefix="coords_"/>
-</embeddableMap>
-
-<resultMap id="OfficeMap" type="App\Office">
-  <id property="id" column="id"/>
-  <embeddable property="address" map="AddressMap" columnPrefix="addr_"/>
-</resultMap>
-```
-
-Итоговые колонки: `addr_city`, `addr_street`, `addr_coords_lat`, `addr_coords_lng`.
+- `embeddableMap` не поддерживает вложенные embeddable-карты.
+- `constructor="explicit"` без `<constructor>` — ошибка parser.
+- `<constructor>` без `constructor="explicit"` — ошибка parser.
+- Нельзя смешивать `converter` и `cast` в одном поле.
+- Для `auto/explicit` генератор использует reflection класса `type`; невалидный/несовместимый конструктор даст ошибку генерации.
 
 ---
 
-## 🎯 Полный пример
-
-### Сущность и Value Object
-
-```php
-final class Money
-{
-    public function __construct(
-        public readonly int $amount,
-        public readonly string $currency,
-    ) {}
-}
-
-class Product
-{
-    public int $id;
-    public string $name;
-    public ?Money $price = null;
-}
-```
-
-### Таблица
-
-```sql
-CREATE TABLE products (
-    id             SERIAL PRIMARY KEY,
-    name           VARCHAR(100) NOT NULL,
-    price_amount   INT,
-    price_currency VARCHAR(3)
-);
-```
-
-### XML
+## ✅ Рабочий пример
 
 ```xml
-<embeddableMap id="MoneyMap" type="App\ValueObject\Money"
+<embeddableMap id="MoneyMap" type="App\Value\Money"
                constructor="explicit" nullIfAll="true">
   <constructor>
     <arg property="amount"/>
     <arg property="currency"/>
   </constructor>
-  <result property="amount" column="amount" cast="int"/>
+  <result property="amount" column="amount" required="true"/>
   <result property="currency" column="currency"/>
 </embeddableMap>
 
@@ -348,21 +190,9 @@ CREATE TABLE products (
 </resultMap>
 
 <writeMap id="ProductWrite" type="App\Product">
-  <field property="id" column="id" write="insert"/>
   <field property="name" column="name"/>
   <embeddable property="price" map="MoneyMap" columnPrefix="price_"/>
 </writeMap>
-
-<select id="getProduct" resultMap="ProductMap">
-  SELECT id, name, price_amount, price_currency
-  FROM products
-  WHERE id = #{id}
-</select>
-
-<insert id="insertProduct">
-  INSERT INTO products (name, price_amount, price_currency)
-  VALUES (#{name}, #{price_amount}, #{price_currency})
-</insert>
 
 <update id="updateProduct" writeMap="ProductWrite">
   UPDATE products
@@ -375,22 +205,12 @@ CREATE TABLE products (
 </update>
 ```
 
-### Использование
-
-```php
-$product = $mapper->getProduct(1);
-echo $product->price->amount;   // 1500
-echo $product->price->currency; // USD
-
-// Если price_amount и price_currency оба NULL:
-echo $product->price; // null (благодаря nullIfAll)
-```
-
 ---
 
 ## 🔗 См. также
 
-- [XML-маппинг (основы)](xml-mapping.md) — resultMap, cast, converter
-- [Частичные обновления](../cookbook/partial-updates.md) — writeMap и partial-update
-- [Кастомные конвертеры](../cookbook/custom-converters.md) — конвертеры для value objects
-- [Главная](../index.md) — навигация
+- [XML mapping reference](xml-mapping-reference.md#-embeddablemap)
+- [ResultMap и гидрация](result-mapping.md)
+- [Type conversion](type-conversion.md)
+- [Частичные обновления](../cookbook/partial-updates.md)
+- [Главная](../index.md)

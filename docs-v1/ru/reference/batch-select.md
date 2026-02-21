@@ -1,55 +1,48 @@
 # 📦 Batch-select и N+1
 
-Пакетная загрузка связанных сущностей: решение проблемы N+1 через `batch="true"`.
+`batch="true"` для relation с `select` уменьшает количество запросов при загрузке связей.
+
+Страница синхронизирована с `MapperXmlParser` и `RelationCodeRenderer`.
 
 ---
 
 ## 📋 Содержание
 
-1. [Проблема N+1](#-проблема-n1)
-2. [Решение: batch-select](#-решение-batch-select)
-3. [XML-настройка](#-xml-настройка)
-4. [batchChunk](#-batchchunk)
-5. [Составные ключи](#-составные-ключи)
-6. [Batch для коллекций (DML)](#-batch-для-коллекций-dml)
-7. [Сравнение подходов](#-сравнение-подходов)
+1. [Что решает batch-select](#-что-решает-batch-select)
+2. [Базовая настройка](#-базовая-настройка)
+3. [Требования parser](#-требования-parser)
+4. [Составные ключи](#-составные-ключи)
+5. [batchChunk](#-batchchunk)
+6. [Как работает runtime](#-как-работает-runtime)
+7. [Batch-операции для owned-коллекций (write-graph)](#-batch-операции-для-owned-коллекций-write-graph)
+8. [Сравнение подходов](#-сравнение-подходов)
 
 ---
 
-## ⚠️ Проблема N+1
+## ⚠️ Что решает batch-select
 
-При загрузке 100 постов с автором через вложенный SELECT:
+Проблема при relation с обычным `select`:
 
-```
-SELECT * FROM posts                    -- 1 запрос
-SELECT * FROM users WHERE id = 1       -- +1
-SELECT * FROM users WHERE id = 2       -- +1
-SELECT * FROM users WHERE id = 3       -- +1
-...                                    -- = 101 запрос
-```
+- 1 запрос на основной список;
+- + отдельные relation-запросы по каждому ключу.
 
-Это **N+1**: 1 основной запрос + N запросов на связи.
+С `batch="true"` mapper:
 
----
-
-## 🎯 Решение: batch-select
-
-С `batch="true"` Archetype собирает все нужные ключи и делает **один** запрос:
-
-```
-SELECT * FROM posts                    -- 1 запрос
-SELECT * FROM users WHERE id IN (1,2,3,...) -- 1 запрос
-                                       -- = 2 запроса
-```
+- собирает ключи relation;
+- делает один batch-select (или несколько по `batchChunk`);
+- распределяет результат по owner-объектам.
 
 ---
 
-## 📝 XML-настройка
-
-### Основной запрос
+## 📝 Базовая настройка
 
 ```xml
-<resultMap id="PostMap" type="App\Post">
+<resultMap id="UserMap" type="App\User\User">
+  <id property="id" column="id"/>
+  <result property="username" column="username"/>
+</resultMap>
+
+<resultMap id="PostMap" type="App\Post\Post">
   <id property="id" column="id"/>
   <result property="title" column="title"/>
   <association property="author"
@@ -58,16 +51,6 @@ SELECT * FROM users WHERE id IN (1,2,3,...) -- 1 запрос
                batch="true"/>
 </resultMap>
 
-<select id="getPosts" resultMap="PostMap">
-  SELECT id, title, user_id FROM posts
-</select>
-```
-
-### Batch-запрос
-
-Запрос **должен** принимать коллекцию ключей через `<foreach>`:
-
-```xml
 <select id="findUsersByIds" resultMap="UserMap">
   SELECT id, username
   FROM users
@@ -78,29 +61,69 @@ SELECT * FROM users WHERE id IN (1,2,3,...) -- 1 запрос
 </select>
 ```
 
-### Атрибуты
+`batch` работает и для `<association>`, и для `<collection>` (если relation задан через `select`).
 
-| Атрибут | Обязательный | Описание |
-|---------|:---:|----------|
-| `batch` | | `true` — включить пакетную загрузку |
-| `select` | ✅ | ID SELECT-запроса для загрузки (должен принимать коллекцию) |
-| `column` | ✅ | Колонка с ключом связи |
-| `batchChunk` | | Размер пакета (по умолчанию все ключи одним запросом) |
-| `selectBatchId` | | ID отдельного batch-запроса (если отличается от `select`) |
-| `batchParam` | | Имя параметра коллекции в batch-запросе (по умолчанию `ids`) |
+---
 
-### Как это работает
+## ✅ Требования parser
 
-1. Основной SELECT загружает посты, собирает все `user_id`
-2. Уникальные значения `user_id` группируются
-3. Один запрос `findUsersByIds` с `WHERE id IN (...)` загружает всех авторов
-4. Маппер сопоставляет авторов с постами по ключу
+### Для relation c `batch="true"`
+
+- `batch` допустим только для relation с `select`.
+- `column` обязателен (`column="user_id"` или map `column="{...}"`).
+- `lazy="true"` вместе с `batch="true"` запрещён.
+
+### Для batch-select statement
+
+- `selectBatchId` (если указан) должен указывать на `<select>`.
+- return type batch-select: `array|iterable` (или `mixed`).
+- batch-select обязан иметь `resultMap`.
+- batch-select должен использовать ровно один параметр коллекции.
+- если задан `batchParam`, batch-select должен использовать только этот параметр.
+- если `batchParam` не задан, parser берёт единственный параметр batch-select автоматически.
+- при наличии `interface` параметр batch-select должен быть `array|iterable`.
+
+### Для ключевых колонок
+
+- колонки из relation `column` / `column-map` должны существовать в `resultMap` batch-select.
+
+---
+
+## 🔑 Составные ключи
+
+Для composite-ключа используйте `column-map` и отдельный `selectBatchId`:
+
+```xml
+<association property="author"
+             select="findUserByIdAndTenant"
+             selectBatchId="findUsersByIdAndTenant"
+             batch="true"
+             batchParam="keys"
+             column="{id=user_id, tenantId=tenant_id}"/>
+
+<select id="findUserByIdAndTenant" resultMap="UserMap">
+  SELECT u.id AS user_id, u.tenant_id AS tenant_id, u.username
+  FROM users u
+  WHERE u.id = #{id} AND u.tenant_id = #{tenantId}
+</select>
+
+<select id="findUsersByIdAndTenant" resultMap="UserMap">
+  SELECT u.id AS user_id, u.tenant_id AS tenant_id, u.username
+  FROM users u
+  WHERE (u.id, u.tenant_id) IN
+  <foreach collection="keys" item="key" open="(" close=")" separator=",">
+    (#{key.id}, #{key.tenantId})
+  </foreach>
+</select>
+```
+
+Важно: при `batch="true"` + `column="{...}"` (больше 1 пары) `selectBatchId` обязателен.
 
 ---
 
 ## 📏 batchChunk
 
-Если связанных ключей очень много, можно разбить на чанки:
+`batchChunk` ограничивает размер одного batch-вызова:
 
 ```xml
 <association property="author"
@@ -110,116 +133,80 @@ SELECT * FROM users WHERE id IN (1,2,3,...) -- 1 запрос
              batchChunk="200"/>
 ```
 
-При 1000 уникальных user_id с `batchChunk="200"`:
+Правила:
 
-```
-SELECT * FROM users WHERE id IN (1..200)    -- чанк 1
-SELECT * FROM users WHERE id IN (201..400)  -- чанк 2
-SELECT * FROM users WHERE id IN (401..600)  -- чанк 3
-SELECT * FROM users WHERE id IN (601..800)  -- чанк 4
-SELECT * FROM users WHERE id IN (801..1000) -- чанк 5
-```
-
-5 запросов вместо 1000.
+- значение должно быть положительным целым;
+- для select-batch работает и на `<association>`, и на `<collection>`;
+- `batchChunk` без batch-операции (ни `batch="true"`, ни write-batch атрибутов) -> parse error.
 
 ---
 
-## 🔑 Составные ключи
+## ⚙️ Как работает runtime
 
-Для связи по нескольким колонкам используется `selectBatchId` и `batchParam`:
+Общая схема для relation batch:
 
-### XML
+1. Во время гидрации owner-объектов mapper накапливает ключи relation.
+2. Выполняет batch-select (с учётом `batchChunk`, если задан).
+3. Группирует полученные child-объекты по relation key.
+4. Назначает:
+   - для `<association>` — первый элемент группы (или `null`);
+   - для `<collection>` — всю группу (или пустую коллекцию).
 
-```xml
-<resultMap id="CommentMap" type="App\Comment">
-  <id property="id" column="id"/>
-  <result property="body" column="body"/>
-  <association property="author"
-               select="findUserByIdAndTenant"
-               selectBatchId="findUsersByIdAndTenant"
-               batch="true"
-               batchParam="keys"
-               column="{id=user_id, tenantId=tenant_id}"/>
-</resultMap>
-```
+Нюансы:
 
-### Одиночный запрос (fallback)
-
-```xml
-<select id="findUserByIdAndTenant" resultMap="UserMap">
-  SELECT id AS user_id, tenant_id, username
-  FROM users
-  WHERE id = #{id} AND tenant_id = #{tenantId}
-</select>
-```
-
-### Batch-запрос
-
-```xml
-<select id="findUsersByIdAndTenant" resultMap="UserMap">
-  SELECT id AS user_id, tenant_id, username
-  FROM users
-  WHERE (id, tenant_id) IN
-  <foreach collection="keys" item="key" open="(" close=")" separator=",">
-    (#{key.id}, #{key.tenantId})
-  </foreach>
-</select>
-```
-
-### Как читать
-
-| Атрибут | Что делает |
-|---------|-----------|
-| `select` | Запрос для одиночной загрузки (без batch) |
-| `selectBatchId` | Отдельный запрос для batch-загрузки |
-| `batchParam` | Имя коллекции в batch-запросе (`keys` вместо `ids`) |
-| `column="{...}"` | Маппинг составного ключа: `параметр=колонка` |
+- для composite-ключей группировка идёт по сериализованному tuple;
+- для `collectionClass` результат коллекции оборачивается через `CollectionHelper::build(...)`;
+- при `backref` mapper проставляет обратную ссылку на owner.
 
 ---
 
-## 🔄 Batch для коллекций (DML)
+## 🔄 Batch-операции для owned-коллекций (write-graph)
 
-`batchChunk` также используется для пакетных DML-операций с owned-коллекциями:
+`batchChunk` и batch-атрибуты используются не только в relation-select, но и в write-graph для `ownership="owned"` + `<collection>`.
+
+Доступные атрибуты:
+
+- `insertBatch` / `insertBatchParam`
+- `updateBatch` / `updateBatchParam`
+- `deleteBatch` / `deleteBatchParam`
+- `detachBatch` / `detachBatchParam`
+- `batchChunk`
+
+Пример:
 
 ```xml
-<resultMap id="UserMap" type="App\User"
-           insert="insertUser" update="updateUser" delete="deleteUser">
-  <id property="id" column="id"/>
-  <result property="name" column="name"/>
-  <collection property="projects" resultMap="ProjectMap"
-              ownership="owned"
-              insertBatchId="insertProjects"
-              updateBatchId="updateProjects"
-              deleteBatchId="deleteProjects"
-              batchChunk="1000"/>
-</resultMap>
+<collection property="projects"
+            resultMap="ProjectMap"
+            columnPrefix="project_"
+            ownership="owned"
+            insertBatch="insertProjectsBatch"
+            updateBatch="updateProjectsBatch"
+            deleteBatch="deleteProjectsBatch"
+            batchChunk="1000"/>
 ```
 
-При `$uow->flush()` вставка 5000 проектов будет разбита на 5 пакетов по 1000.
+Ключевые ограничения:
+
+- batch DML-атрибуты разрешены только для `ownership="owned"` + `<collection>`;
+- для relation с `select` эти DML-batch атрибуты запрещены;
+- `detachBatch` используется только с `deleteMode="detach"`.
 
 ---
 
 ## 📊 Сравнение подходов
 
-| Подход | Запросов | N+1 | Когда |
-|--------|---------|:---:|-------|
-| Вложенный SELECT | N+1 | Да | Мало сущностей, простая связь |
-| Batch-select | 1+ceil(N/chunk) | Нет | Много сущностей |
-| JOIN | 1 | Нет | Всегда нужны связи, нет дублирования |
-| Lazy | 0..N | Возможно | Связи нужны не всегда |
-
-### Рекомендации
-
-- **Менее 10 сущностей**: вложенный SELECT без batch — нормально
-- **10–100 сущностей**: `batch="true"` без batchChunk
-- **100+ сущностей**: `batch="true" batchChunk="200"` (или другой размер)
-- **Всегда нужна связь**: JOIN (без select вообще)
+| Подход | Запросов на связи | Риск N+1 | Когда лучше |
+|--------|-------------------|:--------:|-------------|
+| `select` без batch | до N | Да | маленькие выборки |
+| `select` + `batch="true"` | 1..ceil(N/chunk) | Нет | списки со связями |
+| JOIN (`resultMap`) | 0 дополнительных | Нет | когда связь нужна всегда |
+| `lazy="true"` | 0..N (по факту доступа) | Возможен | когда связь читается редко |
 
 ---
 
 ## 🔗 См. также
 
-- [Маппинг отношений](association-mapping.md) — association, collection, select, column
-- [Ленивая загрузка](lazy-loading.md) — отложенная загрузка
-- [Динамический SQL](dynamic-sql-reference.md) — foreach для IN-списков
-- [Главная](../index.md) — навигация
+- [Маппинг отношений](association-mapping.md)
+- [Ленивая загрузка](lazy-loading.md)
+- [Unit of Work](unit-of-work.md)
+- [Главная](../index.md)

@@ -1,105 +1,44 @@
 # 🔀 Динамический SQL
 
-Пошаговый туториал: как строить гибкие SQL-запросы с помощью условий, циклов и подстановок.
+Пошаговый туториал: как собирать SQL из условий, ветвлений, циклов и безопасной текстовой подстановки.
 
 ---
 
 ## 📋 Содержание
 
 1. [Зачем нужен динамический SQL](#-зачем-нужен-динамический-sql)
-2. [if — условные блоки](#-if--условные-блоки)
-3. [choose/when/otherwise — ветвление](#-choosewhenotherwise--ветвление)
-4. [where — автоматический WHERE](#-where--автоматический-where)
-5. [set — автоматический SET](#-set--автоматический-set)
-6. [foreach — циклы для IN](#-foreach--циклы-для-in)
-7. [bind — промежуточные переменные](#-bind--промежуточные-переменные)
-8. [Практический пример: поиск с фильтрами](#-практический-пример-поиск-с-фильтрами)
+2. [`if` - условные блоки](#-if---условные-блоки)
+3. [`choose/when/otherwise` - ветвление](#-choosewhenotherwise---ветвление)
+4. [`where`, `set`, `trim`](#-where-set-trim)
+5. [`foreach` и пустые коллекции](#-foreach-и-пустые-коллекции)
+6. [`bind` - локальные переменные](#-bind---локальные-переменные)
+7. [Text substitution](#-text-substitution)
+8. [Практический пример](#-практический-пример)
+9. [Подводные камни](#-подводные-камни)
 
 ---
 
 ## 🎯 Зачем нужен динамический SQL
 
-Статический SQL работает для простых запросов. Но на практике нужны:
-- Фильтры по выбору пользователя
-- Разная сортировка
-- Операции с массивами (IN-списки)
-- Условная логика обновления
+Статический SQL быстро становится неудобным, когда у запроса есть:
 
-Archetype решает это через XML-элементы динамического SQL.
+- опциональные фильтры;
+- ветвление по приоритету условий;
+- `IN (...)` для массивов;
+- динамический `ORDER BY`.
 
----
-
-## 🔀 if — условные блоки
-
-Добавляет блок SQL **только если** условие истинно:
-
-```xml
-<select id="findUsers" resultMap="UserMap">
-  SELECT id, name, email, status FROM users
-  WHERE 1 = 1
-  <if test="name != null">
-    AND name LIKE #{name}
-  </if>
-  <if test="status != null">
-    AND status = #{status}
-  </if>
-</select>
-```
-
-Если вызвать `findUsers(name: null, status: 'active')`:
-```sql
-SELECT id, name, email, status FROM users WHERE 1 = 1 AND status = ?
-```
-
-Если вызвать `findUsers(name: '%Alice%', status: null)`:
-```sql
-SELECT id, name, email, status FROM users WHERE 1 = 1 AND name LIKE ?
-```
-
-> 💡 `WHERE 1 = 1` — распространённый приём, чтобы избежать проблем с `AND`. Но есть решение лучше — `<where>`.
+В Archetype это решается XML-узлами `if/choose/where/set/trim/foreach/bind`.
 
 ---
 
-## 🔄 choose/when/otherwise — ветвление
-
-Аналог `switch/case` — выбирается **первый** подходящий блок:
+## 🔀 `if` - условные блоки
 
 ```xml
 <select id="findUsers" resultMap="UserMap">
-  SELECT id, name, email FROM users
+  SELECT id, name, status
+  FROM users
   <where>
-    <choose>
-      <when test="id != null">
-        id = #{id}
-      </when>
-      <when test="email != null">
-        email = #{email}
-      </when>
-      <otherwise>
-        status = 'active'
-      </otherwise>
-    </choose>
-  </where>
-</select>
-```
-
-| id | email | Результат |
-|----|-------|-----------|
-| `42` | любое | `WHERE id = ?` |
-| `null` | `alice@x.com` | `WHERE email = ?` |
-| `null` | `null` | `WHERE status = 'active'` |
-
----
-
-## 📎 where — автоматический WHERE
-
-`<where>` добавляет `WHERE` **только если** внутри есть содержимое, и убирает лишние `AND`/`OR` в начале:
-
-```xml
-<select id="findUsers" resultMap="UserMap">
-  SELECT id, name, email FROM users
-  <where>
-    <if test="name != null">
+    <if test="name != null and name != ''">
       AND name LIKE #{name}
     </if>
     <if test="status != null">
@@ -109,15 +48,52 @@ SELECT id, name, email, status FROM users WHERE 1 = 1 AND name LIKE ?
 </select>
 ```
 
-Если оба `null` → `SELECT id, name, email FROM users` (без WHERE).
-
-Если `status = 'active'` → `WHERE status = ?` (без лишнего `AND`).
+`<if>` добавляет SQL-фрагмент только если `test` выражение истинно.
 
 ---
 
-## ✏️ set — автоматический SET
+## 🔄 `choose/when/otherwise` - ветвление
 
-`<set>` добавляет `SET` и убирает лишние запятые:
+```xml
+<select id="findUsers" resultMap="UserMap">
+  SELECT id, email, status
+  FROM users
+  <where>
+    <choose>
+      <when test="id != null">
+        AND id = #{id}
+      </when>
+      <when test="email != null">
+        AND email = #{email}
+      </when>
+      <otherwise>
+        AND status = 'active'
+      </otherwise>
+    </choose>
+  </where>
+</select>
+```
+
+Работает как `switch`: используется первый подходящий `<when>`, иначе `<otherwise>`.
+
+---
+
+## 📎 `where`, `set`, `trim`
+
+### `where`
+
+Добавляет `WHERE` только если внутри остался SQL, и убирает ведущие `AND/OR`.
+
+```xml
+<where>
+  <if test="status != null">AND status = #{status}</if>
+  <if test="role != null">AND role = #{role}</if>
+</where>
+```
+
+### `set`
+
+Добавляет `SET` и убирает лишние запятые по краям.
 
 ```xml
 <update id="updateUser">
@@ -125,26 +101,32 @@ SELECT id, name, email, status FROM users WHERE 1 = 1 AND name LIKE ?
   <set>
     <if test="name != null">name = #{name},</if>
     <if test="email != null">email = #{email},</if>
-    <if test="status != null">status = #{status},</if>
   </set>
   WHERE id = #{id}
 </update>
 ```
 
-Если обновляем только `name`:
-```sql
-UPDATE users SET name = ? WHERE id = ?
+### `trim`
+
+Универсальный вариант для сборки префиксов/суффиксов.
+
+```xml
+<trim prefix="WHERE" prefixOverrides="AND|OR">
+  <if test="status != null">AND status = #{status}</if>
+  <if test="role != null">AND role = #{role}</if>
+</trim>
 ```
 
 ---
 
-## 🔁 foreach — циклы для IN
+## 🔁 `foreach` и пустые коллекции
 
-Для IN-списков и пакетных операций:
+Типичный `IN`-запрос:
 
 ```xml
 <select id="findByIds" resultMap="UserMap">
-  SELECT id, name FROM users
+  SELECT id, name
+  FROM users
   WHERE id IN
   <foreach collection="ids" item="id" open="(" close=")" separator=",">
     #{id}
@@ -152,83 +134,92 @@ UPDATE users SET name = ? WHERE id = ?
 </select>
 ```
 
-При `ids = [1, 2, 3]`:
-```sql
-SELECT id, name FROM users WHERE id IN (?, ?, ?)
-```
-
-### Атрибуты foreach
-
-| Атрибут | Описание |
-|---------|----------|
-| `collection` | Имя параметра-коллекции |
-| `item` | Имя переменной для элемента |
-| `index` | Имя переменной для индекса (опционально) |
-| `open` | Текст перед списком |
-| `close` | Текст после списка |
-| `separator` | Разделитель между элементами |
-
-### Batch INSERT
+### `empty` для пустой коллекции
 
 ```xml
-<insert id="insertUsers">
-  INSERT INTO users (name, email) VALUES
-  <foreach collection="users" item="user" separator=",">
-    (#{user.name}, #{user.email})
+<select id="findByStatuses" resultMap="UserMap">
+  SELECT id, name, status
+  FROM users
+  WHERE status IN
+  <foreach collection="statuses" item="status"
+           open="(" close=")" separator="," empty="null">
+    #{status}
   </foreach>
-</insert>
-```
-
----
-
-## 📌 bind — промежуточные переменные
-
-`<bind>` создаёт переменную из выражения:
-
-```xml
-<select id="findByName" resultMap="UserMap">
-  <bind name="pattern" value="'%' + name + '%'"/>
-  SELECT id, name FROM users
-  WHERE name LIKE #{pattern}
 </select>
 ```
 
-Входящий `name = "Alice"` → `pattern = "%Alice%"`.
+Режимы `empty`:
+
+- `skip` (по умолчанию): ничего не добавлять;
+- `error`: бросить исключение;
+- `null`: вставить `NULL` (с учётом `open/close`);
+- любой другой текст: вставить как SQL-фрагмент.
 
 ---
 
-## 🎯 Практический пример: поиск с фильтрами
+## 📌 `bind` - локальные переменные
 
-### Сущность
+`<bind>` вычисляет выражение и сохраняет его в локальную переменную.
 
-```php
-class User
-{
-    public int $id;
-    public string $name;
-    public string $email;
-    public string $status;
-    public \DateTimeImmutable $createdAt;
-}
+```xml
+<select id="findByName" resultMap="UserMap">
+  <bind name="pattern" value="'%' + upper(trim(name)) + '%'"/>
+  SELECT id, name
+  FROM users
+  WHERE UPPER(name) LIKE #{pattern}
+</select>
 ```
 
-### XML-маппер
+Поддерживается:
+
+- конкатенация `+` и `.`;
+- литералы (`'text'`, число, `null`, `true`, `false`);
+- параметры и property-path (`user.name`);
+- функции `trim(...)` и `upper(...)`.
+
+---
+
+## 💲 Text substitution
+
+`${...}` работает только когда включён `textSubstitution` (`identifier` или `raw`) у `<mapper>` или конкретного statement.
+
+```xml
+<select id="listUsers" resultMap="UserMap" textSubstitution="identifier">
+  SELECT id, name, created_at
+  FROM users
+  ORDER BY ${orderBy}
+</select>
+```
+
+```php
+use Archetype\Codegen\Runtime\SqlHelper;
+
+$orderBy = SqlHelper::orderBy(['created_at DESC', 'id']);
+$users = $repo->listUsers(orderBy: $orderBy);
+```
+
+Для `identifier` подстановка валидируется как список SQL-идентификаторов/выражений.
+
+---
+
+## 🧪 Практический пример
+
+### XML
 
 ```xml
 <select id="searchUsers" resultMap="UserMap">
-  <bind name="namePattern" value="'%' + name + '%'"/>
-  SELECT id, name, email, status, created_at FROM users
+  <bind name="namePattern" value="'%' + upper(trim(name)) + '%'"/>
+  SELECT id, name, email, status, created_at
+  FROM users
   <where>
-    <if test="name != null">
-      AND name LIKE #{namePattern}
-    </if>
-    <if test="status != null">
-      AND status = #{status}
+    <if test="name != null and name != ''">
+      AND UPPER(name) LIKE #{namePattern}
     </if>
     <if test="statuses != null">
       AND status IN
-      <foreach collection="statuses" item="s" open="(" close=")" separator=",">
-        #{s}
+      <foreach collection="statuses" item="status"
+               open="(" close=")" separator="," empty="null">
+        #{status}
       </foreach>
     </if>
     <if test="createdAfter != null">
@@ -236,15 +227,9 @@ class User
     </if>
   </where>
   <choose>
-    <when test="sortBy == 'name'">
-      ORDER BY name
-    </when>
-    <when test="sortBy == 'date'">
-      ORDER BY created_at DESC
-    </when>
-    <otherwise>
-      ORDER BY id
-    </otherwise>
+    <when test="sortBy == 'name'">ORDER BY name ASC</when>
+    <when test="sortBy == 'created_at'">ORDER BY created_at DESC</when>
+    <otherwise>ORDER BY id ASC</otherwise>
   </choose>
 </select>
 ```
@@ -257,7 +242,6 @@ interface UserRepository
     /** @return User[] */
     public function searchUsers(
         ?string $name = null,
-        ?string $status = null,
         ?array $statuses = null,
         ?string $createdAfter = null,
         string $sortBy = 'id',
@@ -268,25 +252,26 @@ interface UserRepository
 ### Использование
 
 ```php
-// Все активные пользователи, отсортированные по имени
-$users = $mapper->searchUsers(status: 'active', sortBy: 'name');
-
-// Поиск по имени среди нескольких статусов
-$users = $mapper->searchUsers(
-    name: 'Alice',
+$users = $repo->searchUsers(
+    name: 'alice',
     statuses: ['active', 'pending'],
-    sortBy: 'date',
+    sortBy: 'created_at',
 );
-
-// Без фильтров
-$users = $mapper->searchUsers();
-// SQL: SELECT ... FROM users ORDER BY id
 ```
+
+---
+
+## ⚠️ Подводные камни
+
+- В `test` используйте `==` для сравнения, `=` невалиден.
+- `${...}` запрещён без `textSubstitution`.
+- В `bind` доступны только `trim(...)` и `upper(...)`.
+- Для `IN (...)` при пустых массивах задавайте `empty`, иначе легко получить некорректный SQL.
 
 ---
 
 ## 🔗 См. также
 
-- [Динамический SQL (справочник)](../reference/dynamic-sql-reference.md) — полная спецификация
-- [XML-маппинг](../reference/xml-mapping.md) — структура маппера
-- [Главная](../index.md) — навигация
+- [Динамический SQL (справочник)](../reference/dynamic-sql-reference.md)
+- [XML-маппинг](../reference/xml-mapping.md)
+- [Главная](../index.md)

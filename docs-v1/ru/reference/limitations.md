@@ -1,167 +1,191 @@
 # 📌 Ограничения
 
-Что Archetype не поддерживает, известные ограничения и обходные пути.
+Актуальные ограничения и границы поведения текущей версии Archetype.
+Источник истины: `src/*` (parser/runtime), а не legacy-документация.
 
 ---
 
 ## 📋 Содержание
 
-1. [Архитектурные ограничения](#-архитектурные-ограничения)
-2. [XML и маппинг](#-xml-и-маппинг)
-3. [Запросы и SQL](#-запросы-и-sql)
-4. [Unit of Work](#-unit-of-work)
-5. [Производительность](#-производительность)
+1. [Область поддержки](#-область-поддержки)
+2. [Жёсткие ограничения XML parser](#-жёсткие-ограничения-xml-parser)
+3. [Ограничения select/criteria/projection/pagination](#-ограничения-selectcriteriaprojectionpagination)
+4. [Ограничения DML: bulk/upsert/returning](#-ограничения-dml-bulkupsertreturning)
+5. [Ограничения relation mapping](#-ограничения-relation-mapping)
+6. [Транзакции и capability-границы](#-транзакции-и-capability-границы)
+7. [Операционные ограничения](#-операционные-ограничения)
+8. [Совместимость и ожидания по будущему](#-совместимость-и-ожидания-по-будущему)
 
 ---
 
-## 🏗️ Архитектурные ограничения
+## 🧭 Область поддержки
 
-### Нет маппинга через аннотации/атрибуты
-
-Archetype использует только XML для описания маппинга. PHP-атрибуты или doc-комментарии не поддерживаются.
-
-**Почему:** XML позволяет полностью отделить маппинг от доменных классов, обеспечивая чистоту сущностей.
-
-### Требуется этап генерации кода
-
-Каждое изменение XML-маппера требует повторного запуска `codegen`. Это отличается от ORM с runtime-reflection.
-
-**Обходной путь:** настройте file watcher или добавьте codegen в CI pipeline.
-
-### Нет автоматической генерации схемы из сущностей
-
-Archetype не создаёт таблицы по PHP-классам. Вы пишете SQL-миграции вручную.
-
-**Почему:** Полный контроль над схемой важнее для production-приложений.
-
-**Есть:** `schema export` и `schema diff` для сравнения схем и генерации миграций.
+- Mapping задаётся только через XML (runtime annotation/attribute mapping нет).
+- После изменения XML нужен повторный `codegen`.
+- Встроенные SQL-клиенты: `registerPdoPg` и `registerPdoMy`; для HTTP - `registerHttp`.
+- Для других источников/драйверов нужен собственный provider/client через `ClientRegistry::registerProvider(...)`.
 
 ---
 
-## 📝 XML и маппинг
+## 🧱 Жёсткие ограничения XML parser
 
-### Нет вложенных discriminator
+### Безопасность и формат
 
-Discriminator в дочернем resultMap не поддерживается:
+- `DOCTYPE` в mapper XML запрещён.
+- XML грузится с `LIBXML_NONET`.
+- Корневой тег обязан быть `<mapper>`.
+- Есть лимит размера XML: `ARCHETYPE_MAPPER_MAX_XML_BYTES` (по умолчанию `10 MiB`).
 
-```xml
-<!-- НЕ ПОДДЕРЖИВАЕТСЯ -->
-<resultMap id="AnimalMap" type="App\Animal">
-  <discriminator column="type">
-    <case value="dog" resultMap="DogMap"/>  <!-- DogMap не может иметь свой discriminator -->
-  </discriminator>
-</resultMap>
-```
+### Политики и поля
 
-### Один resultMap — один discriminator
-
-Один resultMap не может использоваться в нескольких discriminator одновременно.
-
-### converter и cast взаимоисключающие
-
-Нельзя указать оба атрибута на одном элементе:
-
-```xml
-<!-- ОШИБКА -->
-<result property="price" column="price" cast="int" converter="App\Converter\Price"/>
-```
-
-### nullIfAll и nullIfAny взаимоисключающие
-
-В `<embeddableMap>` нельзя указать оба:
-
-```xml
-<!-- ОШИБКА -->
-<embeddableMap id="MoneyMap" type="App\Money" nullIfAll="true" nullIfAny="true"/>
-```
+- `globalFilter`:
+  - не может быть пустым,
+  - не может содержать `;`,
+  - не поддерживает `${...}`,
+  - не принимает `:param`-стиль (используйте `#{param}`).
+- `secret="true"` требует `converter` на поле или mapper-level `secretConverter`.
+- `converter` и `cast` взаимоисключающие.
+- В `embeddableMap` нельзя одновременно `nullIfAll="true"` и `nullIfAny="true"`.
 
 ---
 
-## 🔎 Запросы и SQL
+## 🔎 Ограничения select/criteria/projection/pagination
 
-### Нет Query Builder
+### SELECT-совместимость
 
-Archetype не предоставляет fluent API для построения произвольных SQL-запросов. Запросы пишутся в XML.
+- `resultType` нельзя комбинировать с `resultMap`.
+- `select` без `resultMap` и без `resultType` невалиден.
+- Для `stream="true"`:
+  - `resultType="array"` запрещён;
+  - return type метода должен быть `iterable` (или `mixed`).
+- `cacheTtl` нельзя совмещать со `stream` и с `lock`.
+- `lockWait` разрешён только при `lock="update|share"`.
 
-**Альтернатива:** динамический SQL (`<if>`, `<choose>`, `<foreach>`) и Criteria для типовых фильтров.
+### Relation + select-режимы
 
-### Динамический SQL не валидируется полностью
+- `stream` select не поддерживает relations в `resultMap`.
+- `readOnly/noIdentity` select также не поддерживает relations в `resultMap`.
 
-`diagnostics` не может полностью проверить SQL с `<if>`, `<foreach>` и другими динамическими элементами — выдаёт warning.
+### Criteria/Projection/Pagination
 
-### textSubstitution не работает с prepared statements
+- `criteria` разрешён только для `<select>` с `resultMap`.
+- `projection` требует `/*projection*/` placeholder в SQL.
+- Для keyset pagination:
+  - `page()` и `offset()` не поддерживаются (runtime exception),
+  - курсор обязан содержать только объявленные keyset-поля.
 
-`${...}` вставляется в SQL **до** prepare. Это означает:
+### Policy + SQL shape
 
-- Каждая уникальная подстановка создаёт новый prepared statement
-- Statement cache менее эффективен при частых изменениях
-
-### Только PostgreSQL и MySQL
-
-Поддерживаются:
-- PostgreSQL (через `pdo_pgsql`)
-- MySQL/MariaDB (через `pdo_mysql`)
-
-Другие СУБД (SQLite, Oracle, SQL Server) не поддерживаются.
-
----
-
-## 🔄 Unit of Work
-
-### Нет прозрачного dirty-tracking без API UoW
-
-UoW не перехватывает изменения сущности “сам по себе” (без вызовов API).
-Нужно явно вызвать:
-- `add()` — для новых сущностей
-- `persist()` — для обновления
-- `remove()` — для удаления
-- Или `snapshot()` + `markDirty()` для opt-in auto-diff
-
-### Нет каскадных операций для reference-связей
-
-Каскады (insert/update/delete) работают только для `ownership="owned"`. Для `reference` нужно управлять связанными сущностями вручную.
-
-### Порядок flush фиксирован
-
-```
-1. INSERT (в порядке add)
-2. UPDATE (в порядке persist)
-3. DELETE (в порядке remove)
-```
-
-Для межагрегатных зависимостей используйте `AggregateOrder`.
+Когда включены добавляемые WHERE-политики (`tenantScope`, `softDelete`, `policyScopeParam`, `globalFilter`), верхнеуровневые `UNION/INTERSECT/EXCEPT` в SELECT не поддерживаются.
+Фильтры нужно задавать в каждой ветке запроса.
 
 ---
 
-## ⚡ Производительность
+## ✏️ Ограничения DML: bulk/upsert/returning
 
-### Lazy loading и public-свойства
+### Bulk
 
-Lazy-прокси перехватывает только вызовы методов. Прямой доступ к public-свойствам **не перехватывается**:
+- `bulkChunk` требует `bulkParam`.
+- `bulkParam` поддерживается только для `insert/update/delete`.
+- `bulkParam` несовместим с dynamic SQL.
+- `bulkParam` несовместим с `${...}` text substitution.
+- В bulk insert нельзя использовать:
+  - `returning`,
+  - `selectKey/keyProperty/keyFromParam`,
+  - `assignToParam`.
 
-```php
-// Не сработает — свойство прочитается без загрузки
-echo $user->profile->bio;
+### Upsert
 
-// Сработает — метод вызовет __lazyLoad()
-echo $user->profile->getBio();
-```
+- `upsertConflict/upsertUpdate` требуют `upsert`.
+- `upsertConflict` должен содержать хотя бы одну колонку.
+- `upsert` несовместим с `selectKey/keyProperty/keyFromParam`.
+- `returning` с `upsert` поддержан только для `upsert="pg"`.
 
-### Statement cache — LRU
+### Returning/writeMap/optimistic
 
-При переполнении кэша вытесняются наименее используемые statement. Для приложений с сотнями уникальных запросов рекомендуется увеличить `statement_cache_size`.
+- `returning` нельзя комбинировать с `keyFromParam`.
+- `writeParam` требует `writeMap`.
+- `versionProperty` требует `optimisticLock="true"`.
 
-### Identity Map — нет TTL
+---
 
-Identity Map не имеет срока жизни записей. В долгоживущих процессах может расти неограниченно.
+## 🔗 Ограничения relation mapping
 
-**Решение:** периодически вызывать `$identityMap->clear()`.
+### Базовые правила relation-узлов
+
+- Для `association/collection` обязателен ровно один вариант: `resultMap` или `select`.
+- `batch`/`selectBatchId`/`batchParam` разрешены только для relation с `select`.
+- `column` mapping и `lazy` разрешены только для relation с `select`.
+- `lazy` нельзя сочетать с `batch="true"`.
+- `lazy`-коллекция требует `collectionClass`.
+- Для batch с composite column map обязателен `selectBatchId`.
+
+### Ownership-ограничения
+
+- `deleteMode/detach/detachBatch/orphanRemoval*` допустимы только для `ownership="owned"` (и где применимо - только для `<collection>`).
+- Для `ownership="link"` обязателен `link`; `unlink/unlinkByOwner` допустимы только в этом режиме.
+- `orphanRemovalByOwner` требует `orphanRemoval="true"`.
+
+### Ограничения target map
+
+- `resultMap` с relations обязан иметь хотя бы один `<id>`.
+- `collection` target `resultMap` обязан иметь `<id>`.
+- Для lazy relation target `resultMap` (через `select`) должен быть без relations.
+- При пересечении колонок parent/child без `columnPrefix` parser завершится ошибкой.
+
+---
+
+## 🔒 Транзакции и capability-границы
+
+### Capability-guard
+
+Сгенерённый DataAccess делает runtime-check фич клиента:
+- `locks`,
+- `upsert`,
+- `returning`,
+- `stream`,
+- `bulk`.
+
+Если фича не поддержана, бросается:
+`Database client does not support feature '...'`.
+
+### Транзакции
+
+- HTTP client использует `NoopTransactionExecutor` (`supportsTransactions() === false`).
+- Для executor без транзакций UoW транзакционные сценарии (`flush` per-flush, `transactional`, bulk operation) завершаются ошибкой.
+- `ClientRegistry::withTransaction(...)` не 2PC: при ошибке commit возможен partial commit.
+
+### Retry
+
+`RetryPolicy` ретраит только по retriable SQLSTATE/driver-code.
+По умолчанию - коды deadlock/serialization (`40001`, `40P01`, `1205`, `1213`).
+
+---
+
+## ⚙️ Операционные ограничения
+
+- Result cache (`cacheTtl`) - in-memory cache внутри сгенерённого data-access класса.
+- Любой DML statement этого mapper очищает его result cache.
+- Это не распределённый cache и не межпроцессный invalidation.
+- Statement cache живёт на уровне PDO client instance и ограничен `statement_cache_size`.
+- Для `attach/merge` нужен mapper с `AttachMergeMapper`; нельзя держать разные object instance с одним identity key в одном контексте.
+
+---
+
+## 🔭 Совместимость и ожидания по будущему
+
+- `docs-v1` описывает только текущий контракт версии.
+- Для `@internal` компонентов нет BC-гарантий до `v2`.
+- Ориентир по изменениям: `CHANGELOG.md` и фактическое поведение `src/*`.
 
 ---
 
 ## 🔗 См. также
 
-- [Архитектура](architecture.md) — принципы проектирования
-- [Ленивая загрузка](lazy-loading.md) — ограничения прокси
-- [Кэширование](caching.md) — statement cache
-- [Главная](../index.md) — навигация
+- [XML-маппинг (полная спецификация)](xml-mapping-reference.md)
+- [Query API](query-api.md)
+- [Batch-select и N+1](batch-select.md)
+- [Unit of Work](unit-of-work.md)
+- [Транзакции](transactions.md)
+- [Безопасность](security.md)
+- [Release / DX](release-dx.md)

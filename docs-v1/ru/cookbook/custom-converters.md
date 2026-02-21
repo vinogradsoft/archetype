@@ -1,87 +1,76 @@
 # 🔄 Кастомные конвертеры
 
-Рецепты конвертеров для UUID, Money, DateTime, JSON и других типов.
+Практические рецепты для `converter`/`cast`: UUID, DateTime, Money/Decimal, JSON и безопасная политика `secret`.
 
 ---
 
 ## 📋 Содержание
 
-1. [Как работают конвертеры](#-как-работают-конвертеры)
-2. [UUID](#-uuid)
-3. [DateTime](#-datetime)
-4. [Money / Decimal](#-money--decimal)
-5. [JSON](#-json)
-6. [Enum с fallback](#-enum-с-fallback)
+1. [Что выбрать: cast или converter](#-что-выбрать-cast-или-converter)
+2. [Базовый шаблон конвертера](#-базовый-шаблон-конвертера)
+3. [UUID: чтение и запись](#-uuid-чтение-и-запись)
+4. [DateTimeImmutable: строка/Unix timestamp](#-datetimeimmutable-строкаunix-timestamp)
+5. [Money / Decimal: одна колонка и embeddable](#-money--decimal-одна-колонка-и-embeddable)
+6. [JSON: массив и value object](#-json-массив-и-value-object)
+7. [Secret-поля через mapper policy](#-secret-поля-через-mapper-policy)
+8. [Нюансы runtime](#-нюансы-runtime)
 
 ---
 
-## 🎯 Как работают конвертеры
+## 🎯 Что выбрать: cast или converter
 
-Конвертер — это класс с методом `from()` (чтение из БД) и/или `to()` (запись в БД):
+Короткое правило:
 
-```php
-class MyConverter
-{
-    // Чтение: значение из БД → значение для сущности
-    public function from(mixed $value): mixed
-    {
-        return transform($value);
-    }
+- `cast` используйте, когда хватает стандартного преобразования (`int/float/string/bool`, `strict:*`, `enum:*`, `class:*`).
+- `converter` используйте, когда нужна бизнес-логика (валидация, fallback, сериализация/десериализация, формат даты и т.д.).
 
-    // Запись: значение сущности → значение для БД (в propertyMap)
-    public function to(mixed $value): mixed
-    {
-        return reverseTransform($value);
-    }
-}
-```
-
-### В resultMap (чтение)
-
-```xml
-<result property="uuid" column="uuid" converter="App\Converter\UuidFromString"/>
-```
-
-Вызывается `from()` при SELECT. Если `from()` отсутствует, используется `to()`.
-
-### В propertyMap (запись)
-
-```xml
-<propertyMap id="UserProps" type="App\User\User">
-  <property name="uuid" converter="App\Converter\UuidToString"/>
-</propertyMap>
-```
-
-Вызывается `to()` при INSERT/UPDATE.
-
-> ⚠️ Конвертеры не вызываются для `NULL` значений.
+`cast` и `converter` взаимоисключающие в одном field/property.
 
 ---
 
-## 🔑 UUID
-
-### Конвертер: строка → объект UUID
+## 🧩 Базовый шаблон конвертера
 
 ```php
 namespace App\Converter;
 
-final class UuidFromString
+final class ValueConverter
+{
+    // Чтение из БД: row value -> значение в объекте
+    public function from(mixed $value): mixed
+    {
+        return $value;
+    }
+
+    // Запись в БД: значение объекта -> bind value
+    public function to(mixed $value): mixed
+    {
+        return $value;
+    }
+}
+```
+
+Как это вызывается:
+
+- `resultMap`/`embeddableMap`: `ResultMapHelper` использует `from()`, если его нет, пытается `to()`.
+- `propertyMap`: `PropertyAccessHelper` вызывает `to()`.
+
+---
+
+## 🔑 UUID: чтение и запись
+
+### Конвертер
+
+```php
+namespace App\Converter;
+
+final class UuidConverter
 {
     public function from(mixed $value): \App\ValueObject\Uuid
     {
         return new \App\ValueObject\Uuid((string) $value);
     }
-}
-```
 
-### Конвертер: объект UUID → строка
-
-```php
-namespace App\Converter;
-
-final class UuidToString
-{
-    public function to(mixed $value): string
+    public function to(mixed $value): mixed
     {
         return (string) $value;
     }
@@ -92,18 +81,27 @@ final class UuidToString
 
 ```xml
 <resultMap id="UserMap" type="App\User\User">
-  <id property="id" column="id"/>
-  <result property="uuid" column="uuid" converter="App\Converter\UuidFromString"/>
+  <id property="id" column="id" cast="int"/>
+  <result property="uuid" column="uuid" converter="App\Converter\UuidConverter"/>
 </resultMap>
 
-<propertyMap id="UserProps" type="App\User\User">
-  <property name="uuid" converter="App\Converter\UuidToString"/>
+<propertyMap id="UserProps" type="App\User\User" access="reflection">
+  <property name="uuid" converter="App\Converter\UuidConverter"/>
 </propertyMap>
+
+<writeMap id="UserWrite" type="App\User\User" propertyMap="UserProps">
+  <field property="id" column="id" write="never"/>
+  <field property="uuid" column="uuid" write="both"/>
+</writeMap>
+
+<update id="updateUserUuid" writeMap="UserWrite" writeParam="user">
+  UPDATE users SET uuid = #{user.uuid} WHERE id = #{user.id}
+</update>
 ```
 
-### Альтернатива: cast
+### Когда хватит `cast`
 
-Если UUID-класс принимает строку в конструкторе, можно обойтись без конвертера:
+Если нужен только read-path, можно обойтись `class:`:
 
 ```xml
 <result property="uuid" column="uuid" cast="class:App\ValueObject\Uuid"/>
@@ -111,84 +109,83 @@ final class UuidToString
 
 ---
 
-## 📅 DateTime
-
-### DateTimeImmutable из строки
+## 📅 DateTimeImmutable: строка/Unix timestamp
 
 ```php
 namespace App\Converter;
 
-final class DateTimeFromString
+final class DateTimeDbConverter
 {
     public function from(mixed $value): \DateTimeImmutable
     {
-        return new \DateTimeImmutable($value);
+        return new \DateTimeImmutable((string) $value);
     }
-}
-```
 
-### DateTimeImmutable → строка для БД
-
-```php
-namespace App\Converter;
-
-final class DateTimeToString
-{
-    public function to(mixed $value): string
+    public function to(mixed $value): mixed
     {
-        return $value->format('Y-m-d H:i:s');
+        if ($value instanceof \DateTimeInterface) {
+            return $value->format('Y-m-d H:i:s');
+        }
+        return $value;
     }
 }
 ```
 
-### Unix timestamp
+Unix timestamp вариант:
 
 ```php
-namespace App\Converter;
-
-final class DateTimeFromUnix
+final class DateTimeUnixConverter
 {
     public function from(mixed $value): \DateTimeImmutable
     {
         return (new \DateTimeImmutable())->setTimestamp((int) $value);
     }
-}
 
-final class DateTimeToUnix
-{
-    public function to(mixed $value): int
+    public function to(mixed $value): mixed
     {
-        return $value->getTimestamp();
+        return $value instanceof \DateTimeInterface ? $value->getTimestamp() : $value;
     }
 }
 ```
 
-### XML
-
 ```xml
 <result property="createdAt" column="created_at"
-        converter="App\Converter\DateTimeFromString"/>
-<result property="updatedAt" column="updated_at"
-        converter="App\Converter\DateTimeFromUnix"/>
+        converter="App\Converter\DateTimeDbConverter"/>
+
+<propertyMap id="UserProps" type="App\User\User">
+  <property name="createdAt" converter="App\Converter\DateTimeDbConverter"/>
+</propertyMap>
 ```
 
 ---
 
-## 💰 Money / Decimal
+## 💰 Money / Decimal: одна колонка и embeddable
 
-### Через embeddableMap (рекомендуется)
+### Вариант A: одна колонка (конвертер)
 
 ```php
-namespace App\ValueObject;
+namespace App\Converter;
 
-final class Money
+final class CentsConverter
 {
-    public function __construct(
-        public readonly int $amount,
-        public readonly string $currency,
-    ) {}
+    public function from(mixed $value): int
+    {
+        return (int) $value;
+    }
+
+    public function to(mixed $value): mixed
+    {
+        return (int) $value;
+    }
 }
 ```
+
+```xml
+<result property="priceCents" column="price_cents"
+        converter="App\Converter\CentsConverter"/>
+```
+
+### Вариант B: `embeddableMap` для amount/currency (рекомендуется)
 
 ```xml
 <embeddableMap id="MoneyMap" type="App\ValueObject\Money"
@@ -201,126 +198,42 @@ final class Money
   <result property="currency" column="currency"/>
 </embeddableMap>
 
-<resultMap id="ProductMap" type="App\Product">
-  <id property="id" column="id"/>
-  <result property="title" column="title"/>
+<resultMap id="ProductMap" type="App\Product\Product">
+  <id property="id" column="id" cast="int"/>
   <embeddable property="price" map="MoneyMap" columnPrefix="price_"/>
 </resultMap>
 ```
 
-SQL: `price_amount`, `price_currency`.
-
-### Через конвертер (одна колонка)
-
-```php
-namespace App\Converter;
-
-final class CentsToDecimal
-{
-    public function from(mixed $value): float
-    {
-        return (int) $value / 100.0;
-    }
-
-    public function to(mixed $value): int
-    {
-        return (int) round($value * 100);
-    }
-}
-```
-
-```xml
-<result property="price" column="price_cents"
-        converter="App\Converter\CentsToDecimal"/>
-```
-
 ---
 
-## 📦 JSON
-
-### JSON-строка → массив
+## 📦 JSON: массив и value object
 
 ```php
 namespace App\Converter;
 
-final class JsonToArray
+final class JsonConverter
 {
     public function from(mixed $value): array
     {
-        return json_decode($value, true, 512, JSON_THROW_ON_ERROR);
+        return json_decode((string) $value, true, 512, JSON_THROW_ON_ERROR);
     }
 
-    public function to(mixed $value): string
+    public function to(mixed $value): mixed
     {
         return json_encode($value, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE);
     }
 }
 ```
 
-### JSON → объект
-
-```php
-namespace App\Converter;
-
-final class JsonToSettings
-{
-    public function from(mixed $value): \App\Settings
-    {
-        $data = json_decode($value, true, 512, JSON_THROW_ON_ERROR);
-        return new \App\Settings(
-            theme: $data['theme'] ?? 'light',
-            locale: $data['locale'] ?? 'en',
-        );
-    }
-
-    public function to(mixed $value): string
-    {
-        return json_encode([
-            'theme' => $value->theme,
-            'locale' => $value->locale,
-        ], JSON_THROW_ON_ERROR);
-    }
-}
-```
-
-### XML
-
 ```xml
-<result property="metadata" column="metadata_json"
-        converter="App\Converter\JsonToArray"/>
-<result property="settings" column="settings_json"
-        converter="App\Converter\JsonToSettings"/>
+<result property="meta" column="meta_json" converter="App\Converter\JsonConverter"/>
+
+<propertyMap id="UserProps" type="App\User\User">
+  <property name="meta" converter="App\Converter\JsonConverter"/>
+</propertyMap>
 ```
 
----
-
-## 🏷️ Enum с fallback
-
-### Стандартный cast
-
-```xml
-<result property="status" column="status" cast="enum:App\UserStatus"/>
-```
-
-Вызывает `App\UserStatus::from($value)` — бросает исключение при неизвестном значении.
-
-### Через статический метод (с fallback)
-
-```php
-namespace App;
-
-enum UserStatus: string
-{
-    case Active = 'active';
-    case Inactive = 'inactive';
-    case Unknown = 'unknown';
-
-    public static function fromDb(string $value): self
-    {
-        return self::tryFrom($value) ?? self::Unknown;
-    }
-}
-```
+Если нужен enum fallback из БД, используйте `cast="enum:FQCN::method"`:
 
 ```xml
 <result property="status" column="status" cast="enum:App\UserStatus::fromDb"/>
@@ -328,9 +241,42 @@ enum UserStatus: string
 
 ---
 
+## 🔐 Secret-поля через mapper policy
+
+`secret="true"` подставляет mapper-level `secretConverter`, если field/property-level `converter` не задан.
+
+```xml
+<mapper namespace="App\User"
+        secretConverter="App\Security\SecretStringConverter">
+
+  <resultMap id="UserMap" type="App\User\User">
+    <id property="id" column="id"/>
+    <result property="token" column="token" secret="true"/>
+  </resultMap>
+
+  <propertyMap id="UserProps" type="App\User\User" access="reflection">
+    <property name="token" secret="true"/>
+  </propertyMap>
+</mapper>
+```
+
+Если `secret="true"` и `secretConverter` не задан, parser выбросит ошибку.
+
+---
+
+## ⚠️ Нюансы runtime
+
+1. Для `resultMap`/`embeddableMap` преобразование (`converter`/`cast`) выполняется только когда значение колонки не `null`.
+2. Для `propertyMap` преобразование вызывается всегда на прочитанном значении свойства, включая `null`.
+3. Для `propertyMap` конвертер должен иметь рабочий `to()`; именно он вызывается при bind.
+4. Для `resultMap` конвертер без `from()` допустим только если есть `to()` (fallback путь).
+5. FQCN валидируется на этапе parser, но существование класса и методы окончательно проверяются в runtime.
+
+---
+
 ## 🔗 См. также
 
-- [XML-маппинг (основы)](../reference/xml-mapping.md) — cast и converter
-- [Embeddables](../reference/embeddables.md) — value objects
-- [XML-маппинг (полная спецификация)](../reference/xml-mapping-reference.md) — propertyMap
-- [Главная](../index.md) — навигация
+- [Типы, касты и конвертеры](../reference/type-conversion.md)
+- [Embeddables](../reference/embeddables.md)
+- [XML-маппинг (полная спецификация)](../reference/xml-mapping-reference.md)
+- [Главная](../index.md)

@@ -1,41 +1,42 @@
 # 🚀 Оптимизация производительности
 
-Принципы производительности Archetype и рекомендации по настройке.
+Практический план тюнинга Archetype: что измерять, какие настройки дают наибольший эффект и где реальные ограничения runtime.
 
 ---
 
 ## 📋 Содержание
 
-1. [Почему Archetype быстрый](#-почему-archetype-быстрый)
-2. [OPcache](#-opcache)
-3. [Statement cache](#-statement-cache)
-4. [Batch-операции](#-batch-операции)
-5. [Partial-updates](#-partial-updates)
-6. [Lazy vs Eager](#-lazy-vs-eager)
-7. [Профилирование](#-профилирование)
+1. [Порядок оптимизации](#-порядок-оптимизации)
+2. [Базовые runtime-настройки](#-базовые-runtime-настройки)
+3. [Кэши и их стоимость](#-кэши-и-их-стоимость)
+4. [Оптимизация чтения](#-оптимизация-чтения)
+5. [Оптимизация записи](#-оптимизация-записи)
+6. [Connection lifecycle и pooling](#-connection-lifecycle-и-pooling)
+7. [Профилирование и контроль регрессий](#-профилирование-и-контроль-регрессий)
+8. [Частые антипаттерны](#-частые-антипаттерны)
 
 ---
 
-## 🎯 Почему Archetype быстрый
+## 🎯 Порядок оптимизации
 
-Архитектурные решения, влияющие на производительность:
+Рекомендуемая последовательность:
 
-| Принцип | Как влияет |
-|---------|-----------|
-| Генерация кода при сборке | Нет reflection в runtime |
-| Bound closures | Прямой доступ к свойствам без magic-методов |
-| Нет proxy-объектов (кроме lazy) | Нет оверхеда на перехват |
-| Нет event-системы | Нет оверхеда на диспетчеризацию |
-| Statement cache | Повторный `prepare()` не нужен |
-| Минимальные аллокации | Гидрация напрямую в свойства |
+1. Зафиксировать baseline (latency, throughput, p95/p99, SQL count).
+2. Включить наблюдаемость (`QueryLogger`, `QueryMetrics`, N+1 detector).
+3. Исправить SQL-shape проблемы (N+1, лишние поля, тяжелые relation-path).
+4. Настроить кэши (`statement_cache_size`, `cacheTtl` там, где это безопасно).
+5. Оптимизировать write path (`markDirty`, batch API, flush-стратегия).
+6. Повторно замерить и сравнить с baseline.
 
 ---
 
-## ⚡ OPcache
+## ⚙️ Базовые runtime-настройки
 
-Сгенерированный код — обычный PHP. OPcache критически важен:
+### OPcache
 
-### Production
+Сгенерированный код Archetype — обычные PHP-файлы, поэтому OPcache критичен.
+
+Production-профиль:
 
 ```ini
 opcache.enable=1
@@ -45,21 +46,23 @@ opcache.memory_consumption=128
 opcache.interned_strings_buffer=16
 ```
 
-### Development
+Для development обычно оставляют `opcache.validate_timestamps=1`.
+Если в production `validate_timestamps=0`, после `codegen` нужен restart PHP-FPM.
 
-```ini
-opcache.enable=1
-opcache.validate_timestamps=1
-opcache.revalidate_freq=0
-```
+### PDO baseline
 
-> 💡 При `validate_timestamps=0` после `codegen` нужен рестарт PHP-FPM.
+`ClientRegistry` уже выставляет безопасные defaults:
+- `PDO::ATTR_ERRMODE = PDO::ERRMODE_EXCEPTION`
+- `PDO::ATTR_DEFAULT_FETCH_MODE = PDO::FETCH_ASSOC`
+- `PDO::ATTR_EMULATE_PREPARES = false`
 
 ---
 
-## 🗃️ Statement cache
+## 💾 Кэши и их стоимость
 
-PDO-statement кэшируется для повторных запросов:
+### 1) Statement cache (PDO client)
+
+Настраивается через `statement_cache_size` / `statement_cache`.
 
 ```php
 $clients->registerPdoPg('default', [
@@ -68,126 +71,162 @@ $clients->registerPdoPg('default', [
 ]);
 ```
 
-**Рекомендации по размеру:**
+Факт по коду:
+- cache ключ — SQL-строка;
+- вытеснение — least-used (по usage counter);
+- stats доступны (`hits`, `misses`, `evictions`, `hitRatio`).
 
-| Сценарий | Размер |
-|----------|--------|
-| Простое приложение (10–20 запросов) | 64 (достаточно) |
-| Среднее приложение | 128 (по умолчанию) |
-| Большое приложение (100+ запросов) | 256–512 |
-| Worker с разными задачами | 512+ |
+### 2) Result cache (`cacheTtl`)
+
+Работает на уровне сгенерированного DataAccess (in-process, не distributed cache).
+
+Важно:
+- key = `md5(sql + serialize(bind))`;
+- любой DML statement этого mapper (`insert/update/delete`, включая bulk) очищает result cache mapper-а;
+- `cacheTtl` нельзя сочетать с `stream` и `lock`.
+
+### 3) Identity Map
+
+Это request/unit-of-work scope reuse объектов, а не кэш с TTL.
+Для long-running процессов контролируйте lifecycle `MapperRegistry`/IdentityMap.
 
 ---
 
-## 📦 Batch-операции
+## 📖 Оптимизация чтения
 
-### Batch-select (решение N+1)
+### Уберите N+1 в relations
+
+Для relation-select сценариев используйте `batch="true"` и при необходимости `batchChunk`.
 
 ```xml
 <association property="author"
-             select="findUsersByIds" column="user_id"
-             batch="true" batchChunk="200"/>
+             select="findUsersByIds"
+             column="user_id"
+             batch="true"
+             batchChunk="200"/>
 ```
 
-**Выбор batchChunk:**
-- PostgreSQL: до 1000 параметров в IN — без проблем
-- MySQL: до 65535 параметров
-- Практический оптимум: 200–500
+Для composite column mapping обязателен `selectBatchId`.
 
-### Batch DML
+### Выбирайте правильный режим загрузки
 
-Для owned-коллекций:
+| Подход | Когда полезен | Риск |
+|--------|----------------|------|
+| JOIN (`resultMap`) | связь почти всегда нужна | больше данных в одной выборке |
+| Relation `select` + `batch` | списки с relation-данными | сложнее SQL/model |
+| `lazy="true"` | связь нужна редко | возможен N+1 при массовом доступе |
+| `stream="true"` | большие выборки/экспорт | ограничения parser (см. ниже) |
 
-```xml
-<collection property="items" resultMap="ItemMap"
-            ownership="owned"
-            insertBatchId="insertItems"
-            batchChunk="1000"/>
-```
+### Ограничения для stream/read-only режимов
+
+- `stream` требует return type `iterable` (или `mixed`).
+- `stream` не работает с `resultType="array"`.
+- `stream` и `readOnly/noIdentity` не поддерживают relations в `resultMap`.
 
 ---
 
-## ✏️ Partial-updates
+## ✏️ Оптимизация записи
 
-Обновляйте только изменённые поля:
+### Partial update через `markDirty`
 
 ```php
-// Плохо: UPDATE SET all_fields WHERE id = ?
-$uow->persist($user);
-
-// Хорошо: UPDATE SET name = ? WHERE id = ?
 $uow->snapshot($user);
-$user->name = 'New';
-$uow->markDirty($user);
+$user->name = 'Alice Updated';
+$uow->markDirty($user, ['name']);
+$uow->flush();
 ```
 
-При snapshot + markDirty Archetype сравнивает поля и обновляет только изменённые.
+Если mapper поддерживает field-update (`writeMap`/allowlist), в SQL пойдут только нужные поля.
+
+### Batch API для массовых операций
+
+`persistAll/removeAll` позволяют:
+- делать chunked flush (`flushEvery`);
+- переключаться на bulk callback при `bulkThreshold`.
+
+Это уменьшает размер UoW-очереди и накладные расходы на flush.
+
+### `FlushOptions::fastSingleStatement()`
+
+Оптимизация для пути “ровно один pending DML”.
+Сработает только если:
+- включён `fastSingleStatement`,
+- нет уже открытой транзакции,
+- нет orphan-removal операций,
+- mapper поддерживает `FastPathWriteGraphMapper`.
 
 ---
 
-## ⏳ Lazy vs Eager
+## 🔌 Connection lifecycle и pooling
 
-| Стратегия | Плюсы | Минусы |
-|-----------|-------|--------|
-| JOIN (eager) | 1 запрос | Дублирование данных |
-| Nested SELECT | Простота | N+1 |
-| Batch-select | Нет N+1 | 2+ запроса |
-| Lazy + batch | Минимум запросов, загрузка по требованию | Сложность |
+### Встроенный pooling
 
-**Правило:** начинайте с JOIN. Если данные нужны не всегда — `lazy="true"`. Если N+1 — `batch="true"`.
+В `ClientRegistry` нет встроенного connection pool менеджера.
+Клиенты создаются лениво (`register(...)` + первый `get(...)`) и держат свои PDO/HTTP соединения в lifecycle процесса.
+
+### Что использовать в production
+
+- PostgreSQL: внешний пулер (например, PgBouncer).
+- MySQL/MariaDB: внешний pool/proxy слой (например, ProxySQL) при необходимости.
+
+### Read scaling
+
+Для read-heavy нагрузки используйте `registerReadWrite(...)`:
+- `select/selectStream` идут в replica,
+- write остаются в primary,
+- `stickySeconds` помогает избежать stale read сразу после write.
 
 ---
 
-## 📈 Профилирование
+## 📈 Профилирование и контроль регрессий
 
-### QueryMetrics
-
-Встроенная статистика:
+### QueryLogger + metrics
 
 ```php
-$metrics = new QueryMetrics();
-$logger = new QueryLogger(sink: $sink, metrics: $metrics);
+$metrics = new \Archetype\Diagnostics\QueryMetrics();
+$n1 = new \Archetype\Diagnostics\QueryNPlusOneDetector();
 
-// ... работа ...
-
-$snapshot = $metrics->snapshot();
-echo "SELECT: {$snapshot['byKind']['select']['count']} запросов\n";
-echo "Общее время: {$snapshot['byKind']['select']['totalMs']}ms\n";
-echo "Макс: {$snapshot['byKind']['select']['maxMs']}ms\n";
-```
-
-### N+1 Detector
-
-Автоматическое обнаружение проблемы:
-
-```php
-$nPlusOne = new QueryNPlusOneDetector(minCount: 5, minUniqueBinds: 2);
-$logger = new QueryLogger(sink: $sink, nPlusOne: $nPlusOne);
-
-// ... работа ...
-
-$report = $nPlusOne->snapshot();
-foreach ($report['suspects'] as $suspect) {
-    echo "N+1: {$suspect['sql']} ({$suspect['count']} повторов)\n";
-}
-```
-
-### Медленные запросы
-
-```php
-$logger = new QueryLogger(
+$logger = new \Archetype\Diagnostics\QueryLogger(
     sink: $sink,
-    slowThresholdMs: 50.0,  // warn при запросах > 50ms
-    minLevel: 'warn',       // логировать только медленные
+    sampleRate: 0.2,
+    slowThresholdMs: 50.0,
+    minLevel: 'debug',
+    metrics: $metrics,
+    nPlusOne: $n1
 );
 ```
+
+Что полезно мерить:
+- `QueryMetrics::snapshot()['byKind']` (count/totalMs/maxMs),
+- suspects из `QueryNPlusOneDetector::snapshot()`,
+- slow-query поток через `slowQueryHook` и опциональный `explainProvider`.
+
+### Diagnostics как runtime-check
+
+Перед релизом полезно запускать:
+
+```bash
+php bin/archetype diagnostics --in mappers --strict --json
+```
+
+Команда дополнительно показывает runtime-блок (statement cache stats, returning/capabilities, tx executor).
+
+---
+
+## ⚠️ Частые антипаттерны
+
+1. `flush()` на каждой сущности в цикле вместо `flushEvery()/persistAll()`.
+2. Relation `select` без `batch` в списковых сценариях.
+3. `cacheTtl` на высоко-волатильных запросах (частые DML всё равно очищают кэш).
+4. Агрессивный SQL logging без sampling в hot path.
+5. Использование `lazy` в местах, где relation почти всегда читается (получается лишняя латентность).
 
 ---
 
 ## 🔗 См. также
 
-- [Кэширование](caching.md) — statement cache, OPcache
-- [Batch-select](batch-select.md) — решение N+1
-- [Частичные обновления](../cookbook/partial-updates.md) — writeMap, markDirty
-- [SQL-логирование](logging.md) — QueryLogger, QueryMetrics
-- [Главная](../index.md) — навигация
+- [Кэширование](caching.md)
+- [Batch-select и N+1](batch-select.md)
+- [Unit of Work](unit-of-work.md)
+- [SQL-логирование и метрики](logging.md)
+- [Ограничения](limitations.md)

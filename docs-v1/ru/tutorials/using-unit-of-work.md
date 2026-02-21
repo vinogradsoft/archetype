@@ -6,19 +6,21 @@
 
 ## 📋 Содержание
 
-1. [Зачем нужен Unit of Work?](#-зачем-нужен-unit-of-work)
+1. [Зачем нужен Unit of Work](#-зачем-нужен-unit-of-work)
 2. [Настройка](#-настройка)
 3. [Создание сущностей (add)](#-создание-сущностей-add)
 4. [Обновление сущностей (persist)](#-обновление-сущностей-persist)
 5. [Удаление сущностей (remove)](#-удаление-сущностей-remove)
 6. [flush и транзакции](#-flush-и-транзакции)
-7. [Пример с несколькими сущностями](#-пример-с-несколькими-сущностями)
-8. [Каскадные операции (owned)](#-каскадные-операции-owned)
-9. [Типичные ошибки](#-типичные-ошибки)
+7. [Пакетная обработка](#-пакетная-обработка)
+8. [transactional(...)](#-transactional)
+9. [snapshot и markDirty](#-snapshot-и-markdirty)
+10. [Каскадные операции (owned)](#-каскадные-операции-owned)
+11. [Типичные ошибки](#-типичные-ошибки)
 
 ---
 
-## 🎯 Зачем нужен Unit of Work?
+## 🎯 Зачем нужен Unit of Work
 
 Без UoW каждый вызов маппера — отдельная операция. Если вы создаёте пользователя
 и заказ, а на втором INSERT произойдёт ошибка — первый останется в БД:
@@ -125,6 +127,9 @@ $uow->persist($user);
 // Эквивалентно: $uow->update($user);
 ```
 
+> ⚠️ `persist()/update()` требуют ID.  
+> Исключение: если у mapper policy `persistMissingId="insert"`, объект без ID попадёт в insert.
+
 ### Частичное обновление (partial-update)
 
 Если маппер поддерживает partial-update, можно обновить только нужные поля:
@@ -142,14 +147,20 @@ $uow->flush();
 ```php
 $user = $userMapper->getUser(99);
 $uow->remove($user);
-// Эквивалентно: $uow->delete($user);
 ```
 
 ---
 
 ## ⚡ flush и транзакции
 
-`flush()` выполняет все накопленные операции в одной транзакции:
+`flush()` выполняет накопленные операции в порядке:
+
+1. INSERT
+2. UPDATE
+3. orphanRemoval
+4. DELETE
+
+По умолчанию `flush()` использует режим `FlushOptions::perFlush()`.
 
 ```php
 $uow->add($newUser);
@@ -164,12 +175,15 @@ $uow->flush();
 // 5. COMMIT
 ```
 
-### Порядок операций
+### FlushOptions
 
-1. **INSERT** — все новые сущности (отсортированы по зависимостям)
-2. **UPDATE** — все изменённые
-3. **orphanRemoval** — удаление сирот
-4. **DELETE** — все удалённые (обратный порядок зависимостей)
+```php
+use Archetype\Mapper\FlushOptions;
+
+$uow->flush(FlushOptions::joinExisting());      // использовать внешнюю tx, если она открыта
+$uow->flush(FlushOptions::withoutTransaction()); // без begin/commit
+$uow->flush(FlushOptions::fastSingleStatement()); // fast-path для одного DML
+```
 
 ### При ошибке
 
@@ -198,60 +212,96 @@ $uow->flush(); // Второй цикл
 
 ---
 
-## 🎯 Пример с несколькими сущностями
+## 📦 Пакетная обработка
+
+Для потоковой записи удобно комбинировать `flushEvery(...)` и `flushPending(...)`:
 
 ```php
-<?php
-use Archetype\Database\ClientRegistry;
-use Archetype\Mapper\MapperRegistry;
-use Archetype\Mapper\UnitOfWork;
-use App\User\User;
-use App\User\UserRegistry;
-use App\Order\Order;
-use App\Order\OrderRegistry;
+use Archetype\Mapper\FlushOptions;
 
-// Настройка
-$clients = new ClientRegistry();
-$clients->registerPdoPg('default', [
-    'host' => '127.0.0.1', 'dbname' => 'myapp',
-    'username' => 'postgres', 'password' => 'secret',
-]);
-
-$mapperRegistry = new MapperRegistry([
-    User::class  => fn() => UserRegistry::create($clients),
-    Order::class => fn() => OrderRegistry::create($clients),
-]);
-
-$tx = $clients->get('default')->getTransactionManager();
-$uow = new UnitOfWork($mapperRegistry, $tx);
-
-// Создаём пользователя
-$user = new User();
-$user->email = 'alice@example.com';
-$user->name = 'Alice';
-$uow->add($user);
-
-// Создаём заказ (после flush у $user будет id)
-$order = new Order();
-$order->title = 'Первый заказ';
-$order->userId = 0; // Будет обновлено после insert user
-$uow->add($order);
-
-// Всё в одной транзакции
-$uow->flush();
-
-echo "User ID: {$user->id}\n";
-echo "Order ID: {$order->id}\n";
+foreach ($users as $user) {
+    $uow->persist($user);
+    $uow->flushEvery(100, FlushOptions::joinExisting());
+}
+$uow->flushPending(FlushOptions::joinExisting());
 ```
 
-> 💡 Archetype автоматически сортирует INSERT по межагрегатному порядку:
-> если Order ссылается на User, то User вставляется первым.
+Есть и batch-API:
+
+```php
+$uow->persistAll(
+    entities: $users,
+    bulkOperation: null, // или callback для bulk-пути
+    bulkThreshold: 200,
+    flushEvery: 100
+);
+```
+
+```php
+$uow->removeAll(
+    entities: $usersToDelete,
+    bulkOperation: null,
+    bulkThreshold: 200,
+    flushEvery: 100
+);
+```
+
+---
+
+## 🔒 transactional(...)
+
+```php
+$result = $uow->transactional(function (UnitOfWork $inner) use ($user): string {
+    $inner->persist($user);
+    return 'ok';
+});
+```
+
+Поведение:
+
+- UoW открывает транзакцию.
+- Выполняет callback.
+- Делает `flush(FlushOptions::joinExisting())`.
+- Коммитит транзакцию.
+- При исключении делает rollback и пробрасывает ошибку.
+
+---
+
+## 📸 snapshot и markDirty
+
+Если нужно обновлять только реально изменившиеся поля:
+
+```php
+$uow->snapshot($user);
+
+$user->name = 'Alice Updated';
+$uow->markDirty($user); // посчитает diff от snapshot
+
+$uow->flush();
+```
+
+Явный partial-update:
+
+```php
+$uow->markDirty($user, ['name', 'email']);
+$uow->flush();
+```
 
 ---
 
 ## 🏠 Каскадные операции (owned)
 
 Если в XML описана связь `ownership="owned"`, каскадные операции выполняются автоматически:
+
+```php
+$uow->add($userWithPosts);
+$uow->flush();
+// insert owner + insert children
+
+$uow->remove($userWithPosts);
+$uow->flush();
+// delete children + delete owner
+```
 
 ```xml
 <resultMap id="UserMap" type="App\User\User"
@@ -266,27 +316,15 @@ echo "Order ID: {$order->id}\n";
 </resultMap>
 ```
 
+Удаление сирот:
+
 ```php
-// Создание пользователя с постами — каскадная вставка
-$user = new User();
-$user->name = 'Alice';
-$user->posts = [$post1, $post2];
-
-$uow->add($user);
+$uow->removeOrphans($user, 'posts', [$oldPost1, $oldPost2]);
 $uow->flush();
-// INSERT users, INSERT posts (x2) — всё в одной транзакции
-
-// Удаление — каскадно удалит и посты
-$uow->remove($user);
-$uow->flush();
-// DELETE posts, DELETE users — в правильном порядке
 ```
 
-### Удаление сирот
-
 ```php
-// Удалить конкретные посты из коллекции пользователя
-$uow->removeOrphans($user, 'posts', [$oldPost1, $oldPost2]);
+$uow->removeOrphansByOwner($user, 'posts');
 $uow->flush();
 ```
 
@@ -305,15 +343,14 @@ $uow->add($user);
 
 ```php
 $user = new User();
-$uow->persist($user); // Ошибка! persist требует ID
-// Используйте $uow->add($user) для новых сущностей
+$uow->persist($user); // Ошибка, если persistMissingIdPolicy = error
+// Для новых сущностей используйте add()/insert()
 ```
 
-### 3. Использование маппера после flush без нового UoW
+### 3. Некорректный размер batch
 
 ```php
-$uow->flush(); // Очереди очищены
-$uow->flush(); // Ничего не произойдёт — очереди пустые
+$uow->flushEvery(0); // InvalidArgumentException: batchSize must be >= 1
 ```
 
 ---

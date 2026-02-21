@@ -49,6 +49,18 @@
 | `assign` | | `setter\|reflection` | Стратегия присваивания связей/ключей |
 | `constructor` | | `auto\|explicit\|none` | Стратегия создания объекта |
 | `textSubstitution` | | `raw\|identifier\|none` | Режим `${}` подстановки |
+| `softDeleteColumn` | | `column` или `table.column` | Колонка soft-delete policy |
+| `globalFilter` | | SQL выражение | Фильтр, автоматически добавляемый к `<select>` |
+| `tenantColumn` | | `column` или `table.column` | Колонка tenant scope policy |
+| `tenantParam` | | `^[A-Za-z_]\w*$` | Имя scalar-параметра метода для tenant scope |
+| `secretConverter` | | FQCN | Mapper-level converter для `secret="true"` |
+| `auditCreatedAtColumn` | | `column` или `table.column` | Автозаполнение `CURRENT_TIMESTAMP` при `<insert>` |
+| `auditUpdatedAtColumn` | | `column` или `table.column` | Автозаполнение `CURRENT_TIMESTAMP` при `<insert>/<update>` |
+| `auditCreatedByColumn` | | `column` или `table.column` | Автозаполнение из `auditActorParam` при `<insert>` |
+| `auditUpdatedByColumn` | | `column` или `table.column` | Автозаполнение из `auditActorParam` при `<insert>/<update>` |
+| `auditActorParam` | | `^[A-Za-z_]\w*$` | Имя scalar-параметра метода для `*_by` колонок |
+
+> ⚠️ `tenantColumn` и `tenantParam` должны быть заданы вместе.
 
 ---
 
@@ -89,6 +101,7 @@
 | `column` | ✅ | Имя колонки в SQL-результате |
 | `cast` | | Каст типа |
 | `converter` | | Класс конвертера (метод `from()`) |
+| `secret` | | `true\|false`; при `true` использует field-level `converter` или mapper-level `secretConverter` |
 | `readAccess` | | `getter\|reflection` |
 | `writeAccess` | | `setter\|reflection` |
 | `assign` | | Алиас для `writeAccess` |
@@ -295,11 +308,28 @@ Value object / композит:
 | `client` | Имя клиента (по умолчанию `default`) |
 | `lock` | `update\|share` — `FOR UPDATE` / `FOR SHARE` |
 | `lockWait` | `nowait\|skip_locked` (требует `lock`) |
+| `stream` | `true\|false`; потоковая выборка |
+| `readOnly` | `true\|false`; отключает identity map/snapshot |
+| `noIdentity` | `true\|false`; принудительно отключает identity map/snapshot |
+| `cacheTtl` | Положительное целое; включает TTL result cache |
 | `criteria` | ID `<criteria>` |
 | `projection` | ID `<projection>` |
 | `pagination` | ID `<pagination>` |
+| `softDelete` | `true\|false`; вкл/выкл soft-delete policy для select |
+| `withDeletedParam` | Имя bool-параметра; `true` отключает soft-delete фильтр |
+| `policyScopeParam` | Имя параметра с `PolicyScopeProvider` |
+| `globalFilter` | Дополнительный фильтр на уровне select |
+| `applyGlobalFilter` | `true\|false`; применять ли mapper-level `globalFilter` |
+| `applyTenantScope` | `true\|false`; применять ли mapper-level tenant scope |
 | `profile` | SQL-профиль (compile-time) |
 | `textSubstitution` | Режим `${}` |
+
+Ограничения:
+- `stream="true"` нельзя сочетать с `resultType="array"`.
+- `cacheTtl` нельзя сочетать с `stream="true"` или `lock`.
+- `stream/readOnly/noIdentity` не поддерживаются для `resultMap` с relations.
+- `withDeletedParam` требует soft-delete policy на select и bool-параметр метода.
+- Для top-level `UNION/INTERSECT/EXCEPT` policy-фильтры (`tenantScope/softDelete/policyScope/globalFilter`) не добавляются автоматически.
 
 ---
 
@@ -323,6 +353,19 @@ Value object / композит:
 | `assignToParam` | Записать результат RETURNING в параметр |
 | `writeMap` | ID writeMap |
 | `writeParam` | Имя параметра для writeMap |
+| `bulkParam` | Параметр `array|iterable` для bulk insert |
+| `bulkChunk` | Положительное число; требует `bulkParam` |
+| `upsert` | Диалект upsert: `pg|postgres|postgresql|mysql|mariadb` |
+| `upsertConflict` | Список conflict-колонок через запятую (только с `upsert`) |
+| `upsertUpdate` | Список update-колонок через запятую (только с `upsert`) |
+
+Ограничения:
+- `bulkParam` нельзя комбинировать с `returning`, `selectKey`, `keyProperty`, `keyFromParam`, `assignToParam`.
+- `bulkParam` и `upsert` поддерживаются только для статического SQL (без dynamic SQL и `${...}`).
+- `upsertConflict/upsertUpdate` без `upsert` — ошибка.
+- `upsert` нельзя использовать, если SQL уже содержит `ON CONFLICT`/`ON DUPLICATE KEY`.
+- `upsert="pg"` + пустой `upsertUpdate` => `DO NOTHING`.
+- `upsert="mysql"` + пустой `upsertUpdate` => no-op update по первой conflict-колонке.
 
 ---
 
@@ -362,6 +405,8 @@ Value object / композит:
 | `client` | Имя клиента |
 | `writeMap` | ID writeMap |
 | `writeParam` | Имя параметра для writeMap |
+| `bulkParam` | Параметр `array|iterable` для bulk update |
+| `bulkChunk` | Положительное число; требует `bulkParam` |
 | `optimisticLock` | `true` — проверять rowCount, бросать исключение при 0 |
 | `versionProperty` | Свойство версии (инкрементируется после update) |
 
@@ -381,6 +426,14 @@ Value object / композит:
 | `client` | Имя клиента |
 | `writeMap` | ID writeMap |
 | `writeParam` | Имя параметра для writeMap |
+| `bulkParam` | Параметр `array|iterable` для bulk delete |
+| `bulkChunk` | Положительное число; требует `bulkParam` |
+
+Ограничения для `<update>/<delete>`:
+- `writeParam` без `writeMap` — ошибка.
+- `bulkChunk` без `bulkParam` — ошибка.
+- `bulkParam` не поддерживается с dynamic SQL и `${...}`.
+- Для `update`: `versionProperty` требует `optimisticLock="true"`.
 
 ---
 
@@ -407,6 +460,20 @@ Value object / композит:
 - Циклические include или owned-связи
 - Несовпадение параметров с плейсхолдерами
 - `converter` + `cast` одновременно
+- `secret="true"` без field-level `converter` и без mapper-level `secretConverter`
+- `tenantColumn` и `tenantParam` заданы не вместе
+- `auditCreatedByColumn/auditUpdatedByColumn` без `auditActorParam` (и наоборот)
+- `globalFilter` пустой, содержит `;`, `${...}` или `:param` вместо `#{param}`
+- `resultMap` + `resultType` в одном select
+- `stream="true"` с `resultType="array"`
+- `cacheTtl` с `stream` или `lock`
+- `stream/readOnly/noIdentity` для `resultMap` с relations
+- `withDeletedParam` без soft-delete policy или с не-bool параметром
+- `policyScopeParam` ссылается на параметр без `PolicyScopeProvider`
+- `bulkChunk` без `bulkParam`
+- `bulkParam` с dynamic SQL или `${...}`
+- `upsertConflict/upsertUpdate` без `upsert`
+- `upsert` с dynamic SQL или с уже присутствующим conflict clause
 - Неподдерживаемые теги или атрибуты
 
 ---

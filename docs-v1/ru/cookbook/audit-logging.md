@@ -1,166 +1,182 @@
 # 📝 Аудит изменений
 
-Рецепты для created_at/updated_at, логирование изменений через QueryLogger.
+Практический рецепт по встроенной audit-policy: автозаполнение `created_at/updated_at` и `*_by` в `<insert>/<update>`.
 
 ---
 
 ## 📋 Содержание
 
-1. [created_at / updated_at](#-created_at--updated_at)
-2. [Логирование SQL](#-логирование-sql)
-3. [Таблица аудита](#-таблица-аудита)
+1. [Что делает встроенная audit-policy](#-что-делает-встроенная-audit-policy)
+2. [Базовая настройка mapper](#-базовая-настройка-mapper)
+3. [Контракт интерфейса для `auditActorParam`](#-контракт-интерфейса-для-auditactorparam)
+4. [Как меняется SQL (static и dynamic)](#-как-меняется-sql-static-и-dynamic)
+5. [Практический пример](#-практический-пример)
+6. [Лог SQL как дополнительный аудит](#-лог-sql-как-дополнительный-аудит)
+7. [Типовые ошибки](#-типовые-ошибки)
 
 ---
 
-## 📅 created_at / updated_at
+## 🎯 Что делает встроенная audit-policy
 
-### Через writeMap
+Mapper-level атрибуты автоматически расширяют SQL для DML:
 
-```xml
-<writeMap id="UserWrite" type="App\User">
-  <field property="id" column="id" write="never"/>
-  <field property="name" column="name"/>
-  <field property="email" column="email"/>
-  <field property="createdAt" column="created_at" write="insert"/>
-  <field property="updatedAt" column="updated_at" write="update"/>
-</writeMap>
-```
+- `auditCreatedAtColumn` -> в `<insert>` добавляется `CURRENT_TIMESTAMP`.
+- `auditUpdatedAtColumn` -> `CURRENT_TIMESTAMP` в `<insert>` и `<update>`.
+- `auditCreatedByColumn` -> в `<insert>` добавляется `:auditActorParam`.
+- `auditUpdatedByColumn` -> `:auditActorParam` в `<insert>` и `<update>`.
 
-- `created_at` записывается **только при INSERT**
-- `updated_at` записывается **только при UPDATE**
-
-### Через SQL (NOW())
-
-Проще — установить значение в SQL:
-
-```xml
-<insert id="insertUser" keyProperty="user.id">
-  INSERT INTO users (name, email, created_at, updated_at)
-  VALUES (#{user.name}, #{user.email}, NOW(), NOW())
-  RETURNING id
-</insert>
-
-<update id="updateUser">
-  UPDATE users
-  SET name = #{user.name},
-      email = #{user.email},
-      updated_at = NOW()
-  WHERE id = #{user.id}
-</update>
-```
-
-### Через DEFAULT в БД
-
-```sql
-CREATE TABLE users (
-    id         SERIAL PRIMARY KEY,
-    name       VARCHAR(100) NOT NULL,
-    email      VARCHAR(200) NOT NULL,
-    created_at TIMESTAMP NOT NULL DEFAULT NOW(),
-    updated_at TIMESTAMP NOT NULL DEFAULT NOW()
-);
-
--- Триггер для updated_at (PostgreSQL)
-CREATE OR REPLACE FUNCTION update_timestamp()
-RETURNS TRIGGER AS $$
-BEGIN
-    NEW.updated_at = NOW();
-    RETURN NEW;
-END;
-$$ LANGUAGE plpgsql;
-
-CREATE TRIGGER users_updated_at
-  BEFORE UPDATE ON users
-  FOR EACH ROW EXECUTE FUNCTION update_timestamp();
-```
+Политика применяется только к `insert/update`. Для `delete/select` audit-колонки не дописываются.
 
 ---
 
-## 📊 Логирование SQL
+## 🧩 Базовая настройка mapper
 
-### QueryLogger для аудита
+```xml
+<mapper namespace="App\User"
+        interface="App\User\Repository"
+        auditCreatedAtColumn="created_at"
+        auditUpdatedAtColumn="updated_at"
+        auditCreatedByColumn="created_by"
+        auditUpdatedByColumn="updated_by"
+        auditActorParam="actorId">
+
+  <insert id="insertUser">
+    INSERT INTO users (id, email)
+    VALUES (#{id}, #{email})
+  </insert>
+
+  <update id="updateUser">
+    UPDATE users
+    SET email = #{email}
+    WHERE id = #{id}
+  </update>
+</mapper>
+```
+
+Важные правила parser:
+
+- если задан `auditCreatedByColumn` или `auditUpdatedByColumn`, `auditActorParam` обязателен;
+- если задан `auditActorParam`, должен быть минимум один из `audit*ByColumn`;
+- `auditActorParam` должен быть валидным identifier.
+
+---
+
+## 📐 Контракт интерфейса для `auditActorParam`
+
+Если используется `auditActorParam`, соответствующий параметр должен быть в методах `insert/update`, где применяется policy, и быть scalar-типом.
 
 ```php
-$logger = new QueryLogger(
-    sink: function (string $level, string $kind, string $sql, ?array $bind, string $conn, ?float $ms): void {
-        if ($kind !== 'select') {
-            // Логируем только DML (insert, update, delete)
-            $log = sprintf(
-                "[%s] %s %s bind=%s duration=%.3fms",
-                date('Y-m-d H:i:s'),
-                $kind,
-                $sql,
-                json_encode($bind),
-                $ms ?? 0
-            );
-            file_put_contents('var/log/audit.log', $log . "\n", FILE_APPEND);
-        }
-    },
-    sampleRate: 1.0,   // логировать все запросы
-    minLevel: 'debug',
-);
+interface Repository
+{
+    public function insertUser(int $id, string $email, int $actorId): int;
+
+    public function updateUser(int $id, string $email, int $actorId): int;
+}
 ```
 
-### Мониторинг через QueryMetrics
+Что валидируется:
 
-```php
-$metrics = new QueryMetrics();
-
-// ... выполняем операции ...
-
-$snapshot = $metrics->snapshot();
-echo "INSERT: {$snapshot['byKind']['insert']['count']}\n";
-echo "UPDATE: {$snapshot['byKind']['update']['count']}\n";
-echo "DELETE: {$snapshot['byKind']['delete']['count']}\n";
-```
+- параметр существует (иначе parse error `Unknown parameter ... for auditActorParam`);
+- параметр scalar (иначе parse error `auditActorParam ... must be scalar`).
 
 ---
 
-## 📋 Таблица аудита
+## ⚙️ Как меняется SQL (static и dynamic)
 
-Для полноценного аудита — отдельная таблица изменений:
+Для статического SQL policy встраивается в сгенерированный DataAccess SQL:
 
-### Таблица
+- `INSERT INTO ... (...) VALUES (...)` -> дополняются колонка и значение;
+- `UPDATE ... SET ... WHERE ...` -> в `SET` добавляются audit-assignments.
 
-```sql
-CREATE TABLE audit_log (
-    id         SERIAL PRIMARY KEY,
-    entity     VARCHAR(100) NOT NULL,
-    entity_id  VARCHAR(50) NOT NULL,
-    action     VARCHAR(10) NOT NULL,  -- insert, update, delete
-    changes    JSONB,
-    user_id    INT,
-    created_at TIMESTAMP NOT NULL DEFAULT NOW()
-);
-```
+Для dynamic SQL (`<if>/<set>/...`) дописывание происходит в runtime через `SqlHelper::appendInsertColumnValue/appendSetAssignment`.
 
-### Запись аудита через маппер
+То же поведение используется и в bulk DML (`bulkParam`) для `insert/update`.
+
+---
+
+## ✅ Практический пример
+
+### XML
 
 ```xml
-<insert id="insertAudit">
-  INSERT INTO audit_log (entity, entity_id, action, changes, user_id)
-  VALUES (#{entity}, #{entityId}, #{action}, #{changes}::jsonb, #{userId})
-</insert>
+<mapper namespace="App\User"
+        interface="App\User\Repository"
+        auditCreatedAtColumn="created_at"
+        auditUpdatedAtColumn="updated_at"
+        auditCreatedByColumn="created_by"
+        auditUpdatedByColumn="updated_by"
+        auditActorParam="actorId">
+
+  <insert id="insertUser">
+    INSERT INTO users (id, email)
+    VALUES (#{id}, #{email})
+  </insert>
+
+  <update id="updateUserDynamic">
+    UPDATE users
+    <set>
+      <if test="email != null">email = #{email}</if>
+    </set>
+    WHERE id = #{id}
+  </update>
+</mapper>
+```
+
+### Интерфейс
+
+```php
+interface Repository
+{
+    public function insertUser(int $id, string $email, int $actorId): int;
+
+    public function updateUserDynamic(int $id, ?string $email, int $actorId): int;
+}
 ```
 
 ### Использование
 
 ```php
-// После обновления пользователя
-$mapper->updateUser($user);
-$mapper->insertAudit(
-    entity: 'User',
-    entityId: (string) $user->id,
-    action: 'update',
-    changes: json_encode(['name' => $user->name]),
-    userId: $currentUserId,
+$repo->insertUser(id: 10, email: 'a@example.com', actorId: 501);
+$repo->updateUserDynamic(id: 10, email: 'new@example.com', actorId: 501);
+```
+
+Результат: `created_at/updated_at/created_by/updated_by` заполняются автоматически, без ручного дублирования в каждом statement.
+
+---
+
+## 📊 Лог SQL как дополнительный аудит
+
+Для аудита на уровне запросов подключайте `QueryLogger` (особенно для `insert/update/delete`):
+
+```php
+use Archetype\Diagnostics\QueryLogger;
+
+$logger = QueryLogger::forProduction(
+    static function (string $level, string $kind, string $sql, ?array $bind, string $conn, ?float $ms): void {
+        if ($kind === 'insert' || $kind === 'update' || $kind === 'delete') {
+            // Пишите в sink (файл/ELK/OTel и т.д.)
+        }
+    }
 );
 ```
+
+Это не заменяет бизнес-аудит по сущностям, но даёт операционный след SQL-вызовов.
+
+---
+
+## ⚠️ Типовые ошибки
+
+1. `audit*ByColumn` задан, но нет `auditActorParam`.
+2. `auditActorParam` есть в mapper, но отсутствует в сигнатуре метода.
+3. `auditActorParam` передан как не-scalar тип (`array/object`).
+4. Ручное добавление тех же audit-колонок в SQL вместе с policy (получится дублирование).
+5. Нестандартный SQL-паттерн без `INSERT ... VALUES` или `UPDATE ... SET` — авто-дописка audit-частей может не сработать.
 
 ---
 
 ## 🔗 См. также
 
-- [SQL-логирование](../reference/logging.md) — QueryLogger, QueryMetrics
-- [Частичные обновления](partial-updates.md) — writeMap с write-режимами
-- [Главная](../index.md) — навигация
+- [XML-маппинг (основы)](../reference/xml-mapping.md)
+- [XML-маппинг (полная спецификация)](../reference/xml-mapping-reference.md)
+- [SQL-логирование и метрики](../reference/logging.md)
+- [Главная](../index.md)

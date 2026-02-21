@@ -1,122 +1,83 @@
-# 🚀 Archetype — Data Mapper для PHP 8.4+
+# 🚀 Archetype Documentation (RU)
 
-**Archetype** — это высокопроизводительный Data Mapper с декларативным XML-маппингом и генерацией кода.
-Вы описываете SQL и маппинг в XML, а Archetype генерирует оптимизированные PHP-классы без рефлексии в рантайме.
+Archetype - Data Mapper для PHP 8.4+ с декларативным XML-маппингом и генерацией кода.
 
 ---
 
 ## 📋 Содержание
 
-1. [Почему Archetype?](#-почему-archetype)
-2. [Быстрый старт](#-быстрый-старт)
-3. [Разделы документации](#-разделы-документации)
+1. [Что это и для кого](#-что-это-и-для-кого)
+2. [С чего начать](#-с-чего-начать)
+3. [Навигация по документации](#-навигация-по-документации)
 4. [Быстрые ссылки](#-быстрые-ссылки)
+5. [Статус документации](#-статус-документации)
 
 ---
 
-## 🎯 Почему Archetype?
+## 🎯 Что это и для кого
 
-| Свойство | Описание |
-|----------|----------|
-| **Декларативный SQL** | Вы пишете SQL руками — полный контроль над запросами |
-| **Генерация кода** | XML компилируется в PHP-классы на этапе сборки, не в рантайме |
-| **Чистые сущности** | Никаких аннотаций, атрибутов или базовых классов в ваших доменных объектах |
-| **Высокая производительность** | Нет рефлексии в рантайме, нет прокси — только нативный PHP-код |
-| **Unit of Work** | Явное управление изменениями с транзакциями и retry-политикой |
-| **PHP 8.4+** | Использует все возможности современного PHP |
+Archetype подойдёт, если вам нужен:
+- ручной контроль SQL,
+- предсказуемый runtime без heavy-reflection,
+- явная модель персистентности (Identity Map + Unit of Work),
+- генерация инфраструктурного кода из XML.
 
 ---
 
-## ⚡ Быстрый старт
+## ⚡ С чего начать
 
-```bash
-# 1. Установка
-composer require vinogradsoft/archetype
-
-# 2. Генерация классов из XML-маппера
-php bin/archetype codegen --in path/to/mapper.xml --out var/generated
-
-# 3. Использование
-```
-
-```php
-use Archetype\Database\ClientRegistry;
-
-// Подключение к БД
-$clients = new ClientRegistry();
-$clients->registerPdoPg('default', [
-    'host'     => '127.0.0.1',
-    'dbname'   => 'myapp',
-    'username' => 'app',
-    'password' => 'secret',
-]);
-
-// Маппер готов к работе
-$userMapper = UserRegistry::create($clients);
-$user = $userMapper->getUser(1);
-```
-
-> 📖 Полное руководство: [Быстрый старт](tutorials/getting-started.md)
+1. [Tutorials: Быстрый старт](tutorials/getting-started.md)
+2. [Tutorials: Первое CRUD-приложение](tutorials/first-crud.md)
+3. [Reference: XML-маппинг (основы)](reference/xml-mapping.md)
+4. [Reference: CLI-команды](reference/cli-reference.md)
 
 ---
 
-## 📚 Разделы документации
+## 📚 Навигация по документации
 
-### 🎓 [Tutorials — Обучение](tutorials/README.md)
+### 🎓 Tutorials
 
-Пошаговые руководства от установки до первого рабочего приложения.
+Пошаговый путь от установки до рабочих сценариев.
 
-| Руководство | Описание |
-|-------------|----------|
-| [Быстрый старт](tutorials/getting-started.md) | Установка и первый маппер за 5 минут |
-| [Первое CRUD-приложение](tutorials/first-crud.md) | Полный цикл: создание, чтение, обновление, удаление |
-| [Работа с отношениями](tutorials/working-with-relations.md) | One-to-One, One-to-Many, Many-to-Many |
-| [Unit of Work](tutorials/using-unit-of-work.md) | Управление изменениями и транзакции |
+- [Оглавление Tutorials](tutorials/README.md)
+- [Быстрый старт](tutorials/getting-started.md)
+- [Первое CRUD-приложение](tutorials/first-crud.md)
+- [Работа с отношениями](tutorials/working-with-relations.md)
+- [Использование Unit of Work](tutorials/using-unit-of-work.md)
 
-### 📖 [Reference — Справочник](reference/README.md)
+### 📖 Reference
 
-Полная техническая документация по всем компонентам.
+Технический справочник по API, runtime и инструментам.
 
-| Раздел | Описание |
-|--------|----------|
-| [Архитектура](reference/architecture.md) | Принципы проектирования и компоненты |
-| [Установка](reference/installation.md) | Требования, настройка подключений |
-| [XML-маппинг](reference/xml-mapping.md) | Основы декларативного маппинга |
-| [Unit of Work](reference/unit-of-work.md) | API персистентности |
-| [Транзакции](reference/transactions.md) | TransactionExecutor, retry, savepoints |
-| [CLI-команды](reference/cli-reference.md) | codegen, diagnostics, schema, seed, ci-e2e |
+- [Оглавление Reference](reference/README.md)
+- [Конфигурация](reference/configuration.md)
+- [Unit of Work](reference/unit-of-work.md)
+- [Кэширование](reference/caching.md)
+- [SQL-логирование и метрики](reference/logging.md)
+- [Безопасность](reference/security.md)
 
-### 🍳 [Cookbook — Рецепты](cookbook/README.md)
+### 🍳 Cookbook
 
-Практические решения типовых задач.
+Практические рецепты для типовых задач.
 
-| Рецепт | Описание |
-|--------|----------|
-| [Кастомные конвертеры](cookbook/custom-converters.md) | UUID, Money, DateTime, JSON |
-| [Частичные обновления](cookbook/partial-updates.md) | Обновление отдельных полей |
-| [Тестирование](cookbook/testing.md) | Unit-тесты и интеграционные тесты |
-| [Миграция с Doctrine](cookbook/migration-from-doctrine.md) | Пошаговый переход |
+- [Оглавление Cookbook](cookbook/README.md)
+- [Soft delete policy](cookbook/soft-deletes.md)
+- [Read replicas](cookbook/read-replicas.md)
+- [Частичные обновления](cookbook/partial-updates.md)
+- [Кастомные конвертеры](cookbook/custom-converters.md)
 
 ---
 
 ## 🔗 Быстрые ссылки
 
-- 📖 [Быстрый старт](tutorials/getting-started.md) — начните здесь
-- 🏗️ [Архитектура](reference/architecture.md) — как устроен Archetype
-- 📝 [XML-маппинг](reference/xml-mapping.md) — основы маппинга
-- 💾 [Unit of Work](reference/unit-of-work.md) — персистентность
-- 📋 [Roadmap документации](ROADMAP.md) — план развития
+- [XML-маппинг (полная спецификация)](reference/xml-mapping-reference.md)
+- [Диагностика и валидация](reference/diagnostics.md)
+- [Schema export/diff/plan/apply/status](reference/schema-tools.md)
+- [Типы, касты и конвертеры](reference/type-conversion.md)
+- [Транзакции](reference/transactions.md)
 
 ---
 
-## 📦 Требования
+## 📌 Статус документации
 
-- **PHP** >= 8.4
-- **ext-pdo** (PostgreSQL или MySQL)
-- **Composer** для установки
-
----
-
-## 📄 Лицензия
-
-MIT License. Подробнее в файле `LICENSE`.
+Документация поддерживается по принципу «код как источник истины»: сначала сверка с `src/*`, затем обновление соответствующей страницы.

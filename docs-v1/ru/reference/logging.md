@@ -1,61 +1,52 @@
 # 📊 SQL-логирование и метрики
 
-Логирование запросов, сбор метрик, настройка sampling и детектор N+1.
+Логирование запросов, метрики, tracing-хуки и policy-проверка безопасного production-конфига.
 
 ---
 
 ## 📋 Содержание
 
-1. [Базовый логгер](#-базовый-логгер)
+1. [Базовый logger в PDO-клиенте](#-базовый-logger-в-pdo-клиенте)
 2. [QueryLogger](#-querylogger)
-3. [QueryMetrics](#-querymetrics)
-4. [N+1 Detector](#-n1-detector)
-5. [Настройка для production](#-настройка-для-production)
+3. [Tracing и slow-query hooks](#-tracing-и-slow-query-hooks)
+4. [Bind redaction](#-bind-redaction)
+5. [QueryMetrics](#-querymetrics)
+6. [N+1 detector](#-n1-detector)
+7. [Production policy](#-production-policy)
 
 ---
 
-## 🔧 Базовый логгер
+## 🔧 Базовый logger в PDO-клиенте
 
-PDO-клиенты принимают опциональный callable-логгер через параметр `logger`:
+`registerPdoPg/registerPdoMy` принимают `logger` callable.
 
 ```php
 $clients->registerPdoPg('default', [
-    'host'     => '127.0.0.1',
-    'dbname'   => 'myapp',
+    'host' => '127.0.0.1',
+    'dbname' => 'myapp',
     'username' => 'postgres',
     'password' => 'secret',
-    'logger'   => function (
-        string $kind,           // 'select', 'insert', 'update', 'delete'
-        string $query,          // SQL-запрос
-        ?array $bindValues,     // Привязанные значения
-        string $connectionName, // Имя подключения
-        ?float $durationMs      // Время выполнения (мс)
+    'logger' => function (
+        string $kind,
+        string $sql,
+        ?array $bind,
+        string $connection,
+        ?float $durationMs
     ): void {
-        $time = $durationMs !== null ? sprintf('%.3fms', $durationMs) : 'n/a';
-        error_log("[{$connectionName}] {$kind} {$time} {$query}");
+        // ...
     },
 ]);
 ```
 
-### Сигнатура
-
-Предпочтительная (5 аргументов, с длительностью):
-
-```php
-function (string $kind, string $query, ?array $bind, string $conn, ?float $durationMs): void
-```
-
-Упрощённая (4 аргумента, обратная совместимость):
-
-```php
-function (string $kind, string $query, ?array $bind, string $conn): void
-```
+Поддерживаемые сигнатуры sink-а в `PdoClient`:
+- 5 аргументов: `kind, sql, bind, connection, durationMs`;
+- 4 аргумента (legacy): `kind, sql, bind, connection`.
 
 ---
 
 ## 📈 QueryLogger
 
-Обёртка с уровнями, sampling и интеграцией с метриками:
+`QueryLogger` — обёртка поверх sink с уровнями, sampling, метриками и хуками.
 
 ```php
 use Archetype\Diagnostics\QueryLogger;
@@ -65,185 +56,185 @@ $metrics = new QueryMetrics();
 
 $logger = new QueryLogger(
     sink: function (
-        string $level,      // 'debug' или 'warn'
+        string $level,
         string $kind,
         string $sql,
         ?array $bind,
         string $conn,
         ?float $ms
     ): void {
-        $time = $ms !== null ? sprintf('%.3fms', $ms) : 'n/a';
-        error_log("[{$conn}] {$level} {$kind} {$time} {$sql}");
+        // ...
     },
-    sampleRate: 0.1,         // 10% запросов
-    slowThresholdMs: 50.0,   // warn при медленных
+    sampleRate: 0.1,
+    slowThresholdMs: 50.0,
     minLevel: 'debug',
     metrics: $metrics,
 );
-
-$clients->registerPdoPg('default', [
-    // ...
-    'logger' => $logger,
-]);
 ```
 
-### Параметры QueryLogger
+### Конструктор (ключевые параметры)
 
 | Параметр | Тип | Описание |
 |----------|-----|----------|
-| `sink` | callable | Функция-приёмник (6 аргументов: level, kind, sql, bind, conn, ms) |
-| `sampleRate` | float | Доля запросов для логирования: `0.0`–`1.0` (по умолчанию `1.0`) |
-| `slowThresholdMs` | float | Порог для `warn` уровня (мс) |
-| `minLevel` | string | Минимальный уровень: `debug` или `warn` |
-| `metrics` | QueryMetrics | Объект метрик (опционально) |
-| `nPlusOne` | QueryNPlusOneDetector | Детектор N+1 (опционально) |
+| `sink` | `callable` | Целевой логгер |
+| `sampleRate` | `float` | Диапазон `0.0..1.0` |
+| `slowThresholdMs` | `?float` | Порог slow-query |
+| `minLevel` | `int|string` | `debug/info/warn/error` |
+| `metrics` | `?QueryMetrics` | Сбор метрик |
+| `nPlusOne` | `?QueryNPlusOneDetector` | N+1 детектор |
+| `traceContextProvider` | `?callable` | Возвращает trace context (`array|null`) |
+| `traceHook` | `?callable` | Хук по лог-событию |
+| `slowQueryHook` | `?callable` | Хук только для slow-query |
+| `explainProvider` | `?callable` | Источник EXPLAIN payload для slow-query |
+| `bindRedactor` | `?callable` | Маскирование bind before logging |
 
 ### Уровни
 
-| Уровень | Когда |
-|---------|-------|
-| `debug` | Обычные запросы |
-| `warn` | Запросы медленнее `slowThresholdMs` |
+Сейчас QueryLogger вычисляет уровень так:
+- `warn` — если `durationMs >= slowThresholdMs`;
+- `debug` — иначе.
 
-### Sampling
+`minLevel` фильтрует события после вычисления уровня.
 
-`sampleRate` в диапазоне `0.0..1.0`:
-- `1.0` — логируются все запросы
-- `0.1` — примерно 10% запросов
-- `0.0` — ничего не логируется
+---
 
-> 💡 Метрики собираются **всегда**, независимо от sampleRate.
+## 🧭 Tracing и slow-query hooks
+
+### Trace context + traceHook
+
+```php
+$logger = new QueryLogger(
+    sink: $sink,
+    traceContextProvider: static fn (): array => [
+        'trace_id' => '...',
+        'span_id' => '...',
+        'request_id' => '...',
+    ],
+    traceHook: static function (array $event): void {
+        // event: level, kind, sql, bind, connection, duration_ms, trace?
+    }
+);
+```
+
+Особенности:
+- `traceHook` вызывается только если событие прошло `minLevel` и `sampleRate`.
+- Если sink умеет принимать 7 аргументов (или variadic), в него передаётся `trace` седьмым аргументом.
+
+### Slow-query hook + explainProvider
+
+```php
+$logger = new QueryLogger(
+    sink: $sink,
+    slowThresholdMs: 50.0,
+    explainProvider: static function (string $kind, string $sql, ?array $bind, string $conn): array {
+        return ['plan' => '...'];
+    },
+    slowQueryHook: static function (array $event): void {
+        // event['slow'] = true
+        // event['slow_threshold_ms'] = ...
+        // event['explain'] | event['explain_error']
+    }
+);
+```
+
+Особенности:
+- `slowQueryHook` вызывается до sampling-фильтра (даже при `sampleRate=0`).
+- Исключение в `explainProvider` не ломает поток: в событие пишется `explain_error`.
+
+---
+
+## 🔒 Bind redaction
+
+`bindRedactor` применяется к bind и для sink, и для hook payload.
+
+Встроенный redactor:
+
+```php
+use Archetype\Diagnostics\QueryLogger;
+
+$logger = new QueryLogger(
+    sink: $sink,
+    bindRedactor: [QueryLogger::class, 'redactBindValues']
+);
+```
+
+`QueryLogger::forProduction(...)` включает встроенный redaction по умолчанию:
+
+```php
+$logger = QueryLogger::forProduction($sink);
+```
+
+> ⚠️ `explainProvider` получает исходные bind-значения. Если explain payload логируется, маскируйте его отдельно.
 
 ---
 
 ## 📉 QueryMetrics
 
-Сбор статистики по запросам:
-
 ```php
 $metrics = new QueryMetrics();
-
-// ... выполняем запросы ...
-
 $snapshot = $metrics->snapshot();
-```
-
-### Формат snapshot
-
-```php
-[
-    'byKind' => [
-        'select' => ['count' => 42, 'totalMs' => 156.7, 'maxMs' => 30.1],
-        'insert' => ['count' => 5,  'totalMs' => 12.3,  'maxMs' => 5.2],
-        'update' => ['count' => 3,  'totalMs' => 8.1,   'maxMs' => 4.0],
-        'delete' => ['count' => 1,  'totalMs' => 2.5,   'maxMs' => 2.5],
-    ],
-    'byLevel' => [
-        'debug' => 49,
-        'warn'  => 2,
-    ],
-]
-```
-
-### Сброс метрик
-
-```php
 $metrics->reset();
 ```
 
-> 💡 Удобно сбрасывать между запросами в HTTP-приложении.
+Формат snapshot:
+
+```php
+[
+  'byKind' => [
+    'select' => ['count' => 42, 'totalMs' => 156.7, 'maxMs' => 30.1],
+  ],
+  'byLevel' => [
+    'debug' => 40,
+    'warn' => 2,
+  ],
+]
+```
+
+Метрики собираются независимо от sampling логгера.
 
 ---
 
-## 🔎 N+1 Detector
-
-Детектор повторяющихся запросов с разными параметрами:
+## 🔎 N+1 detector
 
 ```php
 use Archetype\Diagnostics\QueryNPlusOneDetector;
 
-$nPlusOne = new QueryNPlusOneDetector(
-    minCount: 5,        // Минимум повторов для подозрения
-    minUniqueBinds: 2,  // Минимум разных наборов параметров
-    onlySelect: true,   // Только SELECT запросы
+$n1 = new QueryNPlusOneDetector(
+    minCount: 5,
+    minUniqueBinds: 2,
+    onlySelect: true,
+    maxUniqueBinds: 500,
 );
 
-$logger = new QueryLogger(
-    sink: $yourSink,
-    metrics: $metrics,
-    nPlusOne: $nPlusOne,
-);
+$logger = new QueryLogger(sink: $sink, nPlusOne: $n1);
+$report = $n1->snapshot();
 ```
 
-### Получение отчёта
-
-```php
-$report = $nPlusOne->snapshot();
-
-foreach ($report['suspects'] as $suspect) {
-    echo "N+1: {$suspect['sql']}\n";
-    echo "  Повторов: {$suspect['count']}\n";
-    echo "  Уникальных параметров: {$suspect['uniqueBinds']}\n";
-}
-```
-
-### Как работает
-
-1. Группирует запросы по нормализованному SQL (значения параметров заменены на `?`)
-2. Считает количество повторов и уникальных наборов параметров
-3. Если `count >= minCount` и `uniqueBinds >= minUniqueBinds` → подозрение на N+1
-
-### Сброс
-
-```php
-$nPlusOne->reset();
-```
+Событие попадает в suspects, если:
+- `count >= minCount`
+- `uniqueBinds >= minUniqueBinds`
 
 ---
 
-## 🏭 Настройка для production
+## ✅ Production policy
 
-### Минимальное логирование
-
-```php
-$logger = new QueryLogger(
-    sink: $psrLoggerAdapter,
-    sampleRate: 0.01,        // 1% запросов
-    slowThresholdMs: 100.0,  // Только медленные
-    minLevel: 'warn',        // Только warn
-    metrics: $metrics,
-);
-```
-
-### Development — всё включено
+`QueryLoggerPolicy` позволяет проверить, что логгер безопасен для production (включена маскировка bind):
 
 ```php
-$logger = new QueryLogger(
-    sink: $consoleSink,
-    sampleRate: 1.0,
-    slowThresholdMs: 10.0,
-    minLevel: 'debug',
-    metrics: $metrics,
-    nPlusOne: $nPlusOne,
-);
+use Archetype\Diagnostics\QueryLoggerPolicy;
+
+QueryLoggerPolicy::assertProductionSafe($logger, 'db-main');
 ```
 
-### Интеграция с PSR-3 Logger
-
-```php
-$sink = function (string $level, string $kind, string $sql, ?array $bind, string $conn, ?float $ms) use ($psrLogger): void {
-    $psrLogger->log(
-        $level === 'warn' ? 'warning' : 'debug',
-        "[SQL] {$kind} {$sql}",
-        ['connection' => $conn, 'duration_ms' => $ms, 'bind' => $bind]
-    );
-};
-```
+Что считается safe:
+- `null` logger;
+- `QueryLogger` (или `[$queryLogger, '__invoke']`) с включённым bind redaction.
 
 ---
 
 ## 🔗 См. также
 
-- [Установка](installation.md) — параметр `logger` в ClientRegistry
-- [Диагностика](diagnostics.md) — валидация XML и SQL
-- [Главная](../index.md) — навигация
+- [Расширенная конфигурация](configuration.md)
+- [Безопасность](security.md)
+- [Диагностика](diagnostics.md)
+- [Главная](../index.md)

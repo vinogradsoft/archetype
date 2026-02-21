@@ -1,39 +1,24 @@
 # 💾 Unit of Work
 
-Unit of Work (UoW) отслеживает изменения сущностей и выполняет их в одной транзакции.
-Все операции явные — нет неявного change-tracking.
+`UnitOfWork` отслеживает очередь изменений и применяет их в контролируемом порядке.
+В Archetype нет неявного change-tracking: вы явно регистрируете операции.
 
 ---
 
 ## 📋 Содержание
 
-1. [Обзор](#-обзор)
-2. [Создание UoW](#-создание-uow)
-3. [add / insert — новые сущности](#-add--insert--новые-сущности)
-4. [persist / update — обновление](#-persist--update--обновление)
-5. [remove / delete — удаление](#-remove--delete--удаление)
-6. [flush — выполнение изменений](#-flush--выполнение-изменений)
-7. [clear — очистка](#-clear--очистка)
-8. [snapshot / markDirty — change-tracking](#-snapshot--markdirty--change-tracking)
-9. [attach / merge — управление identity](#-attach--merge--управление-identity)
-10. [removeOrphans — удаление сирот](#-removeorphans--удаление-сирот)
-11. [Retry-политика](#-retry-политика)
-12. [Порядок операций при flush](#-порядок-операций-при-flush)
-13. [Полный пример](#-полный-пример)
-
----
-
-## 🎯 Обзор
-
-UoW реализует паттерн [Unit of Work](https://martinfowler.com/eaaCatalog/unitOfWork.html)
-с ключевыми отличиями:
-
-| Свойство | Описание |
-|----------|----------|
-| **Явная регистрация** | Нет неявного отслеживания изменений — вы явно вызываете `add()`, `persist()`, `remove()` |
-| **Генерация вместо рефлексии** | Порядок операций определяется на этапе codegen, а не в рантайме |
-| **Контракт WriteGraphMapper** | UoW работает с мапперами через единый интерфейс, без `method_exists` |
-| **Транзакционность** | `flush()` оборачивает все операции в одну транзакцию |
+1. [Создание UoW](#-создание-uow)
+2. [Регистрация операций](#-регистрация-операций)
+3. [Batch API: `persistAll` / `removeAll`](#-batch-api-persistall--removeall)
+4. [`flush`, `flushEvery`, `flushPending`](#-flush-flushevery-flushpending)
+5. [`FlushOptions` и транзакционные режимы](#-flushoptions-и-транзакционные-режимы)
+6. [`transactional(...)`](#-transactional)
+7. [Change-tracking: `snapshot` / `markDirty`](#-change-tracking-snapshot--markdirty)
+8. [Identity-операции: `attach` / `merge`](#-identity-операции-attach--merge)
+9. [Orphan removal](#-orphan-removal)
+10. [Retry-политика](#-retry-политика)
+11. [Порядок операций при flush](#-порядок-операций-при-flush)
+12. [Контракт `WriteGraphMapper`](#-контракт-writegraphmapper)
 
 ---
 
@@ -45,284 +30,237 @@ use Archetype\Mapper\MapperRegistry;
 use Archetype\Mapper\UnitOfWork;
 use App\User\User;
 use App\User\UserRegistry;
-use App\Order\Order;
-use App\Order\OrderRegistry;
 
-// 1. ClientRegistry — подключения к БД
 $clients = new ClientRegistry();
 $clients->registerPdoPg('default', [
-    'host'     => '127.0.0.1',
-    'dbname'   => 'myapp',
+    'host' => '127.0.0.1',
+    'dbname' => 'myapp',
     'username' => 'postgres',
     'password' => 'secret',
 ]);
 
-// 2. MapperRegistry — реестр мапперов (lazy-фабрики)
 $mapperRegistry = new MapperRegistry([
-    User::class  => fn() => UserRegistry::create($clients),
-    Order::class => fn() => OrderRegistry::create($clients),
+    User::class => fn() => UserRegistry::create($clients),
 ]);
 
-// 3. TransactionExecutor — управление транзакциями
-$client = $clients->get('default');
-$tx = $client->getTransactionManager();
-
-// 4. Создаём UoW
+$tx = $clients->get('default')->getTransactionManager();
 $uow = new UnitOfWork($mapperRegistry, $tx);
 ```
 
-### Конструктор UoW
+Сигнатура конструктора:
 
 ```php
 public function __construct(
     MapperRegistry $mapperRegistry,
     TransactionExecutor $transactionExecutor,
-    ?RetryPolicy $retryPolicy = null
+    ?RetryPolicy $retryPolicy = null,
+    ?EventManager $eventManager = null
 )
 ```
 
-| Параметр | Описание |
-|----------|----------|
-| `$mapperRegistry` | Реестр мапперов для всех типов сущностей |
-| `$transactionExecutor` | Управление транзакциями (из `$client->getTransactionManager()`) |
-| `$retryPolicy` | Опциональная политика повторов при deadlock |
+Важно по умолчанию:
+- если `retryPolicy` не передан, используется `RetryPolicy::forDeadlocks(maxRetries: 1, ...)`;
+- это означает один повтор при deadlock/serialization-failure.
 
 ---
 
-## ➕ add / insert — новые сущности
+## ➕ Регистрация операций
 
-Регистрирует сущность для вставки в БД:
-
-```php
-$user = new User();
-$user->email = 'alice@example.com';
-$user->name = 'Alice';
-
-$uow->add($user);       // или
-$uow->insert($user);    // алиас
-```
-
-> 💡 `add()` и `insert()` — синонимы. Используйте то, что читается лучше.
-
-**Для `idStrategy="generated"`:**
-- ID может быть `null` до вставки
-- После `flush()` маппер установит сгенерированный ID в сущность
-
-**Для `idStrategy="assigned"`:**
-- ID должен быть задан до `add()`
-
----
-
-## ✏️ persist / update — обновление
-
-Регистрирует сущность для обновления:
+### Новые сущности
 
 ```php
-$user = $userMapper->getUser(1);
-$user->name = 'Alice Updated';
-
-$uow->persist($user);   // или
-$uow->update($user);    // алиас
+$uow->add($user);
+$uow->insert($user); // алиас add()
 ```
 
-> 💡 `persist()` и `update()` — синонимы.
-
-### Поведение persist
-
-| Ситуация | Результат |
-|----------|-----------|
-| Сущность с ID | Регистрируется для UPDATE |
-| Сущность без ID | Ошибка |
-| Сущность без ID + `persistMissingId="insert"` | Регистрируется для INSERT |
-
-> ⚠️ **Важно:** `persist()` не делает неявный INSERT для detached-сущностей.
-> Используйте `add()` явно.
-
-### persistMissingId
-
-Если в XML указано `persistMissingId="insert"` при `idStrategy="generated"`,
-то `persist()` без ID трактуется как INSERT:
-
-```xml
-<resultMap id="UserMap" type="App\User\User"
-           idStrategy="generated"
-           persistMissingId="insert"
-           insert="insertUser" update="updateUser">
-  ...
-</resultMap>
-```
+### Обновление
 
 ```php
-$user = new User();
-$user->email = 'bob@example.com';
-$uow->persist($user);  // OK — трактуется как add()
-$uow->flush();
-echo $user->id;         // Сгенерированный ID
+$uow->persist($user);
+$uow->update($user); // алиас persist()
 ```
 
----
+`persist()/update()` требуют заполненный ID.
+Исключение: если для resultMap policy `persistMissingId="insert"`, тогда объект без ID трактуется как insert.
 
-## 🗑️ remove / delete — удаление
-
-Регистрирует сущность для удаления:
+### Удаление
 
 ```php
-$user = $userMapper->getUser(1);
-$uow->remove($user);    // или
-$uow->delete($user);    // алиас
+$uow->remove($user);
 ```
 
----
+Для удаления в `UnitOfWork` используйте `remove(...)`.
 
-## ⚡ flush — выполнение изменений
-
-Выполняет все зарегистрированные операции в одной транзакции:
+### Служебные методы
 
 ```php
-$uow->flush();
-```
-
-### Что происходит при flush
-
-1. `beginTransaction()`
-2. **INSERT** — все `add()`-сущности, отсортированные по межагрегатному порядку
-3. **UPDATE** — все `persist()`-сущности
-4. **orphanRemoval** — удаление сирот (если зарегистрированы)
-5. **DELETE** — все `remove()`-сущности, отсортированные в обратном порядке
-6. `commit()`
-7. `clear()` — очистка очередей
-
-При ошибке: `rollback()` → retry (если настроена RetryPolicy) → исключение.
-
----
-
-## 🧹 clear — очистка
-
-Очищает все очереди операций без выполнения:
-
-```php
+$pending = $uow->pendingCount();
 $uow->clear();
 ```
 
-> 💡 `clear()` также вызывается автоматически после успешного `flush()`.
+- `pendingCount()` возвращает размер очереди (`new + dirty + removed + orphans`).
+- `clear()` очищает очереди без записи в БД.
 
 ---
 
-## 📸 snapshot / markDirty — change-tracking
+## 📦 Batch API: `persistAll` / `removeAll`
 
-Archetype по умолчанию не отслеживает изменения. Но вы можете включить opt-in
-change-tracking через `snapshot()` и `markDirty()`:
-
-### snapshot — сохранение снимка
+Сигнатуры:
 
 ```php
-$user = $userMapper->getUser(1);
-$uow->snapshot($user);  // Сохраняем текущее состояние полей
+persistAll(
+    iterable $entities,
+    ?callable $bulkOperation = null,
+    int $bulkThreshold = 50,
+    int $flushEvery = 100,
+    ?FlushOptions $flushOptions = null
+): int
+
+removeAll(
+    iterable $entities,
+    ?callable $bulkOperation = null,
+    int $bulkThreshold = 50,
+    int $flushEvery = 100,
+    ?FlushOptions $flushOptions = null
+): int
 ```
 
-### markDirty — регистрация изменений
+Поведение:
+- без `bulkOperation`: UoW регистрирует объекты по одному, делает промежуточный flush по `flushEvery`, затем финальный flush;
+- с `bulkOperation` и если `count(entities) >= bulkThreshold`: вызывается callback bulk-пути, обычная очередь UoW для этих сущностей не используется;
+- оба метода возвращают количество обработанных сущностей.
 
-**Без указания полей** (auto-diff со snapshot):
+Пример с bulk callback:
 
 ```php
-$user->name = 'Updated';
-$uow->markDirty($user);  // Сравнивает с snapshot, находит изменения
-$uow->flush();            // UPDATE только если есть реальные отличия
+$uow->persistAll(
+    entities: $users,
+    bulkOperation: function (array $items): void {
+        // например, вызов custom bulk-метода репозитория
+        // $userMapper->bulkUpsert($items);
+    },
+    bulkThreshold: 200,
+    flushEvery: 100,
+    flushOptions: FlushOptions::perFlush()
+);
 ```
 
-**С явным списком полей** (всегда выполняет update):
+---
+
+## ⚡ `flush`, `flushEvery`, `flushPending`
 
 ```php
-$uow->markDirty($user, ['email', 'name']);
-$uow->flush();  // UPDATE с partial-update по указанным полям
-```
-
-### Поведение markDirty
-
-| Ситуация | Результат |
-|----------|-----------|
-| Есть snapshot, нет полей | Сравнивает со snapshot; пропускает если нет изменений |
-| Есть snapshot, есть поля | Выполняет partial-update по указанным полям |
-| Нет snapshot, нет полей | Считается изменённой, полный update |
-| Нет snapshot, есть поля | Partial-update по указанным полям |
-
-### Partial-update в XML
-
-Для partial-update используйте динамический `<set>` с проверками `fields`:
-
-```xml
-<update id="updateUser">
-  UPDATE users
-  <set>
-    <if test="fields.email">email = #{user.email},</if>
-    <if test="fields.name">name = #{user.name},</if>
-  </set>
-  WHERE id = #{user.id}
-</update>
-```
-
-```php
-$uow->markDirty($user, ['email', 'name']);
 $uow->flush();
-// Сгенерированный SQL: UPDATE users SET email = ?, name = ? WHERE id = ?
+```
+
+Дополнительные режимы:
+
+```php
+$didFlush = $uow->flushEvery(100); // true, если pending >= 100
+$didFlush = $uow->flushPending();  // true, если pending > 0
+```
+
+- `flushEvery(batchSize)` кидает `InvalidArgumentException`, если `batchSize < 1`.
+- `flushPending()` удобен для финального доброса очереди.
+
+---
+
+## 🧾 `FlushOptions` и транзакционные режимы
+
+Доступные фабрики:
+
+```php
+use Archetype\Mapper\FlushOptions;
+
+FlushOptions::perFlush();            // default
+FlushOptions::joinExisting();
+FlushOptions::withoutTransaction();
+FlushOptions::fastSingleStatement();
+```
+
+Смысл режимов:
+- `perFlush`: UoW сам открывает/коммитит транзакцию.
+- `joinExisting`: если внешняя транзакция уже открыта (`tx level > 0`), UoW не создаёт новую.
+- `withoutTransaction`: выполнять операции без begin/commit.
+- `fastSingleStatement`: оптимизация для одного DML в очереди (если mapper поддерживает fast-path).
+
+Пример:
+
+```php
+$uow->flush(FlushOptions::joinExisting());
 ```
 
 ---
 
-## 🔗 attach / merge — управление identity
-
-### attach — регистрация detached-сущности
-
-Добавляет сущность в Identity Map без записи в БД:
+## 🔒 `transactional(...)`
 
 ```php
-$uow->attach($user);
+$result = $uow->transactional(function (UnitOfWork $txUow) use ($user): string {
+    $txUow->persist($user);
+    return 'ok';
+});
 ```
 
-| Ситуация | Результат |
-|----------|-----------|
-| Ключ свободен | Сущность добавлена в Identity Map |
-| По ключу уже есть другой объект | Ошибка |
-
-### merge — объединение с managed-сущностью
-
-Возвращает управляемый экземпляр:
-
-```php
-$managed = $uow->merge($user);
-```
-
-| Ситуация | Результат |
-|----------|-----------|
-| По ключу уже есть объект | Возвращается existing |
-| Ключ свободен | Текущий объект регистрируется, возвращается он же |
+Поведение:
+- всегда открывает транзакцию;
+- выполняет callback;
+- вызывает `flush()` c `FlushOptions::joinExisting()` (если опции явно не переданы);
+- коммитит транзакцию;
+- при ошибке делает rollback и пробрасывает исключение.
 
 ---
 
-## 🔄 removeOrphans — удаление сирот
-
-Явное удаление элементов из owned-коллекции:
+## 📸 Change-tracking: `snapshot` / `markDirty`
 
 ```php
-// Удалить конкретные элементы
-$uow->removeOrphans($user, 'projects', [$project1, $project2]);
-
-// Удалить все элементы по владельцу
-$uow->removeOrphansByOwner($user, 'projects');
+$uow->snapshot($user);
+$user->name = 'Alice Updated';
+$uow->markDirty($user);
+$uow->flush();
 ```
 
-> 💡 Работает только для `<collection ownership="owned" orphanRemoval="true">`.
+Режимы `markDirty`:
+
+```php
+$uow->markDirty($user);                  // diff от snapshot (если он есть)
+$uow->markDirty($user, ['email', 'name']); // явный partial-update
+```
+
+Нюансы:
+- при явном списке полей UoW валидирует allowlist из маппера (`updateFieldsAllowlist`);
+- если mapper не поддерживает field-update, явные поля вызовут ошибку на flush;
+- без snapshot объект считается изменённым и пойдёт в update.
+
+---
+
+## 🔗 Identity-операции: `attach` / `merge`
+
+```php
+$uow->attach($detached);
+$managed = $uow->merge($detached);
+```
+
+Требование: mapper должен реализовывать `AttachMergeMapper`, иначе будет `RuntimeException`.
+
+---
+
+## 🧹 Orphan removal
+
+```php
+$uow->removeOrphans($owner, 'projects', [$project1, $project2]);
+$uow->removeOrphansByOwner($owner, 'projects');
+```
+
+- имя relation валидируется (идентификатор `^[a-zA-Z_][a-zA-Z0-9_]*$`);
+- фактическое удаление происходит во время `flush()`.
 
 ---
 
 ## 🔁 Retry-политика
 
-UoW может повторить `flush()` при deadlock или serialization failure:
-
 ```php
 use Archetype\Database\RetryPolicy;
 
-// Фабричный метод для типичных deadlock-сценариев
 $policy = RetryPolicy::forDeadlocks(
     maxRetries: 2,
     baseDelayMs: 50,
@@ -330,150 +268,55 @@ $policy = RetryPolicy::forDeadlocks(
     jitter: 0.2
 );
 
-$uow = new UnitOfWork($mapperRegistry, $tx, $policy);
-```
-
-### Или установить позже
-
-```php
 $uow->setRetryPolicy($policy);
 ```
 
-### Кастомная политика
+Статистика повторов:
 
 ```php
-$policy = new RetryPolicy(
-    maxRetries: 3,
-    baseDelayMs: 100,
-    maxDelayMs: 5000,
-    jitter: 0.3,
-    sqlStates: ['40001', '40P01'],     // SQLSTATE коды
-    driverCodes: [1205, 1213],          // MySQL deadlock/timeout
-);
+$stats = $uow->retryStats();
+$uow->resetRetryStats();
 ```
 
-### Параметры RetryPolicy
+Возвращается:
 
-| Параметр | По умолчанию | Описание |
-|----------|-------------|----------|
-| `maxRetries` | 0 | Максимум повторов |
-| `baseDelayMs` | 0 | Базовая задержка (мс) |
-| `maxDelayMs` | 0 | Максимальная задержка (мс) |
-| `jitter` | 0.0 | Случайный разброс (0.0-1.0) |
-| `sqlStates` | `['40001', '40P01']` | SQLSTATE для retry |
-| `driverCodes` | `[1205, 1213]` | Коды драйвера для retry |
-
-### Алгоритм задержки
-
-Exponential backoff: `delay = baseDelayMs * 2^attempt + random(jitter)`
-
-> ⚠️ **Важно:** Если `flush()` содержит внешние эффекты (HTTP-запросы),
-> повторы могут привести к дубликатам. Включайте retry осознанно.
+```php
+['lastFlushRetries' => int, 'totalRetries' => int]
+```
 
 ---
 
 ## 📊 Порядок операций при flush
 
-### Внутри транзакции
+Внутри flush порядок фиксирован:
 
-```
-1. INSERT (отсортированы по межагрегатному порядку: зависимости первыми)
-2. UPDATE
-3. orphanRemoval
-4. DELETE (обратный порядок: зависимые удаляются первыми)
-```
+1. INSERT (`insertGraph`)
+2. UPDATE (`updateGraph`)
+3. orphan removal
+4. DELETE (`deleteGraph`)
 
-### Межагрегатный порядок
-
-Порядок генерируется на этапе codegen (класс `AggregateOrder`):
-- Если `Order` ссылается на `User` → `User` вставляется раньше
-- При удалении — обратный порядок: `Order` удаляется раньше `User`
-
-```php
-// Устанавливается автоматически через сгенерированный AggregateOrder
-$mapperRegistry->setAggregateOrder([
-    User::class  => 0,  // Вставляется первым
-    Order::class => 1,  // Вставляется вторым
-]);
-```
-
-### Порядок внутри графа (owned-связи)
-
-Для owned-связей порядок фиксирован атрибутом `insertOrder`:
-- `insertOrder="before"` — child вставляется до parent
-- `insertOrder="after"` — child вставляется после parent (по умолчанию)
-- Delete — обратный порядок относительно insert
+Сортировка по агрегатам берётся из `MapperRegistry::sortForInsert/sortForDelete`.
 
 ---
 
-## 🎯 Полный пример
+## 🧩 Контракт `WriteGraphMapper`
 
-```php
-<?php
-use Archetype\Database\ClientRegistry;
-use Archetype\Database\RetryPolicy;
-use Archetype\Mapper\MapperRegistry;
-use Archetype\Mapper\UnitOfWork;
-use App\User\User;
-use App\User\UserRegistry;
-use App\Order\Order;
-use App\Order\OrderRegistry;
+`UnitOfWork` работает только через контракт `WriteGraphMapper`.
+Минимально используются методы:
 
-// --- Настройка ---
+- `insertGraph`, `updateGraph`, `deleteGraph`
+- `removeOrphans`, `removeOrphansByOwner`
+- `extractId`, `identityType`, `persistMissingIdPolicy`
+- `snapshotEntity`, `supportsFieldUpdate`, `updateFieldsAllowlist`
 
-$clients = new ClientRegistry();
-$clients->registerPdoPg('default', [
-    'host'     => '127.0.0.1',
-    'dbname'   => 'myapp',
-    'username' => 'postgres',
-    'password' => 'secret',
-]);
-
-$mapperRegistry = new MapperRegistry([
-    User::class  => fn() => UserRegistry::create($clients),
-    Order::class => fn() => OrderRegistry::create($clients),
-]);
-
-$client = $clients->get('default');
-$tx = $client->getTransactionManager();
-$policy = RetryPolicy::forDeadlocks(maxRetries: 2);
-
-$uow = new UnitOfWork($mapperRegistry, $tx, $policy);
-
-// --- Получаем маппер для чтения ---
-$userMapper = UserRegistry::create($clients);
-
-// --- Операции ---
-
-// Создание
-$newUser = new User();
-$newUser->email = 'alice@example.com';
-$newUser->name = 'Alice';
-$uow->add($newUser);
-
-// Обновление
-$existingUser = $userMapper->getUser(1);
-$existingUser->name = 'Bob Updated';
-$uow->persist($existingUser);
-
-// Удаление
-$oldUser = $userMapper->getUser(99);
-$uow->remove($oldUser);
-
-// Выполнение в транзакции
-$uow->flush();
-
-// ID нового пользователя установлен
-echo "Новый пользователь: {$newUser->id}\n";
-```
+Это позволяет UoW не опираться на `method_exists` и работать через единый API генерации.
 
 ---
 
 ## 🔗 См. также
 
-- [Первое CRUD-приложение](../tutorials/first-crud.md) — базовые операции
-- [Архитектура](architecture.md) — WriteGraphMapper контракт
-- [Транзакции](transactions.md) — TransactionExecutor, savepoints
-- [XML-маппинг](xml-mapping.md) — resultMap с insert/update/delete
-- [Частичные обновления](../cookbook/partial-updates.md) — markDirty с полями
-- [Главная](../index.md) — навигация по документации
+- [Транзакции](transactions.md)
+- [Identity Map](identity-map.md)
+- [Частичные обновления](../cookbook/partial-updates.md)
+- [XML-маппинг](xml-mapping.md)
+- [Главная](../index.md)

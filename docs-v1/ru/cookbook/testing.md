@@ -1,238 +1,176 @@
 # 🧪 Тестирование с Archetype
 
-Стратегии тестирования: unit-тесты сущностей, интеграционные тесты с БД, фикстуры.
+Практический тест-план: что запускать локально и в CI, как проверять маппинг без БД и как прогонять E2E на реальных драйверах.
 
 ---
 
 ## 📋 Содержание
 
-1. [Подход к тестированию](#-подход-к-тестированию)
-2. [Unit-тесты сущностей](#-unit-тесты-сущностей)
-3. [Интеграционные тесты с БД](#-интеграционные-тесты-с-бд)
-4. [Фикстуры через seed](#-фикстуры-через-seed)
-5. [Тестирование через интерфейсы](#-тестирование-через-интерфейсы)
-6. [Валидация в CI](#-валидация-в-ci)
+1. [Слои тестирования](#-слои-тестирования)
+2. [Быстрые команды](#-быстрые-команды)
+3. [Unit: доменная логика без БД](#-unit-доменная-логика-без-бд)
+4. [Integration: parser/codegen контракты](#-integration-parsercodegen-контракты)
+5. [E2E: реальные PostgreSQL/MySQL](#-e2e-реальные-postgresqlmysql)
+6. [SQL-фикстуры через `seed`](#-sql-фикстуры-через-seed)
+7. [Тестирование через интерфейсы](#-тестирование-через-интерфейсы)
+8. [CI-профиль](#-ci-профиль)
+9. [Частые ошибки](#-частые-ошибки)
 
 ---
 
-## 🎯 Подход к тестированию
+## 🎯 Слои тестирования
 
-Archetype естественно разделяет доменную логику и персистентность:
+| Слой | Что проверяет | Запуск |
+|------|----------------|--------|
+| Unit | Домен и утилиты без БД | `tests/Unit` |
+| Integration | XML parser + codegen + runtime-контракты | `tests/Integration` |
+| E2E | Полный путь с реальной БД (PG/MySQL) | `tests/E2E`, `ci-e2e` |
 
-| Слой | Что тестировать | Как |
-|------|----------------|-----|
-| Сущности | Доменная логика, валидация | Unit-тесты без БД |
-| Интерфейсы | Контракты репозиториев | Моки или in-memory |
-| Мапперы | SQL, маппинг, гидрация | Интеграция с БД |
-| UoW | Транзакции, каскады | Интеграция с БД |
+Рекомендованный порядок в локальной разработке: Unit -> Integration -> точечные E2E.
 
 ---
 
-## 🔬 Unit-тесты сущностей
+## ⚡ Быстрые команды
 
-Сущности в Archetype — чистые PHP-классы без зависимостей от ORM.
-Тестируются как обычные объекты:
+```bash
+# Unit
+php ./vendor/bin/phpunit --colors=always tests/Unit
+
+# Integration
+php ./vendor/bin/phpunit --colors=always tests/Integration
+
+# E2E напрямую
+composer tests-e2e
+
+# E2E через CI-раннер Archetype
+php bin/archetype ci-e2e --allow-single-db --tests-path tests/E2E
+```
+
+Полный локальный gate из `composer.json`:
+
+```bash
+composer tests
+```
+
+---
+
+## 🔬 Unit: доменная логика без БД
+
+Сущности и value object тестируются как обычные PHP-классы.
 
 ```php
-class UserTest extends TestCase
+final class MoneyTest extends \PHPUnit\Framework\TestCase
 {
-    public function testCreateUser(): void
-    {
-        $user = new User();
-        $user->email = 'alice@example.com';
-        $user->name = 'Alice';
-
-        $this->assertSame('alice@example.com', $user->email);
-        $this->assertSame('Alice', $user->name);
-    }
-
-    public function testMoneyValueObject(): void
+    public function testMoneyKeepsState(): void
     {
         $money = new Money(amount: 1500, currency: 'USD');
 
-        $this->assertSame(1500, $money->amount);
-        $this->assertSame('USD', $money->currency);
+        self::assertSame(1500, $money->amount);
+        self::assertSame('USD', $money->currency);
     }
 }
 ```
 
-> 💡 Никаких моков ORM, connection, entity manager — просто PHP.
+Для Unit не нужны `ClientRegistry`, мапперы и транзакции.
 
 ---
 
-## 🗄️ Интеграционные тесты с БД
+## 🧩 Integration: parser/codegen контракты
 
-### Настройка
+`tests/Integration` в этом проекте в основном проверяют:
 
-```php
-abstract class DatabaseTestCase extends TestCase
-{
-    protected ClientRegistry $clients;
+- валидацию XML (`MapperXmlParser`),
+- корректность генерации кода,
+- контракты write-graph/result-mapping и новых фич.
 
-    protected function setUp(): void
-    {
-        $this->clients = new ClientRegistry();
-        $this->clients->registerPdoPg('default', [
-            'host'     => getenv('TEST_PG_HOST') ?: '127.0.0.1',
-            'dbname'   => getenv('TEST_PG_DB') ?: 'test',
-            'username' => getenv('TEST_PG_USER') ?: 'postgres',
-            'password' => getenv('TEST_PG_PASS') ?: 'secret',
-        ]);
-    }
-
-    protected function truncateTable(string $table): void
-    {
-        $client = $this->clients->get('default');
-        $client->delete("TRUNCATE TABLE {$table} CASCADE");
-    }
-}
-```
-
-### Тест маппера
+Минимальный паттерн теста:
 
 ```php
-class UserMapperTest extends DatabaseTestCase
-{
-    private $userMapper;
+$parser = new MapperXmlParser();
+$generator = new StubGenerator();
 
-    protected function setUp(): void
-    {
-        parent::setUp();
-        $this->truncateTable('users');
-        $this->userMapper = UserRegistry::create($this->clients);
-    }
+$mapper = $parser->parseFile('tests/fixtures/xml/e2e/e2e-user.xml');
+$files = $generator->generate($mapper);
 
-    public function testInsertAndSelect(): void
-    {
-        $user = new User();
-        $user->email = 'test@example.com';
-        $user->name = 'Test User';
-
-        $this->userMapper->insertUser($user);
-        $this->assertGreaterThan(0, $user->id);
-
-        $found = $this->userMapper->getUser($user->id);
-        $this->assertSame('test@example.com', $found->email);
-        $this->assertSame('Test User', $found->name);
-    }
-
-    public function testUpdate(): void
-    {
-        $user = new User();
-        $user->email = 'before@example.com';
-        $user->name = 'Before';
-        $this->userMapper->insertUser($user);
-
-        $user->name = 'After';
-        $this->userMapper->updateUser($user);
-
-        $found = $this->userMapper->getUser($user->id);
-        $this->assertSame('After', $found->name);
-    }
-
-    public function testDelete(): void
-    {
-        $user = new User();
-        $user->email = 'delete@example.com';
-        $user->name = 'Delete Me';
-        $this->userMapper->insertUser($user);
-
-        $this->userMapper->deleteUser($user->id);
-
-        $this->expectException(\RuntimeException::class);
-        $this->userMapper->getUser($user->id);
-    }
-}
+self::assertNotEmpty($files);
 ```
 
-### Тест Unit of Work
-
-```php
-class UnitOfWorkTest extends DatabaseTestCase
-{
-    public function testFlushInTransaction(): void
-    {
-        $this->truncateTable('users');
-
-        $mapperRegistry = new MapperRegistry([
-            User::class => fn() => UserRegistry::create($this->clients),
-        ]);
-        $tx = $this->clients->get('default')->getTransactionManager();
-        $uow = new UnitOfWork($mapperRegistry, $tx);
-
-        $user1 = new User();
-        $user1->email = 'one@test.com';
-        $user1->name = 'One';
-
-        $user2 = new User();
-        $user2->email = 'two@test.com';
-        $user2->name = 'Two';
-
-        $uow->add($user1);
-        $uow->add($user2);
-        $uow->flush();
-
-        $this->assertGreaterThan(0, $user1->id);
-        $this->assertGreaterThan(0, $user2->id);
-        $this->assertNotSame($user1->id, $user2->id);
-    }
-}
-```
+Такой слой ловит большинство регрессий маппинга без поднятия реальной БД.
 
 ---
 
-## 🌱 Фикстуры через seed
+## 🗄️ E2E: реальные PostgreSQL/MySQL
 
-### SQL-фикстуры
+E2E тесты живут в `tests/E2E` и запускают полноценные сценарии CRUD/relations/locks/schema apply.
 
-```sql
--- fixtures/users.sql
-INSERT INTO users (id, email, name) VALUES
-  (1, 'alice@example.com', 'Alice'),
-  (2, 'bob@example.com', 'Bob'),
-  (3, 'charlie@example.com', 'Charlie');
-```
-
-### Загрузка в тестах
+Базовый запуск:
 
 ```bash
-php bin/archetype seed --in fixtures/users.sql --db pg --truncate
+composer tests-e2e
+# или
+php ./vendor/bin/phpunit --colors=always tests/E2E
 ```
 
-> 💡 Для consumer-проекта с package-установкой используйте `php vendor/bin/archetype ...`. Справка: [CLI-команды → Режим запуска CLI](../reference/cli-reference.md#-режим-запуска-cli).
+Запуск через CLI-матрицу:
 
-### В setUp
-
-```php
-protected function setUp(): void
-{
-    parent::setUp();
-    exec('php bin/archetype seed --in fixtures/ --db pg --truncate');
-}
+```bash
+php bin/archetype ci-e2e
 ```
+
+По умолчанию `ci-e2e` ожидает env для обеих БД (PG+MySQL). Если нужна одна БД:
+
+```bash
+php bin/archetype ci-e2e --allow-single-db --tests-path tests/E2E
+```
+
+### Минимальные env для E2E
+
+PostgreSQL:
+- `ARCHETYPE_TEST_PG_HOST`
+- `ARCHETYPE_TEST_PG_DB`
+- `ARCHETYPE_TEST_PG_USER`
+
+MySQL/MariaDB:
+- `ARCHETYPE_TEST_MYSQL_DB`
+- `ARCHETYPE_TEST_MYSQL_USER`
+- `ARCHETYPE_TEST_MYSQL_HOST` или `ARCHETYPE_TEST_MYSQL_SOCKET`
+
+Шаблон переменных: `.env.example`.
+
+---
+
+## 🌱 SQL-фикстуры через `seed`
+
+Если в вашем проекте удобно загружать SQL-фикстуры перед тестом/набором:
+
+```bash
+php bin/archetype seed --in fixtures/ --db pg --truncate
+```
+
+Полезные опции:
+
+- `--pattern <glob>`
+- `--schema <name>`
+- `--dry-run`
+
+Нюанс по env: `seed` сначала читает `ARCHETYPE_SCHEMA_*`, затем fallback на `ARCHETYPE_TEST_*`.
 
 ---
 
 ## 🎭 Тестирование через интерфейсы
 
-Если бизнес-логика зависит от интерфейса, а не от конкретного маппера, можно подменять реализацию:
+Сервисы лучше держать зависимыми от интерфейсов репозиториев, а не от generated-классов.
 
 ```php
-// Ваш интерфейс
 interface UserRepository
 {
     public function getUser(int $id): User;
-    public function insertUser(User $user): void;
 }
-```
 
-### In-memory реализация для тестов
-
-```php
-class InMemoryUserRepository implements UserRepository
+final class InMemoryUserRepository implements UserRepository
 {
+    /** @var array<int, User> */
     private array $users = [];
-    private int $nextId = 1;
 
     public function getUser(int $id): User
     {
@@ -241,100 +179,43 @@ class InMemoryUserRepository implements UserRepository
         }
         return $this->users[$id];
     }
-
-    public function insertUser(User $user): void
-    {
-        $user->id = $this->nextId++;
-        $this->users[$user->id] = $user;
-    }
 }
 ```
 
-### Использование в тестах
+Это упрощает быстрые unit/service тесты без БД.
 
-```php
-class OrderServiceTest extends TestCase
-{
-    public function testCreateOrder(): void
-    {
-        $userRepo = new InMemoryUserRepository();
-        $user = new User();
-        $user->email = 'test@test.com';
-        $user->name = 'Test';
-        $userRepo->insertUser($user);
+---
 
-        $service = new OrderService($userRepo);
-        $order = $service->createOrder($user->id, 'Test Order');
+## 🔄 CI-профиль
 
-        $this->assertSame($user->id, $order->userId);
-    }
-}
+Текущий CI в репозитории разбит на два job:
+
+1. `quality`: unit + integration + diagnostics + static/security gates.
+2. `e2e`: matrix по `pg/mysql`, запуск `ci-e2e --allow-single-db --tests-path tests/E2E`.
+
+Практический минимум для consumer-проекта:
+
+```bash
+php ./vendor/bin/phpunit --colors=always tests/Unit
+php ./vendor/bin/phpunit --colors=always tests/Integration
+php bin/archetype ci-e2e --allow-single-db --tests-path tests/E2E
 ```
 
 ---
 
-## 🔄 Валидация в CI
+## ⚠️ Частые ошибки
 
-### GitHub Actions
-
-```yaml
-name: Tests
-on: [push, pull_request]
-
-jobs:
-  test:
-    runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: postgres:16
-        env:
-          POSTGRES_DB: test
-          POSTGRES_PASSWORD: secret
-        ports: ['5432:5432']
-        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 5
-
-    steps:
-      - uses: actions/checkout@v4
-      - uses: shivammathur/setup-php@v2
-        with:
-          php-version: '8.4'
-
-      - run: composer install
-
-      # Валидация XML-мапперов
-      - name: Validate mappers
-        run: php bin/archetype diagnostics --in mappers/ --strict
-        env:
-          ARCHETYPE_TEST_PG_HOST: localhost
-          ARCHETYPE_TEST_PG_DB: test
-          ARCHETYPE_TEST_PG_USER: postgres
-          ARCHETYPE_TEST_PG_PASS: secret
-
-      # Генерация кода
-      - run: php bin/archetype codegen --in mappers/ --out var/generated
-
-      # Загрузка фикстур
-      - run: php bin/archetype seed --in fixtures/ --db pg
-        env:
-          ARCHETYPE_SCHEMA_PG_HOST: localhost
-          ARCHETYPE_SCHEMA_PG_DB: test
-          ARCHETYPE_SCHEMA_PG_USER: postgres
-          ARCHETYPE_SCHEMA_PG_PASS: secret
-
-      # Тесты
-      - run: vendor/bin/phpunit
-        env:
-          TEST_PG_HOST: localhost
-          TEST_PG_DB: test
-          TEST_PG_USER: postgres
-          TEST_PG_PASS: secret
-```
+1. Запуск E2E без env для БД и ожидание, что тесты реально выполнятся.
+2. Использование старых переменных `TEST_*` вместо `ARCHETYPE_TEST_*`.
+3. Попытка гонять тяжелые E2E в каждом локальном цикле вместо точечного `--filter`.
+4. Смешивание unit и db-логики в одном тесте (дольше и хрупче).
 
 ---
 
 ## 🔗 См. также
 
-- [Диагностика](../reference/diagnostics.md) — валидация XML и SQL
-- [CLI-команды](../reference/cli-reference.md) — seed и diagnostics
-- [Unit of Work](../reference/unit-of-work.md) — flush и транзакции
-- [Главная](../index.md) — навигация
+- [E2E DB tests и окружение](../tutorials/e2e-db-tests.md)
+- [CLI-команды](../reference/cli-reference.md)
+- [Диагностика](../reference/diagnostics.md)
+- [Unit of Work](../reference/unit-of-work.md)
+- [Главная](../index.md)

@@ -10,7 +10,7 @@
 
 1. [Что настраиваем](#-что-настраиваем)
 2. [Базовая конфигурация сервисов](#-базовая-конфигурация-сервисов)
-3. [Подключение сгенерированного маппера](#-подключение-сгенерированного-маппера)
+3. [Factory-класс для Archetype](#-factory-класс-для-archetype)
 4. [Использование в контроллере](#-использование-в-контроллере)
 5. [Codegen в рабочем цикле](#-codegen-в-рабочем-цикле)
 6. [Тестирование в Symfony](#-тестирование-в-symfony)
@@ -23,8 +23,9 @@
 Минимальный набор:
 
 - `ClientRegistry` как инфраструктурный сервис;
-- фабрику маппера (`*Registry::create($clients)` из сгенерированного кода);
-- ваш прикладной сервис/контроллер, который использует интерфейс репозитория.
+- `MapperRegistry` с фабриками `*Registry::create($clients)` из generated-кода;
+- `UnitOfWork` + `EntityManager` для write-сценариев;
+- binding интерфейса репозитория через `MapperRegistry`.
 
 ---
 
@@ -34,16 +35,42 @@
 
 ```yaml
 services:
-  Archetype\Database\ClientRegistry:
-    factory: ['App\\Infrastructure\\Archetype\\ClientRegistryFactory', 'create']
+  App\Infrastructure\Archetype\ArchetypeFactory: ~
 
-  App\User\UserRepository:
-    factory: ['App\\User\\UserRegistry', 'create']
+  Archetype\Database\ClientRegistry:
+    factory: ['App\Infrastructure\Archetype\ArchetypeFactory', 'createClientRegistry']
+
+  Archetype\Mapper\SharedIdentityMap: ~
+  Archetype\Mapper\SharedSnapshotMap: ~
+
+  Archetype\Mapper\MapperRegistry:
+    factory: ['App\Infrastructure\Archetype\ArchetypeFactory', 'createMapperRegistry']
     arguments:
       - '@Archetype\Database\ClientRegistry'
+      - '@Archetype\Mapper\SharedIdentityMap'
+      - '@Archetype\Mapper\SharedSnapshotMap'
+
+  Archetype\Mapper\UnitOfWork:
+    factory: ['App\Infrastructure\Archetype\ArchetypeFactory', 'createUnitOfWork']
+    arguments:
+      - '@Archetype\Mapper\MapperRegistry'
+      - '@Archetype\Database\ClientRegistry'
+
+  Archetype\Mapper\EntityManager:
+    arguments:
+      - '@Archetype\Mapper\UnitOfWork'
+
+  App\User\UserRepository:
+    factory: ['App\Infrastructure\Archetype\ArchetypeFactory', 'createUserRepository']
+    arguments:
+      - '@Archetype\Mapper\MapperRegistry'
 ```
 
-И фабрика `ClientRegistry`:
+---
+
+## 🏗️ Factory-класс для Archetype
+
+Пример `src/Infrastructure/Archetype/ArchetypeFactory.php`:
 
 ```php
 <?php
@@ -52,11 +79,18 @@ declare(strict_types=1);
 
 namespace App\Infrastructure\Archetype;
 
+use App\User\User;
+use App\User\UserRegistry;
+use App\User\UserRepository;
 use Archetype\Database\ClientRegistry;
+use Archetype\Mapper\MapperRegistry;
+use Archetype\Mapper\SharedIdentityMap;
+use Archetype\Mapper\SharedSnapshotMap;
+use Archetype\Mapper\UnitOfWork;
 
-final class ClientRegistryFactory
+final class ArchetypeFactory
 {
-    public static function create(): ClientRegistry
+    public static function createClientRegistry(): ClientRegistry
     {
         $clients = new ClientRegistry();
 
@@ -73,24 +107,41 @@ final class ClientRegistryFactory
 
         return $clients;
     }
+
+    public static function createMapperRegistry(
+        ClientRegistry $clients,
+        SharedIdentityMap $identityMap,
+        SharedSnapshotMap $snapshotMap
+    ): MapperRegistry {
+        return new MapperRegistry(
+            mappers: [
+                User::class => static fn() => UserRegistry::create($clients),
+            ],
+            identityMap: $identityMap,
+            snapshotMap: $snapshotMap,
+        );
+    }
+
+    public static function createUnitOfWork(
+        MapperRegistry $registry,
+        ClientRegistry $clients
+    ): UnitOfWork {
+        return new UnitOfWork($registry, $clients->get('default')->getTransactionManager());
+    }
+
+    public static function createUserRepository(MapperRegistry $registry): UserRepository
+    {
+        $mapper = $registry->getMapper(User::class);
+        if (!$mapper instanceof UserRepository) {
+            throw new \RuntimeException('Archetype mapper does not implement UserRepository.');
+        }
+
+        return $mapper;
+    }
 }
 ```
 
-Если у вас MySQL/MariaDB, используйте `registerPdoMy(...)`.
-
----
-
-## 🏗️ Подключение сгенерированного маппера
-
-После `codegen` у вас появляется класс вида `App\User\UserRegistry`.
-
-Он создаёт реализацию интерфейса из XML (`App\User\UserRepository`):
-
-```php
-$userRepo = \App\User\UserRegistry::create($clientRegistry);
-```
-
-В Symfony это обычно делается через `factory` в `services.yaml` (см. выше), чтобы контроллеры и сервисы получали уже готовый репозиторий через DI.
+Ключевой принцип: интерфейс репозитория должен резолвиться из `MapperRegistry`, а не отдельным `UserRegistry::create(...)`. Так чтение/запись работают на одном mapper-инстансе и в одном `IdentityMap/SnapshotMap`.
 
 ---
 
@@ -104,21 +155,26 @@ declare(strict_types=1);
 namespace App\Controller;
 
 use App\User\UserRepository;
+use Archetype\Mapper\EntityManager;
 use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
 use Symfony\Component\HttpFoundation\JsonResponse;
+use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\Routing\Annotation\Route;
 
 final class UserController extends AbstractController
 {
-    public function __construct(private readonly UserRepository $users)
-    {
+    public function __construct(
+        private readonly UserRepository $users,
+        private readonly EntityManager $em,
+    ) {
     }
 
     #[Route('/users/{id}', methods: ['GET'])]
     public function show(int $id): JsonResponse
     {
-        $user = $this->users->getUser($id);
-        if ($user === null) {
+        try {
+            $user = $this->users->getUser($id);
+        } catch (\RuntimeException) {
             return $this->json(['message' => 'User not found'], 404);
         }
 
@@ -126,6 +182,20 @@ final class UserController extends AbstractController
             'id' => $user->id,
             'email' => $user->email,
         ]);
+    }
+
+    #[Route('/users', methods: ['POST'])]
+    public function create(Request $request): JsonResponse
+    {
+        $user = new \App\User\User();
+        $user->id = (int)$request->request->get('id');
+        $user->email = (string)$request->request->get('email');
+        $user->name = (string)$request->request->get('name');
+
+        $this->em->add($user);
+        $this->em->flush();
+
+        return $this->json(['id' => $user->id], 201);
     }
 }
 ```
@@ -141,7 +211,8 @@ Archetype требует генерацию кода из XML перед зап�
 ```json
 {
   "scripts": {
-    "archetype:codegen": "php bin/archetype codegen --in mappers --out src/Generated",
+    "archetype:diagnostics": "php vendor/bin/archetype diagnostics --in mappers --strict",
+    "archetype:codegen": "php vendor/bin/archetype codegen --in mappers --out src/Generated",
     "post-install-cmd": [
       "@archetype:codegen"
     ],
@@ -152,32 +223,28 @@ Archetype требует генерацию кода из XML перед зап�
 }
 ```
 
-> 💡 Если Archetype подключён как Composer-пакет, используйте `php vendor/bin/archetype ...`. Подробно: [CLI-команды → Режим запуска CLI](../reference/cli-reference.md#-режим-запуска-cli).
+Если в приложении есть локальная обёртка `bin/archetype`, можно использовать её вместо `vendor/bin/archetype`.
 
 Для CI/CD обычно добавляют шаги:
 
 ```bash
-php bin/archetype diagnostics --in mappers --strict
-php bin/archetype codegen --in mappers --out src/Generated
+php vendor/bin/archetype diagnostics --in mappers --strict
+php vendor/bin/archetype codegen --in mappers --out src/Generated
 ```
 
 ---
 
 ## 🧪 Тестирование в Symfony
 
-Для `KernelTestCase` удобно подменять фабрику `ClientRegistry` тестовыми параметрами БД.
-
-Минимальный вариант:
-
-- отдельные env (`APP_ENV=test`, `DB_*`);
-- прогон `seed` перед тестами;
-- `diagnostics --strict` в CI перед запуском интеграционных тестов.
-
-Пример загрузки фикстур:
+1. Для `KernelTestCase` держите отдельную test-конфигурацию DB (`APP_ENV=test`, `DB_*`).
+2. Перед интеграционными тестами запускайте:
 
 ```bash
-php bin/archetype seed --in docs/specs/v0/seed.sql --db mysql --truncate
+php vendor/bin/archetype diagnostics --in mappers --strict
+php vendor/bin/archetype codegen --in mappers --out src/Generated
 ```
+
+3. Для unit-тестов подменяйте `App\User\UserRepository` через test-container.
 
 ---
 
@@ -187,17 +254,19 @@ php bin/archetype seed --in docs/specs/v0/seed.sql --db mysql --truncate
 
 Симптом: Symfony не находит `*Registry`/`*Repository` реализации.
 
-Решение: запускать `php bin/archetype codegen ...` до `cache:warmup` и перед тестами.
+Решение: запускать `codegen` до `cache:warmup` и перед тестами.
 
-2. Несовпадение namespace в XML и PHP
+2. Разные mapper-инстансы для чтения и записи
 
-Симптом: код сгенерирован, но контейнер не может разрешить класс.
+Симптом: данные читаются stale-снимком, а `EntityManager` работает с другим контекстом.
 
-Решение: сверить `namespace` в `<mapper>` и PSR-4 в `composer.json`.
+Решение: резолвить интерфейс репозитория из `MapperRegistry::getMapper(...)`.
 
-3. SQL в маппере валиден синтаксически, но невалиден для текущей схемы
+3. Несовпадение namespace в XML и автозагрузке
 
-Решение: добавить `diagnostics --schema` в pipeline (при доступной тестовой БД).
+Симптом: codegen прошёл, но Symfony не может найти generated-классы.
+
+Решение: сверить `namespace` в `<mapper>` и autoload в `composer.json`.
 
 ---
 
@@ -205,5 +274,6 @@ php bin/archetype seed --in docs/specs/v0/seed.sql --db mysql --truncate
 
 - [Установка](../reference/installation.md)
 - [Конфигурация](../reference/configuration.md)
+- [Unit of Work](../reference/unit-of-work.md)
 - [CLI-команды](../reference/cli-reference.md)
 - [Тестирование](testing.md)
