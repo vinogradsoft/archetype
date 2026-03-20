@@ -14,7 +14,10 @@ final class DataAccessGenerator
     private PropertyAccessRenderer $propertyAccess;
     private BindPlanBuilder $bindPlanBuilder;
     private SqlNodeRenderer $sqlNodeRenderer;
+    private L2CollectionCachePlanner $collectionCachePlanner;
     private bool $usesResultCache = false;
+    private bool $usesEntityCache = false;
+    private bool $usesCollectionCache = false;
 
     public function __construct(
         private readonly GeneratorContext $context,
@@ -23,6 +26,7 @@ final class DataAccessGenerator
         $this->propertyAccess = new PropertyAccessRenderer($this->context);
         $this->bindPlanBuilder = new BindPlanBuilder($this->context, $this->propertyAccess);
         $this->sqlNodeRenderer = new SqlNodeRenderer($this->context, $this->bindPlanBuilder, $this->propertyAccess);
+        $this->collectionCachePlanner = new L2CollectionCachePlanner($this->context);
     }
 
     public function render(MapperIr $mapper, string $dataAccessClass): string
@@ -30,6 +34,8 @@ final class DataAccessGenerator
         $namespace = $this->context->namespaceOf($dataAccessClass);
         $class = $this->context->classNameOf($dataAccessClass);
         $this->usesResultCache = $this->mapperUsesResultCache($mapper);
+        $this->usesEntityCache = $this->mapperUsesEntityCache($mapper);
+        $this->usesCollectionCache = $this->mapperUsesCollectionCache($mapper);
 
         $this->propertyAccess->reset();
         $this->propertyAccess->setMapper($mapper);
@@ -54,7 +60,11 @@ final class DataAccessGenerator
         $bodyWriter = new CodeWriter();
         $hasBody = false;
         if ($this->usesResultCache) {
-            $bodyWriter->addBlock($this->renderResultCacheSupport(), 0);
+            $bodyWriter->addBlock($this->renderResultCacheSupport($mapper), 0);
+            $hasBody = true;
+        }
+        if ($this->usesEntityCache || $this->usesCollectionCache) {
+            $bodyWriter->addBlock($this->renderL2CacheTransactionSupport(), $hasBody ? 2 : 0);
             $hasBody = true;
         }
         foreach ($methods as $method) {
@@ -83,7 +93,9 @@ final class DataAccessGenerator
             return $this->renderDynamicDataAccessMethod($mapper, $statement);
         }
         $resultCacheTtl = $statement->getResultCacheTtl();
-        $invalidateResultCache = $this->usesResultCache && $statement->getKind() !== StatementIr::KIND_SELECT;
+        $invalidateResultCache = $this->usesResultCache
+            && $statement->getKind() !== StatementIr::KIND_SELECT
+            && $statement->isResultCacheEvictEnabled();
         $isStreamSelect = $statement->getKind() === StatementIr::KIND_SELECT && $statement->isStream();
         $returnType = $isStreamSelect ? 'iterable' : 'array';
         $methodName = $statement->getId();
@@ -137,6 +149,16 @@ final class DataAccessGenerator
                 $textMap = $this->bindPlanBuilder->renderTextParamMap($textParams, $context);
                 $modeExpr = var_export($textMode, true);
                 $textReplace = "        \$sql = \\Archetype\\Codegen\\Runtime\\SqlHelper::replaceTextParams(\$sql, {$textMap}, {$modeExpr});\n";
+                $extractLine = "        \$__textBind = \\Archetype\\Codegen\\Runtime\\SqlHelper::extractBindableQueryParams({$textMap});\n";
+                if ($bind === 'null') {
+                    $featureGuards .= $extractLine;
+                    $clientCall = $this->context->renderClientCall($statement->getKind(), '$__textBind !== [] ? $__textBind : null', $isStreamSelect);
+                } else {
+                    $featureGuards .= "        \$__allBind = {$bind};\n"
+                        . $extractLine
+                        . "        if (\$__textBind !== []) { foreach (\$__textBind as \$__k => \$__v) { \$__allBind[\$__k] = \$__v; } }\n";
+                    $clientCall = $this->context->renderClientCall($statement->getKind(), '$__allBind !== [] ? $__allBind : null', $isStreamSelect);
+                }
             }
             return <<<PHP
     public function {$methodName}({$signature}): {$returnType}
@@ -154,10 +176,12 @@ PHP;
         $lines[] = "\$client = \$this->clientRegistry->get({$client});";
         $lines = array_merge($lines, $this->renderCapabilityGuardLines($statement));
         $lines[] = "\$sql = {$sql};";
-        if ($textParams !== [] && $textMode !== null) {
+        $hasTextParams = $textParams !== [] && $textMode !== null;
+        if ($hasTextParams) {
             $textMap = $this->bindPlanBuilder->renderTextParamMap($textParams, $context);
             $modeExpr = var_export($textMode, true);
             $lines[] = "\$sql = \\Archetype\\Codegen\\Runtime\\SqlHelper::replaceTextParams(\$sql, {$textMap}, {$modeExpr});";
+            $lines[] = "\$__textBind = \\Archetype\\Codegen\\Runtime\\SqlHelper::extractBindableQueryParams({$textMap});";
         }
         if ($selectPolicyLines !== []) {
             $lines = array_merge($lines, $selectPolicyLines);
@@ -165,10 +189,13 @@ PHP;
         $bindExpr = $this->renderBindArrayFromBindings($plan->bindings);
         $auditBindLines = $this->renderAuditBindLines($statement, $context, $plan->replacements);
         $tenantBindLines = $this->renderTenantBindLines($statement, $context, $plan->replacements);
-        $needsBindVar = $auditBindLines !== [] || $tenantBindLines !== [] || $policyScopeParam !== null;
+        $needsBindVar = $auditBindLines !== [] || $tenantBindLines !== [] || $policyScopeParam !== null || $hasTextParams;
         if ($needsBindVar) {
             $lines[] = "\$bind = {$bindExpr};";
             $lines[] = "\$bind = \$bind ?? [];";
+        }
+        if ($hasTextParams) {
+            $lines[] = "if (\$__textBind !== []) { foreach (\$__textBind as \$__k => \$__v) { \$bind[\$__k] = \$__v; } }";
         }
         if ($auditBindLines !== []) {
             $lines = array_merge($lines, $auditBindLines);
@@ -223,20 +250,22 @@ PHP;
             $lines[] = "\$bind = \$bind !== [] ? \$bind : null;";
         }
         if ($statement->getKind() === StatementIr::KIND_SELECT && $resultCacheTtl !== null) {
+            $resultCacheRegionExpr = var_export($this->resultCacheRegion($mapper, $statement), true);
+            $resultCacheModeExpr = var_export($statement->getResultCacheMode(), true);
             if ($bindVar !== '$bind') {
                 $lines[] = "\$bind = {$bindVar};";
                 $lines[] = "\$bind = \$bind !== [] ? \$bind : null;";
             }
-            $lines[] = "\$__cacheKey = \$this->resultCacheKey(\$sql, \$bind);";
-            $lines[] = "\$__cached = \$this->resultCacheGet(\$__cacheKey);";
+            $lines[] = "\$__cacheKey = \$this->resultCacheKey({$resultCacheRegionExpr}, \$sql, \$bind);";
+            $lines[] = "\$__cached = \$this->resultCacheGet({$resultCacheRegionExpr}, {$resultCacheModeExpr}, \$__cacheKey);";
             $lines[] = "if (\$__cached !== null) {";
             $lines[] = "    return \$__cached;";
             $lines[] = "}";
             $lines[] = "\$__rows = \$client->select(\$sql, \$bind);";
-            $lines[] = "return \$this->resultCachePut(\$__cacheKey, {$resultCacheTtl}, \$__rows);";
+            $lines[] = "return \$this->resultCachePut({$resultCacheRegionExpr}, {$resultCacheModeExpr}, \$__cacheKey, {$resultCacheTtl}, \$__rows);";
         } elseif ($invalidateResultCache) {
             $lines[] = "\$__result = " . $this->renderClientCallExpr($statement->getKind(), $bindVar, $isStreamSelect) . ';';
-            $lines[] = "\$this->resultCacheClear();";
+            $lines[] = $this->renderResultCacheInvalidationCall($statement);
             $lines[] = "return \$__result;";
         } else {
             $lines[] = $this->context->renderClientCall($statement->getKind(), $bindVar, $isStreamSelect);
@@ -353,8 +382,8 @@ PHP;
             $lines[] = "    }";
         }
         $lines[] = "}";
-        if ($this->usesResultCache) {
-            $lines[] = "\$this->resultCacheClear();";
+        if ($this->usesResultCache && $statement->isResultCacheEvictEnabled()) {
+            $lines[] = $this->renderResultCacheInvalidationCall($statement);
         }
         if ($kind === StatementIr::KIND_INSERT) {
             $lines[] = "return ['lastInsertId' => \$__lastInsertId, 'rowCount' => \$__totalRowCount, 'rows' => []];";
@@ -393,7 +422,9 @@ PHP;
         $projectionParam = $this->findProjectionParamName($mapper, $statement, $method);
         $paginationParam = $this->findPaginationParamName($mapper, $statement, $method);
         $policyScopeParam = $this->findPolicyScopeParamName($statement, $method);
-        $invalidateResultCache = $this->usesResultCache && $statement->getKind() !== StatementIr::KIND_SELECT;
+        $invalidateResultCache = $this->usesResultCache
+            && $statement->getKind() !== StatementIr::KIND_SELECT
+            && $statement->isResultCacheEvictEnabled();
         $this->sqlNodeRenderer->reset();
         $lines = [];
         $lines[] = "\$client = \$this->clientRegistry->get({$client});";
@@ -407,7 +438,8 @@ PHP;
                 $projectionParam,
                 $paginationParam,
                 $policyScopeParam,
-                $invalidateResultCache
+                $invalidateResultCache,
+                $statement->getResultCacheEvictRegions()
             )
         );
         $bodyWriter = new CodeWriter(4, 8);
@@ -454,6 +486,16 @@ PHP;
                 $textMap = $this->bindPlanBuilder->renderTextParamMap($textParams, $context);
                 $modeExpr = var_export($textMode, true);
                 $textReplace = "        \$sql = \\Archetype\\Codegen\\Runtime\\SqlHelper::replaceTextParams(\$sql, {$textMap}, {$modeExpr});\n";
+                $extractLine = "        \$__textBind = \\Archetype\\Codegen\\Runtime\\SqlHelper::extractBindableQueryParams({$textMap});\n";
+                if ($bind === 'null') {
+                    $textReplace .= $extractLine;
+                    $clientCall = $this->context->renderClientCall(StatementIr::KIND_SELECT, '$__textBind !== [] ? $__textBind : null');
+                } else {
+                    $textReplace .= "        \$__allBind = {$bind};\n"
+                        . $extractLine
+                        . "        if (\$__textBind !== []) { foreach (\$__textBind as \$__k => \$__v) { \$__allBind[\$__k] = \$__v; } }\n";
+                    $clientCall = $this->context->renderClientCall(StatementIr::KIND_SELECT, '$__allBind !== [] ? $__allBind : null');
+                }
             }
             return <<<PHP
     public function {$methodName}({$signature}): array
@@ -469,13 +511,22 @@ PHP;
         $lines = [];
         $lines[] = "\$client = \$this->clientRegistry->get({$client});";
         $lines[] = "\$sql = {$sql};";
-        if ($textParams !== [] && $textMode !== null) {
+        $hasTextParams = $textParams !== [] && $textMode !== null;
+        if ($hasTextParams) {
             $textMap = $this->bindPlanBuilder->renderTextParamMap($textParams, $context);
             $modeExpr = var_export($textMode, true);
             $lines[] = "\$sql = \\Archetype\\Codegen\\Runtime\\SqlHelper::replaceTextParams(\$sql, {$textMap}, {$modeExpr});";
+            $lines[] = "\$__textBind = \\Archetype\\Codegen\\Runtime\\SqlHelper::extractBindableQueryParams({$textMap});";
         }
         $bindExpr = $this->renderBindArrayFromBindings($plan->bindings);
-        $lines[] = $this->context->renderClientCall(StatementIr::KIND_SELECT, $bindExpr);
+        if ($hasTextParams) {
+            $lines[] = "\$bind = {$bindExpr};";
+            $lines[] = "\$bind = \$bind ?? [];";
+            $lines[] = "if (\$__textBind !== []) { foreach (\$__textBind as \$__k => \$__v) { \$bind[\$__k] = \$__v; } }";
+            $lines[] = $this->context->renderClientCall(StatementIr::KIND_SELECT, '$bind !== [] ? $bind : null');
+        } else {
+            $lines[] = $this->context->renderClientCall(StatementIr::KIND_SELECT, $bindExpr);
+        }
         $bodyWriter = new CodeWriter(4, 8);
         $bodyWriter->addLines($lines);
         $body = $bodyWriter->toString();
@@ -771,6 +822,34 @@ PHP;
             . ')';
     }
 
+    private function renderResultCacheInvalidationCall(StatementIr $statement): string
+    {
+        $regions = $statement->getResultCacheEvictRegions();
+        if ($regions === []) {
+            return '$this->resultCacheInvalidateQueryRegions($client->getTransactionManager());';
+        }
+
+        $regionsExpr = $this->renderStringListExpr($regions);
+        return "\$this->resultCacheInvalidateQueryRegions(\$client->getTransactionManager(), {$regionsExpr});";
+    }
+
+    /**
+     * @param string[] $values
+     */
+    private function renderStringListExpr(array $values): string
+    {
+        if ($values === []) {
+            return '[]';
+        }
+
+        $parts = [];
+        foreach ($values as $value) {
+            $parts[] = var_export($value, true);
+        }
+
+        return '[' . implode(', ', $parts) . ']';
+    }
+
     private function mapperUsesResultCache(MapperIr $mapper): bool
     {
         foreach ($mapper->getStatements() as $statement) {
@@ -781,42 +860,353 @@ PHP;
         return false;
     }
 
-    private function renderResultCacheSupport(): string
+    private function mapperUsesEntityCache(MapperIr $mapper): bool
     {
-        return <<<'PHP'
-    /** @var array<string, array{expiresAt: int, value: array}> */
-    private array $resultCache = [];
-
-    private function resultCacheKey(string $sql, ?array $bind): string
-    {
-        return md5($sql . "\0" . serialize($bind));
+        foreach ($mapper->getResultMaps() as $resultMap) {
+            if (!$resultMap->hasCache()) {
+                continue;
+            }
+            if ($this->context->resultMapIdColumns($resultMap) === []) {
+                continue;
+            }
+            return true;
+        }
+        return false;
     }
 
-    private function resultCacheGet(string $key): ?array
+    private function mapperUsesCollectionCache(MapperIr $mapper): bool
     {
-        $entry = $this->resultCache[$key] ?? null;
-        if ($entry === null) {
-            return null;
-        }
-        if ($entry['expiresAt'] < time()) {
-            unset($this->resultCache[$key]);
-            return null;
-        }
-        return $entry['value'];
+        return $this->collectionCachePlanner->usesCollectionCache($mapper);
     }
 
-    private function resultCachePut(string $key, int $ttl, array $value): array
+    private function resultCacheRegion(MapperIr $mapper, StatementIr $statement): string
     {
-        $this->resultCache[$key] = [
-            'expiresAt' => time() + $ttl,
-            'value' => $value,
+        return $statement->getResultCacheRegion() ?? $mapper->getNamespace();
+    }
+
+    /**
+     * @return string[]
+     */
+    private function resultCacheRegions(MapperIr $mapper): array
+    {
+        $regions = [];
+        foreach ($mapper->getStatements() as $statement) {
+            if ($statement->getKind() !== StatementIr::KIND_SELECT || $statement->getResultCacheTtl() === null) {
+                continue;
+            }
+            $regions[$this->resultCacheRegion($mapper, $statement)] = true;
+        }
+        $list = array_keys($regions);
+        sort($list, SORT_STRING);
+        return $list;
+    }
+
+    private function renderResultCacheSupport(MapperIr $mapper): string
+    {
+        $regionLiterals = [];
+        foreach ($this->resultCacheRegions($mapper) as $region) {
+            $regionLiterals[] = var_export($region, true);
+        }
+        $regions = '[' . implode(', ', $regionLiterals) . ']';
+
+        return <<<PHP
+    /** @var list<string> */
+    private const array RESULT_CACHE_REGIONS = {$regions};
+
+    /** @var array<string, array{expiresAt: int, regionTs: int, value: array}> */
+    private array \$resultCache = [];
+    /** @var array<string, int> */
+    private array \$resultCacheRegionTimestamps = [];
+    /** @var array<int, array{all: bool, regions: array<string, bool>}> */
+    private array \$resultCachePendingTxInvalidation = [];
+
+    /**
+     * @return list<string>
+     */
+    public function l2QueryCacheRegions(): array
+    {
+        return self::RESULT_CACHE_REGIONS;
+    }
+
+    /**
+     * @param list<string>|null \$regions
+     */
+    public function l2EvictQueryRegions(?array \$regions = null): void
+    {
+        \$this->resultCacheInvalidateQueryRegions(null, \$regions);
+    }
+
+    private function resultCacheKey(string \$region, string \$sql, ?array \$bind): string
+    {
+        return md5(\$region . "\0" . \$sql . "\0" . serialize(\$bind));
+    }
+
+    private function resultCacheModeReadAllowed(string \$mode): bool
+    {
+        return \$mode === 'normal' || \$mode === 'get';
+    }
+
+    private function resultCacheModeWriteAllowed(string \$mode): bool
+    {
+        return \$mode === 'normal' || \$mode === 'put' || \$mode === 'refresh';
+    }
+
+    private function resultCacheGet(string \$region, string \$mode, string \$key): ?array
+    {
+        if (!\$this->resultCacheModeReadAllowed(\$mode)) {
+            return null;
+        }
+
+        if (\$this->l2CacheFactory !== null) {
+            try {
+                \$entry = \$this->l2CacheFactory->getQueryRegion(\$region)->get(\$key);
+            } catch (\\Throwable) {
+                \$this->l2CacheLogger?->miss(\$region, \$key);
+                return null;
+            }
+        } else {
+            \$entry = \$this->resultCache[\$key] ?? null;
+        }
+        if (!is_array(\$entry)) {
+            \$this->l2CacheLogger?->miss(\$region, \$key);
+            return null;
+        }
+
+        \$expiresAt = (int)(\$entry['expiresAt'] ?? 0);
+        if (\$expiresAt !== 0 && \$expiresAt < time()) {
+            \$this->resultCacheEvictKey(\$region, \$key);
+            \$this->l2CacheLogger?->miss(\$region, \$key);
+            \$this->l2CacheLogger?->evict(\$region, \$key);
+            return null;
+        }
+
+        \$entryRegionTs = (int)(\$entry['regionTs'] ?? 0);
+        \$currentRegionTs = \$this->resultCacheRegionTimestamp(\$region);
+        if (\$currentRegionTs === null) {
+            \$this->l2CacheLogger?->miss(\$region, \$key);
+            return null;
+        }
+        if (\$entryRegionTs < \$currentRegionTs) {
+            \$this->resultCacheEvictKey(\$region, \$key);
+            \$this->l2CacheLogger?->miss(\$region, \$key);
+            \$this->l2CacheLogger?->evict(\$region, \$key);
+            return null;
+        }
+
+        \$value = \$entry['value'] ?? null;
+        if (!is_array(\$value)) {
+            \$this->l2CacheLogger?->miss(\$region, \$key);
+            return null;
+        }
+
+        \$this->l2CacheLogger?->hit(\$region, \$key);
+        return \$value;
+    }
+
+    private function resultCacheResolveTtl(string \$region, int \$ttl): int
+    {
+        if (\$this->l2CacheFactory === null) {
+            return \$ttl;
+        }
+
+        try {
+            \$configured = \$this->l2CacheFactory->getRegionsConfiguration()->getLifetime(\$region);
+        } catch (\\Throwable) {
+            return \$ttl;
+        }
+        if (\$configured > 0) {
+            return \$configured;
+        }
+
+        return \$ttl;
+    }
+
+    private function resultCachePut(string \$region, string \$mode, string \$key, int \$ttl, array \$value): array
+    {
+        if (!\$this->resultCacheModeWriteAllowed(\$mode)) {
+            return \$value;
+        }
+
+        \$effectiveTtl = \$this->resultCacheResolveTtl(\$region, \$ttl);
+        \$regionTs = \$this->resultCacheRegionTimestamp(\$region);
+        if (\$regionTs === null) {
+            return \$value;
+        }
+        \$entry = [
+            'expiresAt' => \$effectiveTtl > 0 ? time() + \$effectiveTtl : 0,
+            'regionTs' => \$regionTs,
+            'value' => \$value,
         ];
-        return $value;
+        if (\$this->l2CacheFactory !== null) {
+            try {
+                \$this->l2CacheFactory->getQueryRegion(\$region)->put(\$key, \$entry, \$effectiveTtl);
+            } catch (\\Throwable) {
+                return \$value;
+            }
+        } else {
+            \$this->resultCache[\$key] = \$entry;
+        }
+        \$this->l2CacheLogger?->put(\$region, \$key);
+        return \$value;
+    }
+
+    private function resultCacheEvictKey(string \$region, string \$key): void
+    {
+        if (\$this->l2CacheFactory !== null) {
+            try {
+                \$this->l2CacheFactory->getQueryRegion(\$region)->evict(\$key);
+            } catch (\\Throwable) {
+                // Cache backend failure must not break read path.
+            }
+            return;
+        }
+
+        unset(\$this->resultCache[\$key]);
+    }
+
+    private function resultCacheRegionTimestamp(string \$region): ?int
+    {
+        if (\$this->l2CacheFactory !== null) {
+            try {
+                \$ts = \$this->l2CacheFactory->getTimestampRegion()->getTimestamp(\$region);
+            } catch (\\Throwable) {
+                return null;
+            }
+            return \$ts ?? 0;
+        }
+        return \$this->resultCacheRegionTimestamps[\$region] ?? 0;
+    }
+
+    private function resultCacheTouchRegion(string \$region): void
+    {
+        if (\$this->l2CacheFactory !== null) {
+            try {
+                \$this->l2CacheFactory->getTimestampRegion()->update(\$region);
+            } catch (\\Throwable) {
+                try {
+                    \$this->l2CacheFactory->getQueryRegion(\$region)->evictAll();
+                } catch (\\Throwable) {
+                    // Cache backend failure must not break write path.
+                }
+                \$this->l2CacheLogger?->evictRegion(\$region);
+                return;
+            }
+        } else {
+            \$this->resultCacheRegionTimestamps[\$region] = time();
+        }
+        \$this->l2CacheLogger?->evictRegion(\$region);
+    }
+
+    /**
+     * @param list<string>|null \$regions
+     * @return list<string>
+     */
+    private function resultCacheNormalizeRegions(?array \$regions): array
+    {
+        if (\$regions === null || \$regions === []) {
+            return self::RESULT_CACHE_REGIONS;
+        }
+
+        \$allowed = array_fill_keys(self::RESULT_CACHE_REGIONS, true);
+        \$normalized = [];
+        foreach (\$regions as \$region) {
+            if (!is_string(\$region)) {
+                continue;
+            }
+            \$name = trim(\$region);
+            if (\$name === '' || !isset(\$allowed[\$name])) {
+                continue;
+            }
+            \$normalized[\$name] = true;
+        }
+
+        return array_keys(\$normalized);
+    }
+
+    /**
+     * @param list<string>|null \$regions
+     */
+    private function resultCacheInvalidateNow(?array \$regions = null): void
+    {
+        foreach (\$this->resultCacheNormalizeRegions(\$regions) as \$region) {
+            \$this->resultCacheTouchRegion(\$region);
+        }
+        if (\$this->l2CacheFactory === null) {
+            \$this->resultCache = [];
+        }
+    }
+
+    /**
+     * @param list<string>|null \$regions
+     */
+    private function resultCacheInvalidateQueryRegions(
+        ?\Archetype\Database\TransactionExecutor \$transaction = null,
+        ?array \$regions = null
+    ): void
+    {
+        \$targetRegions = \$this->resultCacheNormalizeRegions(\$regions);
+        if (\$targetRegions === []) {
+            return;
+        }
+
+        if (\$transaction instanceof \Archetype\Database\TransactionHookExecutor && \$transaction->getLevel() > 0) {
+            \$txId = spl_object_id(\$transaction);
+            if (!isset(\$this->resultCachePendingTxInvalidation[\$txId])) {
+                \$this->resultCachePendingTxInvalidation[\$txId] = ['all' => false, 'regions' => []];
+                \$transaction->addAfterCommitCallback(function () use (\$txId): void {
+                    \$pending = \$this->resultCachePendingTxInvalidation[\$txId] ?? null;
+                    unset(\$this->resultCachePendingTxInvalidation[\$txId]);
+                    if (!is_array(\$pending)) {
+                        return;
+                    }
+                    if ((\$pending['all'] ?? false) === true) {
+                        \$this->resultCacheInvalidateNow();
+                        return;
+                    }
+                    /** @var array<string, bool> \$pendingRegions */
+                    \$pendingRegions = (array)(\$pending['regions'] ?? []);
+                    if (\$pendingRegions === []) {
+                        return;
+                    }
+                    \$this->resultCacheInvalidateNow(array_keys(\$pendingRegions));
+                });
+                \$transaction->addAfterRollbackCallback(function () use (\$txId): void {
+                    unset(\$this->resultCachePendingTxInvalidation[\$txId]);
+                });
+            }
+
+            if (count(\$targetRegions) === count(self::RESULT_CACHE_REGIONS)) {
+                \$this->resultCachePendingTxInvalidation[\$txId]['all'] = true;
+                \$this->resultCachePendingTxInvalidation[\$txId]['regions'] = [];
+                return;
+            }
+
+            if ((\$this->resultCachePendingTxInvalidation[\$txId]['all'] ?? false) === true) {
+                return;
+            }
+
+            foreach (\$targetRegions as \$region) {
+                \$this->resultCachePendingTxInvalidation[\$txId]['regions'][\$region] = true;
+            }
+            return;
+        }
+
+        \$this->resultCacheInvalidateNow(\$targetRegions);
     }
 
     private function resultCacheClear(): void
     {
-        $this->resultCache = [];
+        \$this->resultCacheInvalidateQueryRegions();
+    }
+PHP;
+    }
+
+    private function renderL2CacheTransactionSupport(): string
+    {
+        return <<<PHP
+    public function l2CacheTransactionExecutor(string \$client): \\Archetype\\Database\\TransactionExecutor
+    {
+        return \$this->clientRegistry->get(\$client)->getTransactionManager();
     }
 PHP;
     }

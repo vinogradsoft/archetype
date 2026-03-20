@@ -10,11 +10,11 @@ final class {{class}}{{implements}}
     private ?\Archetype\Mapper\SharedIdentityMap $identityStore = null;
     /** @var array<string, array> */
     private array $snapshots = [];
-    private ?\Archetype\Mapper\SharedSnapshotMap $snapshotStore = null;
+    private ?\Archetype\Mapper\SharedSnapshotMap $snapshotStore = null;{{mapperL2Properties}}
 
     public function __construct(
         private readonly {{dataAccessShort}} $dataAccess,
-        private readonly {{objectConstructorShort}} $objectConstructor
+        private readonly {{objectConstructorShort}} $objectConstructor{{mapperCtorL2Args}}
     ) {}
 
     public function setIdentityMap(\Archetype\Mapper\SharedIdentityMap $identityMap): void
@@ -80,6 +80,18 @@ final class {{class}}{{implements}}
         $this->snapshots[$id] = $snapshot;
     }
 
+    private function snapshotGet(string $type, ?string $key): ?array
+    {
+        if ($this->snapshotStore !== null) {
+            return $this->snapshotStore->get($type, $key);
+        }
+        if ($key === null) {
+            return null;
+        }
+        $id = $type . ':' . $key;
+        return $this->snapshots[$id] ?? null;
+    }
+
     private function snapshotRemove(string $type, ?string $key): void
     {
         if ($this->snapshotStore !== null) {
@@ -91,7 +103,7 @@ final class {{class}}{{implements}}
         }
         $id = $type . ':' . $key;
         unset($this->snapshots[$id]);
-    }
+    }{{l2Support}}
 
 {{body}}
 }

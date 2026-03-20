@@ -14,7 +14,8 @@ final class RegistryGenerator
         string $registryClass,
         string $dataAccessClass,
         string $objectConstructorClass,
-        string $mapperClass
+        string $mapperClass,
+        bool $mapperNeedsL2 = false
     ): string {
         $namespace = $this->context->namespaceOf($registryClass);
         $class = $this->context->classNameOf($registryClass);
@@ -28,6 +29,7 @@ final class RegistryGenerator
             'dataAccessShort' => $dataAccessShort,
             'objectConstructorShort' => $objectConstructorShort,
             'mapperShort' => $mapperShort,
+            'mapperCtorArgPass' => $mapperNeedsL2 ? ', $l2CacheFactory, $l2CacheLogger' : '',
         ]);
     }
 }

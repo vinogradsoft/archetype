@@ -12,5 +12,8 @@ interface UserCacheRepository
     public function findUsersCached(?string $username): array;
 
     public function renameUser(int $id, string $username): int;
-}
 
+    public function renameUserWithoutEvict(int $id, string $username): int;
+
+    public function renameUserListRegionOnly(int $id, string $username): int;
+}

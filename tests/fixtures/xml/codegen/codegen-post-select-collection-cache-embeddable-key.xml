@@ -1,0 +1,78 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\Codegen\Post\ExampleEmbeddableKeyCache" interface="Archetype\Codegen\Post\ExampleEmbeddableKeyCache\PostCollectionEmbeddableKeyCacheRepository">
+  <embeddableMap id="OwnerKeyMap" type="Archetype\Codegen\Post\ExampleEmbeddableKeyCache\OwnerKey" constructor="explicit">
+    <constructor>
+      <arg property="tenantId"/>
+      <arg property="postId"/>
+    </constructor>
+    <result property="tenantId" column="tenant_id"/>
+    <result property="postId" column="post_id"/>
+  </embeddableMap>
+
+  <resultMap
+    id="CommentMap"
+    type="Archetype\Codegen\Post\ExampleEmbeddableKeyCache\Comment"
+    update="updateComment"
+    delete="deleteComment"
+  >
+    <id property="id" column="id"/>
+    <embeddable property="ownerKey" map="OwnerKeyMap"/>
+    <result property="body" column="body"/>
+  </resultMap>
+
+  <resultMap
+    id="PostMap"
+    type="Archetype\Codegen\Post\ExampleEmbeddableKeyCache\Post"
+  >
+    <id property="id" column="post_id"/>
+    <result property="tenantId" column="tenant_id"/>
+    <result property="title" column="post_title"/>
+    <collection
+      property="comments"
+      select="findCommentsByOwner"
+      column="{tenantId=tenant_id, postId=post_id}"
+      cacheUsage="read_only"
+      cacheRegion="posts.comments.embeddable-key"
+    />
+  </resultMap>
+
+  <writeMap id="CommentWrite" type="Archetype\Codegen\Post\ExampleEmbeddableKeyCache\Comment">
+    <field property="id" column="id" write="both"/>
+    <embeddable property="ownerKey" map="OwnerKeyMap" write="both"/>
+    <field property="body" column="body" write="both"/>
+  </writeMap>
+
+  <select id="findPostsByUser" resultMap="PostMap">
+    SELECT
+      p.tenant_id,
+      p.id AS post_id,
+      p.title AS post_title
+    FROM posts p
+    WHERE p.user_id = #{userId}
+    ORDER BY p.id
+  </select>
+
+  <select id="findCommentsByOwner" resultMap="CommentMap">
+    SELECT id, tenant_id, post_id, body
+    FROM comments
+    WHERE tenant_id = #{tenantId} AND post_id = #{postId}
+    ORDER BY id
+  </select>
+
+  <select id="findCommentById" resultMap="CommentMap">
+    SELECT id, tenant_id, post_id, body
+    FROM comments
+    WHERE id = #{id}
+  </select>
+
+  <update id="updateComment" writeMap="CommentWrite">
+    UPDATE comments
+    SET body = #{body}, tenant_id = #{tenant_id}, post_id = #{post_id}
+    WHERE id = #{id}
+  </update>
+
+  <delete id="deleteComment" writeMap="CommentWrite">
+    DELETE FROM comments
+    WHERE id = #{id}
+  </delete>
+</mapper>

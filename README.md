@@ -31,7 +31,9 @@ RU: `docs/reference/sql-logging_RU.md`.
 
 Benchmarks
 ----------
-Benchmarks live in a separate examples/bench repo. Locally, you can keep them under `__dev/benchmarks` (gitignored).
+General comparative benchmarks still live in the separate `archetype-examples` repo.
+This repo also contains local L2 hardening benchmarks in `benchmarks/bench-l2.php`
+plus a small regression gate in `benchmarks/perf-l2-guard.php`.
 
 Examples
 --------

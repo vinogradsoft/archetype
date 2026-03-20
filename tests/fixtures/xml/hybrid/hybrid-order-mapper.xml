@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="App\HybridOrder">
+  <resultMap id="OrderMap" type="App\Order\Order">
+    <id property="id" column="id"/>
+    <result property="status" column="status"/>
+  </resultMap>
+
+  <select id="search" resultMap="OrderMap">
+    SELECT * FROM orders WHERE status = #{status}
+  </select>
+</mapper>

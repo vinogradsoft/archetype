@@ -17,7 +17,7 @@ Priority is defined by file path sorting. In this fixture:
 
 ```bash
 php bin/archetype xml:merge \
-  --in docs/specs/xml-merge-monorepo/ok \
+  --in docs-v1/specs/xml-merge-monorepo/ok \
   --out var/merged-xml/ok \
   --report-out var/merged-xml/ok/report.json \
   --json --pretty
@@ -34,9 +34,8 @@ php bin/archetype codegen --in var/merged-xml/ok --out var/generated/xml-merge-o
 
 ```bash
 php bin/archetype xml:merge \
-  --in docs/specs/xml-merge-monorepo/conflict \
+  --in docs-v1/specs/xml-merge-monorepo/conflict \
   --strict
 ```
 
 Expected result: merge conflict because `getUser` changes type (`select` -> `update`).
-

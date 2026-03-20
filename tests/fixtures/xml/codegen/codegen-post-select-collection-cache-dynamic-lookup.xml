@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\Codegen\Post\ExampleDynamicLookupCache" interface="Archetype\Codegen\Post\ExampleDynamicLookupCache\PostCollectionDynamicLookupCacheRepository">
+  <resultMap
+    id="CommentMap"
+    type="Archetype\Codegen\Post\ExampleDynamicLookupCache\Comment"
+    update="updateComment"
+    delete="deleteComment"
+  >
+    <id property="id" column="id"/>
+    <result property="body" column="body"/>
+  </resultMap>
+
+  <resultMap
+    id="PostMap"
+    type="Archetype\Codegen\Post\ExampleDynamicLookupCache\Post"
+  >
+    <id property="id" column="post_id"/>
+    <result property="title" column="post_title"/>
+    <collection
+      property="comments"
+      select="findCommentsByPost"
+      column="post_id"
+      cacheUsage="read_only"
+      cacheRegion="posts.comments.dynamic-lookup"
+    />
+  </resultMap>
+
+  <writeMap id="CommentWrite" type="Archetype\Codegen\Post\ExampleDynamicLookupCache\Comment">
+    <field property="id" column="id" write="never"/>
+    <field property="postId" column="post_id" write="update"/>
+    <field property="body" column="body" write="update"/>
+  </writeMap>
+
+  <select id="findPostsByUser" resultMap="PostMap">
+    SELECT
+      p.id AS post_id,
+      p.title AS post_title
+    FROM posts p
+    WHERE p.user_id = #{userId}
+    ORDER BY p.id
+  </select>
+
+  <select id="findCommentsByPost" resultMap="CommentMap">
+    SELECT id, body
+    FROM comments
+    WHERE post_id = #{postId}
+    ORDER BY id
+  </select>
+
+  <select id="findCommentById" resultMap="CommentMap">
+    SELECT id, post_id, body
+    FROM comments
+    WHERE id = #{id}
+  </select>
+
+  <update id="updateComment" writeMap="CommentWrite" writeParam="comment">
+    UPDATE comments
+    <set>
+      <if test="fields.body">body = #{comment.body},</if>
+      <if test="fields.postId">post_id = #{comment.postId},</if>
+    </set>
+    WHERE id = #{comment.id}
+  </update>
+
+  <delete id="deleteComment" writeMap="CommentWrite" writeParam="comment">
+    DELETE FROM comments
+    WHERE id = #{comment.id}
+  </delete>
+</mapper>

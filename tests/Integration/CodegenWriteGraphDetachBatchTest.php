@@ -25,10 +25,10 @@ final class CodegenWriteGraphDetachBatchTest extends TestCase
 
         $deleteBlock = $this->extractMethodBlock($mapperCode, 'deleteUserGraph');
         $this->assertStringContainsString('$this->detachProjectsBatch(', $deleteBlock);
-        $this->assertStringContainsString('$this->deleteUser(', $deleteBlock);
+        $this->assertStringContainsString('$this->dataAccess->deleteUser(', $deleteBlock);
         $this->assertMatchesRegularExpression('/\\bforeach\\s*\\(\\$__rel\\d+\\s+as\\s+\\$__chunkItem\\d+\\b/', $deleteBlock);
         $detachPos = strpos($deleteBlock, '$this->detachProjectsBatch(');
-        $deletePos = strpos($deleteBlock, '$this->deleteUser(');
+        $deletePos = strpos($deleteBlock, '$this->dataAccess->deleteUser(');
         $this->assertNotFalse($detachPos);
         $this->assertNotFalse($deletePos);
         $this->assertLessThan($deletePos, $detachPos);

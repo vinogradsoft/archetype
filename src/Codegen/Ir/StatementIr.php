@@ -13,6 +13,10 @@ final class StatementIr
     public const string LOCK_SHARE = 'share';
     public const string LOCK_WAIT_NOWAIT = 'nowait';
     public const string LOCK_WAIT_SKIP_LOCKED = 'skip_locked';
+    public const string RESULT_CACHE_MODE_NORMAL = 'normal';
+    public const string RESULT_CACHE_MODE_GET = 'get';
+    public const string RESULT_CACHE_MODE_PUT = 'put';
+    public const string RESULT_CACHE_MODE_REFRESH = 'refresh';
 
     /** @var ParamIr[] */
     private array $params = [];
@@ -33,6 +37,11 @@ final class StatementIr
     private bool $readOnly = false;
     private bool $noIdentity = false;
     private ?int $resultCacheTtl = null;
+    private ?string $resultCacheRegion = null;
+    private string $resultCacheMode = self::RESULT_CACHE_MODE_NORMAL;
+    private bool $resultCacheEvict = true;
+    /** @var string[] */
+    private array $resultCacheEvictRegions = [];
     private ?string $softDeleteColumn = null;
     private ?string $withDeletedParam = null;
     private ?string $policyScopeParam = null;
@@ -294,6 +303,66 @@ final class StatementIr
     public function getResultCacheTtl(): ?int
     {
         return $this->resultCacheTtl;
+    }
+
+    public function setResultCacheRegion(?string $region): void
+    {
+        $this->resultCacheRegion = $region;
+    }
+
+    public function getResultCacheRegion(): ?string
+    {
+        return $this->resultCacheRegion;
+    }
+
+    public function setResultCacheMode(string $mode): void
+    {
+        $this->resultCacheMode = match ($mode) {
+            self::RESULT_CACHE_MODE_NORMAL,
+            self::RESULT_CACHE_MODE_GET,
+            self::RESULT_CACHE_MODE_PUT,
+            self::RESULT_CACHE_MODE_REFRESH => $mode,
+            default => throw new \RuntimeException("Unsupported result cache mode: {$mode}"),
+        };
+    }
+
+    public function getResultCacheMode(): string
+    {
+        return $this->resultCacheMode;
+    }
+
+    public function setResultCacheEvict(bool $value): void
+    {
+        $this->resultCacheEvict = $value;
+    }
+
+    public function isResultCacheEvictEnabled(): bool
+    {
+        return $this->resultCacheEvict;
+    }
+
+    /**
+     * @param string[] $regions
+     */
+    public function setResultCacheEvictRegions(array $regions): void
+    {
+        $normalized = [];
+        foreach ($regions as $region) {
+            $name = trim($region);
+            if ($name === '') {
+                continue;
+            }
+            $normalized[$name] = true;
+        }
+        $this->resultCacheEvictRegions = array_keys($normalized);
+    }
+
+    /**
+     * @return string[]
+     */
+    public function getResultCacheEvictRegions(): array
+    {
+        return $this->resultCacheEvictRegions;
     }
 
     public function setSoftDeleteColumn(?string $column): void

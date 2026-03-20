@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\Codegen\Post\ExampleWriteMapCache" interface="Archetype\Codegen\Post\ExampleWriteMapCache\PostCollectionWriteMapCacheRepository">
+  <resultMap
+    id="CommentMap"
+    type="Archetype\Codegen\Post\ExampleWriteMapCache\Comment"
+    insert="insertComment"
+    update="updateComment"
+    delete="deleteComment"
+  >
+    <id property="id" column="id"/>
+    <result property="body" column="body"/>
+  </resultMap>
+
+  <resultMap
+    id="PostMap"
+    type="Archetype\Codegen\Post\ExampleWriteMapCache\Post"
+  >
+    <id property="id" column="post_id"/>
+    <result property="title" column="post_title"/>
+    <collection
+      property="comments"
+      select="findCommentsByPost"
+      column="post_id"
+      cacheUsage="read_only"
+      cacheRegion="posts.comments.write-map"
+    />
+  </resultMap>
+
+  <writeMap id="CommentWrite" type="Archetype\Codegen\Post\ExampleWriteMapCache\Comment">
+    <field property="id" column="id" write="both"/>
+    <field property="postId" column="post_id" write="insert"/>
+    <field property="body" column="body" write="both"/>
+  </writeMap>
+
+  <select id="findPostsByUser" resultMap="PostMap">
+    SELECT
+      p.id AS post_id,
+      p.title AS post_title
+    FROM posts p
+    WHERE p.user_id = #{userId}
+    ORDER BY p.id
+  </select>
+
+  <select id="findCommentsByPost" resultMap="CommentMap">
+    SELECT id, body
+    FROM comments
+    WHERE post_id = #{postId}
+    ORDER BY id
+  </select>
+
+  <insert id="insertComment" writeMap="CommentWrite" writeParam="comment">
+    INSERT INTO comments (id, post_id, body)
+    VALUES (#{comment.id}, #{comment.postId}, #{comment.body})
+  </insert>
+
+  <update id="updateComment" writeMap="CommentWrite" writeParam="comment">
+    UPDATE comments
+    SET body = #{comment.body}
+    WHERE id = #{comment.id}
+  </update>
+
+  <delete id="deleteComment" writeMap="CommentWrite" writeParam="comment">
+    DELETE FROM comments
+    WHERE id = #{comment.id}
+  </delete>
+</mapper>

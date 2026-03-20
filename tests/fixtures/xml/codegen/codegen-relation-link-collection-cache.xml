@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\Codegen\Relations\ExampleLinkCache" interface="Archetype\Codegen\Relations\ExampleLinkCache\Repository">
+  <resultMap id="ProjectMap" type="Archetype\Codegen\Relations\ExampleLinkCache\Project">
+    <id property="id" column="id"/>
+  </resultMap>
+
+  <resultMap id="UserMap" type="Archetype\Codegen\Relations\ExampleLinkCache\User" insert="insertUser" delete="deleteUser">
+    <id property="id" column="id"/>
+    <collection
+      property="projects"
+      select="findProjectsByUser"
+      column="id"
+      ownership="link"
+      link="linkUserProject"
+      unlink="unlinkUserProject"
+      unlinkByOwner="unlinkUserProjects"
+      cacheUsage="read_only"
+      cacheRegion="users.projects"
+    />
+  </resultMap>
+
+  <select id="findProjectsByUser" resultMap="ProjectMap">
+    SELECT p.id
+    FROM projects p
+    JOIN user_projects up ON up.project_id = p.id
+    WHERE up.user_id = #{userId}
+    ORDER BY p.id
+  </select>
+
+  <insert id="insertUser">
+    INSERT INTO users (id) VALUES (#{id})
+  </insert>
+
+  <update id="updateUser">
+    UPDATE users SET id = #{id} WHERE id = #{id}
+  </update>
+
+  <delete id="deleteUser">
+    DELETE FROM users WHERE id = #{id}
+  </delete>
+
+  <insert id="linkUserProject">
+    INSERT INTO user_projects (user_id, project_id)
+    VALUES (#{user.id}, #{project.id})
+  </insert>
+
+  <delete id="unlinkUserProject">
+    DELETE FROM user_projects WHERE user_id = #{user.id} AND project_id = #{project.id}
+  </delete>
+
+  <delete id="unlinkUserProjects">
+    DELETE FROM user_projects WHERE user_id = #{user.id}
+  </delete>
+</mapper>

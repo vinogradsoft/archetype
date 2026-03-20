@@ -1766,6 +1766,25 @@ final class SqlHelper
         return $sql;
     }
 
+    /**
+     * Extract bind parameters from BindableQuery instances in text params.
+     *
+     * @param array<string, mixed> $textParams
+     * @return array<string, mixed>
+     */
+    public static function extractBindableQueryParams(array $textParams): array
+    {
+        $bind = [];
+        foreach ($textParams as $value) {
+            if ($value instanceof \Archetype\Query\BindableQuery) {
+                foreach ($value->getBindParams() as $k => $v) {
+                    $bind[$k] = $v;
+                }
+            }
+        }
+        return $bind;
+    }
+
     private static function formatTextParam(mixed $value, string $mode): string
     {
         if ($mode === 'none') {

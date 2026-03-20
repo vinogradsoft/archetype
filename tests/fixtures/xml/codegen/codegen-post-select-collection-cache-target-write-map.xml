@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\Codegen\Post\ExampleTargetWriteMapCache" interface="Archetype\Codegen\Post\ExampleTargetWriteMapCache\PostCollectionTargetWriteMapCacheRepository">
+  <resultMap
+    id="CommentMap"
+    type="Archetype\Codegen\Post\ExampleTargetWriteMapCache\Comment"
+    update="updateComment"
+  >
+    <id property="id" column="id"/>
+    <result property="body" column="body"/>
+  </resultMap>
+
+  <resultMap
+    id="PostMap"
+    type="Archetype\Codegen\Post\ExampleTargetWriteMapCache\Post"
+  >
+    <id property="id" column="post_owner_ref"/>
+    <result property="title" column="post_title"/>
+    <collection
+      property="comments"
+      select="findCommentsByPost"
+      column="{postId=post_owner_ref}"
+      cacheUsage="read_only"
+      cacheRegion="posts.comments.target-write-map"
+    />
+  </resultMap>
+
+  <writeMap id="CommentWrite" type="Archetype\Codegen\Post\ExampleTargetWriteMapCache\Comment">
+    <field property="id" column="id" write="never"/>
+    <field property="postId" column="post_id" write="update"/>
+    <field property="body" column="body" write="update"/>
+  </writeMap>
+
+  <select id="findPostsByUser" resultMap="PostMap">
+    SELECT
+      p.id AS post_owner_ref,
+      p.title AS post_title
+    FROM posts p
+    WHERE p.user_id = #{userId}
+    ORDER BY p.id
+  </select>
+
+  <select id="findCommentsByPost" resultMap="CommentMap">
+    SELECT id, body
+    FROM comments
+    WHERE post_id = #{postId}
+    ORDER BY id
+  </select>
+
+  <update id="updateComment" writeMap="CommentWrite" writeParam="comment">
+    UPDATE comments
+    SET body = #{comment.body}
+    WHERE id = #{comment.id}
+  </update>
+</mapper>

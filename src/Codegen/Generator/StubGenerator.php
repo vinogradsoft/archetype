@@ -9,11 +9,18 @@ final class StubGenerator
 {
     private GeneratorContext $context;
     private TemplateRenderer $templates;
+    private L2CollectionCachePlanner $collectionCachePlanner;
+    private L2CollectionCacheContractValidator $collectionCacheContractValidator;
 
     public function __construct(?GeneratorContext $context = null, ?TemplateRenderer $templates = null)
     {
         $this->context = $context ?? new GeneratorContext();
         $this->templates = $templates ?? new TemplateRenderer(__DIR__ . '/templates');
+        $this->collectionCachePlanner = new L2CollectionCachePlanner($this->context);
+        $this->collectionCacheContractValidator = new L2CollectionCacheContractValidator(
+            $this->context,
+            $this->collectionCachePlanner
+        );
     }
 
     /**
@@ -21,6 +28,8 @@ final class StubGenerator
      */
     public function generate(MapperIr $mapper): array
     {
+        $this->collectionCacheContractValidator->assertDeterministicMutationContracts($mapper);
+
         $namespace = $mapper->getNamespace();
         $baseName = $mapper->getClassPrefix() ?? $this->context->baseNameFromNamespace($namespace);
 
@@ -39,12 +48,19 @@ final class StubGenerator
         $registryGenerator = new RegistryGenerator($this->context, $this->templates);
         $repositoryGenerator = new RepositoryGenerator($this->context, $this->templates);
         $lazyClassGenerator = new LazyClassGenerator($this->context, $this->templates);
+        $mapperNeedsL2 = $this->mapperNeedsL2($mapper);
 
         $files = [
             $this->context->psr0Path($dataAccessClass) => $dataAccessGenerator->render($mapper, $dataAccessClass),
             $this->context->psr0Path($objectConstructorClass) => $objectConstructorGenerator->render($mapper, $objectConstructorClass),
             $this->context->psr0Path($mapperClass) => $mapperGenerator->render($mapper, $mapperClass, $dataAccessClass, $objectConstructorClass),
-            $this->context->psr0Path($registryClass) => $registryGenerator->render($registryClass, $dataAccessClass, $objectConstructorClass, $mapperClass),
+            $this->context->psr0Path($registryClass) => $registryGenerator->render(
+                $registryClass,
+                $dataAccessClass,
+                $objectConstructorClass,
+                $mapperClass,
+                $mapperNeedsL2
+            ),
         ];
         $files = array_merge($files, $criteriaGenerator->render($mapper));
         $files = array_merge($files, $projectionGenerator->render($mapper));
@@ -139,5 +155,16 @@ final class StubGenerator
         }
 
         return implode(DIRECTORY_SEPARATOR, $normalized);
+    }
+
+    private function mapperNeedsL2(MapperIr $mapper): bool
+    {
+        foreach ($mapper->getResultMaps() as $resultMap) {
+            if ($resultMap->hasCache()) {
+                return true;
+            }
+        }
+
+        return $this->collectionCachePlanner->usesCollectionCache($mapper);
     }
 }

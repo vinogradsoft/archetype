@@ -24,22 +24,33 @@ final class CodegenResultCacheIntegrationTest extends TestCase
         $code = $files[$dataAccessPath];
 
         $this->assertStringContainsString('private array $resultCache = [];', $code);
-        $this->assertStringContainsString('private function resultCacheGet(string $key): ?array', $code);
-        $this->assertStringContainsString('private function resultCachePut(string $key, int $ttl, array $value): array', $code);
-        $this->assertStringContainsString('private function resultCacheClear(): void', $code);
+        $this->assertStringContainsString('private function resultCacheGet(string $region, string $mode, string $key): ?array', $code);
+        $this->assertStringContainsString('private function resultCachePut(string $region, string $mode, string $key, int $ttl, array $value): array', $code);
+        $this->assertStringContainsString('private function resultCacheResolveTtl(string $region, int $ttl): int', $code);
+        $this->assertStringContainsString('getRegionsConfiguration()->getLifetime($region);', $code);
+        $this->assertStringContainsString('$effectiveTtl = $this->resultCacheResolveTtl($region, $ttl);', $code);
+        $this->assertStringContainsString('private function resultCacheInvalidateQueryRegions(', $code);
+        $this->assertStringContainsString('?\\Archetype\\Database\\TransactionExecutor $transaction = null,', $code);
+        $this->assertStringContainsString('?array $regions = null', $code);
 
         $staticBlock = $this->extractMethodBlock($code, 'getUserCached');
-        $this->assertStringContainsString('$__cacheKey = $this->resultCacheKey($sql, $bind);', $staticBlock);
-        $this->assertStringContainsString('$__cached = $this->resultCacheGet($__cacheKey);', $staticBlock);
-        $this->assertStringContainsString('return $this->resultCachePut($__cacheKey, 30, $__rows);', $staticBlock);
+        $this->assertStringContainsString('$__cacheKey = $this->resultCacheKey(\'Archetype\\\\Codegen\\\\User\\\\ExampleUser\', $sql, $bind);', $staticBlock);
+        $this->assertStringContainsString('$__cached = $this->resultCacheGet(\'Archetype\\\\Codegen\\\\User\\\\ExampleUser\', \'normal\', $__cacheKey);', $staticBlock);
+        $this->assertStringContainsString('return $this->resultCachePut(\'Archetype\\\\Codegen\\\\User\\\\ExampleUser\', \'normal\', $__cacheKey, 30, $__rows);', $staticBlock);
 
         $dynamicBlock = $this->extractMethodBlock($code, 'findUsersCached');
-        $this->assertStringContainsString('$__cacheKey = $this->resultCacheKey($sql, $bind);', $dynamicBlock);
-        $this->assertStringContainsString('$__cached = $this->resultCacheGet($__cacheKey);', $dynamicBlock);
-        $this->assertStringContainsString('return $this->resultCachePut($__cacheKey, 20, $__rows);', $dynamicBlock);
+        $this->assertStringContainsString('$__cacheKey = $this->resultCacheKey(\'users.list\', $sql, $bind);', $dynamicBlock);
+        $this->assertStringContainsString('$__cached = $this->resultCacheGet(\'users.list\', \'normal\', $__cacheKey);', $dynamicBlock);
+        $this->assertStringContainsString('return $this->resultCachePut(\'users.list\', \'normal\', $__cacheKey, 20, $__rows);', $dynamicBlock);
 
         $updateBlock = $this->extractMethodBlock($code, 'renameUser');
-        $this->assertStringContainsString('$this->resultCacheClear();', $updateBlock);
+        $this->assertStringContainsString('$this->resultCacheInvalidateQueryRegions($client->getTransactionManager());', $updateBlock);
+
+        $updateWithoutEvictBlock = $this->extractMethodBlock($code, 'renameUserWithoutEvict');
+        $this->assertStringNotContainsString('resultCacheInvalidateQueryRegions', $updateWithoutEvictBlock);
+
+        $updateRegionOnlyBlock = $this->extractMethodBlock($code, 'renameUserListRegionOnly');
+        $this->assertStringContainsString('$this->resultCacheInvalidateQueryRegions($client->getTransactionManager(), [\'users.list\']);', $updateRegionOnlyBlock);
     }
 
     private function extractMethodBlock(string $code, string $method): string
@@ -62,4 +73,3 @@ final class CodegenResultCacheIntegrationTest extends TestCase
         return rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $relative;
     }
 }
-

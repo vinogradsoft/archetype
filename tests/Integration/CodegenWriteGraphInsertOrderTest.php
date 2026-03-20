@@ -52,9 +52,9 @@ final class CodegenWriteGraphInsertOrderTest extends TestCase
         $deleteBlock = $this->extractMethodBlock($mapperCode, 'deleteParentEntityGraph');
         $this->assertStringContainsString('$this->deleteChildGraph(', $deleteBlock);
         $this->assertStringContainsString('$this->deleteAfterChildGraph(', $deleteBlock);
-        $this->assertStringContainsString('$this->deleteParent(', $deleteBlock);
+        $this->assertStringContainsString('$this->dataAccess->deleteParent(', $deleteBlock);
         $childDeletePos = strpos($deleteBlock, '$this->deleteChildGraph(');
-        $parentDeletePos = strpos($deleteBlock, '$this->deleteParent(');
+        $parentDeletePos = strpos($deleteBlock, '$this->dataAccess->deleteParent(');
         $afterDeletePos = strpos($deleteBlock, '$this->deleteAfterChildGraph(');
         $this->assertNotFalse($childDeletePos);
         $this->assertNotFalse($parentDeletePos);

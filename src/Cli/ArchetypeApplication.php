@@ -17,6 +17,7 @@ final class ArchetypeApplication extends Application
         $this->add(new SchemaCommand());
         $this->add(new SeedCommand());
         $this->add(new CiE2eCommand());
+        $this->add(new L2CacheCommand());
     }
 
     private static function detectVersion(): string

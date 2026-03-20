@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\Bench\Cache" classPrefix="CacheBenchUser" interface="Archetype\Bench\Cache\CacheBenchUserRepository">
+  <resultMap id="UserMap" type="Archetype\Bench\Cache\CacheBenchUser" idStrategy="assigned"
+             insert="insertUser" update="updateUser" delete="deleteUser"
+             cacheUsage="read_write" cacheRegion="bench.users.entity">
+    <id property="id" column="id" cast="int"/>
+    <result property="name" column="name"/>
+  </resultMap>
+
+  <select id="getUser" resultMap="UserMap">
+    SELECT id, name FROM archetype_l2_bench_users WHERE id = #{id}
+  </select>
+
+  <insert id="insertUser">
+    INSERT INTO archetype_l2_bench_users (id, name)
+    VALUES (#{user.id}, #{user.name})
+  </insert>
+
+  <update id="updateUser">
+    UPDATE archetype_l2_bench_users
+    SET name = #{user.name}
+    WHERE id = #{user.id}
+  </update>
+
+  <delete id="deleteUser">
+    DELETE FROM archetype_l2_bench_users WHERE id = #{id}
+  </delete>
+</mapper>

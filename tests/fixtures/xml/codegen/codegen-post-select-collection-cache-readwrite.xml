@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\Codegen\Post\ExampleNestedCache" interface="Archetype\Codegen\Post\ExampleNestedCache\PostCollectionCacheRepository">
+  <resultMap
+    id="CommentMap"
+    type="Archetype\Codegen\Post\ExampleNestedCache\Comment"
+    update="updateComment"
+    delete="deleteComment"
+  >
+    <id property="id" column="id"/>
+    <result property="postId" column="post_id"/>
+    <result property="body" column="body"/>
+  </resultMap>
+
+  <resultMap
+    id="PostMap"
+    type="Archetype\Codegen\Post\ExampleNestedCache\Post"
+    update="updatePost"
+    delete="deletePost"
+  >
+    <id property="id" column="post_id"/>
+    <result property="title" column="post_title"/>
+    <collection
+      property="comments"
+      select="findCommentsByPost"
+      column="post_id"
+      cacheUsage="read_write"
+      cacheRegion="posts.comments.rw"
+    />
+  </resultMap>
+
+  <select id="findPostsByUser" resultMap="PostMap">
+    SELECT
+      p.id AS post_id,
+      p.title AS post_title
+    FROM posts p
+    WHERE p.user_id = #{userId}
+    ORDER BY p.id
+  </select>
+
+  <select id="findCommentsByPost" resultMap="CommentMap">
+    SELECT id, post_id, body
+    FROM comments
+    WHERE post_id = #{postId}
+    ORDER BY id
+  </select>
+
+  <select id="findCommentById" resultMap="CommentMap">
+    SELECT id, post_id, body
+    FROM comments
+    WHERE id = #{id}
+  </select>
+
+  <update id="updatePost">
+    UPDATE posts SET title = #{post.title} WHERE id = #{post.id}
+  </update>
+
+  <delete id="deletePost">
+    DELETE FROM posts WHERE id = #{id}
+  </delete>
+
+  <update id="updateComment">
+    UPDATE comments SET body = #{comment.body} WHERE id = #{comment.id}
+  </update>
+
+  <delete id="deleteComment">
+    DELETE FROM comments WHERE id = #{id}
+  </delete>
+</mapper>

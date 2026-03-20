@@ -26,7 +26,7 @@ final class CodegenWriteGraphDetachTest extends TestCase
         $deleteBlock = $this->extractMethodBlock($mapperCode, 'deleteUserGraph');
         $this->assertStringContainsString('$this->detachUserProjects(', $deleteBlock);
         $this->assertStringContainsString('$this->detachUserProject(', $deleteBlock);
-        $this->assertStringContainsString('$this->deleteUser(', $deleteBlock);
+        $this->assertStringContainsString('$this->dataAccess->deleteUser(', $deleteBlock);
         $this->assertStringContainsString('identityRemove', $deleteBlock);
         $this->assertStringContainsString(
             '$this->detachUserProjects($entity, \\Archetype\\Codegen\\Runtime\\MapperHelper::readKey($entity, \'id\')',
@@ -35,7 +35,7 @@ final class CodegenWriteGraphDetachTest extends TestCase
         $detachPos = strpos($deleteBlock, '$this->detachUserProjects(');
         $detachChildPos = strpos($deleteBlock, '$this->detachUserProject(');
         $foreachPos = strpos($deleteBlock, 'foreach');
-        $deletePos = strpos($deleteBlock, '$this->deleteUser(');
+        $deletePos = strpos($deleteBlock, '$this->dataAccess->deleteUser(');
         $this->assertNotFalse($detachPos);
         $this->assertNotFalse($detachChildPos);
         $this->assertNotFalse($foreachPos);

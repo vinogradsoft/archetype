@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\Codegen\Relations\ExampleDetachCache" interface="Archetype\Codegen\Relations\ExampleDetachCache\Repository">
+  <writeMap id="UserDetach" type="Archetype\Codegen\Relations\ExampleDetachCache\User">
+    <field property="id" column="user_id"/>
+  </writeMap>
+
+  <resultMap id="ProjectMap" type="Archetype\Codegen\Relations\ExampleDetachCache\Project">
+    <id property="id" column="id"/>
+  </resultMap>
+
+  <resultMap id="UserMap" type="Archetype\Codegen\Relations\ExampleDetachCache\User" delete="deleteUser">
+    <id property="id" column="id"/>
+    <collection
+      property="projects"
+      select="findProjectsByUser"
+      column="id"
+      ownership="owned"
+      deleteMode="detach"
+      detach="detachUserProjects"
+      cacheUsage="read_only"
+      cacheRegion="users.projects.detach"
+    />
+    <collection
+      property="projectsByProject"
+      select="findProjectsByUser"
+      column="id"
+      ownership="owned"
+      deleteMode="detach"
+      detach="detachUserProject"
+      cacheUsage="read_only"
+      cacheRegion="users.projects.detach.child"
+    />
+  </resultMap>
+
+  <select id="findProjectsByUser" resultMap="ProjectMap">
+    SELECT id
+    FROM projects
+    WHERE user_id = #{userId}
+    ORDER BY id
+  </select>
+
+  <delete id="detachUserProjects" writeMap="UserDetach" writeParam="user">
+    DELETE FROM user_projects WHERE user_id = #{user_id}
+  </delete>
+
+  <delete id="deleteUser">
+    DELETE FROM users WHERE id = #{id}
+  </delete>
+
+  <delete id="detachUserProject">
+    DELETE FROM user_projects WHERE user_id = #{user.id} AND project_id = #{project.id}
+  </delete>
+</mapper>

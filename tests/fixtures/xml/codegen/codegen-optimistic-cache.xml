@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\Codegen\User\ExampleOptimistic" interface="Archetype\Codegen\User\ExampleOptimistic\Repository">
+  <resultMap
+    id="UserMap"
+    type="Archetype\Codegen\User\ExampleOptimistic\User"
+    update="updateUser"
+    cacheUsage="read_write"
+    cacheRegion="users.optimistic.entity"
+  >
+    <id property="id" column="id"/>
+    <result property="name" column="name"/>
+    <result property="version" column="version"/>
+  </resultMap>
+
+  <update id="updateUser" optimisticLock="true" versionProperty="version">
+    UPDATE users SET name = #{user.name}, version = #{user.version} + 1
+    WHERE id = #{user.id} AND version = #{user.version}
+  </update>
+</mapper>

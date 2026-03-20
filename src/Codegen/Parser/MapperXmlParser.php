@@ -3,6 +3,8 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Parser;
 
+use Archetype\Codegen\Generator\GeneratorContext;
+use Archetype\Codegen\Generator\L2CollectionCachePlanner;
 use Archetype\Codegen\Ir\FieldMapIr;
 use Archetype\Codegen\Ir\EmbeddableMapIr;
 use Archetype\Codegen\Ir\EmbeddableRefIr;
@@ -339,6 +341,8 @@ final class MapperXmlParser
             'insert',
             'update',
             'delete',
+            'cacheUsage',
+            'cacheRegion',
         ]);
         $id = $this->requireAttribute($node, 'id');
         if (!$this->isValidIdentifier($id)) {
@@ -357,6 +361,9 @@ final class MapperXmlParser
         $insertId = $this->readOptionalNonEmptyAttribute($node, 'insert');
         $updateId = $this->readOptionalNonEmptyAttribute($node, 'update');
         $deleteId = $this->readOptionalNonEmptyAttribute($node, 'delete');
+        $rawCacheUsage = $this->readOptionalNonEmptyAttribute($node, 'cacheUsage');
+        $cacheUsage = $this->normalizeResultMapCacheUsage($rawCacheUsage, "resultMap '{$id}'");
+        $cacheRegion = $this->readOptionalNonEmptyAttribute($node, 'cacheRegion');
         if ($readAccess !== null) {
             $this->assertReadAccess($readAccess, "resultMap '{$id}'");
         }
@@ -382,6 +389,12 @@ final class MapperXmlParser
                 "persistMissingId=\"insert\" requires insert statement in resultMap '{$id}'"
             );
         }
+        if ($cacheRegion !== null && $cacheUsage === null) {
+            throw new MapperParseException("cacheRegion requires cacheUsage in resultMap '{$id}'");
+        }
+        if ($cacheUsage !== null && $cacheRegion === null) {
+            $cacheRegion = $type;
+        }
 
         $map = new ResultMapIr(
             $id,
@@ -396,6 +409,7 @@ final class MapperXmlParser
             $updateId,
             $deleteId
         );
+        $map->setCache($cacheUsage, $cacheRegion);
         $constructorArgs = null;
         $discriminator = null;
 
@@ -523,7 +537,7 @@ final class MapperXmlParser
             }
 
             if ($tag === RelationMapIr::KIND_ASSOCIATION || $tag === RelationMapIr::KIND_COLLECTION) {
-                $relation = $this->parseRelation($child, $tag);
+                $relation = $this->parseRelation($child, $tag, $map);
                 if ($relation === null) {
                     continue;
                 }
@@ -1135,7 +1149,7 @@ final class MapperXmlParser
         $mapper->addWriteMap($map);
     }
 
-    private function parseRelation(DOMElement $node, string $kind): ?RelationMapIr
+    private function parseRelation(DOMElement $node, string $kind, ResultMapIr $ownerMap): ?RelationMapIr
     {
         $this->assertAllowedAttributes($node, [
             'property',
@@ -1168,6 +1182,8 @@ final class MapperXmlParser
             'orphanRemoval',
             'orphanRemovalByOwner',
             'insertOrder',
+            'cacheUsage',
+            'cacheRegion',
         ]);
         $property = $this->requireAttribute($node, 'property');
         $fetchProfileRaw = $this->readOptionalNonEmptyAttribute($node, 'fetchProfile');
@@ -1189,6 +1205,12 @@ final class MapperXmlParser
                 return null;
             }
         }
+        $rawCacheUsage = $this->readOptionalNonEmptyAttribute($node, 'cacheUsage');
+        $cacheUsage = $this->normalizeResultMapCacheUsage(
+            $rawCacheUsage,
+            "relation '{$ownerMap->getId()}.{$property}'"
+        );
+        $cacheRegion = $this->readOptionalNonEmptyAttribute($node, 'cacheRegion');
         $resultMap = $this->readOptionalAttribute($node, 'resultMap');
         $selectId = $this->readOptionalAttribute($node, 'select');
         $columnPrefix = $this->readOptionalAttribute($node, 'columnPrefix');
@@ -1287,10 +1309,13 @@ final class MapperXmlParser
         if (!$this->isValidIdentifier($property)) {
             throw new MapperParseException("Invalid relation property '{$property}'");
         }
-
-        if ($resultMap !== null && $selectId !== null) {
-            throw new MapperParseException('resultMap and select are mutually exclusive for association/collection');
+        if ($cacheRegion !== null && $cacheUsage === null) {
+            throw new MapperParseException("cacheRegion requires cacheUsage in relation '{$ownerMap->getId()}.{$property}'");
         }
+        if ($cacheUsage !== null && $cacheRegion === null) {
+            $cacheRegion = $ownerMap->getType() . '.' . $property;
+        }
+
         if ($resultMap === null && $selectId === null) {
             throw new MapperParseException('association/collection requires resultMap or select');
         }
@@ -1448,26 +1473,14 @@ final class MapperXmlParser
         if ($updateBatchId !== null && $resultMap === null) {
             throw new MapperParseException('updateBatch is only allowed for association/collection with resultMap');
         }
-        if ($updateBatchId !== null && $selectId !== null) {
-            throw new MapperParseException('updateBatch is not allowed for association/collection with select');
-        }
         if ($insertBatchId !== null && $resultMap === null) {
             throw new MapperParseException('insertBatch is only allowed for association/collection with resultMap');
-        }
-        if ($insertBatchId !== null && $selectId !== null) {
-            throw new MapperParseException('insertBatch is not allowed for association/collection with select');
         }
         if ($deleteBatchId !== null && $resultMap === null) {
             throw new MapperParseException('deleteBatch is only allowed for association/collection with resultMap');
         }
-        if ($deleteBatchId !== null && $selectId !== null) {
-            throw new MapperParseException('deleteBatch is not allowed for association/collection with select');
-        }
         if ($detachBatchId !== null && $resultMap === null) {
             throw new MapperParseException('detachBatch is only allowed for association/collection with resultMap');
-        }
-        if ($detachBatchId !== null && $selectId !== null) {
-            throw new MapperParseException('detachBatch is not allowed for association/collection with select');
         }
 
         return new RelationMapIr(
@@ -1501,7 +1514,9 @@ final class MapperXmlParser
             $deleteBatchParam,
             $updateBatchId,
             $updateBatchParam,
-            $batchChunk
+            $batchChunk,
+            $cacheUsage,
+            $cacheRegion
         );
     }
 
@@ -1556,6 +1571,12 @@ final class MapperXmlParser
         $readOnly = false;
         $noIdentity = false;
         $resultCacheTtl = null;
+        $resultCacheRegion = null;
+        $resultCacheMode = StatementIr::RESULT_CACHE_MODE_NORMAL;
+        $rawResultCacheMode = null;
+        $resultCacheEvict = true;
+        $rawResultCacheEvictRegions = null;
+        $resultCacheEvictRegions = [];
         $applyTenantScope = true;
         $effectiveSoftDeleteColumn = null;
         $effectiveTenantColumn = null;
@@ -1576,6 +1597,8 @@ final class MapperXmlParser
             $allowed[] = 'readOnly';
             $allowed[] = 'noIdentity';
             $allowed[] = 'cacheTtl';
+            $allowed[] = 'cacheRegion';
+            $allowed[] = 'cacheMode';
             $allowed[] = 'criteria';
             $allowed[] = 'projection';
             $allowed[] = 'pagination';
@@ -1600,6 +1623,10 @@ final class MapperXmlParser
             $readOnly = $this->readOptionalBoolAttribute($node, 'readOnly') ?? false;
             $noIdentity = $this->readOptionalBoolAttribute($node, 'noIdentity') ?? false;
             $resultCacheTtl = $this->parsePositiveIntAttribute($node, 'cacheTtl');
+            $resultCacheRegion = $this->readOptionalNonEmptyAttribute($node, 'cacheRegion');
+            $rawResultCacheMode = $this->readOptionalNonEmptyAttribute($node, 'cacheMode');
+            $contextId = $node->getAttribute('id') !== '' ? $node->getAttribute('id') : '?';
+            $resultCacheMode = $this->normalizeResultCacheMode($rawResultCacheMode, "<select id=\"{$contextId}\">");
             $softDelete = $this->readOptionalBoolAttribute($node, 'softDelete');
             $withDeletedParam = $this->readOptionalNonEmptyAttribute($node, 'withDeletedParam');
             if ($withDeletedParam !== null && !$this->isValidIdentifier($withDeletedParam)) {
@@ -1637,6 +1664,8 @@ final class MapperXmlParser
             $allowed[] = 'assignToParam';
             $allowed[] = 'bulkParam';
             $allowed[] = 'bulkChunk';
+            $allowed[] = 'cacheEvict';
+            $allowed[] = 'cacheEvictRegions';
             $allowed[] = 'upsert';
             $allowed[] = 'upsertConflict';
             $allowed[] = 'upsertUpdate';
@@ -1645,6 +1674,8 @@ final class MapperXmlParser
             $allowed[] = 'writeParam';
             $allowed[] = 'bulkParam';
             $allowed[] = 'bulkChunk';
+            $allowed[] = 'cacheEvict';
+            $allowed[] = 'cacheEvictRegions';
             if ($tag === StatementIr::KIND_UPDATE) {
                 $allowed[] = 'optimisticLock';
                 $allowed[] = 'versionProperty';
@@ -1700,6 +1731,8 @@ final class MapperXmlParser
             if ($bulkChunk !== null && $bulkParam === null) {
                 throw new MapperParseException('bulkChunk requires bulkParam');
             }
+            $resultCacheEvict = $this->readOptionalBoolAttribute($node, 'cacheEvict') ?? true;
+            $rawResultCacheEvictRegions = $this->readOptionalNonEmptyAttribute($node, 'cacheEvictRegions');
             $upsertRaw = $this->readOptionalNonEmptyAttribute($node, 'upsert');
             if ($upsertRaw !== null) {
                 $upsertDialect = $this->normalizeUpsertDialect($upsertRaw, $id);
@@ -1749,6 +1782,8 @@ final class MapperXmlParser
             if ($bulkChunk !== null && $bulkParam === null) {
                 throw new MapperParseException('bulkChunk requires bulkParam');
             }
+            $resultCacheEvict = $this->readOptionalBoolAttribute($node, 'cacheEvict') ?? true;
+            $rawResultCacheEvictRegions = $this->readOptionalNonEmptyAttribute($node, 'cacheEvictRegions');
             if ($tag === StatementIr::KIND_UPDATE) {
                 $optimisticLock = $this->readOptionalBoolAttribute($node, 'optimisticLock');
                 $versionProperty = $this->readOptionalNonEmptyAttribute($node, 'versionProperty');
@@ -1809,10 +1844,30 @@ final class MapperXmlParser
                     throw new MapperParseException('returning with upsert is supported only for upsert="pg"');
                 }
             }
+            if ($rawResultCacheEvictRegions !== null && !$resultCacheEvict) {
+                throw new MapperParseException(
+                    "cacheEvictRegions requires cacheEvict=\"true\" in <{$tag} id=\"{$id}\">"
+                );
+            }
+            $resultCacheEvictRegions = $this->parseRegionList(
+                $rawResultCacheEvictRegions,
+                'cacheEvictRegions',
+                "<{$tag} id=\"{$id}\">"
+            );
         } elseif ($tag === StatementIr::KIND_UPDATE || $tag === StatementIr::KIND_DELETE) {
             if ($writeParam !== null && $writeMapId === null) {
                 throw new MapperParseException('writeParam requires writeMap');
             }
+            if ($rawResultCacheEvictRegions !== null && !$resultCacheEvict) {
+                throw new MapperParseException(
+                    "cacheEvictRegions requires cacheEvict=\"true\" in <{$tag} id=\"{$id}\">"
+                );
+            }
+            $resultCacheEvictRegions = $this->parseRegionList(
+                $rawResultCacheEvictRegions,
+                'cacheEvictRegions',
+                "<{$tag} id=\"{$id}\">"
+            );
             if ($tag === StatementIr::KIND_UPDATE && $versionProperty !== null && $optimisticLock !== true) {
                 throw new MapperParseException('versionProperty requires optimisticLock="true"');
             }
@@ -1837,6 +1892,15 @@ final class MapperXmlParser
             }
             if ($resultCacheTtl !== null && $lockMode !== null) {
                 throw new MapperParseException("cacheTtl is not allowed with lock select in <select id=\"{$id}\">");
+            }
+            if ($resultCacheRegion !== null && $resultCacheTtl === null) {
+                throw new MapperParseException("cacheRegion requires cacheTtl in <select id=\"{$id}\">");
+            }
+            if ($rawResultCacheMode !== null && $resultCacheTtl === null) {
+                throw new MapperParseException("cacheMode requires cacheTtl in <select id=\"{$id}\">");
+            }
+            if ($resultCacheTtl !== null && $resultCacheRegion === null) {
+                $resultCacheRegion = $mapper->getNamespace();
             }
             if ($criteriaId !== null) {
                 if ($selectResultType !== null) {
@@ -2019,6 +2083,10 @@ final class MapperXmlParser
         $statement->setAssignToParam($assignToParam);
         $statement->setBulkParam($bulkParam);
         $statement->setBulkChunk($bulkChunk);
+        if ($tag !== StatementIr::KIND_SELECT) {
+            $statement->setResultCacheEvict($resultCacheEvict);
+            $statement->setResultCacheEvictRegions($resultCacheEvictRegions);
+        }
         if ($upsertDialect !== null) {
             $statement->setUpsert($upsertDialect, $upsertConflictColumns, $upsertUpdateColumns);
         }
@@ -2039,6 +2107,10 @@ final class MapperXmlParser
             $statement->setReadOnly($readOnly);
             $statement->setNoIdentity($noIdentity);
             $statement->setResultCacheTtl($resultCacheTtl);
+            if ($resultCacheTtl !== null) {
+                $statement->setResultCacheRegion($resultCacheRegion);
+                $statement->setResultCacheMode($resultCacheMode);
+            }
             $statement->setSoftDeleteColumn($effectiveSoftDeleteColumn);
             $statement->setWithDeletedParam($withDeletedParam);
             $statement->setPolicyScopeParam($policyScopeParam);
@@ -2085,6 +2157,12 @@ final class MapperXmlParser
     /** @return string[] */
     private function extractParams(string $sql): array
     {
+        return self::extractParamsStatic($sql);
+    }
+
+    /** @return string[] */
+    public static function extractParamsStatic(string $sql): array
+    {
         if (!preg_match_all('/#\\{([a-zA-Z_][a-zA-Z0-9_]*(?:\\.[a-zA-Z_][a-zA-Z0-9_]*)*)\\}/', $sql, $m)) {
             return [];
         }
@@ -2092,13 +2170,19 @@ final class MapperXmlParser
         $params = $m[1];
         // Enforce placeholder depth (spec: depth 1). This must be validated even when mapper interface is not configured.
         foreach ($params as $param) {
-            $this->splitPropertyPath($param, 'SQL placeholder');
+            self::validatePropertyPath($param, 'SQL placeholder');
         }
         return $params;
     }
 
     /** @return string[] */
     private function extractTextParams(string $sql): array
+    {
+        return self::extractTextParamsStatic($sql);
+    }
+
+    /** @return string[] */
+    public static function extractTextParamsStatic(string $sql): array
     {
         if (!preg_match_all('/\\$\\{([a-zA-Z_][a-zA-Z0-9_]*(?:\\.[a-zA-Z_][a-zA-Z0-9_]*)*)\\}/', $sql, $m)) {
             return [];
@@ -2107,12 +2191,35 @@ final class MapperXmlParser
         $params = $m[1];
         // Keep ${...} placeholder depth consistent with #{...} (spec: depth 1).
         foreach ($params as $param) {
-            $this->splitPropertyPath($param, 'text placeholder');
+            self::validatePropertyPath($param, 'text placeholder');
         }
         return $params;
     }
 
+    /**
+     * @return array{0:string, 1:?string}
+     */
+    private static function validatePropertyPath(string $raw, string $context): array
+    {
+        $raw = trim($raw);
+        $parts = explode('.', $raw);
+        if (count($parts) > 2) {
+            throw new MapperParseException("Property path is too deep for {$context}: {$raw}");
+        }
+        foreach ($parts as $part) {
+            if ($part === '' || !preg_match('/^[a-zA-Z_][a-zA-Z0-9_]*$/', $part)) {
+                throw new MapperParseException("Invalid {$context} parameter '{$raw}'");
+            }
+        }
+        return [$parts[0], $parts[1] ?? null];
+    }
+
     private function convertSqlPlaceholders(string $sql): string
+    {
+        return self::convertSqlPlaceholdersStatic($sql);
+    }
+
+    public static function convertSqlPlaceholdersStatic(string $sql): string
     {
         return preg_replace('/#\\{([a-zA-Z_][a-zA-Z0-9_]*(?:\\.[a-zA-Z_][a-zA-Z0-9_]*)*)\\}/', ':$1', $sql) ?? $sql;
     }
@@ -2281,19 +2388,27 @@ final class MapperXmlParser
                 throw new MapperParseException("Unknown resultMap id: {$id}");
             }
         }
+        $this->validateResultCacheEvictRegions($mapper);
 
         foreach ($mapper->getResultMaps() as $resultMap) {
             $this->validateResultMapCrudLinks($mapper, $resultMap);
             $hasRelations = $resultMap->getAssociations() !== [] || $resultMap->getCollections() !== [];
-            if ($hasRelations && $this->resultMapIdColumns($resultMap) === []) {
+            $idColumns = $this->resultMapIdColumns($resultMap);
+            if ($hasRelations && $idColumns === []) {
                 throw new MapperParseException(
                     "resultMap '{$resultMap->getId()}' with associations/collections requires at least one <id>"
+                );
+            }
+            if ($resultMap->hasCache() && $idColumns === []) {
+                throw new MapperParseException(
+                    "resultMap '{$resultMap->getId()}' with cacheUsage requires at least one <id>"
                 );
             }
 
             $this->validateSiblingRelationPrefixes($resultMap);
 
             foreach (array_merge($resultMap->getAssociations(), $resultMap->getCollections()) as $relation) {
+                $this->validateCachedCollectionRelation($mapper, $resultMap, $relation);
                 $resultMapId = $relation->getResultMapId();
                 if ($resultMapId === null) {
                     if ($relation->isLazy()) {
@@ -2338,7 +2453,7 @@ final class MapperXmlParser
                     );
                 }
                 $prefix = $relation->getColumnPrefix();
-                if ($prefix === null) {
+                if ($prefix === null && $relation->getSelectId() === null) {
                     $dup = array_intersect(
                         $this->resultMapColumns($mapper, $resultMap),
                         $this->resultMapColumns($mapper, $target)
@@ -2357,6 +2472,38 @@ final class MapperXmlParser
         $this->validateOwnedRelationGraph($mapper);
         $this->validateRelationGraph($mapper);
         $this->validateRelationColumnCollisions($mapper);
+    }
+
+    private function validateResultCacheEvictRegions(MapperIr $mapper): void
+    {
+        $knownRegions = [];
+        foreach ($mapper->getStatements() as $statement) {
+            if ($statement->getKind() !== StatementIr::KIND_SELECT || $statement->getResultCacheTtl() === null) {
+                continue;
+            }
+            $region = $statement->getResultCacheRegion() ?? $mapper->getNamespace();
+            $knownRegions[$region] = true;
+        }
+
+        if ($knownRegions === []) {
+            return;
+        }
+
+        foreach ($mapper->getStatements() as $statement) {
+            if ($statement->getKind() === StatementIr::KIND_SELECT) {
+                continue;
+            }
+            foreach ($statement->getResultCacheEvictRegions() as $region) {
+                if (isset($knownRegions[$region])) {
+                    continue;
+                }
+                $kind = $statement->getKind();
+                $id = $statement->getId();
+                throw new MapperParseException(
+                    "Unknown cacheEvictRegions region '{$region}' in <{$kind} id=\"{$id}\">"
+                );
+            }
+        }
     }
 
     private function validateGeneratedDataAccessMethodNames(MapperIr $mapper): void
@@ -2388,6 +2535,63 @@ final class MapperXmlParser
                 $seen,
                 'resultCacheClear',
                 "data-access infrastructure method 'resultCacheClear'"
+            );
+            $this->registerGeneratedDataAccessMethodName(
+                $seen,
+                'resultCacheModeReadAllowed',
+                "data-access infrastructure method 'resultCacheModeReadAllowed'"
+            );
+            $this->registerGeneratedDataAccessMethodName(
+                $seen,
+                'resultCacheModeWriteAllowed',
+                "data-access infrastructure method 'resultCacheModeWriteAllowed'"
+            );
+            $this->registerGeneratedDataAccessMethodName(
+                $seen,
+                'resultCacheResolveTtl',
+                "data-access infrastructure method 'resultCacheResolveTtl'"
+            );
+            $this->registerGeneratedDataAccessMethodName(
+                $seen,
+                'resultCacheRegionTimestamp',
+                "data-access infrastructure method 'resultCacheRegionTimestamp'"
+            );
+            $this->registerGeneratedDataAccessMethodName(
+                $seen,
+                'resultCacheTouchRegion',
+                "data-access infrastructure method 'resultCacheTouchRegion'"
+            );
+            $this->registerGeneratedDataAccessMethodName(
+                $seen,
+                'resultCacheInvalidateQueryRegions',
+                "data-access infrastructure method 'resultCacheInvalidateQueryRegions'"
+            );
+            $this->registerGeneratedDataAccessMethodName(
+                $seen,
+                'resultCacheInvalidateNow',
+                "data-access infrastructure method 'resultCacheInvalidateNow'"
+            );
+            $this->registerGeneratedDataAccessMethodName(
+                $seen,
+                'resultCacheNormalizeRegions',
+                "data-access infrastructure method 'resultCacheNormalizeRegions'"
+            );
+            $this->registerGeneratedDataAccessMethodName(
+                $seen,
+                'l2QueryCacheRegions',
+                "data-access infrastructure method 'l2QueryCacheRegions'"
+            );
+            $this->registerGeneratedDataAccessMethodName(
+                $seen,
+                'l2EvictQueryRegions',
+                "data-access infrastructure method 'l2EvictQueryRegions'"
+            );
+        }
+        if ($this->mapperUsesEntityCache($mapper) || $this->mapperUsesCollectionCache($mapper)) {
+            $this->registerGeneratedDataAccessMethodName(
+                $seen,
+                'l2CacheTransactionExecutor',
+                "data-access infrastructure method 'l2CacheTransactionExecutor'"
             );
         }
 
@@ -2452,9 +2656,71 @@ final class MapperXmlParser
         );
         $this->registerGeneratedMapperMethodName(
             $seen,
+            'snapshotGet',
+            "mapper infrastructure method 'snapshotGet'"
+        );
+        $this->registerGeneratedMapperMethodName(
+            $seen,
             'snapshotRemove',
             "mapper infrastructure method 'snapshotRemove'"
         );
+        if ($this->mapperUsesL2CacheApi($mapper)) {
+            $this->registerGeneratedMapperMethodName(
+                $seen,
+                'containsEntity',
+                "mapper infrastructure method 'containsEntity'"
+            );
+            $this->registerGeneratedMapperMethodName(
+                $seen,
+                'evictEntity',
+                "mapper infrastructure method 'evictEntity'"
+            );
+            $this->registerGeneratedMapperMethodName(
+                $seen,
+                'evictEntityRegion',
+                "mapper infrastructure method 'evictEntityRegion'"
+            );
+            $this->registerGeneratedMapperMethodName(
+                $seen,
+                'entityCacheRegions',
+                "mapper infrastructure method 'entityCacheRegions'"
+            );
+            $this->registerGeneratedMapperMethodName(
+                $seen,
+                'containsCollection',
+                "mapper infrastructure method 'containsCollection'"
+            );
+            $this->registerGeneratedMapperMethodName(
+                $seen,
+                'evictCollection',
+                "mapper infrastructure method 'evictCollection'"
+            );
+            $this->registerGeneratedMapperMethodName(
+                $seen,
+                'evictCollectionRegion',
+                "mapper infrastructure method 'evictCollectionRegion'"
+            );
+            $this->registerGeneratedMapperMethodName(
+                $seen,
+                'collectionCacheRegions',
+                "mapper infrastructure method 'collectionCacheRegions'"
+            );
+            $this->registerGeneratedMapperMethodName(
+                $seen,
+                'queryCacheRegions',
+                "mapper infrastructure method 'queryCacheRegions'"
+            );
+            $this->registerGeneratedMapperMethodName(
+                $seen,
+                'evictQueryRegions',
+                "mapper infrastructure method 'evictQueryRegions'"
+            );
+            $this->registerGeneratedMapperMethodName(
+                $seen,
+                'evictAllRegions',
+                "mapper infrastructure method 'evictAllRegions'"
+            );
+        }
 
         foreach ($mapper->getStatements() as $statement) {
             $statementId = $statement->getId();
@@ -3010,6 +3276,33 @@ final class MapperXmlParser
         return false;
     }
 
+    private function mapperUsesEntityCache(MapperIr $mapper): bool
+    {
+        foreach ($mapper->getResultMaps() as $resultMap) {
+            if (!$resultMap->hasCache()) {
+                continue;
+            }
+            if ($this->resultMapIdColumns($resultMap) === []) {
+                continue;
+            }
+            return true;
+        }
+
+        return false;
+    }
+
+    private function mapperUsesCollectionCache(MapperIr $mapper): bool
+    {
+        return (new L2CollectionCachePlanner(new GeneratorContext()))->usesCollectionCache($mapper);
+    }
+
+    private function mapperUsesL2CacheApi(MapperIr $mapper): bool
+    {
+        return $this->mapperUsesResultCache($mapper)
+            || $this->mapperUsesEntityCache($mapper)
+            || $this->mapperUsesCollectionCache($mapper);
+    }
+
     private function hasStatementIdExact(MapperIr $mapper, string $statementId): bool
     {
         foreach ($mapper->getStatements() as $statement) {
@@ -3367,7 +3660,7 @@ final class MapperXmlParser
         $path[] = $id;
         foreach (array_merge($resultMap->getAssociations(), $resultMap->getCollections()) as $relation) {
             $resultMapId = $relation->getResultMapId();
-            if ($resultMapId === null) {
+            if ($resultMapId === null || $relation->getSelectId() !== null) {
                 continue;
             }
             $target = $mapper->getResultMap($resultMapId);
@@ -3446,7 +3739,7 @@ final class MapperXmlParser
 
         foreach (array_merge($resultMap->getAssociations(), $resultMap->getCollections()) as $relation) {
             $resultMapId = $relation->getResultMapId();
-            if ($resultMapId === null) {
+            if ($resultMapId === null || $relation->getSelectId() !== null) {
                 continue;
             }
             $target = $mapper->getResultMap($resultMapId);
@@ -3478,6 +3771,36 @@ final class MapperXmlParser
             return null;
         }
         return $mapper->getResultMap($selectResultMapId);
+    }
+
+    private function validateCachedCollectionRelation(
+        MapperIr $mapper,
+        ResultMapIr $ownerMap,
+        RelationMapIr $relation
+    ): void {
+        if (
+            !$relation->hasCache()
+            || $relation->getKind() !== RelationMapIr::KIND_COLLECTION
+            || $relation->getSelectId() === null
+        ) {
+            return;
+        }
+
+        $target = $this->resolveRelationTargetMap($mapper, $relation);
+        if ($target === null) {
+            return;
+        }
+
+        foreach (array_merge($target->getAssociations(), $target->getCollections()) as $targetRelation) {
+            if ($targetRelation->getSelectId() !== null) {
+                continue;
+            }
+
+            throw new MapperParseException(
+                "cached collection relation '{$ownerMap->getId()}.{$relation->getProperty()}' "
+                . "requires target resultMap '{$target->getId()}' to use select-based nested relations only"
+            );
+        }
     }
 
     /**
@@ -5318,6 +5641,76 @@ final class MapperXmlParser
         };
     }
 
+    private function normalizeResultCacheMode(?string $raw, string $context): string
+    {
+        if ($raw === null) {
+            return StatementIr::RESULT_CACHE_MODE_NORMAL;
+        }
+
+        $normalized = strtolower(str_replace('-', '_', trim($raw)));
+        if (str_starts_with($normalized, 'mode_')) {
+            $normalized = substr($normalized, 5);
+        }
+
+        return match ($normalized) {
+            StatementIr::RESULT_CACHE_MODE_NORMAL,
+            StatementIr::RESULT_CACHE_MODE_GET,
+            StatementIr::RESULT_CACHE_MODE_PUT,
+            StatementIr::RESULT_CACHE_MODE_REFRESH => $normalized,
+            default => throw new MapperParseException(
+                "Unsupported cacheMode '{$raw}' in {$context}. Allowed: normal, get, put, refresh."
+            ),
+        };
+    }
+
+    private function normalizeResultMapCacheUsage(?string $raw, string $context): ?string
+    {
+        if ($raw === null) {
+            return null;
+        }
+
+        $normalized = strtolower(str_replace(['-', ' '], '_', trim($raw)));
+        if (str_starts_with($normalized, 'cache_')) {
+            $normalized = substr($normalized, 6);
+        }
+
+        return match ($normalized) {
+            ResultMapIr::CACHE_USAGE_READ_ONLY,
+            ResultMapIr::CACHE_USAGE_NONSTRICT_READ_WRITE,
+            ResultMapIr::CACHE_USAGE_READ_WRITE => $normalized,
+            default => throw new MapperParseException(
+                "Unsupported cacheUsage '{$raw}' in {$context}. Allowed: read_only, nonstrict_read_write, read_write."
+            ),
+        };
+    }
+
+    /**
+     * @return string[]
+     */
+    private function parseRegionList(?string $raw, string $attribute, string $context): array
+    {
+        if ($raw === null) {
+            return [];
+        }
+
+        $items = explode(',', $raw);
+        $seen = [];
+        $result = [];
+        foreach ($items as $item) {
+            $name = trim($item);
+            if ($name === '') {
+                throw new MapperParseException("Empty region name in {$attribute} for {$context}");
+            }
+            if (isset($seen[$name])) {
+                continue;
+            }
+            $seen[$name] = true;
+            $result[] = $name;
+        }
+
+        return $result;
+    }
+
     /**
      * @return string[]
      */
@@ -6145,6 +6538,11 @@ final class MapperXmlParser
 
     private function normalizeSqlWhitespace(string $sql): string
     {
+        return self::normalizeSqlWhitespaceStatic($sql);
+    }
+
+    public static function normalizeSqlWhitespaceStatic(string $sql): string
+    {
         $out = '';
         $len = strlen($sql);
         $inSingle = false;
@@ -6236,6 +6634,25 @@ final class MapperXmlParser
         }
 
         return trim($out);
+    }
+
+    /**
+     * @return array<\Archetype\Codegen\Ir\Sql\SqlNode>
+     */
+    public function buildSqlNodesFromString(string $sql): array
+    {
+        $xml = '<root>' . $sql . '</root>';
+        $doc = new \DOMDocument();
+        $prev = libxml_use_internal_errors(true);
+        $ok = $doc->loadXML($xml);
+        libxml_use_internal_errors($prev);
+        if (!$ok) {
+            throw new MapperParseException('Failed to parse SQL with dynamic tags');
+        }
+        /** @var \DOMElement $root */
+        $root = $doc->documentElement;
+        $hasDynamic = false;
+        return $this->buildSqlNodes($root, [], [], true, $hasDynamic);
     }
 
     /**
@@ -6662,7 +7079,7 @@ final class MapperXmlParser
      * @param array<\Archetype\Codegen\Ir\Sql\SqlNode> $nodes
      * @return array{0:string[],1:string[],2:string[],3:string[],4:string[],5:string[]}
      */
-    private function collectSqlNodeParams(array $nodes): array
+    public function collectSqlNodeParams(array $nodes): array
     {
         $params = [];
         $textParams = [];

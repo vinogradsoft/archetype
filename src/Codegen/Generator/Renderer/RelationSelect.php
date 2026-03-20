@@ -32,6 +32,8 @@ final class RelationSelect
         public readonly ?array $keyProperties,
         public readonly ?array $paramMap,
         public readonly ?array $paramOrder,
-        public readonly ?int $batchChunk
+        public readonly ?int $batchChunk,
+        public readonly ?string $cacheUsage,
+        public readonly ?string $cacheRegion
     ) {}
 }

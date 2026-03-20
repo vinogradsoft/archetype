@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\Codegen\Relations\ExampleOrphanRemovalByOwnerCache" interface="Archetype\Codegen\Relations\ExampleOrphanRemovalByOwnerCache\Repository">
+  <resultMap id="ProjectMap" type="Archetype\Codegen\Relations\ExampleOrphanRemovalByOwnerCache\Project">
+    <id property="id" column="id"/>
+  </resultMap>
+
+  <resultMap id="UserMap" type="Archetype\Codegen\Relations\ExampleOrphanRemovalByOwnerCache\User" delete="deleteUser">
+    <id property="id" column="id"/>
+    <collection
+      property="projects"
+      select="findProjectsByUser"
+      column="id"
+      ownership="owned"
+      orphanRemoval="true"
+      orphanRemovalByOwner="deleteProjectsByUserId"
+      cacheUsage="read_only"
+      cacheRegion="users.projects"
+    />
+  </resultMap>
+
+  <select id="findProjectsByUser" resultMap="ProjectMap">
+    SELECT id
+    FROM projects
+    WHERE user_id = #{userId}
+    ORDER BY id
+  </select>
+
+  <delete id="deleteUser">
+    DELETE FROM users WHERE id = #{user.id}
+  </delete>
+
+  <delete id="deleteProjectsByUserId">
+    DELETE FROM projects WHERE user_id = #{id}
+  </delete>
+</mapper>

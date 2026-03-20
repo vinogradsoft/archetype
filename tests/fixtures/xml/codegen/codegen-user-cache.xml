@@ -6,7 +6,7 @@
     WHERE id = #{id}
   </select>
 
-  <select id="findUsersCached" resultType="array" cacheTtl="20">
+  <select id="findUsersCached" resultType="array" cacheTtl="20" cacheRegion="users.list">
     SELECT id, username, uuid
     FROM users
     <where>
@@ -21,5 +21,16 @@
     SET username = #{username}
     WHERE id = #{id}
   </update>
-</mapper>
 
+  <update id="renameUserWithoutEvict" cacheEvict="false">
+    UPDATE users
+    SET username = #{username}
+    WHERE id = #{id}
+  </update>
+
+  <update id="renameUserListRegionOnly" cacheEvictRegions="users.list">
+    UPDATE users
+    SET username = #{username}
+    WHERE id = #{id}
+  </update>
+</mapper>

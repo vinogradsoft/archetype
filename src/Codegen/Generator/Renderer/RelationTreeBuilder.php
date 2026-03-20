@@ -137,7 +137,9 @@ final class RelationTreeBuilder
                     $keyProperties,
                     $paramMap,
                     $paramOrder,
-                    $childRelation->getBatchChunk()
+                    $childRelation->getBatchChunk(),
+                    $childRelation->getCacheUsage(),
+                    $childRelation->getCacheRegion()
                 );
                 continue;
             }

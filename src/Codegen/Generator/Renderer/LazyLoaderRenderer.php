@@ -5,6 +5,7 @@ namespace Archetype\Codegen\Generator\Renderer;
 
 use Archetype\Codegen\Generator\CodeWriter;
 use Archetype\Codegen\Generator\GeneratorContext;
+use Archetype\Codegen\Generator\L2CollectionCachePlanner;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\RelationMapIr;
 use Archetype\Codegen\Ir\ResultMapIr;
@@ -12,9 +13,13 @@ use Archetype\Codegen\Ir\StatementIr;
 
 final class LazyLoaderRenderer
 {
+    private L2CollectionCachePlanner $collectionCachePlanner;
+
     public function __construct(
         private readonly GeneratorContext $context
-    ) {}
+    ) {
+        $this->collectionCachePlanner = new L2CollectionCachePlanner($this->context);
+    }
 
     /**
      * @return string[]
@@ -83,10 +88,25 @@ final class LazyLoaderRenderer
         $backrefAssignAccess = $backref !== null
             ? $this->resolveSelectTargetAssignAccess($mapper, $selectId)
             : null;
+        $collectionCacheSupport = $relation->getKind() === RelationMapIr::KIND_COLLECTION
+            ? $this->collectionCachePlanner->supportedRelation($mapper, $parentMap->getType(), $relation->getProperty())
+            : null;
 
         $lines = [];
         $lines = array_merge($lines, $argsLines);
-        $lines[] = "{$dataVar} = \$this->dataAccess->{$methodName}(...{$argsExpr});";
+        if ($relation->getKind() === RelationMapIr::KIND_COLLECTION && $collectionCacheSupport !== null) {
+            $cacheKeyVar = '$__lazyCacheKey';
+            $cacheParamsExpr = $this->renderLazyCacheParamsExpr($paramOrder, $argsExpr);
+            $relationIdLiteral = var_export($collectionCacheSupport['relationId'], true);
+            $lines[] = "{$cacheKeyVar} = \$this->l2CollectionCacheKey({$relationIdLiteral}, {$cacheParamsExpr});";
+            $lines[] = "{$dataVar} = \$this->l2CollectionCacheLoadRows({$relationIdLiteral}, {$cacheKeyVar});";
+            $lines[] = "if ({$dataVar} === null) {";
+            $lines[] = "    {$dataVar} = \$this->dataAccess->{$methodName}(...{$argsExpr});";
+            $lines[] = "    \$this->l2CollectionCacheStoreRows({$relationIdLiteral}, {$cacheKeyVar}, {$dataVar});";
+            $lines[] = "}";
+        } else {
+            $lines[] = "{$dataVar} = \$this->dataAccess->{$methodName}(...{$argsExpr});";
+        }
         if ($relation->getKind() === RelationMapIr::KIND_COLLECTION) {
             $itemVar = '$__lazyItem';
             $itemsVar = '$__lazyItems';
@@ -191,6 +211,19 @@ PHP;
             $lines[] = "{$argsExpr}[] = \$predicate[{$nameExpr}];";
         }
         return $lines;
+    }
+
+    /**
+     * @param string[] $paramOrder
+     */
+    private function renderLazyCacheParamsExpr(array $paramOrder, string $argsExpr): string
+    {
+        $pairs = [];
+        foreach ($paramOrder as $idx => $name) {
+            $pairs[] = var_export($name, true) . ' => ' . $argsExpr . '[' . $idx . ']';
+        }
+
+        return '[' . implode(', ', $pairs) . ']';
     }
 
     private function resolveAssignAccess(MapperIr $mapper, ResultMapIr $resultMap): ?string

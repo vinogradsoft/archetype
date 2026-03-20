@@ -42,7 +42,8 @@ final class SqlNodeRenderer
         ?string $projectionParam = null,
         ?string $paginationParam = null,
         ?string $policyScopeParam = null,
-        bool $invalidateResultCache = false
+        bool $invalidateResultCache = false,
+        ?array $invalidateResultCacheRegions = null
     ): array
     {
         $nodes = $statement->getSqlNodes();
@@ -130,22 +131,46 @@ final class SqlNodeRenderer
         $lines[] = "\$bind = \$bind !== [] ? \$bind : null;";
         $resultCacheTtl = $statement->getResultCacheTtl();
         if ($kind === StatementIr::KIND_SELECT && $resultCacheTtl !== null) {
-            $lines[] = "\$__cacheKey = \$this->resultCacheKey(\$sql, \$bind);";
-            $lines[] = "\$__cached = \$this->resultCacheGet(\$__cacheKey);";
+            $cacheRegionExpr = var_export($statement->getResultCacheRegion(), true);
+            $cacheModeExpr = var_export($statement->getResultCacheMode(), true);
+            $lines[] = "\$__cacheKey = \$this->resultCacheKey({$cacheRegionExpr}, \$sql, \$bind);";
+            $lines[] = "\$__cached = \$this->resultCacheGet({$cacheRegionExpr}, {$cacheModeExpr}, \$__cacheKey);";
             $lines[] = "if (\$__cached !== null) {";
             $lines[] = "    return \$__cached;";
             $lines[] = "}";
             $lines[] = "\$__rows = \$client->{$method}(\$sql, \$bind);";
-            $lines[] = "return \$this->resultCachePut(\$__cacheKey, {$resultCacheTtl}, \$__rows);";
+            $lines[] = "return \$this->resultCachePut({$cacheRegionExpr}, {$cacheModeExpr}, \$__cacheKey, {$resultCacheTtl}, \$__rows);";
         } elseif ($invalidateResultCache) {
             $lines[] = "\$__result = \$client->{$method}(\$sql, \$bind);";
-            $lines[] = "\$this->resultCacheClear();";
+            if ($invalidateResultCacheRegions === null || $invalidateResultCacheRegions === []) {
+                $lines[] = "\$this->resultCacheInvalidateQueryRegions(\$client->getTransactionManager());";
+            } else {
+                $regionsExpr = $this->renderStringListExpr($invalidateResultCacheRegions);
+                $lines[] = "\$this->resultCacheInvalidateQueryRegions(\$client->getTransactionManager(), {$regionsExpr});";
+            }
             $lines[] = "return \$__result;";
         } else {
             $lines[] = "return \$client->{$method}(\$sql, \$bind);";
         }
 
         return $lines;
+    }
+
+    /**
+     * @param string[] $values
+     */
+    private function renderStringListExpr(array $values): string
+    {
+        if ($values === []) {
+            return '[]';
+        }
+
+        $parts = [];
+        foreach ($values as $value) {
+            $parts[] = var_export($value, true);
+        }
+
+        return '[' . implode(', ', $parts) . ']';
     }
 
     /**
@@ -383,6 +408,8 @@ final class SqlNodeRenderer
                     $textMapExpr = $this->renderExprMap($textValues);
                     $modeExpr = var_export($textMode, true);
                     $lines[] = $pad . "{$sqlVar} = \\Archetype\\Codegen\\Runtime\\SqlHelper::replaceTextParams({$sqlVar}, {$textMapExpr}, {$modeExpr});";
+                    $lines[] = $pad . "\$__textBind = \\Archetype\\Codegen\\Runtime\\SqlHelper::extractBindableQueryParams({$textMapExpr});";
+                    $lines[] = $pad . "if (\$__textBind !== []) { foreach (\$__textBind as \$__k => \$__v) { {$bindVar}[\$__k] = \$__v; } }";
                 }
                 $lines[] = $pad . "{$partsVar}[] = {$sqlVar};";
                 continue;

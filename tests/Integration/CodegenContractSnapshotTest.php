@@ -23,7 +23,7 @@ final class CodegenContractSnapshotTest extends TestCase
             'v1-user-data-access' => [
                 'docs/specs/v1/user-domain.xml',
                 'Archetype/V1/User/UserDataAccess.php',
-                'fbf94155dbe133234015b82a763f8c2a71c63e652d192489de020819cd43ef7a',
+                '3f34b46a9e8348af6d1dcccb6a1332a8244e70ac0737ff8c700468f0a8a07613',
             ],
             'v1-post-mapper' => [
                 'docs/specs/v1/post-domain.xml',
@@ -43,12 +43,12 @@ final class CodegenContractSnapshotTest extends TestCase
             'soft-delete-data-access' => [
                 'tests/fixtures/xml/codegen/codegen-soft-delete-policy.xml',
                 'Archetype/Codegen/Policy/ExampleSoftDelete/ExampleSoftDeleteDataAccess.php',
-                'd4cc432c36bc30d568e94df8ab7c5bd9f19350527d13d90195c767de4c2ee1b5',
+                'e73b9c74044e25fecaa32854d0da499a9460f10345355683b6f3ea0efc03bb32',
             ],
             'result-cache-data-access' => [
                 'tests/fixtures/xml/codegen/codegen-user-cache.xml',
                 'Archetype/Codegen/User/ExampleUser/ExampleUserDataAccess.php',
-                '28d163b1999806b92227bffbf2bac075b00f896773f500bbc07c28ee056863b0',
+                '571db1745f79cd045a0da9abcbb5152281100e0028d5678f79b0b57cce4c153c',
             ],
         ];
     }

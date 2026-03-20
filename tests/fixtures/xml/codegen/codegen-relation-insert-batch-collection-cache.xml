@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\Codegen\Relations\ExampleInsertBatchCache" interface="Archetype\Codegen\Relations\ExampleInsertBatchCache\Repository">
+  <resultMap id="ProjectMap" type="Archetype\Codegen\Relations\ExampleInsertBatchCache\Project">
+    <id property="id" column="id"/>
+    <result property="userId" column="user_id"/>
+    <result property="name" column="name"/>
+  </resultMap>
+
+  <resultMap id="UserMap" type="Archetype\Codegen\Relations\ExampleInsertBatchCache\User">
+    <id property="id" column="user_id"/>
+    <collection
+      property="projects"
+      resultMap="ProjectMap"
+      select="findProjectsByUser"
+      column="{userId=user_id}"
+      ownership="owned"
+      insertBatch="insertProjectsBatch"
+      insertBatchParam="items"
+      cacheUsage="read_only"
+      cacheRegion="users.projects.insert.batch"
+    />
+  </resultMap>
+
+  <select id="findUsers" resultMap="UserMap">
+    SELECT u.id AS user_id
+    FROM users u
+    WHERE u.id = #{id}
+  </select>
+
+  <select id="findProjectsByUser" resultMap="ProjectMap">
+    SELECT p.id, p.user_id, p.name
+    FROM projects p
+    WHERE p.user_id = #{userId}
+    ORDER BY p.id
+  </select>
+
+  <insert id="insertProjectsBatch">
+    INSERT INTO projects (id, user_id, name)
+    VALUES
+    <foreach collection="items" item="item" separator=",">
+      (#{item.id}, #{item.userId}, #{item.name})
+    </foreach>
+  </insert>
+</mapper>

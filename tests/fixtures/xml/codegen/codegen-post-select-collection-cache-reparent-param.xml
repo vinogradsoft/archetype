@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\Codegen\Post\ExampleReparentParamCache" interface="Archetype\Codegen\Post\ExampleReparentParamCache\PostCollectionReparentParamCacheRepository">
+  <resultMap
+    id="CommentMap"
+    type="Archetype\Codegen\Post\ExampleReparentParamCache\Comment"
+    update="updateComment"
+  >
+    <id property="id" column="id"/>
+    <result property="postId" column="post_id"/>
+    <result property="oldPostId" column="old_post_id"/>
+    <result property="body" column="body"/>
+  </resultMap>
+
+  <resultMap
+    id="PostMap"
+    type="Archetype\Codegen\Post\ExampleReparentParamCache\Post"
+  >
+    <id property="id" column="post_id"/>
+    <result property="title" column="post_title"/>
+    <collection
+      property="comments"
+      select="findCommentsByPost"
+      column="post_id"
+      cacheUsage="read_only"
+      cacheRegion="posts.comments.reparent-param"
+    />
+  </resultMap>
+
+  <select id="findPostsByUser" resultMap="PostMap">
+    SELECT
+      p.id AS post_id,
+      p.title AS post_title
+    FROM posts p
+    WHERE p.user_id = #{userId}
+    ORDER BY p.id
+  </select>
+
+  <select id="findCommentsByPost" resultMap="CommentMap">
+    SELECT id, post_id, body
+    FROM comments
+    WHERE post_id = #{postId}
+    ORDER BY id
+  </select>
+
+  <update id="updateComment">
+    UPDATE comments
+    SET body = #{comment.body}, post_id = #{comment.postId}
+    WHERE id = #{comment.id} AND post_id = #{comment.oldPostId}
+  </update>
+</mapper>

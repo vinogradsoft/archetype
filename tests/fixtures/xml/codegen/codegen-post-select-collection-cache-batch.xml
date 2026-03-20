@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper
+  namespace="Archetype\Codegen\Post\ExampleBatchCollectionCache"
+  interface="Archetype\Codegen\Post\ExampleBatchCollectionCache\PostBatchCollectionCacheRepository"
+>
+  <resultMap
+    id="CommentMap"
+    type="Archetype\Codegen\Post\ExampleBatchCollectionCache\Comment"
+    cacheUsage="nonstrict_read_write"
+    cacheRegion="comments.entity"
+  >
+    <id property="id" column="id"/>
+    <result property="postId" column="post_id"/>
+    <result property="body" column="body"/>
+  </resultMap>
+
+  <resultMap
+    id="PostMap"
+    type="Archetype\Codegen\Post\ExampleBatchCollectionCache\Post"
+  >
+    <id property="id" column="post_id"/>
+    <result property="title" column="post_title"/>
+    <collection
+      property="comments"
+      select="findCommentsByPost"
+      selectBatchId="findCommentsByPosts"
+      batch="true"
+      column="post_id"
+      cacheUsage="read_only"
+      cacheRegion="posts.comments"
+    />
+  </resultMap>
+
+  <select id="findPostsByUser" resultMap="PostMap">
+    SELECT
+      p.id AS post_id,
+      p.title AS post_title
+    FROM posts p
+    WHERE p.user_id = #{userId}
+    ORDER BY p.id
+  </select>
+
+  <select id="findCommentsByPost" resultMap="CommentMap">
+    SELECT id, post_id, body
+    FROM comments
+    WHERE post_id = #{postId}
+    ORDER BY id
+  </select>
+
+  <select id="findCommentsByPosts" resultMap="CommentMap">
+    SELECT id, post_id, body
+    FROM comments
+    WHERE post_id IN
+    <foreach collection="ids" item="id" open="(" close=")" separator=",">
+      #{id}
+    </foreach>
+    ORDER BY post_id, id
+  </select>
+
+  <select id="getCommentById" resultMap="CommentMap">
+    SELECT id, post_id, body
+    FROM comments
+    WHERE id = #{id}
+  </select>
+</mapper>

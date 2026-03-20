@@ -33,6 +33,7 @@ tests/_support/_generated
 /.vagrant
 /public_html
 /benchmarks/public_html
+/benchmarks/l2-perf-baseline.json
 /generated/
 /var/generated/
 /var/cache/
@@ -40,3 +41,7 @@ __data/
 __dev/
 /.env
 /var/
+
+# docs-v1 working files (not for publish / not for commit)
+/docs-v1/_WORK_*.md
+/docs-v1/ROADMAP.md

@@ -5,10 +5,14 @@ namespace Archetype\Database;
 
 /**
  */
-abstract class AbstractDbTransactionExecutor implements TransactionExecutor, TransactionCapabilitiesProvider
+abstract class AbstractDbTransactionExecutor implements TransactionExecutor, TransactionCapabilitiesProvider, TransactionHookExecutor
 {
     protected readonly string $name;
     protected int $level = 0;
+    /** @var array<int, list<callable():void>> */
+    private array $afterCommitCallbacksByLevel = [];
+    /** @var array<int, list<callable():void>> */
+    private array $afterRollbackCallbacksByLevel = [];
 
     public function __construct(string $name)
     {
@@ -63,6 +67,7 @@ abstract class AbstractDbTransactionExecutor implements TransactionExecutor, Tra
                     return false;
                 }
             }
+            $this->mergeCallbacksToParentLevel($this->level);
             $this->levelDecrement();
             return true;
         }
@@ -71,6 +76,7 @@ abstract class AbstractDbTransactionExecutor implements TransactionExecutor, Tra
             return false;
         }
         $this->levelDecrement(); 
+        $this->dispatchAfterCommitCallbacks();
         return true;
     }
 
@@ -84,6 +90,7 @@ abstract class AbstractDbTransactionExecutor implements TransactionExecutor, Tra
         if ($this->level > 1 && $this->supportsSavepoints()) {
             $name = $this->savepointName($this->level);
             if ($this->rollbackToSavepoint($name)) {
+                $this->discardCallbacksForLevel($this->level);
                 $this->levelDecrement();
                 return true;
             }
@@ -91,7 +98,24 @@ abstract class AbstractDbTransactionExecutor implements TransactionExecutor, Tra
 
         $ok = $this->rollBackImpl();
         $this->level = 0;
+        $this->dispatchAfterRollbackCallbacks();
         return $ok;
+    }
+
+    /**
+     * @param callable():void $callback
+     */
+    public function addAfterCommitCallback(callable $callback): void
+    {
+        $this->addCallbackForCurrentLevel($this->afterCommitCallbacksByLevel, $callback);
+    }
+
+    /**
+     * @param callable():void $callback
+     */
+    public function addAfterRollbackCallback(callable $callback): void
+    {
+        $this->addCallbackForCurrentLevel($this->afterRollbackCallbacksByLevel, $callback);
     }
 
     #[\Override]
@@ -160,5 +184,109 @@ abstract class AbstractDbTransactionExecutor implements TransactionExecutor, Tra
             } catch (\Throwable) {
             }
         }
+        $this->clearCallbacks();
+    }
+
+    private function dispatchAfterCommitCallbacks(): void
+    {
+        $callbacks = $this->collectCallbacks($this->afterCommitCallbacksByLevel);
+        $this->clearCallbacks();
+        $firstError = null;
+
+        foreach ($callbacks as $callback) {
+            try {
+                $callback();
+            } catch (\Throwable $e) {
+                if ($firstError === null) {
+                    $firstError = $e;
+                }
+            }
+        }
+
+        if ($firstError !== null) {
+            throw new \RuntimeException(
+                'Transaction after-commit callback failed: ' . $firstError->getMessage(),
+                0,
+                $firstError
+            );
+        }
+    }
+
+    private function dispatchAfterRollbackCallbacks(): void
+    {
+        $callbacks = $this->collectCallbacks($this->afterRollbackCallbacksByLevel);
+        $this->clearCallbacks();
+
+        foreach ($callbacks as $callback) {
+            try {
+                $callback();
+            } catch (\Throwable) {
+            }
+        }
+    }
+
+    /**
+     * @param array<int, list<callable():void>> $storage
+     * @param callable():void $callback
+     */
+    private function addCallbackForCurrentLevel(array &$storage, callable $callback): void
+    {
+        $level = $this->level > 0 ? $this->level : 1;
+        if (!isset($storage[$level])) {
+            $storage[$level] = [];
+        }
+        $storage[$level][] = $callback;
+    }
+
+    private function mergeCallbacksToParentLevel(int $level): void
+    {
+        if ($level <= 1) {
+            return;
+        }
+        $parent = $level - 1;
+        if (isset($this->afterCommitCallbacksByLevel[$level])) {
+            $this->afterCommitCallbacksByLevel[$parent] = array_merge(
+                $this->afterCommitCallbacksByLevel[$parent] ?? [],
+                $this->afterCommitCallbacksByLevel[$level]
+            );
+            unset($this->afterCommitCallbacksByLevel[$level]);
+        }
+        if (isset($this->afterRollbackCallbacksByLevel[$level])) {
+            $this->afterRollbackCallbacksByLevel[$parent] = array_merge(
+                $this->afterRollbackCallbacksByLevel[$parent] ?? [],
+                $this->afterRollbackCallbacksByLevel[$level]
+            );
+            unset($this->afterRollbackCallbacksByLevel[$level]);
+        }
+    }
+
+    private function discardCallbacksForLevel(int $level): void
+    {
+        unset($this->afterCommitCallbacksByLevel[$level], $this->afterRollbackCallbacksByLevel[$level]);
+    }
+
+    /**
+     * @param array<int, list<callable():void>> $storage
+     * @return list<callable():void>
+     */
+    private function collectCallbacks(array $storage): array
+    {
+        if ($storage === []) {
+            return [];
+        }
+        ksort($storage, SORT_NUMERIC);
+        $callbacks = [];
+        foreach ($storage as $bucket) {
+            foreach ($bucket as $callback) {
+                $callbacks[] = $callback;
+            }
+        }
+        return $callbacks;
+    }
+
+    private function clearCallbacks(): void
+    {
+        $this->afterCommitCallbacksByLevel = [];
+        $this->afterRollbackCallbacksByLevel = [];
     }
 }

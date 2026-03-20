@@ -1,7 +1,7 @@
-# Specs (Docs)
+# Specs
 
-This folder contains reference XML + SQL fixtures used for documentation and
-manual verification. They are not a separate test suite by themselves.
+This folder contains reference XML + SQL fixtures used for documentation and manual verification.
+They are not a separate test suite by themselves.
 
 Directories:
 - v0: early minimal schema + XML examples.
@@ -11,6 +11,5 @@ Directories:
 - xml-merge-monorepo: module override demo for `xml:merge` (`vendor -> app`, plus conflict case).
 
 Related docs:
-- XML spec: `docs/reference/xml-spec-v1.md`
-- UoW design: `docs/design/uow-design.md` / `docs/design/uow-design_RU.md`
-- Examples (human-friendly): `docs/examples/README.md`
+- The main XML reference lives in `docs-v1/ru/reference/xml-mapping-reference.md`.
+- `xml:merge` reference: `docs-v1/ru/reference/xml-merge.md`.

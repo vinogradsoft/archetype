@@ -27,6 +27,7 @@ class UnitOfWork
     protected SharedSnapshotMap $snapshotStore;
     private ?RetryPolicy $retryPolicy = null;
     private ?EventManager $eventManager = null;
+    private bool $autoDetectChanges = true;
     private int $lastFlushRetries = 0;
     private int $totalRetries = 0;
 
@@ -52,6 +53,11 @@ class UnitOfWork
             jitter: 0.0
         );
         $this->eventManager = $eventManager;
+    }
+
+    public function setAutoDetectChanges(bool $enabled): void
+    {
+        $this->autoDetectChanges = $enabled;
     }
 
     public function setRetryPolicy(?RetryPolicy $retryPolicy): void
@@ -437,6 +443,11 @@ class UnitOfWork
     {
         $options ??= FlushOptions::perFlush();
         $this->lastFlushRetries = 0;
+
+        if ($this->autoDetectChanges) {
+            $this->computeChangeSets();
+        }
+
         $this->dispatchFlushEventFromState(Events::PRE_FLUSH, $options);
         $this->dispatchFlushEventFromState(Events::ON_FLUSH, $options);
         $eventPlan = $this->buildEntityEventPlan();
@@ -827,6 +838,30 @@ class UnitOfWork
             FlushOptions::TRANSACTION_JOIN_EXISTING => $this->transactionExecutor->getLevel() > 0,
             default => false,
         };
+    }
+
+    private function computeChangeSets(): void
+    {
+        $identityMap = $this->mapperRegistry->getIdentityMap();
+        foreach ($identityMap->getAll() as $entity) {
+            $class = $entity::class;
+            try {
+                $mapper = $this->mapperRegistry->getWriteMapper($class);
+            } catch (\RuntimeException) {
+                continue;
+            }
+            $id = $mapper->extractId($entity);
+            if ($this->isEmptyId($id)) {
+                continue;
+            }
+            $key = $this->entityKey($entity, true);
+            if (isset($this->dirtyObjects[$key])
+                || isset($this->newObjects[$key])
+                || isset($this->removedObjects[$key])) {
+                continue;
+            }
+            $this->markDirty($entity);
+        }
     }
 
     private function entityKey(object $entity, bool $requireId): string|int

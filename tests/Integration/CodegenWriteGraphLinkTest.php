@@ -44,10 +44,10 @@ final class CodegenWriteGraphLinkTest extends TestCase
 
         $deleteBlock = $this->extractMethodBlock($mapperCode, 'deleteUserGraph');
         $this->assertStringContainsString('$this->unlinkUserProjects(', $deleteBlock);
-        $this->assertStringContainsString('$this->deleteUser(', $deleteBlock);
+        $this->assertStringContainsString('$this->dataAccess->deleteUser(', $deleteBlock);
         $this->assertStringNotContainsString('$this->unlinkUserProject(', $deleteBlock);
         $unlinkPos = strpos($deleteBlock, '$this->unlinkUserProjects(');
-        $deletePos = strpos($deleteBlock, '$this->deleteUser(');
+        $deletePos = strpos($deleteBlock, '$this->dataAccess->deleteUser(');
         $this->assertNotFalse($unlinkPos);
         $this->assertNotFalse($deletePos);
         $this->assertLessThan($deletePos, $unlinkPos);

@@ -11,6 +11,9 @@ final class ResultMapIr
     public const string PERSIST_MISSING_ID_INSERT = 'insert';
     public const string DISCRIMINATOR_DEFAULT_ERROR = 'error';
     public const string DISCRIMINATOR_DEFAULT_BASE = 'base';
+    public const string CACHE_USAGE_READ_ONLY = 'read_only';
+    public const string CACHE_USAGE_NONSTRICT_READ_WRITE = 'nonstrict_read_write';
+    public const string CACHE_USAGE_READ_WRITE = 'read_write';
 
     /** @var FieldMapIr[] */
     private array $fields = [];
@@ -34,6 +37,8 @@ final class ResultMapIr
     private string $discriminatorDefault = self::DISCRIMINATOR_DEFAULT_ERROR;
     private ?string $discriminatorRootId = null;
     private ?string $identityType = null;
+    private ?string $cacheUsage = null;
+    private ?string $cacheRegion = null;
 
     public function __construct(
         private readonly string $id,
@@ -67,6 +72,38 @@ final class ResultMapIr
     public function getIdentityType(): string
     {
         return $this->identityType ?? $this->type;
+    }
+
+    public function setCache(?string $usage, ?string $region): void
+    {
+        if ($usage === null) {
+            $this->cacheUsage = null;
+            $this->cacheRegion = null;
+            return;
+        }
+
+        $this->cacheUsage = match ($usage) {
+            self::CACHE_USAGE_READ_ONLY,
+            self::CACHE_USAGE_NONSTRICT_READ_WRITE,
+            self::CACHE_USAGE_READ_WRITE => $usage,
+            default => throw new \RuntimeException("Unsupported resultMap cache usage: {$usage}"),
+        };
+        $this->cacheRegion = $region;
+    }
+
+    public function hasCache(): bool
+    {
+        return $this->cacheUsage !== null;
+    }
+
+    public function getCacheUsage(): ?string
+    {
+        return $this->cacheUsage;
+    }
+
+    public function getCacheRegion(): ?string
+    {
+        return $this->cacheRegion;
     }
 
     public function setDiscriminator(string $column, array $cases, string $default): void

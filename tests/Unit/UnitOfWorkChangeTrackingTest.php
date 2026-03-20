@@ -99,6 +99,96 @@ final class UnitOfWorkChangeTrackingTest extends TestCase
         $this->expectException(\RuntimeException::class);
         $uow->markDirty($entity, ['unknown']);
     }
+
+    public function testFlushAutoDetectsChangedEntities(): void
+    {
+        $identityMap = new SharedIdentityMap();
+        $mapper = new TestChangeTrackingMapper();
+        $registry = new MapperRegistry([TestTrackedEntity::class => $mapper], $identityMap);
+        $uow = new UnitOfWork($registry, new TestChangeTrackingTransactionExecutor());
+
+        $entity = new TestTrackedEntity(10, 'alpha');
+        $identityMap->put(TestTrackedEntity::class, '10', $entity);
+        $uow->snapshot($entity);
+
+        $entity->setName('beta');
+        $uow->flush();
+
+        $this->assertCount(1, $mapper->updatedGraphCalls);
+        $this->assertSame($entity, $mapper->updatedGraphCalls[0][0]);
+        $this->assertSame(['name' => true], $mapper->updatedGraphCalls[0][1]);
+    }
+
+    public function testFlushAutoDetectSkipsUnchangedEntities(): void
+    {
+        $identityMap = new SharedIdentityMap();
+        $mapper = new TestChangeTrackingMapper();
+        $registry = new MapperRegistry([TestTrackedEntity::class => $mapper], $identityMap);
+        $uow = new UnitOfWork($registry, new TestChangeTrackingTransactionExecutor());
+
+        $entity = new TestTrackedEntity(11, 'alpha');
+        $identityMap->put(TestTrackedEntity::class, '11', $entity);
+        $uow->snapshot($entity);
+
+        $uow->flush();
+
+        $this->assertSame([], $mapper->updatedGraphCalls);
+    }
+
+    public function testFlushAutoDetectSkipsAlreadyDirtyEntities(): void
+    {
+        $identityMap = new SharedIdentityMap();
+        $mapper = new TestChangeTrackingMapper();
+        $registry = new MapperRegistry([TestTrackedEntity::class => $mapper], $identityMap);
+        $uow = new UnitOfWork($registry, new TestChangeTrackingTransactionExecutor());
+
+        $entity = new TestTrackedEntity(12, 'alpha');
+        $identityMap->put(TestTrackedEntity::class, '12', $entity);
+        $uow->snapshot($entity);
+
+        $entity->setName('beta');
+        $uow->markDirty($entity);
+        $uow->flush();
+
+        $this->assertCount(1, $mapper->updatedGraphCalls);
+    }
+
+    public function testFlushAutoDetectSkipsRemovedEntities(): void
+    {
+        $identityMap = new SharedIdentityMap();
+        $mapper = new TestChangeTrackingDeleteMapper();
+        $registry = new MapperRegistry([TestTrackedEntity::class => $mapper], $identityMap);
+        $uow = new UnitOfWork($registry, new TestChangeTrackingTransactionExecutor());
+
+        $entity = new TestTrackedEntity(13, 'alpha');
+        $identityMap->put(TestTrackedEntity::class, '13', $entity);
+        $uow->snapshot($entity);
+
+        $entity->setName('beta');
+        $uow->remove($entity);
+        $uow->flush();
+
+        $this->assertSame([], $mapper->updatedGraphCalls);
+        $this->assertCount(1, $mapper->deletedGraphCalls);
+    }
+
+    public function testFlushSkipsAutoDetectWhenDisabled(): void
+    {
+        $identityMap = new SharedIdentityMap();
+        $mapper = new TestChangeTrackingMapper();
+        $registry = new MapperRegistry([TestTrackedEntity::class => $mapper], $identityMap);
+        $uow = new UnitOfWork($registry, new TestChangeTrackingTransactionExecutor());
+
+        $entity = new TestTrackedEntity(14, 'alpha');
+        $identityMap->put(TestTrackedEntity::class, '14', $entity);
+        $uow->snapshot($entity);
+
+        $uow->setAutoDetectChanges(false);
+        $entity->setName('beta');
+        $uow->flush();
+
+        $this->assertSame([], $mapper->updatedGraphCalls);
+    }
 }
 
 final class TestTrackedEntity
@@ -228,6 +318,66 @@ final class TestChangeTrackingMapperWithoutFields implements WriteGraphMapper
     public function updateFieldsAllowlist(object $entity): ?array
     {
         return null;
+    }
+}
+
+final class TestChangeTrackingDeleteMapper implements WriteGraphMapper
+{
+    /** @var array<int, array{0:object,1:?array}> */
+    public array $updatedGraphCalls = [];
+    /** @var list<object> */
+    public array $deletedGraphCalls = [];
+
+    public function insertGraph(object $entity): void {}
+
+    public function updateGraph(object $entity, ?array $fields = null): void
+    {
+        $this->updatedGraphCalls[] = [$entity, $fields];
+    }
+
+    public function deleteGraph(object $entity): void
+    {
+        $this->deletedGraphCalls[] = $entity;
+    }
+
+    public function removeOrphans(string $relation, iterable $items): void {}
+
+    public function removeOrphansByOwner(string $relation, object $owner): void {}
+
+    public function extractId(object $entity): mixed
+    {
+        return $entity instanceof TestTrackedEntity ? $entity->getId() : null;
+    }
+
+    public function identityType(object $entity): string
+    {
+        return TestTrackedEntity::class;
+    }
+
+    public function persistMissingIdPolicy(object $entity): string
+    {
+        return 'error';
+    }
+
+    public function snapshotEntity(object $entity): array
+    {
+        if ($entity instanceof TestTrackedEntity) {
+            return [
+                'id' => $entity->getId(),
+                'name' => $entity->getName(),
+            ];
+        }
+        return [];
+    }
+
+    public function supportsFieldUpdate(object $entity): bool
+    {
+        return true;
+    }
+
+    public function updateFieldsAllowlist(object $entity): ?array
+    {
+        return ['name' => true];
     }
 }
 

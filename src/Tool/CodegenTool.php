@@ -6,7 +6,9 @@ namespace Archetype\Tool;
 use Archetype\Codegen\Generator\AggregateOrderGenerator;
 use Archetype\Codegen\Generator\GeneratorContext;
 use Archetype\Codegen\Generator\StubGenerator;
+use Archetype\Codegen\Parser\AttributeParser;
 use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Mapping\Mapper;
 use Archetype\XmlMerge\XmlMergeException;
 use Archetype\XmlMerge\XmlMergeService;
 
@@ -40,24 +42,112 @@ final class CodegenTool
         $this->requireAutoload($options->autoloadPath, $autoloadPolicy);
 
         $files = $this->collectXmlFiles($options->inPath);
-        $merged = $this->prepareMergedInputs($files);
-        $inputs = $merged['inputs'];
-        $tempDir = $merged['tempDir'];
+        $phpInterfaces = $this->collectPhpInterfaces($options->inPath);
+
+        if ($files === [] && $phpInterfaces === []) {
+            $this->fail('No XML files or PHP mapper interfaces found');
+        }
 
         $parser = new MapperXmlParser();
         $generator = new StubGenerator();
         $context = new GeneratorContext();
         $aggregateGenerator = new AggregateOrderGenerator();
+        $attrParser = new AttributeParser();
 
         $totalWritten = 0;
         $allWritten = [];
         $seen = [];
+        $seenNamespaces = [];
         $interfaceOverride = $options->interface !== null;
         $mappers = [];
+
+        // Phase 2: Process hybrid interfaces (XML + attributes on the same interface)
+        $hybridXmlPaths = [];
+        $hybridFqcns = [];
+        if ($phpInterfaces !== []) {
+            $inDir = realpath($options->inPath);
+            if ($inDir === false) {
+                $inDir = $options->inPath;
+            }
+            $inDir = rtrim($inDir, DIRECTORY_SEPARATOR);
+
+            foreach ($phpInterfaces as $fqcn) {
+                $ref = new \ReflectionClass($fqcn);
+                $mapperAttrs = $ref->getAttributes(Mapper::class);
+                if ($mapperAttrs === []) {
+                    continue;
+                }
+                /** @var Mapper $mapperAttr */
+                $mapperAttr = $mapperAttrs[0]->newInstance();
+
+                if ($mapperAttr->xml === null) {
+                    continue;
+                }
+
+                // Resolve XML path relative to --in directory
+                $xmlPath = $inDir . DIRECTORY_SEPARATOR . $mapperAttr->xml;
+                $xmlReal = realpath($xmlPath);
+                if ($xmlReal === false || !is_file($xmlReal)) {
+                    $this->fail("Hybrid XML file not found: {$xmlPath} (referenced by {$fqcn})");
+                }
+
+                // Symlink safety: XML must be under inDir
+                $inDirPrefix = $inDir . DIRECTORY_SEPARATOR;
+                if ($xmlReal !== $inDir && !str_starts_with($xmlReal, $inDirPrefix)) {
+                    $this->fail("Hybrid XML file escapes input root via symlink: {$xmlPath}");
+                }
+
+                $hybridXmlPaths[$xmlReal] = true;
+                $hybridFqcns[] = $fqcn;
+
+                // Parse XML first (provides resultMaps, policies, complex statements)
+                $mapper = $parser->parseFile($xmlReal, $fqcn, true, $options->profile, $options->fetchProfile);
+
+                // Overlay attribute-defined statements
+                $attrParser->parseInto($mapper, $fqcn, $mapperAttr->client);
+
+                $ns = $mapper->getNamespace();
+                if (isset($seenNamespaces[$ns])) {
+                    $this->fail("Namespace '{$ns}' already processed from {$seenNamespaces[$ns]}, conflict with hybrid interface {$fqcn}");
+                }
+                $seenNamespaces[$ns] = 'hybrid:' . $fqcn;
+
+                $mappers[] = $mapper;
+                $generated = $generator->generate($mapper);
+                $relPaths = array_keys($generated);
+                foreach ($relPaths as $rel) {
+                    $path = rtrim($outDir, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $rel;
+                    if (isset($seen[$path])) {
+                        $this->fail("Generation collision: {$path} from {$seen[$path]} and hybrid interface {$fqcn}");
+                    }
+                    $seen[$path] = 'hybrid:' . $fqcn;
+                }
+                if ($options->dryRun) {
+                    foreach ($relPaths as $rel) {
+                        $allWritten[] = rtrim($outDir, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $rel;
+                    }
+                } else {
+                    $written = $generator->writeFiles($generated, $outDir);
+                    $allWritten = [...$allWritten, ...$written];
+                }
+                $totalWritten += count($relPaths);
+            }
+        }
+
+        // Filter out hybrid XML paths so they are not processed again
+        if ($hybridXmlPaths !== []) {
+            $files = array_values(array_filter($files, static fn(string $f) => !isset($hybridXmlPaths[$f])));
+        }
+
+        $merged = $files !== [] ? $this->prepareMergedInputs($files) : ['inputs' => [], 'tempDir' => ''];
+        $inputs = $merged['inputs'];
+        $tempDir = $merged['tempDir'];
+
         try {
             foreach ($inputs as $input) {
                 $mapper = $parser->parseFile($input['path'], $options->interface, $interfaceOverride, $options->profile, $options->fetchProfile);
                 $mappers[] = $mapper;
+                $seenNamespaces[$mapper->getNamespace()] = $input['source'];
                 $generated = $generator->generate($mapper);
                 $relPaths = array_keys($generated);
                 foreach ($relPaths as $rel) {
@@ -76,6 +166,38 @@ final class CodegenTool
                     $allWritten = [...$allWritten, ...$written];
                 }
                 $totalWritten += count($relPaths);
+            }
+
+            // Process pure attribute interfaces (no xml field)
+            if ($phpInterfaces !== []) {
+                $pureAttrInterfaces = array_diff($phpInterfaces, $hybridFqcns);
+                foreach ($pureAttrInterfaces as $fqcn) {
+                    $mapper = $attrParser->parse($fqcn);
+                    $ns = $mapper->getNamespace();
+                    if (isset($seenNamespaces[$ns])) {
+                        $this->fail("Namespace '{$ns}' already processed from {$seenNamespaces[$ns]}, conflict with attribute interface {$fqcn}");
+                    }
+                    $seenNamespaces[$ns] = 'attribute:' . $fqcn;
+                    $mappers[] = $mapper;
+                    $generated = $generator->generate($mapper);
+                    $relPaths = array_keys($generated);
+                    foreach ($relPaths as $rel) {
+                        $path = rtrim($outDir, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $rel;
+                        if (isset($seen[$path])) {
+                            $this->fail("Generation collision: {$path} from {$seen[$path]} and attribute interface {$fqcn}");
+                        }
+                        $seen[$path] = 'attribute:' . $fqcn;
+                    }
+                    if ($options->dryRun) {
+                        foreach ($relPaths as $rel) {
+                            $allWritten[] = rtrim($outDir, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $rel;
+                        }
+                    } else {
+                        $written = $generator->writeFiles($generated, $outDir);
+                        $allWritten = [...$allWritten, ...$written];
+                    }
+                    $totalWritten += count($relPaths);
+                }
             }
 
             if ($mappers !== []) {
@@ -140,11 +262,13 @@ final class CodegenTool
     {
         $files = [];
         if (is_file($in)) {
-            $real = realpath($in);
-            if ($real === false || !is_file($real)) {
-                $this->fail('Failed to resolve XML file: ' . $in);
+            if (strtolower(pathinfo($in, PATHINFO_EXTENSION)) === 'xml') {
+                $real = realpath($in);
+                if ($real === false || !is_file($real)) {
+                    $this->fail('Failed to resolve XML file: ' . $in);
+                }
+                $files[] = $real;
             }
-            $files[] = $real;
         } elseif (is_dir($in)) {
             $root = realpath($in);
             if ($root === false || !is_dir($root)) {
@@ -173,11 +297,91 @@ final class CodegenTool
             $this->fail("Input path not found: {$in}");
         }
 
-        if ($files === []) {
-            $this->fail('No XML files found');
+        return $files;
+    }
+
+    /**
+     * @return list<string> FQCN list of interfaces with #[Mapper] attribute
+     */
+    private function collectPhpInterfaces(string $in): array
+    {
+        if (!is_dir($in)) {
+            return [];
         }
 
-        return $files;
+        $root = realpath($in);
+        if ($root === false || !is_dir($root)) {
+            return [];
+        }
+        $root = rtrim($root, DIRECTORY_SEPARATOR);
+        $prefix = $root . DIRECTORY_SEPARATOR;
+
+        $phpFiles = [];
+        $iter = new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($root, \FilesystemIterator::SKIP_DOTS));
+        foreach ($iter as $file) {
+            if ($file->isFile() && strtolower($file->getExtension()) === 'php') {
+                $path = (string)$file->getPathname();
+                $real = realpath($path);
+                if ($real === false || !is_file($real)) {
+                    continue;
+                }
+                if ($real !== $root && !str_starts_with($real, $prefix)) {
+                    continue;
+                }
+                $phpFiles[] = $real;
+            }
+        }
+
+        sort($phpFiles, SORT_STRING);
+
+        $interfaces = [];
+        foreach ($phpFiles as $phpFile) {
+            $fqcn = $this->extractFqcnFromFile($phpFile);
+            if ($fqcn === null) {
+                continue;
+            }
+
+            if (!interface_exists($fqcn)) {
+                continue;
+            }
+
+            $ref = new \ReflectionClass($fqcn);
+            if (!$ref->isInterface()) {
+                continue;
+            }
+            if ($ref->getAttributes(Mapper::class) === []) {
+                continue;
+            }
+
+            $interfaces[] = $fqcn;
+        }
+
+        return $interfaces;
+    }
+
+    private function extractFqcnFromFile(string $filePath): ?string
+    {
+        $content = file_get_contents($filePath);
+        if ($content === false) {
+            return null;
+        }
+
+        $namespace = null;
+        $interface = null;
+
+        if (preg_match('/^\s*namespace\s+([a-zA-Z_\\\\][a-zA-Z0-9_\\\\]*)\s*;/m', $content, $m)) {
+            $namespace = $m[1];
+        }
+
+        if (preg_match('/^\s*interface\s+([a-zA-Z_][a-zA-Z0-9_]*)/m', $content, $m)) {
+            $interface = $m[1];
+        }
+
+        if ($interface === null) {
+            return null;
+        }
+
+        return $namespace !== null ? $namespace . '\\' . $interface : $interface;
     }
 
     /**

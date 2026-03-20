@@ -35,6 +35,12 @@ final class SharedIdentityMap
         unset($this->map[$id]);
     }
 
+    /** @return array<string, object> */
+    public function getAll(): array
+    {
+        return $this->map;
+    }
+
     public function clear(): void
     {
         $this->map = [];

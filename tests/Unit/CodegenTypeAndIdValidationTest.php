@@ -214,12 +214,129 @@ XML;
         $parser->parseString($xml);
     }
 
+    public function testStatementIdMustNotCollideWithDataAccessResultCacheTimestampHelperMethods(): void
+    {
+        $parser = new MapperXmlParser();
+        $xml = <<<'XML'
+<mapper namespace="App\Safe">
+  <select id="resultCacheInvalidateNow" resultType="array" cacheTtl="30">
+    SELECT 1
+  </select>
+</mapper>
+XML;
+
+        $this->expectException(MapperParseException::class);
+        $this->expectExceptionMessage('Generated data-access method name collision');
+        $parser->parseString($xml);
+    }
+
+    public function testStatementIdMustNotCollideWithDataAccessResultCacheTtlHelperMethods(): void
+    {
+        $parser = new MapperXmlParser();
+        $xml = <<<'XML'
+<mapper namespace="App\Safe">
+  <select id="resultCacheResolveTtl" resultType="array" cacheTtl="30">
+    SELECT 1
+  </select>
+</mapper>
+XML;
+
+        $this->expectException(MapperParseException::class);
+        $this->expectExceptionMessage('Generated data-access method name collision');
+        $parser->parseString($xml);
+    }
+
+    public function testStatementIdMustNotCollideWithDataAccessResultCacheApiMethods(): void
+    {
+        $parser = new MapperXmlParser();
+        $xml = <<<'XML'
+<mapper namespace="App\Safe">
+  <select id="getUsersCached" resultType="array" cacheTtl="30">
+    SELECT 1
+  </select>
+  <select id="l2QueryCacheRegions" resultType="array">
+    SELECT 1
+  </select>
+</mapper>
+XML;
+
+        $this->expectException(MapperParseException::class);
+        $this->expectExceptionMessage('Generated data-access method name collision');
+        $parser->parseString($xml);
+    }
+
+    public function testStatementIdMustNotCollideWithDataAccessL2TransactionExecutorMethod(): void
+    {
+        $parser = new MapperXmlParser();
+        $xml = <<<'XML'
+<mapper namespace="App\Safe">
+  <resultMap id="UserMap" type="App\Entity\User" cacheUsage="read_only" cacheRegion="users.entity">
+    <id property="id" column="id"/>
+  </resultMap>
+  <select id="getUser" resultMap="UserMap">
+    SELECT id
+    FROM users
+    WHERE id = #{id}
+  </select>
+  <update id="l2CacheTransactionExecutor">
+    UPDATE users
+    SET id = id
+    WHERE id = #{id}
+  </update>
+</mapper>
+XML;
+
+        $this->expectException(MapperParseException::class);
+        $this->expectExceptionMessage('Generated data-access method name collision');
+        $parser->parseString($xml);
+    }
+
     public function testStatementIdMustNotCollideWithMapperInfrastructureMethods(): void
     {
         $parser = new MapperXmlParser();
         $xml = <<<'XML'
 <mapper namespace="App\Safe">
   <select id="setIdentityMap" resultType="array">
+    SELECT 1
+  </select>
+</mapper>
+XML;
+
+        $this->expectException(MapperParseException::class);
+        $this->expectExceptionMessage('Generated mapper method name collision');
+        $parser->parseString($xml);
+    }
+
+    public function testStatementIdMustNotCollideWithMapperSnapshotGetInfrastructureMethod(): void
+    {
+        $parser = new MapperXmlParser();
+        $xml = <<<'XML'
+<mapper namespace="App\Safe">
+  <resultMap id="UserMap" type="App\Entity\User">
+    <id property="id" column="id"/>
+  </resultMap>
+  <select id="snapshotGet" resultMap="UserMap">
+    SELECT id
+    FROM users
+    WHERE id = #{id}
+  </select>
+</mapper>
+XML;
+
+        $this->expectException(MapperParseException::class);
+        $this->expectExceptionMessage('Generated mapper method name collision');
+        $parser->parseString($xml);
+    }
+
+    public function testStatementIdMustNotCollideWithMapperL2CacheApiMethods(): void
+    {
+        $parser = new MapperXmlParser();
+        $xml = <<<'XML'
+<mapper namespace="App\Safe">
+  <select id="getUsersCached" resultType="array" cacheTtl="30">
+    SELECT 1
+  </select>
+  <select id="containsEntity" resultType="array">
     SELECT 1
   </select>
 </mapper>

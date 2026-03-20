@@ -1,0 +1,448 @@
+<?php
+declare(strict_types=1);
+
+namespace Test\Unit;
+
+use Archetype\Database\Client;
+use Archetype\Query\BindableQuery;
+use Archetype\Query\Query;
+use Archetype\Query\RawExpression;
+use PHPUnit\Framework\TestCase;
+
+final class QueryBuilderTest extends TestCase
+{
+    public function testImplementsBindableQuery(): void
+    {
+        $q = Query::select('id')->from('users');
+        $this->assertInstanceOf(BindableQuery::class, $q);
+        $this->assertInstanceOf(\Stringable::class, $q);
+    }
+
+    public function testSelectBuild(): void
+    {
+        $q = Query::select('id, name')->from('users');
+        $this->assertSame('SELECT id, name FROM users', (string)$q);
+    }
+
+    public function testDefaultSelectStar(): void
+    {
+        $q = Query::select()->from('orders');
+        $this->assertSame('SELECT * FROM orders', (string)$q);
+    }
+
+    public function testWhereBindParams(): void
+    {
+        $q = Query::select('id')->from('users')->where('status = ?', ['active']);
+        $sql = (string)$q;
+        $bind = $q->getBindParams();
+
+        $this->assertSame('SELECT id FROM users WHERE status = :__qb0', $sql);
+        $this->assertSame(['__qb0' => 'active'], $bind);
+    }
+
+    public function testMultipleWheres(): void
+    {
+        $q = Query::select('id')
+            ->from('users')
+            ->where('status = ?', ['active'])
+            ->where('role = ?', ['admin']);
+
+        $sql = (string)$q;
+        $bind = $q->getBindParams();
+
+        $this->assertSame('SELECT id FROM users WHERE status = :__qb0 AND role = :__qb1', $sql);
+        $this->assertSame(['__qb0' => 'active', '__qb1' => 'admin'], $bind);
+    }
+
+    public function testWhereWithMultiplePositionalParams(): void
+    {
+        $q = Query::select('id')
+            ->from('users')
+            ->where('age BETWEEN ? AND ?', [18, 65]);
+
+        $sql = (string)$q;
+        $bind = $q->getBindParams();
+
+        $this->assertSame('SELECT id FROM users WHERE age BETWEEN :__qb0 AND :__qb1', $sql);
+        $this->assertSame(['__qb0' => 18, '__qb1' => 65], $bind);
+    }
+
+    public function testWhereWithoutParams(): void
+    {
+        $q = Query::select('id')->from('users')->where('deleted_at IS NULL');
+        $this->assertSame('SELECT id FROM users WHERE deleted_at IS NULL', (string)$q);
+        $this->assertSame([], $q->getBindParams());
+    }
+
+    public function testJoin(): void
+    {
+        $q = Query::select('u.id, o.total')
+            ->from('users u')
+            ->join('JOIN orders o ON o.user_id = u.id');
+
+        $this->assertSame('SELECT u.id, o.total FROM users u JOIN orders o ON o.user_id = u.id', (string)$q);
+    }
+
+    public function testGroupByOrderBy(): void
+    {
+        $q = Query::select('status, COUNT(*)')
+            ->from('users')
+            ->groupBy('status')
+            ->orderBy('COUNT(*) DESC');
+
+        $this->assertSame('SELECT status, COUNT(*) FROM users GROUP BY status ORDER BY COUNT(*) DESC', (string)$q);
+    }
+
+    public function testLimitOffsetBind(): void
+    {
+        $q = Query::select('id')->from('users')->limit(10)->offset(20);
+        $sql = (string)$q;
+        $bind = $q->getBindParams();
+
+        $this->assertSame('SELECT id FROM users LIMIT :__qbL OFFSET :__qbO', $sql);
+        $this->assertSame(['__qbL' => 10, '__qbO' => 20], $bind);
+    }
+
+    public function testLimitOnlyBind(): void
+    {
+        $q = Query::select('id')->from('users')->limit(5);
+        $bind = $q->getBindParams();
+
+        $this->assertStringContainsString('LIMIT :__qbL', (string)$q);
+        $this->assertStringNotContainsString('OFFSET', (string)$q);
+        $this->assertSame(['__qbL' => 5], $bind);
+    }
+
+    public function testEmptyWhereSkipped(): void
+    {
+        $q = Query::select('id')->from('users');
+        $this->assertStringNotContainsString('WHERE', (string)$q);
+    }
+
+    public function testGetBindParams(): void
+    {
+        $q = Query::select('id')
+            ->from('users')
+            ->where('a = ?', [1])
+            ->where('b = ?', ['two'])
+            ->limit(10);
+
+        $bind = $q->getBindParams();
+
+        $this->assertSame([
+            '__qb0' => 1,
+            '__qb1' => 'two',
+            '__qbL' => 10,
+        ], $bind);
+    }
+
+    public function testFromRequiredForToString(): void
+    {
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('Query requires FROM clause');
+
+        (string)Query::select('id');
+    }
+
+    public function testFetchAllDirect(): void
+    {
+        $client = $this->createMock(Client::class);
+        $client->expects($this->once())
+            ->method('select')
+            ->with(
+                'SELECT id FROM users WHERE status = :__qb0',
+                ['__qb0' => 'active']
+            )
+            ->willReturn([['id' => 1], ['id' => 2]]);
+
+        $q = Query::select('id')->from('users')->where('status = ?', ['active']);
+        $rows = $q->fetchAll($client);
+
+        $this->assertSame([['id' => 1], ['id' => 2]], $rows);
+    }
+
+    public function testFetchOne(): void
+    {
+        $client = $this->createMock(Client::class);
+        $client->expects($this->once())
+            ->method('select')
+            ->willReturn([['id' => 42, 'name' => 'Alice']]);
+
+        $q = Query::select('id, name')->from('users');
+        $row = $q->fetchOne($client);
+
+        $this->assertSame(['id' => 42, 'name' => 'Alice'], $row);
+    }
+
+    public function testFetchOneReturnsNullWhenEmpty(): void
+    {
+        $client = $this->createMock(Client::class);
+        $client->expects($this->once())
+            ->method('select')
+            ->willReturn([]);
+
+        $q = Query::select('id')->from('users')->where('id = ?', [999]);
+        $this->assertNull($q->fetchOne($client));
+    }
+
+    public function testFetchInt(): void
+    {
+        $client = $this->createMock(Client::class);
+        $client->expects($this->once())
+            ->method('select')
+            ->willReturn([['cnt' => '42']]);
+
+        $q = Query::select('COUNT(*) AS cnt')->from('users');
+        $this->assertSame(42, $q->fetchInt($client));
+    }
+
+    public function testFetchIntReturnsZeroWhenEmpty(): void
+    {
+        $client = $this->createMock(Client::class);
+        $client->expects($this->once())
+            ->method('select')
+            ->willReturn([]);
+
+        $q = Query::select('COUNT(*)')->from('users')->where('1 = 0');
+        $this->assertSame(0, $q->fetchInt($client));
+    }
+
+    public function testFetchAllWithNoBind(): void
+    {
+        $client = $this->createMock(Client::class);
+        $client->expects($this->once())
+            ->method('select')
+            ->with('SELECT * FROM users', null)
+            ->willReturn([]);
+
+        $q = Query::select()->from('users');
+        $q->fetchAll($client);
+    }
+
+    public function testFetchOneDoesNotMutateLimit(): void
+    {
+        $client = $this->createMock(Client::class);
+        $client->method('select')->willReturn([['id' => 1]]);
+
+        $q = Query::select('id')->from('users')->limit(50);
+        $q->fetchOne($client);
+
+        // After fetchOne, the original limit should be restored
+        $this->assertSame(50, $q->getBindParams()['__qbL']);
+    }
+
+    public function testWhereNotEnoughParams(): void
+    {
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('Not enough bind parameters');
+
+        Query::select('id')->from('users')->where('a = ? AND b = ?', [1]);
+    }
+
+    // ── Phase 2: HAVING ──
+
+    public function testHaving(): void
+    {
+        $q = Query::select('status, COUNT(*) AS cnt')
+            ->from('users')
+            ->groupBy('status')
+            ->having('COUNT(*) > ?', [5]);
+
+        $sql = (string)$q;
+        $bind = $q->getBindParams();
+
+        $this->assertSame(
+            'SELECT status, COUNT(*) AS cnt FROM users GROUP BY status HAVING COUNT(*) > :__qb0',
+            $sql
+        );
+        $this->assertSame(['__qb0' => 5], $bind);
+    }
+
+    public function testHavingMultiple(): void
+    {
+        $q = Query::select('status, COUNT(*) AS cnt, AVG(age) AS avg_age')
+            ->from('users')
+            ->groupBy('status')
+            ->having('COUNT(*) > ?', [5])
+            ->having('AVG(age) < ?', [50]);
+
+        $sql = (string)$q;
+        $this->assertStringContainsString('HAVING COUNT(*) > :__qb0 AND AVG(age) < :__qb1', $sql);
+        $this->assertSame(['__qb0' => 5, '__qb1' => 50], $q->getBindParams());
+    }
+
+    // ── Phase 2: Subquery ──
+
+    public function testWhereWithSubquery(): void
+    {
+        $sub = Query::select('id')->from('users')->where('status = ?', ['active']);
+        $main = Query::select('*')->from('orders')->where('user_id IN (?)', [$sub]);
+
+        $sql = (string)$main;
+        $bind = $main->getBindParams();
+
+        $this->assertSame(
+            'SELECT * FROM orders WHERE user_id IN (SELECT id FROM users WHERE status = :__qbs0___qb0)',
+            $sql
+        );
+        $this->assertSame(['__qbs0___qb0' => 'active'], $bind);
+    }
+
+    public function testWhereWithSubqueryAndScalarParams(): void
+    {
+        $sub = Query::select('id')->from('users')->where('role = ?', ['admin']);
+        $main = Query::select('*')
+            ->from('orders')
+            ->where('status = ?', ['pending'])
+            ->where('user_id IN (?)', [$sub]);
+
+        $sql = (string)$main;
+        $bind = $main->getBindParams();
+
+        $this->assertStringContainsString('status = :__qb0', $sql);
+        $this->assertStringContainsString('user_id IN (SELECT id FROM users WHERE role = :__qbs0___qb0)', $sql);
+        $this->assertSame([
+            '__qb0' => 'pending',
+            '__qbs0___qb0' => 'admin',
+        ], $bind);
+    }
+
+    public function testNestedSubqueries(): void
+    {
+        $inner = Query::select('dept_id')->from('departments')->where('active = ?', [1]);
+        $middle = Query::select('id')->from('users')->where('dept_id IN (?)', [$inner]);
+        $outer = Query::select('*')->from('orders')->where('user_id IN (?)', [$middle]);
+
+        $sql = (string)$outer;
+        $bind = $outer->getBindParams();
+
+        // Inner subquery bind should be doubly-prefixed for isolation
+        $this->assertStringContainsString('SELECT * FROM orders WHERE user_id IN (SELECT id FROM users WHERE dept_id IN (SELECT dept_id FROM departments WHERE active = ', $sql);
+        // All bind keys should be unique
+        $this->assertCount(1, $bind);
+        $this->assertSame(1, reset($bind));
+    }
+
+    // ── Phase 2: UNION ──
+
+    public function testUnionBasic(): void
+    {
+        $q1 = Query::select('id, name')->from('active_users');
+        $q2 = Query::select('id, name')->from('archived_users');
+
+        $union = Query::union($q1, $q2);
+        $sql = (string)$union;
+
+        $this->assertSame('(SELECT id, name FROM active_users) UNION (SELECT id, name FROM archived_users)', $sql);
+    }
+
+    public function testUnionAll(): void
+    {
+        $q1 = Query::select('id')->from('t1');
+        $q2 = Query::select('id')->from('t2');
+
+        $union = Query::unionAll($q1, $q2);
+        $sql = (string)$union;
+
+        $this->assertSame('(SELECT id FROM t1) UNION ALL (SELECT id FROM t2)', $sql);
+    }
+
+    public function testUnionWithOrderByLimit(): void
+    {
+        $q1 = Query::select('id, name')->from('active_users');
+        $q2 = Query::select('id, name')->from('archived_users');
+
+        $union = Query::union($q1, $q2)->orderBy('name')->limit(20)->offset(10);
+        $sql = (string)$union;
+
+        $this->assertStringContainsString('UNION', $sql);
+        $this->assertStringContainsString('ORDER BY name', $sql);
+        $this->assertStringContainsString('LIMIT :__qbL', $sql);
+        $this->assertStringContainsString('OFFSET :__qbO', $sql);
+        $this->assertSame(['__qbL' => 20, '__qbO' => 10], $union->getBindParams());
+    }
+
+    public function testUnionBindKeyIsolation(): void
+    {
+        $q1 = Query::select('id, name')->from('active_users')->where('score > ?', [100]);
+        $q2 = Query::select('id, name')->from('archived_users')->where('score > ?', [50]);
+
+        $union = Query::union($q1, $q2);
+        $bind = $union->getBindParams();
+
+        // Each part gets its own prefix so keys don't collide
+        $this->assertArrayHasKey('__qbu0___qb0', $bind);
+        $this->assertArrayHasKey('__qbu1___qb0', $bind);
+        $this->assertSame(100, $bind['__qbu0___qb0']);
+        $this->assertSame(50, $bind['__qbu1___qb0']);
+    }
+
+    public function testUnionRequiresAtLeastTwo(): void
+    {
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('UNION requires at least 2 queries');
+
+        $q1 = Query::select('id')->from('users');
+        Query::union($q1);
+    }
+
+    public function testUnionFetchAll(): void
+    {
+        $q1 = Query::select('id')->from('t1');
+        $q2 = Query::select('id')->from('t2');
+        $union = Query::union($q1, $q2);
+
+        $client = $this->createMock(Client::class);
+        $client->expects($this->once())
+            ->method('select')
+            ->with(
+                '(SELECT id FROM t1) UNION (SELECT id FROM t2)',
+                null
+            )
+            ->willReturn([['id' => 1], ['id' => 2]]);
+
+        $rows = $union->fetchAll($client);
+        $this->assertSame([['id' => 1], ['id' => 2]], $rows);
+    }
+
+    public function testUnionRejectsWhere(): void
+    {
+        $q1 = Query::select('id')->from('t1');
+        $q2 = Query::select('id')->from('t2');
+        $union = Query::union($q1, $q2);
+
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('Cannot use where() in union mode');
+
+        $union->where('id > ?', [1]);
+    }
+
+    // ── Phase 2: Raw Expression ──
+
+    public function testRawExpressionFactory(): void
+    {
+        $expr = Query::raw('SELECT 1');
+        $this->assertInstanceOf(BindableQuery::class, $expr);
+        $this->assertSame('SELECT 1', (string)$expr);
+        $this->assertSame([], $expr->getBindParams());
+    }
+
+    public function testRawExpressionWithParams(): void
+    {
+        $expr = Query::raw('SELECT * FROM users WHERE status = ? AND age > ?', ['active', 18]);
+        $this->assertSame('SELECT * FROM users WHERE status = :__qbr0 AND age > :__qbr1', (string)$expr);
+        $this->assertSame(['__qbr0' => 'active', '__qbr1' => 18], $expr->getBindParams());
+    }
+
+    public function testRawAsSubquery(): void
+    {
+        $raw = Query::raw('SELECT id FROM vip_users WHERE level > ?', [5]);
+        $main = Query::select('*')->from('orders')->where('user_id IN (?)', [$raw]);
+
+        $sql = (string)$main;
+        $bind = $main->getBindParams();
+
+        $this->assertStringContainsString('user_id IN (SELECT id FROM vip_users WHERE level > :__qbs0___qbr0)', $sql);
+        $this->assertSame(['__qbs0___qbr0' => 5], $bind);
+    }
+}
