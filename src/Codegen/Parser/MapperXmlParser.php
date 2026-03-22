@@ -2028,7 +2028,7 @@ final class MapperXmlParser
             }
         }
         if (!$hasDynamic && $sql === '') {
-            $sql = $this->normalizeSqlWhitespace($this->concatSqlNodes($nodes));
+            $sql = SqlTextProcessor::normalizeWhitespace($this->concatSqlNodes($nodes));
             if ($sql === '') {
                 throw new MapperParseException("Empty SQL in <{$tag} id=\"{$id}\">");
             }
@@ -2151,79 +2151,8 @@ final class MapperXmlParser
     private function extractSqlText(DOMElement $node, array $ignoreTags = []): string
     {
         $sql = $this->renderSqlNode($node, [], $ignoreTags);
-        return $this->normalizeSqlWhitespace($sql);
+        return SqlTextProcessor::normalizeWhitespace($sql);
     }
-
-    /** @return string[] */
-    private function extractParams(string $sql): array
-    {
-        return self::extractParamsStatic($sql);
-    }
-
-    /** @return string[] */
-    public static function extractParamsStatic(string $sql): array
-    {
-        if (!preg_match_all('/#\\{([a-zA-Z_][a-zA-Z0-9_]*(?:\\.[a-zA-Z_][a-zA-Z0-9_]*)*)\\}/', $sql, $m)) {
-            return [];
-        }
-        /** @var string[] $params */
-        $params = $m[1];
-        // Enforce placeholder depth (spec: depth 1). This must be validated even when mapper interface is not configured.
-        foreach ($params as $param) {
-            self::validatePropertyPath($param, 'SQL placeholder');
-        }
-        return $params;
-    }
-
-    /** @return string[] */
-    private function extractTextParams(string $sql): array
-    {
-        return self::extractTextParamsStatic($sql);
-    }
-
-    /** @return string[] */
-    public static function extractTextParamsStatic(string $sql): array
-    {
-        if (!preg_match_all('/\\$\\{([a-zA-Z_][a-zA-Z0-9_]*(?:\\.[a-zA-Z_][a-zA-Z0-9_]*)*)\\}/', $sql, $m)) {
-            return [];
-        }
-        /** @var string[] $params */
-        $params = $m[1];
-        // Keep ${...} placeholder depth consistent with #{...} (spec: depth 1).
-        foreach ($params as $param) {
-            self::validatePropertyPath($param, 'text placeholder');
-        }
-        return $params;
-    }
-
-    /**
-     * @return array{0:string, 1:?string}
-     */
-    private static function validatePropertyPath(string $raw, string $context): array
-    {
-        $raw = trim($raw);
-        $parts = explode('.', $raw);
-        if (count($parts) > 2) {
-            throw new MapperParseException("Property path is too deep for {$context}: {$raw}");
-        }
-        foreach ($parts as $part) {
-            if ($part === '' || !preg_match('/^[a-zA-Z_][a-zA-Z0-9_]*$/', $part)) {
-                throw new MapperParseException("Invalid {$context} parameter '{$raw}'");
-            }
-        }
-        return [$parts[0], $parts[1] ?? null];
-    }
-
-    private function convertSqlPlaceholders(string $sql): string
-    {
-        return self::convertSqlPlaceholdersStatic($sql);
-    }
-
-    public static function convertSqlPlaceholdersStatic(string $sql): string
-    {
-        return preg_replace('/#\\{([a-zA-Z_][a-zA-Z0-9_]*(?:\\.[a-zA-Z_][a-zA-Z0-9_]*)*)\\}/', ':$1', $sql) ?? $sql;
-    }
-
     private function validateMapper(MapperIr $mapper): void
     {
         $tenantColumn = $mapper->getTenantColumn();
@@ -2729,6 +2658,13 @@ final class MapperXmlParser
                 $statementId,
                 "statement '{$statementId}'"
             );
+            if ($statement->getKind() !== StatementIr::KIND_SELECT) {
+                $this->registerGeneratedMapperMethodName(
+                    $seen,
+                    'execute' . ucfirst($statementId) . 'Dml',
+                    "statement execution helper for statement '{$statementId}'"
+                );
+            }
         }
 
         foreach ($mapper->getResultMaps() as $resultMap) {
@@ -6438,9 +6374,9 @@ final class MapperXmlParser
     private function normalizeGlobalFilterClause(string $clause, string $context): array
     {
         $this->assertGlobalFilterClause($clause, $context);
-        $params = $this->extractParams($clause);
-        $sql = $this->convertSqlPlaceholders($clause);
-        $sql = $this->normalizeSqlWhitespace($sql);
+        $params = SqlTextProcessor::extractParams($clause);
+        $sql = SqlTextProcessor::convertPlaceholders($clause);
+        $sql = SqlTextProcessor::normalizeWhitespace($sql);
         return [$sql, array_values(array_unique($params))];
     }
 
@@ -6535,107 +6471,6 @@ final class MapperXmlParser
         }
         return substr($name, 0, $pos);
     }
-
-    private function normalizeSqlWhitespace(string $sql): string
-    {
-        return self::normalizeSqlWhitespaceStatic($sql);
-    }
-
-    public static function normalizeSqlWhitespaceStatic(string $sql): string
-    {
-        $out = '';
-        $len = strlen($sql);
-        $inSingle = false;
-        $inDouble = false;
-        $inBacktick = false;
-        $lastWasSpace = false;
-
-        for ($i = 0; $i < $len; $i++) {
-            $ch = $sql[$i];
-
-            if ($inSingle) {
-                $out .= $ch;
-                if ($ch === '\\' && $i + 1 < $len) {
-                    $out .= $sql[$i + 1];
-                    $i++;
-                    continue;
-                }
-                if ($ch === "'") {
-                    if ($i + 1 < $len && $sql[$i + 1] === "'") {
-                        $out .= "'";
-                        $i++;
-                        continue;
-                    }
-                    $inSingle = false;
-                }
-                continue;
-            }
-
-            if ($inDouble) {
-                $out .= $ch;
-                if ($ch === '\\' && $i + 1 < $len) {
-                    $out .= $sql[$i + 1];
-                    $i++;
-                    continue;
-                }
-                if ($ch === '"') {
-                    if ($i + 1 < $len && $sql[$i + 1] === '"') {
-                        $out .= '"';
-                        $i++;
-                        continue;
-                    }
-                    $inDouble = false;
-                }
-                continue;
-            }
-
-            if ($inBacktick) {
-                $out .= $ch;
-                if ($ch === '`') {
-                    if ($i + 1 < $len && $sql[$i + 1] === '`') {
-                        $out .= '`';
-                        $i++;
-                        continue;
-                    }
-                    $inBacktick = false;
-                }
-                continue;
-            }
-
-            if ($ch === "'") {
-                $inSingle = true;
-                $out .= $ch;
-                $lastWasSpace = false;
-                continue;
-            }
-            if ($ch === '"') {
-                $inDouble = true;
-                $out .= $ch;
-                $lastWasSpace = false;
-                continue;
-            }
-            if ($ch === '`') {
-                $inBacktick = true;
-                $out .= $ch;
-                $lastWasSpace = false;
-                continue;
-            }
-
-            if (ctype_space($ch)) {
-                if (!$lastWasSpace) {
-                    $out .= ' ';
-                    $lastWasSpace = true;
-                }
-                continue;
-            }
-
-            $out .= $ch;
-            $lastWasSpace = false;
-        }
-
-        return trim($out);
-    }
-
     /**
      * @return array<\Archetype\Codegen\Ir\Sql\SqlNode>
      */
@@ -7069,9 +6904,9 @@ final class MapperXmlParser
 
     private function makeTextNode(string $text): SqlTextNode
     {
-        $params = $this->extractParams($text);
-        $textParams = $this->extractTextParams($text);
-        $sql = $this->convertSqlPlaceholders($text);
+        $params = SqlTextProcessor::extractParams($text);
+        $textParams = SqlTextProcessor::extractTextParams($text);
+        $sql = SqlTextProcessor::convertPlaceholders($text);
         return new SqlTextNode($sql, $params, $textParams);
     }
 
@@ -7303,7 +7138,7 @@ final class MapperXmlParser
             }
             return null;
         }
-        return $this->normalizeSqlWhitespace(implode('', $parts));
+        return SqlTextProcessor::normalizeWhitespace(implode('', $parts));
     }
 
     private function renderInclude(DOMElement $node, array $stack): string
@@ -7377,12 +7212,12 @@ final class MapperXmlParser
             throw new MapperParseException('Empty SQL in <selectKey>');
         }
 
-        $params = $this->extractParams($sql);
-        $textParams = $this->extractTextParams($sql);
+        $params = SqlTextProcessor::extractParams($sql);
+        $textParams = SqlTextProcessor::extractTextParams($sql);
         if ($textParams !== [] && ($textSubstitution === null || $textSubstitution === 'none')) {
             throw new MapperParseException('Text substitution ${...} is not allowed');
         }
-        $sql = $this->convertSqlPlaceholders($sql);
+        $sql = SqlTextProcessor::convertPlaceholders($sql);
 
         return new SelectKeyIr($sql, $order, $resultType, $params, $textParams, $keyProperty);
     }

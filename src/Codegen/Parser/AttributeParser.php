@@ -5,6 +5,7 @@ namespace Archetype\Codegen\Parser;
 
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\ParamIr;
+use Archetype\Codegen\Ir\Sql\SqlTextNode;
 use Archetype\Codegen\Ir\StatementIr;
 use Archetype\Mapping\Delete;
 use Archetype\Mapping\Insert;
@@ -77,6 +78,11 @@ final class AttributeParser
 
         $sigReader = new InterfaceSignatureReader();
         $signatures = $sigReader->read($interfaceFqcn);
+        $hadExistingDefinitions = $mapper->getStatements() !== []
+            || $mapper->getResultMaps() !== []
+            || $mapper->getEmbeddableMaps() !== []
+            || $mapper->getPropertyMaps() !== []
+            || $mapper->getWriteMaps() !== [];
 
         $seenIds = [];
 
@@ -100,6 +106,10 @@ final class AttributeParser
             }
 
             $this->parseMethod($method, $mapperAttr, $mapper, $signatures, $seenIds);
+        }
+
+        if ($hadExistingDefinitions) {
+            (new MapperValidator())->validate($mapper, $interfaceFqcn);
         }
     }
 
@@ -155,7 +165,7 @@ final class AttributeParser
         $seenIds[$methodName] = true;
 
         $rawSql = $stmtAttr->sql;
-        $sql = MapperXmlParser::normalizeSqlWhitespaceStatic($rawSql);
+        $sql = SqlTextProcessor::normalizeWhitespace($rawSql);
 
         // Determine client
         $client = $stmtAttr->client ?? $mapperAttr->client;
@@ -172,10 +182,10 @@ final class AttributeParser
         $hasDynamic = (bool) preg_match(self::DYNAMIC_TAG_PATTERN, $rawSql);
 
         if ($hasDynamic) {
-            $xmlParser = new MapperXmlParser();
-            $sqlNodes = $xmlParser->buildSqlNodesFromString($rawSql);
+            $nodeBuilder = $this->createStandaloneSqlNodeBuilder();
+            $sqlNodes = $nodeBuilder->buildSqlNodesFromString($rawSql);
             [$nodeParams, $textParams, $testParams, $foreachCollections, $bindNames, $bindParams] =
-                $xmlParser->collectSqlNodeParams($sqlNodes);
+                $nodeBuilder->collectSqlNodeParams($sqlNodes);
 
             $statement = new StatementIr($stmtKind, $methodName, $sql, $client, $resultMapId);
             $statement->setSqlNodes($sqlNodes);
@@ -203,8 +213,8 @@ final class AttributeParser
             // Set paramOrder for dynamic SQL
             $statement->setParamOrder($nodeParams);
         } else {
-            $params = MapperXmlParser::extractParamsStatic($sql);
-            $textParams = MapperXmlParser::extractTextParamsStatic($sql);
+            $params = SqlTextProcessor::extractParams($sql);
+            $textParams = SqlTextProcessor::extractTextParams($sql);
 
             $statement = new StatementIr($stmtKind, $methodName, $sql, $client, $resultMapId);
 
@@ -226,8 +236,36 @@ final class AttributeParser
         // Set selectResultType if specified
         if ($stmtKind === StatementIr::KIND_SELECT && $stmtAttr instanceof Select && $stmtAttr->resultType !== null) {
             $statement->setSelectResultType($stmtAttr->resultType);
+        } elseif ($stmtKind === StatementIr::KIND_SELECT && $resultMapId === null && $sig !== null) {
+            $inferredResultType = $this->inferSelectResultTypeFromSignature($sig['returnType'] ?? null);
+            if ($inferredResultType !== null) {
+                $statement->setSelectResultType($inferredResultType);
+            }
         }
 
         $mapper->addStatement($statement);
+    }
+
+    private function createStandaloneSqlNodeBuilder(): SqlNodeBuilder
+    {
+        return new SqlNodeBuilder(
+            [],
+            static fn(string $text): SqlTextNode => new SqlTextNode(
+                SqlTextProcessor::convertPlaceholders($text),
+                SqlTextProcessor::extractParams($text),
+                SqlTextProcessor::extractTextParams($text),
+            ),
+        );
+    }
+
+    private function inferSelectResultTypeFromSignature(?string $returnType): ?string
+    {
+        if ($returnType === null) {
+            return null;
+        }
+
+        return in_array($returnType, ['int', 'float', 'string', 'bool', 'array'], true)
+            ? $returnType
+            : null;
     }
 }
