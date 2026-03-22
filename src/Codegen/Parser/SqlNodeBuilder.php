@@ -13,6 +13,7 @@ use Archetype\Codegen\Ir\Sql\SqlTextNode;
 use Archetype\Codegen\Ir\Sql\SqlTrimNode;
 use Archetype\Codegen\Ir\Sql\SqlWhenNode;
 use Archetype\Codegen\Ir\Sql\SqlWhereNode;
+use Archetype\Codegen\Runtime\SqlHelper;
 use DOMElement;
 
 final class SqlNodeBuilder
@@ -495,6 +496,52 @@ final class SqlNodeBuilder
                 continue;
             }
         }
+    }
+
+    /**
+     * @param array<\Archetype\Codegen\Ir\Sql\SqlNode> $nodes
+     */
+    public function tryRenderStaticSql(array $nodes): ?string
+    {
+        $parts = [];
+        foreach ($nodes as $node) {
+            if ($node instanceof SqlTextNode) {
+                $parts[] = $node->getSql();
+                continue;
+            }
+            if ($node instanceof SqlWhereNode) {
+                $inner = $this->tryRenderStaticSql($node->getChildren());
+                if ($inner === null) {
+                    return null;
+                }
+                $parts[] = SqlHelper::applyWhere($inner);
+                continue;
+            }
+            if ($node instanceof SqlSetNode) {
+                $inner = $this->tryRenderStaticSql($node->getChildren());
+                if ($inner === null) {
+                    return null;
+                }
+                $parts[] = SqlHelper::applySet($inner);
+                continue;
+            }
+            if ($node instanceof SqlTrimNode) {
+                $inner = $this->tryRenderStaticSql($node->getChildren());
+                if ($inner === null) {
+                    return null;
+                }
+                $parts[] = SqlHelper::applyTrim(
+                    $inner,
+                    $node->getPrefix(),
+                    $node->getSuffix(),
+                    $node->getPrefixOverrides(),
+                    $node->getSuffixOverrides()
+                );
+                continue;
+            }
+            return null;
+        }
+        return SqlTextProcessor::normalizeWhitespace(implode('', $parts));
     }
 
     /**

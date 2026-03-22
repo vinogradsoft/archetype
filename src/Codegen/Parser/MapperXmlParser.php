@@ -48,8 +48,6 @@ final class MapperXmlParser
 
     /** @var array<string, DOMElement> */
     private array $sqlFragments = [];
-    /** @var array<string, string> */
-    private array $sqlFragmentCache = [];
     private ?string $fetchProfile = null;
     private ?ResultMapParser $resultMapParser = null;
     private ?SqlNodeBuilder $sqlNodeBuilder = null;
@@ -252,7 +250,6 @@ final class MapperXmlParser
         $mapper->setAuditActorParam($auditActorParam);
 
         $this->sqlFragments = [];
-        $this->sqlFragmentCache = [];
         $this->collectSqlFragments($root);
 
         foreach ($root->childNodes as $node) {
@@ -1078,7 +1075,7 @@ final class MapperXmlParser
         $sql = '';
         $staticFromNodes = false;
         if ($hasDynamic) {
-            $staticSql = $this->tryRenderStaticSql($nodes);
+            $staticSql = $this->getSqlNodeBuilder()->tryRenderStaticSql($nodes);
             if ($staticSql !== null) {
                 $hasDynamic = false;
                 $sql = $staticSql;
@@ -1206,11 +1203,6 @@ final class MapperXmlParser
         $mapper->addStatement($statement);
     }
 
-    private function extractSqlText(DOMElement $node, array $ignoreTags = []): string
-    {
-        $sql = $this->renderSqlNode($node, [], $ignoreTags);
-        return SqlTextProcessor::normalizeWhitespace($sql);
-    }
     private function normalizeUpsertDialect(string $value, string $statementId): string
     {
         $normalized = strtolower(str_replace('-', '_', trim($value)));
@@ -1559,99 +1551,6 @@ final class MapperXmlParser
         }
     }
 
-    private function renderSqlNode(DOMElement $node, array $stack, array $ignoreTags): string
-    {
-        $parts = [];
-        foreach ($node->childNodes as $child) {
-            $type = $child->nodeType;
-            if ($type === XML_ELEMENT_NODE) {
-                /** @var DOMElement $child */
-                if (in_array($child->nodeName, $ignoreTags, true)) {
-                    continue;
-                }
-                if ($child->nodeName === 'include') {
-                    $parts[] = $this->renderInclude($child, $stack);
-                    continue;
-                }
-                throw new MapperParseException("Nested tag is not allowed inside <{$node->nodeName}>");
-            }
-            if ($type === XML_TEXT_NODE || $type === XML_CDATA_SECTION_NODE) {
-                $parts[] = $child->nodeValue ?? '';
-            }
-        }
-        return implode('', $parts);
-    }
-
-    /**
-     * @param array<\Archetype\Codegen\Ir\Sql\SqlNode> $nodes
-     */
-    private function tryRenderStaticSql(array $nodes): ?string
-    {
-        $parts = [];
-        foreach ($nodes as $node) {
-            if ($node instanceof SqlTextNode) {
-                $parts[] = $node->getSql();
-                continue;
-            }
-            if ($node instanceof SqlWhereNode) {
-                $inner = $this->tryRenderStaticSql($node->getChildren());
-                if ($inner === null) {
-                    return null;
-                }
-                $parts[] = \Archetype\Codegen\Runtime\SqlHelper::applyWhere($inner);
-                continue;
-            }
-            if ($node instanceof SqlSetNode) {
-                $inner = $this->tryRenderStaticSql($node->getChildren());
-                if ($inner === null) {
-                    return null;
-                }
-                $parts[] = \Archetype\Codegen\Runtime\SqlHelper::applySet($inner);
-                continue;
-            }
-            if ($node instanceof SqlTrimNode) {
-                $inner = $this->tryRenderStaticSql($node->getChildren());
-                if ($inner === null) {
-                    return null;
-                }
-                $parts[] = \Archetype\Codegen\Runtime\SqlHelper::applyTrim(
-                    $inner,
-                    $node->getPrefix(),
-                    $node->getSuffix(),
-                    $node->getPrefixOverrides(),
-                    $node->getSuffixOverrides()
-                );
-                continue;
-            }
-            return null;
-        }
-        return SqlTextProcessor::normalizeWhitespace(implode('', $parts));
-    }
-
-    private function renderInclude(DOMElement $node, array $stack): string
-    {
-        $this->assertAllowedAttributes($node, ['refid']);
-        $refid = $this->requireAttribute($node, 'refid');
-
-        if (!isset($this->sqlFragments[$refid])) {
-            throw new MapperParseException("Unknown <sql> fragment id: {$refid}");
-        }
-
-        if (in_array($refid, $stack, true)) {
-            $path = implode(' -> ', [...$stack, $refid]);
-            throw new MapperParseException("Circular <include> reference: {$path}");
-        }
-
-        if (isset($this->sqlFragmentCache[$refid])) {
-            return $this->sqlFragmentCache[$refid];
-        }
-
-        $sql = $this->renderSqlNode($this->sqlFragments[$refid], [...$stack, $refid], []);
-        $this->sqlFragmentCache[$refid] = $sql;
-
-        return $sql;
-    }
-
     private function parseSelectKey(DOMElement $node, ?string $textSubstitution): SelectKeyIr
     {
         $this->assertAllowedAttributes($node, ['order', 'resultType', 'keyProperty', 'keyFromParam']);
@@ -1687,7 +1586,10 @@ final class MapperXmlParser
             }
         }
 
-        $sql = $this->extractSqlText($node);
+        $skHasDynamic = false;
+        $skNodes = $this->getSqlNodeBuilder()->buildSqlNodes($node, [], [], false, $skHasDynamic);
+        $sql = SqlTextProcessor::normalizeWhitespace($this->getSqlNodeBuilder()->concatSqlNodes($skNodes));
+
         if ($keyFromParam !== null) {
             if ($sql !== '') {
                 throw new MapperParseException('selectKey with keyFromParam must be empty');
@@ -1699,12 +1601,10 @@ final class MapperXmlParser
             throw new MapperParseException('Empty SQL in <selectKey>');
         }
 
-        $params = SqlTextProcessor::extractParams($sql);
-        $textParams = SqlTextProcessor::extractTextParams($sql);
+        [$params, $textParams] = $this->getSqlNodeBuilder()->collectSqlNodeParams($skNodes);
         if ($textParams !== [] && ($textSubstitution === null || $textSubstitution === 'none')) {
             throw new MapperParseException('Text substitution ${...} is not allowed');
         }
-        $sql = SqlTextProcessor::convertPlaceholders($sql);
 
         return new SelectKeyIr($sql, $order, $resultType, $params, $textParams, $keyProperty);
     }
