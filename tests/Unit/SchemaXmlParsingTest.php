@@ -1,0 +1,198 @@
+<?php
+declare(strict_types=1);
+
+namespace Test\Unit;
+
+use Archetype\Codegen\Parser\MapperXmlParser;
+use PHPUnit\Framework\TestCase;
+
+final class SchemaXmlParsingTest extends TestCase
+{
+    private static function fixturesDir(): string
+    {
+        return __DIR__ . '/../fixtures/xml/schema';
+    }
+
+    public function testParsesBasicSchemaMapper(): void
+    {
+        $parser = new MapperXmlParser();
+        $parser->parseFile(self::fixturesDir() . '/schema-basic.xml');
+        $schema = $parser->getLastSchemaIr();
+
+        self::assertFalse($schema->isEmpty());
+        self::assertCount(1, $schema->getTables());
+
+        $table = $schema->getTables()[0];
+        self::assertSame('users', $table->getName());
+        self::assertCount(4, $table->getColumns());
+        self::assertSame(['id'], $table->getPrimaryKey());
+
+        // id column
+        $id = $table->getColumns()[0];
+        self::assertSame('id', $id->getName());
+        self::assertSame('bigint', $id->getDbType());
+        self::assertFalse($id->getNullable());
+        self::assertTrue($id->isGenerated());
+        self::assertTrue($id->isPrimaryKey());
+
+        // email column
+        $email = $table->getColumns()[1];
+        self::assertSame('email', $email->getName());
+        self::assertSame('varchar(255)', $email->getDbType());
+        self::assertFalse($email->getNullable());
+        self::assertNull($email->getDefault());
+
+        // bio column
+        $bio = $table->getColumns()[2];
+        self::assertSame('bio', $bio->getName());
+        self::assertSame('text', $bio->getDbType());
+        self::assertTrue($bio->getNullable());
+        self::assertSame("''", $bio->getDefault());
+
+        // status column
+        $status = $table->getColumns()[3];
+        self::assertSame('status', $status->getName());
+        self::assertSame('smallint', $status->getDbType());
+        self::assertFalse($status->getNullable());
+        self::assertSame('0', $status->getDefault());
+
+        // indexes
+        self::assertCount(2, $table->getIndexes());
+        $idx0 = $table->getIndexes()[0];
+        self::assertSame(['email'], $idx0->getColumns());
+        self::assertTrue($idx0->isUnique());
+
+        $idx1 = $table->getIndexes()[1];
+        self::assertSame(['status', 'created_at'], $idx1->getColumns());
+        self::assertFalse($idx1->isUnique());
+    }
+
+    public function testParsesMultiTableMapper(): void
+    {
+        $parser = new MapperXmlParser();
+        $parser->parseFile(self::fixturesDir() . '/schema-multi-table.xml');
+        $schema = $parser->getLastSchemaIr();
+
+        self::assertCount(2, $schema->getTables());
+        self::assertSame('posts', $schema->getTables()[0]->getName());
+        self::assertSame('comments', $schema->getTables()[1]->getName());
+
+        $posts = $schema->getTables()[0];
+        self::assertCount(3, $posts->getColumns());
+        self::assertSame(['id'], $posts->getPrimaryKey());
+
+        $comments = $schema->getTables()[1];
+        self::assertCount(3, $comments->getColumns());
+        self::assertCount(1, $comments->getIndexes());
+        self::assertSame(['post_id'], $comments->getIndexes()[0]->getColumns());
+    }
+
+    public function testMapperWithoutSchemaMetadataYieldsEmptyRoot(): void
+    {
+        $parser = new MapperXmlParser();
+        $parser->parseFile(self::fixturesDir() . '/schema-no-metadata.xml');
+        $schema = $parser->getLastSchemaIr();
+
+        self::assertTrue($schema->isEmpty());
+        self::assertSame([], $schema->getTables());
+    }
+
+    public function testMissingDbTypeOnSchemaFieldThrowsParseError(): void
+    {
+        $xml = <<<'XML'
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="App\Test">
+    <resultMap id="TestMap" type="App\Test\Entity" table="test_table">
+        <id property="id" column="id" dbType="bigint"/>
+        <result property="name" column="name"/>
+    </resultMap>
+</mapper>
+XML;
+
+        $parser = new MapperXmlParser();
+        $this->expectException(\Archetype\Codegen\Parser\MapperParseException::class);
+        $this->expectExceptionMessage('requires dbType');
+        $parser->parseString($xml);
+    }
+
+    public function testMissingNullableOnResultFieldThrowsParseError(): void
+    {
+        $xml = <<<'XML'
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="App\Test">
+    <resultMap id="TestMap" type="App\Test\Entity" table="test_table">
+        <id property="id" column="id" dbType="bigint"/>
+        <result property="name" column="name" dbType="varchar(100)"/>
+    </resultMap>
+</mapper>
+XML;
+
+        $parser = new MapperXmlParser();
+        $this->expectException(\Archetype\Codegen\Parser\MapperParseException::class);
+        $this->expectExceptionMessage('requires nullable');
+        $parser->parseString($xml);
+    }
+
+    public function testIdFieldGetsImplicitNullableFalse(): void
+    {
+        $xml = <<<'XML'
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="App\Test">
+    <resultMap id="TestMap" type="App\Test\Entity" table="test_table">
+        <id property="id" column="id" dbType="integer"/>
+    </resultMap>
+</mapper>
+XML;
+
+        $parser = new MapperXmlParser();
+        $parser->parseString($xml);
+        $schema = $parser->getLastSchemaIr();
+
+        self::assertCount(1, $schema->getTables());
+        $col = $schema->getTables()[0]->getColumns()[0];
+        self::assertFalse($col->getNullable());
+        self::assertTrue($col->isPrimaryKey());
+    }
+
+    public function testInvalidNullableValueThrowsParseError(): void
+    {
+        $xml = <<<'XML'
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="App\Test">
+    <resultMap id="TestMap" type="App\Test\Entity" table="test_table">
+        <id property="id" column="id" dbType="bigint"/>
+        <result property="name" column="name" dbType="varchar(100)" nullable="yes"/>
+    </resultMap>
+</mapper>
+XML;
+
+        $parser = new MapperXmlParser();
+        $this->expectException(\Archetype\Codegen\Parser\MapperParseException::class);
+        $this->expectExceptionMessage("Invalid nullable value");
+        $parser->parseString($xml);
+    }
+
+    public function testSchemaDoesNotPolluteOrmIr(): void
+    {
+        $parser = new MapperXmlParser();
+        $mapper = $parser->parseFile(self::fixturesDir() . '/schema-basic.xml');
+
+        // ORM IR should parse normally — resultMap exists
+        self::assertNotNull($mapper->getResultMap('UserMap'));
+        // FieldMapIr should NOT have schema fields
+        $field = $mapper->getResultMap('UserMap')->getFields()[0];
+        self::assertSame('id', $field->getColumn());
+
+        // Schema IR should be separate
+        $schema = $parser->getLastSchemaIr();
+        self::assertCount(1, $schema->getTables());
+    }
+
+    public function testFreshParserReturnsEmptySchema(): void
+    {
+        $parser = new MapperXmlParser();
+        $schema = $parser->getLastSchemaIr();
+
+        self::assertTrue($schema->isEmpty());
+    }
+}

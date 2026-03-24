@@ -14,8 +14,6 @@ use Symfony\Component\Console\Output\OutputInterface;
 
 final class DiagnosticsCommand extends ScriptCommand
 {
-    protected static $defaultName = 'diagnostics';
-
     protected function configure(): void
     {
         $this

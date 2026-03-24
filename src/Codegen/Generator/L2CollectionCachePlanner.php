@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Generator;
 
+use Archetype\Codegen\Generator\Planner\CollectionSelectCachePlan;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\RelationMapIr;
 use Archetype\Codegen\Ir\ResultMapIr;
@@ -53,6 +54,58 @@ final class L2CollectionCachePlanner
         }
 
         return ['relationId' => $relationId] + $config;
+    }
+
+    /**
+     * Plan collection-select cache support for a relation.
+     *
+     * Decides: eligibility, statement selection, identity derivation, param order.
+     * Renderer derives emission context (method names, relation tree) from resultMapId.
+     */
+    public function planCollectionSelectCacheSupport(
+        MapperIr $mapper,
+        string $ownerType,
+        string $property,
+        string $selectId,
+        ?string $batchSelectId,
+        bool $isBatch,
+    ): ?CollectionSelectCachePlan {
+        $support = $this->supportedRelation($mapper, $ownerType, $property);
+        if ($support === null || $selectId === '') {
+            return null;
+        }
+
+        $statementId = $isBatch ? ($batchSelectId ?? $selectId) : $selectId;
+        $statement = $mapper->getStatement($statementId);
+        if ($statement === null || $statement->getKind() !== StatementIr::KIND_SELECT || $statement->isStream()) {
+            return null;
+        }
+
+        $resultMapId = $statement->getResultMapId();
+        if ($resultMapId === null) {
+            return null;
+        }
+        $resultMap = $mapper->getResultMap($resultMapId);
+        if ($resultMap === null) {
+            return null;
+        }
+
+        $idColumns = $this->context->resultMapIdColumns($resultMap);
+        $identityEnabled = $idColumns !== [] && !$statement->isReadOnly() && !$statement->isNoIdentity();
+
+        $paramOrder = is_array($support['paramOrder'] ?? null) ? $support['paramOrder'] : [];
+        if ($paramOrder === []) {
+            $paramOrder = $this->context->orderedParams($statement);
+        }
+
+        return new CollectionSelectCachePlan(
+            $support['relationId'],
+            $statementId,
+            $resultMapId,
+            $paramOrder,
+            $idColumns,
+            $identityEnabled,
+        );
     }
 
     /**

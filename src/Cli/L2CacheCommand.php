@@ -14,8 +14,6 @@ use Symfony\Component\Console\Output\OutputInterface;
 
 final class L2CacheCommand extends ScriptCommand
 {
-    protected static $defaultName = 'l2-cache';
-
     protected function configure(): void
     {
         $this

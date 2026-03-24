@@ -1,0 +1,89 @@
+<?php
+declare(strict_types=1);
+
+namespace Test\Unit;
+
+use Archetype\Tool\HookSecurityPolicy;
+use Archetype\Tool\ToolException;
+use PHPUnit\Framework\TestCase;
+
+final class HookSecurityPolicyTest extends TestCase
+{
+    public function testNormalizeHookAllowedRootsRejectsPathOutsideRepoRoot(): void
+    {
+        $policy = new HookSecurityPolicy(dirname(__DIR__, 2));
+
+        $outsideRoot = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'hook-allow-root-' . uniqid('', true);
+        if (!@mkdir($outsideRoot, 0775, true) && !is_dir($outsideRoot)) {
+            self::fail('Failed to create temp directory');
+        }
+
+        try {
+            $this->expectException(ToolException::class);
+            $this->expectExceptionMessage('outside repoRoot');
+
+            $policy->normalizeHookAllowedRoots([$outsideRoot], 'repo');
+        } finally {
+            @rmdir($outsideRoot);
+        }
+    }
+
+    public function testBuildSchemaHookEnvSetsDeterministicPathAndMetadataForRepoStrict(): void
+    {
+        $policy = new HookSecurityPolicy(dirname(__DIR__, 2));
+        $payload = [
+            'action' => 'apply',
+            'direction' => 'up',
+            'mode' => 'dry-run',
+            'migrationId' => 'abc123',
+            'statementsTotal' => 7,
+            'manualCount' => 2,
+            'applied' => true,
+            'skipped' => false,
+            'failedStatements' => 1,
+        ];
+
+        $env = $policy->buildSchemaHookEnv('pre', $payload, ['PATH'], 'repo-strict');
+
+        self::assertSame('pre', $env['ARCHETYPE_SCHEMA_HOOK_STAGE'] ?? null);
+        self::assertSame('apply', $env['ARCHETYPE_SCHEMA_HOOK_ACTION'] ?? null);
+        self::assertSame('up', $env['ARCHETYPE_SCHEMA_HOOK_DIRECTION'] ?? null);
+        self::assertSame('dry-run', $env['ARCHETYPE_SCHEMA_HOOK_MODE'] ?? null);
+        self::assertSame('abc123', $env['ARCHETYPE_SCHEMA_HOOK_MIGRATION_ID'] ?? null);
+        self::assertSame('7', $env['ARCHETYPE_SCHEMA_HOOK_STATEMENTS_TOTAL'] ?? null);
+        self::assertSame('2', $env['ARCHETYPE_SCHEMA_HOOK_MANUAL_COUNT'] ?? null);
+        self::assertSame('1', $env['ARCHETYPE_SCHEMA_HOOK_APPLIED'] ?? null);
+        self::assertSame('0', $env['ARCHETYPE_SCHEMA_HOOK_SKIPPED'] ?? null);
+        self::assertSame('1', $env['ARCHETYPE_SCHEMA_HOOK_FAILED_STATEMENTS'] ?? null);
+        if (DIRECTORY_SEPARATOR !== '\\') {
+            self::assertSame('/usr/local/bin:/usr/bin:/bin', $env['PATH'] ?? null);
+        }
+    }
+
+    public function testNormalizeHookScriptsResolvesRelativePathsAgainstRepoRoot(): void
+    {
+        $repoRoot = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'hook-policy-repo-' . uniqid('', true);
+        $hooksDir = $repoRoot . DIRECTORY_SEPARATOR . 'hooks';
+        $scriptPath = $hooksDir . DIRECTORY_SEPARATOR . 'pre.sh';
+
+        if (!@mkdir($hooksDir, 0775, true) && !is_dir($hooksDir)) {
+            self::fail('Failed to create hooks directory');
+        }
+
+        try {
+            if (@file_put_contents($scriptPath, "#!/bin/sh\nexit 0\n") === false) {
+                self::fail('Failed to create hook script');
+            }
+            @chmod($scriptPath, 0775);
+
+            $policy = new HookSecurityPolicy($repoRoot);
+            $scripts = $policy->normalizeHookScripts(['hooks/pre.sh'], 'pre', 'any', []);
+
+            self::assertSame([realpath($scriptPath)], $scripts);
+        } finally {
+            @unlink($scriptPath);
+            @rmdir($hooksDir);
+            @rmdir($repoRoot);
+        }
+    }
+}

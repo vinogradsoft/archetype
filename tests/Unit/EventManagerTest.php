@@ -78,6 +78,35 @@ final class EventManagerTest extends TestCase
         });
     }
 
+    public function testShouldDispatchReturnsFalseWithoutListenersOrPsr(): void
+    {
+        $events = new EventManager();
+        self::assertFalse($events->shouldDispatch(Events::PRE_INSERT));
+    }
+
+    public function testShouldDispatchReturnsTrueWithLocalListener(): void
+    {
+        $events = new EventManager();
+        $events->addEventListener(Events::PRE_INSERT, static function (): void {});
+        self::assertTrue($events->shouldDispatch(Events::PRE_INSERT));
+        self::assertFalse($events->shouldDispatch(Events::POST_INSERT));
+    }
+
+    public function testShouldDispatchReturnsTrueWithPsrOnly(): void
+    {
+        $events = new EventManager(new EventManagerPsrDispatcherSpy());
+        self::assertTrue($events->shouldDispatch(Events::PRE_INSERT));
+        self::assertTrue($events->shouldDispatch(Events::POST_FLUSH));
+    }
+
+    public function testShouldDispatchReturnsTrueWithBoth(): void
+    {
+        $events = new EventManager(new EventManagerPsrDispatcherSpy());
+        $events->addEventListener(Events::PRE_INSERT, static function (): void {});
+        self::assertTrue($events->shouldDispatch(Events::PRE_INSERT));
+        self::assertTrue($events->shouldDispatch(Events::POST_FLUSH));
+    }
+
     public function testDispatchesPsrLifecycleEventWhenBridgeConfigured(): void
     {
         $psrDispatcher = new EventManagerPsrDispatcherSpy();

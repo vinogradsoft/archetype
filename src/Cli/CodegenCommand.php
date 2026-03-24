@@ -14,8 +14,6 @@ use Symfony\Component\Console\Output\OutputInterface;
 
 final class CodegenCommand extends ScriptCommand
 {
-    protected static $defaultName = 'codegen';
-
     protected function configure(): void
     {
         $this

@@ -71,7 +71,8 @@ $args->getPendingCount();       // int (сумма)
 - `removeEventListener(string|array $eventNames, callable|object $listener)`
 - `addEventSubscriber(EventSubscriber $subscriber)`
 - `removeEventSubscriber(EventSubscriber $subscriber)`
-- `hasListeners(string $eventName): bool`
+- `hasListeners(string $eventName): bool` — есть ли локальные listeners
+- `shouldDispatch(string $eventName): bool` — есть ли локальные listeners или PSR dispatcher
 - `dispatchEvent(string $eventName, object $eventArgs): void`
 - `setPsrEventDispatcher(?EventDispatcherInterface $dispatcher): void`
 - `getPsrEventDispatcher(): ?EventDispatcherInterface`
@@ -304,9 +305,7 @@ $events->addEventListener(Events::ON_FLUSH, function (FlushEventArgs $args): voi
 
 1. Исключение в listener/subscriber не перехватывается `EventManager` и ломает текущий flush-path.
 2. `hasListeners()` проверяет только локальные listeners/subscribers `EventManager`.
-3. В `UnitOfWork` dispatch вызывается только если `hasListeners(eventName) === true`.
-4. Следствие: если подключён только PSR dispatcher без локальных listeners, события из `UnitOfWork` не будут отправлены в bridge-путь.
-5. Если нужен bridge без локальной бизнес-логики, добавьте локальный listener на нужные события (можно no-op).
+3. `UnitOfWork` dispatch-ит события если есть локальные listeners **или** подключён PSR dispatcher. PSR-only bridge работает без no-op заглушек.
 
 ---
 

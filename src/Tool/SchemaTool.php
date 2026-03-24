@@ -7,6 +7,8 @@ use Archetype\Database\ClientRegistry;
 use Archetype\Database\Client;
 use Archetype\Database\PdoClient;
 use Archetype\Database\RetryPolicy;
+use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Schema\MappingSchemaExtractor;
 use Archetype\Schema\SchemaCompatibilityChecker;
 use Archetype\Schema\SchemaDiffer;
 use Archetype\Schema\SchemaExporter;
@@ -144,14 +146,28 @@ final class SchemaTool
             );
         }
 
-        $from = $options->from;
-        $to = $options->to;
-        if ($from === null || $from === '' || $to === null || $to === '') {
-            $this->fail('Missing --from or --to for diff/plan/apply');
+        if ($options->from !== null && $options->from !== '' && $options->fromMapping !== null && $options->fromMapping !== '') {
+            $this->fail('Cannot combine --from with --from-mapping');
+        }
+        if ($options->to !== null && $options->to !== '' && $options->toMapping !== null && $options->toMapping !== '') {
+            $this->fail('Cannot combine --to with --to-mapping');
+        }
+        if ($options->action === 'apply' && ($options->fromMapping !== null || $options->toMapping !== null)) {
+            $this->fail('Mapping input is supported only for diff and plan. For apply, use snapshot or db inputs (--from/--to).');
         }
 
-        $fromSnapshot = $this->loadSnapshot($from, $options);
-        $toSnapshot = $this->loadSnapshot($to, $options);
+        $hasFrom = ($options->from !== null && $options->from !== '') || ($options->fromMapping !== null && $options->fromMapping !== '');
+        $hasTo = ($options->to !== null && $options->to !== '') || ($options->toMapping !== null && $options->toMapping !== '');
+        if (!$hasFrom || !$hasTo) {
+            $this->fail('Missing --from/--from-mapping or --to/--to-mapping for diff/plan/apply');
+        }
+
+        $fromSnapshot = ($options->fromMapping !== null && $options->fromMapping !== '')
+            ? $this->loadMappingSnapshot($options->fromMapping)
+            : $this->loadSnapshot($options->from, $options);
+        $toSnapshot = ($options->toMapping !== null && $options->toMapping !== '')
+            ? $this->loadMappingSnapshot($options->toMapping)
+            : $this->loadSnapshot($options->to, $options);
 
         if ($options->action === 'plan') {
             $generator = new SchemaSqlGenerator();
@@ -2555,6 +2571,8 @@ WHERE migration_id = :migration_id AND direction = :direction',
                 'source' => [
                     'from' => $options->from,
                     'to' => $options->to,
+                    'fromMapping' => $options->fromMapping,
+                    'toMapping' => $options->toMapping,
                 ],
                 'statements' => [
                     'up' => $up,
@@ -3105,6 +3123,59 @@ WHERE migration_id = :migration_id AND direction = :direction',
             $this->fail("Invalid snapshot JSON: {$source}", ToolException::EXIT_INVALID_INPUT);
         }
         return $data;
+    }
+
+    /**
+     * @return array{driver:string, schema:string, tables:array<string,mixed>}
+     */
+    private function loadMappingSnapshot(string $dir): array
+    {
+        $files = $this->discoverMappingXmlFiles($dir);
+        if ($files === []) {
+            $this->fail("No XML files found in mapping directory: {$dir}", ToolException::EXIT_INVALID_INPUT);
+        }
+        $parser = new MapperXmlParser();
+        $schemas = [];
+        foreach ($files as $path) {
+            $parser->parseFile($path);
+            $schema = $parser->getLastSchemaIr();
+            if (!$schema->isEmpty()) {
+                $schemas[] = $schema;
+            }
+        }
+        return (new MappingSchemaExtractor())->extract($schemas);
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function discoverMappingXmlFiles(string $dir): array
+    {
+        $root = realpath($dir);
+        if ($root === false || !is_dir($root)) {
+            $this->fail("Mapping directory not found: {$dir}", ToolException::EXIT_INVALID_INPUT);
+        }
+        $prefix = $root . \DIRECTORY_SEPARATOR;
+        $files = [];
+        $iter = new \RecursiveIteratorIterator(
+            new \RecursiveDirectoryIterator($root, \FilesystemIterator::SKIP_DOTS)
+        );
+        foreach ($iter as $file) {
+            if ($file->isFile() && strtolower($file->getExtension()) === 'xml') {
+                $path = (string) $file->getPathname();
+                $real = realpath($path);
+                if ($real === false || !is_file($real)) {
+                    $this->fail('Failed to resolve mapping XML file: ' . $path, ToolException::EXIT_IO);
+                }
+                if ($real !== $root && !str_starts_with($real, $prefix)) {
+                    $this->fail('Mapping XML escapes input root via symlink: ' . $path, ToolException::EXIT_INVALID_INPUT);
+                }
+                $files[] = $real;
+            }
+        }
+        $files = array_values(array_unique($files));
+        sort($files, \SORT_STRING);
+        return $files;
     }
 
     private function connectDb(?string $driver): PdoClient

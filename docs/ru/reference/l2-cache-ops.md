@@ -7,9 +7,7 @@
 - feature contract L2: [L2 cache](l2-cache.md)
 - CLI surface: [CLI-команды](cli-reference.md)
 
-Для benchmark/guard сценариев есть отдельный surface:
-- локально: `php benchmarks/bench-l2.php`, `php benchmarks/bench-l2-compare.php`, `php benchmarks/perf-l2-guard.php --record|--smoke`
-- в CI: workflow job `L2 Bench Smoke` автоматически гоняет counter-based smoke guard против Postgres/Redis/Memcached и smoke-прогон compare lane с Doctrine на `array` backend
+Benchmark и perf-guard сценарии живут в отдельном репозитории `archetype-examples`.
 
 ---
 
@@ -206,9 +204,8 @@ CLI умеет:
 
 Перед выкладкой L2 в новую область:
 
-1. прогоните `benchmarks/bench-l2.php` на том backend-е, который реально пойдёт в rollout
-2. для entity hot-key path сравните `benchmarks/bench-l2-compare.php` с Doctrine lane, если это migration/competitive scenario
-3. зафиксируйте expected regions/lifetimes через `bin/archetype l2-cache --bootstrap ... --list`
+1. прогоните L2 benchmark из `archetype-examples` на том backend-е, который реально пойдёт в rollout
+2. зафиксируйте expected regions/lifetimes через `bin/archetype l2-cache --bootstrap ... --list`
 4. заранее подготовьте команды selective eviction для entity/collection/query regions, которые пойдут в первую волну rollout
 5. убедитесь, что backend timeouts/auth/connect policy заданы в bootstrap явно, а не зависят от неявных defaults
 

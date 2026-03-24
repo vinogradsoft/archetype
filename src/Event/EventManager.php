@@ -78,6 +78,12 @@ final class EventManager
         return ($this->listeners[$eventName] ?? []) !== [];
     }
 
+    public function shouldDispatch(string $eventName): bool
+    {
+        return ($this->listeners[$eventName] ?? []) !== []
+            || $this->psrEventDispatcher !== null;
+    }
+
     public function dispatchEvent(string $eventName, object $eventArgs): void
     {
         $listeners = $this->listeners[$eventName] ?? [];

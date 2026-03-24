@@ -15,8 +15,6 @@ use Symfony\Component\Console\Output\OutputInterface;
 
 final class SeedCommand extends ScriptCommand
 {
-    protected static $defaultName = 'seed';
-
     protected function configure(): void
     {
         $this

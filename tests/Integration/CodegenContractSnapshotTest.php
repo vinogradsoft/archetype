@@ -18,7 +18,7 @@ final class CodegenContractSnapshotTest extends TestCase
             'v1-user-mapper' => [
                 'docs/specs/v1/user-domain.xml',
                 'Archetype/V1/User/UserMapper.php',
-                '4a3d727e188826049078dbbcb1274291040f1021014cb25bf73b0ac4d25394bc',
+                '00c1a9109c93b2b62a51b16f8bcfea7a7c426a0400ab02043f51ced1c0d21a0d',
             ],
             'v1-user-data-access' => [
                 'docs/specs/v1/user-domain.xml',
@@ -28,17 +28,17 @@ final class CodegenContractSnapshotTest extends TestCase
             'v1-post-mapper' => [
                 'docs/specs/v1/post-domain.xml',
                 'Archetype/V1/Post/PostMapper.php',
-                'e62040f3657a777734987cd0d4b708a7778410c6072ed4dbea5154d99560c4d0',
+                'c50635282dcf391a31ee937cedf27e4ec76ed0ccf23d17a9cfacd2fc2d296eac',
             ],
             'v1-comment-mapper' => [
                 'docs/specs/v1/comment-domain.xml',
                 'Archetype/V1/Comment/CommentMapper.php',
-                'c035777be498a1533cd58378091da81ef42764e67b18c8e4508b61662969087d',
+                'fa28290e6a2c2bbc2172fb37d4be683fa17d37b427eef12793aa1c8cadf31ea0',
             ],
             'criteria-mapper' => [
                 'tests/fixtures/xml/codegen/codegen-criteria.xml',
                 'Archetype/Codegen/Criteria/ExampleCriteria/ExampleCriteriaMapper.php',
-                '0f33c6c1a0ea77ebd6cb4439e569f6d8555dc0c40c5a5cbb5108fb4d194f7cde',
+                'a8762103a72708d3e0e2721c0647b8745856d8e8772f7708bd34e7b9acefb1df',
             ],
             'soft-delete-data-access' => [
                 'tests/fixtures/xml/codegen/codegen-soft-delete-policy.xml',
@@ -48,7 +48,7 @@ final class CodegenContractSnapshotTest extends TestCase
             'result-cache-data-access' => [
                 'tests/fixtures/xml/codegen/codegen-user-cache.xml',
                 'Archetype/Codegen/User/ExampleUser/ExampleUserDataAccess.php',
-                '571db1745f79cd045a0da9abcbb5152281100e0028d5678f79b0b57cce4c153c',
+                'e665b495e7addbca591e25227c55619987a72297f11d4458e9d83ffdfc64c645',
             ],
         ];
     }

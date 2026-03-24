@@ -9,11 +9,13 @@ use Archetype\Event\EntityEventArgs;
 use Archetype\Event\EventManager;
 use Archetype\Event\Events;
 use Archetype\Event\FlushEventArgs;
+use Archetype\Event\PsrLifecycleEvent;
 use Archetype\Mapper\MapperRegistry;
 use Archetype\Mapper\SharedIdentityMap;
 use Archetype\Mapper\UnitOfWork;
 use Archetype\Mapper\WriteGraphMapper;
 use PHPUnit\Framework\TestCase;
+use Psr\EventDispatcher\EventDispatcherInterface;
 
 final class UnitOfWorkEventDispatchTest extends TestCase
 {
@@ -125,6 +127,41 @@ final class UnitOfWorkEventDispatchTest extends TestCase
         self::assertSame(1, $counts[Events::PRE_UPDATE]);
         self::assertSame(1, $counts[Events::POST_UPDATE]);
         self::assertSame(1, $counts[Events::POST_FLUSH]);
+    }
+
+    public function testFlushDispatchesPsrEventsWithoutLocalListeners(): void
+    {
+        $mapper = new UnitOfWorkEventMapper();
+        $registry = new MapperRegistry([UnitOfWorkEventEntity::class => $mapper], new SharedIdentityMap());
+        $tx = new UnitOfWorkEventTransactionExecutor();
+        $psrSpy = new UnitOfWorkEventPsrDispatcherSpy();
+        $events = new EventManager($psrSpy);
+
+        $uow = new UnitOfWork($registry, $tx, eventManager: $events);
+        $uow->insert(new UnitOfWorkEventEntity(null));
+        $uow->persist(new UnitOfWorkEventEntity(10));
+        $uow->remove(new UnitOfWorkEventEntity(20));
+        $uow->flush();
+
+        $names = array_map(
+            static fn (PsrLifecycleEvent $e): string => $e->getName(),
+            $psrSpy->events
+        );
+
+        self::assertSame(
+            [
+                'preFlush',
+                'onFlush',
+                'preInsert',
+                'preUpdate',
+                'preRemove',
+                'postInsert',
+                'postUpdate',
+                'postRemove',
+                'postFlush',
+            ],
+            $names
+        );
     }
 
     /**
@@ -285,5 +322,18 @@ final class UnitOfWorkEventTransactionExecutor implements TransactionExecutor
     public function getLevel(): int
     {
         return $this->level;
+    }
+}
+
+final class UnitOfWorkEventPsrDispatcherSpy implements EventDispatcherInterface
+{
+    /** @var PsrLifecycleEvent[] */
+    public array $events = [];
+
+    public function dispatch(object $event): object
+    {
+        assert($event instanceof PsrLifecycleEvent);
+        $this->events[] = $event;
+        return $event;
     }
 }

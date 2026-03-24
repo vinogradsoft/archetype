@@ -3,6 +3,8 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Generator;
 
+use Archetype\Codegen\Generator\Planner\CollectionCacheMutationPlanner;
+use Archetype\Codegen\Generator\Planner\EntityCacheRefreshPlanner;
 use Archetype\Codegen\Generator\Renderer\MapperMethodRenderer;
 use Archetype\Codegen\Generator\Renderer\LazyLoaderRenderer;
 use Archetype\Codegen\Generator\Renderer\RelationCodeRenderer;
@@ -18,16 +20,26 @@ final class MapperGenerator
     private WriteGraphRenderer $writeGraphRenderer;
     private IdentityMapRenderer $identityMapRenderer;
     private L2CollectionCachePlanner $collectionCachePlanner;
+    private CollectionCacheMutationPlanner $mutationPlanner;
     public function __construct(
         private readonly GeneratorContext $context,
         private readonly TemplateRenderer $templates
     ) {
         $this->relationRenderer = new RelationCodeRenderer($this->context);
-        $this->methodRenderer = new MapperMethodRenderer($this->context, $this->relationRenderer);
-        $this->lazyLoaderRenderer = new LazyLoaderRenderer($this->context);
-        $this->writeGraphRenderer = new WriteGraphRenderer($this->context);
-        $this->identityMapRenderer = new IdentityMapRenderer($this->context);
         $this->collectionCachePlanner = new L2CollectionCachePlanner($this->context);
+        $this->mutationPlanner = new CollectionCacheMutationPlanner($this->collectionCachePlanner, $this->context);
+        $l2CacheSyncRenderer = new \Archetype\Codegen\Generator\Renderer\L2CacheSyncRenderer();
+        $this->methodRenderer = new MapperMethodRenderer(
+            $this->context, $this->relationRenderer, $this->mutationPlanner,
+            $this->collectionCachePlanner, $l2CacheSyncRenderer,
+        );
+        $this->lazyLoaderRenderer = new LazyLoaderRenderer($this->context);
+        $entityCacheRefreshPlanner = new EntityCacheRefreshPlanner($this->context);
+        $this->writeGraphRenderer = new WriteGraphRenderer(
+            $this->context, $this->mutationPlanner, $this->collectionCachePlanner, $l2CacheSyncRenderer,
+            $entityCacheRefreshPlanner,
+        );
+        $this->identityMapRenderer = new IdentityMapRenderer($this->context);
     }
 
     public function render(

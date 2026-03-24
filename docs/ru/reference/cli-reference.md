@@ -243,6 +243,8 @@ php bin/archetype schema <action> [options]
 | `--out <file>` | `export/plan` | Файл для snapshot/plan |
 | `--from <db\|file>` | `diff/plan/apply` | Источник |
 | `--to <db\|file>` | `diff/plan/apply` | Цель |
+| `--from-mapping <dir>` | `diff/plan` | Mapping-derived schema input (вместо `--from`) |
+| `--to-mapping <dir>` | `diff/plan` | Mapping-derived schema input (вместо `--to`) |
 | `--json` | `diff/plan/apply/status` | JSON-вывод в stdout |
 | `--pretty` | `diff/plan/apply/status/export` | pretty JSON |
 | `--sql` | `diff` | SQL diff вместо структурного diff |
@@ -277,6 +279,9 @@ php bin/archetype schema <action> [options]
 | `--limit <n>` | `status` | Лимит строк истории (`1..5000`) |
 
 Ограничения/валидация опций:
+- `--from` и `--from-mapping` нельзя комбинировать.
+- `--to` и `--to-mapping` нельзя комбинировать.
+- Mapping input (`--from-mapping`/`--to-mapping`) поддержан только для `diff` и `plan`; `apply` с mapping input не поддержан.
 - `--continue-on-error` требует `--tx-scope=none`.
 - `--retry` не совместим с `--continue-on-error`.
 - `--retry-base-ms` не может быть больше `--retry-max-ms`.
@@ -295,8 +300,13 @@ php bin/archetype schema diff --from db --to schema.json --db pg --json
 # diff (SQL)
 php bin/archetype schema diff --from old.json --to new.json --sql --show-rollback
 
+# diff (mapping target)
+php bin/archetype schema diff --from db --to-mapping src/Mappers --db pg
+php bin/archetype schema diff --from baseline.json --to-mapping src/Mappers --sql --show-rollback
+
 # plan
 php bin/archetype schema plan --from old.json --to new.json --out plans/2026-02-20.plan.json --pretty
+php bin/archetype schema plan --from baseline.json --to-mapping src/Mappers --out plans/next.plan.json --pretty
 php bin/archetype schema plan --verify-chain plans/*.json
 
 # apply
@@ -312,7 +322,7 @@ php bin/archetype schema status --db pg --limit 50
 `SchemaTool::execute(SchemaOptions): SchemaResult`
 
 `SchemaOptions` включает:
-- базовые поля: `action`, `db`, `schema`, `out`, `from`, `to`, `prev`, `verifyChain`, `statusLimit`
+- базовые поля: `action`, `db`, `schema`, `out`, `from`, `to`, `fromMapping`, `toMapping`, `prev`, `verifyChain`, `statusLimit`
 - формат: `json`, `pretty`, `sql`, `showRollback`
 - strict-политики: `compatStrict`, `manualStrict`, `idempotentStrict`
 - plan/apply: `verify`, `dryRun`, `preflightOnly`, `rollback`, `allowManual`, `failOnUnapprovedManual`, `manualApprovalPlan`, `force`

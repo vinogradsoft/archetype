@@ -531,6 +531,19 @@ class UnitOfWork
     }
 
     /**
+     * Clear all managed session state: pending UoW work + shared identity map + shared snapshot map.
+     *
+     * Use this to reset a long-lived session without recreating the UnitOfWork.
+     * Unlike clear(), this also resets the shared identity and snapshot stores.
+     */
+    public function clearManagedState(): void
+    {
+        $this->clear();
+        $this->mapperRegistry->getIdentityMap()->clear();
+        $this->snapshotStore->clear();
+    }
+
+    /**
      * @return void
      */
     private function performAnInsert(): void
@@ -674,7 +687,7 @@ class UnitOfWork
     private function dispatchFlushEventFromState(string $eventName, FlushOptions $options): void
     {
         $eventManager = $this->eventManager;
-        if ($eventManager === null || !$eventManager->hasListeners($eventName)) {
+        if ($eventManager === null || !$eventManager->shouldDispatch($eventName)) {
             return;
         }
 
@@ -702,7 +715,7 @@ class UnitOfWork
     private function dispatchPostFlushEvent(FlushOptions $options, array $eventPlan): void
     {
         $eventManager = $this->eventManager;
-        if ($eventManager === null || !$eventManager->hasListeners(Events::POST_FLUSH)) {
+        if ($eventManager === null || !$eventManager->shouldDispatch(Events::POST_FLUSH)) {
             return;
         }
 
@@ -725,7 +738,7 @@ class UnitOfWork
     private function dispatchEntityEvent(string $eventName, object $entity, ?array $fields): void
     {
         $eventManager = $this->eventManager;
-        if ($eventManager === null || !$eventManager->hasListeners($eventName)) {
+        if ($eventManager === null || !$eventManager->shouldDispatch($eventName)) {
             return;
         }
 

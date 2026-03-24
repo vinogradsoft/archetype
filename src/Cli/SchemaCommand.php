@@ -16,8 +16,6 @@ use Symfony\Component\Console\Output\OutputInterface;
 
 final class SchemaCommand extends ScriptCommand
 {
-    protected static $defaultName = 'schema';
-
     protected function configure(): void
     {
         $this
@@ -60,7 +58,9 @@ final class SchemaCommand extends ScriptCommand
             ->addOption('hook-policy', null, InputOption::VALUE_REQUIRED, 'Hook security policy: any|repo|repo-strict', 'any')
             ->addOption('hook-allow-root', null, InputOption::VALUE_REQUIRED | InputOption::VALUE_IS_ARRAY, 'Hook allowlist root directory (repeatable, optional)')
             ->addOption('hook-timeout', null, InputOption::VALUE_REQUIRED, 'Hook timeout in seconds (0 disables timeout)', '300')
-            ->addOption('report-out', null, InputOption::VALUE_REQUIRED, 'For apply: write JSON report artifact (apply-report.json)');
+            ->addOption('report-out', null, InputOption::VALUE_REQUIRED, 'For apply: write JSON report artifact (apply-report.json)')
+            ->addOption('from-mapping', null, InputOption::VALUE_REQUIRED, 'Source mapping XML directory for schema')
+            ->addOption('to-mapping', null, InputOption::VALUE_REQUIRED, 'Target mapping XML directory for schema');
     }
 
     protected function execute(InputInterface $input, OutputInterface $output): int
@@ -110,6 +110,8 @@ final class SchemaCommand extends ScriptCommand
             hookTimeoutSeconds: max(0, (int)$input->getOption('hook-timeout')),
             reportOut: $this->optionOrNull($input, 'report-out'),
             statusLimit: max(1, (int)$input->getOption('limit')),
+            fromMapping: $this->optionOrNull($input, 'from-mapping'),
+            toMapping: $this->optionOrNull($input, 'to-mapping'),
         );
 
         try {

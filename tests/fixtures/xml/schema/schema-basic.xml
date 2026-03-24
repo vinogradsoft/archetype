@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="App\Schema\User">
+    <resultMap id="UserMap" type="App\Schema\User\User" table="users">
+        <id property="id" column="id" dbType="bigint" generated="true"/>
+        <result property="email" column="email" dbType="varchar(255)" nullable="false"/>
+        <result property="bio" column="bio" dbType="text" nullable="true" default="''"/>
+        <result property="status" column="status" dbType="smallint" nullable="false" default="0"/>
+
+        <index columns="email" unique="true"/>
+        <index columns="status,created_at"/>
+    </resultMap>
+</mapper>

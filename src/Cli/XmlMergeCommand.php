@@ -14,8 +14,6 @@ use Symfony\Component\Console\Output\OutputInterface;
 
 final class XmlMergeCommand extends ScriptCommand
 {
-    protected static $defaultName = 'xml:merge';
-
     protected function configure(): void
     {
         $this

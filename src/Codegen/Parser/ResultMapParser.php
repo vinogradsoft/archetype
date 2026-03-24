@@ -11,15 +11,28 @@ use Archetype\Codegen\Ir\PropertyMapFieldIr;
 use Archetype\Codegen\Ir\PropertyMapIr;
 use Archetype\Codegen\Ir\RelationMapIr;
 use Archetype\Codegen\Ir\ResultMapIr;
+use Archetype\Schema\Ir\ColumnSchemaIr;
+use Archetype\Schema\Ir\IndexSchemaIr;
+use Archetype\Schema\Ir\MapperSchemaIr;
+use Archetype\Schema\Ir\TableSchemaIr;
 use DOMElement;
 
 final class ResultMapParser
 {
     use MapperParserHelpers;
 
+    private MapperSchemaIr $collectedSchema;
+
     public function __construct(
         private readonly ?string $fetchProfile = null,
-    ) {}
+    ) {
+        $this->collectedSchema = new MapperSchemaIr();
+    }
+
+    public function getCollectedSchema(): MapperSchemaIr
+    {
+        return $this->collectedSchema;
+    }
 
 
     public function parseResultMap(DOMElement $node, MapperIr $mapper): void
@@ -27,6 +40,7 @@ final class ResultMapParser
         $this->assertAllowedAttributes($node, [
             'id',
             'type',
+            'table',
             'readAccess',
             'writeAccess',
             'assign',
@@ -161,6 +175,10 @@ final class ResultMapParser
                     'assign',
                     'getter',
                     'setter',
+                    'dbType',
+                    'nullable',
+                    'default',
+                    'generated',
                 ]);
                 $property = $this->requireAttribute($child, 'property');
                 $column = $this->requireAttribute($child, 'column');
@@ -256,6 +274,10 @@ final class ResultMapParser
                 continue;
             }
 
+            if ($tag === 'index') {
+                continue; // handled in extractTableSchema
+            }
+
             throw new MapperParseException("Unsupported tag in resultMap: <{$tag}>");
         }
 
@@ -286,9 +308,103 @@ final class ResultMapParser
         }
 
         $mapper->addResultMap($map);
+
+        $tableSchema = $this->extractTableSchema($node, $id);
+        if ($tableSchema !== null) {
+            $this->collectedSchema->addTable($tableSchema);
+        }
     }
 
 
+
+    private function extractTableSchema(DOMElement $node, string $resultMapId): ?TableSchemaIr
+    {
+        $tableName = $this->readOptionalNonEmptyAttribute($node, 'table');
+        if ($tableName === null) {
+            return null;
+        }
+
+        $table = new TableSchemaIr($tableName);
+        $pkColumns = [];
+
+        foreach ($node->childNodes as $child) {
+            if ($child->nodeType !== XML_ELEMENT_NODE) {
+                continue;
+            }
+            /** @var DOMElement $child */
+            $tag = $child->nodeName;
+
+            if ($tag === FieldMapIr::KIND_ID || $tag === FieldMapIr::KIND_RESULT) {
+                $column = $this->requireAttribute($child, 'column');
+                $dbType = $this->readOptionalNonEmptyAttribute($child, 'dbType');
+                if ($dbType === null) {
+                    throw new MapperParseException(
+                        "Field '{$column}' in resultMap '{$resultMapId}' requires dbType when table is declared"
+                    );
+                }
+                $isId = $tag === FieldMapIr::KIND_ID;
+
+                $rawNullable = $this->readOptionalNonEmptyAttribute($child, 'nullable');
+                if ($rawNullable === null && !$isId) {
+                    throw new MapperParseException(
+                        "Field '{$column}' in resultMap '{$resultMapId}' requires nullable when table is declared"
+                    );
+                }
+                $nullable = $isId && $rawNullable === null ? false : $this->parseBoolAttribute($rawNullable, 'nullable', $column, $resultMapId);
+
+                $default = $this->readOptionalAttribute($child, 'default');
+                $generated = ($this->readOptionalBoolAttribute($child, 'generated') ?? false);
+
+                $table->addColumn(new ColumnSchemaIr(
+                    $column,
+                    $dbType,
+                    $nullable,
+                    $default !== null && $default !== '' ? $default : null,
+                    $generated,
+                    $isId,
+                ));
+
+                if ($isId) {
+                    $pkColumns[] = $column;
+                }
+                continue;
+            }
+
+            if ($tag === 'index') {
+                $this->assertAllowedAttributes($child, ['columns', 'unique', 'name']);
+                $rawColumns = $this->requireAttribute($child, 'columns');
+                $indexColumns = array_map('trim', explode(',', $rawColumns));
+                $indexColumns = array_filter($indexColumns, static fn (string $c): bool => $c !== '');
+                if ($indexColumns === []) {
+                    throw new MapperParseException(
+                        "Empty index columns in resultMap '{$resultMapId}'"
+                    );
+                }
+                $unique = $this->readOptionalBoolAttribute($child, 'unique') ?? false;
+                $indexName = $this->readOptionalNonEmptyAttribute($child, 'name');
+                $table->addIndex(new IndexSchemaIr(array_values($indexColumns), $unique, $indexName));
+            }
+        }
+
+        if ($pkColumns !== []) {
+            $table->setPrimaryKey($pkColumns);
+        }
+
+        return $table;
+    }
+
+    private function parseBoolAttribute(string $value, string $attrName, string $column, string $resultMapId): bool
+    {
+        if ($value === 'true') {
+            return true;
+        }
+        if ($value === 'false') {
+            return false;
+        }
+        throw new MapperParseException(
+            "Invalid {$attrName} value '{$value}' on column '{$column}' in resultMap '{$resultMapId}', expected 'true' or 'false'"
+        );
+    }
 
     public function parseEmbeddableMap(DOMElement $node, MapperIr $mapper): void
     {

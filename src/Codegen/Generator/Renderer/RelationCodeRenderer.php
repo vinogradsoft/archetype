@@ -5,6 +5,7 @@ namespace Archetype\Codegen\Generator\Renderer;
 
 use Archetype\Codegen\Generator\GeneratorContext;
 use Archetype\Codegen\Generator\L2CollectionCachePlanner;
+use Archetype\Codegen\Generator\Planner\CollectionSelectCachePlan;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\RelationMapIr;
 use Archetype\Codegen\Ir\ResultMapIr;
@@ -257,7 +258,7 @@ PHP;
             $lazy = $relation->lazy;
             $lazyClass = $relation->lazyClass;
             $lazyClassExpr = $lazyClass !== null ? '\\' . ltrim($lazyClass, '\\') : null;
-            $collectionCacheSupport = $this->resolveCollectionSelectCacheSupport($mapper, $relation);
+            $collectionCacheSupport = $this->buildCollectionCacheSupportFromPlan($mapper, $relation);
             $paramMap = $relation->paramMap;
             if ($paramMap !== null) {
                 $paramOrder = $relation->paramOrder ?? [];
@@ -593,7 +594,7 @@ PHP;
             $parentAssignAccess = $relation->parentAssignAccess;
             $backrefAssignAccess = $relation->backrefAssignAccess;
             $batchChunk = $relation->batchChunk;
-            $collectionCacheSupport = $this->resolveCollectionSelectCacheSupport($mapper, $relation);
+            $collectionCacheSupport = $this->buildCollectionCacheSupportFromPlan($mapper, $relation);
 
             if ($relation->kind === RelationMapIr::KIND_COLLECTION && $collectionCacheSupport !== null) {
                 $lines = array_merge(
@@ -851,49 +852,36 @@ PHP;
      *   identityEnabled:bool
      * }|null
      */
-    private function resolveCollectionSelectCacheSupport(MapperIr $mapper, RelationSelect $relation): ?array
+    private function buildCollectionCacheSupportFromPlan(MapperIr $mapper, RelationSelect $relation): ?array
     {
         if ($relation->kind !== RelationMapIr::KIND_COLLECTION) {
             return null;
         }
-        $support = $this->collectionCachePlanner->supportedRelation($mapper, $relation->parentType, $relation->property);
-        if ($support === null || $relation->selectId === '') {
+
+        $plan = $this->collectionCachePlanner->planCollectionSelectCacheSupport(
+            $mapper, $relation->parentType, $relation->property,
+            $relation->selectId, $relation->batchSelectId ?? null, $relation->batch,
+        );
+        if ($plan === null) {
             return null;
         }
 
-        $statementId = $relation->batch ? ($relation->batchSelectId ?? $relation->selectId) : $relation->selectId;
-        $statement = $mapper->getStatement($statementId);
-        if ($statement === null || $statement->getKind() !== StatementIr::KIND_SELECT || $statement->isStream()) {
-            return null;
-        }
-
-        $resultMapId = $statement->getResultMapId();
-        if ($resultMapId === null) {
-            return null;
-        }
-        $resultMap = $mapper->getResultMap($resultMapId);
+        $resultMap = $mapper->getResultMap($plan->resultMapId);
         if ($resultMap === null) {
             return null;
         }
 
-        $idColumns = $this->context->resultMapIdColumns($resultMap);
-        $identityEnabled = $idColumns !== [] && !$statement->isReadOnly() && !$statement->isNoIdentity();
-        $paramOrder = is_array($support['paramOrder'] ?? null) ? $support['paramOrder'] : [];
-        if ($paramOrder === []) {
-            $paramOrder = $this->context->orderedParams($statement);
-        }
-
         return [
-            'relationId' => $support['relationId'],
+            'relationId' => $plan->relationId,
             'builder' => $this->context->buildMethodName($resultMap),
-            'idColumns' => $idColumns,
-            'paramOrder' => $paramOrder,
+            'idColumns' => $plan->idColumns,
+            'paramOrder' => $plan->paramOrder,
             'targetRoot' => $this->relationTreeBuilder->buildRelationTree($mapper, $resultMap),
             'identityTypeLiteral' => $this->context->identityTypeLiteral($resultMap),
             'snapshotMethod' => $resultMap->hasDiscriminator()
                 ? 'snapshotEntity'
                 : $this->context->snapshotMethodName($resultMap),
-            'identityEnabled' => $identityEnabled,
+            'identityEnabled' => $plan->identityEnabled,
         ];
     }
 

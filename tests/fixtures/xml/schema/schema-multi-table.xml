@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="App\Schema\Blog">
+    <resultMap id="PostMap" type="App\Schema\Blog\Post" table="posts">
+        <id property="id" column="id" dbType="bigint" generated="true"/>
+        <result property="title" column="title" dbType="varchar(200)" nullable="false"/>
+        <result property="body" column="body" dbType="text" nullable="true"/>
+    </resultMap>
+
+    <resultMap id="CommentMap" type="App\Schema\Blog\Comment" table="comments">
+        <id property="id" column="id" dbType="bigint" generated="true"/>
+        <result property="postId" column="post_id" dbType="bigint" nullable="false"/>
+        <result property="text" column="text" dbType="text" nullable="false"/>
+
+        <index columns="post_id"/>
+    </resultMap>
+</mapper>

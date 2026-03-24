@@ -155,6 +155,39 @@ php bin/archetype schema diff --from old.json --to new.json --sql --show-rollbac
 | `--manual-strict` | Блокировать manual migration zones (для SQL diff) |
 | `--idempotent-strict` | Блокировать non-idempotent SQL (для SQL diff) |
 
+### Mapping-derived input
+
+Вместо JSON-снапшота в качестве источника/цели можно указать директорию с XML mapping:
+
+```bash
+# DB baseline vs mapping target
+php bin/archetype schema diff --from db --to-mapping src/Mappers --db pg
+
+# JSON baseline vs mapping target (SQL diff)
+php bin/archetype schema diff --from baseline.json --to-mapping src/Mappers --sql --show-rollback
+```
+
+| Опция | Описание |
+|-------|----------|
+| `--from-mapping <dir>` | Директория с XML mapping (вместо `--from`) |
+| `--to-mapping <dir>` | Директория с XML mapping (вместо `--to`) |
+
+Правила:
+- `--from-mapping` и `--from` нельзя использовать одновременно (аналогично для `--to`);
+- поддержано для `diff` и `plan`; `apply` с mapping input **не поддержан** — для apply используйте snapshot или db inputs (`--from`/`--to`);
+- XML discovery рекурсивный с защитой от symlink-escape;
+- mapping XML должен содержать `table` на `<resultMap>`, `dbType` и `nullable` на `<id>`/`<result>`;
+- `<id>` получает implicit NOT NULL; `<result>` требует explicit `nullable`;
+- foreign keys не извлекаются в текущей версии (`foreignKeys: []` в snapshot);
+- driver разрешается из counterpart snapshot (DB или JSON).
+
+#### First-scope ограничения
+
+- Текущий frontend: только XML (attribute frontend в планах).
+- Foreign keys не извлекаются.
+- `schema apply` с mapping input не поддержан.
+- Schema metadata должен быть explicit — нет inference из `cast`.
+
 ### Структурный diff
 
 Сравнивает:
@@ -187,6 +220,9 @@ php bin/archetype schema diff --from old.json --to new.json --sql --show-rollbac
 
 ```bash
 php bin/archetype schema plan --from old.json --to new.json --out plans/2026-02-20.plan.json --pretty
+
+# Mapping-derived target
+php bin/archetype schema plan --from baseline.json --to-mapping src/Mappers --out plans/next.plan.json --pretty
 ```
 
 ### Опции
@@ -385,6 +421,24 @@ php bin/archetype schema plan --from migrations/v001.snapshot.json --to migratio
 ```bash
 php bin/archetype schema diff --from migrations/v001.snapshot.json --to migrations/v002.snapshot.json --sql --show-rollback
 php bin/archetype schema apply --from migrations/v001.snapshot.json --to migrations/v002.snapshot.json --db pg --allow-manual --report-out var/schema-apply.json
+```
+
+### Mapping-driven workflow (альтернатива)
+
+Если mapping XML содержит schema metadata (`table`, `dbType`, `nullable`, indexes):
+
+```bash
+# 1. Зафиксировать baseline из БД
+php bin/archetype schema export --out baseline.json --db pg --pretty
+
+# 2. Diff mapping target vs baseline
+php bin/archetype schema diff --from baseline.json --to-mapping src/Mappers --sql
+
+# 3. Сгенерировать plan
+php bin/archetype schema plan --from baseline.json --to-mapping src/Mappers --out migration.plan.json --pretty
+
+# 4. Применить (mapping input не используется напрямую — через plan или snapshot)
+php bin/archetype schema apply --from baseline.json --to new-state.json --db pg
 ```
 
 ### 4) Контроль в CI

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="App\Schema\Legacy">
+    <resultMap id="ItemMap" type="App\Schema\Legacy\Item">
+        <id property="id" column="id"/>
+        <result property="name" column="name"/>
+    </resultMap>
+</mapper>

@@ -49,11 +49,6 @@
     "phpstan/phpstan": "^1.12"
   },
   "scripts": {
-    "bench-l2": "php ./benchmarks/bench-l2.php",
-    "bench-l2-doctrine": "php ./benchmarks/bench-l2-doctrine.php",
-    "bench-l2-compare": "php ./benchmarks/bench-l2-compare.php",
-    "perf-l2": "php ./benchmarks/perf-l2-guard.php",
-    "perf-l2-smoke": "php ./benchmarks/perf-l2-guard.php --smoke",
     "lint": "parallel-lint src tests bin",
     "analyse": "./vendor/bin/phpstan analyse -c phpstan.neon.dist --memory-limit=1G",
     "tests-security-hook-contract": "php ./vendor/bin/phpunit --colors=always tests/Unit/SchemaToolApplyTest.php --filter '/testApplyHookPolicyRepoRejectsHookOutsideRepoRoot|testApplyHookAllowRootRejectsHookOutsideAllowedRoots|testApplyHookAllowRootAllowsHookInsideAllowedRootAndReportsPolicy|testApplyHookAllowRootRejectsDirectoryOutsideRepoRootForRepoPolicy|testApplyHookPolicyRepoStrictRejectsWorldWritableHook|testApplyHookPolicyRepoStrictRejectsDisallowedShebangInterpreter|testApplyHookPolicyRepoStrictRejectsDisallowedEnvInterpreter|testApplyHookPolicyRepoStrictRejectsEnvInterpreterPathCommand|testApplyHookPolicyRepoStrictRejectsEnvDashSInterpreterPathCommand|testApplyHookPolicyRepoStrictAllowsAllowedEnvInterpreter|testApplyHookPolicyRepoStrictSanitizesPathForEnvShebang|testApplyHookPolicyRepoStrictRejectsDangerousHookEnvVariable|testApplyHookPolicyRepoStrictRejectsPostHookSwapAfterValidation|testApplyHookEnvIsolatedByDefault|testApplyHookEnvCanBeAllowlisted|testApplyHookFailureCompactsHugeStderrOutput|testApplyHookResultCompactsHugeStdoutOutput|testApplyFailsWhenHookExceedsTimeout|testApplyHookTimeoutCanBeDisabled|testApplyHookPolicyRepoStrictRejectsDisabledTimeout/'",

@@ -13,8 +13,6 @@ use Symfony\Component\Console\Output\OutputInterface;
 
 final class CiE2eCommand extends ScriptCommand
 {
-    protected static $defaultName = 'ci-e2e';
-
     protected function configure(): void
     {
         $this

@@ -11,13 +11,13 @@ final class ArchetypeApplication extends Application
     {
         parent::__construct('Archetype CLI', self::detectVersion());
 
-        $this->add(new CodegenCommand());
-        $this->add(new DiagnosticsCommand());
-        $this->add(new XmlMergeCommand());
-        $this->add(new SchemaCommand());
-        $this->add(new SeedCommand());
-        $this->add(new CiE2eCommand());
-        $this->add(new L2CacheCommand());
+        $this->addCommand(new CodegenCommand());
+        $this->addCommand(new DiagnosticsCommand());
+        $this->addCommand(new XmlMergeCommand());
+        $this->addCommand(new SchemaCommand());
+        $this->addCommand(new SeedCommand());
+        $this->addCommand(new CiE2eCommand());
+        $this->addCommand(new L2CacheCommand());
     }
 
     private static function detectVersion(): string
