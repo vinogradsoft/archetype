@@ -17,8 +17,8 @@ class ClientRegistry implements ClientRegistryInterface
 
     /** @var array<string, Client> */
     private array $instances = [];
-    /** @var null|callable(string):array<int,string> */
-    private $dnsResolver = null;
+
+    private readonly HttpSecurityValidator $securityValidator;
 
     public function __construct(
         /**
@@ -29,7 +29,7 @@ class ClientRegistry implements ClientRegistryInterface
         ?callable $dnsResolver = null
     )
     {
-        $this->dnsResolver = $dnsResolver;
+        $this->securityValidator = new HttpSecurityValidator($dnsResolver);
         $this->registerDefaultProviders();
     }
 
@@ -222,7 +222,17 @@ class ClientRegistry implements ClientRegistryInterface
             };
             $validateEndpoint('base_uri', $baseUri);
 
-            $transport = $this->resolveHttpTransport($httpCfg);
+            $resolveProvider = function (string $host, int $port) use ($allowPrivateNetwork, $strictDnsResolution, $name): array {
+                return $this->securityValidator->resolveValidatedIps(
+                    host: $host,
+                    allowPrivateNetwork: $allowPrivateNetwork,
+                    strictDnsResolution: $strictDnsResolution,
+                    clientName: $name,
+                    endpointName: 'request',
+                );
+            };
+
+            $transport = $this->resolveHttpTransport($httpCfg, $resolveProvider);
             $headers = $this->resolveHttpHeaders($httpCfg, $name);
             $logger = $httpCfg['logger'] ?? null;
             if ($logger !== null && !is_callable($logger)) {
@@ -376,7 +386,7 @@ class ClientRegistry implements ClientRegistryInterface
     /**
      * @param array<string,mixed> $httpCfg
      */
-    private function resolveHttpTransport(array $httpCfg): HttpTransportInterface
+    private function resolveHttpTransport(array $httpCfg, ?callable $resolveProvider = null): HttpTransportInterface
     {
         $transport = $httpCfg['transport'] ?? null;
         if ($transport !== null) {
@@ -395,7 +405,7 @@ class ClientRegistry implements ClientRegistryInterface
         }
 
         if ($this->sharedHttp === null) {
-            return new NativeHttpTransport();
+            return new NativeHttpTransport(resolveProvider: $resolveProvider);
         }
         if ($this->sharedHttp instanceof HttpTransportInterface) {
             return $this->sharedHttp;
@@ -725,6 +735,7 @@ class ClientRegistry implements ClientRegistryInterface
 
     /**
      * @param list<string> $hostAllowlist
+     * @return list<string> Validated resolved IPs (pinning material).
      */
     private function validateHttpEndpoint(
         string $clientName,
@@ -733,56 +744,15 @@ class ClientRegistry implements ClientRegistryInterface
         bool $allowPrivateNetwork,
         bool $strictDnsResolution,
         array $hostAllowlist
-    ): void {
-        $parts = parse_url($uri);
-        $safeUri = $this->redactUriForExceptionMessage($uri, is_array($parts) ? $parts : null);
-        if (!is_array($parts)) {
-            throw new \RuntimeException("Http client '{$clientName}' {$endpointName} is invalid URI: {$safeUri}");
-        }
-        $scheme = strtolower((string)($parts['scheme'] ?? ''));
-        $host = strtolower((string)($parts['host'] ?? ''));
-        if (!in_array($scheme, ['http', 'https'], true) || $host === '') {
-            throw new \RuntimeException("Http client '{$clientName}' {$endpointName} must be absolute http(s) URI: {$safeUri}");
-        }
-        if (!$this->isValidHost($host)) {
-            $safeHost = $this->sanitizeOneLine($host);
-            throw new \RuntimeException(
-                "Http client '{$clientName}' {$endpointName} host '{$safeHost}' is invalid"
-            );
-        }
-
-        if ($hostAllowlist !== [] && !in_array($host, $hostAllowlist, true)) {
-            throw new \RuntimeException(
-                "Http client '{$clientName}' {$endpointName} host '{$host}' is not in host_allowlist"
-            );
-        }
-
-        if ($allowPrivateNetwork) {
-            return;
-        }
-
-        if ($this->isLoopbackHost($host) || $this->isPrivateOrReservedIpHost($host)) {
-            throw new \RuntimeException(
-                "Http client '{$clientName}' {$endpointName} points to private/reserved IP '{$host}'. " .
-                "Set allow_private_network=true explicitly if this is intended."
-            );
-        }
-
-        $resolvedIps = $this->resolveHostIps($host);
-        if ($strictDnsResolution && filter_var($host, FILTER_VALIDATE_IP) === false && $resolvedIps === []) {
-            throw new \RuntimeException(
-                "Http client '{$clientName}' {$endpointName} host '{$host}' could not be resolved under strict_dns_resolution"
-            );
-        }
-
-        foreach ($resolvedIps as $resolvedIp) {
-            if ($this->isLoopbackHost($resolvedIp) || $this->isPrivateOrReservedIpHost($resolvedIp)) {
-                throw new \RuntimeException(
-                    "Http client '{$clientName}' {$endpointName} host '{$host}' resolves to private/reserved IP '{$resolvedIp}'. " .
-                    "Set allow_private_network=true explicitly if this is intended."
-                );
-            }
-        }
+    ): array {
+        return $this->securityValidator->validateHttpEndpoint(
+            clientName: $clientName,
+            endpointName: $endpointName,
+            uri: $uri,
+            allowPrivateNetwork: $allowPrivateNetwork,
+            strictDnsResolution: $strictDnsResolution,
+            hostAllowlist: $hostAllowlist,
+        );
     }
 
     private function isValidHost(string $host): bool
@@ -796,53 +766,6 @@ class ClientRegistry implements ClientRegistryInterface
         return preg_match('/^[a-z0-9.-]+$/', $host) === 1;
     }
 
-    /**
-     * Redacts URIs for exception messages to avoid leaking secrets via query/userinfo and to prevent log injection.
-     *
-     * @param array<string,mixed>|null $parts
-     */
-    private function redactUriForExceptionMessage(string $uri, ?array $parts = null): string
-    {
-        $uri = trim($uri);
-        if ($uri === '') {
-            return '<empty>';
-        }
-
-        if ($parts === null) {
-            $parsed = parse_url($uri);
-            $parts = is_array($parsed) ? $parsed : null;
-        }
-
-        if ($parts !== null) {
-            $scheme = strtolower((string)($parts['scheme'] ?? ''));
-            $host = strtolower((string)($parts['host'] ?? ''));
-            $port = $parts['port'] ?? null;
-            $path = (string)($parts['path'] ?? '');
-
-            $safe = '';
-            if ($scheme !== '') {
-                $safe .= $scheme . '://';
-            }
-            if ($host !== '') {
-                $safe .= $host;
-            }
-            if (is_int($port) && $port > 0) {
-                $safe .= ':' . $port;
-            }
-            if ($path !== '') {
-                $safe .= $path;
-            }
-            if ($safe !== '') {
-                return $this->sanitizeOneLine($safe);
-            }
-        }
-
-        // Fallback: strip query/fragment and redact userinfo for best-effort safety.
-        $base = (string)(preg_split('/[?#]/', $uri, 2)[0] ?? $uri);
-        $base = preg_replace('#//[^/]*@#', '//<redacted>@', $base) ?? $base;
-        return $this->sanitizeOneLine($base);
-    }
-
     private function sanitizeOneLine(string $value, int $maxLen = 256): string
     {
         // Keep messages single-line to avoid log injection.
@@ -852,194 +775,6 @@ class ClientRegistry implements ClientRegistryInterface
             return substr($value, 0, $maxLen) . '...';
         }
         return $value;
-    }
-
-    private function isLoopbackHost(string $host): bool
-    {
-        if ($host === 'localhost' || $host === '::1') {
-            return true;
-        }
-        return preg_match('/^127(?:\.\d{1,3}){3}$/', $host) === 1;
-    }
-
-    private function isPrivateOrReservedIpHost(string $host): bool
-    {
-        if (filter_var($host, FILTER_VALIDATE_IP) === false) {
-            return false;
-        }
-        if ($this->isLoopbackHost($host)) {
-            return false;
-        }
-        return filter_var($host, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false;
-    }
-
-    /**
-     * @return list<string>
-     */
-    private function resolveHostIps(string $host): array
-    {
-        if (filter_var($host, FILTER_VALIDATE_IP) !== false) {
-            return [strtolower($host)];
-        }
-
-        $numericIpv4 = $this->resolveNonCanonicalIpv4Host($host);
-        if ($numericIpv4 !== null) {
-            return [$numericIpv4];
-        }
-
-        $resolved = [];
-        if ($this->dnsResolver !== null) {
-            $resolved = (array)($this->dnsResolver)($host);
-            return $this->normalizeResolvedIps($resolved);
-        }
-
-        $aRecords = gethostbynamel($host);
-        if (is_array($aRecords)) {
-            $resolved = [...$resolved, ...$aRecords];
-        }
-
-        if (function_exists('dns_get_record')) {
-            $dnsA = @dns_get_record($host, DNS_A);
-            if (is_array($dnsA)) {
-                foreach ($dnsA as $record) {
-                    $ip = $record['ip'] ?? null;
-                    if (is_string($ip) && $ip !== '') {
-                        $resolved[] = $ip;
-                    }
-                }
-            }
-
-            $dnsAaaa = @dns_get_record($host, DNS_AAAA);
-            if (is_array($dnsAaaa)) {
-                foreach ($dnsAaaa as $record) {
-                    $ipv6 = $record['ipv6'] ?? null;
-                    if (is_string($ipv6) && $ipv6 !== '') {
-                        $resolved[] = $ipv6;
-                    }
-                }
-            }
-        }
-
-        return $this->normalizeResolvedIps($resolved);
-    }
-
-    private function resolveNonCanonicalIpv4Host(string $host): ?string
-    {
-        $host = strtolower(trim($host));
-        if ($host === '') {
-            return null;
-        }
-        if (filter_var($host, FILTER_VALIDATE_IP) !== false) {
-            return null;
-        }
-        if (preg_match('/^[0-9a-fx.]+$/', $host) !== 1) {
-            return null;
-        }
-
-        $parts = explode('.', $host);
-        $count = count($parts);
-        if ($count > 4) {
-            return null;
-        }
-
-        $values = [];
-        foreach ($parts as $part) {
-            $value = $this->parseIpv4NumericPart($part);
-            if ($value === null) {
-                return null;
-            }
-            $values[] = $value;
-        }
-
-        $ipLong = null;
-        if ($count === 1) {
-            $ipLong = $values[0];
-        } elseif ($count === 2) {
-            if ($values[0] > 0xFF || $values[1] > 0xFFFFFF) {
-                return null;
-            }
-            $ipLong = ($values[0] << 24) | $values[1];
-        } elseif ($count === 3) {
-            if ($values[0] > 0xFF || $values[1] > 0xFF || $values[2] > 0xFFFF) {
-                return null;
-            }
-            $ipLong = ($values[0] << 24) | ($values[1] << 16) | $values[2];
-        } else {
-            if ($values[0] > 0xFF || $values[1] > 0xFF || $values[2] > 0xFF || $values[3] > 0xFF) {
-                return null;
-            }
-            $ipLong = ($values[0] << 24) | ($values[1] << 16) | ($values[2] << 8) | $values[3];
-        }
-
-        $a = (int)(($ipLong >> 24) & 0xFF);
-        $b = (int)(($ipLong >> 16) & 0xFF);
-        $c = (int)(($ipLong >> 8) & 0xFF);
-        $d = (int)($ipLong & 0xFF);
-        return "{$a}.{$b}.{$c}.{$d}";
-    }
-
-    private function parseIpv4NumericPart(string $raw): ?int
-    {
-        if ($raw === '') {
-            return null;
-        }
-
-        $base = 10;
-        $digits = $raw;
-        if (str_starts_with($raw, '0x')) {
-            $base = 16;
-            $digits = substr($raw, 2);
-            if ($digits === '' || preg_match('/^[0-9a-f]+$/', $digits) !== 1) {
-                return null;
-            }
-        } elseif (strlen($raw) > 1 && $raw[0] === '0') {
-            $base = 8;
-            $digits = substr($raw, 1);
-            if ($digits === '' || preg_match('/^[0-7]+$/', $digits) !== 1) {
-                return null;
-            }
-        } else {
-            if (preg_match('/^[0-9]+$/', $raw) !== 1) {
-                return null;
-            }
-        }
-
-        $value = 0;
-        $len = strlen($digits);
-        for ($i = 0; $i < $len; $i++) {
-            $char = $digits[$i];
-            if ($char >= '0' && $char <= '9') {
-                $digit = ord($char) - ord('0');
-            } else {
-                $digit = ord($char) - ord('a') + 10;
-            }
-            if ($digit < 0 || $digit >= $base) {
-                return null;
-            }
-            if ($value > intdiv((0xFFFFFFFF - $digit), $base)) {
-                return null;
-            }
-            $value = ($value * $base) + $digit;
-        }
-
-        return $value;
-    }
-
-    /**
-     * @param list<string> $ips
-     * @return list<string>
-     */
-    private function normalizeResolvedIps(array $ips): array
-    {
-        $out = [];
-        foreach ($ips as $ip) {
-            $normalized = strtolower(trim((string)$ip));
-            if ($normalized === '' || filter_var($normalized, FILTER_VALIDATE_IP) === false) {
-                continue;
-            }
-            $out[$normalized] = true;
-        }
-        return array_keys($out);
     }
 
     private function registerDefaultProviders(): void

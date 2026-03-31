@@ -372,6 +372,11 @@ final class SchemaTool
             $postHooks = $this->normalizeHookScripts($options->postHooks, 'post', $hookPolicy, $hookAllowedRoots);
             $hookEnvAllowlist = $this->normalizeHookEnvAllowlist($options->hookEnvAllowlist, $hookPolicy);
             $hookTimeoutSeconds = $this->normalizeHookTimeoutSeconds($options->hookTimeoutSeconds, $hookPolicy);
+            $hookSecurityPolicy = new HookSecurityPolicy($this->repoRoot);
+            $hookSignatures = $this->captureHookScriptSignatures(
+                array_unique([...$preHooks, ...$postHooks]),
+                $hookSecurityPolicy
+            );
 
             $applied = false;
             $skipped = false;
@@ -408,7 +413,9 @@ final class SchemaTool
                     hookEnvAllowlist: $hookEnvAllowlist,
                     hookPolicy: $hookPolicy,
                     hookTimeoutSeconds: $hookTimeoutSeconds,
-                    hookAllowedRoots: $hookAllowedRoots
+                    hookAllowedRoots: $hookAllowedRoots,
+                    hookSignatures: $hookSignatures,
+                    hookSecurityPolicy: $hookSecurityPolicy,
                 );
             }
 
@@ -475,7 +482,9 @@ final class SchemaTool
                     hookEnvAllowlist: $hookEnvAllowlist,
                     hookPolicy: $hookPolicy,
                     hookTimeoutSeconds: $hookTimeoutSeconds,
-                    hookAllowedRoots: $hookAllowedRoots
+                    hookAllowedRoots: $hookAllowedRoots,
+                    hookSignatures: $hookSignatures,
+                    hookSecurityPolicy: $hookSecurityPolicy,
                 );
             }
 
@@ -1438,6 +1447,7 @@ final class SchemaTool
      * @param array<string,mixed> $payload
      * @param list<string> $hookEnvAllowlist
      * @param list<string> $hookAllowedRoots
+     * @param array<string, array{dev:int,ino:int,hash:string}> $hookSignatures
      * @return list<array{script:string,stage:string,exitCode:int,durationMs:int,stdout:string,stderr:string}>
      */
     private function runSchemaHooks(
@@ -1447,7 +1457,9 @@ final class SchemaTool
         array $hookEnvAllowlist,
         string $hookPolicy,
         int $hookTimeoutSeconds,
-        array $hookAllowedRoots
+        array $hookAllowedRoots,
+        array $hookSignatures,
+        HookSecurityPolicy $hookSecurityPolicy,
     ): array
     {
         $results = [];
@@ -1459,7 +1471,9 @@ final class SchemaTool
                 $hookEnvAllowlist,
                 $hookPolicy,
                 $hookTimeoutSeconds,
-                $hookAllowedRoots
+                $hookAllowedRoots,
+                $hookSignatures[$script] ?? null,
+                $hookSecurityPolicy,
             );
         }
         return $results;
@@ -1469,6 +1483,7 @@ final class SchemaTool
      * @param array<string,mixed> $payload
      * @param list<string> $hookEnvAllowlist
      * @param list<string> $hookAllowedRoots
+     * @param array{dev:int,ino:int,hash:string}|null $hookSignature
      * @return array{script:string,stage:string,exitCode:int,durationMs:int,stdout:string,stderr:string}
      */
     private function runSchemaHook(
@@ -1478,7 +1493,9 @@ final class SchemaTool
         array $hookEnvAllowlist,
         string $hookPolicy,
         int $hookTimeoutSeconds,
-        array $hookAllowedRoots
+        array $hookAllowedRoots,
+        ?array $hookSignature,
+        HookSecurityPolicy $hookSecurityPolicy,
     ): array
     {
         $descriptors = [
@@ -1487,7 +1504,7 @@ final class SchemaTool
             2 => ['pipe', 'w'],
         ];
 
-        $script = $this->revalidateHookScriptBeforeExecution($script, $stage, $hookPolicy, $hookAllowedRoots);
+        $script = $this->revalidateHookScriptBeforeExecution($script, $stage, $hookPolicy, $hookAllowedRoots, $hookSignature, $hookSecurityPolicy);
         $env = $this->buildSchemaHookEnv($stage, $payload, $hookEnvAllowlist, $hookPolicy);
         $start = microtime(true);
         $process = proc_open([$script], $descriptors, $pipes, null, $env);
@@ -1570,52 +1587,37 @@ final class SchemaTool
 
     /**
      * @param list<string> $hookAllowedRoots
+     * @param array{dev:int,ino:int,hash:string}|null $expectedSignature
      */
     private function revalidateHookScriptBeforeExecution(
         string $script,
         string $stage,
         string $hookPolicy,
-        array $hookAllowedRoots
+        array $hookAllowedRoots,
+        ?array $expectedSignature,
+        HookSecurityPolicy $hookSecurityPolicy,
     ): string
     {
-        // Avoid stale realpath/stat cache after pre-hook mutates filesystem before post-hook stage.
-        clearstatcache(true, $script);
-
-        if (!is_file($script)) {
-            $this->fail(
-                sprintf('Schema %s hook script not found before execution: %s', $stage, $script),
-                ToolException::EXIT_HOOK
-            );
-        }
-        if (!is_executable($script)) {
-            $this->fail(
-                sprintf('Schema %s hook script is not executable before execution: %s', $stage, $script),
-                ToolException::EXIT_HOOK
-            );
-        }
-
-        $real = realpath($script);
-        if ($real === false || !is_file($real) || !is_executable($real)) {
-            $this->fail(
-                sprintf('Schema %s hook script could not be resolved before execution: %s', $stage, $script),
-                ToolException::EXIT_HOOK
-            );
-        }
-        if ($real !== $script) {
-            $this->fail(
-                sprintf('Schema %s hook script changed after validation: %s', $stage, $script),
-                ToolException::EXIT_HOOK
-            );
-        }
-
-        $this->assertHookScriptAllowedByPolicy(
-            $real,
-            $stage,
-            $hookPolicy,
-            $hookAllowedRoots,
-            ToolException::EXIT_HOOK
+        return $hookSecurityPolicy->revalidateHookScriptBeforeExecution(
+            script: $script,
+            stage: $stage,
+            hookPolicy: $hookPolicy,
+            hookAllowedRoots: $hookAllowedRoots,
+            expectedSignature: $expectedSignature,
         );
-        return $real;
+    }
+
+    /**
+     * @param list<string> $hooks
+     * @return array<string, array{dev:int,ino:int,hash:string}>
+     */
+    private function captureHookScriptSignatures(array $hooks, HookSecurityPolicy $hookSecurityPolicy): array
+    {
+        $signatures = [];
+        foreach ($hooks as $script) {
+            $signatures[$script] = $hookSecurityPolicy->readHookScriptSignature($script, 'validation');
+        }
+        return $signatures;
     }
 
     /**

@@ -14,7 +14,11 @@ final class HttpSecurityValidator
     }
 
     /**
+     * Validates an HTTP endpoint URI and returns validated resolved IPs (pinning material).
+     *
      * @param list<string> $hostAllowlist
+     * @return list<string> Validated resolved IPs for CURLOPT_RESOLVE pinning.
+     *                      Empty when pinning is not applicable (allow_private_network, IP literal, unresolved non-strict).
      */
     public function validateHttpEndpoint(
         string $clientName,
@@ -23,7 +27,7 @@ final class HttpSecurityValidator
         bool $allowPrivateNetwork,
         bool $strictDnsResolution,
         array $hostAllowlist
-    ): void {
+    ): array {
         $parts = parse_url($uri);
         $safeUri = ExceptionMessageSanitizer::redactUriForExceptionMessage($uri);
         if (!is_array($parts)) {
@@ -47,8 +51,35 @@ final class HttpSecurityValidator
             );
         }
 
+        return $this->resolveValidatedIps(
+            host: $host,
+            allowPrivateNetwork: $allowPrivateNetwork,
+            strictDnsResolution: $strictDnsResolution,
+            clientName: $clientName,
+            endpointName: $endpointName,
+        );
+    }
+
+    /**
+     * Resolves DNS for a host, validates IPs, returns validated IPs for CURLOPT_RESOLVE pinning.
+     *
+     * Single owner of: DNS resolution → IP classification → pinning material.
+     *
+     * @return list<string> Validated resolved IPs. Empty when pinning is not applicable:
+     *                      - allow_private_network=true: no pinning, cURL resolves freely
+     *                      - IP literal host: no DNS to rebind
+     *                      - strict_dns_resolution=false + unresolved: preserves current non-strict semantics,
+     *                        cURL resolves freely
+     */
+    public function resolveValidatedIps(
+        string $host,
+        bool $allowPrivateNetwork,
+        bool $strictDnsResolution,
+        string $clientName,
+        string $endpointName,
+    ): array {
         if ($allowPrivateNetwork) {
-            return;
+            return [];
         }
 
         if ($this->isLoopbackHost($host) || $this->isPrivateOrReservedIpHost($host)) {
@@ -73,6 +104,8 @@ final class HttpSecurityValidator
                 );
             }
         }
+
+        return $resolvedIps;
     }
 
     /**

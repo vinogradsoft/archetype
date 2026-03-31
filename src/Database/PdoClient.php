@@ -39,12 +39,16 @@ final class PdoClient implements Client, StatementCacheStatsProvider, ReturningC
     private ?bool $returningSupportedCache = null;
     private ?ProviderCapabilities $providerCapabilitiesCache = null;
 
+    /**
+     * @param null|callable(string,string,string,array<int,mixed>):\PDO $pdoFactory
+     */
     public function __construct(
         AbstractPdoDatabaseAccess $databaseAccess,
         ?callable $logger = null,
         int $statementCacheSize = 128,
         string $returningMode = 'auto',
-        bool $strictCapabilities = true
+        bool $strictCapabilities = true,
+        ?callable $pdoFactory = null,
     )
     {
         $this->connectionName = $databaseAccess->getName();
@@ -53,12 +57,25 @@ final class PdoClient implements Client, StatementCacheStatsProvider, ReturningC
         $this->returningMode = $this->normalizeReturningMode($returningMode);
         $this->strictCapabilities = $strictCapabilities;
 
-        $this->connection = new PDO(
-            $databaseAccess->getDsn(),
-            $databaseAccess->getUsername(),
-            $databaseAccess->getPassword(),
-            $databaseAccess->getOptions()
-        );
+        $factory = $pdoFactory !== null
+            ? \Closure::fromCallable($pdoFactory)
+            : static fn(string $dsn, string $user, string $pass, array $opts): PDO => new PDO($dsn, $user, $pass, $opts);
+
+        try {
+            $this->connection = $factory(
+                $databaseAccess->getDsn(),
+                $databaseAccess->getUsername(),
+                $databaseAccess->getPassword(),
+                $databaseAccess->getOptions()
+            );
+        } catch (PDOException $e) {
+            $safeMessage = ExceptionMessageSanitizer::sanitizeAndRedactSecrets($e->getMessage(), 512);
+            throw new \RuntimeException(
+                "PDO connection failed for '{$this->connectionName}': {$safeMessage}",
+                0,
+                $e,
+            );
+        }
 
         $this->connection->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
         $this->connection->setAttribute(PDO::ATTR_DEFAULT_FETCH_MODE, PDO::FETCH_ASSOC);

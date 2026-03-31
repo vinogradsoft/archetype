@@ -1558,6 +1558,50 @@ final class SchemaToolApplyTest extends TestCase
         }
     }
 
+    public function testApplyHookContentMutationAfterValidationIsDetected(): void
+    {
+        $fromFile = $this->writeSnapshot([
+            'driver' => 'pgsql',
+            'tables' => [],
+        ]);
+        $toFile = $this->writeSnapshot([
+            'driver' => 'pgsql',
+            'tables' => [
+                'users' => [
+                    'columns' => [
+                        'id' => ['type' => 'int', 'nullable' => false, 'default' => null],
+                    ],
+                    'primaryKey' => ['id'],
+                    'foreignKeys' => [],
+                    'indexes' => [],
+                ],
+            ],
+        ]);
+
+        // Post-hook: a simple script whose content the pre-hook will mutate.
+        $postHook = $this->writeHookScript("#!/bin/sh\nexit 0\n");
+
+        // Pre-hook: overwrites post-hook content (same inode, same permissions, different hash).
+        $preHook = $this->writeHookScript(
+            "#!/bin/sh\n"
+            . "printf '#!/bin/sh\\necho MUTATED\\nexit 0\\n' > " . escapeshellarg($postHook) . "\n"
+            . "exit 0\n"
+        );
+
+        $tool = new SchemaTool(dirname(__DIR__, 2));
+        $this->expectException(ToolException::class);
+        $this->expectExceptionMessage('content changed after validation');
+
+        $tool->execute(new SchemaOptions(
+            action: 'apply',
+            from: $fromFile,
+            to: $toFile,
+            dryRun: true,
+            preHooks: [$preHook],
+            postHooks: [$postHook],
+        ));
+    }
+
     public function testApplyHookEnvIsolatedByDefault(): void
     {
         $fromFile = $this->writeSnapshot([

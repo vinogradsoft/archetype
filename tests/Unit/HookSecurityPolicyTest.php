@@ -86,4 +86,82 @@ final class HookSecurityPolicyTest extends TestCase
             @rmdir($repoRoot);
         }
     }
+
+    public function testReadHookScriptSignatureReturnsDevInoHash(): void
+    {
+        $file = tempnam(sys_get_temp_dir(), 'hook_sig_');
+        self::assertNotFalse($file);
+        file_put_contents($file, "#!/bin/sh\nexit 0\n");
+        chmod($file, 0755);
+
+        try {
+            $policy = new HookSecurityPolicy(sys_get_temp_dir());
+            $sig = $policy->readHookScriptSignature($file, 'test');
+
+            self::assertArrayHasKey('dev', $sig);
+            self::assertArrayHasKey('ino', $sig);
+            self::assertArrayHasKey('hash', $sig);
+            self::assertIsInt($sig['dev']);
+            self::assertIsInt($sig['ino']);
+            self::assertSame(64, strlen($sig['hash']), 'SHA-256 hash should be 64 hex chars');
+        } finally {
+            @unlink($file);
+        }
+    }
+
+    public function testRevalidationDetectsContentChange(): void
+    {
+        $file = tempnam(sys_get_temp_dir(), 'hook_reval_');
+        self::assertNotFalse($file);
+        file_put_contents($file, "#!/bin/sh\nexit 0\n");
+        chmod($file, 0755);
+
+        try {
+            $policy = new HookSecurityPolicy(sys_get_temp_dir());
+            $sig = $policy->readHookScriptSignature($file, 'validation');
+
+            // Mutate content (same inode, same permissions).
+            file_put_contents($file, "#!/bin/sh\necho MUTATED\nexit 0\n");
+
+            $this->expectException(ToolException::class);
+            $this->expectExceptionMessage('content changed after validation');
+
+            $real = realpath($file);
+            $policy->revalidateHookScriptBeforeExecution(
+                script: $real,
+                stage: 'post',
+                hookPolicy: 'any',
+                hookAllowedRoots: [],
+                expectedSignature: $sig,
+            );
+        } finally {
+            @unlink($file);
+        }
+    }
+
+    public function testRevalidationPassesForUnchangedFile(): void
+    {
+        $file = tempnam(sys_get_temp_dir(), 'hook_reval_ok_');
+        self::assertNotFalse($file);
+        file_put_contents($file, "#!/bin/sh\nexit 0\n");
+        chmod($file, 0755);
+
+        try {
+            $policy = new HookSecurityPolicy(sys_get_temp_dir());
+            $sig = $policy->readHookScriptSignature($file, 'validation');
+
+            $real = realpath($file);
+            $result = $policy->revalidateHookScriptBeforeExecution(
+                script: $real,
+                stage: 'post',
+                hookPolicy: 'any',
+                hookAllowedRoots: [],
+                expectedSignature: $sig,
+            );
+
+            self::assertSame($real, $result);
+        } finally {
+            @unlink($file);
+        }
+    }
 }

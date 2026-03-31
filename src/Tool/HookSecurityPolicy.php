@@ -509,12 +509,14 @@ final class HookSecurityPolicy
 
     /**
      * @param list<string> $hookAllowedRoots
+     * @param array{dev:int,ino:int,hash:string}|null $expectedSignature Content signature captured during validation.
      */
     public function revalidateHookScriptBeforeExecution(
         string $script,
         string $stage,
         string $hookPolicy,
-        array $hookAllowedRoots
+        array $hookAllowedRoots,
+        ?array $expectedSignature = null,
     ): string
     {
         // Avoid stale realpath/stat cache after pre-hook mutates filesystem before post-hook stage.
@@ -554,7 +556,59 @@ final class HookSecurityPolicy
             $hookAllowedRoots,
             ToolException::EXIT_HOOK
         );
+
+        if ($expectedSignature !== null) {
+            $actual = $this->readHookScriptSignature($real, 'before execution');
+            if ($actual['dev'] !== $expectedSignature['dev']
+                || $actual['ino'] !== $expectedSignature['ino']
+                || $actual['hash'] !== $expectedSignature['hash']) {
+                throw new ToolException(
+                    sprintf('Schema %s hook script content changed after validation: %s', $stage, $script),
+                    ToolException::EXIT_HOOK
+                );
+            }
+        }
+
         return $real;
+    }
+
+    /**
+     * Captures dev+ino+sha256 signature for anti-TOCTOU content pinning.
+     *
+     * @return array{dev:int,ino:int,hash:string}
+     */
+    public function readHookScriptSignature(string $file, string $phase): array
+    {
+        clearstatcache(true, $file);
+
+        if (!is_file($file) || !is_readable($file)) {
+            throw new ToolException(
+                sprintf('Hook script is not readable (%s): %s', $phase, $file),
+                ToolException::EXIT_HOOK
+            );
+        }
+
+        $stat = @stat($file);
+        if ($stat === false) {
+            throw new ToolException(
+                sprintf('Failed to stat hook script (%s): %s', $phase, $file),
+                ToolException::EXIT_HOOK
+            );
+        }
+
+        $hash = hash_file('sha256', $file);
+        if ($hash === false) {
+            throw new ToolException(
+                sprintf('Failed to hash hook script (%s): %s', $phase, $file),
+                ToolException::EXIT_HOOK
+            );
+        }
+
+        return [
+            'dev' => (int)$stat['dev'],
+            'ino' => (int)$stat['ino'],
+            'hash' => $hash,
+        ];
     }
 
     /**
