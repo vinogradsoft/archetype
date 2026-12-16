@@ -4,7 +4,7 @@
 
 Archetype is an experimental Data Mapper ORM for PHP 8.4+. You write the SQL and the PHP interface you want to call. At build time, Archetype checks that the two agree and generates the PHP code that binds arguments, runs queries and builds objects.
 
-The project grew out of an idea I liked in MyBatis. You can read a query in one place and see exactly what the database will do. I wanted to keep that experience in PHP while letting ordinary PHP objects participate in change tracking and transactions.
+I wanted to keep ordinary PHP objects independent of the database and still be able to review the SQL that saves them. In the example below, you can trace a change to a single property all the way to its `UPDATE` statement.
 
 ## A mapper in use
 
