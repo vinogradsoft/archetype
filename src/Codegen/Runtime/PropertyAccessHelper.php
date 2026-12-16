@@ -3,10 +3,13 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Runtime;
 
+use Archetype\Mapper\MappedProperty;
+
 final class PropertyAccessHelper
 {
+    /** @var array<string, array{kind: string, name?: string, slot?: \ReflectionProperty}> */
     private static array $accessPlanCache = [];
-    private static array $reflectionReaders = [];
+    /** @var array<string, object> */
     private static array $converterCache = [];
 
     /**
@@ -40,7 +43,7 @@ final class PropertyAccessHelper
         if ($map === null) {
             throw new \RuntimeException("Unknown propertyMap: {$mapId}");
         }
-        $access = $map['access'] ?? 'auto';
+        $access = $map['access'];
         $method = null;
         $converter = null;
         $cast = null;
@@ -56,7 +59,7 @@ final class PropertyAccessHelper
             $value = self::convertValue($converter, $value);
         }
         if ($cast !== null) {
-            $value = self::castValue($value, $cast);
+            $value = ResultMapHelper::castValue($value, $cast);
         }
         return $value;
     }
@@ -72,13 +75,20 @@ final class PropertyAccessHelper
             return $obj->{$prop};
         }
         if ($kind === 'reflection') {
-            return self::readReflectionProperty($obj, $prop);
+            return $plan['slot']->getValue($obj);
+        }
+        if ($kind === 'dynamic') {
+            // Only the lookup strategy is shared. Each instance has its own fields.
+            if (!property_exists($obj, $prop)) {
+                throw new \RuntimeException("Property '{$prop}' not found on " . $obj::class);
+            }
+            return $obj->{$prop};
         }
         throw new \RuntimeException("Cannot read property '{$prop}' with access '{$access}'");
     }
 
     /**
-     * @return array{kind:string, name?:string}
+     * @return array{kind:string, name?:string, slot?:\ReflectionProperty}
      */
     private static function resolveAccessPlan(object $obj, string $prop, string $access, ?string $method): array
     {
@@ -93,26 +103,21 @@ final class PropertyAccessHelper
             if ($method !== null && is_callable([$obj, $method])) {
                 $plan = ['kind' => 'method', 'name' => $method];
             }
-        } elseif ($access === 'getter') {
+        } elseif ($access === 'getter' || $access === 'auto') {
             $getter = self::resolveGetter($obj, $prop);
             if ($getter !== null) {
                 $plan = ['kind' => 'method', 'name' => $getter];
             }
-        } elseif ($access === 'property') {
-            if (self::isPublicProperty($obj, $prop)) {
-                $plan = ['kind' => 'property'];
-            }
-        } elseif ($access === 'reflection') {
-            $plan = ['kind' => 'reflection'];
-        } elseif ($access === 'auto') {
-            $getter = self::resolveGetter($obj, $prop);
-            if ($getter !== null) {
-                $plan = ['kind' => 'method', 'name' => $getter];
-            } elseif (self::isPublicProperty($obj, $prop)) {
-                $plan = ['kind' => 'property'];
-            } else {
-                $plan = ['kind' => 'reflection'];
-            }
+        }
+        if ($plan['kind'] === 'missing' && in_array($access, ['property', 'reflection', 'auto'], true)) {
+            $slot = MappedProperty::find(new \ReflectionClass($class), $prop);
+            $plan = match (true) {
+                $slot === null => ['kind' => 'dynamic'],
+                $slot->isStatic() => ['kind' => 'missing'],
+                $access !== 'reflection' && $slot->isPublic() => ['kind' => 'property'],
+                $access === 'property' => ['kind' => 'missing'],
+                default => ['kind' => 'reflection', 'slot' => $slot],
+            };
         }
         self::$accessPlanCache[$key] = $plan;
         return $plan;
@@ -130,41 +135,6 @@ final class PropertyAccessHelper
             return $is;
         }
         return null;
-    }
-
-    private static function isPublicProperty(object $obj, string $prop): bool
-    {
-        if (!property_exists($obj, $prop)) {
-            return false;
-        }
-        $ref = new \ReflectionProperty($obj::class, $prop);
-        return $ref->isPublic();
-    }
-
-    private static function readReflectionProperty(object $obj, string $prop): mixed
-    {
-        if (!property_exists($obj, $prop)) {
-            throw new \RuntimeException("Property '{$prop}' not found on " . $obj::class);
-        }
-        $class = $obj::class;
-        $key = $class . ':' . $prop;
-        $reader = self::$reflectionReaders[$key] ?? null;
-        if ($reader === null) {
-            $reader = \Closure::bind(
-                static function (object $obj) use ($prop): mixed {
-                    return $obj->{$prop};
-                },
-                null,
-                $class
-            );
-            self::$reflectionReaders[$key] = $reader;
-        }
-        return $reader($obj);
-    }
-
-    private static function castValue(mixed $value, string $cast): mixed
-    {
-        return ResultMapHelper::castValue($value, $cast);
     }
 
     private static function convertValue(string $class, mixed $value): mixed

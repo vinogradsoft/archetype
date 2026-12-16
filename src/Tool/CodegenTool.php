@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Archetype\Tool;
 
 use Archetype\Codegen\Generator\AggregateOrderGenerator;
+use Archetype\Codegen\Generator\GeneratedFiles;
 use Archetype\Codegen\Generator\GeneratorContext;
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\Parser\AttributeParser;
@@ -49,14 +50,12 @@ final class CodegenTool
         }
 
         $parser = new MapperXmlParser();
-        $generator = new StubGenerator();
         $context = new GeneratorContext();
+        $generator = new StubGenerator($context);
         $aggregateGenerator = new AggregateOrderGenerator();
         $attrParser = new AttributeParser();
 
-        $totalWritten = 0;
-        $allWritten = [];
-        $seen = [];
+        $output = new GeneratedFiles();
         $seenNamespaces = [];
         $interfaceOverride = $options->interface !== null;
         $mappers = [];
@@ -112,25 +111,7 @@ final class CodegenTool
                 }
                 $seenNamespaces[$ns] = 'hybrid:' . $fqcn;
 
-                $mappers[] = $mapper;
-                $generated = $generator->generate($mapper);
-                $relPaths = array_keys($generated);
-                foreach ($relPaths as $rel) {
-                    $path = rtrim($outDir, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $rel;
-                    if (isset($seen[$path])) {
-                        $this->fail("Generation collision: {$path} from {$seen[$path]} and hybrid interface {$fqcn}");
-                    }
-                    $seen[$path] = 'hybrid:' . $fqcn;
-                }
-                if ($options->dryRun) {
-                    foreach ($relPaths as $rel) {
-                        $allWritten[] = rtrim($outDir, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $rel;
-                    }
-                } else {
-                    $written = $generator->writeFiles($generated, $outDir);
-                    $allWritten = [...$allWritten, ...$written];
-                }
-                $totalWritten += count($relPaths);
+                $mappers['hybrid:' . $fqcn] = $mapper;
             }
         }
 
@@ -146,26 +127,8 @@ final class CodegenTool
         try {
             foreach ($inputs as $input) {
                 $mapper = $parser->parseFile($input['path'], $options->interface, $interfaceOverride, $options->profile, $options->fetchProfile);
-                $mappers[] = $mapper;
                 $seenNamespaces[$mapper->getNamespace()] = $input['source'];
-                $generated = $generator->generate($mapper);
-                $relPaths = array_keys($generated);
-                foreach ($relPaths as $rel) {
-                    $path = rtrim($outDir, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $rel;
-                    if (isset($seen[$path])) {
-                        $this->fail("Generation collision: {$path} from {$seen[$path]} and {$input['source']}");
-                    }
-                    $seen[$path] = $input['source'];
-                }
-                if ($options->dryRun) {
-                    foreach ($relPaths as $rel) {
-                        $allWritten[] = rtrim($outDir, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $rel;
-                    }
-                } else {
-                    $written = $generator->writeFiles($generated, $outDir);
-                    $allWritten = [...$allWritten, ...$written];
-                }
-                $totalWritten += count($relPaths);
+                $mappers[$input['source'] . ' (' . $input['mapperKey'] . ')'] = $mapper;
             }
 
             // Process pure attribute interfaces (no xml field)
@@ -178,65 +141,32 @@ final class CodegenTool
                         $this->fail("Namespace '{$ns}' already processed from {$seenNamespaces[$ns]}, conflict with attribute interface {$fqcn}");
                     }
                     $seenNamespaces[$ns] = 'attribute:' . $fqcn;
-                    $mappers[] = $mapper;
-                    $generated = $generator->generate($mapper);
-                    $relPaths = array_keys($generated);
-                    foreach ($relPaths as $rel) {
-                        $path = rtrim($outDir, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $rel;
-                        if (isset($seen[$path])) {
-                            $this->fail("Generation collision: {$path} from {$seen[$path]} and attribute interface {$fqcn}");
-                        }
-                        $seen[$path] = 'attribute:' . $fqcn;
-                    }
-                    if ($options->dryRun) {
-                        foreach ($relPaths as $rel) {
-                            $allWritten[] = rtrim($outDir, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $rel;
-                        }
-                    } else {
-                        $written = $generator->writeFiles($generated, $outDir);
-                        $allWritten = [...$allWritten, ...$written];
-                    }
-                    $totalWritten += count($relPaths);
+                    $mappers['attribute:' . $fqcn] = $mapper;
                 }
             }
 
+            foreach ($mappers as $source => $mapper) {
+                $output->add($source, $generator->generate($mapper));
+            }
             if ($mappers !== []) {
                 $orderMap = $aggregateGenerator->generate($mappers);
                 if ($orderMap !== []) {
-                    $namespaces = array_map(static fn($m) => $m->getNamespace(), $mappers);
+                    $namespaces = array_map(static fn($m) => $m->getNamespace(), array_values($mappers));
                     $rootNs = $this->commonNamespacePrefix($namespaces);
                     $aggregateNamespace = $rootNs !== '' ? $rootNs . '\\Generated' : 'Generated';
                     $aggregateClass = $aggregateNamespace . '\\AggregateOrder';
-                    $aggregateRel = $context->psr0Path($aggregateClass);
-                    $aggregatePath = rtrim($outDir, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $aggregateRel;
-
-                    if (isset($seen[$aggregatePath])) {
-                        $this->fail("Generation collision: {$aggregatePath} from {$seen[$aggregatePath]} and aggregate order");
-                    }
-                    $seen[$aggregatePath] = 'aggregate order';
-
-                    $contents = $this->renderAggregateOrder(
-                        $context->namespaceOf($aggregateClass),
-                        $context->classNameOf($aggregateClass),
-                        $orderMap
-                    );
-
-                    if ($options->dryRun) {
-                        $allWritten[] = $aggregatePath;
-                    } else {
-                        $dir = dirname($aggregatePath);
-                        if (!is_dir($dir) && !mkdir($dir, 0775, true) && !is_dir($dir)) {
-                            throw new \RuntimeException("Failed to create directory: {$dir}");
-                        }
-                        if (file_put_contents($aggregatePath, $contents) === false) {
-                            throw new \RuntimeException("Failed to write file: {$aggregatePath}");
-                        }
-                        $allWritten[] = $aggregatePath;
-                    }
-                    $totalWritten += 1;
+                    $output->add('aggregate order', [
+                        $context->psr0Path($aggregateClass) => $this->renderAggregateOrder(
+                            $context->namespaceOf($aggregateClass),
+                            $context->classNameOf($aggregateClass),
+                            $orderMap
+                        ),
+                    ]);
                 }
             }
 
+            $output->checkMappedTypes($context, $mappers);
+            $allWritten = $generator->writeFiles($output->all(), $outDir, $options->dryRun);
             $listedPaths = [];
             if ($options->list) {
                 $listedPaths = $allWritten;
@@ -244,7 +174,7 @@ final class CodegenTool
             }
 
             return new CodegenResult(
-                $totalWritten,
+                count($allWritten),
                 $outDir,
                 $options->dryRun,
                 $allWritten,

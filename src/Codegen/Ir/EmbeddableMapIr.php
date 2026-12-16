@@ -8,7 +8,7 @@ final class EmbeddableMapIr
     /** @var FieldMapIr[] */
     private array $fields = [];
 
-    /** @var array<string, bool> */
+    /** @var array<string, FieldMapIr> */
     private array $propertyIndex = [];
 
     /** @var array<string, bool> */
@@ -90,9 +90,14 @@ final class EmbeddableMapIr
             throw new \RuntimeException("Duplicate embeddableMap column: {$column}");
         }
 
-        $this->propertyIndex[$property] = true;
+        $this->propertyIndex[$property] = $field;
         $this->columnIndex[$column] = true;
         $this->fields[] = $field;
+    }
+
+    public function findField(string $property): ?FieldMapIr
+    {
+        return $this->propertyIndex[$property] ?? null;
     }
 
     /** @return FieldMapIr[] */

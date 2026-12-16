@@ -14,4 +14,13 @@
       #{id}
     </foreach>
   </select>
+
+  <select id="findByIdsOrUser" resultMap="UserMap">
+    SELECT id, username, uuid
+    FROM users
+    WHERE id IN
+    <foreach collection="ids" item="id" open="(" close=")" separator="," empty="(#{user.id})">
+      #{id}
+    </foreach>
+  </select>
 </mapper>

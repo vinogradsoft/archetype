@@ -1,37 +1,20 @@
-# 🩺 Диагностика и валидация
+# Диагностика и валидация
 
 Проверка XML-мапперов перед деплоем: парсинг, SQL-валидация, schema-check и runtime capabilities.
 
----
-
-## 📋 Содержание
-
-1. [Запуск](#-запуск)
-2. [Опции](#-опции)
-3. [Что гарантирует diagnostics](#-что-гарантирует-diagnostics)
-4. [Что проверяется](#-что-проверяется)
-5. [Runtime-отчёт](#-runtime-отчёт)
-6. [JSON-формат отчёта](#-json-формат-отчёта)
-7. [CI-интеграция](#-ci-интеграция)
-8. [Типичные ошибки](#-типичные-ошибки)
-
----
-
-## 🚀 Запуск
+## Запуск
 
 ```bash
-php bin/archetype diagnostics --in mappers/
+php vendor/bin/archetype diagnostics --in mappers/
 ```
 
 Для одного файла:
 
 ```bash
-php bin/archetype diagnostics --in mappers/user.xml
+php vendor/bin/archetype diagnostics --in mappers/user.xml
 ```
 
----
-
-## ⚙️ Опции
+## Опции
 
 | Опция | Описание |
 |-------|----------|
@@ -47,9 +30,7 @@ php bin/archetype diagnostics --in mappers/user.xml
 | `--json` | JSON-отчёт в stdout |
 | `--list` | Вывести список входных XML-файлов |
 
----
-
-## ✅ Что гарантирует diagnostics
+## Что гарантирует diagnostics
 
 `diagnostics` предназначен для проверки мапперов перед деплоем и как CI gate.
 
@@ -68,9 +49,7 @@ php bin/archetype diagnostics --in mappers/user.xml
 - В CI минимум держите parse-gate (`--no-sql --strict`).
 - Для production-ready gate добавьте прогон с DB env (SQL prepare и при необходимости `--schema`).
 
----
-
-## 🔍 Что проверяется
+## Что проверяется
 
 ### 1) Парсинг XML
 
@@ -103,9 +82,7 @@ php bin/archetype diagnostics --in mappers/user.xml
 - нет DB env;
 - `--strict` остановил процесс ещё на parse-этапе.
 
----
-
-## 📈 Runtime-отчёт
+## Runtime-отчёт
 
 В обычном (не-JSON) режиме после валидации команда печатает блок `Runtime:` с диагностикой подключённого клиента:
 
@@ -114,12 +91,10 @@ php bin/archetype diagnostics --in mappers/user.xml
 - `Provider capabilities`: `tx`, `locks`, `upsert`, `returning`, `stream`, `bulk`.
 - `Transaction executor`: `name`, `tx`, `level`.
 
----
-
-## 🧾 JSON-формат отчёта
+## JSON-формат отчёта
 
 ```bash
-php bin/archetype diagnostics --in mappers/ --json
+php vendor/bin/archetype diagnostics --in mappers/ --json
 ```
 
 Пример структуры:
@@ -175,15 +150,13 @@ Exit code:
 - `30` — I/O error;
 - `40` — DB error.
 
----
-
-## 🔄 CI-интеграция
+## CI-интеграция
 
 ### GitHub Actions
 
 ```yaml
 - name: Validate mappers
-  run: php bin/archetype diagnostics --in mappers/ --strict --json > diagnostics.json
+  run: php vendor/bin/archetype diagnostics --in mappers/ --strict --json > diagnostics.json
   env:
     ARCHETYPE_TEST_PG_HOST: postgres
     ARCHETYPE_TEST_PG_DB: test
@@ -195,7 +168,7 @@ Exit code:
 
 ```yaml
 - name: Validate XML only
-  run: php bin/archetype diagnostics --in mappers/ --no-sql --strict
+  run: php vendor/bin/archetype diagnostics --in mappers/ --no-sql --strict
 ```
 
 ### Если хотите “фейлить CI при no-db”
@@ -221,9 +194,7 @@ ARCHETYPE_TEST_MYSQL_USER=root
 ARCHETYPE_TEST_MYSQL_PASS=root
 ```
 
----
-
-## ⚠️ Типичные ошибки
+## Типичные ошибки
 
 ### Duplicate property
 
@@ -257,11 +228,9 @@ ERROR: Placeholder "userId" does not match any method parameter
 
 Решение: синхронизируйте имена параметров интерфейса и `#{...}`.
 
----
-
-## 🔗 См. также
+## См. также
 
 - [CLI-команды](cli-reference.md)
 - [XML-маппинг (полная спецификация)](xml-mapping-reference.md)
-- [✅ Путь в прод (checklist)](../tutorials/path-to-production.md)
+- [Путь в прод (checklist)](../tutorials/path-to-production.md)
 - [Главная](../index.md)

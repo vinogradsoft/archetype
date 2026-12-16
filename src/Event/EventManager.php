@@ -113,7 +113,7 @@ final class EventManager
     }
 
     /**
-     * @param string|list<string> $eventNames
+     * @param string|list<mixed> $eventNames
      * @return list<string>
      */
     private function normalizeEventNames(string|array $eventNames): array

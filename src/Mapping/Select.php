@@ -10,5 +10,6 @@ final class Select
         public readonly string $sql,
         public readonly ?string $resultType = null,
         public readonly ?string $client = null,
+        public readonly ?string $lookup = null,
     ) {}
 }

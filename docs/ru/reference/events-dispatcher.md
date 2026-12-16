@@ -1,25 +1,8 @@
-# 🧩 Events / Dispatcher
+# Events / Dispatcher
 
 Lifecycle-события Archetype для `UnitOfWork`: точки расширения вокруг flush-цикла, entity-операций и интеграции с PSR dispatcher.
 
----
-
-## 📋 Содержание
-
-1. [Lifecycle-события](#-lifecycle-события)
-2. [Payload объектов событий](#-payload-объектов-событий)
-3. [EventManager API](#-eventmanager-api)
-4. [Listener и Subscriber](#-listener-и-subscriber)
-5. [Интеграция с UnitOfWork и EntityManager](#-интеграция-с-unitofwork-и-entitymanager)
-6. [Порядок dispatch в flush](#-порядок-dispatch-в-flush)
-7. [Ошибки, rollback и retry](#-ошибки-rollback-и-retry)
-8. [PSR-14 bridge](#-psr-14-bridge)
-9. [Типовые сценарии: когда какое событие](#-типовые-сценарии-когда-какое-событие)
-10. [Ограничения и нюансы](#-ограничения-и-нюансы)
-
----
-
-## 🗂️ Lifecycle-события
+## Lifecycle-события
 
 Список событий задан в `Archetype\Event\Events`:
 
@@ -35,9 +18,7 @@ Lifecycle-события Archetype для `UnitOfWork`: точки расшир�
 | `Events::PRE_REMOVE` | `preRemove` | `EntityEventArgs` |
 | `Events::POST_REMOVE` | `postRemove` | `EntityEventArgs` |
 
----
-
-## 🧾 Payload объектов событий
+## Payload объектов событий
 
 ### `EntityEventArgs`
 
@@ -61,9 +42,7 @@ $args->getOrphanRemovalCount(); // int
 $args->getPendingCount();       // int (сумма)
 ```
 
----
-
-## ⚙️ EventManager API
+## EventManager API
 
 `Archetype\Event\EventManager` предоставляет:
 
@@ -81,9 +60,7 @@ $args->getPendingCount();       // int (сумма)
 - имя должно соответствовать `^[a-zA-Z_][a-zA-Z0-9_]*$`;
 - иначе выбрасывается `InvalidArgumentException`.
 
----
-
-## 🔌 Listener и Subscriber
+## Listener и Subscriber
 
 ### Callable listener
 
@@ -134,9 +111,7 @@ final class UserSubscriber implements EventSubscriber
 }
 ```
 
----
-
-## 🔗 Интеграция с UnitOfWork и EntityManager
+## Интеграция с UnitOfWork и EntityManager
 
 ### Через `UnitOfWork`
 
@@ -164,9 +139,7 @@ $entityManager->setEventManager($events);
 $events = $entityManager->getEventManager();
 ```
 
----
-
-## 🔄 Порядок dispatch в flush
+## Порядок dispatch в flush
 
 Стабильный порядок lifecycle dispatch:
 
@@ -177,16 +150,29 @@ $events = $entityManager->getEventManager();
 5. `postInsert` / `postUpdate` / `postRemove`
 6. `postFlush`
 
+Если после проверки изменений и работы слушателей очередь пуста, вызываются
+`preFlush`, `onFlush` и `postFlush`. В этом случае `flush()` не открывает транзакцию.
+Операции, добавленные в `preFlush` или `onFlush`, попадают в текущую запись.
+После `onFlush` Unit of Work фиксирует состав очереди и маски полей для событий.
+Например, если `preUpdate` добавит поле для записи, `postUpdate` получит ту же маску,
+что и `preUpdate`. Обработчикам передаются те же экземпляры сущностей.
+К моменту `postFlush` выполненная очередь уже отделена. Операции, добавленные
+обработчиками после коммита или событиями `post*`, остаются до следующей записи.
+Повторный вызов `flush()` до выхода из текущего вызова приводит к `LogicException`.
+Для действий, зависящих от фиксации внешней транзакции, используйте
+[обработчик после COMMIT](transactions.md#транзакции-в-unitofwork).
+
 Отдельных lifecycle-событий для orphan-removal нет.
 
----
-
-## ♻️ Ошибки, rollback и retry
+## Ошибки, rollback и retry
 
 ### Если flush завершился ошибкой
 
-- `postInsert/postUpdate/postRemove/postFlush` не вызываются;
-- исключение из flush-path пробрасывается наружу.
+Если запись или фиксация собственной транзакции завершилась ошибкой, `flush()`
+передаёт исключение вызывающему коду и пропускает события `post*`.
+Ошибка обработчика после успешного коммита также прерывает `flush()`. Выполненные
+записи сохраняются. События `post*` внутри внешней транзакции могут произойти
+до её фиксации.
 
 ### Если сработал retry (`RetryPolicy`)
 
@@ -195,9 +181,7 @@ $events = $entityManager->getEventManager();
 - pre-события не дублируются на каждую retry-попытку;
 - post-события вызываются один раз после успешного завершения flush.
 
----
-
-## 🌉 PSR-14 bridge
+## PSR-14 bridge
 
 `EventManager` может дополнительно отправлять lifecycle-события в `Psr\EventDispatcher\EventDispatcherInterface`.
 
@@ -213,9 +197,7 @@ $events = new EventManager($psrDispatcher);
 - `getName(): string` — имя lifecycle-события (`preUpdate`, `postFlush`, ...);
 - `getArgs(): object` — исходный payload (`EntityEventArgs` или `FlushEventArgs`).
 
----
-
-## 🧑‍🍳 Типовые сценарии: когда какое событие
+## Типовые сценарии: когда какое событие
 
 ### Аудит: кто какие сущности менял
 
@@ -262,7 +244,8 @@ $events->addEventListener(Events::POST_FLUSH, function (FlushEventArgs $args) us
 ### Валидация перед записью
 
 Используйте `preInsert` / `preUpdate` для проверки бизнес-правил непосредственно перед DB-операцией.
-Исключение в listener прерывает flush и вызывает rollback.
+Исключение в таком обработчике прерывает `flush()` до выполнения записи.
+`transactional()` откатит открытую им транзакцию при выходе с исключением.
 
 ```php
 use Archetype\Event\Events;
@@ -295,21 +278,17 @@ $events->addEventListener(Events::ON_FLUSH, function (FlushEventArgs $args): voi
 |--------|---------|--------|
 | Аудит-лог | `postInsert` / `postUpdate` / `postRemove` | После успешной DB-операции |
 | Инвалидация кэша | `postFlush` | Один раз после всех операций |
-| Бизнес-валидация | `preInsert` / `preUpdate` | До DB-операции; exception = rollback |
+| Бизнес-валидация | `preInsert` / `preUpdate` | Исключение останавливает запись до SQL |
 | Метрики/observability | `onFlush` / `postFlush` | Подсчёт pending/результатов |
 | Модификация очереди | `preFlush` | До формирования операций |
 
----
-
-## ⚠️ Ограничения и нюансы
+## Ограничения и нюансы
 
 1. Исключение в listener/subscriber не перехватывается `EventManager` и ломает текущий flush-path.
 2. `hasListeners()` проверяет только локальные listeners/subscribers `EventManager`.
 3. `UnitOfWork` dispatch-ит события если есть локальные listeners **или** подключён PSR dispatcher. PSR-only bridge работает без no-op заглушек.
 
----
-
-## 🔗 См. также
+## См. также
 
 - [Unit of Work](unit-of-work.md)
 - [Транзакции](transactions.md)

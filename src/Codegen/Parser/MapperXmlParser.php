@@ -27,16 +27,8 @@ use Archetype\Codegen\Ir\StatementIr;
 use Archetype\Codegen\Ir\WriteEmbeddableIr;
 use Archetype\Codegen\Ir\WriteFieldIr;
 use Archetype\Codegen\Ir\WriteMapIr;
-use Archetype\Codegen\Ir\Sql\SqlBindNode;
-use Archetype\Codegen\Ir\Sql\SqlChooseNode;
-use Archetype\Codegen\Ir\Sql\SqlForeachNode;
-use Archetype\Codegen\Ir\Sql\SqlIfNode;
-use Archetype\Codegen\Ir\Sql\SqlSetNode;
-use Archetype\Codegen\Ir\Sql\SqlTestExpr;
-use Archetype\Codegen\Ir\Sql\SqlTextNode;
-use Archetype\Codegen\Ir\Sql\SqlTrimNode;
-use Archetype\Codegen\Ir\Sql\SqlWhenNode;
-use Archetype\Codegen\Ir\Sql\SqlWhereNode;
+use Archetype\Codegen\Ir\Sql\SqlNode;
+use Archetype\Codegen\Runtime\SqlHelper;
 use DOMDocument;
 use DOMElement;
 
@@ -92,14 +84,14 @@ final class MapperXmlParser
         }
 
         $doc = new DOMDocument();
-        $doc->preserveWhiteSpace = false;
+        // Whitespace-only nodes can separate SQL fragments, including inside a literal.
         // Defense-in-depth: keep entity loading/substitution disabled even if defaults change.
         $doc->resolveExternals = false;
         $doc->substituteEntities = false;
         $doc->validateOnParse = false;
 
         $prevUseErrors = libxml_use_internal_errors(true);
-        $loaded = $doc->loadXML($xml, LIBXML_NOBLANKS | LIBXML_NOCDATA | LIBXML_NONET);
+        $loaded = $doc->loadXML($xml, LIBXML_NOCDATA | LIBXML_NONET);
         $errors = libxml_get_errors();
         libxml_clear_errors();
         libxml_use_internal_errors($prevUseErrors);
@@ -182,7 +174,7 @@ final class MapperXmlParser
             $this->assertPolicyColumn($softDeleteColumn, 'mapper');
         }
         if ($globalFilter !== null) {
-            $this->assertGlobalFilterClause($globalFilter, 'mapper');
+            $globalFilter = $this->parseGlobalFilterClause($globalFilter, 'mapper');
         }
         if ($tenantColumn !== null) {
             $this->assertPolicyColumn($tenantColumn, 'mapper', 'tenantColumn');
@@ -217,15 +209,15 @@ final class MapperXmlParser
             $this->assertValidClassPrefix($classPrefix);
         }
 
-        if ($interfaceOverride && $interfaceFqcn !== null) {
-            $interfaceFromXml = $interfaceFqcn;
-        } elseif ($interfaceFqcn !== null && $interfaceFromXml !== null && $interfaceFqcn !== $interfaceFromXml) {
-            trigger_error(
-                'Interface mismatch: XML attribute and parser argument differ; using XML value',
-                E_USER_WARNING
-            );
+        if ($interfaceFromXml !== null && (!$interfaceOverride || $interfaceFqcn === null)) {
+            if ($interfaceFqcn !== null && $interfaceFqcn !== $interfaceFromXml) {
+                trigger_error(
+                    'Interface mismatch: XML attribute and parser argument differ; using XML value',
+                    E_USER_WARNING
+                );
+            }
+            $interfaceFqcn = $interfaceFromXml;
         }
-        $interfaceFqcn ??= $interfaceFromXml;
         if ($interfaceFqcn !== null) {
             $this->assertValidPhpClassName($interfaceFqcn, 'mapper', 'interface');
         }
@@ -252,6 +244,7 @@ final class MapperXmlParser
 
         $this->sqlFragments = [];
         $this->collectSqlFragments($root);
+        $lookups = [];
 
         foreach ($root->childNodes as $node) {
             if ($node->nodeType !== XML_ELEMENT_NODE) {
@@ -291,13 +284,16 @@ final class MapperXmlParser
                 continue;
             }
             if (in_array($tag, [StatementIr::KIND_SELECT, StatementIr::KIND_INSERT, StatementIr::KIND_UPDATE, StatementIr::KIND_DELETE], true)) {
-                $this->parseStatement($node, $mapper);
+                $statement = $this->parseStatement($node, $mapper);
+                if ($node->hasAttribute('lookup')) {
+                    $lookups[] = [$statement, $this->requireAttribute($node, 'lookup')];
+                }
                 continue;
             }
             throw new MapperParseException("Unsupported tag: <{$tag}>");
         }
 
-        (new MapperValidator())->validate($mapper, $interfaceFqcn);
+        (new MapperValidator())->validate($mapper, $interfaceFqcn, $lookups);
 
         $this->lastSchemaIr = $this->resultMapParser !== null
             ? $this->resultMapParser->getCollectedSchema()
@@ -335,23 +331,22 @@ final class MapperXmlParser
 
     private function getSqlNodeBuilder(): SqlNodeBuilder
     {
-        return $this->sqlNodeBuilder ??= new SqlNodeBuilder(
-            $this->sqlFragments,
-            fn(string $text): \Archetype\Codegen\Ir\Sql\SqlTextNode => new \Archetype\Codegen\Ir\Sql\SqlTextNode(
-                SqlTextProcessor::convertPlaceholders($text),
-                SqlTextProcessor::extractParams($text),
-                SqlTextProcessor::extractTextParams($text),
-            ),
-        );
+        return $this->sqlNodeBuilder ??= new SqlNodeBuilder($this->sqlFragments);
+    }
+
+    private function queryClassId(DOMElement $node): string
+    {
+        $id = $this->requireAttribute($node, 'id');
+        if (!$this->isValidIdentifier($id) || $this->isReservedPhpIdentifier($id)) {
+            throw new MapperParseException("Invalid {$node->nodeName} id: {$id}");
+        }
+        return $id;
     }
 
     private function parseCriteria(DOMElement $node, MapperIr $mapper): void
     {
         $this->assertAllowedAttributes($node, ['id', 'resultMap']);
-        $id = $this->requireAttribute($node, 'id');
-        if (!$this->isValidIdentifier($id)) {
-            throw new MapperParseException("Invalid criteria id: {$id}");
-        }
+        $id = $this->queryClassId($node);
         $resultMapId = $this->requireAttribute($node, 'resultMap');
 
         $criteria = new CriteriaIr($id, $resultMapId);
@@ -417,65 +412,61 @@ final class MapperXmlParser
     private function parseProjection(DOMElement $node, MapperIr $mapper): void
     {
         $this->assertAllowedAttributes($node, ['id', 'resultMap']);
-        $id = $this->requireAttribute($node, 'id');
-        if (!$this->isValidIdentifier($id)) {
-            throw new MapperParseException("Invalid projection id: {$id}");
-        }
+        $id = $this->queryClassId($node);
         $resultMapId = $this->readOptionalNonEmptyAttribute($node, 'resultMap');
 
-        $projection = new ProjectionIr($id, $resultMapId);
+        $fields = $aggregates = [];
         foreach ($node->childNodes as $child) {
-            if ($child->nodeType !== XML_ELEMENT_NODE) {
+            if (!$child instanceof DOMElement) {
                 continue;
             }
-            /** @var DOMElement $child */
-            if ($child->nodeName === 'field') {
-                $this->assertAllowedAttributes($child, ['name', 'column']);
-                $name = $this->requireAttribute($child, 'name');
-                if (!$this->isValidIdentifier($name)) {
-                    throw new MapperParseException("Invalid projection field name: {$name}");
-                }
-                $column = $this->requireAttribute($child, 'column');
-                if ($column === '') {
-                    throw new MapperParseException("projection field '{$name}' requires column");
-                }
-                $this->assertSqlIdentifier($column, "projection '{$id}' field '{$name}'");
-                $projection->addField(new ProjectionFieldIr($name, $column));
-                continue;
+            $tag = $child->nodeName;
+            if (!in_array($tag, ['field', 'count', 'sum', 'min', 'max', 'avg'], true)) {
+                throw new MapperParseException("Unsupported tag in projection: <{$tag}>");
             }
-            if (in_array($child->nodeName, ['count', 'sum', 'min', 'max', 'avg'], true)) {
-                $this->assertAllowedAttributes($child, ['name', 'column']);
-                $name = $this->requireAttribute($child, 'name');
-                if (!$this->isValidIdentifier($name)) {
-                    throw new MapperParseException("Invalid projection aggregate name: {$name}");
-                }
-                $column = $this->requireAttribute($child, 'column');
-                if ($column === '') {
-                    throw new MapperParseException("projection aggregate '{$name}' requires column");
-                }
-                $this->assertSqlIdentifierOrStar($column, "projection '{$id}' aggregate '{$name}'");
-                $projection->addAggregate(new ProjectionAggregateIr($name, $child->nodeName, $column));
-                continue;
+            $this->assertAllowedAttributes($child, ['name', 'column']);
+            $kind = $tag === 'field' ? 'field' : 'aggregate';
+            $name = $this->requireAttribute($child, 'name');
+            if (!$this->isValidIdentifier($name)) {
+                throw new MapperParseException("Invalid projection {$kind} name: {$name}");
             }
-            throw new MapperParseException("Unsupported tag in projection: <{$child->nodeName}>");
+            if (isset($fields[$name]) || isset($aggregates[$name])) {
+                throw new MapperParseException("Duplicate name '{$name}' in projection '{$id}'");
+            }
+            $column = trim($this->requireAttribute($child, 'column'));
+            if ($column === '') {
+                throw new MapperParseException("projection {$kind} '{$name}' requires column");
+            }
+            $context = "projection '{$id}' {$kind} '{$name}'";
+            if ($column === '*') {
+                if ($tag !== 'count') {
+                    throw new MapperParseException("{$context} only supports '*' in COUNT(*)");
+                }
+            } else {
+                $this->assertSqlIdentifier($column, $context);
+            }
+            if ($tag === 'field') {
+                $fields[$name] = new ProjectionFieldIr($name, $column);
+            } else {
+                $aggregates[$name] = new ProjectionAggregateIr($name, $tag, $column);
+            }
         }
-
-        $mapper->addProjection($projection);
+        if ($fields === [] && $aggregates === []) {
+            throw new MapperParseException("projection '{$id}' requires at least one field or aggregate");
+        }
+        $mapper->addProjection(new ProjectionIr($id, $resultMapId, $fields, $aggregates));
     }
 
     private function parsePagination(DOMElement $node, MapperIr $mapper): void
     {
         $this->assertAllowedAttributes($node, ['id', 'mode']);
-        $id = $this->requireAttribute($node, 'id');
-        if (!$this->isValidIdentifier($id)) {
-            throw new MapperParseException("Invalid pagination id: {$id}");
-        }
+        $id = $this->queryClassId($node);
         $mode = $this->readOptionalNonEmptyAttribute($node, 'mode') ?? PaginationIr::MODE_OFFSET;
         $mode = strtolower($mode);
         if (!in_array($mode, [PaginationIr::MODE_OFFSET, PaginationIr::MODE_KEYSET], true)) {
             throw new MapperParseException("Unsupported pagination mode '{$mode}'");
         }
-        $pagination = new PaginationIr($id, $mode);
+        $fields = $columns = [];
 
         foreach ($node->childNodes as $child) {
             if ($child->nodeType !== XML_ELEMENT_NODE) {
@@ -490,28 +481,33 @@ final class MapperXmlParser
             if (!$this->isValidIdentifier($name)) {
                 throw new MapperParseException("Invalid pagination field name: {$name}");
             }
-            $column = $this->requireAttribute($child, 'column');
-            if ($column === '') {
-                throw new MapperParseException("pagination field '{$name}' requires column");
+            if (isset($fields[$name])) {
+                throw new MapperParseException("pagination '{$id}' has duplicate field name '{$name}'");
             }
+            $column = trim($this->requireAttribute($child, 'column'));
+            if (isset($columns[$column])) {
+                throw new MapperParseException("pagination '{$id}' has duplicate column '{$column}'");
+            }
+            $columns[$column] = true;
             $this->assertSqlIdentifier($column, "pagination '{$id}' field '{$name}'");
             $dir = $this->readOptionalNonEmptyAttribute($child, 'dir') ?? PaginationFieldIr::DIR_ASC;
             $dir = strtoupper($dir);
             if (!in_array($dir, [PaginationFieldIr::DIR_ASC, PaginationFieldIr::DIR_DESC], true)) {
                 throw new MapperParseException("Unsupported pagination dir '{$dir}' for field '{$name}'");
             }
-            $pagination->addField(new PaginationFieldIr($name, $column, $dir));
+            $fields[$name] = new PaginationFieldIr($name, $column, $dir);
         }
 
-        if ($mode === PaginationIr::MODE_OFFSET && $pagination->getFields() !== []) {
+        if ($mode === PaginationIr::MODE_OFFSET && $fields !== []) {
             throw new MapperParseException("pagination '{$id}' with mode=offset must not define fields");
         }
-        if ($mode === PaginationIr::MODE_KEYSET && $pagination->getFields() === []) {
+        if ($mode === PaginationIr::MODE_KEYSET && $fields === []) {
             throw new MapperParseException("pagination '{$id}' with mode=keyset requires at least one <field>");
         }
 
-        $mapper->addPagination($pagination);
+        $mapper->addPagination(new PaginationIr($id, $mode, array_values($fields)));
     }
+
     private function parseWriteMap(DOMElement $node, MapperIr $mapper): void
     {
         $this->assertAllowedAttributes($node, ['id', 'type', 'propertyMap']);
@@ -585,7 +581,9 @@ final class MapperXmlParser
 
         $mapper->addWriteMap($map);
     }
-    private function parseStatement(DOMElement $node, MapperIr $mapper): void
+
+    /** @internal Shared normalization for XML and attribute statements. */
+    public function parseStatement(DOMElement $node, MapperIr $mapper): StatementIr
     {
         $tag = $node->nodeName;
 
@@ -619,7 +617,6 @@ final class MapperXmlParser
         $writeParam = null;
         $assignToParam = null;
         $bulkParam = null;
-        $bulkChunk = null;
         $optimisticLock = null;
         $versionProperty = null;
         $lockMode = null;
@@ -648,10 +645,6 @@ final class MapperXmlParser
         $effectiveTenantParam = null;
         $effectiveGlobalFilters = [];
         $effectiveGlobalFilterParams = [];
-        $effectiveAuditInsertColumns = [];
-        $effectiveAuditInsertValues = [];
-        $effectiveAuditUpdateAssignments = [];
-        $effectiveAuditBindParams = [];
 
         if ($tag === StatementIr::KIND_SELECT) {
             $allowed[] = 'resultMap';
@@ -661,6 +654,7 @@ final class MapperXmlParser
             $allowed[] = 'stream';
             $allowed[] = 'readOnly';
             $allowed[] = 'noIdentity';
+            $allowed[] = 'lookup';
             $allowed[] = 'cacheTtl';
             $allowed[] = 'cacheRegion';
             $allowed[] = 'cacheMode';
@@ -704,7 +698,7 @@ final class MapperXmlParser
             $statementGlobalFilter = $this->readOptionalNonEmptyAttribute($node, 'globalFilter');
             if ($statementGlobalFilter !== null) {
                 $contextId = $node->getAttribute('id') !== '' ? $node->getAttribute('id') : '?';
-                $this->assertGlobalFilterClause($statementGlobalFilter, "<select id=\"{$contextId}\">");
+                $statementGlobalFilter = $this->parseGlobalFilterClause($statementGlobalFilter, "<select id=\"{$contextId}\">");
             }
             $applyGlobalFilter = $this->readOptionalBoolAttribute($node, 'applyGlobalFilter') ?? true;
             $criteriaId = $this->readOptionalNonEmptyAttribute($node, 'criteria');
@@ -719,34 +713,14 @@ final class MapperXmlParser
             if ($paginationId !== null && !$this->isValidIdentifier($paginationId)) {
                 throw new MapperParseException("Invalid pagination name: {$paginationId}");
             }
-        } elseif ($tag === StatementIr::KIND_INSERT) {
-            $allowed[] = 'keyProperty';
-            $allowed[] = 'keyFromParam';
-            $allowed[] = 'returning';
-            $allowed[] = 'resultMap';
-            $allowed[] = 'writeMap';
-            $allowed[] = 'writeParam';
-            $allowed[] = 'assignToParam';
-            $allowed[] = 'bulkParam';
-            $allowed[] = 'bulkChunk';
-            $allowed[] = 'cacheEvict';
-            $allowed[] = 'cacheEvictRegions';
-            $allowed[] = 'upsert';
-            $allowed[] = 'upsertConflict';
-            $allowed[] = 'upsertUpdate';
-        } elseif ($tag === StatementIr::KIND_UPDATE || $tag === StatementIr::KIND_DELETE) {
-            $allowed[] = 'writeMap';
-            $allowed[] = 'writeParam';
-            $allowed[] = 'bulkParam';
-            $allowed[] = 'bulkChunk';
-            $allowed[] = 'cacheEvict';
-            $allowed[] = 'cacheEvictRegions';
-            if ($tag === StatementIr::KIND_UPDATE) {
-                $allowed[] = 'optimisticLock';
-                $allowed[] = 'versionProperty';
+        } else {
+            array_push($allowed, 'writeMap', 'writeParam', 'bulkParam', 'cacheEvict', 'cacheEvictRegions');
+            if ($tag === StatementIr::KIND_INSERT) {
+                array_push($allowed, 'keyProperty', 'keyFromParam', 'returning', 'resultMap', 'assignToParam',
+                    'upsert', 'upsertConflict', 'upsertUpdate');
+            } elseif ($tag === StatementIr::KIND_UPDATE) {
+                array_push($allowed, 'optimisticLock', 'versionProperty');
             }
-        } elseif ($node->hasAttribute('resultMap')) {
-            throw new MapperParseException("Attribute resultMap is only allowed for <select>");
         }
 
         $this->assertAllowedAttributes($node, $allowed);
@@ -781,37 +755,32 @@ final class MapperXmlParser
             }
         }
 
+        if ($tag !== StatementIr::KIND_SELECT) {
+            $writeAttrs = $this->parseWriteAttributes($node, $tag);
+            $writeMapId = $writeAttrs['writeMapId'];
+            $writeParam = $writeAttrs['writeParam'];
+            $bulkParam = $writeAttrs['bulkParam'];
+            $resultCacheEvict = $writeAttrs['resultCacheEvict'];
+            $rawResultCacheEvictRegions = $writeAttrs['rawResultCacheEvictRegions'];
+            $optimisticLock = $writeAttrs['optimisticLock'];
+            $versionProperty = $writeAttrs['versionProperty'];
+        }
         if ($tag === StatementIr::KIND_INSERT) {
             $insertAttrs = $this->parseInsertAttributes($node, $id);
-            $resultMapId = $insertAttrs['resultMapId'] ?? $resultMapId;
-            $writeMapId = $insertAttrs['writeMapId'];
-            $writeParam = $insertAttrs['writeParam'];
+            $resultMapId = $insertAttrs['resultMapId'];
             $assignToParam = $insertAttrs['assignToParam'];
-            $bulkParam = $insertAttrs['bulkParam'];
-            $bulkChunk = $insertAttrs['bulkChunk'];
-            $resultCacheEvict = $insertAttrs['resultCacheEvict'];
-            $rawResultCacheEvictRegions = $insertAttrs['rawResultCacheEvictRegions'];
             $upsertDialect = $insertAttrs['upsertDialect'];
             $upsertConflictColumns = $insertAttrs['upsertConflictColumns'];
             $upsertUpdateColumns = $insertAttrs['upsertUpdateColumns'];
             $insertKeyProperty = $insertAttrs['insertKeyProperty'];
             $insertKeyFromParam = $insertAttrs['insertKeyFromParam'];
             $insertReturning = $insertAttrs['insertReturning'];
-        } elseif ($tag === StatementIr::KIND_UPDATE || $tag === StatementIr::KIND_DELETE) {
-            $writeAttrs = $this->parseWriteAttributes($node, $tag);
-            $writeMapId = $writeAttrs['writeMapId'];
-            $writeParam = $writeAttrs['writeParam'];
-            $bulkParam = $writeAttrs['bulkParam'];
-            $bulkChunk = $writeAttrs['bulkChunk'];
-            $resultCacheEvict = $writeAttrs['resultCacheEvict'];
-            $rawResultCacheEvictRegions = $writeAttrs['rawResultCacheEvictRegions'];
-            $optimisticLock = $writeAttrs['optimisticLock'];
-            $versionProperty = $writeAttrs['versionProperty'];
         }
 
-        $hasDynamic = false;
-        $nodes = $this->getSqlNodeBuilder()->buildSqlNodes($node, [], $selectKeyNode ? ['selectKey'] : [], true, $hasDynamic);
-        $rawSql = $this->getSqlNodeBuilder()->concatSqlNodes($nodes);
+        $builder = $this->getSqlNodeBuilder();
+        $nodes = $builder->buildSqlNodes($node, ignoreTags: $selectKeyNode ? ['selectKey'] : []);
+        $staticSql = $builder->tryRenderStaticSql($nodes);
+        $rawSql = $staticSql ?? $builder->sqlForValidation($nodes);
 
         if ($tag === StatementIr::KIND_INSERT) {
             $resultCacheEvictRegions = $this->validateInsertSemantics(
@@ -846,40 +815,26 @@ final class MapperXmlParser
             $effectiveSoftDeleteColumn = $selectNormalized['effectiveSoftDeleteColumn'];
             $effectiveGlobalFilters = $selectNormalized['effectiveGlobalFilters'];
             $effectiveGlobalFilterParams = $selectNormalized['effectiveGlobalFilterParams'];
-        } elseif ($tag === StatementIr::KIND_INSERT || $tag === StatementIr::KIND_UPDATE) {
-            [$effectiveAuditInsertColumns, $effectiveAuditInsertValues, $effectiveAuditUpdateAssignments, $effectiveAuditBindParams] =
-                $this->resolveAuditColumns($mapper, $tag);
         }
 
         $selectKey = $this->buildSelectKey($selectKeyNode, $effectiveTextSubstitution, $insertKeyFromParam, $insertKeyProperty);
 
         $sqlResult = $this->finalizeSql(
-            $tag, $id, $nodes, $hasDynamic,
+            $tag, $id, $nodes, $staticSql,
             $insertReturning, $effectiveGlobalFilterParams,
             $bulkParam, $upsertDialect, $upsertConflictColumns, $upsertUpdateColumns,
             $projectionId, $effectiveTextSubstitution,
         );
-        $sql = $sqlResult['sql'];
-        $hasDynamic = $sqlResult['hasDynamic'];
-        $nodes = $sqlResult['nodes'];
-        $params = $sqlResult['params'];
-        $textParams = $sqlResult['textParams'];
-        $testParams = $sqlResult['testParams'];
-        $foreachCollections = $sqlResult['foreachCollections'];
-        $bindNames = $sqlResult['bindNames'];
-        $bindParams = $sqlResult['bindParams'];
-        $staticFromNodes = $sqlResult['staticFromNodes'];
-
-        $statement = new StatementIr($tag, $id, $sql, $client, $resultMapId);
+        $statement = new StatementIr($tag, $id, $sqlResult['sql'], $client, $resultMapId);
         $statement->setProfile($profile);
-        if ($hasDynamic) {
+        if ($staticSql === null) {
             $statement->setSqlNodes($nodes);
         }
-        $statement->setTestParams($testParams);
-        $statement->setForeachCollections($foreachCollections);
-        $statement->setBindNames($bindNames);
-        $statement->setBindParams($bindParams);
-        $statement->setTextParams($textParams);
+        $statement->setTestParams($sqlResult['testParams']);
+        $statement->setForeachCollections($sqlResult['foreachCollections']);
+        $statement->setBindNames($sqlResult['bindNames']);
+        $statement->setBindParams($sqlResult['bindParams']);
+        $statement->setTextParams($sqlResult['textParams']);
         $statement->setTextSubstitution($effectiveTextSubstitution === 'none' ? null : $effectiveTextSubstitution);
         if ($selectResultType !== null) {
             $statement->setSelectResultType($selectResultType);
@@ -892,7 +847,6 @@ final class MapperXmlParser
         $statement->setWriteParam($writeParam);
         $statement->setAssignToParam($assignToParam);
         $statement->setBulkParam($bulkParam);
-        $statement->setBulkChunk($bulkChunk);
         if ($tag !== StatementIr::KIND_SELECT) {
             $statement->setResultCacheEvict($resultCacheEvict);
             $statement->setResultCacheEvictRegions($resultCacheEvictRegions);
@@ -907,10 +861,7 @@ final class MapperXmlParser
             $statement->setVersionProperty($versionProperty);
         }
         if ($lockMode !== null) {
-            $statement->setLockMode($lockMode);
-        }
-        if ($lockWait !== null) {
-            $statement->setLockWait($lockWait);
+            $statement->setLock($lockMode, $lockWait);
         }
         if ($tag === StatementIr::KIND_SELECT) {
             $statement->setStream($stream);
@@ -930,14 +881,8 @@ final class MapperXmlParser
         if ($effectiveTenantColumn !== null && $effectiveTenantParam !== null) {
             $statement->setTenantScope($effectiveTenantColumn, $effectiveTenantParam);
         }
-        if ($effectiveAuditInsertColumns !== [] || $effectiveAuditInsertValues !== []) {
-            $statement->setAuditInsertPairs($effectiveAuditInsertColumns, $effectiveAuditInsertValues);
-        }
-        if ($effectiveAuditUpdateAssignments !== []) {
-            $statement->setAuditUpdateAssignments($effectiveAuditUpdateAssignments);
-        }
-        if ($effectiveAuditBindParams !== []) {
-            $statement->setAuditBindParams(array_values(array_unique($effectiveAuditBindParams)));
+        if ($tag === StatementIr::KIND_INSERT || $tag === StatementIr::KIND_UPDATE) {
+            $this->resolveWritePolicy($mapper, $statement);
         }
         if ($criteriaId !== null) {
             $statement->setCriteriaId($criteriaId);
@@ -951,11 +896,12 @@ final class MapperXmlParser
         if ($selectKey !== null) {
             $statement->setSelectKey($selectKey);
         }
-        foreach ($params as $index => $name) {
+        foreach ($sqlResult['params'] as $index => $name) {
             $statement->addParam(new ParamIr($name, $index + 1));
         }
 
         $mapper->addStatement($statement);
+        return $statement;
     }
 
     private function normalizeUpsertDialect(string $value, string $statementId): string
@@ -1094,7 +1040,7 @@ final class MapperXmlParser
         // SQL fragments in these "safe overlays" must be identifiers (or safe identifier expressions),
         // not arbitrary SQL. Validate with the same allowlist as textSubstitution=identifier.
         try {
-            \Archetype\Codegen\Runtime\SqlHelper::identifier($trimmed);
+            SqlHelper::identifier($trimmed);
         } catch (\RuntimeException $e) {
             throw new MapperParseException("Invalid {$name} '{$value}' in {$context}");
         }
@@ -1142,42 +1088,30 @@ final class MapperXmlParser
         }
     }
 
-    private function assertSqlIdentifierOrStar(string $value, string $context, string $name = 'column'): void
+    private function parseGlobalFilterClause(string $clause, string $context): string
     {
-        if (trim($value) === '*') {
-            return;
-        }
-        $this->assertSqlIdentifier($value, $context, $name);
-    }
-    private function assertGlobalFilterClause(string $clause, string $context): void
-    {
-        $trimmed = trim($clause);
+        $trimmed = trim(SqlHelper::stripLineComments($clause));
         if ($trimmed === '') {
             throw new MapperParseException("globalFilter must not be empty in {$context}");
         }
-        if (str_contains($trimmed, ';')) {
-            throw new MapperParseException("globalFilter must not contain ';' in {$context}");
+        SqlHelper::mapSqlCode($trimmed, static function (string $part) use ($context): string {
+            if (str_contains($part, ';')) {
+                throw new MapperParseException("globalFilter must not contain ';' in {$context}");
+            }
+            if (str_contains($part, '${')) {
+                throw new MapperParseException('globalFilter does not support text substitution ${...} in ' . $context);
+            }
+            if (preg_match('/(?<!:):([a-zA-Z_][a-zA-Z0-9_]*)\\b/', $part) === 1) {
+                throw new MapperParseException(
+                    "globalFilter uses ':param' placeholder in {$context}; use '#{param}' so bindings are generated"
+                );
+            }
+            return $part;
+        });
+        if (SqlHelper::hasTopLevelRowLock($trimmed)) {
+            throw new MapperParseException("globalFilter must not contain a row lock in {$context}");
         }
-        if (str_contains($trimmed, '${')) {
-            throw new MapperParseException('globalFilter does not support text substitution ${...} in ' . $context);
-        }
-        if (preg_match('/(?<!:):([a-zA-Z_][a-zA-Z0-9_]*)\\b/', $trimmed) === 1) {
-            throw new MapperParseException(
-                "globalFilter uses ':param' placeholder in {$context}; use '#{param}' so bindings are generated"
-            );
-        }
-    }
-
-    /**
-     * @return array{0:string,1:string[]}
-     */
-    private function normalizeGlobalFilterClause(string $clause, string $context): array
-    {
-        $this->assertGlobalFilterClause($clause, $context);
-        $params = SqlTextProcessor::extractParams($clause);
-        $sql = SqlTextProcessor::convertPlaceholders($clause);
-        $sql = SqlTextProcessor::normalizeWhitespace($sql);
-        return [$sql, array_values(array_unique($params))];
+        return $trimmed;
     }
 
     private function assertNoTopLevelSetOperatorWithAppendedWherePolicies(
@@ -1191,7 +1125,7 @@ final class MapperXmlParser
         if (!$hasTenantScope && !$hasSoftDelete && !$hasPolicyScope && !$hasGlobalFilter) {
             return;
         }
-        if (!\Archetype\Codegen\Runtime\SqlHelper::hasTopLevelSetOperator($sql)) {
+        if (!SqlHelper::hasTopLevelSetOperator($sql)) {
             return;
         }
 
@@ -1216,13 +1150,6 @@ final class MapperXmlParser
         );
     }
 
-    private function assertSelectResultType(string $type): void
-    {
-        if (!in_array($type, ['int', 'float', 'string', 'bool', 'array'], true)) {
-            throw new MapperParseException("Unsupported select resultType: {$type}");
-        }
-    }
-
     private function assertReturningValue(string $value): void
     {
         if ($value === '*') {
@@ -1235,14 +1162,7 @@ final class MapperXmlParser
             }
         }
     }
-    private function rootParamName(string $name): string
-    {
-        $pos = strpos($name, '.');
-        if ($pos === false) {
-            return $name;
-        }
-        return substr($name, 0, $pos);
-    }
+
     /**
      * @param string[] $conflictColumns
      * @param string[] $updateColumns
@@ -1307,69 +1227,25 @@ final class MapperXmlParser
     }
 
     /**
-     * @return array{0: ?string, 1: ?string} [$tenantColumn, $tenantParam]
-     */
-    /**
-     * @return array{
-     *   resultMapId: ?string,
-     *   writeMapId: ?string,
-     *   writeParam: ?string,
-     *   assignToParam: ?string,
-     *   bulkParam: ?string,
-     *   bulkChunk: ?int,
-     *   resultCacheEvict: bool,
-     *   rawResultCacheEvictRegions: ?string,
-     *   upsertDialect: ?string,
-     *   upsertConflictColumns: string[],
-     *   upsertUpdateColumns: string[],
-     *   insertKeyProperty: ?string,
-     *   insertKeyFromParam: ?string,
-     *   insertReturning: ?string,
-     * }
-     */
-    /**
-     * @return array{
-     *   writeMapId: ?string,
-     *   writeParam: ?string,
-     *   bulkParam: ?string,
-     *   bulkChunk: ?int,
-     *   resultCacheEvict: bool,
-     *   rawResultCacheEvictRegions: ?string,
-     *   optimisticLock: ?bool,
-     *   versionProperty: ?string,
-     * }
-     */
-    /**
-     * @return array{
-     *   resultCacheRegion: ?string,
-     *   effectiveSoftDeleteColumn: ?string,
-     *   effectiveGlobalFilters: string[],
-     *   effectiveGlobalFilterParams: string[],
-     * }
-     */
-    /**
-     * @param SqlNodeInterface[] $nodes
+     * @param SqlNode[] $nodes
      * @param string[] $effectiveGlobalFilterParams
      * @param string[] $upsertConflictColumns
      * @param string[] $upsertUpdateColumns
      * @return array{
      *   sql: string,
-     *   hasDynamic: bool,
-     *   nodes: SqlNodeInterface[],
      *   params: string[],
      *   textParams: string[],
      *   testParams: string[],
-     *   foreachCollections: string[],
-     *   bindNames: array<string, string>,
-     *   bindParams: array<string, string>,
-     *   staticFromNodes: bool,
+     *   foreachCollections: array<string, array<string, ?string>>,
+     *   bindNames: string[],
+     *   bindParams: string[],
      * }
      */
     private function finalizeSql(
         string $tag,
         string $id,
         array $nodes,
-        bool $hasDynamic,
+        ?string $staticSql,
         ?string $insertReturning,
         array $effectiveGlobalFilterParams,
         ?string $bulkParam,
@@ -1379,87 +1255,62 @@ final class MapperXmlParser
         ?string $projectionId,
         ?string $effectiveTextSubstitution,
     ): array {
-        // Early empty check (before any mutation)
-        if ($nodes === []) {
+        if ($staticSql === '') {
             throw new MapperParseException("Empty SQL in <{$tag} id=\"{$id}\">");
         }
+        $hasDynamic = $staticSql === null;
+        $sql = $staticSql ?? '';
 
-        // Dynamic path: RETURNING appended as node before param collection
-        if ($insertReturning !== null && $hasDynamic) {
-            $nodes[] = new SqlTextNode(' RETURNING ' . $insertReturning, [], []);
-        }
-
-        [$params, $textParams, $testParams, $foreachCollections, $bindNames, $bindParams] = $this->getSqlNodeBuilder()->collectSqlNodeParams($nodes);
-        if ($effectiveGlobalFilterParams !== []) {
-            $params = array_values(array_unique(array_merge($params, $effectiveGlobalFilterParams)));
-        }
-
-        $sql = '';
-        $staticFromNodes = false;
-        if ($hasDynamic) {
-            $staticSql = $this->getSqlNodeBuilder()->tryRenderStaticSql($nodes);
-            if ($staticSql !== null) {
-                $hasDynamic = false;
-                $sql = $staticSql;
-                $staticFromNodes = true;
-            }
-        }
-
-        // Late empty check (after static normalization)
-        if (!$hasDynamic && $sql === '') {
-            $sql = SqlTextProcessor::normalizeWhitespace($this->getSqlNodeBuilder()->concatSqlNodes($nodes));
-            if ($sql === '') {
-                throw new MapperParseException("Empty SQL in <{$tag} id=\"{$id}\">");
-            }
-        }
-
+        $inputs = $this->getSqlNodeBuilder()->collectSqlNodeParams($nodes);
         if ($bulkParam !== null) {
             if ($hasDynamic) {
                 throw new MapperParseException("bulkParam is not supported with dynamic SQL in <{$tag} id=\"{$id}\">");
             }
-            if ($textParams !== []) {
+            if ($inputs['hasText']) {
                 throw new MapperParseException("bulkParam is not supported with text substitution in <{$tag} id=\"{$id}\">");
             }
+            if (in_array($bulkParam, $inputs['params'], true)
+                || !array_any($inputs['params'], static fn(string $name): bool => str_starts_with($name, $bulkParam . '.'))) {
+                throw new MapperParseException("Bulk statement '{$id}' must reference item fields as #{{$bulkParam}.field}");
+            }
+        }
+        if ($effectiveGlobalFilterParams !== []) {
+            $inputs['params'] = array_values(array_unique([...$inputs['params'], ...$effectiveGlobalFilterParams]));
         }
 
         if ($upsertDialect !== null) {
             if ($hasDynamic) {
                 throw new MapperParseException("upsert is not supported with dynamic SQL in <insert id=\"{$id}\">");
             }
-            if (preg_match('/\\bon\\s+conflict\\b/i', $sql) === 1 || preg_match('/\\bon\\s+duplicate\\s+key\\b/i', $sql) === 1) {
+            if (SqlHelper::hasTopLevelConflict($sql)) {
                 throw new MapperParseException("upsert is not allowed when SQL already contains conflict clause in <insert id=\"{$id}\">");
             }
             $sql = $this->appendUpsertClause($sql, $upsertDialect, $upsertConflictColumns, $upsertUpdateColumns);
         }
 
-        if (!$hasDynamic && $projectionId !== null && strpos($sql, '/*projection*/') === false) {
+        if (!$hasDynamic && $projectionId !== null && !SqlHelper::hasProjection($sql)) {
             throw new MapperParseException("projection '{$projectionId}' requires /*projection*/ placeholder in SQL for '{$id}'");
         }
 
-        // Static path: RETURNING appended as string after projection check
-        if ($insertReturning !== null && !$staticFromNodes) {
-            $sql = $sql !== '' ? $sql . ' RETURNING ' . $insertReturning : '';
+        if ($insertReturning !== null && !$hasDynamic) {
+            $sql = SqlHelper::appendReturningClause($sql, $insertReturning);
         }
 
         // Text substitution guard
-        if ($textParams !== [] && ($effectiveTextSubstitution === null || $effectiveTextSubstitution === 'none')) {
+        if ($inputs['hasText'] && ($effectiveTextSubstitution === null || $effectiveTextSubstitution === 'none')) {
             throw new MapperParseException("Text substitution requires textSubstitution for <{$tag} id=\"{$id}\">");
         }
 
-        return [
-            'sql' => $sql,
-            'hasDynamic' => $hasDynamic,
-            'nodes' => $nodes,
-            'params' => $params,
-            'textParams' => $textParams,
-            'testParams' => $testParams,
-            'foreachCollections' => $foreachCollections,
-            'bindNames' => $bindNames,
-            'bindParams' => $bindParams,
-            'staticFromNodes' => $staticFromNodes,
-        ];
+        unset($inputs['hasText']);
+        return ['sql' => $sql, ...$inputs];
     }
 
+    /**
+     * @return array{
+     *     resultCacheRegion: ?string, effectiveSoftDeleteColumn: ?string,
+     *     effectiveGlobalFilters: list<string>, effectiveGlobalFilterParams: list<string>
+     * }
+     */
     private function validateSelectSemantics(
         string $id,
         MapperIr $mapper,
@@ -1492,6 +1343,9 @@ final class MapperXmlParser
         if ($resultCacheTtl !== null && $lockMode !== null) {
             throw new MapperParseException("cacheTtl is not allowed with lock select in <select id=\"{$id}\">");
         }
+        if ($lockMode !== null && SqlHelper::hasTopLevelRowLock($rawSql)) {
+            throw new MapperParseException("SQL already contains a row lock in <select id=\"{$id}\">. Specify the lock only once.");
+        }
         if ($resultCacheRegion !== null && $resultCacheTtl === null) {
             throw new MapperParseException("cacheRegion requires cacheTtl in <select id=\"{$id}\">");
         }
@@ -1508,9 +1362,6 @@ final class MapperXmlParser
             if ($resultMapId === null) {
                 throw new MapperParseException('criteria requires resultMap for select');
             }
-        }
-        if ($selectResultType !== null) {
-            $this->assertSelectResultType($selectResultType);
         }
 
         $effectiveSoftDeleteColumn = null;
@@ -1542,14 +1393,9 @@ final class MapperXmlParser
             $globalFilterClauses[] = $statementGlobalFilter;
         }
         foreach ($globalFilterClauses as $rawGlobalFilter) {
-            [$normalizedFilter, $filterParams] = $this->normalizeGlobalFilterClause(
-                $rawGlobalFilter,
-                "<select id=\"{$id}\">"
-            );
-            $effectiveGlobalFilters[] = $normalizedFilter;
-            foreach ($filterParams as $filterParam) {
-                $effectiveGlobalFilterParams[] = $filterParam;
-            }
+            $filter = SqlTextProcessor::parse($rawGlobalFilter);
+            $effectiveGlobalFilters[] = SqlHelper::normalizeSql($filter->getSql());
+            array_push($effectiveGlobalFilterParams, ...$filter->getParams());
         }
 
         $this->assertNoTopLevelSetOperatorWithAppendedWherePolicies(
@@ -1569,6 +1415,13 @@ final class MapperXmlParser
         ];
     }
 
+    /**
+     * @return array{
+     *     writeMapId: ?string, writeParam: ?string, bulkParam: ?string,
+     *     resultCacheEvict: bool, rawResultCacheEvictRegions: ?string,
+     *     optimisticLock: ?bool, versionProperty: ?string
+     * }
+     */
     private function parseWriteAttributes(\DOMElement $node, string $tag): array
     {
         $writeMapId = $this->readOptionalNonEmptyAttribute($node, 'writeMap');
@@ -1576,10 +1429,6 @@ final class MapperXmlParser
         $bulkParam = $this->readOptionalNonEmptyAttribute($node, 'bulkParam');
         if ($bulkParam !== null && !$this->isValidIdentifier($bulkParam)) {
             throw new MapperParseException("Invalid bulkParam name: {$bulkParam}");
-        }
-        $bulkChunk = $this->parsePositiveIntAttribute($node, 'bulkChunk');
-        if ($bulkChunk !== null && $bulkParam === null) {
-            throw new MapperParseException('bulkChunk requires bulkParam');
         }
         $resultCacheEvict = $this->readOptionalBoolAttribute($node, 'cacheEvict') ?? true;
         $rawResultCacheEvictRegions = $this->readOptionalNonEmptyAttribute($node, 'cacheEvictRegions');
@@ -1598,7 +1447,6 @@ final class MapperXmlParser
             'writeMapId' => $writeMapId,
             'writeParam' => $writeParam,
             'bulkParam' => $bulkParam,
-            'bulkChunk' => $bulkChunk,
             'resultCacheEvict' => $resultCacheEvict,
             'rawResultCacheEvictRegions' => $rawResultCacheEvictRegions,
             'optimisticLock' => $optimisticLock,
@@ -1648,24 +1496,19 @@ final class MapperXmlParser
         );
     }
 
+    /**
+     * @return array{
+     *     resultMapId: ?string, assignToParam: ?string,
+     *     upsertDialect: ?string, upsertConflictColumns: string[], upsertUpdateColumns: string[],
+     *     insertKeyProperty: ?string, insertKeyFromParam: ?string, insertReturning: ?string
+     * }
+     */
     private function parseInsertAttributes(\DOMElement $node, string $id): array
     {
         $resultMapId = $node->hasAttribute('resultMap')
             ? $this->requireAttribute($node, 'resultMap')
             : null;
-        $writeMapId = $this->readOptionalNonEmptyAttribute($node, 'writeMap');
-        $writeParam = $this->readOptionalNonEmptyAttribute($node, 'writeParam');
         $assignToParam = $this->readOptionalNonEmptyAttribute($node, 'assignToParam');
-        $bulkParam = $this->readOptionalNonEmptyAttribute($node, 'bulkParam');
-        if ($bulkParam !== null && !$this->isValidIdentifier($bulkParam)) {
-            throw new MapperParseException("Invalid bulkParam name: {$bulkParam}");
-        }
-        $bulkChunk = $this->parsePositiveIntAttribute($node, 'bulkChunk');
-        if ($bulkChunk !== null && $bulkParam === null) {
-            throw new MapperParseException('bulkChunk requires bulkParam');
-        }
-        $resultCacheEvict = $this->readOptionalBoolAttribute($node, 'cacheEvict') ?? true;
-        $rawResultCacheEvictRegions = $this->readOptionalNonEmptyAttribute($node, 'cacheEvictRegions');
 
         $upsertDialect = null;
         $upsertConflictColumns = [];
@@ -1712,13 +1555,7 @@ final class MapperXmlParser
 
         return [
             'resultMapId' => $resultMapId,
-            'writeMapId' => $writeMapId,
-            'writeParam' => $writeParam,
             'assignToParam' => $assignToParam,
-            'bulkParam' => $bulkParam,
-            'bulkChunk' => $bulkChunk,
-            'resultCacheEvict' => $resultCacheEvict,
-            'rawResultCacheEvictRegions' => $rawResultCacheEvictRegions,
             'upsertDialect' => $upsertDialect,
             'upsertConflictColumns' => $upsertConflictColumns,
             'upsertUpdateColumns' => $upsertUpdateColumns,
@@ -1755,7 +1592,7 @@ final class MapperXmlParser
         }
         if ($insertReturning !== null) {
             $this->assertReturningValue($insertReturning);
-            if (preg_match('/\\breturning\\b/i', $rawSql) === 1) {
+            if (SqlHelper::hasTopLevelReturning($rawSql)) {
                 throw new MapperParseException('returning attribute is not allowed when SQL already contains RETURNING');
             }
             if ($insertReturning === '*' && $insertKeyProperty !== null) {
@@ -1781,9 +1618,6 @@ final class MapperXmlParser
             if ($selectKeyNode !== null || $insertKeyProperty !== null || $insertKeyFromParam !== null) {
                 throw new MapperParseException('bulk insert is not compatible with selectKey/keyProperty/keyFromParam');
             }
-            if ($assignToParam !== null) {
-                throw new MapperParseException('bulk insert is not compatible with assignToParam');
-            }
         }
         if ($upsertDialect !== null) {
             if ($selectKeyNode !== null || $insertKeyProperty !== null || $insertKeyFromParam !== null) {
@@ -1796,6 +1630,7 @@ final class MapperXmlParser
         return $this->validateCacheEvictRegions('insert', $id, $resultCacheEvict, $rawResultCacheEvictRegions);
     }
 
+    /** @return array{?string, ?string} */
     private function resolveTenantScope(MapperIr $mapper, bool $applyTenantScope): array
     {
         $column = $mapper->getTenantColumn();
@@ -1806,55 +1641,45 @@ final class MapperXmlParser
         return [null, null];
     }
 
-    /**
-     * @return array{0: string[], 1: string[], 2: string[], 3: string[]}
-     *   [$insertColumns, $insertValues, $updateAssignments, $bindParams]
-     */
-    private function resolveAuditColumns(MapperIr $mapper, string $tag): array
+    private function resolveWritePolicy(MapperIr $mapper, StatementIr $statement): void
     {
-        $auditActorParam = $mapper->getAuditActorParam();
-        $auditCreatedAtColumn = $mapper->getAuditCreatedAtColumn();
-        $auditUpdatedAtColumn = $mapper->getAuditUpdatedAtColumn();
-        $auditCreatedByColumn = $mapper->getAuditCreatedByColumn();
-        $auditUpdatedByColumn = $mapper->getAuditUpdatedByColumn();
-
-        $insertColumns = [];
-        $insertValues = [];
-        $updateAssignments = [];
-        $bindParams = [];
-
-        if ($tag === StatementIr::KIND_INSERT) {
-            if ($auditCreatedAtColumn !== null) {
-                $insertColumns[] = $auditCreatedAtColumn;
-                $insertValues[] = 'CURRENT_TIMESTAMP';
+        $insert = $statement->getKind() === StatementIr::KIND_INSERT;
+        $actor = $mapper->getAuditActorParam();
+        $tenant = $statement->getTenantParam();
+        $values = [];
+        $seen = [];
+        foreach ([
+            [$insert ? $mapper->getAuditCreatedAtColumn() : null, 'CURRENT_TIMESTAMP'],
+            [$mapper->getAuditUpdatedAtColumn(), 'CURRENT_TIMESTAMP'],
+            [$insert ? $mapper->getAuditCreatedByColumn() : null, ':' . $actor],
+            [$mapper->getAuditUpdatedByColumn(), ':' . $actor],
+            [$insert ? $statement->getTenantColumn() : null, ':' . $tenant],
+        ] as [$column, $expression]) {
+            if ($column === null) {
+                continue;
             }
-            if ($auditUpdatedAtColumn !== null) {
-                $insertColumns[] = $auditUpdatedAtColumn;
-                $insertValues[] = 'CURRENT_TIMESTAMP';
+            // Target columns are unqualified in INSERT lists and SET assignments.
+            $column = str_contains($column, '.') ? explode('.', $column, 2)[1] : $column;
+            $key = strtolower($column);
+            if (isset($seen[$key])) {
+                throw new MapperParseException("Duplicate policy column '{$column}' in '{$statement->getId()}'");
             }
-            if ($auditCreatedByColumn !== null && $auditActorParam !== null) {
-                $insertColumns[] = $auditCreatedByColumn;
-                $insertValues[] = ':' . $auditActorParam;
-                $bindParams[] = $auditActorParam;
-            }
-            if ($auditUpdatedByColumn !== null && $auditActorParam !== null) {
-                $insertColumns[] = $auditUpdatedByColumn;
-                $insertValues[] = ':' . $auditActorParam;
-                $bindParams[] = $auditActorParam;
-            }
+            $seen[$key] = true;
+            $values[$column] = $expression;
         }
-
-        if ($tag === StatementIr::KIND_UPDATE) {
-            if ($auditUpdatedAtColumn !== null) {
-                $updateAssignments[] = $auditUpdatedAtColumn . ' = CURRENT_TIMESTAMP';
-            }
-            if ($auditUpdatedByColumn !== null && $auditActorParam !== null) {
-                $updateAssignments[] = $auditUpdatedByColumn . ' = :' . $auditActorParam;
-                $bindParams[] = $auditActorParam;
-            }
+        if ($actor !== null && ($mapper->getAuditUpdatedByColumn() !== null
+            || ($insert && $mapper->getAuditCreatedByColumn() !== null))) {
+            $statement->setAuditBindParams([$actor]);
         }
-
-        return [$insertColumns, $insertValues, $updateAssignments, $bindParams];
+        if ($insert) {
+            $statement->setInsertPolicyValues($values);
+        } else {
+            $assignments = [];
+            foreach ($values as $column => $expression) {
+                $assignments[] = $column . ' = ' . $expression;
+            }
+            $statement->setAuditUpdateAssignments($assignments);
+        }
     }
 
     private function buildSelectKey(
@@ -1910,9 +1735,10 @@ final class MapperXmlParser
             }
         }
 
-        $skHasDynamic = false;
-        $skNodes = $this->getSqlNodeBuilder()->buildSqlNodes($node, [], [], false, $skHasDynamic);
-        $sql = SqlTextProcessor::normalizeWhitespace($this->getSqlNodeBuilder()->concatSqlNodes($skNodes));
+        $builder = $this->getSqlNodeBuilder();
+        $skNodes = $builder->buildSqlNodes($node, allowDynamic: false);
+        $sql = $builder->tryRenderStaticSql($skNodes)
+            ?? throw new MapperParseException('selectKey requires static SQL');
 
         if ($keyFromParam !== null) {
             if ($sql !== '') {
@@ -1925,11 +1751,11 @@ final class MapperXmlParser
             throw new MapperParseException('Empty SQL in <selectKey>');
         }
 
-        [$params, $textParams] = $this->getSqlNodeBuilder()->collectSqlNodeParams($skNodes);
-        if ($textParams !== [] && ($textSubstitution === null || $textSubstitution === 'none')) {
+        $inputs = $builder->collectSqlNodeParams($skNodes);
+        if ($inputs['hasText'] && ($textSubstitution === null || $textSubstitution === 'none')) {
             throw new MapperParseException('Text substitution ${...} is not allowed');
         }
 
-        return new SelectKeyIr($sql, $order, $resultType, $params, $textParams, $keyProperty);
+        return new SelectKeyIr($sql, $order, $resultType, $inputs['params'], $inputs['textParams'], $keyProperty);
     }
 }

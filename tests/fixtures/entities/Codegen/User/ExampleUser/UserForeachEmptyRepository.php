@@ -7,4 +7,7 @@ interface UserForeachEmptyRepository
 {
     /** @return array<int,User> */
     public function findByIdsOrFallback(array $ids, int $fallbackId): array;
+
+    /** @return array<int,User> */
+    public function findByIdsOrUser(array $ids, User $user): array;
 }

@@ -91,6 +91,9 @@ final class RetryPolicy
     {
         $codes = [];
         for ($current = $e; $current !== null; $current = $current->getPrevious()) {
+            if ($current instanceof AfterCommitException || $current instanceof AfterRollbackException) {
+                return [];
+            }
             $code = (string)$current->getCode();
             if ($code !== '' && $code !== '0') {
                 $codes[] = $code;

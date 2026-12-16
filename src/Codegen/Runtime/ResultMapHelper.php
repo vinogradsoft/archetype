@@ -5,6 +5,7 @@ namespace Archetype\Codegen\Runtime;
 
 final class ResultMapHelper
 {
+    /** @var array<string, object> */
     private static array $converterCache = [];
 
     private static function describeValueForException(mixed $value): string
@@ -133,10 +134,15 @@ final class ResultMapHelper
         if (is_int($value)) {
             return $value;
         }
-        if (is_string($value) && preg_match('/^-?\\d+$/', $value) === 1) {
-            return (int)$value;
+        if (is_string($value) && preg_match('/\A-?[0-9]+\z/', $value) === 1) {
+            $number = (int)$value;
+            // PHP clamps out-of-range decimal strings to the closest integer limit.
+            if (ltrim((string)$number, '-0') === ltrim($value, '-0')) {
+                return $number;
+            }
         }
-        if (is_float($value) && floor($value) === $value) {
+        // The upper bound is exclusive. PHP_INT_MAX itself can round up to 2^63 as a double.
+        if (is_float($value) && $value >= PHP_INT_MIN && $value < -(float)PHP_INT_MIN && floor($value) === $value) {
             return (int)$value;
         }
         throw new \RuntimeException('Strict int cast failed for value: ' . self::describeValueForException($value));
@@ -144,16 +150,32 @@ final class ResultMapHelper
 
     private static function castStrictFloat(mixed $value): float
     {
-        if (is_float($value)) {
+        if (is_float($value) && is_finite($value)) {
             return $value;
         }
-        if (is_int($value)) {
+        if (is_int($value) && abs($value) <= 9007199254740992.0) {
             return (float)$value;
         }
-        if (is_string($value) && is_numeric($value)) {
-            return (float)$value;
+        if (is_int($value) || (is_string($value) && is_numeric($value))) {
+            $number = (float)$value;
+            if (is_finite($number) && self::preservesFloatMagnitude((string)$value, $number)) {
+                return $number;
+            }
         }
         throw new \RuntimeException('Strict float cast failed for value: ' . self::describeValueForException($value));
+    }
+
+    private static function preservesFloatMagnitude(string $value, float $number): bool
+    {
+        if ($number === 0.0) {
+            // An exponent can be non-zero even when the significand is zero.
+            return strpbrk(substr($value, 0, strcspn($value, 'eE')), '123456789') === false;
+        }
+        // Beyond 2^53 adjacent integers can round to the same double.
+        if (abs($number) >= 9007199254740992.0 && strpbrk($value, '.Ee') === false) {
+            return sprintf('%.0F', abs($number)) === ltrim(trim($value), '+-0');
+        }
+        return true;
     }
 
     private static function castStrictString(mixed $value): string

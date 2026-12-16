@@ -3,6 +3,10 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Ir;
 
+/**
+ * @phpstan-type LockMode self::LOCK_UPDATE|self::LOCK_SHARE
+ * @phpstan-type LockWait self::LOCK_WAIT_NOWAIT|self::LOCK_WAIT_SKIP_LOCKED
+ */
 final class StatementIr
 {
     public const string KIND_SELECT = 'select';
@@ -31,13 +35,18 @@ final class StatementIr
     private ?string $assignToParam = null;
     private bool $optimisticLock = false;
     private ?string $versionProperty = null;
+    /** @var LockMode|null */
     private ?string $lockMode = null;
+    /** @var LockWait|null */
     private ?string $lockWait = null;
     private bool $stream = false;
     private bool $readOnly = false;
     private bool $noIdentity = false;
+    /** @var array<string,string> Parameter => property in resultMap ID order. */
+    private array $primaryKeyBindings = [];
     private ?int $resultCacheTtl = null;
     private ?string $resultCacheRegion = null;
+    /** @var self::RESULT_CACHE_MODE_* */
     private string $resultCacheMode = self::RESULT_CACHE_MODE_NORMAL;
     private bool $resultCacheEvict = true;
     /** @var string[] */
@@ -51,16 +60,13 @@ final class StatementIr
     private array $globalFilters = [];
     /** @var string[] */
     private array $globalFilterParams = [];
-    /** @var string[] */
-    private array $auditInsertColumns = [];
-    /** @var string[] */
-    private array $auditInsertValues = [];
+    /** @var array<string, string> Column => SQL expression, in insertion order. */
+    private array $insertPolicyValues = [];
     /** @var string[] */
     private array $auditUpdateAssignments = [];
     /** @var string[] */
     private array $auditBindParams = [];
     private ?string $bulkParam = null;
-    private ?int $bulkChunk = null;
     private ?string $upsertDialect = null;
     /** @var string[] */
     private array $upsertConflictColumns = [];
@@ -73,7 +79,7 @@ final class StatementIr
     private ?array $sqlNodes = null;
     /** @var string[] */
     private array $testParams = [];
-    /** @var string[] */
+    /** @var array<string, array<string, ?string>> */
     private array $foreachCollections = [];
     /** @var string[] */
     private array $bindNames = [];
@@ -164,6 +170,17 @@ final class StatementIr
         return $this->selectKey;
     }
 
+    public function requiresLastInsertId(): bool
+    {
+        if ($this->kind !== self::KIND_INSERT || $this->returning !== null) {
+            return false;
+        }
+        if ($this->selectKey !== null) {
+            return $this->selectKey->getKeyFromParam() === null && $this->selectKey->getSql() === '';
+        }
+        return $this->returnType === 'int' || $this->returnType === 'string';
+    }
+
     /**
      * @param array<\Archetype\Codegen\Ir\Sql\SqlNode> $nodes
      */
@@ -245,21 +262,23 @@ final class StatementIr
         return $this->versionProperty;
     }
 
-    public function setLockMode(?string $mode): void
+    /**
+     * @param LockMode $mode
+     * @param LockWait|null $wait
+     */
+    public function setLock(string $mode, ?string $wait): void
     {
         $this->lockMode = $mode;
+        $this->lockWait = $wait;
     }
 
+    /** @return LockMode|null */
     public function getLockMode(): ?string
     {
         return $this->lockMode;
     }
 
-    public function setLockWait(?string $wait): void
-    {
-        $this->lockWait = $wait;
-    }
-
+    /** @return LockWait|null */
     public function getLockWait(): ?string
     {
         return $this->lockWait;
@@ -283,6 +302,18 @@ final class StatementIr
     public function isReadOnly(): bool
     {
         return $this->readOnly;
+    }
+
+    /** @param array<string,string> $bindings */
+    public function setPrimaryKeyBindings(array $bindings): void
+    {
+        $this->primaryKeyBindings = $bindings;
+    }
+
+    /** @return array<string,string> */
+    public function getPrimaryKeyBindings(): array
+    {
+        return $this->primaryKeyBindings;
     }
 
     public function setNoIdentity(bool $noIdentity): void
@@ -326,6 +357,7 @@ final class StatementIr
         };
     }
 
+    /** @return self::RESULT_CACHE_MODE_* */
     public function getResultCacheMode(): string
     {
         return $this->resultCacheMode;
@@ -443,30 +475,16 @@ final class StatementIr
         return $this->globalFilterParams;
     }
 
-    /**
-     * @param string[] $columns
-     * @param string[] $values
-     */
-    public function setAuditInsertPairs(array $columns, array $values): void
+    /** @param array<string, string> $values */
+    public function setInsertPolicyValues(array $values): void
     {
-        $this->auditInsertColumns = $columns;
-        $this->auditInsertValues = $values;
+        $this->insertPolicyValues = $values;
     }
 
-    /**
-     * @return string[]
-     */
-    public function getAuditInsertColumns(): array
+    /** @return array<string, string> */
+    public function getInsertPolicyValues(): array
     {
-        return $this->auditInsertColumns;
-    }
-
-    /**
-     * @return string[]
-     */
-    public function getAuditInsertValues(): array
-    {
-        return $this->auditInsertValues;
+        return $this->insertPolicyValues;
     }
 
     /**
@@ -516,16 +534,6 @@ final class StatementIr
         return $this->bulkParam !== null;
     }
 
-    public function setBulkChunk(?int $bulkChunk): void
-    {
-        $this->bulkChunk = $bulkChunk;
-    }
-
-    public function getBulkChunk(): ?int
-    {
-        return $this->bulkChunk;
-    }
-
     /**
      * @param string[] $conflictColumns
      * @param string[] $updateColumns
@@ -558,27 +566,6 @@ final class StatementIr
         return $this->upsertUpdateColumns;
     }
 
-    public function getLockClause(): ?string
-    {
-        $mode = $this->lockMode;
-        if ($mode === null) {
-            return null;
-        }
-        $clause = match ($mode) {
-            self::LOCK_UPDATE => 'FOR UPDATE',
-            self::LOCK_SHARE => 'FOR SHARE',
-            default => throw new \RuntimeException("Unsupported lock mode: {$mode}"),
-        };
-        if ($this->lockWait === null) {
-            return $clause;
-        }
-        return $clause . match ($this->lockWait) {
-            self::LOCK_WAIT_NOWAIT => ' NOWAIT',
-            self::LOCK_WAIT_SKIP_LOCKED => ' SKIP LOCKED',
-            default => throw new \RuntimeException("Unsupported lock wait: {$this->lockWait}"),
-        };
-    }
-
     /**
      * @param string[] $params
      */
@@ -595,20 +582,22 @@ final class StatementIr
         return $this->testParams;
     }
 
-    /**
-     * @param string[] $names
-     */
-    public function setForeachCollections(array $names): void
+    /** @param array<string, array<string, ?string>> $collections */
+    public function setForeachCollections(array $collections): void
     {
-        $this->foreachCollections = $names;
+        $this->foreachCollections = $collections;
     }
 
-    /**
-     * @return string[]
-     */
+    /** @return list<string> */
     public function getForeachCollections(): array
     {
-        return $this->foreachCollections;
+        return array_keys($this->foreachCollections);
+    }
+
+    /** @return array<string, ?string> Bound item path => member name, or null for a whole item. */
+    public function getForeachItemBindings(string $collection): array
+    {
+        return $this->foreachCollections[$collection] ?? [];
     }
 
     /**
@@ -651,12 +640,37 @@ final class StatementIr
         $this->paramOrder = $names;
     }
 
-    /**
-     * @return string[]|null
-     */
-    public function getParamOrder(): ?array
+    /** @return string[] */
+    public function getParamOrder(): array
     {
-        return $this->paramOrder;
+        $order = $this->paramOrder;
+        if ($order !== null) {
+            return $order;
+        }
+        $ordered = [];
+        $selectKey = $this->getSelectKey();
+        $names = [
+            ...$this->getParamNames(),
+            ...$this->getTextParams(),
+            ...$this->getTestParams(),
+            ...$this->getForeachCollections(),
+            ...$this->getBindParams(),
+            $this->getBulkParam(),
+            $this->getTenantParam(),
+            ...$this->getAuditBindParams(),
+            $this->getWithDeletedParam(),
+            $this->getPolicyScopeParam(),
+            ...($selectKey?->getParams() ?? []),
+            ...($selectKey?->getTextParams() ?? []),
+            $selectKey?->getKeyFromParam(),
+        ];
+        foreach ($names as $name) {
+            if ($name === null) {
+                continue;
+            }
+            $ordered[explode('.', $name, 2)[0]] = true;
+        }
+        return array_keys($ordered);
     }
 
     /**

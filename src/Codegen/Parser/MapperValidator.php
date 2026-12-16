@@ -3,30 +3,29 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Parser;
 
-use Archetype\Codegen\Ir\EmbeddableMapIr;
-use Archetype\Codegen\Ir\FieldMapIr;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\PaginationIr;
 use Archetype\Codegen\Ir\RelationMapIr;
 use Archetype\Codegen\Ir\ResultMapIr;
-use Archetype\Codegen\Ir\SelectKeyIr;
 use Archetype\Codegen\Ir\StatementIr;
 use Archetype\Codegen\Ir\WriteMapIr;
-use Archetype\Codegen\Ir\Sql\SqlBindNode;
-use Archetype\Codegen\Ir\Sql\SqlChooseNode;
-use Archetype\Codegen\Ir\Sql\SqlForeachNode;
-use Archetype\Codegen\Ir\Sql\SqlIfNode;
-use Archetype\Codegen\Ir\Sql\SqlSetNode;
-use Archetype\Codegen\Ir\Sql\SqlTextNode;
-use Archetype\Codegen\Ir\Sql\SqlTrimNode;
-use Archetype\Codegen\Ir\Sql\SqlWhereNode;
+use Archetype\Codegen\Runtime\SqlHelper;
 
 final class MapperValidator
 {
     use MapperParserHelpers;
 
-    public function validate(MapperIr $mapper, ?string $interfaceFqcn = null): void
+    /** @param list<array{StatementIr,string}> $lookups */
+    public function validate(MapperIr $mapper, ?string $interfaceFqcn = null, array $lookups = []): void
     {
+        $this->validateDiscriminators($mapper);
+        $parser = new PrimaryKeyLookupParser();
+        foreach ($lookups as [$statement, $lookup]) {
+            if ($mapper->getStatement($statement->getId()) === $statement) {
+                $parser->parse($mapper, $statement, $lookup, $interfaceFqcn);
+            }
+        }
+        (new NameCollisionValidator())->validate($mapper);
         $this->validateMapper($mapper);
         $methodParams = [];
         if ($interfaceFqcn !== null) {
@@ -34,8 +33,8 @@ final class MapperValidator
         }
         (new ReturnTypeValidator())->validate($mapper);
         (new RelationStatementValidator())->validate($mapper, $methodParams);
+        $parser->validateScope($mapper);
     }
-
 
     private function validateMapper(MapperIr $mapper): void
     {
@@ -61,8 +60,6 @@ final class MapperValidator
             );
         }
 
-        (new NameCollisionValidator())->validate($mapper);
-
         foreach ($mapper->getCriteriaList() as $criteria) {
             $resultMapId = $criteria->getResultMapId();
             if ($mapper->getResultMap($resultMapId) === null) {
@@ -78,7 +75,7 @@ final class MapperValidator
             if ($resultMapId !== null) {
                 $resultMap = $mapper->getResultMap($resultMapId);
                 if ($resultMap !== null) {
-                    $columns = array_flip($this->resultMapColumns($mapper, $resultMap));
+                    $columns = array_flip($mapper->resultMapColumns($resultMap));
                     foreach ($projection->getFields() as $field) {
                         $alias = $field->getName();
                         if (!isset($columns[$alias])) {
@@ -107,16 +104,24 @@ final class MapperValidator
         }
 
         $this->validateEmbeddables($mapper);
-        $this->validateDiscriminators($mapper);
 
         foreach ($mapper->getStatements() as $statement) {
             $writeMapId = $statement->getWriteMapId();
             if ($writeMapId !== null && $mapper->getWriteMap($writeMapId) === null) {
                 throw new MapperParseException("Unknown writeMap id: {$writeMapId}");
             }
-        }
+            if ($statement->getBindNames() !== []) {
+                $policyParams = [
+                    $statement->getTenantParam(), $statement->getWithDeletedParam(), $statement->getPolicyScopeParam(),
+                    ...$statement->getAuditBindParams(), ...$statement->getGlobalFilterParams(),
+                ];
+                foreach ($policyParams as $param) {
+                    if ($param !== null && in_array(explode('.', $param, 2)[0], $statement->getBindNames(), true)) {
+                        throw new MapperParseException("Bind name collides with policy parameter '{$param}' in {$statement->getId()}");
+                    }
+                }
+            }
 
-        foreach ($mapper->getStatements() as $statement) {
             $id = $statement->getResultMapId();
             $criteriaId = $statement->getCriteriaId();
             $projectionId = $statement->getProjectionId();
@@ -165,6 +170,13 @@ final class MapperValidator
                 if ($statement->getKind() !== StatementIr::KIND_SELECT) {
                     throw new MapperParseException('pagination is only allowed for <select>');
                 }
+                if ($pagination->getMode() === PaginationIr::MODE_KEYSET && !$statement->isDynamic()) {
+                    try {
+                        SqlHelper::assertKeysetSource($statement->getSql());
+                    } catch (\RuntimeException $e) {
+                        throw new MapperParseException("Select '{$statement->getId()}': " . $e->getMessage(), 0, $e);
+                    }
+                }
             }
             if ($statement->getKind() === StatementIr::KIND_SELECT) {
                 $resultMap = null;
@@ -174,19 +186,23 @@ final class MapperValidator
                         throw new MapperParseException("Unknown resultMap id: {$id}");
                     }
                 } elseif ($statement->getSelectResultType() === null) {
-                    throw new MapperParseException('Select without resultMap or resultType is not allowed');
+                    throw new MapperParseException(
+                        "Select '{$statement->getId()}' requires a resultMap for objects or a resultType for scalar values and rows."
+                    );
                 }
-                if ($statement->isStream() && $resultMap !== null) {
-                    $hasRelations = $resultMap->getAssociations() !== [] || $resultMap->getCollections() !== [];
-                    if ($hasRelations) {
+                if ($resultMap?->hasRelations()) {
+                    if ($paginationId !== null && $mapper->hasJoinedCollection($resultMap->getId())) {
+                        throw new MapperParseException(
+                            "Select '{$statement->getId()}' cannot paginate a joined collection in resultMap '{$resultMap->getId()}'. "
+                            . 'Page the owners and load the collection with a separate select.'
+                        );
+                    }
+                    if ($statement->isStream()) {
                         throw new MapperParseException(
                             "stream select does not support relations in resultMap '{$resultMap->getId()}'"
                         );
                     }
-                }
-                if (($statement->isReadOnly() || $statement->isNoIdentity()) && $resultMap !== null) {
-                    $hasRelations = $resultMap->getAssociations() !== [] || $resultMap->getCollections() !== [];
-                    if ($hasRelations) {
+                    if ($statement->isReadOnly() || $statement->isNoIdentity()) {
                         throw new MapperParseException(
                             "readOnly/noIdentity select does not support relations in resultMap '{$resultMap->getId()}'"
                         );
@@ -202,9 +218,8 @@ final class MapperValidator
 
         foreach ($mapper->getResultMaps() as $resultMap) {
             $this->validateResultMapCrudLinks($mapper, $resultMap);
-            $hasRelations = $resultMap->getAssociations() !== [] || $resultMap->getCollections() !== [];
-            $idColumns = $this->resultMapIdColumns($resultMap);
-            if ($hasRelations && $idColumns === []) {
+            $idColumns = $resultMap->getIdColumns();
+            if ($resultMap->hasRelations() && $idColumns === []) {
                 throw new MapperParseException(
                     "resultMap '{$resultMap->getId()}' with associations/collections requires at least one <id>"
                 );
@@ -245,7 +260,12 @@ final class MapperValidator
                         if ($target === null) {
                             throw new MapperParseException("Unknown resultMap id: {$selectResultMapId}");
                         }
-                        if ($target->getAssociations() !== [] || $target->getCollections() !== []) {
+                        if ($relation->getKind() === RelationMapIr::KIND_ASSOCIATION && $target->hasDiscriminator()) {
+                            throw new MapperParseException(
+                                "lazy association '{$relation->getProperty()}' requires a target without a discriminator"
+                            );
+                        }
+                        if ($target->hasRelations()) {
                             throw new MapperParseException(
                                 "lazy relation '{$relation->getProperty()}' requires target resultMap '{$selectResultMapId}' without relations"
                             );
@@ -257,7 +277,7 @@ final class MapperValidator
                 if ($target === null) {
                     throw new MapperParseException("Unknown resultMap id: {$relation->getResultMapId()}");
                 }
-                if ($relation->getKind() === RelationMapIr::KIND_COLLECTION && $this->resultMapIdColumns($target) === []) {
+                if ($relation->getKind() === RelationMapIr::KIND_COLLECTION && $target->getIdColumns() === []) {
                     throw new MapperParseException(
                         "collection '{$relation->getProperty()}' requires target resultMap '{$relation->getResultMapId()}' to have <id>"
                     );
@@ -265,8 +285,8 @@ final class MapperValidator
                 $prefix = $relation->getColumnPrefix();
                 if ($prefix === null && $relation->getSelectId() === null) {
                     $dup = array_intersect(
-                        $this->resultMapColumns($mapper, $resultMap),
-                        $this->resultMapColumns($mapper, $target)
+                        $mapper->resultMapColumns($resultMap),
+                        $mapper->resultMapColumns($target)
                     );
                     if ($dup !== []) {
                         throw new MapperParseException(
@@ -284,21 +304,9 @@ final class MapperValidator
         $this->validateRelationColumnCollisions($mapper);
     }
 
-
     private function validateResultCacheEvictRegions(MapperIr $mapper): void
     {
-        $knownRegions = [];
-        foreach ($mapper->getStatements() as $statement) {
-            if ($statement->getKind() !== StatementIr::KIND_SELECT || $statement->getResultCacheTtl() === null) {
-                continue;
-            }
-            $region = $statement->getResultCacheRegion() ?? $mapper->getNamespace();
-            $knownRegions[$region] = true;
-        }
-
-        if ($knownRegions === []) {
-            return;
-        }
+        $knownRegions = array_fill_keys($mapper->queryCacheRegions(), true);
 
         foreach ($mapper->getStatements() as $statement) {
             if ($statement->getKind() === StatementIr::KIND_SELECT) {
@@ -317,9 +325,12 @@ final class MapperValidator
         }
     }
 
-
-
-
+    private function isNonConcreteType(string $type): bool
+    {
+        // Default hydration bypasses constructors, including protected and private ones.
+        return interface_exists($type) || enum_exists($type)
+            || (class_exists($type) && (new \ReflectionClass($type))->isAbstract());
+    }
 
     private function validateDiscriminators(MapperIr $mapper): void
     {
@@ -329,7 +340,12 @@ final class MapperValidator
             }
             $baseId = $resultMap->getId();
             $baseType = $resultMap->getType();
-            $idProps = $this->resultMapIdProperties($resultMap);
+            $knownBase = class_exists($baseType) || interface_exists($baseType);
+            if ($knownBase && $resultMap->getDiscriminatorDefault() === ResultMapIr::DISCRIMINATOR_DEFAULT_BASE
+                && $this->isNonConcreteType($baseType)) {
+                throw new MapperParseException("discriminator default=\"base\" requires a concrete class for '{$baseId}'");
+            }
+            $idProps = $resultMap->getIdProperties();
             if ($idProps === []) {
                 throw new MapperParseException(
                     "resultMap '{$baseId}' with discriminator requires at least one <id>"
@@ -337,7 +353,7 @@ final class MapperValidator
             }
             $column = $resultMap->getDiscriminatorColumn();
             if ($column !== null) {
-                $columns = $this->resultMapColumns($mapper, $resultMap);
+                $columns = $mapper->resultMapColumns($resultMap);
                 if (!in_array($column, $columns, true)) {
                     throw new MapperParseException(
                         "discriminator column '{$column}' must be mapped in resultMap '{$baseId}'"
@@ -362,14 +378,32 @@ final class MapperValidator
                         "resultMap '{$targetId}' is already used by discriminator '{$targetRoot}'"
                     );
                 }
-                $targetIdProps = $this->resultMapIdProperties($target);
+                $targetIdProps = $target->getIdProperties();
                 if ($targetIdProps !== $idProps) {
                     throw new MapperParseException(
                         "discriminator resultMap '{$targetId}' must use same <id> properties as '{$baseId}'"
                     );
                 }
+                if ($target->getIdColumns() !== $resultMap->getIdColumns()) {
+                    throw new MapperParseException(
+                        "discriminator resultMap '{$targetId}' must use the same <id> columns as '{$baseId}'"
+                    );
+                }
+                $targetType = $target->getType();
+                if ($this->isNonConcreteType($targetType)) {
+                    throw new MapperParseException("discriminator resultMap '{$targetId}' requires a concrete class");
+                }
+                if ($knownBase && class_exists($targetType) && !is_a($targetType, $baseType, true)) {
+                    throw new MapperParseException(
+                        "discriminator resultMap '{$targetId}' type '{$targetType}' must extend or implement '{$baseType}'"
+                    );
+                }
                 $target->setDiscriminatorRootId($baseId);
                 $target->setIdentityType($baseType);
+                // Only the root can declare a primary-key lookup. All its writes share that cache.
+                if ($resultMap->hasCache() && !$target->hasCache()) {
+                    $target->setCache($resultMap->getCacheUsage(), $resultMap->getCacheRegion());
+                }
             }
             $resultMap->setIdentityType($baseType);
         }
@@ -377,7 +411,6 @@ final class MapperValidator
             $resultMap->setIdentityType($resultMap->getIdentityType());
         }
     }
-
 
     private function validateEmbeddables(MapperIr $mapper): void
     {
@@ -400,11 +433,10 @@ final class MapperValidator
         }
     }
 
-
     private function validateResultMapEmbeddableColumns(MapperIr $mapper, ResultMapIr $resultMap): void
     {
         $seen = [];
-        foreach ($this->resultMapColumns($mapper, $resultMap) as $column) {
+        foreach ($mapper->resultMapColumns($resultMap) as $column) {
             if (isset($seen[$column])) {
                 throw new MapperParseException(
                     "Duplicate column '{$column}' in resultMap '{$resultMap->getId()}'"
@@ -413,7 +445,6 @@ final class MapperValidator
             $seen[$column] = true;
         }
     }
-
 
     private function validateWriteMapEmbeddableColumns(MapperIr $mapper, WriteMapIr $writeMap): void
     {
@@ -441,7 +472,6 @@ final class MapperValidator
         }
     }
 
-
     private function validateResultMapCrudLinks(MapperIr $mapper, ResultMapIr $resultMap): void
     {
         foreach ($resultMap->getInsertIds() as $statementId) {
@@ -454,7 +484,6 @@ final class MapperValidator
             $this->validateResultMapCrudLink($mapper, $resultMap, $statementId, StatementIr::KIND_DELETE, 'delete');
         }
     }
-
 
     private function validateResultMapCrudLink(
         MapperIr $mapper,
@@ -478,7 +507,6 @@ final class MapperValidator
             );
         }
     }
-
 
     private function validateRelationDetachLinks(MapperIr $mapper): void
     {
@@ -505,7 +533,6 @@ final class MapperValidator
         }
     }
 
-
     private function validateRelationLinkStatements(MapperIr $mapper): void
     {
         foreach ($mapper->getResultMaps() as $resultMap) {
@@ -531,17 +558,7 @@ final class MapperValidator
                         "relation '{$relation->getProperty()}' link must reference <insert> statement '{$linkId}'"
                     );
                 }
-                $target = null;
-                $targetId = $relation->getResultMapId();
-                if ($targetId !== null) {
-                    $target = $mapper->getResultMap($targetId);
-                } elseif ($relation->getSelectId() !== null) {
-                    $select = $mapper->getStatement($relation->getSelectId());
-                    if ($select !== null && $select->getResultMapId() !== null) {
-                        $target = $mapper->getResultMap($select->getResultMapId());
-                    }
-                }
-                if ($target === null) {
+                if ($mapper->relationTarget($relation) === null) {
                     throw new MapperParseException(
                         "relation '{$relation->getProperty()}' link requires a resultMap (directly or via select)"
                     );
@@ -580,7 +597,6 @@ final class MapperValidator
         }
     }
 
-
     private function validateSiblingRelationPrefixes(ResultMapIr $resultMap): void
     {
         $seen = [];
@@ -603,7 +619,6 @@ final class MapperValidator
         }
     }
 
-
     private function validateRelationGraph(MapperIr $mapper): void
     {
         foreach ($mapper->getResultMaps() as $resultMap) {
@@ -611,14 +626,12 @@ final class MapperValidator
         }
     }
 
-
     private function validateOwnedRelationGraph(MapperIr $mapper): void
     {
         foreach ($mapper->getResultMaps() as $resultMap) {
             $this->validateOwnedRelationGraphRecursive($mapper, $resultMap, []);
         }
     }
-
 
     /**
      * @param string[] $path
@@ -645,7 +658,6 @@ final class MapperValidator
         }
     }
 
-
     /**
      * @param string[] $path
      */
@@ -662,14 +674,11 @@ final class MapperValidator
             if ($relation->getOwnership() !== RelationMapIr::OWNERSHIP_OWNED) {
                 continue;
             }
-            $target = $this->resolveRelationTargetMap($mapper, $relation);
-            if ($target === null) {
-                continue;
+            foreach ($mapper->relationTargets($relation) as $target) {
+                $this->validateOwnedRelationGraphRecursive($mapper, $target, $path);
             }
-            $this->validateOwnedRelationGraphRecursive($mapper, $target, $path);
         }
     }
-
 
     private function validateRelationColumnCollisions(MapperIr $mapper): void
     {
@@ -691,7 +700,6 @@ final class MapperValidator
         }
     }
 
-
     /**
      * @param array<string, string> $used
      * @param string[] $path
@@ -703,8 +711,8 @@ final class MapperValidator
         array &$used,
         array $path
     ): void {
-        foreach ($resultMap->getFields() as $field) {
-            $effective = $prefix . $field->getColumn();
+        foreach ($mapper->resultMapColumns($resultMap) as $column) {
+            $effective = $prefix . $column;
             if (isset($used[$effective])) {
                 $current = implode(' -> ', $path);
                 throw new MapperParseException(
@@ -729,47 +737,48 @@ final class MapperValidator
         }
     }
 
-
-    private function resolveRelationTargetMap(MapperIr $mapper, RelationMapIr $relation): ?ResultMapIr
-    {
-        $resultMapId = $relation->getResultMapId();
-        if ($resultMapId !== null) {
-            return $mapper->getResultMap($resultMapId);
-        }
-        $selectId = $relation->getSelectId();
-        if ($selectId === null) {
-            return null;
-        }
-        $statement = $mapper->getStatement($selectId);
-        if ($statement === null) {
-            return null;
-        }
-        $selectResultMapId = $statement->getResultMapId();
-        if ($selectResultMapId === null) {
-            return null;
-        }
-        return $mapper->getResultMap($selectResultMapId);
-    }
-
-
     private function validateCachedCollectionRelation(
         MapperIr $mapper,
         ResultMapIr $ownerMap,
         RelationMapIr $relation
     ): void {
-        if (
-            !$relation->hasCache()
-            || $relation->getKind() !== RelationMapIr::KIND_COLLECTION
-            || $relation->getSelectId() === null
-        ) {
+        if (!$relation->hasCache()) {
             return;
         }
+        $name = $ownerMap->getId() . '.' . $relation->getProperty();
+        $single = $relation->getSelectId();
+        if ($relation->getKind() !== RelationMapIr::KIND_COLLECTION || $single === null) {
+            throw new MapperParseException("Relation '{$name}' cacheUsage requires a collection with select");
+        }
 
-        $target = $this->resolveRelationTargetMap($mapper, $relation);
+        $targetId = null;
+        foreach ([$single, $relation->getSelectBatchId()] as $selectId) {
+            if ($selectId === null) {
+                continue;
+            }
+            $select = $mapper->getStatement($selectId);
+            if ($select === null || $select->getKind() !== StatementIr::KIND_SELECT) {
+                // RelationStatementValidator diagnoses missing and non-select statements.
+                continue;
+            }
+            if ($select->getLockMode() !== null) {
+                throw new MapperParseException("Cached collection '{$name}' cannot use locking select '{$selectId}'");
+            }
+            if ($select->isStream()) {
+                throw new MapperParseException("Cached collection '{$name}' cannot use streaming select '{$selectId}'");
+            }
+            if ($select->getResultMapId() === null) {
+                throw new MapperParseException("Cached collection '{$name}' requires a select with resultMap");
+            }
+            $targetId ??= $select->getResultMapId();
+            if ($targetId !== $select->getResultMapId()) {
+                throw new MapperParseException("Cached collection '{$name}' and batch select '{$selectId}' must use the same resultMap");
+            }
+        }
+        $target = $targetId !== null ? $mapper->getResultMap($targetId) : null;
         if ($target === null) {
             return;
         }
-
         foreach (array_merge($target->getAssociations(), $target->getCollections()) as $targetRelation) {
             if ($targetRelation->getSelectId() !== null) {
                 continue;
@@ -781,97 +790,4 @@ final class MapperValidator
             );
         }
     }
-
-
-    /**
-     * @return array<string, array{
-     *   params:string[],
-     *   paramTypes:array<string, array{type:?string, allowsNull:bool, builtin:bool}>,
-     *   returnType:?string,
-     *   returnAllowsNull:bool
-     * }>
-     */
-    /**
-     * @param string[] $methodParams
-     * @param array<string, array{type:?string, allowsNull:bool, builtin:bool}> $paramTypes
-     */
-    /**
-     * @param array<\Archetype\Codegen\Ir\Sql\SqlNode> $nodes
-     * @param array<string,bool> $methodParams
-     * @param array<string, array{type:?string, allowsNull:bool, builtin:bool}> $paramTypes
-     * @param array<string,bool> $bindNames
-     * @param array<string,bool> $seen
-     * @param array<string,bool> $availableBinds
-     * @param array<string,string> $locals
-     */
-    /**
-     * @param array<string, array{
-     *   params:string[],
-     *   paramTypes:array<string, array{type:?string, allowsNull:bool, builtin:bool}>,
-     *   returnType:?string,
-     *   returnAllowsNull:bool
-     * }> $methodParams
-     */
-    /**
-     * @param array<string, array{
-     *   paramTypes: array<string, array{type:?string, allowsNull:bool, builtin:bool}>,
-     *   returnType: string,
-     * }> $methodParams
-     */
-    /**
-     * @param array<string, array{
-     *   paramTypes: array<string, array{type:?string, allowsNull:bool, builtin:bool}>,
-     *   returnType: string,
-     * }> $methodParams
-     */
-    /**
-     * @param array<string, array{
-     *   paramTypes: array<string, array{type:?string, allowsNull:bool, builtin:bool}>,
-     *   returnType: string,
-     * }> $methodParams
-     */
-    /**
-     * @param array<string, array{
-     *   paramTypes: array<string, array{type:?string, allowsNull:bool, builtin:bool}>,
-     *   returnType: string,
-     * }> $methodParams
-     */
-    /**
-     * @param array<string, array{
-     *   paramTypes: array<string, array{type:?string, allowsNull:bool, builtin:bool}>,
-     *   returnType: string,
-     * }> $methodParams
-     */
-    /**
-     * @param array<string, array{
-     *   paramTypes: array<string, array{type:?string, allowsNull:bool, builtin:bool}>,
-     *   returnType: string,
-     * }> $methodParams
-     */
-    /**
-     * @return string[]
-     */
-    /**
-     * @return string[]
-     */
-    /**
-     * @return string[]
-     */
-    /**
-     * @param array<string, array{type:?string, allowsNull:bool, builtin:bool}> $paramTypes
-     * @return string[]
-     */
-    /**
-     * @return array{0:string,1:?string}
-     */
-    /**
-     * @param array<string, array{type:?string, allowsNull:bool, builtin:bool}> $paramTypes
-     * @param string[] $placeholderParams
-     * @return array{0:string,1:string}
-     */
-    /**
-     * @param string[] $extra
-     * @param array<string, array{type:?string, allowsNull:bool, builtin:bool}> $paramTypes
-     * @return string[]
-     */
 }

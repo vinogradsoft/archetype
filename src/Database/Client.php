@@ -22,9 +22,10 @@ interface Client
 
     /**
      * @param DbBindValues|null $bindValues
-     * @return iterable<int, DbRow>
+     * @param bool $firstColumn Yield column zero, preserving null and false, instead of associative rows.
+     * @return ($firstColumn is true ? iterable<int, mixed> : iterable<int, DbRow>)
      */
-    public function selectStream(string $query, ?array $bindValues = null): iterable;
+    public function selectStream(string $query, ?array $bindValues = null, bool $firstColumn = false): iterable;
 
     /**
      * @param DbBindValues|null $bindValues

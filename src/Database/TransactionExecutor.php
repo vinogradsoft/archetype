@@ -1,33 +1,24 @@
 <?php
+declare(strict_types=1);
 
 namespace Archetype\Database;
 
 interface TransactionExecutor
 {
-
-    /**
-     * @return bool
-     */
     public function beginTransaction(): bool;
 
-    /**
-     * @return bool
-     */
     public function commit(): bool;
 
-    /**
-     * @return bool
-     */
     public function rollBack(): bool;
 
-    /**
-     * @return string
-     */
     public function getName(): string;
 
-    /**
-     * @return int
-     */
     public function getLevel(): int;
 
+    /**
+     * Return the current scope ID or the ID at a one-based depth.
+     * A missing level, including an empty stack, has no ID.
+     * Each successful begin gets a fresh ID, including when a depth is reused.
+     */
+    public function getScopeId(?int $level = null): ?int;
 }

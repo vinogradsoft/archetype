@@ -25,8 +25,8 @@ final class CodegenAssociationCollectionSelectBatchIntegrationTest extends TestC
 
         $this->assertStringContainsString('findUsersByIds', $mapperCode);
         $this->assertStringContainsString('$__relObjects', $mapperCode);
-        $this->assertStringContainsString('readKey', $mapperCode);
-        $this->assertStringContainsString('array_keys', $mapperCode);
+        $this->assertStringContainsString('$__row[\'user_id\']', $mapperCode);
+        $this->assertStringContainsString('array_values($__relKeys', $mapperCode);
     }
 
     private function rootPath(string $relative): string

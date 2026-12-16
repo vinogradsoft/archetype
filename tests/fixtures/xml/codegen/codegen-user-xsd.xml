@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <mapper
   xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
-  xsi:noNamespaceSchemaLocation="../../../resources/xsd/mapper-v1.xsd"
+  xsi:noNamespaceSchemaLocation="../../../../resources/xsd/mapper-v1.xsd"
   namespace="Archetype\Codegen\User\ExampleUser"
   interface="Archetype\Codegen\User\ExampleUser\UserRepository">
   <resultMap id="UserMap" type="Archetype\Codegen\User\ExampleUser\User">

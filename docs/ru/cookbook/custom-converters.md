@@ -1,12 +1,10 @@
-# 🔄 Кастомные конвертеры
+# Кастомные конвертеры
 
 Практические рецепты для `converter`/`cast`: UUID, DateTime, Money/Decimal, JSON и безопасная политика `secret`.
 
-**Задача:** контролировать преобразование типов (row <-> объект) и валидировать значения на границе БД.
+**Задача.** контролировать преобразование типов (row <-> объект) и валидировать значения на границе БД.
 
-**Минимальный рецепт:** `cast` для простых случаев, `converter` для бизнес-логики/форматов, `secret="true"` для чувствительных полей.
-
-**Границы:** `cast` и `converter` взаимоисключающие; ошибки strict-cast и converter попадают в исключения (не кладите туда чувствительные значения).
+**Ограничения.** `cast` и `converter` взаимоисключающие; ошибки strict-cast и converter попадают в исключения (не кладите туда чувствительные значения).
 
 ### Пример из жизни
 
@@ -26,22 +24,7 @@ $order->amount; // Money(1500, 'USD') — уже объект, не int
 
 Итого: граница «БД ↔ домен» описана в одном месте. Любой разработчик в команде получает корректный тип без ручной конвертации.
 
----
-
-## 📋 Содержание
-
-1. [Что выбрать: cast или converter](#-что-выбрать-cast-или-converter)
-2. [Базовый шаблон конвертера](#-базовый-шаблон-конвертера)
-3. [UUID: чтение и запись](#-uuid-чтение-и-запись)
-4. [DateTimeImmutable: строка/Unix timestamp](#-datetimeimmutable-строкаunix-timestamp)
-5. [Money / Decimal: одна колонка и embeddable](#-money--decimal-одна-колонка-и-embeddable)
-6. [JSON: массив и value object](#-json-массив-и-value-object)
-7. [Secret-поля через mapper policy](#-secret-поля-через-mapper-policy)
-8. [Нюансы runtime](#-нюансы-runtime)
-
----
-
-## 🎯 Что выбрать: cast или converter
+## Что выбрать: cast или converter
 
 Короткое правило:
 
@@ -50,9 +33,7 @@ $order->amount; // Money(1500, 'USD') — уже объект, не int
 
 `cast` и `converter` взаимоисключающие в одном field/property.
 
----
-
-## 🧩 Базовый шаблон конвертера
+## Базовый шаблон конвертера
 
 ```php
 namespace App\Converter;
@@ -78,9 +59,7 @@ final class ValueConverter
 - `resultMap`/`embeddableMap`: `ResultMapHelper` использует `from()`, если его нет, пытается `to()`.
 - `propertyMap`: `PropertyAccessHelper` вызывает `to()`.
 
----
-
-## 🔑 UUID: чтение и запись
+## UUID: чтение и запись
 
 ### Конвертер
 
@@ -131,9 +110,7 @@ final class UuidConverter
 <result property="uuid" column="uuid" cast="class:App\ValueObject\Uuid"/>
 ```
 
----
-
-## 📅 DateTimeImmutable: строка/Unix timestamp
+## DateTimeImmutable: строка/Unix timestamp
 
 ```php
 namespace App\Converter;
@@ -181,9 +158,7 @@ final class DateTimeUnixConverter
 </propertyMap>
 ```
 
----
-
-## 💰 Money / Decimal: одна колонка и embeddable
+## Money / Decimal: одна колонка и embeddable
 
 ### Вариант A: одна колонка (конвертер)
 
@@ -228,9 +203,7 @@ final class CentsConverter
 </resultMap>
 ```
 
----
-
-## 📦 JSON: массив и value object
+## JSON: массив и value object
 
 ```php
 namespace App\Converter;
@@ -263,9 +236,7 @@ final class JsonConverter
 <result property="status" column="status" cast="enum:App\UserStatus::fromDb"/>
 ```
 
----
-
-## 🔐 Secret-поля через mapper policy
+## Secret-поля через mapper policy
 
 `secret="true"` подставляет mapper-level `secretConverter`, если field/property-level `converter` не задан.
 
@@ -286,9 +257,7 @@ final class JsonConverter
 
 Если `secret="true"` и `secretConverter` не задан, parser выбросит ошибку.
 
----
-
-## ⚠️ Нюансы runtime
+## Нюансы runtime
 
 1. Для `resultMap`/`embeddableMap` преобразование (`converter`/`cast`) выполняется только когда значение колонки не `null`.
 2. Для `propertyMap` преобразование вызывается всегда на прочитанном значении свойства, включая `null`.
@@ -296,9 +265,7 @@ final class JsonConverter
 4. Для `resultMap` конвертер без `from()` допустим только если есть `to()` (fallback путь).
 5. FQCN валидируется на этапе parser, но существование класса и методы окончательно проверяются в runtime.
 
----
-
-## 🛡️ Заметки по безопасности
+## Заметки по безопасности
 
 Конвертеры работают на границе «БД ↔ приложение» — это чувствительная зона.
 
@@ -313,9 +280,7 @@ final class JsonConverter
 - Для шифрования используйте `secretConverter` на уровне маппера, а не field-level конвертер в каждом поле.
 - Для `JSON` конвертера всегда передавайте `JSON_THROW_ON_ERROR` — тихий `null` при невалидном JSON опаснее исключения.
 
----
-
-## 🔗 См. также
+## См. также
 
 - [Типы, касты и конвертеры](../reference/type-conversion.md)
 - [Embeddables](../reference/embeddables.md)

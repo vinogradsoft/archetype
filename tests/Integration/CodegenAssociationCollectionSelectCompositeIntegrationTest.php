@@ -25,8 +25,8 @@ final class CodegenAssociationCollectionSelectCompositeIntegrationTest extends T
 
         $this->assertStringContainsString('findUserByIdAndTenant', $mapperCode);
         $this->assertStringContainsString('serialize([', $mapperCode);
-        $this->assertStringContainsString("'comment_' . 'user_id'", $mapperCode);
-        $this->assertStringContainsString("'comment_' . 'tenant_id'", $mapperCode);
+        $this->assertStringContainsString('$row[\'comment_user_id\']', $mapperCode);
+        $this->assertStringContainsString('$row[\'comment_tenant_id\']', $mapperCode);
     }
 
     private function rootPath(string $relative): string

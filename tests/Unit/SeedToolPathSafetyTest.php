@@ -8,6 +8,7 @@ use Archetype\Tool\SeedTool;
 use Archetype\Tool\ToolException;
 use PHPUnit\Framework\TestCase;
 
+/** @group security */
 final class SeedToolPathSafetyTest extends TestCase
 {
     public function testDryRunCollectsSqlFilesFromDirectory(): void
@@ -22,7 +23,7 @@ final class SeedToolPathSafetyTest extends TestCase
             file_put_contents($nested . '/002_data.sql', "SELECT 2;\n");
             file_put_contents($nested . '/README.txt', "ignore\n");
 
-            $tool = new SeedTool(dirname(__DIR__, 2));
+            $tool = new SeedTool();
             $result = $tool->execute(new SeedOptions(
                 inputPath: $root,
                 dryRun: true
@@ -50,7 +51,7 @@ final class SeedToolPathSafetyTest extends TestCase
             file_put_contents($outside, "SELECT 42;\n");
             symlink($outside, $link);
 
-            $tool = new SeedTool(dirname(__DIR__, 2));
+            $tool = new SeedTool();
             $this->expectException(ToolException::class);
             $this->expectExceptionMessage('escapes input root via symlink');
 
@@ -75,7 +76,7 @@ final class SeedToolPathSafetyTest extends TestCase
             file_put_contents($outside, "SELECT 7;\n");
             symlink($outside, $link);
 
-            $tool = new SeedTool(dirname(__DIR__, 2));
+            $tool = new SeedTool();
             $result = $tool->execute(new SeedOptions(
                 inputPath: $link,
                 dryRun: true
@@ -100,9 +101,8 @@ final class SeedToolPathSafetyTest extends TestCase
             file_put_contents($file, "SELECT 1;\n");
             file_put_contents($outside, "SELECT 999;\n");
 
-            $tool = new SeedTool(dirname(__DIR__, 2));
+            $tool = new SeedTool();
             $capture = new \ReflectionMethod(SeedTool::class, 'captureSqlFileSignatures');
-            $capture->setAccessible(true);
             $real = realpath($file);
             self::assertIsString($real);
             /** @var array<string, array{dev:int,ino:int,hash:string}> $signatures */
@@ -112,7 +112,6 @@ final class SeedToolPathSafetyTest extends TestCase
             symlink($outside, $file);
 
             $revalidate = new \ReflectionMethod(SeedTool::class, 'revalidateSqlFileBeforeExecution');
-            $revalidate->setAccessible(true);
 
             $this->expectException(ToolException::class);
             $this->expectExceptionMessage('changed after validation');
@@ -132,9 +131,8 @@ final class SeedToolPathSafetyTest extends TestCase
             mkdir($root, 0775, true);
             file_put_contents($file, "SELECT 1;\n");
 
-            $tool = new SeedTool(dirname(__DIR__, 2));
+            $tool = new SeedTool();
             $capture = new \ReflectionMethod(SeedTool::class, 'captureSqlFileSignatures');
-            $capture->setAccessible(true);
             $real = realpath($file);
             self::assertIsString($real);
 
@@ -145,7 +143,6 @@ final class SeedToolPathSafetyTest extends TestCase
             file_put_contents($file, "SELECT 2;\n");
 
             $revalidate = new \ReflectionMethod(SeedTool::class, 'revalidateSqlFileBeforeExecution');
-            $revalidate->setAccessible(true);
 
             $this->expectException(ToolException::class);
             $this->expectExceptionMessage('changed after validation');

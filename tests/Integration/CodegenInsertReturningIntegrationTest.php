@@ -5,10 +5,41 @@ namespace Test\Integration;
 
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Database\ClientRegistry;
+use Archetype\Database\PdoClient;
 use PHPUnit\Framework\TestCase;
+use Test\Support\SqliteAccess;
 
 final class CodegenInsertReturningIntegrationTest extends TestCase
 {
+    public function testReturningWorksAfterDynamicValuesAndUpsertWithTerminators(): void
+    {
+        $ir = (new MapperXmlParser())->parseString(<<<'XML'
+<mapper namespace="Test\Generated\ReturnTags" interface="Test\Integration\ReturnTagMethods">
+  <insert id="add" returning="id">
+    INSERT INTO tags (id, label) VALUES (#{id},
+      <choose><when test="label != null">#{label}</when><otherwise>NULL</otherwise></choose>
+    );
+  </insert>
+  <insert id="put" upsert="pg" upsertConflict="id" upsertUpdate="label" returning="id">
+    INSERT INTO tags (id, label) VALUES (#{id}, #{label});
+  </insert>
+</mapper>
+XML);
+        foreach ((new StubGenerator())->write($ir, $this->rootPath('var/generated')) as $file) {
+            require_once $file;
+        }
+        $clients = new ClientRegistry();
+        $clients->register('default', fn() => new PdoClient(new SqliteAccess([])));
+        $db = $clients->get('default');
+        $db->update('CREATE TABLE tags (id INTEGER PRIMARY KEY, label TEXT)');
+        $mapper = \Test\Generated\ReturnTags\ReturnTagsRegistry::create($clients);
+        self::assertSame(7, $mapper->add(7, 'before'));
+        self::assertSame(8, $mapper->add(8, null));
+        self::assertSame(7, $mapper->put(7, 'after'));
+        self::assertSame(['after', null], array_column($db->select('SELECT label FROM tags ORDER BY id'), 'label'));
+    }
+
     public function testInsertReturningUsesRowsInGeneratedMapper(): void
     {
         $parser = new MapperXmlParser();
@@ -30,7 +61,7 @@ final class CodegenInsertReturningIntegrationTest extends TestCase
 
         $this->assertStringContainsString('function insertUser', $mapperCode);
         $this->assertStringContainsString('$result = $this->dataAccess->insertUser', $mapperCode);
-        $this->assertStringContainsString("\$data = \$result['rows'] ?? \$result['data'] ?? null;", $mapperCode);
+        $this->assertStringContainsString("\$row = \$result['rows'][0] ?? null;", $mapperCode);
         $this->assertStringContainsString(
             '\\Archetype\\Codegen\\Runtime\\MapperHelper::assignKey($user, \'id\', $cast);',
             $mapperCode
@@ -46,4 +77,10 @@ final class CodegenInsertReturningIntegrationTest extends TestCase
         $root = dirname(__DIR__, 2);
         return rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $relative;
     }
+}
+
+interface ReturnTagMethods
+{
+    public function add(int $id, ?string $label): int;
+    public function put(int $id, string $label): int;
 }

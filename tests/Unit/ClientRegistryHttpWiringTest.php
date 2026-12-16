@@ -60,7 +60,7 @@ final class ClientRegistryHttpWiringTest extends TestCase
             public function postJson(string $uri, array $headers, string $jsonBody, float $timeoutSeconds): HttpTransportResponse
             {
                 $this->calls[] = ['uri' => $uri, 'body' => $jsonBody];
-                return new HttpTransportResponse(statusCode: 200, body: '{"rows":[]}');
+                return new HttpTransportResponse(statusCode: 200, body: '{"rows":[{"v":false,"n":1},{"v":null,"n":2}]}');
             }
 
             #[\Override]
@@ -87,6 +87,7 @@ final class ClientRegistryHttpWiringTest extends TestCase
 
         self::assertCount(1, $customTransport->calls);
         self::assertStringContainsString('/select', $customTransport->calls[0]['uri']);
+        self::assertSame([false, null], iterator_to_array($client->selectStream('SELECT v, n', firstColumn: true)));
     }
 
     public function testBridgeTransportDoesNotReceivePinning(): void

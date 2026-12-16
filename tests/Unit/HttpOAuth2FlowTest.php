@@ -104,6 +104,7 @@ final class LegacyCaptureHttpClient
     }
 }
 
+/** @group security */
 final class HttpOAuth2FlowTest extends TestCase
 {
     public function testClientCredentialsTokenIsFetchedAndUsedForSelect(): void

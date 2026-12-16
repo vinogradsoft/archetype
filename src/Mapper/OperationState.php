@@ -10,6 +10,7 @@ class OperationState
     public const STATUS_DELETE = 'DELETE';
     public const STATUS_NO_PROCESS = 'NO_PROCESS';
 
+    /** @var array<int, string> */
     private array $statuses = [];
 
     /**

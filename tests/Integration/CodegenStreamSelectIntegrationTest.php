@@ -27,28 +27,32 @@ final class CodegenStreamSelectIntegrationTest extends TestCase
         $this->assertStringContainsString('selectStream($sql', $dataAccessMethod);
         $this->assertStringContainsString('ProviderCapabilities::FEATURE_STREAM', $dataAccessMethod);
 
+        self::assertStringNotContainsString('firstColumn', $dataAccessMethod);
+        $scalarAccess = $this->extractMethodBlock($dataAccessCode, 'streamUsernames');
+        self::assertStringContainsString('selectStream($sql, firstColumn: true)', $scalarAccess);
+
         $mapperPath = 'Archetype/Codegen/User/ExampleUser/ExampleUserMapper.php';
         $this->assertArrayHasKey($mapperPath, $files);
         $mapperCode = $files[$mapperPath];
         $mapperMethod = $this->extractMethodBlock($mapperCode, 'streamUsers');
-        $this->assertStringContainsString('return (function () use ($data): iterable {', $mapperMethod);
-        $this->assertStringContainsString('yield $this->objectConstructor->buildForUser($row);', $mapperMethod);
-        $this->assertStringNotContainsString('identityGet', $mapperMethod);
-        $this->assertStringNotContainsString('identityPut', $mapperMethod);
-        $this->assertStringNotContainsString('snapshotPut', $mapperMethod);
+        self::assertStringContainsString('yield $constructor->buildForUser($row);', $mapperMethod);
+        $this->assertStringNotContainsString('identityStore->get', $mapperMethod);
+        $this->assertStringNotContainsString('identityStore->put', $mapperMethod);
+        $this->assertStringNotContainsString('snapshotStore->put', $mapperMethod);
 
         $scalarStreamMethod = $this->extractMethodBlock($mapperCode, 'streamUsernames');
         $this->assertStringContainsString('public function streamUsernames(): iterable', $scalarStreamMethod);
-        $this->assertStringContainsString('return (function () use ($data): iterable {', $scalarStreamMethod);
+        self::assertStringContainsString('foreach ($data as $value)', $scalarStreamMethod);
+        self::assertStringNotContainsString('reset(', $scalarStreamMethod);
         $this->assertStringContainsString('yield (string)($value);', $scalarStreamMethod);
         $this->assertStringNotContainsString('$items = [];', $scalarStreamMethod);
 
         $readOnlyListMethod = $this->extractMethodBlock($mapperCode, 'listUsersReadOnly');
         $this->assertStringContainsString('public function listUsersReadOnly(): array', $readOnlyListMethod);
         $this->assertStringContainsString('$items[] = $this->objectConstructor->buildForUser($row);', $readOnlyListMethod);
-        $this->assertStringNotContainsString('identityGet', $readOnlyListMethod);
-        $this->assertStringNotContainsString('identityPut', $readOnlyListMethod);
-        $this->assertStringNotContainsString('snapshotPut', $readOnlyListMethod);
+        $this->assertStringNotContainsString('identityStore->get', $readOnlyListMethod);
+        $this->assertStringNotContainsString('identityStore->put', $readOnlyListMethod);
+        $this->assertStringNotContainsString('snapshotStore->put', $readOnlyListMethod);
     }
 
     private function extractMethodBlock(string $code, string $method): string

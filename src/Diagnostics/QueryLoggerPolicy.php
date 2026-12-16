@@ -53,9 +53,7 @@ final class QueryLoggerPolicy
 
         if (
             is_array($logger)
-            && count($logger) === 2
             && $logger[0] instanceof QueryLogger
-            && is_string($logger[1])
             && $logger[1] === '__invoke'
         ) {
             return $logger[0];

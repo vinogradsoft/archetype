@@ -1,44 +1,24 @@
-# 💾 Использование Unit of Work
+# Использование Unit of Work
 
 Пошаговое руководство по Unit of Work: как управлять изменениями нескольких сущностей в одной транзакции.
 
-**Задача:** научиться собирать несколько `insert/update/delete` в один `flush()` и понимать границы транзакций.
+**Задача.** научиться собирать несколько `insert/update/delete` в один `flush()` и понимать границы транзакций.
 
-**Минимальный рецепт:** `MapperRegistry` (write-graph мапперы) + `TransactionManager`, затем `add/persist/remove` и `flush()`.
+**Подготовка.** для сущностей настроен write-graph (в `resultMap` указаны `insert/update/delete` statement'ы), и выполнен `codegen`.
 
-**Пререквизиты:** для сущностей настроен write-graph (в `resultMap` указаны `insert/update/delete` statement'ы), и выполнен `codegen`.
-
-**Ожидаемый результат:** вы выполняете несколько операций так, что они проходят “всё или ничего” в одной транзакции.
+**Ожидаемый результат.** вы выполняете несколько операций так, что они проходят “всё или ничего” в одной транзакции.
 
 Если вы собираете пример в один файл-скрипт — не забудьте `require __DIR__ . '/vendor/autoload.php';`.
 
----
-
-## 📋 Содержание
-
-1. [Зачем нужен Unit of Work](#-зачем-нужен-unit-of-work)
-2. [Настройка](#-настройка)
-3. [Создание сущностей (add)](#-создание-сущностей-add)
-4. [Обновление сущностей (persist)](#-обновление-сущностей-persist)
-5. [Удаление сущностей (remove)](#-удаление-сущностей-remove)
-6. [flush и транзакции](#-flush-и-транзакции)
-7. [Пакетная обработка](#-пакетная-обработка)
-8. [transactional(...)](#-transactional)
-9. [snapshot и markDirty](#-snapshot-и-markdirty)
-10. [Каскадные операции (owned)](#-каскадные-операции-owned)
-11. [Типичные ошибки](#-типичные-ошибки)
-
----
-
-## 🎯 Зачем нужен Unit of Work
+## Зачем нужен Unit of Work
 
 Без UoW каждый вызов маппера — отдельная операция. Если вы создаёте пользователя
 и заказ, а на втором INSERT произойдёт ошибка — первый останется в БД:
 
 ```php
 // Без UoW — нет транзакции между операциями
-$userMapper->insertUser($user);   // ✅ выполнен
-$orderMapper->insertOrder($order); // ⚠️ ошибка — user уже в БД!
+$userMapper->insertUser($user);   //  выполнен
+$orderMapper->insertOrder($order); // Внимание ошибка — user уже в БД!
 ```
 
 Unit of Work решает эту проблему:
@@ -50,9 +30,7 @@ $uow->add($order);
 $uow->flush(); // Всё в одной транзакции: или всё, или ничего
 ```
 
----
-
-## 🔧 Настройка
+## Настройка
 
 ```php
 use Archetype\Database\ClientRegistry;
@@ -86,12 +64,10 @@ $tx = $client->getTransactionManager();
 $uow = new UnitOfWork($mapperRegistry, $tx);
 ```
 
-> 💡 MapperRegistry принимает массив `[ClassName => callable]`.
+> MapperRegistry принимает массив `[ClassName => callable]`.
 > Callable вызывается лениво при первом обращении к маппер.
 
----
-
-## ➕ Создание сущностей (add)
+## Создание сущностей (add)
 
 ```php
 $user = new User();
@@ -120,9 +96,7 @@ $uow->add($user2);
 // Всё произойдёт при flush()
 ```
 
----
-
-## ✏️ Обновление сущностей (persist)
+## Обновление сущностей (persist)
 
 ```php
 // Сначала читаем через маппер
@@ -137,7 +111,7 @@ $uow->persist($user);
 // Эквивалентно: $uow->update($user);
 ```
 
-> ⚠️ `persist()/update()` требуют ID.  
+> **Важно.** `persist()/update()` требуют ID.
 > Исключение: если в XML `resultMap` включен `persistMissingId="insert"` (и `idStrategy="generated"`), объект без ID попадёт в insert.
 
 ### Частичное обновление (partial-update)
@@ -150,18 +124,14 @@ $uow->flush();
 // SQL: UPDATE users SET name = ?, email = ? WHERE id = ?
 ```
 
----
-
-## 🗑️ Удаление сущностей (remove)
+## Удаление сущностей (remove)
 
 ```php
 $user = $userMapper->getUser(99);
 $uow->remove($user);
 ```
 
----
-
-## ⚡ flush и транзакции
+## flush и транзакции
 
 `flush()` выполняет накопленные операции в порядке:
 
@@ -224,9 +194,7 @@ $uow->add($anotherUser);
 $uow->flush(); // Второй цикл
 ```
 
----
-
-## 📦 Пакетная обработка
+## Пакетная обработка
 
 Для потоковой записи удобно комбинировать `flushEvery(...)` и `flushPending(...)`:
 
@@ -260,9 +228,7 @@ $uow->removeAll(
 );
 ```
 
----
-
-## 🔒 transactional(...)
+## transactional(...)
 
 ```php
 $result = $uow->transactional(function (UnitOfWork $inner) use ($user): string {
@@ -282,9 +248,7 @@ $result = $uow->transactional(function (UnitOfWork $inner) use ($user): string {
 Примечание про `RetryPolicy`: retry применяется к `flush()` только когда UoW сам управляет транзакцией (`FlushOptions::perFlush()`).
 Внутри `transactional()` по умолчанию используется `FlushOptions::joinExisting()`, и retry не выполняется.
 
----
-
-## 📸 snapshot и markDirty
+## snapshot и markDirty
 
 ### Автоматический dirty-checking
 
@@ -332,9 +296,7 @@ $uow->setAutoDetectChanges(false);
 // Теперь markDirty() обязателен
 ```
 
----
-
-## 🏠 Каскадные операции (owned)
+## Каскадные операции (owned)
 
 Если в XML описана связь `ownership="owned"`, каскадные операции выполняются автоматически:
 
@@ -373,9 +335,7 @@ $uow->removeOrphansByOwner($user, 'posts');
 $uow->flush();
 ```
 
----
-
-## ⚠️ Типичные ошибки
+## Типичные ошибки
 
 ### 1. Забыли вызвать flush()
 
@@ -428,9 +388,7 @@ UoW пишет не “магией”, а через statement'ы, указан
 Если вы используете `FlushOptions::joinExisting()` внутри внешней транзакции, то при ошибке rollback делает внешний код.
 Если вы хотите, чтобы UoW сам управлял границами, используйте `FlushOptions::perFlush()` (по умолчанию).
 
----
-
-## 🔜 Что дальше?
+## Что дальше?
 
 | Тема | Описание |
 |------|----------|
@@ -438,9 +396,7 @@ UoW пишет не “магией”, а через statement'ы, указан
 | [Транзакции](../reference/transactions.md) | Savepoints, RetryPolicy |
 | [Частичные обновления](../cookbook/partial-updates.md) | markDirty с полями |
 
----
-
-## 🔗 См. также
+## См. также
 
 - [Работа с отношениями](working-with-relations.md) — association, collection
 - [Первое CRUD-приложение](first-crud.md) — базовые операции

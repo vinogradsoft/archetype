@@ -17,15 +17,29 @@ final class CriteriaGenerator
      */
     public function render(MapperIr $mapper): array
     {
+        $pages = [];
+        foreach ($mapper->getStatements() as $statement) {
+            $page = $mapper->getCriteriaPage($statement);
+            if ($page !== null) {
+                $pages[$statement->getCriteriaId()][$page->getId()] = true;
+            }
+        }
+
         $files = [];
         foreach ($mapper->getCriteriaList() as $criteria) {
             $class = $mapper->getNamespace() . '\\' . $criteria->getId();
-            $files[$this->context->psr0Path($class)] = $this->renderCriteria($criteria, $class);
+            $canPage = !$mapper->hasJoinedCollection($criteria->getResultMapId());
+            $files[$this->context->psr0Path($class)] = $this->renderCriteria(
+                $criteria,
+                $class,
+                $canPage,
+                implode('|', array_keys($pages[$criteria->getId()] ?? []))
+            );
         }
         return $files;
     }
 
-    private function renderCriteria(CriteriaIr $criteria, string $classFqcn): string
+    private function renderCriteria(CriteriaIr $criteria, string $classFqcn, bool $canPage, string $pageTypes): string
     {
         $namespace = $this->context->namespaceOf($classFqcn);
         $class = $this->context->classNameOf($classFqcn);
@@ -43,9 +57,17 @@ final class CriteriaGenerator
             $methods[] = $this->renderSortMethod($sort->getName(), $sort->getColumn(), 'DESC');
         }
 
-        $methods[] = $this->renderLimitMethod();
-        $methods[] = $this->renderOffsetMethod();
-        $methods[] = $this->renderApplyMethod();
+        $bounds = '';
+        if ($canPage) {
+            $bounds = <<<'PHP'
+
+    private ?int $limit = null;
+    private ?int $offset = null;
+PHP;
+            $methods[] = $this->renderLimitMethod();
+            $methods[] = $this->renderOffsetMethod();
+        }
+        $methods[] = $this->renderApplyMethod($canPage, $pageTypes);
 
         $bodyWriter = new CodeWriter();
         $hasBody = false;
@@ -65,10 +87,8 @@ final class {$class}
 {
     /** @var array<int, array{column:string, op:string, values:array}> */
     private array \$conditions = [];
-    /** @var array<int, array{column:string, dir:string}> */
-    private array \$orders = [];
-    private ?int \$limit = null;
-    private ?int \$offset = null;
+    /** @var list<string> */
+    private array \$orders = [];{$bounds}
 
 {$body}
 }
@@ -126,13 +146,12 @@ PHP;
         $methodSuffix = $this->context->studly($name);
         $dirSuffix = $dir === 'ASC' ? 'Asc' : 'Desc';
         $methodName = "orderBy{$methodSuffix}{$dirSuffix}";
-        $columnExpr = var_export($column, true);
-        $dirExpr = var_export($dir, true);
+        $order = var_export($column . ' ' . $dir, true);
 
         return <<<PHP
     public function {$methodName}(): self
     {
-        \$this->orders[] = ['column' => {$columnExpr}, 'dir' => {$dirExpr}];
+        \$this->orders[] = {$order};
         return \$this;
     }
 PHP;
@@ -160,14 +179,45 @@ PHP;
 PHP;
     }
 
-    private function renderApplyMethod(): string
+    private function renderApplyMethod(bool $canPage, string $pageTypes): string
     {
+        $argument = '';
+        $combined = '';
+        if ($pageTypes !== '') {
+            $argument = ', ' . $pageTypes . '|null $pagination = null';
+            // Resolve both bounds before emitting SQL. A standalone OFFSET needs a synthetic LIMIT.
+            $combined = <<<'PHP'
+
+        if ($pagination !== null) {
+            if ($this->limit !== null || $this->offset !== null) {
+                $pagination = clone $pagination;
+                if ($this->limit !== null) {
+                    $pagination->limit($this->limit);
+                }
+                if ($this->offset !== null) {
+                    $pagination->offset($this->offset);
+                }
+            }
+            return $pagination->apply($sql, $bind);
+        }
+PHP;
+        }
+        $bounds = $canPage ? <<<PHP
+
+        if (\$this->limit !== null) {
+            \$sql = \\Archetype\\Codegen\\Runtime\\SqlHelper::appendLimitClause(\$sql, \$this->limit);
+        }
+        if (\$this->offset !== null) {
+            \$sql = \\Archetype\\Codegen\\Runtime\\SqlHelper::appendOffsetClause(\$sql, \$this->offset);
+        }
+PHP : '';
+
         return <<<PHP
     /**
      * @param array<string, mixed>|null \$bind
      * @return array{sql:string, bind:array}
      */
-    public function apply(string \$sql, ?array \$bind = null): array
+    public function apply(string \$sql, ?array \$bind = null{$argument}): array
     {
         \$bind = \$bind ?? [];
         \$clauses = [];
@@ -179,11 +229,11 @@ PHP;
             \$values = \$cond['values'];
 
             if (\$op === 'isNull') {
-                \$clauses[] = "\{\$column} IS NULL";
+                \$clauses[] = "{\$column} IS NULL";
                 continue;
             }
             if (\$op === 'isNotNull') {
-                \$clauses[] = "\{\$column} IS NOT NULL";
+                \$clauses[] = "{\$column} IS NOT NULL";
                 continue;
             }
             if (\$op === 'in') {
@@ -193,27 +243,23 @@ PHP;
                 }
                 \$placeholders = [];
                 foreach (\$values as \$value) {
-                    \$counter++;
-                    \$param = \$this->nextParamName(\$bind, \$counter);
+                    \$param = \\Archetype\\Codegen\\Runtime\\SqlHelper::availableParamName('__crit' . ++\$counter, \$bind);
                     \$bind[\$param] = \$value;
                     \$placeholders[] = ':' . \$param;
                 }
-                \$clauses[] = "\{\$column} IN (" . implode(', ', \$placeholders) . ')';
+                \$clauses[] = "{\$column} IN (" . implode(', ', \$placeholders) . ')';
                 continue;
             }
             if (\$op === 'between') {
-                \$counter++;
-                \$fromParam = \$this->nextParamName(\$bind, \$counter);
+                \$fromParam = \\Archetype\\Codegen\\Runtime\\SqlHelper::availableParamName('__crit' . ++\$counter, \$bind);
                 \$bind[\$fromParam] = \$values[0] ?? null;
-                \$counter++;
-                \$toParam = \$this->nextParamName(\$bind, \$counter);
+                \$toParam = \\Archetype\\Codegen\\Runtime\\SqlHelper::availableParamName('__crit' . ++\$counter, \$bind);
                 \$bind[\$toParam] = \$values[1] ?? null;
-                \$clauses[] = "\{\$column} BETWEEN :{\$fromParam} AND :{\$toParam}";
+                \$clauses[] = "{\$column} BETWEEN :{\$fromParam} AND :{\$toParam}";
                 continue;
             }
 
-            \$counter++;
-            \$param = \$this->nextParamName(\$bind, \$counter);
+            \$param = \\Archetype\\Codegen\\Runtime\\SqlHelper::availableParamName('__crit' . ++\$counter, \$bind);
             \$bind[\$param] = \$values[0] ?? null;
             \$operator = match (\$op) {
                 'eq' => '=',
@@ -225,63 +271,17 @@ PHP;
                 'like' => 'LIKE',
                 default => throw new \\RuntimeException('Unsupported criteria op: ' . \$op),
             };
-            \$clauses[] = "\{\$column} {\$operator} :{\$param}";
+            \$clauses[] = "{\$column} {\$operator} :{\$param}";
         }
 
         if (\$clauses !== []) {
-            \$sql = \$this->appendWhere(\$sql, \$clauses);
+            \$sql = \\Archetype\\Codegen\\Runtime\\SqlHelper::appendWhereClause(\$sql, implode(' AND ', \$clauses));
         }
         if (\$this->orders !== []) {
-            \$sql = \$this->appendOrder(\$sql, \$this->orders);
-        }
-        if (\$this->limit !== null) {
-            \$sql = \$this->appendLimit(\$sql, \$this->limit);
-        }
-        if (\$this->offset !== null) {
-            \$sql = \$this->appendOffset(\$sql, \$this->offset);
-        }
+            \$sql = \\Archetype\\Codegen\\Runtime\\SqlHelper::appendOrderByClauses(\$sql, \$this->orders);
+        }{$combined}{$bounds}
 
         return ['sql' => \$sql, 'bind' => \$bind];
-    }
-
-    private function appendWhere(string \$sql, array \$clauses): string
-    {
-        return \\Archetype\\Codegen\\Runtime\\SqlHelper::appendWhereClause(
-            \$sql,
-            implode(' AND ', \$clauses)
-        );
-    }
-
-    private function appendOrder(string \$sql, array \$orders): string
-    {
-        \$parts = [];
-        foreach (\$orders as \$order) {
-            \$parts[] = \$order['column'] . ' ' . \$order['dir'];
-        }
-        return \\Archetype\\Codegen\\Runtime\\SqlHelper::appendOrderByClauses(\$sql, \$parts);
-    }
-
-    private function appendLimit(string \$sql, int \$limit): string
-    {
-        return \\Archetype\\Codegen\\Runtime\\SqlHelper::appendLimitClause(\$sql, \$limit);
-    }
-
-    private function appendOffset(string \$sql, int \$offset): string
-    {
-        return \\Archetype\\Codegen\\Runtime\\SqlHelper::appendOffsetClause(\$sql, \$offset);
-    }
-
-    private function nextParamName(array \$bind, int \$index): string
-    {
-        \$base = '__crit' . \$index;
-        if (!array_key_exists(\$base, \$bind)) {
-            return \$base;
-        }
-        \$suffix = 1;
-        while (array_key_exists(\$base . '_' . \$suffix, \$bind)) {
-            \$suffix++;
-        }
-        return \$base . '_' . \$suffix;
     }
 PHP;
     }

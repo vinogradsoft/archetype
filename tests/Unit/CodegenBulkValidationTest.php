@@ -9,6 +9,54 @@ use PHPUnit\Framework\TestCase;
 
 final class CodegenBulkValidationTest extends TestCase
 {
+    /** @dataProvider writes */
+    public function testIgnoredChunkSettingIsRejected(string $tag): void
+    {
+        $this->expectException(MapperParseException::class);
+        $this->expectExceptionMessage("Unsupported attribute 'bulkChunk'");
+        (new MapperXmlParser())->parseString(
+            '<mapper namespace="Test\Rows"><' . $tag . ' id="save" bulkParam="rows" bulkChunk="2">SQL</' . $tag . '></mapper>'
+        );
+    }
+
+    public static function writes(): iterable
+    {
+        yield ['insert'];
+        yield ['update'];
+        yield ['delete'];
+    }
+
+    /** @dataProvider queriesWithoutItemFields */
+    public function testBulkMustActuallyUseItsRows(string $sql): void
+    {
+        $this->expectException(MapperParseException::class);
+        $this->expectExceptionMessage('rows.');
+        (new MapperXmlParser())->parseString('<mapper namespace="Test\Rows">'
+            . '<delete id="remove" bulkParam="rows">' . $sql . '</delete></mapper>');
+    }
+
+    public static function queriesWithoutItemFields(): iterable
+    {
+        yield ['DELETE FROM posts WHERE id = #{id}'];
+        yield ['DELETE FROM posts WHERE id = #{rows}'];
+        yield ['DELETE FROM posts WHERE id = #{item.id}'];
+        yield ['DELETE FROM posts /* #{rows.id} */'];
+        yield ['DELETE FROM posts WHERE id = #{rows.id} AND author_id = #{rows}'];
+    }
+
+    public function testBulkShortNamesCannotSilentlyReadMissingProperties(): void
+    {
+        $this->expectException(MapperParseException::class);
+        $this->expectExceptionMessage('tenatId');
+        (new MapperXmlParser())->parseString(<<<'XML'
+<mapper namespace="Test\Rows" interface="Archetype\Codegen\Bulk\ExampleBulk\Repository">
+  <update id="updateUsersBulk" bulkParam="users">
+    UPDATE users SET name = #{users.name} WHERE id = #{users.id} AND tenant_id = #{tenatId}
+  </update>
+</mapper>
+XML);
+    }
+
     public function testBulkPlaceholderMustBeMethodParamOrItemField(): void
     {
         $parser = new MapperXmlParser();

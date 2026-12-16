@@ -1,4 +1,4 @@
-# 🧊 L2 cache
+# L2 cache
 
 Archetype рассматривает second-level cache как generated contract, а не как runtime-эвристику.
 Parser и codegen заранее фиксируют region names, key shape и invalidation path, а runtime только исполняет уже принятые решения.
@@ -7,34 +7,18 @@ Parser и codegen заранее фиксируют region names, key shape и i
 За bootstrap, CLI, rollout и distributed caveats отвечает отдельный guide:
 [L2 Cache: ops, bootstrap и rollout](l2-cache-ops.md).
 
----
-
 ## Коротко
 
 - Shared L2 (между PHP-процессами) появляется только если вы передаёте `L2CacheFactory` с shared backend-ом (Redis/Memcached) при создании маппера.
 - `cacheTtl` даёт query cache: без `L2CacheFactory` он локальный в `DataAccess`, с `L2CacheFactory` переезжает в shared `query region` + `timestamp region`.
-- `cacheUsage` на `<resultMap>` включает entity cache, `cacheUsage` на `<collection select="...">` включает collection cache.
+- `cacheUsage` на `<resultMap>` задаёт стратегию кеша сущностей. Одиночное чтение из него включается через `lookup="primaryKey"` на `<select>`. Для кеша коллекций используется `cacheUsage` на `<collection select="...">`.
 - Если в XML маппера включён хоть один cache-механизм, codegen добавляет `\Archetype\Cache\L2CacheApi` к итоговому `...Mapper.php`: можно вывести declared regions и вручную сделать eviction.
 
-## 📋 Содержание
-
-1. [Что входит в L2](#-что-входит-в-l2)
-2. [Когда использовать](#-когда-использовать)
-3. [Query cache через `cacheTtl`](#-query-cache-через-cachettl)
-4. [Entity cache на `resultMap`](#-entity-cache-на-resultmap)
-5. [Collection cache на relation](#-collection-cache-на-relation)
-6. [Стратегии `cacheUsage`](#-стратегии-cacheusage)
-7. [Lifetime и backend wiring](#-lifetime-и-backend-wiring)
-8. [Runtime API и diagnostics](#-runtime-api-и-diagnostics)
-9. [Fail-fast правила и ограничения](#-fail-fast-правила-и-ограничения)
-
----
-
-## 🚀 Быстрый старт
+## Быстрый старт
 
 1. Включите cache в XML:
    - query cache: добавьте `cacheTtl` на нужный `<select>`;
-   - entity cache: добавьте `cacheUsage` на `resultMap` (обязательно должен быть хотя бы один `<id>`);
+   - для сущности укажите `cacheUsage` на `resultMap` с `<id>` и `lookup="primaryKey"` на методе поиска по ключу
    - collection cache: добавьте `cacheUsage` на `<collection select="...">`.
 2. Перегенерируйте код.
 3. Если нужен shared backend, создавайте маппер с `L2CacheFactory`:
@@ -51,9 +35,7 @@ $mapper = \App\Mapper\UserRegistry::create($clients, $factory, $logger);
 
 Мини-проверка: вызовите `queryCacheRegions()/entityCacheRegions()/collectionCacheRegions()` или используйте CLI `bin/archetype l2-cache` из [ops guide](l2-cache-ops.md).
 
----
-
-## 🧱 Что входит в L2
+## Что входит в L2
 
 В Archetype L2 состоит из четырёх region kinds:
 
@@ -72,8 +54,8 @@ $mapper = \App\Mapper\UserRegistry::create($clients, $factory, $logger);
 
 | Слой | Как включается | Что кеширует | Shared между worker-ами |
 |------|----------------|--------------|--------------------------|
-| Query cache | `<select cacheTtl="...">` | результат select по `(region + sql + bind)` | да, если передан `L2CacheFactory`; иначе локально в `DataAccess` |
-| Entity cache | `<resultMap cacheUsage="...">` | entity rows по canonical id key | да, если backend shared |
+| Query cache | `<select cacheTtl="...">` | результат select по `(client + region + sql + bind)` | да, если передан `L2CacheFactory`; иначе локально в `DataAccess` |
+| Entity cache | `<resultMap cacheUsage="...">` и `<select lookup="primaryKey">` | entity rows по canonical id key | да, если backend shared |
 | Collection cache | `<collection select="..." cacheUsage="...">` | canonical `ids[] + meta` по relation key | да, если backend shared |
 | Identity Map (L1) | автоматически | PHP-объекты внутри одного `MapperRegistry` | нет |
 
@@ -90,9 +72,7 @@ $mapper = \App\Mapper\UserRegistry::create($clients, $factory, $logger);
 - `shared backend` - один storage на несколько PHP-процессов (обычно Redis/Memcached). `Array` backend не shared.
 - `evict` - инвалидация: удаление key или region-level invalidation (в зависимости от kind/strategy).
 
----
-
-## ✅ Когда использовать
+## Когда использовать
 
 Используйте L2, когда:
 
@@ -113,9 +93,7 @@ $mapper = \App\Mapper\UserRegistry::create($clients, $factory, $logger);
 - плюсы: меньше повторных read-ов, reuse между worker-ами, explicit manual eviction, per-region lifetime;
 - минусы: нужно явно проектировать regions/strategies, следить за stale-window и не прятать плохой read-model за кэш.
 
----
-
-## ⚡ Query cache через `cacheTtl`
+## Query cache через `cacheTtl`
 
 Query cache включается на уровне конкретного `<select>`:
 
@@ -156,22 +134,27 @@ Query cache включается на уровне конкретного `<sele
 
 Parser нормализует алиасы вроде `MODE_GET` и case/hyphen-варианты, но в документации используйте канонические lower-case значения.
 
-Dual-mode поведение:
+### Границы видимости
 
-- без `L2CacheFactory` query cache остаётся локальным внутри generated `DataAccess`;
-- с `L2CacheFactory` тот же `cacheTtl` переключается на `query region` и использует `timestamp region` для invalidation;
-- при backend failure read path деградирует к DB, а write path не должен ломать commit.
+Без `L2CacheFactory` кеш живёт в экземпляре `DataAccess`. Если передать фабрику, мапперы с общим хранилищем используют одни и те же регионы. Имя клиента входит в ключ вместе с регионом, SQL и параметрами. Для независимых приложений и баз, где совпадают имена клиентов и SQL, задавайте разные пространства имён при создании фабрик.
 
-Lifetime для query region:
+Пока на клиенте запроса открыта транзакция, все четыре режима читают из БД и ничего не публикуют в кеше. После успешной записи ORM меняет версию затронутого региона. В транзакции это происходит после внешнего `commit`. Откат к точке сохранения отменяет сбросы, запланированные внутри неё. Пользовательский исполнитель транзакций для таких записей должен реализовать `TransactionHookExecutor`. В противном случае маппер отклонит запись до SQL.
 
-- сначала Archetype спрашивает `L2CacheFactory->getRegionsConfiguration()->getLifetime($region)`;
-- если explicit region lifetime не задан или равен `0`, используется statement-level `cacheTtl`.
+При сбросе региона `ArrayL2CacheFactory` освобождает хранимые строки этого региона. При обычном истечении срока жизни запись удаляется из памяти при следующем чтении её ключа. В долгоживущих процессах с большим числом уникальных запросов ограничьте время жизни маппера и фабрики или используйте внешнее хранилище.
 
----
+Версию региона ORM получает до отправки `SELECT`. Если параллельная запись завершается раньше запроса, его запоздалый результат сохраняет старую версию и не пригодится следующему читателю. Каждое обновление `TimestampRegion::update()` должно выдавать новую целочисленную метку, даже при нескольких вызовах за одну секунду. ORM сравнивает метки на равенство. Определять по ним время или порядок операций нельзя.
 
-## 👤 Entity cache на `resultMap`
+Положительное значение `RegionsConfiguration::getLifetime($region)` задаёт срок хранения в секундах. При нуле ORM берёт `cacheTtl` из запроса. При недоступности кеша чтение идёт в БД. Если хранилище было недоступно во время сброса, перед возобновлением работы с общим кешем очистите затронутые регионы.
 
-Entity cache объявляется на `resultMap`:
+Запрос с потоком или объектом в параметрах обходит кеш. Сериализация потока даёт то же значение, что и целое число `0`. Строки с потоками, например с `bytea` из PostgreSQL, и изменяемыми объектами также пропускают кеш. Следующий читатель получает собственное значение из источника.
+
+Обработчики приложения, зарегистрированные через `addAfterCommitCallback()`, выполняются после синхронизации кеша на этом исполнителе транзакции. Исключение в `L2CacheLogger` не прерывает очистку других регионов.
+
+## Entity cache на `resultMap`
+
+При чтении ORM сверяет класс, ключ и колонки идентификатора со строкой и её метаданными. Если они расходятся или отсутствуют, ORM удаляет запись из кеша и запрашивает данные заново. Регионы сущностей и коллекций используют общий `RegionPersister`. При обновлении библиотеки заново сгенерируйте мапперы и очистите старое пространство кеша после переключения всех процессов.
+
+Настройте стратегию на `resultMap` и обозначьте метод, который возвращает одну сущность по полному ключу.
 
 ```xml
 <resultMap
@@ -186,29 +169,43 @@ Entity cache объявляется на `resultMap`:
   <id property="id" column="id"/>
   <result property="name" column="name"/>
 </resultMap>
+
+<select id="findUser" resultMap="UserMap" lookup="primaryKey">
+  SELECT id, name FROM users WHERE id = #{id}
+</select>
 ```
 
-Правила:
+`cacheUsage` задаёт стратегию (`read_only`, `nonstrict_read_write` или `read_write`).
+Имя региона по умолчанию совпадает с FQCN сущности. Требуется хотя бы одно поле
+`<id>`. В API региона одиночный ключ передают скаляром, составной — ассоциативным
+массивом по именам колонок.
 
-- `cacheUsage` задаёт стратегию: `read_only`, `nonstrict_read_write`, `read_write`.
-- `cacheRegion` опционален; если его нет, parser использует FQCN из `type`.
-- cached `resultMap` обязан иметь хотя бы один `<id>`.
-- single-column id в runtime API можно передавать как scalar.
-- composite id нужно передавать как associative array по canonical id column names.
+**При обновлении** добавьте `lookup="primaryKey"` только на методы, для которых
+допустим [возврат ранее загруженного объекта](identity-map.md#поиск-по-первичному-ключу).
+Перегенерируйте мапперы и сбросьте старые записи соответствующих регионов.
+Для обычного `select` совпадение части SQL с условием по ID больше не включает
+предварительную проверку Identity Map или чтение из региона сущности.
 
-Runtime semantics:
+1. Явный поиск по ключу проверяет Identity Map. Во время открытой транзакции
+   при промахе маппер идёт в БД и пропускает чтение и заполнение L2.
+2. Вне транзакции после промаха в Identity Map маппер проверяет регион сущности.
+   При отсутствии записи он исполняет SQL и сохраняет полученную строку в L2.
+3. При записи графа с `read_write` обновление региона после фиксации использует
+   тот же явный запрос. Если его нет, ключ удаляется. Удаление графа также
+   исключает ключ из кеша после фиксации.
+4. Прямая запись через маппер сбрасывает регионы типов с явным поиском
+   после фиксации. Для массовых обработчиков действуют
+   [правила Unit of Work](unit-of-work.md).
 
-- generated safe by-id read path делает read-through в entity region;
-- при miss идёт DB fallback, затем cache put;
-- write path синхронизирует или evict-ит entity entry после commit в зависимости от `cacheUsage`;
-- optimistic locking и post-commit semantics уже встроены в generated flow, а не оставлены на ручной пользовательский код.
+Если корневая карта с `discriminator` объявляет кеш, её подтипы используют
+тот же регион. Запись подтипа через граф синхронизирует ключ после фиксации.
+Для `read_write` обновление кеша использует запрос `lookup="primaryKey"`
+корневой карты. Откат оставляет прежнюю запись в кеше.
 
 Lifetime для entity cache берётся из `RegionsConfiguration`.
 XML-атрибута TTL на `resultMap` нет.
 
----
-
-## 📚 Collection cache на relation
+## Collection cache на relation
 
 Канонический relation-cache surface в Archetype сейчас представлен cached collection paths.
 Он объявляется на relation с `select="..."`:
@@ -250,13 +247,12 @@ XML-атрибута TTL на `resultMap` нет.
 - `cacheRegion` опционален; если его нет, parser использует `OwnerType.property`.
 - public/runtime relation id для API и CLI имеет вид `OwnerType::property`.
 - `containsCollection()` и `evictCollection()` принимают params по canonical именам select-параметров, а generated mapper сам нормализует их в declared `paramOrder`.
-- eager, batch и lazy collection load path умеют работать с cached collection contract.
+- Для обычной, пакетной и ленивой загрузки ORM проверяет транзакцию на клиенте самой коллекции. В транзакции она обходит общий кеш, включая кеш строк дочерних сущностей.
+- Для поиска и удаления записи `2` и `"2"` обозначают один ключ. Строки `"02"` и `"2"` различаются. Для составного ключа правило применяется к каждому компоненту.
 
-Contract target resultMap:
+Коллекция хранит упорядоченные идентификаторы и служебные данные. Для восстановления объектов нужна запись в кеше сущностей или статический поиск по первичному ключу на том же клиенте. Если хотя бы одной строки нет, ORM сбрасывает список идентификаторов и запрашивает коллекцию заново. Это позволяет восстановить список и в режиме `read_only`. Старый формат с полными строками ORM отклоняет. При попадании в кеш чтение коллекции не записывает найденную сущность повторно и не продлевает её срок жизни.
 
-- target `resultMap` может содержать nested relations, только если они сами выражены через `select="..."`;
-- row-joined nested target relations (`resultMap`/`columnPrefix` fanout внутри cached target) reject-ятся parser/codegen-ом заранее;
-- collection entry хранит canonical `ids[] + meta`, а не full rows; дальнейшая гидрация идёт через entity L2 и/или deterministic static by-id `<select>` plan.
+`cacheUsage` для связи допустим только на `<collection select="…">`. Обычный и пакетный запросы должны использовать один `resultMap`. Потоковая выборка, запрос с блокировкой и вложенные связи через JOIN здесь запрещены. Вложенные связи через отдельные `select` поддерживаются.
 
 Write/invalidation contract:
 
@@ -268,9 +264,7 @@ Write/invalidation contract:
 
 - кешируйте collection relations только там, где relation key и invalidation path можно восстановить явно и стабильно.
 
----
-
-## 🧭 Стратегии `cacheUsage`
+## Стратегии `cacheUsage`
 
 | Стратегия | Когда использовать | Нюанс |
 |-----------|--------------------|-------|
@@ -284,9 +278,7 @@ Built-in `ArrayL2CacheFactory`, `RedisL2CacheFactory` и `MemcachedL2CacheFactor
 - `query` остаётся non-locking;
 - `timestamp` отвечает только за query-region invalidation.
 
----
-
-## ⏱️ Lifetime и backend wiring
+## Lifetime и backend wiring
 
 Все L2 lifetime-решения сходятся в `\Archetype\Cache\RegionsConfiguration`:
 
@@ -318,7 +310,9 @@ Lifetime policy:
 - collection cache: lifetime только из `RegionsConfiguration`;
 - `defaultLifetime=0` означает “без TTL-expire, пока region/version не инвалидирован”.
 
-Built-in backend factories:
+Redis и Memcached выбирают новую версию региона при полном сбросе или потере служебного ключа. Это исключает повторное использование оставшихся записей старой версии. Сроки хранения и блокировок в Memcached задаются в секундах, в том числе для интервалов больше 30 дней.
+
+Встроенные фабрики
 
 - `\Archetype\Cache\ArrayL2CacheFactory`
 - `\Archetype\Cache\RedisL2CacheFactory`
@@ -326,9 +320,7 @@ Built-in backend factories:
 
 Operational bootstrap, multi-mapper runtime и rollout strategy описаны в [ops guide](l2-cache-ops.md).
 
----
-
-## 🛠️ Runtime API и diagnostics
+## Runtime API и diagnostics
 
 Если codegen увидел в XML этого маппера хотя бы один cache-механизм, итоговый `...Mapper.php` implements `\Archetype\Cache\L2CacheApi`.
 Это один общий public surface, а не три разных интерфейса под query/entity/collection cache.
@@ -379,11 +371,9 @@ $summary = (new \Archetype\Cache\L2CacheDiagnostics(
 - `hitRate`.
 
 Если нужно объединить несколько mapper-ов в один runtime surface, используйте `\Archetype\Cache\L2CacheRuntime`.
-Именно на этом контракте работает CLI-команда `php bin/archetype l2-cache ...`.
+Именно на этом контракте работает CLI-команда `php vendor/bin/archetype l2-cache ...`.
 
----
-
-## ⚠️ Fail-fast правила и ограничения
+## Fail-fast правила и ограничения
 
 Archetype намеренно режет слабые или двусмысленные L2-shapes заранее:
 
@@ -399,9 +389,7 @@ Archetype намеренно режет слабые или двусмыслен
 - L1 и L2 могут одновременно вернуть данные из разных слоёв жизни; stale object в текущем `MapperRegistry` не лечится region eviction-ом задним числом.
 - L2 не должен маскировать плохую модель чтения. Если запрос не детерминирован, лучше оставить его без cache, чем добавлять “примерно подходящий” region.
 
----
-
-## 🔗 См. также
+## См. также
 
 - [Кэширование](caching.md)
 - [L2 Cache: ops, bootstrap и rollout](l2-cache-ops.md)

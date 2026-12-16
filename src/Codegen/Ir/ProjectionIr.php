@@ -3,16 +3,17 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Ir;
 
-final class ProjectionIr
+final readonly class ProjectionIr
 {
-    /** @var array<string, ProjectionFieldIr> */
-    private array $fields = [];
-    /** @var array<string, ProjectionAggregateIr> */
-    private array $aggregates = [];
-
+    /**
+     * @param array<string, ProjectionFieldIr> $fields
+     * @param array<string, ProjectionAggregateIr> $aggregates
+     */
     public function __construct(
-        private readonly string $id,
-        private readonly ?string $resultMapId
+        private string $id,
+        private ?string $resultMapId,
+        private array $fields,
+        private array $aggregates,
     ) {}
 
     public function getId(): string
@@ -25,31 +26,13 @@ final class ProjectionIr
         return $this->resultMapId;
     }
 
-    public function addField(ProjectionFieldIr $field): void
-    {
-        $name = $field->getName();
-        if (isset($this->fields[$name]) || isset($this->aggregates[$name])) {
-            throw new \RuntimeException("Duplicate projection name: {$name}");
-        }
-        $this->fields[$name] = $field;
-    }
-
-    public function addAggregate(ProjectionAggregateIr $aggregate): void
-    {
-        $name = $aggregate->getName();
-        if (isset($this->fields[$name]) || isset($this->aggregates[$name])) {
-            throw new \RuntimeException("Duplicate projection name: {$name}");
-        }
-        $this->aggregates[$name] = $aggregate;
-    }
-
-    /** @return ProjectionFieldIr[] */
+    /** @return list<ProjectionFieldIr> */
     public function getFields(): array
     {
         return array_values($this->fields);
     }
 
-    /** @return ProjectionAggregateIr[] */
+    /** @return list<ProjectionAggregateIr> */
     public function getAggregates(): array
     {
         return array_values($this->aggregates);

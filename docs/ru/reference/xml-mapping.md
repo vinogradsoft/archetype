@@ -1,29 +1,10 @@
-# 📝 XML-маппинг (основы)
+# XML-маппинг (основы)
 
 Декларативное описание SQL-запросов и маппинга данных на PHP-сущности.
 
-> 💡 Для простых CRUD-запросов также доступен [маппинг через PHP-атрибуты](attribute-mapping.md) — без XML.
+> Для простых CRUD-запросов также доступен [маппинг через PHP-атрибуты](attribute-mapping.md) — без XML.
 
----
-
-## 📋 Содержание
-
-1. [Структура XML-маппера](#-структура-xml-маппера)
-2. [resultMap — маппинг полей](#-resultmap--маппинг-полей)
-3. [select — чтение данных](#-select--чтение-данных)
-4. [insert — создание записей](#-insert--создание-записей)
-5. [update — обновление записей](#-update--обновление-записей)
-6. [delete — удаление записей](#-delete--удаление-записей)
-7. [Плейсхолдеры #{...}](#-плейсхолдеры-)
-8. [SQL-фрагменты (sql/include)](#-sql-фрагменты-sqlinclude)
-9. [Policy-фильтры и scope](#-policy-фильтры-и-scope)
-10. [Касты и конвертеры](#-касты-и-конвертеры)
-11. [Стратегии доступа](#-стратегии-доступа)
-12. [Типовые рецепты](#-типовые-рецепты-копируй-и-адаптируй)
-
----
-
-## 📄 Структура XML-маппера
+## Структура XML-маппера
 
 Каждый маппер — это XML-файл с корневым элементом `<mapper>`:
 
@@ -33,16 +14,17 @@
 
   <!-- Маппинг полей -->
   <resultMap id="UserMap" type="App\User\User">
-    ...
+    <id property="id" column="id" cast="int"/>
+    <result property="name" column="name"/>
   </resultMap>
 
   <!-- SQL-операции -->
   <select id="getUser" resultMap="UserMap">
-    ...
+    SELECT id, name FROM users WHERE id = #{id}
   </select>
 
   <insert id="insertUser">
-    ...
+    INSERT INTO users (name) VALUES (#{name})
   </insert>
 
 </mapper>
@@ -52,7 +34,7 @@
 
 | Атрибут | Обязательный | Описание |
 |---------|:---:|----------|
-| `namespace` | ✅ | PHP namespace для сгенерированных классов |
+| `namespace` | Да | PHP namespace для сгенерированных классов |
 | `interface` | | FQCN интерфейса, реализацию которого сгенерирует Archetype |
 | `name` | | Префикс имён классов (по умолчанию — последний сегмент namespace) |
 | `classPrefix` | | Алиас для `name` |
@@ -72,11 +54,9 @@
 | `auditUpdatedByColumn` | | Автозаполнение `:auditActorParam` при `insert/update` |
 | `auditActorParam` | | Имя scalar-параметра метода для `*_by` колонок |
 
-> ⚠️ `tenantColumn` и `tenantParam` задаются только вместе.
+> **Важно.** `tenantColumn` и `tenantParam` задаются только вместе.
 
----
-
-## 🗺️ resultMap — маппинг полей
+## resultMap — маппинг полей
 
 `<resultMap>` описывает, как строки результата SQL превращаются в PHP-объекты:
 
@@ -94,8 +74,8 @@
 
 | Атрибут | Обязательный | Описание |
 |---------|:---:|----------|
-| `id` | ✅ | Уникальный идентификатор в маппере |
-| `type` | ✅ | FQCN класса сущности |
+| `id` | Да | Уникальный идентификатор в маппере |
+| `type` | Да | FQCN класса сущности |
 | `idStrategy` | | `assigned` (по умолчанию) или `generated` |
 | `insert` | | ID `<insert>` оператора для UoW |
 | `update` | | ID `<update>` оператора для UoW |
@@ -112,6 +92,13 @@
 |----------|----------|
 | `assigned` | ID задаётся приложением до вставки (UUID, slug, ...) |
 | `generated` | ID генерируется БД (SERIAL, AUTO_INCREMENT) |
+
+При `idStrategy="generated"` оставьте ID пустым до вызова `insertGraph()`.
+Первый `<insert>` должен предоставить скалярный ключ либо заполнить объект
+через `returning="*"` и `assignToParam` с тем же `resultMap`. Парсер проверяет
+этот контракт. Если при выполнении БД пропустит строку и ключа не будет,
+запись графа завершится исключением. Прямой метод вставки со скалярным
+результатом может вернуть `null`, если это разрешено сигнатурой.
 
 ### Дочерние элементы
 
@@ -130,8 +117,8 @@
 
 | Атрибут | Обязательный | Описание |
 |---------|:---:|----------|
-| `property` | ✅ | Имя свойства в сущности |
-| `column` | ✅ | Имя колонки в результате SQL |
+| `property` | Да | Имя свойства в сущности |
+| `column` | Да | Имя колонки в результате SQL |
 | `cast` | | Каст типа (см. раздел «Касты и конвертеры») |
 | `converter` | | Класс конвертера |
 | `readAccess` | | Стратегия чтения для этого поля |
@@ -139,11 +126,9 @@
 | `getter` | | Имя метода при `readAccess="getter"` |
 | `setter` | | Имя метода при `writeAccess="setter"` |
 
-> ⚠️ **Важно:** `converter` и `cast` взаимоисключающие — нельзя указывать оба.
+> **Важно:** `converter` и `cast` взаимоисключающие — нельзя указывать оба.
 
----
-
-## 🔍 select — чтение данных
+## select — чтение данных
 
 ```xml
 <select id="getUser" resultMap="UserMap">
@@ -157,12 +142,12 @@
 
 | Атрибут | Обязательный | Описание |
 |---------|:---:|----------|
-| `id` | ✅ | Имя метода в интерфейсе |
+| `id` | Да | Имя метода в интерфейсе |
 | `resultMap` | | ID resultMap для маппинга строк в объекты |
 | `resultType` | | Тип для скалярных/raw запросов: `int`, `float`, `string`, `bool`, `array` |
 | `client` | | Имя клиента (по умолчанию `default`) |
-| `lock` | | `update` или `share` — блокировка строк |
-| `lockWait` | | `nowait` или `skip_locked` |
+| `lock` | | `update` или `share` — [блокировка строк](pessimistic-locking.md) внутри транзакции выбранного клиента |
+| `lockWait` | | `nowait` или `skip_locked`, требует `lock` |
 | `stream` | | Потоковая выборка (`iterable`/`mixed` в return type) |
 | `readOnly` | | Отключает identity map/snapshot при гидрации |
 | `noIdentity` | | Принудительно отключает identity map/snapshot |
@@ -181,7 +166,7 @@
 | `profile` | | SQL-профиль (compile-time) |
 | `textSubstitution` | | Переопределение режима `${}` для statement |
 
-> 💡 `resultMap` и `resultType` взаимоисключающие.
+> `resultMap` и `resultType` взаимоисключающие.
 
 ### Ограничения для `<select>`
 
@@ -240,9 +225,7 @@
 | `int` | Скалярное значение |
 | `mixed` | Один объект/значение |
 
----
-
-## ➕ insert — создание записей
+## insert — создание записей
 
 ```xml
 <insert id="insertUser" keyProperty="id">
@@ -264,13 +247,22 @@
 | `assignToParam` | Записать результат `RETURNING *` в параметр |
 | `writeMap` | ID writeMap для параметров |
 | `writeParam` | Имя параметра для `writeMap` |
-| `bulkParam` | Параметр `array|iterable` для bulk DML |
-| `bulkChunk` | Размер чанка для bulk-режима (требует `bulkParam`) |
-| `upsert` | Диалект upsert: `pg|postgres|postgresql|mysql|mariadb` |
+| `bulkParam` | Параметр `array` или `iterable` для bulk DML |
+| `upsert` | Диалект upsert `pg` или `mysql` |
 | `upsertConflict` | Список conflict-колонок (только с `upsert`) |
 | `upsertUpdate` | Список update-колонок (только с `upsert`) |
 
 ### Варианты получения ID
+
+Если метод возвращает `int` или `string`, он получает ключ вставленной строки. Для PostgreSQL укажите `returning="id"`. Вызов без источника ключа завершится ошибкой до записи. У PostgreSQL `LASTVAL()` относится ко всему соединению и может вернуть значение из другой таблицы.
+
+Если ключ имеет вид `001` или выходит за диапазон `int` в PHP, укажите тип `string`.
+Маппер отклоняет преобразование, которое меняет значение ключа. Для `keyFromParam`
+проверка происходит до отправки SQL. Значение из `RETURNING`, `selectKey` или
+`lastInsertId()` можно проверить только после выполнения запроса. Если ошибка
+получения или присваивания ключа должна отменить вставку, используйте транзакцию.
+
+Для `ON CONFLICT DO NOTHING` можно объявить `?int` или `?string`. При пропуске строки метод вернёт `null` и сохранит текущее значение `keyProperty`. Метод с обязательным ключом выбросит исключение. Если важен только факт записи, используйте `bool` без настройки ключа.
 
 **lastInsertId (MySQL, SQLite):**
 ```xml
@@ -302,7 +294,7 @@
 
 **Upsert (PostgreSQL):**
 ```xml
-<insert id="upsertUser" upsert="pg" upsertConflict="id" upsertUpdate="email,name">
+<insert id="upsertUser" upsert="pg" upsertConflict="id" upsertUpdate="email,name" returning="id">
   INSERT INTO users (id, email, name)
   VALUES (#{user.id}, #{user.email}, #{user.name})
 </insert>
@@ -311,12 +303,14 @@
 **Bulk insert:**
 ```xml
 <insert id="insertUsersBulk" bulkParam="users">
-  INSERT INTO users (id, email) VALUES (#{item.id}, #{item.email})
+  INSERT INTO users (id, email) VALUES (#{users.id}, #{users.email})
 </insert>
 ```
 
 ### Ограничения для `<insert>`
 
+- Для присваивания ключа укажите параметр конкретного класса без `null` в типе. Для `assignToParam` класс должен совпадать с классом `resultMap`.
+- Используйте изменяемое свойство экземпляра. Для ключа без хранимого свойства задайте доступ через публичные геттер и сеттер. Сеттер должен уметь вернуть исходное значение, в том числе `null`, если его допускает геттер.
 - `bulkParam` не совместим с `returning`, `selectKey`, `keyProperty`, `keyFromParam`, `assignToParam`.
 - `bulkParam` и `upsert` доступны только для статического SQL (без dynamic SQL и `${...}`).
 - `upsertConflict/upsertUpdate` нельзя задавать без `upsert`.
@@ -336,9 +330,7 @@
 </insert>
 ```
 
----
-
-## ✏️ update — обновление записей
+## update — обновление записей
 
 ```xml
 <update id="updateUser">
@@ -356,8 +348,7 @@
 | `client` | Имя клиента |
 | `writeMap` | ID writeMap для параметров |
 | `writeParam` | Имя параметра для `writeMap` |
-| `bulkParam` | Параметр `array|iterable` для bulk update |
-| `bulkChunk` | Размер чанка для bulk-режима (требует `bulkParam`) |
+| `bulkParam` | Параметр `array` или `iterable` для bulk update |
 | `optimisticLock` | `true` — проверять rowCount и бросать исключение при 0 |
 | `versionProperty` | Имя свойства версии (инкрементируется после update) |
 
@@ -371,7 +362,7 @@
 </update>
 ```
 
-> ⚠️ `versionProperty` допускается только вместе с `optimisticLock="true"`.
+> **Важно.** `versionProperty` допускается только вместе с `optimisticLock="true"`.
 
 ### Return type
 
@@ -381,9 +372,7 @@
 | `int` | rowCount |
 | `bool` | rowCount > 0 |
 
----
-
-## 🗑️ delete — удаление записей
+## delete — удаление записей
 
 ```xml
 <delete id="deleteUser">
@@ -399,8 +388,7 @@
 | `client` | Имя клиента |
 | `writeMap` | ID writeMap для параметров |
 | `writeParam` | Имя параметра для `writeMap` |
-| `bulkParam` | Параметр `array|iterable` для bulk delete |
-| `bulkChunk` | Размер чанка для bulk-режима (требует `bulkParam`) |
+| `bulkParam` | Параметр `array` или `iterable` для bulk delete |
 
 ### Return type
 
@@ -413,12 +401,9 @@
 ### Ограничения для `<update>/<delete>`
 
 - `writeParam` требует `writeMap`.
-- `bulkChunk` требует `bulkParam`.
 - `bulkParam` не поддерживается в dynamic SQL и с `${...}`.
 
----
-
-## 🔗 Плейсхолдеры `#{...}`
+## Плейсхолдеры `#{...}`
 
 Archetype использует prepared statements. Плейсхолдеры `#{...}` заменяются
 на параметры привязки (bind values):
@@ -453,7 +438,7 @@ Archetype использует prepared statements. Плейсхолдеры `#{
 </insert>
 ```
 
-> ⚠️ **Важно:** Краткая форма запрещена, если у метода несколько объектных параметров
+> **Важно:** Краткая форма запрещена, если у метода несколько объектных параметров
 > или имя свойства совпадает с именем параметра.
 
 ### Поддерживаемые типы
@@ -465,9 +450,7 @@ Archetype использует prepared statements. Плейсхолдеры `#{
 | `array` | Для `<foreach>` |
 | Объект | Доступ к свойствам через `#{param.prop}` |
 
----
-
-## 📦 SQL-фрагменты (sql/include)
+## SQL-фрагменты (sql/include)
 
 Переиспользуйте части SQL через `<sql>` и `<include>`:
 
@@ -487,12 +470,10 @@ Archetype использует prepared statements. Плейсхолдеры `#{
 </select>
 ```
 
-> 💡 `<include>` может ссылаться на `<sql>`, который содержит вложенные `<include>`.
+> `<include>` может ссылаться на `<sql>`, который содержит вложенные `<include>`.
 > Циклические ссылки запрещены.
 
----
-
-## 🛡️ Policy-фильтры и scope
+## Policy-фильтры и scope
 
 Policy-атрибуты позволяют автоматически добавлять фильтры в `select` и служебные значения в DML.
 
@@ -514,7 +495,7 @@ Policy-атрибуты позволяют автоматически добав
 
 ```xml
 <mapper namespace="App\User"
-        globalFilter="status <> 'archived'"
+        globalFilter="status &lt;&gt; 'archived'"
         tenantColumn="tenant_id"
         tenantParam="tenantId">
   <select id="findUsers" resultMap="UserMap">
@@ -536,16 +517,14 @@ Policy-атрибуты позволяют автоматически добав
         auditCreatedByColumn="created_by"
         auditUpdatedByColumn="updated_by"
         auditActorParam="actorId">
-  ...
+  <insert id="insertUser">INSERT INTO users (name) VALUES (#{name})</insert>
 </mapper>
 ```
 
 - `audit*` колонки добавляются автоматически для `insert/update`.
 - `secret="true"` для поля требует `secretConverter` (если не задан field-level `converter`).
 
----
-
-## 🔄 Касты и конвертеры
+## Касты и конвертеры
 
 ### Касты (cast)
 
@@ -596,11 +575,9 @@ class DateTimeFromString
 <result property="createdAt" column="created_at" converter="App\Converter\DateTimeFromString"/>
 ```
 
-> 💡 Если метод `from()` отсутствует, используется метод `to()`.
+> Если метод `from()` отсутствует, используется метод `to()`.
 
----
-
-## 🔧 Стратегии доступа
+## Стратегии доступа
 
 ### Запись полей (writeAccess)
 
@@ -643,9 +620,7 @@ class DateTimeFromString
 </resultMap>
 ```
 
----
-
-## 🧑‍🍳 Типовые рецепты (копируй и адаптируй)
+## Типовые рецепты (копируй и адаптируй)
 
 Короткие примеры для частых задач. Для полного описания атрибутов — см. ссылки в каждом рецепте.
 
@@ -729,18 +704,18 @@ class DateTimeFromString
 
 ### Bulk insert
 
+Для `bulkParam="users"` ссылайтесь на поля текущего элемента через `#{users.id}`. Отдельные параметры метода, например `#{tenantId}`, одинаковы для всех строк. В SQL требуется хотя бы одно поле элемента.
+
 ```xml
-<insert id="insertUsers" bulkParam="users" bulkChunk="500">
+<insert id="insertUsers" bulkParam="users">
   INSERT INTO users (id, email, name)
-  VALUES (#{item.id}, #{item.email}, #{item.name})
+  VALUES (#{users.id}, #{users.email}, #{users.name})
 </insert>
 ```
 
 Подробнее: [Пакетные операции](../tutorials/batch-operations.md).
 
----
-
-## 🔜 Подробнее
+## Подробнее
 
 Для продвинутых тем маппинга см.:
 
@@ -752,9 +727,7 @@ class DateTimeFromString
 | [Динамический SQL](dynamic-sql-reference.md) | if, choose, where, set, foreach, bind |
 | [XML-маппинг (полная спецификация)](xml-mapping-reference.md) | Все атрибуты и правила |
 
----
-
-## 🔗 См. также
+## См. также
 
 - [Быстрый старт](../tutorials/getting-started.md) — первые шаги
 - [Первое CRUD-приложение](../tutorials/first-crud.md) — полный пример

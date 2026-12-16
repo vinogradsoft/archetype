@@ -15,12 +15,9 @@ final class HttpClient implements Client, ProviderCapabilitiesProvider
     private readonly HttpTransportInterface $http;
     private readonly HttpAccess $access;
     private ?TransactionExecutor $tx = null;
-    /** @var null|callable */
-    private $logger = null;
+    private ?QueryLogCallback $logger;
     /** @var null|callable(string):void */
     private $endpointValidator = null;
-    private ?int $loggerParamCount = null;
-    private bool $loggerVariadic = false;
 
     public function __construct(
         HttpTransportInterface $http,
@@ -52,7 +49,7 @@ final class HttpClient implements Client, ProviderCapabilitiesProvider
     #[\Override]
     public function select(string $query, ?array $bindValues = null): array
     {
-        $start = $this->startTimer();
+        $start = $this->logger?->start();
         try {
             $json = $this->postJson(self::DEFAULT_PATHS['select'], ['query' => $query, 'bind' => $bindValues ?? new \stdClass()]);
             return match (true) {
@@ -61,19 +58,19 @@ final class HttpClient implements Client, ProviderCapabilitiesProvider
                 default => is_array($json) ? $json : [$json],
             };
         } finally {
-            $this->log('select', $query, $bindValues, $start);
+            $this->logger?->record('select', $query, $bindValues, $this->access->getName(), $start);
         }
     }
 
     /**
      * @param DbBindValues|null $bindValues
-     * @return iterable<int, DbRow>
+     * @return ($firstColumn is true ? iterable<int, mixed> : iterable<int, DbRow>)
      */
     #[\Override]
-    public function selectStream(string $query, ?array $bindValues = null): iterable
+    public function selectStream(string $query, ?array $bindValues = null, bool $firstColumn = false): iterable
     {
         foreach ($this->select($query, $bindValues) as $row) {
-            yield $row;
+            yield $firstColumn ? $row[array_key_first($row)] : $row;
         }
     }
 
@@ -84,7 +81,7 @@ final class HttpClient implements Client, ProviderCapabilitiesProvider
     #[\Override]
     public function insert(string $query, ?array $bindValues = null): array
     {
-        $start = $this->startTimer();
+        $start = $this->logger?->start();
         try {
             $json = $this->postJson(self::DEFAULT_PATHS['insert'], ['query' => $query, 'bind' => $bindValues ?? new \stdClass()]);
             $rows = [];
@@ -99,7 +96,7 @@ final class HttpClient implements Client, ProviderCapabilitiesProvider
                 'rows' => $rows,
             ];
         } finally {
-            $this->log('insert', $query, $bindValues, $start);
+            $this->logger?->record('insert', $query, $bindValues, $this->access->getName(), $start);
         }
     }
 
@@ -110,12 +107,12 @@ final class HttpClient implements Client, ProviderCapabilitiesProvider
     #[\Override]
     public function update(string $query, ?array $bindValues = null): array
     {
-        $start = $this->startTimer();
+        $start = $this->logger?->start();
         try {
             $json = $this->postJson(self::DEFAULT_PATHS['update'], ['query' => $query, 'bind' => $bindValues ?? new \stdClass()]);
             return ['rowCount' => (int)($json['rowCount'] ?? $json['affected'] ?? 0)];
         } finally {
-            $this->log('update', $query, $bindValues, $start);
+            $this->logger?->record('update', $query, $bindValues, $this->access->getName(), $start);
         }
     }
 
@@ -126,12 +123,12 @@ final class HttpClient implements Client, ProviderCapabilitiesProvider
     #[\Override]
     public function delete(string $query, ?array $bindValues = null): array
     {
-        $start = $this->startTimer();
+        $start = $this->logger?->start();
         try {
             $json = $this->postJson(self::DEFAULT_PATHS['delete'], ['query' => $query, 'bind' => $bindValues ?? new \stdClass()]);
             return ['rowCount' => (int)($json['rowCount'] ?? $json['affected'] ?? 0)];
         } finally {
-            $this->log('delete', $query, $bindValues, $start);
+            $this->logger?->record('delete', $query, $bindValues, $this->access->getName(), $start);
         }
     }
 
@@ -150,20 +147,14 @@ final class HttpClient implements Client, ProviderCapabilitiesProvider
             upsert: false,
             returning: false,
             stream: true,
-            bulk: true
+            bulk: true,
+            lastInsertId: true,
         );
     }
 
     public function setLogger(?callable $logger): void
     {
-        $this->logger = $logger;
-        $this->loggerParamCount = null;
-        $this->loggerVariadic = false;
-        if ($logger !== null) {
-            $ref = $this->resolveLoggerReflection($logger);
-            $this->loggerParamCount = $ref->getNumberOfParameters();
-            $this->loggerVariadic = $ref->isVariadic();
-        }
+        $this->logger = $logger === null ? null : new QueryLogCallback($logger);
     }
 
     // --- helpers ---
@@ -297,50 +288,5 @@ final class HttpClient implements Client, ProviderCapabilitiesProvider
             return;
         }
         ($this->endpointValidator)($uri);
-    }
-
-    /**
-     * @param DbBindValues|null $bindValues
-     */
-    private function log(string $kind, string $query, ?array $bindValues, ?int $startNs): void
-    {
-        if ($this->logger === null) {
-            return;
-        }
-        $durationMs = null;
-        if ($startNs !== null) {
-            $durationMs = (hrtime(true) - $startNs) / 1_000_000;
-        }
-        $connection = $this->access->getName();
-        if ($this->loggerVariadic || ($this->loggerParamCount !== null && $this->loggerParamCount >= 5)) {
-            ($this->logger)($kind, $query, $bindValues, $connection, $durationMs);
-            return;
-        }
-        ($this->logger)($kind, $query, $bindValues, $connection);
-    }
-
-    private function startTimer(): ?int
-    {
-        if ($this->logger === null) {
-            return null;
-        }
-        return hrtime(true);
-    }
-
-    private function resolveLoggerReflection(callable $logger): \ReflectionFunctionAbstract
-    {
-        if ($logger instanceof \Closure) {
-            return new \ReflectionFunction($logger);
-        }
-        if (is_string($logger)) {
-            if (str_contains($logger, '::')) {
-                return new \ReflectionMethod($logger);
-            }
-            return new \ReflectionFunction($logger);
-        }
-        if (is_array($logger)) {
-            return new \ReflectionMethod($logger[0], $logger[1]);
-        }
-        return new \ReflectionMethod($logger, '__invoke');
     }
 }

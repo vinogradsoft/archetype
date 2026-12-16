@@ -8,6 +8,7 @@ use Archetype\Tool\SchemaTool;
 use Archetype\Tool\ToolException;
 use PHPUnit\Framework\TestCase;
 
+/** @group security */
 final class SchemaToolManualApprovalFuzzTest extends TestCase
 {
     /**

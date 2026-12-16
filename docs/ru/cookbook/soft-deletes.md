@@ -1,12 +1,10 @@
-# 🗑️ Мягкое удаление
+# Мягкое удаление
 
 В Archetype есть встроенная policy для soft-delete: фильтр `IS NULL` добавляется автоматически для `select`.
 
-**Задача:** скрывать удалённые записи по умолчанию, но уметь читать “включая удалённые” и выполнять restore/hard-delete.
+**Задача.** скрывать удалённые записи по умолчанию, но уметь читать “включая удалённые” и выполнять restore/hard-delete.
 
-**Минимальный рецепт:** `softDeleteColumn="deleted_at"` на `<mapper>` + `withDeletedParam="..."` на нужных `<select>`.
-
-**Границы:** policy-фильтры не умеют auto-append для top-level `UNION/INTERSECT/EXCEPT` (фильтруйте ветки вручную).
+**Ограничения.** policy-фильтры не умеют auto-append для top-level `UNION/INTERSECT/EXCEPT` (фильтруйте ветки вручную).
 
 ### Пример из жизни
 
@@ -24,19 +22,7 @@ $all    = $productRepo->findProducts(withDeleted: true);  // без фильтр
 
 Итого: soft-delete policy убирает класс ошибок «забыли фильтр» целиком. Любое исключение из правила (`softDelete="false"`, `withDeletedParam`) видно в XML и проходит code review.
 
----
-
-## 📋 Содержание
-
-1. [Подход](#-подход)
-2. [Встроенная policy (`deleted_at`)](#-встроенная-policy-deleted_at)
-3. [Вариант с `is_deleted`](#-вариант-с-is_deleted)
-4. [Восстановление и hard-delete](#-восстановление-и-hard-delete)
-5. [Ограничения](#-ограничения)
-
----
-
-## 🎯 Подход
+## Подход
 
 Soft-delete делится на две части:
 
@@ -47,9 +33,7 @@ Soft-delete делится на две части:
 - `softDeleteColumn` на уровне `<mapper>`
 - `softDelete="true|false"` и `withDeletedParam` на уровне `<select>`
 
----
-
-## 📅 Встроенная policy (`deleted_at`)
+## Встроенная policy (`deleted_at`)
 
 ### Таблица
 
@@ -109,9 +93,7 @@ $all = $mapper->findUsers(withDeleted: true);        // фильтр не доб
 $raw = $mapper->findAllUsersRaw();                   // фильтр отключён в XML
 ```
 
----
-
-## ✅ Вариант с `is_deleted`
+## Вариант с `is_deleted`
 
 Для флага `is_deleted` используйте `globalFilter` (а не `softDeleteColumn`):
 
@@ -136,9 +118,7 @@ $raw = $mapper->findAllUsersRaw();                   // фильтр отклю�
 </update>
 ```
 
----
-
-## 🔄 Восстановление и hard-delete
+## Восстановление и hard-delete
 
 ```xml
 <update id="restoreUser">
@@ -150,18 +130,14 @@ $raw = $mapper->findAllUsersRaw();                   // фильтр отклю�
 </delete>
 ```
 
----
-
-## ⚠️ Ограничения
+## Ограничения
 
 - `withDeletedParam` требует активной soft-delete policy на select.
 - `withDeletedParam` должен ссылаться на bool-параметр метода.
 - `softDeleteColumn` используется как `<column> IS NULL`, поэтому обычно это `deleted_at`-колонка.
 - Для top-level `UNION/INTERSECT/EXCEPT` policy-фильтры не добавляются автоматически; фильтруйте каждую ветку вручную.
 
----
-
-## 🛡️ Заметки по безопасности
+## Заметки по безопасности
 
 Soft-delete — это не только UX-удобство (восстановление данных), но и вопрос безопасности и compliance.
 
@@ -177,9 +153,7 @@ Soft-delete — это не только UX-удобство (восстанов
 - `softDelete="false"` и `withDeletedParam` в XML видны на code review — используйте это как контрольную точку.
 - Для данных с retention policy рассмотрите фоновый процесс, который через N дней выполняет hard-delete по `deleted_at < NOW() - INTERVAL ...`.
 
----
-
-## 🔗 См. также
+## См. также
 
 - [XML-маппинг (основы)](../reference/xml-mapping.md) — атрибуты mapper/select
 - [XML-маппинг — полная спецификация](../reference/xml-mapping-reference.md) — все ограничения

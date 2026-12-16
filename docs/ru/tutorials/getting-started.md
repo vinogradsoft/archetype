@@ -1,425 +1,163 @@
-# 🎓 Быстрый старт
+# Первый маппер на SQLite
 
-Установка Archetype и создание первого маппера за 5 минут.
+[Документация](../index.md) · [English](../../en/getting-started.md)
 
-**Задача:** получить минимальный рабочий путь “XML -> codegen -> первый SELECT”.
+Прочитаем показание метеостанции, изменим температуру и проверим сохранённое значение. При каждом запуске пример сам создаёт таблицу в памяти. Понадобятся PHP 8.4+, Composer 2.2+, расширения DOM, cURL и PDO SQLite. Сервер базы данных и файл окружения не нужны.
 
-**Минимальный рецепт:** описать интерфейс + `resultMap` + `select` в XML, затем выполнить `codegen` и вызвать generated mapper.
+## Создайте приложение
 
-**Границы:** `select`, который возвращает объект (не `array/iterable`), бросает `RuntimeException`, если запрос вернул 0 строк.
+Начните в пустом каталоге. Composer будет искать классы приложения в `src/`, а сгенерированные классы — в `var/generated/App/`.
 
-**Ожидаемый результат:** после выполнения у вас:
-- успешно выполняется `codegen` и появляются классы в `var/generated/`;
-- выполняется `getUser(1)` и печатает данные из БД;
-- понятно, где менять XML и когда перезапускать `codegen`.
-
----
-
-## 📋 Содержание
-
-1. [Требования](#-требования)
-2. [Установка](#-установка)
-3. [Быстрый путь: starter-шаблон](#-быстрый-путь-starter-шаблон)
-4. [Подготовка структуры](#-подготовка-структуры)
-5. [Создание сущности и интерфейса](#-создание-сущности-и-интерфейса)
-6. [Создание XML-маппера](#-создание-xml-маппера)
-7. [Генерация кода](#-генерация-кода)
-8. [Автозагрузка generated-классов](#-автозагрузка-generated-классов)
-9. [Подключение к базе данных](#-подключение-к-базе-данных)
-10. [Проверка: первый запрос](#-проверка-первый-запрос)
-11. [Частые ошибки](#-частые-ошибки)
-12. [Полный bootstrap: от подключения до UoW](#-полный-bootstrap-от-подключения-до-uow)
-13. [Что дальше](#-что-дальше)
-
----
-
-## 📦 Требования
-
-| Компонент | Версия |
-|-----------|--------|
-| PHP | >= 8.4 |
-| ext-curl | обязательно |
-| ext-pdo | обязательно |
-| ext-zend-opcache | обязательно |
-| ext-pdo_pgsql | если используете PostgreSQL |
-| ext-pdo_mysql | если используете MySQL/MariaDB |
-| Composer | >= 2.0 |
-
----
-
-## 📥 Установка
-
-```bash
-composer require vinogradsoft/archetype
-```
-
-Проверка CLI в consumer-проекте:
-
-```bash
-php vendor/bin/archetype --help
-```
-
-Если вы работаете внутри репозитория Archetype:
-
-```bash
-php bin/archetype --help
-```
-
-### Checkpoint
-
-Вы должны увидеть список команд, среди них — `codegen` и `diagnostics`.
-
----
-
-## 🚀 Быстрый путь: starter-шаблон
-
-Если хотите начать максимально быстро — в репозитории есть готовый скелет проекта:
-
-```text
-resources/templates/starter/
-├── composer.json              # зависимости и PSR-4 autoload
-├── src/User/User.php          # сущность
-├── src/User/UserRepository.php # интерфейс репозитория
-├── mappers/user.xml           # маппер с resultMap и select
-└── README.md                  # инструкция
-```
-
-Скопируйте каталог, выполните `composer install`, затем `codegen` — и у вас рабочий проект.
-
-Примечание про имена: если ваш интерфейс называется `UserRepository`, то generated реализация обычно будет называться `UserRepositoryImpl`.
-В пошаговом примере ниже интерфейс намеренно короткий (`Repository`), чтобы generated класс был `UserRepository`.
-
-Если хотите разобраться шаг за шагом — продолжайте чтение ниже.
-
----
-
-## 📁 Подготовка структуры
-
-Минимально:
-
-```text
-project/
-├── mappers/
-│   └── user.xml
-├── src/
-│   └── User/
-│       ├── User.php
-│       └── Repository.php
-└── var/generated/
-```
-
----
-
-## 🏗️ Создание сущности и интерфейса
-
-```php
-// src/User/User.php
-namespace App\User;
-
-final class User
-{
-    public int $id;
-    public string $email;
-    public string $name;
-}
-```
-
-```php
-// src/User/Repository.php
-namespace App\User;
-
-interface Repository
-{
-    public function getUser(int $id): User;
-
-    /** @return User[] */
-    public function getAllUsers(): array;
-}
-```
-
----
-
-## 📝 Создание XML-маппера
-
-```xml
-<?xml version="1.0" encoding="UTF-8"?>
-<mapper namespace="App\User" interface="App\User\Repository">
-
-  <resultMap id="UserMap" type="App\User\User">
-    <id property="id" column="id"/>
-    <result property="email" column="email"/>
-    <result property="name" column="name"/>
-  </resultMap>
-
-  <select id="getUser" resultMap="UserMap">
-    SELECT id, email, name
-    FROM users
-    WHERE id = #{id}
-  </select>
-
-  <select id="getAllUsers" resultMap="UserMap">
-    SELECT id, email, name
-    FROM users
-    ORDER BY id
-  </select>
-
-</mapper>
-```
-
-### Что здесь происходит?
-
-| Элемент | Назначение |
-|---------|------------|
-| `<mapper namespace>` | Пространство имён generated-классов |
-| `<mapper interface>` | Интерфейс, для которого генерируется реализация |
-| `<resultMap>` | Маппинг колонок SQL на поля сущности |
-| `<id>` | Поле первичного ключа |
-| `<result>` | Обычное поле |
-| `<select>` | SQL-запрос с плейсхолдерами `#{...}` |
-
----
-
-## ⚙️ Генерация кода
-
-```bash
-php vendor/bin/archetype codegen --in mappers/user.xml --out var/generated
-```
-
-Практика: перед codegen прогоняйте `diagnostics --strict` (как минимум в CI), чтобы ловить ошибки раньше.
-Внутри репозитория Archetype используйте `php bin/archetype ...`.
-
-Обычно будут сгенерированы классы вида:
-
-```text
-var/generated/
-  App/
-    User/
-      UserMapper.php
-      UserDataAccess.php
-      UserObjectConstructor.php
-      UserRegistry.php
-      UserRepository.php            # или UserRepositoryImpl.php, если interface = UserRepository
-```
-
-### Checkpoint: файлы реально сгенерированы
-
-```bash
-php vendor/bin/archetype codegen --in mappers/user.xml --out var/generated --list
-```
-
-В списке должны быть, как минимум, `App/User/UserRegistry.php` и `App/User/UserMapper.php`.
-
----
-
-## 🧩 Автозагрузка generated-классов
-
-Практичный вариант для `composer.json`:
+### `composer.json`
 
 ```json
 {
-    "autoload": {
-        "psr-4": {
-            "App\\": "src/"
-        },
-        "classmap": [
-            "var/generated/"
-        ]
+  "name": "example/weather",
+  "description": "A SQLite weather station example for Archetype",
+  "type": "project",
+  "license": "proprietary",
+  "require": {
+    "php": ">=8.4",
+    "ext-pdo_sqlite": "*"
+  },
+  "autoload": {
+    "psr-4": {
+      "App\\": ["src/", "var/generated/App/"]
     }
+  }
 }
 ```
 
-Обновите autoload:
+Если пакет доступен в вашем Composer-репозитории, выполните `composer require vinogradsoft/archetype`.
 
-```bash
-composer dump-autoload
+До публикации пакета поместите приложение рядом с каталогом `archetype` и для установки из локальной копии выполните следующие команды.
+
+```sh
+composer config repositories.archetype path ../archetype
+composer require vinogradsoft/archetype:@dev
 ```
 
-### Checkpoint: autoload “видит” generated-классы
+## Опишите контракт на PHP
 
-Запустите из корня проекта:
+Создайте два файла. Интерфейс задаёт имена методов, типы аргументов и возвращаемых значений. Реализацию создаст генератор.
 
-```bash
-php -r "require __DIR__ . '/vendor/autoload.php'; var_export(class_exists('App\\\\User\\\\UserRegistry')); echo PHP_EOL;"
-```
-
-Ожидаемо: `true`.
-
----
-
-## 🔌 Подключение к базе данных
-
-### PostgreSQL
-
-```php
-use Archetype\Database\ClientRegistry;
-
-$clients = new ClientRegistry();
-$clients->registerPdoPg('default', [
-    'host' => '127.0.0.1',
-    'dbname' => 'myapp',
-    'username' => 'postgres',
-    'password' => 'secret',
-]);
-```
-
-### MySQL / MariaDB
-
-```php
-$clients = new ClientRegistry();
-$clients->registerPdoMy('default', [
-    'host' => '127.0.0.1',
-    'dbname' => 'myapp',
-    'username' => 'root',
-    'password' => 'secret',
-]);
-```
-
----
-
-## 🎉 Проверка: первый запрос
-
-Пример таблицы:
-
-```sql
-CREATE TABLE users (
-    id INT PRIMARY KEY,
-    email VARCHAR(255) NOT NULL,
-    name VARCHAR(255) NOT NULL
-);
-
-INSERT INTO users (id, email, name)
-VALUES (1, 'alice@example.com', 'Alice');
-```
-
-Создайте `example.php`:
+### `src/Weather/Station.php`
 
 ```php
 <?php
+declare(strict_types=1);
 
-require __DIR__ . '/vendor/autoload.php';
+namespace App\Weather;
 
-use Archetype\Database\ClientRegistry;
-use App\User\UserRegistry;
-
-$clients = new ClientRegistry();
-$clients->registerPdoPg('default', [
-    'host' => '127.0.0.1',
-    'dbname' => 'myapp',
-    'username' => 'postgres',
-    'password' => 'secret',
-]);
-
-$userMapper = UserRegistry::create($clients);
-
-$user = $userMapper->getUser(1);
-echo "USER: {$user->id} {$user->name} {$user->email}\n";
-
-$users = $userMapper->getAllUsers();
-foreach ($users as $item) {
-    echo "LIST: {$item->id} {$item->name}\n";
+final class Station
+{
+    public string $code;
+    public int $temperature;
 }
 ```
 
-Запуск:
-
-```bash
-php example.php
-```
-
-Ожидаемый результат (пример):
-
-```text
-USER: 1 Alice alice@example.com
-LIST: 1 Alice
-```
-
-Это минимальный рабочий цикл: сущность -> XML -> codegen -> запрос.
-
----
-
-## ⚠️ Частые ошибки
-
-| Симптом | Обычно причина | Что сделать |
-|---|---|---|
-| `Class "App\\User\\UserRegistry" not found` | codegen не запускался или autoload не включает `var/generated/` | Запустите `codegen`, добавьте `var/generated/` в `composer.json` (classmap), сделайте `composer dump-autoload`. |
-| `RuntimeException: No rows returned for getUser` | В таблице нет строки `id = 1` | Добавьте `INSERT ... VALUES (1, ...)` или используйте `getAllUsers()` для проверки. |
-| `PDOException` / “could not find driver” | Не хватает расширения `ext-pdo_*` или неверные креды | Проверьте `ext-pdo`, `ext-pdo_pgsql/ext-pdo_mysql`, host/dbname/user/pass. |
-| `Repository generation requires interface` | В `<mapper>` не указан `interface` | Укажите `interface="..."` в `<mapper>`. |
-| diagnostics/codegen ругается на XML/SQL | Ошибка маппинга/SQL | Прогоните `diagnostics` и исправьте причину: `php vendor/bin/archetype diagnostics --in mappers/ --strict`. |
-
----
-
-## 🧩 Полный bootstrap: от подключения до UoW
-
-Выше показан путь только для чтения (SELECT). Вот полная картина bootstrap для приложения,
-которое и читает, и пишет данные:
+### `src/Weather/Observations.php`
 
 ```php
-use Archetype\Database\ClientRegistry;
-use Archetype\Mapper\MapperRegistry;
-use Archetype\Mapper\UnitOfWork;
-use App\User\User;
-use App\User\UserRegistry;
+<?php
+declare(strict_types=1);
 
-// 1. Подключение к БД
-$clients = new ClientRegistry();
-$clients->registerPdoPg('default', [
-    'host' => $_ENV['DB_HOST'] ?? '127.0.0.1',
-    'dbname' => $_ENV['DB_NAME'] ?? 'myapp',
-    'username' => $_ENV['DB_USER'] ?? 'postgres',
-    'password' => $_ENV['DB_PASS'] ?? 'secret',
-]);
+namespace App\Weather;
 
-// 2. Mapper: для чтения данных
-$userMapper = UserRegistry::create($clients);
-
-$user = $userMapper->getUser(42);
-
-// 3. MapperRegistry + UoW: для записи данных
-$mapperRegistry = new MapperRegistry([
-    User::class => fn() => UserRegistry::create($clients),
-]);
-
-$tx = $clients->get('default')->getTransactionManager();
-$uow = new UnitOfWork($mapperRegistry, $tx);
-
-// Пример: создание и сохранение
-$newUser = new User();
-$newUser->id = 1;
-$newUser->email = 'alice@example.com';
-$newUser->name = 'Alice';
-
-$uow->add($newUser);
-$uow->flush();
+interface Observations
+{
+    public function readStation(string $code): Station;
+    public function changeTemperature(Station $station): void;
+}
 ```
 
-Три ключевых компонента:
+## Сопоставьте колонки со свойствами и напишите SQL
 
-| Компонент | Назначение | Когда нужен |
-|-----------|-----------|-------------|
-| `ClientRegistry` | Подключение к БД/HTTP | Всегда |
-| `{Name}Registry::create($clients)` | Mapper для запросов | Чтение и запись через mapper |
-| `UnitOfWork` | Очередь изменений + транзакции | Если нужен контроль записи (add/persist/remove/flush) |
+Названия колонок отличаются от имён свойств объекта. Элемент `resultMap` задаёт соответствие, `id` определяет ключ станции, а `update` указывает метод для записи изменений через Unit of Work. Путь к XSD задаёт подсказки для IDE. Генератор проверяет маппинг по типам PHP.
 
-Для Laravel и Symfony есть готовые рецепты интеграции:
-- [Интеграция с Laravel](../cookbook/integration-laravel.md)
-- [Интеграция с Symfony](../cookbook/integration-symfony.md)
+### `mappers/weather.xml`
 
----
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="App\Weather" interface="App\Weather\Observations"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:noNamespaceSchemaLocation="../vendor/vinogradsoft/archetype/resources/xsd/mapper-v1.xsd">
+  <resultMap id="StationMap" type="App\Weather\Station" update="changeTemperature">
+    <id property="code" column="station_key"/>
+    <result property="temperature" column="degrees_c" cast="int"/>
+  </resultMap>
 
-## 🔜 Что дальше
+  <select id="readStation" resultMap="StationMap">
+    SELECT station_key, degrees_c FROM weather_stations WHERE station_key = #{code}
+  </select>
 
-| Тема | Описание |
-|------|----------|
-| [Первое CRUD-приложение](first-crud.md) | Полный цикл SELECT/INSERT/UPDATE/DELETE |
-| [Работа с отношениями](working-with-relations.md) | association, collection, ownership |
-| [XML-маппинг](../reference/xml-mapping.md) | Базовые элементы XML |
-| [CLI-команды](../reference/cli-reference.md) | Флаги `codegen/diagnostics/ci-e2e` |
+  <update id="changeTemperature">
+    UPDATE weather_stations SET degrees_c = #{station.temperature}
+    WHERE station_key = #{station.code}
+  </update>
+</mapper>
+```
 
----
+Выполните из корня приложения
 
-## 🔗 См. также
+```sh
+php vendor/bin/archetype diagnostics --in mappers --no-sql --strict
+php vendor/bin/archetype codegen --in mappers --out var/generated
+```
 
-- [Установка и настройка](../reference/installation.md) — подробности конфигурации
-- [CLI-команды](../reference/cli-reference.md) — все флаги codegen
-- [Главная](../index.md) — навигация по документации
+Эти команды читают файлы и не выполняют SQL. Повторяйте генерацию после изменения маппингов или контрактов PHP. Исключите сгенерированный каталог из Git и добавьте его в сборку приложения при развёртывании.
+
+## Прочитайте и измените показание
+
+SQLite хранит базу в памяти одного подключения. Поэтому все запросы идут через один клиент. После `flush()` вызов `clearManagedState()` очищает состояние ORM. При повторном чтении увидим значение из базы.
+
+### `run.php`
+
+```php
+<?php
+declare(strict_types=1);
+
+use App\Weather\Station;
+use App\Weather\WeatherRegistry;
+use Archetype\Database\AbstractPdoDatabaseAccess;
+use Archetype\Database\ClientRegistry;
+use Archetype\Database\PdoClient;
+use Archetype\Mapper\MapperRegistry;
+use Archetype\Mapper\UnitOfWork;
+
+require __DIR__ . '/vendor/autoload.php';
+
+$db = new PdoClient(new class([]) extends AbstractPdoDatabaseAccess {
+    public function getDsn(): string
+    {
+        return 'sqlite::memory:';
+    }
+});
+$db->update('CREATE TABLE weather_stations (station_key TEXT PRIMARY KEY, degrees_c INTEGER NOT NULL)');
+$db->update("INSERT INTO weather_stations VALUES ('MSK-01', 12)");
+
+$clients = new ClientRegistry();
+$clients->register('default', static fn() => $db);
+$mappers = new MapperRegistry([Station::class => WeatherRegistry::create($clients)]);
+$weather = $mappers->getMapper(Station::class);
+$work = new UnitOfWork($mappers, $db->getTransactionManager());
+
+$station = $weather->readStation('MSK-01');
+echo $station->temperature, PHP_EOL;
+$station->temperature = 15;
+$work->flush();
+$work->clearManagedState();
+
+echo $weather->readStation('MSK-01')->temperature, PHP_EOL;
+```
+
+Выполните `php run.php`. Программа выведет две строки
+
+```text
+12
+15
+```
+
+Если не найден `WeatherRegistry`, проверьте пути PSR-4, выполните `composer dump-autoload` после их изменения и повторите генерацию. При ошибке драйвера проверьте наличие PDO SQLite у той версии PHP, которая запускается в терминале. После завершения скрипта таблица исчезнет.
+
+Далее — [первое CRUD-приложение](first-crud.md), [Unit of Work](using-unit-of-work.md) и [справочник команд](../reference/cli-reference.md).

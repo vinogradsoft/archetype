@@ -31,6 +31,26 @@ final class CodegenCollectionCacheBatchRuntimeTest extends TestCase
         self::ensureGenerated();
     }
 
+    public function testPendingForeignKeyEditCannotMoveCachedRowsToAnotherOwner(): void
+    {
+        $client = new BatchCollectionCacheTestClient(new NoopTransactionExecutor('default'));
+        $client->seed();
+        $collections = new L2FailureRegion(self::COLLECTION_REGION);
+        $entities = new L2FailureRegion(self::ENTITY_REGION);
+        $mapper = $this->createMapper($client, $collections, $entities);
+        $edited = $mapper->getCommentById(10);
+        $edited->postId = 2;
+
+        $local = $mapper->findPostsByUser(7);
+        $fresh = $this->createMapper($client, $collections, $entities)->findPostsByUser(7);
+        self::assertSame([10, 11], array_column($fresh[0]->comments, 'id'));
+        self::assertSame([20], array_column($fresh[1]->comments, 'id'));
+        self::assertSame(1, $fresh[0]->comments[0]->postId);
+        self::assertSame($edited, $local[0]->comments[0]);
+        self::assertSame(2, $edited->postId);
+        self::assertSame(1, $client->commentBatchSelectCount());
+    }
+
     public function testBatchCollectionWarmPathUsesPerOwnerCollectionCache(): void
     {
         $client = new BatchCollectionCacheTestClient(new NoopTransactionExecutor('default'));
@@ -72,7 +92,10 @@ final class CodegenCollectionCacheBatchRuntimeTest extends TestCase
 
         $mapper = $this->createMapper($client, $collectionRegion, $entityRegion);
         $mapper->findPostsByUser(7);
-        $mapper->evictCollection(self::RELATION_ID, ['postId' => 2]);
+        self::assertTrue($mapper->containsCollection(self::RELATION_ID, ['postId' => '2']));
+        $mapper->evictCollection(self::RELATION_ID, ['postId' => '2']);
+        self::assertFalse($mapper->containsCollection(self::RELATION_ID, ['postId' => 2]));
+        self::assertTrue($mapper->containsCollection(self::RELATION_ID, ['postId' => 1]));
 
         $posts = $this->createMapper($client, $collectionRegion, $entityRegion)->findPostsByUser(7);
 
@@ -143,6 +166,8 @@ final class CodegenCollectionCacheBatchRuntimeTest extends TestCase
 
 final class BatchCollectionCacheTestClient implements Client
 {
+    use \Test\Support\StreamsSelectedRows;
+
     /** @var array<int, array<int, array<string, mixed>>> */
     private array $postsByUserId = [];
 
@@ -274,14 +299,6 @@ final class BatchCollectionCacheTestClient implements Client
         }
 
         return [];
-    }
-
-    #[\Override]
-    public function selectStream(string $query, ?array $bindValues = null): iterable
-    {
-        foreach ($this->select($query, $bindValues) as $row) {
-            yield $row;
-        }
     }
 
     #[\Override]

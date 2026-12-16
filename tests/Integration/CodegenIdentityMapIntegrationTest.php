@@ -24,8 +24,8 @@ final class CodegenIdentityMapIntegrationTest extends TestCase
         $mapperCode = $files[$mapperPath];
 
         $methodBlock = $this->extractMethodBlock($mapperCode, 'getUser');
-        $this->assertStringContainsString('identityGet', $methodBlock);
-        $this->assertStringContainsString('identityPut', $methodBlock);
+        $this->assertStringContainsString('identityStore->get', $methodBlock);
+        $this->assertStringContainsString('identityStore->put', $methodBlock);
         $this->assertStringNotContainsString('MapperHelper::buildKey', $methodBlock);
         $this->assertStringContainsString("isset(\$row['id'])", $methodBlock);
         $this->assertStringContainsString('setIdentityMap', $mapperCode);

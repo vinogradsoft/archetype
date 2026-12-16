@@ -19,14 +19,6 @@ class Email
         $this->id = $id;
     }
 
-    public function toVarDump()
-    {
-        return implode('<br>',[
-            '<b>email</b>: '. $this->email ,
-            '<b>email id</b>: ' . $this->id->get() ,
-        ]);
-    }
-
     /**
      * @return string
      */

@@ -4,13 +4,13 @@ declare(strict_types=1);
 namespace Test\Unit;
 
 use Archetype\Database\TransactionCapabilitiesProvider;
-use Archetype\Database\TransactionExecutor;
 use Archetype\Mapper\FlushOptions;
 use Archetype\Mapper\MapperRegistry;
 use Archetype\Mapper\SharedIdentityMap;
 use Archetype\Mapper\UnitOfWork;
 use Archetype\Mapper\WriteGraphMapper;
 use PHPUnit\Framework\TestCase;
+use Test\Support\RecordingTransactionExecutor;
 
 final class UnitOfWorkTransactionCapabilitiesTest extends TestCase
 {
@@ -25,6 +25,23 @@ final class UnitOfWorkTransactionCapabilitiesTest extends TestCase
         $this->expectException(\RuntimeException::class);
         $this->expectExceptionMessage("does not support transactions (flush)");
         $uow->flush();
+    }
+
+    /** @dataProvider transactionRequiringOptions */
+    public function testEmptyFlushStillValidatesTransactionSupport(FlushOptions $options): void
+    {
+        $uow = new UnitOfWork(new MapperRegistry(), new TxCapsUnsupportedExecutor());
+
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('does not support transactions (flush)');
+        $uow->flush($options);
+    }
+
+    public static function transactionRequiringOptions(): iterable
+    {
+        yield 'default' => [FlushOptions::perFlush()];
+        yield 'no outer transaction' => [FlushOptions::joinExisting()];
+        yield 'no fast path' => [FlushOptions::fastSingleStatement()];
     }
 
     public function testTransactionalThrowsWhenTransactionsAreExplicitlyUnsupported(): void
@@ -80,7 +97,7 @@ final class UnitOfWorkTransactionCapabilitiesTest extends TestCase
     public function testJoinExistingWithOuterTransactionSkipsCapabilityCheck(): void
     {
         $mapper = new TxCapsMapper();
-        $tx = new TxCapsUnsupportedExecutor(level: 1);
+        $tx = new TxCapsUnsupportedExecutor(initialLevel: 1);
         $registry = new MapperRegistry([TxCapsEntity::class => $mapper], new SharedIdentityMap());
         $uow = new UnitOfWork($registry, $tx);
 
@@ -92,10 +109,10 @@ final class UnitOfWorkTransactionCapabilitiesTest extends TestCase
         $this->assertSame([], $tx->events);
     }
 
-    public function testLegacyExecutorWithoutCapabilityProviderKeepsLegacyBehavior(): void
+    public function testBasicExecutorCanRunTransactionsWithoutACapabilityProvider(): void
     {
         $mapper = new TxCapsMapper();
-        $tx = new TxCapsLegacyExecutor();
+        $tx = new RecordingTransactionExecutor();
         $registry = new MapperRegistry([TxCapsEntity::class => $mapper], new SharedIdentityMap());
         $uow = new UnitOfWork($registry, $tx);
 
@@ -129,20 +146,21 @@ final class TxCapsMapper implements WriteGraphMapper
     {
     }
 
-    public function updateGraph(object $entity, ?array $fields = null): void
+    public function updateGraph(object $entity, ?array $fields = null): ?array
     {
         $this->updated[] = $entity;
+        return $fields;
     }
 
     public function deleteGraph(object $entity): void
     {
     }
 
-    public function removeOrphans(string $relation, iterable $items): void
+    public function removeOrphans(object $owner, string $relation, iterable $items): void
     {
     }
 
-    public function removeOrphansByOwner(string $relation, object $owner): void
+    public function removeOrphansByOwner(object $owner, string $relation): void
     {
     }
 
@@ -177,94 +195,15 @@ final class TxCapsMapper implements WriteGraphMapper
     }
 }
 
-final class TxCapsUnsupportedExecutor implements TransactionExecutor, TransactionCapabilitiesProvider
+final class TxCapsUnsupportedExecutor extends RecordingTransactionExecutor implements TransactionCapabilitiesProvider
 {
-    /** @var string[] */
-    public array $events = [];
-
-    public function __construct(private int $level = 0)
-    {
-    }
-
-    public function beginTransaction(): bool
-    {
-        $this->events[] = 'begin';
-        $this->level++;
-        return true;
-    }
-
-    public function commit(): bool
-    {
-        $this->events[] = 'commit';
-        if ($this->level > 0) {
-            $this->level--;
-        }
-        return true;
-    }
-
-    public function rollBack(): bool
-    {
-        $this->events[] = 'rollback';
-        if ($this->level > 0) {
-            $this->level--;
-        }
-        return true;
-    }
-
-    public function getName(): string
-    {
-        return 'unsupported';
-    }
-
-    public function getLevel(): int
-    {
-        return $this->level;
-    }
-
     public function supportsTransactions(): bool
     {
         return false;
     }
-}
 
-final class TxCapsLegacyExecutor implements TransactionExecutor
-{
-    /** @var string[] */
-    public array $events = [];
-    private int $level = 0;
-
-    public function beginTransaction(): bool
+    public function isTransactionActive(): bool
     {
-        $this->events[] = 'begin';
-        $this->level++;
-        return true;
-    }
-
-    public function commit(): bool
-    {
-        $this->events[] = 'commit';
-        if ($this->level > 0) {
-            $this->level--;
-        }
-        return true;
-    }
-
-    public function rollBack(): bool
-    {
-        $this->events[] = 'rollback';
-        if ($this->level > 0) {
-            $this->level--;
-        }
-        return true;
-    }
-
-    public function getName(): string
-    {
-        return 'legacy';
-    }
-
-    public function getLevel(): int
-    {
-        return $this->level;
+        return false;
     }
 }

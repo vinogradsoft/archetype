@@ -3,70 +3,243 @@ declare(strict_types=1);
 
 namespace Test\E2E;
 
-use Archetype\Codegen\Generator\GeneratorContext;
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\Parser\MapperXmlParser;
 use Archetype\Database\ClientRegistry;
+use Archetype\E2E\PolicyScopeKeyset\AuthorKeyset;
+use Archetype\E2E\PolicyScopeKeyset\PolicyScopeKeysetRegistry;
+use Archetype\E2E\PolicyScopeKeyset\PolicyScopeKeysetRepository;
+use Archetype\E2E\PolicyScopeKeyset\PostKeyset;
+use Archetype\E2E\PolicyScopeKeyset\PostScope;
+use Archetype\E2E\PolicyScopeKeyset\PostSummary;
+use Archetype\E2E\PolicyScopeKeyset\Repository;
+use Archetype\Query\Query;
 use PHPUnit\Framework\TestCase;
 
 final class DbE2ePolicyScopeKeysetTest extends TestCase
 {
     private const string TABLE = 'archetype_e2e_policy_posts';
 
-    private static bool $generated = false;
-    private static ?string $registryClass = null;
+    private ClientRegistry $registry;
 
-    public function testPolicyScopeKeysetWithPostgres(): void
+    public static function setUpBeforeClass(): void
     {
-        $params = $this->pgParams();
-        if ($params === null) {
-            $this->markTestSkipped('Set ARCHETYPE_TEST_PG_HOST, ARCHETYPE_TEST_PG_DB, ARCHETYPE_TEST_PG_USER to run Postgres e2e test.');
+        $root = dirname(__DIR__, 2);
+        $mapper = (new MapperXmlParser())->parseFile($root . '/tests/fixtures/xml/e2e/e2e-policy-scope-keyset.xml');
+        foreach ((new StubGenerator())->write($mapper, $root . '/var/generated') as $file) {
+            require_once $file;
         }
-
-        $registry = new ClientRegistry();
-        $registry->registerPdoPg('default', $params);
-
-        $this->runScenario($registry);
     }
 
-    public function testPolicyScopeKeysetWithMySql(): void
+    protected function tearDown(): void
     {
-        $params = $this->mysqlParams();
-        if ($params === null) {
-            $this->markTestSkipped('Set ARCHETYPE_TEST_MYSQL_HOST (or _SOCKET), ARCHETYPE_TEST_MYSQL_DB, ARCHETYPE_TEST_MYSQL_USER to run MySQL e2e test.');
-        }
-
-        $registry = new ClientRegistry();
-        $registry->registerPdoMy('default', $params);
-
-        $this->runScenario($registry);
+        unset($this->registry);
     }
 
-    private function runScenario(ClientRegistry $registry): void
+    public static function engines(): iterable
     {
-        $this->resetTable($registry);
-        $this->seedRows($registry);
+        yield 'PostgreSQL' => ['pgsql'];
+        yield 'MySQL' => ['mysql'];
+    }
 
-        $mapper = $this->createMapper($registry);
-        $scopeClass = 'Archetype\\E2E\\PolicyScopeKeyset\\PostScope';
-        $pageClass = 'Archetype\\E2E\\PolicyScopeKeyset\\PostKeyset';
-
-        $scope = new $scopeClass(10);
-
-        $firstPage = new $pageClass();
-        $firstPage = $this->invokeFluent($firstPage, 'limit', [2]);
-        $firstRows = $mapper->findVisiblePosts($scope, $firstPage);
-        $this->assertSame([6, 4], $this->extractIds($firstRows));
-
-        $nextPage = new $pageClass();
-        $nextPage = $this->invokeFluent($nextPage, 'limit', [2]);
-        if (method_exists($nextPage, 'afterId')) {
-            $nextPage = $this->invokeFluent($nextPage, 'afterId', [4]);
+    private function repository(string $driver): Repository
+    {
+        $this->registry = new ClientRegistry();
+        if ($driver === 'pgsql') {
+            $this->registry->registerPdoPg('default', $this->pgParams() ?? self::markTestSkipped('PostgreSQL connection required'));
         } else {
-            $nextPage = $this->invokeFluent($nextPage, 'after', [['id' => 4]]);
+            $this->registry->registerPdoMy('default', $this->mysqlParams() ?? self::markTestSkipped('MySQL connection required'));
         }
-        $nextRows = $mapper->findVisiblePosts($scope, $nextPage);
-        $this->assertSame([2], $this->extractIds($nextRows));
+        $this->resetTable($this->registry);
+        $this->seedRows($this->registry);
+
+        return new PolicyScopeKeysetRepository(PolicyScopeKeysetRegistry::create($this->registry));
+    }
+
+    /** @dataProvider engines */
+    public function testLastRepositoryReferenceReleasesItsDatabaseClient(string $driver): void
+    {
+        $posts = $this->repository($driver);
+        $client = \WeakReference::create($this->registry->get('default'));
+        unset($this->registry);
+
+        $page = (new PostKeyset())->limit(1);
+        self::assertSame([6], $this->extractIds($posts->findVisiblePosts(new PostScope(10), $page)));
+        self::assertNotNull($client->get());
+        unset($posts);
+        self::assertNull($client->get(), 'A registry factory must not keep the connection alive');
+    }
+
+    /** @dataProvider engines */
+    public function testPolicyScopeKeyset(string $driver): void
+    {
+        $posts = $this->repository($driver);
+        $scope = new PostScope(10);
+        $page = (new PostKeyset())->limit(2);
+        self::assertSame([6, 4], $this->extractIds($posts->findVisiblePosts($scope, $page)));
+        self::assertSame([2], $this->extractIds($posts->findVisiblePosts($scope, $page->afterId(4))));
+    }
+
+    /** @dataProvider engines */
+    public function testGroupedProjectionPreservesAliasesAndCountsOnlyVisibleRows(string $driver): void
+    {
+        $posts = $this->repository($driver);
+        $summary = (new PostSummary())->selectAuthorId()->groupByAuthorId()->selectPostCount();
+        foreach ([10 => 3, 11 => 1] as $owner => $count) {
+            $rows = $posts->summary($owner, $summary);
+            self::assertCount(1, $rows);
+            self::assertSame(['authorId', 'postCount', 'marker'], array_keys($rows[0]));
+            self::assertSame($owner, (int)$rows[0]['authorId']);
+            self::assertSame($count, (int)$rows[0]['postCount']);
+            self::assertSame('/*projection*/', $rows[0]['marker']);
+        }
+    }
+
+    /** @dataProvider engines */
+    public function testWindowedPagesWithOptionalPredicateAndPolicies(string $driver): void
+    {
+        $posts = $this->repository($driver);
+        $page = (new PostKeyset())->limit(2);
+        self::assertSame([6, 4], $this->extractIds($posts->windowed(10, null, $page)));
+        self::assertSame([2], $this->extractIds($posts->windowed(10, null, $page->afterId(4))));
+        self::assertSame([2], $this->extractIds($posts->windowed(10, 2, $page)));
+        self::assertSame([], $posts->windowed(10, 1, $page));
+        self::assertSame([3], $this->extractIds($posts->windowed(11, 2, $page)));
+    }
+
+    /** @dataProvider engines */
+    public function testCursorKeepsExistingColonPrefixedBindings(string $driver): void
+    {
+        $this->repository($driver);
+        $page = (new AuthorKeyset())->after(['authorId' => 10, 'id' => 6])->limit(2);
+        $query = $page->apply(
+            'SELECT id FROM ' . self::TABLE . ' WHERE id > :__page0 AND id < :__page0_1',
+            [':__page0' => 1, '__page0_1' => 6]
+        );
+        $rows = $this->registry->get('default')->select($query['sql'], $query['bind']);
+        self::assertSame([5, 4], array_map('intval', array_column($rows, 'id')));
+    }
+
+    /** @dataProvider engines */
+    public function testAllCursorBranchesRespectTheGlobalFilter(string $driver): void
+    {
+        $posts = $this->repository($driver);
+        $page = (new AuthorKeyset())->after(['authorId' => 10, 'id' => 6]);
+        self::assertSame([4, 2, 3], $this->extractIds($posts->findPublished($page)));
+        self::assertSame([6, 4, 2, 3], $this->extractIds($posts->findPublished($page->after([]))));
+    }
+
+    /** @dataProvider engines */
+    public function testBothFiltersApplyToEveryBranchOfASelect(string $driver): void
+    {
+        $posts = $this->repository($driver);
+        self::assertSame([2], $this->extractIds($posts->findEither(10, 3, 2)));
+        self::assertSame([2], $this->extractIds($posts->findEither(10, 1, 2)));
+    }
+
+    /** @dataProvider engines */
+    public function testTenantPolicySeesTheSubstitutedPredicate(string $driver): void
+    {
+        $posts = $this->repository($driver);
+        self::assertSame(1, $posts->renameMatching(10, 'mine', Query::raw('id = ? OR id = ?', [3, 2])));
+        $titles = $this->registry->get('default')->select('SELECT title FROM ' . self::TABLE . ' WHERE id IN (2, 3) ORDER BY id');
+        self::assertSame(['mine', 'pub-b'], array_column($titles, 'title'));
+    }
+
+    /** @dataProvider engines */
+    public function testPolicyColumnsCannotBeOverriddenBySubstitution(string $driver): void
+    {
+        $posts = $this->repository($driver);
+        $posts->insertColumn(12, 21, 7, 'title', 'seven');
+        foreach (['author_id', 'created_by'] as $column) {
+            try {
+                $posts->insertColumn(12, 21, 8, $column, '10');
+                self::fail("Duplicate {$column} was accepted");
+            } catch (\RuntimeException $e) {
+                self::assertSame("INSERT already specifies policy column '{$column}'", $e->getMessage());
+            }
+        }
+        $this->assertInsertedRows(['seven']);
+    }
+
+    /** @dataProvider engines */
+    public function testSubqueriesAndUnionKeepTheirOwnBindings(string $driver): void
+    {
+        $posts = $this->repository($driver);
+        $first = Query::select('id')->from(self::TABLE)
+            ->where('id = ? OR id = ?', [2, 3])
+            ->where('author_id = ?', [10]);
+        $second = Query::select('id')->from(self::TABLE)
+            ->where("title = ? AND '?' = '?'", ['pub-c']);
+        self::assertSame([2, 4], $this->extractIds($posts->findFromQueries(10, $first, $second)));
+        self::assertSame([], $posts->findFromQueries(11, $first, $second));
+        $rows = Query::unionAll($first->limit(1), $second->limit(1))->orderBy('id')
+            ->fetchAll($this->registry->get('default'));
+        self::assertSame([2, 4], array_map('intval', array_column($rows, 'id')));
+    }
+
+    /** @dataProvider engines */
+    public function testBulkWritesReadBothObjectAndArrayRows(string $driver): void
+    {
+        $this->repository($driver)->insertBatch(12, 21, (static function (): iterable {
+            yield ['id' => 7, 'title' => 'seven'];
+            yield (object)['id' => 8, 'title' => 'eight'];
+        })());
+        $this->assertInsertedRows(['seven', 'eight']);
+    }
+
+    /** @dataProvider engines */
+    public function testStaticUpdateStaysInScope(string $driver): void
+    {
+        $posts = $this->repository($driver);
+        self::assertSame(1, $posts->renameEither(10, 3, 2, 'edited'));
+        $rows = $this->registry->get('default')->select('SELECT title FROM ' . self::TABLE . ' WHERE id IN (2,3) ORDER BY id');
+        self::assertSame(['edited', 'pub-b'], array_column($rows, 'title'));
+    }
+
+    /** @dataProvider engines */
+    public function testDynamicDeleteStaysInScope(string $driver): void
+    {
+        $posts = $this->repository($driver);
+        self::assertSame(1, $posts->deleteEither(10, 3, 2));
+        self::assertSame(0, $posts->deleteEither(10, 3, null));
+        $rows = $this->registry->get('default')->select('SELECT title FROM ' . self::TABLE . ' WHERE id IN (2,3)');
+        self::assertSame(['pub-b'], array_column($rows, 'title'));
+    }
+
+    /** @dataProvider engines */
+    public function testTrimmedConditionCanAppearOrDisappearBeforePolicies(string $driver): void
+    {
+        $posts = $this->repository($driver);
+        self::assertSame([2], $this->extractIds($posts->findByTitle(10, 'pub-a')));
+        self::assertSame([2, 4, 6], $this->extractIds($posts->findByTitle(10, null)));
+    }
+
+    /** @dataProvider engines */
+    public function testEveryStaticRowGetsItsOwnerAndAuditValues(string $driver): void
+    {
+        $this->repository($driver)->insertPair(12, 21, 7, 8);
+        $this->assertInsertedRows(['one,)', 'two']);
+    }
+
+    /** @dataProvider engines */
+    public function testEveryForeachRowGetsItsOwnerAndAuditValues(string $driver): void
+    {
+        $this->repository($driver)->insertTitles(12, 21, [7 => 'seven', 8 => 'eight', 9 => 'nine']);
+        $this->assertInsertedRows(['seven', 'eight', 'nine']);
+    }
+
+    private function assertInsertedRows(array $titles): void
+    {
+        $rows = $this->registry->get('default')->select(
+            'SELECT title, author_id, created_by, created_at FROM ' . self::TABLE . ' WHERE id > 6 ORDER BY id'
+        );
+        self::assertSame($titles, array_column($rows, 'title'));
+        foreach ($rows as $row) {
+            self::assertSame(12, (int)$row['author_id']);
+            self::assertSame(21, (int)$row['created_by']);
+            self::assertNotNull($row['created_at']);
+        }
     }
 
     private function resetTable(ClientRegistry $registry): void
@@ -77,6 +250,8 @@ final class DbE2ePolicyScopeKeysetTest extends TestCase
             'CREATE TABLE ' . self::TABLE . ' (' .
             'id INTEGER PRIMARY KEY, ' .
             'author_id INTEGER NOT NULL, ' .
+            'created_by INTEGER NULL, ' .
+            'created_at TIMESTAMP NULL, ' .
             'status VARCHAR(32) NOT NULL, ' .
             'title VARCHAR(255) NOT NULL' .
             ')'
@@ -97,39 +272,6 @@ final class DbE2ePolicyScopeKeysetTest extends TestCase
         );
     }
 
-    private function createMapper(ClientRegistry $registry): object
-    {
-        $this->ensureGenerated();
-        $registryClass = self::$registryClass;
-        if ($registryClass === null) {
-            throw new \RuntimeException('Generated registry class was not resolved.');
-        }
-        return $registryClass::create($registry);
-    }
-
-    private function ensureGenerated(): void
-    {
-        if (self::$generated) {
-            return;
-        }
-
-        $parser = new MapperXmlParser();
-        $generator = new StubGenerator();
-        $path = $this->rootPath('tests/fixtures/xml/e2e/e2e-policy-scope-keyset.xml');
-
-        $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
-        $written = $generator->write($mapper, $this->rootPath('var/generated'));
-        foreach ($written as $file) {
-            require_once $file;
-        }
-
-        $context = new GeneratorContext();
-        $baseName = $mapper->getClassPrefix() ?? $context->baseNameFromNamespace($mapper->getNamespace());
-        self::$registryClass = $mapper->getNamespace() . '\\' . $baseName . 'Registry';
-        self::$generated = true;
-    }
-
     /**
      * @param list<object> $rows
      * @return list<int>
@@ -141,15 +283,6 @@ final class DbE2ePolicyScopeKeysetTest extends TestCase
             $ids[] = (int)$row->id;
         }
         return $ids;
-    }
-
-    private function invokeFluent(object $target, string $method, array $args = []): object
-    {
-        if (!method_exists($target, $method)) {
-            return $target;
-        }
-        $result = $target->{$method}(...$args);
-        return is_object($result) ? $result : $target;
     }
 
     private function pgParams(): ?array
@@ -215,11 +348,5 @@ final class DbE2ePolicyScopeKeysetTest extends TestCase
         }
 
         return $params;
-    }
-
-    private function rootPath(string $relative): string
-    {
-        $root = dirname(__DIR__, 2);
-        return rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $relative;
     }
 }

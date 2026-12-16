@@ -1,0 +1,19 @@
+* text=auto eol=lf
+*.php diff=php
+
+# Ship the library and the files used by consumers.
+/* export-ignore
+/bin -export-ignore
+/bin/* export-ignore
+/bin/archetype -export-ignore
+/src -export-ignore
+/src/** -export-ignore
+/resources -export-ignore
+/resources/** export-ignore
+/resources/xsd -export-ignore
+/resources/xsd/mapper-v1.xsd -export-ignore
+/composer.json -export-ignore
+/LICENSE -export-ignore
+/README.md -export-ignore
+/CHANGELOG.md -export-ignore
+/SECURITY.md -export-ignore

@@ -25,7 +25,7 @@ final class CodegenIdentityMapAttachMergeTest extends TestCase
 
         $this->assertStringContainsString('function attachUser', $mapperCode);
         $this->assertStringContainsString('function mergeUser', $mapperCode);
-        $this->assertStringContainsString('identityPut', $mapperCode);
+        $this->assertStringContainsString('identityStore->put', $mapperCode);
         $this->assertStringContainsString('function snapshotUser', $mapperCode);
     }
 
@@ -44,9 +44,9 @@ final class CodegenIdentityMapAttachMergeTest extends TestCase
         $mapperCode = $files[$mapperPath];
 
         $mergeBlock = $this->extractMethodBlock($mapperCode, 'mergeUser');
-        $this->assertStringContainsString('identityGet', $mergeBlock);
+        $this->assertStringContainsString('identityStore->managedForWrite', $mergeBlock);
         $this->assertStringContainsString('return $__existing', $mergeBlock);
-        $this->assertStringContainsString('identityPut', $mergeBlock);
+        $this->assertStringContainsString('identityStore->put', $mergeBlock);
     }
 
     public function testAttachDetectsIdentityConflict(): void
@@ -64,7 +64,7 @@ final class CodegenIdentityMapAttachMergeTest extends TestCase
         $mapperCode = $files[$mapperPath];
 
         $attachBlock = $this->extractMethodBlock($mapperCode, 'attachUser');
-        $this->assertStringContainsString('identityGet', $attachBlock);
+        $this->assertStringContainsString('identityStore->managedForWrite', $attachBlock);
         $this->assertStringContainsString('!== $entity', $attachBlock);
         $this->assertStringContainsString('Identity map already has a different instance.', $attachBlock);
     }

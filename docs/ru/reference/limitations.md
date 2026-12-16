@@ -1,47 +1,26 @@
-# 📌 Ограничения
+# Ограничения
 
-Актуальные ограничения и границы поведения текущей версии Archetype.
-Источник истины: `src/*` (parser/runtime), а не legacy-документация.
+Перед внедрением проверьте ограничения на загрузку связей, запись и транзакции. Условия зависят от маппинга и клиента базы данных.
 
----
+## TL;DR: где вы упёрлись
 
-## 📋 Содержание
-
-1. [TL;DR: где вы упёрлись](#-tldr-где-вы-упёрлись)
-2. [Область поддержки](#-область-поддержки)
-3. [Жёсткие ограничения XML parser](#-жёсткие-ограничения-xml-parser)
-4. [Ограничения select/criteria/projection/pagination](#-ограничения-selectcriteriaprojectionpagination)
-5. [Ограничения DML: bulk/upsert/returning](#-ограничения-dml-bulkupsertreturning)
-6. [Ограничения relation mapping](#-ограничения-relation-mapping)
-7. [Транзакции и capability-границы](#-транзакции-и-capability-границы)
-8. [Операционные ограничения](#-операционные-ограничения)
-9. [Версионность документации](#-версионность-документации)
-
----
-
-## 🧩 TL;DR: где вы упёрлись
-
-- Ошибка вида `Database client does not support feature '...'`: это capability-guard. Смотрите: [Транзакции и capability-границы](#-транзакции-и-capability-границы).
-- `cacheTtl` не работает как ожидается или конфликтует: ограничения есть у `stream` и `lock`. Смотрите: [Ограничения select/...](#-ограничения-selectcriteriaprojectionpagination).
-- Relations “не поддерживаются” в select: проверьте `stream/readOnly/noIdentity`. Смотрите: [Ограничения select/...](#-ограничения-selectcriteriaprojectionpagination).
-- Bulk/upsert/returning не компилируются: проверьте ограничения statement-атрибутов и capability конкретного клиента. Смотрите: [Ограничения DML](#-ограничения-dml-bulkupsertreturning).
-- “Странное” поведение кэша/statement cache: это in-process механизмы, не distributed. Смотрите: [Операционные ограничения](#-операционные-ограничения).
+- Ошибка вида `Database client does not support feature '...'`: это capability-guard. Смотрите: [Транзакции и capability-границы](#транзакции-и-capability-границы).
+- `cacheTtl` не работает как ожидается или конфликтует: ограничения есть у `stream` и `lock`. Смотрите: [Ограничения select/...](#ограничения-selectcriteriaprojectionpagination).
+- Relations “не поддерживаются” в select: проверьте `stream/readOnly/noIdentity`. Смотрите: [Ограничения select/...](#ограничения-selectcriteriaprojectionpagination).
+- Bulk/upsert/returning не компилируются: проверьте ограничения statement-атрибутов и capability конкретного клиента. Смотрите: [Ограничения DML](#ограничения-dml-bulkupsertreturning).
+- “Странное” поведение кэша/statement cache: это in-process механизмы, не distributed. Смотрите: [Операционные ограничения](#операционные-ограничения).
 
 Если не уверены, начните с проверки мапперов:
-- [🩺 Диагностика и валидация](diagnostics.md)
+- [Диагностика и валидация](diagnostics.md)
 
----
-
-## 🧭 Область поддержки
+## Область поддержки
 
 - Mapping задаётся через XML или [PHP-атрибуты](attribute-mapping.md). Атрибуты покрывают простые CRUD-сценарии; для `resultMap`, relations, policies и расширенных фич используется XML.
 - После изменения XML нужен повторный `codegen`.
 - Встроенные SQL-клиенты: `registerPdoPg` и `registerPdoMy`; для HTTP - `registerHttp`.
 - Для других источников/драйверов нужен собственный provider/client через `ClientRegistry::registerProvider(...)`.
 
----
-
-## 🧱 Жёсткие ограничения XML parser
+## Жёсткие ограничения XML parser
 
 ### Безопасность и формат
 
@@ -60,9 +39,7 @@
 - `converter` и `cast` взаимоисключающие.
 - В `embeddableMap` нельзя одновременно `nullIfAll="true"` и `nullIfAny="true"`.
 
----
-
-## 🔎 Ограничения select/criteria/projection/pagination
+## Ограничения select/criteria/projection/pagination
 
 ### SELECT-совместимость
 
@@ -72,6 +49,7 @@
 - Для `stream="true"` return type метода должен быть `iterable` (или `mixed`).
 - `cacheTtl` нельзя совмещать со `stream` и с `lock`.
 - `lockWait` разрешён только при `lock="update|share"`.
+- [Блокировка строк](pessimistic-locking.md) требует активной транзакции на том же клиенте. Она несовместима с `lookup="primaryKey"` и кешированием коллекции, которую загружает этот запрос.
 
 ### Relation + select-режимы
 
@@ -83,21 +61,20 @@
 - `criteria` разрешён только для `<select>` с `resultMap`.
 - `projection` требует `/*projection*/` placeholder в SQL.
 - Для keyset pagination `page()` и `offset()` не поддерживаются (runtime exception).
-- Для keyset pagination курсор обязан содержать только объявленные keyset-поля.
+- Для keyset укажите все поля курсора без `null`. `after([])` сбрасывает курсор.
+- Внешнюю сортировку и размер страницы задаёт keyset. Вынесите `ORDER BY`, `LIMIT`, `OFFSET`, `FETCH` и операции над множествами в подзапрос или уберите из базового SQL.
 
 ### Policy + SQL shape
 
 Когда включены добавляемые WHERE-политики (`tenantScope`, `softDelete`, `policyScopeParam`, `globalFilter`), верхнеуровневые `UNION/INTERSECT/EXCEPT` в SELECT не поддерживаются.
 Фильтры нужно задавать в каждой ветке запроса.
 
----
-
-## ✏️ Ограничения DML: bulk/upsert/returning
+## Ограничения DML: bulk/upsert/returning
 
 ### Bulk
 
-- `bulkChunk` требует `bulkParam`.
 - `bulkParam` поддерживается только для `insert/update/delete`.
+- Для `bulkParam="rows"` укажите поля элемента как `#{rows.id}`. Для всей коллекции нужен хотя бы один такой плейсхолдер.
 - `bulkParam` несовместим с dynamic SQL.
 - `bulkParam` несовместим с `${...}` text substitution.
 - В bulk insert нельзя использовать `returning`.
@@ -110,16 +87,18 @@
 - `upsertConflict` должен содержать хотя бы одну колонку.
 - `upsert` несовместим с `selectKey/keyProperty/keyFromParam`.
 - `returning` с `upsert` поддержан только для `upsert="pg"`.
+- Для получения ключа после `ON CONFLICT DO UPDATE` требуется явный источник ключа, например `returning="id"`.
 
 ### Returning/writeMap/optimistic
 
+- Если свойство для записи сгенерированного ключа хранит значение и использует хуки PHP, задайте значение по умолчанию в объявлении, например `= null` для `?int`. Одной инициализации в конструкторе недостаточно. PHP запрещает `unset()` для таких свойств, поэтому генератор заранее отклоняет маппинг без значения по умолчанию.
+- PostgreSQL не поддерживает получение ключа через `lastInsertId` в Archetype. Используйте `returning="id"` для сгенерированного ключа.
+- Автоматическое добавление колонок арендатора или аудита требует `INSERT INTO ... (колонки) VALUES (...)`. Для `INSERT ... SELECT` используйте отдельный маппинг с явными колонками, значениями политик и фильтрами источника.
 - `returning` нельзя комбинировать с `keyFromParam`.
 - `writeParam` требует `writeMap`.
 - `versionProperty` требует `optimisticLock="true"`.
 
----
-
-## 🔗 Ограничения relation mapping
+## Ограничения relation mapping
 
 ### Базовые правила relation-узлов
 
@@ -127,7 +106,7 @@
 - `batch`/`selectBatchId`/`batchParam` разрешены только для relation с `select`.
 - `column` mapping и `lazy` разрешены только для relation с `select`.
 - `lazy` нельзя сочетать с `batch="true"`.
-- `lazy`-коллекция требует `collectionClass`.
+- Для `lazy`-коллекции нужен `collectionClass`, который расширяет `ArrayObject` или предоставляет публичный метод `clear()` без обязательных аргументов.
 - Для batch с composite column map обязателен `selectBatchId`.
 
 ### Ownership-ограничения
@@ -140,12 +119,10 @@
 
 - `resultMap` с relations обязан иметь хотя бы один `<id>`.
 - `collection` target `resultMap` обязан иметь `<id>`.
-- Для lazy relation target `resultMap` (через `select`) должен быть без relations.
+- Целевой `resultMap` для `lazy` должен быть без связей. Для одиночной связи у него также не должно быть дискриминатора. См. [требования к классам](lazy-loading.md#требования-к-классам).
 - При пересечении колонок parent/child без `columnPrefix` parser завершится ошибкой.
 
----
-
-## 🔒 Транзакции и capability-границы
+## Транзакции и capability-границы
 
 ### Capability-guard
 
@@ -170,27 +147,14 @@
 `RetryPolicy` ретраит только по retriable SQLSTATE/driver-code.
 По умолчанию - коды deadlock/serialization (`40001`, `40P01`, `1205`, `1213`).
 
----
+## Операционные ограничения
 
-## ⚙️ Операционные ограничения
-
-- Result cache (`cacheTtl`) - in-memory cache внутри сгенерённого data-access класса.
-- Любой DML statement этого mapper очищает его result cache.
-- Это не распределённый cache и не межпроцессный invalidation.
+- [Кеш запросов](caching.md) без фабрики изолирован в экземпляре `DataAccess`. Для нескольких процессов настройте одно хранилище L2 с общим пространством имён.
+- В транзакции кеш запросов и коллекций обходится. Автоматический сброс регионов запросов требует `TransactionHookExecutor` у клиента с открытой транзакцией.
 - Statement cache живёт на уровне PDO client instance и ограничен `statement_cache_size`.
 - Для `attach/merge` нужен mapper с `AttachMergeMapper`; нельзя держать разные object instance с одним identity key в одном контексте.
 
----
-
-## 🔭 Версионность документации
-
-- `docs-v1` описывает только текущий контракт и поведение в `src/*`.
-- Если пример в документации расходится с кодом, источником истины считается код.
-- Ориентир по изменениям: `CHANGELOG.md` и фактическое поведение `src/*`.
-
----
-
-## 🔗 См. также
+## См. также
 
 - [XML-маппинг (полная спецификация)](xml-mapping-reference.md)
 - [Query API](query-api.md)
@@ -198,4 +162,4 @@
 - [Unit of Work](unit-of-work.md)
 - [Транзакции](transactions.md)
 - [Безопасность](security.md)
-- [Release / DX](release-dx.md)
+- [Журнал изменений](../../../CHANGELOG.md)

@@ -6,6 +6,7 @@ namespace Test\Unit;
 use Archetype\Database\NativeHttpTransport;
 use PHPUnit\Framework\TestCase;
 
+/** @group security */
 final class NativeHttpTransportRedirectPolicyTest extends TestCase
 {
     public function testCurlTransportDisablesRedirectFollowingAndHttpErrors(): void

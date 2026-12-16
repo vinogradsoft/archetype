@@ -30,24 +30,23 @@ final class ProjectionGenerator
         $namespace = $this->context->namespaceOf($classFqcn);
         $class = $this->context->classNameOf($classFqcn);
 
-        $methods = [];
+        $columns = $groupable = [];
+        $body = new CodeWriter();
         foreach ($projection->getFields() as $field) {
-            $methods[] = $this->renderSelectFieldMethod($field->getName());
-            $methods[] = $this->renderGroupByMethod($field->getName());
+            $name = $field->getName();
+            $groupable[$name] = $field->getColumn();
+            $columns[$name] = $field->getColumn() . ' AS "' . $name . '"';
+            $body->addBlock($this->renderChoice('select', 'selected', $name), 1);
+            $body->addBlock($this->renderChoice('groupBy', 'groups', $name), 1);
         }
         foreach ($projection->getAggregates() as $aggregate) {
-            $methods[] = $this->renderSelectAggregateMethod($aggregate->getName());
+            $name = $aggregate->getName();
+            $columns[$name] = strtoupper($aggregate->getFunction()) . '(' . $aggregate->getColumn() . ') AS "' . $name . '"';
+            $body->addBlock($this->renderChoice('select', 'selected', $name), 1);
         }
-
-        $methods[] = $this->renderApplyMethod($projection);
-
-        $bodyWriter = new CodeWriter();
-        $hasBody = false;
-        foreach ($methods as $method) {
-            $bodyWriter->addBlock($method, $hasBody ? 2 : 0);
-            $hasBody = true;
-        }
-        $body = $bodyWriter->toString();
+        $columnList = $this->context->renderArrayLiteral($columns, 4);
+        $groupList = $this->context->renderArrayLiteral($groupable, 4);
+        $methods = $body->toString();
 
         return <<<PHP
 <?php
@@ -57,124 +56,49 @@ namespace {$namespace};
 
 final class {$class}
 {
-    /** @var array<string, bool> */
-    private array \$fields = [];
-    /** @var array<string, bool> */
-    private array \$aggregates = [];
-    /** @var array<string, bool> */
-    private array \$groups = [];
+    private const array COLUMNS = {$columnList};
+    private const array GROUPABLE = {$groupList};
 
-{$body}
+    /** @var array<string, true> */
+    private array \$selected = [];
+    /** @var array<string, true> */
+    private array \$groups = [];
+{$methods}
+
+    public function apply(string \$sql): string
+    {
+        if (\$this->selected === []) {
+            throw new \\RuntimeException('Projection requires at least one field or aggregate');
+        }
+
+        \$select = array_intersect_key(self::COLUMNS, \$this->selected);
+        \$fields = array_intersect_key(self::GROUPABLE, \$this->selected);
+        \$group = array_intersect_key(self::GROUPABLE, \$this->groups);
+        if (\$fields !== [] && count(\$fields) < count(\$select) && \$group === []) {
+            throw new \\RuntimeException('Projection with aggregates requires groupBy');
+        }
+        if (\$group !== []) {
+            \$missing = array_diff(\$fields, \$group);
+            if (\$missing !== []) {
+                throw new \\RuntimeException('Projection field must be grouped: ' . array_key_first(\$missing));
+            }
+        }
+        return \\Archetype\\Codegen\\Runtime\\SqlHelper::applyProjection(\$sql, array_values(\$select), array_values(\$group));
+    }
 }
 PHP;
     }
 
-    private function renderSelectFieldMethod(string $name): string
+    private function renderChoice(string $prefix, string $property, string $name): string
     {
-        $suffix = $this->context->studly($name);
-        $methodName = "select{$suffix}";
+        $method = $prefix . $this->context->studly($name);
         $key = var_export($name, true);
 
         return <<<PHP
-    public function {$methodName}(): self
+    public function {$method}(): self
     {
-        \$this->fields[{$key}] = true;
+        \$this->{$property}[{$key}] = true;
         return \$this;
-    }
-PHP;
-    }
-
-    private function renderSelectAggregateMethod(string $name): string
-    {
-        $suffix = $this->context->studly($name);
-        $methodName = "select{$suffix}";
-        $key = var_export($name, true);
-
-        return <<<PHP
-    public function {$methodName}(): self
-    {
-        \$this->aggregates[{$key}] = true;
-        return \$this;
-    }
-PHP;
-    }
-
-    private function renderGroupByMethod(string $name): string
-    {
-        $suffix = $this->context->studly($name);
-        $methodName = "groupBy{$suffix}";
-        $key = var_export($name, true);
-
-        return <<<PHP
-    public function {$methodName}(): self
-    {
-        \$this->groups[{$key}] = true;
-        return \$this;
-    }
-PHP;
-    }
-
-    private function renderApplyMethod(ProjectionIr $projection): string
-    {
-        $selectLines = [];
-        foreach ($projection->getFields() as $field) {
-            $name = $field->getName();
-            $column = $field->getColumn();
-            $nameKey = var_export($name, true);
-            $expr = var_export($column, true);
-            $selectLines[] = "if (isset(\$this->fields[{$nameKey}])) { \$select[] = {$expr} . ' AS ' . {$nameKey}; }";
-        }
-        foreach ($projection->getAggregates() as $aggregate) {
-            $name = $aggregate->getName();
-            $func = strtoupper($aggregate->getFunction());
-            $column = $aggregate->getColumn();
-            $nameKey = var_export($name, true);
-            $expr = var_export($column, true);
-            $selectLines[] = "if (isset(\$this->aggregates[{$nameKey}])) { \$select[] = '{$func}(' . {$expr} . ') AS ' . {$nameKey}; }";
-        }
-        $groupLines = [];
-        foreach ($projection->getFields() as $field) {
-            $name = $field->getName();
-            $column = $field->getColumn();
-            $nameKey = var_export($name, true);
-            $expr = var_export($column, true);
-            $groupLines[] = "if (isset(\$this->groups[{$nameKey}])) { \$group[] = {$expr}; }";
-        }
-
-        $selectBlock = implode("\n        ", $selectLines);
-        $groupBlock = implode("\n        ", $groupLines);
-
-        return <<<PHP
-    public function apply(string \$sql): string
-    {
-        \$select = [];
-        {$selectBlock}
-        if (\$select === []) {
-            throw new \\RuntimeException('Projection requires at least one field or aggregate');
-        }
-
-        \$group = [];
-        {$groupBlock}
-
-        \$hasFields = \$this->fields !== [];
-        \$hasAggregates = \$this->aggregates !== [];
-        if (\$hasFields && \$hasAggregates && \$group === []) {
-            throw new \\RuntimeException('Projection with aggregates requires groupBy');
-        }
-
-        if (strpos(\$sql, '/*projection*/') === false) {
-            throw new \\RuntimeException('Projection placeholder not found in SQL');
-        }
-        \$sql = str_replace('/*projection*/', implode(', ', \$select), \$sql);
-
-        if (strpos(\$sql, '/*groupBy*/') !== false) {
-            \$groupSql = \$group !== [] ? ' GROUP BY ' . implode(', ', \$group) : '';
-            \$sql = str_replace('/*groupBy*/', \$groupSql, \$sql);
-        } elseif (\$group !== []) {
-            throw new \\RuntimeException('Projection groupBy placeholder not found in SQL');
-        }
-
-        return \$sql;
     }
 PHP;
     }

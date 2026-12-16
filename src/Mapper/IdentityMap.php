@@ -6,6 +6,7 @@ namespace Archetype\Mapper;
 class IdentityMap
 {
 
+    /** @var array<array-key, object> */
     private array $map = [];
 
     /**

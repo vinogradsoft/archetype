@@ -30,7 +30,7 @@ final class CodegenInsertReturningRawIterableIntegrationTest extends TestCase
 
         $this->assertStringContainsString('function insertUser', $mapperCode);
         $this->assertStringContainsString(': iterable', $mapperCode);
-        $this->assertStringContainsString('$rows = is_array($data) ? $data : [];', $mapperCode);
+        $this->assertStringContainsString("\$rows = \$result['rows'];", $mapperCode);
         $this->assertStringContainsString('return $rows;', $mapperCode);
         $this->assertStringNotContainsString('buildForUser', $mapperCode);
 

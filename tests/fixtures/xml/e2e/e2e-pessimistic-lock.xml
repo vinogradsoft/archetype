@@ -1,8 +1,65 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <mapper namespace="Archetype\E2E\PessimisticLock" classPrefix="PessimisticLock" interface="Archetype\E2E\PessimisticLock\Repository">
+  <resultMap id="User" type="Archetype\E2E\PessimisticLock\User" update="rename">
+    <id property="id" column="id" cast="int"/>
+    <result property="name" column="name"/>
+  </resultMap>
+  <criteria id="UserCriteria" resultMap="User">
+    <field name="id" column="id" ops="eq"/>
+    <sort name="id" column="id"/>
+  </criteria>
+  <pagination id="UserPage"/>
+
   <select id="getUser" resultType="array" lock="update">
     SELECT id, name
     FROM archetype_e2e_lock_users
-    WHERE id = #{id}
+    WHERE id = #{id} -- lock this row
   </select>
+  <select id="getActive" resultType="array" lock="update" globalFilter="status = 'active'">
+    SELECT id FROM archetype_e2e_lock_users -- filter before locking
+    WHERE id = #{id}; -- filters and locks must precede the terminator
+  </select>
+  <select id="getNowait" resultType="array" lock="update" lockWait="nowait">
+    SELECT id FROM archetype_e2e_lock_users WHERE id = #{id}
+  </select>
+  <select id="getPostgresExpression" resultType="array" lock="update" globalFilter="status = 'active'">
+    SELECT --ORDER BY id
+    id # 2 AS num FROM archetype_e2e_lock_users WHERE id = #{id}
+  </select>
+  <select id="getMysqlExpression" resultType="array" lock="update" globalFilter="status = 'active'">
+    SELECT # ORDER BY id
+    id --2 AS num FROM archetype_e2e_lock_users <where><if test="id != null">id = #{id}</if></where>
+  </select>
+  <select id="nextAvailable" resultType="array" lock="update" lockWait="skip_locked">
+    SELECT id FROM archetype_e2e_lock_users
+    <where><if test="id != null">id = #{id}</if></where>
+    ORDER BY id LIMIT 1
+  </select>
+  <select id="share" resultType="array" lock="share">
+    SELECT id FROM archetype_e2e_lock_users WHERE id = #{id}
+  </select>
+  <select id="shareNowait" resultType="array" lock="share" lockWait="nowait">
+    SELECT id FROM archetype_e2e_lock_users WHERE id = #{id}
+  </select>
+  <select id="shareAvailable" resultType="array" lock="share" lockWait="skip_locked">
+    SELECT id FROM archetype_e2e_lock_users ORDER BY id LIMIT 1
+  </select>
+  <select id="find" resultMap="User">
+    SELECT id, name FROM archetype_e2e_lock_users WHERE id = #{id}
+  </select>
+  <select id="findForUpdate" resultMap="User" lock="update">
+    SELECT id, name FROM archetype_e2e_lock_users WHERE id = #{id}
+  </select>
+  <select id="pageForShare" resultMap="User" policyScopeParam="scope" criteria="UserCriteria" pagination="UserPage" lock="share">
+    SELECT id, name FROM archetype_e2e_lock_users
+  </select>
+  <select id="streamForUpdate" resultMap="User" stream="true" lock="update">
+    SELECT id, name FROM archetype_e2e_lock_users ORDER BY id
+  </select>
+  <select id="detachedForUpdate" resultMap="User" noIdentity="true" lock="update">
+    SELECT id, name FROM archetype_e2e_lock_users WHERE id = #{id}
+  </select>
+  <update id="rename">
+    UPDATE archetype_e2e_lock_users SET name = #{user.name} WHERE id = #{user.id}
+  </update>
 </mapper>

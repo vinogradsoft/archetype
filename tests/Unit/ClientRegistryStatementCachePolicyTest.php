@@ -49,7 +49,6 @@ final class ClientRegistryStatementCachePolicyTest extends TestCase
     private function resolveStatementCacheSize(ClientRegistry $registry, array $params): int
     {
         $method = new \ReflectionMethod(ClientRegistry::class, 'resolveStatementCacheSize');
-        $method->setAccessible(true);
 
         /** @var int $size */
         $size = $method->invoke($registry, $params);

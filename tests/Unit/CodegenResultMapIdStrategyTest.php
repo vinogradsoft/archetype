@@ -33,9 +33,29 @@ final class CodegenResultMapIdStrategyTest extends TestCase
         $parser->parseFile($path);
     }
 
+    public function testGraphInsertMustProvideTheGeneratedKey(): void
+    {
+        $this->expectException(MapperParseException::class);
+        $this->expectExceptionMessage("Insert 'save' must provide the generated id");
+        (new MapperXmlParser())->parseString(<<<'XML'
+<mapper namespace="Test\Generated\MissingKey" interface="Test\Unit\KeylessWriter">
+  <resultMap id="UserMap" type="Archetype\Codegen\User\ExampleGeneratedId\User" idStrategy="generated" insert="save">
+    <id property="id" column="id"/>
+    <result property="email" column="email"/>
+  </resultMap>
+  <insert id="save">INSERT INTO users (email) VALUES (#{user.email})</insert>
+</mapper>
+XML);
+    }
+
     private function rootPath(string $relative): string
     {
         $root = dirname(__DIR__, 2);
         return rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $relative;
     }
+}
+
+interface KeylessWriter
+{
+    public function save(\Archetype\Codegen\User\ExampleGeneratedId\User $user): bool;
 }

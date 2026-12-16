@@ -3,23 +3,22 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Generator;
 
+use Archetype\Codegen\Generator\Planner\RelationPlanner;
 use Archetype\Codegen\Ir\MapperIr;
 
 final class StubGenerator
 {
     private GeneratorContext $context;
     private TemplateRenderer $templates;
-    private L2CollectionCachePlanner $collectionCachePlanner;
     private L2CollectionCacheContractValidator $collectionCacheContractValidator;
 
     public function __construct(?GeneratorContext $context = null, ?TemplateRenderer $templates = null)
     {
         $this->context = $context ?? new GeneratorContext();
         $this->templates = $templates ?? new TemplateRenderer(__DIR__ . '/templates');
-        $this->collectionCachePlanner = new L2CollectionCachePlanner($this->context);
         $this->collectionCacheContractValidator = new L2CollectionCacheContractValidator(
             $this->context,
-            $this->collectionCachePlanner
+            new L2CollectionCachePlanner($this->context)
         );
     }
 
@@ -39,18 +38,19 @@ final class StubGenerator
         $registryClass = $namespace . '\\' . $baseName . 'Registry';
         $repositoryClass = $this->context->repositoryClassName($mapper, $baseName);
 
-        $dataAccessGenerator = new DataAccessGenerator($this->context, $this->templates);
+        $relations = new RelationPlanner($this->context, $mapper);
+        $dataAccessGenerator = new DataAccessGenerator($this->context, $this->templates, $relations);
         $criteriaGenerator = new CriteriaGenerator($this->context);
         $projectionGenerator = new ProjectionGenerator($this->context);
         $paginationGenerator = new PaginationGenerator($this->context);
         $objectConstructorGenerator = new ObjectConstructorGenerator($this->context, $this->templates);
-        $mapperGenerator = new MapperGenerator($this->context, $this->templates);
+        $mapperGenerator = new MapperGenerator($this->context, $this->templates, $relations);
         $registryGenerator = new RegistryGenerator($this->context, $this->templates);
         $repositoryGenerator = new RepositoryGenerator($this->context, $this->templates);
         $lazyClassGenerator = new LazyClassGenerator($this->context, $this->templates);
-        $mapperNeedsL2 = $this->mapperNeedsL2($mapper);
 
-        $files = [
+        $files = new GeneratedFiles();
+        $files->add('mapper ' . $mapperClass, [
             $this->context->psr0Path($dataAccessClass) => $dataAccessGenerator->render($mapper, $dataAccessClass),
             $this->context->psr0Path($objectConstructorClass) => $objectConstructorGenerator->render($mapper, $objectConstructorClass),
             $this->context->psr0Path($mapperClass) => $mapperGenerator->render($mapper, $mapperClass, $dataAccessClass, $objectConstructorClass),
@@ -59,23 +59,22 @@ final class StubGenerator
                 $dataAccessClass,
                 $objectConstructorClass,
                 $mapperClass,
-                $mapperNeedsL2
+                $mapper->hasMappedCache()
             ),
-        ];
-        $files = array_merge($files, $criteriaGenerator->render($mapper));
-        $files = array_merge($files, $projectionGenerator->render($mapper));
-        $files = array_merge($files, $paginationGenerator->render($mapper));
-        $files = array_merge($files, $lazyClassGenerator->render($mapper, $mapperClass));
+        ]);
+        $files->add('criteria', $criteriaGenerator->render($mapper));
+        $files->add('projection', $projectionGenerator->render($mapper));
+        $files->add('pagination', $paginationGenerator->render($mapper));
+        $files->add('lazy relation', $lazyClassGenerator->render($mapper, $mapperClass));
 
         if ($repositoryClass !== null) {
-            $files[$this->context->psr0Path($repositoryClass)] = $repositoryGenerator->render(
-                $mapper,
-                $repositoryClass,
-                $mapperClass
-            );
+            $files->add('repository', [
+                $this->context->psr0Path($repositoryClass) => $repositoryGenerator->render($mapper, $repositoryClass, $mapperClass),
+            ]);
         }
 
-        return $files;
+        $files->checkMappedTypes($this->context, [$mapperClass => $mapper]);
+        return $files->all();
     }
 
     /**
@@ -89,16 +88,21 @@ final class StubGenerator
 
     /**
      * @param array<string, string> $files path => contents
-     * @return string[] written file paths
+     * @return list<string> Output file paths
      */
-    public function writeFiles(array $files, string $baseDir): array
+    public function writeFiles(array $files, string $baseDir, bool $dryRun = false): array
     {
+        $output = new GeneratedFiles();
+        $output->add('output', $files);
         $written = [];
-        $baseDir = $this->normalizeBaseDir($baseDir);
+        $baseDir = rtrim($baseDir, DIRECTORY_SEPARATOR);
 
-        foreach ($files as $rel => $contents) {
-            $relativePath = $this->normalizeRelativePath($rel);
-            $path = $baseDir . DIRECTORY_SEPARATOR . $relativePath;
+        foreach ($output->all() as $rel => $contents) {
+            $path = $baseDir . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $rel);
+            $written[] = $path;
+            if ($dryRun) {
+                continue;
+            }
             $dir = dirname($path);
             if (!is_dir($dir) && !mkdir($dir, 0775, true) && !is_dir($dir)) {
                 throw new \RuntimeException("Failed to create directory: {$dir}");
@@ -106,65 +110,8 @@ final class StubGenerator
             if (file_put_contents($path, $contents) === false) {
                 throw new \RuntimeException("Failed to write file: {$path}");
             }
-            $written[] = $path;
         }
 
         return $written;
-    }
-
-    private function normalizeBaseDir(string $baseDir): string
-    {
-        $trimmed = rtrim($baseDir, DIRECTORY_SEPARATOR);
-        if ($trimmed === '') {
-            return DIRECTORY_SEPARATOR;
-        }
-        return $trimmed;
-    }
-
-    private function normalizeRelativePath(string $relativePath): string
-    {
-        if ($relativePath === '' || str_contains($relativePath, "\0")) {
-            throw new \RuntimeException("Unsafe output path: {$relativePath}");
-        }
-        if (
-            $relativePath[0] === '/'
-            || $relativePath[0] === '\\'
-            || preg_match('/^[A-Za-z]:[\\\\\\/]/', $relativePath) === 1
-        ) {
-            throw new \RuntimeException("Unsafe output path: {$relativePath}");
-        }
-
-        $segments = preg_split('/[\\\\\\/]+/', $relativePath);
-        if (!is_array($segments)) {
-            throw new \RuntimeException("Unsafe output path: {$relativePath}");
-        }
-
-        $normalized = [];
-        foreach ($segments as $segment) {
-            if ($segment === '' || $segment === '.') {
-                continue;
-            }
-            if ($segment === '..') {
-                throw new \RuntimeException("Unsafe output path: {$relativePath}");
-            }
-            $normalized[] = $segment;
-        }
-
-        if ($normalized === []) {
-            throw new \RuntimeException("Unsafe output path: {$relativePath}");
-        }
-
-        return implode(DIRECTORY_SEPARATOR, $normalized);
-    }
-
-    private function mapperNeedsL2(MapperIr $mapper): bool
-    {
-        foreach ($mapper->getResultMaps() as $resultMap) {
-            if ($resultMap->hasCache()) {
-                return true;
-            }
-        }
-
-        return $this->collectionCachePlanner->usesCollectionCache($mapper);
     }
 }

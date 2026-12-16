@@ -5,7 +5,7 @@ namespace Archetype\Codegen\Composite\ExampleComposite;
 
 final class OrderLine
 {
-    private int $orderId;
-    private int $lineId;
-    private int $qty;
+    private string $orderId;
+    private string $lineId;
+    public int $qty;
 }

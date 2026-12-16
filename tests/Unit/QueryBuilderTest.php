@@ -4,13 +4,102 @@ declare(strict_types=1);
 namespace Test\Unit;
 
 use Archetype\Database\Client;
+use Archetype\Database\PdoClient;
 use Archetype\Query\BindableQuery;
 use Archetype\Query\Query;
 use Archetype\Query\RawExpression;
 use PHPUnit\Framework\TestCase;
+use Test\Support\SqliteAccess;
 
 final class QueryBuilderTest extends TestCase
 {
+    public function testOffsetWithoutAnExplicitLimitWorksOnSqlite(): void
+    {
+        $client = new PdoClient(new SqliteAccess([]));
+        $client->update('CREATE TABLE items (id INT)');
+        $client->insert('INSERT INTO items VALUES (1), (2), (3)');
+        $query = Query::select('id')->from('items')->orderBy('id')->offset(1);
+        self::assertSame([2, 3], array_column($query->fetchAll($client), 'id'));
+        self::assertSame(['id' => 2], $query->fetchOne($client));
+        self::assertSame([2, 3], array_column($query->fetchAll($client), 'id'));
+        self::assertSame([2], array_column($query->limit(1)->fetchAll($client), 'id'));
+        self::assertSame([1], array_column($query->offset(-1)->fetchAll($client), 'id'));
+    }
+
+    public function testSingleRowReadsRespectAnEmptyLimit(): void
+    {
+        $client = new PdoClient(new SqliteAccess([]));
+        $query = Query::select('id')->from('(SELECT 42 AS id) items');
+        foreach ([0, -1] as $limit) {
+            self::assertSame([], $query->limit($limit)->fetchAll($client));
+            self::assertNull($query->fetchOne($client));
+            self::assertSame(0, $query->fetchInt($client));
+        }
+    }
+
+    public function testConjunctionOfDisjunctionsPreservesFilterBoundaries(): void
+    {
+        $client = new PdoClient(new SqliteAccess([]));
+        $client->update('CREATE TABLE items (id INT, tenant_id INT)');
+        $client->update('INSERT INTO items VALUES (1, 4), (2, 5), (3, 5)');
+        $query = Query::select('id')->from('items')
+            ->where('id = ? OR id = ?', [1, 2])
+            ->where('tenant_id = ? OR tenant_id = ?', [5, 6]);
+        self::assertSame([['id' => 2]], $query->fetchAll($client));
+        $query = Query::select('id')->from('items')->groupBy('id')
+            ->having('id = ? OR id = ?', [1, 2])
+            ->having('id > ?', [1]);
+        self::assertSame([['id' => 2]], $query->fetchAll($client));
+    }
+
+    public function testLiteralsAndCommentsAreNotPositionalParameters(): void
+    {
+        $condition = <<<'SQL'
+label = '?' AND other = $$?$$ AND id = ? /* ? */ AND data ?? 'id'
+SQL;
+        $raw = Query::raw($condition, [7]);
+        self::assertSame(str_replace('id = ?', 'id = :__qbr0', $condition), (string)$raw);
+        $query = Query::select('id')->from('items')->where($condition, [9]);
+        self::assertSame('SELECT id FROM items WHERE ' . str_replace('id = ?', 'id = :__qb0', $condition), (string)$query);
+        self::assertSame(['__qb0' => 9], $query->getBindParams());
+    }
+
+    public function testInvalidConditionsLeaveTheBuilderReusable(): void
+    {
+        $query = Query::select()->from('items')->where('id > ?', [1]);
+        foreach ([['a = ? AND b = ?', [2]], ['a = ?', []], ['a = ?', [2, 3]]] as [$sql, $params]) {
+            try {
+                $query->where($sql, $params);
+                self::fail('Expected a parameter count error');
+            } catch (\RuntimeException $e) {
+                self::assertStringContainsString('bind parameters', $e->getMessage());
+            }
+            self::assertSame(['__qb0' => 1], $query->getBindParams());
+        }
+        $query->where('b = ?', [4]);
+        self::assertSame(['__qb0' => 1, '__qb1' => 4], $query->getBindParams());
+    }
+
+    public function testSubqueryRemapsOnlyActualParametersInOnePass(): void
+    {
+        $sub = new RawExpression("SELECT ':x' AS label, :x AS a, :__qbs0_x AS b /* :x */", ['x' => 1, '__qbs0_x' => 2]);
+        $query = Query::select()->from('items')->where('EXISTS (?)', [$sub]);
+        self::assertSame("SELECT * FROM items WHERE EXISTS (SELECT ':x' AS label, :__qbs0_x AS a, :__qbs0___qbs0_x AS b /* :x */)", (string)$query);
+        self::assertSame(['__qbs0_x' => 1, '__qbs0___qbs0_x' => 2], $query->getBindParams());
+    }
+
+    public function testUnionWithLocalLimitsExecutesOnSqlite(): void
+    {
+        $client = new PdoClient(new SqliteAccess([]));
+        $client->update('CREATE TABLE items (id INT)');
+        $client->update('INSERT INTO items VALUES (1), (2), (3)');
+        $query = Query::unionAll(
+            Query::select('id')->from('items')->orderBy('id')->limit(1),
+            Query::select('id')->from('items')->orderBy('id DESC')->limit(1),
+        )->orderBy('id');
+        self::assertSame([['id' => 1], ['id' => 3]], $query->fetchAll($client));
+    }
+
     public function testImplementsBindableQuery(): void
     {
         $q = Query::select('id')->from('users');
@@ -231,6 +320,24 @@ final class QueryBuilderTest extends TestCase
         $this->assertSame(50, $q->getBindParams()['__qbL']);
     }
 
+    public function testFetchOnePreservesLimitWhenSelectThrows(): void
+    {
+        $client = $this->createMock(Client::class);
+        $client->expects(self::once())->method('select')
+            ->with('SELECT id FROM users LIMIT :__qbL', ['__qbL' => 1])
+            ->willThrowException(new \RuntimeException('select failed'));
+
+        $query = Query::select('id')->from('users')->limit(50);
+        try {
+            $query->fetchOne($client);
+            self::fail('Expected select to fail.');
+        } catch (\RuntimeException $e) {
+            self::assertSame('select failed', $e->getMessage());
+        }
+
+        self::assertSame(50, $query->getBindParams()['__qbL']);
+    }
+
     public function testWhereNotEnoughParams(): void
     {
         $this->expectException(\RuntimeException::class);
@@ -333,7 +440,7 @@ final class QueryBuilderTest extends TestCase
         $union = Query::union($q1, $q2);
         $sql = (string)$union;
 
-        $this->assertSame('(SELECT id, name FROM active_users) UNION (SELECT id, name FROM archived_users)', $sql);
+        $this->assertSame('SELECT * FROM (SELECT id, name FROM active_users) AS __u0 UNION SELECT * FROM (SELECT id, name FROM archived_users) AS __u1', $sql);
     }
 
     public function testUnionAll(): void
@@ -344,7 +451,7 @@ final class QueryBuilderTest extends TestCase
         $union = Query::unionAll($q1, $q2);
         $sql = (string)$union;
 
-        $this->assertSame('(SELECT id FROM t1) UNION ALL (SELECT id FROM t2)', $sql);
+        $this->assertSame('SELECT * FROM (SELECT id FROM t1) AS __u0 UNION ALL SELECT * FROM (SELECT id FROM t2) AS __u1', $sql);
     }
 
     public function testUnionWithOrderByLimit(): void
@@ -396,7 +503,7 @@ final class QueryBuilderTest extends TestCase
         $client->expects($this->once())
             ->method('select')
             ->with(
-                '(SELECT id FROM t1) UNION (SELECT id FROM t2)',
+                'SELECT * FROM (SELECT id FROM t1) AS __u0 UNION SELECT * FROM (SELECT id FROM t2) AS __u1',
                 null
             )
             ->willReturn([['id' => 1], ['id' => 2]]);

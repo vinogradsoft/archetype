@@ -34,7 +34,7 @@
     FROM animals
   </select>
 
-  <select id="getAnimal" resultMap="AnimalMap">
+  <select id="getAnimal" lookup="primaryKey" resultMap="AnimalMap">
     SELECT id, type, name, barks, lives
     FROM animals
     WHERE id = #{id}

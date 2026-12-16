@@ -3,8 +3,6 @@ declare(strict_types=1);
 
 namespace Archetype\Database;
 
-use PDO;
-
 class ClientRegistry implements ClientRegistryInterface
 {
     private const int DEFAULT_STATEMENT_CACHE_SIZE = 128;
@@ -12,11 +10,17 @@ class ClientRegistry implements ClientRegistryInterface
     /** @var array<string, ClientProviderInterface> */
     private array $providers = [];
 
-    /** @var array<string, callable():Client> */
+    /** @var array<string, \Closure(self): mixed> Factory results are checked before caching. */
     private array $factories = [];
 
     /** @var array<string, Client> */
     private array $instances = [];
+
+    /** @var array<string, array<string, true>> Each client and the names its factory resolved, transitively. */
+    private array $dependencies = [];
+
+    /** @var array<string, array<string, true>> Live factory calls, in dependency order. */
+    private array $resolving = [];
 
     private readonly HttpSecurityValidator $securityValidator;
 
@@ -33,12 +37,40 @@ class ClientRegistry implements ClientRegistryInterface
         $this->registerDefaultProviders();
     }
 
-    /**
-     */
+    /** @param callable():Client $factory */
     public function register(string $name, callable $factory): void
     {
+        $this->define($name, static fn(self $_) => $factory());
+    }
+
+    /**
+     * Pass the registry at resolution time. Capturing it in its own factories
+     * would keep open connections alive until the next cycle collection.
+     * @param \Closure(self): mixed $factory
+     */
+    private function define(string $name, \Closure $factory): void
+    {
+        if (isset($this->factories[$name])) {
+            foreach ($this->resolving as $names) {
+                if (isset($names[$name])) {
+                    throw new \LogicException("Cannot replace client '{$name}' while resolving its dependencies.");
+                }
+            }
+            $affected = [];
+            foreach ($this->dependencies as $owner => $names) {
+                if (!isset($names[$name])) {
+                    continue;
+                }
+                if ($this->instances[$owner]->getTransactionManager()->getLevel() > 0) {
+                    throw new \LogicException("Cannot replace '{$name}' during a transaction on '{$owner}'.");
+                }
+                $affected[] = $owner;
+            }
+            foreach ($affected as $owner) {
+                unset($this->instances[$owner], $this->dependencies[$owner]);
+            }
+        }
         $this->factories[$name] = $factory;
-        unset($this->instances[$name]);
     }
 
     public function registerProvider(ClientProviderInterface $provider): void
@@ -61,7 +93,7 @@ class ClientRegistry implements ClientRegistryInterface
      */
     public function providerNames(): array
     {
-        $names = array_keys($this->providers);
+        $names = array_map(strval(...), array_keys($this->providers));
         sort($names, SORT_STRING);
         return $names;
     }
@@ -106,9 +138,9 @@ class ClientRegistry implements ClientRegistryInterface
             $replicaName = null;
         }
 
-        $this->register($name, function () use ($primaryName, $replicaName, $stickySeconds): Client {
-            $primary = $this->get($primaryName);
-            $replica = $replicaName !== null ? $this->get($replicaName) : null;
+        $this->define($name, static function (self $registry) use ($primaryName, $replicaName, $stickySeconds): Client {
+            $primary = $registry->get($primaryName);
+            $replica = $replicaName !== null ? $registry->get($replicaName) : null;
             return new ReadWriteSplitClient($primary, $replica, $stickySeconds);
         });
     }
@@ -116,35 +148,52 @@ class ClientRegistry implements ClientRegistryInterface
     #[\Override]
     public function get(string $name): Client
     {
-        if (isset($this->instances[$name])) {
-            return $this->instances[$name];
+        $client = $this->instances[$name] ?? $this->resolve($name);
+        if ($this->resolving !== []) {
+            $parent = array_key_last($this->resolving);
+            $this->resolving[$parent] += $this->dependencies[$name];
         }
+        return $client;
+    }
+
+    private function resolve(string $name): Client
+    {
         $factory = $this->factories[$name] ?? null;
         if ($factory === null) {
             throw new \RuntimeException("Client '{$name}' not found.");
         }
-        /** @var Client $client */
-        $client = $factory();
-        return $this->instances[$name] = $client;
+        if (isset($this->resolving[$name])) {
+            $path = implode(' -> ', [...array_keys($this->resolving), $name]);
+            throw new \LogicException("Circular client dependency: {$path}");
+        }
+
+        $this->resolving[$name] = [$name => true];
+        try {
+            $client = $factory($this);
+            if (!$client instanceof Client) {
+                throw new \UnexpectedValueException("Factory for '{$name}' must return a database Client.");
+            }
+            $this->dependencies[$name] = $this->resolving[$name];
+            return $this->instances[$name] = $client;
+        } finally {
+            unset($this->resolving[$name]);
+        }
     }
 
     #[\Override]
     public function has(string $name): bool
     {
-        return isset($this->instances[$name]) || isset($this->factories[$name]);
+        return isset($this->factories[$name]);
     }
 
     /** @return string[] */
     #[\Override]
     public function names(): array
     {
-        $all = array_unique([...array_keys($this->instances), ...array_keys($this->factories)]);
+        $all = array_map(strval(...), array_keys($this->factories));
         sort($all, SORT_STRING);
         return $all;
     }
-
-    // -----------------------
-    // -----------------------
 
     /**
      *   - 'statement_cache' => bool | 'statement_cache_size' => int
@@ -153,17 +202,7 @@ class ClientRegistry implements ClientRegistryInterface
      */
     public function registerPdoPg(string $name, array $params): void
     {
-        $this->register($name, function () use ($params, $name): Client {
-            $logger = $params['logger'] ?? null;
-            if ($logger !== null && !is_callable($logger)) {
-                throw new \RuntimeException("Invalid PDO logger for '{$name}': expected callable.");
-            }
-            $cacheSize = $this->resolveStatementCacheSize($params);
-            $returningMode = $this->resolveReturningMode($params);
-            $strictCapabilities = $this->resolveStrictCapabilities($params);
-            $access = new PgSqlPdoAccess($this->withDefaultPdoParams($params));
-            return new PdoClient($access, $logger, $cacheSize, $returningMode, $strictCapabilities);
-        });
+        $this->registerPdo($name, $params, PgSqlPdoAccess::class);
     }
 
     /**
@@ -173,15 +212,24 @@ class ClientRegistry implements ClientRegistryInterface
      */
     public function registerPdoMy(string $name, array $params): void
     {
-        $this->register($name, function () use ($params, $name): Client {
+        $this->registerPdo($name, $params, MySqlPdoAccess::class);
+    }
+
+    /**
+     * @param array<string, mixed> $params
+     * @param class-string<AbstractPdoDatabaseAccess> $accessClass
+     */
+    private function registerPdo(string $name, array $params, string $accessClass): void
+    {
+        $this->define($name, static function (self $registry) use ($params, $name, $accessClass): Client {
             $logger = $params['logger'] ?? null;
             if ($logger !== null && !is_callable($logger)) {
                 throw new \RuntimeException("Invalid PDO logger for '{$name}': expected callable.");
             }
-            $cacheSize = $this->resolveStatementCacheSize($params);
-            $returningMode = $this->resolveReturningMode($params);
-            $strictCapabilities = $this->resolveStrictCapabilities($params);
-            $access = new MySqlPdoAccess($this->withDefaultPdoParams($params));
+            $cacheSize = $registry->resolveStatementCacheSize($params);
+            $returningMode = $registry->resolveReturningMode($params);
+            $strictCapabilities = $registry->resolveStrictCapabilities($params);
+            $access = new $accessClass($params);
             return new PdoClient($access, $logger, $cacheSize, $returningMode, $strictCapabilities);
         });
     }
@@ -196,8 +244,8 @@ class ClientRegistry implements ClientRegistryInterface
      */
     public function registerHttp(string $name, array $httpCfg): void
     {
-        $this->register($name, function () use ($httpCfg, $name): Client {
-            $baseUri = $this->resolveHttpUriField(
+        $this->define($name, static function (self $registry) use ($httpCfg, $name): Client {
+            $baseUri = $registry->resolveHttpUriField(
                 raw: $httpCfg['base_uri'] ?? null,
                 clientName: $name,
                 fieldPath: 'base_uri',
@@ -207,11 +255,12 @@ class ClientRegistry implements ClientRegistryInterface
             if ($baseUri === '') {
                 throw new \RuntimeException("Http client '{$name}' misconfigured: base_uri is required");
             }
-            $allowPrivateNetwork = $this->resolveAllowPrivateNetwork($httpCfg, $name);
-            $strictDnsResolution = $this->resolveStrictDnsResolution($httpCfg, $name);
-            $hostAllowlist = $this->resolveHostAllowlist($httpCfg, $name);
-            $validateEndpoint = function (string $endpointName, string $uri) use ($allowPrivateNetwork, $strictDnsResolution, $hostAllowlist, $name): void {
-                $this->validateHttpEndpoint(
+            $allowPrivateNetwork = $registry->resolveAllowPrivateNetwork($httpCfg, $name);
+            $strictDnsResolution = $registry->resolveStrictDnsResolution($httpCfg, $name);
+            $hostAllowlist = $registry->resolveHostAllowlist($httpCfg, $name);
+            $validator = $registry->securityValidator;
+            $validateEndpoint = static function (string $endpointName, string $uri) use ($validator, $allowPrivateNetwork, $strictDnsResolution, $hostAllowlist, $name): void {
+                $validator->validateHttpEndpoint(
                     clientName: $name,
                     endpointName: $endpointName,
                     uri: $uri,
@@ -222,8 +271,8 @@ class ClientRegistry implements ClientRegistryInterface
             };
             $validateEndpoint('base_uri', $baseUri);
 
-            $resolveProvider = function (string $host, int $port) use ($allowPrivateNetwork, $strictDnsResolution, $name): array {
-                return $this->securityValidator->resolveValidatedIps(
+            $resolveProvider = static function (string $host, int $port) use ($validator, $allowPrivateNetwork, $strictDnsResolution, $name): array {
+                return $validator->resolveValidatedIps(
                     host: $host,
                     allowPrivateNetwork: $allowPrivateNetwork,
                     strictDnsResolution: $strictDnsResolution,
@@ -232,8 +281,8 @@ class ClientRegistry implements ClientRegistryInterface
                 );
             };
 
-            $transport = $this->resolveHttpTransport($httpCfg, $resolveProvider);
-            $headers = $this->resolveHttpHeaders($httpCfg, $name);
+            $transport = $registry->resolveHttpTransport($httpCfg, $resolveProvider);
+            $headers = $registry->resolveHttpHeaders($httpCfg, $name);
             $logger = $httpCfg['logger'] ?? null;
             if ($logger !== null && !is_callable($logger)) {
                 throw new \RuntimeException("Invalid HTTP logger for '{$name}': expected callable.");
@@ -241,28 +290,28 @@ class ClientRegistry implements ClientRegistryInterface
 
             $tokenProvider = null;
             if (isset($httpCfg['oauth'])) {
-                $oauth = $this->resolveOauthConfig($httpCfg['oauth'], $name);
-                $tokenUrl = $this->resolveHttpUriField(
+                $oauth = $registry->resolveOauthConfig($httpCfg['oauth'], $name);
+                $tokenUrl = $registry->resolveHttpUriField(
                     raw: $oauth['token_url'] ?? null,
                     clientName: $name,
                     fieldPath: 'oauth.token_url',
                     requiredMessage: "Http client '{$name}' oauth.token_url is required"
                 );
-                $clientId = $this->resolveConfigStringField(
+                $clientId = $registry->resolveConfigStringField(
                     raw: $oauth['client_id'] ?? null,
                     clientName: $name,
                     fieldPath: 'oauth.client_id',
                     requiredMessage: "Http client '{$name}' oauth.client_id is required"
                 );
-                $clientSecret = $this->resolveConfigStringField(
+                $clientSecret = $registry->resolveConfigStringField(
                     raw: $oauth['client_secret'] ?? null,
                     clientName: $name,
                     fieldPath: 'oauth.client_secret',
                     requiredMessage: "Http client '{$name}' oauth.client_secret is required"
                 );
-                $extraForm = $this->resolveOauthExtraForm($oauth, $name);
+                $extraForm = $registry->resolveOauthExtraForm($oauth, $name);
                 $validateEndpoint('oauth.token_url', $tokenUrl);
-                $includeErrorBodyInException = $this->resolveOauthIncludeErrorBodyInException($oauth, $name);
+                $includeErrorBodyInException = $registry->resolveOauthIncludeErrorBodyInException($oauth, $name);
                 $tokenProvider = new OAuth2ClientCredentialsTokenProvider(
                     name: 'oauth2',
                     http: $transport,
@@ -328,7 +377,17 @@ class ClientRegistry implements ClientRegistryInterface
             /** @var T $result */
             $result = $fn($clients);
         } catch (\Throwable $e) {
-            $composite->rollBack();
+            try {
+                $composite->rollBack();
+            } catch (AfterRollbackException $failure) {
+                throw new AfterRollbackException($failure->callbackFailure, $e);
+            } catch (\Throwable $rollback) {
+                throw new \RuntimeException(
+                    'Unable to confirm rollback after ' . $e::class . '. ' . $rollback->getMessage(),
+                    0,
+                    $e,
+                );
+            }
             throw $e;
         }
 
@@ -341,46 +400,6 @@ class ClientRegistry implements ClientRegistryInterface
         }
 
         return $result;
-    }
-
-    // -----------------------
-    // -----------------------
-
-    /**
-     * @param array<string,mixed> $params
-     * @return array<string,mixed>
-     */
-    private function withDefaultPdoParams(array $params): array
-    {
-        $params['db_options'] ??= [];
-        $params['db_attributes'] ??= [];
-
-        $params['db_options'] += [
-            PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
-            PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
-            PDO::ATTR_EMULATE_PREPARES => false,
-        ];
-
-        $params['db_attributes'] += [
-        ];
-
-        if (array_key_exists('emulate_prepares', $params)) {
-            $value = $params['emulate_prepares'];
-            if (is_bool($value)) {
-                $params['db_options'][PDO::ATTR_EMULATE_PREPARES] = $value;
-            } elseif (is_string($value)) {
-                $flag = strtolower(trim($value));
-                if (in_array($flag, ['1', 'true', 'yes', 'on'], true)) {
-                    $params['db_options'][PDO::ATTR_EMULATE_PREPARES] = true;
-                } elseif (in_array($flag, ['0', 'false', 'no', 'off'], true)) {
-                    $params['db_options'][PDO::ATTR_EMULATE_PREPARES] = false;
-                }
-            } elseif ($value !== null) {
-                $params['db_options'][PDO::ATTR_EMULATE_PREPARES] = (bool)$value;
-            }
-        }
-
-        return $params;
     }
 
     /**
@@ -731,28 +750,6 @@ class ClientRegistry implements ClientRegistryInterface
             $allowlist[$host] = true;
         }
         return array_keys($allowlist);
-    }
-
-    /**
-     * @param list<string> $hostAllowlist
-     * @return list<string> Validated resolved IPs (pinning material).
-     */
-    private function validateHttpEndpoint(
-        string $clientName,
-        string $endpointName,
-        string $uri,
-        bool $allowPrivateNetwork,
-        bool $strictDnsResolution,
-        array $hostAllowlist
-    ): array {
-        return $this->securityValidator->validateHttpEndpoint(
-            clientName: $clientName,
-            endpointName: $endpointName,
-            uri: $uri,
-            allowPrivateNetwork: $allowPrivateNetwork,
-            strictDnsResolution: $strictDnsResolution,
-            hostAllowlist: $hostAllowlist,
-        );
     }
 
     private function isValidHost(string $host): bool

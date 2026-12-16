@@ -48,13 +48,12 @@ final class XmlMergeService
             }
 
             $doc = new \DOMDocument('1.0', 'UTF-8');
-            $doc->preserveWhiteSpace = false;
-            $doc->formatOutput = true;
+            // Retain separators between SQL elements, even when the only text is whitespace.
             // Defense-in-depth: avoid any DTD/entity related behavior regardless of environment defaults.
             $doc->resolveExternals = false;
             $doc->substituteEntities = false;
             $doc->validateOnParse = false;
-            if ($doc->loadXML($xml, \LIBXML_NOBLANKS | \LIBXML_NONET) === false) {
+            if ($doc->loadXML($xml, \LIBXML_NONET) === false) {
                 throw new \RuntimeException("Failed to parse XML: {$file}");
             }
             if ($doc->doctype !== null) {
@@ -69,8 +68,7 @@ final class XmlMergeService
             $mapperKey = $this->mapperKey($root, $file);
             if (!isset($states[$mapperKey])) {
                 $stateDoc = new \DOMDocument('1.0', 'UTF-8');
-                $stateDoc->preserveWhiteSpace = false;
-                $stateDoc->formatOutput = true;
+                // Pretty-printing would insert whitespace between adjacent includes.
                 $importedRoot = $stateDoc->importNode($root, false);
                 if (!$importedRoot instanceof \DOMElement) {
                     throw new \RuntimeException("Failed to create merged mapper root: {$file}");
@@ -297,10 +295,7 @@ final class XmlMergeService
     private function copyRootAttributes(\DOMElement $incomingRoot, \DOMElement $targetRoot): void
     {
         foreach ($incomingRoot->attributes as $attr) {
-            if (!$attr instanceof \DOMAttr) {
-                continue;
-            }
-            $targetRoot->setAttribute($attr->name, $attr->value);
+            $targetRoot->setAttributeNS($attr->namespaceURI, $attr->nodeName, $attr->value);
         }
     }
 

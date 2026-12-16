@@ -3,24 +3,36 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Parser;
 
+use Archetype\Codegen\Generator\Planner\WriteGraphPlan;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\PaginationIr;
-use Archetype\Codegen\Ir\RelationMapIr;
-use Archetype\Codegen\Ir\ResultMapIr;
-use Archetype\Codegen\Ir\StatementIr;
 
 final class NameCollisionValidator
 {
     use MapperParserHelpers;
 
+    private const array RESERVED_VARIABLES = [
+        'this', 'GLOBALS', '_SERVER', '_GET', '_POST', '_FILES', '_COOKIE', '_SESSION', '_REQUEST', '_ENV',
+    ];
+
     public function validate(MapperIr $mapper): void
     {
+        foreach ($mapper->getStatements() as $statement) {
+            $variables = $statement->getBindNames();
+            if ($mapper->getInterface() === null) {
+                $variables = [...$variables, ...$statement->getParamOrder()];
+            }
+            foreach ($variables as $name) {
+                if (in_array($name, self::RESERVED_VARIABLES, true)) {
+                    throw new MapperParseException("Reserved PHP variable '{$name}' in statement '{$statement->getId()}'");
+                }
+            }
+        }
         $this->validateGeneratedDataAccessMethodNames($mapper);
         $this->validateGeneratedMapperMethodNames($mapper);
         $this->validateGeneratedObjectConstructorMethodNames($mapper);
         $this->validateGeneratedOverlayMethodNames($mapper);
     }
-
 
     private function validateGeneratedDataAccessMethodNames(MapperIr $mapper): void
     {
@@ -31,83 +43,18 @@ final class NameCollisionValidator
             '__construct',
             "data-access infrastructure method '__construct'"
         );
-        if ($this->mapperUsesResultCache($mapper)) {
+        if ($mapper->queryCacheRegions() !== []) {
             $this->registerGeneratedDataAccessMethodName(
                 $seen,
-                'resultCacheKey',
-                "data-access infrastructure method 'resultCacheKey'"
-            );
-            $this->registerGeneratedDataAccessMethodName(
-                $seen,
-                'resultCacheGet',
-                "data-access infrastructure method 'resultCacheGet'"
-            );
-            $this->registerGeneratedDataAccessMethodName(
-                $seen,
-                'resultCachePut',
-                "data-access infrastructure method 'resultCachePut'"
-            );
-            $this->registerGeneratedDataAccessMethodName(
-                $seen,
-                'resultCacheClear',
-                "data-access infrastructure method 'resultCacheClear'"
-            );
-            $this->registerGeneratedDataAccessMethodName(
-                $seen,
-                'resultCacheModeReadAllowed',
-                "data-access infrastructure method 'resultCacheModeReadAllowed'"
-            );
-            $this->registerGeneratedDataAccessMethodName(
-                $seen,
-                'resultCacheModeWriteAllowed',
-                "data-access infrastructure method 'resultCacheModeWriteAllowed'"
-            );
-            $this->registerGeneratedDataAccessMethodName(
-                $seen,
-                'resultCacheResolveTtl',
-                "data-access infrastructure method 'resultCacheResolveTtl'"
-            );
-            $this->registerGeneratedDataAccessMethodName(
-                $seen,
-                'resultCacheRegionTimestamp',
-                "data-access infrastructure method 'resultCacheRegionTimestamp'"
-            );
-            $this->registerGeneratedDataAccessMethodName(
-                $seen,
-                'resultCacheTouchRegion',
-                "data-access infrastructure method 'resultCacheTouchRegion'"
-            );
-            $this->registerGeneratedDataAccessMethodName(
-                $seen,
-                'resultCacheInvalidateQueryRegions',
-                "data-access infrastructure method 'resultCacheInvalidateQueryRegions'"
-            );
-            $this->registerGeneratedDataAccessMethodName(
-                $seen,
-                'resultCacheInvalidateNow',
-                "data-access infrastructure method 'resultCacheInvalidateNow'"
-            );
-            $this->registerGeneratedDataAccessMethodName(
-                $seen,
-                'resultCacheNormalizeRegions',
-                "data-access infrastructure method 'resultCacheNormalizeRegions'"
-            );
-            $this->registerGeneratedDataAccessMethodName(
-                $seen,
-                'l2QueryCacheRegions',
-                "data-access infrastructure method 'l2QueryCacheRegions'"
-            );
-            $this->registerGeneratedDataAccessMethodName(
-                $seen,
-                'l2EvictQueryRegions',
-                "data-access infrastructure method 'l2EvictQueryRegions'"
+                'queryCache',
+                "data-access infrastructure method 'queryCache'"
             );
         }
-        if ($this->mapperUsesEntityCache($mapper) || $this->mapperUsesCollectionCache($mapper)) {
+        if ($mapper->needsTransactionAccess()) {
             $this->registerGeneratedDataAccessMethodName(
                 $seen,
-                'l2CacheTransactionExecutor',
-                "data-access infrastructure method 'l2CacheTransactionExecutor'"
+                'transactionExecutor',
+                "data-access infrastructure method 'transactionExecutor'"
             );
         }
 
@@ -151,36 +98,10 @@ final class NameCollisionValidator
             'setSnapshotMap',
             "mapper infrastructure method 'setSnapshotMap'"
         );
-        $this->registerGeneratedMapperMethodName(
-            $seen,
-            'identityGet',
-            "mapper infrastructure method 'identityGet'"
-        );
-        $this->registerGeneratedMapperMethodName(
-            $seen,
-            'identityPut',
-            "mapper infrastructure method 'identityPut'"
-        );
-        $this->registerGeneratedMapperMethodName(
-            $seen,
-            'identityRemove',
-            "mapper infrastructure method 'identityRemove'"
-        );
-        $this->registerGeneratedMapperMethodName(
-            $seen,
-            'snapshotPut',
-            "mapper infrastructure method 'snapshotPut'"
-        );
-        $this->registerGeneratedMapperMethodName(
-            $seen,
-            'snapshotGet',
-            "mapper infrastructure method 'snapshotGet'"
-        );
-        $this->registerGeneratedMapperMethodName(
-            $seen,
-            'snapshotRemove',
-            "mapper infrastructure method 'snapshotRemove'"
-        );
+        $graph = new WriteGraphPlan($mapper);
+        if ($graph->invalidatesLookups) {
+            $this->registerGeneratedMapperMethodName($seen, 'invalidateLookups', "mapper infrastructure method 'invalidateLookups'");
+        }
         if ($this->mapperUsesL2CacheApi($mapper)) {
             $this->registerGeneratedMapperMethodName(
                 $seen,
@@ -246,13 +167,21 @@ final class NameCollisionValidator
                 $statementId,
                 "statement '{$statementId}'"
             );
-            if ($statement->getKind() !== StatementIr::KIND_SELECT) {
+            if (isset($graph->dmlHelpers[$statementId])) {
                 $this->registerGeneratedMapperMethodName(
                     $seen,
-                    'execute' . ucfirst($statementId) . 'Dml',
+                    $graph->dmlHelpers[$statementId],
                     "statement execution helper for statement '{$statementId}'"
                 );
             }
+        }
+
+        foreach (array_keys($mapper->relationRowSelects()) as $id) {
+            $this->registerGeneratedMapperMethodName(
+                $seen,
+                'hydrate' . ucfirst($id) . 'Result',
+                "relation row hydrator for statement '{$id}'",
+            );
         }
 
         foreach ($mapper->getResultMaps() as $resultMap) {
@@ -271,7 +200,7 @@ final class NameCollisionValidator
 
         $hasIdentityMethods = false;
         foreach ($mapper->getResultMaps() as $resultMap) {
-            if ($this->resultMapIdColumns($resultMap) === []) {
+            if ($resultMap->getIdColumns() === []) {
                 continue;
             }
             $hasIdentityMethods = true;
@@ -303,17 +232,12 @@ final class NameCollisionValidator
             );
         }
 
-        $hasWriteGraphInterfaceMethods = false;
         foreach ($mapper->getResultMaps() as $resultMap) {
             $short = $this->shortClassName($resultMap->getType());
             $insertIds = $resultMap->getInsertIds();
             $updateIds = $resultMap->getUpdateIds();
             $deleteIds = $resultMap->getDeleteIds();
-            $hasOwnedUpdates = $this->mapperHasOwnedUpdates($mapper, $resultMap);
-
-            if ($insertIds !== [] || $updateIds !== [] || $deleteIds !== []) {
-                $hasWriteGraphInterfaceMethods = true;
-            }
+            $id = $resultMap->getId();
             if ($insertIds !== []) {
                 $this->registerGeneratedMapperMethodName(
                     $seen,
@@ -321,14 +245,14 @@ final class NameCollisionValidator
                     "write-graph method for resultMap '{$resultMap->getId()}'"
                 );
             }
-            if ($updateIds !== [] || $hasOwnedUpdates) {
+            if ($updateIds !== [] || isset($graph->relationUpdates[$id])) {
                 $this->registerGeneratedMapperMethodName(
                     $seen,
                     'update' . $short . 'Graph',
                     "write-graph method for resultMap '{$resultMap->getId()}'"
                 );
             }
-            if ($updateIds !== [] && $hasOwnedUpdates) {
+            if (isset($graph->partialRelationUpdates[$id])) {
                 $this->registerGeneratedMapperMethodName(
                     $seen,
                     'update' . $short . 'GraphFields',
@@ -374,30 +298,22 @@ final class NameCollisionValidator
                     "write-graph method for resultMap '{$resultMap->getId()}'"
                 );
             }
-            foreach ($resultMap->getCollections() as $relation) {
-                if (!$relation->isOrphanRemoval() || $relation->getOwnership() !== RelationMapIr::OWNERSHIP_OWNED) {
-                    continue;
-                }
-                $relationStudly = $this->studlyIdentifier($relation->getProperty());
-                if ($relation->getOrphanRemovalByOwnerId() !== null) {
-                    $this->registerGeneratedMapperMethodName(
-                        $seen,
-                        'delete' . $short . $relationStudly . 'OrphansByOwner',
-                        "write-graph orphanRemovalByOwner method for relation '{$resultMap->getId()}.{$relation->getProperty()}'"
-                    );
-                }
-                $target = $this->resolveRelationTargetResultMap($mapper, $relation);
-                if ($relation->getDeleteBatchId() === null && ($target === null || $target->getDeleteIds() === [])) {
-                    continue;
-                }
+            foreach ($graph->orphanOwners[$id] ?? [] as $relation) {
                 $this->registerGeneratedMapperMethodName(
                     $seen,
-                    'delete' . $short . $relationStudly . 'Orphans',
-                    "write-graph orphanRemoval method for relation '{$resultMap->getId()}.{$relation->getProperty()}'"
+                    'delete' . $short . $this->studlyIdentifier($relation->getProperty()) . 'OrphansByOwner',
+                    "write-graph orphanRemovalByOwner method for relation '{$id}.{$relation->getProperty()}'"
+                );
+            }
+            foreach ($graph->orphanItems[$id] ?? [] as $relation) {
+                $this->registerGeneratedMapperMethodName(
+                    $seen,
+                    'delete' . $short . $this->studlyIdentifier($relation->getProperty()) . 'Orphans',
+                    "write-graph orphanRemoval method for relation '{$id}.{$relation->getProperty()}'"
                 );
             }
         }
-        if ($hasWriteGraphInterfaceMethods) {
+        if ($graph->enabled) {
             $this->registerGeneratedMapperMethodName(
                 $seen,
                 'insertGraph',
@@ -543,36 +459,6 @@ final class NameCollisionValidator
                 "criteria '{$criteriaId}' infrastructure method 'apply'",
                 'criteria'
             );
-            $this->registerGeneratedMethodName(
-                $seen,
-                'appendWhere',
-                "criteria '{$criteriaId}' infrastructure method 'appendWhere'",
-                'criteria'
-            );
-            $this->registerGeneratedMethodName(
-                $seen,
-                'appendOrder',
-                "criteria '{$criteriaId}' infrastructure method 'appendOrder'",
-                'criteria'
-            );
-            $this->registerGeneratedMethodName(
-                $seen,
-                'appendLimit',
-                "criteria '{$criteriaId}' infrastructure method 'appendLimit'",
-                'criteria'
-            );
-            $this->registerGeneratedMethodName(
-                $seen,
-                'appendOffset',
-                "criteria '{$criteriaId}' infrastructure method 'appendOffset'",
-                'criteria'
-            );
-            $this->registerGeneratedMethodName(
-                $seen,
-                'nextParamName',
-                "criteria '{$criteriaId}' infrastructure method 'nextParamName'",
-                'criteria'
-            );
 
             foreach ($criteria->getFields() as $field) {
                 $fieldName = $field->getName();
@@ -683,36 +569,6 @@ final class NameCollisionValidator
                 "pagination '{$paginationId}' infrastructure method 'apply'",
                 'pagination'
             );
-            $this->registerGeneratedMethodName(
-                $seen,
-                'appendWhere',
-                "pagination '{$paginationId}' infrastructure method 'appendWhere'",
-                'pagination'
-            );
-            $this->registerGeneratedMethodName(
-                $seen,
-                'appendOrder',
-                "pagination '{$paginationId}' infrastructure method 'appendOrder'",
-                'pagination'
-            );
-            $this->registerGeneratedMethodName(
-                $seen,
-                'appendLimit',
-                "pagination '{$paginationId}' infrastructure method 'appendLimit'",
-                'pagination'
-            );
-            $this->registerGeneratedMethodName(
-                $seen,
-                'appendOffset',
-                "pagination '{$paginationId}' infrastructure method 'appendOffset'",
-                'pagination'
-            );
-            $this->registerGeneratedMethodName(
-                $seen,
-                'nextParamName',
-                "pagination '{$paginationId}' infrastructure method 'nextParamName'",
-                'pagination'
-            );
 
             if ($pagination->getMode() === PaginationIr::MODE_KEYSET) {
                 $this->registerGeneratedMethodName(
@@ -801,52 +657,9 @@ final class NameCollisionValidator
     }
 
 
-    private function mapperUsesResultCache(MapperIr $mapper): bool
-    {
-        foreach ($mapper->getStatements() as $statement) {
-            if ($statement->getKind() === StatementIr::KIND_SELECT && $statement->getResultCacheTtl() !== null) {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-
-    private function mapperUsesEntityCache(MapperIr $mapper): bool
-    {
-        foreach ($mapper->getResultMaps() as $resultMap) {
-            if (!$resultMap->hasCache()) {
-                continue;
-            }
-            if ($this->resultMapIdColumns($resultMap) === []) {
-                continue;
-            }
-            return true;
-        }
-
-        return false;
-    }
-
-
-    private function mapperUsesCollectionCache(MapperIr $mapper): bool
-    {
-        foreach ($mapper->getResultMaps() as $resultMap) {
-            foreach ($resultMap->getCollections() as $relation) {
-                if ($relation->hasCache()) {
-                    return true;
-                }
-            }
-        }
-        return false;
-    }
-
-
     private function mapperUsesL2CacheApi(MapperIr $mapper): bool
     {
-        return $this->mapperUsesResultCache($mapper)
-            || $this->mapperUsesEntityCache($mapper)
-            || $this->mapperUsesCollectionCache($mapper);
+        return $mapper->queryCacheRegions() !== [] || $mapper->hasMappedCache();
     }
 
 
@@ -859,51 +672,5 @@ final class NameCollisionValidator
         }
 
         return false;
-    }
-
-
-    private function mapperHasOwnedUpdates(MapperIr $mapper, ResultMapIr $resultMap): bool
-    {
-        foreach (array_merge($resultMap->getAssociations(), $resultMap->getCollections()) as $relation) {
-            if ($relation->getOwnership() === RelationMapIr::OWNERSHIP_LINK) {
-                return true;
-            }
-            if ($relation->getOwnership() !== RelationMapIr::OWNERSHIP_OWNED) {
-                continue;
-            }
-            if ($relation->getKind() === RelationMapIr::KIND_COLLECTION && $relation->getUpdateBatchId() !== null) {
-                return true;
-            }
-            $target = $this->resolveRelationTargetResultMap($mapper, $relation);
-            if ($target !== null && $target->getUpdateIds() !== []) {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-
-    private function resolveRelationTargetResultMap(MapperIr $mapper, RelationMapIr $relation): ?ResultMapIr
-    {
-        $resultMapId = $relation->getResultMapId();
-        if ($resultMapId !== null) {
-            return $mapper->getResultMap($resultMapId);
-        }
-
-        $selectId = $relation->getSelectId();
-        if ($selectId === null) {
-            return null;
-        }
-        $statement = $mapper->getStatement($selectId);
-        if ($statement === null) {
-            return null;
-        }
-        $selectResultMapId = $statement->getResultMapId();
-        if ($selectResultMapId === null) {
-            return null;
-        }
-
-        return $mapper->getResultMap($selectResultMapId);
     }
 }

@@ -1,29 +1,40 @@
 {
   "name": "vinogradsoft/archetype",
-  "description": "ORM",
-  "license": "MIT",
+  "description": "Data Mapper for PHP with explicit SQL and code generation from XML or PHP attributes",
+  "type": "library",
+  "keywords": [
+    "orm",
+    "data-mapper",
+    "sql",
+    "code-generation",
+    "pdo"
+  ],
+  "license": "BSD-3-Clause",
   "authors": [
     {
-      "name": "vinograd",
-      "email": "88913403+vinogradsoft@users.noreply.github.com"
+      "name": "vinograd"
     }
   ],
-  "version": "0.0.1",
-  "minimum-stability": "stable",
-  "repositories": [
-    {
-      "type": "composer",
-      "url": "https://repo.packagist.org"
-    }
-  ],
-  "bin": [
-    "bin/archetype"
-  ],
+  "require": {
+    "php": ">=8.4",
+    "composer-runtime-api": "^2.2",
+    "ext-curl": "*",
+    "ext-dom": "*",
+    "ext-pdo": "*",
+    "psr/event-dispatcher": "^1.0",
+    "symfony/console": "^6.4 || ^7.0"
+  },
+  "require-dev": {
+    "php-parallel-lint/php-parallel-lint": "^1.4",
+    "phpstan/phpstan": "^2.2",
+    "phpunit/phpunit": "^9.6.36"
+  },
+  "suggest": {
+    "ext-zend-opcache": "Cache generated PHP bytecode in production"
+  },
   "autoload": {
     "psr-4": {
-      "Archetype\\": [
-        "src/"
-      ]
+      "Archetype\\": "src/"
     }
   },
   "autoload-dev": {
@@ -35,27 +46,15 @@
       "": "var/generated/"
     }
   },
-  "require": {
-    "php": ">=8.4",
-    "ext-curl": "*",
-    "ext-pdo": "*",
-    "ext-zend-opcache": "*",
-    "psr/event-dispatcher": "^1.0",
-    "symfony/console": "^6.4 || ^7.0"
-  },
-  "require-dev": {
-    "phpunit/phpunit": "^9.5.10",
-    "php-parallel-lint/php-parallel-lint": "^1.4",
-    "phpstan/phpstan": "^1.12"
-  },
+  "bin": [
+    "bin/archetype"
+  ],
   "scripts": {
     "lint": "parallel-lint src tests bin",
-    "analyse": "./vendor/bin/phpstan analyse -c phpstan.neon.dist --memory-limit=1G",
-    "tests-security-hook-contract": "php ./vendor/bin/phpunit --colors=always tests/Unit/SchemaToolApplyTest.php --filter '/testApplyHookPolicyRepoRejectsHookOutsideRepoRoot|testApplyHookAllowRootRejectsHookOutsideAllowedRoots|testApplyHookAllowRootAllowsHookInsideAllowedRootAndReportsPolicy|testApplyHookAllowRootRejectsDirectoryOutsideRepoRootForRepoPolicy|testApplyHookPolicyRepoStrictRejectsWorldWritableHook|testApplyHookPolicyRepoStrictRejectsDisallowedShebangInterpreter|testApplyHookPolicyRepoStrictRejectsDisallowedEnvInterpreter|testApplyHookPolicyRepoStrictRejectsEnvInterpreterPathCommand|testApplyHookPolicyRepoStrictRejectsEnvDashSInterpreterPathCommand|testApplyHookPolicyRepoStrictAllowsAllowedEnvInterpreter|testApplyHookPolicyRepoStrictSanitizesPathForEnvShebang|testApplyHookPolicyRepoStrictRejectsDangerousHookEnvVariable|testApplyHookPolicyRepoStrictRejectsPostHookSwapAfterValidation|testApplyHookEnvIsolatedByDefault|testApplyHookEnvCanBeAllowlisted|testApplyHookFailureCompactsHugeStderrOutput|testApplyHookResultCompactsHugeStdoutOutput|testApplyFailsWhenHookExceedsTimeout|testApplyHookTimeoutCanBeDisabled|testApplyHookPolicyRepoStrictRejectsDisabledTimeout/'",
-    "tests-security-contract": "php ./vendor/bin/phpunit --colors=always tests/Unit/SchemaToolPlanValidationFuzzTest.php && php ./vendor/bin/phpunit --colors=always tests/Unit/SchemaToolManualApprovalFuzzTest.php && php ./vendor/bin/phpunit --colors=always tests/Unit/SchemaSqlGeneratorFragmentGuardFuzzTest.php && php ./vendor/bin/phpunit --colors=always tests/Unit/SchemaSqlGeneratorIdentifierGuardFuzzTest.php && php ./vendor/bin/phpunit --colors=always tests/Unit/XmlToolAutoloadPolicyTest.php && php ./vendor/bin/phpunit --colors=always tests/Unit/CodegenTypeAndIdValidationTest.php --filter '/testCriteriaFieldNamesMustNotCollideForGeneratedMethodsCaseInsensitively|testProjectionFieldNamesMustNotCollideForGeneratedMethodsCaseInsensitively|testPaginationFieldNamesMustNotCollideForGeneratedMethodsCaseInsensitively/' && php ./vendor/bin/phpunit --colors=always tests/Unit/SeedToolPathSafetyTest.php && php ./vendor/bin/phpunit --colors=always tests/Unit/XmlMergeServiceTest.php --filter '/testRevalidationRejectsSymlinkSwapAfterValidation|testRevalidationRejectsRegularFileSwapAfterValidation/' && php ./vendor/bin/phpunit --colors=always tests/Unit/XmlToolInputPathSafetyTest.php --filter '/testDiagnosticsSingleFileInputIsCanonicalized/' && php ./vendor/bin/phpunit --colors=always tests/Unit/CiE2eToolTest.php --filter '/testBuildPlanPinsCanonicalTargetPathAgainstPostPlanRebind|testRevalidatePlannedCommandRejectsTargetSymlinkSwapAfterPlan|testRevalidatePlannedCommandRejectsTargetFileSwapAfterPlan/' && php ./vendor/bin/phpunit --colors=always tests/Unit/HttpOAuth2FlowTest.php --filter '/testPercentEncodedHostInBaseUriIsRejected|testPercentEncodedHostInOauthTokenUrlIsRejected|testStrictDnsResolutionRejectsUnresolvedBaseUriHost|testStrictDnsResolutionRejectsUnresolvedOauthTokenUrlHost|testBaseUriRejectsNonCanonicalWhitespaceShape|testOauthTokenUrlRejectsControlCharacterShape|testOauthMustBeArrayWhenProvided|testOauthClientIdIsRequired|testOauthClientSecretRejectsNonCanonicalWhitespaceShape|testOauthExtraFormMustBeArrayWhenProvided|testHeadersMustBeArrayWhenProvided|testHeaderNameMustBeValidAtClientBootstrap|testHeaderValueMustBeScalarAtClientBootstrap|testDefaultHeaderValueWithCrLfIsRejectedBeforeRequest|testStrictDnsResolutionRejectsMalformedBooleanFlag|testAllowPrivateNetworkRejectsMalformedBooleanFlag|testOauthIncludeErrorBodyRejectsMalformedBooleanFlag|testHostAllowlistRejectsNonCanonicalWhitespaceEntries|testHostAllowlistRejectsControlCharacterEntries|testHostAllowlistCsvRejectsNonCanonicalWhitespaceEntries|testOauthTokenEndpointIncludedErrorBodyRedactsSensitiveFields|testOauthTokenErrorCodeIsSanitizedAndRedactedInExceptionMessage|testLegacyBridgeRejectsNonHttpUriSchemeBeforeClientCall|testLegacyBridgeRejectsUriWithoutSchemeBeforeClientCall|testLegacyBridgeRejectsHeaderValueWithCrLfBeforeClientCall|testLegacyBridgeRejectsHeaderNameWithLeadingWhitespaceBeforeClientCall|testDirectHttpClientRejectsHeaderNameWithLeadingWhitespaceBeforeTransportCall/' && php ./vendor/bin/phpunit --colors=always tests/Unit/QueryLoggerRedactionTest.php && php ./vendor/bin/phpunit --colors=always tests/Unit/QueryLoggerPolicyTest.php && php ./vendor/bin/phpunit --colors=always tests/Unit/HttpClientPolicyTest.php && php ./vendor/bin/phpunit --colors=always tests/Unit/SchemaApplyPolicyTest.php && php ./vendor/bin/phpunit --colors=always tests/Unit/NativeHttpTransportRedirectPolicyTest.php --filter '/testCurlTransportDisablesRedirectFollowingAndHttpErrors|testCrLfInHeaderValueIsRejected|testInvalidHeaderNameIsRejected|testHeaderNameWithLeadingWhitespaceIsRejected|testTransportFailureMessageIsSanitizedAndUriIsRedacted|testRejectsNonHttpSchemesBeforeCurlExecution|testRejectsUrisWithoutSchemeBeforeCurlExecution/'",
-    "tests": "sh -c 'if [ -f .env ]; then set -a; . ./.env; set +a; fi; php ./vendor/bin/phpunit --colors=always tests/Integration && php ./vendor/bin/phpunit --colors=always tests/E2E && php ./vendor/bin/phpunit --colors=always &&  php bin/archetype ci-e2e'",
-    "tests-e2e": "php ./vendor/bin/phpunit --colors=always tests/E2E",
-    "tests-e2e-ci": "php bin/archetype ci-e2e",
+    "analyse": "phpstan analyse -c phpstan.neon.dist --memory-limit=1G",
+    "test": "phpunit",
+    "test-security": "phpunit --group security",
+    "test-e2e": "phpunit tests/E2E",
     "coverage": "XDEBUG_MODE=coverage phpunit --colors=always --coverage-html tests/coverage"
   }
 }

@@ -29,13 +29,13 @@ final class L2CacheSyncRenderer
         $closureSignature .= ': void {';
 
         $lines = $setup;
-        $lines[] = "\$__cacheTx = \$this->dataAccess->l2CacheTransactionExecutor({$clientExpr});";
+        $lines[] = "\$__cacheTx = \$this->dataAccess->transactionExecutor({$clientExpr});";
         $lines[] = 'if ($__cacheTx instanceof \Archetype\Database\TransactionHookExecutor && $__cacheTx->getLevel() > 0) {';
         $lines[] = "    \$__cacheTx->addAfterCommitCallback({$closureSignature}";
         foreach ($action as $line) {
             $lines[] = '        ' . $line;
         }
-        $lines[] = '    });';
+        $lines[] = '    }, synchronize: true);';
         $lines[] = '} else {';
         foreach ($action as $line) {
             $lines[] = '    ' . $line;

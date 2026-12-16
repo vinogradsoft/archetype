@@ -1,25 +1,8 @@
-# 🔗 Работа с отношениями
+# Работа с отношениями
 
 Пошагово: как описывать связи `association`/`collection`, когда выбирать `JOIN` или nested `select`, и как включать `ownership` для записи через Unit of Work.
 
----
-
-## 📋 Содержание
-
-1. [Обзор](#-обзор)
-2. [Подготовка](#-подготовка)
-3. [One-to-One через association](#-one-to-one-через-association)
-4. [One-to-Many через collection](#-one-to-many-через-collection)
-5. [Many-to-Many через ownership link](#-many-to-many-через-ownership-link)
-6. [Вложенный SELECT](#-вложенный-select)
-7. [Batch-select против N+1](#-batch-select-против-n1)
-8. [Ownership режимы](#-ownership-режимы)
-9. [Чек-лист валидной связи](#-чек-лист-валидной-связи)
-10. [Что дальше](#-что-дальше)
-
----
-
-## 🎯 Обзор
+## Обзор
 
 Есть два базовых способа загрузки relation:
 
@@ -33,9 +16,7 @@
 - `<association>`: один объект (`User -> Profile`).
 - `<collection>`: список объектов (`User -> Post[]`).
 
----
-
-## 🗄️ Подготовка
+## Подготовка
 
 ### Таблицы
 
@@ -104,9 +85,7 @@ final class Tag
 }
 ```
 
----
-
-## 🔹 One-to-One через association
+## One-to-One через association
 
 `JOIN`-вариант: профиль грузится вместе с пользователем.
 
@@ -143,9 +122,7 @@ final class Tag
 - `columnPrefix` применяется ко всем колонкам target `resultMap`.
 - Если все relation-колонки `NULL`, `association` станет `null`.
 
----
-
-## 🔸 One-to-Many через collection
+## One-to-Many через collection
 
 `JOIN`-вариант: пользователь и его посты одним SQL.
 
@@ -178,11 +155,9 @@ final class Tag
 </select>
 ```
 
----
+## Many-to-Many через ownership link
 
-## 🔷 Many-to-Many через ownership link
-
-Для чтения можно сделать обычный `JOIN` через link-таблицу.  
+Для чтения можно сделать обычный `JOIN` через link-таблицу.
 Для записи через UoW добавьте `ownership="link"` и statement-ы для link/unlink.
 
 ```xml
@@ -222,9 +197,7 @@ final class Tag
 
 `ownership="link"` управляет только link-таблицей, не удаляя сами `Tag`.
 
----
-
-## 🔄 Вложенный SELECT
+## Вложенный SELECT
 
 Вместо `JOIN` relation можно читать отдельным statement-ом:
 
@@ -252,9 +225,7 @@ final class Tag
 
 Этот вариант прост, но на списках часто даёт N+1.
 
----
-
-## 🚀 Batch-select против N+1
+## Batch-select против N+1
 
 Чтобы не вызывать relation-select на каждую строку, включайте `batch="true"`:
 
@@ -305,9 +276,7 @@ final class Tag
 - Если `column` задан как composite map (`column="{a=col_a,b=col_b}"`) и параметров больше одного, для batch-режима обычно нужен `selectBatchId` (отдельный statement под batch).
 - `lazy="true"` нельзя сочетать с `batch="true"`.
 
----
-
-## 🏠 Ownership режимы
+## Ownership режимы
 
 | Режим | Что означает |
 | --- | --- |
@@ -333,9 +302,7 @@ final class Tag
 
 Если нужен `deleteMode="detach"`, вместо `deleteBatch` используйте `detach`/`detachBatch`.
 
----
-
-## ✅ Чек-лист валидной связи
+## Чек-лист валидной связи
 
 - Для relation указывайте что-то одно: `resultMap` или `select`.
 - При `select` обязателен `column` (или `column="{...}"`), а `columnPrefix` запрещён.
@@ -344,9 +311,7 @@ final class Tag
 - `orphanRemoval` работает только для `ownership="owned"` + `<collection>`.
 - Для `ownership="link"` атрибут `link` обязателен.
 
----
-
-## 🔜 Что дальше
+## Что дальше
 
 - [Маппинг отношений (Reference)](../reference/association-mapping.md)
 - [Batch-select и N+1 (Reference)](../reference/batch-select.md)

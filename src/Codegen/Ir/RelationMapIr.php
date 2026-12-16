@@ -18,6 +18,7 @@ final class RelationMapIr
     public const string INSERT_ORDER_AFTER = 'after';
     public const string INSERT_ORDER_BEFORE = 'before';
 
+    /** @param array<string, string>|null $selectParamMap */
     public function __construct(
         private readonly string $kind,
         private readonly string $property,
@@ -90,6 +91,25 @@ final class RelationMapIr
     public function getSelectParamMap(): ?array
     {
         return $this->selectParamMap;
+    }
+
+    /** @return array<string, string> SQL columns in the argument order of the single-owner select. */
+    public function selectColumns(StatementIr $select): array
+    {
+        $order = $select->getParamOrder();
+        if ($this->selectParamMap === null) {
+            if ($this->selectColumn === null || count($order) !== 1) {
+                throw new \LogicException("Relation '{$this->property}' requires one select argument");
+            }
+            return [$order[0] => $this->selectColumn];
+        }
+        $columns = [];
+        foreach ($order as $param) {
+            if (isset($this->selectParamMap[$param])) {
+                $columns[$param] = $this->selectParamMap[$param];
+            }
+        }
+        return $columns;
     }
 
     public function isSelectBatch(): bool
@@ -210,6 +230,11 @@ final class RelationMapIr
     public function getBatchChunk(): ?int
     {
         return $this->batchChunk;
+    }
+
+    public function relationId(string $ownerType): string
+    {
+        return ltrim($ownerType, '\\') . '::' . $this->property;
     }
 
     public function hasCache(): bool

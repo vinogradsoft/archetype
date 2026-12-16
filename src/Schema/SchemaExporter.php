@@ -5,11 +5,15 @@ namespace Archetype\Schema;
 
 use Archetype\Database\PdoClient;
 
+/**
+ * @phpstan-import-type Snapshot from SchemaSnapshot
+ * @phpstan-import-type ColumnDefinition from SchemaSnapshot
+ * @phpstan-import-type IndexDefinition from SchemaSnapshot
+ * @phpstan-import-type ForeignKeyDefinition from SchemaSnapshot
+ */
 final class SchemaExporter
 {
-    /**
-     * @return array{driver:string,schema:string,tables:array<string,mixed>}
-     */
+    /** @return Snapshot */
     public function export(PdoClient $client, ?string $schema = null): array
     {
         $driver = $client->driverName();
@@ -22,6 +26,7 @@ final class SchemaExporter
         throw new \RuntimeException('Unsupported driver for schema export: ' . ($driver ?? 'unknown'));
     }
 
+    /** @return Snapshot */
     private function exportPg(PdoClient $client, ?string $schema): array
     {
         $schema = $schema ?: $this->defaultPgSchema($client);
@@ -42,6 +47,7 @@ final class SchemaExporter
         ];
     }
 
+    /** @return Snapshot */
     private function exportMy(PdoClient $client, ?string $schema): array
     {
         $schema = $schema ?: $this->defaultMySchema($client);
@@ -99,7 +105,7 @@ final class SchemaExporter
         return $this->pluck($rows, 'table_name');
     }
 
-    /** @return array<string,array{type:string,nullable:bool,default:mixed}> */
+    /** @return array<string,ColumnDefinition> */
     private function pgColumns(PdoClient $client, string $schema, string $table): array
     {
         $rows = $client->select(
@@ -109,7 +115,7 @@ final class SchemaExporter
         );
         $out = [];
         foreach ($rows as $row) {
-            if (!is_array($row) || !isset($row['column_name'])) {
+            if (!isset($row['column_name'])) {
                 continue;
             }
             $type = $this->formatType($row);
@@ -122,7 +128,7 @@ final class SchemaExporter
         return $out;
     }
 
-    /** @return array<string,array{type:string,nullable:bool,default:mixed}> */
+    /** @return array<string,ColumnDefinition> */
     private function myColumns(PdoClient $client, string $schema, string $table): array
     {
         $rows = $client->select(
@@ -132,7 +138,7 @@ final class SchemaExporter
         );
         $out = [];
         foreach ($rows as $row) {
-            if (!is_array($row) || !isset($row['column_name'])) {
+            if (!isset($row['column_name'])) {
                 continue;
             }
             $type = $this->formatType($row);
@@ -170,7 +176,7 @@ final class SchemaExporter
         return $this->pluck($rows, 'column_name');
     }
 
-    /** @return array<string,array{columns:string[],refTable:string,refColumns:string[],onUpdate:?string,onDelete:?string}> */
+    /** @return array<string,ForeignKeyDefinition> */
     private function pgForeignKeys(PdoClient $client, string $schema, string $table): array
     {
         $rows = $client->select(
@@ -190,7 +196,7 @@ final class SchemaExporter
         return $this->groupForeignKeys($rows);
     }
 
-    /** @return array<string,array{columns:string[],refTable:string,refColumns:string[],onUpdate:?string,onDelete:?string}> */
+    /** @return array<string,ForeignKeyDefinition> */
     private function myForeignKeys(PdoClient $client, string $schema, string $table): array
     {
         $rows = $client->select(
@@ -206,7 +212,7 @@ final class SchemaExporter
         return $this->groupForeignKeys($rows);
     }
 
-    /** @return array<string,array{columns:string[],unique:bool}> */
+    /** @return array<string,IndexDefinition> */
     private function pgIndexes(PdoClient $client, string $schema, string $table): array
     {
         $rows = $client->select(
@@ -224,7 +230,7 @@ final class SchemaExporter
         return $this->groupIndexes($rows);
     }
 
-    /** @return array<string,array{columns:string[],unique:bool}> */
+    /** @return array<string,IndexDefinition> */
     private function myIndexes(PdoClient $client, string $schema, string $table): array
     {
         $rows = $client->select(
@@ -238,13 +244,13 @@ final class SchemaExporter
     }
 
     /** @param array<int,array<string,mixed>> $rows
-     *  @return array<string,array{columns:string[],unique:bool}>
+     *  @return array<string,IndexDefinition>
      */
     private function groupIndexes(array $rows): array
     {
         $out = [];
         foreach ($rows as $row) {
-            if (!is_array($row) || !isset($row['index_name'])) {
+            if (!isset($row['index_name'])) {
                 continue;
             }
             $name = (string)$row['index_name'];
@@ -264,13 +270,13 @@ final class SchemaExporter
     }
 
     /** @param array<int,array<string,mixed>> $rows
-     *  @return array<string,array{columns:string[],refTable:string,refColumns:string[],onUpdate:?string,onDelete:?string}>
+     *  @return array<string,ForeignKeyDefinition>
      */
     private function groupForeignKeys(array $rows): array
     {
         $out = [];
         foreach ($rows as $row) {
-            if (!is_array($row) || !isset($row['constraint_name'])) {
+            if (!isset($row['constraint_name'])) {
                 continue;
             }
             $name = (string)$row['constraint_name'];
@@ -296,7 +302,7 @@ final class SchemaExporter
     {
         $out = [];
         foreach ($rows as $row) {
-            if (!is_array($row) || !isset($row[$key])) {
+            if (!isset($row[$key])) {
                 continue;
             }
             $out[] = (string)$row[$key];

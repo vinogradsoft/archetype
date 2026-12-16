@@ -27,7 +27,7 @@ final class CodegenWriteGraphDetachTest extends TestCase
         $this->assertStringContainsString('$this->detachUserProjects(', $deleteBlock);
         $this->assertStringContainsString('$this->detachUserProject(', $deleteBlock);
         $this->assertStringContainsString('$this->dataAccess->deleteUser(', $deleteBlock);
-        $this->assertStringContainsString('identityRemove', $deleteBlock);
+        $this->assertStringContainsString('identityStore->remove', $deleteBlock);
         $this->assertStringContainsString(
             '$this->detachUserProjects($entity, \\Archetype\\Codegen\\Runtime\\MapperHelper::readKey($entity, \'id\')',
             $deleteBlock

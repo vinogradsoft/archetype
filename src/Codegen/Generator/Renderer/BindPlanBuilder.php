@@ -4,37 +4,37 @@ declare(strict_types=1);
 namespace Archetype\Codegen\Generator\Renderer;
 
 use Archetype\Codegen\Generator\BindPlan;
-use Archetype\Codegen\Generator\GeneratorContext;
 use Archetype\Codegen\Generator\ParamContext;
+use Archetype\Codegen\Generator\Planner\WriteMapColumnPlanner;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\StatementIr;
 use Archetype\Codegen\Ir\Sql\SqlBindExpr;
 use Archetype\Codegen\Ir\Sql\SqlTestExpr;
+use Archetype\Codegen\Runtime\SqlHelper;
 
+/**
+ * @phpstan-import-type SqlLocals from SqlNodeRenderer
+ */
 final class BindPlanBuilder
 {
     public function __construct(
-        private readonly GeneratorContext $context,
         private readonly PropertyAccessRenderer $propertyAccess
     ) {}
 
     public function buildParamContext(MapperIr $mapper, StatementIr $statement, ?\ReflectionMethod $method): ParamContext
     {
-        $paramNames = [];
+        $paramNames = $statement->getParamOrder();
         $paramTypes = [];
         $objectParams = [];
         if ($method !== null) {
             foreach ($method->getParameters() as $param) {
                 $name = $param->getName();
-                $paramNames[] = $name;
                 $typeInfo = $this->readParamTypeInfo($param);
                 $paramTypes[$name] = $typeInfo;
                 if ($this->isObjectParamTypeInfo($typeInfo)) {
                     $objectParams[] = $name;
                 }
             }
-        } else {
-            $paramNames = $this->context->orderedParams($statement);
         }
 
         $paramNameSet = array_fill_keys($paramNames, true);
@@ -43,10 +43,12 @@ final class BindPlanBuilder
         $bindNameSet = array_fill_keys($statement->getBindNames(), true);
 
         $mapIdByParam = [];
+        $writeColumnsByParam = [];
         $writeMapId = $statement->getWriteMapId();
         $writeParam = $statement->getWriteParam();
         if ($writeMapId !== null && $writeParam !== null) {
             $writeMap = $mapper->getWriteMap($writeMapId);
+            $writeColumnsByParam[$writeParam] = WriteMapColumnPlanner::plan($mapper, $writeMap);
             if ($writeMap !== null && $writeMap->getPropertyMapId() !== null) {
                 $mapIdByParam[$writeParam] = $writeMap->getPropertyMapId();
             }
@@ -75,69 +77,51 @@ final class BindPlanBuilder
             $objectParams,
             $singleObjectParam,
             $mapIdByParam,
-            $bindNameSet
+            $bindNameSet,
+            $writeColumnsByParam
         );
     }
 
     /**
      * @param string[] $placeholders
      */
-    public function buildBindPlan(
-        MapperIr $mapper,
-        StatementIr $statement,
-        array $placeholders,
-        ParamContext $context
-    ): BindPlan {
+    public function buildBindPlan(array $placeholders, ParamContext $context): BindPlan
+    {
         $paramKeyMap = $this->buildParamKeyMap($placeholders);
         $bindings = [];
-        $simple = true;
         foreach ($placeholders as $placeholder) {
             $key = $paramKeyMap[$placeholder] ?? $placeholder;
-            $valueExpr = $this->renderParamValueExpr($placeholder, $context);
-            $bindings[$key] = $valueExpr;
-            if ($valueExpr !== '$' . $placeholder || $key !== $placeholder) {
-                $simple = false;
-            }
+            $bindings[$key] = $this->renderParamValueExpr($placeholder, $context);
         }
-        $replacements = $this->buildReplacementMap($placeholders, $paramKeyMap);
-        if ($replacements !== []) {
-            $simple = false;
-        }
-
-        return new BindPlan($bindings, $replacements, $simple);
+        return new BindPlan($bindings, $this->buildReplacementMap($placeholders, $paramKeyMap));
     }
 
     /**
      * @param string[] $placeholders
      * @return array<string, string>
      */
-    public function buildParamKeyMap(array $placeholders, array $reserved = []): array
+    public function buildParamKeyMap(array $placeholders): array
     {
         $used = [];
         $map = [];
-
-        foreach ($reserved as $name) {
-            $used[$name] = true;
+        // Dynamic SQL owns the double-underscore namespace for loops and embedded queries.
+        foreach ($placeholders as $name) {
+            if (!str_contains($name, '.') && !str_starts_with($name, '__')) {
+                $map[$name] = $name;
+                $used[$name] = true;
+            }
         }
-
-        foreach ($placeholders as $placeholder) {
-            if (str_contains($placeholder, '.')) {
+        foreach ($placeholders as $name) {
+            if (isset($map[$name])) {
                 continue;
             }
-            if (isset($used[$placeholder])) {
-                $map[$placeholder] = $this->uniqueParamKey($placeholder, $used);
-                continue;
+            $base = str_replace('.', '__', $name);
+            if (str_starts_with($base, '__')) {
+                $base = 'p' . $base;
             }
-            $map[$placeholder] = $placeholder;
-            $used[$placeholder] = true;
-        }
-
-        foreach ($placeholders as $placeholder) {
-            if (!str_contains($placeholder, '.')) {
-                continue;
-            }
-            $base = str_replace('.', '__', $placeholder);
-            $map[$placeholder] = $this->uniqueParamKey($base, $used);
+            $key = SqlHelper::availableParamName($base, $used);
+            $map[$name] = $key;
+            $used[$key] = true;
         }
 
         return $map;
@@ -160,15 +144,25 @@ final class BindPlanBuilder
         return $replacements;
     }
 
+    /**
+     * @param array<string, string> $keys
+     * @return array<string, string> Policy column => SQL expression
+     */
+    public function buildInsertPolicy(StatementIr $statement, array $keys): array
+    {
+        return array_map(
+            static fn(string $value): string => SqlHelper::replaceParamKeys($value, $keys),
+            $statement->getInsertPolicyValues()
+        );
+    }
+
     public function renderParamValueExpr(string $placeholder, ParamContext $context): string
     {
         [$root, $property] = $this->resolvePlaceholderParts($placeholder, $context);
         if ($property === null) {
-            return '$' . $root;
+            return $context->variable($root);
         }
-        $mapId = $context->mapIdByParam[$root] ?? null;
-        $ownerType = $this->resolveParamType($root, $context);
-        return $this->propertyAccess->renderPropertyAccessExpr('$' . $root, $property, $mapId, $ownerType);
+        return $this->propertyAccess->renderParamProperty($root, $property, $context);
     }
 
     /**
@@ -187,11 +181,13 @@ final class BindPlanBuilder
         return '[' . implode(', ', $items) . ']';
     }
 
+    /** @param SqlLocals $locals */
     public function renderBindExpr(SqlBindExpr $expr, ParamContext $context, array $locals): string
     {
         return $this->propertyAccess->rewritePropertyExpressions($expr->getPhp(), $expr->getParams(), $context, $locals);
     }
 
+    /** @param SqlLocals $locals */
     public function renderTestExpr(SqlTestExpr $expr, ParamContext $context, array $locals): string
     {
         return $this->propertyAccess->rewritePropertyExpressions($expr->getPhp(), $expr->getParams(), $context, $locals);
@@ -218,18 +214,6 @@ final class BindPlanBuilder
         }
 
         return [$name, null];
-    }
-
-    private function uniqueParamKey(string $base, array &$used): string
-    {
-        $key = $base;
-        $i = 1;
-        while (isset($used[$key])) {
-            $key = $base . '_' . $i;
-            $i++;
-        }
-        $used[$key] = true;
-        return $key;
     }
 
     /**
@@ -307,17 +291,5 @@ final class BindPlanBuilder
     private function normalizeClassName(string $name): string
     {
         return ltrim($name, '\\');
-    }
-
-    private function resolveParamType(string $name, ParamContext $context): ?string
-    {
-        $typeInfo = $context->paramTypes[$name] ?? null;
-        if ($typeInfo === null) {
-            return null;
-        }
-        if ($typeInfo['builtin'] || $typeInfo['type'] === null) {
-            return null;
-        }
-        return $typeInfo['type'];
     }
 }

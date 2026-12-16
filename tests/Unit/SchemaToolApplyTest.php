@@ -8,6 +8,7 @@ use Archetype\Tool\SchemaTool;
 use Archetype\Tool\ToolException;
 use PHPUnit\Framework\TestCase;
 
+/** @group security */
 final class SchemaToolApplyTest extends TestCase
 {
     public function testApplyDryRunBuildsPlanWithoutDbConnection(): void
@@ -885,7 +886,7 @@ final class SchemaToolApplyTest extends TestCase
         @mkdir($dir, 0775, true);
 
         $hook = $dir . DIRECTORY_SEPARATOR . 'pre.sh';
-        if (file_put_contents($hook, "#!/bin/sh\nexit 0\n") === false) {
+        if (file_put_contents($hook, "#!/bin/sh\nIFS= read -r payload || exit 1\nprintf '%s' \"\$payload\"\n") === false) {
             self::fail('Failed to write hook script file');
         }
         if (!chmod($hook, 0755)) {
@@ -906,6 +907,10 @@ final class SchemaToolApplyTest extends TestCase
             self::assertIsArray($result->applyInfo);
             self::assertCount(1, (array)($result->applyInfo['hooks']['pre'] ?? []));
             self::assertSame('pre', $result->applyInfo['hooks']['pre'][0]['stage'] ?? null);
+            $input = json_decode($result->applyInfo['hooks']['pre'][0]['stdout'], true, flags: JSON_THROW_ON_ERROR);
+            self::assertSame('apply', $input['action']);
+            self::assertSame('pre', $input['stage']);
+            self::assertSame('dry-run', $input['mode']);
         } finally {
             @unlink($hook);
             @rmdir($dir);

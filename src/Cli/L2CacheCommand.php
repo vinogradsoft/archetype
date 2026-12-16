@@ -79,8 +79,8 @@ final class L2CacheCommand extends ScriptCommand
         if ($result->hasActions()) {
             $output->writeln('  Actions:');
             foreach ($result->actions as $action) {
-                $kind = $this->sanitizeConsoleMessage((string)($action['kind'] ?? 'unknown'));
-                $target = $this->sanitizeConsoleMessage((string)($action['target'] ?? ''));
+                $kind = $this->sanitizeConsoleMessage($action['kind']);
+                $target = $this->sanitizeConsoleMessage($action['target']);
                 $output->writeln("    - {$kind}: {$target}");
             }
         }

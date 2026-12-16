@@ -24,13 +24,13 @@ final class CodegenResultMapConverterIntegrationTest extends TestCase
 
         $code = $files[$constructorPath];
 
-        $this->assertStringContainsString('if ($value !== null) {', $code);
+        $this->assertStringContainsString('if ($val_uuid !== null) {', $code);
         $this->assertStringContainsString(
-            "\\Archetype\\Codegen\\Runtime\\ResultMapHelper::convertValue('Archetype\\\\Codegen\\\\User\\\\ExampleResultMap\\\\UuidConverter', \$value);",
+            "\\Archetype\\Codegen\\Runtime\\ResultMapHelper::convertValue('Archetype\\\\Codegen\\\\User\\\\ExampleResultMap\\\\UuidConverter', \$val_uuid);",
             $code
         );
         $this->assertStringContainsString(
-            "\\Archetype\\Codegen\\Runtime\\ResultMapHelper::castValue(\$value, 'bool');",
+            "\\Archetype\\Codegen\\Runtime\\ResultMapHelper::castValue(\$val_active, 'bool');",
             $code
         );
     }

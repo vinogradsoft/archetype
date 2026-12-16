@@ -47,7 +47,11 @@ final class TestExpressionParser
         }
 
         $params = array_values(array_unique($params));
-        return new SqlTestExpr($php, $params);
+        // With a valid grammar, grouping alone leaves a bare parameter reference.
+        $directParam = count($params) === 1 && array_all($this->tokens, static fn(array $token): bool =>
+            in_array($token['type'], [self::T_IDENT, self::T_LPAREN, self::T_RPAREN, self::T_EOF], true)
+        );
+        return new SqlTestExpr($php, $params, $directParam);
     }
 
     /**

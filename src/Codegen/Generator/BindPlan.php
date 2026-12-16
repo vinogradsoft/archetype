@@ -12,6 +12,5 @@ final class BindPlan
     public function __construct(
         public readonly array $bindings,
         public readonly array $replacements,
-        public readonly bool $simple
     ) {}
 }

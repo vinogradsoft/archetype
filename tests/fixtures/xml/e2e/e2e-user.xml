@@ -11,6 +11,28 @@
     SELECT id, email, name FROM archetype_e2e_users WHERE id = #{id}
   </select>
 
+  <select id="streamFlags" resultType="bool" stream="true">
+    SELECT FALSE AS flag, 1 AS n UNION ALL SELECT NULL, 2 UNION ALL SELECT TRUE, 3 ORDER BY n
+  </select>
+
+  <select id="streamValues" resultType="string" stream="true">
+    SELECT #{value} AS value_one
+    <if test="repeat">, #{value} AS value_two</if>
+  </select>
+
+  <select id="streamMissing" resultType="string" stream="true">
+    SELECT NULL AS missing_value
+  </select>
+
+  <select id="repeatedValue" resultType="array">
+    SELECT #{value} AS value_one, #{value} AS value_two
+  </select>
+
+  <select id="conditionalValue" resultType="array">
+    SELECT #{value} AS value_one
+    <if test="repeat">, #{value} AS value_two</if>
+  </select>
+
   <insert id="insertUser">
     INSERT INTO archetype_e2e_users (id, email, name)
     VALUES (#{user.id}, #{user.email}, #{user.name})

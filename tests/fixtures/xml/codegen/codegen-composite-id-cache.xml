@@ -12,7 +12,7 @@
     <result property="qty" column="qty"/>
   </resultMap>
 
-  <select id="getOrderLine" resultMap="OrderLineMap">
+  <select id="getOrderLine" lookup="primaryKey" resultMap="OrderLineMap">
     SELECT order_id, line_id, qty
     FROM order_lines
     WHERE order_id = #{orderId} AND line_id = #{lineId}

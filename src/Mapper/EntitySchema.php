@@ -15,7 +15,7 @@ interface EntitySchema
 
     /**
      * @param string $className
-     * @param array $row
+     * @param array<string, mixed> $row
      * @return int|string
      */
     public function extractPkFromRow(string $className, array $row): int|string;

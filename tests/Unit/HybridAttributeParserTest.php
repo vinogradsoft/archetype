@@ -7,8 +7,8 @@ use Archetype\Codegen\Ir\StatementIr;
 use Archetype\Codegen\Parser\AttributeParser;
 use Archetype\Codegen\Parser\MapperXmlParser;
 use PHPUnit\Framework\TestCase;
-use Test\Fixtures\Interfaces\HybridDuplicateRepository;
-use Test\Fixtures\Interfaces\HybridOrderRepository;
+use Test\Support\Interfaces\HybridDuplicateRepository;
+use Test\Support\Interfaces\HybridOrderRepository;
 
 final class HybridAttributeParserTest extends TestCase
 {

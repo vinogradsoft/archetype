@@ -7,7 +7,7 @@
   </resultMap>
 
   <criteria id="UserCriteria" resultMap="UserMap">
-    <field name="id" column="id" ops="eq,in"/>
+    <field name="id" column="id" ops="eq,ne,gt,gte,lt,lte,in,between"/>
     <field name="email" column="email" ops="eq,like"/>
     <field name="status" column="status" ops="eq,in,isNull,isNotNull"/>
     <sort name="id" column="id"/>

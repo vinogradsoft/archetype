@@ -1,65 +1,52 @@
-# 🖥️ CLI-команды
+# CLI-команды
 
-Актуальный справочник по `bin/archetype` / `vendor/bin/archetype`.
+Запускайте команды из корня приложения. Полный список опций доступен по `php vendor/bin/archetype help <команда>`.
 
----
-
-## 📋 Содержание
-
-1. [Общее использование](#-общее-использование)
-2. [Режим запуска CLI](#-режим-запуска-cli)
-3. [codegen — генерация кода](#-codegen--генерация-кода)
-4. [diagnostics — валидация](#-diagnostics--валидация)
-5. [l2-cache — L2 cache ops](#-l2-cache--l2-cache-ops)
-6. [xml:merge — merge XML-мапперов](#-xmlmerge--merge-xml-мапперов)
-7. [schema — инструменты схемы](#-schema--инструменты-схемы)
-8. [seed — загрузка фикстур](#-seed--загрузка-фикстур)
-9. [ci-e2e — запуск E2E в CI](#-ci-e2e--запуск-e2e-в-ci)
-10. [Exit-коды для CI](#-exit-коды-для-ci)
-
----
-
-## 🎯 Общее использование
+## Общее использование
 
 ```bash
-php bin/archetype <command> [options]
+php vendor/bin/archetype list
 ```
 
 | Команда | Описание |
 |---------|----------|
-| `codegen` | Генерация PHP-классов из XML |
+| `codegen` | Генерация классов из XML и PHP-атрибутов |
 | `diagnostics` | Валидация XML/SQL/schema |
-| `l2-cache` | Summary и manual eviction для generated L2 cache |
-| `xml:merge` | Merge XML-мапперов с override-семантикой |
+| `l2-cache` | Просмотр регионов и очистка кеша второго уровня |
+| `xml:merge` | Объединение XML с проверкой конфликтов |
 | `schema` | `export` / `diff` / `plan` / `apply` / `status` |
 | `seed` | Загрузка SQL-фикстур |
-| `ci-e2e` | Запуск E2E-матрицы (или skip при отсутствии env) |
 
----
-
-## 🛣️ Режим запуска CLI
+## Режим запуска CLI
 
 | Контекст | Команда |
 |----------|---------|
 | Разработка в репозитории Archetype | `php bin/archetype <command> ...` |
-| Consumer-проект через Composer | `php vendor/bin/archetype <command> ...` |
+| Приложение с зависимостью Composer | `php vendor/bin/archetype <command> ...` |
 
----
-
-## ⚙️ codegen — генерация кода
+## codegen — генерация кода
 
 ```bash
-php bin/archetype codegen --in mappers/ --out var/generated
+php vendor/bin/archetype codegen --in mappers/ --out var/generated
 ```
 
-Если `--out` не задан, генерация по умолчанию пишет в `<repoRoot>/src` (то есть в `src/` пакета Archetype).
-В consumer-проекте почти всегда нужно явно указывать `--out` (например `var/generated/`).
+При запуске через `vendor/bin/archetype` CLI использует автозагрузчик и корень приложения Composer.
+От этого корня отсчитывается граница политики `--autoload-policy repo`.
+Без `--out` генератор пишет в `src/` корневого проекта. Для отдельного каталога
+сгенерированных файлов укажите `--out var/generated` и настройте [автозагрузку](installation.md).
+
+Запустите `codegen --in mappers/ --out var/generated --dry-run --list`, чтобы проверить весь набор входных файлов.
+CLI сводит XML, атрибуты и гибридные маппинги в общий список выходных путей. Если два класса претендуют
+на один путь или сгенерированный класс совпадает с типом из маппинга, команда завершится с ошибкой
+до записи первого файла. Регистр букв и повторяющиеся разделители пути не различаются.
+Это проверка плана генерации. Файлы, о которых маппинг ничего не знает, она не защищает от перезаписи.
+Выделите для генератора отдельный каталог.
 
 ### Опции
 
 | Опция | Обязательная | Описание |
 |-------|:---:|----------|
-| `--in <path>` | ✅ | XML-файл или директория |
+| `--in <path>` | Да | XML-файл или каталог с XML и PHP-интерфейсами |
 | `--out <dir>` | | Директория вывода (рекомендуется указывать явно) |
 | `--autoload <path>` | | Путь к `vendor/autoload.php` |
 | `--autoload-policy <policy>` | | Политика автозагрузки: `repo` (по умолчанию) или `any` |
@@ -69,7 +56,7 @@ php bin/archetype codegen --in mappers/ --out var/generated
 | `--list` | | Печатать пути файлов |
 | `--dry-run` | | Не записывать файлы |
 
-### Programmatic API
+### Вызов из PHP
 
 `CodegenTool::execute(CodegenOptions): CodegenResult`
 
@@ -77,12 +64,10 @@ php bin/archetype codegen --in mappers/ --out var/generated
 
 `CodegenResult`: `totalFiles`, `outDir`, `dryRun`, `generatedPaths`, `listedPaths`.
 
----
-
-## 🩺 diagnostics — валидация
+## diagnostics — валидация
 
 ```bash
-php bin/archetype diagnostics --in mappers/
+php vendor/bin/archetype diagnostics --in mappers/
 ```
 
 ### Опции
@@ -104,10 +89,10 @@ php bin/archetype diagnostics --in mappers/
 ### Примеры
 
 ```bash
-php bin/archetype diagnostics --in mappers/
-php bin/archetype diagnostics --in mappers/ --no-sql
-php bin/archetype diagnostics --in mappers/ --schema --strict
-php bin/archetype diagnostics --in mappers/ --json
+php vendor/bin/archetype diagnostics --in mappers/
+php vendor/bin/archetype diagnostics --in mappers/ --no-sql
+php vendor/bin/archetype diagnostics --in mappers/ --schema --strict
+php vendor/bin/archetype diagnostics --in mappers/ --json
 ```
 
 `diagnostics` в текстовом режиме дополнительно печатает runtime summary:
@@ -116,7 +101,7 @@ php bin/archetype diagnostics --in mappers/ --json
 - `capabilities` (`tx/locks/upsert/returning/stream/bulk`)
 - `transactionExecutor`
 
-### Programmatic API
+### Вызов из PHP
 
 `DiagnosticsTool::execute(DiagnosticsOptions): DiagnosticsResult`
 
@@ -129,12 +114,10 @@ php bin/archetype diagnostics --in mappers/ --json
 - runtime: `runtimeMetrics`
 - методы: `hasErrors()`, `exitCode()`, `toReportArray()`
 
----
-
-## 🧊 l2-cache — L2 cache ops
+## l2-cache — L2 cache ops
 
 ```bash
-php bin/archetype l2-cache --bootstrap var/l2-cache.php
+php vendor/bin/archetype l2-cache --bootstrap var/l2-cache.php
 ```
 
 `l2-cache` работает через явный PHP bootstrap, который должен вернуть
@@ -158,14 +141,14 @@ php bin/archetype l2-cache --bootstrap var/l2-cache.php
 ### Примеры
 
 ```bash
-php bin/archetype l2-cache --bootstrap var/l2-cache.php
-php bin/archetype l2-cache --bootstrap var/l2-cache.php --list
-php bin/archetype l2-cache --bootstrap var/l2-cache.php --mapper users --evict-query-region users.list
-php bin/archetype l2-cache --bootstrap var/l2-cache.php --evict-entity-region App\\Entity\\User --evict-collection-region App\\Entity\\Post::comments
-php bin/archetype l2-cache --bootstrap var/l2-cache.php --evict-all --json
+php vendor/bin/archetype l2-cache --bootstrap var/l2-cache.php
+php vendor/bin/archetype l2-cache --bootstrap var/l2-cache.php --list
+php vendor/bin/archetype l2-cache --bootstrap var/l2-cache.php --mapper users --evict-query-region users.list
+php vendor/bin/archetype l2-cache --bootstrap var/l2-cache.php --evict-entity-region App\\Entity\\User --evict-collection-region App\\Entity\\Post::comments
+php vendor/bin/archetype l2-cache --bootstrap var/l2-cache.php --evict-all --json
 ```
 
-### Programmatic API
+### Вызов из PHP
 
 `L2CacheTool::execute(L2CacheOptions): L2CacheResult`
 
@@ -177,12 +160,10 @@ Feature contract, runtime API и стратегии описаны отдель�
 Operational context, backend wiring и rollout recommendations вынесены в
 [L2 Cache: ops, bootstrap и rollout](l2-cache-ops.md).
 
----
-
-## 🔀 xml:merge — merge XML-мапперов
+## xml:merge — merge XML-мапперов
 
 ```bash
-php bin/archetype xml:merge --in mappers/overrides --out var/merged-xml
+php vendor/bin/archetype xml:merge --in mappers/overrides --out var/merged-xml
 ```
 
 ### Опции
@@ -200,11 +181,11 @@ php bin/archetype xml:merge --in mappers/overrides --out var/merged-xml
 ### Примеры
 
 ```bash
-php bin/archetype xml:merge --in mappers/ --json --pretty
-php bin/archetype xml:merge --in mappers/ --out var/merged --report-out var/merge-report.json --strict
+php vendor/bin/archetype xml:merge --in mappers/ --json --pretty
+php vendor/bin/archetype xml:merge --in mappers/ --out var/merged --report-out var/merge-report.json --strict
 ```
 
-### Programmatic API
+### Вызов из PHP
 
 `XmlMergeTool::execute(XmlMergeOptions): XmlMergeResult`
 
@@ -212,14 +193,12 @@ php bin/archetype xml:merge --in mappers/ --out var/merged --report-out var/merg
 
 `XmlMergeResult`: `inputPath`, `files`, `mapperKeys`, `writtenFiles`, `conflicts`, `origins`, `outDir`, `reportOut`, `toReportArray()`.
 
----
-
-## 🗄️ schema — инструменты схемы
+## schema — инструменты схемы
 
 Формат команды:
 
 ```bash
-php bin/archetype schema <action> [options]
+php vendor/bin/archetype schema <action> [options]
 ```
 
 Где `<action>`: `export`, `diff`, `plan`, `apply`, `status`.
@@ -292,32 +271,32 @@ php bin/archetype schema <action> [options]
 
 ```bash
 # export
-php bin/archetype schema export --out schema.json --db pg --pretty
+php vendor/bin/archetype schema export --out schema.json --db pg --pretty
 
 # diff (структурный)
-php bin/archetype schema diff --from db --to schema.json --db pg --json
+php vendor/bin/archetype schema diff --from db --to schema.json --db pg --json
 
 # diff (SQL)
-php bin/archetype schema diff --from old.json --to new.json --sql --show-rollback
+php vendor/bin/archetype schema diff --from old.json --to new.json --sql --show-rollback
 
 # diff (mapping target)
-php bin/archetype schema diff --from db --to-mapping src/Mappers --db pg
-php bin/archetype schema diff --from baseline.json --to-mapping src/Mappers --sql --show-rollback
+php vendor/bin/archetype schema diff --from db --to-mapping src/Mappers --db pg
+php vendor/bin/archetype schema diff --from baseline.json --to-mapping src/Mappers --sql --show-rollback
 
 # plan
-php bin/archetype schema plan --from old.json --to new.json --out plans/2026-02-20.plan.json --pretty
-php bin/archetype schema plan --from baseline.json --to-mapping src/Mappers --out plans/next.plan.json --pretty
-php bin/archetype schema plan --verify-chain plans/*.json
+php vendor/bin/archetype schema plan --from old.json --to new.json --out plans/2026-02-20.plan.json --pretty
+php vendor/bin/archetype schema plan --from baseline.json --to-mapping src/Mappers --out plans/next.plan.json --pretty
+php vendor/bin/archetype schema plan --verify-chain plans/*.json
 
 # apply
-php bin/archetype schema apply --from old.json --to new.json --db pg --preflight-only --json
-php bin/archetype schema apply --from old.json --to new.json --db pg --allow-manual --report-out var/apply-report.json
+php vendor/bin/archetype schema apply --from old.json --to new.json --db pg --preflight-only --json
+php vendor/bin/archetype schema apply --from old.json --to new.json --db pg --allow-manual --report-out var/apply-report.json
 
 # status
-php bin/archetype schema status --db pg --limit 50
+php vendor/bin/archetype schema status --db pg --limit 50
 ```
 
-### Programmatic API
+### Вызов из PHP
 
 `SchemaTool::execute(SchemaOptions): SchemaResult`
 
@@ -331,12 +310,10 @@ php bin/archetype schema status --db pg --limit 50
 
 `SchemaResult`: `action`, `outPath`, `diff`, `sqlDiff`, `compatibility`, `plan`, `planInfo`, `status`, `applyInfo`, `applyReportPath`, `applied`, `skipped`, `dryRun`, `direction`, `executedStatements`, `json`, `pretty`.
 
----
-
-## 🌱 seed — загрузка фикстур
+## seed — загрузка фикстур
 
 ```bash
-php bin/archetype seed --in fixtures/ --db pg
+php vendor/bin/archetype seed --in fixtures/ --db pg
 ```
 
 ### Опции
@@ -345,12 +322,12 @@ php bin/archetype seed --in fixtures/ --db pg
 |-------|----------|
 | `--in <path>` | SQL-файл или директория (обязательно) |
 | `--db <driver>` | `pg` или `mysql` |
-| `--schema <name>` | Override schema/database |
+| `--schema <name>` | Схема PostgreSQL или база MySQL для команды |
 | `--pattern <glob>` | Маска файлов (по умолчанию `*.sql`) |
-| `--truncate` | Truncate перед загрузкой |
+| `--truncate` | Очистить таблицы перед загрузкой. Используйте отдельную тестовую базу |
 | `--dry-run` | Показать план без выполнения |
 
-### Programmatic API
+### Вызов из PHP
 
 `SeedTool::execute(SeedOptions): SeedResult`
 
@@ -358,46 +335,13 @@ php bin/archetype seed --in fixtures/ --db pg
 
 `SeedResult`: `dryRun`, `files`, `appliedFiles`, `totalStatements`.
 
----
-
-## 🧪 ci-e2e — запуск E2E в CI
-
-```bash
-php bin/archetype ci-e2e
-```
-
-### Опции
-
-| Опция | Описание |
-|-------|----------|
-| `--allow-single-db` | Разрешить запуск даже если настроена только одна БД |
-| `--tests <csv>` | Список тест-файлов через запятую (override matrix) |
-| `--tests-path <path>` | Путь для phpunit; если `--tests` не задан и путь отличается от `tests/E2E`, матрица отключается и запускается этот таргет |
-
-### Поведение
-
-- По умолчанию команда требует env **и для PG, и для MySQL**.
-- Без `--allow-single-db`, если одной из БД нет: `E2E skipped (missing DB env for matrix (requires both PG and MySQL))`.
-- С `--allow-single-db` skip только когда не настроены обе БД.
-- Для каждого target формируется отдельный argv-вызов `phpunit`.
-
-### Programmatic API
-
-`CiE2eTool::buildPlan(?CiE2eOptions $options = null): CiE2ePlan`
-
-`CiE2eOptions`: `testsPath`, `phpunitRelativePath`, `requireBothDbs`, `requiredTests`.
-
-`CiE2ePlan`: `skip`, `skipReason`, `commands` (`list<list<string>>`), `commandSignatures`.
-
----
-
-## 🚦 Exit-коды для CI
+## Коды завершения
 
 Основные коды:
 
 | Код | Значение |
 |-----|----------|
-| `0` | Успех / корректный skip (`ci-e2e`) |
+| `0` | Успех |
 | `1` | Общая ошибка CLI/Tool |
 | `2` | Ошибки валидации (`diagnostics`) или invalid-input в части tool-команд |
 | `20` | `schema`: compatibility block (`--compat-strict`) |
@@ -414,11 +358,8 @@ php bin/archetype ci-e2e
 - `l2-cache`: `2` при invalid bootstrap / unknown mapper / unsafe bootstrap policy path.
 - `xml:merge`: `2` при `--strict` и конфликте merge.
 - `schema`: ненулевой код зависит от политики/фазы (таблица выше).
-- `ci-e2e`: возвращает код `phpunit`, если тесты реально выполнялись.
 
----
-
-## 🔗 См. также
+## См. также
 
 - [Диагностика](diagnostics.md)
 - [Инструменты схемы](schema-tools.md)

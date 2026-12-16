@@ -70,18 +70,7 @@ final class L2CacheRuntime implements L2CacheApi
 
         $selected = [];
         foreach ($names as $name) {
-            if (!is_string($name)) {
-                continue;
-            }
-            $cacheName = trim($name);
-            if ($cacheName === '' || !isset($this->caches[$cacheName])) {
-                throw new \RuntimeException("Unknown L2 cache runtime entry '{$name}'.");
-            }
-            $selected[$cacheName] = $this->caches[$cacheName];
-        }
-
-        if ($selected === []) {
-            throw new \RuntimeException('L2 cache runtime subset must not be empty.');
+            $selected[$name] = $this->cache($name);
         }
 
         return new self($selected, $this->cacheFactory, $this->statisticsLogger);
@@ -127,7 +116,7 @@ final class L2CacheRuntime implements L2CacheApi
         $regions = [];
         foreach ($this->caches as $cache) {
             foreach ($cache->entityCacheRegions() as $region) {
-                if (is_string($region) && $region !== '') {
+                if ($region !== '') {
                     $regions[$region] = true;
                 }
             }
@@ -168,7 +157,7 @@ final class L2CacheRuntime implements L2CacheApi
         $regions = [];
         foreach ($this->caches as $cache) {
             foreach ($cache->collectionCacheRegions() as $region) {
-                if (is_string($region) && $region !== '') {
+                if ($region !== '') {
                     $regions[$region] = true;
                 }
             }
@@ -184,7 +173,7 @@ final class L2CacheRuntime implements L2CacheApi
         $regions = [];
         foreach ($this->caches as $cache) {
             foreach ($cache->queryCacheRegions() as $region) {
-                if (is_string($region) && $region !== '') {
+                if ($region !== '') {
                     $regions[$region] = true;
                 }
             }

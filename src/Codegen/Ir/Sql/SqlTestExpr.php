@@ -10,8 +10,14 @@ final class SqlTestExpr
      */
     public function __construct(
         private readonly string $php,
-        private readonly array $params
+        private readonly array $params,
+        private readonly bool $directParam
     ) {}
+
+    public function getDirectParam(): ?string
+    {
+        return $this->directParam ? $this->params[0] : null;
+    }
 
     public function getPhp(): string
     {

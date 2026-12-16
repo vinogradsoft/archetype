@@ -3,31 +3,30 @@ declare(strict_types=1);
 
 namespace Archetype\Mapper;
 
+use Archetype\Cache\L2CacheApi;
+use Archetype\Database\AfterCommitException;
+use Archetype\Database\AfterRollbackException;
 use Archetype\Database\RetryPolicy;
 use Archetype\Database\TransactionCapabilitiesProvider;
 use Archetype\Database\TransactionExecutor;
+use Archetype\Database\TransactionHookExecutor;
+use Archetype\Database\TransactionScope;
 use Archetype\Event\EntityEventArgs;
 use Archetype\Event\EventManager;
 use Archetype\Event\Events;
 use Archetype\Event\FlushEventArgs;
 
+/** @phpstan-import-type GraphWrite from SharedSnapshotMap */
 class UnitOfWork
 {
-
-    protected array $dirtyObjects = [];
-    protected array $newObjects = [];
-    protected array $removedObjects = [];
-    protected array $orphanRemovals = [];
-    protected array $orphanRemovalsByOwner = [];
-    protected array $snapshots = [];
-    protected array $dirtyFields = [];
-    protected array $dirtyFieldsExplicit = [];
+    private PendingChanges $pending;
     protected MapperRegistry $mapperRegistry;
     protected TransactionExecutor $transactionExecutor;
-    protected SharedSnapshotMap $snapshotStore;
     private ?RetryPolicy $retryPolicy = null;
     private ?EventManager $eventManager = null;
     private bool $autoDetectChanges = true;
+    /** @var array<string, WriteGraphMapper|null>|null Populated only during a single flush. */
+    private ?array $flushMappers = null;
     private int $lastFlushRetries = 0;
     private int $totalRetries = 0;
 
@@ -42,9 +41,9 @@ class UnitOfWork
         ?EventManager $eventManager = null
     )
     {
+        $this->pending = new PendingChanges();
         $this->mapperRegistry = $mapperRegistry;
         $this->transactionExecutor = $transactionExecutor;
-        $this->snapshotStore = $mapperRegistry->getSnapshotMap();
         // Safe default: one immediate retry for deadlock/serialization failures.
         $this->retryPolicy = $retryPolicy ?? RetryPolicy::forDeadlocks(
             maxRetries: 1,
@@ -96,21 +95,16 @@ class UnitOfWork
      */
     public function pendingCount(): int
     {
-        return count($this->newObjects)
-            + count($this->dirtyObjects)
-            + count($this->removedObjects)
-            + count($this->orphanRemovals)
-            + count($this->orphanRemovalsByOwner);
+        return count($this->pending->newObjects)
+            + count($this->pending->dirtyObjects)
+            + count($this->pending->removedObjects)
+            + count($this->pending->orphanRemovals)
+            + count($this->pending->orphanRemovalsByOwner);
     }
 
-    /**
-     *
-     */
     public function flushEvery(int $batchSize, ?FlushOptions $options = null): bool
     {
-        if ($batchSize < 1) {
-            throw new \InvalidArgumentException('batchSize must be >= 1');
-        }
+        $this->assertPositiveInt($batchSize, 'batchSize');
         if ($this->pendingCount() < $batchSize) {
             return false;
         }
@@ -118,21 +112,12 @@ class UnitOfWork
         return true;
     }
 
-    /**
-     *
-     */
     public function flushPending(?FlushOptions $options = null): bool
     {
-        if ($this->pendingCount() === 0) {
-            return false;
-        }
-        $this->flush($options);
-        return true;
+        return $this->flushEvery(1, $options);
     }
 
     /**
-     *
-     *
      * @param iterable<object> $entities
      * @param callable(array<object>):mixed|null $bulkOperation
      */
@@ -144,35 +129,10 @@ class UnitOfWork
         ?FlushOptions $flushOptions = null
     ): int
     {
-        $flushOptions ??= FlushOptions::perFlush();
-        $this->assertPositiveInt($bulkThreshold, 'bulkThreshold');
-        $this->assertPositiveInt($flushEvery, 'flushEvery');
-
-        $items = $this->materializeEntityList($entities, 'persistAll');
-        if ($items === []) {
-            return 0;
-        }
-
-        if ($bulkOperation !== null && count($items) >= $bulkThreshold) {
-            $this->flushPending($flushOptions);
-            $this->runBulkOperation($bulkOperation, $items, $flushOptions);
-            foreach ($items as $entity) {
-                $mapper = $this->mapperRegistry->getWriteMapper($entity::class);
-                $this->refreshSnapshot($entity, $mapper);
-            }
-            return count($items);
-        }
-
-        foreach ($items as $entity) {
-            $this->persist($entity);
-            $this->flushEvery($flushEvery, $flushOptions);
-        }
-        $this->flushPending($flushOptions);
-        return count($items);
+        return $this->writeAll($entities, $bulkOperation, $bulkThreshold, $flushEvery, $flushOptions, deleted: false);
     }
 
     /**
-     *
      * @param iterable<object> $entities
      * @param callable(array<object>):mixed|null $bulkOperation
      */
@@ -184,30 +144,90 @@ class UnitOfWork
         ?FlushOptions $flushOptions = null
     ): int
     {
-        $flushOptions ??= FlushOptions::perFlush();
+        return $this->writeAll($entities, $bulkOperation, $bulkThreshold, $flushEvery, $flushOptions, deleted: true);
+    }
+
+    /**
+     * @param iterable<object> $entities
+     * @param callable(array<object>):mixed|null $bulkOperation
+     */
+    private function writeAll(
+        iterable $entities,
+        ?callable $bulkOperation,
+        int $bulkThreshold,
+        int $flushEvery,
+        ?FlushOptions $options,
+        bool $deleted,
+    ): int {
+        $this->assertCanFlush();
         $this->assertPositiveInt($bulkThreshold, 'bulkThreshold');
         $this->assertPositiveInt($flushEvery, 'flushEvery');
-
-        $items = $this->materializeEntityList($entities, 'removeAll');
+        $identity = $this->mapperRegistry->getIdentityMap();
+        $items = $ids = $mappers = [];
+        foreach ($this->objects($entities, $deleted ? 'removeAll' : 'persistAll') as $entity) {
+            $mapper = $mappers[$entity::class] ??= $this->mapperRegistry->getWriteMapper($entity::class);
+            $id = IdentityKey::encode($mapper->extractId($entity));
+            $key = $this->entityKey($mapper, $entity, $id);
+            if (isset($items[$key])) {
+                PendingChanges::assertSameInstance($items[$key], $entity);
+                continue;
+            }
+            if (($identity->getAll()[$key] ?? null) !== $entity) {
+                $identity->managedForWrite($mapper->identityType($entity), $id, $entity);
+            }
+            $items[$key] = $entity;
+            $ids[$key] = $id;
+        }
         if ($items === []) {
             return 0;
         }
 
-        if ($bulkOperation !== null && count($items) >= $bulkThreshold) {
-            $this->flushPending($flushOptions);
-            $this->runBulkOperation($bulkOperation, $items, $flushOptions);
-            foreach ($items as $entity) {
-                $this->evictEntityState($entity);
+        $count = count($items);
+        // Resuming an iterator can mutate any previously yielded object.
+        if (!is_array($entities)) {
+            $this->validateBatch($items, $mappers);
+        }
+        // A global identity scan here would write later batches ahead of schedule.
+        $options ??= FlushOptions::perFlush();
+        if ($bulkOperation !== null && $count >= $bulkThreshold) {
+            if ($this->pendingCount() > 0) {
+                $this->flushBatch($options, detectChanges: false);
             }
-            return count($items);
+            $this->validateBatch($items, $mappers);
+            $this->executeBulk($items, $mappers, $bulkOperation, $options, $deleted);
+            return $count;
         }
 
-        foreach ($items as $entity) {
-            $this->remove($entity);
-            $this->flushEvery($flushEvery, $flushOptions);
+        // Resolve conflicts and cancellations against the entire incoming queue.
+        // No SQL or queue mutation may escape a failed preflight.
+        $first = clone $this->pending;
+        $incoming = $this->pendingCount();
+        $capacity = $flushEvery - $incoming;
+        $later = [];
+        foreach ($items as $key => $entity) {
+            $id = $ids[$key];
+            if ($id === null && !$deleted) {
+                $this->requireInsertPolicy($mappers[$entity::class], $entity);
+            }
+            if ($capacity > 0 || ($incoming > 0 && $this->pending->scheduled($key) !== null) || ($deleted && $id === null)) {
+                $this->scheduleWrite($first, $entity, $key, $id, $deleted);
+                --$capacity;
+            } else {
+                $later[$key] = $entity;
+            }
         }
-        $this->flushPending($flushOptions);
-        return count($items);
+        $this->pending = $first;
+        foreach ($later as $key => $entity) {
+            if ($this->pendingCount() >= $flushEvery) {
+                $this->flushBatch($options, detectChanges: false);
+            }
+            $id = $this->checkedId($mappers[$entity::class], $entity, $key);
+            $this->scheduleWrite($this->pending, $entity, $key, $id, $deleted);
+        }
+        if ($this->pendingCount() > 0) {
+            $this->flushBatch($options, detectChanges: false);
+        }
+        return $count;
     }
 
     /**
@@ -234,26 +254,26 @@ class UnitOfWork
      */
     public function snapshot(object $entity): void
     {
-        $key = $this->entityKey($entity, true);
         $mapper = $this->mapperRegistry->getWriteMapper($entity::class);
-        $snapshot = $mapper->snapshotEntity($entity);
-        $this->snapshots[$key] = $snapshot;
-        $idKey = $this->entityIdKey($entity, $mapper);
-        if ($idKey !== null) {
-            $identityType = $mapper->identityType($entity);
-            $this->snapshotStore->put($identityType, $idKey, $snapshot);
+        $key = IdentityKey::encode($mapper->extractId($entity)) ?? throw new \RuntimeException('Id not null.');
+        $type = $mapper->identityType($entity);
+        $managed = $this->mapperRegistry->getIdentityMap()->managedForWrite($type, $key, $entity);
+        if ($managed !== null && $managed !== $entity) {
+            throw new \RuntimeException('Cannot take a snapshot of a different instance of ' . $entity::class);
         }
+        $this->mapperRegistry->getSnapshotMap()->put($type, $key, $mapper->snapshotEntity($entity));
     }
 
     /**
      * @param object $entity
-     * @param string[]|null $fields
+     * @param list<string>|array<string, bool>|null $fields
      * @return void
      */
     public function markDirty(object $entity, ?array $fields = null): void
     {
-        $key = $this->entityKey($entity, true);
         $mapper = $this->mapperRegistry->getWriteMapper($entity::class);
+        $idKey = IdentityKey::encode($mapper->extractId($entity)) ?? throw new \RuntimeException('Id not null.');
+        $key = $this->entityKey($mapper, $entity, $idKey);
 
         if ($fields !== null) {
             $normalized = $this->normalizeDirtyFields($fields);
@@ -269,27 +289,22 @@ class UnitOfWork
                     throw new \RuntimeException("Unknown update fields for {$class}: {$names}");
                 }
             }
-            if (isset($this->dirtyFields[$key])) {
-                $this->dirtyFields[$key] = $this->dirtyFields[$key] + $normalized;
-            } else {
-                $this->dirtyFields[$key] = $normalized;
-            }
-            $this->dirtyFieldsExplicit[$key] = true;
-            $this->update($entity);
+            $this->pending->queueUpdate($entity, $key, $normalized, explicit: true);
             return;
         }
 
-        $snapshot = $this->snapshots[$key] ?? null;
-        if ($snapshot === null) {
-            $idKey = $this->entityIdKey($entity, $mapper);
-            if ($idKey !== null) {
-                $identityType = $mapper->identityType($entity);
-                $snapshot = $this->snapshotStore->get($identityType, $idKey);
-                if ($snapshot !== null) {
-                    $this->snapshots[$key] = $snapshot;
-                }
-            }
-        }
+        $this->detectChanges($entity, $mapper, $idKey, $key);
+    }
+
+    private function detectChanges(
+        object $entity,
+        WriteGraphMapper $mapper,
+        string $idKey,
+        string $key,
+        bool $automatic = false
+    ): void {
+        $fields = null;
+        $snapshot = $this->mapperRegistry->getSnapshotMap()->get($mapper->identityType($entity), $idKey);
         if ($snapshot !== null) {
             $current = $mapper->snapshotEntity($entity);
             if ($current === $snapshot) {
@@ -299,26 +314,19 @@ class UnitOfWork
             $allowlist = $mapper->updateFieldsAllowlist($entity);
             if ($allowlist !== null) {
                 $diff = array_intersect_key($diff, $allowlist);
-                if ($diff === []) {
-                    return;
-                }
             }
             if ($diff === []) {
                 return;
             }
             if ($mapper->supportsFieldUpdate($entity)) {
-                if (isset($this->dirtyFields[$key])) {
-                    $this->dirtyFields[$key] = $this->dirtyFields[$key] + $diff;
-                } else {
-                    $this->dirtyFields[$key] = $diff;
-                }
-                if (!isset($this->dirtyFieldsExplicit[$key])) {
-                    $this->dirtyFieldsExplicit[$key] = false;
-                }
+                $fields = $diff;
             }
         }
 
-        $this->update($entity);
+        $this->pending->queueUpdate($entity, $key, $fields);
+        if ($automatic && $snapshot !== null) {
+            $this->pending->detected[$key] = $diff;
+        }
     }
 
     /**
@@ -327,11 +335,9 @@ class UnitOfWork
      */
     public function insert(object $entity): void
     {
-        $key = $this->entityKey($entity, false);
-        $this->isFalse(array_key_exists($key, $this->dirtyObjects), "Object not dirty.",);
-        $this->isFalse(array_key_exists($key, $this->removedObjects), "Object not removed.");
-        $this->isFalse(array_key_exists($key, $this->newObjects), "Object not already registered new.");
-        $this->newObjects[$key] = $entity;
+        $mapper = $this->mapperRegistry->getWriteMapper($entity::class);
+        $idKey = IdentityKey::encode($mapper->extractId($entity));
+        $this->pending->queueInsert($entity, $this->entityKey($mapper, $entity, $idKey));
     }
 
     /**
@@ -341,20 +347,29 @@ class UnitOfWork
     public function update(object $entity): void
     {
         $mapper = $this->mapperRegistry->getWriteMapper($entity::class);
-        $id = $mapper->extractId($entity);
-        if ($this->isEmptyId($id)) {
-            $policy = $mapper->persistMissingIdPolicy($entity);
-            if ($policy === 'insert') {
-                $this->insert($entity);
-                return;
-            }
+        $idKey = IdentityKey::encode($mapper->extractId($entity));
+        $key = $this->entityKey($mapper, $entity, $idKey);
+        if ($idKey === null) {
+            $this->requireInsertPolicy($mapper, $entity);
+        }
+        $this->scheduleWrite($this->pending, $entity, $key, $idKey, deleted: false);
+    }
+
+    private function requireInsertPolicy(WriteGraphMapper $mapper, object $entity): void
+    {
+        if ($mapper->persistMissingIdPolicy($entity) !== 'insert') {
             throw new \RuntimeException('Id not null.');
         }
-        $key = $this->entityKey($entity, true);
-        $this->isFalse(array_key_exists($key, $this->removedObjects), "Object not removed.");
+    }
 
-        if (!array_key_exists($key, $this->dirtyObjects) && !array_key_exists($key, $this->newObjects)) {
-            $this->dirtyObjects[$key] = $entity;
+    private function scheduleWrite(PendingChanges $pending, object $entity, string $key, ?string $id, bool $deleted): void
+    {
+        if ($deleted) {
+            $pending->queueRemoval($entity, $key, $id);
+        } elseif ($id === null) {
+            $pending->queueInsert($entity, $key);
+        } else {
+            $pending->queueUpdate($entity, $key);
         }
     }
 
@@ -364,19 +379,9 @@ class UnitOfWork
      */
     public function remove(object $entity): void
     {
-        $key = $this->entityKey($entity, false);
-        if (array_key_exists($key, $this->newObjects)) {
-            unset($this->newObjects[$key]);
-            return;
-        }
-
-        $key = $this->entityKey($entity, true);
-        unset($this->dirtyObjects[$key]);
-        $this->evictEntityState($entity);
-
-        if (!array_key_exists($key, $this->removedObjects)) {
-            $this->removedObjects[$key] = $entity;
-        }
+        $mapper = $this->mapperRegistry->getWriteMapper($entity::class);
+        $idKey = IdentityKey::encode($mapper->extractId($entity));
+        $this->pending->queueRemoval($entity, $this->entityKey($mapper, $entity, $idKey), $idKey);
     }
 
     /**
@@ -411,7 +416,7 @@ class UnitOfWork
     /**
      * @param object $owner
      * @param string $relation
-     * @param iterable $items
+     * @param iterable<object> $items
      * @return void
      */
     public function removeOrphans(object $owner, string $relation, iterable $items): void
@@ -419,7 +424,13 @@ class UnitOfWork
         if (!$this->isValidRelationName($relation)) {
             throw new \RuntimeException("Invalid relation name: {$relation}");
         }
-        $this->orphanRemovals[] = [$owner, $relation, $items];
+        $mapper = $this->mapperRegistry->getWriteMapper($owner::class);
+        $children = $keys = [];
+        foreach ($this->objects($items, 'removeOrphans') as $child) {
+            $children[] = $child;
+            $keys[] = IdentityKey::encode($mapper->extractId($child));
+        }
+        $this->pending->orphanRemovals[] = [$owner, $relation, $children, $keys];
     }
 
     /**
@@ -432,7 +443,8 @@ class UnitOfWork
         if (!$this->isValidRelationName($relation)) {
             throw new \RuntimeException("Invalid relation name: {$relation}");
         }
-        $this->orphanRemovalsByOwner[] = [$owner, $relation];
+        $mapper = $this->mapperRegistry->getWriteMapper($owner::class);
+        $this->pending->orphanRemovalsByOwner[] = [$owner, $relation, IdentityKey::encode($mapper->extractId($owner))];
     }
 
     /**
@@ -441,93 +453,75 @@ class UnitOfWork
      */
     public function flush(?FlushOptions $options = null): void
     {
-        $options ??= FlushOptions::perFlush();
-        $this->lastFlushRetries = 0;
+        $this->flushBatch($options ?? FlushOptions::perFlush(), $this->autoDetectChanges);
+    }
 
-        if ($this->autoDetectChanges) {
-            $this->computeChangeSets();
+    private function assertCanFlush(): void
+    {
+        if ($this->flushMappers !== null) {
+            throw new \LogicException('Cannot call flush() while a flush is in progress.');
         }
+    }
 
-        $this->dispatchFlushEventFromState(Events::PRE_FLUSH, $options);
-        $this->dispatchFlushEventFromState(Events::ON_FLUSH, $options);
-        $eventPlan = $this->buildEntityEventPlan();
-        $this->dispatchPreEntityEvents($eventPlan);
+    private function flushBatch(FlushOptions $options, bool $detectChanges): void
+    {
+        $this->assertCanFlush();
+        $this->flushMappers = [];
+        try {
+            $this->lastFlushRetries = 0;
 
-        if ($this->tryFastSingleStatementFlush($options)) {
-            $this->clear();
-            $this->dispatchPostEntityEvents($eventPlan);
-            $this->dispatchPostFlushEvent($options, $eventPlan);
-            return;
-        }
+            $unchecked = $detectChanges ? $this->computeChangeSets() : $this->pendingCount();
 
-        if ($this->shouldUseOuterTransaction($options)) {
-            $this->flushOperations();
-            $this->clear();
-            $this->dispatchPostEntityEvents($eventPlan);
-            $this->dispatchPostFlushEvent($options, $eventPlan);
-            return;
-        }
-
-        $this->assertTransactionsSupported('flush');
-
-        $attempt = 0;
-        while (true) {
-            $this->transactionExecutor->beginTransaction();
-            try {
-                $this->flushOperations();
-                $this->transactionExecutor->commit();
-                $this->clear();
-                $this->dispatchPostEntityEvents($eventPlan);
-                $this->dispatchPostFlushEvent($options, $eventPlan);
-                return;
-            } catch (\Throwable $e) {
-                $this->transactionExecutor->rollBack();
-                if ($this->retryPolicy === null || !$this->retryPolicy->shouldRetry($e, $attempt)) {
-                    throw $e;
-                }
-                $delay = $this->retryPolicy->delayMs($attempt);
-                if ($delay > 0) {
-                    usleep($delay * 1000);
-                }
-                $this->lastFlushRetries++;
-                $this->totalRetries++;
-                $attempt++;
+            $events = null;
+            if ($this->eventManager !== null) {
+                $scope = new TransactionScope($this->transactionExecutor);
+                $this->dispatchFlushEvent(Events::PRE_FLUSH, $options, $this->pending);
+                $this->dispatchFlushEvent(Events::ON_FLUSH, $options, $this->pending);
+                // Freeze event membership and field masks before entity listeners can mutate the queue.
+                $events = clone $this->pending;
+                $this->dispatchEntityEvents($events, before: true);
+                $scope->assertCurrent();
+                // Listeners may have switched the stores bound to a shared mapper.
+                $this->flushMappers = [];
             }
+            if ($events !== null || $unchecked > 0) {
+                $this->validateScheduledIdentities($events === null && $detectChanges);
+            }
+
+            if ($this->canUseFastSingleStatement($options)) {
+                $this->flushOperations();
+            } else {
+                $write = $this->pendingCount() > 0 ? $this->flushOperations(...) : null;
+                $this->executeWrites($options, 'flush', $write, $this->retryPolicy);
+            }
+
+            if ($events !== null) {
+                $this->dispatchEntityEvents($events, before: false);
+                $this->dispatchFlushEvent(Events::POST_FLUSH, $options, $events);
+            }
+        } finally {
+            $this->flushMappers = null;
         }
     }
 
     /**
      * @param callable(self):mixed $operation
-     * @return mixed
      */
     public function transactional(callable $operation, ?FlushOptions $flushOptions = null): mixed
     {
+        $this->assertCanFlush();
         $this->assertTransactionsSupported('transactional');
-        $this->transactionExecutor->beginTransaction();
-        try {
+        return $this->runTransaction(function (TransactionScope $scope) use ($operation, $flushOptions): mixed {
             $result = $operation($this);
+            $scope->assertCurrent();
             $this->flush($flushOptions ?? FlushOptions::joinExisting());
-            $this->transactionExecutor->commit();
             return $result;
-        } catch (\Throwable $e) {
-            $this->transactionExecutor->rollBack();
-            throw $e;
-        }
+        }, restoreOnRollback: clone $this->pending);
     }
 
-    /**
-     * @return void
-     */
     public function clear(): void
     {
-        $this->removedObjects = [];
-        $this->newObjects = [];
-        $this->dirtyObjects = [];
-        $this->orphanRemovals = [];
-        $this->orphanRemovalsByOwner = [];
-        $this->snapshots = [];
-        $this->dirtyFields = [];
-        $this->dirtyFieldsExplicit = [];
+        $this->pending = new PendingChanges();
     }
 
     /**
@@ -540,151 +534,121 @@ class UnitOfWork
     {
         $this->clear();
         $this->mapperRegistry->getIdentityMap()->clear();
-        $this->snapshotStore->clear();
+        $this->mapperRegistry->getSnapshotMap()->clear();
     }
 
-    /**
-     * @return void
-     */
-    private function performAnInsert(): void
+    private function flushOperations(?TransactionScope $scope = null): void
     {
-        $sorted = $this->mapperRegistry->sortForInsert($this->newObjects);
-        foreach ($sorted as $object) {
-            $mapper = $this->mapperRegistry->getWriteMapper($object::class);
-            $mapper->insertGraph($object);
-            $this->refreshSnapshot($object, $mapper);
-        }
-    }
-
-    /**
-     * @return void
-     */
-    private function performAnUpdate(): void
-    {
-        foreach ($this->dirtyObjects as $key => $object) {
-            $mapper = $this->mapperRegistry->getWriteMapper($object::class);
-            $fields = $this->dirtyFields[$key] ?? null;
-
-            if ($fields !== null && ($this->dirtyFieldsExplicit[$key] ?? false) === true
-                && !$mapper->supportsFieldUpdate($object)) {
-                $class = $object::class;
-                throw new \RuntimeException("Mapper does not support updateFields for {$class}");
+        // SQL callbacks can schedule the next batch. They must not mutate this one.
+        $batch = $this->pending;
+        $this->pending = new PendingChanges();
+        try {
+            if ($batch->detected !== [] && count($batch->newObjects) + count($batch->dirtyObjects) > 1) {
+                $this->mapperRegistry->getSnapshotMap()->captureGraphWrites(
+                    fn(\WeakMap $written) => $this->flushEntityWrites($batch, $scope, $written)
+                );
+            } else {
+                $this->flushEntityWrites($batch, $scope);
             }
-
-            $mapper->updateGraph($object, $fields);
-            $this->refreshSnapshot($object, $mapper);
+            foreach ($batch->orphanRemovalsByOwner as [$owner, $relation, $key]) {
+                $mapper = $this->flushMapper($owner);
+                $this->validateOrphanTarget($mapper, $owner, $key);
+                $mapper->removeOrphansByOwner($owner, $relation);
+                $scope?->assertCurrent();
+            }
+            foreach ($batch->orphanRemovals as [$owner, $relation, $items, $keys]) {
+                $mapper = $this->flushMapper($owner);
+                foreach ($items as $index => $child) {
+                    $this->validateOrphanTarget($mapper, $child, $keys[$index]);
+                }
+                $mapper->removeOrphans($owner, $relation, $items);
+                $scope?->assertCurrent();
+            }
+            if ($batch->removedObjects !== []) {
+                foreach ($this->mapperRegistry->sortForDelete($batch->removedObjects) as $key => $entity) {
+                    $this->scheduledMapper($entity, $key)->deleteGraph($entity);
+                    $scope?->assertCurrent();
+                }
+            }
+        } catch (\Throwable $failure) {
+            $this->pending = $batch;
+            throw $failure;
         }
     }
 
-    /**
-     * @return void
-     */
-    private function performAnRemove(): void
+    /** @param \WeakMap<object, GraphWrite>|null $written */
+    private function flushEntityWrites(PendingChanges $batch, ?TransactionScope $scope, ?\WeakMap $written = null): void
     {
-        $sorted = $this->mapperRegistry->sortForDelete($this->removedObjects);
-        foreach ($sorted as $object) {
-            $mapper = $this->mapperRegistry->getWriteMapper($object::class);
-            $mapper->deleteGraph($object);
-            $idKey = $this->entityIdKey($object, $mapper);
-            if ($idKey !== null) {
-                $identityType = $mapper->identityType($object);
-                $this->snapshotStore->remove($identityType, $idKey);
+        if ($batch->newObjects !== []) {
+            foreach ($this->mapperRegistry->sortForInsert($batch->newObjects) as $key => $entity) {
+                $this->scheduledMapper($entity, $key)->insertGraph($entity);
+                $scope?->assertCurrent();
             }
         }
+        foreach ($batch->dirtyObjects as $key => $entity) {
+            $mapper = $this->flushMapper($entity);
+            $id = $this->checkedId($mapper, $entity, $key);
+            $fields = $batch->dirtyFields[$key] ?? null;
+            if (isset($batch->detected[$key])) {
+                // An opaque cascade can evict this instance. Its queued values could undo the SQL.
+                $managed = $this->mapperRegistry->getIdentityMap()->get($mapper->identityType($entity), $id);
+                if ($managed !== $entity) {
+                    throw new \RuntimeException('Cannot auto-update an evicted entity. Reload ' . $entity::class);
+                }
+                if (isset($written[$entity]) && $written[$entity]['key'] === $id) {
+                    $mask = $written[$entity]['fields'];
+                    $remaining = $mask === null ? [] : array_diff_key($batch->detected[$key], $mask);
+                    if ($remaining === []) {
+                        continue;
+                    }
+                    if ($fields !== null) {
+                        $fields = $remaining;
+                    }
+                }
+            }
+            if ($fields !== null && isset($batch->dirtyFieldsExplicit[$key]) && !$mapper->supportsFieldUpdate($entity)) {
+                throw new \RuntimeException('Mapper does not support updateFields for ' . $entity::class);
+            }
+            $mapper->updateGraph($entity, $fields);
+            $scope?->assertCurrent();
+        }
     }
 
-    /**
-     * @return void
-     */
-    private function performOrphanRemoval(): void
+    /** An earlier graph or SQL observer can change an object after batch validation. */
+    private function scheduledMapper(object $entity, string $key): WriteGraphMapper
     {
-        foreach ($this->orphanRemovalsByOwner as [$owner, $relation]) {
-            $mapper = $this->mapperRegistry->getWriteMapper($owner::class);
-            $mapper->removeOrphansByOwner($relation, $owner);
-        }
-        foreach ($this->orphanRemovals as [$owner, $relation, $items]) {
-            $mapper = $this->mapperRegistry->getWriteMapper($owner::class);
-            $mapper->removeOrphans($relation, $items);
-        }
+        $mapper = $this->flushMapper($entity);
+        $this->checkedId($mapper, $entity, $key);
+        return $mapper;
     }
 
-    private function flushOperations(): void
+    /** @return ($required is true ? WriteGraphMapper : WriteGraphMapper|null) */
+    private function flushMapper(object $entity, bool $required = true): ?WriteGraphMapper
     {
-        $this->performAnInsert();
-        $this->performAnUpdate();
-        $this->performOrphanRemoval();
-        $this->performAnRemove();
+        return $this->flushMappers[$entity::class] ??= $this->mapperRegistry->getWriteMapper($entity::class, $required);
     }
 
-    /**
-     * @return array{
-     *   inserts:list<object>,
-     *   updates:list<array{entity:object,fields:array<string,bool>|null}>,
-     *   removes:list<object>,
-     *   orphanCount:int
-     * }
-     */
-    private function buildEntityEventPlan(): array
+    private function dispatchEntityEvents(PendingChanges $state, bool $before): void
     {
-        $updates = [];
-        foreach ($this->dirtyObjects as $key => $entity) {
-            $updates[] = [
-                'entity' => $entity,
-                'fields' => $this->dirtyFields[$key] ?? null,
-            ];
+        if ($this->eventManager === null) {
+            return;
         }
-
-        return [
-            'inserts' => array_values($this->newObjects),
-            'updates' => $updates,
-            'removes' => array_values($this->removedObjects),
-            'orphanCount' => count($this->orphanRemovals) + count($this->orphanRemovalsByOwner),
-        ];
-    }
-
-    /**
-     * @param array{
-     *   inserts:list<object>,
-     *   updates:list<array{entity:object,fields:array<string,bool>|null}>,
-     *   removes:list<object>,
-     *   orphanCount:int
-     * } $eventPlan
-     */
-    private function dispatchPreEntityEvents(array $eventPlan): void
-    {
-        foreach ($eventPlan['inserts'] as $entity) {
-            $this->dispatchEntityEvent(Events::PRE_INSERT, $entity, null);
+        foreach ($state->newObjects as $entity) {
+            $this->dispatchEntityEvent($before ? Events::PRE_INSERT : Events::POST_INSERT, $entity, null);
         }
-        foreach ($eventPlan['updates'] as $update) {
-            $this->dispatchEntityEvent(Events::PRE_UPDATE, $update['entity'], $update['fields']);
+        foreach ($state->dirtyObjects as $key => $entity) {
+            $this->dispatchEntityEvent(
+                $before ? Events::PRE_UPDATE : Events::POST_UPDATE,
+                $entity,
+                $state->dirtyFields[$key] ?? null
+            );
         }
-        foreach ($eventPlan['removes'] as $entity) {
-            $this->dispatchEntityEvent(Events::PRE_REMOVE, $entity, null);
+        foreach ($state->removedObjects as $entity) {
+            $this->dispatchEntityEvent($before ? Events::PRE_REMOVE : Events::POST_REMOVE, $entity, null);
         }
     }
 
-    /**
-     * @param array{
-     *   inserts:list<object>,
-     *   updates:list<array{entity:object,fields:array<string,bool>|null}>,
-     *   removes:list<object>,
-     *   orphanCount:int
-     * } $eventPlan
-     */
-    private function dispatchPostEntityEvents(array $eventPlan): void
-    {
-        foreach ($eventPlan['inserts'] as $entity) {
-            $this->dispatchEntityEvent(Events::POST_INSERT, $entity, null);
-        }
-        foreach ($eventPlan['updates'] as $update) {
-            $this->dispatchEntityEvent(Events::POST_UPDATE, $update['entity'], $update['fields']);
-        }
-        foreach ($eventPlan['removes'] as $entity) {
-            $this->dispatchEntityEvent(Events::POST_REMOVE, $entity, null);
-        }
-    }
-
-    private function dispatchFlushEventFromState(string $eventName, FlushOptions $options): void
+    private function dispatchFlushEvent(string $eventName, FlushOptions $options, PendingChanges $state): void
     {
         $eventManager = $this->eventManager;
         if ($eventManager === null || !$eventManager->shouldDispatch($eventName)) {
@@ -696,38 +660,10 @@ class UnitOfWork
             new FlushEventArgs(
                 $this,
                 $options,
-                count($this->newObjects),
-                count($this->dirtyObjects),
-                count($this->removedObjects),
-                count($this->orphanRemovals) + count($this->orphanRemovalsByOwner)
-            )
-        );
-    }
-
-    /**
-     * @param array{
-     *   inserts:list<object>,
-     *   updates:list<array{entity:object,fields:array<string,bool>|null}>,
-     *   removes:list<object>,
-     *   orphanCount:int
-     * } $eventPlan
-     */
-    private function dispatchPostFlushEvent(FlushOptions $options, array $eventPlan): void
-    {
-        $eventManager = $this->eventManager;
-        if ($eventManager === null || !$eventManager->shouldDispatch(Events::POST_FLUSH)) {
-            return;
-        }
-
-        $eventManager->dispatchEvent(
-            Events::POST_FLUSH,
-            new FlushEventArgs(
-                $this,
-                $options,
-                count($eventPlan['inserts']),
-                count($eventPlan['updates']),
-                count($eventPlan['removes']),
-                $eventPlan['orphanCount']
+                count($state->newObjects),
+                count($state->dirtyObjects),
+                count($state->removedObjects),
+                count($state->orphanRemovals) + count($state->orphanRemovalsByOwner)
             )
         );
     }
@@ -745,103 +681,32 @@ class UnitOfWork
         $eventManager->dispatchEvent($eventName, new EntityEventArgs($this, $entity, $fields));
     }
 
-    private function tryFastSingleStatementFlush(FlushOptions $options): bool
+    private function canUseFastSingleStatement(FlushOptions $options): bool
     {
-        if (!$options->fastSingleStatementEnabled()) {
+        if (!$options->fastSingleStatementEnabled() || $this->transactionExecutor->getLevel() > 0
+            || $this->pendingCount() !== 1) {
             return false;
         }
 
-        if ($this->transactionExecutor->getLevel() > 0) {
+        $fields = null;
+        if ($this->pending->newObjects !== []) {
+            $entity = reset($this->pending->newObjects);
+            $operation = FastPathWriteGraphMapper::OP_INSERT;
+        } elseif ($this->pending->dirtyObjects !== []) {
+            $key = array_key_first($this->pending->dirtyObjects);
+            $entity = $this->pending->dirtyObjects[$key];
+            $operation = FastPathWriteGraphMapper::OP_UPDATE;
+            $fields = $this->pending->dirtyFields[$key] ?? null;
+        } elseif ($this->pending->removedObjects !== []) {
+            $entity = reset($this->pending->removedObjects);
+            $operation = FastPathWriteGraphMapper::OP_DELETE;
+        } else {
             return false;
         }
 
-        if ($this->orphanRemovals !== [] || $this->orphanRemovalsByOwner !== []) {
-            return false;
-        }
-
-        $insertCount = count($this->newObjects);
-        $updateCount = count($this->dirtyObjects);
-        $deleteCount = count($this->removedObjects);
-        if (($insertCount + $updateCount + $deleteCount) !== 1) {
-            return false;
-        }
-
-        if ($insertCount === 1) {
-            $entity = reset($this->newObjects);
-            return is_object($entity) && $this->flushSingleInsertFastPath($entity);
-        }
-
-        if ($updateCount === 1) {
-            $key = array_key_first($this->dirtyObjects);
-            if ($key === null) {
-                return false;
-            }
-            $entity = $this->dirtyObjects[$key];
-            return $this->flushSingleUpdateFastPath($key, $entity);
-        }
-
-        $entity = reset($this->removedObjects);
-        return is_object($entity) && $this->flushSingleDeleteFastPath($entity);
-    }
-
-    private function flushSingleInsertFastPath(object $entity): bool
-    {
-        $mapper = $this->mapperRegistry->getWriteMapper($entity::class);
-        if (!$this->mapperSupportsFastPath($mapper, $entity, FastPathWriteGraphMapper::OP_INSERT, null)) {
-            return false;
-        }
-
-        $mapper->insertGraph($entity);
-        $this->refreshSnapshot($entity, $mapper);
-        return true;
-    }
-
-    private function flushSingleUpdateFastPath(string $key, object $entity): bool
-    {
-        $mapper = $this->mapperRegistry->getWriteMapper($entity::class);
-        $fields = $this->dirtyFields[$key] ?? null;
-
-        if ($fields !== null && ($this->dirtyFieldsExplicit[$key] ?? false) === true
-            && !$mapper->supportsFieldUpdate($entity)) {
-            $class = $entity::class;
-            throw new \RuntimeException("Mapper does not support updateFields for {$class}");
-        }
-
-        if (!$this->mapperSupportsFastPath($mapper, $entity, FastPathWriteGraphMapper::OP_UPDATE, $fields)) {
-            return false;
-        }
-
-        $mapper->updateGraph($entity, $fields);
-        $this->refreshSnapshot($entity, $mapper);
-        return true;
-    }
-
-    private function flushSingleDeleteFastPath(object $entity): bool
-    {
-        $mapper = $this->mapperRegistry->getWriteMapper($entity::class);
-        if (!$this->mapperSupportsFastPath($mapper, $entity, FastPathWriteGraphMapper::OP_DELETE, null)) {
-            return false;
-        }
-
-        $mapper->deleteGraph($entity);
-        $idKey = $this->entityIdKey($entity, $mapper);
-        if ($idKey !== null) {
-            $identityType = $mapper->identityType($entity);
-            $this->snapshotStore->remove($identityType, $idKey);
-        }
-        return true;
-    }
-
-    private function mapperSupportsFastPath(
-        WriteGraphMapper $mapper,
-        object $entity,
-        string $operation,
-        ?array $fields
-    ): bool {
-        if (!$mapper instanceof FastPathWriteGraphMapper) {
-            return false;
-        }
-        return $mapper->supportsSingleStatementFastPath($entity, $operation, $fields);
+        $mapper = $this->flushMapper($entity);
+        return $mapper instanceof FastPathWriteGraphMapper
+            && $mapper->supportsSingleStatementFastPath($entity, $operation, $fields);
     }
 
     private function shouldUseOuterTransaction(FlushOptions $options): bool
@@ -853,70 +718,81 @@ class UnitOfWork
         };
     }
 
-    private function computeChangeSets(): void
+    /** @return int Number of explicit writes still requiring an identity check. */
+    private function computeChangeSets(): int
     {
-        $identityMap = $this->mapperRegistry->getIdentityMap();
-        foreach ($identityMap->getAll() as $entity) {
+        $unchecked = $this->pendingCount();
+        foreach ($this->mapperRegistry->getIdentityMap()->getAll() as $key => $entity) {
             $class = $entity::class;
-            try {
-                $mapper = $this->mapperRegistry->getWriteMapper($class);
-            } catch (\RuntimeException) {
+            $mapper = $this->flushMapper($entity, required: false);
+            if ($mapper === null) {
                 continue;
             }
-            $id = $mapper->extractId($entity);
-            if ($this->isEmptyId($id)) {
+            $idKey = IdentityKey::encode($mapper->extractId($entity));
+            if ($idKey === null || $mapper->identityType($entity) . ':' . $idKey !== $key) {
+                throw new \RuntimeException('Managed entity identifier changed for ' . $class);
+            }
+            $scheduled = $this->pending->scheduled($key);
+            if ($scheduled === $entity) {
+                $unchecked--;
                 continue;
             }
-            $key = $this->entityKey($entity, true);
-            if (isset($this->dirtyObjects[$key])
-                || isset($this->newObjects[$key])
-                || isset($this->removedObjects[$key])) {
-                continue;
+            if ($scheduled === null) {
+                $this->detectChanges($entity, $mapper, $idKey, $key, automatic: true);
             }
-            $this->markDirty($entity);
         }
+        return $unchecked;
     }
 
-    private function entityKey(object $entity, bool $requireId): string|int
+    private function entityKey(WriteGraphMapper $mapper, object $entity, ?string $idKey): string
     {
-        $mapper = $this->mapperRegistry->getWriteMapper($entity::class);
-        $id = $mapper->extractId($entity);
-        if ($this->isEmptyId($id)) {
-            if ($requireId) {
-                throw new \RuntimeException('Id not null.');
-            }
-            return 'tmp:' . spl_object_id($entity);
-        }
-        if (is_array($id)) {
-            $id = implode('|', array_map(static fn(mixed $value): string => (string)$value, $id));
-        }
-        return $entity::class . ':' . (string)$id;
+        return $idKey === null ? '@' . spl_object_id($entity) : $mapper->identityType($entity) . ':' . $idKey;
     }
 
-    private function entityIdKey(object $entity, ?WriteGraphMapper $mapper): ?string
+    private function checkedId(WriteGraphMapper $mapper, object $entity, ?string $scheduledKey): ?string
     {
-        $mapper = $mapper ?? $this->mapperRegistry->getWriteMapper($entity::class);
-        $id = $mapper->extractId($entity);
-        if ($this->isEmptyId($id)) {
-            return null;
+        $id = IdentityKey::encode($mapper->extractId($entity));
+        if ($scheduledKey !== null && $scheduledKey !== $this->entityKey($mapper, $entity, $id)) {
+            throw new \RuntimeException('Scheduled entity identifier changed for ' . $entity::class);
         }
-        if (is_array($id)) {
-            $id = implode('|', array_map(static fn(mixed $value): string => (string)$value, $id));
-        }
-        return (string)$id;
+        return $id;
     }
 
-    private function isEmptyId(mixed $id): bool
+    private function validateScheduledIdentities(bool $managedChecked): void
     {
-        if (is_array($id)) {
-            foreach ($id as $value) {
-                if ($value === null || $value === '' || $value === 0) {
-                    return true;
+        $identity = $this->mapperRegistry->getIdentityMap();
+        // Managed entities were just checked by computeChangeSets unless a listener could have changed them.
+        $managed = $identity->getAll();
+        foreach ([$this->pending->newObjects, $this->pending->dirtyObjects, $this->pending->removedObjects] as $items) {
+            foreach ($items as $key => $entity) {
+                $same = ($managed[$key] ?? null) === $entity;
+                if ($managedChecked && $same) {
+                    continue;
+                }
+                $mapper = $this->flushMapper($entity);
+                $id = $this->checkedId($mapper, $entity, $key);
+                if (!$same) {
+                    $identity->managedForWrite($mapper->identityType($entity), $id, $entity);
                 }
             }
-            return false;
         }
-        return $id === null || $id === '' || $id === 0;
+        foreach ($this->pending->orphanRemovalsByOwner as [$owner, , $key]) {
+            $this->validateOrphanTarget($this->flushMapper($owner), $owner, $key);
+        }
+        foreach ($this->pending->orphanRemovals as [$owner, , $children, $keys]) {
+            $mapper = $this->flushMapper($owner);
+            foreach ($children as $index => $child) {
+                $this->validateOrphanTarget($mapper, $child, $keys[$index]);
+            }
+        }
+    }
+
+    private function validateOrphanTarget(WriteGraphMapper $mapper, object $target, ?string $key): void
+    {
+        if ($key !== IdentityKey::encode($mapper->extractId($target))) {
+            throw new \RuntimeException('Scheduled orphan removal identifier changed for ' . $target::class);
+        }
+        $this->mapperRegistry->getIdentityMap()->managedForWrite($mapper->identityType($target), $key, $target);
     }
 
     private function isValidRelationName(string $relation): bool
@@ -925,7 +801,8 @@ class UnitOfWork
     }
 
     /**
-     * @return array<string, bool>
+     * @param array<array-key, mixed> $fields
+     * @return array<string, true>
      */
     private function normalizeDirtyFields(array $fields): array
     {
@@ -949,6 +826,11 @@ class UnitOfWork
         return $out;
     }
 
+    /**
+     * @param array<string, mixed> $previous
+     * @param array<string, mixed> $current
+     * @return array<string, true>
+     */
     private function diffSnapshotFields(array $previous, array $current): array
     {
         $changed = [];
@@ -965,55 +847,123 @@ class UnitOfWork
         return $changed;
     }
 
-    private function refreshSnapshot(object $entity, WriteGraphMapper $mapper): void
+    /**
+     * @param array<string, object> $items
+     * @param array<string, WriteGraphMapper> $mappers
+     * @return array<string, ?string>
+     */
+    private function validateBatch(array $items, array $mappers, bool $allowAssignedIds = false): array
     {
-        $idKey = $this->entityIdKey($entity, $mapper);
-        if ($idKey === null) {
-            return;
+        $identity = $this->mapperRegistry->getIdentityMap();
+        $ids = $assigned = [];
+        foreach ($items as $key => $entity) {
+            $mapper = $mappers[$entity::class];
+            $new = $allowAssignedIds && $key === $this->entityKey($mapper, $entity, null);
+            $id = $this->checkedId($mapper, $entity, $new ? null : $key);
+            $identity->managedForWrite($mapper->identityType($entity), $id, $entity);
+            if ($new && $id !== null) {
+                $target = $this->entityKey($mapper, $entity, $id);
+                PendingChanges::assertSameInstance($items[$target] ?? $assigned[$target] ?? null, $entity);
+                $assigned[$target] = $entity;
+            }
+            $ids[$key] = $id;
         }
-        $key = $entity::class . ':' . $idKey;
-        $snapshot = $mapper->snapshotEntity($entity);
-        $this->snapshots[$key] = $snapshot;
-        $identityType = $mapper->identityType($entity);
-        $this->snapshotStore->put($identityType, $idKey, $snapshot);
+        return $ids;
     }
 
-    private function evictEntityState(object $entity): void
-    {
-        $tmpKey = $this->entityKey($entity, false);
-        if (array_key_exists($tmpKey, $this->newObjects)) {
-            unset($this->newObjects[$tmpKey]);
-            return;
-        }
-
-        $mapper = $this->mapperRegistry->getWriteMapper($entity::class);
-        if ($this->isEmptyId($mapper->extractId($entity))) {
-            return;
-        }
-
-        $key = $this->entityKey($entity, true);
-        unset($this->snapshots[$key], $this->dirtyFields[$key], $this->dirtyFieldsExplicit[$key]);
-        $idKey = $this->entityIdKey($entity, $mapper);
-        if ($idKey !== null) {
-            $identityType = $mapper->identityType($entity);
-            $this->snapshotStore->remove($identityType, $idKey);
+    /**
+     * @param array<string, object> $items
+     * @param array<string, WriteGraphMapper> $mappers
+     * @param callable(array<object>):mixed $operation
+     */
+    private function executeBulk(
+        array $items,
+        array $mappers,
+        callable $operation,
+        FlushOptions $options,
+        bool $deleted
+    ): void {
+        $write = function (TransactionScope $scope) use ($operation, $items, $mappers, $deleted): void {
+            // The preceding flush may have queued work after commit. Keep its original queue
+            // intact until both the bulk operation and its commit have succeeded.
+            $this->pending = clone $this->pending;
+            $input = array_values($items);
+            $written = $this->mapperRegistry->getSnapshotMap()->captureGraphWrites(
+                static fn() => $operation($input)
+            );
+            $scope->assertCurrent();
+            // Check the entire batch before touching either map, even without a transaction.
+            $ids = $this->validateBatch($items, $mappers, allowAssignedIds: !$deleted);
+            $this->syncBulkState($items, $mappers, $ids, $deleted, $written);
+        };
+        $this->flushMappers = $mappers;
+        try {
+            $this->executeWrites($options, 'bulk operation', $write);
+        } finally {
+            $this->flushMappers = null;
         }
     }
 
     /**
-     * @param iterable<object> $entities
-     * @return array<object>
+     * @param array<string, object> $items
+     * @param array<string, WriteGraphMapper> $mappers
+     * @param array<string, ?string> $ids
+     * @param \WeakMap<object, GraphWrite> $written
      */
-    private function materializeEntityList(iterable $entities, string $method): array
+    private function syncBulkState(array $items, array $mappers, array $ids, bool $deleted, \WeakMap $written): void
     {
-        $items = [];
+        $identity = $this->mapperRegistry->getIdentityMap();
+        $snapshots = $this->mapperRegistry->getSnapshotMap();
+        $regions = [];
+        foreach ($items as $original => $entity) {
+            $mapper = $mappers[$entity::class];
+            $type = $mapper->identityType($entity);
+            $key = $ids[$original];
+            if ($key !== null) {
+                // A graph operation in the callback may already own the change on
+                // a participant. Do not journal it again on the coordinator.
+                $managed = $identity->get($type, $key);
+                if ($managed !== null && ($deleted || $managed !== $entity)) {
+                    $identity->remove($type, $key);
+                }
+                if ($deleted && $snapshots->get($type, $key) !== null) {
+                    $snapshots->remove($type, $key);
+                } elseif (!$deleted && ($written[$entity]['key'] ?? null) !== $key) {
+                    $snapshot = $mapper->snapshotEntity($entity);
+                    if ($snapshots->get($type, $key) !== $snapshot) {
+                        $snapshots->put($type, $key, $snapshot);
+                    }
+                }
+            }
+            if ($mapper instanceof L2CacheApi) {
+                $regions[$type] = $mapper;
+            }
+        }
+
+        // A custom bulk callback has no generated graph hooks or column-keyed IDs.
+        $tx = $this->transactionExecutor;
+        foreach ($regions as $type => $mapper) {
+            $evict = static fn() => $mapper->evictEntityRegion($type);
+            if ($tx instanceof TransactionHookExecutor && $tx->getLevel() > 0) {
+                $tx->addAfterCommitCallback($evict, synchronize: true);
+            } else {
+                $evict();
+            }
+        }
+    }
+
+    /**
+     * @param iterable<mixed> $entities
+     * @return \Generator<int, object>
+     */
+    private function objects(iterable $entities, string $method): \Generator
+    {
         foreach ($entities as $entity) {
             if (!is_object($entity)) {
                 throw new \InvalidArgumentException("{$method} expects iterable<object>.");
             }
-            $items[] = $entity;
+            yield $entity;
         }
-        return $items;
     }
 
     private function assertPositiveInt(int $value, string $label): void
@@ -1023,37 +973,101 @@ class UnitOfWork
         }
     }
 
-    /**
-     * @param callable(array<object>):mixed $bulkOperation
-     * @param array<object> $items
-     */
-    private function runBulkOperation(callable $bulkOperation, array $items, FlushOptions $options): void
-    {
-        if ($this->shouldUseOuterTransaction($options)) {
-            $bulkOperation($items);
+    /** @param (callable(TransactionScope):void)|null $write */
+    private function executeWrites(
+        FlushOptions $options,
+        string $context,
+        ?callable $write,
+        ?RetryPolicy $retry = null
+    ): void {
+        $begin = !$this->shouldUseOuterTransaction($options);
+        if ($begin) {
+            $this->assertTransactionsSupported($context);
+        }
+        if ($write === null) {
             return;
         }
 
-        $this->assertTransactionsSupported('bulk operation');
-        $this->transactionExecutor->beginTransaction();
-        try {
-            $bulkOperation($items);
-            $this->transactionExecutor->commit();
-        } catch (\Throwable $e) {
-            $this->transactionExecutor->rollBack();
-            throw $e;
+        $tx = $this->transactionExecutor;
+        $operation = function (TransactionScope $scope) use ($write): void {
+            $tx = $scope->executor;
+            if (!$tx instanceof TransactionHookExecutor || $tx->getLevel() === 0) {
+                $write($scope);
+                return;
+            }
+            $this->mapperRegistry->getIdentityMap()->trackWrites(
+                $scope,
+                fn(TransactionScope $scope) => $this->mapperRegistry->getSnapshotMap()->trackWrites($scope, $write)
+            );
+        };
+        if ($begin) {
+            $this->runTransaction($operation, $this->pending, $retry);
+        } else {
+            $incoming = $this->pending;
+            try {
+                $operation(new TransactionScope($tx));
+            } catch (\Throwable $error) {
+                $this->pending = $incoming;
+                throw $error;
+            }
         }
     }
 
-    /**
-     * @param bool $value
-     * @param string $message
-     * @return void
-     */
-    private function isFalse(bool $value, string $message): void
-    {
-        if ($value === true) {
-            throw new \RuntimeException($message);
+    /** @param callable(TransactionScope):mixed $operation */
+    private function runTransaction(
+        callable $operation,
+        PendingChanges $restoreOnRollback,
+        ?RetryPolicy $retry = null
+    ): mixed {
+        $tx = $this->transactionExecutor;
+        $parentId = $retry === null ? null : $tx->getScopeId();
+        for ($attempt = 0; ; $attempt++) {
+            if (!$tx->beginTransaction()) {
+                throw new \RuntimeException('Failed to begin transaction');
+            }
+
+            $scope = new TransactionScope($tx);
+            $committing = false;
+            try {
+                $result = $operation($scope);
+                $committing = true;
+                if (!$scope->commit()) {
+                    throw new \RuntimeException('Failed to commit transaction');
+                }
+                return $result;
+            } catch (\Throwable $e) {
+                if ($committing && $e instanceof AfterCommitException) {
+                    throw $e;
+                }
+                $this->pending = $restoreOnRollback;
+                $batch = clone $restoreOnRollback;
+                try {
+                    $rolledBack = $scope->rollBack();
+                } catch (AfterRollbackException $failure) {
+                    throw new AfterRollbackException($failure->callbackFailure, $e);
+                } catch (\Throwable $failure) {
+                    throw new \RuntimeException(
+                        'Unable to confirm rollback after ' . $e::class . '. ' . $failure->getMessage(),
+                        0,
+                        $e
+                    );
+                }
+                // Savepoint rollback can end the parent, and a hook can replace it at the same depth.
+                if (!$rolledBack || $retry === null || $tx->getScopeId() !== $parentId
+                    || !$retry->shouldRetry($e, $attempt)
+                    || !$this->pending->sameBatch($batch)) {
+                    throw $e;
+                }
+                // Rollback hooks can change IDs even when the scheduled instances are unchanged.
+                $this->flushMappers = [];
+                $this->validateScheduledIdentities(false);
+                $delay = $retry->delayMs($attempt);
+                if ($delay > 0) {
+                    usleep($delay * 1000);
+                }
+                $this->lastFlushRetries++;
+                $this->totalRetries++;
+            }
         }
     }
 

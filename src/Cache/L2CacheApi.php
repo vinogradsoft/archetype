@@ -8,12 +8,16 @@ interface L2CacheApi
     /**
      * For single-column ids scalar values are accepted; composite ids must be
      * passed as an associative array keyed by canonical id column names.
+     *
+     * @param array<string, mixed>|int|string $id
      */
     public function containsEntity(string $type, array|int|string $id): bool;
 
     /**
      * For single-column ids scalar values are accepted; composite ids must be
      * passed as an associative array keyed by canonical id column names.
+     *
+     * @param array<string, mixed>|int|string $id
      */
     public function evictEntity(string $type, array|int|string $id): void;
 
@@ -26,11 +30,15 @@ interface L2CacheApi
 
     /**
      * Collection params must be keyed by canonical relation select param names.
+     *
+     * @param array<string, mixed> $params
      */
     public function containsCollection(string $relationId, array $params): bool;
 
     /**
      * Collection params must be keyed by canonical relation select param names.
+     *
+     * @param array<string, mixed> $params
      */
     public function evictCollection(string $relationId, array $params): void;
 

@@ -10,6 +10,7 @@ use Archetype\Tool\DiagnosticsTool;
 use Archetype\Tool\ToolException;
 use PHPUnit\Framework\TestCase;
 
+/** @group security */
 final class XmlToolAutoloadPolicyTest extends TestCase
 {
     public function testCodegenRejectsExternalAutoloadWhenPolicyRepo(): void

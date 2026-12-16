@@ -24,8 +24,8 @@ final class CodegenAssociationCollectionSelectBatchChunkIntegrationTest extends 
         $mapperCode = $files[$mapperPath];
 
         $this->assertStringContainsString('findUsersByIds', $mapperCode);
-        $this->assertStringContainsString('__relChunkCount', $mapperCode);
-        $this->assertStringContainsString('=== 2', $mapperCode);
+        $this->assertStringContainsString('array_chunk($__relKeys1, 2)', $mapperCode);
+        $this->assertStringContainsString('$this->dataAccess->findUsersByIds($__chunk)', $mapperCode);
     }
 
     private function rootPath(string $relative): string

@@ -209,6 +209,8 @@ final class CodegenResultCacheFailureModeTest extends TestCase
 
 final class ResultCacheFailureTestClient implements Client
 {
+    use \Test\Support\StreamsSelectedRows;
+
     /** @var array<int, array<string, mixed>> */
     private array $rowsById = [];
 
@@ -267,14 +269,6 @@ final class ResultCacheFailureTestClient implements Client
         }
 
         return array_values($this->rowsById);
-    }
-
-    #[\Override]
-    public function selectStream(string $query, ?array $bindValues = null): iterable
-    {
-        foreach ($this->select($query, $bindValues) as $row) {
-            yield $row;
-        }
     }
 
     #[\Override]

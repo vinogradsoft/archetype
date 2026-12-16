@@ -3,12 +3,20 @@ declare(strict_types=1);
 
 namespace Test\E2E;
 
+use Archetype\Cache\ArrayL2CacheFactory;
+use Archetype\Cache\RegionsConfiguration;
+use Archetype\Cache\StatisticsCacheLogger;
 use Archetype\Codegen\Generator\GeneratorContext;
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\Runtime\MapperHelper;
+use Archetype\Codegen\User\ExampleGeneratedId\User as GeneratedUser;
+use Archetype\Codegen\User\ExampleOptimisticFields\User as VersionedUser;
+use Archetype\Database\Client;
 use Archetype\Database\ClientRegistry;
 use Archetype\E2E\User\User;
 use Archetype\Mapper\MapperRegistry;
+use Archetype\Mapper\OptimisticLockException;
 use Archetype\Mapper\UnitOfWork;
 use PHPUnit\Framework\TestCase;
 
@@ -18,6 +26,564 @@ final class DbE2eCrudTest extends TestCase
 
     private static bool $generated = false;
     private static ?string $registryClass = null;
+
+    public function testPostgresCaughtStatementErrorCannotProduceAFalseCommit(): void
+    {
+        $clients = new ClientRegistry();
+        $clients->registerPdoPg('default', $this->pgParams() ?? self::markTestSkipped('PostgreSQL connection required'));
+        $client = $clients->get('default');
+        $tx = $client->getTransactionManager();
+        $client->update('CREATE TEMP TABLE caught_failure (id INTEGER PRIMARY KEY)');
+        $hooks = [];
+        try {
+            $clients->withTransaction(['default'], static function () use ($client, $tx, &$hooks): void {
+                $tx->addAfterCommitCallback(static function () use (&$hooks): void {
+                    $hooks[] = 'commit';
+                });
+                $tx->addAfterRollbackCallback(static function () use (&$hooks): void {
+                    $hooks[] = 'rollback';
+                });
+                $client->insert('INSERT INTO caught_failure VALUES (1)');
+                try {
+                    $client->insert('INSERT INTO caught_failure VALUES (:id)', ['id' => 1]);
+                } catch (\PDOException $error) {
+                    self::assertSame('23505', $error->getCode());
+                }
+            });
+            self::fail('PostgreSQL cannot commit a failed transaction.');
+        } catch (\RuntimeException $failure) {
+            self::assertSame('23505', $failure->getPrevious()?->getCode());
+        }
+        self::assertSame(['rollback'], $hooks);
+        self::assertSame(0, $tx->getLevel());
+        self::assertSame([], $client->select('SELECT * FROM caught_failure'));
+
+        $tx->beginTransaction();
+        $client->insert('INSERT INTO caught_failure VALUES (2)');
+        $tx->beginTransaction();
+        try {
+            $client->select('SELECT 1 / 0');
+        } catch (\PDOException $error) {
+            self::assertSame('22012', $error->getCode());
+        }
+        self::assertTrue($tx->rollBack());
+        self::assertSame(1, $tx->getLevel());
+        self::assertTrue($tx->commit());
+        self::assertSame(2, (int)$client->select('SELECT id FROM caught_failure')[0]['id']);
+    }
+
+    public function testPostgresLocalBindingFailureDoesNotDiscardAHealthyTransaction(): void
+    {
+        $clients = new ClientRegistry();
+        $clients->registerPdoPg('default', $this->pgParams() ?? self::markTestSkipped('PostgreSQL connection required'));
+        $client = $clients->get('default');
+        $client->update('CREATE TEMP TABLE local_error (id INTEGER PRIMARY KEY)');
+        $clients->withTransaction(['default'], static function () use ($client): void {
+            $client->insert('INSERT INTO local_error VALUES (1)');
+            try {
+                $client->select('SELECT CAST(:id AS integer) AS id', ['wrong' => 1]);
+                self::fail('Expected an invalid binding.');
+            } catch (\PDOException $error) {
+                self::assertSame('HY093', $error->getCode());
+            }
+        });
+        self::assertSame(1, (int)$client->select('SELECT id FROM local_error')[0]['id']);
+    }
+
+    public static function failureOrder(): iterable
+    {
+        yield 'binding error first' => [['HY093', '22012', '25P02']];
+        yield 'server error first' => [['22012', 'HY093', '25P02']];
+    }
+
+    /** @dataProvider failureOrder */
+    public function testAbortedPostgresCommitPreservesTheServerCause(array $states): void
+    {
+        $clients = new ClientRegistry();
+        $clients->registerPdoPg('default', $this->pgParams() ?? self::markTestSkipped('PostgreSQL connection required'));
+        $client = $clients->get('default');
+        $tx = $client->getTransactionManager();
+        $tx->beginTransaction();
+        $cause = null;
+        try {
+            foreach ($states as $state) {
+                try {
+                    match ($state) {
+                        'HY093' => $client->select('SELECT CAST(:id AS integer)', ['wrong' => 1]),
+                        '22012' => $client->select('SELECT 1 / 0'),
+                        '25P02' => $client->select('SELECT 1'),
+                    };
+                    self::fail('Expected SQLSTATE ' . $state);
+                } catch (\PDOException $error) {
+                    self::assertSame($state, $error->getCode());
+                    if ($state === '22012') {
+                        $cause = $error;
+                    }
+                }
+            }
+            try {
+                $tx->commit();
+                self::fail('An aborted transaction must fail at commit.');
+            } catch (\PDOException $error) {
+                self::assertSame($cause, $error);
+            }
+        } finally {
+            $tx->rollBack();
+        }
+    }
+
+    public function testPostgresDeferredConstraintRollsBackTheGeneratedStateAtCommit(): void
+    {
+        $clients = new ClientRegistry();
+        $clients->registerPdoPg('default', $this->pgParams() ?? self::markTestSkipped('PostgreSQL connection required'));
+        $client = $clients->get('default');
+        $tx = $client->getTransactionManager();
+        $client->update('CREATE TEMP TABLE keys_at_commit (id SERIAL PRIMARY KEY, label TEXT UNIQUE DEFERRABLE INITIALLY DEFERRED)');
+        $client->insert("INSERT INTO keys_at_commit (label) VALUES ('duplicate')");
+        $tx->beginTransaction();
+        $rolledBack = false;
+        $tx->addAfterRollbackCallback(static function () use (&$rolledBack): void {
+            $rolledBack = true;
+        });
+        $client->insert("INSERT INTO keys_at_commit (label) VALUES ('duplicate')");
+        try {
+            $tx->commit();
+            self::fail('Deferred uniqueness must be checked at commit.');
+        } catch (\PDOException $error) {
+            self::assertSame('23505', $error->getCode());
+            if ($tx->getLevel() > 0) {
+                $tx->rollBack();
+            }
+        }
+        self::assertTrue($rolledBack);
+        self::assertSame(0, $tx->getLevel());
+        self::assertCount(1, $client->select('SELECT id FROM keys_at_commit'));
+    }
+
+    public function testPostgresRestoresGeneratedKeysOnRollback(): void
+    {
+        $clients = new ClientRegistry();
+        $clients->registerPdoPg('default', $this->pgParams() ?? self::markTestSkipped('PostgreSQL connection required'));
+        $this->assertKeyRollback($clients, 'SERIAL', 'Pg', ' returning="id"');
+    }
+
+    public function testMysqlRestoresGeneratedKeysOnRollback(): void
+    {
+        $clients = new ClientRegistry();
+        $clients->registerPdoMy('default', $this->mysqlParams() ?? self::markTestSkipped('MySQL connection required'));
+        $this->assertKeyRollback($clients, 'INTEGER AUTO_INCREMENT', 'My', ' keyProperty="user.id"');
+    }
+
+    public function testMysqlDuplicateDoesNotAbortTheWholeTransaction(): void
+    {
+        $clients = new ClientRegistry();
+        $clients->registerPdoMy('default', $this->mysqlParams() ?? self::markTestSkipped('MySQL connection required'));
+        $client = $clients->get('default');
+        $client->update('CREATE TEMPORARY TABLE mysql_keys (id INTEGER PRIMARY KEY) ENGINE=InnoDB');
+        $clients->withTransaction(['default'], static function () use ($client): void {
+            $client->insert('INSERT INTO mysql_keys VALUES (1)');
+            try {
+                $client->insert('INSERT INTO mysql_keys VALUES (1)');
+                self::fail('The primary key must be unique.');
+            } catch (\PDOException $error) {
+                self::assertSame(1062, $error->errorInfo[1]);
+            }
+            $client->insert('INSERT INTO mysql_keys VALUES (2)');
+        });
+        self::assertCount(2, $client->select('SELECT * FROM mysql_keys'));
+    }
+
+    private function assertKeyRollback(ClientRegistry $clients, string $idType, string $prefix, string $attributes): void
+    {
+        $client = $clients->get('default');
+        $client->update("CREATE TEMPORARY TABLE users (id {$idType} PRIMARY KEY, email VARCHAR(80) UNIQUE)");
+        $xml = file_get_contents($this->rootPath('tests/fixtures/xml/write-graph/write-graph-generated-id.xml'));
+        $ir = (new MapperXmlParser())->parseString(str_replace(
+            '<insert id="insertUser">', '<insert id="insertUser"' . $attributes . '>', $xml
+        ));
+        $ir->setClassPrefix($prefix . 'UserKeys');
+        foreach ((new StubGenerator())->write($ir, $this->rootPath('var/generated')) as $file) {
+            require_once $file;
+        }
+        $class = $ir->getNamespace() . '\\' . $prefix . 'UserKeysRegistry';
+        $registry = new MapperRegistry([GeneratedUser::class => $class::create($clients)]);
+        $tx = $client->getTransactionManager();
+        $work = new UnitOfWork($registry, $tx);
+        $user = new GeneratedUser();
+        MapperHelper::assignKey($user, 'email', 'original');
+
+        $tx->beginTransaction();
+        $work->persist($user);
+        $work->flush();
+        $key = MapperHelper::readKey($user, 'id');
+        self::assertGreaterThan(0, $key);
+        self::assertSame($user, $registry->getIdentityMap()->get(GeneratedUser::class, (string)$key));
+        $tx->rollBack();
+        self::assertNull(MapperHelper::readKey($user, 'id'));
+        self::assertNull($registry->getIdentityMap()->get(GeneratedUser::class, (string)$key));
+        self::assertNull($registry->getSnapshotMap()->get(GeneratedUser::class, (string)$key));
+
+        $client->insert("INSERT INTO users (id, email) VALUES ({$key}, 'other')");
+        $work->persist($user);
+        $work->flush();
+        self::assertGreaterThan($key, MapperHelper::readKey($user, 'id'));
+        self::assertSame(['other', 'original'], array_column($client->select('SELECT email FROM users ORDER BY id'), 'email'));
+    }
+
+    public function testPostgresRejectsImplicitKeysBeforeWritingThroughThePrimary(): void
+    {
+        $registry = new ClientRegistry();
+        $registry->registerPdoPg('primary', $this->pgParams() ?? self::markTestSkipped('PostgreSQL connection required'));
+        $registry->registerReadWrite('default', 'primary');
+        $client = $registry->get('primary');
+        $client->update('CREATE TEMP TABLE generated_keys (id SERIAL PRIMARY KEY, label TEXT)');
+        $client->update('CREATE TEMP TABLE manual_keys (id INTEGER PRIMARY KEY)');
+        $ir = (new MapperXmlParser())->parseString(<<<'XML'
+<mapper namespace="Test\Generated\PgKeys" interface="Test\E2E\PgKeyWriter">
+  <insert id="implicit">INSERT INTO generated_keys (label) VALUES (#{label})</insert>
+  <insert id="explicit" returning="id">INSERT INTO generated_keys (label) VALUES (#{label})</insert>
+</mapper>
+XML);
+        foreach ((new StubGenerator())->write($ir, $this->rootPath('var/generated')) as $file) {
+            require_once $file;
+        }
+        $mapper = \Test\Generated\PgKeys\PgKeysRegistry::create($registry);
+        try {
+            $mapper->implicit('blocked');
+            self::fail('An implicit sequence lookup must fail before the INSERT');
+        } catch (\RuntimeException $e) {
+            self::assertStringContainsString('lastInsertId', $e->getMessage());
+            self::assertStringContainsString('returning', $e->getMessage());
+        }
+        self::assertSame([], $client->select('SELECT * FROM generated_keys'));
+        self::assertSame(1, $mapper->explicit('saved'));
+        $result = $client->insert('INSERT INTO manual_keys (id) VALUES (123) RETURNING id');
+        self::assertSame(123, (int)$result['rows'][0]['id']);
+        self::assertNull($result['lastInsertId']);
+        self::assertNull($client->insert('INSERT INTO manual_keys (id) VALUES (124)')['lastInsertId']);
+    }
+
+    public function testPostgresUpsertUsesTheReturnedRowInsteadOfTheSequence(): void
+    {
+        $registry = new ClientRegistry();
+        $registry->registerPdoPg('default', $this->pgParams() ?? self::markTestSkipped('PostgreSQL connection required'));
+        $client = $registry->get('default');
+        $client->update('CREATE TEMP TABLE upsert_tags (id SERIAL PRIMARY KEY, name TEXT UNIQUE, hits INTEGER)');
+        $client->insert("INSERT INTO upsert_tags (name, hits) VALUES ('one', 1), ('two', 2)");
+        $sql = "INSERT INTO upsert_tags (name, hits) VALUES ('one', 3) ON CONFLICT (name) DO UPDATE SET hits=excluded.hits";
+        $result = $client->insert($sql);
+        self::assertSame(1, $result['rowCount']);
+        self::assertSame(1, (int)$client->select('SELECT id FROM upsert_tags WHERE hits = 3')[0]['id']);
+        self::assertNull($result['lastInsertId']);
+        $result = $client->insert($sql . ' RETURNING id');
+        self::assertSame(1, (int)$result['rows'][0]['id']);
+        self::assertNull($result['lastInsertId']);
+    }
+
+    public function testPostgresPrepareModeMatchesConnectionConfig(): void
+    {
+        $params = $this->pgParams() ?? self::markTestSkipped('PostgreSQL connection required');
+        foreach ([false, true] as $emulate) {
+            $registry = new ClientRegistry();
+            $registry->registerPdoPg('default', $params + ['emulate_prepares' => $emulate]);
+            $client = $registry->get('default');
+            $row = $client->select('SELECT CAST(:v AS integer) AS bind_probe', ['v' => 42]);
+            self::assertSame(42, (int)$row[0]['bind_probe']);
+            $prepared = $client->select(
+                "SELECT count(*) AS n FROM pg_prepared_statements WHERE statement LIKE 'SELECT CAST(% AS integer) AS bind_probe'"
+            );
+            self::assertSame((int)!$emulate, (int)$prepared[0]['n']);
+        }
+    }
+
+    public function testMysqlPrepareModeMatchesConnectionConfig(): void
+    {
+        $params = $this->mysqlParams() ?? self::markTestSkipped('MySQL connection required');
+        foreach ([false, true] as $emulate) {
+            $registry = new ClientRegistry();
+            $registry->registerPdoMy('default', $params + ['emulate_prepares' => $emulate ? 'on' : 'off']);
+            $client = $registry->get('default');
+            $count = static function () use ($client): array {
+                $status = array_column($client->select(
+                    "SHOW SESSION STATUS WHERE Variable_name IN ('Com_stmt_prepare','Com_stmt_reprepare','Com_stmt_execute')"
+                ), 'Value', 'Variable_name');
+                // MySQL may prepare SELECT :v again when it first receives an integer.
+                return [
+                    (int)$status['Com_stmt_prepare'] - (int)($status['Com_stmt_reprepare'] ?? 0),
+                    (int)$status['Com_stmt_execute'],
+                ];
+            };
+            // Subtract the status query's own contribution, including on MariaDB.
+            $first = $count();
+            $before = $count();
+            $control = [$before[0] - $first[0], $before[1] - $first[1]];
+            $native = (int)!$emulate;
+            foreach ([[42, $native], [43, 0], ['0042', $native]] as [$value, $prepares]) {
+                $row = $client->select('SELECT :v AS bind_probe', ['v' => $value]);
+                self::assertSame($value, $row[0]['bind_probe']);
+                $after = $count();
+                self::assertSame($prepares, $after[0] - $before[0] - $control[0]);
+                self::assertSame($native, $after[1] - $before[1] - $control[1]);
+                $before = $after;
+            }
+        }
+    }
+
+    public function testMysqlBindsRepeatedNamesInGeneratedAndDirectSql(): void
+    {
+        $params = $this->mysqlParams() ?? self::markTestSkipped('MySQL connection required');
+        foreach ([false, true] as $emulate) {
+            foreach ([0, 1] as $capacity) {
+                $registry = new ClientRegistry();
+                $registry->registerPdoMy('default', $params + [
+                    'emulate_prepares' => $emulate,
+                    'statement_cache_size' => $capacity,
+                ]);
+                $client = $registry->get('default');
+                $mapper = $this->createMapper($registry);
+                foreach (['alpha', 'beta'] as $value) {
+                    $pair = [['value_one' => $value, 'value_two' => $value]];
+                    self::assertSame($pair, $mapper->repeatedValue($value));
+                    self::assertSame($pair, $mapper->conditionalValue($value, true));
+                    self::assertSame([['value_one' => $value]], $mapper->conditionalValue($value, false));
+                }
+
+                $sql = "SELECT :v AS a, :v AS b, :v__dup2 AS c, ':v' AS literal";
+                self::assertSame([['a' => 'x', 'b' => 'x', 'c' => 'y', 'literal' => ':v']],
+                    $client->select($sql, ['v' => 'x', 'v__dup2' => 'y']));
+                self::assertSame([['a' => null, 'b' => null, 'c' => 'z', 'literal' => ':v']],
+                    $client->select($sql, [':v__dup2' => 'z', ':v' => [null, \PDO::PARAM_NULL]]));
+                $row = $client->select($sql, ['v' => [7, \PDO::PARAM_INT], 'v__dup2' => 'other'])[0];
+                self::assertSame([7, 7, 'other'], [(int)$row['a'], (int)$row['b'], $row['c']]);
+                self::assertSame(['a' => 'fresh', 'b' => 'fresh', 'c' => 'end', 'literal' => ':v'],
+                    iterator_to_array($client->selectStream($sql, ['v' => 'fresh', 'v__dup2' => 'end']))[0]);
+            }
+        }
+    }
+
+    public function testPostgresColumnStreams(): void
+    {
+        $this->checkColumnStreams('pgsql', $this->pgParams() ?? self::markTestSkipped('PostgreSQL required'));
+    }
+
+    public function testMysqlCachedLockingReadKeepsTextKeyAfterTypedNumber(): void
+    {
+        $params = $this->mysqlParams() ?? self::markTestSkipped('MySQL connection required');
+        $registry = $this->readRegistry('mysql', $params, false, 8);
+        $client = $registry->get('default');
+        $client->update('CREATE TEMPORARY TABLE lock_keys (id VARCHAR(32) PRIMARY KEY) ENGINE=InnoDB');
+        $client->update("INSERT INTO lock_keys VALUES ('0'), ('1'), ('7'), ('other'), ('fresh')");
+        $registry->withTransaction(['default'], static function () use ($client): void {
+            $sql = 'SELECT id FROM lock_keys WHERE id = :key FOR UPDATE';
+            foreach ([[7, \PDO::PARAM_INT], [true, 'bool']] as $number) {
+                self::assertSame([['id' => (string)$number[0]]], $client->select($sql, ['key' => $number]));
+                $hits = $client->statementCacheStats()['hits'];
+                self::assertSame([['id' => (string)$number[0]]], $client->select($sql, ['key' => $number]));
+                self::assertSame($hits + 1, $client->statementCacheStats()['hits']);
+                self::assertSame([['id' => 'fresh']], $client->select($sql, ['key' => 'fresh']));
+                self::assertSame([['id' => 'other']], $client->select($sql, ['key' => ['other', 'string']]));
+            }
+            $positional = 'SELECT ? AS left_key, ? AS right_key';
+            self::assertSame(['7', 'first'], array_map('strval', array_values($client->select($positional, [[7, 'int'], 'first'])[0])));
+            self::assertSame(['next', '8'], array_map('strval', array_values($client->select($positional, ['next', [8, 'int']])[0])));
+        });
+    }
+
+    public function testMysqlColumnStreams(): void
+    {
+        $this->checkColumnStreams('mysql', $this->mysqlParams() ?? self::markTestSkipped('MySQL required'));
+    }
+
+    public function testMysqlUnbufferedConnectionCanBeReusedAfterStreamMappingError(): void
+    {
+        $params = $this->mysqlParams() ?? self::markTestSkipped('MySQL required');
+        $registry = new ClientRegistry();
+        $registry->registerPdoMy('default', $params + [
+            'db_options' => [\Pdo\Mysql::ATTR_USE_BUFFERED_QUERY => false],
+        ]);
+        $mapper = $this->createMapper($registry);
+        $failed = $mapper->streamMissing();
+        try {
+            iterator_to_array($failed);
+            self::fail('Required scalar accepted a null');
+        } catch (\RuntimeException $error) {
+            // Both the failed iterator and the exception are still in scope on the next query.
+            self::assertSame(['next'], iterator_to_array($mapper->streamValues('next', false)));
+            self::assertSame('Null value returned for streamMissing', $error->getMessage());
+            self::assertFalse($failed->valid());
+        }
+    }
+
+    public static function bindingConfigurations(): iterable
+    {
+        foreach (['pgsql', 'mysql'] as $driver) {
+            foreach (['native' => false, 'emulated' => true] as $mode => $emulate) {
+                foreach ([0, 4] as $capacity) {
+                    yield "{$driver} {$mode} cache {$capacity}" => [$driver, $emulate, $capacity];
+                }
+            }
+        }
+    }
+
+    /** @dataProvider bindingConfigurations */
+    public function testBooleanAndLimitBindings(string $driver, bool $emulate, int $capacity): void
+    {
+        $params = $driver === 'pgsql' ? $this->pgParams() : $this->mysqlParams();
+        $client = $this->readRegistry($driver, $params ?? self::markTestSkipped("{$driver} required"), $emulate, $capacity)->get('default');
+        $client->update('CREATE TEMPORARY TABLE bool_probe (id INT PRIMARY KEY, enabled BOOLEAN NULL)');
+        foreach ([false, true, null, false] as $id => $flag) {
+            $client->insert('INSERT INTO bool_probe (id, enabled) VALUES (:id, :flag)', ['id' => $id, 'flag' => $flag]);
+        }
+        $client->update('UPDATE bool_probe SET enabled = ? WHERE id = ?', [false, 1]);
+        $client->update('UPDATE bool_probe SET enabled = ? WHERE id = ?', [true, 3]);
+        $sql = 'SELECT CASE WHEN enabled IS NULL THEN 2 WHEN enabled THEN 1 ELSE 0 END AS v FROM bool_probe ORDER BY id';
+        self::assertSame([0, 0, 2, 1], array_map('intval', array_column($client->select($sql), 'v')));
+        self::assertSame([2, 1], array_map('intval', iterator_to_array(
+            $client->selectStream($sql . ' LIMIT :n OFFSET :start', ['n' => 2, 'start' => 2], true),
+        )));
+    }
+
+    /** @dataProvider bindingConfigurations */
+    public function testStreamParameterBytesAndRepeatedNames(string $driver, bool $emulate, int $capacity): void
+    {
+        $params = $driver === 'pgsql' ? $this->pgParams() : $this->mysqlParams();
+        $client = $this->readRegistry($driver, $params ?? self::markTestSkipped("{$driver} required"), $emulate, $capacity)->get('default');
+        $type = $driver === 'pgsql' ? 'BYTEA' : 'BLOB';
+        $client->update("CREATE TEMPORARY TABLE bytes_probe (id INT PRIMARY KEY, a {$type}, b {$type})");
+        $items = ["a\0b", "\xff\x0A", ''];
+        foreach ($items as $id => $bytes) {
+            $stream = fopen('php://memory', 'w+b');
+            fwrite($stream, $bytes);
+            rewind($stream);
+            try {
+                $client->insert('INSERT INTO bytes_probe VALUES (:id, :value, :value)', [
+                    'id' => $id, 'value' => $id === 1 ? [$stream, 'stream'] : $stream,
+                ]);
+            } finally {
+                fclose($stream);
+            }
+        }
+        $hex = $driver === 'pgsql'
+            ? "encode(a, 'hex') AS x, encode(b, 'hex') AS y"
+            : 'LOWER(HEX(a)) AS x, LOWER(HEX(b)) AS y';
+        $rows = $client->select("SELECT {$hex} FROM bytes_probe ORDER BY id");
+        self::assertSame(array_map(bin2hex(...), $items), array_column($rows, 'x'));
+        self::assertSame(array_map(bin2hex(...), $items), array_column($rows, 'y'));
+    }
+
+    public function testPostgresCachedQueriesCannotReuseConsumedByteaStreams(): void
+    {
+        $clients = $this->readRegistry('pgsql', $this->pgParams() ?? self::markTestSkipped('PostgreSQL required'), false, 4);
+        $xml = <<<'XML'
+<mapper namespace="Test\E2E\BinaryProbe" interface="Test\E2E\BinaryProbeRepository">
+  <resultMap id="Asset" type="Test\E2E\BinaryAsset" cacheUsage="read_only">
+    <id property="id" column="id"/>
+    <result property="name" column="name"/>
+    <result property="content" column="content"/>
+  </resultMap>
+  <select id="bytes" resultType="array" cacheTtl="60">SELECT decode('610062', 'hex') AS content</select>
+  <select id="asset" resultMap="Asset" lookup="primaryKey">
+    SELECT id, name, content FROM assets WHERE id = #{id}
+  </select>
+</mapper>
+XML;
+        $clients->get('default')->update('CREATE TEMPORARY TABLE assets (id INT PRIMARY KEY, name TEXT, content BYTEA)');
+        $clients->get('default')->insert("INSERT INTO assets VALUES (1, 'a', decode('610062', 'hex'))");
+        $ir = (new MapperXmlParser())->parseString($xml);
+        foreach ((new StubGenerator())->write($ir, dirname(__DIR__, 2) . '/var/generated') as $file) {
+            require_once $file;
+        }
+        $cache = new ArrayL2CacheFactory(new RegionsConfiguration());
+        for ($i = 0; $i < 2; ++$i) {
+            $mapper = BinaryProbe\BinaryProbeRegistry::create($clients, $cache);
+            $value = $mapper->bytes()[0]['content'];
+            self::assertTrue(is_resource($value));
+            self::assertSame("a\0b", stream_get_contents($value));
+            $asset = $mapper->asset(1);
+            self::assertSame('a', $asset->name);
+            self::assertSame("a\0b", stream_get_contents($asset->content));
+        }
+        self::assertFalse($mapper->containsEntity(BinaryAsset::class, 1));
+    }
+
+    public function testPostgresReorderedParameters(): void
+    {
+        $this->checkReorderedParameters('pgsql', $this->pgParams() ?? self::markTestSkipped('PostgreSQL required'));
+    }
+
+    public function testMysqlReorderedParameters(): void
+    {
+        $this->checkReorderedParameters('mysql', $this->mysqlParams() ?? self::markTestSkipped('MySQL required'));
+    }
+
+    private function readRegistry(string $driver, array $params, bool $emulate, int $capacity): ClientRegistry
+    {
+        $registry = new ClientRegistry();
+        $config = ['emulate_prepares' => $emulate, 'statement_cache_size' => $capacity] + $params;
+        if ($driver === 'pgsql') {
+            $registry->registerPdoPg('default', $config);
+        } else {
+            $registry->registerPdoMy('default', $config);
+        }
+        return $registry;
+    }
+
+    private function checkReorderedParameters(string $driver, array $params): void
+    {
+        foreach ([false, true] as $emulate) {
+            foreach ([0, 1] as $capacity) {
+                $registry = $this->readRegistry($driver, $params, $emulate, $capacity);
+                $client = $registry->get('default');
+                $sql = 'SELECT :x AS a, :y AS b';
+                self::assertSame([['a' => 'a1', 'b' => 'b1']], $client->select($sql, ['x' => 'a1', 'y' => 'b1']));
+                self::assertSame(['a2'], iterator_to_array($client->selectStream($sql, [
+                    'y' => [null, \PDO::PARAM_NULL], 'x' => ['a2', 'string'],
+                ], firstColumn: true)));
+                self::assertSame([['a' => null, 'b' => 'b3']], $client->select($sql, ['x' => null, 'y' => 'b3']));
+                self::assertSame([['a' => 'a4', 'b' => 'b4']], $client->select($sql, [
+                    'y' => ['b4', 'string'], 'x' => 'a4',
+                ]));
+                $stats = $client->statementCacheStats();
+                self::assertSame($capacity, $stats['misses']);
+                self::assertSame($capacity * 3, $stats['hits']);
+            }
+        }
+    }
+
+    private function checkColumnStreams(string $driver, array $params): void
+    {
+        foreach ([false, true] as $emulate) {
+            foreach ([0, 128] as $capacity) {
+                $registry = $this->readRegistry($driver, $params, $emulate, $capacity);
+                $mapper = $this->createMapper($registry);
+                self::assertSame([false, null, true], iterator_to_array($mapper->streamFlags()));
+                try {
+                    iterator_to_array($mapper->streamMissing());
+                    self::fail('Required scalar accepted a null');
+                } catch (\RuntimeException $error) {
+                    self::assertSame('Null value returned for streamMissing', $error->getMessage());
+                }
+                foreach ([true, false, true] as $repeat) {
+                    self::assertSame(['0'], iterator_to_array($mapper->streamValues('0', $repeat)));
+                    self::assertSame(['new'], iterator_to_array($mapper->streamValues('new', $repeat)));
+                }
+                $client = $registry->get('default');
+                $sql = 'SELECT :value AS value_one, 1 AS n UNION ALL SELECT NULL, 2 ORDER BY n';
+                $first = $client->selectStream($sql, ['value' => 'one'], firstColumn: true);
+                self::assertSame('one', $first->current());
+                $nested = $client->selectStream($sql, ['value' => 'two']);
+                self::assertSame('two', $nested->current()['value_one']);
+                unset($nested);
+                self::assertSame(['one', null], iterator_to_array($first));
+                self::assertSame(['three', null], iterator_to_array(
+                    $client->selectStream($sql, ['value' => 'three'], firstColumn: true)
+                ));
+                self::assertSame('four', $client->select($sql, ['value' => 'four'])[0]['value_one']);
+                $stats = $client->statementCacheStats();
+                self::assertSame($capacity === 0 ? 0 : 6, $stats['hits']);
+            }
+        }
+    }
 
     public function testCrudWithPostgres(): void
     {
@@ -34,6 +600,7 @@ final class DbE2eCrudTest extends TestCase
         $registry->registerPdoPg('default', $params);
 
         $this->runCrud($registry);
+        $this->assertStreamSurvivesNestedSelect($registry->get('default'));
     }
 
     public function testCrudWithMySql(): void
@@ -51,6 +618,341 @@ final class DbE2eCrudTest extends TestCase
         $registry->registerPdoMy('default', $params);
 
         $this->runCrud($registry);
+        $this->assertStreamSurvivesNestedSelect($registry->get('default'));
+    }
+
+    public function testPostgresRollsBackMixedUpdatesOnConstraintFailure(): void
+    {
+        $registry = new ClientRegistry();
+        $registry->registerPdoPg('default', $this->pgParams() ?? self::markTestSkipped('PostgreSQL connection required'));
+        $this->assertMixedUpdatesAreAtomic($registry);
+    }
+
+    public function testMysqlRollsBackMixedUpdatesOnConstraintFailure(): void
+    {
+        $registry = new ClientRegistry();
+        $registry->registerPdoMy('default', $this->mysqlParams() ?? self::markTestSkipped('MySQL connection required'));
+        $this->assertMixedUpdatesAreAtomic($registry);
+    }
+
+    private function assertMixedUpdatesAreAtomic(ClientRegistry $registry): void
+    {
+        $client = $registry->get('default');
+        $client->update('CREATE TEMPORARY TABLE ' . self::TABLE
+            . ' (id INTEGER PRIMARY KEY, email VARCHAR(100) UNIQUE, name VARCHAR(100))');
+        $client->insert("INSERT INTO " . self::TABLE . " VALUES (1, 'a', 'One'), (2, 'b', 'Two')");
+        $mappers = new MapperRegistry([User::class => $this->createMapper($registry)]);
+        $work = new UnitOfWork($mappers, $client->getTransactionManager());
+        $mapper = $mappers->getMapper(User::class);
+        $one = $mapper->getUser(1);
+        $two = $mapper->getUser(2);
+        $one->name = 'First';
+        $two->name = 'Second';
+        $two->email = 'a';
+        $read = 'SELECT email, name FROM ' . self::TABLE . ' ORDER BY id';
+        $before = $client->select($read);
+        try {
+            $work->flush();
+            self::fail('The second update must violate the unique email constraint');
+        } catch (\PDOException $e) {
+            self::assertContains((string)$e->getCode(), ['23000', '23505']);
+        }
+        self::assertSame($before, $client->select($read));
+
+        // Recompute from snapshots without relying on the failed queue or reloading either object.
+        $work->clear();
+        $two->email = 'c';
+        $work->flush();
+        self::assertSame([
+            ['email' => 'a', 'name' => 'First'],
+            ['email' => 'c', 'name' => 'Second'],
+        ], $client->select($read));
+    }
+
+    public static function batchDrivers(): iterable
+    {
+        yield 'PostgreSQL' => ['pgsql'];
+        yield 'MySQL or MariaDB' => ['mysql'];
+    }
+
+    /** @dataProvider batchDrivers */
+    public function testBulkConstraintFailureDoesNotLeakTheNextInsert(string $driver): void
+    {
+        $clients = new ClientRegistry();
+        if ($driver === 'pgsql') {
+            $clients->registerPdoPg('default', $this->pgParams() ?? self::markTestSkipped('PostgreSQL connection required'));
+        } else {
+            $clients->registerPdoMy('default', $this->mysqlParams() ?? self::markTestSkipped('MySQL connection required'));
+        }
+        $client = $clients->get('default');
+        $client->update('CREATE TEMPORARY TABLE ' . self::TABLE
+            . ' (id INTEGER PRIMARY KEY, email VARCHAR(100) UNIQUE, name VARCHAR(100))');
+        $client->insert("INSERT INTO " . self::TABLE . " VALUES (1, 'a', 'One'), (2, 'b', 'Two')");
+        $mapper = $this->createMapper($clients);
+        $work = new UnitOfWork(new MapperRegistry([User::class => $mapper]), $client->getTransactionManager());
+        $target = $mapper->getUser(1);
+        $queued = new User();
+        $queued->id = 3;
+        $queued->name = 'Three';
+        $queued->email = 'c';
+        try {
+            $work->persistAll([$target], static function () use ($client, $work, $queued): void {
+                $client->update("UPDATE " . self::TABLE . " SET name = 'changed' WHERE id = 1");
+                $work->add($queued);
+                $client->update("UPDATE " . self::TABLE . " SET email = 'a' WHERE id = 2");
+            }, bulkThreshold: 1);
+            self::fail('The duplicate email should have failed.');
+        } catch (\PDOException $error) {
+            self::assertContains((string)$error->getCode(), ['23505', '23000']);
+        }
+        self::assertSame(0, $client->getTransactionManager()->getLevel());
+        self::assertSame(0, $work->pendingCount());
+        $work->flush();
+        self::assertSame(['One', 'Two'], array_column($client->select('SELECT name FROM ' . self::TABLE . ' ORDER BY id'), 'name'));
+    }
+
+    public function testPostgresRestoresVersionsOnConflict(): void
+    {
+        $registry = new ClientRegistry();
+        $registry->registerPdoPg('default', $this->pgParams() ?? self::markTestSkipped('PostgreSQL connection required'));
+        $this->assertVersionRollback($registry);
+    }
+
+    public function testMysqlRestoresVersionsOnConflict(): void
+    {
+        $registry = new ClientRegistry();
+        $registry->registerPdoMy('default', $this->mysqlParams() ?? self::markTestSkipped('MySQL connection required'));
+        $this->assertVersionRollback($registry);
+    }
+
+    private function assertVersionRollback(ClientRegistry $registry): void
+    {
+        $client = $registry->get('default');
+        $client->update('CREATE TEMPORARY TABLE users (id INTEGER PRIMARY KEY, name VARCHAR(50), version INTEGER)');
+        $client->insert("INSERT INTO users VALUES (1, 'One', 2), (2, 'Changed', 3)");
+        $ir = (new MapperXmlParser())->parseFile($this->rootPath('tests/fixtures/xml/examples/optimistic-lock-fields.xml'));
+        $ir->setClassPrefix('VersionCheck');
+        foreach ((new StubGenerator())->write($ir, $this->rootPath('var/generated')) as $file) {
+            require_once $file;
+        }
+        $registryClass = $ir->getNamespace() . '\\VersionCheckRegistry';
+        $mappers = new MapperRegistry([VersionedUser::class => $registryClass::create($registry)]);
+        $work = new UnitOfWork($mappers, $client->getTransactionManager());
+        $first = new VersionedUser();
+        $second = new VersionedUser();
+        foreach ([1 => $first, 2 => $second] as $id => $entity) {
+            MapperHelper::assignKey($entity, 'id', $id);
+            MapperHelper::assignKey($entity, 'version', 2);
+            MapperHelper::assignKey($entity, 'name', $id === 1 ? 'One' : 'Two');
+            $work->snapshot($entity);
+            MapperHelper::assignKey($entity, 'name', 'New');
+            $work->markDirty($entity, ['name']);
+        }
+        $read = 'SELECT name, version FROM users ORDER BY id';
+        $before = $client->select($read);
+        try {
+            $work->flush();
+            self::fail('The second row must reject the stale version.');
+        } catch (OptimisticLockException) {
+            self::assertSame($before, $client->select($read));
+        }
+        self::assertSame(2, MapperHelper::readKey($first, 'version'));
+        self::assertSame(2, MapperHelper::readKey($second, 'version'));
+        self::assertSame(['name' => 'One', 'version' => 2], $mappers->getSnapshotMap()->get(VersionedUser::class, '1'));
+
+        $work->clear();
+        $work->markDirty($first);
+        $work->flush();
+        $rows = $client->select($read);
+        self::assertSame('New', $rows[0]['name']);
+        self::assertSame(3, (int)$rows[0]['version']);
+        self::assertSame(3, MapperHelper::readKey($first, 'version'));
+        self::assertSame($before[1], $rows[1]);
+
+        MapperHelper::assignKey($second, 'version', 3);
+        foreach ([$first, $second] as $entity) {
+            $work->attach($entity);
+            MapperHelper::assignKey($entity, 'name', 'Batched');
+        }
+        $work->markDirty($second, ['name']);
+        self::assertSame(2, $work->persistAll([$first, $second, $second], flushEvery: 1));
+        $rows = $client->select($read);
+        self::assertSame(['Batched', 'Batched'], array_column($rows, 'name'));
+        self::assertSame([4, 4], array_map('intval', array_column($rows, 'version')));
+        self::assertSame(4, MapperHelper::readKey($second, 'version'));
+    }
+
+    public function testReplacedSecondTransactionStopsCommitOnFirstConnection(): void
+    {
+        $clients = new ClientRegistry();
+        $clients->registerPdoPg('first', $this->pgParams() ?? self::markTestSkipped('PostgreSQL connection required'));
+        $clients->registerPdoMy('last', $this->mysqlParams() ?? self::markTestSkipped('MySQL connection required'));
+        foreach (['first', 'last'] as $alias) {
+            $clients->get($alias)->update('CREATE TEMPORARY TABLE scope_probe (id INTEGER PRIMARY KEY)');
+        }
+        try {
+            $clients->withTransaction(['first', 'last'], static function (array $db): void {
+                $db['first']->insert('INSERT INTO scope_probe VALUES (1)');
+                $tx = $db['last']->getTransactionManager();
+                $tx->rollBack();
+                $tx->beginTransaction();
+                $db['last']->insert('INSERT INTO scope_probe VALUES (2)');
+            });
+            self::fail('The last transaction was replaced.');
+        } catch (\RuntimeException $error) {
+            self::assertInstanceOf(\LogicException::class, $error->getPrevious());
+        }
+        $first = $clients->get('first');
+        $last = $clients->get('last');
+        self::assertSame(0, $first->getTransactionManager()->getLevel());
+        self::assertSame([], $first->select('SELECT id FROM scope_probe'));
+        self::assertSame(1, $last->getTransactionManager()->getLevel());
+        self::assertCount(1, $last->select('SELECT id FROM scope_probe WHERE id = 2'));
+        self::assertTrue($last->getTransactionManager()->rollBack());
+        self::assertSame([], $last->select('SELECT id FROM scope_probe'));
+    }
+
+    public function testAbortedSecondConnectionStopsCommitOnFirstConnection(): void
+    {
+        $clients = new ClientRegistry();
+        $clients->registerPdoMy('first', $this->mysqlParams() ?? self::markTestSkipped('MySQL connection required'));
+        $clients->registerPdoPg('last', $this->pgParams() ?? self::markTestSkipped('PostgreSQL connection required'));
+        foreach (['first', 'last'] as $alias) {
+            $clients->get($alias)->update('CREATE TEMPORARY TABLE commit_probe (id INTEGER PRIMARY KEY)');
+        }
+        $hooks = [];
+        try {
+            $clients->withTransaction(['first', 'last'], static function (array $db) use (&$hooks): void {
+                foreach ($db as $name => $client) {
+                    $client->getTransactionManager()->addAfterRollbackCallback(static function () use (&$hooks, $name): void {
+                        $hooks[] = $name;
+                    });
+                    $client->insert('INSERT INTO commit_probe VALUES (1)');
+                }
+                try {
+                    $db['last']->insert('INSERT INTO commit_probe VALUES (1)');
+                } catch (\PDOException $error) {
+                    self::assertSame('23505', $error->getCode());
+                }
+            });
+            self::fail('The last transaction is already aborted.');
+        } catch (\RuntimeException $error) {
+            self::assertSame('23505', $error->getPrevious()?->getCode());
+        }
+        foreach (['first', 'last'] as $alias) {
+            $client = $clients->get($alias);
+            self::assertSame([], $client->select('SELECT * FROM commit_probe'), $alias);
+            self::assertSame(0, $client->getTransactionManager()->getLevel());
+        }
+        self::assertSame(['last', 'first'], $hooks);
+    }
+
+    public function testResultCacheFollowsEachConnectionAndSavepoint(): void
+    {
+        $clients = new ClientRegistry();
+        $clients->registerPdoPg('pg', $this->pgParams() ?? self::markTestSkipped('PostgreSQL connection required'));
+        $clients->registerPdoMy('my', $this->mysqlParams() ?? self::markTestSkipped('MySQL connection required'));
+        foreach (['pg', 'my'] as $alias) {
+            $client = $clients->get($alias);
+            $client->update('CREATE TEMPORARY TABLE cache_probe (id INTEGER PRIMARY KEY, label VARCHAR(32))');
+            $client->insert('INSERT INTO cache_probe VALUES (1, :alias)', ['alias' => $alias]);
+        }
+
+        $xml = <<<'XML'
+<mapper namespace="Test\E2E\CacheProbe" interface="Test\E2E\CacheProbeRepository">
+  <select id="pgLabel" client="pg" cacheTtl="60" resultType="string">SELECT label FROM cache_probe WHERE id = #{id}</select>
+  <select id="myLabel" client="my" cacheTtl="60" resultType="string">SELECT label FROM cache_probe WHERE id = #{id}</select>
+  <update id="renamePg" client="pg">UPDATE cache_probe SET label = #{label} WHERE id = 1</update>
+  <update id="renameMy" client="my">UPDATE cache_probe SET label = #{label} WHERE id = 1</update>
+</mapper>
+XML;
+        $ir = (new MapperXmlParser())->parseString($xml);
+        foreach ((new StubGenerator())->write($ir, dirname(__DIR__, 2) . '/var/generated') as $file) {
+            require_once $file;
+        }
+        $cache = new ArrayL2CacheFactory(new RegionsConfiguration());
+        $log = new StatisticsCacheLogger();
+        $reader = CacheProbe\CacheProbeRegistry::create($clients, $cache, $log);
+        $writer = CacheProbe\CacheProbeRegistry::create($clients, $cache);
+        self::assertSame('pg', $reader->pgLabel(1));
+        self::assertSame('my', $reader->myLabel(1));
+
+        $pg = $clients->get('pg')->getTransactionManager();
+        $my = $clients->get('my')->getTransactionManager();
+        $pg->beginTransaction();
+        $my->beginTransaction();
+        try {
+            $writer->renamePg('pg-pending');
+            $my->beginTransaction();
+            $writer->renameMy('discarded');
+            self::assertSame('pg-pending', $reader->pgLabel(1));
+            self::assertSame('discarded', $reader->myLabel(1));
+            $my->rollBack();
+            self::assertSame('my', $reader->myLabel(1));
+            $my->beginTransaction();
+            $writer->renameMy('my-committed');
+            $my->commit();
+            self::assertSame(2, $log->summary()['puts']);
+            $my->commit();
+            self::assertSame('my-committed', $reader->myLabel(1));
+            self::assertSame('pg-pending', $reader->pgLabel(1));
+        } finally {
+            foreach ([$my, $pg] as $tx) {
+                while ($tx->getLevel() > 0) {
+                    $tx->rollBack();
+                }
+            }
+        }
+        self::assertSame('pg', $reader->pgLabel(1));
+        self::assertSame('my-committed', $reader->myLabel(1));
+        self::assertSame(1, $log->summary()['hits']);
+        $writer->renamePg('pg-committed');
+        self::assertSame('pg-committed', $reader->pgLabel(1));
+    }
+
+    public function testBothDatabasesRollBackWhenClientConnectionNamesMatch(): void
+    {
+        $pg = $this->pgParams();
+        $my = $this->mysqlParams();
+        if ($pg === null || $my === null) {
+            self::markTestSkipped('Both database connections are required.');
+        }
+        $registry = new ClientRegistry();
+        $registry->registerPdoPg('pg', $pg);
+        $registry->registerPdoMy('my', $my);
+        foreach (['pg', 'my'] as $alias) {
+            $registry->get($alias)->update('CREATE TEMPORARY TABLE tx_probe (id INTEGER PRIMARY KEY)');
+        }
+
+        try {
+            $registry->withTransaction(['pg', 'my'], static function (array $clients): void {
+                foreach ($clients as $client) {
+                    $client->insert('INSERT INTO tx_probe VALUES (1)');
+                }
+                throw new \LogicException('cancel');
+            });
+            self::fail('Expected cancellation.');
+        } catch (\LogicException $e) {
+            self::assertSame('cancel', $e->getMessage());
+        }
+        foreach (['pg', 'my'] as $alias) {
+            self::assertSame([], $registry->get($alias)->select('SELECT id FROM tx_probe'), $alias);
+        }
+    }
+
+    private function assertStreamSurvivesNestedSelect(Client $client): void
+    {
+        $client->update('CREATE TEMPORARY TABLE stream_probe (id INTEGER PRIMARY KEY)');
+        $client->insert('INSERT INTO stream_probe VALUES (1), (2), (3)');
+        $sql = 'SELECT id FROM stream_probe WHERE id >= :id ORDER BY id';
+        $ids = [];
+        foreach ($client->selectStream($sql, ['id' => 1]) as $row) {
+            $ids[] = (int)$row['id'];
+            if (count($ids) === 1) {
+                self::assertSame(3, (int)$client->select($sql, ['id' => 3])[0]['id']);
+            }
+        }
+        self::assertSame([1, 2, 3], $ids);
     }
 
     private function runCrud(ClientRegistry $registry): void
@@ -103,7 +1005,7 @@ final class DbE2eCrudTest extends TestCase
         $this->assertSame('uow-updated@example.com', $found->email);
         $this->assertSame('uow', $found->name);
 
-        $uowUser->email = 'uow-should-stay@example.com';
+        $uowUser->email = 'uow-deferred@example.com';
         $uowUser->name = 'uow-updated';
         $uow->markDirty($uowUser, ['name']);
         $uow->flush();
@@ -111,6 +1013,12 @@ final class DbE2eCrudTest extends TestCase
         $mapper = $this->createMapper($registry);
         $found = $mapper->getUser(2);
         $this->assertSame('uow-updated@example.com', $found->email);
+        $this->assertSame('uow-updated', $found->name);
+
+        $uow->markDirty($uowUser);
+        $uow->flush();
+        $found = $this->createMapper($registry)->getUser(2);
+        $this->assertSame('uow-deferred@example.com', $found->email);
         $this->assertSame('uow-updated', $found->name);
 
         $uow->remove($uowUser);
@@ -285,4 +1193,31 @@ final class DbE2eCrudTest extends TestCase
             fwrite(STDERR, "[{$conn}] {$kind} {$time} {$sql} " . json_encode($bind) . PHP_EOL);
         };
     }
+}
+
+interface PgKeyWriter
+{
+    public function implicit(string $label): int;
+    public function explicit(string $label): int;
+}
+
+final class BinaryAsset
+{
+    public int $id;
+    public string $name;
+    public mixed $content;
+}
+
+interface BinaryProbeRepository
+{
+    public function bytes(): array;
+    public function asset(int $id): ?BinaryAsset;
+}
+
+interface CacheProbeRepository
+{
+    public function pgLabel(int $id): string;
+    public function myLabel(int $id): string;
+    public function renamePg(string $label): int;
+    public function renameMy(string $label): int;
 }

@@ -8,6 +8,35 @@ use PHPUnit\Framework\TestCase;
 
 final class SavepointTransactionExecutorTest extends TestCase
 {
+    public function testNewScopesCannotReuseAnEarlierIdentityAtTheSameLevel(): void
+    {
+        $tx = new FakeSavepointTx('main');
+        self::assertNull($tx->getScopeId());
+        $tx->beginTransaction();
+        $outer = $tx->getScopeId();
+        self::assertIsInt($outer);
+        self::assertNull($tx->getScopeId(0));
+        self::assertNull($tx->getScopeId(2));
+        $tx->beginTransaction();
+        $inner = $tx->getScopeId();
+        self::assertIsInt($inner);
+        self::assertNotSame($outer, $inner);
+        self::assertSame($outer, $tx->getScopeId(1));
+        self::assertSame($inner, $tx->getScopeId(2));
+        $tx->commit();
+        self::assertNull($tx->getScopeId(2));
+        self::assertSame($outer, $tx->getScopeId());
+        $tx->beginTransaction();
+        self::assertNotSame($inner, $tx->getScopeId());
+        $tx->rollBack();
+        self::assertSame($outer, $tx->getScopeId());
+        $tx->rollBack();
+        self::assertNull($tx->getScopeId());
+        $tx->beginTransaction();
+        self::assertNotSame($outer, $tx->getScopeId());
+        $tx->commit();
+    }
+
     public function testNestedCommitUsesSavepoints(): void
     {
         $tx = new FakeSavepointTx('main');
@@ -32,7 +61,7 @@ final class SavepointTransactionExecutorTest extends TestCase
         $this->assertTrue($tx->beginTransaction());
         $this->assertTrue($tx->rollBack());
 
-        $this->assertSame(['begin', 'savepoint:sp_main_2', 'rollback:sp_main_2'], $tx->events);
+        $this->assertSame(['begin', 'savepoint:sp_main_2', 'rollback:sp_main_2', 'release:sp_main_2'], $tx->events);
         $this->assertSame(1, $tx->getLevel());
     }
 
@@ -46,6 +75,16 @@ final class SavepointTransactionExecutorTest extends TestCase
 
         $this->assertSame(['begin', 'savepoint:sp_main_2', 'rollback:sp_main_2', 'rollback'], $tx->events);
         $this->assertSame(0, $tx->getLevel());
+    }
+
+    public function testFailedReleaseAfterRollbackCannotLeaveAnUnknownParentScope(): void
+    {
+        $tx = new FakeSavepointTx('main', releaseOk: false);
+        $tx->beginTransaction();
+        $tx->beginTransaction();
+        self::assertTrue($tx->rollBack());
+        self::assertSame(['begin', 'savepoint:sp_main_2', 'rollback:sp_main_2', 'release:sp_main_2', 'rollback'], $tx->events);
+        self::assertSame(0, $tx->getLevel());
     }
 }
 

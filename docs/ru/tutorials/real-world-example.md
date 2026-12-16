@@ -1,28 +1,11 @@
-# 🏪 Сквозной пример: интернет-магазин
+# Сквозной пример: интернет-магазин
 
 Полный рабочий пример от пустого каталога до работающего кода.
 Три сущности, отношения, UnitOfWork, динамический SQL — всё в одном месте.
 
-**Задача:** построить минимальный backend каталога товаров с заказами.
+**Задача.** построить минимальный backend каталога товаров с заказами.
 
----
-
-## 📋 Содержание
-
-1. [Что строим](#-что-строим)
-2. [Структура проекта](#-структура-проекта)
-3. [Сущности](#-сущности)
-4. [Интерфейс репозитория](#-интерфейс-репозитория)
-5. [XML-маппер](#-xml-маппер)
-6. [Генерация кода](#-генерация-кода)
-7. [Bootstrap](#-bootstrap)
-8. [Сервис: создание заказа](#-сервис-создание-заказа)
-9. [Сервис: список заказов с фильтром](#-сервис-список-заказов-с-фильтром)
-10. [Запуск](#-запуск)
-
----
-
-## 🎯 Что строим
+## Что строим
 
 ```text
 Product (id, name, price)
@@ -37,9 +20,7 @@ Order (id, customer_name, status, created_at)
 - Создать заказ с позициями через UnitOfWork.
 - Получить список заказов с фильтром по статусу (dynamic SQL).
 
----
-
-## 📁 Структура проекта
+## Структура проекта
 
 ```text
 shop/
@@ -59,9 +40,7 @@ shop/
 └── run.php                 ← точка входа
 ```
 
----
-
-## 🏗️ Сущности
+## Сущности
 
 ```php
 // src/Product/Product.php
@@ -105,9 +84,7 @@ final class OrderItem
 }
 ```
 
----
-
-## 📝 Интерфейс репозитория
+## Интерфейс репозитория
 
 ```php
 // src/Product/ProductRepository.php
@@ -139,9 +116,7 @@ interface OrderRepository
 }
 ```
 
----
-
-## 📄 XML-маппер
+## XML-маппер
 
 ### product.xml
 
@@ -254,9 +229,7 @@ interface OrderRepository
 | `<where>` + `<if>` | findOrders | Dynamic SQL: фильтр по статусу, если передан |
 | `returning="id"` | insert | Получение ID после INSERT (PostgreSQL) |
 
----
-
-## ⚙️ Генерация кода
+## Генерация кода
 
 ```bash
 php vendor/bin/archetype codegen --in mappers --out var/generated
@@ -274,9 +247,7 @@ php vendor/bin/archetype diagnostics --in mappers --strict
 composer dump-autoload
 ```
 
----
-
-## 🧩 Bootstrap
+## Bootstrap
 
 ```php
 // bootstrap.php
@@ -311,9 +282,7 @@ $tx = $clients->get('default')->getTransactionManager();
 $uow = new UnitOfWork($mapperRegistry, $tx);
 ```
 
----
-
-## 🛒 Сервис: создание заказа
+## Сервис: создание заказа
 
 ```php
 // Создаём заказ с двумя позициями
@@ -348,9 +317,7 @@ echo "Заказ #{$order->id} создан\n";
 > и прямой вызов mapper для дочерних (OrderItem). В реальном проекте
 > с `ownership="owned"` можно вставлять граф целиком через UoW.
 
----
-
-## 🔍 Сервис: список заказов с фильтром
+## Сервис: список заказов с фильтром
 
 ```php
 // Все заказы
@@ -367,9 +334,7 @@ foreach ($newOrders as $o) {
 }
 ```
 
----
-
-## ▶️ Запуск
+## Запуск
 
 Создайте таблицы:
 
@@ -407,9 +372,7 @@ INSERT INTO products (name, price) VALUES
 php run.php
 ```
 
----
-
-## 🧭 Что использовано в этом примере
+## Что использовано в этом примере
 
 | Концепция | Где изучить подробнее |
 |-----------|----------------------|
@@ -418,11 +381,9 @@ php run.php
 | Dynamic SQL (`<if>`, `<where>`) | [Динамический SQL](../reference/dynamic-sql-reference.md) |
 | UnitOfWork | [Unit of Work](../reference/unit-of-work.md) |
 | ClientRegistry | [Конфигурация](../reference/configuration.md) |
-| RETURNING id | [Insert + returning](../reference/xml-mapping.md#-insert--создание-записей) |
+| RETURNING id | [Insert + returning](../reference/xml-mapping.md#insert--создание-записей) |
 
----
-
-## 🔗 См. также
+## См. также
 
 - [Быстрый старт](getting-started.md) — минимальный рабочий путь
 - [Первое CRUD-приложение](first-crud.md) — детальный CRUD

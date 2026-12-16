@@ -1,14 +1,12 @@
-# 📚 Кастомные коллекции
+# Кастомные коллекции
 
 `collectionClass` позволяет вернуть для `<collection>` объект-коллекцию вместо сырого `array`.
 
 Рецепт синхронизирован с текущими parser/runtime (`MapperXmlParser`, `CollectionHelper`, `LazyClassGenerator`, `RelationCodeRenderer`).
 
-**Задача:** иметь типизированное свойство-коллекцию (и/или доменные методы) вместо `array`.
+**Задача.** иметь типизированное свойство-коллекцию (и/или доменные методы) вместо `array`.
 
-**Минимальный рецепт:** задать `collectionClass="..."` для `<collection>` и реализовать минимальный контракт коллекции.
-
-**Границы:** для `lazy="true"` `collectionClass` обязателен; класс должен создаваться без аргументов и поддерживать заполнение через `merge(...)` или `add(...)`.
+**Ограничения.** для `lazy="true"` `collectionClass` обязателен; класс должен создаваться без аргументов и поддерживать заполнение через `merge(...)` или `add(...)`.
 
 ### Пример из жизни
 
@@ -24,20 +22,7 @@ $available = $category->products->available(); // ProductList с товарам�
 
 Итого: доменная логика фильтрации живёт в одном месте, а не размазана по контроллерам и сервисам. Бонус: IDE подсказывает методы, а `lazy="true"` загружает данные только при обращении.
 
----
-
-## 📋 Содержание
-
-1. [Когда нужен `collectionClass`](#-когда-нужен-collectionclass)
-2. [Реальный контракт runtime](#-реальный-контракт-runtime)
-3. [Рекомендуемый шаблон коллекции](#-рекомендуемый-шаблон-коллекции)
-4. [XML-настройка](#-xml-настройка)
-5. [Ограничения lazy-режима](#-ограничения-lazy-режима)
-6. [Типовые ошибки](#-типовые-ошибки)
-
----
-
-## 🎯 Когда нужен `collectionClass`
+## Когда нужен `collectionClass`
 
 Используйте `collectionClass`, когда нужно:
 
@@ -47,9 +32,7 @@ $available = $category->products->available(); // ProductList с товарам�
 
 Если `collectionClass` не задан, relation-коллекции остаются обычными массивами.
 
----
-
-## ⚙️ Реальный контракт runtime
+## Реальный контракт runtime
 
 `CollectionHelper::build()` работает так:
 
@@ -60,9 +43,7 @@ $available = $category->products->available(); // ProductList с товарам�
 
 Практический вывод: для стабильной работы коллекция должна иметь пустой конструктор и минимум один write-path из списка выше.
 
----
-
-## 🧱 Рекомендуемый шаблон коллекции
+## Рекомендуемый шаблон коллекции
 
 Самый безопасный путь: наследоваться от `Archetype\Util\ArrayList` и добавлять доменные методы.
 
@@ -95,9 +76,7 @@ final class PostList extends ArrayList
 }
 ```
 
----
-
-## 📝 XML-настройка
+## XML-настройка
 
 ### JOIN-связь (`resultMap`)
 
@@ -127,9 +106,7 @@ final class PostList extends ArrayList
             lazy="true"/>
 ```
 
----
-
-## 💤 Ограничения lazy-режима
+## Ограничения lazy-режима
 
 Для `<collection lazy="true">` parser/runtime требуют:
 
@@ -143,9 +120,7 @@ final class PostList extends ArrayList
 
 Поэтому `collectionClass` должен быть совместим с этим surface API. На практике это означает: используйте `ArrayList` как базу или полностью повторите его контракт.
 
----
-
-## ⚠️ Типовые ошибки
+## Типовые ошибки
 
 1. Класс в `collectionClass` не существует -> runtime error `Collection class not found`.
 2. У класса нет конструктора без аргументов -> ошибка при `new $class()`.
@@ -153,9 +128,7 @@ final class PostList extends ArrayList
 4. `lazy="true"` без `select` или без `collectionClass` -> parse error.
 5. `lazy="true"` вместе с `batch="true"` -> parse error.
 
----
-
-## 🔗 См. также
+## См. также
 
 - [Маппинг отношений](../reference/association-mapping.md)
 - [Ленивая загрузка](../reference/lazy-loading.md)

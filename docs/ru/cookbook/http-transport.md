@@ -1,12 +1,10 @@
-# 🌐 HTTP-транспорт для микросервисов
+# HTTP-транспорт для микросервисов
 
 Практический рецепт для `registerHttp`: выполнение mapper-statement через HTTP-клиент (`HttpClient`) с OAuth2 Client Credentials.
 
-**Задача:** выполнять statement не локально, а через удалённый SQL-gateway, сохранив единый mapper-интерфейс.
+**Задача.** выполнять statement не локально, а через удалённый SQL-gateway, сохранив единый mapper-интерфейс.
 
-**Минимальный рецепт:** `ClientRegistry::registerHttp(...)` + `client="users-api"` на нужных statement.
-
-**Границы:** нет транзакций/locks/upsert/returning; endpoint-ы фиксированы (`/select|/insert|/update|/delete`); для prod обязателен safety-профиль и policy-check.
+**Ограничения.** нет транзакций/locks/upsert/returning; endpoint-ы фиксированы (`/select|/insert|/update|/delete`); для prod обязателен safety-профиль и policy-check.
 
 ### Пример из жизни
 
@@ -24,28 +22,13 @@ $user = $userRepo->getUser(42); // HTTP POST -> users-api/select
 
 Итого: при переходе модуля в отдельный микросервис вам не нужно переписывать бизнес-логику. Меняется только конфигурация клиента: `registerPdoPg` → `registerHttp`.
 
----
-
-## 📋 Содержание
-
-1. [Когда использовать](#-когда-использовать)
-2. [Как это работает в рантайме](#-как-это-работает-в-рантайме)
-3. [Базовая настройка `registerHttp`](#-базовая-настройка-registerhttp)
-4. [OAuth2 Client Credentials](#-oauth2-client-credentials)
-5. [Mapper с HTTP-клиентом](#-mapper-с-http-клиентом)
-6. [Ограничения и безопасность](#-ограничения-и-безопасность)
-
----
-
-## 🎯 Когда использовать
+## Когда использовать
 
 HTTP-клиент полезен, когда SQL выполняется не локально, а в удалённом data-сервисе (SQL-gateway), и вы хотите оставить единый mapper-интерфейс.
 
 Важно: это не «прямой REST-mapper». Встроенный `HttpClient` отправляет statement в фиксированные endpoint-ы `/select`, `/insert`, `/update`, `/delete`.
 
----
-
-## ⚙️ Как это работает в рантайме
+## Как это работает в рантайме
 
 Для любого statement с `client="..."` на HTTP-клиенте отправляется POST JSON:
 
@@ -60,9 +43,7 @@ HTTP-клиент полезен, когда SQL выполняется не л�
 - `insert`: `{"rowCount": n, "lastInsertId": "...", "rows": [...]}`
 - `update/delete`: `{"rowCount": n}`
 
----
-
-## 🔧 Базовая настройка `registerHttp`
+## Базовая настройка `registerHttp`
 
 ```php
 use Archetype\Database\ClientRegistry;
@@ -89,9 +70,7 @@ $clients->registerHttp('users-api', [
 - `strict_dns_resolution`
 - `host_allowlist`
 
----
-
-## 🔐 OAuth2 Client Credentials
+## OAuth2 Client Credentials
 
 ```php
 $clients->registerHttp('users-api', [
@@ -113,9 +92,7 @@ $clients->registerHttp('users-api', [
 - при `401` делается refresh и повтор запроса;
 - токен ставится в `Authorization: Bearer ...`.
 
----
-
-## 📝 Mapper с HTTP-клиентом
+## Mapper с HTTP-клиентом
 
 `client` задаётся на уровне statement (не на уровне `<mapper>`).
 
@@ -146,17 +123,13 @@ interface Repository
 }
 ```
 
----
-
-## ⚠️ Ограничения
+## Ограничения
 
 1. У HTTP-клиента нет транзакций (`NoopTransactionExecutor`).
 2. Capability-ограничения: нет `locks`, `upsert`, `returning`; есть `stream` и `bulk`.
 3. Endpoint-ы фиксированы (`/select`, `/insert`, `/update`, `/delete`) и не настраиваются.
 
----
-
-## 🛡️ Заметки по безопасности
+## Заметки по безопасности
 
 HTTP-транспорт отправляет SQL и bind-параметры по сети. Это принципиально другая модель угроз по сравнению с локальным PDO.
 
@@ -192,9 +165,7 @@ HttpClientPolicy::assertProductionSafe([
 - `http://` вместо `https://` — SQL и bind-значения передаются открытым текстом.
 - Пустой `host_allowlist` — redirect от скомпрометированного gateway уведёт запрос куда угодно.
 
----
-
-## 🔗 См. также
+## См. также
 
 - [Расширенная конфигурация](../reference/configuration.md)
 - [Ограничения](../reference/limitations.md)

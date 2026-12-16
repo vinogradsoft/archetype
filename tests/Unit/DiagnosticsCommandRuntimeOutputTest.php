@@ -15,7 +15,6 @@ final class DiagnosticsCommandRuntimeOutputTest extends TestCase
         $output = new BufferedOutput();
 
         $method = new \ReflectionMethod(DiagnosticsCommand::class, 'writeRuntimeSummary');
-        $method->setAccessible(true);
         $method->invoke($command, $output, [
             'statementCache' => [
                 'default' => [

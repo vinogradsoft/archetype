@@ -9,25 +9,28 @@ use Archetype\Codegen\Generator\L2CollectionCachePlanner;
 use Archetype\Codegen\Generator\Planner\CollectionCacheMutationPlanner;
 use Archetype\Codegen\Generator\Planner\CrudSide;
 use Archetype\Codegen\Generator\Planner\CurrentKeyMode;
+use Archetype\Codegen\Generator\Planner\OwnedBatchPlanner;
+use Archetype\Codegen\Generator\Planner\WriteGraphPlan;
 use Archetype\Codegen\Generator\Planner\WriteGraphEmissionPath;
 use Archetype\Codegen\Generator\Planner\WriteGraphEvictionPlan;
 use Archetype\Codegen\Generator\Planner\LookupOldKeyPlan;
 use Archetype\Codegen\Generator\Planner\WhereOldKeyPlan;
+use Archetype\Codegen\Generator\Planner\UpdateFieldPlan;
+use Archetype\Codegen\Generator\Planner\UpdateFieldPlanner;
+use Archetype\Codegen\Generator\Planner\WriteMapColumnPlanner;
 use Archetype\Codegen\Generator\ResultMapTokenPropertyResolver;
 use Archetype\Codegen\Generator\WriteMapPropertyMatcher;
-use Archetype\Codegen\Ir\EmbeddableMapIr;
-use Archetype\Codegen\Ir\FieldMapIr;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\RelationMapIr;
 use Archetype\Codegen\Ir\ResultMapIr;
 use Archetype\Codegen\Ir\StatementIr;
-use Archetype\Codegen\Ir\WriteFieldIr;
 use Archetype\Codegen\Ir\WriteMapIr;
 
 final class WriteGraphRenderer
 {
     private const int DEFAULT_BATCH_CHUNK = 1000;
     private int $embeddableCounter = 0;
+    private WriteGraphPlan $graph;
 
     public function __construct(
         private readonly GeneratorContext $context,
@@ -40,95 +43,68 @@ final class WriteGraphRenderer
     /**
      * @return string[]
      */
-    public function render(MapperIr $mapper): array
+    public function render(MapperIr $mapper, WriteGraphPlan $graph): array
     {
         $this->embeddableCounter = 0;
+        $this->graph = $graph;
         $methods = [];
+        $plans = [];
         foreach ($mapper->getResultMaps() as $resultMap) {
+            $updates = [];
+            foreach ($resultMap->getUpdateIds() as $id) {
+                $updates[] = $this->requireStatement($mapper, $id, StatementIr::KIND_UPDATE);
+            }
+            $plans[$resultMap->getId()] = UpdateFieldPlanner::plan($mapper, $resultMap, $updates);
+        }
+        foreach ($mapper->getResultMaps() as $resultMap) {
+            $mapId = $resultMap->getId();
+            $plan = $plans[$mapId];
+            $owned = $graph->owned[$mapId];
             $insertIds = $resultMap->getInsertIds();
             if ($insertIds !== []) {
-                $methods[] = $this->renderInsertGraph($mapper, $resultMap, $insertIds);
+                $methods[] = $this->renderInsertGraph($mapper, $resultMap, $insertIds, $plan, $owned);
             }
-            $updateIds = $resultMap->getUpdateIds();
-            $hasOwnedUpdates = $this->hasOwnedUpdates($mapper, $resultMap);
-            if ($this->shouldRenderUpdateGraph($updateIds, $hasOwnedUpdates)) {
-                $methods[] = $this->renderUpdateGraph($mapper, $resultMap, $updateIds);
+            if ($plan->statements !== [] || isset($graph->relationUpdates[$mapId])) {
+                $methods[] = $this->renderUpdateGraph($mapper, $resultMap, $plans, $owned);
             }
-            if ($updateIds !== [] && $hasOwnedUpdates) {
-                $methods[] = $this->renderUpdateGraphFields($mapper, $resultMap, $updateIds);
+            if (isset($graph->partialRelationUpdates[$mapId])) {
+                $methods[] = $this->renderUpdateGraph($mapper, $resultMap, $plans, $owned, partial: true);
             }
-            if ($updateIds !== []) {
-                $methods[] = $this->renderUpdateSelf($mapper, $resultMap, $updateIds);
-                $methods[] = $this->renderUpdateFields($mapper, $resultMap, $updateIds);
-                $methods[] = $this->renderSupportsUpdateFields($mapper, $resultMap, $updateIds);
-                $methods[] = $this->renderUpdateFieldsAllowlist($mapper, $resultMap, $updateIds);
+            if ($plan->statements !== []) {
+                $methods[] = $this->renderUpdateSelf($mapper, $resultMap, $plan);
+                $methods[] = $this->renderUpdateFields($mapper, $resultMap, $plan);
+                $methods[] = $this->renderSupportsUpdateFields($resultMap, $plan);
+                $methods[] = $this->renderUpdateFieldsAllowlist($resultMap, $plan);
             }
             $methods[] = $this->renderPersistMissingId($resultMap);
-            $methods[] = $this->renderSnapshot($mapper, $resultMap, $updateIds);
+            $methods[] = $this->renderSnapshot($mapper, $resultMap, $plan);
             $deleteIds = $resultMap->getDeleteIds();
             if ($deleteIds !== []) {
-                $methods[] = $this->renderDeleteGraph($mapper, $resultMap, $deleteIds);
+                $methods[] = $this->renderDeleteGraph($mapper, $resultMap, $deleteIds, $owned);
             }
-            foreach ($resultMap->getCollections() as $relation) {
-                if (!$relation->isOrphanRemoval()) {
-                    continue;
-                }
-                if ($relation->getOwnership() !== RelationMapIr::OWNERSHIP_OWNED) {
-                    continue;
-                }
-                $orphanByOwnerId = $relation->getOrphanRemovalByOwnerId();
-                if ($orphanByOwnerId !== null) {
-                    $statement = $this->requireStatement($mapper, $orphanByOwnerId, StatementIr::KIND_DELETE);
-                    $methods[] = $this->renderOrphanRemovalByOwnerMethod($mapper, $resultMap, $relation, $statement);
-                }
-                $target = $this->resolveRelationTargetMap($mapper, $relation);
-                $deleteBatchId = $relation->getDeleteBatchId();
-                if ($deleteBatchId === null && ($target === null || $target->getDeleteIds() === [])) {
-                    continue;
-                }
-                $methods[] = $this->renderOrphanRemovalMethod($mapper, $resultMap, $relation, $target);
+            foreach ($graph->orphanOwners[$mapId] ?? [] as $relation) {
+                $statement = $this->requireStatement($mapper, (string)$relation->getOrphanRemovalByOwnerId(), StatementIr::KIND_DELETE);
+                $methods[] = $this->renderOrphanRemovalByOwnerMethod($mapper, $resultMap, $relation, $statement);
+            }
+            foreach ($graph->orphanItems[$mapId] ?? [] as $relation) {
+                $methods[] = $this->renderOrphanRemovalMethod($mapper, $resultMap, $relation, $mapper->relationTarget($relation));
             }
         }
-        return $methods;
-    }
-
-    /**
-     * @return string[]
-     */
-    public function renderInterfaceMethods(MapperIr $mapper): array
-    {
-        if (!$this->shouldImplementInterface($mapper)) {
-            return [];
+        if (!$graph->enabled) {
+            return $methods;
         }
-        $methods = [];
         $methods[] = $this->renderInterfaceInsertGraph($mapper);
-        $methods[] = $this->renderInterfaceUpdateGraph($mapper);
+        $methods[] = $this->renderInterfaceUpdateGraph($mapper, $graph);
         $methods[] = $this->renderInterfaceDeleteGraph($mapper);
-        $methods[] = $this->renderInterfaceRemoveOrphans($mapper);
-        $methods[] = $this->renderInterfaceRemoveOrphansByOwner($mapper);
+        $methods[] = $this->renderOrphanDispatch($mapper, $graph->orphanItems, byOwner: false);
+        $methods[] = $this->renderOrphanDispatch($mapper, $graph->orphanOwners, byOwner: true);
         $methods[] = $this->renderInterfaceExtractId($mapper);
         $methods[] = $this->renderInterfaceIdentityType($mapper);
         $methods[] = $this->renderInterfacePersistMissingIdPolicy($mapper);
         $methods[] = $this->renderInterfaceSnapshotEntity($mapper);
-        $methods[] = $this->renderInterfaceSupportsFieldUpdate($mapper);
-        $methods[] = $this->renderInterfaceUpdateFieldsAllowlistUnified($mapper);
+        $methods[] = $this->renderInterfaceSupportsFieldUpdate($mapper, $plans);
+        $methods[] = $this->renderInterfaceUpdateFieldsAllowlistUnified($mapper, $plans);
         return $methods;
-    }
-
-    public function shouldImplementInterface(MapperIr $mapper): bool
-    {
-        foreach ($mapper->getResultMaps() as $resultMap) {
-            if ($resultMap->getInsertIds() !== []) {
-                return true;
-            }
-            if ($resultMap->getUpdateIds() !== []) {
-                return true;
-            }
-            if ($resultMap->getDeleteIds() !== []) {
-                return true;
-            }
-        }
-        return false;
     }
 
     private function batchChunkSize(RelationMapIr $relation): int
@@ -141,7 +117,7 @@ final class WriteGraphRenderer
      */
     private function renderBatchChunkCall(
         string $itemsVar,
-        string $method,
+        string $callable,
         int $chunkSize,
         int $counter,
         int $indent = 0
@@ -158,23 +134,197 @@ final class WriteGraphRenderer
         $lines[] = "{$pad}        {$chunkVar}[] = {$itemVar};";
         $lines[] = "{$pad}        {$countVar}++;";
         $lines[] = "{$pad}        if ({$countVar} === {$chunkSize}) {";
-        $lines[] = "{$pad}            \$this->{$method}({$chunkVar});";
+        $lines[] = "{$pad}            {$callable}({$chunkVar});";
         $lines[] = "{$pad}            {$chunkVar} = [];";
         $lines[] = "{$pad}            {$countVar} = 0;";
         $lines[] = "{$pad}        }";
         $lines[] = "{$pad}    }";
         $lines[] = "{$pad}    if ({$chunkVar} !== []) {";
-        $lines[] = "{$pad}        \$this->{$method}({$chunkVar});";
+        $lines[] = "{$pad}        {$callable}({$chunkVar});";
         $lines[] = "{$pad}    }";
         $lines[] = "{$pad}}";
         return $lines;
     }
 
     /**
-     * @param string[] $insertIds
+     * @param array<string, true>|null $mask Known assignments for an updateBatch.
+     * @return string[]
      */
-    private function renderInsertGraph(MapperIr $mapper, ResultMapIr $resultMap, array $insertIds): string
+    private function renderOwnedBatch(
+        MapperIr $mapper,
+        ResultMapIr $owner,
+        RelationMapIr $relation,
+        string $items,
+        string $id,
+        int $counter,
+        ?array $mask = null
+    ): array {
+        $target = $mapper->relationTarget($relation);
+        $size = $this->batchChunkSize($relation);
+        $method = $this->graph->dmlMethod($id);
+        if ($target === null || $target->getIdProperties() === []) {
+            return $this->renderBatchChunkCall($items, '$this->' . $method, $size, $counter);
+        }
+        $statement = $mapper->getStatement($id) ?? throw new \LogicException("Unknown batch statement '{$id}'");
+        $client = $statement->getClient();
+        $insert = $statement->getKind() === StatementIr::KIND_INSERT;
+        $save = $insert || $mask !== null;
+        $lines = [
+            '$__writeChunk = function (array $__items): void {',
+            '    $__prepared = [];',
+            '    foreach ($__items as $entity) {',
+            ...$this->renderChildGuard($mapper, $owner, $relation, '$entity', '        '),
+        ];
+        $prepare = $this->renderWriteIdentity($mapper, $target, '$entity', forUpdate: $mask !== null);
+        $tuple = '$__key';
+        if ($save) {
+            if ($insert) {
+                $snapshot = $this->context->snapshotMethodName($target);
+                $prepare[] = "\$__writeSnapshot = \$this->{$snapshot}(\$entity);";
+            }
+            $tuple .= ', $entity, $__writeSnapshot';
+            if (!$insert) {
+                $tuple .= ', $__managed';
+            }
+            if (count($target->getIdProperties()) === 1) {
+                $tuple .= ', $__keyPart0';
+            }
+        }
+        foreach ($prepare as $line) {
+            $lines[] = '        ' . $line;
+        }
+        $lines[] = '        if ($__key === null) {';
+        $lines[] = "            throw new \\RuntimeException('Missing child identifier for {$id}');";
+        $lines[] = '        }';
+        if ($statement->getKind() !== StatementIr::KIND_DELETE) {
+            $lines[] = '        if (isset($__prepared[$__key])) {';
+            $lines[] = "            throw new \\RuntimeException('Duplicate child identifier for {$id}');";
+            $lines[] = '        }';
+        }
+        $lines[] = "        \$__prepared[\$__key] = [{$tuple}];";
+        $lines[] = '    }';
+        $lines[] = "    \$this->{$method}(\$__items);";
+        $lines[] = '    $__tx = ' . $this->transactionExpr($client) . ';';
+        $lines[] = "    foreach (\$__prepared as [{$tuple}]) {";
+        $sync = $save
+            ? array_merge(
+                $this->renderWriteKeyCheck($mapper, $target),
+                $this->renderStoredIdentity($mapper, $target, $client, $insert, $mask === null ? 'null' : $this->renderFieldMask($mask))
+            )
+            : $this->renderIdentityEviction($target, $client);
+        foreach ($sync as $line) {
+            $lines[] = '        ' . $line;
+        }
+        $lines[] = '    }';
+        $lines[] = '};';
+        return array_merge($lines, $this->renderBatchChunkCall($items, '$__writeChunk', $size, $counter));
+    }
+
+    /** @return string[] */
+    private function renderStoredIdentity(
+        MapperIr $mapper,
+        ResultMapIr $map,
+        ?string $client,
+        bool $insert,
+        string $mask = 'null'
+    ): array {
+        $type = $this->context->identityTypeLiteral($map);
+        $lines = $insert
+            ? ["\$this->identityStore->put({$type}, \$__key, \$entity, \$__tx);"]
+            : [
+                'if ($__managed !== $entity) {',
+                "    \$this->identityStore->remove({$type}, \$__key, \$__tx);",
+                '}',
+            ];
+        $lines[] = "\$this->snapshotStore->put({$type}, \$__key, \$__writeSnapshot, {$mask}, \$__tx, \$entity);";
+        if ($map->hasCache()) {
+            array_push($lines, ...$this->renderEntityCacheSyncAfterWrite($mapper, $map, '$entity', '$__key', $client));
+        }
+        return $lines;
+    }
+
+    /** @return string[] */
+    private function renderIdentityEviction(ResultMapIr $map, ?string $client, ?string $key = '$__key'): array
     {
+        $type = $this->context->identityTypeLiteral($map);
+        // An owner-only predicate does not expose the affected child IDs.
+        $remove = $key === null ? "removeType({$type}, \$__tx)" : "remove({$type}, {$key}, \$__tx)";
+        $lines = [
+            "\$this->identityStore->{$remove};",
+            "\$this->snapshotStore->{$remove};",
+        ];
+        if ($map->hasCache()) {
+            $evict = $key === null
+                ? "\$this->l2EntityCacheEvictTypeRegion({$type});"
+                : "\$this->l2EntityCacheEvict({$type}, {$key});";
+            array_push($lines, ...$this->l2CacheSyncRenderer->renderSyncAction([], [$evict], $key === null ? [] : [$key], $client));
+        }
+        return $lines;
+    }
+
+    /** @return string[] */
+    private function renderWriteIdentity(MapperIr $mapper, ResultMapIr $map, string $entity, bool $forUpdate = false): array
+    {
+        $lines = $this->context->renderIdentityKeyLines($mapper, $map, $entity);
+        if ($lines !== []) {
+            $type = $this->context->identityTypeLiteral($map);
+            $target = $forUpdate ? '$__managed = ' : '';
+            $lines[] = "{$target}\$this->identityStore->managedForWrite({$type}, \$__key, {$entity});";
+            if ($forUpdate) {
+                $snapshot = $this->context->snapshotMethodName($map);
+                $lines[] = "\$__writeSnapshot = \$this->{$snapshot}({$entity});";
+            }
+        }
+        return $lines;
+    }
+
+    /** @return list<string> */
+    private function renderWriteKeyCheck(MapperIr $mapper, ResultMapIr $map): array
+    {
+        $parts = [];
+        foreach ($map->getIdProperties() as $property) {
+            $parts[] = $this->context->renderMappedRead($mapper, $map, '$entity', $property);
+        }
+        if ($parts === []) {
+            return [];
+        }
+        // Re-encode a scalar only when its raw value changed (e.g. int to numeric string).
+        $changed = count($parts) === 1
+            ? "(\$__currentKey = {$parts[0]}) !== \$__keyPart0 && "
+            : '';
+        $value = count($parts) === 1 ? '$__currentKey' : '[' . implode(', ', $parts) . ']';
+        return [
+            "if ({$changed}\$__key !== \\Archetype\\Mapper\\IdentityKey::encode({$value})) {",
+            "    throw new \\RuntimeException('Entity identifier changed during write for ' . \$entity::class);",
+            '}',
+        ];
+    }
+
+    /** @return list<string> */
+    private function renderNextStatementCheck(ResultMapIr $map): array
+    {
+        if ($map->getIdProperties() === []) {
+            return [];
+        }
+        $snapshot = $this->context->snapshotMethodName($map);
+        return [
+            "if (\$__writeSnapshot !== \$this->{$snapshot}(\$entity)) {",
+            "    throw new \\RuntimeException('Entity fields changed between write statements for ' . \$entity::class);",
+            '}',
+        ];
+    }
+
+    /**
+     * @param string[] $insertIds
+     * @param array<string, list<RelationMapIr>> $owned
+     */
+    private function renderInsertGraph(
+        MapperIr $mapper,
+        ResultMapIr $resultMap,
+        array $insertIds,
+        UpdateFieldPlan $plan,
+        array $owned
+    ): string {
         $primaryId = $insertIds[0] ?? null;
         if ($primaryId === null) {
             throw new \RuntimeException('Insert statements list must not be empty.');
@@ -183,37 +333,72 @@ final class WriteGraphRenderer
         $methodName = $this->context->insertGraphMethodName($resultMap);
         $entityType = '\\' . ltrim($resultMap->getType(), '\\');
         $entityVar = '$entity';
-        $identityKeyLines = $this->renderIdentityKeyLines($mapper, $resultMap, $entityVar);
+        $identityKeyLines = $this->context->renderIdentityKeyLines($mapper, $resultMap, $entityVar);
         $identityTypeLiteral = $this->context->identityTypeLiteral($resultMap);
         $cacheSyncClient = $statement->getClient();
 
         $lines = [];
-        $ownedPlan = $this->splitOwnedRelations($resultMap);
+        $generated = $resultMap->getIdStrategy() === ResultMapIr::ID_STRATEGY_GENERATED;
+        $captureKey = false;
+        if ($generated) {
+            $property = $resultMap->getIdProperties()[0];
+            $captureKey = $statement->getSelectKey()?->getKeyProperty() !== $property
+                && $statement->getAssignToParam() === null;
+            $read = $this->renderReadExpr($mapper, $resultMap, $entityVar, $property);
+            $lines[] = "if (\\Archetype\\Mapper\\IdentityKey::encode({$read}) !== null) {";
+            $lines[] = "    throw new \\RuntimeException('Generated id already assigned for {$methodName}');";
+            $lines[] = '}';
+            $lines[] = "\$this->identityStore->managedForWrite({$identityTypeLiteral}, null, {$entityVar});";
+        } else {
+            $lines = $this->renderWriteIdentity($mapper, $resultMap, $entityVar);
+        }
         $lines = array_merge(
             $lines,
-            $this->renderOwnedRelations($mapper, $resultMap, $entityVar, $ownedPlan['insert_before'], true)
+            $this->renderOwnedRelations($mapper, $resultMap, $owned['insert_before'], StatementIr::KIND_INSERT)
         );
 
-        $needsInsertResult = $this->needsInsertResult($resultMap, $statement);
-        $call = $this->renderStatementCall($mapper, $statement, $resultMap, $entityVar, $needsInsertResult);
+        if (!$generated && $owned['insert_before'] !== []) {
+            array_push($lines, ...$this->renderWriteKeyCheck($mapper, $resultMap));
+        }
+        // A returning row hydrates the object. Other inserts must keep the values
+        // bound before a SQL observer could edit them, plus any generated key.
+        $hydrate = $statement->getAssignToParam() !== null;
+        $snapshot = $this->context->snapshotMethodName($resultMap);
+        $captureSnapshot = "\$__writeSnapshot = \$this->{$snapshot}({$entityVar});";
+        if (!$hydrate && $identityKeyLines !== []) {
+            $lines[] = $captureSnapshot;
+        }
+        $call = $this->renderStatementCall($mapper, $statement, $resultMap, $entityVar, $captureKey ? '$__insertResult' : null);
         $lines = array_merge($lines, $call);
 
-        if ($resultMap->getIdStrategy() === ResultMapIr::ID_STRATEGY_GENERATED) {
-            $idProperty = $this->resultMapIdProperty($resultMap);
-            if ($idProperty !== null) {
-                $readExpr = $this->renderReadExpr($mapper, $resultMap, $entityVar, $idProperty);
-                $propExpr = var_export($idProperty, true);
-                $lines[] = "\$__id = {$readExpr};";
-                $lines[] = "if (\$__id === null || \$__id === 0 || \$__id === '') {";
-                if ($needsInsertResult) {
-                    $lines[] = "    \\Archetype\\Codegen\\Runtime\\MapperHelper::assignKey({$entityVar}, {$propExpr}, \$__insertResult);";
-                } else {
-                    $lines[] = "    throw new \\RuntimeException('Generated id was not assigned for {$methodName}');";
-                }
-                $lines[] = "}";
+        if ($generated) {
+            $source = $captureKey ? '$__insertResult' : $read;
+            $lines[] = "if (\\Archetype\\Mapper\\IdentityKey::encode({$source}) === null) {";
+            $lines[] = "    throw new \\RuntimeException('Generated id was not assigned for {$methodName}');";
+            $lines[] = '}';
+            if ($captureKey) {
+                array_push($lines, ...$this->context->renderKeyAssignment(
+                    $mapper, $statement, $resultMap->getType(), $entityVar, $property, '$__insertResult', $resultMap
+                ));
             }
         }
 
+        $assigned = $statement->getSelectKey()?->getKeyProperty();
+        if ($generated || $hydrate || in_array($assigned, $resultMap->getIdProperties(), true)) {
+            array_push($lines, ...$identityKeyLines);
+        } else {
+            array_push($lines, ...$this->renderWriteKeyCheck($mapper, $resultMap));
+        }
+        if ($hydrate && $identityKeyLines !== []) {
+            $lines[] = $captureSnapshot;
+        } elseif ($generated || $assigned !== null) {
+            foreach ($plan->properties as $key => $path) {
+                if ($path === $assigned || ($generated && in_array($path, $resultMap->getIdProperties(), true))) {
+                    $lines[] = '$__writeSnapshot[' . var_export($key, true) . '] = '
+                        . $this->renderReadExpr($mapper, $resultMap, $entityVar, $path) . ';';
+                }
+            }
+        }
         if (count($insertIds) > 1) {
             foreach (array_slice($insertIds, 1) as $insertId) {
                 $extra = $this->requireStatement($mapper, $insertId, StatementIr::KIND_INSERT);
@@ -222,31 +407,24 @@ final class WriteGraphRenderer
                 }
                 $lines = array_merge(
                     $lines,
-                    $this->renderStatementCall($mapper, $extra, $resultMap, $entityVar, false)
+                    $this->renderNextStatementCheck($resultMap),
+                    $this->renderStatementCall($mapper, $extra, $resultMap, $entityVar),
+                    $this->renderWriteKeyCheck($mapper, $resultMap)
                 );
             }
         }
-        if ($identityKeyLines !== null) {
-            $lines = array_merge($lines, $identityKeyLines);
+        if ($identityKeyLines !== []) {
             $lines[] = "if (\$__key !== null) {";
-            $lines[] = "    \$this->identityPut({$identityTypeLiteral}, \$__key, {$entityVar});";
-            if ($resultMap->hasCache()) {
-                foreach ($this->renderEntityCacheSyncAfterWrite(
-                    $mapper,
-                    $resultMap,
-                    $entityVar,
-                    '$__key',
-                    $cacheSyncClient
-                ) as $cacheLine) {
-                    $lines[] = '    ' . $cacheLine;
-                }
+            $lines[] = '    $__tx = ' . $this->transactionExpr($statement->getClient()) . ';';
+            foreach ($this->renderStoredIdentity($mapper, $resultMap, $cacheSyncClient, insert: true) as $line) {
+                $lines[] = '    ' . $line;
             }
             $lines[] = "}";
         }
 
         $lines = array_merge(
             $lines,
-            $this->renderOwnedRelations($mapper, $resultMap, $entityVar, $ownedPlan['insert_after'], true)
+            $this->renderOwnedRelations($mapper, $resultMap, $owned['insert_after'], StatementIr::KIND_INSERT)
         );
         $lines = array_merge(
             $lines,
@@ -274,105 +452,74 @@ PHP;
     }
 
     /**
-     * @param string[] $updateIds
+     * @param array<string, UpdateFieldPlan> $plans
+     * @param array<string, list<RelationMapIr>> $owned
      */
-    private function renderUpdateGraph(MapperIr $mapper, ResultMapIr $resultMap, array $updateIds): string
-    {
-        $methodName = $this->context->updateGraphMethodName($resultMap);
-        $entityType = '\\' . ltrim($resultMap->getType(), '\\');
-        $entityVar = '$entity';
-
+    private function renderUpdateGraph(
+        MapperIr $mapper,
+        ResultMapIr $map,
+        array $plans,
+        array $owned,
+        bool $partial = false
+    ): string {
+        $plan = $plans[$map->getId()];
+        $methodName = $partial
+            ? $this->context->updateGraphFieldsMethodName($map)
+            : $this->context->updateGraphMethodName($map);
+        $entityType = '\\' . ltrim($map->getType(), '\\');
+        $params = $partial ? ', array $fields' : '';
+        $return = $partial ? 'array' : 'void';
+        [$prepare, $replace] = $this->renderLinkUpdateRelations($mapper, $map, '$entity');
         $lines = [];
-        $ownedPlan = $this->splitOwnedRelations($resultMap);
-        $lines = array_merge(
-            $lines,
-            $this->renderOwnedUpdates($mapper, $resultMap, $entityVar, $ownedPlan['insert_before'])
-        );
-        if ($updateIds !== []) {
-            $updateMethod = $this->context->updateSelfMethodName($resultMap);
-            $lines[] = "\$this->{$updateMethod}({$entityVar});";
+        if ($partial) {
+            $allowlist = $this->context->updateFieldsAllowlistMethodName($map);
+            $lines[] = "if (array_intersect_key(\$fields, \$this->{$allowlist}()) === []) {";
+            $lines[] = '    return [];';
+            $lines[] = '}';
         }
-        $lines = array_merge(
-            $lines,
-            $this->renderOwnedUpdates($mapper, $resultMap, $entityVar, $ownedPlan['insert_after'])
-        );
-        $lines = array_merge(
-            $lines,
-            $this->renderLinkUpdateRelations($mapper, $resultMap, $entityVar)
-        );
-        if ($updateIds === []) {
-            $lines = array_merge(
-                $lines,
-                $this->renderCollectionCacheSyncAfterWrite(
-                    $mapper,
-                    $resultMap,
-                    null,
-                    StatementIr::KIND_UPDATE,
-                    $entityVar,
-                    true,
-                )
-            );
+        if ($plan->statements === [] || $replace !== [] || $owned['update_before'] !== []) {
+            array_push($lines, ...$this->renderWriteIdentity($mapper, $map, '$entity'));
         }
-
+        if ($prepare !== []) {
+            array_push($lines, ...$prepare, ...$this->renderWriteKeyCheck($mapper, $map));
+        }
+        if ($owned['update_before'] !== []) {
+            array_push($lines, ...$this->renderOwnedRelations($mapper, $map, $owned['update_before'], StatementIr::KIND_UPDATE, $plans));
+            array_push($lines, ...$this->renderWriteKeyCheck($mapper, $map));
+        }
+        if ($partial) {
+            $update = $this->context->updateFieldsMethodName($map);
+            $lines[] = "\$written = \$this->{$update}(\$entity, \$fields);";
+        } elseif ($plan->statements !== []) {
+            $update = $this->context->updateSelfMethodName($map);
+            $lines[] = "\$this->{$update}(\$entity);";
+        }
+        array_push($lines, ...$this->renderOwnedRelations($mapper, $map, $owned['update_after'], StatementIr::KIND_UPDATE, $plans));
+        if ($replace !== [] && $owned['update_after'] !== []) {
+            array_push($lines, ...$this->renderWriteKeyCheck($mapper, $map));
+        }
+        array_push($lines, ...$replace);
+        if ($plan->statements === []) {
+            array_push($lines, ...$this->renderCollectionCacheSyncAfterWrite(
+                $mapper, $map, null, StatementIr::KIND_UPDATE, '$entity', true
+            ));
+        }
+        if ($partial) {
+            $lines[] = 'return $written;';
+        }
         $body = CodeWriter::fromLines($lines);
         return <<<PHP
-    public function {$methodName}({$entityType} \$entity): void
+    public function {$methodName}({$entityType} \$entity{$params}): {$return}
     {
 {$body}
     }
 PHP;
     }
 
-    /**
-     * @param string[] $updateIds
-     */
-    private function renderUpdateGraphFields(MapperIr $mapper, ResultMapIr $resultMap, array $updateIds): string
-    {
-        $methodName = $this->context->updateGraphFieldsMethodName($resultMap);
-        $entityType = '\\' . ltrim($resultMap->getType(), '\\');
-        $entityVar = '$entity';
-        $fieldsVar = '$fields';
-        $updateMethod = $this->context->updateFieldsMethodName($resultMap);
-
-        $lines = [];
-        $ownedPlan = $this->splitOwnedRelations($resultMap);
-        $lines = array_merge(
-            $lines,
-            $this->renderOwnedUpdates($mapper, $resultMap, $entityVar, $ownedPlan['insert_before'])
-        );
-        $lines[] = "\$this->{$updateMethod}({$entityVar}, {$fieldsVar});";
-        $lines = array_merge(
-            $lines,
-            $this->renderOwnedUpdates($mapper, $resultMap, $entityVar, $ownedPlan['insert_after'])
-        );
-        $lines = array_merge(
-            $lines,
-            $this->renderLinkUpdateRelations($mapper, $resultMap, $entityVar)
-        );
-
-        $body = CodeWriter::fromLines($lines);
-        return <<<PHP
-    public function {$methodName}({$entityType} \$entity, array \$fields): void
-    {
-{$body}
-    }
-PHP;
-    }
-
-    /**
-     * @param string[] $updateIds
-     */
-    private function renderSupportsUpdateFields(MapperIr $mapper, ResultMapIr $resultMap, array $updateIds): string
+    private function renderSupportsUpdateFields(ResultMapIr $resultMap, UpdateFieldPlan $plan): string
     {
         $methodName = $this->context->supportsUpdateFieldsMethodName($resultMap);
-        $supported = 'true';
-        foreach ($updateIds as $updateId) {
-            $statement = $this->requireStatement($mapper, $updateId, StatementIr::KIND_UPDATE);
-            if (!$this->statementHasParam($statement, 'fields')) {
-                $supported = 'false';
-                break;
-            }
-        }
+        $supported = $plan->fullOnlyStatement === null ? 'true' : 'false';
 
         return <<<PHP
     public function {$methodName}(): bool
@@ -382,14 +529,10 @@ PHP;
 PHP;
     }
 
-    /**
-     * @param string[] $updateIds
-     */
-    private function renderUpdateFieldsAllowlist(MapperIr $mapper, ResultMapIr $resultMap, array $updateIds): string
+    private function renderUpdateFieldsAllowlist(ResultMapIr $resultMap, UpdateFieldPlan $plan): string
     {
         $methodName = $this->context->updateFieldsAllowlistMethodName($resultMap);
-        $items = $this->buildUpdateAllowlistItems($mapper, $resultMap, $updateIds);
-        $body = $items === [] ? 'return [];' : 'return [' . implode(', ', $items) . '];';
+        $body = 'return ' . $this->renderFieldMask($plan->allowlist) . ';';
 
         return <<<PHP
     public function {$methodName}(): array
@@ -399,106 +542,17 @@ PHP;
 PHP;
     }
 
-    /**
-     * @return string[]
-     */
-    /**
-     * @param string[] $updateIds
-     * @return string[]
-     */
-    private function buildUpdateAllowlistItems(MapperIr $mapper, ResultMapIr $resultMap, array $updateIds): array
+    /** @param array<string, true> $fields */
+    private function renderFieldMask(array $fields): string
     {
         $items = [];
-        $seen = [];
-        foreach ($updateIds as $updateId) {
-            $statement = $this->requireStatement($mapper, $updateId, StatementIr::KIND_UPDATE);
-            foreach ($this->buildUpdateAllowlistItemsForStatement($mapper, $resultMap, $statement) as $item) {
-                if (isset($seen[$item])) {
-                    continue;
-                }
-                $seen[$item] = true;
-                $items[] = var_export($item, true) . ' => true';
-            }
+        foreach ($fields as $field => $_) {
+            $items[] = var_export($field, true) . ' => true';
         }
-        return $items;
+        return '[' . implode(', ', $items) . ']';
     }
 
-    /**
-     * @return string[]
-     */
-    private function buildUpdateAllowlistItemsForStatement(
-        MapperIr $mapper,
-        ResultMapIr $resultMap,
-        StatementIr $statement
-    ): array {
-        $items = [];
-        $writeMap = $this->resolveWriteMap($mapper, $statement);
-        if ($writeMap !== null) {
-            foreach ($writeMap->getFields() as $field) {
-                $write = $field->getWrite();
-                if ($write !== WriteFieldIr::WRITE_UPDATE && $write !== WriteFieldIr::WRITE_BOTH) {
-                    continue;
-                }
-                $items[] = $field->getProperty();
-            }
-            foreach ($writeMap->getEmbeddables() as $embeddable) {
-                $write = $embeddable->getWrite();
-                if ($write !== WriteFieldIr::WRITE_UPDATE && $write !== WriteFieldIr::WRITE_BOTH) {
-                    continue;
-                }
-                $embeddableMap = $mapper->getEmbeddableMap($embeddable->getMapId());
-                if ($embeddableMap === null) {
-                    continue;
-                }
-                $prefix = $embeddable->getColumnPrefix() ?? '';
-                foreach ($embeddableMap->getFields() as $field) {
-                    $items[] = $prefix . $field->getColumn();
-                }
-            }
-            return $items;
-        }
-        foreach ($resultMap->getFields() as $field) {
-            if ($field->getKind() === FieldMapIr::KIND_ID) {
-                continue;
-            }
-            $items[] = $field->getProperty();
-        }
-        return $items;
-    }
-
-    /**
-     * @param string[] $updateIds
-     */
-    private function shouldRenderUpdateGraph(array $updateIds, bool $hasOwnedUpdates): bool
-    {
-        return $updateIds !== [] || $hasOwnedUpdates;
-    }
-
-    private function hasOwnedUpdates(MapperIr $mapper, ResultMapIr $resultMap): bool
-    {
-        $relations = array_merge($resultMap->getAssociations(), $resultMap->getCollections());
-        foreach ($relations as $relation) {
-            if ($relation->getOwnership() === RelationMapIr::OWNERSHIP_LINK) {
-                return true;
-            }
-            if ($relation->getOwnership() !== RelationMapIr::OWNERSHIP_OWNED) {
-                continue;
-            }
-            if ($relation->getKind() === RelationMapIr::KIND_COLLECTION && $relation->getUpdateBatchId() !== null) {
-                return true;
-            }
-            $target = $this->resolveRelationTargetMap($mapper, $relation);
-            if ($target !== null && $target->getUpdateIds() !== []) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    /**
-     * @param string[] $updateIds
-     */
-    private function renderUpdateSelf(MapperIr $mapper, ResultMapIr $resultMap, array $updateIds): string
+    private function renderUpdateSelf(MapperIr $mapper, ResultMapIr $resultMap, UpdateFieldPlan $plan): string
     {
         $methodName = $this->context->updateSelfMethodName($resultMap);
         $entityType = '\\' . ltrim($resultMap->getType(), '\\');
@@ -506,59 +560,23 @@ PHP;
         $usesOwnerCollectionCache = $this->usesOwnerCollectionCache($mapper, $resultMap);
         $usesTargetCollectionCache = $this->usesTargetCollectionCache($mapper, $resultMap);
         $identityTypeLiteral = $this->context->identityTypeLiteral($resultMap);
-        $cacheIdentityKeyLines = ($resultMap->hasCache() || $usesOwnerCollectionCache || $usesTargetCollectionCache)
-            ? $this->renderIdentityKeyLines($mapper, $resultMap, $entityVar)
-            : null;
-        $usesCollectionCacheKeyEviction = $cacheIdentityKeyLines !== null
+        $cacheIdentityKeyLines = $this->renderWriteIdentity($mapper, $resultMap, $entityVar, forUpdate: true);
+        $usesCollectionCacheKeyEviction = $cacheIdentityKeyLines !== []
             && ($usesOwnerCollectionCache || $usesTargetCollectionCache);
-        $statements = [];
-        foreach ($updateIds as $updateId) {
-            $statements[] = $this->requireStatement($mapper, $updateId, StatementIr::KIND_UPDATE);
-        }
+        $statements = $plan->statements;
         $cacheSyncClient = $this->resolveWriteClient($statements);
-
-        $optimisticStatement = null;
-        foreach ($statements as $statement) {
-            if ($statement->isOptimisticLock()) {
-                if ($optimisticStatement !== null) {
-                    throw new \RuntimeException('Only one optimisticLock statement is allowed per update chain.');
-                }
-                $optimisticStatement = $statement;
-            }
-        }
-
-        $versionProperty = $optimisticStatement?->getVersionProperty();
-        $versionReadExpr = null;
-        $versionAssignLine = null;
-        if ($optimisticStatement !== null && $versionProperty !== null) {
-            $versionReadExpr = $this->renderReadExpr($mapper, $resultMap, $entityVar, $versionProperty);
-            $versionAssignLine = $this->renderAssignLine($mapper, $resultMap, $entityVar, $versionProperty, '$__version + 1');
-        }
-
         $lines = [];
         $collectionFieldsVar = null;
-        $collectionFieldExprs = [];
-        foreach ($statements as $statement) {
-            if (!$this->statementHasParam($statement, 'fields')) {
-                continue;
-            }
-            $collectionFieldExprs[] = $this->renderDefaultUpdateFields($mapper, $statement, $resultMap);
-        }
-        if ($collectionFieldExprs !== []) {
+        if ($plan->masks !== [] && ($usesOwnerCollectionCache || $usesTargetCollectionCache)) {
             $collectionFieldsVar = '$__collectionFields';
-            $fieldsExpr = count($collectionFieldExprs) === 1
-                ? $collectionFieldExprs[0]
-                : 'array_replace(' . implode(', ', $collectionFieldExprs) . ')';
-            $lines[] = "{$collectionFieldsVar} = {$fieldsExpr};";
+            $fields = array_replace([], ...array_values($plan->masks));
+            $lines[] = $collectionFieldsVar . ' = ' . $this->renderFieldMask($fields) . ';';
         }
-        if ($cacheIdentityKeyLines !== null) {
+        if ($cacheIdentityKeyLines !== []) {
             $lines = array_merge($lines, $cacheIdentityKeyLines);
             if ($usesCollectionCacheKeyEviction) {
-                $lines[] = "\$__collectionSnapshot = \$this->snapshotGet({$identityTypeLiteral}, \$__key);";
+                $lines[] = "\$__collectionSnapshot = \$this->snapshotStore->get({$identityTypeLiteral}, \$__key);";
             }
-        }
-        if ($optimisticStatement !== null && $versionReadExpr !== null) {
-            $lines[] = "\$__version = {$versionReadExpr};";
         }
         [$collectionCacheSetup, $collectionCacheAction] = $this->renderCollectionCacheSyncAfterWriteParts(
             $mapper,
@@ -572,50 +590,20 @@ PHP;
         );
         $lines = array_merge($lines, $collectionCacheSetup);
 
-        $nonOptimisticTarget = $resultMap->getDiscriminatorRootId() !== null ? '$this' : '$this->dataAccess';
-        foreach ($statements as $statement) {
+        foreach ($statements as $index => $statement) {
+            if ($index > 0) {
+                array_push($lines, ...$this->renderNextStatementCheck($resultMap));
+            }
             $extraArgs = [];
-            if ($this->statementHasParam($statement, 'fields')) {
-                $extraArgs['fields'] = $this->renderDefaultUpdateFields($mapper, $statement, $resultMap);
+            if (isset($plan->masks[$statement->getId()])) {
+                $extraArgs['fields'] = $this->renderFieldMask($plan->masks[$statement->getId()]);
             }
-            if ($statement === $optimisticStatement) {
-                $lines = array_merge($lines, $this->renderStatementCallWithTarget(
-                    $mapper,
-                    $statement,
-                    $resultMap,
-                    $entityVar,
-                    '$this->dataAccess',
-                    true,
-                    $extraArgs
-                ));
-                $lines = array_merge($lines, $this->renderOptimisticLockCheck($entityVar, $statement));
-                if ($versionAssignLine !== null) {
-                    $lines[] = $versionAssignLine;
-                }
-            } else {
-                $lines = array_merge($lines, $this->renderStatementCallWithTarget(
-                    $mapper,
-                    $statement,
-                    $resultMap,
-                    $entityVar,
-                    $nonOptimisticTarget,
-                    false,
-                    $extraArgs
-                ));
-            }
+            array_push($lines, ...$this->renderUpdateStatement($mapper, $resultMap, $statement, $extraArgs));
         }
-        if ($resultMap->hasCache() && $cacheIdentityKeyLines !== null) {
-            $lines[] = "if (\$__key !== null) {";
-            foreach ($this->renderEntityCacheSyncAfterWrite(
-                $mapper,
-                $resultMap,
-                $entityVar,
-                '$__key',
-                $cacheSyncClient
-            ) as $cacheLine) {
-                $lines[] = '    ' . $cacheLine;
-            }
-            $lines[] = "}";
+        if ($cacheIdentityKeyLines !== []) {
+            $lines = array_merge($lines, $this->renderUpdateCacheSync(
+                $mapper, $resultMap, $cacheSyncClient, 'null'
+            ));
         }
         $lines = array_merge($lines, $collectionCacheAction);
 
@@ -628,10 +616,7 @@ PHP;
 PHP;
     }
 
-    /**
-     * @param string[] $updateIds
-     */
-    private function renderUpdateFields(MapperIr $mapper, ResultMapIr $resultMap, array $updateIds): string
+    private function renderUpdateFields(MapperIr $mapper, ResultMapIr $resultMap, UpdateFieldPlan $plan): string
     {
         $methodName = $this->context->updateFieldsMethodName($resultMap);
         $entityType = '\\' . ltrim($resultMap->getType(), '\\');
@@ -639,68 +624,43 @@ PHP;
         $usesOwnerCollectionCache = $this->usesOwnerCollectionCache($mapper, $resultMap);
         $usesTargetCollectionCache = $this->usesTargetCollectionCache($mapper, $resultMap);
         $identityTypeLiteral = $this->context->identityTypeLiteral($resultMap);
-        $cacheIdentityKeyLines = ($resultMap->hasCache() || $usesOwnerCollectionCache || $usesTargetCollectionCache)
-            ? $this->renderIdentityKeyLines($mapper, $resultMap, $entityVar)
-            : null;
-        $usesCollectionCacheKeyEviction = $cacheIdentityKeyLines !== null
+        $cacheIdentityKeyLines = $this->renderWriteIdentity($mapper, $resultMap, $entityVar, forUpdate: true);
+        $usesCollectionCacheKeyEviction = $cacheIdentityKeyLines !== []
             && ($usesOwnerCollectionCache || $usesTargetCollectionCache);
-        $statements = [];
-        foreach ($updateIds as $updateId) {
-            $statements[] = $this->requireStatement($mapper, $updateId, StatementIr::KIND_UPDATE);
-        }
+        $statements = $plan->statements;
         $cacheSyncClient = $this->resolveWriteClient($statements);
 
-        $optimisticStatement = null;
-        foreach ($statements as $statement) {
-            if ($statement->isOptimisticLock()) {
-                if ($optimisticStatement !== null) {
-                    throw new \RuntimeException('Only one optimisticLock statement is allowed per update chain.');
-                }
-                $optimisticStatement = $statement;
-            }
-        }
-
-        foreach ($statements as $statement) {
-            if (!$this->statementHasParam($statement, 'fields')) {
-                $statementId = $statement->getId();
-                $lines = ["throw new \\RuntimeException(\"Partial update requires 'fields' param for {$statementId}.\");"];
-                $body = CodeWriter::fromLines($lines);
-                return <<<PHP
-    public function {$methodName}({$entityType} \$entity, array \$fields): void
+        if ($plan->fullOnlyStatement !== null) {
+            $message = var_export("Partial update requires 'fields' param for {$plan->fullOnlyStatement}.", true);
+            return <<<PHP
+    public function {$methodName}({$entityType} \$entity, array \$fields): array
     {
-{$body}
+        throw new \\RuntimeException({$message});
     }
 PHP;
-            }
         }
 
-        $versionProperty = $optimisticStatement?->getVersionProperty();
-        $versionReadExpr = null;
-        $versionAssignLine = null;
-        if ($optimisticStatement !== null && $versionProperty !== null) {
-            $versionReadExpr = $this->renderReadExpr($mapper, $resultMap, $entityVar, $versionProperty);
-            $versionAssignLine = $this->renderAssignLine($mapper, $resultMap, $entityVar, $versionProperty, '$__version + 1');
-        }
-
+        $versionProperty = $plan->optimistic?->getVersionProperty();
+        $allowed = $this->renderFieldMask($plan->allowlist);
         $lines = [
+            "foreach (array_diff_key(\$fields, {$allowed}) as \$__unknown => \$_) {",
+            '    unset($fields[$__unknown]);',
+            '}',
             'if ($fields === []) {',
-            '    return;',
+            '    return [];',
             '}',
         ];
-        if ($cacheIdentityKeyLines !== null) {
+        if ($cacheIdentityKeyLines !== []) {
             $lines = array_merge($lines, $cacheIdentityKeyLines);
             if ($usesCollectionCacheKeyEviction) {
-                $lines[] = "\$__collectionSnapshot = \$this->snapshotGet({$identityTypeLiteral}, \$__key);";
+                $lines[] = "\$__collectionSnapshot = \$this->snapshotStore->get({$identityTypeLiteral}, \$__key);";
             }
         }
-        if ($optimisticStatement !== null && $versionProperty !== null) {
+        if ($versionProperty !== null) {
             $propExpr = var_export($versionProperty, true);
             $lines[] = "if (!array_key_exists({$propExpr}, \$fields)) {";
             $lines[] = "    \$fields[{$propExpr}] = true;";
             $lines[] = "}";
-        }
-        if ($optimisticStatement !== null && $versionReadExpr !== null) {
-            $lines[] = "\$__version = {$versionReadExpr};";
         }
         [$collectionCacheSetup, $collectionCacheAction] = $this->renderCollectionCacheSyncAfterWriteParts(
             $mapper,
@@ -714,71 +674,33 @@ PHP;
         );
         $lines = array_merge($lines, $collectionCacheSetup);
 
-        $nonOptimisticTarget = $resultMap->getDiscriminatorRootId() !== null ? '$this' : '$this->dataAccess';
-        foreach ($statements as $idx => $statement) {
-            $allowed = $this->buildUpdateAllowlistItemsForStatement($mapper, $resultMap, $statement);
-            if ($allowed !== []) {
-                $lines[] = "\$__fields{$idx} = array_intersect_key(\$fields, [" . implode(', ', array_map(static fn(string $name): string => var_export($name, true) . ' => true', $allowed)) . "]);";
-                $lines[] = "if (\$__fields{$idx} !== []) {";
-                $fieldsVar = "\$__fields{$idx}";
-            } else {
-                $fieldsVar = '$fields';
+        foreach ($statements as $index => $statement) {
+            $mask = $plan->masks[$statement->getId()];
+            $restricted = $mask != $plan->allowlist;
+            if ($restricted) {
+                $lines[] = '$__fields = array_intersect_key($fields, ' . $this->renderFieldMask($mask) . ');';
+                $lines[] = 'if ($__fields !== []) {';
             }
-
-            $extraArgs = ['fields' => $fieldsVar];
-            if ($statement === $optimisticStatement) {
-                $lines = array_merge(
-                    $lines,
-                    $this->renderStatementCallWithTarget(
-                        $mapper,
-                        $statement,
-                        $resultMap,
-                        $entityVar,
-                        '$this->dataAccess',
-                        true,
-                        $extraArgs
-                    ),
-                    $this->renderOptimisticLockCheck($entityVar, $statement)
-                );
-                if ($versionAssignLine !== null) {
-                    $lines[] = $versionAssignLine;
-                }
-            } else {
-                $lines = array_merge(
-                    $lines,
-                    $this->renderStatementCallWithTarget(
-                        $mapper,
-                        $statement,
-                        $resultMap,
-                        $entityVar,
-                        $nonOptimisticTarget,
-                        false,
-                        $extraArgs
-                    )
-                );
+            if ($index > 0) {
+                array_push($lines, ...$this->renderNextStatementCheck($resultMap));
             }
-            if ($allowed !== []) {
-                $lines[] = "}";
+            $extraArgs = ['fields' => $restricted ? '$__fields' : '$fields'];
+            array_push($lines, ...$this->renderUpdateStatement($mapper, $resultMap, $statement, $extraArgs));
+            if ($restricted) {
+                $lines[] = '}';
             }
         }
-        if ($resultMap->hasCache() && $cacheIdentityKeyLines !== null) {
-            $lines[] = "if (\$__key !== null) {";
-            foreach ($this->renderEntityCacheSyncAfterWrite(
-                $mapper,
-                $resultMap,
-                $entityVar,
-                '$__key',
-                $cacheSyncClient
-            ) as $cacheLine) {
-                $lines[] = '    ' . $cacheLine;
-            }
-            $lines[] = "}";
+        if ($cacheIdentityKeyLines !== []) {
+            $lines = array_merge($lines, $this->renderUpdateCacheSync(
+                $mapper, $resultMap, $cacheSyncClient, '$fields'
+            ));
         }
         $lines = array_merge($lines, $collectionCacheAction);
+        $lines[] = 'return $fields;';
 
         $body = CodeWriter::fromLines($lines);
         return <<<PHP
-    public function {$methodName}({$entityType} \$entity, array \$fields): void
+    public function {$methodName}({$entityType} \$entity, array \$fields): array
     {
 {$body}
     }
@@ -799,74 +721,24 @@ PHP;
 PHP;
     }
 
-    /**
-     * @param string[] $updateIds
-     */
-    private function renderSnapshot(MapperIr $mapper, ResultMapIr $resultMap, array $updateIds): string
+    private function renderSnapshot(MapperIr $mapper, ResultMapIr $resultMap, UpdateFieldPlan $plan): string
     {
         $methodName = $this->context->snapshotMethodName($resultMap);
         $entityType = '\\' . ltrim($resultMap->getType(), '\\');
         $entityVar = '$entity';
 
-        $properties = [];
-        if ($updateIds !== []) {
-            $seen = [];
-            foreach ($updateIds as $updateId) {
-                $statement = $this->requireStatement($mapper, $updateId, StatementIr::KIND_UPDATE);
-                $writeMap = $this->resolveWriteMap($mapper, $statement);
-                if ($writeMap !== null) {
-                    foreach ($writeMap->getFields() as $field) {
-                        $write = $field->getWrite();
-                        if ($write !== WriteFieldIr::WRITE_UPDATE && $write !== WriteFieldIr::WRITE_BOTH) {
-                            continue;
-                        }
-                        $key = $field->getProperty();
-                        if (isset($seen[$key])) {
-                            continue;
-                        }
-                        $seen[$key] = true;
-                        $properties[$key] = $key;
-                    }
-                    foreach ($writeMap->getEmbeddables() as $embeddable) {
-                        $write = $embeddable->getWrite();
-                        if ($write !== WriteFieldIr::WRITE_UPDATE && $write !== WriteFieldIr::WRITE_BOTH) {
-                            continue;
-                        }
-                        $embeddableMap = $mapper->getEmbeddableMap($embeddable->getMapId());
-                        if ($embeddableMap === null) {
-                            continue;
-                        }
-                        $prefix = $embeddable->getColumnPrefix() ?? '';
-                        foreach ($embeddableMap->getFields() as $field) {
-                            $column = $prefix . $field->getColumn();
-                            if (isset($seen[$column])) {
-                                continue;
-                            }
-                            $seen[$column] = true;
-                            $properties[$column] = $embeddable->getProperty() . '.' . $field->getProperty();
-                        }
-                    }
-                } else {
-                    foreach ($resultMap->getFields() as $field) {
-                        if ($field->getKind() === FieldMapIr::KIND_ID) {
-                            continue;
-                        }
-                        $key = $field->getProperty();
-                        if (isset($seen[$key])) {
-                            continue;
-                        }
-                        $seen[$key] = true;
-                        $properties[$key] = $key;
-                    }
-                }
-            }
-        } else {
-            foreach ($resultMap->getFields() as $field) {
-                $properties[$field->getProperty()] = $field->getProperty();
-            }
-        }
-
+        $properties = $plan->properties;
         $lines = [];
+        // Read-only mappers also need the concrete snapshot, even without WriteGraphMapper.
+        foreach (array_unique($resultMap->getDiscriminatorCases()) as $targetId) {
+            $target = $mapper->getResultMap($targetId)
+                ?? throw new \LogicException("Unknown discriminator resultMap id: {$targetId}");
+            $targetType = '\\' . ltrim($target->getType(), '\\');
+            $snapshot = $this->context->snapshotMethodName($target);
+            $lines[] = "if (\$entity::class === {$targetType}::class) {";
+            $lines[] = "    return \$this->{$snapshot}(\$entity);";
+            $lines[] = "}";
+        }
         if ($properties === []) {
             $lines[] = 'return [];';
         } else {
@@ -889,29 +761,25 @@ PHP;
 
     /**
      * @param string[] $deleteIds
+     * @param array<string, list<RelationMapIr>> $owned
      */
-    private function renderDeleteGraph(MapperIr $mapper, ResultMapIr $resultMap, array $deleteIds): string
+    private function renderDeleteGraph(MapperIr $mapper, ResultMapIr $resultMap, array $deleteIds, array $owned): string
     {
         $methodName = $this->context->deleteGraphMethodName($resultMap);
         $entityType = '\\' . ltrim($resultMap->getType(), '\\');
         $entityVar = '$entity';
-        $identityKeyLines = $this->renderIdentityKeyLines($mapper, $resultMap, $entityVar);
-        $identityTypeLiteral = $this->context->identityTypeLiteral($resultMap);
+        $identityKeyLines = $this->renderWriteIdentity($mapper, $resultMap, $entityVar);
 
-        $lines = [];
-        $ownedPlan = $this->splitOwnedRelations($resultMap);
-        $lines = array_merge(
-            $lines,
-            $this->renderOwnedRelations($mapper, $resultMap, $entityVar, $ownedPlan['delete_before'], false)
-        );
-        $lines = array_merge(
-            $lines,
-            $this->renderLinkDeleteRelations($mapper, $resultMap, $entityVar)
-        );
-        $lines = array_merge(
-            $lines,
-            $this->renderDetachRelations($mapper, $resultMap, $entityVar, $ownedPlan['detach'])
-        );
+        $lines = $identityKeyLines;
+        foreach ([
+            $this->renderOwnedRelations($mapper, $resultMap, $owned['delete_before'], StatementIr::KIND_DELETE),
+            $this->renderLinkDeleteRelations($mapper, $resultMap, $entityVar),
+            $this->renderDetachRelations($mapper, $resultMap, $entityVar, $owned['detach']),
+        ] as $beforeDelete) {
+            if ($beforeDelete !== []) {
+                $lines = array_merge($lines, $beforeDelete, $this->renderWriteKeyCheck($mapper, $resultMap));
+            }
+        }
         [$collectionCacheSetup, $collectionCacheAction] = $this->renderCollectionCacheSyncAfterWriteParts(
             $mapper,
             $resultMap,
@@ -921,30 +789,25 @@ PHP;
             true,
         );
         $lines = array_merge($lines, $collectionCacheSetup);
-        $deleteTarget = $resultMap->getDiscriminatorRootId() !== null ? '$this' : '$this->dataAccess';
+        $deleteStatements = [];
         foreach ($deleteIds as $deleteId) {
             $statement = $this->requireStatement($mapper, $deleteId, StatementIr::KIND_DELETE);
-            $lines = array_merge($lines, $this->renderStatementCallWithTarget(
-                $mapper,
-                $statement,
-                $resultMap,
-                $entityVar,
-                $deleteTarget,
-                false
-            ));
+            $deleteStatements[] = $statement;
+            array_push($lines, ...$this->renderStatementCall($mapper, $statement, $resultMap, $entityVar));
+            array_push($lines, ...$this->renderWriteKeyCheck($mapper, $resultMap));
         }
-        if ($identityKeyLines !== null) {
-            $lines = array_merge($lines, $identityKeyLines);
+        if ($identityKeyLines !== []) {
             $lines[] = "if (\$__key !== null) {";
-            $lines[] = "    \$this->identityRemove({$identityTypeLiteral}, \$__key);";
-            if ($resultMap->hasCache()) {
-                $lines[] = "    \$this->l2EntityCacheEvict({$identityTypeLiteral}, \$__key);";
+            $client = $this->resolveWriteClient($deleteStatements);
+            $lines[] = '    $__tx = ' . $this->transactionExpr($client) . ';';
+            foreach ($this->renderIdentityEviction($resultMap, $client) as $line) {
+                $lines[] = '    ' . $line;
             }
             $lines[] = "}";
         }
         $lines = array_merge(
             $lines,
-            $this->renderOwnedRelations($mapper, $resultMap, $entityVar, $ownedPlan['delete_after'], false)
+            $this->renderOwnedRelations($mapper, $resultMap, $owned['delete_after'], StatementIr::KIND_DELETE)
         );
         $lines = array_merge($lines, $collectionCacheAction);
 
@@ -970,7 +833,7 @@ PHP;
         if ($deleteBatchId !== null) {
             $lines = array_merge(
                 $lines,
-                $this->renderBatchChunkCall('$items', $deleteBatchId, $this->batchChunkSize($relation), 1)
+                $this->renderOwnedBatch($mapper, $ownerMap, $relation, '$items', $deleteBatchId, 1)
             );
         } else {
             if ($targetMap === null) {
@@ -978,12 +841,13 @@ PHP;
                     "Orphan removal for '{$relation->getProperty()}' requires delete or deleteBatch"
                 );
             }
-            $childMethod = $this->context->deleteGraphMethodName($targetMap);
             $lines[] = "foreach (\$items as \$item) {";
             $lines[] = "    if (\$item === null) {";
             $lines[] = "        continue;";
             $lines[] = "    }";
-            $lines[] = "    \$this->{$childMethod}(\$item);";
+            array_push($lines, ...$this->renderChildWrite(
+                $mapper, $ownerMap, $relation, $targetMap, StatementIr::KIND_DELETE, '$item', '    '
+            ));
             $lines[] = "}";
         }
         $lines = array_merge($lines, $this->renderCollectionCacheSyncAfterWrite($mapper, $ownerMap, null, StatementIr::KIND_DELETE));
@@ -1007,7 +871,16 @@ PHP;
         $ownerType = '\\' . ltrim($ownerMap->getType(), '\\');
         $ownerVar = '$owner';
 
-        $lines = $this->renderRelationStatementCall($mapper, $statement, $ownerMap, $ownerVar, null, null);
+        $lines = array_merge(
+            $this->renderWriteIdentity($mapper, $ownerMap, $ownerVar),
+            $this->renderRelationStatementCall($mapper, $statement, $ownerMap, $ownerVar, null, null)
+        );
+        $target = $mapper->relationTarget($relation);
+        if ($target !== null && $target->getIdProperties() !== []) {
+            $client = $statement->getClient();
+            $lines[] = '$__tx = ' . $this->transactionExpr($client) . ';';
+            array_push($lines, ...$this->renderIdentityEviction($target, $client, null));
+        }
         $lines = array_merge($lines, $this->renderCollectionCacheSyncAfterWrite($mapper, $ownerMap, $statement->getClient(), StatementIr::KIND_DELETE, $ownerVar, true));
         $body = CodeWriter::fromLines($lines);
         return <<<PHP
@@ -1019,129 +892,110 @@ PHP;
     }
 
     /**
-     * @return string[]
-     */
-    /**
-     * @param RelationMapIr[] $relations
+     * @param list<RelationMapIr> $relations
+     * @param array<string, UpdateFieldPlan> $plans
      * @return string[]
      */
     private function renderOwnedRelations(
         MapperIr $mapper,
-        ResultMapIr $resultMap,
-        string $entityVar,
+        ResultMapIr $owner,
         array $relations,
-        bool $isInsert
+        string $kind,
+        array $plans = []
     ): array {
         $lines = [];
-        $counter = 0;
-        foreach ($relations as $relation) {
-            $target = $this->resolveRelationTargetMap($mapper, $relation);
-            if ($target === null) {
-                continue;
-            }
-            $childMethod = $isInsert
-                ? $this->context->insertGraphMethodName($target)
-                : $this->context->deleteGraphMethodName($target);
-            $counter++;
+        foreach ($relations as $index => $relation) {
+            $target = $mapper->relationTarget($relation)
+                ?? throw new \LogicException("Missing target for owned relation '{$relation->getProperty()}'");
+            $counter = $index + 1;
             $relVar = '$__rel' . $counter;
-            $itemVar = '$__item' . $counter;
-            $readExpr = $this->renderReadExpr($mapper, $resultMap, $entityVar, $relation->getProperty());
-            $lines[] = "{$relVar} = {$readExpr};";
-            if ($isInsert && $relation->getKind() === RelationMapIr::KIND_COLLECTION) {
-                $insertBatchId = $relation->getInsertBatchId();
-                if ($insertBatchId !== null) {
-                    $lines = array_merge(
-                        $lines,
-                        $this->renderBatchChunkCall($relVar, $insertBatchId, $this->batchChunkSize($relation), $counter)
-                    );
-                    continue;
+            $read = $this->renderReadExpr($mapper, $owner, '$entity', $relation->getProperty());
+            $lines[] = "{$relVar} = {$read};";
+            $batch = match ($kind) {
+                StatementIr::KIND_INSERT => $relation->getInsertBatchId(),
+                StatementIr::KIND_UPDATE => $relation->getUpdateBatchId(),
+                StatementIr::KIND_DELETE => $relation->getDeleteBatchId(),
+                default => throw new \LogicException("Unknown owned write '{$kind}'"),
+            };
+            if ($batch !== null) {
+                $mask = null;
+                if ($kind === StatementIr::KIND_UPDATE) {
+                    $statement = $this->requireStatement($mapper, $batch, $kind);
+                    $mask = OwnedBatchPlanner::updateMask($statement, $target, $plans[$target->getId()]);
                 }
-            }
-            if (!$isInsert && $relation->getKind() === RelationMapIr::KIND_COLLECTION) {
-                $deleteBatchId = $relation->getDeleteBatchId();
-                if ($deleteBatchId !== null) {
-                    $lines = array_merge(
-                        $lines,
-                        $this->renderBatchChunkCall($relVar, $deleteBatchId, $this->batchChunkSize($relation), $counter)
-                    );
-                    continue;
-                }
-            }
-            $hasTargetOp = $isInsert
-                ? $target->getInsertIds() !== []
-                : $target->getDeleteIds() !== [];
-            if (!$hasTargetOp) {
+                array_push($lines, ...$this->renderOwnedBatch($mapper, $owner, $relation, $relVar, $batch, $counter, $mask));
                 continue;
             }
             if ($relation->getKind() === RelationMapIr::KIND_ASSOCIATION) {
                 $lines[] = "if ({$relVar} !== null) {";
-                    $lines[] = "    \$this->{$childMethod}({$relVar});";
-                $lines[] = "}";
+                array_push($lines, ...$this->renderChildWrite($mapper, $owner, $relation, $target, $kind, $relVar, '    '));
+                $lines[] = '}';
                 continue;
             }
+            $itemVar = '$__item' . $counter;
             $lines[] = "if (is_iterable({$relVar})) {";
             $lines[] = "    foreach ({$relVar} as {$itemVar}) {";
             $lines[] = "        if ({$itemVar} === null) {";
-            $lines[] = "            continue;";
-            $lines[] = "        }";
-            $lines[] = "        \$this->{$childMethod}({$itemVar});";
-            $lines[] = "    }";
-            $lines[] = "}";
+            $lines[] = '            continue;';
+            $lines[] = '        }';
+            array_push($lines, ...$this->renderChildWrite($mapper, $owner, $relation, $target, $kind, $itemVar, '        '));
+            $lines[] = '    }';
+            $lines[] = '}';
         }
         return $lines;
     }
 
-    /**
-     * @param RelationMapIr[] $relations
-     * @return string[]
-     */
-    private function renderOwnedUpdates(
+    /** @return list<string> */
+    private function renderChildGuard(
         MapperIr $mapper,
-        ResultMapIr $resultMap,
-        string $entityVar,
-        array $relations
+        ResultMapIr $owner,
+        RelationMapIr $relation,
+        string $child,
+        string $pad = ''
     ): array {
-        $lines = [];
-        $counter = 0;
-        foreach ($relations as $relation) {
-            $target = $this->resolveRelationTargetMap($mapper, $relation);
-            if ($target === null) {
-                continue;
-            }
-            $counter++;
-            $relVar = '$__rel' . $counter;
-            $itemVar = '$__item' . $counter;
-            $readExpr = $this->renderReadExpr($mapper, $resultMap, $entityVar, $relation->getProperty());
-            $lines[] = "{$relVar} = {$readExpr};";
-            $updateBatchId = $relation->getKind() === RelationMapIr::KIND_COLLECTION
-                ? $relation->getUpdateBatchId()
-                : null;
-            if ($updateBatchId !== null) {
-                $lines = array_merge(
-                    $lines,
-                    $this->renderBatchChunkCall($relVar, $updateBatchId, $this->batchChunkSize($relation), $counter)
-                );
-                continue;
-            }
-            if ($target->getUpdateIds() === []) {
-                continue;
-            }
-            $childMethod = $this->context->updateGraphMethodName($target);
-            if ($relation->getKind() === RelationMapIr::KIND_ASSOCIATION) {
-                $lines[] = "if ({$relVar} !== null) {";
-                $lines[] = "    \$this->{$childMethod}({$relVar});";
-                $lines[] = "}";
-                continue;
-            }
-            $lines[] = "if (is_iterable({$relVar})) {";
-            $lines[] = "    foreach ({$relVar} as {$itemVar}) {";
-            $lines[] = "        if ({$itemVar} === null) {";
-            $lines[] = "            continue;";
-            $lines[] = "        }";
-            $lines[] = "        \$this->{$childMethod}({$itemVar});";
-            $lines[] = "    }";
-            $lines[] = "}";
+        $types = [];
+        foreach ($mapper->relationTargets($relation) as $map) {
+            $types[] = '\\' . ltrim($map->getType(), '\\') . '::class';
         }
+        $invalid = count($types) === 1
+            ? "{$child}::class !== {$types[0]}"
+            : "!in_array({$child}::class, [" . implode(', ', $types) . '], true)';
+        $lines = [];
+        $branch = 'if';
+        if ($relation->isLazy() && $relation->getKind() === RelationMapIr::KIND_ASSOCIATION) {
+            $proxy = '\\' . $this->context->lazyClassName($owner->getType(), $relation->getProperty());
+            $lines[] = "{$pad}if ({$child} instanceof {$proxy}) {";
+            $lines[] = "{$pad}    {$child}->__lazyLoad();";
+            $branch = '} elseif';
+        }
+        $lines[] = "{$pad}{$branch} (!is_object({$child}) || {$invalid}) {";
+        $lines[] = "{$pad}    throw new \\UnexpectedValueException('Invalid child for {$relation->getProperty()}');";
+        $lines[] = "{$pad}}";
+        return $lines;
+    }
+
+    /** @return list<string> */
+    private function renderChildWrite(
+        MapperIr $mapper,
+        ResultMapIr $owner,
+        RelationMapIr $relation,
+        ResultMapIr $target,
+        string $kind,
+        string $child,
+        string $pad
+    ): array {
+        $lines = $this->renderChildGuard($mapper, $owner, $relation, $child, $pad);
+        if ($target->hasDiscriminator()) {
+            $lines[] = "{$pad}\$this->{$kind}Graph({$child});";
+            return $lines;
+        }
+        $method = match ($kind) {
+            StatementIr::KIND_INSERT => $this->context->insertGraphMethodName($target),
+            StatementIr::KIND_UPDATE => $this->context->updateGraphMethodName($target),
+            StatementIr::KIND_DELETE => $this->context->deleteGraphMethodName($target),
+            default => throw new \LogicException("Unknown owned write '{$kind}'"),
+        };
+        $lines[] = "{$pad}\$this->{$method}({$child});";
         return $lines;
     }
 
@@ -1157,76 +1011,20 @@ PHP;
     ): array
     {
         $lines = [];
-        $counter = 0;
-        foreach ($relations as $relation) {
-            $detachId = $relation->getDetachId();
-            $detachBatchId = $relation->getDetachBatchId();
-            if ($detachId === null && $detachBatchId === null) {
-                continue;
-            }
-            if ($detachBatchId !== null && $relation->getKind() === RelationMapIr::KIND_COLLECTION) {
-                $counter++;
+        foreach ($relations as $index => $relation) {
+            $counter = $index + 1;
+            $target = $mapper->relationTarget($relation);
+            $batch = $relation->getDetachBatchId();
+            if ($batch !== null) {
                 $relVar = '$__rel' . $counter;
-                $readExpr = $this->renderReadExpr($mapper, $resultMap, $entityVar, $relation->getProperty());
-                $lines[] = "{$relVar} = {$readExpr};";
-                $lines = array_merge(
-                    $lines,
-                    $this->renderBatchChunkCall($relVar, $detachBatchId, $this->batchChunkSize($relation), $counter)
-                );
-                continue;
+                $lines[] = $relVar . ' = ' . $this->renderReadExpr($mapper, $resultMap, $entityVar, $relation->getProperty()) . ';';
+                array_push($lines, ...$this->renderOwnedBatch($mapper, $resultMap, $relation, $relVar, $batch, $counter));
+            } elseif (($id = $relation->getDetachId()) !== null) {
+                array_push($lines, ...$this->renderRelationStatementLoop(
+                    $mapper, $resultMap, $relation, $this->requireDetachStatement($mapper, $id),
+                    $entityVar, $target, $counter, 'detach'
+                ));
             }
-            if ($detachId === null) {
-                continue;
-            }
-            $statement = $this->requireDetachStatement($mapper, $detachId);
-            $target = $this->resolveRelationTargetMap($mapper, $relation);
-            $needsChild = $this->relationStatementNeedsChild($mapper, $statement, $resultMap, $target);
-            if (!$needsChild) {
-                $lines = array_merge(
-                    $lines,
-                    $this->renderRelationStatementCall($mapper, $statement, $resultMap, $entityVar, null, null)
-                );
-                continue;
-            }
-            if ($target === null) {
-                throw new \RuntimeException(
-                    "Detach statement '{$detachId}' requires relation '{$relation->getProperty()}' to define resultMap"
-                );
-            }
-            $counter++;
-            $relVar = '$__rel' . $counter;
-            $itemVar = '$__item' . $counter;
-            $readExpr = $this->renderReadExpr($mapper, $resultMap, $entityVar, $relation->getProperty());
-            $childVar = $relation->getKind() === RelationMapIr::KIND_ASSOCIATION ? $relVar : $itemVar;
-            [$specs, ] = $this->relationStatementArgSpecs(
-                $mapper,
-                $statement,
-                $resultMap,
-                $entityVar,
-                $target,
-                $childVar
-            );
-            [$ownerSetup, $args] = $this->splitRelationArgSpecs($specs, $counter);
-            foreach ($ownerSetup as $line) {
-                $lines[] = $line;
-            }
-            $argsList = $this->context->renderArgsListFromStrings($args);
-            $method = $statement->getId();
-            $lines[] = "{$relVar} = {$readExpr};";
-            if ($relation->getKind() === RelationMapIr::KIND_ASSOCIATION) {
-                $lines[] = "if ({$relVar} !== null) {";
-                $lines[] = "    \$this->{$method}({$argsList});";
-                $lines[] = "}";
-                continue;
-            }
-            $lines[] = "if (is_iterable({$relVar})) {";
-            $lines[] = "    foreach ({$relVar} as {$itemVar}) {";
-            $lines[] = "        if ({$itemVar} === null) {";
-            $lines[] = "            continue;";
-            $lines[] = "        }";
-            $lines[] = "        \$this->{$method}({$argsList});";
-            $lines[] = "    }";
-            $lines[] = "}";
         }
         return $lines;
     }
@@ -1260,7 +1058,7 @@ PHP;
                 continue;
             }
             $statement = $this->requireStatement($mapper, $linkId, StatementIr::KIND_INSERT);
-            $target = $this->resolveRelationTargetMap($mapper, $relation);
+            $target = $mapper->relationTarget($relation);
             $counter++;
             $lines = array_merge(
                 $lines,
@@ -1280,52 +1078,119 @@ PHP;
     }
 
     /**
-     * @return string[]
+     * Read every replacement before the first write. A lazy collection or an iterator
+     * can read the very rows that unlinkByOwner is about to delete.
+     * @return array{list<string>, list<string>}
      */
-    private function renderLinkUpdateRelations(MapperIr $mapper, ResultMapIr $resultMap, string $entityVar): array
+    private function renderLinkUpdateRelations(MapperIr $mapper, ResultMapIr $map, string $owner): array
     {
-        $lines = [];
-        $counter = 0;
-        foreach ($this->collectLinkRelations($resultMap) as $relation) {
-            $target = $this->resolveRelationTargetMap($mapper, $relation);
-            $unlinkByOwnerId = $relation->getUnlinkByOwnerId();
-            if ($unlinkByOwnerId !== null) {
-                $statement = $mapper->getStatement($unlinkByOwnerId);
-                if ($statement === null) {
-                    throw new \RuntimeException("Missing statement '{$unlinkByOwnerId}'");
-                }
-                $needsChild = $this->relationStatementNeedsChild($mapper, $statement, $resultMap, $target);
-                if ($needsChild) {
+        $prepare = $writes = [];
+        foreach ($this->collectLinkRelations($map) as $index => $relation) {
+            $counter = $index + 1;
+            $target = $mapper->relationTarget($relation);
+            $link = $this->requireStatement($mapper, (string)$relation->getLinkId(), StatementIr::KIND_INSERT);
+            $unlinkId = $relation->getUnlinkByOwnerId();
+            $input = null;
+            if ($unlinkId !== null) {
+                $unlink = $this->requireDetachStatement($mapper, $unlinkId);
+                if ($this->relationStatementNeedsChild($mapper, $unlink, $map, $target)) {
                     throw new \RuntimeException(
-                        "unlinkByOwner statement '{$unlinkByOwnerId}' requires relation '{$relation->getProperty()}' to avoid child params"
+                        "unlinkByOwner statement '{$unlinkId}' requires relation '{$relation->getProperty()}' to avoid child params"
                     );
                 }
-                $lines = array_merge(
-                    $lines,
-                    $this->renderRelationStatementCall($mapper, $statement, $resultMap, $entityVar, null, null)
-                );
+                if ($target !== null && $this->relationStatementNeedsChild($mapper, $link, $map, $target)) {
+                    $input = '$__links' . $counter;
+                    $read = $this->renderReadExpr($mapper, $map, $owner, $relation->getProperty());
+                    array_push($prepare, ...$this->renderReplacementInput($mapper, $map, $relation, $target, $read, $input));
+                }
+                array_push($writes, ...$this->renderRelationStatementCall($mapper, $unlink, $map, $owner, null, null));
+                array_push($writes, ...$this->renderWriteKeyCheck($mapper, $map));
             }
-            $linkId = $relation->getLinkId();
-            if ($linkId === null) {
-                continue;
+            array_push($writes, ...$this->renderRelationStatementLoop(
+                $mapper, $map, $relation, $link, $owner, $target, $counter, 'link', $input
+            ));
+        }
+        return [$prepare, $writes];
+    }
+
+    /** @return list<string> */
+    private function renderReplacementInput(
+        MapperIr $mapper,
+        ResultMapIr $owner,
+        RelationMapIr $relation,
+        ResultMapIr $target,
+        string $read,
+        string $input
+    ): array {
+        $collection = $relation->getKind() === RelationMapIr::KIND_COLLECTION;
+        $property = $relation->getProperty();
+        $lines = ["{$input} = [];"];
+        if ($collection) {
+            $lines[] = "\$__source = {$read};";
+            $lines[] = 'if (!is_iterable($__source)) {';
+            $lines[] = "    throw new \\UnexpectedValueException('Expected an iterable for link collection {$property}');";
+            $lines[] = '}';
+            $lines[] = 'foreach ($__source as $__child) {';
+        } else {
+            $lines[] = "if ((\$__child = {$read}) !== null) {";
+        }
+        foreach ($this->renderRelationTarget($mapper, $owner, $relation, $target, '$__child') as $line) {
+            $lines[] = '    ' . $line;
+        }
+        $keyed = $target->getIdProperties() !== [];
+        $lines[] = "    {$input}[] = " . ($keyed ? '[$__child, $__childKey];' : '$__child;');
+        $lines[] = '}';
+        if ($collection && $keyed) {
+            // A generator can mutate an earlier object while advancing to the next item.
+            $lines[] = "foreach ({$input} as [\$__child, \$__childKey]) {";
+            foreach ($this->renderRelationKeyCheck($mapper, $target, '$__child') as $line) {
+                $lines[] = '    ' . $line;
             }
-            $statement = $this->requireStatement($mapper, $linkId, StatementIr::KIND_INSERT);
-            $counter++;
-            $lines = array_merge(
-                $lines,
-                $this->renderRelationStatementLoop(
-                    $mapper,
-                    $resultMap,
-                    $relation,
-                    $statement,
-                    $entityVar,
-                    $target,
-                    $counter,
-                    'link'
-                )
-            );
+            $lines[] = '}';
         }
         return $lines;
+    }
+
+    private function relationKeyExpr(MapperIr $mapper, ResultMapIr $map, string $child): string
+    {
+        $parts = [];
+        foreach ($map->getIdProperties() as $id) {
+            $parts[] = $this->context->renderMappedRead($mapper, $map, $child, $id);
+        }
+        $value = count($parts) === 1 ? $parts[0] : '[' . implode(', ', $parts) . ']';
+        return "\\Archetype\\Mapper\\IdentityKey::encode({$value})";
+    }
+
+    /** @return list<string> */
+    private function renderRelationTarget(
+        MapperIr $mapper,
+        ResultMapIr $owner,
+        RelationMapIr $relation,
+        ResultMapIr $target,
+        string $child
+    ): array {
+        $lines = $this->renderChildGuard($mapper, $owner, $relation, $child);
+        $property = $relation->getProperty();
+        if ($target->getIdProperties() !== []) {
+            $identity = $this->context->identityTypeLiteral($target);
+            $lines[] = '$__childKey = ' . $this->relationKeyExpr($mapper, $target, $child) . ';';
+            $lines[] = 'if ($__childKey === null) {';
+            $lines[] = "    throw new \\UnexpectedValueException('Missing relation target identifier for {$property}');";
+            $lines[] = '}';
+            $lines[] = "\$this->identityStore->managedForWrite({$identity}, \$__childKey, {$child});";
+        }
+        return $lines;
+    }
+
+    /** @return list<string> */
+    private function renderRelationKeyCheck(MapperIr $mapper, ResultMapIr $target, string $child): array
+    {
+        $key = $this->relationKeyExpr($mapper, $target, $child);
+        return [
+            "if (\$__childKey !== {$key}) {",
+            "    throw new \\RuntimeException('Relation target identifier changed during write for ' . {$child}::class);",
+            '}',
+        ];
     }
 
     /**
@@ -1336,7 +1201,7 @@ PHP;
         $lines = [];
         $counter = 0;
         foreach ($this->collectLinkRelations($resultMap) as $relation) {
-            $target = $this->resolveRelationTargetMap($mapper, $relation);
+            $target = $mapper->relationTarget($relation);
             $unlinkByOwnerId = $relation->getUnlinkByOwnerId();
             if ($unlinkByOwnerId !== null) {
                 $statement = $mapper->getStatement($unlinkByOwnerId);
@@ -1392,22 +1257,27 @@ PHP;
         string $ownerVar,
         ?ResultMapIr $target,
         int $counter,
-        string $label
+        string $label,
+        ?string $input = null
     ): array {
-        $needsChild = $this->relationStatementNeedsChild($mapper, $statement, $ownerMap, $target);
-        if (!$needsChild) {
-            return $this->renderRelationStatementCall($mapper, $statement, $ownerMap, $ownerVar, null, null);
+        $detach = $label === 'detach' && $target !== null && $target->getIdProperties() !== [];
+        $client = $statement->getClient();
+        if (!$this->relationStatementNeedsChild($mapper, $statement, $ownerMap, $target)) {
+            $lines = $this->renderRelationStatementCall($mapper, $statement, $ownerMap, $ownerVar, null, null);
+            if ($detach) {
+                $lines[] = '$__tx = ' . $this->transactionExpr($client) . ';';
+                array_push($lines, ...$this->renderIdentityEviction($target, $client, null));
+            }
+            return $lines;
         }
         if ($target === null) {
             throw new \RuntimeException(
                 "{$label} statement '{$statement->getId()}' requires relation '{$relation->getProperty()}' to define resultMap"
             );
         }
-        $lines = [];
         $relVar = '$__rel' . $counter;
-        $itemVar = '$__item' . $counter;
-        $readExpr = $this->renderReadExpr($mapper, $ownerMap, $ownerVar, $relation->getProperty());
-        $childVar = $relation->getKind() === RelationMapIr::KIND_ASSOCIATION ? $relVar : $itemVar;
+        $single = $input === null && $relation->getKind() === RelationMapIr::KIND_ASSOCIATION;
+        $childVar = $single ? $relVar : '$__item' . $counter;
         [$specs, ] = $this->relationStatementArgSpecs(
             $mapper,
             $statement,
@@ -1416,27 +1286,45 @@ PHP;
             $target,
             $childVar
         );
-        [$ownerSetup, $args] = $this->splitRelationArgSpecs($specs, $counter);
-        foreach ($ownerSetup as $line) {
-            $lines[] = $line;
-        }
+        [$lines, $args] = $this->splitRelationArgSpecs($specs, $counter);
         $argsList = $this->context->renderArgsListFromStrings($args);
-        $method = $statement->getId();
-        $lines[] = "{$relVar} = {$readExpr};";
-        if ($relation->getKind() === RelationMapIr::KIND_ASSOCIATION) {
-            $lines[] = "if ({$relVar} !== null) {";
-            $lines[] = "    \$this->{$method}({$argsList});";
-            $lines[] = "}";
-            return $lines;
+        $method = $this->graph->dmlMethod($statement->getId());
+        $call = [];
+        if ($input !== null) {
+            $item = $childVar;
+            if ($target->getIdProperties() !== []) {
+                $item = "[{$childVar}, \$__childKey]";
+                $call = $this->renderRelationKeyCheck($mapper, $target, $childVar);
+            }
+            $lines[] = "foreach ({$input} as {$item}) {";
+        } else {
+            $call = $this->renderRelationTarget($mapper, $ownerMap, $relation, $target, $childVar);
+            $lines[] = $relVar . ' = ' . $this->renderReadExpr($mapper, $ownerMap, $ownerVar, $relation->getProperty()) . ';';
+            if ($single) {
+                $lines[] = "if ({$relVar} !== null) {";
+            } else {
+                $lines[] = "if (is_iterable({$relVar})) {";
+                $lines[] = "    foreach ({$relVar} as {$childVar}) {";
+                $lines[] = "        if ({$childVar} === null) {";
+                $lines[] = '            continue;';
+                $lines[] = '        }';
+            }
         }
-        $lines[] = "if (is_iterable({$relVar})) {";
-        $lines[] = "    foreach ({$relVar} as {$itemVar}) {";
-        $lines[] = "        if ({$itemVar} === null) {";
-        $lines[] = "            continue;";
-        $lines[] = "        }";
-        $lines[] = "        \$this->{$method}({$argsList});";
-        $lines[] = "    }";
-        $lines[] = "}";
+        $call[] = "\$this->{$method}({$argsList});";
+        if ($detach) {
+            $call[] = '$__tx = ' . $this->transactionExpr($client) . ';';
+            array_push($call, ...$this->renderIdentityEviction($target, $client, '$__childKey'));
+        }
+        array_push($call, ...$this->renderWriteKeyCheck($mapper, $ownerMap));
+        $nested = !$single && $input === null;
+        $pad = $nested ? '        ' : '    ';
+        foreach ($call as $line) {
+            $lines[] = $pad . $line;
+        }
+        if ($nested) {
+            $lines[] = '    }';
+        }
+        $lines[] = '}';
         return $lines;
     }
 
@@ -1458,54 +1346,7 @@ PHP;
     }
 
     /**
-     * @return array{
-     *   insert_before: RelationMapIr[],
-     *   insert_after: RelationMapIr[],
-     *   delete_before: RelationMapIr[],
-     *   delete_after: RelationMapIr[],
-     *   detach: RelationMapIr[]
-     * }
-     */
-    private function splitOwnedRelations(ResultMapIr $resultMap): array
-    {
-        $insertBefore = [];
-        $insertAfter = [];
-        $deleteBefore = [];
-        $deleteAfter = [];
-        $detach = [];
-
-        $relations = array_merge($resultMap->getAssociations(), $resultMap->getCollections());
-        foreach ($relations as $relation) {
-            if ($relation->getOwnership() !== RelationMapIr::OWNERSHIP_OWNED) {
-                continue;
-            }
-            $insertBeforeFlag = $relation->getInsertOrder() === RelationMapIr::INSERT_ORDER_BEFORE;
-            if ($insertBeforeFlag) {
-                $insertBefore[] = $relation;
-            } else {
-                $insertAfter[] = $relation;
-            }
-            if ($relation->getDeleteMode() === RelationMapIr::DELETE_MODE_DETACH) {
-                $detach[] = $relation;
-                continue;
-            }
-            if ($insertBeforeFlag) {
-                $deleteAfter[] = $relation;
-            } else {
-                $deleteBefore[] = $relation;
-            }
-        }
-
-        return [
-            'insert_before' => $insertBefore,
-            'insert_after' => $insertAfter,
-            'delete_before' => $deleteBefore,
-            'delete_after' => $deleteAfter,
-            'detach' => $detach,
-        ];
-    }
-
-    /**
+     * @param array<string, string> $extraArgs
      * @return string[]
      */
     private function renderStatementCall(
@@ -1513,55 +1354,60 @@ PHP;
         StatementIr $statement,
         ResultMapIr $resultMap,
         string $entityVar,
-        bool $captureResult,
+        ?string $result = null,
         array $extraArgs = []
-    ): array {
-        return $this->renderStatementCallWithTarget(
-            $mapper,
-            $statement,
-            $resultMap,
-            $entityVar,
-            '$this',
-            $captureResult,
-            $extraArgs,
-            '$__insertResult'
-        );
-    }
-
-    /**
-     * @return string[]
-     */
-    private function renderStatementCallWithTarget(
-        MapperIr $mapper,
-        StatementIr $statement,
-        ResultMapIr $resultMap,
-        string $entityVar,
-        string $targetExpr,
-        bool $captureResult,
-        array $extraArgs = [],
-        string $resultVar = '$__result'
     ): array {
         $args = $this->renderStatementArgs($mapper, $statement, $resultMap, $entityVar, $extraArgs);
         $argsList = $this->context->renderArgsListFromStrings($args);
-        $method = $statement->getId();
-        if ($captureResult) {
-            return ["{$resultVar} = {$targetExpr}->{$method}({$argsList});"];
-        }
-        return ["{$targetExpr}->{$method}({$argsList});"];
+        $viaMapper = WriteGraphPlan::usesMapper($resultMap, $statement);
+        $target = $viaMapper ? '$this' : '$this->dataAccess';
+        $method = $viaMapper ? $this->graph->dmlMethod($statement->getId()) : $statement->getId();
+        $assign = $result === null ? '' : "{$result} = ";
+        return ["{$assign}{$target}->{$method}({$argsList});"];
     }
 
     /**
+     * @param array<string, string> $extraArgs
      * @return string[]
      */
-    private function renderOptimisticLockCheck(string $entityVar, StatementIr $statement): array
-    {
-        $idLiteral = var_export($statement->getId(), true);
-        return [
-            '$__count = (int)($__result[\'rowCount\'] ?? 0);',
-            'if ($__count === 0) {',
-            "    throw new \\Archetype\\Mapper\\OptimisticLockException('Optimistic lock failed for ' . {$entityVar}::class . ' in {$idLiteral}');",
-            '}',
-        ];
+    private function renderUpdateStatement(
+        MapperIr $mapper,
+        ResultMapIr $resultMap,
+        StatementIr $statement,
+        array $extraArgs
+    ): array {
+        $optimistic = $statement->isOptimisticLock();
+        $lines = $this->renderStatementCall(
+            $mapper, $statement, $resultMap, '$entity', $optimistic ? '$__result' : null, $extraArgs
+        );
+        array_push($lines, ...$this->renderWriteKeyCheck($mapper, $resultMap));
+        if (!$optimistic) {
+            return $lines;
+        }
+
+        $suffix = var_export(' in ' . $statement->getId(), true);
+        $lines[] = '$__count = (int)($__result[\'rowCount\'] ?? 0);';
+        $lines[] = 'if ($__count === 0) {';
+        $lines[] = "    throw new \\Archetype\\Mapper\\OptimisticLockException('Optimistic lock failed for ' . \$entity::class . {$suffix});";
+        $lines[] = '}';
+
+        $version = $statement->getVersionProperty();
+        if ($version !== null) {
+            $read = $this->renderReadExpr($mapper, $resultMap, '$entity', $version);
+            array_unshift($lines, "\$__version = {$read};");
+            $client = var_export($statement->getClient(), true);
+            $lines[] = "\$__tx = \$this->dataAccess->transactionExecutor({$client});";
+            $lines[] = 'if ($__tx instanceof \Archetype\Database\TransactionHookExecutor && $__tx->getLevel() > 0) {';
+            $lines[] = '    $__tx->addAfterRollbackCallback(static function () use ($entity, $__version): void {';
+            $lines[] = '        ' . $this->renderAssignLine($mapper, $resultMap, '$entity', $version, '$__version');
+            $lines[] = '    });';
+            $lines[] = '}';
+            $lines[] = $this->renderAssignLine($mapper, $resultMap, '$entity', $version, '$__version + 1');
+            if ($resultMap->getIdProperties() !== []) {
+                $lines[] = '$__writeSnapshot[' . var_export($version, true) . '] = ' . $read . ';';
+            }
+        }
+        return $lines;
     }
 
     /**
@@ -1577,7 +1423,7 @@ PHP;
     ): array {
         [$args, ] = $this->relationStatementArgs($mapper, $statement, $ownerMap, $ownerVar, $childMap, $childVar);
         $argsList = $this->context->renderArgsListFromStrings($args);
-        $method = $statement->getId();
+        $method = $this->graph->dmlMethod($statement->getId());
         return ["\$this->{$method}({$argsList});"];
     }
 
@@ -1624,7 +1470,7 @@ PHP;
                 "CRUD graph requires interface method for statement '{$statement->getId()}'"
             );
         }
-        $paramOrder = $this->context->orderedParams($statement);
+        $paramOrder = $statement->getParamOrder();
         $ownerClass = $this->normalizeClassName($ownerMap->getType());
         $childClass = $childMap !== null ? $this->normalizeClassName($childMap->getType()) : null;
         $paramTypes = [];
@@ -1663,7 +1509,7 @@ PHP;
         }
 
         $writeMap = $this->resolveWriteMap($mapper, $statement);
-        $writeMapColumns = $this->writeMapColumnMap($mapper, $writeMap);
+        $writeMapColumns = WriteMapColumnPlanner::properties($mapper, $writeMap);
         $writeMapTarget = null;
         $writeMapAmbiguous = false;
         if ($writeMap !== null) {
@@ -1815,6 +1661,7 @@ PHP;
     }
 
     /**
+     * @param array<string,string> $extraArgs
      * @return string[]
      */
     private function renderStatementArgs(
@@ -1830,7 +1677,7 @@ PHP;
                 "CRUD graph requires interface method for statement '{$statement->getId()}'"
             );
         }
-        $paramOrder = $this->context->orderedParams($statement);
+        $paramOrder = $statement->getParamOrder();
         $entityClass = $this->normalizeClassName($resultMap->getType());
         $paramTypes = [];
         foreach ($method->getParameters() as $param) {
@@ -1858,7 +1705,7 @@ PHP;
         }
 
         $writeMap = $this->resolveWriteMap($mapper, $statement);
-        $writeMapColumns = $this->writeMapColumnMap($mapper, $writeMap);
+        $writeMapColumns = WriteMapColumnPlanner::properties($mapper, $writeMap);
         $writeMapMatches = false;
         if ($writeMap !== null) {
             $writeMapMatches = $this->normalizeClassName($writeMap->getType()) === $entityClass;
@@ -1891,60 +1738,6 @@ PHP;
         return $args;
     }
 
-    private function statementHasParam(StatementIr $statement, string $name): bool
-    {
-        return in_array($name, $this->context->orderedParams($statement), true);
-    }
-
-    private function renderDefaultUpdateFields(MapperIr $mapper, StatementIr $statement, ResultMapIr $resultMap): string
-    {
-        $properties = [];
-        $writeMap = $this->resolveWriteMap($mapper, $statement);
-        if ($writeMap !== null) {
-            foreach ($writeMap->getFields() as $field) {
-                $write = $field->getWrite();
-                if ($write !== WriteFieldIr::WRITE_UPDATE && $write !== WriteFieldIr::WRITE_BOTH) {
-                    continue;
-                }
-                $properties[$field->getProperty()] = true;
-            }
-            foreach ($writeMap->getEmbeddables() as $embeddable) {
-                $write = $embeddable->getWrite();
-                if ($write !== WriteFieldIr::WRITE_UPDATE && $write !== WriteFieldIr::WRITE_BOTH) {
-                    continue;
-                }
-                $embeddableMap = $mapper->getEmbeddableMap($embeddable->getMapId());
-                if ($embeddableMap === null) {
-                    continue;
-                }
-                $prefix = $embeddable->getColumnPrefix() ?? '';
-                foreach ($embeddableMap->getFields() as $field) {
-                    $column = $prefix . $field->getColumn();
-                    $properties[$column] = true;
-                }
-            }
-        } else {
-            foreach ($resultMap->getFields() as $field) {
-                if ($field->getKind() === FieldMapIr::KIND_ID) {
-                    continue;
-                }
-                $properties[$field->getProperty()] = true;
-            }
-        }
-        $versionProperty = $statement->getVersionProperty();
-        if ($statement->isOptimisticLock() && $versionProperty !== null) {
-            $properties[$versionProperty] = true;
-        }
-        if ($properties === []) {
-            return '[]';
-        }
-        $items = [];
-        foreach (array_keys($properties) as $property) {
-            $items[] = var_export($property, true) . ' => true';
-        }
-        return '[' . implode(', ', $items) . ']';
-    }
-
     private function renderReadExpr(
         MapperIr $mapper,
         ResultMapIr $resultMap,
@@ -1961,48 +1754,12 @@ PHP;
             if ($embeddableMap === null) {
                 throw new \RuntimeException("Unknown embeddableMap '{$embeddable->getMapId()}'");
             }
-            $rootExpr = $this->renderReadExprSingle($mapper, $resultMap, $entityVar, $root);
+            $rootExpr = $this->context->renderMappedRead($mapper, $resultMap, $entityVar, $root);
             $tempVar = '$__emb' . $this->embeddableCounter++;
-            $childExpr = $this->renderEmbeddableReadExpr($mapper, $embeddableMap, $tempVar, $child);
+            $childExpr = $this->context->renderMappedRead($mapper, $embeddableMap, $tempVar, $child);
             return "(($tempVar = {$rootExpr}) === null ? null : {$childExpr})";
         }
-        return $this->renderReadExprSingle($mapper, $resultMap, $entityVar, $property);
-    }
-
-    private function renderReadExprSingle(
-        MapperIr $mapper,
-        ResultMapIr $resultMap,
-        string $entityVar,
-        string $property
-    ): string {
-        $field = $this->findField($resultMap, $property);
-        $access = $field?->getReadAccess()
-            ?? $resultMap->getReadAccess()
-            ?? $mapper->getReadAccess();
-        if ($access === 'getter') {
-            $method = $this->context->getterName($property, $field?->getGetter());
-            return "{$entityVar}->{$method}()";
-        }
-        $propExpr = var_export($property, true);
-        return "\\Archetype\\Codegen\\Runtime\\MapperHelper::readKey({$entityVar}, {$propExpr})";
-    }
-
-    private function renderEmbeddableReadExpr(
-        MapperIr $mapper,
-        EmbeddableMapIr $embeddableMap,
-        string $entityVar,
-        string $property
-    ): string {
-        $field = $this->findEmbeddableField($embeddableMap, $property);
-        $access = $field?->getReadAccess()
-            ?? $embeddableMap->getReadAccess()
-            ?? $mapper->getReadAccess();
-        if ($access === 'getter') {
-            $method = $this->context->getterName($property, $field?->getGetter());
-            return "{$entityVar}->{$method}()";
-        }
-        $propExpr = var_export($property, true);
-        return "\\Archetype\\Codegen\\Runtime\\MapperHelper::readKey({$entityVar}, {$propExpr})";
+        return $this->context->renderMappedRead($mapper, $resultMap, $entityVar, $property);
     }
 
     private function renderSnapshotReadExpr(string $property, string $column, string $snapshotVar): ?string
@@ -2034,7 +1791,7 @@ PHP;
         string $property,
         string $valueExpr
     ): string {
-        $field = $this->findField($resultMap, $property);
+        $field = $resultMap->findField($property);
         $access = $field?->getWriteAccess()
             ?? $resultMap->getWriteAccess()
             ?? $mapper->getWriteAccess();
@@ -2046,37 +1803,21 @@ PHP;
         return "\\Archetype\\Codegen\\Runtime\\MapperHelper::assignKey({$entityVar}, {$propExpr}, {$valueExpr});";
     }
 
-    /**
-     * @return string[]|null
-     */
-    private function renderIdentityKeyLines(
+    /** @return string[] */
+    private function renderUpdateCacheSync(
         MapperIr $mapper,
-        ResultMapIr $resultMap,
-        string $entityVar
-    ): ?array {
-        $idColumns = $this->context->resultMapIdColumns($resultMap);
-        if ($idColumns === []) {
-            return null;
+        ResultMapIr $map,
+        ?string $client,
+        string $written
+    ): array {
+        $lines = [
+            'if ($__key !== null) {',
+            '    $__tx = ' . $this->transactionExpr($client) . ';',
+        ];
+        foreach ($this->renderStoredIdentity($mapper, $map, $client, false, $written) as $line) {
+            $lines[] = '    ' . $line;
         }
-        $idProperties = $this->context->resultMapIdProperties($resultMap);
-        $lines = [];
-        $checks = [];
-        $parts = [];
-        foreach ($idColumns as $idx => $column) {
-            $property = $idProperties[$idx] ?? null;
-            $valueVar = '$__keyPart' . $idx;
-            if ($property === null) {
-                $lines[] = "{$valueVar} = null;";
-            } else {
-                $readExpr = $this->renderReadExpr($mapper, $resultMap, $entityVar, $property);
-                $lines[] = "{$valueVar} = {$readExpr};";
-            }
-            $checks[] = "{$valueVar} !== null && {$valueVar} !== '' && {$valueVar} !== 0";
-            $parts[] = "(string){$valueVar}";
-        }
-        $checkExpr = implode(' && ', $checks);
-        $concatExpr = implode(" . '|' . ", $parts);
-        $lines[] = "\$__key = ({$checkExpr}) ? ({$concatExpr}) : null;";
+        $lines[] = '}';
         return $lines;
     }
 
@@ -2248,16 +1989,16 @@ PHP;
         }
 
         foreach ($this->collectionCachePlanner->buildRelationConfigs($mapper) as $relationId => $config) {
-            if (($config['ownerType'] ?? null) !== $normalizedType) {
+            if ($config['ownerType'] !== $normalizedType) {
                 continue;
             }
 
             $counter++;
             $relationIdLiteral = var_export($relationId, true);
-            $paramOrder = is_array($config['paramOrder'] ?? null) ? $config['paramOrder'] : [];
-            $paramColumns = is_array($config['paramColumns'] ?? null) ? $config['paramColumns'] : [];
-            $ownerProperties = $config['ownerProperties'] ?? null;
-            $ownerLookup = is_array($config['ownerLookup'] ?? null) ? $config['ownerLookup'] : null;
+            $paramOrder = $config['paramOrder'];
+            $paramColumns = $config['paramColumns'];
+            $ownerProperties = $config['ownerProperties'];
+            $ownerLookup = $config['ownerLookup'];
             if ($paramOrder === [] || !is_array($ownerProperties) || count($paramColumns) !== count($paramOrder)) {
                 $this->failCollectionCacheMutation($relationId, 'write-graph owner relation config');
             }
@@ -2273,7 +2014,7 @@ PHP;
                 )
                 : null;
             $lookupOldKeyPlan = $ownerSnapshotVar !== null
-                ? $this->mutationPlanner->planWriteGraphLookupOldRecovery($mapper, $resultMap, $paramOrder, $paramColumns, $ownerProperties, $ownerLookup)
+                ? $this->mutationPlanner->planLookupOldRecovery($mapper, null, $resultMap, $paramOrder, $paramColumns, $ownerProperties, $ownerLookup)
                 : null;
             $lookupOldResolved = $lookupOldKeyPlan !== null
                 ? $this->resolveWriteGraphLookupOldArgVars($lookupOldKeyPlan, $mapper, $resultMap, $entityVar, $paramOrder, $counter)
@@ -2446,16 +2187,16 @@ PHP;
         }
 
         foreach ($this->collectionCachePlanner->buildRelationConfigs($mapper) as $relationId => $config) {
-            if (($config['targetType'] ?? null) !== $normalizedType) {
+            if ($config['targetType'] !== $normalizedType) {
                 continue;
             }
 
             $counter++;
             $relationIdLiteral = var_export($relationId, true);
-            $paramOrder = is_array($config['paramOrder'] ?? null) ? $config['paramOrder'] : [];
-            $paramColumns = is_array($config['paramColumns'] ?? null) ? $config['paramColumns'] : [];
-            $targetProperties = $config['targetProperties'] ?? null;
-            $targetLookup = is_array($config['targetLookup'] ?? null) ? $config['targetLookup'] : null;
+            $paramOrder = $config['paramOrder'];
+            $paramColumns = $config['paramColumns'];
+            $targetProperties = $config['targetProperties'];
+            $targetLookup = $config['targetLookup'];
             if ($paramOrder === [] || !is_array($targetProperties) || count($paramColumns) !== count($paramOrder)) {
                 $this->failCollectionCacheMutation($relationId, 'write-graph target relation config');
             }
@@ -2463,8 +2204,8 @@ PHP;
             // Planner discovers WHERE tokens; renderer resolves to expressions
             $whereOldResolved = null;
             $lookupOldResolved = null;
-            $lookupOldKeyPlan = $this->mutationPlanner->planWriteGraphLookupOldRecovery(
-                $mapper, $resultMap, $paramOrder, $paramColumns, $targetProperties, $targetLookup,
+            $lookupOldKeyPlan = $this->mutationPlanner->planLookupOldRecovery(
+                $mapper, null, $resultMap, $paramOrder, $paramColumns, $targetProperties, $targetLookup,
             );
             if ($entitySnapshotVar !== null) {
                 $whereOldKeyPlan = $this->mutationPlanner->planWriteGraphWhereOldRecovery($mapper, $resultMap, $paramOrder, $paramColumns, $targetProperties);
@@ -2631,10 +2372,6 @@ PHP;
 
                 WriteGraphEmissionPath::FAIL => $this->failCollectionCacheMutation(
                     $relationId, 'write-graph target eviction',
-                ),
-
-                default => $this->failCollectionCacheMutation(
-                    $relationId, 'write-graph target unexpected path ' . $plan->path->value,
                 ),
             };
         }
@@ -2822,7 +2559,7 @@ PHP;
 
         $root = $this->context->rootParamName($token);
         if ($root === $token) {
-            if ($this->findField($resultMap, $token) !== null) {
+            if ($resultMap->findField($token) !== null) {
                 return $this->renderReadExpr($mapper, $resultMap, $entityVar, $token);
             }
 
@@ -2831,7 +2568,7 @@ PHP;
                 return null;
             }
 
-            $writeMapColumns = $this->writeMapColumnMap($mapper, $writeMap);
+            $writeMapColumns = WriteMapColumnPlanner::properties($mapper, $writeMap);
             $property = WriteMapPropertyMatcher::propertyForToken($writeMapColumns, $token);
             if (!is_string($property) || $property === '') {
                 return null;
@@ -2851,7 +2588,7 @@ PHP;
 
         $property = ResultMapTokenPropertyResolver::normalizeOrOriginal(
             $resultMap,
-            $this->writeMapColumnMap($mapper, $this->resolveWriteMap($mapper, $statement)),
+            WriteMapColumnPlanner::properties($mapper, $this->resolveWriteMap($mapper, $statement)),
             $property
         );
         if ($property === null) {
@@ -2979,23 +2716,11 @@ PHP;
         return $client;
     }
 
-    private function needsInsertResult(ResultMapIr $resultMap, StatementIr $statement): bool
+    private function transactionExpr(?string $client): string
     {
-        if ($resultMap->getIdStrategy() !== ResultMapIr::ID_STRATEGY_GENERATED) {
-            return false;
-        }
-        $type = $statement->getReturnType();
-        return in_array($type, ['int', 'float', 'string'], true);
-    }
-
-    private function resultMapIdProperty(ResultMapIr $resultMap): ?string
-    {
-        foreach ($resultMap->getFields() as $field) {
-            if ($field->getKind() === FieldMapIr::KIND_ID) {
-                return $field->getProperty();
-            }
-        }
-        return null;
+        return $client === null
+            ? 'null'
+            : '$this->dataAccess->transactionExecutor(' . var_export($client, true) . ')';
     }
 
     /**
@@ -3022,33 +2747,6 @@ PHP;
         return ($targetRelations[ltrim($resultMap->getType(), '\\')] ?? []) !== [];
     }
 
-    /**
-     * @return array<string, string>
-     */
-    private function writeMapColumnMap(MapperIr $mapper, ?WriteMapIr $writeMap): array
-    {
-        if ($writeMap === null) {
-            return [];
-        }
-        $map = [];
-        foreach ($writeMap->getFields() as $field) {
-            $map[$field->getColumn()] = $field->getProperty();
-        }
-        foreach ($writeMap->getEmbeddables() as $embeddable) {
-            $embeddableMap = $mapper->getEmbeddableMap($embeddable->getMapId());
-            if ($embeddableMap === null) {
-                continue;
-            }
-            $prefix = $embeddable->getColumnPrefix() ?? '';
-            foreach ($embeddableMap->getFields() as $field) {
-                $column = $prefix . $field->getColumn();
-                $map[$column] = $embeddable->getProperty() . '.' . $field->getProperty();
-            }
-        }
-        return $map;
-    }
-
-
     private function resolveWriteMap(MapperIr $mapper, StatementIr $statement): ?WriteMapIr
     {
         $writeMapId = $statement->getWriteMapId();
@@ -3056,27 +2754,6 @@ PHP;
             return null;
         }
         return $mapper->getWriteMap($writeMapId);
-    }
-
-    private function resolveRelationTargetMap(MapperIr $mapper, RelationMapIr $relation): ?ResultMapIr
-    {
-        $id = $relation->getResultMapId();
-        if ($id !== null) {
-            return $mapper->getResultMap($id);
-        }
-        $selectId = $relation->getSelectId();
-        if ($selectId === null) {
-            return null;
-        }
-        $statement = $mapper->getStatement($selectId);
-        if ($statement === null) {
-            return null;
-        }
-        $resultMapId = $statement->getResultMapId();
-        if ($resultMapId === null) {
-            return null;
-        }
-        return $mapper->getResultMap($resultMapId);
     }
 
     private function requireStatement(MapperIr $mapper, string $id, string $kind): StatementIr
@@ -3104,26 +2781,6 @@ PHP;
         return $statement;
     }
 
-    private function findField(ResultMapIr $resultMap, string $property): ?FieldMapIr
-    {
-        foreach ($resultMap->getFields() as $field) {
-            if ($field->getProperty() === $property) {
-                return $field;
-            }
-        }
-        return null;
-    }
-
-    private function findEmbeddableField(EmbeddableMapIr $map, string $property): ?FieldMapIr
-    {
-        foreach ($map->getFields() as $field) {
-            if ($field->getProperty() === $property) {
-                return $field;
-            }
-        }
-        return null;
-    }
-
     private function normalizeClassName(string $name): string
     {
         return ltrim($name, '\\');
@@ -3138,7 +2795,7 @@ PHP;
             }
             $entityType = '\\' . ltrim($resultMap->getType(), '\\');
             $method = $this->context->insertGraphMethodName($resultMap);
-            $lines[] = "if (\$entity instanceof {$entityType}) {";
+            $lines[] = "if (\$entity::class === {$entityType}::class) {";
             $lines[] = "    \$this->{$method}(\$entity);";
             $lines[] = "    return;";
             $lines[] = "}";
@@ -3154,51 +2811,50 @@ PHP;
 PHP;
     }
 
-    private function renderInterfaceUpdateGraph(MapperIr $mapper): string
+    private function renderInterfaceUpdateGraph(MapperIr $mapper, WriteGraphPlan $graph): string
     {
         $lines = [];
         $lines[] = 'if ($fields !== null) {';
         foreach ($mapper->getResultMaps() as $resultMap) {
-            $updateIds = $resultMap->getUpdateIds();
-            if ($updateIds === []) {
+            $entityType = '\\' . ltrim($resultMap->getType(), '\\');
+            if ($resultMap->getUpdateIds() === []) {
+                if (isset($graph->relationUpdates[$resultMap->getId()])) {
+                    $lines[] = "    if (\$entity::class === {$entityType}::class) {";
+                    $lines[] = "        throw new \\RuntimeException('Partial update requires an update statement for ' . \$entity::class);";
+                    $lines[] = "    }";
+                }
                 continue;
             }
-            $entityType = '\\' . ltrim($resultMap->getType(), '\\');
-            if ($this->hasOwnedUpdates($mapper, $resultMap)) {
+            if (isset($graph->partialRelationUpdates[$resultMap->getId()])) {
                 $method = $this->context->updateGraphFieldsMethodName($resultMap);
             } else {
                 $method = $this->context->updateFieldsMethodName($resultMap);
             }
-            $lines[] = "    if (\$entity instanceof {$entityType}) {";
-            $lines[] = "        \$this->{$method}(\$entity, \$fields);";
-            $lines[] = "        return;";
+            $lines[] = "    if (\$entity::class === {$entityType}::class) {";
+            $lines[] = "        return \$this->{$method}(\$entity, \$fields);";
             $lines[] = "    }";
         }
         $lines[] = '}';
         foreach ($mapper->getResultMaps() as $resultMap) {
             $hasUpdate = $resultMap->getUpdateIds() !== [];
-            $hasOwnedUpdates = $this->hasOwnedUpdates($mapper, $resultMap);
+            $hasOwnedUpdates = isset($graph->relationUpdates[$resultMap->getId()]);
             if (!$hasUpdate && !$hasOwnedUpdates) {
                 continue;
             }
             $entityType = '\\' . ltrim($resultMap->getType(), '\\');
-            if ($hasUpdate && $hasOwnedUpdates) {
-                $method = $this->context->updateGraphMethodName($resultMap);
-            } elseif ($hasUpdate) {
-                $method = $this->context->updateSelfMethodName($resultMap);
-            } else {
-                $method = $this->context->updateGraphMethodName($resultMap);
-            }
-            $lines[] = "if (\$entity instanceof {$entityType}) {";
+            $method = $hasOwnedUpdates
+                ? $this->context->updateGraphMethodName($resultMap)
+                : $this->context->updateSelfMethodName($resultMap);
+            $lines[] = "if (\$entity::class === {$entityType}::class) {";
             $lines[] = "    \$this->{$method}(\$entity);";
-            $lines[] = "    return;";
+            $lines[] = "    return null;";
             $lines[] = "}";
         }
         $lines[] = "throw new \\RuntimeException('Unsupported entity for updateGraph: ' . \$entity::class);";
 
         $body = CodeWriter::fromLines($lines);
         return <<<PHP
-    public function updateGraph(object \$entity, ?array \$fields = null): void
+    public function updateGraph(object \$entity, ?array \$fields = null): ?array
     {
 {$body}
     }
@@ -3214,7 +2870,7 @@ PHP;
             }
             $entityType = '\\' . ltrim($resultMap->getType(), '\\');
             $method = $this->context->deleteGraphMethodName($resultMap);
-            $lines[] = "if (\$entity instanceof {$entityType}) {";
+            $lines[] = "if (\$entity::class === {$entityType}::class) {";
             $lines[] = "    \$this->{$method}(\$entity);";
             $lines[] = "    return;";
             $lines[] = "}";
@@ -3230,69 +2886,32 @@ PHP;
 PHP;
     }
 
-    private function renderInterfaceRemoveOrphans(MapperIr $mapper): string
+    /** @param array<string, list<RelationMapIr>> $relations */
+    private function renderOrphanDispatch(MapperIr $mapper, array $relations, bool $byOwner): string
     {
+        $name = $byOwner ? 'removeOrphansByOwner' : 'removeOrphans';
+        $items = $byOwner ? '' : ', iterable $items';
+        $argument = $byOwner ? '$owner' : '$items';
         $lines = [];
-        foreach ($mapper->getResultMaps() as $resultMap) {
-            foreach ($resultMap->getCollections() as $relation) {
-                if (!$relation->isOrphanRemoval()) {
-                    continue;
-                }
-                if ($relation->getOwnership() !== RelationMapIr::OWNERSHIP_OWNED) {
-                    continue;
-                }
-                $target = $this->resolveRelationTargetMap($mapper, $relation);
-                if ($target === null || $target->getDeleteIds() === []) {
-                    continue;
-                }
+        foreach ($relations as $id => $collection) {
+            $map = $mapper->getResultMap($id) ?? throw new \LogicException("Missing resultMap '{$id}'");
+            $owner = '\\' . ltrim($map->getType(), '\\');
+            foreach ($collection as $relation) {
                 $property = $relation->getProperty();
-                $method = $this->context->orphanRemovalMethodName($resultMap, $property);
-                $propExpr = var_export($property, true);
-                $lines[] = "if (\$relation === {$propExpr}) {";
-                $lines[] = "    \$this->{$method}(\$items);";
-                $lines[] = "    return;";
-                $lines[] = "}";
+                $method = $byOwner
+                    ? $this->context->orphanRemovalByOwnerMethodName($map, $property)
+                    : $this->context->orphanRemovalMethodName($map, $property);
+                $prop = var_export($property, true);
+                $lines[] = "if (\$owner::class === {$owner}::class && \$relation === {$prop}) {";
+                $lines[] = "    \$this->{$method}({$argument});";
+                $lines[] = '    return;';
+                $lines[] = '}';
             }
         }
-        $lines[] = "throw new \\RuntimeException('Unsupported orphan relation: ' . \$relation);";
-
+        $lines[] = "throw new \\RuntimeException('Unsupported orphan relation: ' . \$owner::class . '::' . \$relation);";
         $body = CodeWriter::fromLines($lines);
         return <<<PHP
-    public function removeOrphans(string \$relation, iterable \$items): void
-    {
-{$body}
-    }
-PHP;
-    }
-
-    private function renderInterfaceRemoveOrphansByOwner(MapperIr $mapper): string
-    {
-        $lines = [];
-        foreach ($mapper->getResultMaps() as $resultMap) {
-            foreach ($resultMap->getCollections() as $relation) {
-                if (!$relation->isOrphanRemoval()) {
-                    continue;
-                }
-                if ($relation->getOwnership() !== RelationMapIr::OWNERSHIP_OWNED) {
-                    continue;
-                }
-                if ($relation->getOrphanRemovalByOwnerId() === null) {
-                    continue;
-                }
-                $property = $relation->getProperty();
-                $method = $this->context->orphanRemovalByOwnerMethodName($resultMap, $property);
-                $propExpr = var_export($property, true);
-                $lines[] = "if (\$relation === {$propExpr}) {";
-                $lines[] = "    \$this->{$method}(\$owner);";
-                $lines[] = "    return;";
-                $lines[] = "}";
-            }
-        }
-        $lines[] = "throw new \\RuntimeException('Unsupported orphan relation: ' . \$relation);";
-
-        $body = CodeWriter::fromLines($lines);
-        return <<<PHP
-    public function removeOrphansByOwner(string \$relation, object \$owner): void
+    public function {$name}(object \$owner, string \$relation{$items}): void
     {
 {$body}
     }
@@ -3304,7 +2923,7 @@ PHP;
         $lines = [];
         $lines[] = 'static $__map = [';
         foreach ($mapper->getResultMaps() as $resultMap) {
-            $idProperties = $this->context->resultMapIdProperties($resultMap);
+            $idProperties = $resultMap->getIdProperties();
             if ($idProperties === []) {
                 continue;
             }
@@ -3421,7 +3040,8 @@ PHP;
 PHP;
     }
 
-    private function renderInterfaceSupportsFieldUpdate(MapperIr $mapper): string
+    /** @param array<string, UpdateFieldPlan> $plans */
+    private function renderInterfaceSupportsFieldUpdate(MapperIr $mapper, array $plans): string
     {
         $lines = [];
         $lines[] = 'static $__map = [';
@@ -3431,14 +3051,7 @@ PHP;
                 continue;
             }
             $entityClass = ltrim($resultMap->getType(), '\\');
-            $supported = 'true';
-            foreach ($updateIds as $updateId) {
-                $statement = $this->requireStatement($mapper, $updateId, StatementIr::KIND_UPDATE);
-                if (!$this->statementHasParam($statement, 'fields')) {
-                    $supported = 'false';
-                    break;
-                }
-            }
+            $supported = $plans[$resultMap->getId()]->fullOnlyStatement === null ? 'true' : 'false';
             $lines[] = '    ' . var_export($entityClass, true) . ' => ' . $supported . ',';
         }
         $lines[] = '];';
@@ -3453,7 +3066,8 @@ PHP;
 PHP;
     }
 
-    private function renderInterfaceUpdateFieldsAllowlistUnified(MapperIr $mapper): string
+    /** @param array<string, UpdateFieldPlan> $plans */
+    private function renderInterfaceUpdateFieldsAllowlistUnified(MapperIr $mapper, array $plans): string
     {
         $lines = [];
         $lines[] = 'static $__map = [';
@@ -3463,8 +3077,7 @@ PHP;
                 continue;
             }
             $entityClass = ltrim($resultMap->getType(), '\\');
-            $items = $this->buildUpdateAllowlistItems($mapper, $resultMap, $updateIds);
-            $literal = $items === [] ? '[]' : '[' . implode(', ', $items) . ']';
+            $literal = $this->renderFieldMask($plans[$resultMap->getId()]->allowlist);
             $lines[] = '    ' . var_export($entityClass, true) . ' => ' . $literal . ',';
         }
         $lines[] = '];';

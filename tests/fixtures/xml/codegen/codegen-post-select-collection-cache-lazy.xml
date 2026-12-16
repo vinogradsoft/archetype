@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <mapper namespace="Archetype\Codegen\Post\ExampleLazyCollectionCache" interface="Archetype\Codegen\Post\ExampleLazyCollectionCache\PostLazyCollectionCacheRepository">
-  <resultMap id="CommentMap" type="Archetype\Codegen\Post\ExampleLazyCollectionCache\Comment">
+  <resultMap id="CommentMap" type="Archetype\Codegen\Post\ExampleLazyCollectionCache\Comment"
+             cacheUsage="nonstrict_read_write" cacheRegion="comments.entity">
     <id property="id" column="id"/>
     <result property="body" column="body"/>
   </resultMap>

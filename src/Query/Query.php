@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Archetype\Query;
 
+use Archetype\Codegen\Runtime\SqlHelper;
 use Archetype\Database\Client;
 
 final class Query implements BindableQuery
@@ -25,8 +26,7 @@ final class Query implements BindableQuery
     private ?int $offset = null;
     private int $paramIndex = 0;
     private int $subqueryIndex = 0;
-    /** @var list<array{type: string, query: BindableQuery}> */
-    private array $unionParts = [];
+    private ?string $unionSql = null;
 
     private function __construct() {}
 
@@ -42,55 +42,35 @@ final class Query implements BindableQuery
      */
     public static function raw(string $sql, array $params = []): BindableQuery
     {
-        if ($params === []) {
-            return new RawExpression($sql);
-        }
-
-        $bind = [];
-        $i = 0;
-        $replaced = (string)preg_replace_callback('/\?/', function () use ($params, &$i, &$bind): string {
-            if (!array_key_exists($i, $params)) {
-                throw new \RuntimeException('Not enough bind parameters for raw expression');
-            }
-            $key = '__qbr' . $i;
-            $bind[$key] = $params[$i];
-            $i++;
-            return ':' . $key;
-        }, $sql);
-
-        return new RawExpression($replaced, $bind);
+        [$sql, $bindings] = self::compilePositional($sql, $params, '__qbr');
+        return new RawExpression($sql, $bindings);
     }
 
-    /**
-     * @throws \RuntimeException if fewer than 2 parts provided
-     */
     public static function union(BindableQuery ...$parts): self
     {
-        if (\count($parts) < 2) {
-            throw new \RuntimeException('UNION requires at least 2 queries');
-        }
-
-        $q = new self();
-        foreach ($parts as $part) {
-            $q->unionParts[] = ['type' => 'UNION', 'query' => $part];
-        }
-        return $q;
+        return self::combine('UNION', $parts);
     }
 
-    /**
-     * @throws \RuntimeException if fewer than 2 parts provided
-     */
     public static function unionAll(BindableQuery ...$parts): self
     {
-        if (\count($parts) < 2) {
-            throw new \RuntimeException('UNION ALL requires at least 2 queries');
-        }
+        return self::combine('UNION ALL', $parts);
+    }
 
-        $q = new self();
-        foreach ($parts as $part) {
-            $q->unionParts[] = ['type' => 'UNION ALL', 'query' => $part];
+    /** @param BindableQuery[] $parts */
+    private static function combine(string $operator, array $parts): self
+    {
+        if (count($parts) < 2) {
+            throw new \RuntimeException("{$operator} requires at least 2 queries");
         }
-        return $q;
+        $query = new self();
+        $selects = [];
+        foreach (array_values($parts) as $i => $part) {
+            $sql = SqlHelper::embedQuery($part, "__qbu{$i}_", $query->bind);
+            // Derived tables keep ORDER BY and LIMIT local on all supported drivers.
+            $selects[] = "SELECT * FROM ({$sql}) AS __u{$i}";
+        }
+        $query->unionSql = implode(" {$operator} ", $selects);
+        return $query;
     }
 
     public function from(string $table): self
@@ -144,43 +124,21 @@ final class Query implements BindableQuery
 
     public function limit(int $limit): self
     {
-        $this->limit = $limit;
+        $this->limit = max(0, $limit);
         return $this;
     }
 
     public function offset(int $offset): self
     {
-        $this->offset = $offset;
+        // MySQL and SQLite require LIMIT even when only an offset was requested.
+        $this->limit ??= PHP_INT_MAX;
+        $this->offset = max(0, $offset);
         return $this;
     }
 
     public function __toString(): string
     {
-        if ($this->unionParts !== []) {
-            return $this->buildUnionSql();
-        }
-
-        if ($this->from === '') {
-            throw new \RuntimeException('Query requires FROM clause');
-        }
-
-        $sql = 'SELECT ' . $this->select . ' FROM ' . $this->from;
-
-        foreach ($this->joins as $join) {
-            $sql .= ' ' . $join;
-        }
-
-        if ($this->wheres !== []) {
-            $sql .= ' WHERE ' . implode(' AND ', $this->wheres);
-        }
-
-        if ($this->groupBy !== []) {
-            $sql .= ' GROUP BY ' . implode(', ', $this->groupBy);
-        }
-
-        if ($this->havings !== []) {
-            $sql .= ' HAVING ' . implode(' AND ', $this->havings);
-        }
+        $sql = $this->unionSql ?? $this->selectSql();
 
         if ($this->orderBy !== []) {
             $sql .= ' ORDER BY ' . implode(', ', $this->orderBy);
@@ -197,13 +155,36 @@ final class Query implements BindableQuery
         return $sql;
     }
 
+    private function selectSql(): string
+    {
+        if ($this->from === '') {
+            throw new \RuntimeException('Query requires FROM clause');
+        }
+
+        $sql = 'SELECT ' . $this->select . ' FROM ' . $this->from;
+
+        foreach ($this->joins as $join) {
+            $sql .= ' ' . $join;
+        }
+
+        if ($this->wheres !== []) {
+            $sql .= ' WHERE ' . SqlHelper::joinConditions($this->wheres);
+        }
+
+        if ($this->groupBy !== []) {
+            $sql .= ' GROUP BY ' . implode(', ', $this->groupBy);
+        }
+
+        if ($this->havings !== []) {
+            $sql .= ' HAVING ' . SqlHelper::joinConditions($this->havings);
+        }
+
+        return $sql;
+    }
+
     /** @return array<string, mixed> */
     public function getBindParams(): array
     {
-        if ($this->unionParts !== []) {
-            return $this->buildUnionBind();
-        }
-
         $bind = $this->bind;
 
         if ($this->limit !== null) {
@@ -231,10 +212,10 @@ final class Query implements BindableQuery
      */
     public function fetchOne(Client $client): ?array
     {
-        $original = $this->limit;
-        $this->limit = 1;
-        $rows = $this->fetchAll($client);
-        $this->limit = $original;
+        if ($this->limit === 0) {
+            return null;
+        }
+        $rows = (clone $this)->limit(1)->fetchAll($client);
         return $rows[0] ?? null;
     }
 
@@ -252,103 +233,56 @@ final class Query implements BindableQuery
      */
     private function replacePositional(string $condition, array $params): string
     {
-        if ($params === []) {
-            return $condition;
-        }
-
-        $i = 0;
-        return (string)preg_replace_callback('/\?/', function () use ($params, &$i): string {
-            if (!array_key_exists($i, $params)) {
-                throw new \RuntimeException('Not enough bind parameters for query condition');
-            }
-
-            $value = $params[$i];
-
-            if ($value instanceof BindableQuery) {
-                $subSql = (string)$value;
-                $subBind = $value->getBindParams();
-                $prefix = '__qbs' . $this->subqueryIndex++ . '_';
-                foreach ($subBind as $k => $v) {
-                    $newKey = $prefix . $k;
-                    $subSql = self::remapBindKey($subSql, $k, $newKey);
-                    $this->bind[$newKey] = $v;
-                }
-                $i++;
-                return $subSql;
-            }
-
-            $key = '__qb' . $this->paramIndex;
-            $this->bind[$key] = $value;
-            $this->paramIndex++;
-            $i++;
-            return ':' . $key;
-        }, $condition);
+        // Publish counters and values only after the whole condition has compiled.
+        [$sql, $bindings, $this->paramIndex, $this->subqueryIndex] = self::compilePositional(
+            $condition, $params, '__qb', $this->paramIndex, $this->subqueryIndex
+        );
+        $this->bind += $bindings;
+        return $sql;
     }
 
-    private static function remapBindKey(string $sql, string $old, string $new): string
-    {
-        return (string)preg_replace('/:' . preg_quote($old, '/') . '(?![a-zA-Z0-9_])/', ':' . $new, $sql);
+    /**
+     * @param list<mixed> $params
+     * @return array{string, array<string, mixed>, int, int}
+     */
+    private static function compilePositional(
+        string $sql,
+        array $params,
+        string $prefix,
+        int $paramIndex = 0,
+        int $subqueryIndex = 0
+    ): array {
+        $bindings = [];
+        $i = 0;
+        $replace = static function () use ($params, $prefix, &$i, &$bindings, &$paramIndex, &$subqueryIndex): string {
+            if (!array_key_exists($i, $params)) {
+                throw new \RuntimeException('Not enough bind parameters for SQL fragment');
+            }
+            $value = $params[$i++];
+            if ($value instanceof BindableQuery) {
+                return SqlHelper::embedQuery($value, '__qbs' . $subqueryIndex++ . '_', $bindings);
+            }
+            $key = $prefix . $paramIndex++;
+            $bindings[$key] = $value;
+            return ':' . $key;
+        };
+        if (str_contains($sql, '?')) {
+            // PDO uses ?? for a literal question mark, e.g. a PostgreSQL JSON operator.
+            $sql = SqlHelper::mapSqlCode($sql, static fn(string $part): string =>
+                preg_replace_callback('/\?\?(*SKIP)(*F)|\?/', $replace, $part)
+                    ?? throw new \RuntimeException('Cannot parse query parameters: ' . preg_last_error_msg())
+            );
+        }
+        if ($i !== count($params)) {
+            throw new \RuntimeException('Too many bind parameters for SQL fragment');
+        }
+        return [$sql, $bindings, $paramIndex, $subqueryIndex];
     }
 
     private function assertNotUnion(string $method): void
     {
-        if ($this->unionParts !== []) {
+        if ($this->unionSql !== null) {
             throw new \RuntimeException("Cannot use {$method}() in union mode");
         }
-    }
-
-    private function buildUnionSql(): string
-    {
-        $parts = [];
-        $type = 'UNION';
-        foreach ($this->unionParts as $i => $entry) {
-            $type = $entry['type'];
-            $subSql = (string)$entry['query'];
-            $subBind = $entry['query']->getBindParams();
-            $prefix = '__qbu' . $i . '_';
-            foreach ($subBind as $k => $v) {
-                $subSql = self::remapBindKey($subSql, $k, $prefix . $k);
-            }
-            $parts[] = '(' . $subSql . ')';
-        }
-
-        $sql = implode(' ' . $type . ' ', $parts);
-
-        if ($this->orderBy !== []) {
-            $sql .= ' ORDER BY ' . implode(', ', $this->orderBy);
-        }
-
-        if ($this->limit !== null) {
-            $sql .= ' LIMIT :__qbL';
-        }
-
-        if ($this->offset !== null) {
-            $sql .= ' OFFSET :__qbO';
-        }
-
-        return $sql;
-    }
-
-    /** @return array<string, mixed> */
-    private function buildUnionBind(): array
-    {
-        $bind = [];
-        foreach ($this->unionParts as $i => $entry) {
-            $subBind = $entry['query']->getBindParams();
-            $prefix = '__qbu' . $i . '_';
-            foreach ($subBind as $k => $v) {
-                $bind[$prefix . $k] = $v;
-            }
-        }
-
-        if ($this->limit !== null) {
-            $bind['__qbL'] = $this->limit;
-        }
-
-        if ($this->offset !== null) {
-            $bind['__qbO'] = $this->offset;
-        }
-
-        return $bind;
     }
 }

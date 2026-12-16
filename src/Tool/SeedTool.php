@@ -3,15 +3,10 @@ declare(strict_types=1);
 
 namespace Archetype\Tool;
 
-use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
 
 final class SeedTool
 {
-    public function __construct(private readonly string $repoRoot = '')
-    {
-    }
-
     public function execute(SeedOptions $options): SeedResult
     {
         if ($options->inputPath === '') {
@@ -37,7 +32,7 @@ final class SeedTool
 
         $fileSignatures = $this->captureSqlFileSignatures($files);
 
-        [$client, $driver] = $this->connectDb($options->db);
+        [$client, $driver] = (new DatabaseConnector())->connect($options->db);
         $this->applySchema($client, $driver, $options->schema);
 
         if ($options->truncate) {
@@ -260,137 +255,19 @@ final class SeedTool
         return $statements;
     }
 
-    /**
-     * @return array{0:PdoClient,1:string}
-     */
-    private function connectDb(?string $driver): array
-    {
-        $registry = new ClientRegistry();
-        $driver = $driver ?: $this->inferDriver();
-        if ($driver === null) {
-            $this->fail('Unable to infer DB driver. Provide --db pg|mysql and env.');
-        }
-
-        if ($driver === 'pg') {
-            $params = $this->envParams('PG');
-            $registry->registerPdoPg('default', $params);
-            return [$registry->get('default'), 'pg'];
-        }
-        if ($driver === 'mysql') {
-            $params = $this->envParams('MYSQL');
-            $registry->registerPdoMy('default', $params);
-            return [$registry->get('default'), 'mysql'];
-        }
-        $this->fail('Unsupported --db value: ' . $driver);
-    }
-
-    private function inferDriver(): ?string
-    {
-        if ($this->envPresent('PG')) {
-            return 'pg';
-        }
-        if ($this->envPresent('MYSQL')) {
-            return 'mysql';
-        }
-        return null;
-    }
-
-    private function envPresent(string $kind): bool
-    {
-        if ($kind === 'PG') {
-            return (bool)$this->envValue('PG', 'HOST') && (bool)$this->envValue('PG', 'DB') && (bool)$this->envValue('PG', 'USER');
-        }
-        if ($kind === 'MYSQL') {
-            return ((bool)$this->envValue('MYSQL', 'HOST') || (bool)$this->envValue('MYSQL', 'SOCKET'))
-                && (bool)$this->envValue('MYSQL', 'DB')
-                && (bool)$this->envValue('MYSQL', 'USER');
-        }
-        return false;
-    }
-
-    private function envValue(string $kind, string $name): ?string
-    {
-        $schema = getenv("ARCHETYPE_SCHEMA_{$kind}_{$name}");
-        if ($schema !== false && $schema !== '') {
-            return $schema;
-        }
-        $test = getenv("ARCHETYPE_TEST_{$kind}_{$name}");
-        if ($test !== false && $test !== '') {
-            return $test;
-        }
-        return null;
-    }
-
-    /**
-     * @return array<string, mixed>
-     */
-    private function envParams(string $kind): array
-    {
-        if ($kind === 'PG') {
-            $host = $this->envValue('PG', 'HOST');
-            $db = $this->envValue('PG', 'DB');
-            $user = $this->envValue('PG', 'USER');
-            if (!$host || !$db || !$user) {
-                $this->fail('Missing Postgres env.');
-            }
-            $params = [
-                'host' => $host,
-                'dbname' => $db,
-                'username' => $user,
-                'password' => (string)($this->envValue('PG', 'PASS') ?? ''),
-                'connection_name' => 'default',
-            ];
-            $port = $this->envValue('PG', 'PORT');
-            if ($port) {
-                $params['port'] = (int)$port;
-            }
-            $sslmode = $this->envValue('PG', 'SSLMODE');
-            if ($sslmode) {
-                $params['sslmode'] = $sslmode;
-            }
-            return $params;
-        }
-
-        $host = $this->envValue('MYSQL', 'HOST');
-        $socket = $this->envValue('MYSQL', 'SOCKET');
-        $db = $this->envValue('MYSQL', 'DB');
-        $user = $this->envValue('MYSQL', 'USER');
-        if ((!$host && !$socket) || !$db || !$user) {
-            $this->fail('Missing MySQL env.');
-        }
-        $params = [
-            'dbname' => $db,
-            'username' => $user,
-            'password' => (string)($this->envValue('MYSQL', 'PASS') ?? ''),
-            'connection_name' => 'default',
-        ];
-        if ($socket) {
-            $params['unix_socket'] = $socket;
-        } else {
-            $params['host'] = $host;
-            $port = $this->envValue('MYSQL', 'PORT');
-            if ($port) {
-                $params['port'] = (int)$port;
-            }
-        }
-        $charset = $this->envValue('MYSQL', 'CHARSET');
-        if ($charset) {
-            $params['charset'] = $charset;
-        }
-        return $params;
-    }
-
     private function applySchema(PdoClient $client, string $driver, ?string $schema): void
     {
-        if ($driver === 'pg' && $schema !== null && $schema !== '') {
-            $client->update('SET search_path TO ' . $this->quoteIdent($schema, $driver));
+        if ($schema === null || $schema === '') {
+            return;
         }
+        $select = $driver === 'pg' ? 'SET search_path TO ' : 'USE ';
+        $client->update($select . $this->quoteIdent($schema, $driver));
     }
 
     private function truncateTables(PdoClient $client, string $driver, ?string $schema): void
     {
         if ($driver === 'pg') {
-            $dbSchema = $schema ?: 'public';
+            $dbSchema = $schema !== null && $schema !== '' ? $schema : 'public';
             $rows = $client->select(
                 "SELECT tablename FROM pg_tables WHERE schemaname = :schema AND tablename NOT LIKE 'pg_%' AND tablename <> 'schema_migrations'",
                 ['schema' => $dbSchema]
@@ -412,13 +289,8 @@ final class SeedTool
             return;
         }
 
-        $dbName = $schema ?: ($this->envValue('MYSQL', 'DB') ?? '');
-        if ($dbName === '') {
-            return;
-        }
         $rows = $client->select(
-            "SELECT table_name FROM information_schema.tables WHERE table_schema = :db AND table_type = 'BASE TABLE'",
-            ['db' => $dbName]
+            "SELECT table_name AS table_name FROM information_schema.tables WHERE table_schema = DATABASE() AND table_type = 'BASE TABLE'"
         );
         $tables = [];
         foreach ($rows as $row) {

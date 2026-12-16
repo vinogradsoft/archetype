@@ -12,6 +12,7 @@ use Archetype\Tool\XmlMergeOptions;
 use Archetype\Tool\XmlMergeTool;
 use PHPUnit\Framework\TestCase;
 
+/** @group security */
 final class XmlToolInputPathSafetyTest extends TestCase
 {
     public function testCodegenRejectsSymlinkedXmlOutsideInputRoot(): void

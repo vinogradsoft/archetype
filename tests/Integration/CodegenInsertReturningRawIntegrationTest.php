@@ -30,7 +30,7 @@ final class CodegenInsertReturningRawIntegrationTest extends TestCase
 
         $this->assertStringContainsString('function insertUser', $mapperCode);
         $this->assertStringContainsString(': array', $mapperCode);
-        $this->assertStringContainsString('$rows = is_array($data) ? $data : [];', $mapperCode);
+        $this->assertStringContainsString("\$rows = \$result['rows'];", $mapperCode);
         $this->assertStringContainsString('$row = $rows[0] ?? null;', $mapperCode);
         $this->assertStringNotContainsString('buildForUser', $mapperCode);
 

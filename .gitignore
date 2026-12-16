@@ -1,66 +1,57 @@
-# === Dependencies ===
+# Dependencies and local configuration
 /vendor/
-composer.phar
-composer.lock
+/composer.lock
+/composer.phar
+/auth.json
+/.env
+/.env.*
+!/.env.example
+/phpunit.xml
+/phpstan.neon
 
-# === IDE ===
+# Generated code, caches and test output
+/var/
+/generated/
+/.phpstan/
+/.phpunit.cache/
+/.phpunit.result.cache
+/tests/cache/
+/tests/coverage/
+/tests/_output/
+/tests/_support/_generated/
+/coverage.xml
+
+# Editor and OS files
 .idea/
 .vscode/
-
-# === OS ===
 .DS_Store
 Thumbs.db
-
-# === Laradock launcher ===
-/cli
-
-# === Test artifacts ===
-.phpunit.cache/
-.phpunit.result.cache
-tests/cache/
-tests/coverage/
-tests/_output/*
-tests/_support/_generated
-coverage.xml
-
-# === Build / cache ===
-/var/
-.phplint.cache/
-
-# === Static analysis ===
-/.phpstan/
-
-# === AI tooling (local, not source) ===
-.ai/
-.claude/
-.agents/
-.codex-staging/
-CLAUDE.md
-AGENTS.md
-
-# === Personal notes ===
-/__*/
-_data/
-
-# === Work documents ===
-WORK/
-
-# === Legacy IDE boilerplate ===
-nbproject
+nbproject/
 .buildpath
 .project
-.settings
-/.vagrant
+.settings/
 
-# === Obsolete tools ===
-phpunit.phar
-
-# === Archetype-specific ===
-/.env
-/generated/
+# Local tools and working notes
+/cli
+/graphify-out/
+/.graphifyignore
+/.ai/
+/.aws/
+/.claude/
+/.agents/
+/.codex/
+/.codex-staging/
+CLAUDE.md
+AGENTS.md
+/WORK/
+/__*/
+/_data/
+/docs/_*.md
+/docs/tmp/
+/docs/ru/_template.md
+*-audit/
+/docs/reference/*_RU.md
 /schema.json
 /schema-new.json
 perevod.md
 Dynamic_SQL.md
-/benchmarks/public_html
-/benchmarks/l2-perf-baseline.json

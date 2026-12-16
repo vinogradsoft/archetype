@@ -23,6 +23,100 @@ final class ClientRegistryProvidersTest extends TestCase
         self::assertTrue($registry->hasProvider('http'));
     }
 
+    public static function builtInClients(): iterable
+    {
+        yield 'PostgreSQL' => ['pgsql'];
+        yield 'MySQL' => ['mysql'];
+        yield 'split' => ['split'];
+        yield 'HTTP' => ['http'];
+    }
+
+    /** @dataProvider builtInClients */
+    public function testBuiltInFactoriesReleaseTheRegistryAndItsOtherClients(string $kind): void
+    {
+        $registry = new ClientRegistry();
+        $registry->register('primary', static fn() => new DummyClient());
+        $primary = \WeakReference::create($registry->get('primary'));
+        $owner = \WeakReference::create($registry);
+        match ($kind) {
+            'pgsql' => $registry->registerPdoPg('connection', []),
+            'mysql' => $registry->registerPdoMy('connection', []),
+            'split' => $registry->registerReadWrite('connection', 'primary'),
+            'http' => $registry->registerHttp('connection', []),
+        };
+        unset($registry);
+
+        self::assertNull($owner->get());
+        self::assertNull($primary->get());
+    }
+
+    public function testKeepingAnHttpClientDoesNotRetainOtherConnections(): void
+    {
+        $registry = new ClientRegistry(dnsResolver: static fn() => ['93.184.216.34']);
+        $registry->register('primary', static fn() => new DummyClient());
+        $primary = \WeakReference::create($registry->get('primary'));
+        $registry->registerHttp('api', ['base_uri' => 'https://example.com']);
+        $api = $registry->get('api');
+        unset($registry);
+
+        self::assertNull($primary->get());
+        self::assertInstanceOf(Client::class, $api);
+    }
+
+    public function testCustomFactoryRemainsLazyAndReceivesNoArguments(): void
+    {
+        $attempts = 0;
+        $registry = new ClientRegistry();
+        $registry->register('primary', static function (string $name = 'default') use (&$attempts): Client {
+            self::assertSame('default', $name);
+            $attempts++;
+            return new DummyClient();
+        });
+
+        self::assertSame(0, $attempts);
+        self::assertSame($registry->get('primary'), $registry->get('primary'));
+        self::assertSame(1, $attempts);
+    }
+
+    public function testNumericClientAndProviderNamesRoundTripAsStrings(): void
+    {
+        $registry = new ClientRegistry();
+        $provider = $this->createStub(ClientProviderInterface::class);
+        $provider->method('key')->willReturn('17');
+        $registry->registerProvider($provider);
+        $registry->register('1', static fn() => new DummyClient());
+        $registry->registerReadWrite('2', '1');
+        $alias = $registry->get('2');
+        self::assertSame(['1', '2'], $registry->names());
+        $registry->register('1', static fn() => new DummyClient());
+        self::assertNotSame($alias, $registry->get('2'));
+        self::assertContains('17', $registry->providerNames());
+    }
+
+    public function testChangingTheReplicaCannotLoseARoutersActiveTransaction(): void
+    {
+        $registry = new ClientRegistry();
+        $registry->register('primary', static fn() => new DummyClient());
+        $registry->register('replica', static fn() => new DummyClient());
+        $registry->registerReadWrite('main', 'primary', 'replica');
+        $router = $registry->get('main');
+        $replica = $registry->get('replica');
+        $tx = $router->getTransactionManager();
+        $tx->beginTransaction();
+        try {
+            $registry->register('replica', static fn() => new DummyClient());
+            self::fail('The alias has an active transaction');
+        } catch (\LogicException $error) {
+            self::assertStringContainsString('main', $error->getMessage());
+            self::assertSame($router, $registry->get('main'));
+            self::assertSame($replica, $registry->get('replica'));
+        } finally {
+            $tx->rollBack();
+        }
+        $registry->register('replica', static fn() => new DummyClient());
+        self::assertNotSame($router, $registry->get('main'));
+    }
+
     public function testRegisterUsingUnknownProviderThrows(): void
     {
         $registry = new ClientRegistry();
@@ -30,6 +124,103 @@ final class ClientRegistryProvidersTest extends TestCase
         $this->expectException(\RuntimeException::class);
         $this->expectExceptionMessage("Client provider 'missing' is not registered.");
         $registry->registerUsingProvider('missing', 'default', []);
+    }
+
+    public function testReplacingAnUnderlyingClientRebuildsOnlyDependentClients(): void
+    {
+        $registry = new ClientRegistry();
+        $registry->register('other', static fn() => new DummyClient());
+        $registry->register('primary', static fn() => new DummyClient());
+        $registry->register('replica', static fn() => new DummyClient());
+        $registry->registerReadWrite('app', 'primary', 'replica');
+        $registry->register('alias', static fn() => $registry->get('app'));
+        $other = $registry->get('other');
+        $primary = $registry->get('primary');
+        $router = $registry->get('app');
+        self::assertSame($router, $registry->get('alias'));
+
+        $registry->register('primary', static fn() => new DummyClient());
+        self::assertNotSame($primary, $registry->get('primary'));
+        self::assertNotSame($router, $registry->get('alias'));
+        $newRouter = $registry->get('app');
+        self::assertSame($newRouter, $registry->get('alias'));
+
+        $registry->register('replica', static fn() => new DummyClient());
+        self::assertNotSame($newRouter, $registry->get('app'));
+        self::assertSame($registry->get('app'), $registry->get('alias'));
+        self::assertSame($other, $registry->get('other'));
+    }
+
+    public function testReregisteringAnAliasDropsItsOldDependencies(): void
+    {
+        $registry = new ClientRegistry();
+        $registry->register('db', static fn() => new DummyClient());
+        $registry->registerReadWrite('app', 'db');
+        $registry->get('app');
+        $registry->register('app', static fn() => new DummyClient());
+        $independent = $registry->get('app');
+        $registry->register('db', static fn() => new DummyClient());
+        self::assertSame($independent, $registry->get('app'));
+    }
+
+    public function testReplacementCannotDetachAnActiveTransaction(): void
+    {
+        $registry = new ClientRegistry();
+        $registry->register('db', static fn() => new DummyClient());
+        $registry->registerReadWrite('app', 'db');
+        $client = $registry->get('db');
+        $router = $registry->get('app');
+        $client->getTransactionManager()->beginTransaction();
+        try {
+            $registry->register('db', static fn() => new DummyClient());
+            self::fail('Expected an active transaction to prevent replacement');
+        } catch (\LogicException $e) {
+            self::assertStringContainsString('transaction', $e->getMessage());
+        } finally {
+            $client->getTransactionManager()->rollBack();
+        }
+        self::assertSame($client, $registry->get('db'));
+        self::assertSame($router, $registry->get('app'));
+    }
+
+    public function testIndirectCycleStopsBeforeReenteringTheFactoryAndCanBeCorrected(): void
+    {
+        $registry = new ClientRegistry();
+        $registry->registerReadWrite('app', 'database');
+        $calls = 0;
+        $registry->register('database', static function () use ($registry, &$calls): Client {
+            if (++$calls > 1) {
+                throw new \RuntimeException('Re-entered the database factory');
+            }
+            return $registry->get('app');
+        });
+        try {
+            $registry->get('app');
+            self::fail('Expected the dependency cycle to be detected');
+        } catch (\LogicException $error) {
+            self::assertStringContainsString('app -> database -> app', $error->getMessage());
+        }
+
+        self::assertSame(1, $calls);
+        $registry->register('database', static fn() => new DummyClient());
+        self::assertSame($registry->get('app'), $registry->get('app'));
+    }
+
+    public function testInvalidFactoryResultIsNotRemembered(): void
+    {
+        $registry = new ClientRegistry();
+        $attempts = 0;
+        $registry->register('billing', static function () use (&$attempts): object {
+            return ++$attempts === 1 ? new \stdClass() : new DummyClient();
+        });
+        try {
+            $registry->get('billing');
+            self::fail('Expected an invalid client to be rejected');
+        } catch (\UnexpectedValueException $error) {
+            self::assertStringContainsString('billing', $error->getMessage());
+        }
+        self::assertInstanceOf(DummyClient::class, $registry->get('billing'));
+        self::assertSame(2, $attempts);
     }
 
     public function testCustomProviderCanRegisterClient(): void
@@ -76,6 +267,8 @@ final class DummyClientProvider implements ClientProviderInterface
 
 final class DummyClient implements Client, ProviderCapabilitiesProvider
 {
+    private ?TransactionExecutor $tx = null;
+
     #[\Override]
     public function select(string $query, ?array $bindValues = null): array
     {
@@ -83,7 +276,7 @@ final class DummyClient implements Client, ProviderCapabilitiesProvider
     }
 
     #[\Override]
-    public function selectStream(string $query, ?array $bindValues = null): iterable
+    public function selectStream(string $query, ?array $bindValues = null, bool $firstColumn = false): iterable
     {
         return [];
     }
@@ -109,7 +302,7 @@ final class DummyClient implements Client, ProviderCapabilitiesProvider
     #[\Override]
     public function getTransactionManager(): TransactionExecutor
     {
-        return new NoopTransactionExecutor('dummy');
+        return $this->tx ??= new NoopTransactionExecutor('dummy');
     }
 
     #[\Override]
@@ -121,7 +314,8 @@ final class DummyClient implements Client, ProviderCapabilitiesProvider
             upsert: false,
             returning: false,
             stream: true,
-            bulk: false
+            bulk: false,
+            lastInsertId: false,
         );
     }
 }

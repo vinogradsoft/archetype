@@ -25,15 +25,6 @@ class Profile
         $this->age = $age;
     }
 
-    public function toVarDump()
-    {
-        return implode('<br>', [
-            '<b>Profile id</b>: ' . $this->id,
-            '<b>name</b>: ' . $this->name,
-            '<b>age</b>: ' . $this->age->getAge(),
-        ]);
-    }
-
     /**
      * @return User
      */

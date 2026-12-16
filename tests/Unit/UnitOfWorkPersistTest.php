@@ -3,12 +3,12 @@ declare(strict_types=1);
 
 namespace Test\Unit;
 
-use Archetype\Database\TransactionExecutor;
 use Archetype\Mapper\MapperRegistry;
 use Archetype\Mapper\SharedIdentityMap;
 use Archetype\Mapper\UnitOfWork;
 use Archetype\Mapper\WriteGraphMapper;
 use PHPUnit\Framework\TestCase;
+use Test\Support\RecordingTransactionExecutor;
 
 final class UnitOfWorkPersistTest extends TestCase
 {
@@ -16,7 +16,7 @@ final class UnitOfWorkPersistTest extends TestCase
     {
         $mapper = new TestPersistMapper();
         $registry = new MapperRegistry([TestEntityWithId::class => $mapper], new SharedIdentityMap());
-        $tx = new PersistTestTransactionExecutor();
+        $tx = new RecordingTransactionExecutor();
         $uow = new UnitOfWork($registry, $tx);
 
         $entity = new TestEntityWithId(10);
@@ -31,7 +31,7 @@ final class UnitOfWorkPersistTest extends TestCase
     {
         $mapper = new TestPersistMapper();
         $registry = new MapperRegistry([TestEntityWithId::class => $mapper], new SharedIdentityMap());
-        $uow = new UnitOfWork($registry, new PersistTestTransactionExecutor());
+        $uow = new UnitOfWork($registry, new RecordingTransactionExecutor());
 
         $this->expectException(\RuntimeException::class);
 
@@ -42,7 +42,7 @@ final class UnitOfWorkPersistTest extends TestCase
     {
         $mapper = new TestPersistMapperNoId();
         $registry = new MapperRegistry([TestEntityWithoutId::class => $mapper], new SharedIdentityMap());
-        $uow = new UnitOfWork($registry, new PersistTestTransactionExecutor());
+        $uow = new UnitOfWork($registry, new RecordingTransactionExecutor());
 
         $entity = new TestEntityWithoutId();
         $uow->persist($entity);
@@ -73,16 +73,17 @@ final class TestPersistMapper implements WriteGraphMapper
 
     public function insertGraph(object $entity): void {}
 
-    public function updateGraph(object $entity, ?array $fields = null): void
+    public function updateGraph(object $entity, ?array $fields = null): ?array
     {
         $this->updated[] = $entity;
+        return $fields;
     }
 
     public function deleteGraph(object $entity): void {}
 
-    public function removeOrphans(string $relation, iterable $items): void {}
+    public function removeOrphans(object $owner, string $relation, iterable $items): void {}
 
-    public function removeOrphansByOwner(string $relation, object $owner): void {}
+    public function removeOrphansByOwner(object $owner, string $relation): void {}
 
     public function extractId(object $entity): mixed
     {
@@ -122,16 +123,17 @@ final class TestPersistMapperNoId implements WriteGraphMapper
 
     public function insertGraph(object $entity): void {}
 
-    public function updateGraph(object $entity, ?array $fields = null): void
+    public function updateGraph(object $entity, ?array $fields = null): ?array
     {
         $this->updated[] = $entity;
+        return $fields;
     }
 
     public function deleteGraph(object $entity): void {}
 
-    public function removeOrphans(string $relation, iterable $items): void {}
+    public function removeOrphans(object $owner, string $relation, iterable $items): void {}
 
-    public function removeOrphansByOwner(string $relation, object $owner): void {}
+    public function removeOrphansByOwner(object $owner, string $relation): void {}
 
     public function extractId(object $entity): mixed
     {
@@ -161,39 +163,5 @@ final class TestPersistMapperNoId implements WriteGraphMapper
     public function updateFieldsAllowlist(object $entity): ?array
     {
         return null;
-    }
-}
-
-final class PersistTestTransactionExecutor implements TransactionExecutor
-{
-    /** @var string[] */
-    public array $events = [];
-
-    public function beginTransaction(): bool
-    {
-        $this->events[] = 'begin';
-        return true;
-    }
-
-    public function commit(): bool
-    {
-        $this->events[] = 'commit';
-        return true;
-    }
-
-    public function rollBack(): bool
-    {
-        $this->events[] = 'rollback';
-        return true;
-    }
-
-    public function getName(): string
-    {
-        return 'test';
-    }
-
-    public function getLevel(): int
-    {
-        return 0;
     }
 }

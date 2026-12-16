@@ -1,24 +1,8 @@
-# 📦 Пакетные операции
+# Пакетные операции
 
 Пошаговый туториал: как делать batch insert/update/delete и как подключать batch в write-graph через `UnitOfWork`.
 
----
-
-## 📋 Содержание
-
-1. [Зачем нужны batch-операции](#-зачем-нужны-batch-операции)
-2. [Batch INSERT](#-batch-insert)
-3. [Batch UPDATE](#-batch-update)
-4. [Batch DELETE](#-batch-delete)
-5. [Bulk DML через `bulkParam`](#-bulk-dml-через-bulkparam)
-6. [Batch через `UnitOfWork` и owned-коллекции](#-batch-через-unitofwork-и-owned-коллекции)
-7. [`batchChunk` - разбиение на пакеты](#-batchchunk---разбиение-на-пакеты)
-8. [Batch-select для чтения связей](#-batch-select-для-чтения-связей)
-9. [Подводные камни](#-подводные-камни)
-
----
-
-## 🎯 Зачем нужны batch-операции
+## Зачем нужны batch-операции
 
 Без batch вы обычно получаете один SQL-запрос на один элемент.
 
@@ -41,9 +25,7 @@
 - “bulk DML” через `bulkParam` (один statement, который выполняется много раз по элементам коллекции);
 - batch в write-graph (`UnitOfWork`) для owned-коллекций (`insertBatch/updateBatch/deleteBatch/detachBatch`).
 
----
-
-## ➕ Batch INSERT
+## Batch INSERT
 
 ```xml
 <insert id="insertItemsBatch">
@@ -63,9 +45,7 @@ public function insertItemsBatch(array $items): void;
 }
 ```
 
----
-
-## ✏️ Batch UPDATE
+## Batch UPDATE
 
 Частый шаблон - `CASE` + `IN`:
 
@@ -86,9 +66,7 @@ public function insertItemsBatch(array $items): void;
 </update>
 ```
 
----
-
-## ⚠️ Batch DELETE
+## Batch DELETE
 
 ```xml
 <delete id="deleteItemsBatch">
@@ -102,17 +80,11 @@ public function insertItemsBatch(array $items): void;
 
 Если удобнее удалять по массиву ID, можно использовать `collection="ids"` и `item="id"`.
 
----
+## Bulk DML через `bulkParam`
 
-## 🧱 Bulk DML через `bulkParam`
+С `bulkParam` генератор создаёт цикл по коллекции. Каждый элемент может быть объектом или массивом с именованными полями. Для него выполняется отдельный `INSERT`, `UPDATE` или `DELETE`. Поддерживаются массивы и `iterable`, включая генераторы PHP.
 
-`bulkParam` это режим для `<insert>/<update>/<delete>`, в котором Archetype генерирует цикл по коллекции и выполняет один и тот же SQL много раз, подставляя значения из “bulk item”.
-
-Отличия от batch SQL через `<foreach>`:
-
-- SQL остаётся статическим (без генерации `VALUES (...), (...), ...`);
-- не упираетесь в лимиты размера запроса/количества плейсхолдеров на “один гигантский statement”;
-- но round-trip к БД остаётся (это не один INSERT на 1000 строк).
+SQL и количество параметров остаются постоянными. Для атомарной записи всей коллекции оберните вызов в [транзакцию](../reference/transactions.md). Если нужен один `INSERT` на несколько строк, соберите список `VALUES` через `<foreach>`.
 
 ### Пример: bulk insert
 
@@ -135,16 +107,14 @@ interface OrderRepository
 
 - `bulkParam` поддерживается только для DML: `<insert>/<update>/<delete>`.
 - `bulkParam` не поддерживается с dynamic SQL (узлы `if/foreach/...`) и с `${...}` (textSubstitution).
-- В плейсхолдерах нельзя ссылаться на `#{items}` целиком, используйте поля элемента (`#{items.id}` или короткая форма `#{id}`).
-- Nested bulk paths запрещены: `#{items.user.id}` не поддерживается.
+- Путь `#{items.id}` читает поле `id` текущего элемента. Для `bulkParam="items"` требуется хотя бы один такой путь. Плейсхолдер `#{id}` обозначает отдельный аргумент метода, общий для всей коллекции.
+- Обращения к коллекции целиком (`#{items}`) и вложенные пути (`#{items.user.id}`) не поддерживаются.
 
 Нюанс по провайдерам:
 
 - для bulk-операций есть capability guard `ProviderCapabilities::FEATURE_BULK`.
 
----
-
-## 🔄 Batch через `UnitOfWork` и owned-коллекции
+## Batch через `UnitOfWork` и owned-коллекции
 
 Для write-graph batch на relation используются атрибуты:
 
@@ -178,9 +148,7 @@ $uow->flush();
 
 `UnitOfWork` при flush будет использовать batch-statement-ы для этой коллекции.
 
----
-
-## 📏 `batchChunk` - разбиение на пакеты
+## `batchChunk` - разбиение на пакеты
 
 `batchChunk` ограничивает размер одной пачки для relation batch (write-graph) и для batch-select.
 
@@ -200,9 +168,7 @@ $uow->flush();
 - узкие записи: `1000`;
 - широкие записи: `200-500`.
 
----
-
-## 🔎 Batch-select для чтения связей
+## Batch-select для чтения связей
 
 Отдельный сценарий: `batch="true"` для relation с `select`, чтобы убрать N+1.
 
@@ -216,9 +182,7 @@ $uow->flush();
 
 Это batch для чтения, а не для write-graph.
 
----
-
-## ⚠️ Подводные камни
+## Подводные камни
 
 - Write-batch атрибуты (`insertBatch/updateBatch/deleteBatch/detachBatch`) разрешены только для `ownership="owned"` у `<collection>`.
 - `batchChunk` должен быть положительным целым.
@@ -227,9 +191,7 @@ $uow->flush();
 - Для bulk (`bulkParam`) нельзя использовать dynamic SQL и `${...}`.
 - `IN (...)` и `CASE`-батчи легко превратить в DoS, если размер списка приходит извне. Ограничивайте входные массивы и используйте chunking там, где это имеет смысл.
 
----
-
-## 🔗 См. также
+## См. также
 
 - [Batch-select и N+1](../reference/batch-select.md)
 - [Unit of Work](../reference/unit-of-work.md)

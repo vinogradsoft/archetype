@@ -1,152 +1,66 @@
-# 📦 Установка и первый запуск
+# Установка и автозагрузка
 
-Минимальная установка Archetype и базовый bootstrap проекта.
+[Справочник](README.md) · [Первый маппер](../tutorials/getting-started.md)
 
----
+Для работы библиотеки нужны PHP 8.4 или новее, Composer 2.2 или новее, DOM, cURL и PDO. Установите драйвер для выбранной базы данных. Для учебного приложения достаточно `pdo_sqlite`. В рабочем окружении рекомендуется OPcache.
 
-## 📋 Содержание
+## Подключение через Composer
 
-1. [Требования](#-требования)
-2. [Установка через Composer](#-установка-через-composer)
-3. [Минимальный bootstrap ClientRegistry](#-минимальный-bootstrap-clientregistry)
-4. [Генерация кода](#-генерация-кода)
-5. [Автозагрузка сгенерированных классов](#-автозагрузка-сгенерированных-классов)
-6. [Рекомендуемая структура проекта](#-рекомендуемая-структура-проекта)
-7. [Что дальше](#-что-дальше)
+Выполняйте команды в каталоге приложения. Когда пакет доступен в вашем Composer-репозитории, установите его обычной командой.
 
----
-
-## 📋 Требования
-
-| Компонент | Статус |
-|----------|--------|
-| PHP `>= 8.4` | обязательно |
-| `ext-curl` | обязательно |
-| `ext-pdo` | обязательно |
-| `ext-zend-opcache` | обязательно |
-| `ext-pdo_pgsql` | если используете PostgreSQL |
-| `ext-pdo_mysql` | если используете MySQL/MariaDB |
-| Composer `>= 2` | обязательно |
-
----
-
-## 📥 Установка через Composer
-
-```bash
+```sh
 composer require vinogradsoft/archetype
 ```
 
-Проверка CLI:
+Если у вас есть локальная копия библиотеки, укажите путь к ней. В примере каталоги `archetype/` и каталог приложения лежат рядом. Это нужно только для локального подключения.
 
-```bash
-php bin/archetype --help
+```sh
+composer config repositories.archetype path ../archetype
+composer require vinogradsoft/archetype:@dev
 ```
 
----
+Проверьте, что приложение видит консольную команду.
 
-## 🔌 Минимальный bootstrap ClientRegistry
-
-### PostgreSQL
-
-```php
-use Archetype\Database\ClientRegistry;
-
-$clients = new ClientRegistry();
-$clients->registerPdoPg('default', [
-    'host' => '127.0.0.1',
-    'dbname' => 'myapp',
-    'username' => 'postgres',
-    'password' => 'secret',
-]);
-
-$client = $clients->get('default');
+```sh
+php vendor/bin/archetype list
 ```
 
-### MySQL/MariaDB
+## Автозагрузка сгенерированных классов
 
-```php
-$clients->registerPdoMy('default', [
-    'host' => '127.0.0.1',
-    'dbname' => 'myapp',
-    'username' => 'root',
-    'password' => 'secret',
-]);
-```
-
-### HTTP-клиент
-
-```php
-$clients->registerHttp('api', [
-    'base_uri' => 'https://api.example.com',
-    'headers' => ['Accept' => 'application/json'],
-]);
-```
-
-Детальная конфигурация параметров (`statement_cache_size`, `returning_mode`, OAuth, read/write split и т.д.) вынесена в [⚙️ Расширенная конфигурация](configuration.md).
-
----
-
-## ⚙️ Генерация кода
-
-Базовый запуск codegen:
-
-```bash
-php bin/archetype codegen --in mappers/ --out var/generated
-```
-
-Обычно это выполняют в CI/CD после обновления XML-мапперов.
-
----
-
-## 🧩 Автозагрузка сгенерированных классов
-
-Простой рабочий вариант (как в этом репозитории) - добавить `PSR-0`-autoload для `var/generated`:
+Для приложения с пространством имён `App` добавьте оба каталога в раздел `autoload` файла `composer.json`.
 
 ```json
 {
-  "autoload-dev": {
-    "psr-0": {
-      "": "var/generated/"
+  "autoload": {
+    "psr-4": {
+      "App\\": ["src/", "var/generated/App/"]
     }
   }
 }
 ```
 
-Затем обновить autoload:
+Выполните `composer dump-autoload`. PHP-класс `App\Weather\Station` будет загружаться из `src/Weather/Station.php`, а сгенерированный `App\Weather\WeatherRegistry` — из `var/generated/App/Weather/WeatherRegistry.php`.
 
-```bash
-composer dump-autoload
+## Генерация
+
+Добавьте в приложение интерфейс и XML, как в [примере с метеостанцией](../tutorials/getting-started.md). Из корня приложения выполните
+
+```sh
+php vendor/bin/archetype diagnostics --in mappers --no-sql --strict
+php vendor/bin/archetype codegen --in mappers --out var/generated
 ```
 
----
+Для [PHP-атрибутов](attribute-mapping.md) укажите в `--in` каталог с интерфейсами. Явно задавайте `--out`, иначе CLI запишет файлы в `src/` корневого проекта. При сборке с авторитетной картой классов создавайте её после генерации.
 
-## 📁 Рекомендуемая структура проекта
+## Проверка клона библиотеки
 
-```text
-project/
-├── mappers/                # XML mapper-файлы
-├── src/                    # доменная модель и приложение
-├── var/generated/          # сгенерированные классы
-├── tests/
-├── composer.json
-└── .gitignore
+Если вы разрабатываете Archetype, из корня клона выполните
+
+```sh
+composer install
+php bin/archetype codegen --in tests/fixtures/xml/e2e --out var/generated --dry-run
 ```
 
-`var/generated/` обычно добавляют в `.gitignore`.
+Команда покажет количество файлов, которые создал бы генератор на тестовых входных данных. Для неё не требуется подключение к серверу БД.
 
----
-
-## ➡️ Что дальше
-
-1. Настройте XML-маппер: [📝 XML-маппинг (основы)](xml-mapping.md).
-2. Посмотрите полную спецификацию атрибутов: [📖 XML-маппинг — полная спецификация](xml-mapping-reference.md).
-3. Для runtime-параметров и подключений: [⚙️ Расширенная конфигурация](configuration.md).
-
----
-
-## 🔗 См. также
-
-- [Архитектура](architecture.md)
-- [CLI Reference](cli-reference.md)
-- [Быстрый старт (tutorial)](../tutorials/getting-started.md)
-- [Главная](../index.md)
+См. также [структуру проекта](project-structure.md), [настройку клиентов](configuration.md) и [команды CLI](cli-reference.md).

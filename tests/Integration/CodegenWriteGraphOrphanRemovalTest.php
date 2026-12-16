@@ -5,10 +5,77 @@ namespace Test\Integration;
 
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\Runtime\MapperHelper;
+use Archetype\Codegen\Relations\ExampleOrphanRemovalBatch as Batch;
+use Archetype\Codegen\Relations\ExampleOrphanRemovalByOwner as ByOwner;
+use Archetype\Database\ClientRegistry;
+use Archetype\Database\PdoClient;
+use Archetype\Mapper\MapperRegistry;
+use Archetype\Mapper\UnitOfWork;
 use PHPUnit\Framework\TestCase;
+use Test\Support\SqliteAccess;
 
 final class CodegenWriteGraphOrphanRemovalTest extends TestCase
 {
+    public static function deletions(): iterable
+    {
+        yield 'batch' => ['batch', Batch\ExampleOrphanRemovalBatchRegistry::class, Batch\User::class, Batch\Project::class];
+        yield 'owner' => ['by-owner', ByOwner\ExampleOrphanRemovalByOwnerRegistry::class, ByOwner\User::class, ByOwner\Project::class];
+    }
+
+    /**
+     * @requires extension pdo_sqlite
+     * @dataProvider deletions
+     */
+    public function testOrphanDeletionEvictsStaleChildrenAndRollsBack(
+        string $mode,
+        string $factory,
+        string $ownerType,
+        string $childType
+    ): void {
+        $path = $this->rootPath("tests/fixtures/xml/write-graph/write-graph-orphan-removal-{$mode}.xml");
+        $ir = (new MapperXmlParser())->parseFile($path);
+        foreach ((new StubGenerator())->write($ir, $this->rootPath('var/generated')) as $file) {
+            require_once $file;
+        }
+        $db = new PdoClient(new SqliteAccess([]));
+        $db->update('CREATE TABLE projects (id INTEGER PRIMARY KEY, user_id INTEGER)');
+        $db->insert('INSERT INTO projects VALUES (3, 1), (4, 2)');
+        $clients = new ClientRegistry();
+        $clients->register('default', static fn() => $db);
+        $registry = new MapperRegistry([$ownerType => $factory::create($clients)]);
+        $mapper = $registry->getMapper($ownerType);
+        $owner = new $ownerType();
+        $child = new $childType();
+        $other = new $childType();
+        foreach ([1 => $owner, 3 => $child, 4 => $other] as $id => $entity) {
+            MapperHelper::assignKey($entity, 'id', $id);
+            $mapper->attach($entity);
+        }
+        $identity = $registry->getIdentityMap();
+        $snapshots = $registry->getSnapshotMap();
+        $snapshot = $snapshots->get($childType, '3');
+        self::assertNotNull($snapshot);
+        $tx = $db->getTransactionManager();
+        $work = new UnitOfWork($registry, $tx);
+        $tx->beginTransaction();
+        if ($mode === 'batch') {
+            $work->removeOrphans($owner, 'projects', [$child]);
+        } else {
+            $work->removeOrphansByOwner($owner, 'projects');
+        }
+        $work->flush();
+        self::assertSame([4], array_column($db->select('SELECT id FROM projects'), 'id'));
+        self::assertNull($identity->get($childType, '3'));
+        self::assertNull($snapshots->get($childType, '3'));
+        self::assertSame($owner, $identity->get($ownerType, '1'));
+        self::assertSame($mode === 'batch' ? $other : null, $identity->get($childType, '4'));
+        $tx->rollBack();
+        self::assertSame($child, $identity->get($childType, '3'));
+        self::assertSame($snapshot, $snapshots->get($childType, '3'));
+        self::assertSame($other, $identity->get($childType, '4'));
+    }
+
     public function testOrphanRemovalMethodIsGenerated(): void
     {
         $parser = new MapperXmlParser();

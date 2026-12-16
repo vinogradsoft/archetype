@@ -190,27 +190,23 @@ final class NativeHttpTransport implements HttpTransportInterface
             throw new \RuntimeException('Unable to initialize cURL handle');
         }
 
-        try {
-            if (!curl_setopt_array($handle, $options)) {
-                throw new \RuntimeException('Unable to configure cURL request');
-            }
-
-            $result = curl_exec($handle);
-            if (!is_string($result)) {
-                $message = curl_error($handle);
-                if ($message === '') {
-                    $message = 'unknown cURL transport error';
-                }
-                throw new \RuntimeException($message);
-            }
-
-            return [
-                'statusCode' => (int)curl_getinfo($handle, CURLINFO_RESPONSE_CODE),
-                'body' => $result,
-            ];
-        } finally {
-            curl_close($handle);
+        if (!curl_setopt_array($handle, $options)) {
+            throw new \RuntimeException('Unable to configure cURL request');
         }
+
+        $result = curl_exec($handle);
+        if (!is_string($result)) {
+            $message = curl_error($handle);
+            if ($message === '') {
+                $message = 'unknown cURL transport error';
+            }
+            throw new \RuntimeException($message);
+        }
+
+        return [
+            'statusCode' => (int)curl_getinfo($handle, CURLINFO_RESPONSE_CODE),
+            'body' => $result,
+        ];
     }
 
     private function assertHttpUriScheme(string $uri): void

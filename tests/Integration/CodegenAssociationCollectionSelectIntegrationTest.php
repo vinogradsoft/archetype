@@ -24,7 +24,7 @@ final class CodegenAssociationCollectionSelectIntegrationTest extends TestCase
         $mapperCode = $files[$mapperPath];
 
         $this->assertStringContainsString('findUserById', $mapperCode);
-        $this->assertStringContainsString("'comment_' . 'user_id'", $mapperCode);
+        $this->assertStringContainsString('$row[\'comment_user_id\']', $mapperCode);
         $this->assertStringContainsString('$__relCache', $mapperCode);
     }
 

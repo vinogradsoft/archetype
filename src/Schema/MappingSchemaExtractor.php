@@ -8,11 +8,15 @@ use Archetype\Schema\Ir\IndexSchemaIr;
 use Archetype\Schema\Ir\MapperSchemaIr;
 use Archetype\Schema\Ir\TableSchemaIr;
 
+/**
+ * @phpstan-import-type Snapshot from SchemaSnapshot
+ * @phpstan-import-type TableDefinition from SchemaSnapshot
+ */
 final class MappingSchemaExtractor
 {
     /**
      * @param MapperSchemaIr[] $schemas
-     * @return array{driver:string, schema:string, tables:array<string,mixed>}
+     * @return Snapshot
      */
     public function extract(array $schemas, string $driver = '', string $schema = ''): array
     {
@@ -35,9 +39,7 @@ final class MappingSchemaExtractor
         ];
     }
 
-    /**
-     * @return array{columns:array<string,array{type:string,nullable:bool,default:?string}>,primaryKey:list<string>,foreignKeys:array<empty,empty>,indexes:array<string,array{columns:list<string>,unique:bool}>}
-     */
+    /** @return TableDefinition */
     private function extractTable(TableSchemaIr $table): array
     {
         $columns = [];

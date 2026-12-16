@@ -92,7 +92,7 @@ class EntityManager
     /**
      * @param object $owner
      * @param string $relation
-     * @param iterable $items
+     * @param iterable<object> $items
      * @return void
      */
     public function removeOrphans(object $owner, string $relation, iterable $items): void

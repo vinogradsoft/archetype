@@ -7,6 +7,7 @@ use Archetype\XmlMerge\XmlMergeException;
 use Archetype\XmlMerge\XmlMergeService;
 use PHPUnit\Framework\TestCase;
 
+/** @group security */
 final class XmlMergeServiceTest extends TestCase
 {
     private ?string $tmpDir = null;
@@ -17,6 +18,27 @@ final class XmlMergeServiceTest extends TestCase
             $this->deleteDir($this->tmpDir);
         }
         $this->tmpDir = null;
+    }
+
+    public function testMergeKeepsSchemaHintAndNamespacedAttributesDistinct(): void
+    {
+        $base = $this->writeXml('base.xml', <<<'XML'
+<mapper namespace="App.Weather" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:noNamespaceSchemaLocation="weather.xsd" xmlns:meta="urn:metadata" meta:namespace="extra">
+  <select id="temperature" resultType="array">SELECT 15 AS degrees_c</select>
+</mapper>
+XML);
+        $result = (new XmlMergeService())->mergeFiles([$base]);
+        $document = new \DOMDocument();
+        self::assertTrue($document->loadXML($result->mergedXml['App.Weather']));
+        $root = $document->documentElement;
+        self::assertSame('App.Weather', $root->getAttribute('namespace'));
+        self::assertSame('extra', $root->getAttributeNS('urn:metadata', 'namespace'));
+        self::assertSame('weather.xsd', $root->getAttributeNS(
+            'http://www.w3.org/2001/XMLSchema-instance',
+            'noNamespaceSchemaLocation'
+        ));
+        self::assertFalse($root->hasAttribute('noNamespaceSchemaLocation'));
     }
 
     public function testMergeReplacesStatementWithSameTypeAndId(): void
@@ -339,7 +361,6 @@ XML
 
         $service = new XmlMergeService();
         $capture = new \ReflectionMethod(XmlMergeService::class, 'captureXmlFileSignatures');
-        $capture->setAccessible(true);
         $real = realpath($inside);
         self::assertIsString($real);
         /** @var array<string, array{dev:int,ino:int,hash:string}> $signatures */
@@ -349,7 +370,6 @@ XML
         symlink($outside, $inside);
 
         $revalidate = new \ReflectionMethod(XmlMergeService::class, 'revalidateXmlFileBeforeLoad');
-        $revalidate->setAccessible(true);
 
         $this->expectException(\RuntimeException::class);
         $this->expectExceptionMessage('changed after validation');
@@ -370,7 +390,6 @@ XML
 
         $service = new XmlMergeService();
         $capture = new \ReflectionMethod(XmlMergeService::class, 'captureXmlFileSignatures');
-        $capture->setAccessible(true);
         $real = realpath($file);
         self::assertIsString($real);
         /** @var array<string, array{dev:int,ino:int,hash:string}> $signatures */
@@ -388,7 +407,6 @@ XML
         );
 
         $revalidate = new \ReflectionMethod(XmlMergeService::class, 'revalidateXmlFileBeforeLoad');
-        $revalidate->setAccessible(true);
 
         $this->expectException(\RuntimeException::class);
         $this->expectExceptionMessage('changed after validation');

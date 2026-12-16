@@ -1,14 +1,12 @@
-# 🧩 Интеграция с Laravel
+# Интеграция с Laravel
 
 Практический рецепт подключения Archetype в Laravel через Service Provider и контейнер.
 
 > В проекте нет официального Laravel-пакета. Рекомендуемый путь — явная регистрация сервисов.
 
-**Задача:** подключить Archetype так, чтобы все репозитории разделяли один `MapperRegistry` и один `UnitOfWork` в рамках запроса.
+**Задача.** подключить Archetype так, чтобы все репозитории разделяли один `MapperRegistry` и один `UnitOfWork` в рамках запроса.
 
-**Минимальный рецепт:** зарегистрировать `ClientRegistry`, `MapperRegistry`, `UnitOfWork`, `EntityManager` и биндинги репозиториев через `MapperRegistry->getMapper(...)`.
-
-**Границы:** не создавайте отдельные экземпляры mapper'ов “на каждый репозиторий”, иначе ломается консистентность identity/snapshot maps.
+**Ограничения.** не создавайте отдельные экземпляры mapper'ов “на каждый репозиторий”, иначе ломается консистентность identity/snapshot maps.
 
 ### Пример из жизни
 
@@ -32,21 +30,7 @@ public function update(int $id, Request $request): JsonResponse
 
 Итого: Archetype встраивается в Laravel без изменения привычек команды. Artisan-команда `archetype:codegen` запускается в CI рядом с `php artisan test`.
 
----
-
-## 📋 Содержание
-
-1. [Что настраиваем](#-что-настраиваем)
-2. [Service Provider](#-service-provider)
-3. [Конфигурация и autoload](#-конфигурация-и-autoload)
-4. [Artisan-команда для codegen](#-artisan-команда-для-codegen)
-5. [Использование в контроллере](#-использование-в-контроллере)
-6. [Тестирование](#-тестирование)
-7. [Частые ошибки](#-частые-ошибки)
-
----
-
-## 🎯 Что настраиваем
+## Что настраиваем
 
 Минимальный набор:
 
@@ -55,9 +39,7 @@ public function update(int $id, Request $request): JsonResponse
 - `UnitOfWork` + `EntityManager` для write-сценариев;
 - binding интерфейсов репозиториев в Laravel DI.
 
----
-
-## 🏗️ Service Provider
+## Service Provider
 
 ```php
 <?php
@@ -163,9 +145,7 @@ final class ArchetypeServiceProvider extends ServiceProvider
 - Laravel 11+: `bootstrap/providers.php`
 - Laravel 10 и ниже: `config/app.php` (`providers`)
 
----
-
-## ⚙️ Конфигурация и autoload
+## Конфигурация и autoload
 
 `config/archetype.php`:
 
@@ -197,9 +177,7 @@ return [
 composer dump-autoload
 ```
 
----
-
-## 🔨 Artisan-команда для codegen
+## Artisan-команда для codegen
 
 ```php
 <?php
@@ -268,9 +246,7 @@ php artisan archetype:codegen --strict
 php artisan archetype:codegen --in=mappers --out=app/Generated
 ```
 
----
-
-## 🎮 Использование в контроллере
+## Использование в контроллере
 
 ```php
 <?php
@@ -324,9 +300,7 @@ final class UserController extends Controller
 }
 ```
 
----
-
-## 🧪 Тестирование
+## Тестирование
 
 1. Unit: подменяйте интерфейс репозитория через `$this->app->instance(UserRepository::class, $mock)`.
 2. Integration: используйте отдельную тестовую БД и тот же Service Provider.
@@ -336,9 +310,7 @@ final class UserController extends Controller
 php artisan archetype:codegen --strict
 ```
 
----
-
-## ⚠️ Частые ошибки
+## Частые ошибки
 
 1. `Class ...Registry not found`
 
@@ -356,9 +328,7 @@ php artisan archetype:codegen --strict
 
 Решение: явно поддержать `pgsql` и `mysql/mariadb` в `ClientRegistry`.
 
----
-
-## 🔗 См. также
+## См. также
 
 - [Интеграция с Symfony](integration-symfony.md)
 - [Конфигурация](../reference/configuration.md)

@@ -5,6 +5,7 @@ namespace Archetype\Codegen\Generator\Renderer;
 
 use Archetype\Codegen\Generator\GeneratorContext;
 use Archetype\Codegen\Generator\ParamContext;
+use Archetype\Codegen\Generator\Planner\FieldSetPlanner;
 use Archetype\Codegen\Ir\StatementIr;
 use Archetype\Codegen\Ir\Sql\SqlBindNode;
 use Archetype\Codegen\Ir\Sql\SqlChooseNode;
@@ -14,7 +15,13 @@ use Archetype\Codegen\Ir\Sql\SqlSetNode;
 use Archetype\Codegen\Ir\Sql\SqlTextNode;
 use Archetype\Codegen\Ir\Sql\SqlTrimNode;
 use Archetype\Codegen\Ir\Sql\SqlWhereNode;
+use Archetype\Codegen\Runtime\SqlHelper;
 
+/**
+ * @phpstan-import-type FieldPart from FieldSetPlanner
+ * @phpstan-import-type FieldUpdate from FieldSetPlanner
+ * @phpstan-type SqlLocals array{vars: array<string, string>, suffix: string}
+ */
 final class SqlNodeRenderer
 {
     private const string FOREACH_LOCAL_BIND_PREFIX = '__foreach_local_';
@@ -33,17 +40,32 @@ final class SqlNodeRenderer
     }
 
     /**
+     * Resolve dialect-specific comments before applying static policies. Only
+     * ambiguous literals need a choice between two compiled strings at runtime.
+     * @param (callable(string):string)|null $policies
+     */
+    public function renderSqlExpression(string $sql, ?callable $policies = null): string
+    {
+        $standard = SqlHelper::stripLineComments($sql, 'standard');
+        $mysql = SqlHelper::stripLineComments($sql, 'mysql');
+        if ($standard === $mysql) {
+            return $this->context->renderSqlNowdoc($policies === null ? $standard : $policies($standard));
+        }
+        if ($policies !== null) {
+            $standard = $policies($standard);
+            $mysql = $policies($mysql);
+        }
+        return '($client instanceof \Archetype\Database\ProviderCapabilitiesProvider'
+            . ' && $client->providerCapabilities()->usesMySqlComments'
+            . ' ? ' . var_export($mysql, true) . ' : ' . var_export($standard, true) . ')';
+    }
+
+    /**
      * @return string[]
      */
     public function renderDynamicSqlLines(
         StatementIr $statement,
         ParamContext $context,
-        ?string $criteriaParam = null,
-        ?string $projectionParam = null,
-        ?string $paginationParam = null,
-        ?string $policyScopeParam = null,
-        bool $invalidateResultCache = false,
-        ?array $invalidateResultCacheRegions = null
     ): array
     {
         $nodes = $statement->getSqlNodes();
@@ -53,287 +75,75 @@ final class SqlNodeRenderer
         $textMode = $statement->getTextSubstitution();
 
         $kind = $statement->getKind();
-        $method = match ($kind) {
-            StatementIr::KIND_SELECT => $statement->isStream() ? 'selectStream' : 'select',
-            StatementIr::KIND_INSERT => 'insert',
-            StatementIr::KIND_UPDATE => 'update',
-            StatementIr::KIND_DELETE => 'delete',
-            default => throw new \RuntimeException("Unsupported statement kind: {$kind}"),
-        };
 
-        $lines = [];
-        $lines[] = "\$parts = [];";
-        $lines[] = "\$bind = [];";
-        $lines = array_merge($lines, $this->renderSqlNodes($nodes, '$parts', '$bind', 0, [], $context, $textMode));
-        $lines[] = "\$sql = \\Archetype\\Codegen\\Runtime\\SqlHelper::normalizeSql(implode('', \$parts));";
-        $lines[] = "if (\$sql === '') {";
-        $lines[] = "    throw new \\RuntimeException('Empty SQL for {$statement->getId()}');";
-        $lines[] = "}";
-        $policyLines = $this->renderSelectPolicyLines($statement, $context);
-        if ($policyLines !== []) {
-            $lines = array_merge($lines, $policyLines);
-        }
-        $auditSqlLines = $this->renderAuditPolicyLines($statement, $context);
-        if ($auditSqlLines !== []) {
-            $lines = array_merge($lines, $auditSqlLines);
-        }
-        $tenantSqlLines = $this->renderTenantPolicyLines($statement, $context);
-        if ($tenantSqlLines !== []) {
-            $lines = array_merge($lines, $tenantSqlLines);
-        }
-        $lockClause = $statement->getLockClause();
-        $lines[] = "\$bind = \$bind !== [] ? \$bind : [];";
-        $policyBindLines = $this->renderSelectPolicyBindLines($statement, $context);
-        if ($policyBindLines !== []) {
-            $lines = array_merge($lines, $policyBindLines);
-        }
-        $auditBindLines = $this->renderAuditPolicyBindLines($statement, $context);
-        if ($auditBindLines !== []) {
-            $lines = array_merge($lines, $auditBindLines);
-        }
-        $tenantBindLines = $this->renderTenantPolicyBindLines($statement, $context);
-        if ($tenantBindLines !== []) {
-            $lines = array_merge($lines, $tenantBindLines);
-        }
-        if ($statement->getKind() === StatementIr::KIND_SELECT && $policyScopeParam !== null) {
-            $lines[] = "\$__policyScope = {$policyScopeParam}->providePolicyScope();";
-            $lines[] = "\$__policyWhere = \$__policyScope->getWhereClause();";
-            $lines[] = "if (\$__policyWhere !== '') {";
-            $lines[] = "    \$sql = \\Archetype\\Codegen\\Runtime\\SqlHelper::appendWhereClause(\$sql, \$__policyWhere);";
+        $lines = ['$parts = [];', '$bind = [];'];
+        $update = FieldSetPlanner::update($statement, $context);
+        if ($update === null) {
+            $lines = array_merge($lines, $this->renderSqlNodes($nodes, '$parts', '$bind', 0, ['vars' => [], 'suffix' => ''], $context, $textMode));
+            $lines[] = "\$sql = \\Archetype\\Codegen\\Runtime\\SqlHelper::normalizeSql(implode('', \$parts));";
+            $lines[] = "if (\$sql === '') {";
+            $lines[] = "    throw new \\RuntimeException('Empty SQL for {$statement->getId()}');";
             $lines[] = "}";
-            $lines[] = "\$__policyBind = \$__policyScope->getBindings();";
-            $lines[] = "if (\$__policyBind !== []) {";
-            $lines[] = "    foreach (\$__policyBind as \$__k => \$__v) {";
-            $lines[] = "        if (array_key_exists(\$__k, \$bind)) {";
-            $lines[] = "            throw new \\RuntimeException(\"Policy scope binding key '{\$__k}' collides with existing bind\");";
-            $lines[] = "        }";
-            $lines[] = "        \$bind[\$__k] = \$__v;";
-            $lines[] = "    }";
-            $lines[] = "}";
-        }
-        if ($projectionParam !== null) {
-            $lines[] = "\$sql = {$projectionParam}->apply(\$sql);";
-        }
-        if ($criteriaParam !== null) {
-            $lines[] = "\$criteriaResult = {$criteriaParam}->apply(\$sql, \$bind);";
-            $lines[] = "\$sql = \$criteriaResult['sql'];";
-            $lines[] = "\$bind = \$criteriaResult['bind'];";
-        }
-        if ($paginationParam !== null) {
-            $lines[] = "\$paginationResult = {$paginationParam}->apply(\$sql, \$bind);";
-            $lines[] = "\$sql = \$paginationResult['sql'];";
-            $lines[] = "\$bind = \$paginationResult['bind'];";
-        }
-        if ($lockClause !== null) {
-            $lockExpr = var_export($lockClause, true);
-            $lines[] = "\$sql = \\Archetype\\Codegen\\Runtime\\SqlHelper::appendLock(\$sql, {$lockExpr});";
-        }
-        $lines[] = "\$bind = \$bind !== [] ? \$bind : null;";
-        $resultCacheTtl = $statement->getResultCacheTtl();
-        if ($kind === StatementIr::KIND_SELECT && $resultCacheTtl !== null) {
-            $cacheRegionExpr = var_export($statement->getResultCacheRegion(), true);
-            $cacheModeExpr = var_export($statement->getResultCacheMode(), true);
-            $lines[] = "\$__cacheKey = \$this->resultCacheKey({$cacheRegionExpr}, \$sql, \$bind);";
-            $lines[] = "\$__cached = \$this->resultCacheGet({$cacheRegionExpr}, {$cacheModeExpr}, \$__cacheKey);";
-            $lines[] = "if (\$__cached !== null) {";
-            $lines[] = "    return \$__cached;";
-            $lines[] = "}";
-            $lines[] = "\$__rows = \$client->{$method}(\$sql, \$bind);";
-            $lines[] = "return \$this->resultCachePut({$cacheRegionExpr}, {$cacheModeExpr}, \$__cacheKey, {$resultCacheTtl}, \$__rows);";
-        } elseif ($invalidateResultCache) {
-            $lines[] = "\$__result = \$client->{$method}(\$sql, \$bind);";
-            if ($invalidateResultCacheRegions === null || $invalidateResultCacheRegions === []) {
-                $lines[] = "\$this->resultCacheInvalidateQueryRegions(\$client->getTransactionManager());";
-            } else {
-                $regionsExpr = $this->renderStringListExpr($invalidateResultCacheRegions);
-                $lines[] = "\$this->resultCacheInvalidateQueryRegions(\$client->getTransactionManager(), {$regionsExpr});";
-            }
-            $lines[] = "return \$__result;";
         } else {
-            $lines[] = "return \$client->{$method}(\$sql, \$bind);";
+            $lines = array_merge($lines, $this->renderFieldUpdate($update, $context));
         }
-
+        array_push($lines, ...$this->renderStatementPolicies($statement, $context->paramKeyMap));
+        if ($statement->getReturning() !== null) {
+            $columns = var_export($statement->getReturning(), true);
+            $lines[] = "\$sql = \\Archetype\\Codegen\\Runtime\\SqlHelper::appendReturningClause(\$sql, {$columns});";
+        }
+        if ($kind === StatementIr::KIND_SELECT) {
+            $this->appendBindings($lines, $statement->getGlobalFilterParams(), $context);
+        }
+        $this->appendBindings($lines, $statement->getAuditBindParams(), $context);
+        $tenant = $statement->getTenantParam();
+        if ($tenant !== null) {
+            $this->appendBindings($lines, [$tenant], $context);
+        }
         return $lines;
     }
 
     /**
-     * @param string[] $values
-     */
-    private function renderStringListExpr(array $values): string
-    {
-        if ($values === []) {
-            return '[]';
-        }
-
-        $parts = [];
-        foreach ($values as $value) {
-            $parts[] = var_export($value, true);
-        }
-
-        return '[' . implode(', ', $parts) . ']';
-    }
-
-    /**
+     * @param array<string, string> $keys
      * @return string[]
      */
-    private function renderAuditPolicyLines(StatementIr $statement, ParamContext $context): array
+    public function renderStatementPolicies(StatementIr $statement, array $keys): array
     {
-        $replacements = [];
-        foreach ($statement->getAuditBindParams() as $param) {
-            $mapped = $context->paramKeyMap[$param] ?? $param;
-            if ($mapped !== $param) {
-                $replacements[$param] = $mapped;
+        if ($statement->getKind() === StatementIr::KIND_INSERT) {
+            if ($statement->getInsertPolicyValues() === []) {
+                return [];
             }
+            $values = $this->bindPlanBuilder->buildInsertPolicy($statement, $keys);
+            return [
+                '$sql = \Archetype\Codegen\Runtime\SqlHelper::applyInsertPolicy($sql, '
+                    . $this->context->renderArrayLiteral($values, 8) . ');',
+            ];
         }
-
         $lines = [];
-        foreach ($statement->getAuditInsertColumns() as $idx => $column) {
-            $value = $statement->getAuditInsertValues()[$idx] ?? null;
-            if ($value === null) {
-                continue;
-            }
-            if ($replacements !== []) {
-                $value = \Archetype\Codegen\Runtime\SqlHelper::replaceParamKeys($value, $replacements);
-            }
-            $columnExpr = var_export($column, true);
-            $valueExpr = var_export($value, true);
-            $lines[] = "\$sql = \\Archetype\\Codegen\\Runtime\\SqlHelper::appendInsertColumnValue(\$sql, {$columnExpr}, {$valueExpr});";
-        }
         foreach ($statement->getAuditUpdateAssignments() as $assignment) {
-            if ($replacements !== []) {
-                $assignment = \Archetype\Codegen\Runtime\SqlHelper::replaceParamKeys($assignment, $replacements);
-            }
+            $assignment = SqlHelper::replaceParamKeys($assignment, $keys);
             $assignmentExpr = var_export($assignment, true);
             $lines[] = "\$sql = \\Archetype\\Codegen\\Runtime\\SqlHelper::appendSetAssignment(\$sql, {$assignmentExpr});";
         }
-        return $lines;
-    }
-
-    /**
-     * @return string[]
-     */
-    private function renderAuditPolicyBindLines(StatementIr $statement, ParamContext $context): array
-    {
-        $params = $statement->getAuditBindParams();
-        if ($params === []) {
-            return [];
-        }
-        $lines = [];
-        foreach ($params as $param) {
-            $key = $context->paramKeyMap[$param] ?? $param;
-            $valueExpr = $this->bindPlanBuilder->renderParamValueExpr($param, $context);
-            $lines[] = "\$bind['{$key}'] = {$valueExpr};";
-        }
-        return $lines;
-    }
-
-    /**
-     * @return string[]
-     */
-    private function renderTenantPolicyLines(StatementIr $statement, ParamContext $context): array
-    {
         $tenantColumn = $statement->getTenantColumn();
         $tenantParam = $statement->getTenantParam();
-        if ($tenantColumn === null || $tenantParam === null) {
-            return [];
-        }
-        $key = $context->paramKeyMap[$tenantParam] ?? $tenantParam;
-        $columnExpr = var_export($tenantColumn, true);
-        if ($statement->getKind() === StatementIr::KIND_INSERT) {
-            $valueExpr = var_export(':' . $key, true);
-            return [
-                "\$sql = \\Archetype\\Codegen\\Runtime\\SqlHelper::appendInsertColumnValue(\$sql, {$columnExpr}, {$valueExpr});",
-            ];
-        }
-        $clauseExpr = var_export($tenantColumn . ' = :' . $key, true);
-        return [
-            "\$sql = \\Archetype\\Codegen\\Runtime\\SqlHelper::appendWhereClause(\$sql, {$clauseExpr});",
-        ];
-    }
-
-    /**
-     * @return string[]
-     */
-    private function renderTenantPolicyBindLines(StatementIr $statement, ParamContext $context): array
-    {
-        $tenantParam = $statement->getTenantParam();
-        if ($tenantParam === null) {
-            return [];
-        }
-        $key = $context->paramKeyMap[$tenantParam] ?? $tenantParam;
-        $valueExpr = $this->bindPlanBuilder->renderParamValueExpr($tenantParam, $context);
-        return [
-            "\$bind['{$key}'] = {$valueExpr};",
-        ];
-    }
-
-    /**
-     * @return string[]
-     */
-    private function renderSelectPolicyLines(StatementIr $statement, ParamContext $context): array
-    {
-        if ($statement->getKind() !== StatementIr::KIND_SELECT) {
-            return [];
-        }
-
-        $replacements = [];
-        foreach ($statement->getGlobalFilterParams() as $param) {
-            $mapped = $context->paramKeyMap[$param] ?? $param;
-            if ($mapped !== $param) {
-                $replacements[$param] = $mapped;
-            }
-        }
-
-        $lines = [];
-        foreach ($statement->getGlobalFilters() as $clause) {
-            if ($replacements !== []) {
-                $clause = \Archetype\Codegen\Runtime\SqlHelper::replaceParamKeys($clause, $replacements);
-            }
-            $clauseExpr = var_export($clause, true);
-            $lines[] = "\$sql = \\Archetype\\Codegen\\Runtime\\SqlHelper::appendWhereClause(\$sql, {$clauseExpr});";
-        }
-
-        $softDeleteColumn = $statement->getSoftDeleteColumn();
-        if ($softDeleteColumn === null) {
-            return $lines;
-        }
-
-        $clauseExpr = var_export($softDeleteColumn . ' IS NULL', true);
-        $withDeletedParam = $statement->getWithDeletedParam();
-        if ($withDeletedParam !== null) {
-            $lines[] = "if (\${$withDeletedParam} !== true) {";
-            $lines[] = "    \$sql = \\Archetype\\Codegen\\Runtime\\SqlHelper::appendWhereClause(\$sql, {$clauseExpr});";
-            $lines[] = "}";
-            return $lines;
-        }
-
-        $lines[] = "\$sql = \\Archetype\\Codegen\\Runtime\\SqlHelper::appendWhereClause(\$sql, {$clauseExpr});";
-        return $lines;
-    }
-
-    /**
-     * @return string[]
-     */
-    private function renderSelectPolicyBindLines(StatementIr $statement, ParamContext $context): array
-    {
-        if ($statement->getKind() !== StatementIr::KIND_SELECT) {
-            return [];
-        }
-        $params = $statement->getGlobalFilterParams();
-        if ($params === []) {
-            return [];
-        }
-        $lines = [];
-        foreach ($params as $param) {
-            $key = $context->paramKeyMap[$param] ?? $param;
-            $valueExpr = $this->bindPlanBuilder->renderParamValueExpr($param, $context);
-            $lines[] = "\$bind['{$key}'] = {$valueExpr};";
+        if ($tenantColumn !== null && $tenantParam !== null) {
+            $key = $keys[$tenantParam] ?? $tenantParam;
+            $clause = var_export($tenantColumn . ' = :' . $key, true);
+            $lines[] = "\$sql = \\Archetype\\Codegen\\Runtime\\SqlHelper::appendWhereClause(\$sql, {$clause});";
         }
         return $lines;
+    }
+
+    /** @param string[] $params */
+    private function mapSqlParams(string $sql, array $params, ParamContext $context): string
+    {
+        return SqlHelper::replaceParamKeys($sql, $this->bindPlanBuilder->buildReplacementMap($params, $context->paramKeyMap));
     }
 
     /**
      * @param array<\Archetype\Codegen\Ir\Sql\SqlNode> $nodes
+     * @param SqlLocals $locals
      * @return string[]
      */
     private function renderSqlNodes(
@@ -354,7 +164,7 @@ final class SqlNodeRenderer
                 $regularParams = [];
                 $textValues = [];
                 foreach ($node->getParams() as $param) {
-                    $localInfo = $this->resolveLocalParam($param, $locals, $context);
+                    $localInfo = $this->resolveLocalParam($param, $locals);
                     if ($localInfo !== null) {
                         $localParams[$param] = $localInfo;
                         continue;
@@ -362,62 +172,65 @@ final class SqlNodeRenderer
                     $regularParams[] = $param;
                 }
                 foreach ($node->getTextParams() as $param) {
-                    $localInfo = $this->resolveLocalParam($param, $locals, $context);
+                    $localInfo = $this->resolveLocalParam($param, $locals);
                     if ($localInfo !== null) {
-                        $textValues[$param] = $localInfo['value'];
+                        $textValues[$param] = $localInfo;
                         continue;
                     }
                     $textValues[$param] = $this->bindPlanBuilder->renderParamValueExpr($param, $context);
                 }
-                $regularReplacements = $this->bindPlanBuilder->buildReplacementMap(
-                    $regularParams,
-                    $context->paramKeyMap
-                );
-                $needsSqlVar = $localParams !== [] || $regularReplacements !== [] || $textValues !== [];
-                if (!$needsSqlVar) {
-                    $sql = $this->context->renderSqlNowdoc($node->getSql());
+                $sql = $this->renderSqlExpression($localParams === []
+                    ? $this->mapSqlParams($node->getSql(), $regularParams, $context)
+                    : $node->getSql());
+                $sqlVar = null;
+                if ($localParams === [] && $textValues === []) {
                     $lines[] = $pad . "{$partsVar}[] = {$sql};";
-                    foreach ($regularParams as $param) {
-                        $key = $context->paramKeyMap[$param] ?? $param;
-                        $valueExpr = $this->bindPlanBuilder->renderParamValueExpr($param, $context);
-                        $lines[] = $pad . "{$bindVar}['{$key}'] = {$valueExpr};";
+                } else {
+                    $sqlVar = '$sql' . $this->nextDynamicIndex();
+                    $lines[] = $pad . "{$sqlVar} = {$sql};";
+                }
+                if ($localParams !== []) {
+                    // Resolve the original tokens once. A flattened path such as scope__id
+                    // can also be the name of a loop variable in this very fragment.
+                    $keys = [];
+                    foreach ($this->bindPlanBuilder->buildReplacementMap($regularParams, $context->paramKeyMap) as $param => $key) {
+                        $keys[$param] = var_export($key, true);
                     }
-                    continue;
+                    foreach ($localParams as $param => $value) {
+                        $site = $this->nextDynamicIndex();
+                        $keyVar = '$key' . $site;
+                        $keys[$param] = $keyVar;
+                        $keyBase = self::FOREACH_LOCAL_BIND_PREFIX . $site;
+                        $lines[] = $pad . "{$keyVar} = '{$keyBase}_' . {$locals['suffix']};";
+                        $lines[] = $pad . "{$bindVar}[{$keyVar}] = {$value};";
+                    }
+                    $map = $this->renderExprMap($keys);
+                    $lines[] = $pad . "{$sqlVar} = \\Archetype\\Codegen\\Runtime\\SqlHelper::replaceParamKeys({$sqlVar}, {$map});";
                 }
-
-                $sqlVar = '$sql' . $this->nextDynamicIndex();
-                $lines[] = $pad . "{$sqlVar} = " . $this->context->renderSqlNowdoc($node->getSql()) . ";";
-                if ($regularReplacements !== []) {
-                    $replaceExpr = $this->context->renderArrayLiteral($regularReplacements, $indent);
-                    $lines[] = $pad . "{$sqlVar} = \\Archetype\\Codegen\\Runtime\\SqlHelper::replaceParamKeys({$sqlVar}, {$replaceExpr});";
-                }
-                foreach ($localParams as $param => $info) {
-                    $keyVar = '$key' . $this->nextDynamicIndex();
-                    $paramExpr = var_export($param, true);
-                    $keyBase = $this->sanitizeLocalParamName($param);
-                    $lines[] = $pad . "{$keyVar} = '{$keyBase}_' . {$info['suffix']};";
-                    $lines[] = $pad . "{$sqlVar} = \\Archetype\\Codegen\\Runtime\\SqlHelper::replaceParamKeys({$sqlVar}, [{$paramExpr} => {$keyVar}]);";
-                    $lines[] = $pad . "{$bindVar}[{$keyVar}] = {$info['value']};";
-                }
-                foreach ($regularParams as $param) {
-                    $key = $context->paramKeyMap[$param] ?? $param;
-                    $valueExpr = $this->bindPlanBuilder->renderParamValueExpr($param, $context);
-                    $lines[] = $pad . "{$bindVar}['{$key}'] = {$valueExpr};";
-                }
+                $this->appendBindings($lines, $regularParams, $context, $bindVar, $pad);
                 if ($textValues !== [] && $textMode !== null) {
                     $textMapExpr = $this->renderExprMap($textValues);
                     $modeExpr = var_export($textMode, true);
-                    $lines[] = $pad . "{$sqlVar} = \\Archetype\\Codegen\\Runtime\\SqlHelper::replaceTextParams({$sqlVar}, {$textMapExpr}, {$modeExpr});";
-                    $lines[] = $pad . "\$__textBind = \\Archetype\\Codegen\\Runtime\\SqlHelper::extractBindableQueryParams({$textMapExpr});";
-                    $lines[] = $pad . "if (\$__textBind !== []) { foreach (\$__textBind as \$__k => \$__v) { {$bindVar}[\$__k] = \$__v; } }";
+                    $site = var_export((string)$this->nextDynamicIndex(), true);
+                    if ($locals['suffix'] !== '') {
+                        $site .= " . '_' . " . $locals['suffix'];
+                    }
+                    $lines[] = $pad . "{$sqlVar} = \\Archetype\\Codegen\\Runtime\\SqlHelper::replaceTextParams({$sqlVar}, {$textMapExpr}, {$modeExpr}, {$bindVar}, {$site});";
                 }
-                $lines[] = $pad . "{$partsVar}[] = {$sqlVar};";
+                if ($sqlVar !== null) {
+                    $lines[] = $pad . "{$partsVar}[] = {$sqlVar};";
+                }
                 continue;
             }
             if ($node instanceof SqlBindNode) {
                 $name = $node->getName();
                 $expr = $this->bindPlanBuilder->renderBindExpr($node->getExpr(), $context, $locals);
-                $lines[] = $pad . "\${$name} = {$expr};";
+                $var = $context->variable($name);
+                if ($locals['suffix'] !== '') {
+                    $var = '$__value' . $this->nextDynamicIndex();
+                    $locals['vars'][$name] = $var;
+                }
+                $lines[] = $pad . "{$var} = {$expr};";
                 continue;
             }
             if ($node instanceof SqlIfNode) {
@@ -453,16 +266,8 @@ final class SqlNodeRenderer
                 }
                 continue;
             }
-            if ($node instanceof SqlWhereNode) {
-                $lines = array_merge($lines, $this->renderWhereNode($node, $partsVar, $bindVar, $indent, $locals, $context, $textMode));
-                continue;
-            }
-            if ($node instanceof SqlSetNode) {
-                $lines = array_merge($lines, $this->renderSetNode($node, $partsVar, $bindVar, $indent, $locals, $context, $textMode));
-                continue;
-            }
-            if ($node instanceof SqlTrimNode) {
-                $lines = array_merge($lines, $this->renderTrimNode($node, $partsVar, $bindVar, $indent, $locals, $context, $textMode));
+            if ($node instanceof SqlWhereNode || $node instanceof SqlSetNode || $node instanceof SqlTrimNode) {
+                array_push($lines, ...$this->renderClause($node, $partsVar, $bindVar, $indent, $locals, $context, $textMode));
                 continue;
             }
             if ($node instanceof SqlForeachNode) {
@@ -475,46 +280,15 @@ final class SqlNodeRenderer
         return $lines;
     }
 
-    /**
-     * @param array<string, array{suffix:string, var:string, kind:string}> $locals
-     * @return array{suffix:string, value:string}|null
-     */
-    private function resolveLocalParam(string $param, array $locals, ParamContext $context): ?array
+    /** @param SqlLocals $locals */
+    private function resolveLocalParam(string $param, array $locals): ?string
     {
-        if (isset($locals[$param])) {
-            $info = $locals[$param];
-            return [
-                'suffix' => $info['suffix'],
-                'value' => $info['var'],
-            ];
+        [$root, $property] = array_pad(explode('.', $param, 2), 2, null);
+        $variable = $locals['vars'][$root] ?? null;
+        if ($variable === null || $property === null) {
+            return $variable;
         }
-        $dotPos = strpos($param, '.');
-        if ($dotPos === false) {
-            return null;
-        }
-        $root = substr($param, 0, $dotPos);
-        $info = $locals[$root] ?? null;
-        if ($info === null) {
-            return null;
-        }
-        if ($info['kind'] !== 'item') {
-            throw new \RuntimeException("Local param '{$root}' does not support property paths");
-        }
-        $parts = explode('.', $param);
-        array_shift($parts);
-        if (count($parts) !== 1) {
-            throw new \RuntimeException("Local param '{$root}' has invalid property path: {$param}");
-        }
-        $expr = $this->propertyAccess->renderPropertyAccessExpr($info['var'], $parts[0], null, null);
-        return [
-            'suffix' => $info['suffix'],
-            'value' => $expr,
-        ];
-    }
-
-    private function sanitizeLocalParamName(string $param): string
-    {
-        return self::FOREACH_LOCAL_BIND_PREFIX . str_replace('.', '_', $param);
+        return $this->propertyAccess->renderPropertyAccessExpr($variable, $property, null);
     }
 
     /**
@@ -533,10 +307,11 @@ final class SqlNodeRenderer
     }
 
     /**
+     * @param SqlLocals $locals
      * @return string[]
      */
-    private function renderWhereNode(
-        SqlWhereNode $node,
+    private function renderClause(
+        SqlWhereNode|SqlSetNode|SqlTrimNode $node,
         string $partsVar,
         string $bindVar,
         int $indent,
@@ -553,12 +328,23 @@ final class SqlNodeRenderer
         $lines = [];
         $lines[] = $pad . "{$localParts} = [];";
         $lines[] = $pad . "{$localBind} = [];";
-        $lines = array_merge(
-            $lines,
-            $this->renderSqlNodes($node->getChildren(), $localParts, $localBind, $indent, $locals, $context, $textMode)
-        );
+        $parts = $node instanceof SqlSetNode && $locals['vars'] === [] && $textMode === null
+            ? FieldSetPlanner::parts($node, $context)
+            : null;
+        $lines = array_merge($lines, $parts === null
+            ? $this->renderSqlNodes($node->getChildren(), $localParts, $localBind, $indent, $locals, $context, $textMode)
+            : $this->renderFieldParts($parts, $context, $localParts, $localBind, $pad));
         $lines[] = $pad . "{$localSql} = \\Archetype\\Codegen\\Runtime\\SqlHelper::normalizeSql(implode('', {$localParts}));";
-        $lines[] = $pad . "{$localSql} = \\Archetype\\Codegen\\Runtime\\SqlHelper::applyWhere({$localSql});";
+        if ($node instanceof SqlTrimNode) {
+            $prefix = var_export($node->getPrefix(), true);
+            $suffix = var_export($node->getSuffix(), true);
+            $left = var_export($node->getPrefixOverrides(), true);
+            $right = var_export($node->getSuffixOverrides(), true);
+            $call = "applyTrim({$localSql}, {$prefix}, {$suffix}, {$left}, {$right})";
+        } else {
+            $call = $node instanceof SqlWhereNode ? "applyWhere({$localSql})" : "applySet({$localSql})";
+        }
+        $lines[] = $pad . "{$localSql} = \\Archetype\\Codegen\\Runtime\\SqlHelper::{$call};";
         $lines[] = $pad . "if ({$localSql} !== '') {";
         $lines[] = $pad . "    {$partsVar}[] = {$localSql};";
         $lines[] = $pad . "    foreach ({$localBind} as \$k => \$v) {";
@@ -570,220 +356,72 @@ final class SqlNodeRenderer
     }
 
     /**
+     * @param FieldUpdate $plan
      * @return string[]
      */
-    private function renderSetNode(
-        SqlSetNode $node,
-        string $partsVar,
-        string $bindVar,
-        int $indent,
-        array $locals,
-        ParamContext $context,
-        ?string $textMode
-    ): array {
-        $optimized = $this->renderSetNodeForFields($node, $partsVar, $bindVar, $indent, $locals, $context, $textMode);
-        if ($optimized !== null) {
-            return $optimized;
-        }
-
-        $pad = str_repeat(' ', $indent);
-        $idx = $this->nextDynamicIndex();
-        $localParts = '$parts' . $idx;
-        $localBind = '$bind' . $idx;
-        $localSql = '$sql' . $idx;
-
-        $lines = [];
-        $lines[] = $pad . "{$localParts} = [];";
-        $lines[] = $pad . "{$localBind} = [];";
-        $lines = array_merge(
-            $lines,
-            $this->renderSqlNodes($node->getChildren(), $localParts, $localBind, $indent, $locals, $context, $textMode)
-        );
-        $lines[] = $pad . "{$localSql} = \\Archetype\\Codegen\\Runtime\\SqlHelper::normalizeSql(implode('', {$localParts}));";
-        $lines[] = $pad . "{$localSql} = \\Archetype\\Codegen\\Runtime\\SqlHelper::applySet({$localSql});";
-        $lines[] = $pad . "if ({$localSql} !== '') {";
-        $lines[] = $pad . "    {$partsVar}[] = {$localSql};";
-        $lines[] = $pad . "    foreach ({$localBind} as \$k => \$v) {";
-        $lines[] = $pad . "        {$bindVar}[\$k] = \$v;";
-        $lines[] = $pad . "    }";
-        $lines[] = $pad . "}";
-
-        return $lines;
-    }
-
-    /**
-     * @return string[]|null
-     */
-    private function renderSetNodeForFields(
-        SqlSetNode $node,
-        string $partsVar,
-        string $bindVar,
-        int $indent,
-        array $locals,
-        ParamContext $context,
-        ?string $textMode
-    ): ?array {
-        if ($textMode !== null) {
-            return null;
-        }
-        if (!isset($context->paramNameSet['fields']) || !$this->isArrayParam($context, 'fields')) {
-            return null;
-        }
-        if ($locals !== []) {
-            return null;
-        }
-
-        $blocks = [];
-        foreach ($node->getChildren() as $child) {
-            if ($child instanceof SqlTextNode) {
-                if (trim($child->getSql()) === '') {
-                    continue;
-                }
-                return null;
-            }
-            if (!$child instanceof SqlIfNode) {
-                return null;
-            }
-            $test = $child->getTest();
-            $params = $test->getParams();
-            if (count($params) !== 1) {
-                return null;
-            }
-            $param = $params[0];
-            if (!str_starts_with($param, 'fields.')) {
-                return null;
-            }
-            $field = substr($param, 7);
-            if ($field === '' || str_contains($field, '.')) {
-                return null;
-            }
-            $expected = '$fields->' . $field;
-            $php = $test->getPhp();
-            if ($php !== $expected && $php !== '(' . $expected . ')') {
-                return null;
-            }
-
-            $sql = '';
-            $sqlParams = [];
-            $textParams = [];
-            foreach ($child->getChildren() as $sub) {
-                if (!$sub instanceof SqlTextNode) {
-                    return null;
-                }
-                $sql .= $sub->getSql();
-                $sqlParams = array_merge($sqlParams, $sub->getParams());
-                $textParams = array_merge($textParams, $sub->getTextParams());
-            }
-            if ($textParams !== []) {
-                return null;
-            }
-            $sqlParams = array_values(array_unique($sqlParams));
-            $blocks[] = [
-                'field' => $field,
-                'sql' => $sql,
-                'params' => $sqlParams,
-            ];
-        }
-
-        if ($blocks === []) {
-            return null;
-        }
-
-        $pad = str_repeat(' ', $indent);
-        $idx = $this->nextDynamicIndex();
-        $localParts = '$parts' . $idx;
-        $localBind = '$bind' . $idx;
-        $localSql = '$sql' . $idx;
-
-        $lines = [];
-        $lines[] = $pad . "{$localParts} = [];";
-        $lines[] = $pad . "{$localBind} = [];";
-        foreach ($blocks as $block) {
-            $fieldExpr = var_export($block['field'], true);
-            $lines[] = $pad . "if (array_key_exists({$fieldExpr}, \$fields)) {";
-
-            $sql = $block['sql'];
-            $replacements = $this->bindPlanBuilder->buildReplacementMap($block['params'], $context->paramKeyMap);
-            if ($replacements !== []) {
-                $sql = \Archetype\Codegen\Runtime\SqlHelper::replaceParamKeys($sql, $replacements);
-            }
-            $sqlExpr = $this->context->renderSqlNowdoc($sql);
-            $lines[] = $pad . "    {$localParts}[] = {$sqlExpr};";
-
-            foreach ($block['params'] as $param) {
-                $key = $context->paramKeyMap[$param] ?? $param;
-                $valueExpr = $this->bindPlanBuilder->renderParamValueExpr($param, $context);
-                $lines[] = $pad . "    {$localBind}['{$key}'] = {$valueExpr};";
-            }
-
-            $lines[] = $pad . "}";
-        }
-        $lines[] = $pad . "{$localSql} = \\Archetype\\Codegen\\Runtime\\SqlHelper::normalizeSql(implode('', {$localParts}));";
-        $lines[] = $pad . "{$localSql} = \\Archetype\\Codegen\\Runtime\\SqlHelper::applySet({$localSql});";
-        $lines[] = $pad . "if ({$localSql} !== '') {";
-        $lines[] = $pad . "    {$partsVar}[] = {$localSql};";
-        $lines[] = $pad . "    foreach ({$localBind} as \$k => \$v) {";
-        $lines[] = $pad . "        {$bindVar}[\$k] = \$v;";
-        $lines[] = $pad . "    }";
-        $lines[] = $pad . "}";
-
-        return $lines;
-    }
-
-    private function isArrayParam(ParamContext $context, string $name): bool
+    private function renderFieldUpdate(array $plan, ParamContext $context): array
     {
-        $typeInfo = $context->paramTypes[$name] ?? null;
-        if ($typeInfo === null) {
-            return false;
-        }
-        return $typeInfo['builtin'] && $typeInfo['type'] === 'array';
-    }
-
-    /**
-     * @return string[]
-     */
-    private function renderTrimNode(
-        SqlTrimNode $node,
-        string $partsVar,
-        string $bindVar,
-        int $indent,
-        array $locals,
-        ParamContext $context,
-        ?string $textMode
-    ): array {
-        $pad = str_repeat(' ', $indent);
-        $idx = $this->nextDynamicIndex();
-        $localParts = '$parts' . $idx;
-        $localBind = '$bind' . $idx;
-        $localSql = '$sql' . $idx;
-
-        $prefix = $node->getPrefix();
-        $suffix = $node->getSuffix();
-        $prefixExpr = $prefix !== null ? var_export($prefix, true) : 'null';
-        $suffixExpr = $suffix !== null ? var_export($suffix, true) : 'null';
-        $prefixOverrides = var_export($node->getPrefixOverrides(), true);
-        $suffixOverrides = var_export($node->getSuffixOverrides(), true);
-
+        $head = $plan['head'];
+        $tail = $plan['tail'];
         $lines = [];
-        $lines[] = $pad . "{$localParts} = [];";
-        $lines[] = $pad . "{$localBind} = [];";
-        $lines = array_merge(
-            $lines,
-            $this->renderSqlNodes($node->getChildren(), $localParts, $localBind, $indent, $locals, $context, $textMode)
-        );
-        $lines[] = $pad . "{$localSql} = \\Archetype\\Codegen\\Runtime\\SqlHelper::normalizeSql(implode('', {$localParts}));";
-        $lines[] = $pad . "{$localSql} = \\Archetype\\Codegen\\Runtime\\SqlHelper::applyTrim({$localSql}, {$prefixExpr}, {$suffixExpr}, {$prefixOverrides}, {$suffixOverrides});";
-        $lines[] = $pad . "if ({$localSql} !== '') {";
-        $lines[] = $pad . "    {$partsVar}[] = {$localSql};";
-        $lines[] = $pad . "    foreach ({$localBind} as \$k => \$v) {";
-        $lines[] = $pad . "        {$bindVar}[\$k] = \$v;";
-        $lines[] = $pad . "    }";
-        $lines[] = $pad . "}";
+        $this->appendBindings($lines, $head->getParams(), $context);
+        $lines = array_merge($lines, $this->renderFieldParts($plan['parts'], $context, '$parts', '$bind', ''));
+        $this->appendBindings($lines, $tail->getParams(), $context);
 
+        $prefix = $this->mapSqlParams($head->getSql(), $head->getParams(), $context);
+        $suffix = $this->mapSqlParams($tail->getSql(), $tail->getParams(), $context);
+        $separator = var_export($plan['separator'], true);
+        $lines[] = '$sql = ' . var_export($prefix . ' SET ', true) . " . implode({$separator}, \$parts) . "
+            . var_export(' ' . $suffix, true) . ';';
         return $lines;
     }
 
     /**
+     * @param FieldPart[] $parts
+     * @return string[]
+     */
+    private function renderFieldParts(
+        array $parts,
+        ParamContext $context,
+        string $partsVar,
+        string $bindVar,
+        string $pad
+    ): array {
+        $lines = [];
+        foreach ($parts as $part) {
+            $field = var_export($part['field'], true);
+            $sql = var_export($this->mapSqlParams($part['sql'], $part['params'], $context), true);
+            $lines[] = $pad . "if (array_key_exists({$field}, \$fields)) {";
+            $lines[] = $pad . "    {$partsVar}[] = {$sql};";
+            $this->appendBindings($lines, $part['params'], $context, $bindVar, $pad . '    ');
+            $lines[] = $pad . '}';
+        }
+        $lines[] = $pad . "if ({$partsVar} === []) {";
+        $lines[] = $pad . "    throw new \\InvalidArgumentException('No fields selected for SET');";
+        $lines[] = $pad . '}';
+        return $lines;
+    }
+
+    /**
+     * @param string[] $lines
+     * @param string[] $params
+     */
+    private function appendBindings(
+        array &$lines,
+        array $params,
+        ParamContext $context,
+        string $bindVar = '$bind',
+        string $pad = ''
+    ): void {
+        foreach ($params as $param) {
+            $key = $context->paramKeyMap[$param] ?? $param;
+            $value = $this->bindPlanBuilder->renderParamValueExpr($param, $context);
+            $lines[] = $pad . "{$bindVar}['{$key}'] = {$value};";
+        }
+    }
+
+    /**
+     * @param SqlLocals $locals
      * @return string[]
      */
     private function renderForeachNode(
@@ -800,11 +438,11 @@ final class SqlNodeRenderer
         $items = '$items' . $idx;
         $itemsBind = '$bindItems' . $idx;
         $iterVar = '$__i' . $idx;
-        $collectionVar = '$' . $node->getCollection();
+        $collectionVar = $locals['vars'][$node->getCollection()] ?? $context->variable($node->getCollection());
         $collectionTmp = '$__collection' . $idx;
-        $itemVar = '$' . $node->getItem();
+        $itemVar = '$__item' . $idx;
         $indexName = $node->getIndex();
-        $indexVar = $indexName !== null ? '$' . $indexName : null;
+        $indexVar = '$__index' . $idx;
         $innerParts = '$parts' . $idx;
         $innerBind = '$bind' . $idx;
         $innerSql = '$sql' . $idx;
@@ -828,7 +466,7 @@ final class SqlNodeRenderer
         $lines[] = $pad . "{$itemsBind} = [];";
         $lines[] = $pad . "{$collectionTmp} = {$collectionVar} ?? [];";
         $lines[] = $pad . "{$iterVar} = 0;";
-        if ($indexVar !== null) {
+        if ($indexName !== null) {
             $lines[] = $pad . "foreach ({$collectionTmp} as {$indexVar} => {$itemVar}) {";
         } else {
             $lines[] = $pad . "foreach ({$collectionTmp} as {$itemVar}) {";
@@ -837,19 +475,13 @@ final class SqlNodeRenderer
         $lines[] = $pad . "    {$innerParts} = [];";
         $lines[] = $pad . "    {$innerBind} = [];";
 
+        // Each SQL occurrence has its own key. Outer values used by the inner
+        // loop need the same complete sequence of counters as the inner item.
         $childLocals = $locals;
-        $localSuffix = "{$iterVar} . '_{$idx}'";
-        $childLocals[$node->getItem()] = [
-            'suffix' => $localSuffix,
-            'var' => $itemVar,
-            'kind' => 'item',
-        ];
+        $childLocals['suffix'] = $locals['suffix'] === '' ? $iterVar : $locals['suffix'] . " . '_' . " . $iterVar;
+        $childLocals['vars'][$node->getItem()] = $itemVar;
         if ($indexName !== null) {
-            $childLocals[$indexName] = [
-                'suffix' => $localSuffix,
-                'var' => $indexVar,
-                'kind' => 'index',
-            ];
+            $childLocals['vars'][$indexName] = $indexVar;
         }
         $lines = array_merge(
             $lines,
@@ -900,30 +532,11 @@ final class SqlNodeRenderer
                 $lines[] = $pad . "    {$partsVar}[] = {$emptyVar};";
             } else {
                 if ($emptySql === null) {
-                    $lines[] = $pad . "    throw new \\RuntimeException('Empty foreach SQL is missing');";
-                } else {
-                    $emptyVar = '$empty' . $idx;
-                    $lines[] = $pad . "    {$emptyVar} = " . $this->context->renderSqlNowdoc($emptySql->getSql()) . ";";
-                    $emptyReplacements = $this->bindPlanBuilder->buildReplacementMap(
-                        $emptySql->getParams(),
-                        $context->paramKeyMap
-                    );
-                    if ($emptyReplacements !== []) {
-                        $replaceExpr = $this->context->renderArrayLiteral($emptyReplacements, $indent + 4);
-                        $lines[] = $pad . "    {$emptyVar} = \\Archetype\\Codegen\\Runtime\\SqlHelper::replaceParamKeys({$emptyVar}, {$replaceExpr});";
-                    }
-                    if ($emptySql->getTextParams() !== [] && $textMode !== null) {
-                        $textMap = $this->bindPlanBuilder->renderTextParamMap($emptySql->getTextParams(), $context);
-                        $modeExpr = var_export($textMode, true);
-                        $lines[] = $pad . "    {$emptyVar} = \\Archetype\\Codegen\\Runtime\\SqlHelper::replaceTextParams({$emptyVar}, {$textMap}, {$modeExpr});";
-                    }
-                    foreach ($emptySql->getParams() as $param) {
-                        $key = $context->paramKeyMap[$param] ?? $param;
-                        $valueExpr = $this->bindPlanBuilder->renderParamValueExpr($param, $context);
-                        $lines[] = $pad . "    {$bindVar}['{$key}'] = {$valueExpr};";
-                    }
-                    $lines[] = $pad . "    {$partsVar}[] = {$emptyVar};";
+                    throw new \LogicException('Empty foreach SQL is missing');
                 }
+                array_push($lines, ...$this->renderSqlNodes(
+                    [$emptySql], $partsVar, $bindVar, $indent + 4, $locals, $context, $textMode,
+                ));
             }
             $lines[] = $pad . "}";
         }

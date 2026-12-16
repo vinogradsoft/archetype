@@ -8,6 +8,10 @@ final class CollectionHelper
     /** @var array<string, \Closure> */
     private static array $writers = [];
 
+    /**
+     * @param array<array-key, mixed> $items
+     * @return array<array-key, mixed>|object
+     */
     public static function build(?string $class, array $items): array|object
     {
         if ($class === null) {
@@ -21,6 +25,7 @@ final class CollectionHelper
         return $collection;
     }
 
+    /** @param array<array-key, mixed> $items */
     public static function fill(object $collection, array $items): void
     {
         if ($items === []) {
@@ -32,7 +37,7 @@ final class CollectionHelper
     }
 
     /**
-     * @return \Closure(object, array): void
+     * @return \Closure(object, array<array-key, mixed>): void
      */
     private static function resolveWriter(object $collection): \Closure
     {

@@ -14,14 +14,15 @@ final class CodegenRelationCacheConfigTest extends TestCase
     {
         $parser = new MapperXmlParser();
         $xml = <<<'XML'
-<mapper namespace="App\Safe">
+<mapper namespace="App\Safe" interface="Test\Unit\CachedOwnerItems">
   <resultMap id="PostMap" type="App\Entity\Post">
     <id property="id" column="id"/>
-    <collection property="comments" resultMap="CommentMap" columnPrefix="comment_" cacheUsage="READ_ONLY" cacheRegion="posts.comments"/>
+    <collection property="comments" select="comments" column="id" cacheUsage="READ_ONLY" cacheRegion="posts.comments"/>
   </resultMap>
   <resultMap id="CommentMap" type="App\Entity\Comment">
     <id property="id" column="id"/>
   </resultMap>
+  <select id="comments" resultMap="CommentMap">SELECT id FROM comments WHERE post_id = #{id}</select>
 </mapper>
 XML;
 
@@ -40,14 +41,15 @@ XML;
     {
         $parser = new MapperXmlParser();
         $xml = <<<'XML'
-<mapper namespace="App\Safe">
+<mapper namespace="App\Safe" interface="Test\Unit\CachedOwnerItems">
   <resultMap id="PostMap" type="App\Entity\Post">
     <id property="id" column="id"/>
-    <collection property="comments" resultMap="CommentMap" columnPrefix="comment_" cacheUsage="nonstrict-read-write"/>
+    <collection property="comments" select="comments" column="id" cacheUsage="nonstrict-read-write"/>
   </resultMap>
   <resultMap id="CommentMap" type="App\Entity\Comment">
     <id property="id" column="id"/>
   </resultMap>
+  <select id="comments" resultMap="CommentMap">SELECT id FROM comments WHERE post_id = #{id}</select>
 </mapper>
 XML;
 
@@ -61,29 +63,55 @@ XML;
         $this->assertSame('App\Entity\Post.comments', $relations[0]->getCacheRegion());
     }
 
-    public function testAssociationCacheRegionDefaultsToOwnerTypeAndProperty(): void
+    public static function unsupportedCacheDefinitions(): iterable
     {
-        $parser = new MapperXmlParser();
-        $xml = <<<'XML'
-<mapper namespace="App\Safe">
-  <resultMap id="PostMap" type="App\Entity\Post">
-    <id property="id" column="id"/>
-    <association property="author" resultMap="UserMap" columnPrefix="author_" cacheUsage="read-write"/>
-  </resultMap>
-  <resultMap id="UserMap" type="App\Entity\User">
-    <id property="id" column="id"/>
-  </resultMap>
+        yield 'association' => [
+            '<association property="owner" select="find" column="id" cacheUsage="read_write"/>',
+            '<select id="find" resultMap="Item">SELECT id FROM items WHERE id = #{id}</select>',
+            'cacheUsage requires a collection with select',
+        ];
+        yield 'joined collection' => [
+            '<collection property="items" resultMap="Item" columnPrefix="i_" cacheUsage="read_only"/>',
+            '',
+            'cacheUsage requires a collection with select',
+        ];
+        yield 'scalar result' => [
+            '<collection property="items" select="find" column="id" cacheUsage="read_only"/>',
+            '<select id="find" resultType="array">SELECT id FROM items WHERE owner_id = #{id}</select>',
+            'requires a select with resultMap',
+        ];
+        yield 'stream' => [
+            '<collection property="items" select="find" column="id" cacheUsage="read_only"/>',
+            '<select id="find" resultMap="Item" stream="true">SELECT id FROM items WHERE owner_id = #{id}</select>',
+            'cannot use streaming select',
+        ];
+        yield 'different batch target' => [
+            '<collection property="items" select="find" column="id" cacheUsage="read_only" batch="true" selectBatchId="batch"/>',
+            '<select id="find" resultMap="Item">SELECT id FROM items WHERE owner_id = #{id}</select>'
+            . '<select id="batch" resultMap="Parent">SELECT id FROM parents WHERE id IN (#{ids})</select>',
+            'must use the same resultMap',
+        ];
+        yield 'hydrator collision' => [
+            '<collection property="items" select="find" column="id" cacheUsage="read_only"/>',
+            '<select id="find" resultMap="Item">SELECT id FROM items WHERE owner_id = #{id}</select>'
+            . '<select id="hydrateFindResult" resultType="array">SELECT 1</select>',
+            'relation row hydrator',
+        ];
+    }
+
+    /** @dataProvider unsupportedCacheDefinitions */
+    public function testInvalidCacheDefinitionFailsBeforeCodeGeneration(string $relation, string $sql, string $reason): void
+    {
+        $xml = <<<XML
+<mapper namespace="App\\Example">
+  <resultMap id="Parent" type="App\\Entity\\Owner"><id property="id" column="id"/>{$relation}</resultMap>
+  <resultMap id="Item" type="App\\Entity\\Item"><id property="id" column="id"/></resultMap>
+  {$sql}
 </mapper>
 XML;
-
-        $mapper = $parser->parseString($xml);
-        $postMap = $mapper->getResultMap('PostMap');
-
-        $this->assertNotNull($postMap);
-        $relations = $postMap->getAssociations();
-        $this->assertCount(1, $relations);
-        $this->assertSame(RelationMapIr::CACHE_USAGE_READ_WRITE, $relations[0]->getCacheUsage());
-        $this->assertSame('App\Entity\Post.author', $relations[0]->getCacheRegion());
+        $this->expectException(MapperParseException::class);
+        $this->expectExceptionMessage($reason);
+        (new MapperXmlParser())->parseString($xml);
     }
 
     public function testRelationCacheRegionRequiresCacheUsage(): void
@@ -201,4 +229,9 @@ XML;
         $this->assertSame('findProjectsByUser', $insertRelations[0]->getSelectId());
         $this->assertSame('ProjectMap', $insertRelations[0]->getResultMapId());
     }
+}
+
+interface CachedOwnerItems
+{
+    public function comments(int $id): array;
 }

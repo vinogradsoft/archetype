@@ -35,6 +35,18 @@ final class CodegenHotPathIntegrationTest extends TestCase
         }
     }
 
+    public function testDynamicUpdateCompilesKnownPropertyNamesInEveryTextFragment(): void
+    {
+        $path = $this->rootPath('tests/fixtures/xml/e2e/e2e-user.xml');
+        $mapper = (new MapperXmlParser())->parseFile($path);
+        $files = (new StubGenerator())->generate($mapper);
+        $block = $this->extractMethodBlock($files['Archetype/E2E/User/UserDataAccess.php'], 'updateUser');
+
+        self::assertStringContainsString('WHERE id = :user__id', $block);
+        self::assertStringContainsString('name = :user__name', $block);
+        self::assertStringNotContainsString('replaceParamKeys', $block);
+    }
+
     public function testStaticTrimWhereGenerateStraightLineCode(): void
     {
         $parser = new MapperXmlParser();

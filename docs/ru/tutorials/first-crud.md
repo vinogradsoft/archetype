@@ -1,53 +1,19 @@
-# 🛠️ Первое CRUD-приложение
+# Создание, чтение, изменение и удаление записей
 
-Полный рабочий цикл: создать запись, прочитать, обновить и удалить через generated mapper.
+[Учебные примеры](README.md) · [Первый маппер](getting-started.md)
 
-**Задача:** собрать CRUD end-to-end на минимальном mapper'е и понять, как устроены DML statement'ы.
+Добавим в приложение из первого урока отдельный репозиторий пользователей. Все пять запросов будут выполняться в SQLite в памяти. Для запуска нужны [настройки Composer из первого урока](getting-started.md) и установленные зависимости.
 
-**Минимальный рецепт:** `resultMap` с `idStrategy="assigned"` + `insert/update/delete` statements + bootstrap `ClientRegistry` и `*Registry::create($clients)`.
+## Контракт репозитория
 
-**Границы:** `select`, который возвращает объект, бросает `RuntimeException`, если запрос вернул 0 строк.
+Создайте два файла. Один описывает объект, второй задаёт имена и типы методов. Возвращаемый тип `?User` позволяет проверить отсутствие записи после удаления.
 
-**Ожидаемый результат:** после выполнения у вас:
-- работает полный цикл `insert -> select -> update -> select -> list -> delete`;
-- есть понятный шаблон XML для DML (`insert/update/delete`) и bind'ов `#{...}`;
-- вы можете запустить пример как скрипт и увидеть ожидаемый вывод.
-
----
-
-## 📋 Содержание
-
-1. [Подготовка таблицы](#-подготовка-таблицы)
-2. [Сущность](#-сущность)
-3. [Интерфейс репозитория](#-интерфейс-репозитория)
-4. [XML-маппер](#-xml-маппер)
-5. [Генерация кода](#-генерация-кода)
-6. [Bootstrap БД и маппера](#-bootstrap-бд-и-маппера)
-7. [CRUD-операции](#-crud-операции)
-8. [Полный пример](#-полный-пример)
-9. [Типичные ошибки](#-типичные-ошибки)
-10. [Что дальше](#-что-дальше)
-
----
-
-## 🗄️ Подготовка таблицы
-
-Для первого примера используем `assigned` ID (задаём в коде сами):
-
-```sql
-CREATE TABLE users (
-    id INT PRIMARY KEY,
-    email VARCHAR(255) NOT NULL,
-    name VARCHAR(255) NOT NULL
-);
-```
-
----
-
-## 🏗️ Сущность
+### `src/User/User.php`
 
 ```php
-// src/User/User.php
+<?php
+declare(strict_types=1);
+
 namespace App\User;
 
 final class User
@@ -58,39 +24,36 @@ final class User
 }
 ```
 
----
-
-## 📐 Интерфейс репозитория
+### `src/User/Repository.php`
 
 ```php
-// src/User/Repository.php
+<?php
+declare(strict_types=1);
+
 namespace App\User;
 
 interface Repository
 {
-    public function getUser(int $id): User;
+    public function getUser(int $id): ?User;
 
     /** @return User[] */
     public function listUsers(): array;
 
     public function insertUser(User $user): void;
-
     public function updateUser(User $user): void;
-
     public function deleteUser(int $id): void;
 }
 ```
 
-`id` у statement в XML должен совпадать с именем метода в интерфейсе.
+## SQL и маппинг
 
----
+Приложение само назначает идентификатор. Запросы используют `#{user.id}` для свойства объекта и `#{id}` для отдельного аргумента. Обратите внимание, что у каждого запроса есть одноимённый метод интерфейса.
 
-## 📝 XML-маппер
+### `mappers/user.xml`
 
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
 <mapper namespace="App\User" interface="App\User\Repository">
-
   <resultMap id="UserMap" type="App\User\User" idStrategy="assigned"
              insert="insertUser" update="updateUser" delete="deleteUser">
     <id property="id" column="id" cast="int"/>
@@ -99,15 +62,11 @@ interface Repository
   </resultMap>
 
   <select id="getUser" resultMap="UserMap">
-    SELECT id, email, name
-    FROM users
-    WHERE id = #{id}
+    SELECT id, email, name FROM users WHERE id = #{id}
   </select>
 
-  <select id="listUsers" resultMap="UserMap">
-    SELECT id, email, name
-    FROM users
-    ORDER BY id
+  <select id="listUsers" resultMap="UserMap" readOnly="true">
+    SELECT id, email, name FROM users ORDER BY id
   </select>
 
   <insert id="insertUser">
@@ -116,200 +75,79 @@ interface Repository
   </insert>
 
   <update id="updateUser">
-    UPDATE users
-    SET email = #{user.email},
-        name = #{user.name}
+    UPDATE users SET email = #{user.email}, name = #{user.name}
     WHERE id = #{user.id}
   </update>
 
   <delete id="deleteUser">
     DELETE FROM users WHERE id = #{id}
   </delete>
-
 </mapper>
 ```
 
----
+В списке задано `readOnly="true"`. Обычный запрос может повторно вернуть уже загруженный экземпляр из [карты идентичности](../reference/identity-map.md). Список только для чтения создаёт объекты по строкам запроса, поэтому мы проверяем результат UPDATE в самой базе.
 
-## ⚙️ Генерация кода
+## Генерация кода
 
-```bash
+Запустите из корня приложения
+
+```sh
+php vendor/bin/archetype diagnostics --in mappers/user.xml --no-sql --strict
 php vendor/bin/archetype codegen --in mappers/user.xml --out var/generated
 ```
 
-Проверка списка generated-файлов:
+## Выполнение запросов
 
-```bash
-php vendor/bin/archetype codegen --in mappers/user.xml --out var/generated --list
-```
+Здесь методы записи вызываются напрямую. Для группировки нескольких изменений в один `flush()` см. [Unit of Work](using-unit-of-work.md).
 
-Если вы запускаете пример как отдельный скрипт, убедитесь, что `var/generated/` добавлен в autoload (см. [Быстрый старт → Автозагрузка generated-классов](getting-started.md#-автозагрузка-generated-классов)).
-
-Практика: перед релизом/в CI гоняйте `diagnostics`: `php vendor/bin/archetype diagnostics --in mappers/ --strict`.
-
----
-
-## 🔌 Bootstrap БД и маппера
-
-```php
-use Archetype\Database\ClientRegistry;
-use App\User\UserRegistry;
-
-$clients = new ClientRegistry();
-$clients->registerPdoPg('default', [
-    'host' => '127.0.0.1',
-    'dbname' => 'myapp',
-    'username' => 'postgres',
-    'password' => 'secret',
-]);
-
-$userMapper = UserRegistry::create($clients);
-```
-
-Для MySQL/MariaDB используйте `registerPdoMy(...)`.
-
----
-
-## 🔄 CRUD-операции
-
-### CREATE
-
-```php
-$user = new \App\User\User();
-$user->id = 1;
-$user->email = 'alice@example.com';
-$user->name = 'Alice';
-
-$userMapper->insertUser($user);
-```
-
-### READ
-
-```php
-$found = $userMapper->getUser(1);
-echo $found->name;
-
-$all = $userMapper->listUsers();
-foreach ($all as $item) {
-    echo "{$item->id}: {$item->email}\n";
-}
-```
-
-Нюанс: если `getUser(1)` не нашёл запись, будет `RuntimeException('No rows returned for getUser')`.
-
-### UPDATE
-
-```php
-$found->email = 'alice.new@example.com';
-$found->name = 'Alice Updated';
-
-$userMapper->updateUser($found);
-```
-
-### DELETE
-
-```php
-$userMapper->deleteUser(1);
-```
-
----
-
-## 🎯 Полный пример
-
-Создайте `crud.php`:
+### `crud.php`
 
 ```php
 <?php
+declare(strict_types=1);
+
+use App\User\User;
+use App\User\UserRegistry;
+use Archetype\Database\AbstractPdoDatabaseAccess;
+use Archetype\Database\ClientRegistry;
+use Archetype\Database\PdoClient;
 
 require __DIR__ . '/vendor/autoload.php';
 
-use Archetype\Database\ClientRegistry;
-use App\User\User;
-use App\User\UserRegistry;
+$db = new PdoClient(new class([]) extends AbstractPdoDatabaseAccess {
+    public function getDsn(): string
+    {
+        return 'sqlite::memory:';
+    }
+});
+$db->update('CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT NOT NULL, name TEXT NOT NULL)');
 
 $clients = new ClientRegistry();
-$clients->registerPdoPg('default', [
-    'host' => '127.0.0.1',
-    'dbname' => 'myapp',
-    'username' => 'postgres',
-    'password' => 'secret',
-]);
+$clients->register('default', static fn() => $db);
+$users = UserRegistry::create($clients);
 
-$userMapper = UserRegistry::create($clients);
-
-// CREATE
 $user = new User();
-$user->id = 1;
-$user->email = 'alice@example.com';
-$user->name = 'Alice';
-$userMapper->insertUser($user);
+$user->id = 7;
+$user->email = 'alex@example.org';
+$user->name = 'Alex';
+$users->insertUser($user);
+$saved = $users->getUser(7) ?? throw new RuntimeException('Insert failed');
+echo $saved->email, PHP_EOL;
 
-// READ
-$found = $userMapper->getUser(1);
-echo "READ: {$found->name} {$found->email}\n";
+$saved->name = 'Alex Lee';
+$users->updateUser($saved);
+echo $users->listUsers()[0]->name, PHP_EOL;
 
-// UPDATE
-$found->name = 'Alice Updated';
-$found->email = 'alice.updated@example.com';
-$userMapper->updateUser($found);
-
-$updated = $userMapper->getUser(1);
-echo "UPDATED: {$updated->name} {$updated->email}\n";
-
-// LIST
-foreach ($userMapper->listUsers() as $item) {
-    echo "LIST: {$item->id} {$item->name}\n";
-}
-
-// DELETE
-$userMapper->deleteUser(1);
-echo "DELETED: 1\n";
+$users->deleteUser(7);
+echo $users->getUser(7) === null ? 'deleted' : 'found', PHP_EOL;
 ```
 
-Запуск:
-
-```bash
-php crud.php
-```
-
-Ожидаемый результат (пример):
+Выполните `php crud.php`. Ожидаемый вывод
 
 ```text
-READ: Alice alice@example.com
-UPDATED: Alice Updated alice.updated@example.com
-LIST: 1 Alice Updated
-DELETED: 1
+alex@example.org
+Alex Lee
+deleted
 ```
 
----
-
-## ⚠️ Типичные ошибки
-
-| Симптом | Обычно причина | Что сделать |
-|---|---|---|
-| `Class "App\\User\\UserRegistry" not found` | codegen не запускался или autoload не включает `var/generated/` | Запустите `codegen`, добавьте `var/generated/` в `composer.json` (classmap), сделайте `composer dump-autoload`. |
-| `RuntimeException: No rows returned for getUser` | Запись не вставилась или уже удалена | Проверьте, что `insertUser()` был вызван, и что в таблице реально есть `id = 1`. |
-| `SQLSTATE[23505]` / duplicate key на INSERT | Вы уже вставляли `id = 1` раньше | Очистите таблицу или используйте другой `id`. |
-| `Statement ... not found` / `... must match interface method` | `id` у `<select/insert/update/delete>` не совпадает с именем метода | Проверьте, что `id="insertUser"` соответствует `insertUser(...)` и т.д. |
-| `PDOException` / “could not find driver” | Неверные креды или нет `ext-pdo_*` | Проверьте `registerPdoPg/registerPdoMy` и расширения `ext-pdo_pgsql/ext-pdo_mysql`. |
-
-Если ошибки на этапе маппинга/SQL — начните с `diagnostics`: `php vendor/bin/archetype diagnostics --in mappers/ --strict`.
-
----
-
-## 🔜 Что дальше
-
-| Тема | Описание |
-|------|----------|
-| [Работа с отношениями](working-with-relations.md) | association, collection, ownership |
-| [Использование Unit of Work](using-unit-of-work.md) | Транзакции и пакетные flush-режимы |
-| [XML-маппинг](../reference/xml-mapping.md) | Полная база по элементам XML |
-| [CLI-команды](../reference/cli-reference.md) | `codegen`, `diagnostics`, `ci-e2e` |
-
----
-
-## 🔗 См. также
-
-- [Быстрый старт](getting-started.md)
-- [Установка](../reference/installation.md)
-- [Главная](../index.md)
+При повторном запуске скрипт создаёт новую базу. Если загрузчик не находит `UserRegistry`, проверьте [пути PSR-4](../reference/installation.md#автозагрузка-сгенерированных-классов) и повторите генерацию. Чтобы перейти к постоянной базе данных, настройте [подключение](../reference/configuration.md) и создайте таблицу через миграцию приложения.

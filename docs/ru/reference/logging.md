@@ -1,22 +1,8 @@
-# 📊 SQL-логирование и метрики
+# SQL-логирование и метрики
 
 Логирование запросов, метрики, tracing-хуки и policy-проверка безопасного production-конфига.
 
----
-
-## 📋 Содержание
-
-1. [Базовый logger в PDO-клиенте](#-базовый-logger-в-pdo-клиенте)
-2. [QueryLogger](#-querylogger)
-3. [Tracing и slow-query hooks](#-tracing-и-slow-query-hooks)
-4. [Bind redaction](#-bind-redaction)
-5. [QueryMetrics](#-querymetrics)
-6. [N+1 detector](#-n1-detector)
-7. [Production policy](#-production-policy)
-
----
-
-## 🔧 Базовый logger в PDO-клиенте
+## Базовый logger в PDO-клиенте
 
 `registerPdoPg/registerPdoMy` принимают `logger` callable.
 
@@ -38,13 +24,32 @@ $clients->registerPdoPg('default', [
 ]);
 ```
 
-`PdoClient`/`HttpClient` умеют вызывать логгер в двух вариантах:
-- 5 аргументов: `kind, sql, bind, connection, durationMs`;
-- 4 аргумента: `kind, sql, bind, connection` (если ваш callable не принимает `durationMs`).
+`PdoClient` и `HttpClient` определяют сигнатуру при установке логгера.
+Обработчик с четырьмя параметрами получает `kind, sql, bind, connection`.
+Обработчик с пятым параметром или переменным числом аргументов дополнительно
+получает длительность в миллисекундах. Поддерживаются замыкания, вызываемые
+объекты, методы и строки вида `Класс::метод`.
 
----
+Клиент передаёт исходные SQL и параметры текущего вызова, в том числе при
+попадании в кеш выражений. У `PdoClient::selectStream()` запись появляется при
+закрытии курсора, а длительность включает время обхода потока. Событие получает
+обработчик, установленный на момент закрытия. Если при открытии курсора
+логгер был включён, замена обработчика сохраняет время начала запроса.
+Если логгер впервые подключили во время обхода, длительность равна `null`.
+Вызов `setLogger(null)` отключает логирование, в том числе для открытых курсоров.
 
-## 📈 QueryLogger
+Ошибки обработчика логов в `PdoClient` и `HttpClient` не меняют результат SQL или HTTP и не скрывают исходное исключение. Запрос, выполненный самим обработчиком через тот же клиент, не запускает его повторно. Отслеживайте доступность приёмника логов отдельно. Для контроля выполнения операции используйте транзакцию и её обработчики завершения.
+
+Обработчик SQL должен оставить исходную транзакцию и её точку сохранения открытыми.
+Если он закрыл уровень или заменил его другим на той же глубине, `PdoClient`
+выбросит `LogicException` перед возвратом успешного результата. Для потока эта
+проверка выполняется при завершении полного обхода. Обработчик может открыть
+и закрыть собственную точку сохранения. При ошибке самого SQL сохраняется
+исходное исключение базы данных.
+
+Исключения `L2CacheLogger` не меняют результат операции с кешем. При записи и удалении ключа в режиме `read_write` кеш уведомляет логгер после снятия блокировки.
+
+## QueryLogger
 
 `QueryLogger` — обёртка поверх sink с уровнями, sampling, метриками и хуками.
 
@@ -105,9 +110,7 @@ $logger = new QueryLogger(
 
 `minLevel` фильтрует события после вычисления уровня.
 
----
-
-## 🧭 Tracing и slow-query hooks
+## Tracing и slow-query hooks
 
 ### Trace context + traceHook
 
@@ -150,9 +153,7 @@ $logger = new QueryLogger(
 - `slowQueryHook` вызывается до sampling-фильтра (даже при `sampleRate=0`).
 - Исключение в `explainProvider` не ломает поток: в событие пишется `explain_error`.
 
----
-
-## 🔒 Bind redaction
+## Bind redaction
 
 `bindRedactor` применяется к bind и для sink, и для hook payload.
 
@@ -173,11 +174,9 @@ $logger = new QueryLogger(
 $logger = QueryLogger::forProduction($sink);
 ```
 
-> ⚠️ `explainProvider` получает исходные bind-значения. Если explain payload логируется, маскируйте его отдельно.
+> **Важно.** `explainProvider` получает исходные bind-значения. Если explain payload логируется, маскируйте его отдельно.
 
----
-
-## 📉 QueryMetrics
+## QueryMetrics
 
 ```php
 $metrics = new QueryMetrics();
@@ -188,7 +187,7 @@ $metrics->reset();
 Формат snapshot:
 
 ```php
-[
+$snapshot = [
   'byKind' => [
     'select' => ['count' => 42, 'totalMs' => 156.7, 'maxMs' => 30.1],
   ],
@@ -196,14 +195,12 @@ $metrics->reset();
     'debug' => 40,
     'warn' => 2,
   ],
-]
+];
 ```
 
 Метрики собираются независимо от sampling логгера.
 
----
-
-## 🔎 N+1 detector
+## N+1 detector
 
 ```php
 use Archetype\Diagnostics\QueryNPlusOneDetector;
@@ -223,9 +220,7 @@ $report = $n1->snapshot();
 - `count >= minCount`
 - `uniqueBinds >= minUniqueBinds`
 
----
-
-## ✅ Production policy
+## Production policy
 
 `QueryLoggerPolicy` позволяет проверить, что логгер безопасен для production (включена маскировка bind):
 
@@ -239,9 +234,7 @@ QueryLoggerPolicy::assertProductionSafe($logger, 'db-main');
 - `null` logger;
 - `QueryLogger` (или `[$queryLogger, '__invoke']`) с включённым bind redaction.
 
----
-
-## 🧩 Как подключить QueryLogger к клиенту
+## Как подключить QueryLogger к клиенту
 
 `QueryLogger` реализует `__invoke(...)`, поэтому его можно передать напрямую в `logger`:
 
@@ -273,7 +266,7 @@ $clients->registerPdoPg('default', [
 ]);
 ```
 
-## 🔗 См. также
+## См. также
 
 - [Расширенная конфигурация](configuration.md)
 - [Безопасность](security.md)

@@ -44,19 +44,6 @@ class User
         $this->helper = $helper;
     }
 
-    public function toVarDump()
-    {
-        return implode('<br>', [
-            '<b>password</b>: ' . $this->password->getPassword(),
-            $this->email->toVarDump(),
-            '<b>username</b>: ' . $this->username,
-            '<b>id</b>: ' . $this->id,
-            '<b>uuid</b>: ' . $this->uuid,
-            $this->profile->toVarDump(),
-            $this->dna->toVarDump(),
-        ]);
-    }
-
     /**
      * @return object
      */

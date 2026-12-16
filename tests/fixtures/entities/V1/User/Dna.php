@@ -22,15 +22,6 @@ class Dna
         $this->dnaChains = $dnaChains;
     }
 
-    public function toVarDump()
-    {
-        return implode('<br>', [
-            '<b>Dna id</b>: ' . $this->id,
-            '<b>Dna User id</b>: ' . $this->userId,
-            '<b>Dna chains</b>: ' . $this->dnaChains,
-        ]);
-    }
-
     /**
      * @return int
      */

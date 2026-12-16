@@ -7,6 +7,7 @@ use Archetype\Diagnostics\QueryLogger;
 use Archetype\Diagnostics\QueryLoggerPolicy;
 use PHPUnit\Framework\TestCase;
 
+/** @group security */
 final class QueryLoggerPolicyTest extends TestCase
 {
     public function testProductionPolicyAllowsNullLogger(): void

@@ -28,7 +28,10 @@ final class CodegenWriteGraphOrphanRemovalByOwnerTest extends TestCase
         $this->assertStringContainsString("MapperHelper::readKey(\$owner, 'id')", $byOwnerBlock);
 
         $dispatchBlock = $this->extractMethodBlock($mapperCode, 'removeOrphansByOwner');
-        $this->assertStringContainsString("if (\$relation === 'projects')", $dispatchBlock);
+        $this->assertStringContainsString(
+            "if (\$owner::class === \\Archetype\\Codegen\\Relations\\ExampleOrphanRemovalByOwner\\User::class && \$relation === 'projects')",
+            $dispatchBlock
+        );
         $this->assertStringContainsString('$this->deleteUserProjectsOrphansByOwner($owner);', $dispatchBlock);
     }
 

@@ -1,19 +1,15 @@
 <?php
+declare(strict_types=1);
 
 namespace Archetype\V1\Comment;
 
 use Archetype\V1\User\User;
-use Peacekeeper\Attribute\Rule;
-use Peacekeeper\Rule\Safe;
 
 class Comment
 {
 
-    #[Rule(Safe::class)]
     private int $id;
-    #[Rule(Safe::class)]
     private User $author;
-    #[Rule(Safe::class)]
     private string $text;
 
     /**

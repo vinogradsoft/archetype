@@ -32,14 +32,14 @@ final class CodegenAuditPolicyIntegrationTest extends TestCase
             'VALUES (:id, :email, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, :actorId, :actorId)',
             $insertUser
         );
-        $this->assertStringContainsString("\$bind['actorId'] = \$actorId;", $insertUser);
+        $this->assertStringContainsString("'actorId' => \$actorId", $insertUser);
 
         $updateUser = $this->extractMethodBlock($dataAccessCode, 'updateUser');
         $this->assertStringContainsString(
             'UPDATE users SET email = :email, updated_at = CURRENT_TIMESTAMP, updated_by = :actorId WHERE id = :id',
             $updateUser
         );
-        $this->assertStringContainsString("\$bind['actorId'] = \$actorId;", $updateUser);
+        $this->assertStringContainsString("'actorId' => \$actorId", $updateUser);
 
         $updateUserDynamic = $this->extractMethodBlock($dataAccessCode, 'updateUserDynamic');
         $this->assertStringContainsString("appendSetAssignment(\$sql, 'updated_at = CURRENT_TIMESTAMP')", $updateUserDynamic);

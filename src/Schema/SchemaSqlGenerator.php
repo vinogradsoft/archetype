@@ -3,11 +3,18 @@ declare(strict_types=1);
 
 namespace Archetype\Schema;
 
+/**
+ * @phpstan-import-type Snapshot from SchemaSnapshot
+ * @phpstan-import-type ColumnDefinition from SchemaSnapshot
+ * @phpstan-import-type IndexDefinition from SchemaSnapshot
+ * @phpstan-import-type ForeignKeyDefinition from SchemaSnapshot
+ * @phpstan-import-type TableDefinition from SchemaSnapshot
+ */
 final class SchemaSqlGenerator
 {
     /**
-     * @param array $from
-     * @param array $to
+     * @param Snapshot $from
+     * @param Snapshot $to
      * @return array{
      *   statements:string[],
      *   rollback:string[],
@@ -64,8 +71,8 @@ final class SchemaSqlGenerator
     }
 
     /**
-     * @param array $from
-     * @param array $to
+     * @param Snapshot $from
+     * @param Snapshot $to
      * @return array{0:string[],1:string[]}
      */
     private function generateStatements(array $from, array $to): array
@@ -75,8 +82,8 @@ final class SchemaSqlGenerator
             return [[], ['Unsupported driver for SQL diff: ' . ($driver !== '' ? $driver : 'unknown')]];
         }
 
-        $fromTables = $from['tables'] ?? [];
-        $toTables = $to['tables'] ?? [];
+        $fromTables = $from['tables'];
+        $toTables = $to['tables'];
 
         $statements = [];
         $warnings = [];
@@ -95,13 +102,13 @@ final class SchemaSqlGenerator
         }
 
         foreach ($addTables as $table) {
-            $def = $toTables[$table] ?? [];
+            $def = $toTables[$table];
             $statements[] = $this->createTableSql($driver, $table, $def);
         }
 
         foreach ($commonTables as $table) {
-            $fromTable = $fromTables[$table] ?? [];
-            $toTable = $toTables[$table] ?? [];
+            $fromTable = $fromTables[$table];
+            $toTable = $toTables[$table];
 
             $this->diffColumnsSql($driver, $table, $fromTable, $toTable, $statements);
             $this->diffPrimaryKeySql($driver, $table, $fromTable, $toTable, $statements, $warnings);
@@ -112,9 +119,10 @@ final class SchemaSqlGenerator
         return [$statements, $warnings];
     }
 
+    /** @param TableDefinition $def */
     private function createTableSql(string $driver, string $table, array $def): string
     {
-        $columns = $def['columns'] ?? [];
+        $columns = $def['columns'];
         $lines = [];
         foreach ($columns as $name => $col) {
             $lines[] = $this->columnDefinition($driver, $name, $col);
@@ -129,16 +137,18 @@ final class SchemaSqlGenerator
 
     private function dropTableSql(string $driver, string $table): string
     {
-        if ($driver === 'pgsql') {
-            return 'DROP TABLE IF EXISTS ' . $this->quoteIdent($driver, $table);
-        }
         return 'DROP TABLE IF EXISTS ' . $this->quoteIdent($driver, $table);
     }
 
+    /**
+     * @param TableDefinition $fromTable
+     * @param TableDefinition $toTable
+     * @param string[] $statements
+     */
     private function diffColumnsSql(string $driver, string $table, array $fromTable, array $toTable, array &$statements): void
     {
-        $fromCols = $fromTable['columns'] ?? [];
-        $toCols = $toTable['columns'] ?? [];
+        $fromCols = $fromTable['columns'];
+        $toCols = $toTable['columns'];
         $fromNames = array_keys($fromCols);
         $toNames = array_keys($toCols);
         sort($fromNames);
@@ -152,16 +162,16 @@ final class SchemaSqlGenerator
             }
         }
         foreach (array_diff($toNames, $fromNames) as $name) {
-            $statements[] = 'ALTER TABLE ' . $this->quoteIdent($driver, $table) . ' ADD COLUMN ' . $this->columnDefinition($driver, $name, $toCols[$name] ?? []);
+            $statements[] = 'ALTER TABLE ' . $this->quoteIdent($driver, $table) . ' ADD COLUMN ' . $this->columnDefinition($driver, $name, $toCols[$name]);
         }
 
         foreach (array_intersect($fromNames, $toNames) as $name) {
-            $from = $fromCols[$name] ?? [];
-            $to = $toCols[$name] ?? [];
+            $from = $fromCols[$name];
+            $to = $toCols[$name];
 
             if ($driver === 'mysql') {
-                $change = ($from['type'] ?? null) !== ($to['type'] ?? null)
-                    || ($from['nullable'] ?? null) !== ($to['nullable'] ?? null)
+                $change = $from['type'] !== $to['type']
+                    || $from['nullable'] !== $to['nullable']
                     || ($from['default'] ?? null) !== ($to['default'] ?? null);
                 if ($change) {
                     $statements[] = 'ALTER TABLE ' . $this->quoteIdent($driver, $table)
@@ -170,8 +180,8 @@ final class SchemaSqlGenerator
                 continue;
             }
 
-            if (($from['type'] ?? null) !== ($to['type'] ?? null)) {
-                $type = trim((string)($to['type'] ?? ''));
+            if ($from['type'] !== $to['type']) {
+                $type = trim($to['type']);
                 if ($type === '') {
                     throw new \RuntimeException("Invalid column type for '{$name}': empty value");
                 }
@@ -180,13 +190,13 @@ final class SchemaSqlGenerator
                     . ' ALTER COLUMN ' . $this->quoteIdent($driver, $name)
                     . ' TYPE ' . $type;
             }
-            if (($from['nullable'] ?? null) !== ($to['nullable'] ?? null)) {
+            if ($from['nullable'] !== $to['nullable']) {
                 $statements[] = 'ALTER TABLE ' . $this->quoteIdent($driver, $table)
                     . ' ALTER COLUMN ' . $this->quoteIdent($driver, $name)
                     . ($to['nullable'] ? ' DROP NOT NULL' : ' SET NOT NULL');
             }
             if (($from['default'] ?? null) !== ($to['default'] ?? null)) {
-                if ($to['default'] === null) {
+                if (($to['default'] ?? null) === null) {
                     $statements[] = 'ALTER TABLE ' . $this->quoteIdent($driver, $table)
                         . ' ALTER COLUMN ' . $this->quoteIdent($driver, $name) . ' DROP DEFAULT';
                 } else {
@@ -198,6 +208,12 @@ final class SchemaSqlGenerator
         }
     }
 
+    /**
+     * @param TableDefinition $fromTable
+     * @param TableDefinition $toTable
+     * @param string[] $statements
+     * @param string[] $warnings
+     */
     private function diffPrimaryKeySql(string $driver, string $table, array $fromTable, array $toTable, array &$statements, array &$warnings): void
     {
         $from = $fromTable['primaryKey'] ?? [];
@@ -231,6 +247,11 @@ final class SchemaSqlGenerator
         $warnings[] = 'Primary key diff not supported for driver: ' . $driver;
     }
 
+    /**
+     * @param TableDefinition $fromTable
+     * @param TableDefinition $toTable
+     * @param string[] $statements
+     */
     private function diffIndexesSql(string $driver, string $table, array $fromTable, array $toTable, array &$statements): void
     {
         $from = $fromTable['indexes'] ?? [];
@@ -244,22 +265,23 @@ final class SchemaSqlGenerator
             $statements[] = $this->dropIndexSql($driver, $table, $name);
         }
         foreach (array_diff($toNames, $fromNames) as $name) {
-            $statements[] = $this->createIndexSql($driver, $table, $name, $to[$name] ?? []);
+            $statements[] = $this->createIndexSql($driver, $table, $name, $to[$name]);
         }
         foreach (array_intersect($fromNames, $toNames) as $name) {
-            $a = $from[$name] ?? [];
-            $b = $to[$name] ?? [];
-            $aCols = $a['columns'] ?? [];
-            $bCols = $b['columns'] ?? [];
-            $aUnique = (bool)($a['unique'] ?? false);
-            $bUnique = (bool)($b['unique'] ?? false);
-            if ($aCols !== $bCols || $aUnique !== $bUnique) {
+            $a = $from[$name];
+            $b = $to[$name];
+            if ($a['columns'] !== $b['columns'] || ($a['unique'] ?? false) !== ($b['unique'] ?? false)) {
                 $statements[] = $this->dropIndexSql($driver, $table, $name);
                 $statements[] = $this->createIndexSql($driver, $table, $name, $b);
             }
         }
     }
 
+    /**
+     * @param TableDefinition $fromTable
+     * @param TableDefinition $toTable
+     * @param string[] $statements
+     */
     private function diffForeignKeysSql(string $driver, string $table, array $fromTable, array $toTable, array &$statements): void
     {
         $from = $fromTable['foreignKeys'] ?? [];
@@ -279,19 +301,16 @@ final class SchemaSqlGenerator
             }
         }
         foreach (array_diff($toNames, $fromNames) as $name) {
-            $fk = $to[$name] ?? null;
-            if (!is_array($fk)) {
-                continue;
-            }
-            $statements[] = $this->addFkSql($driver, $table, $name, $fk);
+            $statements[] = $this->addFkSql($driver, $table, $name, $to[$name]);
         }
     }
 
+    /** @param ForeignKeyDefinition $fk */
     private function addFkSql(string $driver, string $table, string $name, array $fk): string
     {
-        $cols = $fk['columns'] ?? [];
-        $refTable = $fk['refTable'] ?? '';
-        $refCols = $fk['refColumns'] ?? [];
+        $cols = $fk['columns'];
+        $refTable = $fk['refTable'];
+        $refCols = $fk['refColumns'];
         $sql = 'ALTER TABLE ' . $this->quoteIdent($driver, $table)
             . ' ADD CONSTRAINT ' . $this->quoteIdent($driver, $name)
             . ' FOREIGN KEY (' . $this->joinColumns($driver, $cols) . ')'
@@ -308,10 +327,11 @@ final class SchemaSqlGenerator
         return $sql;
     }
 
+    /** @param IndexDefinition $def */
     private function createIndexSql(string $driver, string $table, string $name, array $def): string
     {
         $unique = !empty($def['unique']);
-        $cols = $def['columns'] ?? [];
+        $cols = $def['columns'];
         $sql = 'CREATE ' . ($unique ? 'UNIQUE ' : '') . 'INDEX '
             . $this->quoteIdent($driver, $name)
             . ' ON ' . $this->quoteIdent($driver, $table)
@@ -327,14 +347,15 @@ final class SchemaSqlGenerator
         return 'DROP INDEX IF EXISTS ' . $this->quoteIdent($driver, $name);
     }
 
+    /** @param ColumnDefinition $col */
     private function columnDefinition(string $driver, string $name, array $col): string
     {
-        $type = trim((string)($col['type'] ?? 'text'));
+        $type = trim($col['type']);
         if ($type === '') {
             throw new \RuntimeException("Invalid column type for '{$name}': empty value");
         }
         $this->assertSafeColumnTypeFragment($type, "column type '{$name}'");
-        $nullable = (bool)($col['nullable'] ?? true);
+        $nullable = $col['nullable'];
         $default = $col['default'] ?? null;
         $sql = $this->quoteIdent($driver, $name) . ' ' . $type;
         $sql .= $nullable ? ' NULL' : ' NOT NULL';
@@ -344,6 +365,7 @@ final class SchemaSqlGenerator
         return $sql;
     }
 
+    /** @param string[] $columns */
     private function joinColumns(string $driver, array $columns): string
     {
         return implode(', ', array_map(fn (string $c): string => $this->quoteIdent($driver, $c), $columns));
@@ -574,13 +596,13 @@ final class SchemaSqlGenerator
     }
 
     /**
-     * @param array $from
-     * @param array $to
+     * @param Snapshot $from
+     * @param Snapshot $to
      * @return array<int,array<string,mixed>>
      */
     private function buildManualZones(array $from, array $to): array
     {
-        $details = (new SchemaDiffer())->diff($from, $to)['details'] ?? [];
+        $details = (new SchemaDiffer())->diff($from, $to)['details'];
         $manual = [];
 
         $hasAddTable = false;
@@ -652,7 +674,7 @@ final class SchemaSqlGenerator
 
         foreach ($addedColumnsByTable as $table => $addedColumns) {
             $droppedColumns = $droppedColumnsByTable[$table] ?? [];
-            if ($addedColumns !== [] && $droppedColumns !== []) {
+            if ($droppedColumns !== []) {
                 $manual[] = [
                     'type' => 'rename_column_candidate',
                     'message' => "Detected add+drop columns in {$table}; possible column rename requires manual migration.",

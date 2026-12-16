@@ -1,28 +1,10 @@
-# 🧱 BindableQuery и Query Builder
+# BindableQuery и Query Builder
 
 `BindableQuery` — интерфейс для объектов, которые можно передать в `${...}` text substitution
 и автоматически получить merge bind-параметров в итоговый запрос.
 `Query` — встроенный fluent builder, реализующий этот интерфейс.
 
----
-
-## 📋 Содержание
-
-1. [Проблема](#-проблема)
-2. [BindableQuery interface](#-bindablequery-interface)
-3. [Query builder](#-query-builder)
-4. [HAVING](#-having)
-5. [Subquery в where](#-subquery-в-where)
-6. [UNION / UNION ALL](#-union--union-all)
-7. [Raw expression](#-raw-expression)
-8. [Использование с mapper (codegen)](#-использование-с-mapper-codegen)
-9. [Прямое использование через Client](#-прямое-использование-через-client)
-10. [Безопасность](#-безопасность)
-11. [Ограничения](#-ограничения)
-
----
-
-## ❓ Проблема
+## Проблема
 
 `${...}` text substitution подставляет структуру SQL (ORDER BY, подзапрос и т.п.),
 но bind-параметры из подставляемого объекта терялись: mapper pipeline видел только
@@ -36,9 +18,7 @@
 Теперь codegen автоматически извлекает bind-параметры из `BindableQuery`-объектов
 в text substitution и merge-ит их в `$client->select($sql, $bind)`.
 
----
-
-## 🔌 BindableQuery interface
+## BindableQuery interface
 
 ```php
 namespace Archetype\Query;
@@ -78,9 +58,7 @@ final class ActiveUsersSubquery implements BindableQuery
 }
 ```
 
----
-
-## 🏗️ Query builder
+## Query builder
 
 `Query` — встроенный fluent builder для SELECT-запросов.
 
@@ -121,7 +99,7 @@ $q->getBindParams();
 | `->limit(int $limit)` | LIMIT через bind (`:__qbL`) |
 | `->offset(int $offset)` | OFFSET через bind (`:__qbO`) |
 
-Несколько `where()` объединяются через `AND`.
+Последовательные вызовы `where()` и `having()` объединяют условия через `AND`. Если условие содержит `OR` верхнего уровня, оно получает скобки. Например, `where('a = ? OR b = ?', [1, 2])->where('c = ?', [3])` проверяет `(a = 1 OR b = 2) AND c = 3`.
 Несколько `groupBy()` и `orderBy()` объединяются через `, `.
 
 ### Bind-параметры
@@ -135,11 +113,11 @@ $q->getBindParams();
 - Union: bind remapятся с префиксом `__qbu{N}_`
 - Raw: bind используют префикс `__qbr{N}`
 
-Никакие пользовательские данные не попадают в SQL-текст.
+Отрицательные значения `limit()` и `offset()` приводятся к нулю. При `limit(0)` методы `fetchAll()`, `fetchOne()` и `fetchInt()` возвращают соответственно `[]`, `null` и `0`. При вызове `offset()` без явного лимита запрос получает `LIMIT` со значением `PHP_INT_MAX`. Вызов `limit()` может изменить его.
 
----
+Передавайте по одному значению для каждого `?` в SQL. Символы вопроса внутри литералов, имён в кавычках и комментариев не расходуют параметры. Для оператора PostgreSQL с вопросительным знаком используйте экранирование PDO `??`. Если значений не хватает или есть лишние, `raw()`, `where()` и `having()` выбросят исключение. Неудачный вызов оставит запрос без изменений.
 
-## 🔍 HAVING
+## HAVING
 
 `having()` работает аналогично `where()`, но добавляет условие в HAVING-секцию (после GROUP BY).
 
@@ -156,9 +134,7 @@ $q = Query::select('status, COUNT(*) AS cnt')
 
 Несколько `having()` объединяются через `AND`.
 
----
-
-## 🔗 Subquery в where
+## Subquery в where
 
 Если в `params` передан объект, реализующий `BindableQuery`, его SQL встраивается на место `?`,
 а bind-параметры автоматически merge-атся с изоляцией ключей (префикс `__qbs{N}_`).
@@ -183,9 +159,7 @@ $main = Query::select('*')
     ->where('user_id IN (?)', [$sub]);
 ```
 
----
-
-## 🔀 UNION / UNION ALL
+## UNION / UNION ALL
 
 Static factories для объединения нескольких SELECT-запросов:
 
@@ -194,20 +168,20 @@ $q1 = Query::select('id, name')->from('active_users')->where('score > ?', [100])
 $q2 = Query::select('id, name')->from('archived_users')->where('score > ?', [50]);
 
 $result = Query::union($q1, $q2)->orderBy('name')->limit(20);
-// SQL: (SELECT id, name FROM active_users WHERE score > :__qbu0___qb0) UNION (SELECT id, name FROM archived_users WHERE score > :__qbu1___qb0) ORDER BY name LIMIT :__qbL
+// SELECT * FROM (SELECT id, name FROM active_users WHERE score > :__qbu0___qb0) AS __u0
+// UNION SELECT * FROM (SELECT id, name FROM archived_users WHERE score > :__qbu1___qb0) AS __u1
+// ORDER BY name LIMIT :__qbL
 // Bind: ['__qbu0___qb0' => 100, '__qbu1___qb0' => 50, '__qbL' => 20]
 ```
 
-`Query::unionAll(...)` — то же, но с `UNION ALL`.
+`Query::unionAll(...)` сохраняет повторяющиеся строки. Обе функции фиксируют SQL и параметры каждой ветви при объединении. Позднейшие изменения `$q1` или `$q2` не влияют на `$result`. Каждая ветвь сохраняет свои `ORDER BY` и `LIMIT`.
 
 В union mode доступны только `orderBy()`, `limit()`, `offset()`.
 Вызов `where()`, `from()`, `join()`, `groupBy()`, `having()` бросит `RuntimeException`.
 
 `fetchAll()`, `fetchOne()`, `fetchInt()` работают и в union mode.
 
----
-
-## 📝 Raw expression
+## Raw expression
 
 `Query::raw()` создаёт произвольный SQL-фрагмент с поддержкой `?` → named bind:
 
@@ -229,9 +203,7 @@ $expr = Query::raw('SELECT * FROM users WHERE status = ? AND age > ?', ['active'
   ```
 - использовать как `${...}` text substitution в mapper.
 
----
-
-## 🔗 Использование с mapper (codegen)
+## Использование с mapper (codegen)
 
 Основной сценарий: передать `Query` (или любой `BindableQuery`) как параметр `${...}`
 в XML-запрос, чтобы codegen автоматически подхватил bind-параметры.
@@ -259,12 +231,9 @@ $subquery = Query::select('id')
     ->where('department_id = ?', [42]);
 
 $rows = $mapper->getReport(subquery: $subquery);
-// SQL: SELECT r.* FROM reports r WHERE r.user_id IN (SELECT id FROM users WHERE status = :__qb0 AND department_id = :__qb1) ORDER BY r.created_at DESC
-// Bind: ['__qb0' => 'active', '__qb1' => 42]
 ```
 
-Codegen автоматически вызывает `SqlHelper::extractBindableQueryParams(...)` после text substitution
-и merge-ит bind из всех `BindableQuery`-объектов в параметрах.
+При подстановке `${subquery}` в режиме `raw` метод `SqlHelper::replaceTextParams()` одновременно встраивает SQL и добавляет значения `'active'` и `42` в массив параметров. Каждое место подстановки получает собственные имена. Два подзапроса могут использовать одинаковые исходные ключи. Внутренние имена параметров не входят в контракт маппера.
 
 Это работает во всех codegen-путях:
 
@@ -273,9 +242,7 @@ Codegen автоматически вызывает `SqlHelper::extractBindableQ
 - **SelectKey**
 - **Динамический SQL** (`<if>`, `<where>`, `<foreach>` и т.п.)
 
----
-
-## 🖥️ Прямое использование через Client
+## Прямое использование через Client
 
 `Query` можно использовать напрямую через `Client`, минуя mapper:
 
@@ -310,35 +277,28 @@ $count = Query::select('COUNT(*)')
 | `fetchOne(Client)` | `?array<string, mixed>` | Первая строка или `null` |
 | `fetchInt(Client)` | `int` | Первое значение первой строки как `int` |
 
-> `fetchOne()` автоматически выставляет `LIMIT 1` и восстанавливает оригинальный limit после выполнения.
+> `fetchOne()` выполняет копию запроса с `LIMIT 1`. Исходный запрос сохраняет свой лимит даже при исключении.
 
----
+## Безопасность
 
-## 🔐 Безопасность
-
-- Все пользовательские значения в `Query` идут через bind-параметры — SQL injection невозможен через данные.
+- Передавайте пользовательские значения через параметры `?`. Текст SQL собирайте из доверенных фрагментов.
 - SQL-структура (имена таблиц, колонок, JOIN-ы) задаётся в коде, не из пользовательского ввода.
 - При использовании с `textSubstitution="identifier"`, `__toString()` результат проходит через identifier-валидацию. Для подзапросов используйте `textSubstitution="raw"` с доверенным источником SQL.
-- Bind-ключи `Query` используют префикс `__qb` — не конфликтуют с обычными `#{...}` параметрами.
+- Имена параметров подзапроса меняются только в исполняемом SQL. Литералы и комментарии сохраняются.
 
-> ⚠️ Если вы собираете SQL-структуру (таблицы, колонки) из пользовательского ввода, используйте allowlist-валидацию перед передачей в `Query::from()`, `join()`, `orderBy()` и т.п.
+> **Важно.** Если вы собираете SQL-структуру (таблицы, колонки) из пользовательского ввода, используйте allowlist-валидацию перед передачей в `Query::from()`, `join()`, `orderBy()` и т.п.
 
----
-
-## ⚠️ Ограничения
+## Ограничения
 
 - `Query` поддерживает только `SELECT`. Для INSERT/UPDATE/DELETE используйте mapper или Client напрямую.
 - `from()` обязателен для обычных запросов — вызов `__toString()` без `from()` бросит `RuntimeException`. Для union mode `from()` не нужен.
 - `where()` и `having()` поддерживают только `?` (positional) → `named` замену. Для именованных параметров реализуйте свой `BindableQuery`.
 - Bind-ключи автоматически изолируются: `__qb{N}` для where/having, `__qbs{N}_` для subquery, `__qbu{N}_` для union, `__qbr{N}` для raw.
 - В union mode нельзя вызывать `where()`, `from()`, `join()`, `groupBy()`, `having()` — только `orderBy()`, `limit()`, `offset()`.
-- `fetchOne()` временно устанавливает `LIMIT 1` и восстанавливает оригинальное значение после выполнения. Метод не thread-safe (как и весь Archetype в рамках одного процесса).
 
----
+## См. также
 
-## 🔗 См. также
-
-- [Динамический SQL — `${...}` text substitution](dynamic-sql-reference.md#-textsubstitution-)
+- [Динамический SQL — `${...}` text substitution](dynamic-sql-reference.md#textsubstitution-)
 - [Criteria, Projection, Pagination](query-api.md) — декларативные query-хелперы из XML
 - [Безопасность](security.md) — bind vs text substitution
 - [Сложные запросы (cookbook)](../cookbook/complex-queries.md)

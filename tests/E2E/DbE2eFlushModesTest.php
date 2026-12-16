@@ -336,6 +336,12 @@ final class CountingTransactionExecutor implements TransactionExecutor
         return $this->inner->getLevel();
     }
 
+    #[\Override]
+    public function getScopeId(?int $level = null): ?int
+    {
+        return $this->inner->getScopeId($level);
+    }
+
     /**
      * @return array{begin:int,commit:int,rollback:int}
      */

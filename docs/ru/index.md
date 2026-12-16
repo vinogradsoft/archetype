@@ -1,131 +1,30 @@
-# 🚀 Archetype Documentation (RU)
+# Archetype для PHP
 
-Archetype - Data Mapper для PHP 8.4+ с декларативным XML-маппингом и генерацией кода.
+[Репозиторий](../../README.md) · [English documentation](../en/index.md)
 
----
+Archetype связывает SQL с методами PHP-интерфейса. Вы описываете запросы и соответствие столбцов свойствам объекта. При сборке приложения генератор проверяет маппинг и создаёт реализацию интерфейса, классы доступа к данным и код сборки объектов.
 
-## 🧭 Быстрые маршруты
+## Первый запуск
 
-### 👶 Я новичок (первый результат)
+[Создайте первый маппер на SQLite](tutorials/getting-started.md). Пример сам создаёт таблицу в памяти, читает температуру, меняет её с 12 до 15 градусов и проверяет сохранённое значение. Понадобятся PHP 8.4+, Composer 2.2+, DOM, cURL и PDO SQLite.
 
-1. [Tutorials: Быстрый старт](tutorials/getting-started.md) — первый `SELECT` и codegen.
-2. [Tutorials: Первое CRUD-приложение](tutorials/first-crud.md) — CRUD end-to-end.
-3. [Tutorials: Использование Unit of Work](tutorials/using-unit-of-work.md) — запись, `flush()`, транзакции.
-4. [Tutorials: Путь в прод (checklist)](tutorials/path-to-production.md) — что проверить перед релизом.
-5. [Reference: XML-маппинг (основы)](reference/xml-mapping.md) — когда понадобятся опции и ограничения.
+В [инструкции по установке](reference/installation.md) описаны оба варианта подключения библиотеки через Composer. Можно использовать опубликованный пакет или локальный клон. Для работы над самой библиотекой начните с [инструкции участника](../../CONTRIBUTING.md).
 
-### 🧰 Я внедряю в существующий проект (короткий путь)
+## Что вы хотите сделать
 
-1. [Reference: Установка и первый запуск](reference/installation.md) — зависимости/CLI/первый запуск.
-2. [Reference: Конфигурация](reference/configuration.md) — `ClientRegistry`, клиенты, политики.
-3. [Reference: CLI-команды](reference/cli-reference.md) — `codegen`, `diagnostics`, schema tools.
-4. [Reference: Диагностика и валидация](reference/diagnostics.md) — как ловить ошибки до runtime.
-5. [Reference: Troubleshooting](reference/troubleshooting.md) — симптомы → причины → решения.
-6. [Tutorials: Путь в прод (checklist)](tutorials/path-to-production.md) — production-ready интеграция.
+| Задача | С чего начать |
+| --- | --- |
+| Подключить ORM к приложению | [Установка](reference/installation.md) и [структура проекта](reference/project-structure.md) |
+| Описать запрос | [XML](reference/xml-mapping.md), [PHP-атрибуты](reference/attribute-mapping.md), [динамический SQL](tutorials/dynamic-sql.md) |
+| Сохранить изменения | [CRUD](tutorials/first-crud.md), [Unit of Work](tutorials/using-unit-of-work.md), [транзакции](reference/transactions.md) |
+| Загрузить связанные объекты | [Связи](tutorials/working-with-relations.md) и [пакетная загрузка](reference/batch-select.md) |
+| Найти причину ошибки | [Диагностика](reference/diagnostics.md), [типичные ошибки](reference/troubleshooting.md), [ограничения](reference/limitations.md) |
+| Подготовить приложение к выпуску | [Проверки перед развёртыванием](tutorials/path-to-production.md) и [инструменты схемы](reference/schema-tools.md) |
 
-Если хочется сначала понять “как оно устроено” (codegen vs runtime): [Reference: Архитектура](reference/architecture.md).
+## Все материалы
 
-## 📋 Содержание
+- [Учебные примеры](tutorials/README.md) показывают последовательность действий и ожидаемый результат.
+- [Справочник](reference/README.md) описывает маппинг, работу с данными и параметры CLI.
+- [Практические задачи](cookbook/README.md) охватывают интеграцию с фреймворками, тестирование, кеширование и перенос приложения.
 
-1. [Быстрые маршруты](#-быстрые-маршруты)
-2. [Что это и для кого](#-что-это-и-для-кого)
-3. [Что вы получаете](#-что-вы-получаете)
-4. [Когда не подходит](#-когда-не-подходит)
-5. [С чего начать](#-с-чего-начать)
-6. [Навигация по документации](#-навигация-по-документации)
-7. [Быстрые ссылки](#-быстрые-ссылки)
-8. [Статус документации](#-статус-документации)
-
----
-
-## 🎯 Что это и для кого
-
-Archetype подойдёт, если вам нужен:
-- ручной контроль SQL,
-- предсказуемый runtime без heavy-reflection,
-- явная модель персистентности (Identity Map + Unit of Work),
-- генерация инфраструктурного кода из XML.
-
----
-
-## ✅ Что вы получаете
-
-- Репозитории и data-access слой, сгенерированные из XML (меньше рутины, меньше “магии”).
-- Явный жизненный цикл сущностей: `UnitOfWork`, identity/snapshot maps, контролируемый `flush()`.
-- Диагностику перед деплоем: парсинг/валидации/SQL prepare, runtime capabilities (`diagnostics`).
-- Предсказуемость SQL: bind через `#{...}`, контролируемые `${...}` режимы, policy-ограничения.
-
----
-
-## 🚫 Когда не подходит
-
-- Вам нужен runtime-mapping “на лету” (сканирование моделей) без codegen. Archetype [поддерживает PHP-атрибуты](reference/attribute-mapping.md), но они проходят через codegen, а не работают в runtime.
-- Основной объём запросов: сложные ad-hoc отчёты, которые удобнее писать вручную без mapper-слоя.
-- Вы хотите “ORM, которая сама всё сделает” без явных контрактов и ограничений (Archetype про контроль и предсказуемость).
-
----
-
-## ⚡ С чего начать
-
-1. [Tutorials: Быстрый старт](tutorials/getting-started.md)
-2. [Tutorials: Первое CRUD-приложение](tutorials/first-crud.md)
-3. [Tutorials: Путь в прод (checklist)](tutorials/path-to-production.md)
-4. [Reference: XML-маппинг (основы)](reference/xml-mapping.md)
-5. [Reference: PHP-атрибуты — маппинг без XML](reference/attribute-mapping.md)
-6. [Reference: CLI-команды](reference/cli-reference.md)
-
----
-
-## 📚 Навигация по документации
-
-### 🎓 Tutorials
-
-Пошаговый путь от установки до рабочих сценариев.
-
-- [Оглавление Tutorials](tutorials/README.md)
-- [Быстрый старт](tutorials/getting-started.md)
-- [Первое CRUD-приложение](tutorials/first-crud.md)
-- [Путь в прод (checklist)](tutorials/path-to-production.md)
-- [Работа с отношениями](tutorials/working-with-relations.md)
-- [Использование Unit of Work](tutorials/using-unit-of-work.md)
-
-### 📖 Reference
-
-Технический справочник по API, runtime и инструментам.
-
-- [Оглавление Reference](reference/README.md)
-- [Конфигурация](reference/configuration.md)
-- [Unit of Work](reference/unit-of-work.md)
-- [Кэширование](reference/caching.md)
-- [L2 cache](reference/l2-cache.md)
-- [SQL-логирование и метрики](reference/logging.md)
-- [Безопасность](reference/security.md)
-
-### 🍳 Cookbook
-
-Практические рецепты для типовых задач.
-
-- [Оглавление Cookbook](cookbook/README.md)
-- [Soft delete policy](cookbook/soft-deletes.md)
-- [Read replicas](cookbook/read-replicas.md)
-- [Частичные обновления](cookbook/partial-updates.md)
-- [Кастомные конвертеры](cookbook/custom-converters.md)
-
----
-
-## 🔗 Быстрые ссылки
-
-- [XML-маппинг (полная спецификация)](reference/xml-mapping-reference.md)
-- [PHP-атрибуты — маппинг без XML](reference/attribute-mapping.md)
-- [Диагностика и валидация](reference/diagnostics.md)
-- [L2 cache](reference/l2-cache.md)
-- [Archetype vs Doctrine ORM](reference/comparison-doctrine.md)
-- [Schema export/diff/plan/apply/status](reference/schema-tools.md)
-- [Типы, касты и конвертеры](reference/type-conversion.md)
-- [Транзакции](reference/transactions.md)
-
----
-
-## 📌 Статус документации
-
-Документация поддерживается по принципу «код как источник истины»: сначала сверка с `src/*`, затем обновление соответствующей страницы.
+[Журнал изменений](../../CHANGELOG.md) · [Как сообщить об уязвимости](../../SECURITY.md) · [Лицензия BSD-3-Clause](../../LICENSE)

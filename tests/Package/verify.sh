@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# Run from the repository root. Pass a release ZIP or test the current commit.
+set -euo pipefail
+
+root=$PWD
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+
+if [[ $# -eq 0 ]]; then
+    git archive --format=zip --output="$work/library.zip" HEAD
+else
+    cp "$1" "$work/library.zip"
+fi
+
+php "$root/tests/Package/prepare.php" "$work/library.zip"
+cd "$work/app"
+composer install --no-dev --prefer-dist --no-interaction --no-progress --no-plugins --no-scripts
+composer validate --strict
+
+package=vendor/vinogradsoft/archetype
+diff -r "$root/src" "$package/src"
+cmp "$root/bin/archetype" "$package/bin/archetype"
+cmp "$root/resources/xsd/mapper-v1.xsd" "$package/resources/xsd/mapper-v1.xsd"
+cmp "$root/composer.json" "$package/composer.json"
+for file in LICENSE README.md CHANGELOG.md SECURITY.md; do
+    cmp "$root/$file" "$package/$file"
+done
+
+unexpected=$(cd "$package" && find . -type f \
+    ! -path './src/*' ! -path './bin/archetype' ! -path './resources/xsd/mapper-v1.xsd' \
+    ! -path './composer.json' ! -path './LICENSE' ! -path './README.md' \
+    ! -path './CHANGELOG.md' ! -path './SECURITY.md')
+if [[ -n "$unexpected" ]]; then
+    printf 'Unexpected files in the package\n%s\n' "$unexpected" >&2
+    exit 1
+fi
+
+php vendor/bin/archetype diagnostics --in mappers --no-sql --strict --json
+php vendor/bin/archetype codegen --in mappers --out var/generated
+printf '12\n15\n' > expected.txt
+php run.php > actual.txt
+diff -u expected.txt actual.txt
+php run-transaction.php > actual.txt
+diff -u expected.txt actual.txt
+
+php crud.php > actual.txt
+diff -u expected-crud.txt actual.txt
+
+php vendor/bin/archetype codegen --in src/Stats --out var/generated
+printf '15\n' >> expected.txt
+php run-with-stats.php > actual.txt
+diff -u expected.txt actual.txt
+
+php vendor/bin/archetype codegen --in src/Readings --out var/generated
+php vendor/bin/archetype codegen --in src/Reports --out var/generated
+composer dump-autoload --no-dev --classmap-authoritative --strict-psr
+vendor/bin/archetype list --raw > /dev/null
+php run-attributes.php > actual.txt
+diff -u expected-attributes.txt actual.txt
+echo 'Distribution, SQLite guides, CRUD, transactions, PHP attributes and hybrid mappings verified.'

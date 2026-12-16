@@ -294,12 +294,12 @@ final class ResultMapParser
             throw new MapperParseException("resultMap '{$id}' constructor=\"explicit\" requires <constructor>");
         }
         foreach ($constructorArgs as $property) {
-            if (!$this->resultMapHasField($map, $property)) {
+            if ($map->findField($property) === null && $map->findEmbeddable($property) === null) {
                 throw new MapperParseException("Constructor property '{$property}' not found in resultMap '{$id}' fields");
             }
         }
         if ($idStrategy === ResultMapIr::ID_STRATEGY_GENERATED) {
-            $idColumns = $this->resultMapIdColumns($map);
+            $idColumns = $map->getIdColumns();
             if (count($idColumns) !== 1) {
                 throw new MapperParseException(
                     "resultMap '{$id}' idStrategy=\"generated\" requires exactly one <id>"
@@ -583,7 +583,7 @@ final class ResultMapParser
             throw new MapperParseException("embeddableMap '{$id}' constructor=\"explicit\" requires <constructor>");
         }
         foreach ($constructorArgs as $property) {
-            if (!$this->embeddableMapHasField($map, $property)) {
+            if ($map->findField($property) === null) {
                 throw new MapperParseException("Constructor property '{$property}' not found in embeddableMap '{$id}' fields");
             }
         }
@@ -594,7 +594,7 @@ final class ResultMapParser
 
 
     /**
-     * @return array{column: string, cases: array<string, string>, default: string}
+     * @return array{column: string, cases: array<array-key, string>, default: string}
      */
     public function parseDiscriminator(DOMElement $node, string $resultMapId): array
     {
@@ -1275,36 +1275,6 @@ final class ResultMapParser
 
         return $map;
     }
-
-
-
-    private function resultMapHasField(ResultMapIr $map, string $property): bool
-    {
-        foreach ($map->getFields() as $field) {
-            if ($field->getProperty() === $property) {
-                return true;
-            }
-        }
-        foreach ($map->getEmbeddables() as $embeddable) {
-            if ($embeddable->getProperty() === $property) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-
-
-    private function embeddableMapHasField(EmbeddableMapIr $map, string $property): bool
-    {
-        foreach ($map->getFields() as $field) {
-            if ($field->getProperty() === $property) {
-                return true;
-            }
-        }
-        return false;
-    }
-
 
     private function assertPropertyAccess(string $access, string $context): void
     {

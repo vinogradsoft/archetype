@@ -4,7 +4,6 @@ declare(strict_types=1);
 namespace Test\Unit;
 
 use Archetype\Database\RetryPolicy;
-use Archetype\Database\TransactionExecutor;
 use Archetype\Event\EntityEventArgs;
 use Archetype\Event\EventManager;
 use Archetype\Event\Events;
@@ -16,6 +15,7 @@ use Archetype\Mapper\UnitOfWork;
 use Archetype\Mapper\WriteGraphMapper;
 use PHPUnit\Framework\TestCase;
 use Psr\EventDispatcher\EventDispatcherInterface;
+use Test\Support\RecordingTransactionExecutor;
 
 final class UnitOfWorkEventDispatchTest extends TestCase
 {
@@ -23,7 +23,7 @@ final class UnitOfWorkEventDispatchTest extends TestCase
     {
         $mapper = new UnitOfWorkEventMapper();
         $registry = new MapperRegistry([UnitOfWorkEventEntity::class => $mapper], new SharedIdentityMap());
-        $tx = new UnitOfWorkEventTransactionExecutor();
+        $tx = new RecordingTransactionExecutor();
         $events = new EventManager();
         $log = [];
 
@@ -59,13 +59,104 @@ final class UnitOfWorkEventDispatchTest extends TestCase
         self::assertSame(['begin', 'commit'], $tx->events);
     }
 
+    public function testEmptyFlushDispatchesEventsAndKeepsWorkScheduledByPostFlush(): void
+    {
+        $tx = new RecordingTransactionExecutor();
+        $events = new EventManager();
+        $log = [];
+        $this->registerLifecycleLoggers($events, $log);
+        $events->addEventListener(Events::POST_FLUSH, static function (FlushEventArgs $args): void {
+            self::assertSame(0, $args->getPendingCount());
+            $args->getUnitOfWork()->persist(new UnitOfWorkEventEntity(10));
+        });
+        $registry = new MapperRegistry([UnitOfWorkEventEntity::class => new UnitOfWorkEventMapper()]);
+        $uow = new UnitOfWork($registry, $tx, eventManager: $events);
+
+        $uow->flush();
+
+        self::assertSame(['preFlush', 'onFlush', 'postFlush'], $log);
+        self::assertSame([], $tx->events);
+        self::assertSame(1, $uow->pendingCount());
+    }
+
+    public function testFlushIncludesWorkScheduledByEitherFlushListener(): void
+    {
+        foreach ([Events::PRE_FLUSH, Events::ON_FLUSH] as $event) {
+            $mapper = new UnitOfWorkEventMapper();
+            $registry = new MapperRegistry([UnitOfWorkEventEntity::class => $mapper]);
+            $tx = new RecordingTransactionExecutor();
+            $events = new EventManager();
+            $log = [];
+            $this->registerLifecycleLoggers($events, $log);
+            $entity = new UnitOfWorkEventEntity(10);
+            $events->addEventListener($event, static function (FlushEventArgs $args) use ($entity): void {
+                $args->getUnitOfWork()->persist($entity);
+            });
+            $uow = new UnitOfWork($registry, $tx, eventManager: $events);
+
+            $uow->flush();
+
+            self::assertSame(['preFlush', 'onFlush', 'preUpdate:10', 'postUpdate:10', 'postFlush'], $log);
+            self::assertSame([$entity], $mapper->updated);
+            self::assertSame(['begin', 'commit'], $tx->events);
+            self::assertSame(0, $uow->pendingCount());
+        }
+    }
+
+    public function testUpdateEventsKeepTheOriginalMaskWhenAListenerExtendsTheWrite(): void
+    {
+        $events = new EventManager();
+        $registry = new MapperRegistry([UnitOfWorkEventEntity::class => new UnitOfWorkEventMapper()]);
+        $uow = new UnitOfWork($registry, new RecordingTransactionExecutor(), eventManager: $events);
+        $events->addEventListener(Events::PRE_UPDATE, static function (EntityEventArgs $args): void {
+            self::assertSame(['name' => true], $args->getUpdateFields());
+            $args->getUnitOfWork()->markDirty($args->getEntity(), ['email']);
+        });
+        $masks = [];
+        $events->addEventListener(Events::POST_UPDATE, static function (EntityEventArgs $args) use (&$masks): void {
+            self::assertSame(0, $args->getUnitOfWork()->pendingCount());
+            $masks[] = $args->getUpdateFields();
+        });
+
+        $uow->markDirty(new UnitOfWorkEventEntity(10), ['name']);
+        $uow->flush();
+
+        self::assertSame([['name' => true]], $masks);
+    }
+
+    public function testPostFlushErrorCannotRollBackOrRetryCommittedWork(): void
+    {
+        $mapper = new UnitOfWorkEventMapper();
+        $registry = new MapperRegistry([UnitOfWorkEventEntity::class => $mapper]);
+        $tx = new RecordingTransactionExecutor();
+        $events = new EventManager();
+        $events->addEventListener(Events::POST_FLUSH, static function (): void {
+            throw new \RuntimeException('post flush failed', 40001);
+        });
+        $work = new UnitOfWork($registry, $tx, eventManager: $events);
+        $entity = new UnitOfWorkEventEntity(10);
+        $work->persist($entity);
+
+        try {
+            $work->flush();
+            self::fail('Expected a post-flush exception.');
+        } catch (\RuntimeException $e) {
+            self::assertSame('post flush failed', $e->getMessage());
+        }
+
+        self::assertSame([$entity], $mapper->updated);
+        self::assertSame(['begin', 'commit'], $tx->events);
+        self::assertSame(0, $work->pendingCount());
+        self::assertSame(0, $work->retryStats()['lastFlushRetries']);
+    }
+
     public function testFlushDoesNotDispatchPostEventsWhenFlushFails(): void
     {
         $mapper = new UnitOfWorkEventMapper(static function (): void {
             throw new \RuntimeException('write failed');
         });
         $registry = new MapperRegistry([UnitOfWorkEventEntity::class => $mapper], new SharedIdentityMap());
-        $tx = new UnitOfWorkEventTransactionExecutor();
+        $tx = new RecordingTransactionExecutor();
         $events = new EventManager();
         $log = [];
         $this->registerLifecycleLoggers($events, $log);
@@ -92,7 +183,7 @@ final class UnitOfWorkEventDispatchTest extends TestCase
             }
         });
         $registry = new MapperRegistry([UnitOfWorkEventEntity::class => $mapper], new SharedIdentityMap());
-        $tx = new UnitOfWorkEventTransactionExecutor();
+        $tx = new RecordingTransactionExecutor();
         $events = new EventManager();
         $counts = [
             Events::PRE_UPDATE => 0,
@@ -102,10 +193,12 @@ final class UnitOfWorkEventDispatchTest extends TestCase
 
         $events->addEventListener(Events::PRE_UPDATE, static function (EntityEventArgs $args) use (&$counts): void {
             self::assertInstanceOf(UnitOfWorkEventEntity::class, $args->getEntity());
+            self::assertSame(['name' => true], $args->getUpdateFields());
             $counts[Events::PRE_UPDATE]++;
         });
         $events->addEventListener(Events::POST_UPDATE, static function (EntityEventArgs $args) use (&$counts): void {
             self::assertInstanceOf(UnitOfWorkEventEntity::class, $args->getEntity());
+            self::assertSame(['name' => true], $args->getUpdateFields());
             $counts[Events::POST_UPDATE]++;
         });
         $events->addEventListener(Events::POST_FLUSH, static function (FlushEventArgs $args) use (&$counts): void {
@@ -119,7 +212,7 @@ final class UnitOfWorkEventDispatchTest extends TestCase
             retryPolicy: RetryPolicy::forDeadlocks(maxRetries: 1, baseDelayMs: 0, maxDelayMs: 0, jitter: 0.0),
             eventManager: $events
         );
-        $uow->persist(new UnitOfWorkEventEntity(40));
+        $uow->markDirty(new UnitOfWorkEventEntity(40), ['name']);
         $uow->flush();
 
         self::assertSame(2, $mapper->updateCalls);
@@ -133,7 +226,7 @@ final class UnitOfWorkEventDispatchTest extends TestCase
     {
         $mapper = new UnitOfWorkEventMapper();
         $registry = new MapperRegistry([UnitOfWorkEventEntity::class => $mapper], new SharedIdentityMap());
-        $tx = new UnitOfWorkEventTransactionExecutor();
+        $tx = new RecordingTransactionExecutor();
         $psrSpy = new UnitOfWorkEventPsrDispatcherSpy();
         $events = new EventManager($psrSpy);
 
@@ -233,11 +326,12 @@ final class UnitOfWorkEventMapper implements WriteGraphMapper
         $this->inserted[] = $entity;
     }
 
-    public function updateGraph(object $entity, ?array $fields = null): void
+    public function updateGraph(object $entity, ?array $fields = null): ?array
     {
         $this->updateCalls++;
         ($this->onUpdate)($this->updateCalls);
         $this->updated[] = $entity;
+        return $fields;
     }
 
     public function deleteGraph(object $entity): void
@@ -245,11 +339,11 @@ final class UnitOfWorkEventMapper implements WriteGraphMapper
         $this->removed[] = $entity;
     }
 
-    public function removeOrphans(string $relation, iterable $items): void
+    public function removeOrphans(object $owner, string $relation, iterable $items): void
     {
     }
 
-    public function removeOrphansByOwner(string $relation, object $owner): void
+    public function removeOrphansByOwner(object $owner, string $relation): void
     {
     }
 
@@ -284,44 +378,6 @@ final class UnitOfWorkEventMapper implements WriteGraphMapper
     public function updateFieldsAllowlist(object $entity): ?array
     {
         return null;
-    }
-}
-
-final class UnitOfWorkEventTransactionExecutor implements TransactionExecutor
-{
-    /** @var string[] */
-    public array $events = [];
-    private int $level = 0;
-
-    public function beginTransaction(): bool
-    {
-        $this->events[] = 'begin';
-        $this->level++;
-        return true;
-    }
-
-    public function commit(): bool
-    {
-        $this->events[] = 'commit';
-        $this->level = max(0, $this->level - 1);
-        return true;
-    }
-
-    public function rollBack(): bool
-    {
-        $this->events[] = 'rollback';
-        $this->level = max(0, $this->level - 1);
-        return true;
-    }
-
-    public function getName(): string
-    {
-        return 'test';
-    }
-
-    public function getLevel(): int
-    {
-        return $this->level;
     }
 }
 

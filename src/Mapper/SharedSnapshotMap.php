@@ -3,11 +3,36 @@ declare(strict_types=1);
 
 namespace Archetype\Mapper;
 
+use Archetype\Database\TransactionExecutor;
+use Archetype\Database\TransactionHookExecutor;
+
+/** @phpstan-type GraphWrite array{key: string, fields: array<string, bool>|null} */
 final class SharedSnapshotMap
 {
-    /** @var array<string, array> */
-    private array $map = [];
+    /** @use TracksMapChanges<array<string, mixed>> */
+    use TracksMapChanges;
 
+    /** @var list<\WeakMap<object, GraphWrite>> */
+    private array $writeCaptures = [];
+
+    /**
+     * @internal Track only graph writes in this operation. Reads, attach and snapshot() do not cover pending SQL.
+     * @param callable(\WeakMap<object, GraphWrite>):mixed $operation
+     * @return \WeakMap<object, GraphWrite>
+     */
+    public function captureGraphWrites(callable $operation): \WeakMap
+    {
+        $writes = new \WeakMap();
+        $this->writeCaptures[] = $writes;
+        try {
+            $operation($writes);
+            return $writes;
+        } finally {
+            array_pop($this->writeCaptures);
+        }
+    }
+
+    /** @return array<string, mixed>|null */
     public function get(string $type, ?string $key): ?array
     {
         if ($key === null) {
@@ -17,26 +42,86 @@ final class SharedSnapshotMap
         return $this->map[$id] ?? null;
     }
 
-    public function put(string $type, ?string $key, array $snapshot): void
-    {
-        if ($key === null) {
+    /**
+     * @param array<string, mixed> $snapshot
+     * @param array<string, bool>|null $writtenFields Updated keys, or null to replace the entire snapshot.
+     */
+    public function put(
+        string $type,
+        ?string $key,
+        array $snapshot,
+        ?array $writtenFields = null,
+        ?TransactionExecutor $transaction = null,
+        ?object $writtenEntity = null
+    ): void {
+        if ($key === null || $writtenFields === []) {
             return;
         }
         $id = $type . ':' . $key;
-        $this->map[$id] = $snapshot;
-    }
-
-    public function remove(string $type, ?string $key): void
-    {
-        if ($key === null) {
-            return;
+        if ($writtenFields !== null) {
+            $stored = $this->map[$id] ?? [];
+            foreach ($writtenFields as $field => $_) {
+                if (array_key_exists($field, $snapshot)) {
+                    $stored[$field] = $snapshot[$field];
+                } else {
+                    unset($stored[$field]);
+                }
+            }
+            $snapshot = $stored;
         }
-        $id = $type . ':' . $key;
-        unset($this->map[$id]);
+        if ($transaction !== null || $this->writeScope !== null) {
+            $this->recordChange($id, $transaction);
+        }
+        $this->replace($id, $snapshot);
+        if ($writtenEntity !== null && $this->writeCaptures !== []) {
+            $capture = $this->writeCaptures[array_key_last($this->writeCaptures)];
+            $previous = $capture[$writtenEntity] ?? null;
+            if ($previous !== null && $previous['key'] === $key) {
+                if ($previous['fields'] === null) {
+                    return;
+                }
+                if ($writtenFields !== null) {
+                    $writtenFields += $previous['fields'];
+                }
+            }
+            $capture[$writtenEntity] = ['key' => $key, 'fields' => $writtenFields];
+            $tx = $transaction ?? $this->writeScope?->executor;
+            if ($tx instanceof TransactionHookExecutor && $tx->getLevel() > 0) {
+                // A savepoint can roll back and the surrounding callback can keep going.
+                $writes = \WeakReference::create($capture);
+                $target = \WeakReference::create($writtenEntity);
+                $tx->addAfterRollbackCallback(static function () use ($writes, $target, $previous): void {
+                    $recorded = $writes->get();
+                    $entity = $target->get();
+                    if ($recorded === null || $entity === null) {
+                        return;
+                    }
+                    if ($previous === null) {
+                        unset($recorded[$entity]);
+                    } else {
+                        $recorded[$entity] = $previous;
+                    }
+                });
+            }
+        }
     }
 
-    public function clear(): void
+    /** @internal Never record a partially refreshed snapshot as a value to restore. */
+    public function discard(string $type, string $key, ?TransactionExecutor $onRollback = null): void
     {
-        $this->map = [];
+        $id = $type . ':' . $key;
+        $this->discardWhen($onRollback, static function (self $store) use ($id): void {
+            unset($store->map[$id]);
+        });
+    }
+
+    /** @param array<string, mixed>|null $snapshot */
+    private function replace(string $id, ?array $snapshot): void
+    {
+        if ($snapshot === null) {
+            unset($this->map[$id]);
+        } else {
+            $this->map[$id] = $snapshot;
+        }
     }
 }

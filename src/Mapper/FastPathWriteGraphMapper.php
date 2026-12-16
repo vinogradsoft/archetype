@@ -12,6 +12,7 @@ interface FastPathWriteGraphMapper
     /**
      *
      * @param self::OP_* $operation
+     * @param array<string, bool>|null $fields
      */
     public function supportsSingleStatementFastPath(object $entity, string $operation, ?array $fields = null): bool;
 }

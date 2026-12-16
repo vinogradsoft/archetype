@@ -117,6 +117,8 @@ XML;
         $parser = new MapperXmlParser();
         $xml = <<<'XML'
 <mapper namespace="App\Safe">
+  <select id="listUsers" resultType="array" cacheTtl="30" cacheRegion="users.list">SELECT 1</select>
+  <select id="details" resultType="array" cacheTtl="30" cacheRegion="users.detail">SELECT 1</select>
   <update id="renameUser" cacheEvictRegions="users.list, users.list, users.detail">
     UPDATE users SET username = #{username} WHERE id = #{id}
   </update>
@@ -129,6 +131,17 @@ XML;
         $this->assertNotNull($statement);
         $this->assertTrue($statement->isResultCacheEvictEnabled());
         $this->assertSame(['users.list', 'users.detail'], $statement->getResultCacheEvictRegions());
+    }
+
+    public function testCacheEvictRegionsCannotSilentlyDoNothingWithoutCachedStatements(): void
+    {
+        $this->expectException(MapperParseException::class);
+        $this->expectExceptionMessage("Unknown cacheEvictRegions region 'missing'");
+        (new MapperXmlParser())->parseString(<<<'XML'
+<mapper namespace="App\Safe">
+  <update id="rename" cacheEvictRegions="missing">UPDATE users SET username = #{name}</update>
+</mapper>
+XML);
     }
 
     public function testCacheEvictRegionsMustReferenceKnownQueryRegion(): void

@@ -3,7 +3,9 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Generator;
 
-use Archetype\Codegen\Ir\FieldMapIr;
+use Archetype\Codegen\Generator\Planner\InsertKeyPlanner;
+use Archetype\Codegen\Generator\Planner\MappedReadPlanner;
+use Archetype\Codegen\Ir\EmbeddableMapIr;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\ResultMapIr;
 use Archetype\Codegen\Ir\StatementIr;
@@ -103,66 +105,25 @@ final class GeneratorContext
         }
         $interfaceShort = $this->classNameOf($interface);
         $repoShort = $baseName . 'Repository';
-        if ($interfaceShort === $repoShort) {
+        if (strcasecmp($interfaceShort, $repoShort) === 0) {
             $repoShort .= 'Impl';
         }
         $namespace = $mapper->getNamespace();
         return $namespace . '\\' . $repoShort;
     }
 
-    /** @return string[] */
-    public function orderedParams(StatementIr $statement): array
+    /**
+     * Include implicit policy keys before allocating names for dotted paths.
+     * @return list<string>
+     */
+    public function sqlPlaceholders(StatementIr $statement): array
     {
-        $order = $statement->getParamOrder();
-        if ($order !== null) {
-            return $order;
+        $params = $statement->getParamNames();
+        $tenant = $statement->getTenantParam();
+        if ($tenant !== null) {
+            $params[] = $tenant;
         }
-        $seen = [];
-        $ordered = [];
-        $names = [];
-        foreach ($statement->getParams() as $param) {
-            $names[] = $param->getName();
-        }
-        foreach ($statement->getTextParams() as $param) {
-            $names[] = $param;
-        }
-        foreach ($statement->getTestParams() as $param) {
-            $names[] = $param;
-        }
-        foreach ($statement->getForeachCollections() as $param) {
-            $names[] = $param;
-        }
-        foreach ($statement->getBindParams() as $param) {
-            $names[] = $param;
-        }
-        if ($statement->getBulkParam() !== null) {
-            $names[] = $statement->getBulkParam();
-        }
-        foreach ($names as $name) {
-            $root = $this->rootParamName($name);
-            if (isset($seen[$root])) {
-                continue;
-            }
-            $seen[$root] = true;
-            $ordered[] = $root;
-        }
-        return $ordered;
-    }
-
-    /** @return string[] */
-    public function statementParamNames(StatementIr $statement): array
-    {
-        $seen = [];
-        $ordered = [];
-        foreach ($statement->getParams() as $param) {
-            $name = $param->getName();
-            if (isset($seen[$name])) {
-                continue;
-            }
-            $seen[$name] = true;
-            $ordered[] = $name;
-        }
-        return $ordered;
+        return array_values(array_unique([...$params, ...$statement->getAuditBindParams()]));
     }
 
     public function rootParamName(string $name): string
@@ -222,34 +183,6 @@ final class GeneratorContext
             $args[] = $param->isVariadic() ? '...' . '$' . $param->getName() : '$' . $param->getName();
         }
         return $this->renderArgsListFromStrings($args);
-    }
-
-    /**
-     * @return string[]
-     */
-    public function resultMapIdColumns(ResultMapIr $resultMap): array
-    {
-        $columns = [];
-        foreach ($resultMap->getFields() as $field) {
-            if ($field->getKind() === FieldMapIr::KIND_ID) {
-                $columns[] = $field->getColumn();
-            }
-        }
-        return $columns;
-    }
-
-    /**
-     * @return string[]
-     */
-    public function resultMapIdProperties(ResultMapIr $resultMap): array
-    {
-        $properties = [];
-        foreach ($resultMap->getFields() as $field) {
-            if ($field->getKind() === FieldMapIr::KIND_ID) {
-                $properties[] = $field->getProperty();
-            }
-        }
-        return $properties;
     }
 
     public function identityTypeLiteral(ResultMapIr $resultMap): string
@@ -335,6 +268,11 @@ final class GeneratorContext
         return 'attach' . $short;
     }
 
+    public function relationHydrator(string $id): string
+    {
+        return 'hydrate' . ucfirst($id) . 'Result';
+    }
+
     public function mergeMethodName(ResultMapIr $resultMap): string
     {
         $short = $this->classShortName($resultMap->getType());
@@ -364,46 +302,28 @@ final class GeneratorContext
 
     public function renderSqlNowdoc(string $sql): string
     {
-        // Keep generated code readable, but avoid delimiter collisions that can break PHP output.
-        // If SQL contains a standalone line equal to the nowdoc label, the nowdoc would terminate early.
+        // PHP also accepts indented labels and labels followed by punctuation.
+        // Keep the delimiter out of the body without duplicating the PHP lexer.
         $label = 'SQL';
-        if (preg_match('/^' . preg_quote($label, '/') . '$/m', $sql) === 1) {
-            $base = 'SQL_' . strtoupper(substr(sha1($sql), 0, 12));
-            $label = $base;
-            $i = 0;
-            while (preg_match('/^' . preg_quote($label, '/') . '$/m', $sql) === 1) {
-                $i++;
-                $label = $base . '_' . $i;
+        if (str_contains($sql, $label)) {
+            $label .= '_' . strtoupper(substr(sha1($sql), 0, 12));
+            while (str_contains($sql, $label)) {
+                $label .= '_';
             }
         }
 
-        return "<<<'{$label}'\n{$sql}\n{$label}";
+        // A final CR would otherwise be swallowed together with the closing LF.
+        $end = str_ends_with($sql, "\r") ? "\r\n" : "\n";
+        return "<<<'{$label}'\n{$sql}{$end}{$label}";
     }
 
-    public function renderClientCall(string $kind, string $bind, bool $stream = false): string
-    {
-        if ($stream && $kind !== StatementIr::KIND_SELECT) {
-            throw new \RuntimeException('Streaming is supported only for select statements');
-        }
-        $method = match ($kind) {
-            StatementIr::KIND_SELECT => $stream ? 'selectStream' : 'select',
-            StatementIr::KIND_INSERT => 'insert',
-            StatementIr::KIND_UPDATE => 'update',
-            StatementIr::KIND_DELETE => 'delete',
-            default => throw new \RuntimeException("Unsupported statement kind: {$kind}"),
-        };
-
-        if ($bind === 'null') {
-            return "return \$client->{$method}(\$sql);";
-        }
-        return "return \$client->{$method}(\$sql, {$bind});";
-    }
-
+    /** @param array<array-key, mixed> $value */
     public function renderArrayLiteral(array $value, int $indent): string
     {
         return $this->exportArrayLiteral($value, $indent);
     }
 
+    /** @param array<array-key, mixed> $value */
     private function exportArrayLiteral(array $value, int $indent): string
     {
         if ($value === []) {
@@ -437,29 +357,138 @@ final class GeneratorContext
         return '[' . implode(', ', $items) . ']';
     }
 
+    public function renderMappedRead(
+        MapperIr $mapper,
+        ResultMapIr|EmbeddableMapIr $map,
+        string $object,
+        string $property,
+        bool $typeKnown = true
+    ): string {
+        $plan = MappedReadPlanner::plan($mapper, $map, $property, $typeKnown);
+        return match ($plan['access']) {
+            'getter' => $object . '->' . $this->getterName($property, $plan['getter']) . '()',
+            'property' => "({$object}->{$property} ?? null)",
+            'reflection' => $this->renderReflectionReadExpr($object, $property),
+        };
+    }
+
+    public function renderReflectionReadExpr(string $object, string $property): string
+    {
+        return '\\Archetype\\Codegen\\Runtime\\MapperHelper::readKey('
+            . $object . ', ' . var_export($property, true) . ')';
+    }
+
+    /**
+     * A returned row assigns its own fields during hydration. Scalar inserts
+     * also need the assignment itself, using the mapper's key access policy.
+     *
+     * @return list<string>
+     */
+    public function renderKeyAssignment(
+        MapperIr $mapper,
+        StatementIr $statement,
+        ?string $type,
+        string $object,
+        string $property,
+        ?string $value,
+        ?ResultMapIr $map = null
+    ): array {
+        if ($type === null) {
+            throw new \RuntimeException("Missing key target type for {$statement->getId()}");
+        }
+        $map ??= $mapper->findResultMapByType($type);
+        $plan = InsertKeyPlanner::plan($this, $mapper, $map, $type, $property, $value === null);
+        $setter = $plan['setter'];
+        $client = var_export($statement->getClient(), true);
+        $name = var_export($property, true);
+        $helper = '\\Archetype\\Codegen\\Runtime\\MapperHelper';
+        $args = "\$this->dataAccess->transactionExecutor({$client}), {$object}, {$name}";
+        if ($plan['rollbackGetter'] !== null) {
+            $args .= ', ' . var_export($plan['rollbackGetter'], true) . ', ' . var_export($setter, true);
+        }
+        $lines = ["{$helper}::trackKey({$args});"];
+        if ($value !== null) {
+            $lines[] = $setter !== null
+                ? "{$object}->{$setter}({$value});"
+                : "{$helper}::assignKey({$object}, {$name}, {$value});";
+            if ($plan['verify']) {
+                $actual = match (true) {
+                    $plan['rollbackGetter'] !== null => "{$object}->{$plan['rollbackGetter']}()",
+                    $map !== null => $this->renderMappedRead($mapper, $map, $object, $property),
+                    default => $this->renderReflectionReadExpr($object, $property),
+                };
+                array_push($lines, ...$this->renderIdentityCheck($value, $actual, $property));
+            }
+        }
+        return $lines;
+    }
+
+    /** @return list<string> */
+    public function renderIdentityCheck(string $source, string $result, string $property, bool $conversion = false): array
+    {
+        // Conversions use locals. A mapped getter, by contrast, must only run once.
+        $guard = $conversion ? "{$result} !== {$source} && !is_object({$result}) && " : "!is_object({$source}) && ";
+        $key = '\\Archetype\\Mapper\\IdentityKey::encode';
+        $action = $conversion ? 'Conversion' : 'Assignment';
+        return [
+            "if ({$guard}{$key}({$result}) !== {$key}({$source})) {",
+            "    throw new \\UnexpectedValueException('{$action} changes identity for {$property}');",
+            '}',
+        ];
+    }
+
+    /** @return list<string> */
+    public function renderIdentityKeyLines(MapperIr $mapper, ResultMapIr $map, string $entity): array
+    {
+        $lines = [];
+        $parts = [];
+        foreach ($map->getIdProperties() as $index => $property) {
+            $var = '$__keyPart' . $index;
+            $lines[] = $var . ' = ' . $this->renderMappedRead($mapper, $map, $entity, $property) . ';';
+            $parts[] = $var;
+        }
+        if ($parts !== []) {
+            $lines[] = '$__key = ' . $this->renderKeyExpr($parts) . ';';
+        }
+        return $lines;
+    }
+
     /**
      * @param string[] $columns
      */
     public function renderInlineKeyExpr(string $rowVar, array $columns, string $prefix): string
     {
-        if ($columns === []) {
+        $parts = [];
+        foreach ($columns as $column) {
+            $name = var_export($prefix . $column, true);
+            $part = "{$rowVar}[{$name}]";
+            $error = var_export('Missing column: ' . $prefix . $column, true);
+            // Only check for a missing alias when the fast path has no usable key.
+            $absent = "(array_key_exists({$name}, {$rowVar}) ? null : throw new \\RuntimeException({$error}))";
+            if (count($columns) === 1) {
+                return $this->renderScalarKey($part, "isset({$part})", $absent);
+            }
+            $parts[] = "{$part} ?? {$absent}";
+        }
+        return $this->renderKeyExpr($parts);
+    }
+
+    /** @param list<string> $parts PHP expressions in ID column order. */
+    public function renderKeyExpr(array $parts): string
+    {
+        if ($parts === []) {
             return 'null';
         }
-        $keys = array_map(
-            static fn(string $column): string => var_export($prefix . $column, true),
-            $columns
-        );
-        $checks = array_map(
-            static fn(string $key): string => "isset({$rowVar}[{$key}]) && {$rowVar}[{$key}] !== '' && {$rowVar}[{$key}] !== 0",
-            $keys
-        );
-        $parts = array_map(
-            static fn(string $key): string => "(string){$rowVar}[{$key}]",
-            $keys
-        );
-        $checkExpr = implode(' && ', $checks);
-        $concatExpr = implode(" . '|' . ", $parts);
-        return "({$checkExpr}) ? ({$concatExpr}) : null";
+        if (count($parts) === 1) {
+            $part = $parts[0];
+            return $this->renderScalarKey($part, "{$part} !== null", 'null');
+        }
+        return '\\Archetype\\Mapper\\IdentityKey::encode([' . implode(', ', $parts) . '])';
+    }
+
+    private function renderScalarKey(string $part, string $present, string $absent): string
+    {
+        return "({$present} && {$part} !== '' && {$part} !== 0) ? ((string){$part}) : {$absent}";
     }
 
     public function renderScalarCastExpr(string $valueExpr, string $type): string
@@ -519,11 +548,11 @@ final class GeneratorContext
 
     public function renderReflectionReturnDecl(\ReflectionMethod $method): string
     {
-        $type = $method->getReturnType();
+        $type = $method->getReturnType() ?? $method->getTentativeReturnType();
         if ($type === null) {
             return '';
         }
-        return ': ' . $this->formatReflectionType($type);
+        return ': ' . $this->formatReflectionType($type, $method->getDeclaringClass());
     }
 
     public function isVoidReturn(\ReflectionMethod $method): bool
@@ -537,7 +566,7 @@ final class GeneratorContext
         $parts = [];
         $type = $param->getType();
         if ($type !== null) {
-            $parts[] = $this->formatReflectionType($type);
+            $parts[] = $this->formatReflectionType($type, $param->getDeclaringClass());
         }
         $byRef = $param->isPassedByReference() ? '&' : '';
         $variadic = $param->isVariadic() ? '...' : '';
@@ -556,57 +585,76 @@ final class GeneratorContext
 
     private function formatDefaultValue(\ReflectionParameter $param): string
     {
-        if ($param->isDefaultValueConstant()) {
-            return $param->getDefaultValueConstantName();
+        $scope = $param->getDeclaringClass();
+        $constant = $param->getDefaultValueConstantName();
+        if ($constant !== null) {
+            if (str_contains($constant, '::')) {
+                [$class, $member] = explode('::', $constant, 2);
+                $class = $this->resolveClassName($class, $scope);
+                $ref = new \ReflectionClassConstant($class, $member);
+                if ($ref->isPrivate()) {
+                    throw new \RuntimeException("Cannot reference private default constant {$class}::{$member} in generated code");
+                }
+                return '\\' . $class . '::' . $member;
+            }
+            if (defined($constant)) {
+                return '\\' . $constant;
+            }
         }
-        return var_export($param->getDefaultValue(), true);
+
+        $value = $param->getDefaultValue();
+        if ($constant !== null) {
+            // PHP resolved the default from the global namespace, e.g. PHP_INT_MAX.
+            return '\\' . $this->classShortName($constant);
+        }
+        $this->validateDefaultValue($value, $param);
+        return var_export($value, true);
     }
 
-    public function formatReflectionType(\ReflectionType $type): string
+    private function validateDefaultValue(mixed $value, \ReflectionParameter $param): void
+    {
+        if (is_array($value)) {
+            foreach ($value as $item) {
+                $this->validateDefaultValue($item, $param);
+            }
+        } elseif (is_object($value) && !$value instanceof \UnitEnum) {
+            $owner = $param->getDeclaringClass()?->getName() ?? '';
+            $method = $param->getDeclaringFunction()->getName();
+            throw new \RuntimeException("Unsupported object default for {$owner}::{$method}(\${$param->getName()})");
+        }
+    }
+
+    /** @param \ReflectionClass<object>|null $scope */
+    private function resolveClassName(string $name, ?\ReflectionClass $scope): string
+    {
+        if ($scope !== null && strtolower($name) === 'self') {
+            return $scope->getName();
+        }
+        if ($scope !== null && strtolower($name) === 'parent' && ($parent = $scope->getParentClass())) {
+            return $parent->getName();
+        }
+        return ltrim($name, '\\');
+    }
+
+    /** @param \ReflectionClass<object>|null $scope */
+    private function formatReflectionType(\ReflectionType $type, ?\ReflectionClass $scope): string
     {
         if ($type instanceof \ReflectionNamedType) {
-            $name = $type->getName();
-            $base = $this->formatTypeName($name);
-            if ($type->allowsNull() && $name !== 'mixed' && $name !== 'null') {
-                return '?' . $base;
-            }
-            return $base;
+            $name = $this->resolveClassName($type->getName(), $scope);
+            $base = $type->isBuiltin() || $name === 'static' ? $name : '\\' . $name;
+            return $type->allowsNull() && $name !== 'mixed' && $name !== 'null' ? '?' . $base : $base;
         }
 
-        if ($type instanceof \ReflectionUnionType) {
+        if ($type instanceof \ReflectionUnionType || $type instanceof \ReflectionIntersectionType) {
             $parts = [];
-            foreach ($type->getTypes() as $t) {
-                if ($t instanceof \ReflectionNamedType) {
-                    $parts[] = $this->formatTypeName($t->getName());
-                }
+            foreach ($type->getTypes() as $member) {
+                $part = $this->formatReflectionType($member, $scope);
+                $parts[] = $member instanceof \ReflectionIntersectionType ? "({$part})" : $part;
             }
-            $parts = array_values(array_unique($parts));
-            return implode('|', $parts);
-        }
-
-        if ($type instanceof \ReflectionIntersectionType) {
-            $parts = [];
-            foreach ($type->getTypes() as $t) {
-                if ($t instanceof \ReflectionNamedType) {
-                    $parts[] = $this->formatTypeName($t->getName());
-                }
-            }
-            $parts = array_values(array_unique($parts));
-            return implode('&', $parts);
+            return implode($type instanceof \ReflectionUnionType ? '|' : '&', $parts);
         }
 
         throw new \RuntimeException('Unsupported reflection type');
-    }
-
-    private function formatTypeName(string $name): string
-    {
-        if (in_array($name, ['self', 'static', 'parent'], true)) {
-            return $name;
-        }
-        if ($this->isBuiltinType($name)) {
-            return $name;
-        }
-        return '\\' . ltrim($name, '\\');
     }
 
     public function renderReflectionSignature(\ReflectionMethod $method): string

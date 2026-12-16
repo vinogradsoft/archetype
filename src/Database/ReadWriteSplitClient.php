@@ -16,6 +16,8 @@ final class ReadWriteSplitClient implements Client, ReturningCapabilityProvider,
     private \Closure $clock;
     private int $stickyForNs;
     private ?int $stickyUntilNs = null;
+    /** @var \WeakReference<\Closure>|null */
+    private ?\WeakReference $pendingCommit = null;
 
     public function __construct(
         private readonly Client $primary,
@@ -23,7 +25,7 @@ final class ReadWriteSplitClient implements Client, ReturningCapabilityProvider,
         float $stickySeconds = 1.0,
         ?callable $clock = null
     ) {
-        $this->stickyForNs = max(0, (int)round($stickySeconds * 1_000_000_000));
+        $this->stickyForNs = $replica === null ? 0 : max(0, (int)round($stickySeconds * 1_000_000_000));
         $this->clock = $clock instanceof \Closure ? $clock : \Closure::fromCallable($clock ?? static fn (): int => hrtime(true));
     }
 
@@ -39,12 +41,12 @@ final class ReadWriteSplitClient implements Client, ReturningCapabilityProvider,
 
     /**
      * @param DbBindValues|null $bindValues
-     * @return iterable<int, DbRow>
+     * @return ($firstColumn is true ? iterable<int, mixed> : iterable<int, DbRow>)
      */
     #[\Override]
-    public function selectStream(string $query, ?array $bindValues = null): iterable
+    public function selectStream(string $query, ?array $bindValues = null, bool $firstColumn = false): iterable
     {
-        return $this->readClient()->selectStream($query, $bindValues);
+        return $this->readClient()->selectStream($query, $bindValues, $firstColumn);
     }
 
     /**
@@ -54,11 +56,10 @@ final class ReadWriteSplitClient implements Client, ReturningCapabilityProvider,
     #[\Override]
     public function insert(string $query, ?array $bindValues = null): array
     {
-        try {
-            return $this->primary->insert($query, $bindValues);
-        } finally {
-            $this->markWrite();
-        }
+        $tx = $this->writeTransaction();
+        $result = $this->primary->insert($query, $bindValues);
+        $this->markWrite($tx);
+        return $result;
     }
 
     /**
@@ -68,11 +69,10 @@ final class ReadWriteSplitClient implements Client, ReturningCapabilityProvider,
     #[\Override]
     public function update(string $query, ?array $bindValues = null): array
     {
-        try {
-            return $this->primary->update($query, $bindValues);
-        } finally {
-            $this->markWrite();
-        }
+        $tx = $this->writeTransaction();
+        $result = $this->primary->update($query, $bindValues);
+        $this->markWrite($tx);
+        return $result;
     }
 
     /**
@@ -82,11 +82,10 @@ final class ReadWriteSplitClient implements Client, ReturningCapabilityProvider,
     #[\Override]
     public function delete(string $query, ?array $bindValues = null): array
     {
-        try {
-            return $this->primary->delete($query, $bindValues);
-        } finally {
-            $this->markWrite();
-        }
+        $tx = $this->writeTransaction();
+        $result = $this->primary->delete($query, $bindValues);
+        $this->markWrite($tx);
+        return $result;
     }
 
     #[\Override]
@@ -123,14 +122,13 @@ final class ReadWriteSplitClient implements Client, ReturningCapabilityProvider,
     #[\Override]
     public function providerCapabilities(): ProviderCapabilities
     {
-        if (!$this->primary instanceof ProviderCapabilitiesProvider) {
-            return ProviderCapabilities::allEnabled();
-        }
-
-        $primary = $this->primary->providerCapabilities();
-        $stream = $primary->supports(ProviderCapabilities::FEATURE_STREAM);
-        if ($this->replica instanceof ProviderCapabilitiesProvider) {
-            $stream = $stream && $this->replica->providerCapabilities()->supports(ProviderCapabilities::FEATURE_STREAM);
+        $primary = $this->primary instanceof ProviderCapabilitiesProvider
+            ? $this->primary->providerCapabilities()
+            : ProviderCapabilities::allEnabled();
+        if (!$this->replica instanceof ProviderCapabilitiesProvider
+            || !$primary->supports(ProviderCapabilities::FEATURE_STREAM)
+            || $this->replica->providerCapabilities()->supports(ProviderCapabilities::FEATURE_STREAM)) {
+            return $primary;
         }
 
         return new ProviderCapabilities(
@@ -138,8 +136,11 @@ final class ReadWriteSplitClient implements Client, ReturningCapabilityProvider,
             locks: $primary->supports(ProviderCapabilities::FEATURE_LOCKS),
             upsert: $primary->supports(ProviderCapabilities::FEATURE_UPSERT),
             returning: $primary->supports(ProviderCapabilities::FEATURE_RETURNING),
-            stream: $stream,
-            bulk: $primary->supports(ProviderCapabilities::FEATURE_BULK)
+            stream: false,
+            bulk: $primary->supports(ProviderCapabilities::FEATURE_BULK),
+            lastInsertId: $primary->supports(ProviderCapabilities::FEATURE_LAST_INSERT_ID),
+            usesLockInShareMode: $primary->usesLockInShareMode,
+            usesMySqlComments: $primary->usesMySqlComments,
         );
     }
 
@@ -158,7 +159,8 @@ final class ReadWriteSplitClient implements Client, ReturningCapabilityProvider,
             return true;
         }
 
-        if ($this->primary->getTransactionManager()->getLevel() > 0) {
+        // An earlier after-commit listener can read before the timer callback starts.
+        if ($this->primary->getTransactionManager()->getLevel() > 0 || $this->pendingCommit?->get() !== null) {
             return true;
         }
 
@@ -169,11 +171,43 @@ final class ReadWriteSplitClient implements Client, ReturningCapabilityProvider,
         return ($this->clock)() < $this->stickyUntilNs;
     }
 
-    private function markWrite(): void
+    private function writeTransaction(): ?TransactionHookExecutor
     {
-        if ($this->stickyForNs <= 0) {
+        if ($this->stickyForNs === 0) {
+            return null;
+        }
+        $tx = $this->primary->getTransactionManager();
+        if ($tx->getLevel() === 0) {
+            return null;
+        }
+        if (!$tx instanceof TransactionHookExecutor) {
+            throw new \LogicException('Sticky reads in a transaction require TransactionHookExecutor.');
+        }
+        return $tx;
+    }
+
+    private function markWrite(?TransactionHookExecutor $tx): void
+    {
+        if ($this->stickyForNs === 0) {
             return;
         }
+        if ($tx === null) {
+            $this->startWindow();
+            return;
+        }
+
+        // One live callback covers subsequent writes. Rolling back its savepoint
+        // releases it, and releasing the savepoint transfers it to the parent.
+        if ($this->pendingCommit?->get() === null) {
+            $start = $this->startWindow(...);
+            $tx->addAfterCommitCallback($start, synchronize: true);
+            $this->pendingCommit = \WeakReference::create($start);
+        }
+    }
+
+    private function startWindow(): void
+    {
+        $this->pendingCommit = null;
         $this->stickyUntilNs = ($this->clock)() + $this->stickyForNs;
     }
 }

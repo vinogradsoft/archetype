@@ -3,11 +3,16 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Generator;
 
+use Archetype\Codegen\Generator\Planner\WriteMapColumnPlanner;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\ResultMapIr;
 use Archetype\Codegen\Ir\StatementIr;
 use Archetype\Codegen\Ir\WriteMapIr;
 
+/**
+ * @phpstan-import-type RelationMutation from L2CollectionCachePlanner
+ * @phpstan-import-type ResultMapLookup from L2CollectionCachePlanner
+ */
 final class L2CollectionCacheContractValidator
 {
     public function __construct(
@@ -34,16 +39,16 @@ final class L2CollectionCacheContractValidator
             $statement = $this->requireStatement($mapper, $statementId);
             foreach ($plans as $plan) {
                 $relationId = $plan['relationId'];
-                $ownerMapId = $plan['ownerMapId'] ?? null;
-                $ownerMap = is_string($ownerMapId) ? $mapper->getResultMap($ownerMapId) : null;
+                $ownerMapId = $plan['ownerMapId'];
+                $ownerMap = $mapper->getResultMap($ownerMapId);
                 if (!$ownerMap instanceof ResultMapIr) {
                     throw new \RuntimeException("Unknown owner resultMap id: {$ownerMapId}");
                 }
 
-                $paramOrder = is_array($plan['paramOrder'] ?? null) ? $plan['paramOrder'] : [];
-                $paramColumns = is_array($plan['paramColumns'] ?? null) ? $plan['paramColumns'] : [];
-                $ownerProperties = is_array($plan['ownerProperties'] ?? null) ? $plan['ownerProperties'] : null;
-                $ownerLookup = is_array($plan['ownerLookup'] ?? null) ? $plan['ownerLookup'] : null;
+                $paramOrder = $plan['paramOrder'];
+                $paramColumns = $plan['paramColumns'];
+                $ownerProperties = $plan['ownerProperties'];
+                $ownerLookup = $plan['ownerLookup'];
                 $currentSupported = $this->canResolveStatementResultMapArgs(
                     $mapper,
                     $statement,
@@ -121,23 +126,23 @@ final class L2CollectionCacheContractValidator
             $statement = $this->requireStatement($mapper, $statementId);
             foreach ($plans as $plan) {
                 $relationId = $plan['relationId'];
-                $mutationType = is_string($plan['mutationType'] ?? null) ? $plan['mutationType'] : '';
-                $batchParam = is_string($plan['batchParam'] ?? null) ? $plan['batchParam'] : '';
+                $mutationType = $plan['mutationType'];
+                $batchParam = $plan['batchParam'] ?? '';
 
                 if ($batchParam !== '') {
                     $this->assertBatchRelationMutationContract($mapper, $statement, $plan);
                     continue;
                 }
 
-                $paramOrder = is_array($plan['paramOrder'] ?? null) ? $plan['paramOrder'] : [];
-                $ownerProperties = is_array($plan['ownerProperties'] ?? null) ? $plan['ownerProperties'] : null;
-                $targetProperties = is_array($plan['targetProperties'] ?? null) ? $plan['targetProperties'] : null;
-                $targetLookup = is_array($plan['targetLookup'] ?? null) ? $plan['targetLookup'] : null;
+                $paramOrder = $plan['paramOrder'];
+                $ownerProperties = $plan['ownerProperties'];
+                $targetProperties = $plan['targetProperties'];
+                $targetLookup = $plan['targetLookup'];
 
                 $supported = false;
 
-                $ownerMapId = $plan['ownerMapId'] ?? null;
-                $ownerMap = is_string($ownerMapId) ? $mapper->getResultMap($ownerMapId) : null;
+                $ownerMapId = $plan['ownerMapId'];
+                $ownerMap = $mapper->getResultMap($ownerMapId);
                 if ($ownerMap instanceof ResultMapIr) {
                     $supported = $this->canResolveStatementResultMapArgs(
                         $mapper,
@@ -149,8 +154,8 @@ final class L2CollectionCacheContractValidator
                 }
 
                 if (!$supported) {
-                    $targetMapId = $plan['targetMapId'] ?? null;
-                    $targetMap = is_string($targetMapId) ? $mapper->getResultMap($targetMapId) : null;
+                    $targetMapId = $plan['targetMapId'];
+                    $targetMap = $mapper->getResultMap($targetMapId);
                     if ($targetMap instanceof ResultMapIr) {
                         $supported = $this->canResolveStatementTargetArgs(
                             $mapper,
@@ -158,7 +163,7 @@ final class L2CollectionCacheContractValidator
                             $targetMap,
                             $paramOrder,
                             $targetProperties,
-                            is_array($plan['paramColumns'] ?? null) ? $plan['paramColumns'] : []
+                            $plan['paramColumns']
                         );
 
                         if (!$supported && $mutationType !== 'link') {
@@ -179,14 +184,14 @@ final class L2CollectionCacheContractValidator
         }
     }
 
+    /** @param RelationMutation $plan */
     private function assertBatchRelationMutationContract(MapperIr $mapper, StatementIr $statement, array $plan): void
     {
         $relationId = $plan['relationId'];
-        $mutationType = is_string($plan['mutationType'] ?? null) ? $plan['mutationType'] : '';
-        $paramOrder = is_array($plan['paramOrder'] ?? null) ? $plan['paramOrder'] : [];
-        $paramColumns = is_array($plan['paramColumns'] ?? null) ? $plan['paramColumns'] : [];
-        $targetProperties = is_array($plan['targetProperties'] ?? null) ? $plan['targetProperties'] : null;
-        $targetLookup = is_array($plan['targetLookup'] ?? null) ? $plan['targetLookup'] : null;
+        $mutationType = $plan['mutationType'];
+        $paramColumns = $plan['paramColumns'];
+        $targetProperties = $plan['targetProperties'];
+        $targetLookup = $plan['targetLookup'];
 
         $currentSupported = is_array($targetProperties);
         $lookupSupported = $mutationType !== 'link'
@@ -194,8 +199,8 @@ final class L2CollectionCacheContractValidator
             && $this->canResolveObjectLookupOldArgs($targetLookup);
 
         if ($mutationType === 'update_batch') {
-            $targetMapId = $plan['targetMapId'] ?? null;
-            $targetMap = is_string($targetMapId) ? $mapper->getResultMap($targetMapId) : null;
+            $targetMapId = $plan['targetMapId'];
+            $targetMap = $mapper->getResultMap($targetMapId);
             $stableCurrentKey = $targetMap instanceof ResultMapIr
                 ? $this->batchUpdateCurrentKeyStable(
                     $mapper,
@@ -229,16 +234,16 @@ final class L2CollectionCacheContractValidator
             $statement = $this->requireStatement($mapper, $statementId);
             foreach ($plans as $plan) {
                 $relationId = $plan['relationId'];
-                $targetMapId = $plan['targetMapId'] ?? null;
-                $targetMap = is_string($targetMapId) ? $mapper->getResultMap($targetMapId) : null;
+                $targetMapId = $plan['targetMapId'];
+                $targetMap = $mapper->getResultMap($targetMapId);
                 if (!$targetMap instanceof ResultMapIr) {
                     throw new \RuntimeException("Unknown target resultMap id: {$targetMapId}");
                 }
 
-                $paramOrder = is_array($plan['paramOrder'] ?? null) ? $plan['paramOrder'] : [];
-                $paramColumns = is_array($plan['paramColumns'] ?? null) ? $plan['paramColumns'] : [];
-                $targetProperties = is_array($plan['targetProperties'] ?? null) ? $plan['targetProperties'] : null;
-                $targetLookup = is_array($plan['targetLookup'] ?? null) ? $plan['targetLookup'] : null;
+                $paramOrder = $plan['paramOrder'];
+                $paramColumns = $plan['paramColumns'];
+                $targetProperties = $plan['targetProperties'];
+                $targetLookup = $plan['targetLookup'];
 
                 $currentSupported = $this->canResolveStatementTargetArgs(
                     $mapper,
@@ -317,17 +322,17 @@ final class L2CollectionCacheContractValidator
 
             if ($resultMap->getUpdateIds() !== []) {
                 foreach ($relationConfigs as $relationId => $config) {
-                    if (($config['ownerType'] ?? null) === $type) {
-                        $paramOrder = is_array($config['paramOrder'] ?? null) ? $config['paramOrder'] : [];
-                        $paramColumns = is_array($config['paramColumns'] ?? null) ? $config['paramColumns'] : [];
-                        $ownerLookup = is_array($config['ownerLookup'] ?? null) ? $config['ownerLookup'] : null;
+                    if ($config['ownerType'] === $type) {
+                        $paramOrder = $config['paramOrder'];
+                        $paramColumns = $config['paramColumns'];
+                        $ownerLookup = $config['ownerLookup'];
                         if (
                             !$this->writeGraphWhereOldArgsSupported(
                                 $mapper,
                                 $resultMap,
                                 $paramOrder,
                                 $paramColumns,
-                                is_array($config['ownerProperties'] ?? null) ? $config['ownerProperties'] : null
+                                $config['ownerProperties']
                             )
                             && !$this->canResolveObjectLookupOldArgs($ownerLookup)
                             &&
@@ -336,18 +341,18 @@ final class L2CollectionCacheContractValidator
                                 $resultMap,
                                 $paramOrder,
                                 $paramColumns,
-                                is_array($config['ownerProperties'] ?? null) ? $config['ownerProperties'] : null
+                                $config['ownerProperties']
                             )
                         ) {
                             $this->failCollectionCacheMutation($relationId, 'write-graph owner current-key fallback');
                         }
                     }
 
-                    if (($config['targetType'] ?? null) === $type) {
-                        $paramOrder = is_array($config['paramOrder'] ?? null) ? $config['paramOrder'] : [];
-                        $paramColumns = is_array($config['paramColumns'] ?? null) ? $config['paramColumns'] : [];
-                        $targetProperties = is_array($config['targetProperties'] ?? null) ? $config['targetProperties'] : null;
-                        $targetLookup = is_array($config['targetLookup'] ?? null) ? $config['targetLookup'] : null;
+                    if ($config['targetType'] === $type) {
+                        $paramOrder = $config['paramOrder'];
+                        $paramColumns = $config['paramColumns'];
+                        $targetProperties = $config['targetProperties'];
+                        $targetLookup = $config['targetLookup'];
 
                         if (
                             !$this->writeGraphWhereOldArgsSupported(
@@ -374,6 +379,10 @@ final class L2CollectionCacheContractValidator
         }
     }
 
+    /**
+     * @param string[] $paramOrder
+     * @param ?array<string,string> $properties
+     */
     private function canResolveStatementResultMapArgs(
         MapperIr $mapper,
         StatementIr $statement,
@@ -386,7 +395,7 @@ final class L2CollectionCacheContractValidator
         }
 
         $paramTypes = $this->resolveMethodParamTypes($mapper, $statement);
-        $statementParams = $this->context->orderedParams($statement);
+        $statementParams = $statement->getParamOrder();
         $objectParam = $this->resolveTypedObjectParamName($paramTypes, ltrim($resultMap->getType(), '\\'));
 
         foreach ($paramOrder as $paramName) {
@@ -414,6 +423,11 @@ final class L2CollectionCacheContractValidator
         return true;
     }
 
+    /**
+     * @param string[] $paramOrder
+     * @param ?array<string,string> $properties
+     * @param array<string,string> $paramColumns
+     */
     private function canResolveStatementTargetArgs(
         MapperIr $mapper,
         StatementIr $statement,
@@ -427,10 +441,10 @@ final class L2CollectionCacheContractValidator
         }
 
         $paramTypes = $this->resolveMethodParamTypes($mapper, $statement);
-        $statementParams = $this->context->orderedParams($statement);
+        $statementParams = $statement->getParamOrder();
         $objectParam = $this->resolveTypedObjectParamName($paramTypes, ltrim($resultMap->getType(), '\\'));
         $writeMap = $this->resolveWriteMap($mapper, $statement);
-        $writeMapColumns = $this->writeMapColumnPlan($mapper, $writeMap);
+        $writeMapColumns = WriteMapColumnPlanner::properties($mapper, $writeMap);
         $writeMapMatches = $writeMap !== null
             && $this->normalizeClassName($writeMap->getType()) === ltrim($resultMap->getType(), '\\');
 
@@ -476,6 +490,11 @@ final class L2CollectionCacheContractValidator
         return true;
     }
 
+    /**
+     * @param string[] $paramOrder
+     * @param array<string,string> $paramColumns
+     * @param ?array<string,string> $properties
+     */
     private function canResolveStatementWhereOldArgs(
         MapperIr $mapper,
         StatementIr $statement,
@@ -514,6 +533,7 @@ final class L2CollectionCacheContractValidator
         return true;
     }
 
+    /** @param ?ResultMapLookup $targetLookup */
     private function canResolveStatementLookupOldArgs(
         MapperIr $mapper,
         StatementIr $statement,
@@ -524,14 +544,14 @@ final class L2CollectionCacheContractValidator
             return false;
         }
 
-        $lookupParamOrder = is_array($targetLookup['paramOrder'] ?? null) ? $targetLookup['paramOrder'] : [];
-        $lookupParamColumns = is_array($targetLookup['paramColumns'] ?? null) ? $targetLookup['paramColumns'] : [];
+        $lookupParamOrder = $targetLookup['paramOrder'];
+        $lookupParamColumns = $targetLookup['paramColumns'];
         if ($lookupParamOrder === [] || $lookupParamColumns === []) {
             return false;
         }
 
-        $idColumns = $this->context->resultMapIdColumns($resultMap);
-        $idProperties = $this->context->resultMapIdProperties($resultMap);
+        $idColumns = $resultMap->getIdColumns();
+        $idProperties = $resultMap->getIdProperties();
         if ($idColumns === [] || count($idColumns) !== count($idProperties)) {
             return false;
         }
@@ -546,7 +566,7 @@ final class L2CollectionCacheContractValidator
         }
 
         $paramTypes = $this->resolveMethodParamTypes($mapper, $statement);
-        $statementParams = $this->context->orderedParams($statement);
+        $statementParams = $statement->getParamOrder();
         $objectParam = $this->resolveTypedObjectParamName($paramTypes, ltrim($resultMap->getType(), '\\'));
 
         foreach ($lookupParamOrder as $lookupParamName) {
@@ -556,7 +576,7 @@ final class L2CollectionCacheContractValidator
             }
 
             $property = $columnToProperty[$idColumn] ?? null;
-            if (!is_string($property) || $property === '') {
+            if ($property === null) {
                 return false;
             }
 
@@ -577,18 +597,24 @@ final class L2CollectionCacheContractValidator
         return true;
     }
 
+    /** @param ?ResultMapLookup $targetLookup */
     private function canResolveObjectLookupOldArgs(?array $targetLookup): bool
     {
         if ($targetLookup === null) {
             return false;
         }
 
-        $lookupParamOrder = is_array($targetLookup['paramOrder'] ?? null) ? $targetLookup['paramOrder'] : [];
-        $lookupParamColumns = is_array($targetLookup['paramColumns'] ?? null) ? $targetLookup['paramColumns'] : [];
+        $lookupParamOrder = $targetLookup['paramOrder'];
+        $lookupParamColumns = $targetLookup['paramColumns'];
 
         return $lookupParamOrder !== [] && count($lookupParamOrder) === count($lookupParamColumns);
     }
 
+    /**
+     * @param string[] $paramOrder
+     * @param array<string,string> $paramColumns
+     * @param ?array<string,string> $ownerProperties
+     */
     private function ownerStatementCurrentKeyStable(
         MapperIr $mapper,
         StatementIr $statement,
@@ -615,6 +641,11 @@ final class L2CollectionCacheContractValidator
             && $this->hasCollectionFieldsGuard($paramOrder, $paramColumns, $ownerProperties);
     }
 
+    /**
+     * @param string[] $paramOrder
+     * @param array<string,string> $paramColumns
+     * @param ?array<string,string> $targetProperties
+     */
     private function targetStatementCurrentKeyStable(
         MapperIr $mapper,
         StatementIr $statement,
@@ -638,9 +669,13 @@ final class L2CollectionCacheContractValidator
         }
 
         return $this->statementHasParam($statement, 'fields')
-            && $this->hasTargetFieldsGuard($mapper, $statement, $resultMap, $paramOrder, $paramColumns, $targetProperties);
+            && $this->hasCollectionFieldsGuard($paramOrder, $paramColumns);
     }
 
+    /**
+     * @param array<string,string> $paramColumns
+     * @param ?array<string,string> $targetProperties
+     */
     private function batchUpdateCurrentKeyStable(
         MapperIr $mapper,
         StatementIr $statement,
@@ -666,6 +701,11 @@ final class L2CollectionCacheContractValidator
         return $this->statementHasParam($statement, 'fields');
     }
 
+    /**
+     * @param string[] $paramOrder
+     * @param array<string,string> $paramColumns
+     * @param ?array<string,string> $ownerProperties
+     */
     private function ownerWriteGraphCurrentKeyStable(
         MapperIr $mapper,
         ResultMapIr $resultMap,
@@ -702,6 +742,11 @@ final class L2CollectionCacheContractValidator
         return true;
     }
 
+    /**
+     * @param string[] $paramOrder
+     * @param array<string,string> $paramColumns
+     * @param ?array<string,string> $targetProperties
+     */
     private function targetWriteGraphCurrentKeyStable(
         MapperIr $mapper,
         ResultMapIr $resultMap,
@@ -728,7 +773,7 @@ final class L2CollectionCacheContractValidator
 
             if (
                 !$this->statementHasParam($statement, 'fields')
-                || !$this->hasTargetFieldsGuard($mapper, $statement, $resultMap, $paramOrder, $paramColumns, $targetProperties)
+                || !$this->hasCollectionFieldsGuard($paramOrder, $paramColumns)
             ) {
                 return false;
             }
@@ -738,6 +783,11 @@ final class L2CollectionCacheContractValidator
         return true;
     }
 
+    /**
+     * @param string[] $paramOrder
+     * @param array<string,string> $paramColumns
+     * @param ?array<string,string> $properties
+     */
     private function writeGraphWhereOldArgsSupported(
         MapperIr $mapper,
         ResultMapIr $resultMap,
@@ -782,6 +832,10 @@ final class L2CollectionCacheContractValidator
         return true;
     }
 
+    /**
+     * @param string[] $statementParams
+     * @param array<string,?string> $paramTypes
+     */
     private function canResolveCollectionCacheResultMapParam(
         array $statementParams,
         array $paramTypes,
@@ -808,6 +862,11 @@ final class L2CollectionCacheContractValidator
         return $objectParam !== null;
     }
 
+    /**
+     * @param string[] $statementParams
+     * @param array<string,?string> $paramTypes
+     * @param array<string,string> $writeMapColumns
+     */
     private function canResolveTargetCrudStatementParam(
         array $statementParams,
         array $paramTypes,
@@ -843,6 +902,7 @@ final class L2CollectionCacheContractValidator
         return $objectParam !== null;
     }
 
+    /** @param array<string,?string> $paramTypes */
     private function canResolveDirectResultMapParam(array $paramTypes, ResultMapIr $resultMap, string $paramName): bool
     {
         $typeName = $paramTypes[$paramName] ?? null;
@@ -859,7 +919,7 @@ final class L2CollectionCacheContractValidator
         ResultMapIr $resultMap,
         string $token
     ): bool {
-        if (!in_array($token, $this->context->statementParamNames($statement), true)) {
+        if (!in_array($token, $statement->getParamNames(), true)) {
             return false;
         }
 
@@ -878,7 +938,7 @@ final class L2CollectionCacheContractValidator
             }
 
             $writeProperty = WriteMapPropertyMatcher::propertyForToken(
-                $this->writeMapColumnPlan($mapper, $this->resolveWriteMap($mapper, $statement)),
+                WriteMapColumnPlanner::properties($mapper, $this->resolveWriteMap($mapper, $statement)),
                 $token
             );
             return is_string($writeProperty) && $writeProperty !== '';
@@ -894,7 +954,7 @@ final class L2CollectionCacheContractValidator
 
         $property = ResultMapTokenPropertyResolver::normalize(
             $resultMap,
-            $this->writeMapColumnPlan($mapper, $this->resolveWriteMap($mapper, $statement)),
+            WriteMapColumnPlanner::properties($mapper, $this->resolveWriteMap($mapper, $statement)),
             $property
         );
         if ($property === null) {
@@ -939,7 +999,7 @@ final class L2CollectionCacheContractValidator
             }
 
             $writeProperty = WriteMapPropertyMatcher::propertyForToken(
-                $this->writeMapColumnPlan($mapper, $this->resolveWriteMap($mapper, $statement)),
+                WriteMapColumnPlanner::properties($mapper, $this->resolveWriteMap($mapper, $statement)),
                 $token
             );
             return is_string($writeProperty) && $writeProperty !== '';
@@ -956,11 +1016,12 @@ final class L2CollectionCacheContractValidator
 
         return ResultMapTokenPropertyResolver::normalizeOrOriginal(
             $resultMap,
-            $this->writeMapColumnPlan($mapper, $this->resolveWriteMap($mapper, $statement)),
+            WriteMapColumnPlanner::properties($mapper, $this->resolveWriteMap($mapper, $statement)),
             $property
         ) !== null;
     }
 
+    /** @return array<string,?string> */
     private function resolveMethodParamTypes(MapperIr $mapper, StatementIr $statement): array
     {
         $paramTypes = [];
@@ -974,7 +1035,7 @@ final class L2CollectionCacheContractValidator
             }
         }
 
-        foreach ($this->context->orderedParams($statement) as $paramName) {
+        foreach ($statement->getParamOrder() as $paramName) {
             if (!array_key_exists($paramName, $paramTypes)) {
                 $paramTypes[$paramName] = null;
             }
@@ -983,6 +1044,7 @@ final class L2CollectionCacheContractValidator
         return $paramTypes;
     }
 
+    /** @param array<string,?string> $paramTypes */
     private function resolveTypedObjectParamName(array $paramTypes, string $className): ?string
     {
         foreach ($paramTypes as $paramName => $typeName) {
@@ -1009,34 +1071,6 @@ final class L2CollectionCacheContractValidator
         return $mapper->getWriteMap($writeMapId);
     }
 
-    /**
-     * @return array<string, string>
-     */
-    private function writeMapColumnPlan(MapperIr $mapper, ?WriteMapIr $writeMap): array
-    {
-        if ($writeMap === null) {
-            return [];
-        }
-
-        $map = [];
-        foreach ($writeMap->getFields() as $field) {
-            $map[$field->getColumn()] = $field->getProperty();
-        }
-        foreach ($writeMap->getEmbeddables() as $embeddable) {
-            $embeddableMap = $mapper->getEmbeddableMap($embeddable->getMapId());
-            if ($embeddableMap === null) {
-                continue;
-            }
-
-            $prefix = $embeddable->getColumnPrefix() ?? '';
-            foreach ($embeddableMap->getFields() as $field) {
-                $map[$prefix . $field->getColumn()] = $embeddable->getProperty() . '.' . $field->getProperty();
-            }
-        }
-
-        return $map;
-    }
-
     private function resultMapHasProperty(ResultMapIr $resultMap, string $property): bool
     {
         foreach ($resultMap->getFields() as $field) {
@@ -1050,22 +1084,28 @@ final class L2CollectionCacheContractValidator
 
     private function statementHasParam(StatementIr $statement, string $name): bool
     {
-        return in_array($name, $this->context->orderedParams($statement), true);
+        return in_array($name, $statement->getParamOrder(), true);
     }
 
-    private function hasCollectionFieldsGuard(array $paramOrder, array $paramColumns, array $properties): bool
-    {
+    /**
+     * @param string[] $paramOrder
+     * @param array<string,string> $paramColumns
+     * @param ?array<string,string> $ownerProperties
+     */
+    private function hasCollectionFieldsGuard(
+        array $paramOrder,
+        array $paramColumns,
+        ?array $ownerProperties = null
+    ): bool {
         if ($paramOrder === []) {
             return false;
         }
 
-        foreach ($paramOrder as $paramName) {
-            $column = $paramColumns[$paramName] ?? null;
-            $property = $properties[$paramName] ?? null;
-            if (!is_string($column) || $column === '') {
+        foreach ($paramOrder as $name) {
+            if (($paramColumns[$name] ?? '') === '') {
                 return false;
             }
-            if (!is_string($property) || $property === '') {
+            if ($ownerProperties !== null && ($ownerProperties[$name] ?? '') === '') {
                 return false;
             }
         }
@@ -1073,49 +1113,10 @@ final class L2CollectionCacheContractValidator
         return true;
     }
 
-    private function hasTargetFieldsGuard(
-        MapperIr $mapper,
-        StatementIr $statement,
-        ResultMapIr $resultMap,
-        array $paramOrder,
-        array $paramColumns,
-        ?array $targetProperties
-    ): bool {
-        if ($paramOrder === []) {
-            return false;
-        }
-
-        $writeMap = $this->resolveWriteMap($mapper, $statement);
-        $writeMapColumns = [];
-        if ($writeMap !== null && $this->normalizeClassName($writeMap->getType()) === ltrim($resultMap->getType(), '\\')) {
-            $writeMapColumns = $this->writeMapColumnPlan($mapper, $writeMap);
-        }
-
-        $names = [];
-        foreach ($paramOrder as $paramName) {
-            $names[$paramName] = true;
-
-            $column = $paramColumns[$paramName] ?? null;
-            if (!is_string($column) || $column === '') {
-                return false;
-            }
-
-            $names[$column] = true;
-
-            $writeProperty = $writeMapColumns[$column] ?? null;
-            if (is_string($writeProperty) && $writeProperty !== '') {
-                $names[$writeProperty] = true;
-            }
-
-            $property = is_array($targetProperties) ? ($targetProperties[$paramName] ?? null) : null;
-            if (is_string($property) && $property !== '') {
-                $names[$property] = true;
-            }
-        }
-
-        return $names !== [];
-    }
-
+    /**
+     * @param array<string,string> $paramColumns
+     * @param ?array<string,string> $properties
+     */
     private function statementMutatesCollectionKey(
         MapperIr $mapper,
         StatementIr $statement,
@@ -1142,7 +1143,7 @@ final class L2CollectionCacheContractValidator
             return [];
         }
 
-        return $this->writeMapColumnPlan($mapper, $writeMap);
+        return WriteMapColumnPlanner::properties($mapper, $writeMap);
     }
 
     /**
@@ -1208,7 +1209,7 @@ final class L2CollectionCacheContractValidator
         if (is_string($property) && $property !== '') {
             $writeMap = $this->resolveWriteMap($mapper, $statement);
             if ($writeMap !== null && $this->normalizeClassName($writeMap->getType()) === ltrim($resultMap->getType(), '\\')) {
-                foreach (WriteMapPropertyMatcher::columnsForProperty($this->writeMapColumnPlan($mapper, $writeMap), $property) as $candidate) {
+                foreach (WriteMapPropertyMatcher::columnsForProperty(WriteMapColumnPlanner::properties($mapper, $writeMap), $property) as $candidate) {
                     if ($candidate !== '') {
                         $candidates[$candidate] = true;
                     }

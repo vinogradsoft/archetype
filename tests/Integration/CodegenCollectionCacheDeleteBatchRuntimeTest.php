@@ -122,6 +122,8 @@ final class CodegenCollectionCacheDeleteBatchRuntimeTest extends TestCase
 
 final class DeleteBatchCollectionCacheTestClient implements Client
 {
+    use \Test\Support\StreamsSelectedRows;
+
     /** @var array<int, list<array<string, mixed>>> */
     private array $usersById = [];
 
@@ -217,14 +219,6 @@ final class DeleteBatchCollectionCacheTestClient implements Client
         }
 
         return [];
-    }
-
-    #[\Override]
-    public function selectStream(string $query, ?array $bindValues = null): iterable
-    {
-        foreach ($this->select($query, $bindValues) as $row) {
-            yield $row;
-        }
     }
 
     #[\Override]

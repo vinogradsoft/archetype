@@ -25,7 +25,19 @@
     DELETE FROM users WHERE id = #{id}
   </delete>
 
-  <select id="getUser" resultMap="UserMap">
+  <delete id="deleteBatch" bulkParam="users">
+    DELETE FROM users WHERE id = #{users.id}
+  </delete>
+
+  <select id="queryUser" resultMap="UserMap">
+    SELECT id, name FROM users WHERE id = #{id}
+  </select>
+
+  <select id="getVisibleUser" resultMap="UserMap">
+    SELECT id, name FROM users WHERE id = #{id} AND visible = 1
+  </select>
+
+  <select id="getUser" lookup="primaryKey" resultMap="UserMap">
     SELECT id, name FROM users WHERE id = #{id}
   </select>
 </mapper>

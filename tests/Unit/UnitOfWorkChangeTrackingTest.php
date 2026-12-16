@@ -6,9 +6,11 @@ namespace Test\Unit;
 use Archetype\Database\TransactionExecutor;
 use Archetype\Mapper\MapperRegistry;
 use Archetype\Mapper\SharedIdentityMap;
+use Archetype\Mapper\SharedSnapshotMap;
 use Archetype\Mapper\UnitOfWork;
 use Archetype\Mapper\WriteGraphMapper;
 use PHPUnit\Framework\TestCase;
+use Test\Support\RecordingTransactionExecutor;
 
 final class UnitOfWorkChangeTrackingTest extends TestCase
 {
@@ -16,7 +18,7 @@ final class UnitOfWorkChangeTrackingTest extends TestCase
     {
         $mapper = new TestChangeTrackingMapper();
         $registry = new MapperRegistry([TestTrackedEntity::class => $mapper], new SharedIdentityMap());
-        $uow = new UnitOfWork($registry, new TestChangeTrackingTransactionExecutor());
+        $uow = new UnitOfWork($registry, new RecordingTransactionExecutor());
 
         $entity = new TestTrackedEntity(1, 'alpha');
         $uow->snapshot($entity);
@@ -30,7 +32,7 @@ final class UnitOfWorkChangeTrackingTest extends TestCase
     {
         $mapper = new TestChangeTrackingMapper();
         $registry = new MapperRegistry([TestTrackedEntity::class => $mapper], new SharedIdentityMap());
-        $uow = new UnitOfWork($registry, new TestChangeTrackingTransactionExecutor());
+        $uow = new UnitOfWork($registry, new RecordingTransactionExecutor());
 
         $entity = new TestTrackedEntity(2, 'alpha');
         $uow->snapshot($entity);
@@ -47,7 +49,7 @@ final class UnitOfWorkChangeTrackingTest extends TestCase
     {
         $mapper = new TestChangeTrackingMapper();
         $registry = new MapperRegistry([TestTrackedEntity::class => $mapper], new SharedIdentityMap());
-        $uow = new UnitOfWork($registry, new TestChangeTrackingTransactionExecutor());
+        $uow = new UnitOfWork($registry, new RecordingTransactionExecutor());
 
         $entity = new TestTrackedEntity(3, 'alpha');
         $uow->markDirty($entity, ['name']);
@@ -62,7 +64,7 @@ final class UnitOfWorkChangeTrackingTest extends TestCase
     {
         $mapper = new TestChangeTrackingMapperWithoutFields();
         $registry = new MapperRegistry([TestTrackedEntity::class => $mapper], new SharedIdentityMap());
-        $uow = new UnitOfWork($registry, new TestChangeTrackingTransactionExecutor());
+        $uow = new UnitOfWork($registry, new RecordingTransactionExecutor());
 
         $entity = new TestTrackedEntity(4, 'alpha');
         $uow->markDirty($entity, ['name']);
@@ -75,7 +77,7 @@ final class UnitOfWorkChangeTrackingTest extends TestCase
     {
         $mapper = new TestChangeTrackingMapperWithoutFields();
         $registry = new MapperRegistry([TestTrackedEntity::class => $mapper], new SharedIdentityMap());
-        $uow = new UnitOfWork($registry, new TestChangeTrackingTransactionExecutor());
+        $uow = new UnitOfWork($registry, new RecordingTransactionExecutor());
 
         $entity = new TestTrackedEntity(5, 'alpha');
         $uow->snapshot($entity);
@@ -92,7 +94,7 @@ final class UnitOfWorkChangeTrackingTest extends TestCase
     {
         $mapper = new TestChangeTrackingMapper();
         $registry = new MapperRegistry([TestTrackedEntity::class => $mapper], new SharedIdentityMap());
-        $uow = new UnitOfWork($registry, new TestChangeTrackingTransactionExecutor());
+        $uow = new UnitOfWork($registry, new RecordingTransactionExecutor());
 
         $entity = new TestTrackedEntity(7, 'alpha');
 
@@ -105,7 +107,7 @@ final class UnitOfWorkChangeTrackingTest extends TestCase
         $identityMap = new SharedIdentityMap();
         $mapper = new TestChangeTrackingMapper();
         $registry = new MapperRegistry([TestTrackedEntity::class => $mapper], $identityMap);
-        $uow = new UnitOfWork($registry, new TestChangeTrackingTransactionExecutor());
+        $uow = new UnitOfWork($registry, new RecordingTransactionExecutor());
 
         $entity = new TestTrackedEntity(10, 'alpha');
         $identityMap->put(TestTrackedEntity::class, '10', $entity);
@@ -124,15 +126,21 @@ final class UnitOfWorkChangeTrackingTest extends TestCase
         $identityMap = new SharedIdentityMap();
         $mapper = new TestChangeTrackingMapper();
         $registry = new MapperRegistry([TestTrackedEntity::class => $mapper], $identityMap);
-        $uow = new UnitOfWork($registry, new TestChangeTrackingTransactionExecutor());
+        $tx = $this->createMock(TransactionExecutor::class);
+        $tx->expects(self::never())->method('beginTransaction');
+        $tx->expects(self::never())->method('commit');
+        $uow = new UnitOfWork($registry, $tx);
 
         $entity = new TestTrackedEntity(11, 'alpha');
         $identityMap->put(TestTrackedEntity::class, '11', $entity);
         $uow->snapshot($entity);
+        $mapper->idReads = 0;
 
         $uow->flush();
 
+        self::assertSame(1, $mapper->idReads);
         $this->assertSame([], $mapper->updatedGraphCalls);
+        self::assertSame($entity, $identityMap->get(TestTrackedEntity::class, '11'));
     }
 
     public function testFlushAutoDetectSkipsAlreadyDirtyEntities(): void
@@ -140,7 +148,7 @@ final class UnitOfWorkChangeTrackingTest extends TestCase
         $identityMap = new SharedIdentityMap();
         $mapper = new TestChangeTrackingMapper();
         $registry = new MapperRegistry([TestTrackedEntity::class => $mapper], $identityMap);
-        $uow = new UnitOfWork($registry, new TestChangeTrackingTransactionExecutor());
+        $uow = new UnitOfWork($registry, new RecordingTransactionExecutor());
 
         $entity = new TestTrackedEntity(12, 'alpha');
         $identityMap->put(TestTrackedEntity::class, '12', $entity);
@@ -156,9 +164,10 @@ final class UnitOfWorkChangeTrackingTest extends TestCase
     public function testFlushAutoDetectSkipsRemovedEntities(): void
     {
         $identityMap = new SharedIdentityMap();
-        $mapper = new TestChangeTrackingDeleteMapper();
-        $registry = new MapperRegistry([TestTrackedEntity::class => $mapper], $identityMap);
-        $uow = new UnitOfWork($registry, new TestChangeTrackingTransactionExecutor());
+        $snapshots = new SharedSnapshotMap();
+        $mapper = new TestChangeTrackingDeleteMapper($identityMap, $snapshots);
+        $registry = new MapperRegistry([TestTrackedEntity::class => $mapper], $identityMap, $snapshots);
+        $uow = new UnitOfWork($registry, new RecordingTransactionExecutor());
 
         $entity = new TestTrackedEntity(13, 'alpha');
         $identityMap->put(TestTrackedEntity::class, '13', $entity);
@@ -170,6 +179,8 @@ final class UnitOfWorkChangeTrackingTest extends TestCase
 
         $this->assertSame([], $mapper->updatedGraphCalls);
         $this->assertCount(1, $mapper->deletedGraphCalls);
+        self::assertNull($identityMap->get(TestTrackedEntity::class, '13'));
+        self::assertNull($snapshots->get(TestTrackedEntity::class, '13'));
     }
 
     public function testFlushSkipsAutoDetectWhenDisabled(): void
@@ -177,7 +188,7 @@ final class UnitOfWorkChangeTrackingTest extends TestCase
         $identityMap = new SharedIdentityMap();
         $mapper = new TestChangeTrackingMapper();
         $registry = new MapperRegistry([TestTrackedEntity::class => $mapper], $identityMap);
-        $uow = new UnitOfWork($registry, new TestChangeTrackingTransactionExecutor());
+        $uow = new UnitOfWork($registry, new RecordingTransactionExecutor());
 
         $entity = new TestTrackedEntity(14, 'alpha');
         $identityMap->put(TestTrackedEntity::class, '14', $entity);
@@ -213,24 +224,28 @@ final class TestTrackedEntity
 
 final class TestChangeTrackingMapper implements WriteGraphMapper
 {
+    public int $idReads = 0;
+
     /** @var array<int, array{0:object,1:?array}> */
     public array $updatedGraphCalls = [];
 
     public function insertGraph(object $entity): void {}
 
-    public function updateGraph(object $entity, ?array $fields = null): void
+    public function updateGraph(object $entity, ?array $fields = null): ?array
     {
         $this->updatedGraphCalls[] = [$entity, $fields];
+        return $fields;
     }
 
     public function deleteGraph(object $entity): void {}
 
-    public function removeOrphans(string $relation, iterable $items): void {}
+    public function removeOrphans(object $owner, string $relation, iterable $items): void {}
 
-    public function removeOrphansByOwner(string $relation, object $owner): void {}
+    public function removeOrphansByOwner(object $owner, string $relation): void {}
 
     public function extractId(object $entity): mixed
     {
+        ++$this->idReads;
         return $entity instanceof TestTrackedEntity ? $entity->getId() : null;
     }
 
@@ -273,16 +288,17 @@ final class TestChangeTrackingMapperWithoutFields implements WriteGraphMapper
 
     public function insertGraph(object $entity): void {}
 
-    public function updateGraph(object $entity, ?array $fields = null): void
+    public function updateGraph(object $entity, ?array $fields = null): ?array
     {
         $this->updatedGraphCalls[] = [$entity, $fields];
+        return $fields;
     }
 
     public function deleteGraph(object $entity): void {}
 
-    public function removeOrphans(string $relation, iterable $items): void {}
+    public function removeOrphans(object $owner, string $relation, iterable $items): void {}
 
-    public function removeOrphansByOwner(string $relation, object $owner): void {}
+    public function removeOrphansByOwner(object $owner, string $relation): void {}
 
     public function extractId(object $entity): mixed
     {
@@ -328,21 +344,31 @@ final class TestChangeTrackingDeleteMapper implements WriteGraphMapper
     /** @var list<object> */
     public array $deletedGraphCalls = [];
 
+    public function __construct(
+        private SharedIdentityMap $identities,
+        private SharedSnapshotMap $snapshots
+    ) {
+    }
+
     public function insertGraph(object $entity): void {}
 
-    public function updateGraph(object $entity, ?array $fields = null): void
+    public function updateGraph(object $entity, ?array $fields = null): ?array
     {
         $this->updatedGraphCalls[] = [$entity, $fields];
+        return $fields;
     }
 
     public function deleteGraph(object $entity): void
     {
         $this->deletedGraphCalls[] = $entity;
+        $key = (string)$this->extractId($entity);
+        $this->identities->remove($this->identityType($entity), $key);
+        $this->snapshots->remove($this->identityType($entity), $key);
     }
 
-    public function removeOrphans(string $relation, iterable $items): void {}
+    public function removeOrphans(object $owner, string $relation, iterable $items): void {}
 
-    public function removeOrphansByOwner(string $relation, object $owner): void {}
+    public function removeOrphansByOwner(object $owner, string $relation): void {}
 
     public function extractId(object $entity): mixed
     {
@@ -378,33 +404,5 @@ final class TestChangeTrackingDeleteMapper implements WriteGraphMapper
     public function updateFieldsAllowlist(object $entity): ?array
     {
         return ['name' => true];
-    }
-}
-
-final class TestChangeTrackingTransactionExecutor implements TransactionExecutor
-{
-    public function beginTransaction(): bool
-    {
-        return true;
-    }
-
-    public function commit(): bool
-    {
-        return true;
-    }
-
-    public function rollBack(): bool
-    {
-        return true;
-    }
-
-    public function getName(): string
-    {
-        return 'test';
-    }
-
-    public function getLevel(): int
-    {
-        return 0;
     }
 }

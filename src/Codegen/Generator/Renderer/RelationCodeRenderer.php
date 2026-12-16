@@ -4,94 +4,85 @@ declare(strict_types=1);
 namespace Archetype\Codegen\Generator\Renderer;
 
 use Archetype\Codegen\Generator\GeneratorContext;
-use Archetype\Codegen\Generator\L2CollectionCachePlanner;
-use Archetype\Codegen\Generator\Planner\CollectionSelectCachePlan;
-use Archetype\Codegen\Ir\MapperIr;
+use Archetype\Codegen\Generator\Planner\RelationNode;
+use Archetype\Codegen\Generator\Planner\RelationPlan;
+use Archetype\Codegen\Generator\Planner\RelationPlanner;
+use Archetype\Codegen\Generator\Planner\RelationSelect;
 use Archetype\Codegen\Ir\RelationMapIr;
-use Archetype\Codegen\Ir\ResultMapIr;
 use Archetype\Codegen\Ir\StatementIr;
 
 final class RelationCodeRenderer
 {
-    private RelationTreeBuilder $relationTreeBuilder;
-    private L2CollectionCachePlanner $collectionCachePlanner;
-
     public function __construct(
-        private readonly GeneratorContext $context
-    ) {
-        $this->relationTreeBuilder = new RelationTreeBuilder($this->context);
-        $this->collectionCachePlanner = new L2CollectionCachePlanner($this->context);
-    }
-
-    public function resultMapHasRelations(ResultMapIr $resultMap): bool
-    {
-        return $resultMap->getAssociations() !== [] || $resultMap->getCollections() !== [];
-    }
+        private readonly GeneratorContext $context,
+        private readonly RelationPlanner $relations,
+        private readonly IdentityMapRenderer $identityMapRenderer,
+    ) {}
 
     public function renderSelectWithRelations(
         StatementIr $statement,
-        MapperIr $mapper,
-        ResultMapIr $resultMap,
-        string $signature,
-        string $args,
-        string $returnDecl
+        RelationPlan $plan,
+        string $header,
+        bool $indexed,
     ): string {
         $methodName = $statement->getId();
-        $builder = $this->context->buildMethodName($resultMap);
         $returnType = $statement->getReturnType();
         $returnAllowsNull = $statement->returnAllowsNull();
         $isCollection = $returnType === 'array' || $returnType === 'iterable';
 
-        $relationRoot = $this->relationTreeBuilder->buildRelationTree($mapper, $resultMap);
+        $relationRoot = $plan->root;
         $rootKeyExpr = $this->context->renderInlineKeyExpr('$row', $relationRoot->idColumns, '');
-        $rootTypeLiteral = $this->context->identityTypeLiteral($resultMap);
-        $rootSnapshotMethod = $resultMap->hasDiscriminator()
-            ? 'snapshotEntity'
-            : $this->context->snapshotMethodName($resultMap);
-        $relationNodes = $this->relationTreeBuilder->collectRelationNodes($relationRoot);
-        $selectRelations = $this->relationTreeBuilder->collectSelectRelations($relationRoot);
-        $lines = [];
-        $lines[] = "\$data = \$this->dataAccess->{$methodName}({$args});";
-        $lines[] = "\$items = [];";
+        $relationNodes = $plan->joined;
+        $selectRelations = $plan->selects;
+        $lines = $this->identityMapRenderer->renderReadTransaction($statement);
+        $lines[] = '$__scope = ' . $this->identityMapRenderer->readScope('$__readTx') . ';';
+        $lines[] = '$__newOwners = [];';
         $lines[] = "\$index = [];";
         foreach ($relationNodes as $node) {
-            if ($node->indexVar === null || $node->bucketVar === null) {
-                throw new \RuntimeException('Relation node missing index/bucket vars');
+            if ($node->bucketVar === null) {
+                throw new \RuntimeException('Relation node missing bucket var');
             }
             $lines[] = "{$node->indexVar} = [];";
             $lines[] = "{$node->bucketVar} = [];";
         }
         $lines = array_merge($lines, $this->renderSelectRelationStateInit($selectRelations, 0));
+        foreach ($plan->deferred as $node) {
+            $lines[] = "\$newKeys{$node->id} = [];";
+        }
         $lines[] = "foreach (\$data as \$row) {";
         $lines[] = "    \$rootKey = {$rootKeyExpr};";
         $lines[] = "    if (\$rootKey === null) {";
         $lines[] = "        continue;";
         $lines[] = "    }";
         $lines[] = "    if (!isset(\$index[\$rootKey])) {";
-        $lines[] = "        \$root = \$this->identityGet({$rootTypeLiteral}, \$rootKey);";
-        $lines[] = "        if (\$root === null) {";
-        $lines[] = "            \$root = \$this->objectConstructor->{$builder}(\$row, '');";
-        $lines[] = "            \$this->identityPut({$rootTypeLiteral}, \$rootKey, \$root);";
-        $lines[] = "            \$this->snapshotPut({$rootTypeLiteral}, \$rootKey, \$this->{$rootSnapshotMethod}(\$root));";
-        $lines[] = "        }";
+        array_push($lines, ...$this->renderJoinedObject($relationRoot, '$root', '$rootKey', '$row', 8, $plan));
         $lines[] = "        \$index[\$rootKey] = \$root;";
-        $lines[] = "        \$items[] = \$root;";
-        $lines = array_merge($lines, $this->renderSelectRelations($mapper, $relationRoot, '$root', '$row', 8));
-        $lines[] = "    } else {";
-        $lines[] = "        \$root = \$index[\$rootKey];";
+        $lines = array_merge($lines, $this->renderSelectRelations($relationRoot, '$root', '$row', 8, $plan));
         $lines[] = "    }";
-        $lines = array_merge($lines, $this->renderRelationRowProcessing($mapper, $relationRoot, '$row', '$rootKey', 4));
+        $lines = array_merge($lines, $this->renderRelationRowProcessing($relationRoot, '$row', '$rootKey', 4, $plan));
         $lines[] = "}";
+        // The indexes already hold the objects. Publish only newly constructed ones after the last fetch.
+        foreach ($plan->deferred as $node) {
+            $keys = '$newKeys' . $node->id;
+            $lines[] = "foreach ({$keys} as \$key) {";
+            $lines[] = "    \$entity = {$node->indexVar}[\$key];";
+            array_push($lines, ...$this->identityMapRenderer->renderRegistration($node->resultMap, '$this', '$entity', '$key', 4));
+            $lines[] = "}";
+            $lines[] = "unset({$keys});";
+        }
         $lines = array_merge($lines, $this->renderRelationAssignmentLoops($relationRoot, true, 0));
-        $lines = array_merge($lines, $this->renderSelectBatchRelations($mapper, $selectRelations, 0));
+        $lines = array_merge($lines, $this->renderSelectBatchRelations($plan, 0));
+        $lines[] = $this->identityMapRenderer->scopeCheck($plan->refreshManaged);
 
-        if ($isCollection) {
-            $lines[] = "return \$items;";
+        if ($indexed) {
+            $lines[] = 'return $index;';
+        } elseif ($isCollection) {
+            $lines[] = "return array_values(\$index);";
         } else {
             $nullBlock = $returnAllowsNull
                 ? "if (\$item === null) {\n            return null;\n        }"
                 : "if (\$item === null) {\n            throw new \\RuntimeException('No rows returned for {$methodName}');\n        }";
-            $lines[] = "\$item = \$items[0] ?? null;";
+            $lines[] = "\$item = \$index[array_key_first(\$index)] ?? null;";
             $lines[] = $nullBlock;
             $lines[] = "return \$item;";
         }
@@ -100,8 +91,7 @@ final class RelationCodeRenderer
         $bodyWriter->addLines($lines);
         $body = $bodyWriter->toString();
         return <<<PHP
-    public function {$methodName}({$signature}){$returnDecl}
-    {
+{$header}
 {$body}
     }
 PHP;
@@ -111,112 +101,72 @@ PHP;
      * @return string[]
      */
     private function renderRelationRowProcessing(
-        MapperIr $mapper,
         RelationNode $node,
         string $rowVar,
         string $parentKeyVar,
-        int $indent
+        int $indent,
+        RelationPlan $plan,
     ): array {
         $lines = [];
         foreach ($node->children as $child) {
             $lines = array_merge(
                 $lines,
-                $this->renderRelationRowNode($mapper, $child, $rowVar, $parentKeyVar, $indent)
+                $this->renderRelationRowNode($child, $rowVar, $parentKeyVar, $indent, $plan)
             );
         }
         return $lines;
     }
 
     /**
+     * A joined entity has the same identity whether reached as a root or through a relation.
      * @return string[]
      */
-    private function renderRelationRowNode(
-        MapperIr $mapper,
+    private function renderJoinedObject(
         RelationNode $node,
-        string $rowVar,
-        string $parentKeyVar,
-        int $indent
+        string $object,
+        string $key,
+        string $row,
+        int $indent,
+        RelationPlan $plan,
     ): array {
-        $lines = [];
         $pad = str_repeat(' ', $indent);
-        $columns = $this->context->renderStringArray($node->columns);
         $prefix = var_export($node->prefix, true);
-        $indexVar = $node->indexVar;
-        $bucketVar = $node->bucketVar;
-        if ($indexVar === null || $bucketVar === null) {
-            throw new \RuntimeException('Relation node missing index/bucket vars');
+        $build = "{$object} = \$this->objectConstructor->{$node->builder}({$row}, {$prefix});";
+        // A rollback detaches newly built objects. Preserve their graph just like their scalar fields.
+        $created = [$build];
+        if ($node->children !== [] || $node->selectRelations !== [] || $node->backref !== null) {
+            $created[] = 'if ($__readTx !== null) {';
+            $created[] = "    \$__newOwners[spl_object_id({$object})] = true;";
+            $created[] = '}';
         }
-        $builder = $node->builder;
-        $childKeyVar = '$childKey' . $node->id;
-        $childScopeVar = '$childScope' . $node->id;
-        $childObjVar = '$child' . $node->id;
-
-        $lines[] = "{$pad}if (\\Archetype\\Codegen\\Runtime\\MapperHelper::rowHasAnyValue({$rowVar}, {$columns}, {$prefix})) {";
-        $innerIndent = $indent + 4;
-        $padInner = str_repeat(' ', $innerIndent);
-
         if ($node->idColumns === []) {
-            $lines[] = "{$padInner}{$childScopeVar} = {$parentKeyVar};";
-            $lines[] = "{$padInner}if (!isset({$indexVar}[{$childScopeVar}])) {";
-            $lines[] = "{$padInner}    {$childObjVar} = \$this->objectConstructor->{$builder}({$rowVar}, {$prefix});";
-            $lines[] = "{$padInner}    {$indexVar}[{$childScopeVar}] = {$childObjVar};";
-            $lines = array_merge(
-                $lines,
-                $this->renderSelectRelations($mapper, $node, $childObjVar, $rowVar, $innerIndent + 4)
-            );
-            if ($node->kind === RelationMapIr::KIND_ASSOCIATION) {
-                $lines[] = "{$padInner}    {$bucketVar}[{$parentKeyVar}] = {$childObjVar};";
-            } else {
-                $lines[] = "{$padInner}    {$bucketVar}[{$parentKeyVar}][] = {$childObjVar};";
-            }
-            $lines[] = "{$padInner}} else {";
-            $lines[] = "{$padInner}    {$childObjVar} = {$indexVar}[{$childScopeVar}];";
-            $lines[] = "{$padInner}}";
-
-            if ($node->children !== []) {
-                $lines = array_merge(
-                    $lines,
-                    $this->renderRelationRowProcessing($mapper, $node, $rowVar, $childScopeVar, $innerIndent)
-                );
-            }
-        } else {
-            $childKeyExpr = $this->context->renderInlineKeyExpr($rowVar, $node->idColumns, $node->prefix);
-            $lines[] = "{$padInner}{$childKeyVar} = {$childKeyExpr};";
-            $lines[] = "{$padInner}if ({$childKeyVar} !== null) {";
-            $innerIndent2 = $innerIndent + 4;
-            $padInner2 = str_repeat(' ', $innerIndent2);
-            $lines[] = "{$padInner2}{$childScopeVar} = {$parentKeyVar} . '|' . {$childKeyVar};";
-            $lines[] = "{$padInner2}if (!isset({$indexVar}[{$childScopeVar}])) {";
-            $lines[] = "{$padInner2}    {$childObjVar} = \$this->objectConstructor->{$builder}({$rowVar}, {$prefix});";
-            $lines[] = "{$padInner2}    {$indexVar}[{$childScopeVar}] = {$childObjVar};";
-            $childTypeLiteral = $this->context->identityTypeLiteral($node->resultMap);
-            $childSnapshotMethod = $node->resultMap->hasDiscriminator()
-                ? 'snapshotEntity'
-                : $this->context->snapshotMethodName($node->resultMap);
-            $lines[] = "{$padInner2}    \$this->snapshotPut({$childTypeLiteral}, {$childKeyVar}, \$this->{$childSnapshotMethod}({$childObjVar}));";
-            $lines = array_merge(
-                $lines,
-                $this->renderSelectRelations($mapper, $node, $childObjVar, $rowVar, $innerIndent2 + 4)
-            );
-            if ($node->kind === RelationMapIr::KIND_ASSOCIATION) {
-                $lines[] = "{$padInner2}    {$bucketVar}[{$parentKeyVar}] = {$childObjVar};";
-            } else {
-                $lines[] = "{$padInner2}    {$bucketVar}[{$parentKeyVar}][] = {$childObjVar};";
-            }
-            $lines[] = "{$padInner2}} else {";
-            $lines[] = "{$padInner2}    {$childObjVar} = {$indexVar}[{$childScopeVar}];";
-            $lines[] = "{$padInner2}}";
-
-            if ($node->children !== []) {
-                $lines = array_merge(
-                    $lines,
-                    $this->renderRelationRowProcessing($mapper, $node, $rowVar, $childScopeVar, $innerIndent2)
-                );
-            }
-
-            $lines[] = "{$padInner}}";
+            return array_map(static fn(string $line) => $pad . $line, $created);
         }
-
+        $type = $this->context->identityTypeLiteral($node->resultMap);
+        $lookup = '';
+        foreach ($plan->peerIndexes[$node->id] ?? [] as $index) {
+            $lookup .= "{$index}[{$key}] ?? ";
+        }
+        $lines = [
+            "{$pad}{$object} = {$lookup}\$this->identityStore->get({$type}, {$key});",
+            "{$pad}if ({$object} === null) {",
+        ];
+        foreach ($created as $line) {
+            $lines[] = "{$pad}    {$line}";
+        }
+        if ($plan->usesCursor()) {
+            $lines[] = "{$pad}    \$newKeys{$node->id}[] = {$key};";
+        } else {
+            array_push($lines, ...$this->identityMapRenderer->renderRegistration(
+                $node->resultMap, '$this', $object, $key, $indent + 4, locked: $plan->refreshManaged,
+            ));
+        }
+        if ($plan->refreshManaged) {
+            $lines[] = "{$pad}} else {";
+            foreach ($this->identityMapRenderer->renderLockedRefresh($node->resultMap, '$this', $object, $key, $prefix) as $line) {
+                $lines[] = "{$pad}    {$line}";
+            }
+        }
         $lines[] = "{$pad}}";
         return $lines;
     }
@@ -224,563 +174,368 @@ PHP;
     /**
      * @return string[]
      */
+    private function renderRelationRowNode(
+        RelationNode $node,
+        string $rowVar,
+        string $parentKeyVar,
+        int $indent,
+        RelationPlan $plan,
+    ): array {
+        $index = $node->indexVar;
+        $bucket = $node->bucketVar;
+        if ($bucket === null) {
+            throw new \RuntimeException('Relation node missing bucket var');
+        }
+
+        $pad = str_repeat(' ', $indent);
+        $child = '$child' . $node->id;
+        $inner = $indent + 4;
+        if ($node->idColumns !== []) {
+            $key = '$childKey' . $node->id;
+            $expr = $this->context->renderInlineKeyExpr($rowVar, $node->idColumns, $node->prefix);
+            $lines = ["{$pad}{$key} = {$expr};", "{$pad}if ({$key} !== null) {"];
+        } else {
+            $key = $parentKeyVar;
+            $columns = $this->context->renderStringArray($node->columns);
+            $prefix = var_export($node->prefix, true);
+            $lines = ["{$pad}if (\\Archetype\\Codegen\\Runtime\\MapperHelper::rowHasAnyValue({$rowVar}, {$columns}, {$prefix})) {"];
+        }
+
+        // Load each target once per path. Membership belongs to the parent, even on an index hit.
+        $inside = str_repeat(' ', $inner);
+        $lines[] = "{$inside}if (!isset({$index}[{$key}])) {";
+        array_push($lines, ...$this->renderJoinedObject($node, $child, $key, $rowVar, $inner + 4, $plan));
+        $lines[] = "{$inside}    {$index}[{$key}] = {$child};";
+        array_push($lines, ...$this->renderSelectRelations($node, $child, $rowVar, $inner + 4, $plan));
+        $lines[] = "{$inside}}";
+        $slot = $node->kind === RelationMapIr::KIND_COLLECTION ? "[{$key}]" : '';
+        $lines[] = "{$inside}{$bucket}[{$parentKeyVar}]{$slot} = {$index}[{$key}];";
+        array_push($lines, ...$this->renderRelationRowProcessing($node, $rowVar, $key, $inner, $plan));
+
+        $lines[] = "{$pad}}";
+        return $lines;
+    }
+
+    /** @return string[] */
     private function renderSelectRelations(
-        MapperIr $mapper,
         RelationNode $node,
         string $objVar,
         string $rowVar,
-        int $indent
-    ): array
-    {
-        $lines = [];
-        if ($node->selectRelations === []) {
-            return $lines;
-        }
+        int $indent,
+        RelationPlan $plan,
+    ): array {
         $pad = str_repeat(' ', $indent);
+        $lines = [];
         foreach ($node->selectRelations as $relation) {
-            $relId = $relation->id;
-            $keyVar = '$__relKey' . $relId;
-            $valVar = '$__relVal' . $relId;
-            $resVar = '$__relRes' . $relId;
-            $cacheVar = '$__relCache' . $relId;
-            $objectsVar = '$__relObjects' . $relId;
-            $keysVar = '$__relKeys' . $relId;
-            $propName = $relation->property;
-            $prop = var_export($propName, true);
-            $prefix = var_export($relation->prefix, true);
-            $method = $relation->selectId;
-            $collectionClass = $relation->collectionClass;
-            $collectionClassExpr = $collectionClass !== null ? var_export($collectionClass, true) : null;
-            $backrefName = $relation->backref;
-            $backrefExpr = $backrefName !== null ? var_export($backrefName, true) : null;
-            $parentAssignAccess = $relation->parentAssignAccess;
-            $backrefAssignAccess = $relation->backrefAssignAccess;
-            $lazy = $relation->lazy;
-            $lazyClass = $relation->lazyClass;
-            $lazyClassExpr = $lazyClass !== null ? '\\' . ltrim($lazyClass, '\\') : null;
-            $collectionCacheSupport = $this->buildCollectionCacheSupportFromPlan($mapper, $relation);
-            $paramMap = $relation->paramMap;
-            if ($paramMap !== null) {
-                $paramOrder = $relation->paramOrder ?? [];
-                if ($paramOrder === []) {
-                    $paramOrder = array_keys($paramMap);
+            $id = $relation->id;
+            $values = $arguments = $nulls = [];
+            foreach ($relation->columns as $name => $column) {
+                $source = var_export($relation->prefix . $column, true);
+                $value = '$__relVal' . $id . '_' . count($values);
+                $lines[] = "{$pad}if (!array_key_exists({$source}, {$rowVar})) {";
+                $lines[] = "{$pad}    throw new \\RuntimeException('Missing column: ' . {$source});";
+                $lines[] = "{$pad}}";
+                $lines[] = "{$pad}{$value} = {$rowVar}[{$source}];";
+                $values[$name] = $value;
+                $arguments[] = var_export($name, true) . " => {$value}";
+                $nulls[] = "{$value} === null";
+            }
+            $params = '[' . implode(', ', $arguments) . ']';
+            $empty = $relation->kind === RelationMapIr::KIND_COLLECTION ? '[]' : 'null';
+            $lines[] = "{$pad}if (" . implode(' || ', $nulls) . ") {";
+            array_push($lines, ...$this->renderSelectionAssignment($relation, $objVar, $empty, $indent + 4, false));
+            $lines[] = "{$pad}} else {";
+            foreach ($values as $name => $value) {
+                $type = $relation->argumentTypes[$name] ?? null;
+                if ($type === 'int') {
+                    $error = var_export("Expected integer key for {$relation->select->getId()}({$name})", true);
+                    $lines[] = "{$pad}    if (!is_int({$value})) {";
+                    $lines[] = "{$pad}        if (!is_string({$value}) || (string)(int){$value} !== {$value}) {";
+                    $lines[] = "{$pad}            throw new \\UnexpectedValueException({$error});";
+                    $lines[] = "{$pad}        }";
+                    $lines[] = "{$pad}        {$value} = (int){$value};";
+                    $lines[] = "{$pad}    }";
+                } elseif ($type === 'string') {
+                    $lines[] = "{$pad}    {$value} = (string){$value};";
                 }
-                $hasNullVar = '$__relHasNull' . $relId;
-                $cacheKeyVar = '$__relCacheKey' . $relId;
-                $valVars = [];
-                $lines[] = "{$pad}{$hasNullVar} = false;";
-                foreach ($paramOrder as $idx => $paramName) {
-                    $column = var_export($paramMap[$paramName], true);
-                    $paramKeyVar = "{$keyVar}_{$idx}";
-                    $paramValVar = "{$valVar}_{$idx}";
-                    $lines[] = "{$pad}{$paramKeyVar} = {$prefix} . {$column};";
-                    $lines[] = "{$pad}if (!array_key_exists({$paramKeyVar}, {$rowVar})) {";
-                    $lines[] = "{$pad}    throw new \\RuntimeException('Missing column: ' . {$paramKeyVar});";
-                    $lines[] = "{$pad}}";
-                    $lines[] = "{$pad}{$paramValVar} = {$rowVar}[{$paramKeyVar}];";
-                    $lines[] = "{$pad}if ({$paramValVar} === null) {";
-                    $lines[] = "{$pad}    {$hasNullVar} = true;";
-                    $lines[] = "{$pad}}";
-                    $valVars[] = $paramValVar;
-                }
-                if ($lazy) {
-                    $lazyVar = '$__relLazy' . $relId;
-                    $argsVar = '$__relArgs' . $relId;
-                    $pairs = [];
-                    foreach ($paramOrder as $idx => $paramName) {
-                        $pairs[] = var_export($paramName, true) . ' => ' . $valVars[$idx];
-                    }
-                    if ($relation->kind === RelationMapIr::KIND_COLLECTION) {
-                        if ($collectionClassExpr !== null) {
-                            $emptyVar = '$__relEmpty' . $relId;
-                            $lines[] = "{$pad}if ({$hasNullVar}) {";
-                            $lines[] = "{$pad}    {$emptyVar} = \\Archetype\\Codegen\\Runtime\\CollectionHelper::build({$collectionClassExpr}, []);";
-                            $lines[] = "{$pad}    " . $this->renderAssignLine($objVar, $propName, $emptyVar, $parentAssignAccess);
-                            $lines[] = "{$pad}} else {";
-                            $lines[] = "{$pad}    {$argsVar} = [" . implode(', ', $pairs) . "];";
-                            $lines[] = "{$pad}    {$lazyVar} = {$lazyClassExpr}::__lazyCreate();";
-                            $lines[] = "{$pad}    {$lazyVar}->__lazyInit(\$this, {$argsVar}, {$objVar});";
-                            $lines[] = "{$pad}    " . $this->renderAssignLine($objVar, $propName, $lazyVar, $parentAssignAccess);
-                            $lines[] = "{$pad}}";
-                        } else {
-                            $lines[] = "{$pad}if ({$hasNullVar}) {";
-                            $lines[] = "{$pad}    " . $this->renderAssignLine($objVar, $propName, '[]', $parentAssignAccess);
-                            $lines[] = "{$pad}} else {";
-                            $lines[] = "{$pad}    {$argsVar} = [" . implode(', ', $pairs) . "];";
-                            $lines[] = "{$pad}    {$lazyVar} = {$lazyClassExpr}::__lazyCreate();";
-                            $lines[] = "{$pad}    {$lazyVar}->__lazyInit(\$this, {$argsVar}, {$objVar});";
-                            $lines[] = "{$pad}    " . $this->renderAssignLine($objVar, $propName, $lazyVar, $parentAssignAccess);
-                            $lines[] = "{$pad}}";
-                        }
-                    } else {
-                        $lines[] = "{$pad}if ({$hasNullVar}) {";
-                        $lines[] = "{$pad}    " . $this->renderAssignLine($objVar, $propName, 'null', $parentAssignAccess);
-                        $lines[] = "{$pad}} else {";
-                        $lines[] = "{$pad}    {$argsVar} = [" . implode(', ', $pairs) . "];";
-                        $lines[] = "{$pad}    {$lazyVar} = {$lazyClassExpr}::__lazyCreate();";
-                        $lines[] = "{$pad}    {$lazyVar}->__lazyInit(\$this, {$argsVar}, {$objVar});";
-                        $lines[] = "{$pad}    " . $this->renderAssignLine($objVar, $propName, $lazyVar, $parentAssignAccess);
-                        $lines[] = "{$pad}}";
-                    }
-                    continue;
-                }
-                $keyParts = [];
-                foreach ($paramOrder as $idx => $paramName) {
-                    $keyParts[] = var_export($paramName, true) . ' => ' . $valVars[$idx];
-                }
+            }
 
-                if ($relation->batch) {
-                    $keyDataVar = '$__relKeyData' . $relId;
-                    if ($relation->kind === RelationMapIr::KIND_COLLECTION) {
-                        $lines[] = "{$pad}if ({$hasNullVar}) {";
-                        if ($collectionClassExpr !== null) {
-                            $emptyVar = '$__relEmpty' . $relId;
-                            $lines[] = "{$pad}    {$emptyVar} = \\Archetype\\Codegen\\Runtime\\CollectionHelper::build({$collectionClassExpr}, []);";
-                            $lines[] = "{$pad}    " . $this->renderAssignLine($objVar, $propName, $emptyVar, $parentAssignAccess);
-                        } else {
-                            $lines[] = "{$pad}    " . $this->renderAssignLine($objVar, $propName, '[]', $parentAssignAccess);
-                        }
-                        $lines[] = "{$pad}} else {";
-                        $lines[] = "{$pad}    {$cacheKeyVar} = serialize([" . implode(', ', $valVars) . "]);";
-                        $lines[] = "{$pad}    {$keyDataVar} = [" . implode(', ', $keyParts) . "];";
-                        $lines[] = "{$pad}    {$keysVar}[{$cacheKeyVar}] = {$keyDataVar};";
-                        $lines[] = "{$pad}    {$objectsVar}[{$cacheKeyVar}][] = {$objVar};";
-                        $lines[] = "{$pad}}";
-                    } else {
-                        $lines[] = "{$pad}if ({$hasNullVar}) {";
-                        $lines[] = "{$pad}    " . $this->renderAssignLine($objVar, $propName, 'null', $parentAssignAccess);
-                        $lines[] = "{$pad}} else {";
-                        $lines[] = "{$pad}    {$cacheKeyVar} = serialize([" . implode(', ', $valVars) . "]);";
-                        $lines[] = "{$pad}    {$keyDataVar} = [" . implode(', ', $keyParts) . "];";
-                        $lines[] = "{$pad}    {$keysVar}[{$cacheKeyVar}] = {$keyDataVar};";
-                        $lines[] = "{$pad}    {$objectsVar}[{$cacheKeyVar}][] = {$objVar};";
-                        $lines[] = "{$pad}}";
-                    }
-                } elseif ($relation->kind === RelationMapIr::KIND_COLLECTION) {
-                    $lines[] = "{$pad}if ({$hasNullVar}) {";
-                    if ($collectionClassExpr !== null) {
-                        $emptyVar = '$__relEmpty' . $relId;
-                        $lines[] = "{$pad}    {$emptyVar} = \\Archetype\\Codegen\\Runtime\\CollectionHelper::build({$collectionClassExpr}, []);";
-                        $lines[] = "{$pad}    " . $this->renderAssignLine($objVar, $propName, $emptyVar, $parentAssignAccess);
-                    } else {
-                        $lines[] = "{$pad}    " . $this->renderAssignLine($objVar, $propName, '[]', $parentAssignAccess);
-                    }
-                    $lines[] = "{$pad}} else {";
-                    $lines[] = "{$pad}    {$cacheKeyVar} = serialize([" . implode(', ', $valVars) . "]);";
-                    $lines[] = "{$pad}    if (array_key_exists({$cacheKeyVar}, {$cacheVar})) {";
-                    $lines[] = "{$pad}        {$resVar} = {$cacheVar}[{$cacheKeyVar}];";
-                    $lines[] = "{$pad}    } else {";
-                    if ($collectionCacheSupport !== null) {
-                        $rowsVar = '$__relRows' . $relId;
-                        $paramsExpr = '[' . implode(', ', $keyParts) . ']';
-                        $dbCallExpr = "\$this->dataAccess->{$method}(" . implode(', ', $valVars) . ')';
-                        $lines = array_merge(
-                            $lines,
-                            $this->renderCachedCollectionSelectLoad(
-                                $mapper,
-                                $collectionCacheSupport,
-                                $dbCallExpr,
-                                $paramsExpr,
-                                $rowsVar,
-                                $resVar,
-                                $relId,
-                                $indent + 8
-                            )
-                        );
-                    } else {
-                        $lines[] = "{$pad}        {$resVar} = \$this->{$method}(" . implode(', ', $valVars) . ");";
-                    }
-                    $lines[] = "{$pad}        {$cacheVar}[{$cacheKeyVar}] = {$resVar};";
-                    $lines[] = "{$pad}    }";
-                    if ($backrefExpr !== null) {
-                        $itemVar = '$__relItem' . $relId;
-                        $lines[] = "{$pad}    foreach ({$resVar} as {$itemVar}) {";
-                        $lines[] = "{$pad}        " . $this->renderAssignLine($itemVar, $backrefName, $objVar, $backrefAssignAccess);
-                        $lines[] = "{$pad}    }";
-                    }
-                    if ($collectionClassExpr !== null) {
-                        $valueVar = '$__relValue' . $relId;
-                        $lines[] = "{$pad}    {$valueVar} = \\Archetype\\Codegen\\Runtime\\CollectionHelper::build({$collectionClassExpr}, {$resVar});";
-                        $lines[] = "{$pad}    " . $this->renderAssignLine($objVar, $propName, $valueVar, $parentAssignAccess);
-                    } else {
-                        $lines[] = "{$pad}    " . $this->renderAssignLine($objVar, $propName, $resVar, $parentAssignAccess);
-                    }
-                    $lines[] = "{$pad}}";
-                } else {
-                    $lines[] = "{$pad}if ({$hasNullVar}) {";
-                    $lines[] = "{$pad}    " . $this->renderAssignLine($objVar, $propName, 'null', $parentAssignAccess);
-                    $lines[] = "{$pad}} else {";
-                    $lines[] = "{$pad}    {$cacheKeyVar} = serialize([" . implode(', ', $valVars) . "]);";
-                    $lines[] = "{$pad}    if (array_key_exists({$cacheKeyVar}, {$cacheVar})) {";
-                    $lines[] = "{$pad}        {$resVar} = {$cacheVar}[{$cacheKeyVar}];";
-                    $lines[] = "{$pad}    } else {";
-                    $lines[] = "{$pad}        {$resVar} = \$this->{$method}(" . implode(', ', $valVars) . ");";
-                    $lines[] = "{$pad}        {$cacheVar}[{$cacheKeyVar}] = {$resVar};";
-                    $lines[] = "{$pad}    }";
-                    if ($backrefExpr !== null) {
-                        $lines[] = "{$pad}    if ({$resVar} !== null) {";
-                        $lines[] = "{$pad}        " . $this->renderAssignLine($resVar, $backrefName, $objVar, $backrefAssignAccess);
-                        $lines[] = "{$pad}    }";
-                    }
-                    $lines[] = "{$pad}    " . $this->renderAssignLine($objVar, $propName, $resVar, $parentAssignAccess);
-                    $lines[] = "{$pad}}";
-                }
-                continue;
-            }
-            $column = var_export($relation->column, true);
-            $lines[] = "{$pad}{$keyVar} = {$prefix} . {$column};";
-            $lines[] = "{$pad}if (!array_key_exists({$keyVar}, {$rowVar})) {";
-            $lines[] = "{$pad}    throw new \\RuntimeException('Missing column: ' . {$keyVar});";
-            $lines[] = "{$pad}}";
-            $lines[] = "{$pad}{$valVar} = {$rowVar}[{$keyVar}];";
-            if ($lazy) {
-                $lazyVar = '$__relLazy' . $relId;
-                if ($relation->kind === RelationMapIr::KIND_COLLECTION) {
-                    if ($collectionClassExpr !== null) {
-                        $emptyVar = '$__relEmpty' . $relId;
-                        $lines[] = "{$pad}if ({$valVar} === null) {";
-                        $lines[] = "{$pad}    {$emptyVar} = \\Archetype\\Codegen\\Runtime\\CollectionHelper::build({$collectionClassExpr}, []);";
-                        $lines[] = "{$pad}    " . $this->renderAssignLine($objVar, $propName, $emptyVar, $parentAssignAccess);
-                        $lines[] = "{$pad}} else {";
-                        $lines[] = "{$pad}    {$lazyVar} = {$lazyClassExpr}::__lazyCreate();";
-                        $lines[] = "{$pad}    {$lazyVar}->__lazyInit(\$this, {$valVar}, {$objVar});";
-                        $lines[] = "{$pad}    " . $this->renderAssignLine($objVar, $propName, $lazyVar, $parentAssignAccess);
-                        $lines[] = "{$pad}}";
-                    } else {
-                        $lines[] = "{$pad}if ({$valVar} === null) {";
-                        $lines[] = "{$pad}    " . $this->renderAssignLine($objVar, $propName, '[]', $parentAssignAccess);
-                        $lines[] = "{$pad}} else {";
-                        $lines[] = "{$pad}    {$lazyVar} = {$lazyClassExpr}::__lazyCreate();";
-                        $lines[] = "{$pad}    {$lazyVar}->__lazyInit(\$this, {$valVar}, {$objVar});";
-                        $lines[] = "{$pad}    " . $this->renderAssignLine($objVar, $propName, $lazyVar, $parentAssignAccess);
-                        $lines[] = "{$pad}}";
-                    }
-                } else {
-                    $lines[] = "{$pad}if ({$valVar} === null) {";
-                    $lines[] = "{$pad}    " . $this->renderAssignLine($objVar, $propName, 'null', $parentAssignAccess);
-                    $lines[] = "{$pad}} else {";
-                    $lines[] = "{$pad}    {$lazyVar} = {$lazyClassExpr}::__lazyCreate();";
-                    $lines[] = "{$pad}    {$lazyVar}->__lazyInit(\$this, {$valVar}, {$objVar});";
-                    $lines[] = "{$pad}    " . $this->renderAssignLine($objVar, $propName, $lazyVar, $parentAssignAccess);
-                    $lines[] = "{$pad}}";
-                }
-                continue;
-            }
-            if ($relation->batch) {
-                if ($relation->kind === RelationMapIr::KIND_COLLECTION) {
-                    $lines[] = "{$pad}if ({$valVar} === null) {";
-                    if ($collectionClassExpr !== null) {
-                        $emptyVar = '$__relEmpty' . $relId;
-                        $lines[] = "{$pad}    {$emptyVar} = \\Archetype\\Codegen\\Runtime\\CollectionHelper::build({$collectionClassExpr}, []);";
-                        $lines[] = "{$pad}    " . $this->renderAssignLine($objVar, $propName, $emptyVar, $parentAssignAccess);
-                    } else {
-                        $lines[] = "{$pad}    " . $this->renderAssignLine($objVar, $propName, '[]', $parentAssignAccess);
-                    }
-                    $lines[] = "{$pad}} else {";
-                    $lines[] = "{$pad}    {$objectsVar}[{$valVar}][] = {$objVar};";
-                    $lines[] = "{$pad}}";
-                } else {
-                    $lines[] = "{$pad}if ({$valVar} === null) {";
-                    $lines[] = "{$pad}    " . $this->renderAssignLine($objVar, $propName, 'null', $parentAssignAccess);
-                    $lines[] = "{$pad}} else {";
-                    $lines[] = "{$pad}    {$objectsVar}[{$valVar}][] = {$objVar};";
-                    $lines[] = "{$pad}}";
-                }
-                continue;
-            }
-            if ($relation->kind === RelationMapIr::KIND_COLLECTION) {
-                $lines[] = "{$pad}if ({$valVar} === null) {";
-                if ($collectionClassExpr !== null) {
-                    $emptyVar = '$__relEmpty' . $relId;
-                    $lines[] = "{$pad}    {$emptyVar} = \\Archetype\\Codegen\\Runtime\\CollectionHelper::build({$collectionClassExpr}, []);";
-                    $lines[] = "{$pad}    " . $this->renderAssignLine($objVar, $propName, $emptyVar, $parentAssignAccess);
-                } else {
-                    $lines[] = "{$pad}    " . $this->renderAssignLine($objVar, $propName, '[]', $parentAssignAccess);
-                }
-                $lines[] = "{$pad}} else {";
-                $lines[] = "{$pad}    if (array_key_exists({$valVar}, {$cacheVar})) {";
-                $lines[] = "{$pad}        {$resVar} = {$cacheVar}[{$valVar}];";
-                $lines[] = "{$pad}    } else {";
-                if ($collectionCacheSupport !== null) {
-                    $rowsVar = '$__relRows' . $relId;
-                    $cacheParamName = $collectionCacheSupport['paramOrder'][0] ?? (string)($relation->column ?? '');
-                    $paramsExpr = '[' . var_export($cacheParamName, true) . " => {$valVar}]";
-                    $dbCallExpr = "\$this->dataAccess->{$method}({$valVar})";
-                    $lines = array_merge(
-                        $lines,
-                        $this->renderCachedCollectionSelectLoad(
-                            $mapper,
-                            $collectionCacheSupport,
-                            $dbCallExpr,
-                            $paramsExpr,
-                            $rowsVar,
-                            $resVar,
-                            $relId,
-                            $indent + 8
-                        )
-                    );
-                } else {
-                    $lines[] = "{$pad}        {$resVar} = \$this->{$method}({$valVar});";
-                }
-                $lines[] = "{$pad}        {$cacheVar}[{$valVar}] = {$resVar};";
-                $lines[] = "{$pad}    }";
-                if ($backrefExpr !== null) {
-                    $itemVar = '$__relItem' . $relId;
-                    $lines[] = "{$pad}    foreach ({$resVar} as {$itemVar}) {";
-                    $lines[] = "{$pad}        " . $this->renderAssignLine($itemVar, $backrefName, $objVar, $backrefAssignAccess);
-                    $lines[] = "{$pad}    }";
-                }
-                if ($collectionClassExpr !== null) {
-                    $valueVar = '$__relValue' . $relId;
-                    $lines[] = "{$pad}    {$valueVar} = \\Archetype\\Codegen\\Runtime\\CollectionHelper::build({$collectionClassExpr}, {$resVar});";
-                    $lines[] = "{$pad}    " . $this->renderAssignLine($objVar, $propName, $valueVar, $parentAssignAccess);
-                } else {
-                    $lines[] = "{$pad}    " . $this->renderAssignLine($objVar, $propName, $resVar, $parentAssignAccess);
-                }
-                $lines[] = "{$pad}}";
+            $key = '$__relKey' . $id;
+            $value = '$__relValue' . $id;
+            if ($relation->lazyClass !== null) {
+                $class = '\\' . ltrim($relation->lazyClass, '\\');
+                $lines[] = "{$pad}    {$value} = {$class}::__lazyCreate();";
+                $lines[] = "{$pad}    {$value}->__lazyInit(\$this, {$params}, {$objVar});";
+                array_push($lines, ...$this->renderAssignment(
+                    $objVar, $relation->property, $value, $relation->parentAssignAccess, $indent + 4,
+                ));
+            } elseif ($relation->batchSelect !== null) {
+                $keyData = $relation->composite ? $params : reset($values);
+                $lines[] = "{$pad}    {$key} = " . $this->ownerKey($values) . ';';
+                $lines[] = "{$pad}    \$__relKeys{$id}[{$key}] = {$keyData};";
+                $lines[] = "{$pad}    \$__relObjects{$id}[{$key}][] = {$objVar};";
             } else {
-                $lines[] = "{$pad}if ({$valVar} === null) {";
-                $lines[] = "{$pad}    " . $this->renderAssignLine($objVar, $propName, 'null', $parentAssignAccess);
-                $lines[] = "{$pad}} else {";
-                $lines[] = "{$pad}    if (array_key_exists({$valVar}, {$cacheVar})) {";
-                $lines[] = "{$pad}        {$resVar} = {$cacheVar}[{$valVar}];";
-                $lines[] = "{$pad}    } else {";
-                $lines[] = "{$pad}        {$resVar} = \$this->{$method}({$valVar});";
-                $lines[] = "{$pad}        {$cacheVar}[{$valVar}] = {$resVar};";
-                $lines[] = "{$pad}    }";
-                if ($backrefExpr !== null) {
-                    $lines[] = "{$pad}    if ({$resVar} !== null) {";
-                    $lines[] = "{$pad}        " . $this->renderAssignLine($resVar, $backrefName, $objVar, $backrefAssignAccess);
-                    $lines[] = "{$pad}    }";
+                $cache = '$__relCache' . $id;
+                $args = implode(', ', $values);
+                $method = $relation->select->getId();
+                $lines[] = "{$pad}    {$key} = " . $this->ownerKey($values) . ';';
+                $lines[] = "{$pad}    if (!array_key_exists({$key}, {$cache})) {";
+                if ($relation->cacheId !== null) {
+                    array_push($lines, ...$this->renderCachedCollectionSelectLoad(
+                        $relation->cacheId, $relation->select, $args, $params, "{$cache}[{$key}]", $indent + 8,
+                    ));
+                } else {
+                    $lines[] = "{$pad}        {$cache}[{$key}] = \$this->{$method}({$args});";
+                    if ($relation->select->isStream()) {
+                        $lines[] = "{$pad}        {$cache}[{$key}] = iterator_to_array({$cache}[{$key}], false);";
+                    }
                 }
-                $lines[] = "{$pad}    " . $this->renderAssignLine($objVar, $propName, $resVar, $parentAssignAccess);
-                $lines[] = "{$pad}}";
+                $lines[] = "{$pad}    }";
+                $lines[] = "{$pad}    {$value} = {$cache}[{$key}];";
+                array_push($lines, ...$this->renderSelectionAssignment(
+                    $relation, $objVar, $value, $indent + 4, secondaryClient: $plan->secondaryClient($relation),
+                ));
             }
+            $lines[] = "{$pad}}";
         }
         return $lines;
     }
 
-    /**
-     * @param RelationSelect[] $relations
-     * @return string[]
-     */
-    private function renderSelectBatchRelations(MapperIr $mapper, array $relations, int $indent): array
+    /** @param array<string, string> $values SQL expressions in single-select parameter order. */
+    private function ownerKey(array $values): string
+    {
+        $parts = array_map(static fn(string $v): string => "(string)({$v})", $values);
+        return count($parts) === 1 ? reset($parts) : 'serialize([' . implode(', ', $parts) . '])';
+    }
+
+    /** @return string[] */
+    private function renderSelectionAssignment(
+        RelationSelect $relation,
+        string $owner,
+        string $value,
+        int $indent,
+        bool $withBackref = true,
+        ?string $secondaryClient = null,
+    ): array {
+        $pad = str_repeat(' ', $indent);
+        $lines = [];
+        $source = null;
+        if ($secondaryClient !== null) {
+            $source = '$__sourceTx' . $relation->id;
+            $client = var_export($secondaryClient, true);
+            $lines[] = "{$pad}{$source} ??= \$this->dataAccess->transactionExecutor({$client});";
+        }
+        $collection = $relation->kind === RelationMapIr::KIND_COLLECTION;
+        if ($withBackref && $relation->backref !== null) {
+            $item = $collection ? '$__relItem' . $relation->id : $value;
+            $lines[] = $collection
+                ? "{$pad}foreach ({$value} as {$item}) {"
+                : "{$pad}if ({$value} !== null) {";
+            array_push($lines, ...$this->renderAssignment(
+                $item, $relation->backref, $owner, $relation->backrefAssignAccess, $indent + 4, $source,
+            ));
+            $lines[] = "{$pad}}";
+        }
+        if ($collection && $relation->collectionClass !== null) {
+            $class = var_export($relation->collectionClass, true);
+            $lines[] = "{$pad}\$__collection = \\Archetype\\Codegen\\Runtime\\CollectionHelper::build({$class}, {$value});";
+            $value = '$__collection';
+        }
+        array_push($lines, ...$this->renderAssignment(
+            $owner, $relation->property, $value, $relation->parentAssignAccess, $indent, $source,
+        ));
+        return $lines;
+    }
+
+    /** @return string[] */
+    public function renderCachedCollectionSelectLoad(
+        string $cacheId,
+        StatementIr $statement,
+        string $args,
+        string $params,
+        string $result,
+        int $indent,
+    ): array {
+        $pad = str_repeat(' ', $indent);
+        $relation = var_export($cacheId, true);
+        $method = $statement->getId();
+        return [
+            "{$pad}\$__relCacheKey = \$this->l2CollectionCacheKey({$relation}, {$params});",
+            "{$pad}\$__relData = \$this->l2CollectionCacheLoadRows({$relation}, \$__relCacheKey);",
+            "{$pad}if (\$__relData === null) {",
+            "{$pad}    \$__relData = \$this->dataAccess->{$method}({$args});",
+            "{$pad}    \$this->l2CollectionCacheStoreRows({$relation}, \$__relCacheKey, \$__relData);",
+            "{$pad}}",
+            ...$this->renderHydrateRows($statement, '$__relData', $result, $indent),
+        ];
+    }
+
+    /** @return list<string> */
+    public function renderHydrateRows(StatementIr $statement, string $source, string $result, int $indent): array
+    {
+        $hydrate = $this->context->relationHydrator($statement->getId());
+        $pad = str_repeat(' ', $indent);
+        if ($this->relations->forStatement($statement) !== null) {
+            return ["{$pad}{$result} = array_values(\$this->{$hydrate}({$source}));"];
+        }
+        $managed = $this->relations->needsRowTransaction($statement);
+        $args = $managed ? '$__itemRow, $__relTx' : '$__itemRow';
+        $lines = $managed ? $this->identityMapRenderer->renderReadTransaction($statement, '$__relTx', $indent) : [];
+        $lines[] = "{$pad}{$result} = [];";
+        $lines[] = "{$pad}foreach ({$source} as \$__itemRow) {";
+        $lines[] = "{$pad}    {$result}[] = \$this->{$hydrate}({$args});";
+        $lines[] = "{$pad}}";
+        return $lines;
+    }
+
+    /** @return string[] */
+    private function renderSelectBatchRelations(RelationPlan $parentPlan, int $indent): array
     {
         $lines = [];
         $pad = str_repeat(' ', $indent);
-        foreach ($relations as $relation) {
-            if (!$relation->batch) {
+        foreach ($parentPlan->selects as $relation) {
+            $statement = $relation->batchSelect;
+            if ($statement === null) {
                 continue;
             }
-            $relId = $relation->id;
-            $objectsVar = '$__relObjects' . $relId;
-            $keysVar = '$__relKeys' . $relId;
-            $rowsVar = '$__relRows' . $relId;
-            $groupVar = '$__relGroup' . $relId;
-            $itemVar = '$__relItem' . $relId;
-            $itemKeyVar = '$__relItemKey' . $relId;
-            $keyVar = '$__relKey' . $relId;
-            $listVar = '$__relList' . $relId;
-            $objVar = '$__relObj' . $relId;
-            $valueVar = '$__relValue' . $relId;
-            $propName = $relation->property;
-            $prop = var_export($propName, true);
-            $method = $relation->batchSelectId ?? $relation->selectId;
-            $keyProperties = $relation->keyProperties;
-            $collectionClass = $relation->collectionClass;
-            $collectionClassExpr = $collectionClass !== null ? var_export($collectionClass, true) : null;
-            $backrefName = $relation->backref;
-            $backrefExpr = $backrefName !== null ? var_export($backrefName, true) : null;
-            $parentAssignAccess = $relation->parentAssignAccess;
-            $backrefAssignAccess = $relation->backrefAssignAccess;
-            $batchChunk = $relation->batchChunk;
-            $collectionCacheSupport = $this->buildCollectionCacheSupportFromPlan($mapper, $relation);
-
-            if ($relation->kind === RelationMapIr::KIND_COLLECTION && $collectionCacheSupport !== null) {
-                $lines = array_merge(
-                    $lines,
-                    $this->renderCachedBatchCollectionRelation(
-                        $mapper,
-                        $relation,
-                        $collectionCacheSupport,
-                        $indent
-                    )
-                );
-                continue;
+            $method = $statement->getId();
+            $plan = $this->relations->forStatement($statement);
+            $keys = '$__relKeys' . $relation->id;
+            $objects = '$__relObjects' . $relation->id;
+            $lines[] = "{$pad}if ({$keys} !== []) {";
+            $lines[] = "{$pad}    \$__groups = [];";
+            $row = null;
+            if ($plan !== null) {
+                $lines[] = "{$pad}    \$__batchRows = [];";
+            } else {
+                $args = '$__row';
+                if ($this->relations->needsRowTransaction($statement)) {
+                    array_push($lines, ...$this->identityMapRenderer->renderReadTransaction($statement, '$__batchTx', $indent + 4));
+                    $args .= ', $__batchTx';
+                }
+                $row = '$this->' . $this->context->relationHydrator($method) . "({$args})";
             }
-
-            $lines[] = "{$pad}if ({$objectsVar} !== []) {";
-            if ($keyProperties !== null) {
-                $paramOrder = $relation->paramOrder ?? [];
-                if ($paramOrder === []) {
-                    $paramOrder = array_keys($keyProperties);
-                }
-                $keyProps = [];
-                foreach ($paramOrder as $paramName) {
-                    if (isset($keyProperties[$paramName])) {
-                        $keyProps[] = $keyProperties[$paramName];
-                    }
-                }
-                if ($keyProps === []) {
-                    $keyProps = array_values($keyProperties);
-                }
-                $batchKeysVar = '$__relBatchKeys' . $relId;
-                $lines[] = "{$pad}    {$batchKeysVar} = array_values({$keysVar});";
-                if ($batchChunk !== null) {
-                    $chunkVar = '$__relChunk' . $relId;
-                    $chunkCountVar = '$__relChunkCount' . $relId;
-                    $chunkItemVar = '$__relChunkItem' . $relId;
-                    $chunkRowsVar = '$__relChunkRows' . $relId;
-                    $chunkRowVar = '$__relChunkRow' . $relId;
-                    $lines[] = "{$pad}    {$rowsVar} = [];";
-                    $lines[] = "{$pad}    {$chunkVar} = [];";
-                    $lines[] = "{$pad}    {$chunkCountVar} = 0;";
-                    $lines[] = "{$pad}    foreach ({$batchKeysVar} as {$chunkItemVar}) {";
-                    $lines[] = "{$pad}        {$chunkVar}[] = {$chunkItemVar};";
-                    $lines[] = "{$pad}        {$chunkCountVar}++;";
-                    $lines[] = "{$pad}        if ({$chunkCountVar} === {$batchChunk}) {";
-                    $lines[] = "{$pad}            {$chunkRowsVar} = \$this->{$method}({$chunkVar});";
-                    $lines[] = "{$pad}            foreach ({$chunkRowsVar} as {$chunkRowVar}) {";
-                    $lines[] = "{$pad}                {$rowsVar}[] = {$chunkRowVar};";
-                    $lines[] = "{$pad}            }";
-                    $lines[] = "{$pad}            {$chunkVar} = [];";
-                    $lines[] = "{$pad}            {$chunkCountVar} = 0;";
-                    $lines[] = "{$pad}        }";
-                    $lines[] = "{$pad}    }";
-                    $lines[] = "{$pad}    if ({$chunkVar} !== []) {";
-                    $lines[] = "{$pad}        {$chunkRowsVar} = \$this->{$method}({$chunkVar});";
-                    $lines[] = "{$pad}        foreach ({$chunkRowsVar} as {$chunkRowVar}) {";
-                    $lines[] = "{$pad}            {$rowsVar}[] = {$chunkRowVar};";
-                    $lines[] = "{$pad}        }";
-                    $lines[] = "{$pad}    }";
-                } else {
-                    $lines[] = "{$pad}    {$rowsVar} = \$this->{$method}({$batchKeysVar});";
-                }
-                $lines[] = "{$pad}    {$groupVar} = [];";
-                $lines[] = "{$pad}    foreach ({$rowsVar} as {$itemVar}) {";
-                $lines[] = "{$pad}        {$itemKeyVar} = [];";
-                foreach ($keyProps as $idx => $property) {
-                    $propLiteral = var_export($property, true);
-                    $partVar = '$__relKeyPart' . $relId . '_' . $idx;
-                    $errorMessage = var_export(
-                        'Missing key property ' . $property . ' for relation ' . $relation->property,
-                        true
-                    );
-                    $lines[] = "{$pad}        {$partVar} = \\Archetype\\Codegen\\Runtime\\MapperHelper::readKey({$itemVar}, {$propLiteral});";
-                    $lines[] = "{$pad}        if ({$partVar} === null) {";
-                    $lines[] = "{$pad}            throw new \\RuntimeException({$errorMessage});";
-                    $lines[] = "{$pad}        }";
-                    $lines[] = "{$pad}        {$itemKeyVar}[] = {$partVar};";
-                }
-                $lines[] = "{$pad}        {$itemKeyVar} = serialize({$itemKeyVar});";
-                $lines[] = "{$pad}        {$groupVar}[{$itemKeyVar}][] = {$itemVar};";
+            $cache = $relation->cacheId;
+            if ($cache !== null) {
+                $literal = var_export($cache, true);
+                array_push($lines, ...$this->renderBatchCacheHits($relation, $row, $literal, $keys, $pad . '    '));
+            }
+            $chunks = $relation->batchChunk !== null
+                ? "array_chunk({$keys}, {$relation->batchChunk})"
+                : "({$keys} === [] ? [] : [array_values({$keys})])";
+            $lines[] = "{$pad}    foreach ({$chunks} as \$__chunk) {";
+            $lines[] = "{$pad}        foreach (\$this->dataAccess->{$method}(\$__chunk) as \$__row) {";
+            if ($plan === null) {
+                array_push($lines, ...$this->renderBatchGrouping($relation, $method, $row, $pad . '            '));
+                $lines[] = "{$pad}        }";
                 $lines[] = "{$pad}    }";
             } else {
-                $keyProperty = $relation->keyProperty;
-                if ($keyProperty === null) {
-                    throw new \RuntimeException(
-                        "Missing keyProperty for relation '" . $relation->property . "'"
-                    );
-                }
-                $keyPropLiteral = var_export($keyProperty, true);
-                $errorMessage = var_export(
-                    'Missing key property ' . $keyProperty . ' for relation ' . $relation->property,
-                    true
-                );
-                $lines[] = "{$pad}    {$keysVar} = array_keys({$objectsVar});";
-                if ($batchChunk !== null) {
-                    $chunkVar = '$__relChunk' . $relId;
-                    $chunkCountVar = '$__relChunkCount' . $relId;
-                    $chunkItemVar = '$__relChunkItem' . $relId;
-                    $chunkRowsVar = '$__relChunkRows' . $relId;
-                    $chunkRowVar = '$__relChunkRow' . $relId;
-                    $lines[] = "{$pad}    {$rowsVar} = [];";
-                    $lines[] = "{$pad}    {$chunkVar} = [];";
-                    $lines[] = "{$pad}    {$chunkCountVar} = 0;";
-                    $lines[] = "{$pad}    foreach ({$keysVar} as {$chunkItemVar}) {";
-                    $lines[] = "{$pad}        {$chunkVar}[] = {$chunkItemVar};";
-                    $lines[] = "{$pad}        {$chunkCountVar}++;";
-                    $lines[] = "{$pad}        if ({$chunkCountVar} === {$batchChunk}) {";
-                    $lines[] = "{$pad}            {$chunkRowsVar} = \$this->{$method}({$chunkVar});";
-                    $lines[] = "{$pad}            foreach ({$chunkRowsVar} as {$chunkRowVar}) {";
-                    $lines[] = "{$pad}                {$rowsVar}[] = {$chunkRowVar};";
-                    $lines[] = "{$pad}            }";
-                    $lines[] = "{$pad}            {$chunkVar} = [];";
-                    $lines[] = "{$pad}            {$chunkCountVar} = 0;";
-                    $lines[] = "{$pad}        }";
-                    $lines[] = "{$pad}    }";
-                    $lines[] = "{$pad}    if ({$chunkVar} !== []) {";
-                    $lines[] = "{$pad}        {$chunkRowsVar} = \$this->{$method}({$chunkVar});";
-                    $lines[] = "{$pad}        foreach ({$chunkRowsVar} as {$chunkRowVar}) {";
-                    $lines[] = "{$pad}            {$rowsVar}[] = {$chunkRowVar};";
-                    $lines[] = "{$pad}        }";
-                    $lines[] = "{$pad}    }";
-                } else {
-                    $lines[] = "{$pad}    {$rowsVar} = \$this->{$method}({$keysVar});";
-                }
-                $lines[] = "{$pad}    {$groupVar} = [];";
-                $lines[] = "{$pad}    foreach ({$rowsVar} as {$itemVar}) {";
-                $lines[] = "{$pad}        {$itemKeyVar} = \\Archetype\\Codegen\\Runtime\\MapperHelper::readKey({$itemVar}, {$keyPropLiteral});";
-                $lines[] = "{$pad}        if ({$itemKeyVar} === null) {";
-                $lines[] = "{$pad}            throw new \\RuntimeException({$errorMessage});";
+                // Nested relations use one index across all chunks and hits to coalesce joined rows.
+                $hydrate = $this->context->relationHydrator($method);
+                $lines[] = "{$pad}            \$__batchRows[] = \$__row;";
                 $lines[] = "{$pad}        }";
-                $lines[] = "{$pad}        {$groupVar}[{$itemKeyVar}][] = {$itemVar};";
                 $lines[] = "{$pad}    }";
-            }
-            $lines[] = "{$pad}    foreach ({$objectsVar} as {$keyVar} => {$listVar}) {";
-            if ($relation->kind === RelationMapIr::KIND_COLLECTION) {
-                $lines[] = "{$pad}        {$valueVar} = {$groupVar}[{$keyVar}] ?? [];";
-                $lines[] = "{$pad}        foreach ({$listVar} as {$objVar}) {";
-                if ($backrefExpr !== null) {
-                    $itemVar = '$__relItemRef' . $relId;
-                    $lines[] = "{$pad}            foreach ({$valueVar} as {$itemVar}) {";
-                    $lines[] = "{$pad}                " . $this->renderAssignLine($itemVar, $backrefName, $objVar, $backrefAssignAccess);
-                    $lines[] = "{$pad}            }";
-                }
-                if ($collectionClassExpr !== null) {
-                    $wrappedVar = '$__relWrapped' . $relId;
-                    $lines[] = "{$pad}            {$wrappedVar} = \\Archetype\\Codegen\\Runtime\\CollectionHelper::build({$collectionClassExpr}, {$valueVar});";
-                    $lines[] = "{$pad}            " . $this->renderAssignLine($objVar, $propName, $wrappedVar, $parentAssignAccess);
-                } else {
-                    $lines[] = "{$pad}            " . $this->renderAssignLine($objVar, $propName, $valueVar, $parentAssignAccess);
-                }
+                $entityKey = $this->context->renderInlineKeyExpr('$__row', $plan->root->idColumns, '');
+                $lines[] = "{$pad}    \$__items = \$this->{$hydrate}(\$__batchRows);";
+                $lines[] = "{$pad}    foreach (\$__batchRows as \$__row) {";
+                $lines[] = "{$pad}        \$__entityKey = {$entityKey};";
+                $lines[] = "{$pad}        if (\$__entityKey === null) {";
+                $lines[] = "{$pad}            continue;";
                 $lines[] = "{$pad}        }";
-            } else {
-                $lines[] = "{$pad}        {$valueVar} = {$groupVar}[{$keyVar}][0] ?? null;";
-                $lines[] = "{$pad}        foreach ({$listVar} as {$objVar}) {";
-                if ($backrefExpr !== null) {
-                    $lines[] = "{$pad}            if ({$valueVar} !== null) {";
-                    $lines[] = "{$pad}                " . $this->renderAssignLine($valueVar, $backrefName, $objVar, $backrefAssignAccess);
-                    $lines[] = "{$pad}            }";
-                }
-                $lines[] = "{$pad}            " . $this->renderAssignLine($objVar, $propName, $valueVar, $parentAssignAccess);
-                $lines[] = "{$pad}        }";
+                array_push($lines, ...$this->renderBatchGrouping($relation, $method, null, $pad . '        '));
+                $lines[] = "{$pad}    }";
+                $lines[] = "{$pad}    unset(\$__batchRows, \$__items);";
             }
+            if ($cache !== null) {
+                $lines[] = "{$pad}    foreach (\$__cacheKeys as \$__owner => \$__key) {";
+                $lines[] = "{$pad}        \$this->l2CollectionCacheStoreRows({$literal}, \$__key, \$__storeRows[\$__owner] ?? []);";
+                $lines[] = "{$pad}    }";
+                $lines[] = "{$pad}    unset(\$__storeRows, \$__cacheKeys);";
+            }
+            $lines[] = "{$pad}    foreach ({$objects} as \$__owner => \$__parents) {";
+            $group = '$__groups[$__owner] ?? []';
+            if ($plan !== null) {
+                $group = "array_values({$group})";
+            }
+            $lines[] = "{$pad}        \$__value = {$group};";
+            if ($relation->kind === RelationMapIr::KIND_ASSOCIATION) {
+                $lines[] = "{$pad}        \$__value = \$__value[0] ?? null;";
+            }
+            $lines[] = "{$pad}        foreach (\$__parents as \$__parent) {";
+            array_push($lines, ...$this->renderSelectionAssignment(
+                $relation, '$__parent', '$__value', $indent + 12, secondaryClient: $parentPlan->secondaryClient($relation),
+            ));
+            $lines[] = "{$pad}        }";
             $lines[] = "{$pad}    }";
             $lines[] = "{$pad}}";
         }
         return $lines;
     }
 
-    /**
-     * @return string[]
-     */
+    /** @return string[] */
+    private function renderBatchCacheHits(
+        RelationSelect $relation,
+        ?string $row,
+        string $literal,
+        string $keys,
+        string $pad,
+    ): array {
+        $params = $relation->composite
+            ? '$__params'
+            : '[' . var_export(array_key_first($relation->columns), true) . ' => $__params]';
+        $lines = [
+            "{$pad}\$__cacheKeys = \$__storeRows = [];",
+            "{$pad}if (\$this->l2CollectionCacheReadPersister({$literal}) !== null) {",
+            "{$pad}    foreach ({$keys} as \$__owner => \$__params) {",
+            "{$pad}        \$__key = \$this->l2CollectionCacheKey({$literal}, {$params});",
+            "{$pad}        \$__hit = \$this->l2CollectionCacheLoadRows({$literal}, \$__key);",
+            "{$pad}        if (\$__hit === null) {",
+            "{$pad}            \$__cacheKeys[\$__owner] = \$__key;",
+            "{$pad}            continue;",
+            "{$pad}        }",
+            "{$pad}        unset({$keys}[\$__owner]);",
+        ];
+        $lines[] = "{$pad}        foreach (\$__hit as \$__row) {";
+        $lines[] = $row === null
+            ? "{$pad}            \$__batchRows[] = \$__row;"
+            : "{$pad}            \$__groups[\$__owner][] = {$row};";
+        $lines[] = "{$pad}        }";
+        $lines[] = "{$pad}    }";
+        $lines[] = "{$pad}    unset(\$__hit);";
+        $lines[] = "{$pad}}";
+        return $lines;
+    }
+
+    /** @return string[] */
+    private function renderBatchGrouping(RelationSelect $relation, string $method, ?string $hydrate, string $pad): array
+    {
+        // A managed entity may already have a pending foreign-key edit. SQL owns membership.
+        $parts = [];
+        foreach ($relation->columns as $param => $column) {
+            $source = var_export($column, true);
+            $error = var_export("Missing batch key column '{$column}' in '{$method}'", true);
+            $parts[$param] = "\$__row[{$source}] ?? throw new \\RuntimeException({$error})";
+        }
+        $lines = ["{$pad}\$__owner = " . $this->ownerKey($parts) . ';'];
+        $lines[] = $hydrate !== null
+            ? "{$pad}\$__groups[\$__owner][] = {$hydrate};"
+            : "{$pad}\$__groups[\$__owner][\$__entityKey] = \$__items[\$__entityKey];";
+        if ($relation->cacheId !== null) {
+            $lines[] = "{$pad}if (isset(\$__cacheKeys[\$__owner])) {";
+            $lines[] = "{$pad}    \$__storeRows[\$__owner][] = \$__row;";
+            $lines[] = "{$pad}}";
+        }
+        return $lines;
+    }
+
+    /** @return string[] */
     private function renderRelationAssignmentLoops(RelationNode $node, bool $isRoot, int $indent): array
     {
         $lines = [];
         if ($node->children !== []) {
-            if ($isRoot) {
-                $indexVar = '$index';
-                $keyVar = '$rootKey';
-                $objVar = '$root';
-            } else {
-                if ($node->indexVar === null) {
-                    throw new \RuntimeException('Relation node missing index var');
-                }
-                $indexVar = $node->indexVar;
-                $keyVar = '$relKey' . $node->id;
-                $objVar = '$rel' . $node->id;
-            }
+            $indexVar = $node->indexVar;
+            $keyVar = $isRoot ? '$rootKey' : '$relKey' . $node->id;
+            $objVar = $isRoot ? '$root' : '$rel' . $node->id;
 
             $pad = str_repeat(' ', $indent);
             $lines[] = "{$pad}foreach ({$indexVar} as {$keyVar} => {$objVar}) {";
@@ -789,42 +544,41 @@ PHP;
 
             foreach ($node->children as $child) {
                 $propName = $child->property;
-                $prop = var_export($propName, true);
                 $parentAssignAccess = $node->assignAccess;
                 $childAssignAccess = $child->assignAccess;
                 $bucketVar = $child->bucketVar;
                 $collectionClass = $child->collectionClass;
                 $collectionClassExpr = $collectionClass !== null ? var_export($collectionClass, true) : null;
                 $backrefName = $child->backref;
-                $backrefExpr = $backrefName !== null ? var_export($backrefName, true) : null;
                 if ($bucketVar === null) {
                     throw new \RuntimeException('Relation node missing bucket var');
                 }
                 if ($child->kind === RelationMapIr::KIND_ASSOCIATION) {
                     $childVar = '$relChild' . $child->id;
-                    $lines[] = "{$padInner}if (isset({$bucketVar}[{$keyVar}])) {";
-                    $lines[] = "{$padInner}    {$childVar} = {$bucketVar}[{$keyVar}];";
-                    if ($backrefExpr !== null) {
-                        $lines[] = "{$padInner}    " . $this->renderAssignLine($childVar, $backrefName, $objVar, $childAssignAccess);
+                    $lines[] = "{$padInner}{$childVar} = {$bucketVar}[{$keyVar}] ?? null;";
+                    if ($backrefName !== null) {
+                        $lines[] = "{$padInner}if ({$childVar} !== null) {";
+                        array_push($lines, ...$this->renderAssignment($childVar, $backrefName, $objVar, $childAssignAccess, $innerIndent + 4));
+                        $lines[] = "{$padInner}}";
                     }
-                    $lines[] = "{$padInner}    " . $this->renderAssignLine($objVar, $propName, $childVar, $parentAssignAccess);
-                    $lines[] = "{$padInner}}";
+                    array_push($lines, ...$this->renderAssignment($objVar, $propName, $childVar, $parentAssignAccess, $innerIndent));
                 } else {
                     $listVar = '$list' . $child->id;
-                    $lines[] = "{$padInner}{$listVar} = {$bucketVar}[{$keyVar}] ?? [];";
-                    if ($backrefExpr !== null) {
+                    $lines[] = "{$padInner}{$listVar} = array_values({$bucketVar}[{$keyVar}] ?? []);";
+                    $lines[] = "{$padInner}unset({$bucketVar}[{$keyVar}]);";
+                    if ($backrefName !== null) {
                         $itemVar = '$relItem' . $child->id;
                         $lines[] = "{$padInner}foreach ({$listVar} as {$itemVar}) {";
-                        $lines[] = "{$padInner}    " . $this->renderAssignLine($itemVar, $backrefName, $objVar, $childAssignAccess);
+                        array_push($lines, ...$this->renderAssignment($itemVar, $backrefName, $objVar, $childAssignAccess, $innerIndent + 4));
                         $lines[] = "{$padInner}}";
                     }
                     if ($collectionClassExpr !== null) {
                         $valueVar = '$relValue' . $child->id;
                         $lines[] = "{$padInner}{$valueVar} = \\Archetype\\Codegen\\Runtime\\CollectionHelper::build({$collectionClassExpr}, {$listVar});";
-                        $lines[] = "{$padInner}" . $this->renderAssignLine($objVar, $propName, $valueVar, $parentAssignAccess);
                     } else {
-                        $lines[] = "{$padInner}" . $this->renderAssignLine($objVar, $propName, $listVar, $parentAssignAccess);
+                        $valueVar = $listVar;
                     }
+                    array_push($lines, ...$this->renderAssignment($objVar, $propName, $valueVar, $parentAssignAccess, $innerIndent));
                 }
             }
 
@@ -841,671 +595,6 @@ PHP;
     }
 
     /**
-     * @return array{
-     *   relationId:string,
-     *   builder:string,
-     *   idColumns:string[],
-     *   paramOrder:string[],
-     *   targetRoot:RelationNode,
-     *   identityTypeLiteral:string,
-     *   snapshotMethod:string,
-     *   identityEnabled:bool
-     * }|null
-     */
-    private function buildCollectionCacheSupportFromPlan(MapperIr $mapper, RelationSelect $relation): ?array
-    {
-        if ($relation->kind !== RelationMapIr::KIND_COLLECTION) {
-            return null;
-        }
-
-        $plan = $this->collectionCachePlanner->planCollectionSelectCacheSupport(
-            $mapper, $relation->parentType, $relation->property,
-            $relation->selectId, $relation->batchSelectId ?? null, $relation->batch,
-        );
-        if ($plan === null) {
-            return null;
-        }
-
-        $resultMap = $mapper->getResultMap($plan->resultMapId);
-        if ($resultMap === null) {
-            return null;
-        }
-
-        return [
-            'relationId' => $plan->relationId,
-            'builder' => $this->context->buildMethodName($resultMap),
-            'idColumns' => $plan->idColumns,
-            'paramOrder' => $plan->paramOrder,
-            'targetRoot' => $this->relationTreeBuilder->buildRelationTree($mapper, $resultMap),
-            'identityTypeLiteral' => $this->context->identityTypeLiteral($resultMap),
-            'snapshotMethod' => $resultMap->hasDiscriminator()
-                ? 'snapshotEntity'
-                : $this->context->snapshotMethodName($resultMap),
-            'identityEnabled' => $plan->identityEnabled,
-        ];
-    }
-
-    /**
-     * @param array{
-     *   relationId:string,
-     *   builder:string,
-     *   idColumns:string[],
-     *   paramOrder:string[],
-     *   targetRoot:RelationNode,
-     *   identityTypeLiteral:string,
-     *   snapshotMethod:string,
-     *   identityEnabled:bool
-     * } $support
-     * @return string[]
-     */
-    private function renderCachedCollectionSelectLoad(
-        MapperIr $mapper,
-        array $support,
-        string $dbCallExpr,
-        string $paramsExpr,
-        string $rowsVar,
-        string $resultVar,
-        int $relId,
-        int $indent
-    ): array {
-        $pad = str_repeat(' ', $indent);
-        $relationIdLiteral = var_export($support['relationId'], true);
-        $keyVar = '$__relL2Key' . $relId;
-        $lines = [];
-        $lines[] = "{$pad}{$keyVar} = \$this->l2CollectionCacheKey({$relationIdLiteral}, {$paramsExpr});";
-        $lines[] = "{$pad}{$rowsVar} = \$this->l2CollectionCacheLoadRows({$relationIdLiteral}, {$keyVar});";
-        $lines[] = "{$pad}if (is_array({$rowsVar})) {";
-        $lines = array_merge(
-            $lines,
-            $this->renderCollectionObjectsFromRows($mapper, $support, $rowsVar, $resultVar, $relId, $indent + 4)
-        );
-        $lines[] = "{$pad}} else {";
-        $lines[] = "{$pad}    {$rowsVar} = {$dbCallExpr};";
-        $lines[] = "{$pad}    \$this->l2CollectionCacheStoreRows({$relationIdLiteral}, {$keyVar}, {$rowsVar});";
-        $lines = array_merge(
-            $lines,
-            $this->renderCollectionObjectsFromRows($mapper, $support, $rowsVar, $resultVar, $relId, $indent + 4)
-        );
-        $lines[] = "{$pad}}";
-
-        return $lines;
-    }
-
-    /**
-     * @param array{
-     *   relationId:string,
-     *   builder:string,
-     *   idColumns:string[],
-     *   paramOrder:string[],
-     *   targetRoot:RelationNode,
-     *   identityTypeLiteral:string,
-     *   snapshotMethod:string,
-     *   identityEnabled:bool
-     * } $support
-     * @return string[]
-     */
-    private function renderCachedBatchCollectionRelation(
-        MapperIr $mapper,
-        RelationSelect $relation,
-        array $support,
-        int $indent
-    ): array {
-        $pad = str_repeat(' ', $indent);
-        $relId = $relation->id;
-        $objectsVar = '$__relObjects' . $relId;
-        $keysVar = '$__relKeys' . $relId;
-        $groupVar = '$__relGroup' . $relId;
-        $keyVar = '$__relKey' . $relId;
-        $listVar = '$__relList' . $relId;
-        $objVar = '$__relObj' . $relId;
-        $valueVar = '$__relValue' . $relId;
-        $propName = $relation->property;
-        $collectionClassExpr = $relation->collectionClass !== null ? var_export($relation->collectionClass, true) : null;
-        $backrefName = $relation->backref;
-        $backrefExpr = $backrefName !== null ? var_export($backrefName, true) : null;
-        $parentAssignAccess = $relation->parentAssignAccess;
-        $backrefAssignAccess = $relation->backrefAssignAccess;
-        $method = $relation->batchSelectId ?? $relation->selectId;
-        $batchChunk = $relation->batchChunk;
-        $lines = [];
-
-        $lines[] = "{$pad}if ({$objectsVar} !== []) {";
-        $lines[] = "{$pad}    {$groupVar} = [];";
-
-        if ($relation->keyProperties !== null) {
-            $ownerKeyVar = '$__relOwnerKey' . $relId;
-            $keyDataVar = '$__relKeyData' . $relId;
-            $cacheKeyVar = '$__relCacheKey' . $relId;
-            $cacheRowsVar = '$__relCacheRows' . $relId;
-            $cacheResultVar = '$__relCacheResult' . $relId;
-            $missMapVar = '$__relMissMap' . $relId;
-
-            $lines[] = "{$pad}    {$missMapVar} = [];";
-            $lines[] = "{$pad}    foreach ({$keysVar} as {$ownerKeyVar} => {$keyDataVar}) {";
-            $relationIdLiteral = var_export($support['relationId'], true);
-            $lines[] = "{$pad}        {$cacheKeyVar} = \$this->l2CollectionCacheKey({$relationIdLiteral}, {$keyDataVar});";
-            $lines[] = "{$pad}        {$cacheRowsVar} = \$this->l2CollectionCacheLoadRows({$relationIdLiteral}, {$cacheKeyVar});";
-            $lines[] = "{$pad}        if (is_array({$cacheRowsVar})) {";
-                $lines = array_merge(
-                    $lines,
-                    $this->renderCollectionObjectsFromRows(
-                        $mapper,
-                        $support,
-                        $cacheRowsVar,
-                        $cacheResultVar,
-                        $relId,
-                        $indent + 12
-                )
-            );
-            $lines[] = "{$pad}            {$groupVar}[{$ownerKeyVar}] = {$cacheResultVar};";
-            $lines[] = "{$pad}        } else {";
-            $lines[] = "{$pad}            {$missMapVar}[{$ownerKeyVar}] = {$keyDataVar};";
-            $lines[] = "{$pad}        }";
-            $lines[] = "{$pad}    }";
-            $lines[] = "{$pad}    if ({$missMapVar} !== []) {";
-                $lines = array_merge(
-                    $lines,
-                    $this->renderCachedBatchCollectionCompositeMisses(
-                        $mapper,
-                        $relation,
-                        $support,
-                        $method,
-                        $batchChunk,
-                        $groupVar,
-                    $missMapVar,
-                    $indent + 8
-                )
-            );
-            $lines[] = "{$pad}    }";
-        } else {
-            $keyProperty = $relation->keyProperty;
-            if ($keyProperty === null) {
-                throw new \RuntimeException("Missing keyProperty for relation '" . $relation->property . "'");
-            }
-
-            $paramName = $support['paramOrder'][0] ?? null;
-            if (!is_string($paramName) || $paramName === '') {
-                throw new \RuntimeException(
-                    "Missing cache param order for batch collection relation '" . $relation->property . "'"
-                );
-            }
-
-            $ownerKeyVar = '$__relOwnerKey' . $relId;
-            $cacheParamsVar = '$__relCacheParams' . $relId;
-            $cacheKeyVar = '$__relCacheKey' . $relId;
-            $cacheRowsVar = '$__relCacheRows' . $relId;
-            $cacheResultVar = '$__relCacheResult' . $relId;
-            $missKeysVar = '$__relMissKeys' . $relId;
-            $paramNameLiteral = var_export($paramName, true);
-
-            $lines[] = "{$pad}    {$missKeysVar} = [];";
-            $lines[] = "{$pad}    foreach (array_keys({$objectsVar}) as {$ownerKeyVar}) {";
-            $lines[] = "{$pad}        {$cacheParamsVar} = [{$paramNameLiteral} => {$ownerKeyVar}];";
-            $relationIdLiteral = var_export($support['relationId'], true);
-            $lines[] = "{$pad}        {$cacheKeyVar} = \$this->l2CollectionCacheKey({$relationIdLiteral}, {$cacheParamsVar});";
-            $lines[] = "{$pad}        {$cacheRowsVar} = \$this->l2CollectionCacheLoadRows({$relationIdLiteral}, {$cacheKeyVar});";
-            $lines[] = "{$pad}        if (is_array({$cacheRowsVar})) {";
-                $lines = array_merge(
-                    $lines,
-                    $this->renderCollectionObjectsFromRows(
-                        $mapper,
-                        $support,
-                        $cacheRowsVar,
-                        $cacheResultVar,
-                        $relId,
-                        $indent + 12
-                )
-            );
-            $lines[] = "{$pad}            {$groupVar}[{$ownerKeyVar}] = {$cacheResultVar};";
-            $lines[] = "{$pad}        } else {";
-            $lines[] = "{$pad}            {$missKeysVar}[] = {$ownerKeyVar};";
-            $lines[] = "{$pad}        }";
-            $lines[] = "{$pad}    }";
-            $lines[] = "{$pad}    if ({$missKeysVar} !== []) {";
-                $lines = array_merge(
-                    $lines,
-                    $this->renderCachedBatchCollectionScalarMisses(
-                        $mapper,
-                        $relation,
-                        $support,
-                        $method,
-                        $batchChunk,
-                        $groupVar,
-                    $missKeysVar,
-                    $paramName,
-                    $keyProperty,
-                    $indent + 8
-                )
-            );
-            $lines[] = "{$pad}    }";
-        }
-
-        $lines[] = "{$pad}    foreach ({$objectsVar} as {$keyVar} => {$listVar}) {";
-        $lines[] = "{$pad}        {$valueVar} = {$groupVar}[{$keyVar}] ?? [];";
-        $lines[] = "{$pad}        foreach ({$listVar} as {$objVar}) {";
-        if ($backrefExpr !== null) {
-            $itemVar = '$__relItemRef' . $relId;
-            $lines[] = "{$pad}            foreach ({$valueVar} as {$itemVar}) {";
-            $lines[] = "{$pad}                " . $this->renderAssignLine($itemVar, $backrefName, $objVar, $backrefAssignAccess);
-            $lines[] = "{$pad}            }";
-        }
-        if ($collectionClassExpr !== null) {
-            $wrappedVar = '$__relWrapped' . $relId;
-            $lines[] = "{$pad}            {$wrappedVar} = \\Archetype\\Codegen\\Runtime\\CollectionHelper::build({$collectionClassExpr}, {$valueVar});";
-            $lines[] = "{$pad}            " . $this->renderAssignLine($objVar, $propName, $wrappedVar, $parentAssignAccess);
-        } else {
-            $lines[] = "{$pad}            " . $this->renderAssignLine($objVar, $propName, $valueVar, $parentAssignAccess);
-        }
-        $lines[] = "{$pad}        }";
-        $lines[] = "{$pad}    }";
-        $lines[] = "{$pad}}";
-
-        return $lines;
-    }
-
-    /**
-     * @param array{
-     *   relationId:string,
-     *   builder:string,
-     *   idColumns:string[],
-     *   paramOrder:string[],
-     *   targetRoot:RelationNode,
-     *   identityTypeLiteral:string,
-     *   snapshotMethod:string,
-     *   identityEnabled:bool
-     * } $support
-     * @return string[]
-     */
-    private function renderCachedBatchCollectionCompositeMisses(
-        MapperIr $mapper,
-        RelationSelect $relation,
-        array $support,
-        string $method,
-        ?int $batchChunk,
-        string $groupVar,
-        string $missMapVar,
-        int $indent
-    ): array {
-        $pad = str_repeat(' ', $indent);
-        $relId = $relation->id;
-        $batchKeysVar = '$__relBatchKeys' . $relId;
-        $rowsVar = '$__relRows' . $relId;
-        $rowVar = '$__relRow' . $relId;
-        $entityVar = '$__relEntity' . $relId;
-        $entityKeyVar = '$__relEntityKey' . $relId;
-        $rowKeyVar = '$__relRowOwnerKey' . $relId;
-        $groupRowsVar = '$__relGroupedRows' . $relId;
-        $groupResultVar = '$__relGroupedResult' . $relId;
-        $ownerKeyVar = '$__relOwnerKey' . $relId;
-        $keyDataVar = '$__relKeyData' . $relId;
-        $cacheKeyVar = '$__relCacheKey' . $relId;
-        $storeRowsVar = '$__relStoreRows' . $relId;
-        $relationIdLiteral = var_export($support['relationId'], true);
-        $lines = [];
-
-        $lines[] = "{$pad}{$batchKeysVar} = array_values({$missMapVar});";
-        $lines = array_merge(
-            $lines,
-            $this->renderBatchCollectionRowsLoad($method, $batchKeysVar, $rowsVar, $batchChunk, $indent)
-        );
-        $lines[] = "{$pad}{$groupRowsVar} = [];";
-        $lines[] = "{$pad}foreach ({$rowsVar} as {$rowVar}) {";
-        $lines = array_merge(
-            $lines,
-            $this->renderCollectionEntityFromRow(
-                $support,
-                $rowVar,
-                $entityVar,
-                $entityKeyVar,
-                $indent + 4
-            )
-        );
-        $lines = array_merge(
-            $lines,
-            $this->renderCompositeBatchOwnerKeyFromEntity(
-                $relation,
-                $support,
-                $entityVar,
-                $rowKeyVar,
-                $indent + 4
-            )
-        );
-        $lines[] = "{$pad}    {$groupRowsVar}[{$rowKeyVar}][] = {$rowVar};";
-        $lines[] = "{$pad}}";
-        $lines[] = "{$pad}foreach ({$missMapVar} as {$ownerKeyVar} => {$keyDataVar}) {";
-        $lines[] = "{$pad}    {$cacheKeyVar} = \$this->l2CollectionCacheKey({$relationIdLiteral}, {$keyDataVar});";
-        $lines[] = "{$pad}    {$storeRowsVar} = {$groupRowsVar}[{$ownerKeyVar}] ?? [];";
-        $lines[] = "{$pad}    \$this->l2CollectionCacheStoreRows({$relationIdLiteral}, {$cacheKeyVar}, {$storeRowsVar});";
-        $lines = array_merge(
-            $lines,
-            $this->renderCollectionObjectsFromRows(
-                $mapper,
-                $support,
-                $storeRowsVar,
-                $groupResultVar,
-                $relId,
-                $indent + 4
-            )
-        );
-        $lines[] = "{$pad}    {$groupVar}[{$ownerKeyVar}] = {$groupResultVar};";
-        $lines[] = "{$pad}}";
-
-        return $lines;
-    }
-
-    /**
-     * @param array{
-     *   relationId:string,
-     *   builder:string,
-     *   idColumns:string[],
-     *   paramOrder:string[],
-     *   targetRoot:RelationNode,
-     *   identityTypeLiteral:string,
-     *   snapshotMethod:string,
-     *   identityEnabled:bool
-     * } $support
-     * @return string[]
-     */
-    private function renderCachedBatchCollectionScalarMisses(
-        MapperIr $mapper,
-        RelationSelect $relation,
-        array $support,
-        string $method,
-        ?int $batchChunk,
-        string $groupVar,
-        string $missKeysVar,
-        string $paramName,
-        string $keyProperty,
-        int $indent
-    ): array {
-        $pad = str_repeat(' ', $indent);
-        $relId = $relation->id;
-        $rowsVar = '$__relRows' . $relId;
-        $rowVar = '$__relRow' . $relId;
-        $entityVar = '$__relEntity' . $relId;
-        $entityKeyVar = '$__relEntityKey' . $relId;
-        $rowKeyVar = '$__relRowOwnerKey' . $relId;
-        $groupRowsVar = '$__relGroupedRows' . $relId;
-        $groupResultVar = '$__relGroupedResult' . $relId;
-        $ownerKeyVar = '$__relOwnerKey' . $relId;
-        $cacheParamsVar = '$__relCacheParams' . $relId;
-        $cacheKeyVar = '$__relCacheKey' . $relId;
-        $storeRowsVar = '$__relStoreRows' . $relId;
-        $keyPropLiteral = var_export($keyProperty, true);
-        $paramNameLiteral = var_export($paramName, true);
-        $errorMessage = var_export(
-            'Missing key property ' . $keyProperty . ' for relation ' . $relation->property,
-            true
-        );
-        $relationIdLiteral = var_export($support['relationId'], true);
-        $lines = [];
-
-        $lines = array_merge(
-            $lines,
-            $this->renderBatchCollectionRowsLoad($method, $missKeysVar, $rowsVar, $batchChunk, $indent)
-        );
-        $lines[] = "{$pad}{$groupRowsVar} = [];";
-        $lines[] = "{$pad}foreach ({$rowsVar} as {$rowVar}) {";
-        $lines = array_merge(
-            $lines,
-            $this->renderCollectionEntityFromRow(
-                $support,
-                $rowVar,
-                $entityVar,
-                $entityKeyVar,
-                $indent + 4
-            )
-        );
-        $lines[] = "{$pad}    {$rowKeyVar} = \\Archetype\\Codegen\\Runtime\\MapperHelper::readKey({$entityVar}, {$keyPropLiteral});";
-        $lines[] = "{$pad}    if ({$rowKeyVar} === null) {";
-        $lines[] = "{$pad}        throw new \\RuntimeException({$errorMessage});";
-        $lines[] = "{$pad}    }";
-        $lines[] = "{$pad}    {$groupRowsVar}[{$rowKeyVar}][] = {$rowVar};";
-        $lines[] = "{$pad}}";
-        $lines[] = "{$pad}foreach ({$missKeysVar} as {$ownerKeyVar}) {";
-        $lines[] = "{$pad}    {$cacheParamsVar} = [{$paramNameLiteral} => {$ownerKeyVar}];";
-        $lines[] = "{$pad}    {$cacheKeyVar} = \$this->l2CollectionCacheKey({$relationIdLiteral}, {$cacheParamsVar});";
-        $lines[] = "{$pad}    {$storeRowsVar} = {$groupRowsVar}[{$ownerKeyVar}] ?? [];";
-        $lines[] = "{$pad}    \$this->l2CollectionCacheStoreRows({$relationIdLiteral}, {$cacheKeyVar}, {$storeRowsVar});";
-        $lines = array_merge(
-            $lines,
-            $this->renderCollectionObjectsFromRows(
-                $mapper,
-                $support,
-                $storeRowsVar,
-                $groupResultVar,
-                $relId,
-                $indent + 4
-            )
-        );
-        $lines[] = "{$pad}    {$groupVar}[{$ownerKeyVar}] = {$groupResultVar};";
-        $lines[] = "{$pad}}";
-
-        return $lines;
-    }
-
-    /**
-     * @return string[]
-     */
-    private function renderBatchCollectionRowsLoad(
-        string $method,
-        string $batchKeysVar,
-        string $rowsVar,
-        ?int $batchChunk,
-        int $indent
-    ): array {
-        $pad = str_repeat(' ', $indent);
-        $lines = [];
-
-        if ($batchChunk !== null) {
-            $chunkVar = '$__relChunkLoad' . md5($rowsVar . $batchKeysVar . $method);
-            $chunkCountVar = '$__relChunkCountLoad' . md5($rowsVar . $batchKeysVar . $method);
-            $chunkItemVar = '$__relChunkItemLoad' . md5($rowsVar . $batchKeysVar . $method);
-            $chunkRowsVar = '$__relChunkRowsLoad' . md5($rowsVar . $batchKeysVar . $method);
-            $chunkRowVar = '$__relChunkRowLoad' . md5($rowsVar . $batchKeysVar . $method);
-            $lines[] = "{$pad}{$rowsVar} = [];";
-            $lines[] = "{$pad}{$chunkVar} = [];";
-            $lines[] = "{$pad}{$chunkCountVar} = 0;";
-            $lines[] = "{$pad}foreach ({$batchKeysVar} as {$chunkItemVar}) {";
-            $lines[] = "{$pad}    {$chunkVar}[] = {$chunkItemVar};";
-            $lines[] = "{$pad}    {$chunkCountVar}++;";
-            $lines[] = "{$pad}    if ({$chunkCountVar} === {$batchChunk}) {";
-            $lines[] = "{$pad}        {$chunkRowsVar} = \$this->dataAccess->{$method}({$chunkVar});";
-            $lines[] = "{$pad}        foreach ({$chunkRowsVar} as {$chunkRowVar}) {";
-            $lines[] = "{$pad}            {$rowsVar}[] = {$chunkRowVar};";
-            $lines[] = "{$pad}        }";
-            $lines[] = "{$pad}        {$chunkVar} = [];";
-            $lines[] = "{$pad}        {$chunkCountVar} = 0;";
-            $lines[] = "{$pad}    }";
-            $lines[] = "{$pad}}";
-            $lines[] = "{$pad}if ({$chunkVar} !== []) {";
-            $lines[] = "{$pad}    {$chunkRowsVar} = \$this->dataAccess->{$method}({$chunkVar});";
-            $lines[] = "{$pad}    foreach ({$chunkRowsVar} as {$chunkRowVar}) {";
-            $lines[] = "{$pad}        {$rowsVar}[] = {$chunkRowVar};";
-            $lines[] = "{$pad}    }";
-            $lines[] = "{$pad}}";
-
-            return $lines;
-        }
-
-        $lines[] = "{$pad}{$rowsVar} = \$this->dataAccess->{$method}({$batchKeysVar});";
-        return $lines;
-    }
-
-    /**
-     * @param array{
-     *   relationId:string,
-     *   builder:string,
-     *   idColumns:string[],
-     *   paramOrder:string[],
-     *   targetRoot:RelationNode,
-     *   identityTypeLiteral:string,
-     *   snapshotMethod:string,
-     *   identityEnabled:bool
-     * } $support
-     * @return string[]
-     */
-    private function renderCompositeBatchOwnerKeyFromEntity(
-        RelationSelect $relation,
-        array $support,
-        string $entityVar,
-        string $keyVar,
-        int $indent
-    ): array {
-        $pad = str_repeat(' ', $indent);
-        $keyProperties = $relation->keyProperties ?? [];
-        $paramOrder = $support['paramOrder'];
-        if ($paramOrder === []) {
-            $paramOrder = array_keys($keyProperties);
-        }
-        $lines = [];
-        $partsVar = '$__relOwnerKeyParts' . $relation->id;
-        $lines[] = "{$pad}{$partsVar} = [];";
-        foreach ($paramOrder as $idx => $paramName) {
-            $property = $keyProperties[$paramName] ?? null;
-            if (!is_string($property) || $property === '') {
-                throw new \RuntimeException(
-                    "Missing key property mapping for batch collection relation '{$relation->property}'."
-                );
-            }
-            $propLiteral = var_export($property, true);
-            $partVar = '$__relOwnerKeyPart' . $relation->id . '_' . $idx;
-            $errorMessage = var_export(
-                'Missing key property ' . $property . ' for relation ' . $relation->property,
-                true
-            );
-            $lines[] = "{$pad}{$partVar} = \\Archetype\\Codegen\\Runtime\\MapperHelper::readKey({$entityVar}, {$propLiteral});";
-            $lines[] = "{$pad}if ({$partVar} === null) {";
-            $lines[] = "{$pad}    throw new \\RuntimeException({$errorMessage});";
-            $lines[] = "{$pad}}";
-            $lines[] = "{$pad}{$partsVar}[] = {$partVar};";
-        }
-        $lines[] = "{$pad}{$keyVar} = serialize({$partsVar});";
-
-        return $lines;
-    }
-
-    /**
-     * @param array{
-     *   relationId:string,
-     *   builder:string,
-     *   idColumns:string[],
-     *   paramOrder:string[],
-     *   identityTypeLiteral:string,
-     *   snapshotMethod:string,
-     *   identityEnabled:bool
-     * } $support
-     * @return string[]
-     */
-    private function renderCollectionEntityFromRow(
-        array $support,
-        string $rowVar,
-        string $entityVar,
-        string $entityKeyVar,
-        int $indent
-    ): array {
-        $pad = str_repeat(' ', $indent);
-        $builder = $support['builder'];
-        $lines = [];
-        $lines[] = "{$pad}{$entityVar} = null;";
-        if ($support['identityEnabled']) {
-            $keyExpr = $this->context->renderInlineKeyExpr($rowVar, $support['idColumns'], '');
-            $lines[] = "{$pad}{$entityKeyVar} = {$keyExpr};";
-            $lines[] = "{$pad}if ({$entityKeyVar} !== null) {";
-            $lines[] = "{$pad}    {$entityVar} = \$this->identityGet({$support['identityTypeLiteral']}, {$entityKeyVar});";
-            $lines[] = "{$pad}}";
-        }
-        $lines[] = "{$pad}if ({$entityVar} === null) {";
-        $lines[] = "{$pad}    {$entityVar} = \$this->objectConstructor->{$builder}({$rowVar});";
-        if ($support['identityEnabled']) {
-            $lines[] = "{$pad}    \$this->identityPut({$support['identityTypeLiteral']}, {$entityKeyVar}, {$entityVar});";
-            $lines[] = "{$pad}    \$this->snapshotPut({$support['identityTypeLiteral']}, {$entityKeyVar}, \$this->{$support['snapshotMethod']}({$entityVar}));";
-        }
-        $lines[] = "{$pad}}";
-
-        return $lines;
-    }
-
-    /**
-     * @param array{
-     *   relationId:string,
-     *   builder:string,
-     *   idColumns:string[],
-     *   paramOrder:string[],
-     *   targetRoot:RelationNode,
-     *   identityTypeLiteral:string,
-     *   snapshotMethod:string,
-     *   identityEnabled:bool
-     * } $support
-     * @return string[]
-     */
-    private function renderCollectionObjectsFromRows(
-        MapperIr $mapper,
-        array $support,
-        string $rowsVar,
-        string $resultVar,
-        int $relId,
-        int $indent
-    ): array {
-        $pad = str_repeat(' ', $indent);
-        $rowVar = '$__relCacheRow' . $relId;
-        $entityVar = '$__relCacheEntity' . $relId;
-        $entityKeyVar = '$__relCacheEntityKey' . $relId;
-        $targetRoot = $support['targetRoot'];
-        if (!$targetRoot instanceof RelationNode) {
-            throw new \RuntimeException('Collection cache support missing target relation root.');
-        }
-        if ($targetRoot->children !== []) {
-            throw new \RuntimeException(
-                "Collection cache target '{$targetRoot->resultMap->getId()}' does not support row-joined nested relations."
-            );
-        }
-
-        if ($targetRoot->selectRelations === []) {
-            $lines = [];
-            $lines[] = "{$pad}{$resultVar} = [];";
-            $lines[] = "{$pad}foreach ({$rowsVar} as {$rowVar}) {";
-            $lines = array_merge(
-                $lines,
-                $this->renderCollectionEntityFromRow($support, $rowVar, $entityVar, $entityKeyVar, $indent + 4)
-            );
-            $lines[] = "{$pad}    {$resultVar}[] = {$entityVar};";
-            $lines[] = "{$pad}}";
-
-            return $lines;
-        }
-
-        $sourceRowsVar = '$__relCacheSourceRows' . $relId;
-        $itemsVar = '$__relCacheItems' . $relId;
-        $lines = [];
-        $lines[] = "{$pad}{$resultVar} = (function(array {$sourceRowsVar}): array {";
-        $lines = array_merge(
-            $lines,
-            $this->renderSelectRelationStateInit($targetRoot->selectRelations, $indent + 4)
-        );
-        $lines[] = "{$pad}    {$itemsVar} = [];";
-        $lines[] = "{$pad}    foreach ({$sourceRowsVar} as {$rowVar}) {";
-        $lines = array_merge(
-            $lines,
-            $this->renderCollectionEntityFromRow($support, $rowVar, $entityVar, $entityKeyVar, $indent + 4)
-        );
-        $lines = array_merge(
-            $lines,
-            $this->renderSelectRelations($mapper, $targetRoot, $entityVar, $rowVar, $indent + 8)
-        );
-        $lines[] = "{$pad}        {$itemsVar}[] = {$entityVar};";
-        $lines[] = "{$pad}    }";
-        $lines = array_merge(
-            $lines,
-            $this->renderSelectBatchRelations($mapper, $targetRoot->selectRelations, $indent + 4)
-        );
-        $lines[] = "{$pad}    return {$itemsVar};";
-        $lines[] = "{$pad}})({$rowsVar});";
-
-        return $lines;
-    }
-
-    /**
      * @param RelationSelect[] $selectRelations
      * @return string[]
      */
@@ -1514,7 +603,10 @@ PHP;
         $pad = str_repeat(' ', $indent);
         $lines = [];
         foreach ($selectRelations as $relation) {
-            if ($relation->batch) {
+            if ($relation->lazyClass !== null) {
+                continue;
+            }
+            if ($relation->batchSelect !== null) {
                 $objectsVar = '$__relObjects' . $relation->id;
                 $keysVar = '$__relKeys' . $relation->id;
                 $lines[] = "{$pad}{$objectsVar} = [];";
@@ -1529,17 +621,35 @@ PHP;
         return $lines;
     }
 
-    private function renderAssignLine(
+    /** @return list<string> */
+    public function renderAssignment(
         string $objVar,
         string $property,
         string $valueExpr,
-        ?string $assignAccess
-    ): string {
-        if ($assignAccess === 'setter') {
-            $method = $this->context->setterName($property);
-            return "{$objVar}->{$method}({$valueExpr});";
-        }
+        ?string $assignAccess,
+        int $indent,
+        ?string $source = null,
+        bool $lazyLoad = false,
+    ): array {
+        $pad = str_repeat(' ', $indent);
         $propExpr = var_export($property, true);
-        return "\\Archetype\\Codegen\\Runtime\\MapperHelper::assignKey({$objVar}, {$propExpr}, {$valueExpr});";
+        $assignment = $assignAccess === 'setter'
+            ? "{$objVar}->{$this->context->setterName($property)}({$valueExpr});"
+            : "\\Archetype\\Codegen\\Runtime\\MapperHelper::assignKey({$objVar}, {$propExpr}, {$valueExpr});";
+        $transactions = ['$__readTx' => '$__readTx !== null'];
+        if (!$lazyLoad) {
+            $transactions['$__readTx'] .= " && !isset(\$__newOwners[spl_object_id({$objVar})])";
+        }
+        if ($source !== null) {
+            $transactions[$source] = "{$source} !== \$__readTx";
+        }
+        $lines = [];
+        foreach ($transactions as $tx => $condition) {
+            $lines[] = "{$pad}if ({$condition}) {";
+            $lines[] = "{$pad}    \$this->identityStore->trackRelation({$tx}, {$objVar}, {$propExpr}, {$valueExpr});";
+            $lines[] = "{$pad}}";
+        }
+        $lines[] = $pad . $assignment;
+        return $lines;
     }
 }

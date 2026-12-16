@@ -5,7 +5,14 @@ namespace Test\Integration;
 
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\Relations\ExampleUpdateBatch\Project;
+use Archetype\Codegen\Relations\ExampleUpdateBatch\User;
+use Archetype\Codegen\Runtime\MapperHelper;
+use Archetype\Database\ClientRegistry;
+use Archetype\Database\PdoClient;
+use Archetype\Mapper\MapperRegistry;
 use PHPUnit\Framework\TestCase;
+use Test\Support\SqliteAccess;
 
 final class CodegenWriteGraphUpdateBatchNoSelfTest extends TestCase
 {
@@ -27,6 +34,41 @@ final class CodegenWriteGraphUpdateBatchNoSelfTest extends TestCase
         $this->assertStringContainsString('$this->updateProjectsBatch(', $updateBlock);
         $this->assertStringNotContainsString('updateUserSelf', $updateBlock);
         $this->assertStringNotContainsString('function updateUserSelf', $mapperCode);
+    }
+
+    /** @requires extension pdo_sqlite */
+    public function testOnlyChildBatchUsesTheStatementTransaction(): void
+    {
+        $ir = (new MapperXmlParser())->parseFile($this->rootPath('tests/fixtures/xml/write-graph/write-graph-update-batch-no-self.xml'));
+        $ir->setClassPrefix('ChildrenOnly');
+        foreach ((new StubGenerator())->write($ir, $this->rootPath('var/generated')) as $file) {
+            require_once $file;
+        }
+        $db = new PdoClient(new SqliteAccess([]));
+        $db->update('CREATE TABLE projects (id INTEGER PRIMARY KEY, name TEXT)');
+        $db->insert("INSERT INTO projects VALUES (2, 'before')");
+        $clients = new ClientRegistry();
+        $clients->register('default', static fn() => $db);
+        $mapper = \Archetype\Codegen\Relations\ExampleUpdateBatch\ChildrenOnlyRegistry::create($clients);
+        $registry = new MapperRegistry([User::class => $mapper]);
+        $registry->getMapper(User::class);
+        $user = new User();
+        $project = new Project();
+        MapperHelper::assignKey($user, 'id', 1);
+        MapperHelper::assignKey($project, 'id', 2);
+        MapperHelper::assignKey($project, 'name', 'after');
+        MapperHelper::assignKey($user, 'projects', [$project]);
+        $tx = $db->getTransactionManager();
+        $tx->beginTransaction();
+        try {
+            $mapper->updateGraph($user);
+            self::assertSame('after', $db->select('SELECT name FROM projects')[0]['name']);
+            self::assertSame(['name' => 'after'], $registry->getSnapshotMap()->get(Project::class, '2'));
+        } finally {
+            $tx->rollBack();
+        }
+        self::assertNull($registry->getSnapshotMap()->get(Project::class, '2'));
+        self::assertSame('before', $db->select('SELECT name FROM projects')[0]['name']);
     }
 
     private function extractMethodBlock(string $code, string $method): string

@@ -3,83 +3,24 @@ declare(strict_types=1);
 
 namespace Archetype\Tool;
 
-use Archetype\Database\ClientRegistry;
 use Archetype\Database\Client;
-use Archetype\Database\PdoClient;
 use Archetype\Database\RetryPolicy;
 use Archetype\Codegen\Parser\MapperXmlParser;
 use Archetype\Schema\MappingSchemaExtractor;
 use Archetype\Schema\SchemaCompatibilityChecker;
 use Archetype\Schema\SchemaDiffer;
 use Archetype\Schema\SchemaExporter;
+use Archetype\Schema\SchemaSnapshot;
 use Archetype\Schema\SchemaSqlGenerator;
 
+/**
+ * @phpstan-import-type Snapshot from SchemaSnapshot
+ */
 final class SchemaTool
 {
-    /** @var list<string> */
-    private const array DEFAULT_HOOK_ENV_ALLOWLIST = [
-        'PATH',
-        'HOME',
-        'LANG',
-        'LC_ALL',
-        'LC_CTYPE',
-        'TZ',
-        'TMPDIR',
-        'TEMP',
-        'TMP',
-        'SYSTEMROOT',
-        'COMSPEC',
-    ];
-
     private const int DEFAULT_MAX_JSON_BYTES = 52_428_800; // 50 MiB
     private const int HOOK_OUTPUT_CAPTURE_BYTES = 65_536; // 64 KiB per stream
     private const int HOOK_OUTPUT_COMPACT_CHARS = 512;
-    private const string STRICT_HOOK_SAFE_PATH = '/usr/local/bin:/usr/bin:/bin';
-    /** @var list<string> */
-    private const array STRICT_HOOK_ENV_DENYLIST = [
-        'PATH',
-        'IFS',
-        'ENV',
-        'BASH_ENV',
-        'LD_PRELOAD',
-        'LD_LIBRARY_PATH',
-        'LD_AUDIT',
-        'LD_DEBUG',
-        'DYLD_INSERT_LIBRARIES',
-        'DYLD_LIBRARY_PATH',
-        'GCONV_PATH',
-        'PHPRC',
-        'PHP_INI_SCAN_DIR',
-    ];
-    /** @var list<string> */
-    private const array STRICT_HOOK_INTERPRETER_PATH_ALLOWLIST = [
-        '/bin/sh',
-        '/usr/bin/sh',
-        '/bin/bash',
-        '/usr/bin/bash',
-        '/bin/dash',
-        '/usr/bin/dash',
-        '/bin/ash',
-        '/usr/bin/ash',
-        '/bin/zsh',
-        '/usr/bin/zsh',
-        '/usr/bin/php',
-        '/usr/local/bin/php',
-    ];
-    /** @var list<string> */
-    private const array STRICT_HOOK_ENV_PATH_ALLOWLIST = [
-        '/usr/bin/env',
-        '/bin/env',
-    ];
-    /** @var list<string> */
-    private const array STRICT_HOOK_ENV_COMMAND_ALLOWLIST = [
-        'sh',
-        'bash',
-        'dash',
-        'ash',
-        'zsh',
-        'php',
-    ];
 
     public function __construct(private readonly string $repoRoot = '')
     {
@@ -94,7 +35,7 @@ final class SchemaTool
         $exporter = new SchemaExporter();
 
         if ($options->action === 'status') {
-            $client = $this->connectDb($options->db);
+            [$client] = (new DatabaseConnector())->connect($options->db);
             $driver = (string)($client->driverName() ?? '');
             $payload = $this->buildSchemaStatusPayload($client, $driver, $options->schema, $options->statusLimit);
 
@@ -111,7 +52,7 @@ final class SchemaTool
             if ($out === null || $out === '') {
                 $this->fail('Missing --out for export');
             }
-            $client = $this->connectDb($options->db);
+            [$client] = (new DatabaseConnector())->connect($options->db);
             $snapshot = $exporter->export($client, $options->schema);
             $flags = JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE;
             if ($options->pretty) {
@@ -173,14 +114,14 @@ final class SchemaTool
             $generator = new SchemaSqlGenerator();
             $sql = $generator->generate($fromSnapshot, $toSnapshot);
 
-            if ($options->manualStrict && ($sql['manual'] ?? []) !== []) {
+            if ($options->manualStrict && $sql['manual'] !== []) {
                 $first = $sql['manual'][0]['message'] ?? 'manual migration zones detected';
                 $count = count($sql['manual']);
                 $this->fail("Manual migration zones detected ({$count}): {$first}", ToolException::EXIT_MANUAL_BLOCK);
             }
-            if ($options->idempotentStrict && ($sql['idempotent'] ?? false) !== true) {
+            if ($options->idempotentStrict && !$sql['idempotent']) {
                 $first = $sql['idempotencyWarnings'][0] ?? 'non-idempotent statements detected';
-                $count = count($sql['idempotencyWarnings'] ?? []);
+                $count = count($sql['idempotencyWarnings']);
                 $this->fail("Non-idempotent SQL diff ({$count}): {$first}", ToolException::EXIT_IDEMPOTENCY_BLOCK);
             }
 
@@ -260,14 +201,14 @@ final class SchemaTool
             $generator = new SchemaSqlGenerator();
             $sql = $generator->generate($fromSnapshot, $toSnapshot);
 
-            if ($options->manualStrict && ($sql['manual'] ?? []) !== []) {
+            if ($options->manualStrict && $sql['manual'] !== []) {
                 $first = $sql['manual'][0]['message'] ?? 'manual migration zones detected';
                 $count = count($sql['manual']);
                 $this->fail("Manual migration zones detected ({$count}): {$first}", ToolException::EXIT_MANUAL_BLOCK);
             }
-            if ($options->idempotentStrict && ($sql['idempotent'] ?? false) !== true) {
+            if ($options->idempotentStrict && !$sql['idempotent']) {
                 $first = $sql['idempotencyWarnings'][0] ?? 'non-idempotent statements detected';
-                $count = count($sql['idempotencyWarnings'] ?? []);
+                $count = count($sql['idempotencyWarnings']);
                 $this->fail("Non-idempotent SQL diff ({$count}): {$first}", ToolException::EXIT_IDEMPOTENCY_BLOCK);
             }
 
@@ -285,11 +226,11 @@ final class SchemaTool
             $sql = $generator->generate($fromSnapshot, $toSnapshot);
             $differ = new SchemaDiffer();
             $diff = $differ->diff($fromSnapshot, $toSnapshot);
-            $compatibility = (new SchemaCompatibilityChecker())->analyze($diff['details'] ?? []);
+            $compatibility = (new SchemaCompatibilityChecker())->analyze($diff['details']);
             $txScope = $this->normalizeTxScope($options->txScope);
             $this->validateApplyPolicy($options, $txScope);
-            $rollbackPolicy = $this->normalizeRollbackPolicy($sql['rollbackPolicy'] ?? null);
-            $manual = array_values((array)($sql['manual'] ?? []));
+            $rollbackPolicy = $this->normalizeRollbackPolicy($sql['rollbackPolicy']);
+            $manual = $sql['manual'];
             $manualApproval = [
                 'required' => false,
                 'verified' => false,
@@ -302,7 +243,7 @@ final class SchemaTool
             $direction = $options->rollback ? 'down' : 'up';
             $preflightOnly = $options->preflightOnly;
 
-            if (!$preflightOnly && $options->compatStrict && ($compatibility['breaking'] ?? []) !== []) {
+            if (!$preflightOnly && $options->compatStrict && $compatibility['breaking'] !== []) {
                 $first = $compatibility['breaking'][0]['message'] ?? 'Breaking compatibility changes detected';
                 $count = count($compatibility['breaking']);
                 $this->fail("Breaking compatibility changes detected ({$count}): {$first}", ToolException::EXIT_COMPAT_BLOCK);
@@ -344,9 +285,9 @@ final class SchemaTool
                     ToolException::EXIT_ROLLBACK_BLOCK
                 );
             }
-            if (!$preflightOnly && $options->idempotentStrict && ($sql['idempotent'] ?? false) !== true) {
+            if (!$preflightOnly && $options->idempotentStrict && !$sql['idempotent']) {
                 $first = $sql['idempotencyWarnings'][0] ?? 'non-idempotent statements detected';
-                $count = count($sql['idempotencyWarnings'] ?? []);
+                $count = count($sql['idempotencyWarnings']);
                 $this->fail("Non-idempotent SQL diff ({$count}): {$first}", ToolException::EXIT_IDEMPOTENCY_BLOCK);
             }
 
@@ -361,18 +302,18 @@ final class SchemaTool
                 direction: $direction
             );
             $statements = $options->rollback
-                ? (array)($sql['rollback'] ?? [])
-                : (array)($sql['statements'] ?? []);
+                ? $sql['rollback']
+                : $sql['statements'];
             $executedStatements = count($statements);
             $migrationId = $this->buildMigrationId($direction, $statements);
             $actor = $this->resolveSchemaActor($options);
-            $hookPolicy = $this->normalizeHookPolicy($options->hookPolicy);
-            $hookAllowedRoots = $this->normalizeHookAllowedRoots($options->hookAllowedRoots, $hookPolicy);
-            $preHooks = $this->normalizeHookScripts($options->preHooks, 'pre', $hookPolicy, $hookAllowedRoots);
-            $postHooks = $this->normalizeHookScripts($options->postHooks, 'post', $hookPolicy, $hookAllowedRoots);
-            $hookEnvAllowlist = $this->normalizeHookEnvAllowlist($options->hookEnvAllowlist, $hookPolicy);
-            $hookTimeoutSeconds = $this->normalizeHookTimeoutSeconds($options->hookTimeoutSeconds, $hookPolicy);
             $hookSecurityPolicy = new HookSecurityPolicy($this->repoRoot);
+            $hookPolicy = $hookSecurityPolicy->normalizeHookPolicy($options->hookPolicy);
+            $hookAllowedRoots = $hookSecurityPolicy->normalizeHookAllowedRoots($options->hookAllowedRoots, $hookPolicy);
+            $preHooks = $hookSecurityPolicy->normalizeHookScripts($options->preHooks, 'pre', $hookPolicy, $hookAllowedRoots);
+            $postHooks = $hookSecurityPolicy->normalizeHookScripts($options->postHooks, 'post', $hookPolicy, $hookAllowedRoots);
+            $hookEnvAllowlist = $hookSecurityPolicy->normalizeHookEnvAllowlist($options->hookEnvAllowlist, $hookPolicy);
+            $hookTimeoutSeconds = $hookSecurityPolicy->normalizeHookTimeoutSeconds($options->hookTimeoutSeconds, $hookPolicy);
             $hookSignatures = $this->captureHookScriptSignatures(
                 array_unique([...$preHooks, ...$postHooks]),
                 $hookSecurityPolicy
@@ -402,7 +343,7 @@ final class SchemaTool
                 'migrationId' => $migrationId,
                 'statementsTotal' => $executedStatements,
                 'manualCount' => count($manual),
-                'idempotent' => (bool)($sql['idempotent'] ?? false),
+                'idempotent' => $sql['idempotent'],
                 'forced' => $options->force,
             ];
             if ($preHooks !== []) {
@@ -427,7 +368,7 @@ final class SchemaTool
                 if ($db === null || $db === '') {
                     $db = $this->dbAliasFromDriver($driver);
                 }
-                $client = $this->connectDb($db);
+                [$client] = (new DatabaseConnector())->connect($db);
                 $execution = $this->executeApply(
                     $client,
                     $statements,
@@ -467,7 +408,7 @@ final class SchemaTool
                 'migrationId' => $migrationId,
                 'statementsTotal' => $executedStatements,
                 'manualCount' => count($manual),
-                'idempotent' => (bool)($sql['idempotent'] ?? false),
+                'idempotent' => $sql['idempotent'],
                 'forced' => $options->force,
                 'applied' => $applied,
                 'skipped' => $skipped,
@@ -494,7 +435,7 @@ final class SchemaTool
                 'migrationId' => $migrationId,
                 'statementsTotal' => $executedStatements,
                 'manualCount' => count($manual),
-                'idempotent' => (bool)($sql['idempotent'] ?? false),
+                'idempotent' => $sql['idempotent'],
                 'applied' => $applied,
                 'skipped' => $skipped,
                 'forced' => $options->force,
@@ -559,9 +500,9 @@ final class SchemaTool
 
         $differ = new SchemaDiffer();
         $diff = $differ->diff($fromSnapshot, $toSnapshot);
-        $compatibility = (new SchemaCompatibilityChecker())->analyze($diff['details'] ?? []);
+        $compatibility = (new SchemaCompatibilityChecker())->analyze($diff['details']);
 
-        if ($options->compatStrict && ($compatibility['breaking'] ?? []) !== []) {
+        if ($options->compatStrict && $compatibility['breaking'] !== []) {
             $first = $compatibility['breaking'][0]['message'] ?? 'Breaking compatibility changes detected';
             $count = count($compatibility['breaking']);
             $this->fail("Breaking compatibility changes detected ({$count}): {$first}", ToolException::EXIT_COMPAT_BLOCK);
@@ -886,435 +827,6 @@ final class SchemaTool
     }
 
     /**
-     * @param list<string> $hooks
-     * @param list<string> $hookAllowedRoots
-     * @return list<string>
-     */
-    private function normalizeHookScripts(array $hooks, string $stage, string $hookPolicy, array $hookAllowedRoots): array
-    {
-        $normalized = [];
-        foreach ($hooks as $raw) {
-            $entry = trim($raw);
-            if ($entry === '') {
-                $this->fail(sprintf('Invalid --%s-hook entry: empty path', $stage), ToolException::EXIT_INVALID_INPUT);
-            }
-            $path = $this->resolveHookScriptPath($entry);
-            if (!is_file($path)) {
-                $this->fail(sprintf('Schema %s hook script not found: %s', $stage, $path), ToolException::EXIT_INVALID_INPUT);
-            }
-            if (!is_executable($path)) {
-                $this->fail(
-                    sprintf('Schema %s hook script is not executable: %s', $stage, $path),
-                    ToolException::EXIT_INVALID_INPUT
-                );
-            }
-
-            $real = realpath($path);
-            if ($real !== false) {
-                $path = $real;
-            }
-            $this->assertHookScriptAllowedByPolicy($path, $stage, $hookPolicy, $hookAllowedRoots);
-
-            $normalized[] = $path;
-        }
-        return array_values(array_unique($normalized));
-    }
-
-    private function normalizeHookPolicy(string $raw): string
-    {
-        $policy = strtolower(trim($raw));
-        if ($policy === '') {
-            $policy = 'any';
-        }
-        if (!in_array($policy, ['any', 'repo', 'repo-strict'], true)) {
-            $this->fail(
-                "Invalid --hook-policy, expected any|repo|repo-strict (got '{$raw}')",
-                ToolException::EXIT_INVALID_INPUT
-            );
-        }
-        return $policy;
-    }
-
-    /**
-     * @param list<string> $rawAllowRoots
-     * @return list<string>
-     */
-    private function normalizeHookAllowedRoots(array $rawAllowRoots, string $hookPolicy): array
-    {
-        if ($rawAllowRoots === []) {
-            return [];
-        }
-
-        $repoRoot = null;
-        $repoPrefix = null;
-        if ($hookPolicy !== 'any') {
-            $repoRootValue = trim($this->repoRoot);
-            if ($repoRootValue === '') {
-                $this->fail(
-                    sprintf("Schema hook policy '%s' requires non-empty repoRoot for --hook-allow-root", $hookPolicy),
-                    ToolException::EXIT_INVALID_INPUT
-                );
-            }
-            $repoReal = realpath($repoRootValue);
-            if ($repoReal !== false) {
-                $repoRootValue = $repoReal;
-            }
-            $repoRoot = rtrim($repoRootValue, DIRECTORY_SEPARATOR);
-            if ($repoRoot === '') {
-                $repoRoot = DIRECTORY_SEPARATOR;
-            }
-            $repoPrefix = $repoRoot . DIRECTORY_SEPARATOR;
-        }
-
-        $normalized = [];
-        foreach ($rawAllowRoots as $rawRoot) {
-            $entry = trim($rawRoot);
-            if ($entry === '') {
-                $this->fail('Invalid --hook-allow-root entry: empty path', ToolException::EXIT_INVALID_INPUT);
-            }
-
-            $path = $this->resolveHookScriptPath($entry);
-            $real = realpath($path);
-            if ($real === false || !is_dir($real)) {
-                $this->fail(
-                    sprintf('Invalid --hook-allow-root directory not found: %s', $path),
-                    ToolException::EXIT_INVALID_INPUT
-                );
-            }
-            $real = rtrim($real, DIRECTORY_SEPARATOR);
-            if ($real === '') {
-                $real = DIRECTORY_SEPARATOR;
-            }
-
-            if ($repoRoot !== null && $repoPrefix !== null && !$this->isPathWithinRoot($real, $repoRoot)) {
-                $this->fail(
-                    sprintf(
-                        "Schema hook allow-root is outside repoRoot (policy=%s): %s",
-                        $hookPolicy,
-                        $real
-                    ),
-                    ToolException::EXIT_INVALID_INPUT
-                );
-            }
-
-            $normalized[$real] = true;
-        }
-
-        return array_keys($normalized);
-    }
-
-    private function normalizeHookTimeoutSeconds(int $value, string $hookPolicy): int
-    {
-        $normalized = max(0, $value);
-        if ($hookPolicy === 'repo-strict' && $normalized === 0) {
-            $this->fail(
-                "Schema hook policy 'repo-strict' requires --hook-timeout > 0",
-                ToolException::EXIT_INVALID_INPUT
-            );
-        }
-        return $normalized;
-    }
-
-    /**
-     * @param list<string> $hookAllowedRoots
-     */
-    private function assertHookScriptWithinAllowedRoots(
-        string $script,
-        string $stage,
-        string $hookPolicy,
-        array $hookAllowedRoots,
-        int $exitCode
-    ): void {
-        if ($hookAllowedRoots === []) {
-            return;
-        }
-
-        foreach ($hookAllowedRoots as $root) {
-            if ($this->isPathWithinRoot($script, $root)) {
-                return;
-            }
-        }
-
-        $this->fail(
-            sprintf(
-                "Schema %s hook script is outside --hook-allow-root (policy=%s): %s",
-                $stage,
-                $hookPolicy,
-                $script
-            ),
-            $exitCode
-        );
-    }
-
-    private function isPathWithinRoot(string $path, string $root): bool
-    {
-        if ($path === $root) {
-            return true;
-        }
-        if ($root === DIRECTORY_SEPARATOR) {
-            return str_starts_with($path, DIRECTORY_SEPARATOR);
-        }
-        return str_starts_with($path, $root . DIRECTORY_SEPARATOR);
-    }
-
-    /**
-     * @param list<string> $hookAllowedRoots
-     */
-    private function assertHookScriptAllowedByPolicy(
-        string $script,
-        string $stage,
-        string $hookPolicy,
-        array $hookAllowedRoots = [],
-        int $exitCode = ToolException::EXIT_INVALID_INPUT
-    ): void
-    {
-        $this->assertHookScriptWithinAllowedRoots($script, $stage, $hookPolicy, $hookAllowedRoots, $exitCode);
-
-        if ($hookPolicy === 'any') {
-            return;
-        }
-
-        $repoRoot = trim($this->repoRoot);
-        if ($repoRoot === '') {
-            $this->fail(
-                sprintf("Schema %s hook policy '%s' requires non-empty repoRoot", $stage, $hookPolicy),
-                $exitCode
-            );
-        }
-        $repoRootReal = realpath($repoRoot);
-        if ($repoRootReal !== false) {
-            $repoRoot = $repoRootReal;
-        }
-        $repoRoot = rtrim($repoRoot, DIRECTORY_SEPARATOR);
-        $prefix = $repoRoot . DIRECTORY_SEPARATOR;
-        if (!str_starts_with($script, $prefix)) {
-            $this->fail(
-                sprintf(
-                    "Schema %s hook script is outside repoRoot (policy=%s): %s",
-                    $stage,
-                    $hookPolicy,
-                    $script
-                ),
-                $exitCode
-            );
-        }
-
-        if ($hookPolicy !== 'repo-strict') {
-            return;
-        }
-
-        $perms = @fileperms($script);
-        if ($perms === false) {
-            $this->fail(
-                sprintf("Schema %s hook script permissions could not be read: %s", $stage, $script),
-                $exitCode
-            );
-        }
-        $mode = $perms & 0o777;
-        if (($mode & 0o002) !== 0) {
-            $this->fail(
-                sprintf("Schema %s hook script must not be world-writable (policy=%s): %s", $stage, $hookPolicy, $script),
-                $exitCode
-            );
-        }
-
-        if (function_exists('posix_geteuid')) {
-            $euid = (int)posix_geteuid();
-            if ($euid !== 0) {
-                $owner = @fileowner($script);
-                if ($owner !== false && (int)$owner !== $euid) {
-                    $this->fail(
-                        sprintf(
-                            "Schema %s hook script must be owned by current user (policy=%s): %s",
-                            $stage,
-                            $hookPolicy,
-                            $script
-                        ),
-                        $exitCode
-                    );
-                }
-            }
-        }
-
-        $this->assertHookShebangAllowedForStrictPolicy($script, $stage, $hookPolicy, $exitCode);
-    }
-
-    private function assertHookShebangAllowedForStrictPolicy(
-        string $script,
-        string $stage,
-        string $hookPolicy,
-        int $exitCode
-    ): void {
-        $fh = @fopen($script, 'rb');
-        if (!is_resource($fh)) {
-            $this->fail(
-                sprintf("Schema %s hook script shebang could not be read (policy=%s): %s", $stage, $hookPolicy, $script),
-                $exitCode
-            );
-        }
-        $line = fgets($fh, 1024);
-        fclose($fh);
-
-        if (!is_string($line)) {
-            $this->fail(
-                sprintf("Schema %s hook script must start with shebang (policy=%s): %s", $stage, $hookPolicy, $script),
-                $exitCode
-            );
-        }
-        $line = trim($line);
-        if (!str_starts_with($line, '#!')) {
-            $this->fail(
-                sprintf("Schema %s hook script must start with shebang (policy=%s): %s", $stage, $hookPolicy, $script),
-                $exitCode
-            );
-        }
-
-        $spec = trim(substr($line, 2));
-        if ($spec === '') {
-            $this->fail(
-                sprintf("Schema %s hook script has empty shebang interpreter (policy=%s): %s", $stage, $hookPolicy, $script),
-                $exitCode
-            );
-        }
-        $tokens = preg_split('/\s+/', $spec);
-        if (!is_array($tokens) || $tokens === [] || !is_string($tokens[0]) || $tokens[0] === '') {
-            $this->fail(
-                sprintf("Schema %s hook script has invalid shebang interpreter (policy=%s): %s", $stage, $hookPolicy, $script),
-                $exitCode
-            );
-        }
-
-        $interpreter = $tokens[0];
-        $normalizedInterpreter = realpath($interpreter) ?: $interpreter;
-        if (basename($interpreter) === 'env') {
-            if (!in_array($normalizedInterpreter, self::STRICT_HOOK_ENV_PATH_ALLOWLIST, true)) {
-                $this->fail(
-                    sprintf(
-                        "Schema %s hook script env interpreter is not allowed (policy=%s): %s",
-                        $stage,
-                        $hookPolicy,
-                        $script
-                    ),
-                    $exitCode
-                );
-            }
-            $command = $this->resolveEnvShebangCommand(array_slice($tokens, 1));
-            if ($command === null || !in_array($command, self::STRICT_HOOK_ENV_COMMAND_ALLOWLIST, true)) {
-                $this->fail(
-                    sprintf(
-                        "Schema %s hook script interpreter is not allowed (policy=%s): %s",
-                        $stage,
-                        $hookPolicy,
-                        $script
-                    ),
-                    $exitCode
-                );
-            }
-            return;
-        }
-
-        if (!in_array($normalizedInterpreter, self::STRICT_HOOK_INTERPRETER_PATH_ALLOWLIST, true)) {
-            $this->fail(
-                sprintf(
-                    "Schema %s hook script interpreter is not allowed (policy=%s): %s",
-                    $stage,
-                    $hookPolicy,
-                    $script
-                ),
-                $exitCode
-            );
-        }
-    }
-
-    /**
-     * @param list<string> $tokens
-     */
-    private function resolveEnvShebangCommand(array $tokens): ?string
-    {
-        if ($tokens === []) {
-            return null;
-        }
-
-        if (($tokens[0] ?? '') === '-S') {
-            $expr = trim((string)($tokens[1] ?? ''));
-            if ($expr === '') {
-                return null;
-            }
-            $parts = preg_split('/\s+/', $expr);
-            if (!is_array($parts) || $parts === []) {
-                return null;
-            }
-            return $this->extractEnvShebangCommand($parts);
-        }
-
-        return $this->extractEnvShebangCommand($tokens);
-    }
-
-    /**
-     * @param list<string> $tokens
-     */
-    private function extractEnvShebangCommand(array $tokens): ?string
-    {
-        foreach ($tokens as $token) {
-            $token = trim($token);
-            if ($token === '') {
-                continue;
-            }
-            if (str_contains($token, '=')) {
-                continue;
-            }
-            if (str_starts_with($token, '-')) {
-                continue;
-            }
-            return $this->normalizeEnvShebangCommandToken($token);
-        }
-
-        return null;
-    }
-
-    private function normalizeEnvShebangCommandToken(string $token): ?string
-    {
-        if (str_contains($token, '/') || str_contains($token, '\\')) {
-            return null;
-        }
-        if (preg_match('/^[A-Za-z0-9._+-]+$/', $token) !== 1) {
-            return null;
-        }
-        return $token;
-    }
-
-    /**
-     * @param list<string> $rawAllowlist
-     * @return list<string>
-     */
-    private function normalizeHookEnvAllowlist(array $rawAllowlist, string $hookPolicy): array
-    {
-        $allowed = [];
-        foreach (self::DEFAULT_HOOK_ENV_ALLOWLIST as $name) {
-            $allowed[$name] = true;
-        }
-
-        foreach ($rawAllowlist as $rawName) {
-            $name = trim($rawName);
-            if ($name === '') {
-                continue;
-            }
-            if (preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/', $name) !== 1) {
-                $this->fail("Invalid --hook-env variable name: {$name}", ToolException::EXIT_INVALID_INPUT);
-            }
-            if ($hookPolicy === 'repo-strict' && in_array($name, self::STRICT_HOOK_ENV_DENYLIST, true)) {
-                $this->fail(
-                    "Schema hook policy 'repo-strict' disallows --hook-env variable: {$name}",
-                    ToolException::EXIT_INVALID_INPUT
-                );
-            }
-            $allowed[$name] = true;
-        }
-
-        return array_keys($allowed);
-    }
-
-    /**
      * @return array<string,mixed>
      */
     private function buildSchemaStatusPayload(
@@ -1430,18 +942,6 @@ final class SchemaTool
         ];
     }
 
-    private function resolveHookScriptPath(string $path): string
-    {
-        if ($path !== '' && ($path[0] === '/' || preg_match('/^[A-Za-z]:[\\\\\\/]/', $path) === 1)) {
-            return $path;
-        }
-        $base = $this->repoRoot !== '' ? $this->repoRoot : getcwd();
-        if ($base === false || $base === '') {
-            return $path;
-        }
-        return rtrim($base, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . ltrim($path, DIRECTORY_SEPARATOR);
-    }
-
     /**
      * @param list<string> $hooks
      * @param array<string,mixed> $payload
@@ -1498,26 +998,32 @@ final class SchemaTool
         HookSecurityPolicy $hookSecurityPolicy,
     ): array
     {
-        $descriptors = [
-            0 => ['pipe', 'r'],
-            1 => ['pipe', 'w'],
-            2 => ['pipe', 'w'],
-        ];
-
-        $script = $this->revalidateHookScriptBeforeExecution($script, $stage, $hookPolicy, $hookAllowedRoots, $hookSignature, $hookSecurityPolicy);
-        $env = $this->buildSchemaHookEnv($stage, $payload, $hookEnvAllowlist, $hookPolicy);
-        $start = microtime(true);
-        $process = proc_open([$script], $descriptors, $pipes, null, $env);
+        // A hook may exit without reading stdin. Prepare the entire input before starting it.
+        $input = tmpfile();
+        if ($input === false) {
+            $this->fail("Failed to create schema {$stage} hook input", ToolException::EXIT_HOOK);
+        }
+        try {
+            $json = json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR) . "\n";
+            if (fwrite($input, $json) !== strlen($json) || !rewind($input)) {
+                $this->fail("Failed to prepare schema {$stage} hook input", ToolException::EXIT_HOOK);
+            }
+            $env = $hookSecurityPolicy->buildSchemaHookEnv($stage, $payload, $hookEnvAllowlist, $hookPolicy);
+            $script = $hookSecurityPolicy->revalidateHookScriptBeforeExecution(
+                $script,
+                $stage,
+                $hookPolicy,
+                $hookAllowedRoots,
+                $hookSignature,
+            );
+            $start = microtime(true);
+            $process = proc_open([$script], [$input, ['pipe', 'w'], ['pipe', 'w']], $pipes, null, $env);
+        } finally {
+            fclose($input);
+        }
         if (!is_resource($process)) {
             $this->fail(sprintf('Failed to start schema %s hook: %s', $stage, $script), ToolException::EXIT_HOOK);
         }
-
-        $jsonPayload = json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
-        if ($jsonPayload === false) {
-            $jsonPayload = '{}';
-        }
-        fwrite($pipes[0], $jsonPayload . "\n");
-        fclose($pipes[0]);
 
         $captured = $this->captureHookOutputPipes(
             $process,
@@ -1586,28 +1092,6 @@ final class SchemaTool
     }
 
     /**
-     * @param list<string> $hookAllowedRoots
-     * @param array{dev:int,ino:int,hash:string}|null $expectedSignature
-     */
-    private function revalidateHookScriptBeforeExecution(
-        string $script,
-        string $stage,
-        string $hookPolicy,
-        array $hookAllowedRoots,
-        ?array $expectedSignature,
-        HookSecurityPolicy $hookSecurityPolicy,
-    ): string
-    {
-        return $hookSecurityPolicy->revalidateHookScriptBeforeExecution(
-            script: $script,
-            stage: $stage,
-            hookPolicy: $hookPolicy,
-            hookAllowedRoots: $hookAllowedRoots,
-            expectedSignature: $expectedSignature,
-        );
-    }
-
-    /**
      * @param list<string> $hooks
      * @return array<string, array{dev:int,ino:int,hash:string}>
      */
@@ -1621,53 +1105,8 @@ final class SchemaTool
     }
 
     /**
-     * @param array<string,mixed> $payload
-     * @param list<string> $hookEnvAllowlist
-     * @return array<string,string>
-     */
-    private function buildSchemaHookEnv(
-        string $stage,
-        array $payload,
-        array $hookEnvAllowlist,
-        string $hookPolicy
-    ): array
-    {
-        $env = [];
-        foreach ($hookEnvAllowlist as $key) {
-            $value = getenv($key);
-            if ($value === false && isset($_ENV[$key])) {
-                $value = $_ENV[$key];
-            }
-            if ($value === false && isset($_SERVER[$key])) {
-                $value = $_SERVER[$key];
-            }
-            if ($value === false || (!is_scalar($value) && $value !== null)) {
-                continue;
-            }
-            $env[$key] = (string)$value;
-        }
-        if ($hookPolicy === 'repo-strict' && DIRECTORY_SEPARATOR !== '\\') {
-            // Keep /usr/bin/env <allowed> resolution deterministic and block PATH-based interpreter bypass.
-            $env['PATH'] = self::STRICT_HOOK_SAFE_PATH;
-        }
-
-        $env['ARCHETYPE_SCHEMA_HOOK_STAGE'] = $stage;
-        $env['ARCHETYPE_SCHEMA_HOOK_ACTION'] = (string)($payload['action'] ?? '');
-        $env['ARCHETYPE_SCHEMA_HOOK_DIRECTION'] = (string)($payload['direction'] ?? '');
-        $env['ARCHETYPE_SCHEMA_HOOK_MODE'] = (string)($payload['mode'] ?? '');
-        $env['ARCHETYPE_SCHEMA_HOOK_MIGRATION_ID'] = (string)($payload['migrationId'] ?? '');
-        $env['ARCHETYPE_SCHEMA_HOOK_STATEMENTS_TOTAL'] = (string)($payload['statementsTotal'] ?? 0);
-        $env['ARCHETYPE_SCHEMA_HOOK_MANUAL_COUNT'] = (string)($payload['manualCount'] ?? 0);
-        $env['ARCHETYPE_SCHEMA_HOOK_APPLIED'] = isset($payload['applied']) ? ((bool)$payload['applied'] ? '1' : '0') : '';
-        $env['ARCHETYPE_SCHEMA_HOOK_SKIPPED'] = isset($payload['skipped']) ? ((bool)$payload['skipped'] ? '1' : '0') : '';
-        $env['ARCHETYPE_SCHEMA_HOOK_FAILED_STATEMENTS'] = (string)($payload['failedStatements'] ?? 0);
-
-        return $env;
-    }
-
-    /**
      * @param resource $process
-     * @param array{0:resource,1:resource,2:resource} $pipes
+     * @param array{1:resource,2:resource} $pipes
      * @return array{stdout:string,stderr:string,stdoutTruncated:bool,stderrTruncated:bool,timedOut:bool}
      */
     private function captureHookOutputPipes($process, array $pipes, int $limitBytes, int $timeoutSeconds): array
@@ -1726,7 +1165,7 @@ final class SchemaTool
             if ($ready === 0) {
                 if ($timedOut) {
                     $status = @proc_get_status($process);
-                    if (!is_array($status) || empty($status['running'])) {
+                    if (!$status['running']) {
                         break;
                     }
                 }
@@ -1766,7 +1205,7 @@ final class SchemaTool
         @proc_terminate($process);
         usleep(100_000);
         $status = @proc_get_status($process);
-        if (!is_array($status) || empty($status['running'])) {
+        if (!$status['running']) {
             return;
         }
         @proc_terminate($process, 9);
@@ -1835,21 +1274,13 @@ WHERE table_schema = COALESCE(:schema_name, current_schema())
         }
 
         if ($driver === 'mysql') {
-            $schemaName = $schema;
-            if ($schemaName === null || $schemaName === '') {
-                $dbRows = $client->select('SELECT DATABASE() AS db_name');
-                $schemaName = (string)($dbRows[0]['db_name'] ?? '');
-            }
-            if ($schemaName === '') {
-                return [];
-            }
             $rows = $client->select(
-                'SELECT column_name
+                'SELECT COLUMN_NAME AS column_name
 FROM information_schema.columns
-WHERE table_schema = :schema_name
+WHERE table_schema = COALESCE(:schema_name, DATABASE())
   AND table_name = :table_name',
                 [
-                    'schema_name' => $schemaName,
+                    'schema_name' => $schema === '' ? null : $schema,
                     'table_name' => 'schema_migrations',
                 ]
             );
@@ -1949,7 +1380,7 @@ WHERE table_schema = :schema_name
         }
 
         return [
-            'mode' => $mode !== '' ? $mode : 'auto',
+            'mode' => $mode,
             'reasons' => $reasons,
         ];
     }
@@ -2268,9 +1699,6 @@ WHERE table_schema = :schema_name
     {
         $expectedById = [];
         foreach ($currentSteps as $step) {
-            if (!is_array($step)) {
-                continue;
-            }
             $id = $step['id'] ?? null;
             $type = $step['type'] ?? null;
             if (!is_string($id) || $id === '' || !is_string($type) || $type === '') {
@@ -2281,9 +1709,6 @@ WHERE table_schema = :schema_name
 
         $actualById = [];
         foreach ($planSteps as $step) {
-            if (!is_array($step)) {
-                continue;
-            }
             $id = (string)($step['id'] ?? '');
             $type = (string)($step['type'] ?? '');
             if (isset($actualById[$id])) {
@@ -2395,27 +1820,35 @@ WHERE table_schema = :schema_name
         }
 
         if ($driver === 'mysql') {
+            $columns = [
+                'checksum' => 'VARCHAR(64) NULL',
+                'status' => "VARCHAR(16) NOT NULL DEFAULT 'success'",
+                'started_at' => 'TIMESTAMP NULL DEFAULT NULL',
+                'finished_at' => 'TIMESTAMP NULL DEFAULT NULL',
+                'error' => 'TEXT NULL',
+                'actor' => 'VARCHAR(191) NULL',
+            ];
+            $definitions = [];
+            foreach ($columns as $column => $type) {
+                $definitions[$column] = "`{$column}` {$type}";
+            }
             $client->update('CREATE TABLE IF NOT EXISTS `schema_migrations` (
     `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
     `migration_id` VARCHAR(64) NOT NULL,
     `direction` VARCHAR(8) NOT NULL,
-    `checksum` VARCHAR(64) NULL,
-    `status` VARCHAR(16) NOT NULL DEFAULT \'success\',
     `statements_count` INT NOT NULL,
-    `started_at` TIMESTAMP NULL DEFAULT NULL,
-    `finished_at` TIMESTAMP NULL DEFAULT NULL,
-    `error` TEXT NULL,
-    `actor` VARCHAR(191) NULL,
+    ' . implode(",\n    ", $definitions) . ',
     `applied_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (`id`),
     UNIQUE KEY `uq_schema_migrations_migration_direction` (`migration_id`, `direction`)
 ) ENGINE=InnoDB');
-            $client->update('ALTER TABLE `schema_migrations` ADD COLUMN IF NOT EXISTS `checksum` VARCHAR(64) NULL');
-            $client->update('ALTER TABLE `schema_migrations` ADD COLUMN IF NOT EXISTS `status` VARCHAR(16) NOT NULL DEFAULT \'success\'');
-            $client->update('ALTER TABLE `schema_migrations` ADD COLUMN IF NOT EXISTS `started_at` TIMESTAMP NULL DEFAULT NULL');
-            $client->update('ALTER TABLE `schema_migrations` ADD COLUMN IF NOT EXISTS `finished_at` TIMESTAMP NULL DEFAULT NULL');
-            $client->update('ALTER TABLE `schema_migrations` ADD COLUMN IF NOT EXISTS `error` TEXT NULL');
-            $client->update('ALTER TABLE `schema_migrations` ADD COLUMN IF NOT EXISTS `actor` VARCHAR(191) NULL');
+
+            // MySQL lacks MariaDB's ADD COLUMN IF NOT EXISTS syntax.
+            $existing = $this->schemaMigrationsColumns($client, $driver, null);
+            $missing = array_diff_key($definitions, array_flip($existing));
+            if ($missing !== []) {
+                $client->update('ALTER TABLE `schema_migrations` ADD COLUMN ' . implode(', ADD COLUMN ', $missing));
+            }
             return;
         }
     }
@@ -2892,7 +2325,7 @@ WHERE migration_id = :migration_id AND direction = :direction',
             $files = glob($source) ?: [];
         }
 
-        $files = array_values(array_filter($files, static fn($file): bool => is_string($file) && is_file($file)));
+        $files = array_values(array_filter($files, 'is_file'));
         sort($files, SORT_STRING);
 
         if ($files === []) {
@@ -3012,10 +2445,10 @@ WHERE migration_id = :migration_id AND direction = :direction',
             $context['column'] = $column;
         }
         if (isset($zone['added']) && is_array($zone['added']) && array_is_list($zone['added'])) {
-            $context['added'] = array_values(array_map('strval', $zone['added']));
+            $context['added'] = array_map('strval', $zone['added']);
         }
         if (isset($zone['dropped']) && is_array($zone['dropped']) && array_is_list($zone['dropped'])) {
-            $context['dropped'] = array_values(array_map('strval', $zone['dropped']));
+            $context['dropped'] = array_map('strval', $zone['dropped']);
         }
 
         return [
@@ -3095,10 +2528,11 @@ WHERE migration_id = :migration_id AND direction = :direction',
         }
     }
 
+    /** @return Snapshot */
     private function loadSnapshot(string $source, SchemaOptions $options): array
     {
         if ($source === 'db') {
-            $client = $this->connectDb($options->db);
+            [$client] = (new DatabaseConnector())->connect($options->db);
             $exporter = new SchemaExporter();
             return $exporter->export($client, $options->schema);
         }
@@ -3120,16 +2554,14 @@ WHERE migration_id = :migration_id AND direction = :direction',
                 ToolException::EXIT_INVALID_INPUT
             );
         }
-        $data = json_decode($json, true);
-        if (!is_array($data)) {
-            $this->fail("Invalid snapshot JSON: {$source}", ToolException::EXIT_INVALID_INPUT);
+        try {
+            return SchemaSnapshot::fromJson($json);
+        } catch (\InvalidArgumentException $error) {
+            $this->fail("Invalid snapshot JSON: {$source}. " . $error->getMessage(), ToolException::EXIT_INVALID_INPUT);
         }
-        return $data;
     }
 
-    /**
-     * @return array{driver:string, schema:string, tables:array<string,mixed>}
-     */
+    /** @return Snapshot */
     private function loadMappingSnapshot(string $dir): array
     {
         $files = $this->discoverMappingXmlFiles($dir);
@@ -3180,27 +2612,6 @@ WHERE migration_id = :migration_id AND direction = :direction',
         return $files;
     }
 
-    private function connectDb(?string $driver): PdoClient
-    {
-        $registry = new ClientRegistry();
-        $driver = $driver ?: $this->inferDriver();
-        if ($driver === null) {
-            $this->fail('Unable to infer DB driver. Provide --db pg|mysql and env.');
-        }
-
-        if ($driver === 'pg') {
-            $params = $this->envParams('PG');
-            $registry->registerPdoPg('default', $params);
-            return $registry->get('default');
-        }
-        if ($driver === 'mysql') {
-            $params = $this->envParams('MYSQL');
-            $registry->registerPdoMy('default', $params);
-            return $registry->get('default');
-        }
-        $this->fail('Unsupported --db value: ' . $driver);
-    }
-
     private function dbAliasFromDriver(string $driver): ?string
     {
         if ($driver === 'pgsql') {
@@ -3208,43 +2619,6 @@ WHERE migration_id = :migration_id AND direction = :direction',
         }
         if ($driver === 'mysql') {
             return 'mysql';
-        }
-        return null;
-    }
-
-    private function inferDriver(): ?string
-    {
-        if ($this->envPresent('PG')) {
-            return 'pg';
-        }
-        if ($this->envPresent('MYSQL')) {
-            return 'mysql';
-        }
-        return null;
-    }
-
-    private function envPresent(string $kind): bool
-    {
-        if ($kind === 'PG') {
-            return (bool)$this->envValue('PG', 'HOST') && (bool)$this->envValue('PG', 'DB') && (bool)$this->envValue('PG', 'USER');
-        }
-        if ($kind === 'MYSQL') {
-            return ((bool)$this->envValue('MYSQL', 'HOST') || (bool)$this->envValue('MYSQL', 'SOCKET'))
-                && (bool)$this->envValue('MYSQL', 'DB')
-                && (bool)$this->envValue('MYSQL', 'USER');
-        }
-        return false;
-    }
-
-    private function envValue(string $kind, string $name): ?string
-    {
-        $schema = getenv("ARCHETYPE_SCHEMA_{$kind}_{$name}");
-        if ($schema !== false && $schema !== '') {
-            return $schema;
-        }
-        $test = getenv("ARCHETYPE_TEST_{$kind}_{$name}");
-        if ($test !== false && $test !== '') {
-            return $test;
         }
         return null;
     }
@@ -3267,65 +2641,6 @@ WHERE migration_id = :migration_id AND direction = :direction',
             return self::DEFAULT_MAX_JSON_BYTES;
         }
         return $value;
-    }
-
-    /**
-     * @return array<string, mixed>
-     */
-    private function envParams(string $kind): array
-    {
-        if ($kind === 'PG') {
-            $host = $this->envValue('PG', 'HOST');
-            $db = $this->envValue('PG', 'DB');
-            $user = $this->envValue('PG', 'USER');
-            if (!$host || !$db || !$user) {
-                $this->fail('Missing Postgres env.');
-            }
-            $params = [
-                'host' => $host,
-                'dbname' => $db,
-                'username' => $user,
-                'password' => (string)($this->envValue('PG', 'PASS') ?? ''),
-                'connection_name' => 'default',
-            ];
-            $port = $this->envValue('PG', 'PORT');
-            if ($port) {
-                $params['port'] = (int)$port;
-            }
-            $sslmode = $this->envValue('PG', 'SSLMODE');
-            if ($sslmode) {
-                $params['sslmode'] = $sslmode;
-            }
-            return $params;
-        }
-
-        $host = $this->envValue('MYSQL', 'HOST');
-        $socket = $this->envValue('MYSQL', 'SOCKET');
-        $db = $this->envValue('MYSQL', 'DB');
-        $user = $this->envValue('MYSQL', 'USER');
-        if ((!$host && !$socket) || !$db || !$user) {
-            $this->fail('Missing MySQL env.');
-        }
-        $params = [
-            'dbname' => $db,
-            'username' => $user,
-            'password' => (string)($this->envValue('MYSQL', 'PASS') ?? ''),
-            'connection_name' => 'default',
-        ];
-        if ($socket) {
-            $params['unix_socket'] = $socket;
-        } else {
-            $params['host'] = $host;
-            $port = $this->envValue('MYSQL', 'PORT');
-            if ($port) {
-                $params['port'] = (int)$port;
-            }
-        }
-        $charset = $this->envValue('MYSQL', 'CHARSET');
-        if ($charset) {
-            $params['charset'] = $charset;
-        }
-        return $params;
     }
 
     /**

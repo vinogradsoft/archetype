@@ -1,24 +1,9 @@
-# 🧩 Embeddables и Value Objects
+# Embeddables и Value Objects
 
 `<embeddableMap>` маппит набор колонок в один value object (например `Money`, `Address`).
 Используется в `resultMap` и `writeMap`.
 
----
-
-## 📋 Содержание
-
-1. [Что такое embeddableMap](#-что-такое-embeddablemap)
-2. [Контракт embeddableMap](#-контракт-embeddablemap)
-3. [Constructor-режимы](#-constructor-режимы)
-4. [NULL-политики: nullIfAll/nullIfAny](#-null-политики-nullifallnullifany)
-5. [Использование в resultMap](#-использование-в-resultmap)
-6. [Использование в writeMap](#-использование-в-writemap)
-7. [Ограничения и подводные камни](#-ограничения-и-подводные-камни)
-8. [Рабочий пример](#-рабочий-пример)
-
----
-
-## 🎯 Что такое embeddableMap
+## Что такое embeddableMap
 
 `embeddableMap` описывает value object без собственной идентичности.
 В БД это несколько колонок, в PHP — одно свойство-объект.
@@ -30,9 +15,7 @@
 </embeddableMap>
 ```
 
----
-
-## 📦 Контракт embeddableMap
+## Контракт embeddableMap
 
 ```xml
 <embeddableMap id="MoneyMap"
@@ -82,9 +65,7 @@
 | `assign` | alias для `writeAccess` |
 | `getter`, `setter` | допустимы только с `readAccess="getter"` / `writeAccess="setter"` |
 
----
-
-## 🏗️ Constructor-режимы
+## Constructor-режимы
 
 `constructor` берётся из `embeddableMap`, а если не задан — наследуется от `mapper`.
 Если не задан ни там, ни там, фактически используется режим без вызова конструктора (`none`).
@@ -105,9 +86,7 @@
 - parser требует наличие `<constructor>`;
 - каждое `arg property` должно ссылаться на существующее поле.
 
----
-
-## 🔄 NULL-политики: nullIfAll/nullIfAny
+## NULL-политики: nullIfAll/nullIfAny
 
 ```xml
 <embeddableMap id="MoneyMap" type="App\Value\Money" nullIfAll="true">
@@ -120,12 +99,9 @@
 - `nullIfAny="true"`: вернёт `null`, если хотя бы одна колонка `NULL`.
 - вместе использовать нельзя (`MapperParseException`).
 
-Нюанс порядка:
-- null-политика применяется до проверки `required`.
+Сначала маппер проверяет наличие всех колонок с учётом префикса. Затем он применяет правило `NULL` к исходным значениям строки. Если правило вернуло `null`, маппер пропускает приведения типов, конвертеры, проверку `required` и создание объекта. Пропущенная в SQL колонка всегда вызывает ошибку.
 
----
-
-## 📎 Использование в resultMap
+## Использование в resultMap
 
 ```xml
 <resultMap id="ProductMap" type="App\Product">
@@ -139,9 +115,7 @@
 - `amount` -> `price_amount`
 - `currency` -> `price_currency`
 
----
-
-## ✏️ Использование в writeMap
+## Использование в writeMap
 
 Embeddable можно включать в `writeMap`:
 
@@ -154,13 +128,17 @@ Embeddable можно включать в `writeMap`:
 
 Для embeddable в `writeMap` поддерживается `write="insert|update|both|never"`.
 
-В partial-update имена полей берутся по колонкам (с префиксом):
+При частичном обновлении укажите имена колонок с префиксом.
 - `fields.price_amount`
 - `fields.price_currency`
 
----
+Для параметра метода, связанного с `ProductWrite`, генератор читает значение
+`#{price_amount}` из `price.amount`, а `#{price_currency}` из `price.currency`.
+В сущности достаточно одного свойства `price` типа `?Money`. Если оно равно
+`null`, параметры выбранных колонок получают SQL `NULL`. Чтобы очистить цену
+целиком, включите в обновление обе колонки.
 
-## ⚠️ Ограничения и подводные камни
+## Ограничения и подводные камни
 
 - `embeddableMap` не поддерживает вложенные embeddable-карты.
 - `constructor="explicit"` без `<constructor>` — ошибка parser.
@@ -168,9 +146,7 @@ Embeddable можно включать в `writeMap`:
 - Нельзя смешивать `converter` и `cast` в одном поле.
 - Для `auto/explicit` генератор использует reflection класса `type`; невалидный/несовместимый конструктор даст ошибку генерации.
 
----
-
-## ✅ Рабочий пример
+## Рабочий пример
 
 ```xml
 <embeddableMap id="MoneyMap" type="App\Value\Money"
@@ -205,11 +181,9 @@ Embeddable можно включать в `writeMap`:
 </update>
 ```
 
----
+## См. также
 
-## 🔗 См. также
-
-- [XML mapping reference](xml-mapping-reference.md#-embeddablemap)
+- [XML mapping reference](xml-mapping-reference.md#embeddablemap)
 - [ResultMap и гидрация](result-mapping.md)
 - [Type conversion](type-conversion.md)
 - [Частичные обновления](../cookbook/partial-updates.md)

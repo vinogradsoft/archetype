@@ -19,6 +19,17 @@ final class TestExpressionParserSafetyTest extends TestCase
         $this->assertSame(['username'], $expr->getParams());
     }
 
+    public function testOnlyGroupingPreservesADirectParameter(): void
+    {
+        $parser = new TestExpressionParser();
+        foreach (['fields.name', '(fields.name)', '(( fields.name ))'] as $test) {
+            self::assertSame('fields.name', $parser->parse($test)->getDirectParam(), $test);
+        }
+        foreach (['!fields.name', 'fields.name == true', 'fields.name or fields.name', "'fields.name'", 'true'] as $test) {
+            self::assertNull($parser->parse($test)->getDirectParam(), $test);
+        }
+    }
+
     public function testRejectsFunctionCallSyntax(): void
     {
         $parser = new TestExpressionParser();

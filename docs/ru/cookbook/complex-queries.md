@@ -1,27 +1,11 @@
-# 🔍 Сложные запросы
+# Сложные запросы
 
 Рецепты для типовых сценариев за пределами базового CRUD:
 отчёты с агрегацией, фильтры с пагинацией, подзапросы, полнотекстовый поиск.
 
----
+## Отчёт с GROUP BY и агрегатами
 
-## 📋 Содержание
-
-1. [Отчёт с GROUP BY и агрегатами](#-отчёт-с-group-by-и-агрегатами)
-2. [Каталог с фильтрами и пагинацией](#-каталог-с-фильтрами-и-пагинацией)
-3. [Подзапрос в WHERE](#-подзапрос-в-where)
-4. [Полнотекстовый поиск (PostgreSQL)](#-полнотекстовый-поиск-postgresql)
-5. [EXISTS-проверка](#-exists-проверка)
-6. [Сложная сортировка через allowlist](#-сложная-сортировка-через-allowlist)
-7. [Dynamic Repository — замена QueryBuilder](#-dynamic-repository--замена-querybuilder)
-8. [Raw Query Repository — полностью динамический SQL](#-raw-query-repository--полностью-динамический-sql)
-9. [Query Builder — ad-hoc запросы с безопасным bind](#-query-builder--ad-hoc-запросы-с-безопасным-bind)
-
----
-
-## 📊 Отчёт с GROUP BY и агрегатами
-
-**Задача:** сумма продаж по месяцам за указанный период.
+**Задача.** сумма продаж по месяцам за указанный период.
 
 ### Интерфейс
 
@@ -58,11 +42,9 @@ interface ReportRepository
 > <![CDATA[ AND o.created_at < #{dateTo}::timestamp ]]>
 > ```
 
----
+## Каталог с фильтрами и пагинацией
 
-## 🛒 Каталог с фильтрами и пагинацией
-
-**Задача:** список товаров с опциональными фильтрами (категория, цена от-до, поиск по имени)
+**Задача.** список товаров с опциональными фильтрами (категория, цена от-до, поиск по имени)
 и пагинацией LIMIT/OFFSET.
 
 ### Интерфейс
@@ -115,11 +97,9 @@ interface ProductRepository
 > Для строгой пагинации (keyset / cursor-based) смотрите
 > [Query API — pagination](../reference/query-api.md).
 
----
+## Подзапрос в WHERE
 
-## 🔗 Подзапрос в WHERE
-
-**Задача:** найти клиентов, у которых есть хотя бы один заказ со статусом "completed".
+**Задача.** найти клиентов, у которых есть хотя бы один заказ со статусом "completed".
 
 ### Интерфейс
 
@@ -165,11 +145,9 @@ interface CustomerRepository
 </select>
 ```
 
----
+## Полнотекстовый поиск (PostgreSQL)
 
-## 🔎 Полнотекстовый поиск (PostgreSQL)
-
-**Задача:** поиск товаров по `tsvector` с ранжированием.
+**Задача.** поиск товаров по `tsvector` с ранжированием.
 
 ### Интерфейс
 
@@ -197,11 +175,9 @@ interface ProductRepository
 **Замечание:** platform-specific SQL — одна из сильных сторон Archetype.
 Вы контролируете запрос целиком: `tsvector`, `GIN`-индексы, `ts_rank` — всё доступно напрямую.
 
----
+## EXISTS-проверка
 
-## ✅ EXISTS-проверка
-
-**Задача:** быстро проверить, существует ли запись (без загрузки данных).
+**Задача.** быстро проверить, существует ли запись (без загрузки данных).
 
 ### Интерфейс
 
@@ -224,11 +200,9 @@ interface UserRepository
 
 Return type `bool` + `resultType="bool"` — Archetype приведёт результат к boolean.
 
----
+## Сложная сортировка через allowlist
 
-## 🔀 Сложная сортировка через allowlist
-
-**Задача:** пользователь выбирает поле сортировки из UI (name, price, created_at).
+**Задача.** пользователь выбирает поле сортировки из UI (name, price, created_at).
 Нельзя подставлять user input в SQL напрямую.
 
 ### Интерфейс
@@ -276,11 +250,9 @@ $products = $productMapper->listProducts($sortColumn);
 
 Подробнее: [Безопасность — text substitution](../reference/security.md).
 
----
+## Dynamic Repository — замена QueryBuilder
 
-## 🏗️ Dynamic Repository — замена QueryBuilder
-
-**Задача:** типичный CRUD-репозиторий с гибким поиском: произвольные фильтры, сортировка
+**Задача.** типичный CRUD-репозиторий с гибким поиском: произвольные фильтры, сортировка
 от пользователя, keyset-пагинация, partial update — всё через один mapper.
 
 Это паттерн, который в Doctrine решается через `QueryBuilder`. В Archetype комбинация
@@ -437,11 +409,9 @@ $productMapper->updatePartial(
 - Все значения уходят в bind-параметры: SQL-инъекция невозможна.
 - Валидация на этапе codegen: если criteria ссылается на несуществующий resultMap — ошибка до деплоя.
 
----
+## Raw Query Repository — полностью динамический SQL
 
-## 🧪 Raw Query Repository — полностью динамический SQL
-
-**Задача:** универсальный query executor для внутренних отчётов, админ-панелей, ad-hoc запросов —
+**Задача.** универсальный query executor для внутренних отчётов, админ-панелей, ad-hoc запросов —
 когда структура запроса (таблица, колонки, JOIN, WHERE) определяется в runtime.
 
 Это максимальный уровень динамики: `${}` в режиме `raw` подставляет **структуру** SQL,
@@ -454,7 +424,7 @@ $productMapper->updatePartial(
 > Этот паттерн безопасен **только** когда вызывающий код — доверенный (ваш сервис/контроллер),
 > а не user input напрямую.
 >
-> Для пользовательских фильтров используйте [criteria](#-dynamic-repository--замена-querybuilder)
+> Для пользовательских фильтров используйте [criteria](#dynamic-repository--замена-querybuilder)
 > или `<if>`/`<where>` с `#{...}`.
 
 ### Интерфейс
@@ -668,14 +638,12 @@ final class ReportService
 Здесь `${columns}`, `${table}`, `${joinClause}`, `${orderByClause}` — доверенная структура,
 а `#{statusFilter}`, `#{id}`, `#{limit}` — безопасные bind-значения от пользователя.
 
----
+## Query Builder — ad-hoc запросы с безопасным bind
 
-## 🏗️ Query Builder — ad-hoc запросы с безопасным bind
-
-**Задача:** собрать динамический SELECT в PHP-коде (как Doctrine QueryBuilder),
+**Задача.** собрать динамический SELECT в PHP-коде (как Doctrine QueryBuilder),
 но с безопасными bind-параметрами и возможностью прокинуть через mapper pipeline.
 
-Это улучшение [Raw Query Repository](#-raw-query-repository--полностью-динамический-sql):
+Это улучшение [Raw Query Repository](#raw-query-repository--полностью-динамический-sql):
 вместо string interpolation для WHERE-значений, `Query` автоматически заменяет `?` на
 именованные bind-параметры.
 
@@ -789,9 +757,7 @@ final class MonthlyReport implements BindableQuery
 
 Подробнее: [BindableQuery и Query Builder (reference)](../reference/bindable-query.md).
 
----
-
-## 🔗 См. также
+## См. также
 
 - [XML-маппинг (основы)](../reference/xml-mapping.md) — базовые конструкции
 - [Динамический SQL](../reference/dynamic-sql-reference.md) — `<if>`, `<choose>`, `<foreach>`

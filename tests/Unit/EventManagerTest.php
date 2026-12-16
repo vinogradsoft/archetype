@@ -3,7 +3,6 @@ declare(strict_types=1);
 
 namespace Test\Unit;
 
-use Archetype\Database\TransactionExecutor;
 use Archetype\Event\EntityEventArgs;
 use Archetype\Event\EventManager;
 use Archetype\Event\EventSubscriber;
@@ -14,9 +13,18 @@ use Archetype\Mapper\SharedIdentityMap;
 use Archetype\Mapper\UnitOfWork;
 use PHPUnit\Framework\TestCase;
 use Psr\EventDispatcher\EventDispatcherInterface;
+use Test\Support\RecordingTransactionExecutor;
 
 final class EventManagerTest extends TestCase
 {
+    public function testRejectsNonStringNamesInAListenerList(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('Event name must be a non-empty string.');
+
+        (new EventManager())->addEventListener([Events::POST_REMOVE, 7], static function (): void {});
+    }
+
     public function testDispatchesObjectListenerMethodByEventName(): void
     {
         $events = new EventManager();
@@ -125,7 +133,7 @@ final class EventManagerTest extends TestCase
     private function makeUnitOfWork(): UnitOfWork
     {
         $registry = new MapperRegistry([], new SharedIdentityMap());
-        return new UnitOfWork($registry, new EventManagerNoopTransactionExecutor());
+        return new UnitOfWork($registry, new RecordingTransactionExecutor());
     }
 }
 
@@ -165,34 +173,6 @@ final class EventManagerSubscriber implements EventSubscriber
     public function postUpdate(EntityEventArgs $args): void
     {
         $this->updated[] = $args->getEntity();
-    }
-}
-
-final class EventManagerNoopTransactionExecutor implements TransactionExecutor
-{
-    public function beginTransaction(): bool
-    {
-        return true;
-    }
-
-    public function commit(): bool
-    {
-        return true;
-    }
-
-    public function rollBack(): bool
-    {
-        return true;
-    }
-
-    public function getName(): string
-    {
-        return 'noop';
-    }
-
-    public function getLevel(): int
-    {
-        return 0;
     }
 }
 

@@ -3,7 +3,6 @@ declare(strict_types=1);
 
 namespace Archetype\Diagnostics;
 
-use Archetype\Codegen\Ir\EmbeddableMapIr;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\ResultMapIr;
 use Archetype\Codegen\Ir\StatementIr;
@@ -94,7 +93,7 @@ final class SchemaDiagnostics
                     $warnings[] = self::labelMap($mapper, $resultMap, "table '{$schema}.{$table}' not found");
                     continue;
                 }
-                foreach (self::resultMapColumns($mapper, $resultMap) as $col) {
+                foreach ($mapper->resultMapColumns($resultMap) as $col) {
                     $norm = self::normalizeColumn($col);
                     if ($norm === null) {
                         continue;
@@ -175,12 +174,11 @@ final class SchemaDiagnostics
         $raw = rtrim($raw, ';');
         $parts = array_map('trim', explode('.', $raw));
         $parts = array_map(static fn(string $p): string => self::stripQuotes($p), $parts);
-        if (count($parts) >= 2) {
-            $table = array_pop($parts);
-            $schema = implode('.', $parts);
-            return [$schema !== '' ? $schema : $defaultSchema, $table];
+        if (count($parts) === 1) {
+            return [$defaultSchema, $parts[0]];
         }
-        return [$defaultSchema, $parts[0] ?? null];
+        $table = array_pop($parts);
+        return [$parts === [''] ? $defaultSchema : implode('.', $parts), $table];
     }
 
     private static function stripQuotes(string $value): string
@@ -212,6 +210,7 @@ final class SchemaDiagnostics
         return strtolower($value);
     }
 
+    /** @param array<int, string|null> $cache */
     private static function getDefaultSchema(PdoClient $client, array &$cache): ?string
     {
         $key = spl_object_id($client);
@@ -237,6 +236,8 @@ final class SchemaDiagnostics
     }
 
     /**
+     * @param array<string, array<string, true>|null> $cache
+     * @param list<string> $errors
      * @return array<string,true>|null
      */
     private static function getTableColumns(
@@ -266,39 +267,13 @@ final class SchemaDiagnostics
         }
         $cols = [];
         foreach ($rows as $row) {
-            if (!is_array($row) || !isset($row['column_name'])) {
+            if (!isset($row['column_name'])) {
                 continue;
             }
             $cols[strtolower((string)$row['column_name'])] = true;
         }
         $cache[$key] = $cols;
         return $cols;
-    }
-
-    /**
-     * @return string[]
-     */
-    private static function resultMapColumns(MapperIr $mapper, ResultMapIr $resultMap): array
-    {
-        $columns = [];
-        foreach ($resultMap->getFields() as $field) {
-            $columns[] = $field->getColumn();
-        }
-        foreach ($resultMap->getEmbeddables() as $embeddable) {
-            $map = $mapper->getEmbeddableMap($embeddable->getMapId());
-            if (!$map instanceof EmbeddableMapIr) {
-                continue;
-            }
-            $prefix = $embeddable->getColumnPrefix() ?? '';
-            foreach ($map->getFields() as $field) {
-                $columns[] = $prefix . $field->getColumn();
-            }
-        }
-        $disc = $resultMap->getDiscriminatorColumn();
-        if ($disc !== null) {
-            $columns[] = $disc;
-        }
-        return $columns;
     }
 
     /**
@@ -326,7 +301,7 @@ final class SchemaDiagnostics
             }
             $tables[strtolower($info['table'])] = $info['table'];
         }
-        if (count($tables) !== 1 || $clientName === null) {
+        if (count($tables) !== 1) {
             return null;
         }
         return [$clientName, array_values($tables)[0]];

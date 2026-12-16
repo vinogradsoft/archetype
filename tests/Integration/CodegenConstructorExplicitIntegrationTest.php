@@ -25,7 +25,7 @@ final class CodegenConstructorExplicitIntegrationTest extends TestCase
         $code = $files[$objectConstructorPath];
 
         $this->assertStringContainsString('private static ?\\Closure $builderUser = null;', $code);
-        $this->assertStringContainsString('new \\Archetype\\Codegen\\User\\ExampleConstructorExplicit\\User($valId, $valEmail);', $code);
+        $this->assertStringContainsString('new \\Archetype\\Codegen\\User\\ExampleConstructorExplicit\\User($val_id, $val_email);', $code);
     }
 
     private function rootPath(string $relative): string

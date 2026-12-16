@@ -30,9 +30,15 @@ final class RegionKeySpace
         $this->token = sha1($namespace . "\0" . $kind . "\0" . $regionName);
     }
 
+    /** A metadata eviction must never bring an older generation of entries back into use. */
+    public static function newVersion(): string
+    {
+        return bin2hex(random_bytes(16));
+    }
+
     public function versionKey(): string
     {
-        return 'ar:l2:v:' . $this->token;
+        return 'ar:l2:v2:' . $this->token;
     }
 
     public function entryPrefix(): string

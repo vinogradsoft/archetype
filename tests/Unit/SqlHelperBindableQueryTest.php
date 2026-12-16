@@ -4,81 +4,59 @@ declare(strict_types=1);
 namespace Test\Unit;
 
 use Archetype\Codegen\Runtime\SqlHelper;
-use Archetype\Query\BindableQuery;
+use Archetype\Query\Query;
+use Archetype\Query\RawExpression;
 use PHPUnit\Framework\TestCase;
 
 final class SqlHelperBindableQueryTest extends TestCase
 {
-    public function testExtractFromBindableQuery(): void
+    public function testQueryAndScalarUseOneSubstitutionPass(): void
     {
-        $query = $this->createBindableQuery('SELECT 1', ['__qb0' => 'val']);
-
-        $result = SqlHelper::extractBindableQueryParams(['sub' => $query]);
-
-        $this->assertSame(['__qb0' => 'val'], $result);
+        $bind = ['id' => 9];
+        $sql = SqlHelper::replaceTextParams(
+            'SELECT ${column} FROM posts WHERE id = :id AND author IN (${query})',
+            ['column' => 'label', 'query' => new RawExpression('SELECT :id', ['id' => 3])],
+            'raw',
+            $bind,
+        );
+        self::assertSame('SELECT label FROM posts WHERE id = :id AND author IN (SELECT :__text_0_0_id)', $sql);
+        self::assertSame(['id' => 9, '__text_0_0_id' => 3], $bind);
     }
 
-    public function testExtractFromMixedParams(): void
+    public function testQueriesInAListDoNotShareKeys(): void
     {
-        $query = $this->createBindableQuery('SELECT 1', ['__qb0' => 42]);
+        $bind = [];
+        $sql = SqlHelper::replaceTextParams('SELECT ${values}', [
+            'values' => [Query::raw('?', [1]), Query::raw('?', [2])],
+        ], 'raw', $bind);
 
-        $result = SqlHelper::extractBindableQueryParams([
-            'orderBy' => 'name ASC',
-            'sub' => $query,
-            'table' => 'users',
-        ]);
-
-        $this->assertSame(['__qb0' => 42], $result);
+        self::assertSame('SELECT :__text_0_0___qbr0, :__text_0_1___qbr0', $sql);
+        self::assertSame(['__text_0_0___qbr0' => 1, '__text_0_1___qbr0' => 2], $bind);
     }
 
-    public function testExtractFromEmptyReturnsEmpty(): void
+    public function testRepeatedTokenKeepsOneSetOfValues(): void
     {
-        $this->assertSame([], SqlHelper::extractBindableQueryParams([]));
+        $bind = [];
+        $sql = SqlHelper::replaceTextParams('SELECT ${a}, ${a}', ['a' => Query::raw('?', [1])], 'raw', $bind);
+        self::assertSame('SELECT :__text_0_0___qbr0, :__text_0_0___qbr0', $sql);
+        self::assertSame(['__text_0_0___qbr0' => 1], $bind);
     }
 
-    public function testExtractFromScalarOnlyReturnsEmpty(): void
+    public function testParameterizedQueriesRequireABindingDestination(): void
     {
-        $result = SqlHelper::extractBindableQueryParams([
-            'a' => 'foo',
-            'b' => 123,
-        ]);
-
-        $this->assertSame([], $result);
+        $this->expectException(\InvalidArgumentException::class);
+        SqlHelper::replaceTextParams('SELECT ${a}', ['a' => Query::raw('?', [1])], 'raw');
     }
 
-    public function testExtractMergesMultipleBindable(): void
+    public function testConflictsLeaveTheOuterBindingsIntact(): void
     {
-        $q1 = $this->createBindableQuery('SELECT 1', ['__qb0' => 'a', '__qb1' => 'b']);
-        $q2 = $this->createBindableQuery('SELECT 2', ['__qb2' => 'c']);
-
-        $result = SqlHelper::extractBindableQueryParams([
-            'first' => $q1,
-            'second' => $q2,
-        ]);
-
-        $this->assertSame(['__qb0' => 'a', '__qb1' => 'b', '__qb2' => 'c'], $result);
-    }
-
-    /**
-     * @param array<string, mixed> $bind
-     */
-    private function createBindableQuery(string $sql, array $bind): BindableQuery
-    {
-        return new class($sql, $bind) implements BindableQuery {
-            public function __construct(
-                private readonly string $sql,
-                private readonly array $bind
-            ) {}
-
-            public function __toString(): string
-            {
-                return $this->sql;
-            }
-
-            public function getBindParams(): array
-            {
-                return $this->bind;
-            }
-        };
+        $bind = ['__text_0_0_id' => 5];
+        try {
+            SqlHelper::replaceTextParams('SELECT ${a}', ['a' => new RawExpression(':id', ['id' => 1])], 'raw', $bind);
+            self::fail('Expected a collision');
+        } catch (\RuntimeException $e) {
+            self::assertStringContainsString('collides', $e->getMessage());
+            self::assertSame(['__text_0_0_id' => 5], $bind);
+        }
     }
 }

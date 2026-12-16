@@ -1,0 +1,303 @@
+<?php
+declare(strict_types=1);
+
+namespace Test\Integration;
+
+use Archetype\Cache\ArrayL2CacheFactory;
+use Archetype\Cache\RegionsConfiguration;
+use Archetype\Codegen\Generator\StubGenerator;
+use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Database\Client;
+use Archetype\Database\ClientRegistry;
+use Archetype\Database\PdoClient;
+use PHPUnit\Framework\TestCase;
+use Test\Integration\BatchRead\BatchReadMapper;
+use Test\Integration\BatchRead\BatchReadRegistry;
+use Test\Integration\BatchRead\RemoteBatchRegistry;
+use Test\Support\SqliteAccess;
+
+/** @requires extension pdo_sqlite */
+final class CodegenBatchRelationReadTest extends TestCase
+{
+    private ClientRegistry $clients;
+    private ArrayL2CacheFactory $cache;
+
+    public static function setUpBeforeClass(): void
+    {
+        $xml = <<<'XML'
+<mapper namespace="Test\Integration\BatchRead" interface="Test\Integration\BatchReadRepository">
+  <resultMap id="Note" type="Test\Integration\BatchReadNote">
+    <id property="id" column="id"/>
+  </resultMap>
+  <resultMap id="Child" type="Test\Integration\BatchReadChild" cacheUsage="nonstrict_read_write" cacheRegion="batch.children">
+    <id property="id" column="id"/>
+    <result property="owner" column="owner_id"/>
+    <result property="slot" column="slot"/>
+  </resultMap>
+  <resultMap id="WithNotes" type="Test\Integration\BatchJoinedChild">
+    <id property="id" column="id"/>
+    <result property="owner" column="owner_id"/>
+    <result property="slot" column="slot"/>
+    <collection property="notes" resultMap="Note" columnPrefix="note_"/>
+  </resultMap>
+  <resultMap id="Parent" type="Test\Integration\BatchReadParent">
+    <id property="id" column="seq"/>
+    <collection property="children" column="{slot=slot,owner=owner_id}" select="forOwner" selectBatchId="forOwners"
+                batch="true" batchParam="keys" batchChunk="2"/>
+    <collection property="cached" column="{slot=slot,owner=owner_id}" select="forOwner" selectBatchId="forOwners"
+                batch="true" batchParam="keys" batchChunk="2" cacheUsage="read_only" cacheRegion="batch.parents"/>
+  </resultMap>
+  <resultMap id="Joined" type="Test\Integration\BatchJoinedParent">
+    <id property="id" column="seq"/>
+    <collection property="children" column="owner_id" select="withNotes" batch="true" batchChunk="2"/>
+  </resultMap>
+  <resultMap id="Streamed" type="Test\Integration\BatchStreamedParent">
+    <id property="id" column="seq"/>
+    <collection property="children" column="owner_id" select="streamChildren" batch="true" batchChunk="2"/>
+  </resultMap>
+  <resultMap id="Single" type="Test\Integration\BatchSingleParent">
+    <id property="id" column="seq"/>
+    <collection property="children" column="{slot=slot,owner=owner_id}" select="forOwner"/>
+  </resultMap>
+
+  <select id="parents" resultMap="Parent">
+    SELECT seq, CAST(owner_id AS TEXT) AS owner_id, slot FROM parents ORDER BY seq
+  </select>
+  <select id="single" resultMap="Single">
+    SELECT seq, CAST(owner_id AS TEXT) AS owner_id, slot FROM parents ORDER BY seq
+  </select>
+  <select id="joined" resultMap="Joined">SELECT seq, owner_id FROM parents ORDER BY seq</select>
+  <select id="streamed" resultMap="Streamed">SELECT seq, owner_id FROM parents ORDER BY seq</select>
+  <select id="forOwner" resultMap="Child">
+    SELECT * FROM children WHERE owner_id = #{owner} AND slot = #{slot} ORDER BY id
+  </select>
+  <select id="forOwners" resultMap="Child">
+    SELECT * FROM children WHERE (owner_id, slot) IN
+    <foreach collection="keys" item="key" open="(" close=")" separator=",">
+      (#{key.owner}, #{key.slot})
+    </foreach>
+    ORDER BY id
+  </select>
+  <select id="withNotes" resultMap="WithNotes">
+    SELECT c.*, n.id AS note_id FROM children c LEFT JOIN notes n ON n.child_id = c.id
+    WHERE c.owner_id IN
+    <foreach collection="ids" item="id" open="(" close=")" separator=",">#{id}</foreach>
+    ORDER BY c.id, n.id
+  </select>
+  <select id="streamChildren" resultMap="Child" stream="true">
+    SELECT * FROM children WHERE owner_id IN
+    <foreach collection="ids" item="id" open="(" close=")" separator=",">#{id}</foreach>
+    ORDER BY id
+  </select>
+</mapper>
+XML;
+        $remote = str_replace('<mapper ', '<mapper classPrefix="RemoteBatch" ', $xml);
+        foreach (['single', 'parents', 'joined', 'streamed'] as $id) {
+            $remote = str_replace("<select id=\"{$id}\"", "<select id=\"{$id}\" client=\"owners\"", $remote);
+        }
+        foreach ([$xml, $remote] as $mapping) {
+            $ir = (new MapperXmlParser())->parseString($mapping);
+            foreach ((new StubGenerator())->write($ir, dirname(__DIR__, 2) . '/var/generated') as $file) {
+                require_once $file;
+            }
+        }
+    }
+
+    protected function setUp(): void
+    {
+        $db = new PdoClient(new SqliteAccess([]));
+        $db->update('CREATE TABLE parents (seq INTEGER PRIMARY KEY, owner_id INTEGER, slot TEXT)');
+        $db->update('CREATE TABLE children (id INTEGER PRIMARY KEY, owner_id INTEGER, slot TEXT)');
+        $db->update('CREATE TABLE notes (id INTEGER PRIMARY KEY, child_id INTEGER)');
+        $db->insert("INSERT INTO parents VALUES (1,1,'01'),(2,1,'1'),(3,2,'1'),(4,1,'01'),(5,3,NULL),(6,NULL,'1')");
+        $db->insert("INSERT INTO children VALUES (10,1,'01'),(11,1,'1'),(20,2,'1'),(30,3,'1')");
+        $db->insert('INSERT INTO notes VALUES (100,10),(101,10),(200,20)');
+        $this->clients = new ClientRegistry();
+        $this->clients->register('default', static fn() => $db);
+        $this->cache = new ArrayL2CacheFactory(new RegionsConfiguration());
+    }
+
+    private function mapper(): BatchReadMapper
+    {
+        return BatchReadRegistry::create($this->clients, $this->cache);
+    }
+
+    public static function relationLoads(): iterable
+    {
+        yield 'single' => ['single', 'children'];
+        yield 'chunked' => ['parents', 'children'];
+        yield 'collection cache' => ['parents', 'cached'];
+        yield 'joined collection' => ['joined', 'children'];
+        yield 'streamed collection' => ['streamed', 'children'];
+    }
+
+    /** @dataProvider relationLoads */
+    public function testReleasedSavepointRestoresCollectionOnOuterRollback(string $method, string $field): void
+    {
+        $mapper = $this->mapper();
+        $db = $this->clients->get('default');
+        $tx = $db->getTransactionManager();
+        $parent = $mapper->{$method}()[0];
+        $original = $parent->{$field};
+        self::assertNotEmpty($original);
+        $tx->beginTransaction();
+        $tx->beginTransaction();
+        $db->update('DELETE FROM children WHERE owner_id = 1');
+        self::assertSame($parent, $mapper->{$method}()[0]);
+        self::assertSame([], $parent->{$field});
+        $tx->commit();
+        self::assertSame([], $parent->{$field});
+        $tx->rollBack();
+        self::assertSame($original, $parent->{$field});
+    }
+
+    /** @dataProvider relationLoads */
+    public function testRollbackOfTheSecondaryConnectionRestoresManagedCollections(string $method, string $field): void
+    {
+        $owners = new PdoClient(new SqliteAccess([]));
+        $owners->update('CREATE TABLE parents (seq INTEGER PRIMARY KEY, owner_id INTEGER, slot TEXT)');
+        $owners->insert("INSERT INTO parents VALUES (1,1,'01')");
+        $this->clients->register('owners', static fn() => $owners);
+        $mapper = RemoteBatchRegistry::create($this->clients, $this->cache);
+        $db = $this->clients->get('default');
+        $tx = $db->getTransactionManager();
+        $parent = $mapper->{$method}()[0];
+        $original = $parent->{$field};
+        self::assertNotEmpty($original);
+        $tx->beginTransaction();
+        $db->update('DELETE FROM children WHERE owner_id = 1');
+        self::assertSame($parent, $mapper->{$method}()[0]);
+        self::assertSame([], $parent->{$field});
+        $tx->rollBack();
+        self::assertSame($original, $parent->{$field});
+    }
+
+    public function testCompositeKeysMatchAcrossPdoRepresentationsAndRetainLeadingZeroes(): void
+    {
+        $mapper = $this->mapper();
+        $edited = $mapper->forOwner(1, '01')[0];
+        $edited->slot = '1';
+        $parents = $mapper->parents();
+        foreach ([$parents, $this->mapper()->parents()] as $read) {
+            foreach (['children', 'cached'] as $field) {
+                self::assertSame([[10], [11], [20], [10], [], []], array_map(
+                    static fn($parent) => array_column($parent->$field, 'id'), $read,
+                ));
+                self::assertSame($read[0]->{$field}[0], $read[3]->{$field}[0]);
+            }
+        }
+        self::assertSame($edited, $parents[0]->children[0]);
+        self::assertSame($edited, $parents[0]->cached[0]);
+        self::assertSame('1', $edited->slot);
+        $relation = BatchReadParent::class . '::cached';
+        $mapper->evictCollection($relation, ['slot' => '01', 'owner' => '1']);
+        self::assertFalse($mapper->containsCollection($relation, ['owner' => 1, 'slot' => '01']));
+        self::assertTrue($mapper->containsCollection($relation, ['owner' => 1, 'slot' => '1']));
+    }
+
+    public function testSecondarySelectKeepsDefaultValuesFromItsInterfaceNamespace(): void
+    {
+        $mapper = $this->mapper();
+        self::assertSame([10], array_column($mapper->forOwner(), 'id'));
+        self::assertSame([10], array_column($mapper->forOwner(1), 'id'));
+    }
+
+    public function testSecondarySelectHonorsDeclaredScalarArgumentTypes(): void
+    {
+        $parents = $this->mapper()->single();
+        self::assertSame([[10], [11], [20], [10], [], []], array_map(
+            static fn($parent) => array_column($parent->children, 'id'), $parents,
+        ));
+    }
+
+    public function testJoinedBatchDeduplicatesChildRowsWithinEachOwner(): void
+    {
+        $mapper = $this->mapper();
+        $edited = $mapper->withNotes([1])[0];
+        $edited->owner = 2;
+        $parents = $mapper->joined();
+        self::assertSame([[10, 11], [10, 11], [20], [10, 11], [30], []], array_map(
+            static fn($parent) => array_column($parent->children, 'id'), $parents,
+        ));
+        self::assertSame($edited, $parents[0]->children[0]);
+        self::assertSame([100, 101], array_column($edited->notes, 'id'));
+        self::assertSame(2, $edited->owner);
+    }
+
+    public function testStreamedBatchReleasesConsumedSqlRowsBeforeTheLastFetch(): void
+    {
+        $db = $this->createMock(Client::class);
+        $db->expects(self::once())->method('select')->willReturn([['seq' => 1, 'owner_id' => 1]]);
+        $db->expects(self::once())->method('selectStream')->willReturnCallback(static function (): iterable {
+            $extra = new \stdClass();
+            $first = \WeakReference::create($extra);
+            yield ['id' => 10, 'owner_id' => 1, 'slot' => 'a', 'unused' => $extra];
+            unset($extra);
+            yield ['id' => 11, 'owner_id' => 1, 'slot' => 'b'];
+            self::assertNull($first->get(), 'The loader retained an entire row after hydration');
+            yield ['id' => 12, 'owner_id' => 1, 'slot' => 'c'];
+        });
+        $clients = new ClientRegistry();
+        $clients->register('default', static fn() => $db);
+
+        $parents = BatchReadRegistry::create($clients)->streamed();
+        self::assertSame([10, 11, 12], array_column($parents[0]->children, 'id'));
+    }
+
+    public function testStreamedBatchUsesSqlOwnerAndRetainsPublicIterator(): void
+    {
+        $mapper = $this->mapper();
+        $edited = $mapper->forOwner(1, '01')[0];
+        $edited->owner = 2;
+        $parents = $mapper->streamed();
+        self::assertSame([[10, 11], [10, 11], [20], [10, 11], [30], []], array_map(
+            static fn($parent) => array_column($parent->children, 'id'), $parents,
+        ));
+        self::assertSame($edited, $parents[0]->children[0]);
+        self::assertSame($edited, iterator_to_array($mapper->streamChildren([1]))[0]);
+    }
+}
+
+interface BatchReadRepository
+{
+    public const int FIRST_OWNER = 1;
+
+    public function parents(): array;
+    public function single(): array;
+    public function joined(): array;
+    public function streamed(): array;
+    public function forOwner(int $owner = self::FIRST_OWNER, string $slot = BatchReadChild::FIRST_SLOT): array;
+    public function forOwners(array $keys): array;
+    public function withNotes(array $ids): array;
+    public function streamChildren(array $ids): iterable;
+}
+
+class BatchReadParent
+{
+    public int $id;
+    public array $children = [];
+    public array $cached = [];
+}
+
+final class BatchJoinedParent extends BatchReadParent {}
+final class BatchSingleParent extends BatchReadParent {}
+final class BatchStreamedParent extends BatchReadParent {}
+
+class BatchReadChild
+{
+    public const string FIRST_SLOT = '01';
+
+    public int $id;
+    public int $owner;
+    public string $slot;
+}
+
+final class BatchJoinedChild extends BatchReadChild
+{
+    public array $notes = [];
+}
+
+final class BatchReadNote
+{
+    public int $id;
+}

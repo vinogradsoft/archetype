@@ -17,6 +17,8 @@ final class ResultMapIr
 
     /** @var FieldMapIr[] */
     private array $fields = [];
+    /** @var array<string, string> ID property => column in mapping order. */
+    private array $idColumns = [];
     /** @var RelationMapIr[] */
     private array $associations = [];
     /** @var RelationMapIr[] */
@@ -24,7 +26,7 @@ final class ResultMapIr
     /** @var EmbeddableRefIr[] */
     private array $embeddables = [];
 
-    /** @var array<string, bool> */
+    /** @var array<string, FieldMapIr|EmbeddableRefIr|RelationMapIr> */
     private array $propertyIndex = [];
 
     /** @var array<string, bool> */
@@ -32,7 +34,7 @@ final class ResultMapIr
     /** @var string[] */
     private array $constructorArgs = [];
     private ?string $discriminatorColumn = null;
-    /** @var array<string, string> */
+    /** @var array<array-key, string> */
     private array $discriminatorCases = [];
     private string $discriminatorDefault = self::DISCRIMINATOR_DEFAULT_ERROR;
     private ?string $discriminatorRootId = null;
@@ -106,6 +108,7 @@ final class ResultMapIr
         return $this->cacheRegion;
     }
 
+    /** @param array<array-key, string> $cases */
     public function setDiscriminator(string $column, array $cases, string $default): void
     {
         $this->discriminatorColumn = $column;
@@ -123,7 +126,7 @@ final class ResultMapIr
         return $this->discriminatorColumn;
     }
 
-    /** @return array<string, string> */
+    /** @return array<array-key, string> */
     public function getDiscriminatorCases(): array
     {
         return $this->discriminatorCases;
@@ -263,9 +266,12 @@ final class ResultMapIr
             throw new \RuntimeException("Duplicate resultMap column: {$column}");
         }
 
-        $this->propertyIndex[$property] = true;
+        $this->propertyIndex[$property] = $field;
         $this->columnIndex[$column] = true;
         $this->fields[] = $field;
+        if ($field->getKind() === FieldMapIr::KIND_ID) {
+            $this->idColumns[$property] = $column;
+        }
     }
 
     public function addAssociation(RelationMapIr $relation): void
@@ -284,7 +290,7 @@ final class ResultMapIr
         if (isset($this->propertyIndex[$property])) {
             throw new \RuntimeException("Duplicate resultMap property: {$property}");
         }
-        $this->propertyIndex[$property] = true;
+        $this->propertyIndex[$property] = $embeddable;
         $this->embeddables[] = $embeddable;
     }
 
@@ -297,14 +303,37 @@ final class ResultMapIr
         if (isset($this->propertyIndex[$property])) {
             throw new \RuntimeException("Duplicate resultMap property: {$property}");
         }
-        $this->propertyIndex[$property] = true;
+        $this->propertyIndex[$property] = $relation;
         $target[] = $relation;
+    }
+
+    public function findField(string $property): ?FieldMapIr
+    {
+        $entry = $this->propertyIndex[$property] ?? null;
+        return $entry instanceof FieldMapIr ? $entry : null;
     }
 
     /** @return FieldMapIr[] */
     public function getFields(): array
     {
         return $this->fields;
+    }
+
+    /** @return list<string> */
+    public function getIdColumns(): array
+    {
+        return array_values($this->idColumns);
+    }
+
+    /** @return list<string> */
+    public function getIdProperties(): array
+    {
+        return array_keys($this->idColumns);
+    }
+
+    public function hasRelations(): bool
+    {
+        return $this->associations !== [] || $this->collections !== [];
     }
 
     /** @return RelationMapIr[] */
@@ -327,11 +356,7 @@ final class ResultMapIr
 
     public function findEmbeddable(string $property): ?EmbeddableRefIr
     {
-        foreach ($this->embeddables as $embeddable) {
-            if ($embeddable->getProperty() === $property) {
-                return $embeddable;
-            }
-        }
-        return null;
+        $entry = $this->propertyIndex[$property] ?? null;
+        return $entry instanceof EmbeddableRefIr ? $entry : null;
     }
 }

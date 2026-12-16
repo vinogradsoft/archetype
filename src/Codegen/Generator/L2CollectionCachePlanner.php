@@ -3,13 +3,34 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Generator;
 
-use Archetype\Codegen\Generator\Planner\CollectionSelectCachePlan;
+use Archetype\Codegen\Generator\Planner\WriteMapColumnPlanner;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\RelationMapIr;
 use Archetype\Codegen\Ir\ResultMapIr;
 use Archetype\Codegen\Ir\StatementIr;
-use Archetype\Codegen\Ir\WriteMapIr;
 
+/**
+ * @phpstan-type ResultMapLookup array{statementId:string, paramOrder:string[], paramColumns:array<string,string>}
+ * @phpstan-type RelationConfig array{
+ *     relationId:string, usage:string, region:string, client:string, idColumns:string[], ownerType:string, targetType:string,
+ *     paramOrder:string[], paramColumns:array<string,string>,
+ *     ownerProperties:?array<string,string>, ownerLookup:?ResultMapLookup,
+ *     targetProperties:?array<string,string>, targetLookup:?ResultMapLookup
+ * }
+ * @phpstan-type OwnerCrudConfig array{
+ *     relationId:string, ownerMapId:string, paramOrder:string[], paramColumns:array<string,string>,
+ *     ownerProperties:?array<string,string>, ownerLookup:?ResultMapLookup
+ * }
+ * @phpstan-type TargetCrudConfig array{
+ *     relationId:string, targetMapId:string, paramOrder:string[], paramColumns:array<string,string>,
+ *     targetProperties:?array<string,string>, targetLookup:?ResultMapLookup
+ * }
+ * @phpstan-type RelationMutation array{
+ *     relationId:string, ownerMapId:string, targetMapId:string, mutationType:string, batchParam:?string,
+ *     paramOrder:string[], paramColumns:array<string,string>, ownerProperties:?array<string,string>,
+ *     targetProperties:?array<string,string>, targetLookup:?ResultMapLookup
+ * }
+ */
 final class L2CollectionCachePlanner
 {
     public function __construct(
@@ -21,116 +42,7 @@ final class L2CollectionCachePlanner
         return $this->buildRelationConfigs($mapper) !== [];
     }
 
-    /**
-     * @return array{
-     *   relationId:string,
-     *   usage:string,
-     *   region:string,
-     *   idColumns:string[],
-     *   ownerType:string,
-     *   targetType:string,
-     *   paramOrder:string[],
-     *   paramColumns:array<string, string>,
-     *   ownerProperties:?array<string, string>,
-     *   ownerLookup:?array{
-     *     statementId:string,
-     *     paramOrder:string[],
-     *     paramColumns:array<string, string>
-     *   },
-     *   targetProperties:?array<string, string>,
-     *   targetLookup:?array{
-     *     statementId:string,
-     *     paramOrder:string[],
-     *     paramColumns:array<string, string>
-     *   }
-     * }|null
-     */
-    public function supportedRelation(MapperIr $mapper, string $ownerType, string $property): ?array
-    {
-        $relationId = ltrim($ownerType, '\\') . '::' . $property;
-        $config = $this->buildRelationConfigs($mapper)[$relationId] ?? null;
-        if (!is_array($config)) {
-            return null;
-        }
-
-        return ['relationId' => $relationId] + $config;
-    }
-
-    /**
-     * Plan collection-select cache support for a relation.
-     *
-     * Decides: eligibility, statement selection, identity derivation, param order.
-     * Renderer derives emission context (method names, relation tree) from resultMapId.
-     */
-    public function planCollectionSelectCacheSupport(
-        MapperIr $mapper,
-        string $ownerType,
-        string $property,
-        string $selectId,
-        ?string $batchSelectId,
-        bool $isBatch,
-    ): ?CollectionSelectCachePlan {
-        $support = $this->supportedRelation($mapper, $ownerType, $property);
-        if ($support === null || $selectId === '') {
-            return null;
-        }
-
-        $statementId = $isBatch ? ($batchSelectId ?? $selectId) : $selectId;
-        $statement = $mapper->getStatement($statementId);
-        if ($statement === null || $statement->getKind() !== StatementIr::KIND_SELECT || $statement->isStream()) {
-            return null;
-        }
-
-        $resultMapId = $statement->getResultMapId();
-        if ($resultMapId === null) {
-            return null;
-        }
-        $resultMap = $mapper->getResultMap($resultMapId);
-        if ($resultMap === null) {
-            return null;
-        }
-
-        $idColumns = $this->context->resultMapIdColumns($resultMap);
-        $identityEnabled = $idColumns !== [] && !$statement->isReadOnly() && !$statement->isNoIdentity();
-
-        $paramOrder = is_array($support['paramOrder'] ?? null) ? $support['paramOrder'] : [];
-        if ($paramOrder === []) {
-            $paramOrder = $this->context->orderedParams($statement);
-        }
-
-        return new CollectionSelectCachePlan(
-            $support['relationId'],
-            $statementId,
-            $resultMapId,
-            $paramOrder,
-            $idColumns,
-            $identityEnabled,
-        );
-    }
-
-    /**
-     * @return array<string, array{
-     *   usage:string,
-     *   region:string,
-     *   idColumns:string[],
-     *   ownerType:string,
-     *   targetType:string,
-     *   paramOrder:string[],
-     *   paramColumns:array<string, string>,
-     *   ownerProperties:?array<string, string>,
-     *   ownerLookup:?array{
-     *     statementId:string,
-     *     paramOrder:string[],
-     *     paramColumns:array<string, string>
-     *   },
-     *   targetProperties:?array<string, string>,
-     *   targetLookup:?array{
-     *     statementId:string,
-     *     paramOrder:string[],
-     *     paramColumns:array<string, string>
-     *   }
-     * }>
-     */
+    /** @return array<string,RelationConfig> */
     public function buildRelationConfigs(MapperIr $mapper): array
     {
         $config = [];
@@ -142,7 +54,6 @@ final class L2CollectionCachePlanner
                 }
 
                 $relationId = $supported['relationId'];
-                unset($supported['relationId']);
 
                 $existing = $config[$relationId] ?? null;
                 if ($existing !== null) {
@@ -213,20 +124,7 @@ final class L2CollectionCachePlanner
         return $affected;
     }
 
-    /**
-     * @return array<string, list<array{
-     *   relationId:string,
-     *   ownerMapId:string,
-     *   paramOrder:string[],
-     *   paramColumns:array<string, string>,
-     *   ownerProperties:?array<string, string>,
-     *   ownerLookup:?array{
-     *     statementId:string,
-     *     paramOrder:string[],
-     *     paramColumns:array<string, string>
-     *   }
-     * }>>
-     */
+    /** @return array<string,list<OwnerCrudConfig>> */
     public function buildOwnerCrudRelationConfigsByStatementId(MapperIr $mapper): array
     {
         $config = [];
@@ -236,7 +134,7 @@ final class L2CollectionCachePlanner
             $normalizedType = ltrim($ownerMap->getType(), '\\');
             $entries = [];
             foreach ($relationConfigs as $relationId => $relationConfig) {
-                if (($relationConfig['ownerType'] ?? null) !== $normalizedType) {
+                if ($relationConfig['ownerType'] !== $normalizedType) {
                     continue;
                 }
                 $entries[] = [
@@ -273,29 +171,7 @@ final class L2CollectionCachePlanner
         return $config;
     }
 
-    /**
-     * @return array<string, list<array{
-     *   relationId:string,
-     *   ownerMapId:string,
-     *   targetMapId:string,
-     *   mutationType:string,
-     *   batchParam:?string,
-     *   paramOrder:string[],
-     *   paramColumns:array<string, string>,
-     *   ownerProperties:?array<string, string>,
-     *   ownerLookup:?array{
-     *     statementId:string,
-     *     paramOrder:string[],
-     *     paramColumns:array<string, string>
-     *   },
-     *   targetProperties:?array<string, string>,
-     *   targetLookup:?array{
-     *     statementId:string,
-     *     paramOrder:string[],
-     *     paramColumns:array<string, string>
-     *   }
-     * }>>
-     */
+    /** @return array<string,list<RelationMutation>> */
     public function buildMutationRelationConfigsByStatementId(MapperIr $mapper): array
     {
         $config = [];
@@ -343,20 +219,7 @@ final class L2CollectionCachePlanner
         return $config;
     }
 
-    /**
-     * @return array<string, list<array{
-     *   relationId:string,
-     *   targetMapId:string,
-     *   paramOrder:string[],
-     *   paramColumns:array<string, string>,
-     *   targetProperties:?array<string, string>,
-     *   targetLookup:?array{
-     *     statementId:string,
-     *     paramOrder:string[],
-     *     paramColumns:array<string, string>
-     *   }
-     * }>>
-     */
+    /** @return array<string,list<TargetCrudConfig>> */
     public function buildTargetCrudRelationConfigsByStatementId(MapperIr $mapper): array
     {
         $config = [];
@@ -366,7 +229,7 @@ final class L2CollectionCachePlanner
             $normalizedType = ltrim($targetMap->getType(), '\\');
             $entries = [];
             foreach ($relationConfigs as $relationId => $relationConfig) {
-                if (($relationConfig['targetType'] ?? null) !== $normalizedType) {
+                if ($relationConfig['targetType'] !== $normalizedType) {
                     continue;
                 }
                 $entries[] = [
@@ -403,30 +266,7 @@ final class L2CollectionCachePlanner
         return $config;
     }
 
-    /**
-     * @return array{
-     *   relationId:string,
-     *   usage:string,
-     *   region:string,
-     *   idColumns:string[],
-     *   ownerType:string,
-     *   targetType:string,
-     *   paramOrder:string[],
-     *   paramColumns:array<string, string>,
-     *   ownerProperties:?array<string, string>,
-     *   ownerLookup:?array{
-     *     statementId:string,
-     *     paramOrder:string[],
-     *     paramColumns:array<string, string>
-     *   },
-     *   targetProperties:?array<string, string>,
-     *   targetLookup:?array{
-     *     statementId:string,
-     *     paramOrder:string[],
-     *     paramColumns:array<string, string>
-     *   }
-     * }|null
-     */
+    /** @return RelationConfig|null */
     private function resolveSupportedRelation(
         MapperIr $mapper,
         ResultMapIr $ownerMap,
@@ -435,199 +275,41 @@ final class L2CollectionCachePlanner
         if (!$relation->hasCache()) {
             return null;
         }
-        if ($relation->getSelectId() === null) {
-            return null;
-        }
-
-        $usage = $relation->getCacheUsage();
-        $region = $relation->getCacheRegion();
-        if ($usage === null || $region === null) {
-            return null;
-        }
-
-        $statement = $mapper->getStatement($relation->getSelectId());
-        if ($statement === null || $statement->getKind() !== StatementIr::KIND_SELECT || $statement->isStream()) {
-            return null;
-        }
-
-        $targetResultMapId = $statement->getResultMapId();
-        if ($targetResultMapId === null) {
-            return null;
-        }
-        $targetResultMap = $mapper->getResultMap($targetResultMapId);
-        if ($targetResultMap === null) {
-            return null;
-        }
-        if (!$this->supportsCachedCollectionTarget($targetResultMap)) {
-            return null;
-        }
-
-        $paramOrder = $this->resolveCacheParamOrder($statement, $relation);
+        $selectId = $relation->getSelectId() ?? throw new \LogicException('Missing cache select');
+        $statement = $mapper->getStatement($selectId) ?? throw new \LogicException("Unknown select '{$selectId}'");
+        $targetId = $statement->getResultMapId() ?? throw new \LogicException("Missing resultMap for '{$selectId}'");
+        $targetResultMap = $mapper->getResultMap($targetId) ?? throw new \LogicException("Unknown resultMap '{$targetId}'");
+        $columns = $relation->selectColumns($statement);
+        $paramOrder = array_keys($columns);
+        $read = $mapper->getStatement($relation->getSelectBatchId() ?? $selectId)
+            ?? throw new \LogicException("Missing collection select for '{$relation->getProperty()}'");
 
         return [
-            'relationId' => ltrim($ownerMap->getType(), '\\') . '::' . $relation->getProperty(),
-            'usage' => $usage,
-            'region' => $region,
-            'idColumns' => $this->context->resultMapIdColumns($targetResultMap),
+            'client' => $read->getClient(),
+            'relationId' => $relation->relationId($ownerMap->getType()),
+            'usage' => $relation->getCacheUsage() ?? throw new \LogicException('Missing cache usage'),
+            'region' => $relation->getCacheRegion() ?? throw new \LogicException('Missing cache region'),
+            'idColumns' => $targetResultMap->getIdColumns(),
             'ownerType' => ltrim($ownerMap->getType(), '\\'),
             'targetType' => ltrim($targetResultMap->getType(), '\\'),
             'paramOrder' => $paramOrder,
-            'paramColumns' => $this->resolveParamColumns($relation, $paramOrder),
-            'ownerProperties' => $this->resolveOwnerProperties($mapper, $ownerMap, $relation, $paramOrder),
+            'paramColumns' => $columns,
+            'ownerProperties' => $this->resolveRelationKeyProperties($mapper, $ownerMap, $columns),
             'ownerLookup' => $this->resolveResultMapLookup($mapper, $ownerMap),
-            'targetProperties' => $this->resolveTargetProperties($mapper, $targetResultMap, $relation, $paramOrder),
-            'targetLookup' => $this->resolveResultMapLookup($mapper, $targetResultMap),
+            'targetProperties' => $this->resolveRelationKeyProperties($mapper, $targetResultMap, $columns),
+            'targetLookup' => $this->resolveResultMapLookup($mapper, $targetResultMap, $read->getClient()),
         ];
     }
 
-    private function supportsCachedCollectionTarget(ResultMapIr $targetResultMap): bool
-    {
-        foreach (array_merge($targetResultMap->getAssociations(), $targetResultMap->getCollections()) as $relation) {
-            if ($relation->getSelectId() === null) {
-                return false;
-            }
-        }
-
-        return true;
-    }
-
     /**
-     * @return string[]
-     */
-    private function resolveCacheParamOrder(StatementIr $statement, RelationMapIr $relation): array
-    {
-        $paramMap = $relation->getSelectParamMap();
-        $order = $this->context->orderedParams($statement);
-        if ($paramMap === null) {
-            if (count($order) !== 1) {
-                throw new \RuntimeException(
-                    "Collection cache relation '{$relation->getProperty()}' requires select with single parameter."
-                );
-            }
-            return $order;
-        }
-
-        $ordered = [];
-        foreach ($order as $name) {
-            if (array_key_exists($name, $paramMap)) {
-                $ordered[] = $name;
-            }
-        }
-        if (count($ordered) !== count($paramMap)) {
-            throw new \RuntimeException(
-                "Collection cache relation '{$relation->getProperty()}' parameter mapping is incomplete."
-            );
-        }
-
-        return $ordered;
-    }
-
-    /**
-     * @param string[] $paramOrder
-     * @return array<string, string>
-     */
-    private function resolveParamColumns(RelationMapIr $relation, array $paramOrder): array
-    {
-        $paramMap = $relation->getSelectParamMap();
-        if ($paramMap === null) {
-            if (count($paramOrder) !== 1) {
-                return [];
-            }
-
-            $column = $relation->getSelectColumn();
-            if (!is_string($column) || $column === '') {
-                return [];
-            }
-
-            return [$paramOrder[0] => $column];
-        }
-
-        $columns = [];
-        foreach ($paramOrder as $paramName) {
-            $column = $paramMap[$paramName] ?? null;
-            if (!is_string($column) || $column === '') {
-                return [];
-            }
-            $columns[$paramName] = $column;
-        }
-
-        return $columns;
-    }
-
-    /**
-     * @param string[] $paramOrder
+     * @param array<string, string> $columns
      * @return array<string, string>|null
      */
-    private function resolveOwnerProperties(
-        MapperIr $mapper,
-        ResultMapIr $ownerMap,
-        RelationMapIr $relation,
-        array $paramOrder
-    ): ?array {
-        return $this->resolveRelationKeyProperties(
-            $mapper,
-            $ownerMap,
-            $relation,
-            $paramOrder
-        );
-    }
-
-    /**
-     * @param string[] $paramOrder
-     * @return array<string, string>|null
-     */
-    private function resolveTargetProperties(
-        MapperIr $mapper,
-        ResultMapIr $targetMap,
-        RelationMapIr $relation,
-        array $paramOrder
-    ): ?array {
-        return $this->resolveRelationKeyProperties(
-            $mapper,
-            $targetMap,
-            $relation,
-            $paramOrder
-        );
-    }
-
-    /**
-     * @param string[] $paramOrder
-     * @return array<string, string>|null
-     */
-    private function resolveRelationKeyProperties(
-        MapperIr $mapper,
-        ResultMapIr $resultMap,
-        RelationMapIr $relation,
-        array $paramOrder
-    ): ?array {
+    private function resolveRelationKeyProperties(MapperIr $mapper, ResultMapIr $resultMap, array $columns): ?array
+    {
         $columnProperties = $this->resultMapCacheColumnProperties($mapper, $resultMap);
-        $paramMap = $relation->getSelectParamMap();
-
-        if ($paramMap === null) {
-            if (count($paramOrder) !== 1) {
-                return null;
-            }
-
-            $column = $relation->getSelectColumn();
-            if ($column === null || $column === '') {
-                return null;
-            }
-
-            $property = $this->resolveRelationParamProperty($resultMap, $columnProperties, $paramOrder[0], $column);
-            if (!is_string($property) || $property === '') {
-                return null;
-            }
-
-            return [$paramOrder[0] => $property];
-        }
-
         $properties = [];
-        foreach ($paramOrder as $paramName) {
-            $column = $paramMap[$paramName] ?? null;
-            if (!is_string($column) || $column === '') {
-                return null;
-            }
-
+        foreach ($columns as $paramName => $column) {
             $property = $this->resolveRelationParamProperty($resultMap, $columnProperties, $paramName, $column);
             if (!is_string($property) || $property === '') {
                 return null;
@@ -658,7 +340,7 @@ final class L2CollectionCachePlanner
 
         $tokens = [$column, $paramName];
         foreach ([[$column, $typePrefixSnake], [$paramName, $typePrefixCamel]] as [$token, $prefix]) {
-            if (!is_string($prefix) || $prefix === '') {
+            if ($prefix === '') {
                 continue;
             }
             if (str_starts_with($token, $prefix . '_')) {
@@ -671,7 +353,7 @@ final class L2CollectionCachePlanner
         }
 
         foreach ($tokens as $token) {
-            if (!is_string($token) || $token === '') {
+            if ($token === '') {
                 continue;
             }
             $property = WriteMapPropertyMatcher::propertyForToken($columnProperties, $token);
@@ -768,7 +450,7 @@ final class L2CollectionCachePlanner
             throw new \RuntimeException("Unknown statement '{$statementId}' for relation batch cache plan.");
         }
 
-        $orderedParams = $this->context->orderedParams($statement);
+        $orderedParams = $statement->getParamOrder();
         if (count($orderedParams) !== 1) {
             return null;
         }
@@ -796,22 +478,19 @@ final class L2CollectionCachePlanner
         return $resultMapId;
     }
 
-    /**
-     * @return array{
-     *   statementId:string,
-     *   paramOrder:string[],
-     *   paramColumns:array<string, string>
-     * }|null
-     */
-    private function resolveResultMapLookup(MapperIr $mapper, ResultMapIr $resultMap): ?array
+    /** @return ResultMapLookup|null */
+    private function resolveResultMapLookup(MapperIr $mapper, ResultMapIr $resultMap, ?string $client = null): ?array
     {
-        $idColumns = $this->context->resultMapIdColumns($resultMap);
-        $idProperties = $this->context->resultMapIdProperties($resultMap);
+        $idColumns = $resultMap->getIdColumns();
+        $idProperties = $resultMap->getIdProperties();
         if ($idColumns === [] || count($idColumns) !== count($idProperties)) {
             return null;
         }
 
         foreach ($mapper->getStatements() as $statement) {
+            if ($client !== null && $statement->getClient() !== $client) {
+                continue;
+            }
             if (!$this->statementSupportsTargetLookup($statement, $resultMap)) {
                 continue;
             }
@@ -823,7 +502,7 @@ final class L2CollectionCachePlanner
 
             return [
                 'statementId' => $statement->getId(),
-                'paramOrder' => $this->context->orderedParams($statement),
+                'paramOrder' => $statement->getParamOrder(),
                 'paramColumns' => $paramColumns,
             ];
         }
@@ -852,7 +531,7 @@ final class L2CollectionCachePlanner
         ) {
             return false;
         }
-        if ($statement->getLockMode() !== null || $statement->getLockWait() !== null) {
+        if ($statement->getLockMode() !== null) {
             return false;
         }
         if ($statement->getPolicyScopeParam() !== null) {
@@ -884,7 +563,7 @@ final class L2CollectionCachePlanner
         array $idColumns,
         array $idProperties
     ): ?array {
-        $paramNames = $this->context->orderedParams($statement);
+        $paramNames = $statement->getParamOrder();
         if (count($paramNames) !== count($idColumns)) {
             return null;
         }
@@ -994,7 +673,7 @@ final class L2CollectionCachePlanner
                 continue;
             }
 
-            foreach ($this->writeMapColumnProperties($mapper, $writeMap) as $column => $property) {
+            foreach (WriteMapColumnPlanner::properties($mapper, $writeMap) as $column => $property) {
                 if (isset($ambiguous[$column])) {
                     continue;
                 }
@@ -1038,30 +717,6 @@ final class L2CollectionCachePlanner
             if ($existing !== $property) {
                 unset($properties[$column]);
                 $ambiguous[$column] = true;
-            }
-        }
-
-        return $properties;
-    }
-
-    /**
-     * @return array<string, string>
-     */
-    private function writeMapColumnProperties(MapperIr $mapper, WriteMapIr $writeMap): array
-    {
-        $properties = [];
-        foreach ($writeMap->getFields() as $field) {
-            $properties[$field->getColumn()] = $field->getProperty();
-        }
-        foreach ($writeMap->getEmbeddables() as $embeddable) {
-            $embeddableMap = $mapper->getEmbeddableMap($embeddable->getMapId());
-            if ($embeddableMap === null) {
-                continue;
-            }
-
-            $prefix = $embeddable->getColumnPrefix() ?? '';
-            foreach ($embeddableMap->getFields() as $field) {
-                $properties[$prefix . $field->getColumn()] = $embeddable->getProperty() . '.' . $field->getProperty();
             }
         }
 

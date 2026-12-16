@@ -5,15 +5,20 @@ namespace Test\Unit;
 
 use Archetype\Codegen\Ir\StatementIr;
 use Archetype\Codegen\Parser\AttributeParser;
+use Archetype\Codegen\Parser\MapperParseException;
+use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Mapping\Mapper;
+use Archetype\Mapping\ResultMap;
+use Archetype\Mapping\Select;
 use PHPUnit\Framework\TestCase;
-use Test\Fixtures\Interfaces\ClientOverrideRepository;
-use Test\Fixtures\Interfaces\DynamicSqlRepository;
-use Test\Fixtures\Interfaces\NoMapperRepository;
-use Test\Fixtures\Interfaces\ResultMapOnNonSelectRepository;
-use Test\Fixtures\Interfaces\ResultMapWithoutSelectRepository;
-use Test\Fixtures\Interfaces\ScalarReturnRepository;
-use Test\Fixtures\Interfaces\SimpleUserRepository;
-use Test\Fixtures\Interfaces\TextParamRepository;
+use Test\Support\Interfaces\ClientOverrideRepository;
+use Test\Support\Interfaces\DynamicSqlRepository;
+use Test\Support\Interfaces\NoMapperRepository;
+use Test\Support\Interfaces\ResultMapOnNonSelectRepository;
+use Test\Support\Interfaces\ResultMapWithoutSelectRepository;
+use Test\Support\Interfaces\ScalarReturnRepository;
+use Test\Support\Interfaces\SimpleUserRepository;
+use Test\Support\Interfaces\TextParamRepository;
 
 final class AttributeParserTest extends TestCase
 {
@@ -34,7 +39,7 @@ final class AttributeParserTest extends TestCase
         $stmt = $mapper->getStatement('getById');
         $this->assertNotNull($stmt);
         $this->assertSame(StatementIr::KIND_SELECT, $stmt->getKind());
-        $this->assertSame('SELECT * FROM users WHERE id = #{id}', $stmt->getSql());
+        $this->assertSame('SELECT * FROM users WHERE id = :id', $stmt->getSql());
     }
 
     public function testParsesInsertUpdateDelete(): void
@@ -65,12 +70,20 @@ final class AttributeParserTest extends TestCase
         $this->assertContains('email', $paramNames);
     }
 
-    public function testExtractsTextParams(): void
+    public function testTextParamsRequireAnExplicitMode(): void
     {
-        $mapper = $this->parser->parse(TextParamRepository::class);
+        $this->expectException(MapperParseException::class);
+        $this->expectExceptionMessage('Text substitution requires textSubstitution');
+        $this->parser->parse(TextParamRepository::class);
+    }
 
+    public function testTextParamsInheritTheMapperMode(): void
+    {
+        $mapper = (new MapperXmlParser())->parseString('<mapper namespace="App\Dynamic" textSubstitution="identifier"/>');
+        $this->parser->parseInto($mapper, TextParamRepository::class);
         $stmt = $mapper->getStatement('getById');
         $this->assertNotNull($stmt);
+        self::assertSame('identifier', $stmt->getTextSubstitution());
         $this->assertContains('tableName', $stmt->getTextParams());
         $this->assertContains('id', $stmt->getParamNames());
     }
@@ -88,13 +101,44 @@ final class AttributeParserTest extends TestCase
         $this->assertSame('replica', $replicaStmt->getClient());
     }
 
-    public function testResultMapReference(): void
+    public function testStandaloneAttributesRejectUnknownResultMap(): void
     {
-        $mapper = $this->parser->parse(SimpleUserRepository::class);
+        $this->expectException(MapperParseException::class);
+        $this->expectExceptionMessage('Unknown resultMap id: UserMap');
 
-        $stmt = $mapper->getStatement('getById');
-        $this->assertNotNull($stmt);
-        $this->assertSame('UserMap', $stmt->getResultMapId());
+        $this->parser->parse(UnknownAttributeMap::class);
+    }
+
+    public function testClassNameIsNotAScalarResultType(): void
+    {
+        $this->expectException(MapperParseException::class);
+        $this->expectExceptionMessage('Unsupported select resultType: App\User\User');
+
+        $this->parser->parse(AttributeClassResult::class);
+    }
+
+    public function testAttributeBindsMustMatchMethodParameters(): void
+    {
+        $this->expectException(MapperParseException::class);
+        $this->expectExceptionMessage("Unknown parameter 'missing'");
+
+        $this->parser->parse(InvalidAttributeBind::class);
+    }
+
+    public function testAttributeResultMustMatchMethodReturnType(): void
+    {
+        $this->expectException(MapperParseException::class);
+        $this->expectExceptionMessage('resultType');
+
+        $this->parser->parse(InvalidAttributeResult::class);
+    }
+
+    public function testPlaceholderOrderDoesNotChangeTheMethodSignature(): void
+    {
+        $mapper = $this->parser->parse(OrderedAttributeBinds::class);
+        $statement = $mapper->getStatement('read');
+        self::assertNotNull($statement);
+        self::assertSame(['id', 'groupId'], $statement->getParamOrder());
     }
 
     public function testResultTypeOnSelect(): void
@@ -103,7 +147,7 @@ final class AttributeParserTest extends TestCase
 
         $stmt = $mapper->getStatement('findByEmail');
         $this->assertNotNull($stmt);
-        $this->assertSame('App\User\User', $stmt->getSelectResultType());
+        $this->assertSame('int', $stmt->getSelectResultType());
     }
 
     public function testReturnTypeFromInterface(): void
@@ -172,6 +216,13 @@ final class AttributeParserTest extends TestCase
         $this->assertTrue($stmt->isDynamic());
         $this->assertNotNull($stmt->getSqlNodes());
         $this->assertNotEmpty($stmt->getSqlNodes());
+        self::assertSame(['name', 'email'], $stmt->getParamNames());
+    }
+
+    public function testStaticAttributeSqlKeepsXmlMetacharactersAndNativeOperators(): void
+    {
+        $statement = $this->parser->parse(ComparisonQuery::class)->getStatement('find');
+        self::assertSame("SELECT '<if> & two' FROM posts /* <where> */ WHERE id < :id AND mask & 1 = 1", $statement->getSql());
     }
 
     public function testDefaultClient(): void
@@ -182,4 +233,47 @@ final class AttributeParserTest extends TestCase
         $this->assertNotNull($stmt);
         $this->assertSame('default', $stmt->getClient());
     }
+}
+
+#[Mapper(namespace: 'App\Comparison')]
+interface ComparisonQuery
+{
+    #[Select("SELECT '<if> & two' FROM posts /* <where> */ WHERE id < #{id} AND mask & 1 = 1")]
+    public function find(int $id): array;
+}
+
+#[Mapper(namespace: 'App\Unsupported')]
+interface AttributeClassResult
+{
+    #[Select('SELECT id, name FROM users WHERE id = #{id}', resultType: 'App\User\User')]
+    public function read(int $id): ?\App\User\User;
+}
+
+#[Mapper(namespace: 'App\MissingMap')]
+interface UnknownAttributeMap
+{
+    #[Select('SELECT id, name FROM users WHERE id = #{id}')]
+    #[ResultMap('UserMap')]
+    public function read(int $id): ?\App\User\User;
+}
+
+#[Mapper(namespace: 'App\UnknownBind')]
+interface InvalidAttributeBind
+{
+    #[Select('SELECT name FROM users WHERE id = #{missing}')]
+    public function read(int $id): ?string;
+}
+
+#[Mapper(namespace: 'App\Mismatch')]
+interface InvalidAttributeResult
+{
+    #[Select('SELECT name FROM users WHERE id = #{id}', resultType: 'string')]
+    public function read(int $id): int;
+}
+
+#[Mapper(namespace: 'App\Ordered')]
+interface OrderedAttributeBinds
+{
+    #[Select('SELECT name FROM users WHERE group_id = #{groupId} AND id = #{id}')]
+    public function read(int $id, int $groupId): ?string;
 }

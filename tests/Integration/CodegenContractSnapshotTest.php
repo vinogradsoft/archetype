@@ -16,39 +16,39 @@ final class CodegenContractSnapshotTest extends TestCase
     {
         return [
             'v1-user-mapper' => [
-                'docs/specs/v1/user-domain.xml',
+                'tests/fixtures/xml/domain/user.xml',
                 'Archetype/V1/User/UserMapper.php',
-                '00c1a9109c93b2b62a51b16f8bcfea7a7c426a0400ab02043f51ced1c0d21a0d',
+                'f2c8a06133a9599ed8e127381170c4c2a9fec7021ff054a48511c16b18a9dacc',
             ],
             'v1-user-data-access' => [
-                'docs/specs/v1/user-domain.xml',
+                'tests/fixtures/xml/domain/user.xml',
                 'Archetype/V1/User/UserDataAccess.php',
-                '3f34b46a9e8348af6d1dcccb6a1332a8244e70ac0737ff8c700468f0a8a07613',
+                '86e5f7b8eac9c2904eefa042a4e9f31a7ba7eafd49c422736a6dfab04cb8cd2e',
             ],
             'v1-post-mapper' => [
-                'docs/specs/v1/post-domain.xml',
+                'tests/fixtures/xml/domain/post.xml',
                 'Archetype/V1/Post/PostMapper.php',
-                'c50635282dcf391a31ee937cedf27e4ec76ed0ccf23d17a9cfacd2fc2d296eac',
+                '0a9e851590f5610020646199c50479ead99c6d9cc6052225763babfca55f6ed4',
             ],
             'v1-comment-mapper' => [
-                'docs/specs/v1/comment-domain.xml',
+                'tests/fixtures/xml/domain/comment.xml',
                 'Archetype/V1/Comment/CommentMapper.php',
-                'fa28290e6a2c2bbc2172fb37d4be683fa17d37b427eef12793aa1c8cadf31ea0',
+                '240c004701338c81359159721c1e4680756dde1b0b23464ba76c62dffd109200',
             ],
             'criteria-mapper' => [
                 'tests/fixtures/xml/codegen/codegen-criteria.xml',
                 'Archetype/Codegen/Criteria/ExampleCriteria/ExampleCriteriaMapper.php',
-                'a8762103a72708d3e0e2721c0647b8745856d8e8772f7708bd34e7b9acefb1df',
+                '2f94e6401707e3a5292e94ad1fd9ff48da15d68d668e2f9c4329f0f051807dde',
             ],
             'soft-delete-data-access' => [
                 'tests/fixtures/xml/codegen/codegen-soft-delete-policy.xml',
                 'Archetype/Codegen/Policy/ExampleSoftDelete/ExampleSoftDeleteDataAccess.php',
-                'e73b9c74044e25fecaa32854d0da499a9460f10345355683b6f3ea0efc03bb32',
+                'd7e4c6a21e0628a73b08f1788407c68a51a47e78b294e3afd8b166c63b90446b',
             ],
             'result-cache-data-access' => [
                 'tests/fixtures/xml/codegen/codegen-user-cache.xml',
                 'Archetype/Codegen/User/ExampleUser/ExampleUserDataAccess.php',
-                'e665b495e7addbca591e25227c55619987a72297f11d4458e9d83ffdfc64c645',
+                '8afcaafd1b0e54733f070f3ced5ee90b27f71bb4b73dc5933c24c0bc7151f2d3',
             ],
         ];
     }

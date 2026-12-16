@@ -25,7 +25,6 @@ final class DiagnosticsReturningCapabilitiesTest extends TestCase
 
         $tool = new DiagnosticsTool();
         $method = new \ReflectionMethod(DiagnosticsTool::class, 'collectRuntimeMetrics');
-        $method->setAccessible(true);
 
         /** @var array<string,mixed> $metrics */
         $metrics = $method->invoke($tool, $registry);

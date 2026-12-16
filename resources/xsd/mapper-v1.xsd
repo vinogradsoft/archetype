@@ -152,6 +152,7 @@
           <xs:attribute name="pagination" type="identifierType"/>
           <xs:attribute name="policyScopeParam" type="identifierType"/>
           <xs:attribute name="lock" type="xs:string"/>
+          <xs:attribute name="lockWait" type="xs:string"/>
           <xs:attribute name="stream" type="boolTextType"/>
           <xs:attribute name="cacheTtl" type="xs:string"/>
         </xs:extension>

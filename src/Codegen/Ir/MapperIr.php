@@ -255,6 +255,81 @@ final class MapperIr
         return $this->resultMaps;
     }
 
+    /** Row limits would truncate a collection assembled from this same result set. */
+    public function hasJoinedCollection(string $resultMapId): bool
+    {
+        $pending = [$resultMapId];
+        $seen = [];
+        while ($pending !== []) {
+            $id = array_pop($pending);
+            if (isset($seen[$id])) {
+                continue;
+            }
+            $seen[$id] = true;
+            $map = $this->getResultMap($id);
+            if ($map === null) {
+                continue; // The parser reports unknown targets with the relation name.
+            }
+            foreach ($map->getCollections() as $collection) {
+                if ($collection->getResultMapId() !== null) {
+                    return true;
+                }
+            }
+            foreach ($map->getAssociations() as $association) {
+                $target = $association->getResultMapId();
+                if ($target !== null) {
+                    $pending[] = $target;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** The target may be joined inline or selected by a secondary statement. */
+    public function relationTarget(RelationMapIr $relation): ?ResultMapIr
+    {
+        $id = $relation->getResultMapId();
+        $select = $relation->getSelectId();
+        if ($id === null && $select !== null) {
+            $id = $this->getStatement($select)?->getResultMapId();
+        }
+        return $id === null ? null : $this->getResultMap($id);
+    }
+
+    /** @return list<ResultMapIr> The declared target and its explicit discriminator cases. */
+    public function relationTargets(RelationMapIr $relation): array
+    {
+        $target = $this->relationTarget($relation);
+        if ($target === null) {
+            return [];
+        }
+        $maps = [$target];
+        foreach (array_unique($target->getDiscriminatorCases()) as $id) {
+            $maps[] = $this->getResultMap($id) ?? throw new \LogicException("Unknown discriminator case '{$id}'");
+        }
+        return $maps;
+    }
+
+    /** @return list<string> Local column aliases including prefixed embeddable fields. */
+    public function resultMapColumns(ResultMapIr $map): array
+    {
+        $columns = [];
+        foreach ($map->getFields() as $field) {
+            $columns[] = $field->getColumn();
+        }
+        foreach ($map->getEmbeddables() as $embeddable) {
+            $embeddableMap = $this->getEmbeddableMap($embeddable->getMapId());
+            if ($embeddableMap === null) {
+                continue;
+            }
+            $prefix = $embeddable->getColumnPrefix() ?? '';
+            foreach ($embeddableMap->getFields() as $field) {
+                $columns[] = $prefix . $field->getColumn();
+            }
+        }
+        return $columns;
+    }
+
     public function findResultMapByType(string $type): ?ResultMapIr
     {
         $needle = ltrim($type, '\\');
@@ -380,6 +455,16 @@ final class MapperIr
         return $this->paginations[$id] ?? null;
     }
 
+    public function getCriteriaPage(StatementIr $statement): ?PaginationIr
+    {
+        $id = $statement->getPaginationId();
+        if ($statement->getCriteriaId() === null || $id === null) {
+            return null;
+        }
+        $page = $this->getPagination($id);
+        return $page?->getMode() === PaginationIr::MODE_OFFSET ? $page : null;
+    }
+
     /** @return array<string, PaginationIr> */
     public function getPaginationList(): array
     {
@@ -398,6 +483,104 @@ final class MapperIr
             throw new \RuntimeException("Duplicate statement id: {$id} (profile {$profileLabel})");
         }
         $this->statements[$id][$profileKey] = $statement;
+    }
+
+    /** @return array<string, true> Selects whose raw rows are also consumed by relation loaders. */
+    public function relationRowSelects(): array
+    {
+        $ids = [];
+        foreach ($this->resultMaps as $map) {
+            foreach ([...$map->getAssociations(), ...$map->getCollections()] as $relation) {
+                $id = $relation->getSelectId();
+                if ($id !== null && ($relation->isSelectBatch() || $relation->hasCache())) {
+                    $ids[$relation->getSelectBatchId() ?? $id] = true;
+                }
+            }
+        }
+        return $ids;
+    }
+
+    /** @return list<string> Query regions visible to this mapper and its writes. */
+    public function queryCacheRegions(): array
+    {
+        $regions = [];
+        foreach ($this->getStatements() as $statement) {
+            $region = $statement->getResultCacheRegion();
+            if ($region !== null) {
+                $regions[$region] = $region;
+            }
+        }
+        sort($regions, SORT_STRING);
+        return $regions;
+    }
+
+    public function hasMappedCache(): bool
+    {
+        foreach ($this->resultMaps as $map) {
+            if ($map->hasCache()) {
+                return true;
+            }
+            foreach ($map->getCollections() as $relation) {
+                if ($relation->hasCache()) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    public function tracksIdentity(StatementIr $statement): bool
+    {
+        if ($statement->getKind() !== StatementIr::KIND_SELECT || $statement->getReturnType() === 'void'
+            || $statement->isReadOnly() || $statement->isNoIdentity()) {
+            return false;
+        }
+        $id = $statement->getResultMapId();
+        return $id !== null && isset($this->resultMaps[$id]) && $this->resultMaps[$id]->getIdColumns() !== [];
+    }
+
+    public function needsTransactionAccess(): bool
+    {
+        if ($this->hasMappedCache() || $this->lookupWriteTargets() !== []) {
+            return true;
+        }
+        foreach ($this->getStatements() as $statement) {
+            if ($this->tracksIdentity($statement) || $statement->getLockMode() !== null
+                || $statement->getSelectKey()?->getKeyParam() !== null
+                || $statement->getAssignToParam() !== null) {
+                return true;
+            }
+        }
+        foreach ($this->resultMaps as $map) {
+            if ($map->getInsertId() !== null || $map->getUpdateId() !== null || $map->getDeleteId() !== null) {
+                return true;
+            }
+            foreach ($map->getCollections() as $relation) {
+                if ($relation->getUpdateBatchId() !== null || $relation->getDeleteBatchId() !== null
+                    || $relation->getOrphanRemovalByOwnerId() !== null) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Explicit SQL mutations may affect any lookup in this mapper.
+     * @return array<string,ResultMapIr> Indexed by identity type.
+     */
+    public function lookupWriteTargets(): array
+    {
+        $targets = [];
+        $hasWrite = false;
+        foreach ($this->getStatements() as $statement) {
+            $hasWrite = $hasWrite || $statement->getKind() !== StatementIr::KIND_SELECT;
+            if ($statement->getPrimaryKeyBindings() !== []) {
+                $map = $this->resultMaps[$statement->getResultMapId()];
+                $targets[$map->getIdentityType()] = $map;
+            }
+        }
+        return $hasWrite ? $targets : [];
     }
 
     public function getStatement(string $id): ?StatementIr

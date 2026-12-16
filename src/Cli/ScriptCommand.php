@@ -3,15 +3,19 @@ declare(strict_types=1);
 
 namespace Archetype\Cli;
 
+use Composer\InstalledVersions;
 use Symfony\Component\Console\Command\Command;
-use Symfony\Component\Console\Input\InputInterface;
-use Symfony\Component\Console\Output\OutputInterface;
 
 abstract class ScriptCommand extends Command
 {
     protected function repoRoot(): string
     {
-        return dirname(__DIR__, 2);
+        $path = InstalledVersions::getRootPackage()['install_path'];
+        $root = $path !== '' ? realpath($path) : false;
+        if ($root === false || !is_dir($root)) {
+            throw new \RuntimeException('Cannot resolve the Composer project root.');
+        }
+        return $root;
     }
 
     protected function sanitizeConsoleMessage(string $message, int $maxLen = 4096): string
@@ -29,10 +33,5 @@ abstract class ScriptCommand extends Command
             return substr($message, 0, $maxLen) . '...';
         }
         return $message;
-    }
-
-    protected function execute(InputInterface $input, OutputInterface $output): int
-    {
-        return Command::SUCCESS;
     }
 }

@@ -1,12 +1,10 @@
-# 🏢 Мультитенантность
+# Мультитенантность
 
 Практический рецепт для tenant-изоляции в Archetype: встроенная tenant policy (`tenantColumn/tenantParam`) и альтернатива через schema-per-tenant.
 
-**Задача:** гарантировать tenant-изоляцию на уровне mapper-слоя (минимизировать риск “забыли tenant-фильтр”).
+**Задача.** гарантировать tenant-изоляцию на уровне mapper-слоя (минимизировать риск “забыли tenant-фильтр”).
 
-**Минимальный рецепт:** `tenantColumn="..."` + `tenantParam="..."` на `<mapper>` и tenant param в сигнатуре методов.
-
-**Границы:** при top-level `UNION/INTERSECT/EXCEPT` auto-append policy не работает; для таких statement используйте `applyTenantScope="false"` и фильтрацию вручную в каждой ветке.
+**Ограничения.** при top-level `UNION/INTERSECT/EXCEPT` auto-append policy не работает; для таких statement используйте `applyTenantScope="false"` и фильтрацию вручную в каждой ветке.
 
 ### Пример из жизни
 
@@ -24,20 +22,7 @@ $tasks = $taskRepo->findTasks(tenantId: $currentTenant->id);
 
 Итого: tenant-изоляция становится контрактом на уровне маппера. Parser не даст скомпилировать маппер без `tenantParam` в интерфейсе — защита работает на этапе codegen, а не в продакшене.
 
----
-
-## 📋 Содержание
-
-1. [Рекомендуемый подход](#-рекомендуемый-подход)
-2. [Встроенная tenant policy](#-встроенная-tenant-policy)
-3. [Контракт интерфейса и `tenantParam`](#-контракт-интерфейса-и-tenantparam)
-4. [Точечное отключение policy](#-точечное-отключение-policy)
-5. [Ограничения и edge cases](#-ограничения-и-edge-cases)
-6. [Schema per tenant (альтернатива)](#-schema-per-tenant-альтернатива)
-
----
-
-## 🎯 Рекомендуемый подход
+## Рекомендуемый подход
 
 Для большинства проектов используйте встроенную policy:
 
@@ -47,9 +32,7 @@ $tasks = $taskRepo->findTasks(tenantId: $currentTenant->id);
 
 Это уменьшает риск «забыли tenant-фильтр в одном запросе».
 
----
-
-## 🧩 Встроенная tenant policy
+## Встроенная tenant policy
 
 ### XML
 
@@ -82,11 +65,17 @@ $tasks = $taskRepo->findTasks(tenantId: $currentTenant->id);
 - `select/update/delete`: `... AND tenant_id = :tenantId` (или `WHERE tenant_id = :tenantId`, если `WHERE` ещё нет).
 - `insert`: колонка `tenant_id` и значение `:tenantId` будут добавлены в `INSERT ... VALUES`.
 
-Policy применяется и для static SQL, и для dynamic SQL (`<if>/<where>/<set>/...`), а также в bulk DML (`bulkParam`).
+Политика действует в статическом и динамическом SQL, в том числе в `bulkParam`. При нескольких строках `VALUES` каждая строка получает значение `tenantId`. Указывайте список колонок явно. Автоматическое дополнение `INSERT ... SELECT` не поддерживается.
 
----
+Не указывайте `tenant_id` в списке колонок `INSERT` при активной политике. Генератор отвергнет повторную колонку. Если список колонок вычисляется при выполнении, проверка пройдёт после сборки запроса, до обращения к базе.
 
-## 📐 Контракт интерфейса и `tenantParam`
+Если `WHERE` содержит `OR`, условие арендатора действует на обе ветви, в том числе после подстановки SQL-фрагмента. Например, поиск по двум идентификаторам даст следующий фильтр.
+
+```sql
+WHERE (id = :first OR id = :second) AND tenant_id = :tenantId
+```
+
+## Контракт интерфейса и `tenantParam`
 
 Если policy активна для statement, параметр `tenantParam` должен быть в сигнатуре метода и быть scalar-типом.
 
@@ -110,9 +99,7 @@ Parser валидирует:
 - `tenantParam` существует в интерфейсе;
 - тип `tenantParam` scalar.
 
----
-
-## 🔧 Точечное отключение policy
+## Точечное отключение policy
 
 Для административных/cross-tenant запросов можно отключить tenant-scope на конкретном statement.
 
@@ -124,9 +111,7 @@ Parser валидирует:
 
 Важно: после отключения вы полностью отвечаете за tenant-ограничения в этом запросе.
 
----
-
-## ⚠️ Ограничения и edge cases
+## Ограничения и edge cases
 
 1. Top-level `UNION/INTERSECT/EXCEPT` не поддерживается вместе с auto-append policy-фильтрами (включая tenant-scope).
 2. Если statement уже содержит ручной tenant-фильтр и policy не отключена, условие может дублироваться.
@@ -135,9 +120,7 @@ Parser валидирует:
 
 Практика: если используете set-операторы, отключайте `applyTenantScope` и добавляйте tenant-фильтрацию вручную в каждую ветку.
 
----
-
-## 🗂️ Schema per tenant (альтернатива)
+## Schema per tenant (альтернатива)
 
 Когда нужна физическая изоляция на уровне схемы, используйте `${...}` только в `identifier`-режиме.
 
@@ -159,9 +142,7 @@ interface Repository
 
 Для строгой изоляции на уровне подключения используйте разные клиенты в `ClientRegistry` (или `registerReadWrite` на каждый tenant).
 
----
-
-## 🛡️ Заметки по безопасности
+## Заметки по безопасности
 
 Мультитенантность — один из самых критичных аспектов безопасности в SaaS-приложениях. Утечка данных между tenant-ами — это не просто баг, это инцидент с юридическими последствиями.
 
@@ -178,9 +159,7 @@ interface Repository
 - Для `UNION/INTERSECT/EXCEPT` добавляйте tenant-фильтр вручную в каждую ветку — auto-append в этом случае не работает.
 - При schema-per-tenant (`${schema}`) используйте только `textSubstitution="identifier"` — режим `raw` допускает SQL-инъекцию через имя схемы.
 
----
-
-## 🔗 См. также
+## См. также
 
 - [XML-маппинг (основы)](../reference/xml-mapping.md)
 - [Расширенная конфигурация](../reference/configuration.md)

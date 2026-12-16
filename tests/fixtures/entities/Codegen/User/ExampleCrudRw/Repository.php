@@ -11,5 +11,11 @@ interface Repository
 
     public function deleteUser(int $id): int;
 
+    public function deleteBatch(array $users): int;
+
+    public function queryUser(int $id): ?User;
+
+    public function getVisibleUser(int $id): ?User;
+
     public function getUser(int $id): User;
 }

@@ -3,7 +3,6 @@ declare(strict_types=1);
 
 namespace Test\Unit;
 
-use Archetype\Database\TransactionExecutor;
 use Archetype\Mapper\FlushOptions;
 use Archetype\Mapper\MapperRegistry;
 use Archetype\Mapper\SharedIdentityMap;
@@ -11,15 +10,76 @@ use Archetype\Mapper\SharedSnapshotMap;
 use Archetype\Mapper\UnitOfWork;
 use Archetype\Mapper\WriteGraphMapper;
 use PHPUnit\Framework\TestCase;
+use Test\Support\RecordingTransactionExecutor;
 
 final class UnitOfWorkBulkRoutingTest extends TestCase
 {
+    public function testBatchRejectsInvalidElementsBeforeRegisteringAnyChanges(): void
+    {
+        $tx = new RecordingTransactionExecutor();
+        $uow = new UnitOfWork(new MapperRegistry([BulkRouteEntity::class => new BulkRouteTestMapper()]), $tx);
+        $entities = (static function (): \Generator {
+            yield new BulkRouteEntity(1);
+            yield null;
+        })();
+
+        try {
+            $uow->persistAll($entities, flushEvery: 1);
+            self::fail('Expected an invalid entity to be rejected.');
+        } catch (\InvalidArgumentException $e) {
+            self::assertSame('persistAll expects iterable<object>.', $e->getMessage());
+        }
+        self::assertSame(0, $uow->pendingCount());
+        self::assertSame([], $tx->events);
+    }
+
+    public static function managedWrites(): iterable
+    {
+        yield 'update' => ['persistAll'];
+        yield 'delete' => ['removeAll'];
+    }
+
+    /** @dataProvider managedWrites */
+    public function testMissingRequiredIdAtTheEndCannotCommitTheFirstBatch(string $method): void
+    {
+        $tx = new RecordingTransactionExecutor();
+        $mapper = new BulkRouteTestMapper();
+        $work = new UnitOfWork(new MapperRegistry([BulkRouteEntity::class => $mapper]), $tx);
+        try {
+            $work->{$method}([new BulkRouteEntity(1), new BulkRouteEntity(0)], flushEvery: 1);
+            self::fail('A target without a required ID cannot be written.');
+        } catch (\RuntimeException $error) {
+            self::assertSame('Id not null.', $error->getMessage());
+        }
+        self::assertSame([], $tx->events);
+        self::assertSame([], $mapper->updated);
+        self::assertSame([], $mapper->deleted);
+        self::assertSame(0, $work->pendingCount());
+    }
+
+    /** @dataProvider managedWrites */
+    public function testConflictWithPendingWorkIsDetectedBeforeAnyBatch(string $method): void
+    {
+        $tx = new RecordingTransactionExecutor();
+        $mapper = new BulkRouteTestMapper();
+        $work = new UnitOfWork(new MapperRegistry([BulkRouteEntity::class => $mapper]), $tx);
+        $work->add(new BulkRouteEntity(2));
+        try {
+            $work->{$method}([new BulkRouteEntity(1), new BulkRouteEntity(2)], flushEvery: 1);
+            self::fail('The batch should have rejected the second instance.');
+        } catch (\RuntimeException $error) {
+            self::assertStringContainsString('different instance', $error->getMessage());
+        }
+        self::assertSame([], $tx->events);
+        self::assertSame(1, $work->pendingCount());
+    }
+
     public function testPersistAllFallsBackToManagedBatchesWhenBulkIsNotUsed(): void
     {
         $snapshotMap = new SharedSnapshotMap();
         $mapper = new BulkRouteTestMapper();
         $registry = new MapperRegistry([BulkRouteEntity::class => $mapper], new SharedIdentityMap(), $snapshotMap);
-        $tx = new BulkRouteTransactionExecutor();
+        $tx = new RecordingTransactionExecutor();
         $uow = new UnitOfWork($registry, $tx);
 
         $uow->persistAll(
@@ -38,7 +98,7 @@ final class UnitOfWorkBulkRoutingTest extends TestCase
         $snapshotMap = new SharedSnapshotMap();
         $mapper = new BulkRouteTestMapper();
         $registry = new MapperRegistry([BulkRouteEntity::class => $mapper], new SharedIdentityMap(), $snapshotMap);
-        $tx = new BulkRouteTransactionExecutor();
+        $tx = new RecordingTransactionExecutor();
         $uow = new UnitOfWork($registry, $tx);
 
         $received = [];
@@ -66,7 +126,7 @@ final class UnitOfWorkBulkRoutingTest extends TestCase
         $snapshotMap = new SharedSnapshotMap();
         $mapper = new BulkRouteTestMapper();
         $registry = new MapperRegistry([BulkRouteEntity::class => $mapper], new SharedIdentityMap(), $snapshotMap);
-        $tx = new BulkRouteTransactionExecutor();
+        $tx = new RecordingTransactionExecutor();
         $uow = new UnitOfWork($registry, $tx);
 
         $calls = 0;
@@ -89,7 +149,7 @@ final class UnitOfWorkBulkRoutingTest extends TestCase
         $snapshotMap = new SharedSnapshotMap();
         $mapper = new BulkRouteTestMapper();
         $registry = new MapperRegistry([BulkRouteEntity::class => $mapper], new SharedIdentityMap(), $snapshotMap);
-        $tx = new BulkRouteTransactionExecutor();
+        $tx = new RecordingTransactionExecutor();
         $uow = new UnitOfWork($registry, $tx);
 
         $entity = new BulkRouteEntity(30);
@@ -117,7 +177,7 @@ final class UnitOfWorkBulkRoutingTest extends TestCase
         $snapshotMap = new SharedSnapshotMap();
         $mapper = new BulkRouteTestMapper();
         $registry = new MapperRegistry([BulkRouteEntity::class => $mapper], new SharedIdentityMap(), $snapshotMap);
-        $tx = new BulkRouteTransactionExecutor();
+        $tx = new RecordingTransactionExecutor();
         $uow = new UnitOfWork($registry, $tx);
 
         $this->expectException(\InvalidArgumentException::class);
@@ -130,7 +190,7 @@ final class UnitOfWorkBulkRoutingTest extends TestCase
         $snapshotMap = new SharedSnapshotMap();
         $mapper = new BulkRouteTestMapper();
         $registry = new MapperRegistry([BulkRouteEntity::class => $mapper], new SharedIdentityMap(), $snapshotMap);
-        $tx = new BulkRouteTransactionExecutor();
+        $tx = new RecordingTransactionExecutor();
         $uow = new UnitOfWork($registry, $tx);
 
         $this->expectException(\InvalidArgumentException::class);
@@ -158,9 +218,10 @@ final class BulkRouteTestMapper implements WriteGraphMapper
 
     public function insertGraph(object $entity): void {}
 
-    public function updateGraph(object $entity, ?array $fields = null): void
+    public function updateGraph(object $entity, ?array $fields = null): ?array
     {
         $this->updated[] = $entity;
+        return $fields;
     }
 
     public function deleteGraph(object $entity): void
@@ -168,9 +229,9 @@ final class BulkRouteTestMapper implements WriteGraphMapper
         $this->deleted[] = $entity;
     }
 
-    public function removeOrphans(string $relation, iterable $items): void {}
+    public function removeOrphans(object $owner, string $relation, iterable $items): void {}
 
-    public function removeOrphansByOwner(string $relation, object $owner): void {}
+    public function removeOrphansByOwner(object $owner, string $relation): void {}
 
     public function extractId(object $entity): mixed
     {
@@ -200,45 +261,5 @@ final class BulkRouteTestMapper implements WriteGraphMapper
     public function updateFieldsAllowlist(object $entity): ?array
     {
         return null;
-    }
-}
-
-final class BulkRouteTransactionExecutor implements TransactionExecutor
-{
-    /** @var string[] */
-    public array $events = [];
-    private int $level = 0;
-
-    public function beginTransaction(): bool
-    {
-        $this->events[] = 'begin';
-        $this->level++;
-        return true;
-    }
-
-    public function commit(): bool
-    {
-        $this->events[] = 'commit';
-        if ($this->level > 0) {
-            $this->level--;
-        }
-        return true;
-    }
-
-    public function rollBack(): bool
-    {
-        $this->events[] = 'rollback';
-        $this->level = 0;
-        return true;
-    }
-
-    public function getName(): string
-    {
-        return 'test';
-    }
-
-    public function getLevel(): int
-    {
-        return $this->level;
     }
 }

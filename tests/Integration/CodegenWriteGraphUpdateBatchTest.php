@@ -5,7 +5,14 @@ namespace Test\Integration;
 
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\Relations\ExampleUpdateBatch\ExampleUpdateBatchRegistry;
+use Archetype\Codegen\Relations\ExampleUpdateBatch\Project;
+use Archetype\Codegen\Relations\ExampleUpdateBatch\User;
+use Archetype\Codegen\Runtime\MapperHelper;
+use Archetype\Database\ClientRegistry;
+use Archetype\Database\PdoClient;
 use PHPUnit\Framework\TestCase;
+use Test\Support\SqliteAccess;
 
 final class CodegenWriteGraphUpdateBatchTest extends TestCase
 {
@@ -34,15 +41,39 @@ final class CodegenWriteGraphUpdateBatchTest extends TestCase
         $this->assertNotFalse($selfPos);
         $this->assertLessThan($selfPos, $batchPos);
 
-        $fieldsBlock = $this->extractMethodBlock($mapperCode, 'updateUserGraphFields');
-        $this->assertStringContainsString('$this->updateProjectsBatch(', $fieldsBlock);
-        $this->assertStringContainsString('$this->updateUserFields(', $fieldsBlock);
-        $this->assertMatchesRegularExpression('/\\bforeach\\s*\\(\\$__rel\\d+\\s+as\\s+\\$__chunkItem\\d+\\b/', $fieldsBlock);
-        $batchFieldsPos = strpos($fieldsBlock, '$this->updateProjectsBatch(');
-        $fieldsPos = strpos($fieldsBlock, '$this->updateUserFields(');
-        $this->assertNotFalse($batchFieldsPos);
-        $this->assertNotFalse($fieldsPos);
-        $this->assertLessThan($fieldsPos, $batchFieldsPos);
+        self::assertStringNotContainsString('function updateUserGraphFields(', $mapperCode);
+    }
+
+    /** @requires extension pdo_sqlite */
+    public function testUnsupportedFieldUpdateCannotWriteOwnedChildrenFirst(): void
+    {
+        $ir = (new MapperXmlParser())->parseFile($this->rootPath('tests/fixtures/xml/write-graph/write-graph-update-batch.xml'));
+        foreach ((new StubGenerator())->write($ir, $this->rootPath('var/generated')) as $file) {
+            require_once $file;
+        }
+        $db = new PdoClient(new SqliteAccess([]));
+        $db->update('CREATE TABLE users (id INTEGER PRIMARY KEY)');
+        $db->update('CREATE TABLE projects (id INTEGER PRIMARY KEY, name TEXT)');
+        $db->insert('INSERT INTO users VALUES (1)');
+        $db->insert("INSERT INTO projects VALUES (2, 'saved')");
+        $clients = new ClientRegistry();
+        $clients->register('default', static fn() => $db);
+        $mapper = ExampleUpdateBatchRegistry::create($clients);
+        $user = new User();
+        $project = new Project();
+        MapperHelper::assignKey($user, 'id', 1);
+        MapperHelper::assignKey($project, 'id', 2);
+        MapperHelper::assignKey($project, 'name', 'changed');
+        MapperHelper::assignKey($user, 'projects', [$project]);
+        try {
+            $mapper->updateGraph($user, ['name' => true]);
+            self::fail('This parent has no fields parameter.');
+        } catch (\RuntimeException $error) {
+            self::assertStringContainsString("Partial update requires 'fields'", $error->getMessage());
+        }
+        self::assertSame('saved', $db->select('SELECT name FROM projects')[0]['name']);
+        $mapper->updateGraph($user);
+        self::assertSame('changed', $db->select('SELECT name FROM projects')[0]['name']);
     }
 
     private function extractMethodBlock(string $code, string $method): string

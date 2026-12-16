@@ -8,17 +8,45 @@ use Archetype\Mapper\FastPathWriteGraphMapper;
 use Archetype\Mapper\FlushOptions;
 use Archetype\Mapper\MapperRegistry;
 use Archetype\Mapper\SharedIdentityMap;
+use Archetype\Mapper\SharedSnapshotMap;
+use Archetype\Mapper\SnapshotAware;
 use Archetype\Mapper\UnitOfWork;
 use Archetype\Mapper\WriteGraphMapper;
 use PHPUnit\Framework\TestCase;
+use Test\Support\RecordingTransactionExecutor;
 
 final class UnitOfWorkFlushOptionsTest extends TestCase
 {
+    public function testEmptyFlushNeverOpensATransactionOrSavepoint(): void
+    {
+        foreach ([0, 1] as $level) {
+            $tx = new RecordingTransactionExecutor(initialLevel: $level);
+            $uow = new UnitOfWork(new MapperRegistry(), $tx);
+
+            $uow->flush();
+            $uow->flush(FlushOptions::joinExisting());
+            $uow->flush(FlushOptions::withoutTransaction());
+            $uow->flush(FlushOptions::fastSingleStatement());
+
+            self::assertSame([], $tx->events);
+            self::assertSame($level, $tx->getLevel());
+        }
+    }
+
+    public function testExplicitTransactionStillCommitsWithoutPendingWrites(): void
+    {
+        $tx = new RecordingTransactionExecutor(initialLevel: 0);
+        $uow = new UnitOfWork(new MapperRegistry(), $tx);
+
+        self::assertSame(1, $uow->transactional(static fn() => $tx->getLevel()));
+        self::assertSame(['begin', 'commit'], $tx->events);
+    }
+
     public function testJoinExistingSkipsTransactionEnvelopeWhenOuterTransactionExists(): void
     {
         $mapper = new FlushOptionsMapper();
         $registry = new MapperRegistry([FlushOptionsEntity::class => $mapper], new SharedIdentityMap());
-        $tx = new FlushOptionsTransactionExecutor(initialLevel: 1);
+        $tx = new RecordingTransactionExecutor(initialLevel: 1);
         $uow = new UnitOfWork($registry, $tx);
 
         $entity = new FlushOptionsEntity(1);
@@ -33,7 +61,7 @@ final class UnitOfWorkFlushOptionsTest extends TestCase
     {
         $mapper = new FlushOptionsMapper();
         $registry = new MapperRegistry([FlushOptionsEntity::class => $mapper], new SharedIdentityMap());
-        $tx = new FlushOptionsTransactionExecutor(initialLevel: 0);
+        $tx = new RecordingTransactionExecutor(initialLevel: 0);
         $uow = new UnitOfWork($registry, $tx);
 
         $entity = new FlushOptionsEntity(2);
@@ -48,7 +76,7 @@ final class UnitOfWorkFlushOptionsTest extends TestCase
     {
         $mapper = new FlushOptionsMapper();
         $registry = new MapperRegistry([FlushOptionsEntity::class => $mapper], new SharedIdentityMap());
-        $tx = new FlushOptionsTransactionExecutor(initialLevel: 0);
+        $tx = new RecordingTransactionExecutor(initialLevel: 0);
         $uow = new UnitOfWork($registry, $tx);
 
         $entity = new FlushOptionsEntity(3);
@@ -63,7 +91,7 @@ final class UnitOfWorkFlushOptionsTest extends TestCase
     {
         $mapper = new FlushOptionsMapper();
         $registry = new MapperRegistry([FlushOptionsEntity::class => $mapper], new SharedIdentityMap());
-        $tx = new FlushOptionsTransactionExecutor(initialLevel: 0);
+        $tx = new RecordingTransactionExecutor(initialLevel: 0);
         $uow = new UnitOfWork($registry, $tx);
 
         $entity = new FlushOptionsEntity(4);
@@ -81,7 +109,7 @@ final class UnitOfWorkFlushOptionsTest extends TestCase
     {
         $mapper = new FlushOptionsMapper();
         $registry = new MapperRegistry([FlushOptionsEntity::class => $mapper], new SharedIdentityMap());
-        $tx = new FlushOptionsTransactionExecutor(initialLevel: 0);
+        $tx = new RecordingTransactionExecutor(initialLevel: 0);
         $uow = new UnitOfWork($registry, $tx);
 
         try {
@@ -98,11 +126,51 @@ final class UnitOfWorkFlushOptionsTest extends TestCase
         $this->assertSame([], $mapper->updated);
     }
 
+    public function testFailedBeginPreventsWritesAndPreservesTheQueue(): void
+    {
+        $mapper = new FlushOptionsMapper();
+        $tx = $this->createMock(TransactionExecutor::class);
+        $tx->expects(self::once())->method('beginTransaction')->willReturn(false);
+        $tx->expects(self::never())->method('commit');
+        $tx->expects(self::never())->method('rollBack');
+        $work = new UnitOfWork(new MapperRegistry([FlushOptionsEntity::class => $mapper]), $tx);
+        $work->persist(new FlushOptionsEntity(1));
+
+        try {
+            $work->flush();
+            self::fail('Expected transaction start to fail.');
+        } catch (\RuntimeException $e) {
+            self::assertSame('Failed to begin transaction', $e->getMessage());
+        }
+        self::assertSame([], $mapper->updated);
+        self::assertSame(1, $work->pendingCount());
+    }
+
+    public function testFailedCommitRollsBackAndPreservesTheQueue(): void
+    {
+        $mapper = new FlushOptionsMapper();
+        $tx = $this->getMockBuilder(RecordingTransactionExecutor::class)->onlyMethods(['commit'])->getMock();
+        $tx->expects(self::once())->method('commit')->willReturn(false);
+        $work = new UnitOfWork(new MapperRegistry([FlushOptionsEntity::class => $mapper]), $tx);
+        $entity = new FlushOptionsEntity(1);
+        $work->persist($entity);
+
+        try {
+            $work->flush();
+            self::fail('Expected commit to fail.');
+        } catch (\RuntimeException $e) {
+            self::assertSame('Failed to commit transaction', $e->getMessage());
+        }
+        self::assertSame(['begin', 'rollback'], $tx->events);
+        self::assertSame([$entity], $mapper->updated);
+        self::assertSame(1, $work->pendingCount());
+    }
+
     public function testFlushEveryFlushesOnlyAtThreshold(): void
     {
         $mapper = new FlushOptionsMapper();
         $registry = new MapperRegistry([FlushOptionsEntity::class => $mapper], new SharedIdentityMap());
-        $tx = new FlushOptionsTransactionExecutor(initialLevel: 0);
+        $tx = new RecordingTransactionExecutor(initialLevel: 0);
         $uow = new UnitOfWork($registry, $tx);
 
         $entityA = new FlushOptionsEntity(6);
@@ -124,7 +192,7 @@ final class UnitOfWorkFlushOptionsTest extends TestCase
     {
         $mapper = new FlushOptionsMapper();
         $registry = new MapperRegistry([FlushOptionsEntity::class => $mapper], new SharedIdentityMap());
-        $tx = new FlushOptionsTransactionExecutor(initialLevel: 0);
+        $tx = new RecordingTransactionExecutor(initialLevel: 0);
         $uow = new UnitOfWork($registry, $tx);
 
         $entity = new FlushOptionsEntity(8);
@@ -142,7 +210,7 @@ final class UnitOfWorkFlushOptionsTest extends TestCase
     {
         $mapper = new FlushOptionsMapper();
         $registry = new MapperRegistry([FlushOptionsEntity::class => $mapper], new SharedIdentityMap());
-        $tx = new FlushOptionsTransactionExecutor(initialLevel: 0);
+        $tx = new RecordingTransactionExecutor(initialLevel: 0);
         $uow = new UnitOfWork($registry, $tx);
 
         $this->expectException(\InvalidArgumentException::class);
@@ -155,7 +223,7 @@ final class UnitOfWorkFlushOptionsTest extends TestCase
         $mapper = new FlushOptionsMapper();
         $mapper->enableFastPathFor(FastPathWriteGraphMapper::OP_UPDATE);
         $registry = new MapperRegistry([FlushOptionsEntity::class => $mapper], new SharedIdentityMap());
-        $tx = new FlushOptionsTransactionExecutor(initialLevel: 0);
+        $tx = new RecordingTransactionExecutor(initialLevel: 0);
         $uow = new UnitOfWork($registry, $tx);
 
         $entity = new FlushOptionsEntity(9);
@@ -166,11 +234,33 @@ final class UnitOfWorkFlushOptionsTest extends TestCase
         $this->assertSame([$entity], $mapper->updated);
     }
 
+    public function testFastSingleStatementMergesOnlyTheWrittenSnapshotFields(): void
+    {
+        $mapper = new FlushOptionsMapper();
+        $mapper->enableFastPathFor(FastPathWriteGraphMapper::OP_UPDATE);
+        $registry = new MapperRegistry([FlushOptionsEntity::class => $mapper]);
+        $tx = new RecordingTransactionExecutor(initialLevel: 0);
+        $uow = new UnitOfWork($registry, $tx);
+        $entity = new FlushOptionsEntity(5);
+        $uow->snapshot($entity);
+        $entity->label = null;
+        $entity->active = false;
+        $uow->markDirty($entity, ['label']);
+        $uow->flush(FlushOptions::fastSingleStatement());
+        $store = $registry->getSnapshotMap();
+        self::assertSame(['label' => null, 'active' => true], $store->get($entity::class, '5'));
+        $uow->markDirty($entity);
+        $uow->flush(FlushOptions::fastSingleStatement());
+        self::assertSame(['label' => null, 'active' => false], $store->get($entity::class, '5'));
+        self::assertSame([$entity, $entity], $mapper->updated);
+        self::assertSame([], $tx->events);
+    }
+
     public function testFastSingleStatementFallsBackWhenMapperDoesNotSupportFastPath(): void
     {
         $mapper = new FlushOptionsMapper();
         $registry = new MapperRegistry([FlushOptionsEntity::class => $mapper], new SharedIdentityMap());
-        $tx = new FlushOptionsTransactionExecutor(initialLevel: 0);
+        $tx = new RecordingTransactionExecutor(initialLevel: 0);
         $uow = new UnitOfWork($registry, $tx);
 
         $entity = new FlushOptionsEntity(10);
@@ -186,7 +276,7 @@ final class UnitOfWorkFlushOptionsTest extends TestCase
         $mapper = new FlushOptionsMapper();
         $mapper->enableFastPathFor(FastPathWriteGraphMapper::OP_UPDATE);
         $registry = new MapperRegistry([FlushOptionsEntity::class => $mapper], new SharedIdentityMap());
-        $tx = new FlushOptionsTransactionExecutor(initialLevel: 0);
+        $tx = new RecordingTransactionExecutor(initialLevel: 0);
         $uow = new UnitOfWork($registry, $tx);
 
         $entityA = new FlushOptionsEntity(11);
@@ -204,7 +294,7 @@ final class UnitOfWorkFlushOptionsTest extends TestCase
         $mapper = new FlushOptionsMapper();
         $mapper->enableFastPathFor(FastPathWriteGraphMapper::OP_UPDATE);
         $registry = new MapperRegistry([FlushOptionsEntity::class => $mapper], new SharedIdentityMap());
-        $tx = new FlushOptionsTransactionExecutor(initialLevel: 1);
+        $tx = new RecordingTransactionExecutor(initialLevel: 1);
         $uow = new UnitOfWork($registry, $tx);
 
         $entity = new FlushOptionsEntity(13);
@@ -218,6 +308,9 @@ final class UnitOfWorkFlushOptionsTest extends TestCase
 
 final class FlushOptionsEntity
 {
+    public ?string $label = 'original';
+    public bool $active = true;
+
     public function __construct(private int $id) {}
 
     public function getId(): int
@@ -226,25 +319,40 @@ final class FlushOptionsEntity
     }
 }
 
-final class FlushOptionsMapper implements WriteGraphMapper, FastPathWriteGraphMapper
+final class FlushOptionsMapper implements WriteGraphMapper, FastPathWriteGraphMapper, SnapshotAware
 {
+    private SharedSnapshotMap $snapshots;
     /** @var object[] */
     public array $updated = [];
     /** @var array<string, bool> */
     private array $fastPathOps = [];
 
-    public function insertGraph(object $entity): void {}
+    public function setSnapshotMap(SharedSnapshotMap $snapshotMap): void
+    {
+        $this->snapshots = $snapshotMap;
+    }
 
-    public function updateGraph(object $entity, ?array $fields = null): void
+    public function insertGraph(object $entity): void
+    {
+        $this->snapshots->put(
+            $entity::class, (string)$this->extractId($entity), $this->snapshotEntity($entity), writtenEntity: $entity
+        );
+    }
+
+    public function updateGraph(object $entity, ?array $fields = null): ?array
     {
         $this->updated[] = $entity;
+        $this->snapshots->put(
+            $entity::class, (string)$this->extractId($entity), $this->snapshotEntity($entity), $fields, writtenEntity: $entity
+        );
+        return $fields;
     }
 
     public function deleteGraph(object $entity): void {}
 
-    public function removeOrphans(string $relation, iterable $items): void {}
+    public function removeOrphans(object $owner, string $relation, iterable $items): void {}
 
-    public function removeOrphansByOwner(string $relation, object $owner): void {}
+    public function removeOrphansByOwner(object $owner, string $relation): void {}
 
     public function extractId(object $entity): mixed
     {
@@ -263,12 +371,12 @@ final class FlushOptionsMapper implements WriteGraphMapper, FastPathWriteGraphMa
 
     public function snapshotEntity(object $entity): array
     {
-        return [];
+        return ['label' => $entity->label, 'active' => $entity->active];
     }
 
     public function supportsFieldUpdate(object $entity): bool
     {
-        return false;
+        return true;
     }
 
     public function updateFieldsAllowlist(object $entity): ?array
@@ -284,50 +392,5 @@ final class FlushOptionsMapper implements WriteGraphMapper, FastPathWriteGraphMa
     public function supportsSingleStatementFastPath(object $entity, string $operation, ?array $fields = null): bool
     {
         return $this->fastPathOps[$operation] ?? false;
-    }
-}
-
-final class FlushOptionsTransactionExecutor implements TransactionExecutor
-{
-    /** @var string[] */
-    public array $events = [];
-    private int $level;
-
-    public function __construct(int $initialLevel = 0)
-    {
-        $this->level = $initialLevel;
-    }
-
-    public function beginTransaction(): bool
-    {
-        $this->events[] = 'begin';
-        $this->level++;
-        return true;
-    }
-
-    public function commit(): bool
-    {
-        $this->events[] = 'commit';
-        if ($this->level > 0) {
-            $this->level--;
-        }
-        return true;
-    }
-
-    public function rollBack(): bool
-    {
-        $this->events[] = 'rollback';
-        $this->level = 0;
-        return true;
-    }
-
-    public function getName(): string
-    {
-        return 'test';
-    }
-
-    public function getLevel(): int
-    {
-        return $this->level;
     }
 }

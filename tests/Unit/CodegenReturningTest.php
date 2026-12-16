@@ -9,6 +9,57 @@ use PHPUnit\Framework\TestCase;
 
 final class CodegenReturningTest extends TestCase
 {
+    public function testUpsertUpdatingAConflictNeedsAnExplicitKeySource(): void
+    {
+        $this->expectException(MapperParseException::class);
+        $this->expectExceptionMessage('returning');
+        (new MapperXmlParser())->parseString(<<<'XML'
+<mapper namespace="Test\Tags" interface="Archetype\Codegen\Bulk\ExampleBulk\Repository">
+  <insert id="upsertUserPg" upsert="pg" upsertConflict="email" upsertUpdate="name">
+    INSERT INTO users (id, email, name) VALUES (#{id}, #{email}, #{name})
+  </insert>
+</mapper>
+XML);
+    }
+
+    public function testInsertClausesAreAttachedBeforeTheStatementTerminator(): void
+    {
+        $mapper = (new MapperXmlParser())->parseString(<<<'XML'
+<mapper namespace="Test\Tags">
+  <insert id="put" upsert="pg" upsertConflict="id" returning="id">
+    INSERT INTO tags (id, name) VALUES (#{id}, 'tag');
+  </insert>
+</mapper>
+XML);
+        self::assertSame("INSERT INTO tags (id, name) VALUES (:id, 'tag') ON CONFLICT (id) DO NOTHING RETURNING id",
+            $mapper->getStatement('put')->getSql());
+    }
+
+    public function testInsertRecognizesOnlyActualTrailingClauses(): void
+    {
+        $mapper = (new MapperXmlParser())->parseString(<<<'XML'
+<mapper namespace="Test\Tags">
+  <insert id="put" upsert="pg" upsertConflict="id" returning="id">
+    INSERT INTO tags (id, name) VALUES (#{id}, 'on conflict') /* RETURNING ignored */
+  </insert>
+</mapper>
+XML);
+        self::assertStringEndsWith('ON CONFLICT (id) DO NOTHING RETURNING id', $mapper->getStatement('put')->getSql());
+    }
+
+    public function testUpsertRejectsASecondConflictClauseEvenWithAnInterveningComment(): void
+    {
+        $this->expectException(MapperParseException::class);
+        $this->expectExceptionMessage('already contains conflict clause');
+        (new MapperXmlParser())->parseString(<<<'XML'
+<mapper namespace="Test\Tags">
+  <insert id="put" upsert="pg" upsertConflict="id">
+    INSERT INTO tags (id) VALUES (#{id}) ON /* existing */ CONFLICT (id) DO NOTHING
+  </insert>
+</mapper>
+XML);
+    }
+
     public function testInsertReturningIsParsed(): void
     {
         $parser = new MapperXmlParser();

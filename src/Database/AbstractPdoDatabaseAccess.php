@@ -3,6 +3,8 @@ declare(strict_types=1);
 
 namespace Archetype\Database;
 
+use PDO;
+
 abstract class AbstractPdoDatabaseAccess implements DatabaseAccess
 {
     /** @var array<string, mixed> */
@@ -34,7 +36,18 @@ abstract class AbstractPdoDatabaseAccess implements DatabaseAccess
     {
         /** @var array<int,mixed> $opts */
         $opts = $this->params['db_options'] ?? [];
-        return $opts;
+        if (isset($this->params['emulate_prepares'])) {
+            $value = filter_var($this->params['emulate_prepares'], FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE);
+            if ($value === null) {
+                throw new \InvalidArgumentException('Invalid emulate_prepares value. Expected a boolean.');
+            }
+            $opts[PDO::ATTR_EMULATE_PREPARES] = $value;
+        }
+        return $opts + [
+            PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+            PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+            PDO::ATTR_EMULATE_PREPARES => false,
+        ];
     }
 
     /** @return array<int|string, mixed> */

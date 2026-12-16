@@ -17,6 +17,61 @@ final class CodegenCliCollisionTest extends TestCase
         $this->tmpDir = null;
     }
 
+    public static function conflictingInputs(): iterable
+    {
+        yield 'two query classes' => [
+            'App\Posts', 'Page',
+            '<projection id="page"><field name="id" column="id"/></projection>',
+        ];
+        yield 'query class and entity' => [
+            'Archetype\E2E\PolicyScopeKeyset', 'Post',
+            '<resultMap id="Row" type="Archetype\E2E\PolicyScopeKeyset\Post"><id property="id" column="id"/></resultMap>',
+        ];
+    }
+
+    /** @dataProvider conflictingInputs */
+    public function testCliChecksTheEntireOutputBeforeWritingOrListing(string $ns, string $id, string $definition): void
+    {
+        $root = dirname(__DIR__, 2);
+        $in = $this->mkdirPath('two-inputs');
+        $out = $this->mkdirPath('output');
+        $dir = $this->mkdirPath('output/' . str_replace('\\', '/', $ns));
+        $file = $dir . '/' . $id . '.php';
+        file_put_contents($file, 'previous output');
+        file_put_contents($in . '/a.xml', <<<XML
+<mapper namespace="{$ns}" classPrefix="One">
+  <pagination id="{$id}"/>
+  <select id="ids" resultType="array">SELECT 1</select>
+</mapper>
+XML);
+        file_put_contents($in . '/b.xml', <<<XML
+<mapper namespace="App\posts" classPrefix="Two">
+  {$definition}
+  <select id="listRows" resultType="array">SELECT 2</select>
+</mapper>
+XML);
+        $command = sprintf(
+            '%s %s codegen --in %s --out %s',
+            escapeshellarg(PHP_BINARY),
+            escapeshellarg($root . '/bin/archetype'),
+            escapeshellarg($in),
+            escapeshellarg($out)
+        );
+        foreach (['', ' --dry-run --list'] as $mode) {
+            $output = [];
+            exec($command . $mode . ' 2>&1', $output, $status);
+            $message = implode("\n", $output);
+            self::assertNotSame(0, $status, $message);
+            self::assertStringContainsString('Generation collision', $message);
+            $compact = preg_replace('/\s+/', '', $message);
+            self::assertStringContainsString('a.xml', $compact);
+            self::assertStringContainsString('b.xml', $compact);
+            self::assertSame('previous output', file_get_contents($file));
+            self::assertSame(['.', '..', $id . '.php'], scandir($dir));
+            self::assertFileDoesNotExist($out . '/App/posts/TwoMapper.php');
+        }
+    }
+
     public function testCliMergesOverridesInsteadOfGenerationCollision(): void
     {
         $root = dirname(__DIR__, 2);

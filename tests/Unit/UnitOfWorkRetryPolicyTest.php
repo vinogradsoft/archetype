@@ -3,8 +3,9 @@ declare(strict_types=1);
 
 namespace Test\Unit;
 
+use Archetype\Database\AfterRollbackException;
+use Archetype\Database\PdoTransactionExecutor;
 use Archetype\Database\RetryPolicy;
-use Archetype\Database\TransactionExecutor;
 use Archetype\Mapper\FastPathWriteGraphMapper;
 use Archetype\Mapper\FlushOptions;
 use Archetype\Mapper\MapperRegistry;
@@ -12,9 +13,111 @@ use Archetype\Mapper\SharedIdentityMap;
 use Archetype\Mapper\UnitOfWork;
 use Archetype\Mapper\WriteGraphMapper;
 use PHPUnit\Framework\TestCase;
+use Test\Support\RecordingTransactionExecutor;
 
 final class UnitOfWorkRetryPolicyTest extends TestCase
 {
+    /** @requires extension pdo_sqlite */
+    public function testFailedStateRestorationStopsRetryAfterDatabaseRollback(): void
+    {
+        $pdo = new \PDO('sqlite::memory:');
+        $pdo->exec('CREATE TABLE attempts (id INTEGER PRIMARY KEY)');
+        $tx = new PdoTransactionExecutor('test', $pdo);
+        $problem = new \PDOException('serialization failure', 40001);
+        $restore = new \LogicException('setter refused previous key');
+        $mapper = new RetryTestMapper(static function (int $calls) use ($tx, $pdo, $restore, $problem): void {
+            $pdo->exec('INSERT INTO attempts VALUES (1)');
+            if ($calls === 1) {
+                $tx->addAfterRollbackCallback(static fn() => throw $restore);
+                throw $problem;
+            }
+        });
+        $work = new UnitOfWork(new MapperRegistry([RetryEntity::class => $mapper]), $tx);
+        $work->persist(new RetryEntity(1));
+        try {
+            $work->flush();
+            self::fail('Retrying an incompletely restored object could write the wrong row.');
+        } catch (AfterRollbackException $error) {
+            self::assertSame($problem, $error->getPrevious());
+            self::assertSame($restore, $error->callbackFailure);
+            self::assertFalse(RetryPolicy::forDeadlocks()->shouldRetry(new \RuntimeException('wrapped', 0, $error), 0));
+        }
+        self::assertFalse($pdo->inTransaction());
+        self::assertSame(0, (int)$pdo->query('SELECT COUNT(*) FROM attempts')->fetchColumn());
+        self::assertSame(1, $mapper->updateCalls);
+        self::assertSame(0, $work->retryStats()['lastFlushRetries']);
+    }
+
+    public function testNestedFlushCannotRetryOutsideTheCallersTransaction(): void
+    {
+        $failure = new \PDOException('serialization failure', 40001);
+        $mapper = new RetryTestMapper(static function (int $calls) use ($failure): void {
+            if ($calls === 1) {
+                throw $failure;
+            }
+        });
+        $tx = new RecordingTransactionExecutor(initialLevel: 1);
+        $work = new UnitOfWork(new MapperRegistry([RetryEntity::class => $mapper]), $tx);
+        $work->persist(new RetryEntity(1));
+        try {
+            $work->flush();
+            self::fail('An outer rollback must stop the retry loop.');
+        } catch (\PDOException $error) {
+            self::assertSame($failure, $error);
+        }
+        self::assertSame(0, $tx->getLevel());
+        self::assertSame(['begin', 'rollback'], $tx->events);
+        self::assertSame(1, $work->pendingCount());
+        self::assertSame(0, $work->retryStats()['lastFlushRetries']);
+    }
+
+    public function testSerializationFailureAtCommitRetriesTheEntireBatch(): void
+    {
+        $mapper = new RetryTestMapper();
+        $tx = new class extends RecordingTransactionExecutor {
+            private bool $fail = true;
+
+            #[\Override]
+            public function commit(): bool
+            {
+                if ($this->fail) {
+                    $this->fail = false;
+                    throw new \PDOException('serialization failure', 40001);
+                }
+                return parent::commit();
+            }
+        };
+        $work = new UnitOfWork(new MapperRegistry([RetryEntity::class => $mapper]), $tx);
+        $work->persist(new RetryEntity(1));
+        $work->persist(new RetryEntity(2));
+        $work->flush();
+
+        self::assertSame(['begin', 'rollback', 'begin', 'commit'], $tx->events);
+        self::assertSame(4, $mapper->updateCalls);
+        self::assertSame(0, $work->pendingCount());
+        self::assertSame(1, $work->retryStats()['lastFlushRetries']);
+    }
+
+    public function testRollbackExceptionRetainsTheOriginalFailureAndStopsRetry(): void
+    {
+        $cause = new \PDOException('serialization failure', 40001);
+        $mapper = new RetryTestMapper(static fn() => throw $cause);
+        $tx = $this->getMockBuilder(RecordingTransactionExecutor::class)->onlyMethods(['rollBack'])->getMock();
+        $tx->expects(self::once())->method('rollBack')->willThrowException(new \RuntimeException('lost connection'));
+        $work = new UnitOfWork(new MapperRegistry([RetryEntity::class => $mapper]), $tx);
+        $work->persist(new RetryEntity(1));
+        try {
+            $work->flush();
+            self::fail('Rollback failed.');
+        } catch (\RuntimeException $error) {
+            self::assertSame($cause, $error->getPrevious());
+            self::assertStringContainsString('lost connection', $error->getMessage());
+        }
+        self::assertSame(['begin'], $tx->events);
+        self::assertSame(1, $mapper->updateCalls);
+        self::assertSame(0, $work->retryStats()['lastFlushRetries']);
+    }
+
     public function testRetriesOnSerializationFailureWithExplicitPolicy(): void
     {
         $mapper = new RetryTestMapper(static function (int $updateCalls): void {
@@ -25,7 +128,7 @@ final class UnitOfWorkRetryPolicyTest extends TestCase
             }
         });
         $registry = new MapperRegistry([RetryEntity::class => $mapper], new SharedIdentityMap());
-        $tx = new RetryTestTransactionExecutor();
+        $tx = new RecordingTransactionExecutor();
         $policy = RetryPolicy::forDeadlocks(maxRetries: 1, baseDelayMs: 0, maxDelayMs: 0, jitter: 0.0);
 
         $uow = new UnitOfWork($registry, $tx, $policy);
@@ -37,6 +140,10 @@ final class UnitOfWorkRetryPolicyTest extends TestCase
         $this->assertSame(2, $mapper->updateCalls);
         $this->assertSame(['begin', 'rollback', 'begin', 'commit'], $tx->events);
         $this->assertSame(['lastFlushRetries' => 1, 'totalRetries' => 1], $uow->retryStats());
+
+        $uow->flush();
+        self::assertSame(['lastFlushRetries' => 0, 'totalRetries' => 1], $uow->retryStats());
+        self::assertSame(['begin', 'rollback', 'begin', 'commit'], $tx->events);
     }
 
     public function testRetriesOnPostgresDeadlockCodeWithDefaultPolicy(): void
@@ -49,7 +156,7 @@ final class UnitOfWorkRetryPolicyTest extends TestCase
             }
         });
         $registry = new MapperRegistry([RetryEntity::class => $mapper], new SharedIdentityMap());
-        $tx = new RetryTestTransactionExecutor();
+        $tx = new RecordingTransactionExecutor();
 
         // No explicit policy: UnitOfWork default retry policy should still retry once.
         $uow = new UnitOfWork($registry, $tx);
@@ -73,7 +180,7 @@ final class UnitOfWorkRetryPolicyTest extends TestCase
             }
         });
         $registry = new MapperRegistry([RetryEntity::class => $mapper], new SharedIdentityMap());
-        $tx = new RetryTestTransactionExecutor();
+        $tx = new RecordingTransactionExecutor();
 
         $uow = new UnitOfWork($registry, $tx);
 
@@ -90,7 +197,7 @@ final class UnitOfWorkRetryPolicyTest extends TestCase
     {
         $mapper = new RetryTestMapper();
         $registry = new MapperRegistry([RetryEntity::class => $mapper], new SharedIdentityMap());
-        $tx = new RetryTestTransactionExecutor();
+        $tx = new RecordingTransactionExecutor();
         $uow = new UnitOfWork($registry, $tx);
 
         $uow->resetRetryStats();
@@ -108,7 +215,7 @@ final class UnitOfWorkRetryPolicyTest extends TestCase
             }
         });
         $registry = new MapperRegistry([RetryEntity::class => $mapper], new SharedIdentityMap());
-        $tx = new RetryTestTransactionExecutor();
+        $tx = new RecordingTransactionExecutor();
         $uow = new UnitOfWork($registry, $tx);
 
         $entity = new RetryEntity(4);
@@ -136,7 +243,7 @@ final class UnitOfWorkRetryPolicyTest extends TestCase
             }
         });
         $registry = new MapperRegistry([RetryEntity::class => $mapper], new SharedIdentityMap());
-        $tx = new RetryTestTransactionExecutor(initialLevel: 1);
+        $tx = new RecordingTransactionExecutor(initialLevel: 1);
         $uow = new UnitOfWork($registry, $tx);
 
         $entity = new RetryEntity(5);
@@ -164,7 +271,7 @@ final class UnitOfWorkRetryPolicyTest extends TestCase
             }
         });
         $registry = new MapperRegistry([RetryEntity::class => $mapper], new SharedIdentityMap());
-        $tx = new RetryTestTransactionExecutor(initialLevel: 0);
+        $tx = new RecordingTransactionExecutor(initialLevel: 0);
         $uow = new UnitOfWork($registry, $tx);
 
         $entity = new RetryEntity(6);
@@ -187,7 +294,7 @@ final class UnitOfWorkRetryPolicyTest extends TestCase
         });
         $mapper->enableFastPathFor(FastPathWriteGraphMapper::OP_UPDATE);
         $registry = new MapperRegistry([RetryEntity::class => $mapper], new SharedIdentityMap());
-        $tx = new RetryTestTransactionExecutor();
+        $tx = new RecordingTransactionExecutor();
         $uow = new UnitOfWork($registry, $tx);
 
         $entity = new RetryEntity(7);
@@ -215,7 +322,7 @@ final class UnitOfWorkRetryPolicyTest extends TestCase
             }
         });
         $registry = new MapperRegistry([RetryEntity::class => $mapper], new SharedIdentityMap());
-        $tx = new RetryTestTransactionExecutor();
+        $tx = new RecordingTransactionExecutor();
         $uow = new UnitOfWork($registry, $tx);
 
         $entity = new RetryEntity(8);
@@ -257,17 +364,18 @@ final class RetryTestMapper implements WriteGraphMapper, FastPathWriteGraphMappe
 
     public function insertGraph(object $entity): void {}
 
-    public function updateGraph(object $entity, ?array $fields = null): void
+    public function updateGraph(object $entity, ?array $fields = null): ?array
     {
         $this->updateCalls++;
         ($this->onUpdate)($this->updateCalls);
+        return $fields;
     }
 
     public function deleteGraph(object $entity): void {}
 
-    public function removeOrphans(string $relation, iterable $items): void {}
+    public function removeOrphans(object $owner, string $relation, iterable $items): void {}
 
-    public function removeOrphansByOwner(string $relation, object $owner): void {}
+    public function removeOrphansByOwner(object $owner, string $relation): void {}
 
     public function extractId(object $entity): mixed
     {
@@ -307,50 +415,5 @@ final class RetryTestMapper implements WriteGraphMapper, FastPathWriteGraphMappe
     public function supportsSingleStatementFastPath(object $entity, string $operation, ?array $fields = null): bool
     {
         return $this->fastPathOps[$operation] ?? false;
-    }
-}
-
-final class RetryTestTransactionExecutor implements TransactionExecutor
-{
-    /** @var string[] */
-    public array $events = [];
-    private int $level;
-
-    public function __construct(int $initialLevel = 0)
-    {
-        $this->level = $initialLevel;
-    }
-
-    public function beginTransaction(): bool
-    {
-        $this->events[] = 'begin';
-        $this->level++;
-        return true;
-    }
-
-    public function commit(): bool
-    {
-        $this->events[] = 'commit';
-        if ($this->level > 0) {
-            $this->level--;
-        }
-        return true;
-    }
-
-    public function rollBack(): bool
-    {
-        $this->events[] = 'rollback';
-        $this->level = 0;
-        return true;
-    }
-
-    public function getName(): string
-    {
-        return 'test';
-    }
-
-    public function getLevel(): int
-    {
-        return $this->level;
     }
 }

@@ -9,6 +9,22 @@ use PHPUnit\Framework\TestCase;
 
 final class L2CacheRuntimeTest extends TestCase
 {
+    public function testSubsetUsesTheSameNamesAndInstancesAsDirectLookup(): void
+    {
+        $orders = $this->createStub(L2CacheApi::class);
+        $runtime = new L2CacheRuntime(['orders' => $orders, 'billing' => $this->createStub(L2CacheApi::class)]);
+
+        $subset = $runtime->subset([' orders ', 'orders']);
+        self::assertSame(['orders'], $subset->names());
+        self::assertSame($orders, $subset->cache('orders'));
+        self::assertSame($runtime, $runtime->subset([]));
+        self::assertSame(['billing', 'orders'], $runtime->names());
+
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage("Unknown L2 cache runtime entry 'billing'");
+        $subset->cache('billing');
+    }
+
     public function testRuntimeAggregatesRegionsAndBroadcastsEvictions(): void
     {
         $state = (object)[

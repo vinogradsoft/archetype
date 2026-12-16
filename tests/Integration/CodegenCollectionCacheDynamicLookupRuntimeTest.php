@@ -211,6 +211,8 @@ final class CodegenCollectionCacheDynamicLookupRuntimeTest extends TestCase
 
 final class DynamicLookupCollectionCacheTestClient implements Client
 {
+    use \Test\Support\StreamsSelectedRows;
+
     /** @var array<int, list<array<string, mixed>>> */
     private array $postsByUserId = [];
 
@@ -297,14 +299,6 @@ final class DynamicLookupCollectionCacheTestClient implements Client
         }
 
         return [];
-    }
-
-    #[\Override]
-    public function selectStream(string $query, ?array $bindValues = null): iterable
-    {
-        foreach ($this->select($query, $bindValues) as $row) {
-            yield $row;
-        }
     }
 
     #[\Override]

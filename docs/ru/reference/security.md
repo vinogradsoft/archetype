@@ -1,22 +1,8 @@
-# 🛡️ Безопасность
+# Безопасность
 
 Практики безопасной работы с SQL в Archetype: bind-параметры, text substitution, secret-поля и безопасное логирование.
 
----
-
-## 📋 Содержание
-
-1. [Опасные места (TL;DR)](#-опасные-места-tldr)
-2. [Bind-параметры (`#{...}`)](#-bind-параметры-)
-3. [Text substitution (`${...}`)](#-text-substitution-)
-4. [SqlHelper для identifier-режима](#-sqlhelper-для-identifier-режима)
-5. [Secret fields и `secretConverter`](#-secret-fields-и-secretconverter)
-6. [Безопасное SQL-логирование](#-безопасное-sql-логирование)
-7. [Рекомендации](#-рекомендации)
-
----
-
-## ⚠️ Опасные места (TL;DR)
+## Опасные места (TL;DR)
 
 - Не передавайте пользовательский ввод в `${...}`. Для `${...}` используйте `textSubstitution="identifier"` и allowlist-хелперы `SqlHelper`.
 - Не включайте query logging с raw bind values в production. Используйте `QueryLogger::forProduction(...)` и `QueryLoggerPolicy::assertProductionSafe(...)`.
@@ -24,9 +10,7 @@
 
 Настройку приложения перед запуском разбирает [руководство по подготовке к продакшену](../tutorials/path-to-production.md).
 
----
-
-## 🔐 Bind-параметры (`#{...}`)
+## Bind-параметры (`#{...}`)
 
 `#{...}` компилируется в именованные placeholders PDO и передаётся отдельно от SQL.
 
@@ -58,13 +42,11 @@ $clients->registerPdoPg('default', [
 
 Для production обычно оставляют `false`.
 
----
-
-## 📝 Text substitution (`${...}`)
+## Text substitution (`${...}`)
 
 `${...}` встраивает текст напрямую в SQL. Используется только для SQL-структуры (идентификаторы, ORDER BY и т.п.).
 
-> ⚠️ `${...}` не экранирует значения как bind-параметры.
+> **Важно.** `${...}` не экранирует значения как bind-параметры.
 
 Режим задаётся `textSubstitution` на mapper или statement уровне.
 
@@ -98,9 +80,7 @@ $clients->registerPdoPg('default', [
 
 `raw` допускается только для полностью доверенного источника.
 
----
-
-## 🧰 SqlHelper для `identifier`-режима
+## SqlHelper для `identifier`-режима
 
 Основные runtime-хелперы:
 
@@ -122,9 +102,7 @@ SqlHelper::identifierFromAllowlist($key, $allowlist, 'order-by');
 SqlHelper::identifierListFromAllowlist($keys, $allowlist, 'projection');
 ```
 
----
-
-## 🔒 Secret fields и `secretConverter`
+## Secret fields и `secretConverter`
 
 В mapping можно помечать поля как secret:
 
@@ -148,9 +126,7 @@ SqlHelper::identifierListFromAllowlist($keys, $allowlist, 'projection');
 
 > Важно: `secret` — это mapping-конвертация данных, а не автоматическая маскировка логов/исключений.
 
----
-
-## 📉 Безопасное SQL-логирование
+## Безопасное SQL-логирование
 
 Для production используйте `QueryLogger::forProduction(...)` или явно `bindRedactor`:
 
@@ -170,9 +146,7 @@ QueryLoggerPolicy::assertProductionSafe($logger, 'db-main');
 
 Это защищает bind-значения от утечек в логах.
 
----
-
-## ✅ Рекомендации
+## Рекомендации
 
 1. Данные пользователя передавайте только через `#{...}`.
 2. Для `${...}` используйте `identifier`, не `raw`.
@@ -181,9 +155,7 @@ QueryLoggerPolicy::assertProductionSafe($logger, 'db-main');
 5. Для чувствительных полей включайте `secret="true"` + converter policy.
 6. Для production-логов включайте bind redaction и policy-check.
 
----
-
-## 🔗 См. также
+## См. также
 
 - [BindableQuery и Query Builder](bindable-query.md) — безопасный bind merge для ad-hoc запросов
 - [Динамический SQL](dynamic-sql-reference.md)

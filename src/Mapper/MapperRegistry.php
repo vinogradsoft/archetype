@@ -1,69 +1,81 @@
 <?php
+declare(strict_types=1);
 
 namespace Archetype\Mapper;
 
 class MapperRegistry
 {
+    /** @var array<string, object|callable():object> */
+    private array $definitions;
+    /** @var array<string, object> */
+    private array $instances = [];
+    /** @var array<string, true> */
+    private array $resolving = [];
+    private readonly SharedIdentityMap $identityMap;
+    private readonly SharedSnapshotMap $snapshotMap;
 
-    /**
-     * @var array<string, object|callable():object>
-     */
-    private array $mappers;
-    private SharedIdentityMap $identityMap;
-    private SharedSnapshotMap $snapshotMap;
-
-    /**
-     * @var array<string, int>|null Entity class => insert priority (lower = first)
-     */
+    /** @var array<string, int>|null Entity class => insert priority (lower = first) */
     private ?array $aggregateOrder = null;
 
-    /**
-     * @param array<string, object|callable():object>|null $mappers
-     */
-    public function __construct(?array $mappers = null, ?SharedIdentityMap $identityMap = null, ?SharedSnapshotMap $snapshotMap = null)
-    {
-        $this->mappers = $mappers ?? [];
+    /** @param array<string, object|callable():object>|null $mappers */
+    public function __construct(
+        ?array $mappers = null,
+        ?SharedIdentityMap $identityMap = null,
+        ?SharedSnapshotMap $snapshotMap = null,
+    ) {
+        $this->definitions = $mappers ?? [];
         $this->identityMap = $identityMap ?? new SharedIdentityMap();
         $this->snapshotMap = $snapshotMap ?? new SharedSnapshotMap();
     }
 
-    /**
-     * @param string $class
-     * @return object
-     */
     public function getMapper(string $class): object
     {
-        if (!array_key_exists($class, $this->mappers)) {
-            throw new \RuntimeException('Mapper is not registered.');
+        if (isset($this->instances[$class])) {
+            return $this->instances[$class];
+        }
+        $definition = $this->definitions[$class] ?? throw new \RuntimeException("Mapper for '{$class}' is not registered.");
+        if (isset($this->resolving[$class])) {
+            $path = implode(' -> ', [...array_keys($this->resolving), $class]);
+            throw new \LogicException("Circular mapper dependency: {$path}");
         }
 
-        $mapper = $this->mappers[$class];
-        if (is_callable($mapper)) {
-            $mapper = $mapper();
-            $this->mappers[$class] = $mapper;
-        }
+        $this->resolving[$class] = true;
+        try {
+            // An invokable mapper is still an object. Use a first-class callable for a factory.
+            $mapper = $definition instanceof \Closure || !is_object($definition) ? $definition() : $definition;
+            if (!is_object($mapper)) {
+                throw new \UnexpectedValueException("Mapper factory for '{$class}' must return an object.");
+            }
+            if ($mapper instanceof IdentityMapAware) {
+                $mapper->setIdentityMap($this->identityMap);
+            }
+            if ($mapper instanceof SnapshotAware) {
+                $mapper->setSnapshotMap($this->snapshotMap);
+            }
 
-        if (!is_object($mapper)) {
-            throw new \RuntimeException('Mapper factory did not return object.');
+            unset($this->definitions[$class]);
+            return $this->instances[$class] = $mapper;
+        } finally {
+            unset($this->resolving[$class]);
         }
-        if ($mapper instanceof IdentityMapAware) {
-            $mapper->setIdentityMap($this->identityMap);
-        } elseif (method_exists($mapper, 'setIdentityMap')) {
-            $mapper->setIdentityMap($this->identityMap);
-        }
-        if ($mapper instanceof SnapshotAware) {
-            $mapper->setSnapshotMap($this->snapshotMap);
-        } elseif (method_exists($mapper, 'setSnapshotMap')) {
-            $mapper->setSnapshotMap($this->snapshotMap);
-        }
-
-        return $mapper;
     }
 
-    public function getWriteMapper(string $class): WriteGraphMapper
+    /**
+     * Automatic detection can encounter unrelated or read-only classes in a shared map.
+     * A registered factory must still resolve successfully.
+     *
+     * @return ($required is true ? WriteGraphMapper : WriteGraphMapper|null)
+     */
+    public function getWriteMapper(string $class, bool $required = true): ?WriteGraphMapper
     {
+        if (!$required && !isset($this->instances[$class]) && !array_key_exists($class, $this->definitions)) {
+            return null;
+        }
         $mapper = $this->getMapper($class);
         if (!$mapper instanceof WriteGraphMapper) {
+            if (!$required) {
+                return null;
+            }
             throw new \RuntimeException("Mapper for {$class} does not implement WriteGraphMapper.");
         }
         return $mapper;
@@ -78,8 +90,9 @@ class MapperRegistry
     }
 
     /**
-     * @param array<string|int, object> $objects
-     * @return object[]
+     * @template K of array-key
+     * @param array<K, object> $objects
+     * @return array<K, object>
      */
     public function sortForInsert(array $objects): array
     {
@@ -87,8 +100,9 @@ class MapperRegistry
     }
 
     /**
-     * @param array<string|int, object> $objects
-     * @return object[]
+     * @template K of array-key
+     * @param array<K, object> $objects
+     * @return array<K, object>
      */
     public function sortForDelete(array $objects): array
     {
@@ -100,51 +114,32 @@ class MapperRegistry
         return $this->identityMap;
     }
 
-    public function setIdentityMap(SharedIdentityMap $identityMap): void
-    {
-        $this->identityMap = $identityMap;
-    }
-
     public function getSnapshotMap(): SharedSnapshotMap
     {
         return $this->snapshotMap;
     }
 
-    public function setSnapshotMap(SharedSnapshotMap $snapshotMap): void
-    {
-        $this->snapshotMap = $snapshotMap;
-    }
-
     /**
-     * @param array<string|int, object> $objects
-     * @return object[]
+     * @template K of array-key
+     * @param array<K, object> $objects
+     * @return array<K, object>
      */
     private function sortByOrder(array $objects, bool $reverse): array
     {
-        if ($this->aggregateOrder === null || $this->aggregateOrder === []) {
-            return array_values($objects);
+        if ($this->aggregateOrder === null || $this->aggregateOrder === [] || count($objects) < 2) {
+            return $objects;
         }
 
         $order = $this->aggregateOrder;
-        $maxPriority = max($order);
-        $defaultPriority = $reverse ? -1 : $maxPriority + 1;
-
-        $indexed = [];
-        $position = 0;
-        foreach ($objects as $object) {
-            $class = $object::class;
-            $priority = $order[$class] ?? $defaultPriority;
-            $indexed[] = [$priority, $position, $object];
-            $position++;
-        }
-
-        usort($indexed, static function (array $a, array $b) use ($reverse): int {
-            if ($reverse) {
-                return $b[0] <=> $a[0] ?: $a[1] <=> $b[1];
+        // Stable sorting preserves both the scheduled keys and registration order within a priority.
+        uasort($objects, static function (object $a, object $b) use ($order, $reverse): int {
+            $left = $order[$a::class] ?? null;
+            $right = $order[$b::class] ?? null;
+            if ($left === null || $right === null) {
+                return ($left === null) <=> ($right === null);
             }
-            return $a[0] <=> $b[0] ?: $a[1] <=> $b[1];
+            return $reverse ? $right <=> $left : $left <=> $right;
         });
-
-        return array_column($indexed, 2);
+        return $objects;
     }
 }

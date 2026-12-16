@@ -5,10 +5,74 @@ namespace Test\Integration;
 
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Database\ClientRegistry;
+use Archetype\Database\PdoClient;
 use PHPUnit\Framework\TestCase;
+use Test\Support\SqliteAccess;
 
 final class CodegenDynamicSqlIntegrationTest extends TestCase
 {
+    private function queries(): NamedInputQueries
+    {
+        $ir = (new MapperXmlParser())->parseString(<<<'XML'
+<mapper namespace="Test\Generated\Inputs" interface="Test\Integration\NamedInputQueries">
+  <select id="fixed" resultType="array">
+    SELECT #{sql} AS a, #{client} AS b, #{__arg1} AS c
+  </select>
+  <select id="dynamic" resultType="array">
+    <bind name="client" value="trim(bind)"/>
+    SELECT #{client} AS a, #{parts} AS b
+    <if test="client != '' and sql != null">, #{sql} AS c</if>
+  </select>
+  <select id="loop" resultType="array">
+    SELECT
+    <foreach collection="items1" item="val" separator=",">#{val}</foreach>
+    , #{v} AS tail_value, #{k} AS tail_key
+  </select>
+  <select id="objectValue" resultType="array">
+    SELECT #{sql.name} AS a
+    <if test="sql.name != null">, #{sql.name} AS b</if>
+  </select>
+</mapper>
+XML);
+        foreach ((new StubGenerator())->write($ir, $this->rootPath('var/generated')) as $file) {
+            require_once $file;
+        }
+        $clients = new ClientRegistry();
+        $clients->register('default', fn() => new PdoClient(new SqliteAccess([])));
+        return new \Test\Generated\Inputs\InputsRepository(\Test\Generated\Inputs\InputsRegistry::create($clients));
+    }
+
+    public function testNamedArgumentsDoNotBecomeTheQueryOrClient(): void
+    {
+        $rows = $this->queries()->fixed(client: 'business', sql: 'label', __arg1: 'bound');
+        self::assertSame([['a' => 'label', 'b' => 'business', 'c' => 'bound']], $rows);
+    }
+
+    public function testDynamicBindAndTestUseOriginalArguments(): void
+    {
+        $queries = $this->queries();
+        self::assertSame([['a' => 'one', 'b' => 'two', 'c' => 'three']], $queries->dynamic(' one ', 'two', 'three'));
+        self::assertSame([['a' => 'one', 'b' => 'two']], $queries->dynamic(' one ', 'two', null));
+        self::assertSame([['a' => '', 'b' => 'two']], $queries->dynamic('  ', 'two', 'three'));
+    }
+
+    public function testForeachTemporaryVariablesCannotChangeOtherBinds(): void
+    {
+        $rows = $this->queries()->loop(['first'], 'second', 'third');
+        self::assertSame(['first', 'second', 'third'], array_values($rows[0]));
+    }
+
+    public function testObjectParametersRetainTheirProperties(): void
+    {
+        $queries = $this->queries();
+        self::assertSame([['a' => 'one', 'b' => 'one']], $queries->objectValue((object)['name' => 'one']));
+        self::assertSame([['a' => null]], $queries->objectValue((object)['name' => null]));
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage("Property 'name' not found on stdClass");
+        $queries->objectValue(new \stdClass());
+    }
+
     public function testDynamicSqlGeneratesRuntimeHelpers(): void
     {
         $parser = new MapperXmlParser();
@@ -35,4 +99,12 @@ final class CodegenDynamicSqlIntegrationTest extends TestCase
         $root = dirname(__DIR__, 2);
         return rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $relative;
     }
+}
+
+interface NamedInputQueries
+{
+    public function fixed(string $sql, string $client, string $__arg1): array;
+    public function dynamic(string $bind, string $parts, ?string $sql): array;
+    public function loop(array $items1, string $v, string $k): array;
+    public function objectValue(object $sql): array;
 }

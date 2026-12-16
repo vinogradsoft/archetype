@@ -3,18 +3,27 @@ declare(strict_types=1);
 
 namespace Test\E2E;
 
-use Archetype\Codegen\Generator\GeneratorContext;
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\Parser\MapperXmlParser;
 use Archetype\Database\ClientRegistry;
+use Archetype\E2E\CriteriaPagination\CriteriaPaginationRegistry;
+use Archetype\E2E\CriteriaPagination\UserCriteria;
+use Archetype\E2E\CriteriaPagination\UserPage;
+use Archetype\Query\Query;
 use PHPUnit\Framework\TestCase;
 
 final class DbE2eCriteriaPaginationTest extends TestCase
 {
     private const string TABLE = 'archetype_e2e_criteria_users';
 
-    private static bool $generated = false;
-    private static ?string $registryClass = null;
+    public static function setUpBeforeClass(): void
+    {
+        $root = dirname(__DIR__, 2);
+        $mapper = (new MapperXmlParser())->parseFile($root . '/tests/fixtures/xml/e2e/e2e-criteria-pagination.xml');
+        foreach ((new StubGenerator())->write($mapper, $root . '/var/generated') as $file) {
+            require_once $file;
+        }
+    }
 
     public function testCriteriaAndPaginationWithPostgres(): void
     {
@@ -55,38 +64,23 @@ final class DbE2eCriteriaPaginationTest extends TestCase
         $this->resetTable($registry);
         $this->seedRows($registry);
 
-        $mapper = $this->createMapper($registry);
-        $criteriaClass = 'Archetype\\E2E\\CriteriaPagination\\UserCriteria';
-        $criteria = new $criteriaClass();
-        $criteria = $this->invokeFluent($criteria, 'orderByEmailAsc');
-        $criteria = $this->invokeFluent($criteria, 'limit', [2]);
-        $users = $mapper->findByCriteria($criteria);
+        $mapper = CriteriaPaginationRegistry::create($registry);
+        $criteria = (new UserCriteria())->orderByEmailAsc()->limit(2);
+        self::assertSame(['a@example.com', 'b@example.com'], array_column($mapper->findByCriteria($criteria), 'email'));
+        $criteria = (new UserCriteria())->orderByIdDesc()->offset(2);
+        self::assertSame([2, 1], array_column($mapper->findByCriteria($criteria), 'id'));
 
-        $this->assertNotEmpty($users);
-        $this->assertLessThanOrEqual(2, count($users));
-        foreach ($users as $user) {
-            $this->assertNotSame('', (string)$user->email);
-        }
+        $page = new UserPage();
+        self::assertSame([2, 3, 4], array_column($mapper->findByPage($page->offset(1)), 'id'));
+        self::assertSame([2, 3], array_column($mapper->findByPage($page->limit(2)), 'id'));
+        self::assertSame([3, 4], array_column($mapper->findByPage($page->page(2, 2)), 'id'));
+        self::assertSame([], $mapper->findByPage($page->page(1, 0)));
 
-        $pageClass = 'Archetype\\E2E\\CriteriaPagination\\UserPage';
-        $page = new $pageClass();
-        if (method_exists($pageClass, 'page')) {
-            $ref = new \ReflectionMethod($pageClass, 'page');
-            if ($ref->isStatic()) {
-                /** @var object $staticPage */
-                $staticPage = $pageClass::page(1, 2);
-                $page = $staticPage;
-            } else {
-                /** @var object $instancePage */
-                $instancePage = $page->page(1, 2);
-                $page = $instancePage;
-            }
-        }
-        $page = $this->invokeFluent($page, 'limit', [2]);
-        $page = $this->invokeFluent($page, 'offset', [1]);
-        $pagedUsers = $mapper->findByPage($page);
-
-        $this->assertCount(2, $pagedUsers);
+        $client = $registry->get('default');
+        $query = Query::select('id')->from(self::TABLE)->orderBy('id')->offset(1);
+        self::assertSame([2, 3, 4], array_map('intval', array_column($query->fetchAll($client), 'id')));
+        self::assertNull($query->limit(0)->fetchOne($client));
+        self::assertSame([], $query->limit(-1)->fetchAll($client));
     }
 
     private function resetTable(ClientRegistry $registry): void
@@ -113,48 +107,6 @@ final class DbE2eCriteriaPaginationTest extends TestCase
             "(3, 'c@example.com', 'active', '2024-01-03 10:00:00'), " .
             "(4, 'd@example.com', 'active', '2024-01-04 10:00:00')"
         );
-    }
-
-    private function createMapper(ClientRegistry $registry): object
-    {
-        $this->ensureGenerated();
-        $registryClass = self::$registryClass;
-        if ($registryClass === null) {
-            throw new \RuntimeException('Generated registry class was not resolved.');
-        }
-        return $registryClass::create($registry);
-    }
-
-    private function ensureGenerated(): void
-    {
-        if (self::$generated) {
-            return;
-        }
-
-        $parser = new MapperXmlParser();
-        $generator = new StubGenerator();
-        $path = $this->rootPath('tests/fixtures/xml/e2e/e2e-criteria-pagination.xml');
-
-        $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
-        $written = $generator->write($mapper, $this->rootPath('var/generated'));
-        foreach ($written as $file) {
-            require_once $file;
-        }
-
-        $context = new GeneratorContext();
-        $baseName = $mapper->getClassPrefix() ?? $context->baseNameFromNamespace($mapper->getNamespace());
-        self::$registryClass = $mapper->getNamespace() . '\\' . $baseName . 'Registry';
-        self::$generated = true;
-    }
-
-    private function invokeFluent(object $target, string $method, array $args = []): object
-    {
-        if (!method_exists($target, $method)) {
-            return $target;
-        }
-        $result = $target->{$method}(...$args);
-        return is_object($result) ? $result : $target;
     }
 
     private function pgParams(): ?array
@@ -220,12 +172,6 @@ final class DbE2eCriteriaPaginationTest extends TestCase
         }
 
         return $params;
-    }
-
-    private function rootPath(string $relative): string
-    {
-        $root = dirname(__DIR__, 2);
-        return rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $relative;
     }
 
     private function sqlLogger(): ?callable

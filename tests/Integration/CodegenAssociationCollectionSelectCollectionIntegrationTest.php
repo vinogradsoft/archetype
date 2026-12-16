@@ -24,7 +24,7 @@ final class CodegenAssociationCollectionSelectCollectionIntegrationTest extends 
         $mapperCode = $files[$mapperPath];
 
         $this->assertStringContainsString('findCommentsByPost', $mapperCode);
-        $this->assertStringContainsString("'' . 'post_id'", $mapperCode);
+        $this->assertStringContainsString('$row[\'post_id\']', $mapperCode);
         $this->assertStringContainsString('$__relCache', $mapperCode);
     }
 

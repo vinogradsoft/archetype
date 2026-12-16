@@ -7,6 +7,7 @@ use Archetype\Codegen\Ir\FieldMapIr;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\ResultMapIr;
 use Archetype\Codegen\Ir\StatementIr;
+use Archetype\Codegen\Runtime\SqlHelper;
 
 final class ReturnTypeValidator
 {
@@ -22,7 +23,6 @@ final class ReturnTypeValidator
         foreach ($mapper->getStatements() as $statement) {
             if ($statement->getKind() === StatementIr::KIND_SELECT) {
                 $this->validateSelectReturnType($mapper, $statement);
-                $this->validateInsertReturningScalar($statement);
                 continue;
             }
             if ($statement->getKind() === StatementIr::KIND_INSERT && $statement->getReturning() === '*') {
@@ -37,8 +37,31 @@ final class ReturnTypeValidator
             $this->validateInsertReturningScalar($statement);
         }
         $this->validateSelectKeys($mapper);
+        $this->validateGeneratedIds($mapper);
     }
 
+    private function validateGeneratedIds(MapperIr $mapper): void
+    {
+        foreach ($mapper->getResultMaps() as $map) {
+            $id = $map->getInsertId();
+            if ($id === null || $map->getIdStrategy() !== ResultMapIr::ID_STRATEGY_GENERATED) {
+                continue;
+            }
+            $insert = $mapper->getStatement($id);
+            if ($insert === null || $insert->requiresLastInsertId() || $insert->getSelectKey() !== null) {
+                continue;
+            }
+            if ($insert->getReturning() !== null && $insert->getReturning() !== '*') {
+                continue;
+            }
+            if ($insert->getAssignToParam() !== null && $insert->getResultMapId() === $map->getId()) {
+                continue;
+            }
+            throw new MapperParseException(
+                "Insert '{$id}' must provide the generated id for resultMap '{$map->getId()}' through a scalar key or assignToParam"
+            );
+        }
+    }
 
     private function validateSelectReturnType(MapperIr $mapper, StatementIr $statement): void
     {
@@ -57,7 +80,12 @@ final class ReturnTypeValidator
         }
 
         if ($selectResultType !== null) {
-            $this->assertSelectResultType($selectResultType);
+            if (!in_array($selectResultType, ['int', 'float', 'string', 'bool', 'array'], true)) {
+                throw new MapperParseException(
+                    "Unsupported select resultType: {$selectResultType} in '{$statement->getId()}'. "
+                    . 'Use int, float, string, bool or array. Map objects with a resultMap.'
+                );
+            }
 
             if ($selectResultType === 'array') {
                 if ($type === 'mixed') {
@@ -132,11 +160,15 @@ final class ReturnTypeValidator
         }
     }
 
-
     private function validateDmlReturnType(StatementIr $statement): void
     {
         $type = $statement->getReturnType() ?? 'mixed';
         $kind = $statement->getKind();
+        if ($statement->requiresLastInsertId() && SqlHelper::hasConflictUpdate($statement->getSql())) {
+            throw new MapperParseException(
+                "Insert '{$statement->getId()}' uses ON CONFLICT DO UPDATE. Specify returning to retrieve the affected key."
+            );
+        }
 
         if (in_array($type, ['self', 'static', 'parent'], true)) {
             throw new MapperParseException("Unsupported return type '{$type}' for {$kind}");
@@ -159,7 +191,6 @@ final class ReturnTypeValidator
 
         throw new MapperParseException("Unsupported return type for {$kind}: {$type}");
     }
-
 
     private function validateSelectKeys(MapperIr $mapper): void
     {
@@ -201,7 +232,6 @@ final class ReturnTypeValidator
         }
     }
 
-
     private function validateInsertReturningScalar(StatementIr $statement): void
     {
         $returning = $statement->getReturning();
@@ -227,7 +257,6 @@ final class ReturnTypeValidator
         }
     }
 
-
     private function validateInsertReturningObjectType(MapperIr $mapper, StatementIr $statement): void
     {
         if ($statement->getReturning() !== '*') {
@@ -248,6 +277,9 @@ final class ReturnTypeValidator
 
         $type = $statement->getReturnType() ?? 'mixed';
         $assignToParam = $statement->getAssignToParam();
+        if ($assignToParam !== null && $mapper->getInterface() === null) {
+            throw new MapperParseException('assignToParam requires a mapper interface');
+        }
         if (in_array($type, ['self', 'static', 'parent'], true)) {
             throw new MapperParseException("Unsupported return type '{$type}' for insert returning");
         }
@@ -271,10 +303,6 @@ final class ReturnTypeValidator
             return;
         }
 
-        if ($this->isBuiltinType($type)) {
-            throw new MapperParseException("Unsupported return type with returning: {$type}");
-        }
-
         $expected = $this->normalizeClassName($resultMap->getType());
         $actual = $this->normalizeClassName($type);
         if ($expected !== $actual) {
@@ -283,7 +311,6 @@ final class ReturnTypeValidator
             );
         }
     }
-
 
     private function validateInsertReturningRawType(StatementIr $statement): void
     {
@@ -311,20 +338,6 @@ final class ReturnTypeValidator
             return;
         }
 
-        if ($this->isBuiltinType($type)) {
-            throw new MapperParseException("Unsupported return type with returning: {$type}");
-        }
-
         throw new MapperParseException("Unsupported return type with returning: {$type}");
     }
-
-
-    private function assertSelectResultType(string $type): void
-    {
-        if (!in_array($type, ['int', 'float', 'string', 'bool', 'array'], true)) {
-            throw new MapperParseException("Unsupported select resultType: {$type}");
-        }
-    }
-
-
 }

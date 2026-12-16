@@ -1,14 +1,12 @@
-# 🧩 Интеграция с Symfony
+# Интеграция с Symfony
 
 Практический способ подключить Archetype в Symfony-приложение через DI-контейнер.
 
 > В проекте нет официального Symfony Bundle. Рекомендуемый путь — явная регистрация сервисов.
 
-**Задача:** подключить Archetype через DI так, чтобы репозитории и write-путь работали в одном контексте `UnitOfWork`.
+**Задача.** подключить Archetype через DI так, чтобы репозитории и write-путь работали в одном контексте `UnitOfWork`.
 
-**Минимальный рецепт:** завести factory для сборки `MapperRegistry` из generated `*Registry::create($clients)` и биндинг репозиториев через `MapperRegistry`.
-
-**Границы:** репозитории должны резолвиться из `MapperRegistry`, иначе будут разные mapper instances и разные identity/snapshot maps.
+**Ограничения.** репозитории должны резолвиться из `MapperRegistry`, иначе будут разные mapper instances и разные identity/snapshot maps.
 
 ### Пример из жизни
 
@@ -29,21 +27,7 @@ public function __construct(
 
 Итого: Archetype и Doctrine могут работать в одном проекте параллельно. Миграция идёт модуль за модулем, без big bang.
 
----
-
-## 📋 Содержание
-
-1. [Что настраиваем](#-что-настраиваем)
-2. [Базовая конфигурация сервисов](#-базовая-конфигурация-сервисов)
-3. [Factory-класс для Archetype](#-factory-класс-для-archetype)
-4. [Использование в контроллере](#-использование-в-контроллере)
-5. [Codegen в рабочем цикле](#-codegen-в-рабочем-цикле)
-6. [Тестирование в Symfony](#-тестирование-в-symfony)
-7. [Частые ошибки](#-частые-ошибки)
-
----
-
-## 🎯 Что настраиваем
+## Что настраиваем
 
 Минимальный набор:
 
@@ -52,9 +36,7 @@ public function __construct(
 - `UnitOfWork` + `EntityManager` для write-сценариев;
 - binding интерфейса репозитория через `MapperRegistry`.
 
----
-
-## ⚙️ Базовая конфигурация сервисов
+## Базовая конфигурация сервисов
 
 Пример `config/services.yaml`:
 
@@ -91,9 +73,7 @@ services:
       - '@Archetype\Mapper\MapperRegistry'
 ```
 
----
-
-## 🏗️ Factory-класс для Archetype
+## Factory-класс для Archetype
 
 Пример `src/Infrastructure/Archetype/ArchetypeFactory.php`:
 
@@ -168,9 +148,7 @@ final class ArchetypeFactory
 
 Ключевой принцип: интерфейс репозитория должен резолвиться из `MapperRegistry`, а не отдельным `UserRegistry::create(...)`. Так чтение/запись работают на одном mapper-инстансе и в одном `IdentityMap/SnapshotMap`.
 
----
-
-## 🎮 Использование в контроллере
+## Использование в контроллере
 
 ```php
 <?php
@@ -225,9 +203,7 @@ final class UserController extends AbstractController
 }
 ```
 
----
-
-## 🔄 Codegen в рабочем цикле
+## Codegen в рабочем цикле
 
 Archetype требует генерацию кода из XML перед запуском приложения.
 
@@ -257,9 +233,7 @@ php vendor/bin/archetype diagnostics --in mappers --strict
 php vendor/bin/archetype codegen --in mappers --out src/Generated
 ```
 
----
-
-## 🧪 Тестирование в Symfony
+## Тестирование в Symfony
 
 1. Для `KernelTestCase` держите отдельную test-конфигурацию DB (`APP_ENV=test`, `DB_*`).
 2. Перед интеграционными тестами запускайте:
@@ -271,9 +245,7 @@ php vendor/bin/archetype codegen --in mappers --out src/Generated
 
 3. Для unit-тестов подменяйте `App\User\UserRepository` через test-container.
 
----
-
-## ⚠️ Частые ошибки
+## Частые ошибки
 
 1. Генерация не запущена
 
@@ -293,9 +265,7 @@ php vendor/bin/archetype codegen --in mappers --out src/Generated
 
 Решение: сверить `namespace` в `<mapper>` и autoload в `composer.json`.
 
----
-
-## 🔗 См. также
+## См. также
 
 - [Установка](../reference/installation.md)
 - [Конфигурация](../reference/configuration.md)

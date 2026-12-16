@@ -1,0 +1,163 @@
+# A first mapper with SQLite
+
+[Documentation](index.md) · [Русский](../ru/tutorials/getting-started.md)
+
+Read the temperature at a weather station, change it and verify the stored value. The example creates a table in memory on each run. You need PHP 8.4+, Composer 2.2+, DOM, cURL and PDO SQLite. No database server or environment file is involved.
+
+## Create an application
+
+Start in an empty directory. Composer will look for application classes in `src/` and generated classes in `var/generated/App/`.
+
+### `composer.json`
+
+```json
+{
+  "name": "example/weather",
+  "description": "A SQLite weather station example for Archetype",
+  "type": "project",
+  "license": "proprietary",
+  "require": {
+    "php": ">=8.4",
+    "ext-pdo_sqlite": "*"
+  },
+  "autoload": {
+    "psr-4": {
+      "App\\": ["src/", "var/generated/App/"]
+    }
+  }
+}
+```
+
+If the package is available from your Composer repository, run `composer require vinogradsoft/archetype`.
+
+To try an unpublished checkout, place the application next to the `archetype` directory and use the following commands instead.
+
+```sh
+composer config repositories.archetype path ../archetype
+composer require vinogradsoft/archetype:@dev
+```
+
+## Define the PHP contract
+
+Create the two files below. The interface defines the method names, argument types and return types. Archetype generates the implementation.
+
+### `src/Weather/Station.php`
+
+```php
+<?php
+declare(strict_types=1);
+
+namespace App\Weather;
+
+final class Station
+{
+    public string $code;
+    public int $temperature;
+}
+```
+
+### `src/Weather/Observations.php`
+
+```php
+<?php
+declare(strict_types=1);
+
+namespace App\Weather;
+
+interface Observations
+{
+    public function readStation(string $code): Station;
+    public function changeTemperature(Station $station): void;
+}
+```
+
+## Map columns and write SQL
+
+The column names differ from the PHP properties. `resultMap` connects them, `id` identifies a station and `update` tells the unit of work which method writes a changed station. The XSD path provides IDE completion. The generator validates the mapping against the PHP types.
+
+### `mappers/weather.xml`
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="App\Weather" interface="App\Weather\Observations"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:noNamespaceSchemaLocation="../vendor/vinogradsoft/archetype/resources/xsd/mapper-v1.xsd">
+  <resultMap id="StationMap" type="App\Weather\Station" update="changeTemperature">
+    <id property="code" column="station_key"/>
+    <result property="temperature" column="degrees_c" cast="int"/>
+  </resultMap>
+
+  <select id="readStation" resultMap="StationMap">
+    SELECT station_key, degrees_c FROM weather_stations WHERE station_key = #{code}
+  </select>
+
+  <update id="changeTemperature">
+    UPDATE weather_stations SET degrees_c = #{station.temperature}
+    WHERE station_key = #{station.code}
+  </update>
+</mapper>
+```
+
+From the application root, run
+
+```sh
+php vendor/bin/archetype diagnostics --in mappers --no-sql --strict
+php vendor/bin/archetype codegen --in mappers --out var/generated
+```
+
+These commands read the source files without running the SQL. Repeat generation after changing mappings or PHP contracts. Keep the generated directory out of version control and include it in the deployment build.
+
+## Read, update and verify
+
+The same connection must serve all queries because the SQLite database lives on that connection. Clearing managed state after `flush()` makes the last call read the row back from SQLite.
+
+### `run.php`
+
+```php
+<?php
+declare(strict_types=1);
+
+use App\Weather\Station;
+use App\Weather\WeatherRegistry;
+use Archetype\Database\AbstractPdoDatabaseAccess;
+use Archetype\Database\ClientRegistry;
+use Archetype\Database\PdoClient;
+use Archetype\Mapper\MapperRegistry;
+use Archetype\Mapper\UnitOfWork;
+
+require __DIR__ . '/vendor/autoload.php';
+
+$db = new PdoClient(new class([]) extends AbstractPdoDatabaseAccess {
+    public function getDsn(): string
+    {
+        return 'sqlite::memory:';
+    }
+});
+$db->update('CREATE TABLE weather_stations (station_key TEXT PRIMARY KEY, degrees_c INTEGER NOT NULL)');
+$db->update("INSERT INTO weather_stations VALUES ('MSK-01', 12)");
+
+$clients = new ClientRegistry();
+$clients->register('default', static fn() => $db);
+$mappers = new MapperRegistry([Station::class => WeatherRegistry::create($clients)]);
+$weather = $mappers->getMapper(Station::class);
+$work = new UnitOfWork($mappers, $db->getTransactionManager());
+
+$station = $weather->readStation('MSK-01');
+echo $station->temperature, PHP_EOL;
+$station->temperature = 15;
+$work->flush();
+$work->clearManagedState();
+
+echo $weather->readStation('MSK-01')->temperature, PHP_EOL;
+```
+
+Run `php run.php`. The two lines should be
+
+```text
+12
+15
+```
+
+If `WeatherRegistry` is missing, check the PSR-4 paths, run `composer dump-autoload` after changing them and repeat generation. A missing driver means that the CLI PHP binary needs PDO SQLite. The table disappears when the process exits.
+
+Continue with the [mapping guide](mapping.md), [runtime guide](runtime.md) or [command reference](cli.md).

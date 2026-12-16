@@ -31,8 +31,8 @@ final class CodegenWriteGraphIntegrationTest extends TestCase
         $this->assertStringContainsString('function insertGraph(object $entity)', $mapperCode);
         $this->assertStringContainsString('function updateGraph(object $entity, ?array $fields = null)', $mapperCode);
         $this->assertStringContainsString('function deleteGraph(object $entity)', $mapperCode);
-        $this->assertStringContainsString('function removeOrphans(string $relation, iterable $items)', $mapperCode);
-        $this->assertStringContainsString('function removeOrphansByOwner(string $relation, object $owner)', $mapperCode);
+        $this->assertStringContainsString('function removeOrphans(object $owner, string $relation, iterable $items)', $mapperCode);
+        $this->assertStringContainsString('function removeOrphansByOwner(object $owner, string $relation)', $mapperCode);
         $this->assertStringContainsString('function extractId(object $entity)', $mapperCode);
         $this->assertStringContainsString('function persistMissingIdPolicy(object $entity)', $mapperCode);
         $this->assertStringContainsString('function snapshotEntity(object $entity)', $mapperCode);

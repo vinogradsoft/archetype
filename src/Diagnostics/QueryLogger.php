@@ -23,10 +23,9 @@ final class QueryLogger
         'bearer',
     ];
 
-    /** @var callable */
-    private $sink;
-    private ?int $sinkParamCount = null;
-    private bool $sinkVariadic = false;
+    private readonly \Closure $sink;
+    private readonly int $sinkParamCount;
+    private readonly bool $sinkVariadic;
     private float $sampleRate;
     private ?float $slowThresholdMs;
     private int $minLevel;
@@ -56,7 +55,7 @@ final class QueryLogger
         ?callable $explainProvider = null,
         ?callable $bindRedactor = null
     ) {
-        $this->sink = $sink;
+        $this->sink = $sink(...);
         $this->sampleRate = max(0.0, min(1.0, $sampleRate));
         $this->slowThresholdMs = $slowThresholdMs;
         $this->minLevel = LogLevel::normalize($minLevel);
@@ -68,7 +67,7 @@ final class QueryLogger
         $this->explainProvider = $explainProvider;
         $this->bindRedactor = $bindRedactor;
 
-        $ref = $this->resolveLoggerReflection($sink);
+        $ref = new \ReflectionFunction($this->sink);
         $this->sinkParamCount = $ref->getNumberOfParameters();
         $this->sinkVariadic = $ref->isVariadic();
     }
@@ -101,6 +100,7 @@ final class QueryLogger
         );
     }
 
+    /** @param array<array-key, mixed>|null $bindValues */
     public function __invoke(
         string $kind,
         string $sql,
@@ -145,11 +145,11 @@ final class QueryLogger
             ($this->traceHook)($event);
         }
 
-        if ($traceContext !== [] && ($this->sinkVariadic || ($this->sinkParamCount !== null && $this->sinkParamCount >= 7))) {
+        if ($traceContext !== [] && ($this->sinkVariadic || $this->sinkParamCount >= 7)) {
             ($this->sink)(LogLevel::name($level), $kind, $sql, $bindForLog, $connection, $durationMs, $traceContext);
             return;
         }
-        if ($this->sinkVariadic || ($this->sinkParamCount !== null && $this->sinkParamCount >= 6)) {
+        if ($this->sinkVariadic || $this->sinkParamCount >= 6) {
             ($this->sink)(LogLevel::name($level), $kind, $sql, $bindForLog, $connection, $durationMs);
             return;
         }
@@ -245,23 +245,7 @@ final class QueryLogger
         return false;
     }
 
-    private function resolveLoggerReflection(callable $logger): \ReflectionFunctionAbstract
-    {
-        if ($logger instanceof \Closure) {
-            return new \ReflectionFunction($logger);
-        }
-        if (is_string($logger)) {
-            if (str_contains($logger, '::')) {
-                return new \ReflectionMethod($logger);
-            }
-            return new \ReflectionFunction($logger);
-        }
-        if (is_array($logger)) {
-            return new \ReflectionMethod($logger[0], $logger[1]);
-        }
-        return new \ReflectionMethod($logger, '__invoke');
-    }
-
+    /** @return array<string, mixed> */
     private function resolveTraceContext(): array
     {
         if ($this->traceContextProvider === null) {
@@ -277,6 +261,10 @@ final class QueryLogger
         return $ctx;
     }
 
+    /**
+     * @param array<string, mixed> $event
+     * @param array<array-key, mixed>|null $bindValues
+     */
     private function handleSlowQuery(
         array &$event,
         string $kind,

@@ -46,7 +46,7 @@ final class SeedCommand extends ScriptCommand
         );
 
         try {
-            $result = (new SeedTool($this->repoRoot()))->execute($options);
+            $result = (new SeedTool())->execute($options);
         } catch (ToolException $e) {
             $this->writeError($output, $e->getMessage());
             return $e->exitCode();

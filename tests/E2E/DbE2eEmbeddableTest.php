@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Test\E2E;
 
+use Archetype\Codegen\Embeddable\ExampleEmbeddable\Money;
 use Archetype\Codegen\Generator\GeneratorContext;
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\Parser\MapperXmlParser;
@@ -57,14 +58,15 @@ final class DbE2eEmbeddableTest extends TestCase
         $this->seedRows($registry);
 
         $mapper = $this->createMapper($registry);
-        $productClass = 'Archetype\\Codegen\\Embeddable\\ExampleEmbeddable\\Product';
-        /** @var object $product */
-        $product = new $productClass();
-        MapperHelper::assignKey($product, 'id', 1);
-        MapperHelper::assignKey($product, 'name', 'phone-updated');
+        $product = $mapper->getProduct(1);
+        $price = MapperHelper::readKey($product, 'price');
+        self::assertInstanceOf(Money::class, $price);
+        self::assertSame(1200, MapperHelper::readKey($price, 'amount'));
+        self::assertSame('USD', MapperHelper::readKey($price, 'currency'));
+        self::assertNull(MapperHelper::readKey($mapper->getProduct(2), 'price'));
 
-        MapperHelper::assignKey($product, 'price_amount', 1500);
-        MapperHelper::assignKey($product, 'price_currency', 'EUR');
+        MapperHelper::assignKey($product, 'name', 'phone-updated');
+        MapperHelper::assignKey($product, 'price', new Money(1500, 'EUR'));
 
         $mapper->updateProduct($product, [
             'name' => true,
@@ -79,6 +81,18 @@ final class DbE2eEmbeddableTest extends TestCase
         $this->assertSame('phone-updated', (string)$row['name']);
         $this->assertSame(1500, (int)$row['price_amount']);
         $this->assertSame('EUR', (string)$row['price_currency']);
+
+        MapperHelper::assignKey($product, 'price', new Money(1700, 'GBP'));
+        $mapper->updateProduct($product, ['price_amount' => true]);
+        $row = $client->select('SELECT price_amount, price_currency FROM products WHERE id = ?', [1])[0];
+        self::assertSame(1700, (int)$row['price_amount']);
+        self::assertSame('EUR', $row['price_currency']);
+
+        MapperHelper::assignKey($product, 'price', null);
+        $mapper->updateProduct($product, ['price_amount' => true, 'price_currency' => true]);
+        $row = $client->select('SELECT price_amount, price_currency FROM products WHERE id = ?', [1])[0];
+        self::assertNull($row['price_amount']);
+        self::assertNull($row['price_currency']);
     }
 
     private function resetTable(ClientRegistry $registry): void

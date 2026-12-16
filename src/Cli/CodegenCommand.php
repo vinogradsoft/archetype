@@ -18,9 +18,9 @@ final class CodegenCommand extends ScriptCommand
     {
         $this
             ->setName('codegen')
-            ->setDescription('Generate mappers from XML')
-            ->addOption('in', null, InputOption::VALUE_REQUIRED, 'Path to XML file or directory with XML files')
-            ->addOption('out', null, InputOption::VALUE_REQUIRED, 'Output base directory for generated files')
+            ->setDescription('Generate mappers from XML and PHP attributes')
+            ->addOption('in', null, InputOption::VALUE_REQUIRED, 'XML file or directory containing XML mappings or PHP mapper interfaces')
+            ->addOption('out', null, InputOption::VALUE_REQUIRED, 'Output directory for generated files (default: src)')
             ->addOption('autoload', null, InputOption::VALUE_REQUIRED, 'Path to composer autoload.php')
             ->addOption('autoload-policy', null, InputOption::VALUE_REQUIRED, 'Autoload policy: repo|any', 'repo')
             ->addOption('interface', null, InputOption::VALUE_REQUIRED, 'Override interface FQCN from XML')

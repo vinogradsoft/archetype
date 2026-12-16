@@ -35,6 +35,7 @@ final class QueryNPlusOneDetector
         $this->maxUniqueBinds = max(1, $maxUniqueBinds);
     }
 
+    /** @param array<array-key, mixed>|null $bindValues */
     public function record(string $kind, string $sql, ?array $bindValues, string $connection): void
     {
         if ($this->onlySelect && $kind !== 'select') {
@@ -128,6 +129,7 @@ final class QueryNPlusOneDetector
         return trim($normalized ?? $sql);
     }
 
+    /** @param array<array-key, mixed>|null $bindValues */
     private function bindKey(?array $bindValues): ?string
     {
         if ($bindValues === null) {
@@ -178,6 +180,7 @@ final class QueryNPlusOneDetector
         return $value;
     }
 
+    /** @param array<array-key, mixed> $values */
     private function isAssoc(array $values): bool
     {
         $keys = array_keys($values);

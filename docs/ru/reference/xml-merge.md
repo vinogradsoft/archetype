@@ -1,22 +1,8 @@
-# 🔀 XML merge/override
+# XML merge/override
 
 `xml:merge` объединяет несколько mapper XML в итоговый набор с override-семантикой: для одинаковых сущностей действует правило "последний wins", для несовместимых типов фиксируется конфликт.
 
----
-
-## 📋 Содержание
-
-1. [Когда использовать](#-когда-использовать)
-2. [CLI: xml:merge](#-cli-xmlmerge)
-3. [Алгоритм merge](#-алгоритм-merge)
-4. [Конфликты и strict-режим](#-конфликты-и-strict-режим)
-5. [JSON-отчёт и origins](#-json-отчёт-и-origins)
-6. [Безопасность и ограничения](#-безопасность-и-ограничения)
-7. [Как это связано с codegen/diagnostics](#-как-это-связано-с-codegendiagnostics)
-
----
-
-## 🎯 Когда использовать
+## Когда использовать
 
 Типовые сценарии:
 
@@ -24,42 +10,40 @@
 - monorepo с несколькими источниками mapper XML;
 - сборка merge-артефакта для CI/аудита перед генерацией.
 
----
-
-## 🖥️ CLI: xml:merge
+## CLI: xml:merge
 
 ```bash
-php bin/archetype xml:merge --in mappers/ --out var/merged-xml
+php vendor/bin/archetype xml:merge --in mappers/ --out var/merged-xml
 ```
 
-### Готовый пример (fixtures)
+### Проверка в клоне библиотеки
 
-В репозитории есть воспроизводимый пример override-конфигурации и конфликтов:
+Выполните команды этого раздела из корня исходников Archetype после `composer install`. Тестовые данные находятся в двух каталогах.
 
-- OK: `docs-v1/specs/xml-merge-monorepo/ok`
-- Conflict: `docs-v1/specs/xml-merge-monorepo/conflict`
+- [Совместимые файлы](../../../tests/fixtures/xml/merge/ok)
+- [Конфликт типов](../../../tests/fixtures/xml/merge/conflict)
 
-OK case:
+Объедините совместимые файлы.
 
 ```bash
 php bin/archetype xml:merge \
-  --in docs-v1/specs/xml-merge-monorepo/ok \
+  --in tests/fixtures/xml/merge/ok \
   --out var/merged-xml/ok \
   --report-out var/merged-xml/ok/report.json \
   --json --pretty
 ```
 
-Затем можно валидировать/генерировать уже merged XML:
+Проверьте объединённый XML и выполните генерацию.
 
 ```bash
-php bin/archetype diagnostics --in var/merged-xml/ok --strict --json --pretty
+php bin/archetype diagnostics --in var/merged-xml/ok --strict --json --no-sql
 php bin/archetype codegen --in var/merged-xml/ok --out var/generated/xml-merge-ok
 ```
 
-Conflict case:
+При конфликте типов с флагом `--strict` ожидается код завершения 2.
 
 ```bash
-php bin/archetype xml:merge --in docs-v1/specs/xml-merge-monorepo/conflict --strict
+php bin/archetype xml:merge --in tests/fixtures/xml/merge/conflict --strict
 ```
 
 ### Опции
@@ -77,13 +61,11 @@ php bin/archetype xml:merge --in docs-v1/specs/xml-merge-monorepo/conflict --str
 ### Примеры
 
 ```bash
-php bin/archetype xml:merge --in mappers --json --pretty
-php bin/archetype xml:merge --in mappers --out var/merged --report-out var/merge-report.json --strict
+php vendor/bin/archetype xml:merge --in mappers --json --pretty
+php vendor/bin/archetype xml:merge --in mappers --out var/merged --report-out var/merge-report.json --strict
 ```
 
----
-
-## ⚙️ Алгоритм merge
+## Алгоритм merge
 
 ### 1. Сбор входных файлов
 
@@ -120,9 +102,7 @@ php bin/archetype xml:merge --in mappers --out var/merged --report-out var/merge
 
 Узлы вне этого набора (или без `id`) добавляются как есть, без дедупликации.
 
----
-
-## ⚠️ Конфликты и strict-режим
+## Конфликты и strict-режим
 
 Тип конфликта:
 
@@ -135,9 +115,7 @@ php bin/archetype xml:merge --in mappers --out var/merged --report-out var/merge
 - после merge, если есть конфликты, команда завершается ошибкой (exit code `2`);
 - при этом артефакты `--out`/`--report-out` уже могут быть записаны.
 
----
-
-## 📦 JSON-отчёт и origins
+## JSON-отчёт и origins
 
 `--json` (stdout) и `--report-out` (файл) используют `XmlMergeResult::toReportArray()`.
 
@@ -151,9 +129,7 @@ php bin/archetype xml:merge --in mappers --out var/merged --report-out var/merge
 
 `origins` показывают источник последней версии сущности (`mapper`, `statement`, `resultMap`, `sql`).
 
----
-
-## 🛡️ Безопасность и ограничения
+## Безопасность и ограничения
 
 - Запрещён `DOCTYPE` в mapper XML.
 - Используется парсинг с `LIBXML_NONET` (без сетевых загрузок).
@@ -161,9 +137,7 @@ php bin/archetype xml:merge --in mappers --out var/merged --report-out var/merge
 - Размер XML ограничен (`ARCHETYPE_MAPPER_MAX_XML_BYTES`, по умолчанию `10 MiB`).
 - Для директории входа запрещён выход за root через symlink (`XML file escapes input root via symlink`).
 
----
-
-## 🔧 Как это связано с codegen/diagnostics
+## Как это связано с codegen/diagnostics
 
 `codegen` и `diagnostics` при работе с `--in <dir>` используют merge internally перед парсингом mapper:
 
@@ -172,9 +146,7 @@ php bin/archetype xml:merge --in mappers --out var/merged --report-out var/merge
 
 То есть `xml:merge` можно использовать как отдельный инструмент, но та же merge-модель уже встроена в pipeline `codegen/diagnostics`.
 
----
-
-## 🔗 См. также
+## См. также
 
 - [CLI reference](cli-reference.md)
 - [XML-маппинг (полная спецификация)](xml-mapping-reference.md)

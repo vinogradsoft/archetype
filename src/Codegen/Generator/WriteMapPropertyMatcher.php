@@ -80,11 +80,7 @@ final class WriteMapPropertyMatcher
 
     private static function propertyTail(string $property): string
     {
-        if (!str_contains($property, '.')) {
-            return $property;
-        }
-
-        $tail = substr($property, strrpos($property, '.') + 1);
-        return $tail === false ? $property : $tail;
+        $dot = strrpos($property, '.');
+        return $dot === false ? $property : substr($property, $dot + 1);
     }
 }

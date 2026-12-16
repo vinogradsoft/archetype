@@ -36,12 +36,12 @@ class RedisRegion implements Region
         $entryKey = $this->keySpace->entryKey($version, $key);
         $payload = $this->encode($value);
 
-        if ($lifetime > 0) {
-            $this->redis->setEx($entryKey, $lifetime, $payload);
-            return;
+        $stored = $lifetime > 0
+            ? $this->redis->setEx($entryKey, $lifetime, $payload)
+            : $this->redis->set($entryKey, $payload);
+        if (!$stored) {
+            throw new \RuntimeException("Failed to store Redis entry in '{$this->name}'.");
         }
-
-        $this->redis->set($entryKey, $payload);
     }
 
     #[\Override]
@@ -54,7 +54,9 @@ class RedisRegion implements Region
     #[\Override]
     public function evictAll(): void
     {
-        $this->redis->incr($this->keySpace->versionKey());
+        if (!$this->redis->set($this->keySpace->versionKey(), RegionKeySpace::newVersion())) {
+            throw new \RuntimeException("Failed to evict Redis region '{$this->name}'.");
+        }
     }
 
     protected function currentVersion(): string
@@ -65,9 +67,15 @@ class RedisRegion implements Region
             return $version;
         }
 
-        $this->redis->setnx($versionKey, '1');
+        $candidate = RegionKeySpace::newVersion();
+        if ($this->redis->setnx($versionKey, $candidate)) {
+            return $candidate;
+        }
         $version = $this->redis->get($versionKey);
-        return is_string($version) && $version !== '' ? $version : '1';
+        if (!is_string($version) || $version === '') {
+            throw new \RuntimeException("Missing Redis region version for '{$this->name}'.");
+        }
+        return $version;
     }
 
     protected function encode(mixed $value): string

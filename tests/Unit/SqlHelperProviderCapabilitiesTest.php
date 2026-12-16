@@ -36,7 +36,8 @@ final class SqlHelperProviderCapabilitiesTest extends TestCase
                 upsert: true,
                 returning: true,
                 stream: true,
-                bulk: true
+                bulk: true,
+                lastInsertId: true,
             )),
             ProviderCapabilities::FEATURE_LOCKS,
             'select lockUsers'
@@ -53,7 +54,7 @@ class LegacyClient implements Client
     }
 
     #[\Override]
-    public function selectStream(string $query, ?array $bindValues = null): iterable
+    public function selectStream(string $query, ?array $bindValues = null, bool $firstColumn = false): iterable
     {
         return [];
     }

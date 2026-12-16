@@ -59,7 +59,10 @@ final class DbE2eOwnedBatchUpdateTest extends TestCase
     {
         $this->resetTables($registry);
 
-        $uow = $this->createUnitOfWork($registry);
+        $writer = $this->createMapper($registry);
+        $maps = new MapperRegistry([User::class => $writer]);
+        $tx = $registry->get('default')->getTransactionManager();
+        $uow = new UnitOfWork($maps, $tx);
         $user = $this->makeUser(10, 'owned@example.com');
         $user->projects = [
             $this->makeProject(100, $user->id, 'alpha'),
@@ -67,6 +70,11 @@ final class DbE2eOwnedBatchUpdateTest extends TestCase
         ];
         $uow->add($user);
         $uow->flush();
+        foreach ($user->projects as $project) {
+            $key = (string)$project->id;
+            self::assertSame($project, $maps->getIdentityMap()->get(Project::class, $key));
+            self::assertSame($writer->snapshotEntity($project), $maps->getSnapshotMap()->get(Project::class, $key));
+        }
 
         $mapper = $this->createMapper($registry);
         $found = $mapper->getUser(10);
@@ -83,6 +91,28 @@ final class DbE2eOwnedBatchUpdateTest extends TestCase
         $found = $mapper->getUser(10);
         $this->assertSame('owned-updated@example.com', $found->email);
         $this->assertSame(['alpha-2', 'beta-2'], $this->projectNames($found));
+        foreach ($user->projects as $project) {
+            $key = (string)$project->id;
+            self::assertSame($project, $maps->getIdentityMap()->get(Project::class, $key));
+            self::assertSame($writer->snapshotEntity($project), $maps->getSnapshotMap()->get(Project::class, $key));
+        }
+
+        // A detached replacement must not leave the old managed child visible in this session.
+        $copy = clone $user;
+        $copy->projects = [$this->makeProject(100, $user->id, 'temporary')];
+        $tx->beginTransaction();
+        try {
+            $writer->updateGraph($copy);
+            self::assertNull($maps->getIdentityMap()->get(Project::class, '100'));
+            self::assertSame('temporary', $maps->getSnapshotMap()->get(Project::class, '100')['name']);
+            self::assertSame($user->projects[1], $maps->getIdentityMap()->get(Project::class, '101'));
+            self::assertSame(['beta-2', 'temporary'], $this->projectNames($this->createMapper($registry)->getUser(10)));
+        } finally {
+            $tx->rollBack();
+        }
+        self::assertSame($user->projects[0], $maps->getIdentityMap()->get(Project::class, '100'));
+        self::assertSame('alpha-2', $maps->getSnapshotMap()->get(Project::class, '100')['name']);
+        self::assertSame(['alpha-2', 'beta-2'], $this->projectNames($this->createMapper($registry)->getUser(10)));
     }
 
     private function resetTables(ClientRegistry $registry): void
@@ -108,20 +138,6 @@ final class DbE2eOwnedBatchUpdateTest extends TestCase
         }
 
         return $registryClass::create($registry);
-    }
-
-    private function createUnitOfWork(ClientRegistry $registry): UnitOfWork
-    {
-        $mapperRegistry = new MapperRegistry([
-            User::class => fn() => $this->createMapper($registry),
-        ]);
-
-        $client = $registry->get('default');
-
-        return new UnitOfWork(
-            $mapperRegistry,
-            $client->getTransactionManager()
-        );
     }
 
     private function makeUser(int $id, string $email): User

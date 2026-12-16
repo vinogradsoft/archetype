@@ -25,11 +25,11 @@ final class CodegenResultMapClassCastIntegrationTest extends TestCase
         $code = $files[$constructorPath];
 
         $this->assertStringContainsString(
-            "\\Archetype\\Codegen\\Runtime\\ResultMapHelper::castValue(\$value, 'class:Archetype\\\\Codegen\\\\User\\\\ExampleResultMap\\\\Uuid::from');",
+            "\\Archetype\\Codegen\\Runtime\\ResultMapHelper::castValue(\$val_uuid, 'class:Archetype\\\\Codegen\\\\User\\\\ExampleResultMap\\\\Uuid::from');",
             $code
         );
         $this->assertStringContainsString(
-            "\\Archetype\\Codegen\\Runtime\\ResultMapHelper::castValue(\$value, 'bool');",
+            "\\Archetype\\Codegen\\Runtime\\ResultMapHelper::castValue(\$val_active, 'bool');",
             $code
         );
     }

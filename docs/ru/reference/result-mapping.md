@@ -1,23 +1,8 @@
-# 🗺️ ResultMap и гидрация
+# ResultMap и гидрация
 
 `resultMap` описывает, как SQL-строка превращается в объект: поля, доступ к свойствам, конструктор и преобразования.
 
----
-
-## 📋 Содержание
-
-1. [Базовая структура](#-базовая-структура)
-2. [Атрибуты resultMap](#-атрибуты-resultmap)
-3. [Атрибуты id/result](#-атрибуты-idresult)
-4. [idStrategy и persistMissingId](#-idstrategy-и-persistmissingid)
-5. [constructor (auto/explicit/none)](#-constructor-autoexplicitnone)
-6. [readAccess/writeAccess/assign](#-readaccesswriteaccessassign)
-7. [cast, converter, secret](#-cast-converter-secret)
-8. [Что валидируется в parser](#-что-валидируется-в-parser)
-
----
-
-## 🧩 Базовая структура
+## Базовая структура
 
 ```xml
 <resultMap id="UserMap" type="App\User\User"
@@ -36,14 +21,12 @@
 </resultMap>
 ```
 
----
-
-## 📐 Атрибуты resultMap
+## Атрибуты resultMap
 
 | Атрибут | Обязательный | Значения | Примечание |
 |---------|:---:|----------|------------|
-| `id` | ✅ | identifier | Уникальный ID карты |
-| `type` | ✅ | FQCN | Класс сущности |
+| `id` | Да | identifier | Уникальный ID карты |
+| `type` | Да | FQCN | Класс сущности |
 | `idStrategy` | | `assigned` / `generated` | По умолчанию `assigned` |
 | `persistMissingId` | | `error` / `insert` | Только с `idStrategy="generated"` |
 | `insert` | | statement id (или CSV) | DML-цепочка INSERT |
@@ -54,14 +37,12 @@
 | `writeAccess` | | `reflection` / `setter` / `mixed` | Запись при гидрации |
 | `assign` | | `reflection` / `setter` | Алиас для `writeAccess` |
 
----
-
-## 🧱 Атрибуты id/result
+## Атрибуты id/result
 
 | Атрибут | Обязательный | Примечание |
 |---------|:---:|------------|
-| `property` | ✅ | Имя свойства сущности |
-| `column` | ✅ | Колонка SQL-результата |
+| `property` | Да | Имя свойства сущности |
+| `column` | Да | Колонка SQL-результата |
 | `cast` | | Встроенный cast |
 | `converter` | | FQCN converter-класса |
 | `secret` | | `true/false`; при `true` используется field converter или mapper `secretConverter` |
@@ -71,9 +52,7 @@
 | `getter` | | Только при `readAccess="getter"` |
 | `setter` | | Только при `writeAccess="setter"` |
 
----
-
-## 🔑 idStrategy и persistMissingId
+## idStrategy и persistMissingId
 
 ### `idStrategy`
 
@@ -91,9 +70,7 @@
 - `persistMissingId` разрешён только с `idStrategy="generated"`;
 - `persistMissingId="insert"` требует `insert="..."` у `resultMap`.
 
----
-
-## 🏗️ constructor (auto/explicit/none)
+## constructor (auto/explicit/none)
 
 | Режим | Поведение |
 |------|-----------|
@@ -108,9 +85,7 @@
 - `<arg property="...">` должен ссылаться на существующее поле/embeddable;
 - при `auto/explicit` класс должен существовать и иметь public constructor.
 
----
-
-## 📖 readAccess/writeAccess/assign
+## readAccess/writeAccess/assign
 
 Приоритет: field-level > resultMap-level > mapper-level.
 
@@ -126,14 +101,23 @@
 - по умолчанию setter: `set{Property}()`;
 - нестандартные имена задаются `getter="..."` / `setter="..."`.
 
-### Нюанс `mixed`
+### Чтение ключей и снимков
 
-`mixed` валиден в XML, но в сгенерированном `resultMap`-пути фактически ведёт к прямому доступу к свойству (reflection-style).
-Если нужна гарантированная работа через метод - используйте `getter`/`setter` явно.
+Для извлечения идентификаторов, снимков и значений графа записи генератор
+выбирает способ чтения при сборке маппера. Явный `readAccess="getter"`
+вызывает геттер, а `readAccess="reflection"` использует `MapperHelper::readKey`.
 
----
+При `mixed` или без явного режима генератор читает известное публичное
+свойство экземпляра напрямую через `($entity->name ?? null)`. Для
+неинициализированного свойства результатом будет `null`. Для непубличных
+свойств, свойств с хуками, классов с `__get` или `__isset` и элементов
+пакета без известного типа сохраняется чтение через `MapperHelper::readKey`.
 
-## 🔄 cast, converter, secret
+При привязке параметров SQL генератор также может подобрать публичный
+`getName()` или `isActive()` по соглашению. Если снимок и SQL должны читать
+одно и то же вычисленное значение, укажите `readAccess="getter"` явно.
+
+## cast, converter, secret
 
 ### Cast
 
@@ -163,11 +147,9 @@
 
 - `cast` и `converter` взаимоисключающие.
 - Для `resultMap` преобразование выполняется только когда значение колонки не `null`.
-- Преобразование при записи в bind-параметры описывается через `propertyMap` (см. [🔄 Типы, касты и конвертеры](type-conversion.md)).
+- Преобразование при записи в bind-параметры описывается через `propertyMap` (см. [Типы, касты и конвертеры](type-conversion.md)).
 
----
-
-## ✅ Что валидируется в parser
+## Что валидируется в parser
 
 Основные ошибки, которые ловятся на parse-этапе:
 - дубли `property` или `column` в одном `resultMap`;
@@ -177,9 +159,7 @@
 - `setter` без `writeAccess="setter"`;
 - unsupported значения `cast/access/constructor/idStrategy/persistMissingId`.
 
----
-
-## 🔗 См. также
+## См. также
 
 - [XML-маппинг (основы)](xml-mapping.md)
 - [XML-маппинг (полная спецификация)](xml-mapping-reference.md)

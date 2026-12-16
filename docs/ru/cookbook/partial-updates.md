@@ -1,12 +1,10 @@
-# ✏️ Частичные обновления
+# Частичные обновления
 
 Практика обновления только нужных полей через `markDirty`, `snapshot`, динамический `<set>` и `writeMap`.
 
-**Задача:** обновлять только изменённые поля (и избегать “UPDATE всех колонок”).
+**Задача.** обновлять только изменённые поля (и избегать “UPDATE всех колонок”).
 
-**Минимальный рецепт:** dynamic `<set>` с проверками `fields.*`. По умолчанию `flush()` автоматически обнаруживает изменения через snapshot-diff. Для явного контроля используйте `markDirty(...)` (explicit) или `snapshot(...) + markDirty(...)` (auto-diff).
-
-**Границы:** без `fields.*` условий в SQL partial-путь не работает; explicit-режим требует allowlist и поддержки field-update у mapper.
+**Ограничения.** без `fields.*` условий в SQL partial-путь не работает; explicit-режим требует allowlist и поддержки field-update у mapper.
 
 ### Пример из жизни
 
@@ -29,22 +27,7 @@ $uow->flush();
 
 Итого: partial-update — это не просто оптимизация. Это защита от конкурентной перезаписи данных в сценариях, где несколько пользователей редактируют одну запись.
 
----
-
-## 📋 Содержание
-
-1. [Когда partial-update действительно работает](#-когда-partial-update-действительно-работает)
-2. [Минимальный XML-шаблон](#-минимальный-xml-шаблон)
-3. [`markDirty` с явным списком полей](#-markdirty-с-явным-списком-полей)
-4. [Auto-diff через `snapshot`](#-auto-diff-через-snapshot) (автоматический и ручной)
-5. [`writeMap` и update-allowlist](#-writemap-и-update-allowlist)
-6. [Optimistic lock и `versionProperty`](#-optimistic-lock-и-versionproperty)
-7. [Embeddable-поля в `fields`](#-embeddable-поля-в-fields)
-8. [Типовые ошибки и как их избежать](#-типовые-ошибки-и-как-их-избежать)
-
----
-
-## 🎯 Когда partial-update действительно работает
+## Когда partial-update действительно работает
 
 Обычно UPDATE обновляет все разрешённые поля. Partial-update нужен, когда вы хотите точно контролировать этот набор.
 
@@ -61,9 +44,7 @@ $uow->flush();
 
 `markDirty($entity)` при наличии snapshot делает diff и обновляет только изменённые поля; если diff пустой, UPDATE пропускается. Без snapshot это обычный update-path (`fields = null`).
 
----
-
-## 📝 Минимальный XML-шаблон
+## Минимальный XML-шаблон
 
 ```xml
 <resultMap id="UserMap" type="App\User\User" update="updateUser">
@@ -84,17 +65,20 @@ $uow->flush();
 
 `fields.*` здесь ключевая часть: без неё partial-путь не будет работать как ожидается.
 
----
-
-## 🎯 `markDirty` с явным списком полей
+## `markDirty` с явным списком полей
 
 ```php
 $user = $userMapper->getUser(1);
 $user->name = 'Alice Updated';
+$user->email = 'alice@example.test';
 
 $uow->markDirty($user, ['name']);
 $uow->flush();
 // UPDATE users SET name = ? WHERE id = ?
+
+$uow->markDirty($user);
+$uow->flush();
+// UPDATE users SET email = ? WHERE id = ?
 ```
 
 Допустимые форматы:
@@ -102,13 +86,13 @@ $uow->flush();
 - список: `['name', 'email']`
 - map: `['name' => true, 'email' => true]`
 
-Нюанс:
+`markDirty($user, ['name'])` запрашивает запись `name` даже при совпадении
+со снимком. После этого прежний `email` остаётся в снимке, поэтому второе
+сравнение обнаружит изменение. У управляемого объекта при включённом
+автоматическом отслеживании достаточно второго `flush()`. Если новый
+`email` сохранять не нужно, восстановите в объекте его исходное значение.
 
-- explicit-режим не сравнивает со snapshot, update будет выполнен, даже если значение фактически не изменилось.
-
----
-
-## 📸 Auto-diff через `snapshot`
+## Auto-diff через `snapshot`
 
 ### Автоматический режим (рекомендуемый)
 
@@ -154,9 +138,7 @@ $uow->flush();
 - Нет snapshot: `markDirty($entity)` пойдёт в обычный update-path (без вычисленного полями diff).
 - Если mapper не поддерживает field-update, `markDirty($entity)` всё равно может пройти, но update вызовется без `fields` (обычный update-path).
 
----
-
-## 📋 `writeMap` и update-allowlist
+## `writeMap` и update-allowlist
 
 `writeMap` задаёт, какие поля вообще допустимы для update.
 
@@ -178,15 +160,20 @@ $uow->flush();
 </update>
 ```
 
-Для `markDirty($user, [...])` allowlist строится из `write="update|both"` (или из non-id полей `resultMap`, если `writeMap` нет).
+В `markDirty($user, [...])` можно указать поля с `write="update"` или
+`write="both"`. Без `writeMap` используются поля `resultMap` кроме идентификатора.
+Для [`<set>` с маской полей](../reference/dynamic-sql-reference.md#маска-полей-для-частичного-обновления)
+генератор оставляет только те ключи, для которых есть присваивания.
+Для выборочной записи через `UnitOfWork` используйте прямые проверки `fields.имя`.
+Составные условия, например `fields.name and user.id == 2`, допустимы в
+самостоятельных SQL-методах. В графе записи такое условие может пропустить
+запрошенное поле, поэтому генератор укажет на ошибку при сборке маппера.
 
 Пример ошибки:
 
 - `markDirty($user, ['status'])` при `write="insert"` -> `RuntimeException` (unknown update field).
 
----
-
-## 🔒 Optimistic lock и `versionProperty`
+## Optimistic lock и `versionProperty`
 
 ```xml
 <update id="updateUser" optimisticLock="true" versionProperty="version">
@@ -199,11 +186,13 @@ $uow->flush();
 </update>
 ```
 
-В partial-path поле версии автоматически добавляется в `fields`, если вы не передали его явно.
+При частичной записи маппер добавляет поле версии в непустую маску `fields`
+и возвращает его вместе с остальными записанными полями. Если транзакцию
+откатить, `TransactionHookExecutor` восстановит прежнюю версию в объекте,
+а `UnitOfWork` восстановит снимок. Остальные изменения объекта можно записать
+повторно. См. [Оптимистические блокировки](../reference/optimistic-locking.md).
 
----
-
-## 🧱 Embeddable-поля в `fields`
+## Embeddable-поля в `fields`
 
 Для `embeddable` в partial-update ключи `fields` соответствуют колонкам (с `columnPrefix`), а не dot-path свойств.
 
@@ -212,9 +201,7 @@ $uow->flush();
 - `<embeddable property="price" ... columnPrefix="price_">`
 - поля в `<if test="...">`: `fields.price_amount`, `fields.price_currency`
 
----
-
-## ⚠️ Типовые ошибки и как их избежать
+## Типовые ошибки и как их избежать
 
 1. В update SQL нет `fields.*`-условий, но используется `markDirty(..., [...])`.
 2. В `markDirty` передано поле вне allowlist (`writeMap` / `resultMap`).
@@ -222,9 +209,7 @@ $uow->flush();
 4. Некорректное имя поля в `markDirty` (невалидный идентификатор) — `RuntimeException`.
 5. В update-chain несколько optimistic statements — генерация завершится ошибкой.
 
----
-
-## 🔗 См. также
+## См. также
 
 - [Unit of Work](../reference/unit-of-work.md) — snapshot, markDirty API
 - [ResultMap и гидрация](../reference/result-mapping.md) — `resultMap` / write graph

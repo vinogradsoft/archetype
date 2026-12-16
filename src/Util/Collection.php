@@ -8,6 +8,7 @@ use Countable;
 use Generator;
 use IteratorAggregate;
 
+/** @extends IteratorAggregate<array-key, object> */
 interface Collection extends Countable, IteratorAggregate
 {
 
@@ -23,9 +24,7 @@ interface Collection extends Countable, IteratorAggregate
      */
     public function getKeyOf(object $value): int|string|bool;
 
-    /**
-     * @return array
-     */
+    /** @return list<array-key> */
     public function keys(): array;
 
     /**
@@ -60,7 +59,7 @@ interface Collection extends Countable, IteratorAggregate
     public function add(object $value): void;
 
     /**
-     * @param array $values
+     * @param array<array-key, object> $values
      * @return void
      */
     public function merge(array $values): void;

@@ -1,23 +1,8 @@
-# ⚙️ Расширенная конфигурация
+# Расширенная конфигурация
 
 Настройка `ClientRegistry`: PDO, HTTP, read/write split и multi-client transaction.
 
----
-
-## 📋 Содержание
-
-1. [ClientRegistry](#-clientregistry)
-2. [Read/Write split (`registerReadWrite`)](#-readwrite-split-registerreadwrite)
-3. [PostgreSQL](#-postgresql)
-4. [MySQL/MariaDB](#-mysqlmariadb)
-5. [PDO-параметры](#-pdo-параметры)
-6. [HTTP-клиент](#-http-клиент)
-7. [withTransaction](#-withtransaction)
-8. [Ленивая инициализация](#-ленивая-инициализация)
-
----
-
-## 🏗️ ClientRegistry
+## ClientRegistry
 
 ```php
 use Archetype\Database\ClientRegistry;
@@ -42,9 +27,13 @@ $clients = new ClientRegistry();
 | `names(): string[]` | Все зарегистрированные имена |
 | `withTransaction(string[] $names, callable $fn)` | Координированная транзакция по нескольким клиентам |
 
----
+Фабрика должна вернуть `Client`. Реестр запоминает результат только после успешного создания. При цикле в зависимостях исключение показывает цепочку имён.
 
-## 🔀 Read/Write split (`registerReadWrite`)
+Повторная регистрация клиента сбрасывает его экземпляр и зависимые клиенты, включая `registerReadWrite`. Следующий `get()` соберёт их заново. Уже выданные ссылки останутся прежними. Во время создания зависимого клиента или открытой транзакции на затронутом соединении замена запрещена.
+
+Используйте повторную регистрацию для замены подключения к тому же источнику данных. Для переключения на другую БД или другого арендатора создайте новые реестры клиентов и мапперов и выделите отдельное пространство имён кеша.
+
+## Read/Write split (`registerReadWrite`)
 
 `registerReadWrite` создаёт логический клиент, который маршрутизирует операции:
 - `select`/`selectStream` → replica (если доступна);
@@ -75,15 +64,15 @@ $clients->registerReadWrite(
 
 ### Поведение sticky-after-write
 
-- После любого write (`insert/update/delete`) чтения временно идут в primary.
+- После успешного `insert`, `update` или `delete` в режиме autocommit окно начинается сразу. В транзакции отсчёт начинается после внешнего `commit`.
+- Ошибка SQL и откат записи не продлевают окно. После отката к точке сохранения учитываются только записи, оставшиеся в транзакции.
+- Если окно включено и задана реплика, для записи в транзакции нужен `TransactionHookExecutor` на primary. Без него клиент отклонит запись до SQL.
 - Окно sticky задаётся `stickySeconds` (по умолчанию `1.0`).
 - `stickySeconds <= 0` отключает sticky.
 - Если `replicaName` не задан, чтения всегда идут в primary.
 - Внутри транзакции (`getLevel() > 0`) чтения всегда идут в primary.
 
----
-
-## 🐘 PostgreSQL
+## PostgreSQL
 
 ```php
 $clients->registerPdoPg('default', [
@@ -98,16 +87,14 @@ $clients->registerPdoPg('default', [
 
 | Параметр | Обязательный | Описание |
 |----------|:---:|----------|
-| `host` | ✅ | Хост |
-| `dbname` | ✅ | База |
-| `username` | ✅ | Пользователь |
-| `password` | ✅ | Пароль |
+| `host` | Да | Хост |
+| `dbname` | Да | База |
+| `username` | Да | Пользователь |
+| `password` | Да | Пароль |
 | `port` | | Порт |
 | `sslmode` | | `disable`/`prefer`/`require` |
 
----
-
-## 🐬 MySQL/MariaDB
+## MySQL/MariaDB
 
 ```php
 $clients->registerPdoMy('mysql', [
@@ -122,16 +109,14 @@ $clients->registerPdoMy('mysql', [
 
 | Параметр | Обязательный | Описание |
 |----------|:---:|----------|
-| `host` или `unix_socket` | ✅ | TCP host или Unix socket |
-| `dbname` | ✅ | База |
-| `username` | ✅ | Пользователь |
-| `password` | ✅ | Пароль |
+| `host` или `unix_socket` | Да | TCP host или Unix socket |
+| `dbname` | Да | База |
+| `username` | Да | Пользователь |
+| `password` | Да | Пароль |
 | `port` | | Порт (для host) |
 | `charset` | | Кодировка |
 
----
-
-## 🔧 PDO-параметры
+## PDO-параметры
 
 | Параметр | Тип | По умолчанию | Описание |
 |----------|-----|:---:|----------|
@@ -144,12 +129,57 @@ $clients->registerPdoMy('mysql', [
 | `db_options` | `array` | `[]` | PDO options |
 | `db_attributes` | `array` | `[]` | Доп. PDO attributes |
 
+Режим подготовки запросов для PostgreSQL и MySQL выбирается при создании
+соединения. По умолчанию запрос готовит сервер. Значение `emulate_prepares`
+имеет приоритет над `db_options[PDO::ATTR_EMULATE_PREPARES]`. Допустимы
+`true`, `false` и их строковые формы, в том числе `on`, `off`, `1`, `0`.
+Нераспознанное значение вызывает `InvalidArgumentException` до подключения.
+Атрибуты из `db_attributes` применяются последними. В `db_options` и `db_attributes` оставляйте `PDO::ERRMODE_EXCEPTION` и `PDO::FETCH_ASSOC`. Другие режимы обработки ошибок и выборки строк клиент отклоняет до подключения.
+
+`PdoClient` привязывает целые числа, логические значения и `null` с соответствующим типом PDO. Строки и числа с плавающей точкой передаются как `PDO::PARAM_STR`. Для явного типа используйте пару `[$value, $type]`. Допустимы `int`, `bool`, `string`, `null`, `stream` и соответствующие константы PDO. Неизвестный тип или массив другой формы вызывает `InvalidArgumentException`.
+
+Открытый поток передаётся как `PDO::PARAM_LOB`. Клиент один раз считывает остаток потока с текущей позиции в память и повторно использует эти байты для всех вхождений параметра в данном вызове. Перед повторным вызовом перемотайте поток или откройте его заново. Учитывайте размер данных при выборе лимита памяти. При закрытии курсора клиент освобождает привязки `PDO::PARAM_LOB` перед возвратом выражения в кеш. Если драйвер не позволяет освободить привязку, клиент пропускает кеширование этого выражения.
+
+В MySQL и MariaDB одно имя можно использовать в запросе несколько раз.
+Передайте значение один раз, включая тип PDO, если он задан.
+
+```php
+$rows = $client->select(
+    'SELECT id FROM tasks WHERE owner_id = :user OR reviewer_id = :user',
+    ['user' => [$userId, PDO::PARAM_INT]]
+);
+```
+
+`PdoClient` строит план привязки при подготовке выражения. Все повторения получают
+значение текущего вызова. Для запроса с повторениями клиент проверяет полноту набора
+параметров до исполнения. Поддерживаются именованные ключи `user` и `:user`.
+Ключ кеша включает итоговый SQL до переименования повторов. У драйвера
+`pdo_mysql` он также учитывает типы привязок по параметрам. Строки и `null`
+используют общую запись. Для `PDO::PARAM_INT`, `PDO::PARAM_BOOL` и других
+типов клиент хранит отдельные выражения. Это защищает от числового
+сравнения текстового ключа после запроса с целым числом. План вытесняется
+вместе с выражением.
+
+Для обычного запроса важен набор именованных ключей. Например, массивы
+`['id' => 1, 'name' => 'A']` и `['name' => null, 'id' => 2]` используют одно
+свободное выражение. Все значения и их типы задаются заново. Ключ со значением
+`null` считается переданным. Если ключ убрали, добавили или заменили, клиент
+готовит новое выражение, чтобы PDO не подставил значение из прошлого вызова.
+Смена написания `id` на `:id` тоже меняет ключ. У позиционных параметров важен
+порядок. Для плана с повторениями клиент проверяет все позиции при каждом
+исполнении.
+
+`selectStream()` берёт выражение из [общего кеша свободных запросов](performance.md#1-statement-cache-pdo-client).
+При отключённом кеше параметризованный запрос готовится заново при каждом вызове.
+
 PDO options по умолчанию:
 
 ```php
-PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION
-PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC
-PDO::ATTR_EMULATE_PREPARES => false
+$defaults = [
+    PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+    PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+    PDO::ATTR_EMULATE_PREPARES => false,
+];
 ```
 
 Пример override:
@@ -163,9 +193,7 @@ $clients->registerPdoPg('default', [
 ]);
 ```
 
----
-
-## 🌐 HTTP-клиент
+## HTTP-клиент
 
 ```php
 $clients->registerHttp('users-api', [
@@ -203,9 +231,7 @@ $clients->registerHttp('users-api', [
 | `strict_dns_resolution` / `strictDnsResolution` | Падать, если DNS не резолвится |
 | `host_allowlist` | Разрешённые host-ы (array или CSV-строка) |
 
----
-
-## 🔗 withTransaction
+## withTransaction
 
 ```php
 $result = $clients->withTransaction(['default', 'analytics'], function (array $txClients) {
@@ -220,31 +246,29 @@ $result = $clients->withTransaction(['default', 'analytics'], function (array $t
 3. `commit()` для каждого клиента;
 4. при ошибке — `rollBack()` на всех.
 
-> ⚠️ Это best-effort coordination, не 2PC.
+> **Важно.** Это best-effort coordination, не 2PC.
 
----
-
-## 🔄 Ленивая инициализация
+## Ленивая инициализация
 
 Клиенты создаются при первом `get()`:
 
 ```php
-$clients->registerPdoPg('default', [...]);   // соединения ещё нет
-$client = $clients->get('default');          // соединение создано
+$clients->registerPdoPg('default', $params); // регистрация фабрики
+$client = $clients->get('default');          // создание клиента
 ```
 
-Кастомная фабрика:
+Реестр создаёт клиент при первом вызове `get()` и повторно возвращает его для того же имени. Встроенные фабрики не удерживают реестр после освобождения последней ссылки на него. Если клиент остаётся у приложения, он продолжит работать. Отпустите также репозитории и мапперы, когда завершите работу с подключением.
+
+Пользовательская фабрика вызывается без аргументов. Чтобы сразу освободить подключения в долгоживущем процессе, избегайте циклических ссылок на сам реестр внутри фабрики или логгера.
 
 ```php
-$clients->register('custom', function (): \Archetype\Database\Client {
+$clients->register('custom', static function (): \Archetype\Database\Client {
     // custom client factory
     throw new \RuntimeException('not implemented');
 });
 ```
 
----
-
-## 🔗 См. также
+## См. также
 
 - [Чтение с реплик](../cookbook/read-replicas.md)
 - [Транзакции](transactions.md)

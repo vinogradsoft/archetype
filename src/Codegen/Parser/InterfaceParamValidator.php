@@ -4,29 +4,20 @@ declare(strict_types=1);
 namespace Archetype\Codegen\Parser;
 
 use Archetype\Codegen\Ir\MapperIr;
-use Archetype\Codegen\Ir\RelationMapIr;
-use Archetype\Codegen\Ir\ResultMapIr;
 use Archetype\Codegen\Ir\SelectKeyIr;
 use Archetype\Codegen\Ir\StatementIr;
-use Archetype\Codegen\Ir\Sql\SqlBindNode;
-use Archetype\Codegen\Ir\Sql\SqlChooseNode;
-use Archetype\Codegen\Ir\Sql\SqlForeachNode;
-use Archetype\Codegen\Ir\Sql\SqlIfNode;
-use Archetype\Codegen\Ir\Sql\SqlNode;
 
+/**
+ * @phpstan-import-type ParameterType from InterfaceSignatureReader
+ * @phpstan-import-type ParameterTypes from InterfaceSignatureReader
+ * @phpstan-import-type MethodSignatures from InterfaceSignatureReader
+ */
 final class InterfaceParamValidator
 {
     use MapperParserHelpers;
 
-    /**
-     * @return array<string, array{params:string[], paramTypes:array, returnType:?string, returnAllowsNull:bool}>
-     */
+    /** @return MethodSignatures */
     public function validate(MapperIr $mapper, string $interfaceFqcn): array
-    {
-        return $this->validateInterfaceParams($mapper, $interfaceFqcn);
-    }
-
-    private function validateInterfaceParams(MapperIr $mapper, string $interfaceFqcn): array
     {
         $reader = new InterfaceSignatureReader();
         $methodParams = $reader->read($interfaceFqcn);
@@ -41,7 +32,6 @@ final class InterfaceParamValidator
             $paramTypes = $info['paramTypes'];
             $objectParams = $this->collectObjectParamNames($paramTypes);
             $bulkParam = $statement->getBulkParam();
-            $bulkParamType = null;
             if ($bulkParam !== null) {
                 if (!in_array($bulkParam, $allowed, true)) {
                     throw new MapperParseException("Unknown bulkParam '{$bulkParam}' for method {$method} in {$interfaceFqcn}");
@@ -68,35 +58,14 @@ final class InterfaceParamValidator
             }
             $statementParamRoots = [];
             foreach ($statementParams as $param) {
-                [$root, $property] = $this->splitPropertyPath($param, 'SQL placeholder');
-                if ($bulkParam !== null) {
-                    if ($root === $bulkParam) {
-                        if ($property === null) {
-                            throw new MapperParseException(
-                                "Placeholder '#{{$param}}' cannot reference bulkParam directly; use item fields"
-                            );
-                        }
-                        if (str_contains($property, '.')) {
-                            throw new MapperParseException(
-                                "Nested bulk placeholder '{$param}' is not supported in {$interfaceFqcn}"
-                            );
-                        }
-                        if (!$this->isValidIdentifier($property)) {
-                            throw new MapperParseException("Invalid bulk placeholder '{$param}' in {$interfaceFqcn}");
-                        }
-                        continue;
-                    }
-                    if ($property === null && !in_array($root, $allowed, true)) {
-                        if (!$this->isValidIdentifier($root)) {
-                            throw new MapperParseException("Invalid bulk placeholder '{$param}' in {$interfaceFqcn}");
-                        }
-                        continue;
-                    }
-                    if ($property !== null && !in_array($root, $allowed, true)) {
-                        throw new MapperParseException(
-                            "Bulk placeholder '{$param}' must reference method parameter or bulk item field in {$interfaceFqcn}"
-                        );
-                    }
+                [$root, $property] = SqlTextProcessor::validatePropertyPath($param, 'SQL placeholder');
+                if ($root === $bulkParam) {
+                    continue;
+                }
+                if ($bulkParam !== null && !in_array($root, $allowed, true)) {
+                    throw new MapperParseException(
+                        "Bulk placeholder '{$param}' must reference method parameter or bulk item field in {$interfaceFqcn}"
+                    );
                 }
                 if ($property !== null) {
                     if (!in_array($root, $allowed, true)) {
@@ -120,19 +89,13 @@ final class InterfaceParamValidator
                     if ($typeInfo === null) {
                         throw new MapperParseException("Missing type info for parameter '{$root}' in {$interfaceFqcn}");
                     }
-                    if (!$this->isAllowedScalarParamType($typeInfo)) {
+                    if (!$this->isAllowedScalarParamType($typeInfo)
+                        && (in_array($param, $statement->getParamNames(), true) || !$this->isTextParamType($typeInfo))) {
                         throw new MapperParseException(
                             "Unsupported parameter type for SQL placeholder '{$param}' in {$interfaceFqcn}"
                         );
                     }
                     $statementParamRoots[] = $root;
-                    continue;
-                }
-
-                if ($bulkParam !== null) {
-                    if (!$this->isValidIdentifier($root)) {
-                        throw new MapperParseException("Invalid bulk placeholder '{$param}' in {$interfaceFqcn}");
-                    }
                     continue;
                 }
 
@@ -297,15 +260,9 @@ final class InterfaceParamValidator
                 }
                 $auditBindParamRoots[] = $auditBindParam;
             }
-            if ($bindNames !== [] && $statement->isDynamic()) {
-                $this->validateBindExpressions($statement, $allowed, $paramTypes, $method, $interfaceFqcn);
-            }
             $bindParamRoots = [];
             foreach ($statement->getBindParams() as $param) {
-                if (in_array($param, $bindNames, true)) {
-                    continue;
-                }
-                [$root, $property] = $this->splitPropertyPath($param, 'bind');
+                [$root, $property] = SqlTextProcessor::validatePropertyPath($param, 'bind');
                 if ($property !== null) {
                     if (!in_array($root, $allowed, true)) {
                         throw new MapperParseException("Unknown parameter '{$root}' for bind in {$interfaceFqcn}");
@@ -359,13 +316,14 @@ final class InterfaceParamValidator
                     $selectKey->getTextParams(),
                     $keyProperty,
                     $keyParam,
-                    $selectKey->getKeyFromParam()
+                    $selectKey->getKeyFromParam(),
+                    $paramTypes[$keyParam]['type']
                 );
                 $statement->setSelectKey($selectKey);
             }
             $selectKeyParamRoots = [];
             foreach ($selectKeyParams as $param) {
-                [$root, $property] = $this->splitPropertyPath($param, 'selectKey placeholder');
+                [$root, $property] = SqlTextProcessor::validatePropertyPath($param, 'selectKey placeholder');
                 if ($property !== null) {
                     if (!in_array($root, $allowed, true)) {
                         throw new MapperParseException("Unknown parameter '{$root}' for selectKey in {$interfaceFqcn}");
@@ -390,7 +348,8 @@ final class InterfaceParamValidator
                 if ($typeInfo === null) {
                     throw new MapperParseException("Missing type info for parameter '{$root}' in {$interfaceFqcn}");
                 }
-                if (!$this->isAllowedScalarParamType($typeInfo)) {
+                if (!$this->isAllowedScalarParamType($typeInfo)
+                    && (in_array($param, $selectKey->getParams(), true) || !$this->isTextParamType($typeInfo))) {
                     throw new MapperParseException(
                         "Unsupported parameter type for selectKey placeholder '{$param}' in {$interfaceFqcn}"
                     );
@@ -400,7 +359,7 @@ final class InterfaceParamValidator
 
             $testParamRoots = [];
             foreach ($testParams as $param) {
-                [$root, $property] = $this->splitPropertyPath($param, 'test expression');
+                [$root, $property] = SqlTextProcessor::validatePropertyPath($param, 'test expression');
                 if ($property !== null) {
                     if (!in_array($root, $allowed, true)) {
                         throw new MapperParseException(
@@ -517,29 +476,16 @@ final class InterfaceParamValidator
                 if ($typeInfo === null) {
                     throw new MapperParseException("Missing type info for parameter '{$assignToParam}' in {$interfaceFqcn}");
                 }
-                if (!$this->isObjectParamType($typeInfo)) {
+                if ($typeInfo['type'] === null || $typeInfo['builtin'] || $typeInfo['allowsNull']) {
                     throw new MapperParseException(
-                        "assignToParam '{$assignToParam}' must reference an object parameter in {$interfaceFqcn}"
+                        "assignToParam '{$assignToParam}' requires a non-null class parameter in {$interfaceFqcn}"
                     );
                 }
-
-                $returnType = $info['returnType'];
-                if ($returnType !== null && $returnType !== 'mixed' && $returnType !== 'void') {
-                    if ($this->isBuiltinType($returnType)) {
-                        throw new MapperParseException(
-                            "Unsupported return type '{$returnType}' with assignToParam in {$interfaceFqcn}"
-                        );
-                    }
-                    if ($typeInfo['type'] === null || $typeInfo['builtin']) {
-                        throw new MapperParseException(
-                            "assignToParam '{$assignToParam}' requires class-typed parameter in {$interfaceFqcn}"
-                        );
-                    }
-                    if ($this->normalizeClassName($typeInfo['type']) !== $this->normalizeClassName($returnType)) {
-                        throw new MapperParseException(
-                            "Return type '{$returnType}' does not match assignToParam '{$assignToParam}' in {$interfaceFqcn}"
-                        );
-                    }
+                $map = $mapper->getResultMap($statement->getResultMapId() ?? '');
+                if ($map !== null && $this->normalizeClassName($typeInfo['type']) !== $this->normalizeClassName($map->getType())) {
+                    throw new MapperParseException(
+                        "assignToParam '{$assignToParam}' must match resultMap type '{$map->getType()}' in {$interfaceFqcn}"
+                    );
                 }
             }
 
@@ -597,248 +543,17 @@ final class InterfaceParamValidator
         return $methodParams;
     }
 
-
-    private function validateBindExpressions(
-        StatementIr $statement,
-        array $methodParams,
-        array $paramTypes,
-        string $method,
-        string $interfaceFqcn
-    ): void {
-        $nodes = $statement->getSqlNodes();
-        if ($nodes === null) {
-            return;
-        }
-        $bindNames = $statement->getBindNames();
-        if ($bindNames === []) {
-            return;
-        }
-
-        $methodParamSet = array_fill_keys($methodParams, true);
-        $bindNameSet = array_fill_keys($bindNames, true);
-        $seen = [];
-        $this->validateBindNodes(
-            $nodes,
-            $methodParamSet,
-            $paramTypes,
-            $bindNameSet,
-            $seen,
-            [],
-            [],
-            $method,
-            $interfaceFqcn
-        );
-    }
-
-
-    private function validateBindNodes(
-        array $nodes,
-        array $methodParams,
-        array $paramTypes,
-        array $bindNames,
-        array &$seen,
-        array $availableBinds,
-        array $locals,
-        string $method,
-        string $interfaceFqcn
-    ): void {
-        foreach ($nodes as $node) {
-            if ($node instanceof \Archetype\Codegen\Ir\Sql\SqlBindNode) {
-                $name = $node->getName();
-                if (isset($seen[$name])) {
-                    throw new MapperParseException("Duplicate <bind> name: {$name}");
-                }
-                foreach ($node->getExpr()->getParams() as $param) {
-                    if ($this->isLocalParam($param, $locals)) {
-                        continue;
-                    }
-                    [$root, $property] = $this->splitPropertyPath($param, 'bind');
-                    if ($property !== null) {
-                        if (isset($methodParams[$root])) {
-                            $typeInfo = $paramTypes[$root] ?? null;
-                            if ($typeInfo === null) {
-                                throw new MapperParseException(
-                                    "Missing type info for parameter '{$root}' in {$interfaceFqcn}"
-                                );
-                            }
-                            if (!$this->isObjectParamType($typeInfo)) {
-                                throw new MapperParseException(
-                                    "Unsupported parameter type for bind '{$param}' in {$interfaceFqcn}"
-                                );
-                            }
-                            continue;
-                        }
-                        throw new MapperParseException("Unknown parameter '{$root}' for bind in {$interfaceFqcn}");
-                    }
-                    if (isset($methodParams[$root])) {
-                        $typeInfo = $paramTypes[$root] ?? null;
-                        if ($typeInfo === null) {
-                            throw new MapperParseException(
-                                "Missing type info for parameter '{$root}' in {$interfaceFqcn}"
-                            );
-                        }
-                        if (!$this->isAllowedScalarParamType($typeInfo)) {
-                            throw new MapperParseException(
-                                "Unsupported parameter type for bind '{$param}' in {$interfaceFqcn}"
-                            );
-                        }
-                        continue;
-                    }
-                    if (isset($availableBinds[$root])) {
-                        continue;
-                    }
-                    if (isset($bindNames[$root])) {
-                        throw new MapperParseException(
-                            "Bind '{$root}' used before definition in {$method}"
-                        );
-                    }
-                    throw new MapperParseException("Unknown parameter '{$param}' for bind in {$interfaceFqcn}");
-                }
-                $seen[$name] = true;
-                $availableBinds[$name] = true;
-                continue;
-            }
-            if ($node instanceof \Archetype\Codegen\Ir\Sql\SqlTextNode) {
-                $nodeParams = array_merge($node->getParams(), $node->getTextParams());
-                foreach ($nodeParams as $param) {
-                    if ($this->isLocalParam($param, $locals)
-                        || isset($methodParams[$param])
-                        || isset($availableBinds[$param])
-                    ) {
-                        continue;
-                    }
-                    if (isset($bindNames[$param])) {
-                        throw new MapperParseException(
-                            "Bind '{$param}' used before definition in {$method}"
-                        );
-                    }
-                }
-                continue;
-            }
-            if ($node instanceof \Archetype\Codegen\Ir\Sql\SqlIfNode) {
-                $this->validateBindNodes(
-                    $node->getChildren(),
-                    $methodParams,
-                    $paramTypes,
-                    $bindNames,
-                    $seen,
-                    $availableBinds,
-                    $locals,
-                    $method,
-                    $interfaceFqcn
-                );
-                continue;
-            }
-            if ($node instanceof \Archetype\Codegen\Ir\Sql\SqlChooseNode) {
-                foreach ($node->getWhens() as $when) {
-                    $this->validateBindNodes(
-                        $when->getChildren(),
-                        $methodParams,
-                        $paramTypes,
-                        $bindNames,
-                        $seen,
-                        $availableBinds,
-                        $locals,
-                        $method,
-                        $interfaceFqcn
-                    );
-                }
-                $otherwise = $node->getOtherwise();
-                if ($otherwise !== null) {
-                    $this->validateBindNodes(
-                        $otherwise,
-                        $methodParams,
-                        $paramTypes,
-                        $bindNames,
-                        $seen,
-                        $availableBinds,
-                        $locals,
-                        $method,
-                        $interfaceFqcn
-                    );
-                }
-                continue;
-            }
-            if ($node instanceof \Archetype\Codegen\Ir\Sql\SqlWhereNode) {
-                $this->validateBindNodes(
-                    $node->getChildren(),
-                    $methodParams,
-                    $paramTypes,
-                    $bindNames,
-                    $seen,
-                    $availableBinds,
-                    $locals,
-                    $method,
-                    $interfaceFqcn
-                );
-                continue;
-            }
-            if ($node instanceof \Archetype\Codegen\Ir\Sql\SqlSetNode) {
-                $this->validateBindNodes(
-                    $node->getChildren(),
-                    $methodParams,
-                    $paramTypes,
-                    $bindNames,
-                    $seen,
-                    $availableBinds,
-                    $locals,
-                    $method,
-                    $interfaceFqcn
-                );
-                continue;
-            }
-            if ($node instanceof \Archetype\Codegen\Ir\Sql\SqlTrimNode) {
-                $this->validateBindNodes(
-                    $node->getChildren(),
-                    $methodParams,
-                    $paramTypes,
-                    $bindNames,
-                    $seen,
-                    $availableBinds,
-                    $locals,
-                    $method,
-                    $interfaceFqcn
-                );
-                continue;
-            }
-            if ($node instanceof \Archetype\Codegen\Ir\Sql\SqlForeachNode) {
-                $nextLocals = $locals;
-                $nextLocals[$node->getItem()] = 'item';
-                if ($node->getIndex() !== null) {
-                    $nextLocals[$node->getIndex()] = 'index';
-                }
-                $this->validateBindNodes(
-                    $node->getChildren(),
-                    $methodParams,
-                    $paramTypes,
-                    $bindNames,
-                    $seen,
-                    $availableBinds,
-                    $nextLocals,
-                    $method,
-                    $interfaceFqcn
-                );
-                continue;
-            }
-        }
-    }
-
-
-    private function isAllowedScalarParamType(array $typeInfo): bool
+    /** @param ParameterType $typeInfo */
+    private function isTextParamType(array $typeInfo): bool
     {
         $type = $typeInfo['type'];
-        $builtin = $typeInfo['builtin'];
-
-        if ($type === null) {
-            return true;
-        }
-        if (!$builtin) {
-            return false;
-        }
-        return in_array($type, ['int', 'float', 'string', 'bool', 'null'], true);
+        return $type === 'array' || ($type !== null && !$typeInfo['builtin'] && is_a($type, \Stringable::class, true));
     }
 
-
+    /**
+     * @param ParameterTypes $paramTypes
+     * @return list<string>
+     */
     private function collectObjectParamNames(array $paramTypes): array
     {
         $names = [];
@@ -850,7 +565,7 @@ final class InterfaceParamValidator
         return $names;
     }
 
-
+    /** @param ParameterType $typeInfo */
     private function isObjectOrArrayParamType(array $typeInfo): bool
     {
         if ($this->isObjectParamType($typeInfo)) {
@@ -862,11 +577,11 @@ final class InterfaceParamValidator
         return in_array($typeInfo['type'], ['array', 'iterable'], true);
     }
 
-
+    /** @param ParameterType $typeInfo */
     private function isPolicyScopeProviderType(array $typeInfo): bool
     {
-        $type = $typeInfo['type'] ?? null;
-        if ($type === null || ($typeInfo['builtin'] ?? false)) {
+        $type = $typeInfo['type'];
+        if ($type === null || $typeInfo['builtin']) {
             return false;
         }
         $normalized = ltrim($type, '\\');
@@ -879,7 +594,11 @@ final class InterfaceParamValidator
         return is_subclass_of($normalized, 'Archetype\\Policy\\PolicyScopeProvider');
     }
 
-
+    /**
+     * @param ParameterTypes $paramTypes
+     * @param string[] $placeholderParams
+     * @return array{string, string}
+     */
     private function resolveKeyPropertyTarget(
         string $raw,
         array $paramTypes,
@@ -928,6 +647,9 @@ final class InterfaceParamValidator
         if ($typeInfo === null || !$this->isObjectParamType($typeInfo)) {
             throw new MapperParseException("keyProperty '{$raw}' must reference an object parameter");
         }
+        if ($typeInfo['builtin'] || $typeInfo['allowsNull']) {
+            throw new MapperParseException("keyProperty '{$raw}' requires a non-null class parameter");
+        }
 
         if (in_array($paramName, $placeholderParams, true)) {
             throw new MapperParseException(
@@ -938,7 +660,11 @@ final class InterfaceParamValidator
         return [$paramName, $property];
     }
 
-
+    /**
+     * @param string[] $extra
+     * @param ParameterTypes $paramTypes
+     * @return list<string>
+     */
     private function filterUnusedObjectParams(array $extra, array $paramTypes): array
     {
         $remaining = [];

@@ -3,12 +3,12 @@ declare(strict_types=1);
 
 namespace Test\Unit;
 
-use Archetype\Database\TransactionExecutor;
 use Archetype\Mapper\MapperRegistry;
 use Archetype\Mapper\SharedIdentityMap;
 use Archetype\Mapper\UnitOfWork;
 use Archetype\Mapper\WriteGraphMapper;
 use PHPUnit\Framework\TestCase;
+use Test\Support\RecordingTransactionExecutor;
 
 final class UnitOfWorkPersistMissingIdTest extends TestCase
 {
@@ -16,7 +16,7 @@ final class UnitOfWorkPersistMissingIdTest extends TestCase
     {
         $mapper = new TestPersistMissingIdMapper();
         $registry = new MapperRegistry([TestPersistMissingIdEntity::class => $mapper], new SharedIdentityMap());
-        $uow = new UnitOfWork($registry, new TestPersistMissingIdTransactionExecutor());
+        $uow = new UnitOfWork($registry, new RecordingTransactionExecutor());
 
         $entity = new TestPersistMissingIdEntity(null);
         $uow->persist($entity);
@@ -46,13 +46,16 @@ final class TestPersistMissingIdMapper implements WriteGraphMapper
         $this->inserted[] = $entity;
     }
 
-    public function updateGraph(object $entity, ?array $fields = null): void {}
+    public function updateGraph(object $entity, ?array $fields = null): ?array
+    {
+        return $fields;
+    }
 
     public function deleteGraph(object $entity): void {}
 
-    public function removeOrphans(string $relation, iterable $items): void {}
+    public function removeOrphans(object $owner, string $relation, iterable $items): void {}
 
-    public function removeOrphansByOwner(string $relation, object $owner): void {}
+    public function removeOrphansByOwner(object $owner, string $relation): void {}
 
     public function extractId(object $entity): mixed
     {
@@ -82,33 +85,5 @@ final class TestPersistMissingIdMapper implements WriteGraphMapper
     public function updateFieldsAllowlist(object $entity): ?array
     {
         return null;
-    }
-}
-
-final class TestPersistMissingIdTransactionExecutor implements TransactionExecutor
-{
-    public function beginTransaction(): bool
-    {
-        return true;
-    }
-
-    public function commit(): bool
-    {
-        return true;
-    }
-
-    public function rollBack(): bool
-    {
-        return true;
-    }
-
-    public function getName(): string
-    {
-        return 'test';
-    }
-
-    public function getLevel(): int
-    {
-        return 0;
     }
 }

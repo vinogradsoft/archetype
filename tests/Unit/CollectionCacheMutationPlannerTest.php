@@ -5,112 +5,59 @@ namespace Test\Unit;
 
 use Archetype\Codegen\Generator\GeneratorContext;
 use Archetype\Codegen\Generator\L2CollectionCachePlanner;
-use Archetype\Codegen\Generator\Planner\CurrentKeyPlan;
 use Archetype\Codegen\Generator\Planner\BatchEmissionPath;
 use Archetype\Codegen\Generator\Planner\BatchEmissionPlan;
 use Archetype\Codegen\Generator\Planner\CollectionCacheMutationPlanner;
-use Archetype\Codegen\Generator\Planner\LookupOldKeyPlan;
 use Archetype\Codegen\Generator\Planner\RelationMutationEmissionPath;
-use Archetype\Codegen\Generator\Planner\CrudCurrentKeyPlan;
 use Archetype\Codegen\Generator\Planner\CrudCurrentKeySourceKind;
 use Archetype\Codegen\Generator\Planner\CrudEmissionPath;
 use Archetype\Codegen\Generator\Planner\CrudEmissionPlan;
 use Archetype\Codegen\Generator\Planner\CrudResolutionAvailability;
 use Archetype\Codegen\Generator\Planner\CrudSide;
 use Archetype\Codegen\Generator\Planner\CurrentKeyMode;
-use Archetype\Codegen\Generator\Planner\EvictionStrategy;
 use Archetype\Codegen\Generator\Planner\WriteGraphEmissionPath;
 use Archetype\Codegen\Generator\Planner\WriteGraphEvictionPlan;
-use Archetype\Codegen\Generator\Planner\WhereOldKeyPlan;
 use Archetype\Codegen\Ir\FieldMapIr;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\ResultMapIr;
 use Archetype\Codegen\Ir\StatementIr;
 use Archetype\Codegen\Ir\ParamIr;
-use Archetype\Codegen\Ir\RelationMapIr;
 use Archetype\Codegen\Parser\MapperXmlParser;
 use PHPUnit\Framework\TestCase;
 
 final class CollectionCacheMutationPlannerTest extends TestCase
 {
-    private function rootPath(string $relative): string
+    private function buildPlanner(): CollectionCacheMutationPlanner
     {
-        return dirname(__DIR__, 2) . '/' . $relative;
+        return new CollectionCacheMutationPlanner(new GeneratorContext());
     }
 
-    private function parseDomain(string $fixturePath): MapperIr
+    public function testDeleteSelectsTheOwnerAndTargetForTheSameCollection(): void
     {
-        $parser = new MapperXmlParser();
-        $path = $this->rootPath($fixturePath);
-        $this->assertFileExists($path, "Fixture not found: {$path}");
-        return $parser->parseFile($path);
+        $mapper = (new MapperXmlParser())->parseFile(
+            dirname(__DIR__) . '/fixtures/xml/codegen/codegen-post-select-collection-cache.xml'
+        );
+        $planner = new L2CollectionCachePlanner(new GeneratorContext());
+        $owners = $planner->buildOwnerCrudRelationConfigsByStatementId($mapper);
+        $targets = $planner->buildTargetCrudRelationConfigsByStatementId($mapper);
+
+        self::assertSame('PostMap', $owners['deletePost'][0]['ownerMapId']);
+        self::assertSame('CommentMap', $targets['deleteComment'][0]['targetMapId']);
+        self::assertSame($owners['deletePost'][0]['relationId'], $targets['deleteComment'][0]['relationId']);
+        self::assertArrayNotHasKey('deleteComment', $owners);
+        self::assertArrayNotHasKey('deletePost', $targets);
     }
 
-    private function buildPlanner(MapperIr $mapper): CollectionCacheMutationPlanner
+    public function testNonCachedMapperHasNoEvictionTargets(): void
     {
-        $context = new GeneratorContext();
-        $cachePlanner = new L2CollectionCachePlanner($context);
-        return new CollectionCacheMutationPlanner($cachePlanner, $context);
+        $mapper = $this->makeMinimalMapper();
+        $mapper->addResultMap($this->makeResultMap(updateId: 'updateItem'));
+        $mapper->addStatement($this->makeStatement(StatementIr::KIND_UPDATE, 'updateItem', 'UPDATE items SET value = :value'));
+
+        $planner = new L2CollectionCachePlanner(new GeneratorContext());
+        self::assertSame([], $planner->buildOwnerCrudRelationConfigsByStatementId($mapper));
+        self::assertSame([], $planner->buildTargetCrudRelationConfigsByStatementId($mapper));
     }
-
-    // -------------------------------------------------------------------------
-    // Original planner tests (eviction strategy)
-    // -------------------------------------------------------------------------
-
-    public function testDeleteProducesCurrentOnlyStrategy(): void
-    {
-        $mapper = $this->parseDomain('tests/fixtures/xml/codegen/codegen-post-select-collection-cache.xml');
-        $planner = $this->buildPlanner($mapper);
-
-        $deleteStatements = [];
-        foreach ($mapper->getStatements() as $statement) {
-            if ($statement->getKind() === StatementIr::KIND_DELETE) {
-                $deleteStatements[] = $statement;
-            }
-        }
-
-        $this->assertNotEmpty($deleteStatements, 'Need at least one delete statement');
-
-        foreach ($mapper->getResultMaps() as $resultMap) {
-            $plans = $planner->planCrudOwnerEvictions($mapper, $deleteStatements[0], $resultMap);
-            foreach ($plans as $plan) {
-                $this->assertSame(
-                    EvictionStrategy::CURRENT_ONLY,
-                    $plan->strategy,
-                    "Delete should produce CURRENT_ONLY for {$plan->relationId}"
-                );
-            }
-        }
-    }
-
-    public function testPlannerReturnsEmptyForNonCachedMapper(): void
-    {
-        $mapper = new MapperIr('App\\Test');
-        $resultMap = new ResultMapIr('TestMap', 'App\\Test\\Entity', null, null, null, null, 'assigned', 'error', null, null, null);
-        $resultMap->addField(new FieldMapIr('id', 'id', 'id'));
-        $mapper->addResultMap($resultMap);
-
-        $statement = new StatementIr(StatementIr::KIND_INSERT, 'insertTest', 'INSERT INTO test (id) VALUES (:id)', 'default');
-        $statement->addParam(new ParamIr('id', 1));
-        $mapper->addStatement($statement);
-
-        $planner = $this->buildPlanner($mapper);
-        $plans = $planner->planCrudOwnerEvictions($mapper, $statement, $resultMap);
-
-        $this->assertSame([], $plans);
-    }
-
-    public function testStrategyEnumValues(): void
-    {
-        $this->assertSame('current_only', EvictionStrategy::CURRENT_ONLY->value);
-        $this->assertSame('dual_key', EvictionStrategy::DUAL_KEY->value);
-        $this->assertSame('guarded_fallback', EvictionStrategy::GUARDED_FALLBACK->value);
-        $this->assertSame('fail', EvictionStrategy::FAIL->value);
-    }
-
-    // -------------------------------------------------------------------------
-    // CRUD emission path tests
-    // -------------------------------------------------------------------------
 
     private function makeMinimalMapper(): MapperIr
     {
@@ -181,7 +128,7 @@ final class CollectionCacheMutationPlannerTest extends TestCase
         }
         $mapper->addStatement($statement);
 
-        $planner = $this->buildPlanner($mapper);
+        $planner = $this->buildPlanner();
         $config = $this->makeConfig();
 
         return $planner->planCrudEmission(
@@ -517,7 +464,7 @@ final class CollectionCacheMutationPlannerTest extends TestCase
         $resultMap = $this->makeResultMap(updateId: $updateIds !== [] ? implode(',', $updateIds) : null);
         $mapper->addResultMap($resultMap);
 
-        $planner = $this->buildPlanner($mapper);
+        $planner = $this->buildPlanner();
         $config = $this->makeWriteGraphConfig(side: $side);
 
         return $planner->planWriteGraphEmission(
@@ -598,7 +545,7 @@ final class CollectionCacheMutationPlannerTest extends TestCase
         $resultMap = $this->makeResultMap(updateId: 'updateTest');
         $mapper->addResultMap($resultMap);
 
-        $planner = $this->buildPlanner($mapper);
+        $planner = $this->buildPlanner();
         $config = $this->makeWriteGraphConfig();
 
         $plan = $planner->planWriteGraphEmission(
@@ -646,7 +593,7 @@ final class CollectionCacheMutationPlannerTest extends TestCase
         $resultMap = $this->makeResultMap(updateId: 'updateTest');
         $mapper->addResultMap($resultMap);
 
-        $planner = $this->buildPlanner($mapper);
+        $planner = $this->buildPlanner();
         $config = $this->makeWriteGraphConfig();
 
         $plan = $planner->planWriteGraphEmission(
@@ -692,7 +639,7 @@ final class CollectionCacheMutationPlannerTest extends TestCase
         $resultMap = $this->makeResultMap(updateId: 'updateTest');
         $mapper->addResultMap($resultMap);
 
-        $planner = $this->buildPlanner($mapper);
+        $planner = $this->buildPlanner();
         $plan = $planner->planWriteGraphWhereOldRecovery(
             $mapper, $resultMap,
             ['user_id'],
@@ -722,7 +669,7 @@ final class CollectionCacheMutationPlannerTest extends TestCase
         $resultMap = $this->makeResultMap(updateId: 'updateTest');
         $mapper->addResultMap($resultMap);
 
-        $planner = $this->buildPlanner($mapper);
+        $planner = $this->buildPlanner();
         $plan = $planner->planWriteGraphWhereOldRecovery(
             $mapper, $resultMap,
             ['user_id'],
@@ -748,7 +695,7 @@ final class CollectionCacheMutationPlannerTest extends TestCase
         $resultMap = $this->makeResultMap(updateId: 'updateTest');
         $mapper->addResultMap($resultMap);
 
-        $planner = $this->buildPlanner($mapper);
+        $planner = $this->buildPlanner();
         $plan = $planner->planWriteGraphWhereOldRecovery(
             $mapper, $resultMap,
             ['user_id'],
@@ -765,7 +712,7 @@ final class CollectionCacheMutationPlannerTest extends TestCase
         $resultMap = $this->makeResultMap(); // no updateId
         $mapper->addResultMap($resultMap);
 
-        $planner = $this->buildPlanner($mapper);
+        $planner = $this->buildPlanner();
         $plan = $planner->planWriteGraphWhereOldRecovery(
             $mapper, $resultMap,
             ['user_id'],
@@ -801,7 +748,7 @@ final class CollectionCacheMutationPlannerTest extends TestCase
         $resultMap = $this->makeResultMap(updateId: 'update1,update2');
         $mapper->addResultMap($resultMap);
 
-        $planner = $this->buildPlanner($mapper);
+        $planner = $this->buildPlanner();
         $plan = $planner->planWriteGraphWhereOldRecovery(
             $mapper, $resultMap,
             ['user_id'],
@@ -829,9 +776,9 @@ final class CollectionCacheMutationPlannerTest extends TestCase
         $resultMap = $this->makeResultMap();
         $mapper->addResultMap($resultMap);
 
-        $planner = $this->buildPlanner($mapper);
-        $plan = $planner->planWriteGraphLookupOldRecovery(
-            $mapper, $resultMap,
+        $planner = $this->buildPlanner();
+        $plan = $planner->planLookupOldRecovery(
+            $mapper, null, $resultMap,
             ['post_id'],
             ['post_id' => 'post_id'],
             ['post_id' => 'postId'],
@@ -854,9 +801,9 @@ final class CollectionCacheMutationPlannerTest extends TestCase
         $resultMap = $this->makeResultMap();
         $mapper->addResultMap($resultMap);
 
-        $planner = $this->buildPlanner($mapper);
-        $plan = $planner->planWriteGraphLookupOldRecovery(
-            $mapper, $resultMap,
+        $planner = $this->buildPlanner();
+        $plan = $planner->planLookupOldRecovery(
+            $mapper, null, $resultMap,
             ['post_id'], ['post_id' => 'post_id'], ['post_id' => 'postId'],
             null,
         );
@@ -870,9 +817,9 @@ final class CollectionCacheMutationPlannerTest extends TestCase
         $resultMap = $this->makeResultMap();
         $mapper->addResultMap($resultMap);
 
-        $planner = $this->buildPlanner($mapper);
-        $plan = $planner->planWriteGraphLookupOldRecovery(
-            $mapper, $resultMap,
+        $planner = $this->buildPlanner();
+        $plan = $planner->planLookupOldRecovery(
+            $mapper, null, $resultMap,
             ['post_id'], ['post_id' => 'post_id'], ['post_id' => 'postId'],
             ['statementId' => '', 'paramOrder' => ['id'], 'paramColumns' => ['id' => 'id']],
         );
@@ -886,10 +833,10 @@ final class CollectionCacheMutationPlannerTest extends TestCase
         $resultMap = $this->makeResultMap();
         $mapper->addResultMap($resultMap);
 
-        $planner = $this->buildPlanner($mapper);
+        $planner = $this->buildPlanner();
         // lookup paramColumn 'nonexistent' doesn't match any id column in resultMap
-        $plan = $planner->planWriteGraphLookupOldRecovery(
-            $mapper, $resultMap,
+        $plan = $planner->planLookupOldRecovery(
+            $mapper, null, $resultMap,
             ['post_id'], ['post_id' => 'post_id'], ['post_id' => 'postId'],
             ['statementId' => 'lookupOldPost', 'paramOrder' => ['id'], 'paramColumns' => ['id' => 'nonexistent']],
         );
@@ -903,9 +850,9 @@ final class CollectionCacheMutationPlannerTest extends TestCase
         $resultMap = $this->makeResultMap();
         $mapper->addResultMap($resultMap);
 
-        $planner = $this->buildPlanner($mapper);
-        $plan = $planner->planWriteGraphLookupOldRecovery(
-            $mapper, $resultMap,
+        $planner = $this->buildPlanner();
+        $plan = $planner->planLookupOldRecovery(
+            $mapper, null, $resultMap,
             ['post_id'],
             ['post_id' => 'post_id'],
             ['post_id' => 'postId'],
@@ -947,7 +894,7 @@ final class CollectionCacheMutationPlannerTest extends TestCase
         }
         $mapper->addStatement($stmt);
 
-        $planner = $this->buildPlanner($mapper);
+        $planner = $this->buildPlanner();
         $config = $this->makeWriteGraphConfig();
         $config['mutationType'] = $mutationType;
 
@@ -1034,7 +981,7 @@ final class CollectionCacheMutationPlannerTest extends TestCase
         $resultMap = $this->makeResultMap();
         $mapper->addResultMap($resultMap);
 
-        $planner = $this->buildPlanner($mapper);
+        $planner = $this->buildPlanner();
         $plan = $planner->planCurrentKey(
             $mapper, $resultMap, ['user_id'], ['user_id' => 'userId'],
         );
@@ -1049,7 +996,7 @@ final class CollectionCacheMutationPlannerTest extends TestCase
         $resultMap = $this->makeResultMap();
         $mapper->addResultMap($resultMap);
 
-        $planner = $this->buildPlanner($mapper);
+        $planner = $this->buildPlanner();
         $plan = $planner->planCurrentKey(
             $mapper, $resultMap, ['user_id'], ['other_param' => 'otherProp'],
         );
@@ -1063,7 +1010,7 @@ final class CollectionCacheMutationPlannerTest extends TestCase
         $resultMap = $this->makeResultMap();
         $mapper->addResultMap($resultMap);
 
-        $planner = $this->buildPlanner($mapper);
+        $planner = $this->buildPlanner();
         $plan = $planner->planCurrentKey($mapper, $resultMap, ['user_id'], null);
 
         $this->assertNull($plan);
@@ -1081,7 +1028,7 @@ final class CollectionCacheMutationPlannerTest extends TestCase
         $mapper->addStatement($stmt);
         $mapper->addResultMap($resultMap);
 
-        $planner = $this->buildPlanner($mapper);
+        $planner = $this->buildPlanner();
         $plan = $planner->planLookupOldRecovery(
             $mapper, $stmt, $resultMap,
             ['post_id'], ['post_id' => 'post_id'], ['post_id' => 'postId'],
@@ -1105,7 +1052,7 @@ final class CollectionCacheMutationPlannerTest extends TestCase
         $mapper->addStatement($stmt);
         $mapper->addResultMap($resultMap);
 
-        $planner = $this->buildPlanner($mapper);
+        $planner = $this->buildPlanner();
         $plan = $planner->planLookupOldRecovery(
             $mapper, $stmt, $resultMap,
             ['post_id'], ['post_id' => 'post_id'], ['post_id' => 'postId'],
@@ -1123,7 +1070,7 @@ final class CollectionCacheMutationPlannerTest extends TestCase
         $mapper->addStatement($stmt);
         $mapper->addResultMap($resultMap);
 
-        $planner = $this->buildPlanner($mapper);
+        $planner = $this->buildPlanner();
         $plan = $planner->planLookupOldRecovery(
             $mapper, $stmt, $resultMap,
             ['post_id'], ['post_id' => 'post_id'], ['post_id' => 'postId'],
@@ -1141,7 +1088,7 @@ final class CollectionCacheMutationPlannerTest extends TestCase
         $mapper->addStatement($stmt);
         $mapper->addResultMap($resultMap);
 
-        $planner = $this->buildPlanner($mapper);
+        $planner = $this->buildPlanner();
         $plan = $planner->planLookupOldRecovery(
             $mapper, $stmt, $resultMap,
             ['post_id'], ['post_id' => 'post_id'], ['post_id' => 'postId'],
@@ -1211,7 +1158,7 @@ final class CollectionCacheMutationPlannerTest extends TestCase
         $resultMap = $this->makeResultMap(updateId: 'updateTest');
         $mapper->addResultMap($resultMap);
 
-        $planner = $this->buildPlanner($mapper);
+        $planner = $this->buildPlanner();
         $plan = $planner->planCrudWhereOldRecovery(
             $mapper, $stmt, $resultMap,
             ['user_id'], ['user_id' => 'user_id'], ['user_id' => 'userId'],
@@ -1236,7 +1183,7 @@ final class CollectionCacheMutationPlannerTest extends TestCase
         $resultMap = $this->makeResultMap(updateId: 'updateTest');
         $mapper->addResultMap($resultMap);
 
-        $planner = $this->buildPlanner($mapper);
+        $planner = $this->buildPlanner();
         $plan = $planner->planCrudWhereOldRecovery(
             $mapper, $stmt, $resultMap,
             ['user_id'], ['user_id' => 'user_id'], ['user_id' => 'userId'],
@@ -1258,7 +1205,7 @@ final class CollectionCacheMutationPlannerTest extends TestCase
         $resultMap = $this->makeResultMap(updateId: 'updateTest');
         $mapper->addResultMap($resultMap);
 
-        $planner = $this->buildPlanner($mapper);
+        $planner = $this->buildPlanner();
         $plan = $planner->planCrudWhereOldRecovery(
             $mapper, $stmt, $resultMap,
             ['user_id'], ['user_id' => 'user_id'], ['user_id' => 'userId'],
@@ -1280,7 +1227,7 @@ final class CollectionCacheMutationPlannerTest extends TestCase
         $resultMap = $this->makeResultMap();
         $mapper->addResultMap($resultMap);
 
-        $planner = $this->buildPlanner($mapper);
+        $planner = $this->buildPlanner();
         $plan = $planner->planCrudOwnerCurrentKey(
             $mapper, $stmt, $resultMap, ['user_id'], ['user_id' => 'userId'],
         );
@@ -1301,7 +1248,7 @@ final class CollectionCacheMutationPlannerTest extends TestCase
         $resultMap = $this->makeResultMap();
         $mapper->addResultMap($resultMap);
 
-        $planner = $this->buildPlanner($mapper);
+        $planner = $this->buildPlanner();
         $plan = $planner->planCrudOwnerCurrentKey(
             $mapper, $stmt, $resultMap, ['user_id'], ['missing_param' => 'userId'],
         );
@@ -1319,7 +1266,7 @@ final class CollectionCacheMutationPlannerTest extends TestCase
         $resultMap = $this->makeResultMap();
         $mapper->addResultMap($resultMap);
 
-        $planner = $this->buildPlanner($mapper);
+        $planner = $this->buildPlanner();
         $plan = $planner->planCrudTargetCurrentKey(
             $mapper, $stmt, $resultMap,
             ['post_id'], null, ['post_id' => 'post_id'],
@@ -1338,7 +1285,7 @@ final class CollectionCacheMutationPlannerTest extends TestCase
         $resultMap = $this->makeResultMap();
         $mapper->addResultMap($resultMap);
 
-        $planner = $this->buildPlanner($mapper);
+        $planner = $this->buildPlanner();
         $plan = $planner->planCrudTargetCurrentKey(
             $mapper, $stmt, $resultMap,
             ['post_id'], null, [],  // empty paramColumns
@@ -1358,7 +1305,7 @@ final class CollectionCacheMutationPlannerTest extends TestCase
         $resultMap = $this->makeResultMap();
         $mapper->addResultMap($resultMap);
 
-        $planner = $this->buildPlanner($mapper);
+        $planner = $this->buildPlanner();
         $plan = $planner->planCrudTargetCurrentKey(
             $mapper, $stmt, $resultMap,
             ['post_id'], ['post_id' => 'postId'], ['post_id' => 'post_id'],

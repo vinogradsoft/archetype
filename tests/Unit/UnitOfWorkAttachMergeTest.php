@@ -3,12 +3,12 @@ declare(strict_types=1);
 
 namespace Test\Unit;
 
-use Archetype\Database\TransactionExecutor;
 use Archetype\Mapper\AttachMergeMapper;
 use Archetype\Mapper\MapperRegistry;
 use Archetype\Mapper\SharedIdentityMap;
 use Archetype\Mapper\UnitOfWork;
 use PHPUnit\Framework\TestCase;
+use Test\Support\RecordingTransactionExecutor;
 
 final class UnitOfWorkAttachMergeTest extends TestCase
 {
@@ -16,7 +16,7 @@ final class UnitOfWorkAttachMergeTest extends TestCase
     {
         $mapper = new TestAttachMergeMapper();
         $registry = new MapperRegistry([TestAttachEntity::class => $mapper], new SharedIdentityMap());
-        $uow = new UnitOfWork($registry, new TestAttachMergeTransactionExecutor());
+        $uow = new UnitOfWork($registry, new RecordingTransactionExecutor());
 
         $entity = new TestAttachEntity(1);
         $uow->attach($entity);
@@ -28,7 +28,7 @@ final class UnitOfWorkAttachMergeTest extends TestCase
     {
         $mapper = new TestAttachMergeMapper();
         $registry = new MapperRegistry([TestAttachEntity::class => $mapper], new SharedIdentityMap());
-        $uow = new UnitOfWork($registry, new TestAttachMergeTransactionExecutor());
+        $uow = new UnitOfWork($registry, new RecordingTransactionExecutor());
 
         $entity = new TestAttachEntity(2);
         $merged = $uow->merge($entity);
@@ -64,33 +64,5 @@ final class TestAttachMergeMapper implements AttachMergeMapper
     {
         $this->merged[] = $entity;
         return $entity;
-    }
-}
-
-final class TestAttachMergeTransactionExecutor implements TransactionExecutor
-{
-    public function beginTransaction(): bool
-    {
-        return true;
-    }
-
-    public function commit(): bool
-    {
-        return true;
-    }
-
-    public function rollBack(): bool
-    {
-        return true;
-    }
-
-    public function getName(): string
-    {
-        return 'test';
-    }
-
-    public function getLevel(): int
-    {
-        return 0;
     }
 }

@@ -4,11 +4,28 @@ declare(strict_types=1);
 namespace Test\Unit;
 
 use Archetype\Codegen\Generator\StubGenerator;
+use Archetype\Codegen\Pagination\ExamplePagination\UserPage;
 use Archetype\Codegen\Parser\MapperXmlParser;
 use PHPUnit\Framework\TestCase;
 
 final class CodegenPaginationSafetyTest extends TestCase
 {
+    public function testOverflowDoesNotPartiallyChangeThePage(): void
+    {
+        $mapper = (new MapperXmlParser())->parseFile($this->rootPath('tests/fixtures/xml/codegen/codegen-pagination.xml'));
+        foreach ((new StubGenerator())->write($mapper, $this->rootPath('var/generated')) as $file) {
+            require_once $file;
+        }
+        $page = (new UserPage())->page(2, 10);
+        try {
+            $page->page(PHP_INT_MAX, 2);
+            self::fail('Expected an out-of-range offset');
+        } catch (\OutOfRangeException $e) {
+            self::assertStringContainsString('offset', $e->getMessage());
+        }
+        self::assertSame('SELECT id FROM posts LIMIT 10 OFFSET 10', $page->apply('SELECT id FROM posts')['sql']);
+    }
+
     public function testOffsetPaginationUsesIntLimitOffset(): void
     {
         $parser = new MapperXmlParser();
@@ -27,8 +44,8 @@ final class CodegenPaginationSafetyTest extends TestCase
 
         $this->assertStringContainsString('public function limit(int $limit): self', $code);
         $this->assertStringContainsString('public function offset(int $offset): self', $code);
-        $this->assertStringContainsString('\\Archetype\\Codegen\\Runtime\\SqlHelper::appendLimitClause($sql, $limit)', $code);
-        $this->assertStringContainsString('\\Archetype\\Codegen\\Runtime\\SqlHelper::appendOffsetClause($sql, $offset)', $code);
+        $this->assertStringContainsString('\\Archetype\\Codegen\\Runtime\\SqlHelper::appendLimitClause($sql, $this->limit)', $code);
+        $this->assertStringContainsString('\\Archetype\\Codegen\\Runtime\\SqlHelper::appendOffsetClause($sql, $this->offset)', $code);
     }
 
     public function testKeysetPaginationUsesBindValuesForCursor(): void
@@ -48,14 +65,14 @@ final class CodegenPaginationSafetyTest extends TestCase
         $code = $files[$paginationPath];
 
         // Keyset cursor comparisons must use placeholders, not string concat.
-        $this->assertStringContainsString(" . ' :' . \$param;", $code);
+        $this->assertStringContainsString("'created_at < :' . \$param;", $code);
         $this->assertStringContainsString("\$bind[\$param] = \$this->cursor[", $code);
 
         // ORDER BY columns/dirs are metadata-derived.
-        $this->assertStringContainsString('\\Archetype\\Codegen\\Runtime\\SqlHelper::appendOrderByClauses($sql, $orders)', $code);
-        $this->assertStringContainsString("'created_at' . ' ' . 'DESC'", $code);
-        $this->assertStringContainsString("'id' . ' ' . 'DESC'", $code);
-        $this->assertStringContainsString('\\Archetype\\Codegen\\Runtime\\SqlHelper::appendWhereClause($sql, $clause)', $code);
+        $this->assertStringContainsString('\\Archetype\\Codegen\\Runtime\\SqlHelper::appendOrderByClauses($sql, [', $code);
+        $this->assertStringContainsString("'created_at DESC'", $code);
+        $this->assertStringContainsString("'id DESC'", $code);
+        $this->assertStringContainsString('\\Archetype\\Codegen\\Runtime\\SqlHelper::appendWhereClause($sql, implode(', $code);
     }
 
     private function rootPath(string $relative): string

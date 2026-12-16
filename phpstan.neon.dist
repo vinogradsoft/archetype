@@ -1,11 +1,4 @@
-includes:
-    - phpstan-baseline.neon
-
 parameters:
     level: 6
     paths:
         - src
-    tmpDir: var/phpstan
-    excludePaths:
-        analyse:
-            - var/generated/*

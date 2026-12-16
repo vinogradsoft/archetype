@@ -5,7 +5,6 @@ namespace Archetype\Codegen\Generator;
 
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\RelationMapIr;
-use Archetype\Codegen\Ir\ResultMapIr;
 
 final class LazyClassGenerator
 {
@@ -29,25 +28,14 @@ final class LazyClassGenerator
         foreach ($lazyRelations as $lazyClass => $relation) {
             $namespace = $this->context->namespaceOf($lazyClass);
             $class = $this->context->classNameOf($lazyClass);
-            if ($relation['kind'] === RelationMapIr::KIND_COLLECTION) {
-                $baseClass = $relation['base'];
-                $code = $this->renderLazyCollectionClass(
-                    $namespace,
-                    $class,
-                    $baseClass,
-                    $mapperFqcn,
-                    $relation['loader']
-                );
-            } else {
-                $baseClass = $relation['base'];
-                $code = $this->renderLazyAssociationClass(
-                    $namespace,
-                    $class,
-                    $baseClass,
-                    $mapperFqcn,
-                    $relation['loader']
-                );
-            }
+            $code = $this->renderLazyClass(
+                $namespace,
+                $class,
+                $relation['base'],
+                $mapperFqcn,
+                $relation['loader'],
+                $relation['kind'] === RelationMapIr::KIND_COLLECTION,
+            );
             $files[$this->context->psr0Path($lazyClass)] = $code;
         }
 
@@ -109,204 +97,141 @@ final class LazyClassGenerator
         return $target->getType();
     }
 
-    private function renderLazyAssociationClass(
+    private function renderLazyClass(
         string $namespace,
         string $class,
         string $baseClass,
         string $mapperFqcn,
-        string $loaderMethod
+        string $loaderMethod,
+        bool $collection,
     ): string {
         if (!class_exists($baseClass)) {
-            throw new \RuntimeException("Lazy association target class not found: {$baseClass}");
+            throw new \RuntimeException("Lazy target class not found: {$baseClass}");
         }
-        $baseClassExpr = '\\' . ltrim($baseClass, '\\');
-
-        $methods = [];
-        $methods[] = $this->renderLazyCoreMethods($mapperFqcn, $loaderMethod);
-        foreach ($this->renderLazyAssociationOverrides($baseClass) as $method) {
-            $methods[] = $method;
-        }
-
-        $bodyWriter = new CodeWriter();
-        $hasBody = false;
-        foreach ($methods as $method) {
-            $bodyWriter->addBlock($method, $hasBody ? 2 : 0);
-            $hasBody = true;
-        }
-
-        return $this->templates->render('lazy_association.php.tpl', [
-            'namespace' => $namespace,
-            'class' => $class,
-            'baseClass' => $baseClassExpr,
-            'body' => $bodyWriter->toString(),
-        ]);
-    }
-
-    private function renderLazyCollectionClass(
-        string $namespace,
-        string $class,
-        string $baseClass,
-        string $mapperFqcn,
-        string $loaderMethod
-    ): string {
-        $baseClassExpr = '\\' . ltrim($baseClass, '\\');
-        $methods = [];
-        $methods[] = $this->renderLazyCoreMethods($mapperFqcn, $loaderMethod);
-        foreach ($this->renderLazyCollectionOverrides() as $method) {
-            $methods[] = $method;
-        }
-
-        $bodyWriter = new CodeWriter();
-        $hasBody = false;
-        foreach ($methods as $method) {
-            $bodyWriter->addBlock($method, $hasBody ? 2 : 0);
-            $hasBody = true;
-        }
-
-        return $this->templates->render('lazy_collection.php.tpl', [
-            'namespace' => $namespace,
-            'class' => $class,
-            'baseClass' => $baseClassExpr,
-            'body' => $bodyWriter->toString(),
-        ]);
-    }
-
-    /**
-     * @return string[]
-     */
-    private function renderLazyAssociationOverrides(string $baseClass): array
-    {
         $ref = new \ReflectionClass($baseClass);
-        $methods = [];
-        foreach ($ref->getMethods(\ReflectionMethod::IS_PUBLIC) as $method) {
-            if ($method->isConstructor() || $method->isStatic() || $method->isFinal()) {
-                continue;
-            }
-            $name = $method->getName();
-            if (str_starts_with($name, '__')) {
-                continue;
-            }
-            $methods[] = $this->renderLazyAssociationMethod($method);
+        if ($ref->isFinal() || $ref->isAbstract() || $ref->isReadOnly()) {
+            throw new \RuntimeException("Lazy target must be an extensible, concrete, non-readonly class: {$baseClass}");
         }
-        return $methods;
+        if ($collection && (!$ref->isInstantiable() || $ref->getConstructor()?->getNumberOfRequiredParameters() > 0)) {
+            throw new \RuntimeException("Lazy collection must be constructible without arguments: {$baseClass}");
+        }
+        foreach (['__lazyCreate', '__lazyInit', '__lazyLoad'] as $name) {
+            if ($ref->hasMethod($name)) {
+                throw new \RuntimeException("Lazy target declares reserved method {$baseClass}::{$name}()");
+            }
+        }
+        $state = ['__lazyLoader', '__lazyParams', '__lazyParent', $collection ? '__lazyStarted' : '__lazyRef'];
+        foreach ($state as $name) {
+            if ($ref->hasProperty($name)) {
+                throw new \RuntimeException("Lazy target declares reserved property {$baseClass}::\${$name}");
+            }
+        }
+        $writer = new CodeWriter();
+        $reset = $collection ? $this->collectionReset($ref) : null;
+        $writer->addBlock($this->renderLazyCoreMethods($mapperFqcn, $loaderMethod, $reset));
+        foreach ($ref->getMethods(\ReflectionMethod::IS_PUBLIC) as $method) {
+            if ($method->isStatic() || str_starts_with($method->getName(), '__')) {
+                continue;
+            }
+            if ($method->isFinal()) {
+                throw new \RuntimeException("Cannot intercept final lazy method {$baseClass}::{$method->name}()");
+            }
+            $writer->addBlock($this->renderLazyMethod($method), 2);
+        }
+
+        return $this->templates->render('lazy.php.tpl', [
+            'namespace' => $namespace,
+            'class' => $class,
+            'baseClass' => '\\' . ltrim($baseClass, '\\'),
+            'body' => $writer->toString(),
+        ]);
     }
 
-    private function renderLazyAssociationMethod(\ReflectionMethod $method): string
+    private function renderLazyMethod(\ReflectionMethod $method): string
     {
-        $methodName = $method->getName();
+        $name = $method->getName();
         $signature = $this->context->renderReflectionSignature($method);
         $returnDecl = $this->context->renderReflectionReturnDecl($method);
         $args = $this->context->renderArgsListFromReflection($method);
         $byRef = $method->returnsReference() ? '&' : '';
-
-        if ($this->context->isVoidReturn($method)) {
-            return <<<PHP
-    public function {$byRef}{$methodName}({$signature}){$returnDecl}
-    {
-        \$this->__lazyLoad();
-        parent::{$methodName}({$args});
-        return;
-    }
-PHP;
-        }
+        $return = in_array($returnDecl, [': void', ': never'], true) ? '' : 'return ';
 
         return <<<PHP
-    public function {$byRef}{$methodName}({$signature}){$returnDecl}
+    public function {$byRef}{$name}({$signature}){$returnDecl}
     {
         \$this->__lazyLoad();
-        return parent::{$methodName}({$args});
+        {$return}parent::{$name}({$args});
     }
 PHP;
     }
 
-    /**
-     * @return string[]
-     */
-    private function renderLazyCollectionOverrides(): array
+    /** @param \ReflectionClass<object> $class */
+    private function collectionReset(\ReflectionClass $class): string
     {
-        return [
-            $this->renderLazyCollectionMethod('contains', 'object $value', 'bool', 'parent::contains($value)'),
-            $this->renderLazyCollectionMethod('getKeyOf', 'object $value', 'int|string|bool', 'parent::getKeyOf($value)'),
-            $this->renderLazyCollectionMethod('keys', '', 'array', 'parent::keys()'),
-            $this->renderLazyCollectionMethod('get', 'int|string $key', '?object', 'parent::get($key)'),
-            $this->renderLazyCollectionMethod('set', 'int|string $key, object $value', 'void', 'parent::set($key, $value)', true),
-            $this->renderLazyCollectionMethod('each', '\\Closure $callable', 'void', 'parent::each($callable)', true),
-            $this->renderLazyCollectionMethod('sort', '\\Closure $comparator', 'void', 'parent::sort($comparator)', true),
-            $this->renderLazyCollectionMethod('add', 'object $value', 'void', 'parent::add($value)', true),
-            $this->renderLazyCollectionMethod('merge', 'array $values', 'void', 'parent::merge($values)', true),
-            $this->renderLazyCollectionMethod('remove', 'int|string $index', '?object', 'parent::remove($index)'),
-            $this->renderLazyCollectionMethod('removeIf', '\\Closure $predicate', 'void', 'parent::removeIf($predicate)', true),
-            $this->renderLazyCollectionMethod('clear', '', 'void', 'parent::clear()', true),
-            $this->renderLazyCollectionMethod('isEmpty', '', 'bool', 'parent::isEmpty()'),
-            $this->renderLazyCollectionMethod('getGenerator', '\\Closure $predicate', '\\Generator', 'parent::getGenerator($predicate)'),
-            $this->renderLazyCollectionMethod('getIterator', '', '\\Traversable', 'parent::getIterator()'),
-            $this->renderLazyCollectionMethod('count', '', 'int', 'parent::count()'),
-        ];
-    }
-
-    private function renderLazyCollectionMethod(
-        string $name,
-        string $signature,
-        string $returnType,
-        string $call,
-        bool $isVoid = false
-    ): string {
-        $returnDecl = $returnType !== '' ? ': ' . $returnType : '';
-        if ($isVoid) {
-            return <<<PHP
-    public function {$name}({$signature}){$returnDecl}
-    {
-        \$this->__lazyLoad();
-        {$call};
-        return;
-    }
-PHP;
+        if (is_a($class->getName(), \ArrayObject::class, true)) {
+            return 'parent::exchangeArray([]);';
         }
-
-        return <<<PHP
-    public function {$name}({$signature}){$returnDecl}
-    {
-        \$this->__lazyLoad();
-        return {$call};
-    }
-PHP;
+        $clear = $class->hasMethod('clear') ? $class->getMethod('clear') : null;
+        if ($clear === null || !$clear->isPublic() || $clear->isStatic() || $clear->getNumberOfRequiredParameters() !== 0) {
+            throw new \RuntimeException("Lazy collection {$class->getName()} must extend ArrayObject or provide public clear() for reloads");
+        }
+        return 'parent::clear();';
     }
 
     private function renderLazyCoreMethods(
         string $mapperFqcn,
-        string $loaderMethod
+        string $loaderMethod,
+        ?string $reset,
     ): string {
+        $collection = $reset !== null;
+        // A graph may read a single target's properties without invoking an intercepted method.
+        $loadAccess = $collection ? 'private' : '/** @internal */ public';
+        $beforeLoad = $collection ? <<<PHP
+
+            if (\$this->__lazyStarted) {
+                {$reset}
+            }
+            \$this->__lazyStarted = true;
+PHP : '';
+        $state = $collection
+            ? "\n    private bool \$__lazyStarted = false;"
+            : "\n    private static ?\\ReflectionClass \$__lazyRef = null;";
+        $create = $collection ? 'return new self();' : <<<'PHP'
+$ref = self::$__lazyRef ??= new \ReflectionClass(self::class);
+        return $ref->newInstanceWithoutConstructor();
+PHP;
         return <<<PHP
     private ?{$mapperFqcn} \$__lazyLoader = null;
-    private mixed \$__lazyPredicate = null;
-    private ?object \$__lazyParent = null;
-    private static ?\\ReflectionClass \$__lazyRef = null;
+    private array \$__lazyParams = [];
+    private ?object \$__lazyParent = null;{$state}
 
     public static function __lazyCreate(): self
     {
-        \$ref = self::\$__lazyRef ??= new \\ReflectionClass(self::class);
-        return \$ref->newInstanceWithoutConstructor();
+        {$create}
     }
 
-    public function __lazyInit({$mapperFqcn} \$loader, mixed \$predicate, ?object \$parent = null): void
+    public function __lazyInit({$mapperFqcn} \$loader, array \$params, ?object \$parent = null): void
     {
         \$this->__lazyLoader = \$loader;
-        \$this->__lazyPredicate = \$predicate;
+        \$this->__lazyParams = \$params;
         \$this->__lazyParent = \$parent;
     }
 
-    private function __lazyLoad(): void
+    {$loadAccess} function __lazyLoad(): void
     {
         if (\$this->__lazyLoader === null) {
             return;
         }
         \$loader = \$this->__lazyLoader;
-        \$predicate = \$this->__lazyPredicate;
-        \$parent = \$this->__lazyParent;
         \$this->__lazyLoader = null;
-        \$this->__lazyPredicate = null;
+        try {{$beforeLoad}
+            \$loader->{$loaderMethod}(\$this, \$this->__lazyParams, \$this->__lazyParent);
+        } catch (\\Throwable \$error) {
+            \$this->__lazyLoader = \$loader;
+            throw \$error;
+        }
+        \$this->__lazyParams = [];
         \$this->__lazyParent = null;
-        \$loader->{$loaderMethod}(\$this, \$predicate, \$parent);
     }
 PHP;
     }

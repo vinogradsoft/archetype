@@ -25,11 +25,11 @@ final class CodegenEnumStrictCastIntegrationTest extends TestCase
         $code = $files[$constructorPath];
 
         $this->assertStringContainsString(
-            "\\Archetype\\Codegen\\Runtime\\ResultMapHelper::castValue(\$value, 'strict:int');",
+            "\\Archetype\\Codegen\\Runtime\\ResultMapHelper::castValue(\$val_id, 'strict:int');",
             $code
         );
         $this->assertStringContainsString(
-            "\\Archetype\\Codegen\\Runtime\\ResultMapHelper::castValue(\$value, 'enum:Archetype\\\\Codegen\\\\Types\\\\ExampleTypes\\\\UserStatus');",
+            "\\Archetype\\Codegen\\Runtime\\ResultMapHelper::castValue(\$val_status, 'enum:Archetype\\\\Codegen\\\\Types\\\\ExampleTypes\\\\UserStatus');",
             $code
         );
     }

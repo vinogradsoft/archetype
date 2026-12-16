@@ -1,0 +1,175 @@
+<?php
+declare(strict_types=1);
+
+namespace Archetype\Codegen\Generator\Planner;
+
+use Archetype\Codegen\Ir\MapperIr;
+use Archetype\Codegen\Ir\RelationMapIr;
+use Archetype\Codegen\Ir\ResultMapIr;
+use Archetype\Codegen\Ir\StatementIr;
+
+/** @internal The parser and emitter must agree on which graph operations exist. */
+final readonly class WriteGraphPlan
+{
+    public bool $enabled;
+    public bool $invalidatesLookups;
+    /** @var array<string, string> Statement ID to private method used by graph writes. */
+    public array $dmlHelpers;
+    /** @var array<string, true> Result maps whose updates include relation writes. */
+    public array $relationUpdates;
+    /** @var array<string, true> Result maps that can run relation writes for a partial update. */
+    public array $partialRelationUpdates;
+    /** @var array<string, list<RelationMapIr>> */
+    public array $orphanItems;
+    /** @var array<string, list<RelationMapIr>> */
+    public array $orphanOwners;
+
+    /** @var array<string, array<string, list<RelationMapIr>>> Ordered operations per owner map. */
+    public array $owned;
+
+    public function __construct(MapperIr $mapper)
+    {
+        $writes = false;
+        $this->invalidatesLookups = $mapper->lookupWriteTargets() !== [];
+        $this->dmlHelpers = $this->invalidatesLookups ? self::dmlHelpers($mapper) : [];
+        $updates = self::relationUpdates($mapper);
+        $partial = $items = $owners = $owned = [];
+        foreach ($mapper->getResultMaps() as $id => $map) {
+            $statements = $map->getUpdateIds();
+            if ($map->getInsertIds() !== [] || $statements !== [] || $map->getDeleteIds() !== []) {
+                $writes = true;
+            }
+            if (isset($updates[$id]) && $statements !== [] && array_all(
+                $statements,
+                static fn(string $name): bool => in_array('fields', $mapper->getStatement($name)?->getParamOrder() ?? [], true)
+            )) {
+                $partial[$id] = true;
+            }
+
+            $steps = [
+                'insert_before' => [], 'insert_after' => [],
+                'update_before' => [], 'update_after' => [],
+                'delete_before' => [], 'delete_after' => [], 'detach' => [],
+            ];
+            foreach ([...$map->getAssociations(), ...$map->getCollections()] as $relation) {
+                if ($relation->getOwnership() !== RelationMapIr::OWNERSHIP_OWNED) {
+                    continue;
+                }
+                $targets = $mapper->relationTargets($relation);
+                $before = $relation->getInsertOrder() === RelationMapIr::INSERT_ORDER_BEFORE;
+                if ($relation->getInsertBatchId() !== null || array_any($targets, static fn(ResultMapIr $t): bool => $t->getInsertIds() !== [])) {
+                    $steps[$before ? 'insert_before' : 'insert_after'][] = $relation;
+                }
+                if ($relation->getUpdateBatchId() !== null || array_any(
+                    $targets, static fn(ResultMapIr $t): bool => $t->getUpdateIds() !== [] || isset($updates[$t->getId()])
+                )) {
+                    $steps[$before ? 'update_before' : 'update_after'][] = $relation;
+                }
+                $deletes = $relation->getDeleteBatchId() !== null
+                    || array_any($targets, static fn(ResultMapIr $t): bool => $t->getDeleteIds() !== []);
+                if ($relation->getDeleteMode() === RelationMapIr::DELETE_MODE_DETACH) {
+                    $steps['detach'][] = $relation;
+                } elseif ($deletes) {
+                    $steps[$before ? 'delete_after' : 'delete_before'][] = $relation;
+                }
+                if ($relation->isOrphanRemoval()) {
+                    if ($relation->getOrphanRemovalByOwnerId() !== null) {
+                        $owners[$id][] = $relation;
+                    }
+                    if ($deletes) {
+                        $items[$id][] = $relation;
+                    }
+                }
+            }
+            $owned[$id] = $steps;
+        }
+        $this->enabled = $writes || $updates !== [] || $items !== [] || $owners !== [];
+        $this->relationUpdates = $updates;
+        $this->partialRelationUpdates = $partial;
+        $this->orphanItems = $items;
+        $this->orphanOwners = $owners;
+        $this->owned = $owned;
+    }
+
+    /** Optimistic writes require the raw row count from DataAccess. */
+    public static function usesMapper(ResultMapIr $map, StatementIr $statement): bool
+    {
+        return $statement->getKind() === StatementIr::KIND_INSERT
+            || ($map->getDiscriminatorRootId() !== null && !$statement->isOptimisticLock());
+    }
+
+    public function dmlMethod(string $id): string
+    {
+        return $this->dmlHelpers[$id] ?? $id;
+    }
+
+    /** @return array<string, string> Direct statements clear all lookup targets. Graph writes handle their own IDs. */
+    private static function dmlHelpers(MapperIr $mapper): array
+    {
+        $methods = [];
+        foreach ($mapper->getResultMaps() as $map) {
+            $ids = [];
+            foreach ([...$map->getInsertIds(), ...$map->getUpdateIds(), ...$map->getDeleteIds()] as $id) {
+                $statement = $mapper->getStatement($id);
+                if ($statement !== null && self::usesMapper($map, $statement)) {
+                    $ids[] = $id;
+                }
+            }
+            $deletes = $map->getDeleteIds() !== [];
+            foreach ([...$map->getAssociations(), ...$map->getCollections()] as $relation) {
+                if ($map->getInsertIds() !== []) {
+                    $ids[] = $relation->getInsertBatchId();
+                }
+                $ids[] = $relation->getUpdateBatchId();
+                $ids[] = $relation->getLinkId();
+                $ids[] = $relation->getUnlinkByOwnerId();
+                $ids[] = $relation->getOrphanRemovalByOwnerId();
+                if ($deletes || $relation->isOrphanRemoval()) {
+                    $ids[] = $relation->getDeleteBatchId();
+                }
+                if ($deletes) {
+                    $ids[] = $relation->getDetachBatchId() ?? $relation->getDetachId();
+                    if ($relation->getUnlinkByOwnerId() === null) {
+                        $ids[] = $relation->getUnlinkId();
+                    }
+                }
+            }
+            foreach ($ids as $id) {
+                if ($id !== null) {
+                    $methods[$id] = 'execute' . ucfirst($id) . 'Dml';
+                }
+            }
+        }
+        return $methods;
+    }
+
+    /** @return array<string, true> Propagate updates up the ownership graph, independent of XML order. */
+    private static function relationUpdates(MapperIr $mapper): array
+    {
+        $parents = $pending = $updates = [];
+        foreach ($mapper->getResultMaps() as $id => $map) {
+            foreach ([...$map->getAssociations(), ...$map->getCollections()] as $relation) {
+                if ($relation->getOwnership() === RelationMapIr::OWNERSHIP_LINK || $relation->getUpdateBatchId() !== null) {
+                    $updates[$id] = true;
+                } elseif ($relation->getOwnership() === RelationMapIr::OWNERSHIP_OWNED) {
+                    foreach ($mapper->relationTargets($relation) as $target) {
+                        $parents[$target->getId()][] = $id;
+                    }
+                }
+            }
+            if (isset($updates[$id]) || $map->getUpdateIds() !== []) {
+                $pending[] = $id;
+            }
+        }
+        while ($pending !== []) {
+            $target = array_pop($pending);
+            foreach ($parents[$target] ?? [] as $id) {
+                if (!isset($updates[$id])) {
+                    $updates[$id] = true;
+                    $pending[] = $id;
+                }
+            }
+        }
+        return $updates;
+    }
+}

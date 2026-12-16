@@ -7,6 +7,7 @@ use Archetype\Tool\SchemaApplyPolicy;
 use Archetype\Tool\SchemaOptions;
 use PHPUnit\Framework\TestCase;
 
+/** @group security */
 final class SchemaApplyPolicyTest extends TestCase
 {
     public function testProductionPolicyAcceptsStrictProfile(): void

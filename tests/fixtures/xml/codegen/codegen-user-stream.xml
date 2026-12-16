@@ -12,6 +12,12 @@
     ORDER BY id
   </select>
 
+  <select id="streamManagedUsers" resultMap="UserMap" stream="true">
+    SELECT id, username, uuid
+    FROM users
+    ORDER BY id
+  </select>
+
   <select id="streamUsernames" resultType="string" stream="true">
     SELECT username
     FROM users

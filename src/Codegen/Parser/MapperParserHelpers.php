@@ -3,9 +3,6 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Parser;
 
-use Archetype\Codegen\Ir\FieldMapIr;
-use Archetype\Codegen\Ir\MapperIr;
-use Archetype\Codegen\Ir\ResultMapIr;
 use DOMElement;
 
 trait MapperParserHelpers
@@ -32,20 +29,6 @@ trait MapperParserHelpers
         return true;
     }
 
-    /**
-     * @return string[]
-     */
-    private function resultMapIdColumns(ResultMapIr $map): array
-    {
-        $columns = [];
-        foreach ($map->getFields() as $field) {
-            if ($field->getKind() === FieldMapIr::KIND_ID) {
-                $columns[] = $field->getColumn();
-            }
-        }
-        return $columns;
-    }
-
     private function isBuiltinType(string $type): bool
     {
         return in_array($type, [
@@ -61,26 +44,6 @@ trait MapperParserHelpers
             'callable',
             'null',
         ], true);
-    }
-
-    private function isLocalParam(string $param, array $locals): bool
-    {
-        if (isset($locals[$param])) {
-            return true;
-        }
-        $dotPos = strpos($param, '.');
-        if ($dotPos === false) {
-            return false;
-        }
-        $root = substr($param, 0, $dotPos);
-        $kind = $locals[$root] ?? null;
-        if ($kind === null) {
-            return false;
-        }
-        if ($kind !== 'item') {
-            throw new MapperParseException("Property paths are only allowed for foreach item: {$param}");
-        }
-        return true;
     }
 
     /**
@@ -256,56 +219,14 @@ trait MapperParserHelpers
         return ltrim($name, '\\');
     }
 
-    /** @return string[] */
-    private function resultMapColumns(MapperIr $mapper, ResultMapIr $map): array
+    /** @param array{type:?string,builtin:bool} $typeInfo */
+    private function isAllowedScalarParamType(array $typeInfo): bool
     {
-        $columns = [];
-        foreach ($map->getFields() as $field) {
-            $columns[] = $field->getColumn();
-        }
-        foreach ($map->getEmbeddables() as $embeddable) {
-            $embeddableMap = $mapper->getEmbeddableMap($embeddable->getMapId());
-            if ($embeddableMap === null) {
-                continue;
-            }
-            $prefix = $embeddable->getColumnPrefix() ?? '';
-            foreach ($embeddableMap->getFields() as $field) {
-                $columns[] = $prefix . $field->getColumn();
-            }
-        }
-        return $columns;
+        return $typeInfo['type'] === null
+            || ($typeInfo['builtin'] && in_array($typeInfo['type'], ['int', 'float', 'string', 'bool', 'null'], true));
     }
 
-    /** @return string[] */
-    private function resultMapIdProperties(ResultMapIr $map): array
-    {
-        $props = [];
-        foreach ($map->getFields() as $field) {
-            if ($field->getKind() === FieldMapIr::KIND_ID) {
-                $props[] = $field->getProperty();
-            }
-        }
-        return $props;
-    }
-
-    /**
-     * @return array{0:string, 1:?string}
-     */
-    private function splitPropertyPath(string $raw, string $context): array
-    {
-        $raw = trim($raw);
-        $parts = explode('.', $raw);
-        if (count($parts) > 2) {
-            throw new MapperParseException("Property path is too deep for {$context}: {$raw}");
-        }
-        foreach ($parts as $part) {
-            if ($part === '' || !$this->isValidIdentifier($part)) {
-                throw new MapperParseException("Invalid {$context} parameter '{$raw}'");
-            }
-        }
-        return [$parts[0], $parts[1] ?? null];
-    }
-
+    /** @param array{type:?string,builtin:bool} $typeInfo */
     private function isAllowedForeachCollectionType(array $typeInfo): bool
     {
         $type = $typeInfo['type'];
@@ -320,6 +241,7 @@ trait MapperParserHelpers
         return in_array($type, ['array', 'iterable'], true);
     }
 
+    /** @param array{type:?string,builtin:bool} $typeInfo */
     private function isObjectParamType(array $typeInfo): bool
     {
         $type = $typeInfo['type'];

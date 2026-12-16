@@ -27,13 +27,13 @@ final class CodegenCriteriaSafetyTest extends TestCase
 
         // ORDER BY is fixed (metadata-derived), not user-provided text.
         $this->assertStringContainsString("public function orderByEmailAsc(): self", $code);
-        $this->assertStringContainsString("['column' => 'email', 'dir' => 'ASC']", $code);
+        $this->assertStringContainsString("'email ASC'", $code);
 
         // LIMIT/OFFSET are int-only in generated API (strict_types=1).
         $this->assertStringContainsString('public function limit(int $limit): self', $code);
         $this->assertStringContainsString('public function offset(int $offset): self', $code);
-        $this->assertStringContainsString('\\Archetype\\Codegen\\Runtime\\SqlHelper::appendLimitClause($sql, $limit)', $code);
-        $this->assertStringContainsString('\\Archetype\\Codegen\\Runtime\\SqlHelper::appendOffsetClause($sql, $offset)', $code);
+        $this->assertStringContainsString('\\Archetype\\Codegen\\Runtime\\SqlHelper::appendLimitClause($sql, $this->limit)', $code);
+        $this->assertStringContainsString('\\Archetype\\Codegen\\Runtime\\SqlHelper::appendOffsetClause($sql, $this->offset)', $code);
 
         // IN list expands to placeholders and bind values; empty IN is safe (returns no rows).
         $this->assertStringContainsString("\$clauses[] = '1=0';", $code);
@@ -43,11 +43,10 @@ final class CodegenCriteriaSafetyTest extends TestCase
 
         // SQL clause stitching uses top-level aware helper methods.
         $this->assertStringContainsString('\\Archetype\\Codegen\\Runtime\\SqlHelper::appendWhereClause(', $code);
-        $this->assertStringContainsString('\\Archetype\\Codegen\\Runtime\\SqlHelper::appendOrderByClauses($sql, $parts)', $code);
+        $this->assertStringContainsString('\\Archetype\\Codegen\\Runtime\\SqlHelper::appendOrderByClauses($sql, $this->orders)', $code);
 
         // LIKE uses bind placeholders (no string concat of user input into SQL).
         $this->assertStringContainsString("'like' => 'LIKE'", $code);
-        $this->assertStringContainsString("\$clauses[] = \"\\{\$column} {\$operator} :{\$param}\";", $code);
 
         // Defense-in-depth: unknown operator is rejected explicitly.
         $this->assertStringContainsString(

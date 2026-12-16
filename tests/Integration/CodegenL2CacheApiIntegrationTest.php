@@ -29,14 +29,13 @@ final class CodegenL2CacheApiIntegrationTest extends TestCase
 
         $this->assertStringContainsString('\\Archetype\\Cache\\L2CacheApi', $mapperCode);
         $this->assertStringNotContainsString('private readonly ?\\Archetype\\Cache\\L2CacheFactory $l2CacheFactory = null', $mapperCode);
-        $this->assertStringContainsString('public function l2QueryCacheRegions(): array', $dataAccessCode);
-        $this->assertStringContainsString('public function l2EvictQueryRegions(?array $regions = null): void', $dataAccessCode);
+        $this->assertStringContainsString('public function queryCache(): \Archetype\Cache\QueryResultCache', $dataAccessCode);
 
         $queryRegionsBlock = $this->extractMethodBlock($mapperCode, 'queryCacheRegions');
-        $this->assertStringContainsString('return $this->dataAccess->l2QueryCacheRegions();', $queryRegionsBlock);
+        $this->assertStringContainsString('return $this->dataAccess->queryCache()->regions;', $queryRegionsBlock);
 
         $evictQueryRegionsBlock = $this->extractMethodBlock($mapperCode, 'evictQueryRegions');
-        $this->assertStringContainsString('$this->dataAccess->l2EvictQueryRegions($regions);', $evictQueryRegionsBlock);
+        $this->assertStringContainsString('$this->dataAccess->queryCache()->invalidate(regions: $regions);', $evictQueryRegionsBlock);
 
         $containsEntityBlock = $this->extractMethodBlock($mapperCode, 'containsEntity');
         $this->assertStringContainsString('return false;', $containsEntityBlock);
@@ -108,7 +107,7 @@ final class CodegenL2CacheApiIntegrationTest extends TestCase
         $this->assertStringContainsString('\\Archetype\\Cache\\L2CacheApi', $mapperCode);
         $this->assertStringContainsString("'paramOrder' => [", $mapperCode);
         $this->assertStringContainsString("'postId',", $mapperCode);
-        $this->assertStringContainsString('private function l2CollectionCacheNormalizeParams(string $relationId, array $params): ?array', $mapperCode);
+        $this->assertStringContainsString('private function l2CollectionCacheNormalizeKey(string $relationId, array $params): ?string', $mapperCode);
         $this->assertStringContainsString('private function l2CollectionCacheEvictAllRegions(): void', $mapperCode);
 
         $containsCollectionBlock = $this->extractMethodBlock($mapperCode, 'containsCollection');

@@ -21,7 +21,6 @@ final class ArchetypeApplicationTest extends TestCase
         self::assertContains('xml:merge', $commands);
         self::assertContains('schema', $commands);
         self::assertContains('seed', $commands);
-        self::assertContains('ci-e2e', $commands);
         self::assertContains('l2-cache', $commands);
     }
 }

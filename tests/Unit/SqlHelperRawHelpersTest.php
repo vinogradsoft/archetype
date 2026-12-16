@@ -8,6 +8,83 @@ use PHPUnit\Framework\TestCase;
 
 final class SqlHelperRawHelpersTest extends TestCase
 {
+    public function testEachPredicateRemainsAUnitWhenAddingFilters(): void
+    {
+        $sql = SqlHelper::appendWhereClause(
+            'SELECT id FROM posts WHERE id = :id or featured = 1 ORDER BY id LIMIT 5 FOR UPDATE',
+            'visible = 1 OR owner_id = :owner',
+        );
+        self::assertSame(
+            'SELECT id FROM posts WHERE (id = :id or featured = 1) AND (visible = 1 OR owner_id = :owner) AND archived = 0 ORDER BY id LIMIT 5 FOR UPDATE',
+            SqlHelper::appendWhereClause($sql, 'archived = 0'),
+        );
+        self::assertSame(
+            'DELETE FROM posts WHERE (draft || hidden) AND (assigned XOR closed) RETURNING id',
+            SqlHelper::appendWhereClause('DELETE FROM posts WHERE draft || hidden RETURNING id', 'assigned XOR closed'),
+        );
+    }
+
+    public function testOnlyAnOuterDisjunctionNeedsGrouping(): void
+    {
+        $sql = "SELECT 'OR' FROM posts WHERE (open OR archived) AND id IN (SELECT id FROM users WHERE a OR b)";
+        $filter = "status = 'OR' /* OR */ AND owner = :or";
+        self::assertSame($sql . ' AND ' . $filter, SqlHelper::appendWhereClause($sql, $filter));
+        self::assertSame(
+            "SELECT id FROM posts WHERE (a OR b -- chosen\n)\nAND visible = 1 ORDER BY id",
+            SqlHelper::appendWhereClause("SELECT id FROM posts WHERE a OR b -- chosen\nORDER BY id", 'visible = 1'),
+        );
+    }
+
+    public function testTrimOverridesMatchTokensOnEitherEdge(): void
+    {
+        $where = static fn(string $sql): string => SqlHelper::applyTrim($sql, 'WHERE', null, ['AND', 'OR'], ['AND', 'OR']);
+        self::assertSame('WHERE id = 1', $where(' and  id = 1 Or '));
+        self::assertSame('WHERE (id = 1)', $where('or(id = 1)'));
+        self::assertSame('WHERE ordered = brand', $where('ordered = brand'));
+        self::assertSame('WHERE id = :or', $where('id = :or'));
+        self::assertSame('', $where('AND'));
+        self::assertSame('SET a = :a', SqlHelper::applyTrim(' ,a = :a, ', 'SET', null, [','], [',']));
+    }
+
+    public function testClauseCompositionKeepsCommentsLiteralsAndHintsIntact(): void
+    {
+        $body = <<<'SQL'
+SELECT /*+ hint */ 'a; b', $$word;$$ FROM users
+SQL;
+        self::assertSame(
+            $body . "  /* ; */ -- tail;\nWHERE active = 1",
+            SqlHelper::appendWhereClause($body . '; /* ; */ -- tail;', 'active = 1')
+        );
+        self::assertSame("WHERE /* one */ label = '/* text */' /* two */", SqlHelper::applyWhere("/* one */ AND label = '/* text */' /* two */"));
+        self::assertSame('/*! SQL_NO_CACHE */', SqlHelper::normalizeSql('/*! SQL_NO_CACHE */'));
+        self::assertSame('/*M! SQL_NO_CACHE */', SqlHelper::normalizeSql('/*M! SQL_NO_CACHE */'));
+    }
+
+    public function testClausesCannotAccidentallyApplyToASecondStatement(): void
+    {
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('single statement');
+        SqlHelper::appendLimitClause('SELECT id FROM users; SELECT id FROM notes', 1);
+    }
+
+    public function testOrderByAcceptsStringableClausesAndRejectsOtherObjects(): void
+    {
+        $order = new class implements \Stringable {
+            public function __toString(): string
+            {
+                return 'name DESC';
+            }
+        };
+        self::assertSame(
+            'SELECT name FROM users ORDER BY name DESC',
+            SqlHelper::appendOrderByClauses('SELECT name FROM users', [$order])
+        );
+
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('ORDER BY clause at index 1 must be stringable');
+        SqlHelper::appendOrderByClauses('SELECT name FROM users', [$order, new \stdClass()]);
+    }
+
     public function testIdentifierListFromArray(): void
     {
         $out = SqlHelper::identifierList(['id', 'email']);
@@ -193,6 +270,62 @@ final class SqlHelperRawHelpersTest extends TestCase
         );
     }
 
+    public static function rowLocks(): iterable
+    {
+        yield ['FOR UPDATE'];
+        yield ['FOR SHARE NOWAIT'];
+        yield ['FOR NO KEY UPDATE'];
+        yield ['FOR KEY SHARE OF u'];
+        yield ['LOCK IN SHARE MODE SKIP LOCKED'];
+        yield ['FOR /* owner */ NO KEY UPDATE'];
+        yield ['lock /* read */ in share mode'];
+    }
+
+    /** @dataProvider rowLocks */
+    public function testFilterAndPagingPrecedeTheSameRowLock(string $lock): void
+    {
+        $sql = "SELECT u.id FROM users u WHERE u.id = :id {$lock}";
+        self::assertTrue(SqlHelper::hasTopLevelRowLock($sql));
+        $sql = SqlHelper::appendWhereClause($sql, 'active = 1');
+        $sql = SqlHelper::appendOrderByClauses($sql, ['u.id']);
+        $sql = SqlHelper::appendLimitClause($sql, 5);
+        $sql = SqlHelper::appendOffsetClause($sql, 2);
+        self::assertSame(
+            "SELECT u.id FROM users u WHERE u.id = :id AND active = 1 ORDER BY u.id LIMIT 5 OFFSET 2 {$lock}",
+            $sql
+        );
+    }
+
+    public function testParameterNamesAreNotKeywords(): void
+    {
+        $sql = 'SELECT :where AS x, :limit AS y FROM users WHERE id = :offset FOR UPDATE';
+        $sql = SqlHelper::appendWhereClause($sql, 'active = 1');
+        $sql = SqlHelper::appendLimitClause($sql, 3);
+        self::assertSame('SELECT :where AS x, :limit AS y FROM users WHERE id = :offset AND active = 1 LIMIT 3 FOR UPDATE', $sql);
+    }
+
+    public function testOuterFilterPrecedesAQuotedWindowAndIgnoresAnInnerWindow(): void
+    {
+        $head = 'SELECT id, row_number() OVER "sort" FROM (SELECT id FROM users WINDOW w AS (ORDER BY id)) u';
+        $tail = ' WINDOW /* hint */ "sort" AS (ORDER BY id) ORDER BY id';
+        self::assertSame($head . ' WHERE id > 1' . $tail, SqlHelper::appendWhereClause($head . $tail, 'id > 1'));
+        self::assertSame('SELECT window FROM t WHERE id > 1', SqlHelper::appendWhereClause('SELECT window FROM t', 'id > 1'));
+    }
+
+    public function testExplicitFetchAndCommaLimitKeepTheirRowBounds(): void
+    {
+        $sql = 'SELECT id FROM users ORDER BY id FETCH FIRST 5 ROWS ONLY';
+        self::assertSame($sql, SqlHelper::appendLimitClause($sql, 3));
+        self::assertSame(
+            'SELECT id FROM users ORDER BY id OFFSET 2 FETCH FIRST 5 ROWS ONLY',
+            SqlHelper::appendOffsetClause($sql, 2)
+        );
+        $sql = 'SELECT id FROM users ORDER BY id LIMIT :skip, :take';
+        self::assertSame($sql, SqlHelper::appendOffsetClause($sql, 2));
+        $sql = "SELECT id FROM users LIMIT COALESCE(:size, 5) /* , */";
+        self::assertSame($sql . ' OFFSET 2', SqlHelper::appendOffsetClause($sql, 2));
+    }
+
     public function testAppendOrderByClausesIgnoresOrderByInSubquery(): void
     {
         $sql = SqlHelper::appendOrderByClauses(
@@ -266,7 +399,7 @@ final class SqlHelperRawHelpersTest extends TestCase
         );
 
         $this->assertSame(
-            'SELECT * FROM (SELECT id FROM users OFFSET 3) t OFFSET 7',
+            'SELECT * FROM (SELECT id FROM users OFFSET 3) t LIMIT ' . PHP_INT_MAX . ' OFFSET 7',
             $sql
         );
     }
@@ -295,12 +428,82 @@ final class SqlHelperRawHelpersTest extends TestCase
         );
     }
 
-    public function testAppendInsertColumnValue(): void
+    public function testUpdateAssignmentSkipsNamedParametersAndPrecedesFrom(): void
     {
-        $sql = SqlHelper::appendInsertColumnValue(
+        $sql = 'UPDATE queue SET total = :limit, changed = queued IS DISTINCT FROM :queued '
+            . 'FROM stock WHERE stock.id = queue.id RETURNING queue.id';
+        self::assertSame(
+            'UPDATE queue SET total = :limit, changed = queued IS DISTINCT FROM :queued, updated_at = NOW() '
+                . 'FROM stock WHERE stock.id = queue.id RETURNING queue.id',
+            SqlHelper::appendSetAssignment($sql, 'updated_at = NOW()')
+        );
+        self::assertSame(
+            'UPDATE queue SET total = :offset, touched = 1 WHERE id = :id',
+            SqlHelper::appendSetAssignment('UPDATE queue SET total = :offset WHERE id = :id', 'touched = 1')
+        );
+    }
+
+    public function testInsertColumnKeepsQuotedAndNestedParenthesesIntact(): void
+    {
+        $prefix = "WITH source AS (SELECT '(' AS x) INSERT INTO queue (id, label";
+        $values = ") VALUES ((SELECT id FROM users WHERE id = :id FOR SHARE), CONCAT(:name, ')')";
+        $sql = $prefix . $values . ') RETURNING id';
+        self::assertSame(
+            $prefix . ', created_at' . $values . ', NOW()) RETURNING id',
+            SqlHelper::applyInsertPolicy($sql, ['created_at' => 'NOW()'])
+        );
+    }
+
+    public function testInsertPolicyAppliesToEachTupleBeforeUpsertOrReturning(): void
+    {
+        $sql = "INSERT INTO queue (id, label) VALUES (1, CONCAT(')', :name)), /* ( */ (2, 'x,y'), (3, :name)";
+        $expected = "INSERT INTO queue (id, label, actor) VALUES (1, CONCAT(')', :name), :actor), /* ( */ (2, 'x,y', :actor), (3, :name, :actor)";
+        foreach (['', ' RETURNING (id + 1)', ' ON CONFLICT (id) DO NOTHING', ' ON DUPLICATE KEY UPDATE label = VALUES(label)'] as $tail) {
+            self::assertSame($expected . $tail, SqlHelper::applyInsertPolicy($sql . $tail, ['actor' => ':actor']));
+        }
+    }
+
+    public function testUnsupportedInsertCannotSilentlyDropPolicyColumns(): void
+    {
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('INSERT INTO');
+        SqlHelper::applyInsertPolicy('INSERT INTO queue (id) SELECT id FROM users', ['created_at' => 'NOW()']);
+    }
+
+    /** @dataProvider duplicateColumns */
+    public function testInsertRejectsExplicitPolicyColumns(string $target): void
+    {
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage("INSERT already specifies policy column 'tenant'");
+        SqlHelper::applyInsertPolicy(
+            "INSERT INTO posts (id, {$target}) VALUES (1, 2)",
+            ['created_at' => 'CURRENT_TIMESTAMP', 'tenant' => ':tenantId'],
+        );
+    }
+
+    public static function duplicateColumns(): iterable
+    {
+        yield ['tenant'];
+        yield ['"tenant"'];
+        yield ["'tenant'"];
+        yield ['`TENANT`'];
+        yield ['[Tenant]'];
+        yield ['/* input */ tenant /* id */'];
+    }
+
+    public function testInsertPolicySkipsCommentsAndDistinctQuotedNames(): void
+    {
+        self::assertSame(
+            'INSERT INTO users (id /* tenant */, "tenant,name", tenant) VALUES (1, 2, :owner)',
+            SqlHelper::applyInsertPolicy('INSERT INTO users (id /* tenant */, "tenant,name") VALUES (1, 2)', ['tenant' => ':owner']),
+        );
+    }
+
+    public function testApplyInsertPolicy(): void
+    {
+        $sql = SqlHelper::applyInsertPolicy(
             'INSERT INTO users (id, email) VALUES (:id, :email)',
-            'created_at',
-            'CURRENT_TIMESTAMP'
+            ['created_at' => 'CURRENT_TIMESTAMP']
         );
         $this->assertSame(
             'INSERT INTO users (id, email, created_at) VALUES (:id, :email, CURRENT_TIMESTAMP)',
@@ -308,12 +511,11 @@ final class SqlHelperRawHelpersTest extends TestCase
         );
     }
 
-    public function testAppendInsertColumnValueSkipsKeywordAndParensInsideComments(): void
+    public function testApplyInsertPolicySkipsKeywordAndParensInsideComments(): void
     {
-        $sql = SqlHelper::appendInsertColumnValue(
+        $sql = SqlHelper::applyInsertPolicy(
             'INSERT INTO users (id, email) /* values(x) marker */ VALUES (:id, :email)',
-            'created_at',
-            'CURRENT_TIMESTAMP'
+            ['created_at' => 'CURRENT_TIMESTAMP']
         );
         $this->assertSame(
             'INSERT INTO users (id, email, created_at) /* values(x) marker */ VALUES (:id, :email, CURRENT_TIMESTAMP)',
@@ -380,51 +582,29 @@ final class SqlHelperRawHelpersTest extends TestCase
         );
     }
 
-    public function testUniquifyNamedPlaceholdersRewritesDuplicates(): void
+    public function testNamedPlaceholderPlanReservesNamesEvenIfTheyOccurLater(): void
     {
-        $result = SqlHelper::uniquifyNamedPlaceholders(
-            'SELECT * FROM a WHERE id = :id UNION ALL SELECT * FROM b WHERE id = :id',
-            ['id' => 10]
+        $result = SqlHelper::planNamedPlaceholders(
+            'SELECT :id, :id, :other, :id__dup2, :id, :other'
         );
 
-        $this->assertSame(
-            'SELECT * FROM a WHERE id = :id UNION ALL SELECT * FROM b WHERE id = :id__dup2',
-            $result['sql']
-        );
-        $this->assertSame(
-            ['id' => 10, 'id__dup2' => 10],
-            $result['bind']
-        );
+        self::assertSame('SELECT :id, :id__dup3, :other, :id__dup2, :id__dup4, :other__dup2', $result['sql']);
+        self::assertSame([
+            'id' => ['id__dup3', 'id__dup4'],
+            'other' => ['other__dup2'],
+            'id__dup2' => [],
+        ], $result['bindings']);
     }
 
-    public function testUniquifyNamedPlaceholdersSkipsQuotedLiterals(): void
+    public function testNamedPlaceholderPlanIgnoresLiteralsCommentsAndCasts(): void
     {
-        $result = SqlHelper::uniquifyNamedPlaceholders(
-            "SELECT ':id' AS lit, id FROM users WHERE id = :id",
-            ['id' => 10]
-        );
-
-        $this->assertSame(
-            "SELECT ':id' AS lit, id FROM users WHERE id = :id",
-            $result['sql']
-        );
-        $this->assertSame(['id' => 10], $result['bind']);
-    }
-
-    public function testUniquifyNamedPlaceholdersSkipsPostgresDollarQuotedStrings(): void
-    {
-        $result = SqlHelper::uniquifyNamedPlaceholders(
-            'SELECT $$:id$$ AS lit, $tag$:id$tag$ AS lit2, id FROM users WHERE id = :id OR id = :id',
-            ['id' => 10]
-        );
-
-        $this->assertSame(
-            'SELECT $$:id$$ AS lit, $tag$:id$tag$ AS lit2, id FROM users WHERE id = :id OR id = :id__dup2',
-            $result['sql']
-        );
-        $this->assertSame(
-            ['id' => 10, 'id__dup2' => 10],
-            $result['bind']
-        );
+        $sql = <<<'SQL'
+SELECT ':id', ":id", `:id`, $$:id$$, $tag$:id$tag$, :id::id, /* :id */ 1 -- :id
+# :id
+SQL;
+        self::assertSame(['sql' => $sql, 'bindings' => []], SqlHelper::planNamedPlaceholders($sql));
+        $plan = SqlHelper::planNamedPlaceholders($sql . "\n, :id");
+        self::assertSame($sql . "\n, :id__dup2", $plan['sql']);
+        self::assertSame(['id' => ['id__dup2']], $plan['bindings']);
     }
 }

@@ -3,7 +3,7 @@
   <update id="updateUsersBulk" bulkParam="users">
     UPDATE users
     SET email = #{payload.email}
-    WHERE id = #{id}
+    WHERE id = #{users.id}
   </update>
 </mapper>
 

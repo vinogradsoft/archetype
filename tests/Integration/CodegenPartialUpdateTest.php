@@ -35,8 +35,9 @@ final class CodegenPartialUpdateTest extends TestCase
         $this->assertStringNotContainsString("'id' => true", $selfBlock);
 
         $fieldsBlock = $this->extractMethodBlock($mapperCode, 'updateUserFields');
-        $this->assertStringContainsString('array_intersect_key($fields', $fieldsBlock);
-        $this->assertStringContainsString('updateUser($entity, $__fields', $fieldsBlock);
+        $this->assertStringNotContainsString('array_intersect_key(', $fieldsBlock);
+        $this->assertStringContainsString('updateUser($entity, $fields)', $fieldsBlock);
+        $this->assertStringContainsString('return $fields;', $fieldsBlock);
 
         $supportBlock = $this->extractMethodBlock($mapperCode, 'supportsUpdateUserFields');
         $this->assertStringContainsString('return true;', $supportBlock);

@@ -1,26 +1,12 @@
-# 🗄️ Инструменты работы со схемой
+# Инструменты работы со схемой
 
-Актуальные команды для snapshot/diff/plan/apply/status и загрузки SQL-фикстур.
+Команда `schema` сравнивает снимки PostgreSQL и MySQL и помогает проверить план миграции. Для загрузки SQL-файлов используйте `seed`.
 
----
+## Формат снимка
 
-## 📋 Содержание
+Ключ `tables` обязателен. Для пустой схемы используйте `{"tables":{}}`. При чтении снимка из файла команда проверяет имена таблиц, секцию `columns`, строковый тип `type` и логический признак `nullable` у каждого столбца. Ошибка в структуре останавливает команду до генерации SQL.
 
-1. [Обзор](#-обзор)
-2. [Когда применять](#-когда-применять)
-3. [Подключение к БД и env](#-подключение-к-бд-и-env)
-4. [Schema export](#-schema-export)
-5. [Schema diff](#-schema-diff)
-6. [Schema plan](#-schema-plan)
-7. [Schema apply](#-schema-apply)
-8. [Schema status](#-schema-status)
-9. [Ограничения SQL diff (--sql)](#-ограничения-sql-diff---sql)
-10. [Seed — загрузка фикстур](#-seed--загрузка-фикстур)
-11. [Рабочий процесс](#-рабочий-процесс)
-
----
-
-## 🎯 Обзор
+## Обзор
 
 `schema` поддерживает 5 действий:
 
@@ -34,9 +20,7 @@
 
 Отдельно: `seed` для SQL-фикстур.
 
----
-
-## 🧭 Когда применять
+## Когда применять
 
 Этот набор команд нужен не только “для миграций”, а чтобы сделать изменения схемы:
 - предсказуемыми: всегда можно воспроизвести diff между двумя состояниями;
@@ -62,9 +46,7 @@
 - `schema plan` создаёт план-артефакт, который ревьюится вместе с релизом.
 - `schema apply` в CI/production запускается со строгими политиками: без явного `--allow-manual` и без approved plan он упадёт, а не применит рискованные зоны “по умолчанию”.
 
----
-
-## 🔌 Подключение к БД и env
+## Подключение к БД и env
 
 `schema` берёт параметры из `ARCHETYPE_SCHEMA_*`, а если их нет — из `ARCHETYPE_TEST_*`.
 
@@ -94,12 +76,10 @@ ARCHETYPE_SCHEMA_MYSQL_USER=root
 - Если `--db` не передан, драйвер пытается определиться по env (`PG` приоритетнее `MYSQL`).
 - Размер JSON snapshot/plan ограничен (по умолчанию 50 MiB), override: `ARCHETYPE_SCHEMA_MAX_JSON_BYTES`.
 
----
-
-## 📤 Schema export
+## Schema export
 
 ```bash
-php bin/archetype schema export --out schema.json --db pg --pretty
+php vendor/bin/archetype schema export --out schema.json --db pg --pretty
 ```
 
 Когда полезно:
@@ -121,22 +101,20 @@ php bin/archetype schema export --out schema.json --db pg --pretty
 | `--schema <name>` | Имя схемы/БД |
 | `--pretty` | Форматированный JSON |
 
----
-
-## 🔍 Schema diff
+## Schema diff
 
 ```bash
 # DB -> file
-php bin/archetype schema diff --from db --to schema.json --db pg
+php vendor/bin/archetype schema diff --from db --to schema.json --db pg
 
 # file -> DB
-php bin/archetype schema diff --from schema.json --to db --db pg
+php vendor/bin/archetype schema diff --from schema.json --to db --db pg
 
 # file -> file (JSON diff)
-php bin/archetype schema diff --from old.json --to new.json --json --pretty
+php vendor/bin/archetype schema diff --from old.json --to new.json --json --pretty
 
 # file -> file (SQL diff)
-php bin/archetype schema diff --from old.json --to new.json --sql --show-rollback
+php vendor/bin/archetype schema diff --from old.json --to new.json --sql --show-rollback
 ```
 
 ### Опции
@@ -161,10 +139,10 @@ php bin/archetype schema diff --from old.json --to new.json --sql --show-rollbac
 
 ```bash
 # DB baseline vs mapping target
-php bin/archetype schema diff --from db --to-mapping src/Mappers --db pg
+php vendor/bin/archetype schema diff --from db --to-mapping src/Mappers --db pg
 
 # JSON baseline vs mapping target (SQL diff)
-php bin/archetype schema diff --from baseline.json --to-mapping src/Mappers --sql --show-rollback
+php vendor/bin/archetype schema diff --from baseline.json --to-mapping src/Mappers --sql --show-rollback
 ```
 
 | Опция | Описание |
@@ -212,17 +190,15 @@ php bin/archetype schema diff --from baseline.json --to-mapping src/Mappers --sq
 - Для планирования окна: manual zones и риск-профиль помогают заранее понять, где нужна ручная работа.
 - Для CI gate: `--compat-strict/--manual-strict/--idempotent-strict` превращают diff в проверку политики.
 
----
-
-## 🧭 Schema plan
+## Schema plan
 
 Команда формирует `schema-migration-plan` (JSON), пригодный для хранения в VCS.
 
 ```bash
-php bin/archetype schema plan --from old.json --to new.json --out plans/2026-02-20.plan.json --pretty
+php vendor/bin/archetype schema plan --from old.json --to new.json --out plans/2026-02-20.plan.json --pretty
 
 # Mapping-derived target
-php bin/archetype schema plan --from baseline.json --to-mapping src/Mappers --out plans/next.plan.json --pretty
+php vendor/bin/archetype schema plan --from baseline.json --to-mapping src/Mappers --out plans/next.plan.json --pretty
 ```
 
 ### Опции
@@ -249,18 +225,16 @@ php bin/archetype schema plan --from baseline.json --to-mapping src/Mappers --ou
 - Когда вы хотите хранить “план применения” как артефакт релиза и ревьюить его отдельно.
 - Когда в SQL diff есть manual steps: plan можно использовать как основу для approval (подтверждения) в apply.
 
----
-
-## 🚀 Schema apply
+## Schema apply
 
 Применяет SQL diff между `--from` и `--to` в БД и пишет историю в `schema_migrations`.
 
 ```bash
 # Preflight-only
-php bin/archetype schema apply --from old.json --to new.json --db pg --preflight-only --json
+php vendor/bin/archetype schema apply --from old.json --to new.json --db pg --preflight-only --json
 
 # Реальное применение
-php bin/archetype schema apply --from old.json --to new.json --db pg --allow-manual --actor ci-bot
+php vendor/bin/archetype schema apply --from old.json --to new.json --db pg --allow-manual --actor ci-bot
 ```
 
 ### Режимы
@@ -333,14 +307,12 @@ php bin/archetype schema apply --from old.json --to new.json --db pg --allow-man
 - `repo-strict`: дополнительно пытается блокировать небезопасные сценарии (например world-writable файлы, если ОС это позволяет).
 - Используйте `--hook-env` как allowlist: по умолчанию окружение хука изолировано, и это специально сделано, чтобы случайно не утекли секреты в stdout/stderr хука.
 
----
-
-## 📊 Schema status
+## Schema status
 
 Показывает агрегированное состояние `schema_migrations`.
 
 ```bash
-php bin/archetype schema status --db pg --limit 100 --json --pretty
+php vendor/bin/archetype schema status --db pg --limit 100 --json --pretty
 ```
 
 ### Опции
@@ -362,65 +334,59 @@ php bin/archetype schema status --db pg --limit 100 --json --pretty
 - В CI/CD: проверить “что уже применено” перед выкладкой.
 - При инцидентах: увидеть последнюю миграцию, actor и статус (success/failed/running).
 
----
-
-## 🚧 Ограничения SQL diff --sql
+## Ограничения SQL diff --sql
 
 Фактическое поведение генератора:
 
 | Сценарий | Статус | Поведение |
 |----------|:------:|-----------|
-| Добавление/удаление таблиц | ✅ | `CREATE TABLE` / `DROP TABLE` |
-| Добавление/удаление колонок | ✅ | `ALTER TABLE ... ADD/DROP COLUMN` |
-| Изменение `type/nullable/default` | ✅ | `ALTER COLUMN` (PG) / `MODIFY COLUMN` (MySQL) |
-| Изменения PK/index/FK | ✅ | Drop/Add для соответствующих объектов |
-| Rename table/column | ⚠️ | Детектируется как кандидат в manual zone |
-| Backfill/data migration | ❌ | Не генерируется автоматически |
-| Драйверы кроме `pg/mysql` | ❌ | SQL generator не поддерживает |
+| Добавление/удаление таблиц | Да | `CREATE TABLE` / `DROP TABLE` |
+| Добавление/удаление колонок | Да | `ALTER TABLE ... ADD/DROP COLUMN` |
+| Изменение `type/nullable/default` | Да | `ALTER COLUMN` (PG) / `MODIFY COLUMN` (MySQL) |
+| Изменения PK/index/FK | Да | Drop/Add для соответствующих объектов |
+| Rename table/column | Частично | Детектируется как кандидат в manual zone |
+| Backfill/data migration | Нет | Не генерируется автоматически |
+| Драйверы кроме `pg/mysql` | Нет | SQL generator не поддерживает |
 
 Практика для production: воспринимать `--sql` как черновик и дописывать data migration вручную.
 
----
+## Seed — загрузка фикстур
 
-## 🌱 Seed — загрузка фикстур
-
-`seed` остаётся отдельной командой:
+Сначала выполните `seed --dry-run` и проверьте список файлов. В PostgreSQL параметр `--schema` задаёт схему поиска, в MySQL и MariaDB выбирает базу для очистки и выполнения SQL. Флаг `--truncate` очищает таблицы до загрузки, оставляя `schema_migrations`. Используйте отдельную базу с тестовыми данными.
 
 ```bash
-php bin/archetype seed --in fixtures/ --db pg
+php vendor/bin/archetype seed --in fixtures/ --db pg
 ```
 
 | Опция | Описание |
 |-------|----------|
 | `--in <path>` | SQL-файл или директория (обязательно) |
 | `--db <pg\|mysql>` | Драйвер |
-| `--schema <name>` | Override schema/database |
+| `--schema <name>` | Схема PostgreSQL или база MySQL для команды |
 | `--pattern <glob>` | Маска файлов (`*.sql` по умолчанию) |
 | `--truncate` | Очистить таблицы перед загрузкой |
 | `--dry-run` | Показать найденные файлы без исполнения |
 
----
-
-## 🔄 Рабочий процесс
+## Рабочий процесс
 
 ### 1) Зафиксировать baseline
 
 ```bash
-php bin/archetype schema export --out migrations/v001.snapshot.json --db pg --pretty
+php vendor/bin/archetype schema export --out migrations/v001.snapshot.json --db pg --pretty
 ```
 
 ### 2) После изменений схемы
 
 ```bash
-php bin/archetype schema export --out migrations/v002.snapshot.json --db pg --pretty
-php bin/archetype schema plan --from migrations/v001.snapshot.json --to migrations/v002.snapshot.json --out migrations/v002.plan.json --pretty
+php vendor/bin/archetype schema export --out migrations/v002.snapshot.json --db pg --pretty
+php vendor/bin/archetype schema plan --from migrations/v001.snapshot.json --to migrations/v002.snapshot.json --out migrations/v002.plan.json --pretty
 ```
 
 ### 3) Проверить и применить
 
 ```bash
-php bin/archetype schema diff --from migrations/v001.snapshot.json --to migrations/v002.snapshot.json --sql --show-rollback
-php bin/archetype schema apply --from migrations/v001.snapshot.json --to migrations/v002.snapshot.json --db pg --allow-manual --report-out var/schema-apply.json
+php vendor/bin/archetype schema diff --from migrations/v001.snapshot.json --to migrations/v002.snapshot.json --sql --show-rollback
+php vendor/bin/archetype schema apply --from migrations/v001.snapshot.json --to migrations/v002.snapshot.json --db pg --allow-manual --report-out var/schema-apply.json
 ```
 
 ### Mapping-driven workflow (альтернатива)
@@ -429,30 +395,28 @@ php bin/archetype schema apply --from migrations/v001.snapshot.json --to migrati
 
 ```bash
 # 1. Зафиксировать baseline из БД
-php bin/archetype schema export --out baseline.json --db pg --pretty
+php vendor/bin/archetype schema export --out baseline.json --db pg --pretty
 
 # 2. Diff mapping target vs baseline
-php bin/archetype schema diff --from baseline.json --to-mapping src/Mappers --sql
+php vendor/bin/archetype schema diff --from baseline.json --to-mapping src/Mappers --sql
 
 # 3. Сгенерировать plan
-php bin/archetype schema plan --from baseline.json --to-mapping src/Mappers --out migration.plan.json --pretty
+php vendor/bin/archetype schema plan --from baseline.json --to-mapping src/Mappers --out migration.plan.json --pretty
 
 # 4. Применить (mapping input не используется напрямую — через plan или snapshot)
-php bin/archetype schema apply --from baseline.json --to new-state.json --db pg
+php vendor/bin/archetype schema apply --from baseline.json --to new-state.json --db pg
 ```
 
 ### 4) Контроль в CI
 
 ```bash
-php bin/archetype schema status --db pg --json
-php bin/archetype diagnostics --in mappers/ --schema --strict
+php vendor/bin/archetype schema status --db pg --json
+php vendor/bin/archetype diagnostics --in mappers/ --schema --strict
 ```
 
-> 💡 `diagnostics` берёт подключение из `ARCHETYPE_TEST_*` переменных окружения.
+> `diagnostics` берёт подключение из `ARCHETYPE_TEST_*` переменных окружения.
 
----
-
-## 🔗 См. также
+## См. также
 
 - [CLI-команды](cli-reference.md) — полный справочник
 - [Диагностика](diagnostics.md) — валидация XML и SQL

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <mapper namespace="Archetype\Codegen\Bulk\ExampleBulk" interface="Archetype\Codegen\Bulk\ExampleBulk\Repository">
-  <insert id="upsertUserPg" upsert="pg" upsertConflict="id" upsertUpdate="email,name">
+  <insert id="upsertUserPg" upsert="pg" upsertConflict="id" upsertUpdate="email,name" returning="id">
     INSERT INTO users (id, email, name)
     VALUES (#{id}, #{email}, #{name})
   </insert>
@@ -12,13 +12,13 @@
 
   <update id="updateUsersBulk" bulkParam="users">
     UPDATE users
-    SET email = #{email}, name = #{name}
-    WHERE id = #{id} AND tenant_id = #{tenantId}
+    SET email = #{users.email}, name = #{users.name}
+    WHERE id = #{users.id} AND tenant_id = #{tenantId}
   </update>
 
   <delete id="deleteUsersBulk" bulkParam="users">
     DELETE FROM users
-    WHERE id = #{id}
+    WHERE id = #{users.id}
   </delete>
 </mapper>
 

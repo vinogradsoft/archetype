@@ -33,11 +33,19 @@ class MemcachedRegion implements Region
     public function put(string $key, mixed $value, int $lifetime): void
     {
         $version = $this->currentVersion();
-        $this->memcached->set(
+        if (!$this->memcached->set(
             $this->keySpace->entryKey($version, $key),
             $this->encode($value),
-            $lifetime > 0 ? $lifetime : 0
-        );
+            $this->expiration($lifetime),
+        )) {
+            throw new \RuntimeException("Failed to store Memcached entry in '{$this->name}'.");
+        }
+    }
+
+    protected function expiration(int $lifetime): int
+    {
+        // Above 30 days Memcached expects an absolute Unix timestamp.
+        return $lifetime > 30 * 86400 ? time() + $lifetime : max(0, $lifetime);
     }
 
     #[\Override]
@@ -50,42 +58,26 @@ class MemcachedRegion implements Region
     #[\Override]
     public function evictAll(): void
     {
-        $versionKey = $this->keySpace->versionKey();
-        $current = $this->memcached->get($versionKey);
-        $code = $this->memcached->getResultCode();
-        if ($code === \Memcached::RES_SUCCESS && (is_int($current) || (is_string($current) && $current !== ''))) {
-            if ($this->memcached->increment($versionKey, 1) !== false) {
-                return;
-            }
-        }
-
-        if ($this->memcached->add($versionKey, 2, 0)) {
-            return;
-        }
-
-        if ($this->memcached->increment($versionKey, 1) === false) {
-            $this->memcached->set($versionKey, 2, 0);
+        if (!$this->memcached->set($this->keySpace->versionKey(), RegionKeySpace::newVersion())) {
+            throw new \RuntimeException("Failed to evict Memcached region '{$this->name}'.");
         }
     }
 
     protected function currentVersion(): string
     {
-        $versionKey = $this->keySpace->versionKey();
-        $version = $this->memcached->get($versionKey);
-        $code = $this->memcached->getResultCode();
-        if ($code === \Memcached::RES_SUCCESS && (is_int($version) || (is_string($version) && $version !== ''))) {
-            return (string)$version;
+        $key = $this->keySpace->versionKey();
+        $version = $this->memcached->get($key);
+        if ($this->memcached->getResultCode() === \Memcached::RES_NOTFOUND) {
+            $candidate = RegionKeySpace::newVersion();
+            if ($this->memcached->add($key, $candidate)) {
+                return $candidate;
+            }
+            $version = $this->memcached->get($key);
         }
-
-        $this->memcached->add($versionKey, 1, 0);
-        $version = $this->memcached->get($versionKey);
-        $code = $this->memcached->getResultCode();
-        if ($code === \Memcached::RES_SUCCESS && (is_int($version) || (is_string($version) && $version !== ''))) {
-            return (string)$version;
+        if (!is_string($version) || $version === '') {
+            throw new \RuntimeException("Missing Memcached region version for '{$this->name}'.");
         }
-
-        $this->memcached->set($versionKey, 1, 0);
-        return '1';
+        return $version;
     }
 
     protected function encode(mixed $value): string

@@ -5,26 +5,23 @@ namespace Test\Unit;
 
 use Archetype\Codegen\Ir\Sql\SqlIfNode;
 use Archetype\Codegen\Ir\Sql\SqlSetNode;
-use Archetype\Codegen\Ir\Sql\SqlTestExpr;
 use Archetype\Codegen\Ir\Sql\SqlTextNode;
 use Archetype\Codegen\Ir\Sql\SqlTrimNode;
 use Archetype\Codegen\Ir\Sql\SqlWhereNode;
 use Archetype\Codegen\Parser\SqlNodeBuilder;
-use Archetype\Codegen\Parser\SqlTextProcessor;
+use Archetype\Codegen\Parser\TestExpressionParser;
 use PHPUnit\Framework\TestCase;
 
 final class SqlNodeBuilderStaticRenderTest extends TestCase
 {
-    private function builder(): SqlNodeBuilder
+    public function testStaticRenderPreservesSpacesInsideSplitQuotedText(): void
     {
-        return new SqlNodeBuilder(
-            [],
-            static fn(string $text): SqlTextNode => new SqlTextNode(
-                SqlTextProcessor::convertPlaceholders($text),
-                SqlTextProcessor::extractParams($text),
-                SqlTextProcessor::extractTextParams($text),
-            ),
-        );
+        $sql = (new SqlNodeBuilder([]))->tryRenderStaticSql([
+            new SqlTextNode("  SELECT  'a ", [], []),
+            new SqlTextNode("  b'   AS  `c   d` ", [], []),
+        ]);
+
+        self::assertSame("SELECT 'a   b' AS `c   d`", $sql);
     }
 
     public function testTextOnlyNodesRenderToString(): void
@@ -34,7 +31,7 @@ final class SqlNodeBuilderStaticRenderTest extends TestCase
             new SqlTextNode(' WHERE id = :id', ['id'], []),
         ];
 
-        $result = $this->builder()->tryRenderStaticSql($nodes);
+        $result = (new SqlNodeBuilder([]))->tryRenderStaticSql($nodes);
 
         $this->assertSame('SELECT * FROM users WHERE id = :id', $result);
     }
@@ -48,7 +45,7 @@ final class SqlNodeBuilderStaticRenderTest extends TestCase
             ]),
         ];
 
-        $result = $this->builder()->tryRenderStaticSql($nodes);
+        $result = (new SqlNodeBuilder([]))->tryRenderStaticSql($nodes);
 
         $this->assertSame('SELECT * FROM users WHERE status = :status', $result);
     }
@@ -62,7 +59,7 @@ final class SqlNodeBuilderStaticRenderTest extends TestCase
             ]),
         ];
 
-        $result = $this->builder()->tryRenderStaticSql($nodes);
+        $result = (new SqlNodeBuilder([]))->tryRenderStaticSql($nodes);
 
         $this->assertSame('UPDATE users SET name = :name', $result);
     }
@@ -80,7 +77,7 @@ final class SqlNodeBuilderStaticRenderTest extends TestCase
             ),
         ];
 
-        $result = $this->builder()->tryRenderStaticSql($nodes);
+        $result = (new SqlNodeBuilder([]))->tryRenderStaticSql($nodes);
 
         $this->assertSame('SELECT * FROM users WHERE x = 1 AND y = 2', $result);
     }
@@ -91,20 +88,20 @@ final class SqlNodeBuilderStaticRenderTest extends TestCase
             new SqlTextNode('SELECT * FROM users', [], []),
             new SqlWhereNode([
                 new SqlIfNode(
-                    new SqlTestExpr('$name', ['name']),
+                    (new TestExpressionParser())->parse('name'),
                     [new SqlTextNode(' AND name = :name', ['name'], [])]
                 ),
             ]),
         ];
 
-        $result = $this->builder()->tryRenderStaticSql($nodes);
+        $result = (new SqlNodeBuilder([]))->tryRenderStaticSql($nodes);
 
         $this->assertNull($result);
     }
 
     public function testEmptyNodesReturnEmptyString(): void
     {
-        $result = $this->builder()->tryRenderStaticSql([]);
+        $result = (new SqlNodeBuilder([]))->tryRenderStaticSql([]);
 
         $this->assertSame('', $result);
     }

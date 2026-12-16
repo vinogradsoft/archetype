@@ -4,11 +4,76 @@ declare(strict_types=1);
 namespace Test\Integration;
 
 use Archetype\Codegen\Generator\StubGenerator;
+use Archetype\Codegen\Jti\ExampleJti\Dog;
+use Archetype\Codegen\Jti\ExampleJti\ExampleJtiRegistry;
 use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\Runtime\MapperHelper;
+use Archetype\Database\ClientRegistry;
+use Archetype\Database\PdoClient;
+use Archetype\Mapper\MapperRegistry;
+use Archetype\Mapper\UnitOfWork;
 use PHPUnit\Framework\TestCase;
+use Test\Support\SqliteAccess;
 
 final class CodegenJtiIntegrationTest extends TestCase
 {
+    public static function changedInputs(): iterable
+    {
+        foreach (['add', 'persist', 'remove'] as $action) {
+            yield $action . ' identity' => [$action, 'id'];
+        }
+        yield 'insert values' => ['add', 'barks'];
+        yield 'update values' => ['persist', 'barks'];
+    }
+
+    /**
+     * @requires extension pdo_sqlite
+     * @dataProvider changedInputs
+     */
+    public function testJoinedWriteRejectsMixedInputsBeforeTheSecondStatement(string $action, string $property): void
+    {
+        $ir = (new MapperXmlParser())->parseFile($this->rootPath('tests/fixtures/xml/codegen/codegen-jti.xml'));
+        foreach ((new StubGenerator())->write($ir, $this->rootPath('var/generated')) as $file) {
+            require_once $file;
+        }
+        $db = new PdoClient(new SqliteAccess([]));
+        $db->update('CREATE TABLE animals (id INTEGER PRIMARY KEY, type TEXT, name TEXT)');
+        $db->update('CREATE TABLE dogs (id INTEGER PRIMARY KEY, barks INTEGER)');
+        if ($action !== 'add') {
+            $db->insert("INSERT INTO animals VALUES (1, 'dog', 'old')");
+            $db->insert('INSERT INTO dogs VALUES (1, 1)');
+        }
+        $clients = new ClientRegistry();
+        $clients->register('default', static fn() => $db);
+        $registry = new MapperRegistry([Dog::class => ExampleJtiRegistry::create($clients)]);
+        $work = new UnitOfWork($registry, $db->getTransactionManager());
+        $dog = new Dog();
+        foreach (['id' => 1, 'type' => 'dog', 'name' => 'new', 'barks' => 2] as $field => $value) {
+            MapperHelper::assignKey($dog, $field, $value);
+        }
+        $work->{$action}($dog);
+        $calls = 0;
+        $db->setLogger(static function () use ($dog, $property, &$calls): void {
+            ++$calls;
+            MapperHelper::assignKey($dog, $property, 3);
+        });
+        try {
+            $work->flush();
+            self::fail('The next statement used different inputs.');
+        } catch (\RuntimeException $error) {
+            self::assertStringContainsString($property === 'id' ? 'identifier changed' : 'fields changed', $error->getMessage());
+        }
+        $db->setLogger(null);
+        self::assertSame(1, $calls);
+        self::assertSame(1, $work->pendingCount());
+        self::assertSame($action === 'add' ? [] : [['name' => 'old']], $db->select('SELECT name FROM animals'));
+        self::assertSame($action === 'add' ? [] : [['barks' => 1]], $db->select('SELECT barks FROM dogs'));
+        MapperHelper::assignKey($dog, $property, $property === 'id' ? 1 : 2);
+        $work->flush();
+        self::assertSame($action === 'remove' ? [] : [['name' => 'new']], $db->select('SELECT name FROM animals'));
+        self::assertSame($action === 'remove' ? [] : [['barks' => 2]], $db->select('SELECT barks FROM dogs'));
+    }
+
     public function testJoinedTableCrudCallsAreOrdered(): void
     {
         $parser = new MapperXmlParser();

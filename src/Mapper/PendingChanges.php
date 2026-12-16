@@ -1,0 +1,103 @@
+<?php
+declare(strict_types=1);
+
+namespace Archetype\Mapper;
+
+/** @internal A shallow clone preserves the write queue without copying entities. */
+final class PendingChanges
+{
+    /** @var array<string, object> */
+    public array $dirtyObjects = [];
+    /** @var array<string, object> */
+    public array $newObjects = [];
+    /** @var array<string, object> */
+    public array $removedObjects = [];
+    /** @var list<array{object, string, list<object>, list<?string>}> */
+    public array $orphanRemovals = [];
+    /** @var list<array{object, string, ?string}> */
+    public array $orphanRemovalsByOwner = [];
+    /** @var array<string, array<string, bool>> */
+    public array $dirtyFields = [];
+    /** @var array<string, bool> */
+    public array $dirtyFieldsExplicit = [];
+    /** @var array<string, array<string, bool>> Changed keys for updates scheduled by automatic change detection. */
+    public array $detected = [];
+
+    public function scheduled(string $key): ?object
+    {
+        return $this->newObjects[$key] ?? $this->dirtyObjects[$key] ?? $this->removedObjects[$key] ?? null;
+    }
+
+    /** References must still point to the exact objects selected for this attempt. */
+    public function sameBatch(self $other): bool
+    {
+        return $this->newObjects === $other->newObjects
+            && $this->dirtyObjects === $other->dirtyObjects
+            && $this->removedObjects === $other->removedObjects
+            && $this->orphanRemovals === $other->orphanRemovals
+            && $this->orphanRemovalsByOwner === $other->orphanRemovalsByOwner
+            && $this->dirtyFields === $other->dirtyFields
+            && $this->dirtyFieldsExplicit === $other->dirtyFieldsExplicit
+            && $this->detected === $other->detected;
+    }
+
+    public static function assertSameInstance(?object $scheduled, object $entity): void
+    {
+        if ($scheduled !== null && $scheduled !== $entity) {
+            throw new \RuntimeException('A different instance is already scheduled for ' . $entity::class);
+        }
+    }
+
+    public function queueInsert(object $entity, string $key): void
+    {
+        if ($this->scheduled($key) !== null) {
+            throw new \RuntimeException('A write is already scheduled for ' . $entity::class);
+        }
+        $this->newObjects[$key] = $entity;
+    }
+
+    /** @param array<string, bool>|null $fields */
+    public function queueUpdate(object $entity, string $key, ?array $fields = null, bool $explicit = false): void
+    {
+        self::assertSameInstance($this->scheduled($key), $entity);
+        if (isset($this->removedObjects[$key])) {
+            throw new \RuntimeException('Cannot update an entity scheduled for removal.');
+        }
+        if (isset($this->newObjects[$key])) {
+            return;
+        }
+        unset($this->detected[$key]);
+        // An unmasked update already includes any partial request for the same object.
+        if (isset($this->dirtyObjects[$key])) {
+            if (!isset($this->dirtyFields[$key])) {
+                return;
+            }
+            if ($fields === null) {
+                unset($this->dirtyFields[$key], $this->dirtyFieldsExplicit[$key]);
+                return;
+            }
+        }
+        $this->dirtyObjects[$key] = $entity;
+        if ($fields !== null) {
+            $this->dirtyFields[$key] = ($this->dirtyFields[$key] ?? []) + $fields;
+        }
+        if ($explicit) {
+            $this->dirtyFieldsExplicit[$key] = true;
+        }
+    }
+
+    public function queueRemoval(object $entity, string $key, ?string $id): void
+    {
+        self::assertSameInstance($this->scheduled($key), $entity);
+        if (isset($this->newObjects[$key])) {
+            unset($this->newObjects[$key]);
+            return;
+        }
+
+        if ($id === null) {
+            throw new \RuntimeException('Id not null.');
+        }
+        unset($this->dirtyObjects[$key], $this->dirtyFields[$key], $this->dirtyFieldsExplicit[$key], $this->detected[$key]);
+        $this->removedObjects[$key] = $entity;
+    }
+}

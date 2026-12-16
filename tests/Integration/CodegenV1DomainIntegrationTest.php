@@ -13,7 +13,7 @@ final class CodegenV1DomainIntegrationTest extends TestCase
     {
         $parser = new MapperXmlParser();
         $generator = new StubGenerator();
-        $path = $this->rootPath('docs/specs/v1/user-domain.xml');
+        $path = $this->rootPath('tests/fixtures/xml/domain/user.xml');
 
         $this->assertFileExists($path);
         $mapper = $parser->parseFile($path);
@@ -31,7 +31,7 @@ final class CodegenV1DomainIntegrationTest extends TestCase
             "CollectionHelper::build('Archetype\\\\Util\\\\ArrayList'",
             $mapperCode
         );
-        $this->assertStringContainsString('assignKey($__relRes', $mapperCode);
+        $this->assertStringContainsString('assignKey($__relValue1, \'user\', $root)', $mapperCode);
         $this->assertStringContainsString("'user'", $mapperCode);
 
         $dataAccessPath = 'Archetype/V1/User/UserDataAccess.php';
@@ -43,7 +43,7 @@ final class CodegenV1DomainIntegrationTest extends TestCase
         $this->assertArrayHasKey($lazyAssocPath, $files);
         $lazyAssocCode = $files[$lazyAssocPath];
         $this->assertStringContainsString('extends \\Archetype\\V1\\User\\Dna', $lazyAssocCode);
-        $this->assertStringContainsString('function toVarDump', $lazyAssocCode);
+        $this->assertStringContainsString('function getDnaChains', $lazyAssocCode);
 
         $lazyCollectionPath = 'Archetype/V1/User/ProjectsLazy.php';
         $this->assertArrayHasKey($lazyCollectionPath, $files);
@@ -55,7 +55,7 @@ final class CodegenV1DomainIntegrationTest extends TestCase
     {
         $parser = new MapperXmlParser();
         $generator = new StubGenerator();
-        $path = $this->rootPath('docs/specs/v1/post-domain.xml');
+        $path = $this->rootPath('tests/fixtures/xml/domain/post.xml');
 
         $this->assertFileExists($path);
         $mapper = $parser->parseFile($path);
@@ -76,7 +76,7 @@ final class CodegenV1DomainIntegrationTest extends TestCase
     {
         $parser = new MapperXmlParser();
         $generator = new StubGenerator();
-        $path = $this->rootPath('docs/specs/v1/comment-domain.xml');
+        $path = $this->rootPath('tests/fixtures/xml/domain/comment.xml');
 
         $this->assertFileExists($path);
         $mapper = $parser->parseFile($path);

@@ -5,9 +5,12 @@ namespace Test\Unit;
 
 use Archetype\Database\Client;
 use Archetype\Database\ClientRegistry;
+use Archetype\Database\ProviderCapabilities;
+use Archetype\Database\ProviderCapabilitiesProvider;
 use Archetype\Database\ReadWriteSplitClient;
 use Archetype\Database\TransactionExecutor;
 use PHPUnit\Framework\TestCase;
+use Test\Support\RecordingTransactionExecutor;
 
 final class ReadWriteSplitClientTest extends TestCase
 {
@@ -24,6 +27,18 @@ final class ReadWriteSplitClientTest extends TestCase
 
         $this->assertSame(0, $primary->selectCalls);
         $this->assertSame(1, $replica->selectCalls);
+    }
+
+    public function testStreamProjectionFollowsReadRouting(): void
+    {
+        $primary = new RwFakeClient();
+        $replica = new RwFakeClient();
+        $client = new ReadWriteSplitClient($primary, $replica, 0.0);
+        self::assertSame([false], iterator_to_array($client->selectStream('SELECT flag', firstColumn: true)));
+        self::assertSame(1, $replica->selectStreamCalls);
+        $client->getTransactionManager()->beginTransaction();
+        self::assertSame([['flag' => false]], iterator_to_array($client->selectStream('SELECT flag')));
+        self::assertSame(1, $primary->selectStreamCalls);
     }
 
     public function testWriteEnablesStickyReadsOnPrimary(): void
@@ -83,6 +98,47 @@ final class ReadWriteSplitClientTest extends TestCase
         $this->assertSame(2, $replica->selectCalls);
     }
 
+    public function testStickyWritesRequireCommitHooksBeforeChangingData(): void
+    {
+        $primary = new RwFakeClient();
+        $client = new ReadWriteSplitClient($primary, new RwFakeClient());
+        $primary->tx->beginTransaction();
+        try {
+            $client->delete('DELETE FROM items');
+            self::fail('Expected sticky reads to require transaction hooks');
+        } catch (\LogicException $e) {
+            self::assertStringContainsString('TransactionHookExecutor', $e->getMessage());
+        } finally {
+            $primary->tx->rollBack();
+        }
+        self::assertSame(0, $primary->deleteCalls);
+    }
+
+    public function testNoCommitHooksNeededWithoutReplicaOrWithStickyReadsDisabled(): void
+    {
+        $primary = new RwFakeClient();
+        $primary->tx->beginTransaction();
+        (new ReadWriteSplitClient($primary))->insert('INSERT INTO items VALUES (1)');
+        (new ReadWriteSplitClient($primary, new RwFakeClient(), 0.0))->delete('DELETE FROM items');
+        $primary->tx->commit();
+
+        self::assertSame(1, $primary->insertCalls);
+        self::assertSame(1, $primary->deleteCalls);
+    }
+
+    public function testKnownReplicaLimitsApplyEvenWhenPrimaryDoesNotAdvertiseCapabilities(): void
+    {
+        $replica = new class extends RwFakeClient implements ProviderCapabilitiesProvider {
+            public function providerCapabilities(): ProviderCapabilities
+            {
+                return new ProviderCapabilities(true, false, false, false, false, false, false);
+            }
+        };
+        $caps = (new ReadWriteSplitClient(new RwFakeClient(), $replica))->providerCapabilities();
+        self::assertFalse($caps->supports(ProviderCapabilities::FEATURE_STREAM));
+        self::assertTrue($caps->supports(ProviderCapabilities::FEATURE_BULK));
+    }
+
     public function testRegistryRegisterReadWriteBuildsRoutingClient(): void
     {
         $registry = new ClientRegistry();
@@ -104,18 +160,18 @@ final class ReadWriteSplitClientTest extends TestCase
     }
 }
 
-final class RwFakeClient implements Client
+class RwFakeClient implements Client
 {
     public int $selectCalls = 0;
     public int $selectStreamCalls = 0;
     public int $insertCalls = 0;
     public int $updateCalls = 0;
     public int $deleteCalls = 0;
-    public RwFakeTransactionExecutor $tx;
+    public RecordingTransactionExecutor $tx;
 
     public function __construct()
     {
-        $this->tx = new RwFakeTransactionExecutor();
+        $this->tx = new RecordingTransactionExecutor();
     }
 
     #[\Override]
@@ -126,10 +182,10 @@ final class RwFakeClient implements Client
     }
 
     #[\Override]
-    public function selectStream(string $query, ?array $bindValues = null): iterable
+    public function selectStream(string $query, ?array $bindValues = null, bool $firstColumn = false): iterable
     {
         $this->selectStreamCalls++;
-        yield from [];
+        yield $firstColumn ? false : ['flag' => false];
     }
 
     #[\Override]
@@ -157,47 +213,5 @@ final class RwFakeClient implements Client
     public function getTransactionManager(): TransactionExecutor
     {
         return $this->tx;
-    }
-}
-
-final class RwFakeTransactionExecutor implements TransactionExecutor
-{
-    private int $level = 0;
-
-    #[\Override]
-    public function beginTransaction(): bool
-    {
-        $this->level++;
-        return true;
-    }
-
-    #[\Override]
-    public function commit(): bool
-    {
-        if ($this->level > 0) {
-            $this->level--;
-        }
-        return true;
-    }
-
-    #[\Override]
-    public function rollBack(): bool
-    {
-        if ($this->level > 0) {
-            $this->level--;
-        }
-        return true;
-    }
-
-    #[\Override]
-    public function getName(): string
-    {
-        return 'rw';
-    }
-
-    #[\Override]
-    public function getLevel(): int
-    {
-        return $this->level;
     }
 }

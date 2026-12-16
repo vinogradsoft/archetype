@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Test\Unit;
 
+use Archetype\Database\AfterCommitException;
 use Archetype\Database\RetryPolicy;
 use PHPUnit\Framework\TestCase;
 
@@ -24,6 +25,13 @@ final class RetryPolicyTest extends TestCase
         $ex->errorInfo = ['HY000', 1213, 'deadlock found'];
 
         $this->assertTrue($policy->isRetriable($ex));
+    }
+
+    public function testWrappedAfterCommitErrorsNeverQualifyForReplay(): void
+    {
+        $policy = RetryPolicy::forDeadlocks();
+        $failure = new AfterCommitException(new \RuntimeException('hook failed', 40001));
+        self::assertFalse($policy->shouldRetry(new \RuntimeException('wrapped', 0, $failure), 0));
     }
 
     public function testShouldRetryHonorsMaxRetries(): void

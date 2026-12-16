@@ -5,10 +5,13 @@ namespace Archetype\Codegen\Generator\Renderer;
 
 use Archetype\Codegen\Generator\GeneratorContext;
 use Archetype\Codegen\Generator\ParamContext;
-use Archetype\Codegen\Ir\FieldMapIr;
+use Archetype\Codegen\Ir\EmbeddableMapIr;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\ResultMapIr;
 
+/**
+ * @phpstan-import-type SqlLocals from SqlNodeRenderer
+ */
 final class PropertyAccessRenderer
 {
     private bool $needsPropertyHelpers = false;
@@ -31,6 +34,27 @@ final class PropertyAccessRenderer
     public function needsPropertyHelpers(): bool
     {
         return $this->needsPropertyHelpers;
+    }
+
+    public function renderParamProperty(string $param, string $token, ParamContext $context): string
+    {
+        $column = $context->writeColumnsByParam[$param][$token] ?? null;
+        $property = $column['property'] ?? $token;
+        $mapId = $context->mapIdByParam[$param] ?? null;
+        $ownerType = $this->resolveParamType($param, $context);
+        $input = $context->variable($param);
+        if (!isset($column['embeddable'])) {
+            return $this->renderPropertyAccessExpr($input, $property, $mapId, $ownerType);
+        }
+
+        [$parent, $child] = explode('.', $property, 2);
+        $parentExpr = $this->renderPropertyAccessExpr($input, $parent, $mapId, $ownerType);
+        $variable = '$__embedded';
+        $map = $column['embeddable'];
+        $childExpr = $this->renderMappedAccessExpr($variable, $child, $map, $map->getType())
+            ?? $this->context->renderReflectionReadExpr($variable, $child);
+
+        return "(({$variable} = {$parentExpr}) === null ? null : {$childExpr})";
     }
 
     public function renderPropertyAccessExpr(
@@ -94,6 +118,7 @@ PHP;
 
     /**
      * @param string[] $params
+     * @param SqlLocals $locals
      */
     public function rewritePropertyExpressions(
         string $php,
@@ -103,52 +128,40 @@ PHP;
     ): string {
         $replacements = [];
         foreach ($params as $param) {
-            if (isset($context->bindNameSet[$param])) {
+            if (isset($locals['vars'][$param])) {
+                $replacements['$' . $param] = $locals['vars'][$param];
+                continue;
+            }
+            if (isset($context->bindNameSet[$param]) || isset($context->paramNameSet[$param])) {
+                $variable = $context->variable($param);
+                if ($variable !== '$' . $param) {
+                    $replacements['$' . $param] = $variable;
+                }
                 continue;
             }
 
             $parts = explode('.', $param, 2);
             if (count($parts) === 2) {
                 [$root, $property] = $parts;
-                if (isset($locals[$root])) {
-                    $valueExpr = '$' . $root;
-                    $mapId = null;
-                    $ownerType = null;
+                $key = '$' . $root . '->' . $property;
+                if (isset($locals['vars'][$root])) {
+                    $replacements[$key] = $this->renderPropertyAccessExpr($locals['vars'][$root], $property, null);
                 } elseif (isset($context->paramNameSet[$root])) {
-                    $valueExpr = '$' . $root;
-                    $mapId = $context->mapIdByParam[$root] ?? null;
-                    $ownerType = $this->resolveParamType($root, $context);
-                } else {
-                    continue;
-                }
-                if (isset($context->paramNameSet[$root]) && $this->isArrayParam($root, $context)) {
-                    $propExpr = var_export($property, true);
-                    $replacements['$' . $root . '->' . $property] = "{$valueExpr}[{$propExpr}] ?? null";
-                } else {
-                    $replacements['$' . $root . '->' . $property] = $this->renderPropertyAccessExpr(
-                        $valueExpr,
-                        $property,
-                        $mapId,
-                        $ownerType
-                    );
+                    if ($context->isArrayParam($root)) {
+                        $replacements[$key] = '(' . $context->variable($root) . '[' . var_export($property, true) . '] ?? null)';
+                    } else {
+                        $replacements[$key] = $this->renderParamProperty($root, $property, $context);
+                    }
                 }
                 continue;
             }
 
             $name = $parts[0];
-            if (isset($locals[$name]) || isset($context->bindNameSet[$name]) || isset($context->paramNameSet[$name])) {
-                continue;
-            }
             $short = $context->singleObjectParam;
             if ($short === null) {
                 continue;
             }
-            $replacements['$' . $name] = $this->renderPropertyAccessExpr(
-                '$' . $short,
-                $name,
-                $context->mapIdByParam[$short] ?? null,
-                $this->resolveParamType($short, $context)
-            );
+            $replacements['$' . $name] = $this->renderParamProperty($short, $name, $context);
         }
 
         return $this->replaceExprTokens($php, $replacements);
@@ -252,7 +265,7 @@ PHP;
         if ($mapper !== null && $ownerType !== null) {
             $resultMap = $mapper->findResultMapByType($ownerType);
             if ($resultMap !== null) {
-                $expr = $this->renderResultMapAccessExpr($valueExpr, $property, $resultMap, $ownerType);
+                $expr = $this->renderMappedAccessExpr($valueExpr, $property, $resultMap, $ownerType);
                 if ($expr !== null) {
                     return $expr;
                 }
@@ -271,7 +284,7 @@ PHP;
                     return $valueExpr . '->' . $property;
                 }
                 if ($access === 'reflection') {
-                    return $this->renderReflectionReadExpr($valueExpr, $property);
+                    return $this->context->renderReflectionReadExpr($valueExpr, $property);
                 }
             }
         }
@@ -279,13 +292,13 @@ PHP;
         return null;
     }
 
-    private function renderResultMapAccessExpr(
+    private function renderMappedAccessExpr(
         string $valueExpr,
         string $property,
-        ResultMapIr $resultMap,
+        ResultMapIr|EmbeddableMapIr $resultMap,
         ?string $ownerType = null
     ): ?string {
-        $field = $this->findResultMapField($resultMap, $property);
+        $field = $resultMap->findField($property);
         $access = $field?->getReadAccess()
             ?? $resultMap->getReadAccess()
             ?? $this->mapper?->getReadAccess();
@@ -307,27 +320,7 @@ PHP;
             return $valueExpr . '->' . $method . '()';
         }
         if ($access === 'reflection') {
-            return $this->renderReflectionReadExpr($valueExpr, $property);
-        }
-        return null;
-    }
-
-    private function renderReflectionReadExpr(string $valueExpr, string $property): string
-    {
-        $propExpr = var_export($property, true);
-        return '\\Archetype\\Codegen\\Runtime\\MapperHelper::readKey('
-            . $valueExpr
-            . ', '
-            . $propExpr
-            . ')';
-    }
-
-    private function findResultMapField(ResultMapIr $resultMap, string $property): ?FieldMapIr
-    {
-        foreach ($resultMap->getFields() as $field) {
-            if ($field->getProperty() === $property) {
-                return $field;
-            }
+            return $this->context->renderReflectionReadExpr($valueExpr, $property);
         }
         return null;
     }
@@ -341,11 +334,7 @@ PHP;
         if (!class_exists($class)) {
             return null;
         }
-        try {
-            $ref = new \ReflectionClass($class);
-        } catch (\ReflectionException) {
-            return null;
-        }
+        $ref = new \ReflectionClass($class);
         if ($ref->hasMethod('__call') || $ref->hasMethod('__get')) {
             return null;
         }
@@ -383,15 +372,6 @@ PHP;
             return null;
         }
         return $typeInfo['type'];
-    }
-
-    private function isArrayParam(string $name, ParamContext $context): bool
-    {
-        $typeInfo = $context->paramTypes[$name] ?? null;
-        if ($typeInfo === null) {
-            return false;
-        }
-        return $typeInfo['builtin'] && $typeInfo['type'] === 'array';
     }
 
     private function normalizeClassName(string $name): string

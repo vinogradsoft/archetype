@@ -30,20 +30,18 @@ final class ArrayConcurrentRegion extends ArrayRegion implements ConcurrentRegio
     #[\Override]
     public function lock(string $key): Lock
     {
-        $version = $this->currentVersion();
-        $lockKey = $this->keySpace->lockKey($version, $key);
-        $lockValue = $version . ':' . bin2hex(random_bytes(16));
+        $lockValue = bin2hex(random_bytes(16));
         $deadline = microtime(true) + ($this->lockWaitTimeoutMs / 1000);
 
         while (true) {
-            $current = $this->store->locks[$lockKey] ?? null;
-            if (is_array($current) && (float)($current['expiresAt'] ?? 0.0) <= microtime(true)) {
-                unset($this->store->locks[$lockKey]);
+            $current = $this->locks[$key] ?? null;
+            if (is_array($current) && $current['expiresAt'] <= microtime(true)) {
+                unset($this->locks[$key]);
                 $current = null;
             }
 
             if (!is_array($current)) {
-                $this->store->locks[$lockKey] = [
+                $this->locks[$key] = [
                     'expiresAt' => microtime(true) + $this->lockLifetime,
                     'value' => $lockValue,
                 ];
@@ -61,43 +59,8 @@ final class ArrayConcurrentRegion extends ArrayRegion implements ConcurrentRegio
     #[\Override]
     public function unlock(string $key, Lock $lock): void
     {
-        $version = $this->lockVersion($lock);
-        if ($version === null) {
-            return;
+        if (($this->locks[$key]['value'] ?? null) === $lock->getValue()) {
+            unset($this->locks[$key]);
         }
-
-        $lockKey = $this->keySpace->lockKey($version, $key);
-        $current = $this->store->locks[$lockKey] ?? null;
-        if (!is_array($current)) {
-            return;
-        }
-        if (($current['value'] ?? null) !== $lock->getValue()) {
-            return;
-        }
-
-        unset($this->store->locks[$lockKey]);
-    }
-
-    #[\Override]
-    public function evictAll(): void
-    {
-        parent::evictAll();
-
-        foreach (array_keys($this->store->locks) as $lockKey) {
-            if (str_starts_with($lockKey, $this->keySpace->lockPrefix())) {
-                unset($this->store->locks[$lockKey]);
-            }
-        }
-    }
-
-    private function lockVersion(Lock $lock): ?string
-    {
-        $value = $lock->getValue();
-        $pos = strpos($value, ':');
-        if ($pos === false || $pos <= 0) {
-            return null;
-        }
-
-        return substr($value, 0, $pos);
     }
 }

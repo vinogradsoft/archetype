@@ -49,7 +49,7 @@ final class CodegenCollectionCacheInsertBatchRuntimeTest extends TestCase
         $project->userId = 7;
         $project->name = 'new';
 
-        $mapper->insertProjectsBatch([$project]);
+        self::assertSame(0, $mapper->insertProjectsBatch([$project]));
 
         self::assertSame(1, $client->insertBatchCount());
         self::assertArrayNotHasKey($userSevenKey, $collectionRegion->items());
@@ -117,6 +117,8 @@ final class CodegenCollectionCacheInsertBatchRuntimeTest extends TestCase
 
 final class InsertBatchCollectionCacheTestClient implements Client
 {
+    use \Test\Support\StreamsSelectedRows;
+
     /** @var array<int, list<array<string, mixed>>> */
     private array $usersById = [];
 
@@ -172,14 +174,6 @@ final class InsertBatchCollectionCacheTestClient implements Client
         }
 
         return [];
-    }
-
-    #[\Override]
-    public function selectStream(string $query, ?array $bindValues = null): iterable
-    {
-        foreach ($this->select($query, $bindValues) as $row) {
-            yield $row;
-        }
     }
 
     #[\Override]

@@ -17,6 +17,10 @@ use Archetype\Database\Client;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\NoopTransactionExecutor;
 use Archetype\Database\TransactionExecutor;
+use Archetype\Codegen\User\ExampleCrudRw\User;
+use Archetype\Mapper\FlushOptions;
+use Archetype\Mapper\MapperRegistry;
+use Archetype\Mapper\UnitOfWork;
 use PHPUnit\Framework\TestCase;
 
 final class CodegenEntityCacheTransactionSemanticsTest extends TestCase
@@ -26,6 +30,217 @@ final class CodegenEntityCacheTransactionSemanticsTest extends TestCase
     public static function setUpBeforeClass(): void
     {
         self::ensureGenerated();
+    }
+
+    public static function cacheModes(): iterable
+    {
+        yield 'identity only' => [false];
+        yield 'with entity region' => [true];
+    }
+
+    /** @dataProvider cacheModes */
+    public function testExplicitLookupAndOrdinarySqlHaveDifferentDeletionVisibility(bool $cached): void
+    {
+        [$mapper, $client, $registry, $work, $region] = $this->lookupContext($cached);
+        $user = $mapper->getUser(1);
+        MapperHelper::assignKey($user, 'name', 'local');
+        self::assertSame($user, $mapper->getUser(1));
+        self::assertSame(1, $client->selectCount());
+        self::assertSame('original', $registry->getSnapshotMap()->get(User::class, '1')['name']);
+        self::assertSame($user, $mapper->queryUser(1));
+        self::assertSame(2, $client->selectCount());
+        $client->removeRow('1');
+        self::assertNull($mapper->queryUser(1));
+        self::assertSame($user, $mapper->getUser(1));
+        self::assertSame('local', MapperHelper::readKey($user, 'name'));
+        self::assertSame(3, $client->selectCount());
+        $work->clearManagedState();
+        if ($cached) {
+            self::assertNotNull($region->get('1'));
+            $mapper->evictEntity(User::class, 1);
+        }
+        try {
+            $mapper->getUser(1);
+            self::fail('Missing entity must reach SQL after clearing caches');
+        } catch (\RuntimeException $e) {
+            self::assertStringContainsString('No rows returned', $e->getMessage());
+        }
+        self::assertSame(4, $client->selectCount());
+    }
+
+    /** @dataProvider cacheModes */
+    public function testAfterCommitReaderCannotRepopulateIdentityMapFromPreCommitData(bool $cached): void
+    {
+        [$mapper, $client] = $this->lookupContext($cached);
+        $tx = $client->getTransactionManager();
+        $user = $mapper->getUser(1);
+        $tx->beginTransaction();
+        $seen = null;
+        $tx->addAfterCommitCallback(static function () use ($mapper, &$seen): void {
+            $seen = MapperHelper::readKey($mapper->getUser(1), 'name');
+        });
+        $tx->beginTransaction();
+        $mapper->updateUser($user);
+        $client->setRow('1', ['id' => 1, 'name' => 'committed']);
+        $tx->commit();
+        self::assertNull($seen);
+        $tx->commit();
+        self::assertSame('committed', $seen);
+        self::assertSame('committed', MapperHelper::readKey($mapper->getUser(1), 'name'));
+    }
+
+    /** @dataProvider cacheModes */
+    public function testDirectMutationInvalidatesOnWriteAndAgainOnRollback(bool $cached): void
+    {
+        [$mapper, $client, $registry, $work, $region] = $this->lookupContext($cached);
+        $tx = $client->getTransactionManager();
+        $user = $mapper->getUser(1);
+        $other = new \stdClass();
+        $registry->getIdentityMap()->put('Other', '1', $other);
+        $tx->beginTransaction();
+        $tx->beginTransaction();
+        $mapper->updateUser($user);
+        $client->setRow('1', ['id' => 1, 'name' => 'uncommitted']);
+        self::assertNull($registry->getIdentityMap()->get(User::class, '1'));
+        self::assertNull($registry->getSnapshotMap()->get(User::class, '1'));
+        self::assertSame('uncommitted', MapperHelper::readKey($mapper->getUser(1), 'name'));
+        self::assertSame(2, $client->selectCount());
+        $tx->commit();
+        $client->setRow('1', ['id' => 1, 'name' => 'original']);
+        $tx->rollBack();
+        self::assertSame('original', MapperHelper::readKey($mapper->getUser(1), 'name'));
+        self::assertSame($cached ? 2 : 3, $client->selectCount());
+        self::assertSame($other, $registry->getIdentityMap()->get('Other', '1'));
+        if ($cached) {
+            self::assertSame('original', $region->get('1')['row']['name']);
+        }
+
+        $tx->beginTransaction();
+        $mapper->deleteBatch([$user]);
+        $client->removeRow('1');
+        self::assertNull($registry->getIdentityMap()->get(User::class, '1'));
+        if ($cached) {
+            self::assertNotNull($region->get('1'));
+        }
+        $tx->commit();
+        self::assertNull($region->get('1'));
+        self::assertNull($mapper->queryUser(1));
+        $this->expectExceptionMessage('No rows returned');
+        $mapper->getUser(1);
+    }
+
+    /** @dataProvider cacheModes */
+    public function testGraphChangesAndRolledBackReadsRespectManagedState(bool $cached): void
+    {
+        [$mapper, $client, $registry, $work, $region] = $this->lookupContext($cached);
+        $tx = $client->getTransactionManager();
+        $current = $mapper->getUser(1);
+        $copy = clone $current;
+        MapperHelper::assignKey($copy, 'name', 'updated');
+        $client->setRow('1', ['id' => 1, 'name' => 'updated']);
+        $work->persist($copy);
+        $work->flush();
+        $updated = $mapper->getUser(1);
+        self::assertSame('updated', MapperHelper::readKey($updated, 'name'));
+
+        $tx->beginTransaction();
+        $work->remove($updated);
+        $work->flush(FlushOptions::joinExisting());
+        self::assertNull($registry->getIdentityMap()->get(User::class, '1'));
+        if ($cached) {
+            self::assertNotNull($region->get('1'));
+        }
+        $tx->rollBack();
+        self::assertSame($updated, $mapper->getUser(1));
+
+        $tx->beginTransaction();
+        $work->clearManagedState();
+        $work->persistAll([$copy], static function () use ($client): void {
+            $client->setRow('1', ['id' => 1, 'name' => 'temporary']);
+        }, bulkThreshold: 1, flushOptions: FlushOptions::joinExisting());
+        self::assertSame('temporary', MapperHelper::readKey($mapper->getUser(1), 'name'));
+        $client->setRow('1', ['id' => 1, 'name' => 'updated']);
+        $tx->rollBack();
+        self::assertSame('updated', MapperHelper::readKey($mapper->getUser(1), 'name'));
+    }
+
+    /** @dataProvider cacheModes */
+    public function testGraphInsertKeepsOtherManagedObjectsAndRollsBackTheNewKey(bool $cached): void
+    {
+        [$mapper, $client, $registry, $work, $region] = $this->lookupContext($cached);
+        $existing = $mapper->getUser(1);
+        $new = clone $existing;
+        MapperHelper::assignKey($new, 'id', 2);
+        $tx = $client->getTransactionManager();
+        $tx->beginTransaction();
+        $work->add($new);
+        $work->flush(FlushOptions::joinExisting());
+        self::assertSame($existing, $mapper->getUser(1));
+        self::assertSame($new, $mapper->getUser(2));
+        self::assertSame(1, $client->selectCount());
+        $tx->rollBack();
+        self::assertNull($registry->getIdentityMap()->get(User::class, '2'));
+        self::assertNull($registry->getSnapshotMap()->get(User::class, '2'));
+        self::assertNull($region->get('2'));
+        self::assertSame($existing, $mapper->getUser(1));
+        $this->expectExceptionMessage('No rows returned');
+        $mapper->getUser(2);
+    }
+
+    /** @dataProvider cacheModes */
+    public function testBulkCallbackInvalidatesThePreviouslyManagedInstance(bool $cached): void
+    {
+        [$mapper, $client, $registry, $work, $region] = $this->lookupContext($cached);
+        $old = $mapper->getUser(1);
+        $replacement = clone $old;
+        MapperHelper::assignKey($replacement, 'name', 'new');
+        $work->persistAll([$replacement], static function () use ($client): void {
+            $client->setRow('1', ['id' => 1, 'name' => 'new']);
+        }, bulkThreshold: 1);
+        self::assertSame('new', MapperHelper::readKey($mapper->getUser(1), 'name'));
+        $work->removeAll([$replacement], static function () use ($client): void {
+            $client->removeRow('1');
+        }, bulkThreshold: 1);
+        self::assertNull($region->get('1'));
+        self::assertNull($registry->getSnapshotMap()->get(User::class, '1'));
+        $this->expectExceptionMessage('No rows returned');
+        $mapper->getUser(1);
+    }
+
+    private function lookupContext(bool $cached): array
+    {
+        $tx = new EntityCacheSavepointTx('default');
+        $client = new EntityCacheTestClient($tx);
+        $client->setRow('1', ['id' => 1, 'name' => 'original']);
+        $region = new EntityCacheConcurrentMemoryRegion('users.rw.entity');
+        if ($cached) {
+            $mapper = $this->createReadWriteMapper($client, $region);
+        } else {
+            $clients = new ClientRegistry();
+            $clients->register('default', static fn(): Client => $client);
+            $mapper = \Archetype\Codegen\User\ExampleCrudRw\IdentityOnlyRegistry::create($clients);
+        }
+        $registry = new MapperRegistry([User::class => $mapper]);
+        return [$registry->getMapper(User::class), $client, $registry, new UnitOfWork($registry, $tx), $region];
+    }
+
+    public function testFilteredSelectAlwaysExecutesEvenWithWarmIdentityAndEntityCaches(): void
+    {
+        $client = new EntityCacheTestClient(new NoopTransactionExecutor('default'));
+        $client->setRow('1', ['id' => 1, 'name' => 'hidden', 'visible' => 0]);
+        $region = new EntityCacheConcurrentMemoryRegion('users.rw.entity');
+        $mapper = $this->createReadWriteMapper($client, $region);
+        $user = $mapper->getUser(1);
+        self::assertSame($user, $mapper->getUser(1));
+        self::assertSame(1, $client->selectCount());
+        self::assertIsArray($region->get('1'));
+
+        self::assertNull($mapper->getVisibleUser(1));
+        $freshMapper = $this->createReadWriteMapper($client, $region);
+        self::assertNull($freshMapper->getVisibleUser(1));
+        self::assertSame(3, $client->selectCount());
+        $freshMapper->getUser(1);
+        self::assertSame(3, $client->selectCount());
     }
 
     public function testReadWriteCacheSyncRunsOnlyAfterCommit(): void
@@ -224,6 +439,13 @@ final class CodegenEntityCacheTransactionSemanticsTest extends TestCase
             }
         }
 
+        $xml = file_get_contents(self::rootPath('tests/fixtures/xml/codegen/codegen-user-entity-cache-readwrite.xml'));
+        $mapper = $parser->parseString(preg_replace('/\s+cache(Usage|Region)="[^"]+"/', '', $xml));
+        $mapper->setClassPrefix('IdentityOnly');
+        foreach ($generator->write($mapper, $outDir) as $file) {
+            $files[$file] = true;
+        }
+
         foreach (array_keys($files) as $file) {
             require_once $file;
         }
@@ -240,6 +462,8 @@ final class CodegenEntityCacheTransactionSemanticsTest extends TestCase
 
 final class EntityCacheTestClient implements Client
 {
+    use \Test\Support\StreamsSelectedRows;
+
     /** @var array<string, array<string, mixed>> */
     private array $rowsById = [];
     private int $selectCount = 0;
@@ -255,6 +479,11 @@ final class EntityCacheTestClient implements Client
     public function setRow(string $id, array $row): void
     {
         $this->rowsById[$id] = $row;
+    }
+
+    public function removeRow(string $id): void
+    {
+        unset($this->rowsById[$id]);
     }
 
     public function selectCount(): int
@@ -274,15 +503,10 @@ final class EntityCacheTestClient implements Client
         if (!is_array($row)) {
             return [];
         }
-        return [$row];
-    }
-
-    #[\Override]
-    public function selectStream(string $query, ?array $bindValues = null): iterable
-    {
-        foreach ($this->select($query, $bindValues) as $row) {
-            yield $row;
+        if (str_contains($query, 'AND visible = 1') && ($row['visible'] ?? 0) !== 1) {
+            return [];
         }
+        return [$row];
     }
 
     #[\Override]

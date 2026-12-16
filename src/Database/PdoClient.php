@@ -20,16 +20,11 @@ final class PdoClient implements Client, StatementCacheStatsProvider, ReturningC
     private readonly PDO $connection;
     private readonly string $connectionName;
     private ?string $driverName = null;
-    private ?TransactionExecutor $transactionManager = null;
-    /** @var null|callable */
-    private $logger = null;
-    private ?int $loggerParamCount = null;
-    private bool $loggerVariadic = false;
-    /** @var array<string, PDOStatement> */
+    private ?string $serverVersion = null;
+    private ?PdoTransactionExecutor $transactionManager = null;
+    private ?QueryLogCallback $logger;
+    /** @var array<string, PdoStatementEntry> Idle statements, least recently returned first. */
     private array $statementCache = [];
-    /** @var array<string, int> */
-    private array $statementUsage = [];
-    private int $statementCounter = 0;
     private int $statementCacheSize;
     private int $statementCacheHits = 0;
     private int $statementCacheMisses = 0;
@@ -61,12 +56,22 @@ final class PdoClient implements Client, StatementCacheStatsProvider, ReturningC
             ? \Closure::fromCallable($pdoFactory)
             : static fn(string $dsn, string $user, string $pass, array $opts): PDO => new PDO($dsn, $user, $pass, $opts);
 
+        $options = $databaseAccess->getOptions();
+        $attributes = $databaseAccess->getAttributes();
+        foreach ([$options, $attributes] as $settings) {
+            if (array_key_exists(PDO::ATTR_ERRMODE, $settings) && $settings[PDO::ATTR_ERRMODE] !== PDO::ERRMODE_EXCEPTION) {
+                throw new \InvalidArgumentException('PdoClient requires PDO::ERRMODE_EXCEPTION.');
+            }
+            if (array_key_exists(PDO::ATTR_DEFAULT_FETCH_MODE, $settings) && $settings[PDO::ATTR_DEFAULT_FETCH_MODE] !== PDO::FETCH_ASSOC) {
+                throw new \InvalidArgumentException('PdoClient requires PDO::FETCH_ASSOC.');
+            }
+        }
         try {
             $this->connection = $factory(
                 $databaseAccess->getDsn(),
                 $databaseAccess->getUsername(),
                 $databaseAccess->getPassword(),
-                $databaseAccess->getOptions()
+                $options
             );
         } catch (PDOException $e) {
             $safeMessage = ExceptionMessageSanitizer::sanitizeAndRedactSecrets($e->getMessage(), 512);
@@ -77,11 +82,16 @@ final class PdoClient implements Client, StatementCacheStatsProvider, ReturningC
             );
         }
 
-        $this->connection->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-        $this->connection->setAttribute(PDO::ATTR_DEFAULT_FETCH_MODE, PDO::FETCH_ASSOC);
-        $this->connection->setAttribute(PDO::ATTR_EMULATE_PREPARES, false);
+        if (!$this->connection->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION)
+            || !$this->connection->setAttribute(PDO::ATTR_DEFAULT_FETCH_MODE, PDO::FETCH_ASSOC)) {
+            throw new \RuntimeException('PDO connection must support ERRMODE_EXCEPTION and FETCH_ASSOC.');
+        }
+        if ($pdoFactory !== null) {
+            // A factory may supply an existing connection instead of constructing one with these options.
+            $this->connection->setAttribute(PDO::ATTR_EMULATE_PREPARES, $options[PDO::ATTR_EMULATE_PREPARES] ?? false);
+        }
 
-        foreach ($databaseAccess->getAttributes() as $name => $value) {
+        foreach ($attributes as $name => $value) {
             if (!$this->connection->setAttribute($name, $value)) {
                 throw new \RuntimeException('Failed to set PDO attribute: ' . $name);
             }
@@ -104,79 +114,63 @@ final class PdoClient implements Client, StatementCacheStatsProvider, ReturningC
     #[\Override]
     public function select(string $query, ?array $bindValues = null): array
     {
-        $start = $this->startTimer();
+        $start = $this->logger?->start();
         try {
-            $execQuery = $query;
-            $execBindValues = $bindValues;
-            if ($execBindValues !== null && $execBindValues !== []) {
-                [$execQuery, $execBindValues] = $this->normalizeNamedPlaceholders($execQuery, $execBindValues);
-                if ($this->canFastExecute($execBindValues)) {
-                    $stmt = $this->prepareOnly($execQuery);
-                    $stmt->execute($execBindValues);
-                } else {
-                    $stmt = $this->prepareAndBind($execQuery, $execBindValues);
-                    $stmt->execute();
-                }
-                $rows = $stmt->fetchAll();
-                $stmt->closeCursor();
-                return $rows;
+            $entry = $this->executeStatement($query, $bindValues, select: true);
+            try {
+                $rows = $entry->statement->fetchAll();
+            } finally {
+                $this->releaseStatement($entry);
             }
-
-            $stmt = $this->connection->query($query);
-            if ($stmt === false) {
-                throw new \RuntimeException('Query failed to execute');
-            }
-            $rows = $stmt->fetchAll();
-            $stmt->closeCursor();
-            return $rows;
         } finally {
-            $this->log('select', $query, $bindValues, $start);
+            $this->logger?->record(
+                'select', $query, $bindValues, $this->connectionName, $start,
+                isset($rows) ? $this->getTransactionManager() : null,
+            );
         }
+        return $rows;
     }
 
     /**
      * @param DbBindValues|null $bindValues
-     * @return iterable<int, DbRow>
+     * @return ($firstColumn is true ? iterable<int, mixed> : iterable<int, DbRow>)
      */
     #[\Override]
-    public function selectStream(string $query, ?array $bindValues = null): iterable
+    public function selectStream(string $query, ?array $bindValues = null, bool $firstColumn = false): iterable
     {
-        $start = $this->startTimer();
-        try {
-            $execQuery = $query;
-            $execBindValues = $bindValues;
-            if ($execBindValues !== null && $execBindValues !== []) {
-                [$execQuery, $execBindValues] = $this->normalizeNamedPlaceholders($execQuery, $execBindValues);
-                if ($this->canFastExecute($execBindValues)) {
-                    $stmt = $this->prepareOnly($execQuery);
-                    $stmt->execute($execBindValues);
-                } else {
-                    $stmt = $this->prepareAndBind($execQuery, $execBindValues);
-                    $stmt->execute();
-                }
-            } else {
-                $stmt = $this->connection->query($execQuery);
-                if ($stmt === false) {
-                    throw new \RuntimeException('Query failed to execute');
-                }
-            }
-        } catch (\Throwable $e) {
-            $this->log('select', $query, $bindValues, $start);
-            throw $e;
-        }
+        $stream = $this->streamRows($query, $bindValues, $firstColumn);
+        // Start execution now so finally also runs if the caller discards the stream.
+        // A generator exhausted by valid() cannot be traversed again.
+        return $stream->valid() ? $stream : new \EmptyIterator();
+    }
 
-        return (function () use ($stmt, $query, $bindValues, $start): \Generator {
+    /**
+     * @param DbBindValues|null $bindValues
+     * @return ($firstColumn is true ? \Generator<int, mixed> : \Generator<int, DbRow>)
+     */
+    private function streamRows(string $query, ?array $bindValues, bool $firstColumn): \Generator
+    {
+        $start = $this->logger?->start();
+        $consumed = false;
+        try {
+            $entry = $this->executeStatement($query, $bindValues, select: true);
             try {
-                while (($row = $stmt->fetch()) !== false) {
-                    if (is_array($row)) {
-                        yield $row;
-                    }
+                $stmt = $entry->statement;
+                if ($firstColumn && !$stmt->setFetchMode(PDO::FETCH_COLUMN, 0)) {
+                    throw new \RuntimeException('Failed to select the first PDO column');
                 }
+                // Iteration distinguishes a boolean false from the end of the result.
+                yield from $stmt;
             } finally {
-                $stmt->closeCursor();
-                $this->log('select', $query, $bindValues, $start);
+                $this->releaseStatement($entry, $firstColumn);
             }
-        })();
+            $consumed = true;
+        } finally {
+            $this->logger?->record(
+                'select', $query, $bindValues, $this->connectionName, $start,
+                $consumed ? $this->getTransactionManager() : null,
+            );
+        }
     }
 
     /**
@@ -186,25 +180,34 @@ final class PdoClient implements Client, StatementCacheStatsProvider, ReturningC
     #[\Override]
     public function insert(string $query, ?array $bindValues = null): array
     {
-        $start = $this->startTimer();
+        $start = $this->logger?->start();
         try {
-            if ($this->hasReturningClause($query)) {
+            $returning = SqlHelper::hasTopLevelReturning($query, $this->getDriverName() === 'mysql' ? 'mysql' : 'standard');
+            if ($returning) {
                 $this->assertReturningSupported();
             }
-            $stmt = $this->execDml($query, $bindValues);
-            $rows = [];
-            if ($this->hasReturningClause($query) && $stmt->columnCount() > 0) {
-                $rows = $stmt->fetchAll();
+            $entry = $this->executeStatement($query, $bindValues);
+            $stmt = $entry->statement;
+            try {
+                $hasRows = $returning && $stmt->columnCount() > 0;
+                $rows = $hasRows ? $stmt->fetchAll() : [];
+                // SQLite reports rowCount() = 0 even for successful INSERT … RETURNING.
+                $count = $hasRows ? count($rows) : $stmt->rowCount();
+            } finally {
+                $this->releaseStatement($entry);
             }
-            $stmt->closeCursor();
-            return [
-                'lastInsertId' => $this->safeLastInsertId(),
-                'rowCount'     => $stmt->rowCount(),
+            $result = [
+                'lastInsertId' => $count === 0 ? null : $this->safeLastInsertId($query),
+                'rowCount'     => $count,
                 'rows'         => $rows,
             ];
         } finally {
-            $this->log('insert', $query, $bindValues, $start);
+            $this->logger?->record(
+                'insert', $query, $bindValues, $this->connectionName, $start,
+                isset($result) ? $this->getTransactionManager() : null,
+            );
         }
+        return $result;
     }
 
     /**
@@ -214,15 +217,7 @@ final class PdoClient implements Client, StatementCacheStatsProvider, ReturningC
     #[\Override]
     public function update(string $query, ?array $bindValues = null): array
     {
-        $start = $this->startTimer();
-        try {
-            $stmt = $this->execDml($query, $bindValues);
-            $count = $stmt->rowCount();
-            $stmt->closeCursor();
-            return ['rowCount' => $count];
-        } finally {
-            $this->log('update', $query, $bindValues, $start);
-        }
+        return $this->affect('update', $query, $bindValues);
     }
 
     /**
@@ -232,15 +227,28 @@ final class PdoClient implements Client, StatementCacheStatsProvider, ReturningC
     #[\Override]
     public function delete(string $query, ?array $bindValues = null): array
     {
-        $start = $this->startTimer();
+        return $this->affect('delete', $query, $bindValues);
+    }
+
+    /**
+     * @param 'update'|'delete' $kind
+     * @param DbBindValues|null $bindValues
+     * @return DbAffectResult
+     */
+    private function affect(string $kind, string $query, ?array $bindValues): array
+    {
+        $start = $this->logger?->start();
         try {
-            $stmt = $this->execDml($query, $bindValues);
-            $count = $stmt->rowCount();
-            $stmt->closeCursor();
-            return ['rowCount' => $count];
+            $entry = $this->executeStatement($query, $bindValues);
+            $count = $entry->statement->rowCount();
+            $this->releaseStatement($entry);
         } finally {
-            $this->log('delete', $query, $bindValues, $start);
+            $this->logger?->record(
+                $kind, $query, $bindValues, $this->connectionName, $start,
+                isset($count) ? $this->getTransactionManager() : null,
+            );
         }
+        return ['rowCount' => $count];
     }
 
     #[\Override]
@@ -252,208 +260,279 @@ final class PdoClient implements Client, StatementCacheStatsProvider, ReturningC
 
     public function setLogger(?callable $logger): void
     {
-        $this->logger = $logger;
-        $this->loggerParamCount = null;
-        $this->loggerVariadic = false;
-        if ($logger !== null) {
-            $ref = $this->resolveLoggerReflection($logger);
-            $this->loggerParamCount = $ref->getNumberOfParameters();
-            $this->loggerVariadic = $ref->isVariadic();
-        }
+        $this->logger = $logger === null ? null : new QueryLogCallback($logger);
     }
 
     public function validateSql(string $query): void
     {
-        $stmt = $this->prepareOnly($query);
-        $stmt->closeCursor();
+        $this->releaseStatement($this->prepareStatement($query));
     }
 
-
-    /**
-     * @param DbBindValues|null $bindValues
-     */
-    private function execDml(string $query, ?array $bindValues = null): PDOStatement
+    /** @param DbBindValues|null $bindValues */
+    private function executeStatement(string $query, ?array $bindValues, bool $select = false): PdoStatementEntry
     {
-        if ($bindValues && $bindValues !== []) {
-            [$query, $bindValues] = $this->normalizeNamedPlaceholders($query, $bindValues);
-            if ($this->canFastExecute($bindValues)) {
-                $stmt = $this->prepareOnly($query);
-                $stmt->execute($bindValues);
-                return $stmt;
+        $this->transactionManager?->assertUsable();
+        try {
+            if ($select && ($bindValues === null || $bindValues === [])) {
+                $stmt = $this->connection->query($query);
+                if ($stmt === false) {
+                    throw new \RuntimeException('Query failed to execute');
+                }
+                return new PdoStatementEntry($stmt);
             }
-            $stmt = $this->prepareAndBind($query, $bindValues);
-            $stmt->execute();
-            return $stmt;
+            return $this->executePrepared($query, $bindValues);
+        } catch (PDOException $error) {
+            $this->transactionManager?->recordStatementFailure($this->getDriverName(), $error);
+            throw $error;
+        }
+    }
+
+    /** @param DbBindValues|null $bindValues */
+    private function executePrepared(string $query, ?array $bindValues): PdoStatementEntry
+    {
+        $bindValues ??= [];
+        $entry = $this->prepareStatement($query, $bindValues);
+        $stmt = $entry->statement;
+        if ($entry->bindings !== []) {
+            $bindValues = $this->expandRepeatedBindings($entry->bindings, $bindValues);
         }
 
-        $stmt = $this->prepareOnly($query);
-        $stmt->execute();
-        return $stmt;
+        // execute(array) would bind false as an empty string and a stream as its resource ID.
+        $this->bindValues($entry, $bindValues);
+        if (!$stmt->execute()) {
+            throw $this->statementError($stmt);
+        }
+        return $entry;
     }
 
     /**
-     * Some PDO drivers do not support duplicate named placeholders with native prepares.
-     *
-     * @param DbBindValues $bindValues
-     * @return array{0:string,1:DbBindValues}
+     * @param array<string, list<string>> $bindings
+     * @param DbBindValues $values
+     * @return DbBindValues
      */
-    private function normalizeNamedPlaceholders(string $query, array $bindValues): array
+    private function expandRepeatedBindings(array $bindings, array $values): array
     {
-        if (!$this->isAssocArray($bindValues)) {
-            return [$query, $bindValues];
+        if (array_is_list($values)) {
+            if (count($values) !== count($bindings) + array_sum(array_map(count(...), $bindings))) {
+                throw new \InvalidArgumentException('Expected a value for each placeholder');
+            }
+            return $values;
         }
 
-        $driver = $this->getDriverName();
-        if ($driver !== 'mysql') {
-            return [$query, $bindValues];
+        if (count($values) !== count($bindings)) {
+            throw new \InvalidArgumentException('Expected one value per named parameter');
         }
-
-        $result = SqlHelper::uniquifyNamedPlaceholders($query, $bindValues);
-        return [$result['sql'], $result['bind']];
+        foreach ($bindings as $name => $aliases) {
+            $key = array_key_exists($name, $values) ? $name : ':' . $name;
+            if (!array_key_exists($key, $values)) {
+                throw new \InvalidArgumentException("Missing parameter :{$name}");
+            }
+            foreach ($aliases as $alias) {
+                $values[$alias] = $values[$key];
+            }
+        }
+        return $values;
     }
 
-    /**
-     * @param DbBindValues $value
-     */
-    private function isAssocArray(array $value): bool
+    /** @param DbBindValues|null $values Null means preparation without execution. */
+    private function prepareStatement(string $query, ?array $values = null): PdoStatementEntry
     {
-        return array_keys($value) !== range(0, count($value) - 1);
-    }
-
-    private function prepareOnly(string $query): PDOStatement
-    {
-        if ($this->statementCacheSize > 0) {
-            $stmt = $this->statementCache[$query] ?? null;
-            if ($stmt instanceof PDOStatement) {
-                $this->statementCacheHits++;
-                $this->statementUsage[$query] = ++$this->statementCounter;
-                return $stmt;
+        $cache = $this->statementCacheSize > 0;
+        $cacheKey = $query;
+        $keys = null;
+        if ($cache) {
+            if ($values !== null) {
+                $keys = count($values) === 1 ? array_key_first($values) : array_keys($values);
+                if ($values !== [] && $this->getDriverName() === 'mysql') {
+                    $cacheKey = $this->mysqlStatementKey($query, $values);
+                }
+            }
+            $entry = $this->statementCache[$cacheKey] ?? null;
+            if ($entry !== null) {
+                unset($this->statementCache[$cacheKey]);
+                if ($entry->keys !== $keys) {
+                    $entry = $entry->forChangedLayout($keys, $values);
+                }
+                if ($entry !== null) {
+                    $this->statementCacheHits++;
+                    return $entry;
+                }
             }
             $this->statementCacheMisses++;
         }
 
-        $stmt = $this->connection->prepare($query);
+        $sql = $query;
+        $bindings = [];
+        if ($this->getDriverName() === 'mysql' && substr_count($query, ':') > 1) {
+            // Native MySQL prepares need a distinct name for each occurrence.
+            ['sql' => $sql, 'bindings' => $bindings] = SqlHelper::planNamedPlaceholders($query);
+        }
+        $stmt = $this->connection->prepare($sql);
         if ($stmt === false) {
             throw new \RuntimeException('Failed to prepare statement');
         }
 
-        if ($this->statementCacheSize > 0) {
-            $this->statementCache[$query] = $stmt;
-            $this->statementUsage[$query] = ++$this->statementCounter;
-            if (count($this->statementCache) > $this->statementCacheSize) {
-                $this->evictLeastUsedStatement();
-            }
-        }
-
-        return $stmt;
+        return new PdoStatementEntry($stmt, $cache ? $cacheKey : null, $bindings, $keys);
     }
 
     /**
-     * @param DbBindValues $bindValues
+     * MySQL can keep a numeric parameter type on the server and coerce a later text key to 0.
+     * String and null bindings can share a plan. Separate the other types by parameter.
+     * @param DbBindValues $values
      */
-    private function prepareAndBind(string $query, array $bindValues): PDOStatement
+    private function mysqlStatementKey(string $query, array $values): string
     {
-        $stmt = $this->prepareOnly($query);
-
-        $isAssoc = static fn(array $a): bool => array_keys($a) !== range(0, count($a) - 1);
-        $assoc   = $isAssoc($bindValues);
-
-        $pos = 1; 
-        foreach ($bindValues as $key => $raw) {
-            [$value, $type] = $this->normalizeParam($raw);
-
-            if ($assoc) {
-                if (!is_string($key) || $key === '') {
-                    throw new \InvalidArgumentException('Named parameter key must be a non-empty string');
+        $types = [];
+        foreach ($values as $key => $raw) {
+            $type = $this->bindingType($raw);
+            if ($type !== PDO::PARAM_STR && $type !== PDO::PARAM_NULL) {
+                if (count($values) === 1) {
+                    return "\0" . $type . "\0" . $query;
                 }
-                $param = $key[0] === ':' ? $key : (':' . $key);
-                $stmt->bindValue($param, $value, $type);
-            } else {
-                $stmt->bindValue($pos, $value, $type);
-                $pos++;
+                $types[$key] = $type;
             }
         }
-        return $stmt;
-    }
-
-    /**
-     * @return array{0:mixed,1:int}
-     */
-    private function normalizeParam(mixed $raw): array
-    {
-        if (is_array($raw) && array_key_exists(0, $raw)) {
-            $value = $raw[0];
-            $decl  = $raw[1] ?? null;
-
-            if (is_int($decl)) {
-                return [$value, $decl];
-            }
-            if (is_string($decl) && isset(self::PARAM_TYPE_MAP[$decl])) {
-                return [$value, self::PARAM_TYPE_MAP[$decl]];
-            }
-            return [$value, $this->inferPdoType($value)];
+        if ($types === []) {
+            return $query;
         }
-
-        return [$raw, $this->inferPdoType($raw)];
+        ksort($types);
+        return "\0" . serialize($types) . $query;
     }
 
-    /**
-     * @param DbBindValues $bindValues
-     */
-    private function canFastExecute(array $bindValues): bool
+    private function releaseStatement(PdoStatementEntry $entry, bool $resetFetchMode = false): void
     {
-        foreach ($bindValues as $value) {
-            if (is_array($value) && array_key_exists(0, $value)) {
-                return false;
-            }
+        if (!$entry->statement->closeCursor()) {
+            throw new \RuntimeException('Failed to close PDO cursor');
         }
-        return true;
-    }
-
-    private function evictLeastUsedStatement(): void
-    {
-        if ($this->statementCache === []) {
+        $key = $entry->cacheKey;
+        if ($key === null || isset($this->statementCache[$key])) {
             return;
         }
-        $oldestKey = null;
-        $oldestValue = null;
-        foreach ($this->statementUsage as $key => $value) {
-            if ($oldestValue === null || $value < $oldestValue) {
-                $oldestValue = $value;
-                $oldestKey = $key;
-            }
+        if ($resetFetchMode && !$entry->statement->setFetchMode(PDO::FETCH_DEFAULT)) {
+            throw new \RuntimeException('Failed to restore the PDO fetch mode');
         }
-        if ($oldestKey !== null) {
-            unset($this->statementCache[$oldestKey], $this->statementUsage[$oldestKey]);
+        if ($entry->lobSlots !== []) {
+            // PDO retains bound bytes after closeCursor(). Discard the plan if it
+            // cannot be cleared, without turning a completed write into a failure.
+            try {
+                foreach ($entry->lobSlots as $slot) {
+                    if (!$entry->statement->bindValue($slot, null, PDO::PARAM_NULL)) {
+                        return;
+                    }
+                }
+            } catch (\Throwable) {
+                return;
+            }
+            $entry->lobSlots = [];
+        }
+        $this->statementCache[$key] = $entry;
+        if (count($this->statementCache) > $this->statementCacheSize) {
+            unset($this->statementCache[array_key_first($this->statementCache)]);
             $this->statementCacheEvictions++;
         }
     }
 
-    private function inferPdoType(mixed $v): int
+    /**
+     * @param DbBindValues $bindValues
+     */
+    private function bindValues(PdoStatementEntry $entry, array $bindValues): void
     {
-        return match (true) {
-            $v === null     => PDO::PARAM_NULL,
-            is_int($v)      => PDO::PARAM_INT,
-            is_bool($v)     => PDO::PARAM_BOOL,
-            is_resource($v) => PDO::PARAM_LOB,
-            default         => PDO::PARAM_STR,
-        };
+        $stmt = $entry->statement;
+        $named = !array_is_list($bindValues);
+        $streams = [];
+        foreach ($bindValues as $key => $raw) {
+            $type = $this->bindingType($raw);
+            $value = is_array($raw) ? $raw[0] : $raw;
+            if ($named && (!is_string($key) || $key === '')) {
+                throw new \InvalidArgumentException('Named parameter key must be a non-empty string');
+            }
+            if ($type === PDO::PARAM_LOB && is_resource($value)) {
+                // A repeated placeholder may be read more than once by the driver.
+                // Bind the same bytes at every occurrence, even for a non-seekable stream.
+                $id = get_resource_id($value);
+                $value = $streams[$id] ??= stream_get_contents($value);
+                if ($value === false) {
+                    throw new \RuntimeException('Failed to read a binary PDO parameter.');
+                }
+            }
+            $slot = $named ? $key : $key + 1;
+            if ($type === PDO::PARAM_LOB) {
+                $entry->lobSlots[] = $slot;
+            }
+            if (!$stmt->bindValue($slot, $value, $type)) {
+                throw $this->statementError($stmt);
+            }
+        }
     }
 
-    private function safeLastInsertId(): ?string
+    private function statementError(PDOStatement $stmt): PDOException
     {
-        $driver = $this->getDriverName();
-        if ($driver === 'pgsql' && $this->connection->inTransaction()) {
-            // PgSQL aborts the whole transaction if lastInsertId() fails (LASTVAL without sequence).
-            // Use RETURNING/selectKey for generated ids instead of lastInsertId in transactions.
+        // A caller that supplied an existing connection may have changed its error mode.
+        $info = $stmt->errorInfo();
+        $error = new PDOException("PDO statement failed with SQLSTATE {$info[0]}.");
+        $error->errorInfo = $info;
+        return $error;
+    }
+
+    private function bindingType(mixed $v): int
+    {
+        if (is_int($v)) {
+            return PDO::PARAM_INT;
+        }
+        if (is_string($v) || is_float($v)) {
+            return PDO::PARAM_STR;
+        }
+        if ($v === null) {
+            return PDO::PARAM_NULL;
+        }
+        if (is_bool($v)) {
+            return PDO::PARAM_BOOL;
+        }
+
+        if (is_array($v)) {
+            if (count($v) !== 2 || !array_is_list($v)) {
+                throw new \InvalidArgumentException('Expected a PDO binding pair [value, type].');
+            }
+            [$v, $type] = $v;
+            if (is_string($type)) {
+                $type = self::PARAM_TYPE_MAP[$type] ?? null;
+            }
+            if (!is_int($type) || (!in_array($type, self::PARAM_TYPE_MAP, true)
+                && $type !== (PDO::PARAM_STR | PDO::PARAM_STR_NATL)
+                && $type !== (PDO::PARAM_STR | PDO::PARAM_STR_CHAR))) {
+                throw new \InvalidArgumentException('Unknown PDO parameter type.');
+            }
+        } else {
+            $type = is_resource($v) ? PDO::PARAM_LOB : PDO::PARAM_STR;
+        }
+
+        if (is_resource($v)) {
+            if ($type !== PDO::PARAM_LOB || get_resource_type($v) !== 'stream') {
+                throw new \InvalidArgumentException('PDO stream parameters require PDO::PARAM_LOB.');
+            }
+        } elseif ($v !== null && !is_scalar($v) && !$v instanceof \Stringable) {
+            throw new \InvalidArgumentException('Invalid PDO parameter value.');
+        }
+        return $type;
+    }
+
+    private function safeLastInsertId(string $sql): ?string
+    {
+        // PostgreSQL LASTVAL() is session-wide. SQLite keeps the previous rowid on a conflict update.
+        if (!$this->supportsLastInsertId() || ($this->getDriverName() === 'sqlite' && SqlHelper::hasConflictUpdate($sql))) {
             return null;
         }
         try {
             $id = $this->connection->lastInsertId();
-            return $id !== '' ? $id : null;
+            return $id !== false && $id !== '' ? $id : null;
         } catch (PDOException) {
-            return null; 
+            return null;
         }
+    }
+
+    private function supportsLastInsertId(): bool
+    {
+        return in_array($this->getDriverName(), ['mysql', 'sqlite'], true);
     }
 
     private function getDriverName(): ?string
@@ -516,7 +595,10 @@ final class PdoClient implements Client, StatementCacheStatsProvider, ReturningC
             upsert: $upsert,
             returning: $returning,
             stream: true,
-            bulk: true
+            bulk: true,
+            lastInsertId: $this->supportsLastInsertId(),
+            usesLockInShareMode: $driver === 'mysql' && stripos($this->serverVersion() ?? '', 'mariadb') !== false,
+            usesMySqlComments: $driver === 'mysql',
         );
     }
 
@@ -571,11 +653,6 @@ final class PdoClient implements Client, StatementCacheStatsProvider, ReturningC
             'strict' => $this->strictCapabilities,
             'driver' => $driver,
         ];
-    }
-
-    private function hasReturningClause(string $query): bool
-    {
-        return preg_match('/\\breturning\\b/i', $query) === 1;
     }
 
     private function assertReturningSupported(): void
@@ -671,12 +748,15 @@ final class PdoClient implements Client, StatementCacheStatsProvider, ReturningC
 
     private function serverVersion(): ?string
     {
+        if ($this->serverVersion !== null) {
+            return $this->serverVersion;
+        }
         try {
             $value = $this->connection->getAttribute(PDO::ATTR_SERVER_VERSION);
         } catch (\Throwable) {
             return null;
         }
-        return is_string($value) && $value !== '' ? $value : null;
+        return $this->serverVersion = is_string($value) && $value !== '' ? $value : null;
     }
 
     private function isMariaDbReturningSupported(?string $serverVersion): ?bool
@@ -720,49 +800,5 @@ final class PdoClient implements Client, StatementCacheStatsProvider, ReturningC
     {
         $target = [$major, $minor, $patch];
         return ($actual <=> $target) >= 0;
-    }
-
-    /**
-     * @param DbBindValues|null $bindValues
-     */
-    private function log(string $kind, string $query, ?array $bindValues, ?int $startNs): void
-    {
-        if ($this->logger === null) {
-            return;
-        }
-        $durationMs = null;
-        if ($startNs !== null) {
-            $durationMs = (hrtime(true) - $startNs) / 1_000_000;
-        }
-        if ($this->loggerVariadic || ($this->loggerParamCount !== null && $this->loggerParamCount >= 5)) {
-            ($this->logger)($kind, $query, $bindValues, $this->connectionName, $durationMs);
-            return;
-        }
-        ($this->logger)($kind, $query, $bindValues, $this->connectionName);
-    }
-
-    private function startTimer(): ?int
-    {
-        if ($this->logger === null) {
-            return null;
-        }
-        return hrtime(true);
-    }
-
-    private function resolveLoggerReflection(callable $logger): \ReflectionFunctionAbstract
-    {
-        if ($logger instanceof \Closure) {
-            return new \ReflectionFunction($logger);
-        }
-        if (is_string($logger)) {
-            if (str_contains($logger, '::')) {
-                return new \ReflectionMethod($logger);
-            }
-            return new \ReflectionFunction($logger);
-        }
-        if (is_array($logger)) {
-            return new \ReflectionMethod($logger[0], $logger[1]);
-        }
-        return new \ReflectionMethod($logger, '__invoke');
     }
 }

@@ -4,6 +4,11 @@
   classPrefix="PolicyScopeKeyset"
   interface="Archetype\E2E\PolicyScopeKeyset\Repository"
   globalFilter="status = 'published'"
+  tenantColumn="author_id"
+  tenantParam="authorId"
+  auditCreatedAtColumn="created_at"
+  auditCreatedByColumn="created_by"
+  auditActorParam="actorId"
 >
   <resultMap id="PostMap" type="Archetype\E2E\PolicyScopeKeyset\Post">
     <id property="id" column="id" cast="int"/>
@@ -11,12 +16,82 @@
     <result property="title" column="title"/>
   </resultMap>
 
+  <projection id="PostSummary">
+    <field name="authorId" column="author_id"/>
+    <count name="postCount" column="*"/>
+  </projection>
+
   <pagination id="PostKeyset" mode="keyset">
     <field name="id" column="id" dir="desc"/>
   </pagination>
 
-  <select id="findVisiblePosts" resultMap="PostMap" pagination="PostKeyset" policyScopeParam="scope">
+  <pagination id="AuthorKeyset" mode="keyset">
+    <field name="authorId" column="author_id" dir="asc"/>
+    <field name="id" column="id" dir="desc"/>
+  </pagination>
+
+  <select id="findVisiblePosts" resultMap="PostMap" pagination="PostKeyset" policyScopeParam="scope" applyTenantScope="false">
     SELECT id, author_id, title
     FROM archetype_e2e_policy_posts
   </select>
+  <select id="summary" projection="PostSummary" resultType="array">
+    SELECT /*projection*/, '/*projection*/' AS marker FROM archetype_e2e_policy_posts /*groupBy*/
+  </select>
+  <select id="windowed" resultMap="PostMap" pagination="PostKeyset">
+    SELECT id, author_id, title, ROW_NUMBER() OVER post_order AS position_in_page
+    FROM archetype_e2e_policy_posts
+    <where>
+      /* optional selection */ <if test="candidate != null">AND id = #{candidate} OR id = 3</if>
+    </where>
+    WINDOW post_order AS (ORDER BY id); /* report */
+  </select>
+  <select id="findPublished" resultMap="PostMap" pagination="AuthorKeyset" applyTenantScope="false">
+    SELECT id, author_id, title FROM archetype_e2e_policy_posts
+  </select>
+  <select id="findEither" resultMap="PostMap">
+    SELECT id, author_id, title FROM archetype_e2e_policy_posts
+    WHERE id = #{first} OR id = #{second} ORDER BY id
+  </select>
+  <select id="findFromQueries" resultMap="PostMap" textSubstitution="raw">
+    SELECT id, author_id, title FROM archetype_e2e_policy_posts
+    WHERE id IN (${first}) OR id IN (${second}) ORDER BY id
+  </select>
+  <update id="renameMatching" textSubstitution="raw">
+    UPDATE archetype_e2e_policy_posts SET title = #{title} WHERE ${condition}
+  </update>
+  <insert id="insertColumn" textSubstitution="identifier">
+    INSERT INTO archetype_e2e_policy_posts (id, status, ${column}) VALUES (#{id}, 'draft', #{value})
+  </insert>
+  <insert id="insertBatch" bulkParam="items">
+    INSERT INTO archetype_e2e_policy_posts (id, title, status)
+    VALUES (#{items.id}, #{items.title}, 'published')
+  </insert>
+  <update id="renameEither">
+    UPDATE archetype_e2e_policy_posts SET title = #{title}
+    WHERE id = #{first} OR id = #{second}
+  </update>
+  <delete id="deleteEither">
+    DELETE FROM archetype_e2e_policy_posts
+    <where>
+      id = #{first}
+      <if test="second != null"> OR id = #{second}</if>
+    </where>
+  </delete>
+  <select id="findByTitle" resultMap="PostMap">
+    SELECT id, author_id, title FROM archetype_e2e_policy_posts
+    <trim prefix="WHERE" prefixOverrides="AND|OR">
+      <if test="title != null">AND title = #{title}</if>
+    </trim>
+    ORDER BY id
+  </select>
+  <insert id="insertPair">
+    INSERT INTO archetype_e2e_policy_posts (id, status, title)
+    VALUES (#{first}, 'draft', CONCAT('one', ',)')), (#{second}, 'draft', 'two')
+  </insert>
+  <insert id="insertTitles">
+    INSERT INTO archetype_e2e_policy_posts (id, status, title) VALUES
+    <foreach collection="titles" key="postId" value="title" separator="," empty="error">
+      (#{postId}, 'draft', #{title})
+    </foreach>
+  </insert>
 </mapper>

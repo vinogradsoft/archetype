@@ -6,6 +6,7 @@ namespace Test\Unit;
 use Archetype\Schema\SchemaSqlGenerator;
 use PHPUnit\Framework\TestCase;
 
+/** @group security */
 final class SchemaSqlGeneratorFragmentGuardFuzzTest extends TestCase
 {
     /**

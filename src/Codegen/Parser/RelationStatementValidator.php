@@ -7,23 +7,24 @@ use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\RelationMapIr;
 use Archetype\Codegen\Ir\ResultMapIr;
 use Archetype\Codegen\Ir\StatementIr;
-use Archetype\Codegen\Ir\Sql\SqlNode;
 
+/**
+ * @phpstan-import-type MethodSignatures from InterfaceSignatureReader
+ */
 final class RelationStatementValidator
 {
     use MapperParserHelpers;
 
+    /** @param MethodSignatures $methodParams */
     public function validate(MapperIr $mapper, array $methodParams): void
     {
         $this->validateRelationSelectStatements($mapper, $methodParams);
-        $this->validateRelationInsertBatchStatements($mapper, $methodParams);
-        $this->validateRelationDeleteBatchStatements($mapper, $methodParams);
-        $this->validateRelationDetachBatchStatements($mapper, $methodParams);
-        $this->validateRelationUpdateBatchStatements($mapper, $methodParams);
+        $this->validateRelationBatchStatements($mapper, $methodParams);
         $this->validateRelationOrphanRemovalByOwnerStatements($mapper, $methodParams);
         $this->validateRelationUnlinkByOwnerStatements($mapper, $methodParams);
     }
 
+    /** @param MethodSignatures $methodParams */
     private function validateRelationSelectStatements(MapperIr $mapper, array $methodParams): void
     {
         foreach ($mapper->getResultMaps() as $resultMap) {
@@ -39,385 +40,197 @@ final class RelationStatementValidator
                 if ($statement->getKind() !== StatementIr::KIND_SELECT) {
                     throw new MapperParseException("Relation select '{$selectId}' must reference a <select> statement");
                 }
-                $usedParams = $this->statementUsedParams($statement);
-                $paramMap = $relation->getSelectParamMap();
-                if ($paramMap === null) {
-                    if (count($usedParams) !== 1) {
-                        throw new MapperParseException("Relation select '{$selectId}' must have exactly one parameter");
-                    }
-                } else {
-                    if (count($usedParams) !== count($paramMap)) {
-                        throw new MapperParseException(
-                            "Relation select '{$selectId}' parameter mapping does not match select parameters"
-                        );
-                    }
-                    foreach (array_keys($paramMap) as $paramName) {
-                        if (!in_array($paramName, $usedParams, true)) {
-                            throw new MapperParseException(
-                                "Relation select '{$selectId}' parameter mapping references unknown param '{$paramName}'"
-                            );
-                        }
-                    }
-                }
-                $returnType = $statement->getReturnType() ?? 'mixed';
-                if ($relation->isSelectBatch()) {
-                    $batchSelectId = $relation->getSelectBatchId() ?? $selectId;
-                    $batchStatement = $mapper->getStatement($batchSelectId);
-                    if ($batchStatement === null) {
-                        throw new MapperParseException(
-                            "Unknown batch select statement for relation '{$relation->getProperty()}': {$batchSelectId}"
-                        );
-                    }
-                    if ($batchStatement->getKind() !== StatementIr::KIND_SELECT) {
-                        throw new MapperParseException(
-                            "Relation batch select '{$batchSelectId}' must reference a <select> statement"
-                        );
-                    }
-                    $batchParams = $this->statementUsedParams($batchStatement);
-                    $batchParam = $relation->getBatchParam();
-                    if ($batchParam !== null) {
-                        if ($batchParams !== [$batchParam]) {
-                            throw new MapperParseException(
-                                "Relation batch select '{$batchSelectId}' must use only parameter '{$batchParam}'"
-                            );
-                        }
-                    } else {
-                        if (count($batchParams) !== 1) {
-                            throw new MapperParseException(
-                                "Relation batch select '{$batchSelectId}' must have exactly one parameter"
-                            );
-                        }
-                        $batchParam = $batchParams[0];
-                    }
-                    if ($methodParams !== []) {
-                        $methodInfo = $methodParams[$batchSelectId] ?? null;
-                        if ($methodInfo === null) {
-                            throw new MapperParseException(
-                                "Method not found in interface for relation select '{$batchSelectId}'"
-                            );
-                        }
-                        $typeInfo = $batchParam !== null
-                            ? ($methodInfo['paramTypes'][$batchParam] ?? null)
-                            : null;
-                        if ($typeInfo === null) {
-                            throw new MapperParseException(
-                                "Missing type info for parameter '{$batchParam}' in {$batchSelectId}"
-                            );
-                        }
-                        if (!$this->isAllowedForeachCollectionType($typeInfo)) {
-                            $interface = $mapper->getInterface();
-                            $suffix = $interface ? " in {$interface}" : '';
-                            throw new MapperParseException(
-                                "Relation batch select '{$batchSelectId}' parameter '{$batchParam}' must be array/iterable{$suffix}"
-                            );
-                        }
-                    }
-                    $batchReturnType = $batchStatement->getReturnType() ?? 'mixed';
-                    if ($batchReturnType !== 'mixed' && !in_array($batchReturnType, ['array', 'iterable'], true)) {
-                        throw new MapperParseException(
-                            "Relation batch select '{$batchSelectId}' must return array/iterable for '{$relation->getProperty()}'"
-                        );
-                    }
-                    $resultMapId = $batchStatement->getResultMapId();
-                    if ($resultMapId === null) {
-                        throw new MapperParseException(
-                            "Relation batch select '{$batchSelectId}' requires a resultMap to map the key column"
-                        );
-                    }
-                    $target = $mapper->getResultMap($resultMapId);
-                    if ($target === null) {
-                        throw new MapperParseException("Unknown resultMap id: {$resultMapId}");
-                    }
-                    $columns = $paramMap === null
-                        ? [$relation->getSelectColumn()]
-                        : array_values($paramMap);
-                    foreach ($columns as $column) {
-                        $found = false;
-                        foreach ($target->getFields() as $field) {
-                            if ($field->getColumn() === $column) {
-                                $found = true;
-                                break;
-                            }
-                        }
-                        if (!$found) {
-                            throw new MapperParseException(
-                                "Relation batch select '{$batchSelectId}' requires column '{$column}' in resultMap '{$resultMapId}'"
-                            );
-                        }
-                    }
+                $batchId = $relation->isSelectBatch() ? ($relation->getSelectBatchId() ?? $selectId) : null;
+                $this->validateSelectKey($statement, $relation, $methodParams, $batchId === $selectId);
+                if ($batchId !== null) {
+                    $this->validateBatchSelect($mapper, $methodParams, $relation, $statement, $batchId);
                     continue;
                 }
+
+                $returnType = $statement->getReturnType() ?? 'mixed';
+                $many = in_array($returnType, ['array', 'iterable'], true);
                 if ($relation->getKind() === RelationMapIr::KIND_COLLECTION) {
-                    if ($returnType !== 'mixed' && !in_array($returnType, ['array', 'iterable'], true)) {
+                    if ($returnType !== 'mixed' && !$many) {
                         throw new MapperParseException(
                             "Relation select '{$selectId}' must return array/iterable for collection '{$relation->getProperty()}'"
                         );
                     }
-                } else {
-                    if (in_array($returnType, ['array', 'iterable'], true)) {
-                        throw new MapperParseException(
-                            "Relation select '{$selectId}' must not return array/iterable for association '{$relation->getProperty()}'"
-                        );
-                    }
+                } elseif ($many) {
+                    throw new MapperParseException(
+                        "Relation select '{$selectId}' must not return array/iterable for association '{$relation->getProperty()}'"
+                    );
                 }
             }
         }
     }
 
+    /** @param MethodSignatures $methodParams */
+    private function validateSelectKey(
+        StatementIr $statement,
+        RelationMapIr $relation,
+        array $methodParams,
+        bool $takesKeyList,
+    ): void {
+        // The loader calls the complete method, including implicit tenant/filter arguments.
+        $id = $statement->getId();
+        $params = $statement->getParamOrder();
+        $mapping = $relation->getSelectParamMap();
+        if ($mapping === null) {
+            if (count($params) !== 1) {
+                throw new MapperParseException("Relation select '{$id}' must have exactly one parameter");
+            }
+        } else {
+            if (count($params) !== count($mapping)) {
+                throw new MapperParseException("Relation select '{$id}' parameter mapping does not match select parameters");
+            }
+            foreach (array_keys($mapping) as $name) {
+                if (!in_array($name, $params, true)) {
+                    throw new MapperParseException("Relation select '{$id}' parameter mapping references unknown param '{$name}'");
+                }
+            }
+        }
+        if ($takesKeyList) {
+            return;
+        }
+        foreach ($params as $name) {
+            $type = $methodParams[$id]['paramTypes'][$name] ?? null;
+            if (($type !== null && (!$this->isAllowedScalarParamType($type) || $type['type'] === 'null'))
+                || in_array($name, $statement->getForeachCollections(), true)) {
+                throw new MapperParseException("Relation select '{$id}' parameter '{$name}' must accept a scalar column");
+            }
+        }
+    }
 
-    private function validateRelationUpdateBatchStatements(MapperIr $mapper, array $methodParams): void
+    /** @param MethodSignatures $methodParams */
+    private function validateBatchSelect(
+        MapperIr $mapper,
+        array $methodParams,
+        RelationMapIr $relation,
+        StatementIr $select,
+        string $id,
+    ): void {
+        $batch = $mapper->getStatement($id);
+        if ($batch === null) {
+            throw new MapperParseException("Unknown batch select statement for relation '{$relation->getProperty()}': {$id}");
+        }
+        if ($batch->getKind() !== StatementIr::KIND_SELECT) {
+            throw new MapperParseException("Relation batch select '{$id}' must reference a <select> statement");
+        }
+        $param = $this->validateBatchParameter($mapper, $methodParams, $batch, $relation->getBatchParam(), 'Relation batch select');
+        $columns = $relation->selectColumns($select);
+        foreach ($batch->getForeachItemBindings($param) as $path => $member) {
+            if (count($columns) === 1 && $member !== null) {
+                throw new MapperParseException(
+                    "Relation batch select '{$id}' cannot bind '{$path}'. Bind the scalar item directly."
+                );
+            }
+            if (count($columns) > 1 && ($member === null || !isset($columns[$member]))) {
+                throw new MapperParseException(
+                    "Relation batch select '{$id}' cannot bind '{$path}'. Expected a key member from "
+                    . implode(', ', array_keys($columns))
+                );
+            }
+        }
+        if (!in_array($batch->getReturnType() ?? 'mixed', ['mixed', 'array', 'iterable'], true)) {
+            throw new MapperParseException(
+                "Relation batch select '{$id}' must return array/iterable for '{$relation->getProperty()}'"
+            );
+        }
+        $mapId = $batch->getResultMapId();
+        if ($mapId === null) {
+            throw new MapperParseException("Relation batch select '{$id}' requires a resultMap to map the key column");
+        }
+        $target = $mapper->getResultMap($mapId) ?? throw new MapperParseException("Unknown resultMap id: {$mapId}");
+        $available = $mapper->resultMapColumns($target);
+        foreach ($columns as $column) {
+            if (!in_array($column, $available, true)) {
+                throw new MapperParseException("Relation batch select '{$id}' requires column '{$column}' in resultMap '{$mapId}'");
+            }
+        }
+    }
+
+    /** @param MethodSignatures $methodParams */
+    private function validateRelationBatchStatements(MapperIr $mapper, array $methodParams): void
     {
         foreach ($mapper->getResultMaps() as $resultMap) {
             foreach ($resultMap->getCollections() as $relation) {
-                $updateBatchId = $relation->getUpdateBatchId();
-                if ($updateBatchId === null) {
-                    continue;
-                }
-                $statement = $mapper->getStatement($updateBatchId);
-                if ($statement === null) {
-                    throw new MapperParseException(
-                        "Unknown updateBatch statement for relation '{$relation->getProperty()}': {$updateBatchId}"
-                    );
-                }
-                if ($statement->getKind() !== StatementIr::KIND_UPDATE) {
-                    throw new MapperParseException(
-                        "updateBatch statement '{$updateBatchId}' must reference an <update> statement"
-                    );
-                }
-                $usedParams = $this->statementUsedParams($statement);
-                $batchParam = $relation->getUpdateBatchParam();
-                if ($batchParam !== null) {
-                    if ($usedParams !== [$batchParam]) {
+                $operations = [
+                    'insertBatch' => [$relation->getInsertBatchId(), $relation->getInsertBatchParam(), [StatementIr::KIND_INSERT]],
+                    'deleteBatch' => [$relation->getDeleteBatchId(), $relation->getDeleteBatchParam(), [StatementIr::KIND_DELETE]],
+                    'detachBatch' => [$relation->getDetachBatchId(), $relation->getDetachBatchParam(), [StatementIr::KIND_UPDATE, StatementIr::KIND_DELETE]],
+                    'updateBatch' => [$relation->getUpdateBatchId(), $relation->getUpdateBatchParam(), [StatementIr::KIND_UPDATE]],
+                ];
+                foreach ($operations as $operation => [$id, $param, $kinds]) {
+                    if ($id === null) {
+                        continue;
+                    }
+                    $statement = $mapper->getStatement($id);
+                    if ($statement === null) {
                         throw new MapperParseException(
-                            "updateBatch statement '{$updateBatchId}' must use only parameter '{$batchParam}'"
+                            "Unknown {$operation} statement for relation '{$relation->getProperty()}': {$id}"
                         );
                     }
-                } else {
-                    if (count($usedParams) !== 1) {
+                    if (!in_array($statement->getKind(), $kinds, true)) {
+                        $article = $kinds[0] === StatementIr::KIND_DELETE ? 'a' : 'an';
+                        $expected = implode('> or <', $kinds);
                         throw new MapperParseException(
-                            "updateBatch statement '{$updateBatchId}' must have exactly one parameter"
+                            "{$operation} statement '{$id}' must reference {$article} <{$expected}> statement"
                         );
                     }
-                    $batchParam = $usedParams[0];
-                }
-                if ($methodParams !== []) {
-                    $methodInfo = $methodParams[$updateBatchId] ?? null;
-                    if ($methodInfo === null) {
+                    if ($operation === 'insertBatch' && array_any(
+                        $mapper->relationTargets($relation),
+                        static fn(ResultMapIr $target): bool => $target->getIdStrategy() === ResultMapIr::ID_STRATEGY_GENERATED
+                    )) {
                         throw new MapperParseException(
-                            "Method not found in interface for updateBatch '{$updateBatchId}'"
+                            "insertBatch '{$id}' cannot assign generated IDs to individual children of '{$relation->getProperty()}'"
                         );
                     }
-                    $typeInfo = $batchParam !== null
-                        ? ($methodInfo['paramTypes'][$batchParam] ?? null)
-                        : null;
-                    if ($typeInfo === null) {
-                        throw new MapperParseException(
-                            "Missing type info for parameter '{$batchParam}' in {$updateBatchId}"
-                        );
-                    }
-                    if (!$this->isAllowedForeachCollectionType($typeInfo)) {
-                        $interface = $mapper->getInterface();
-                        $suffix = $interface ? " in {$interface}" : '';
-                        throw new MapperParseException(
-                            "updateBatch '{$updateBatchId}' parameter '{$batchParam}' must be array/iterable{$suffix}"
-                        );
-                    }
+                    $this->validateBatchParameter($mapper, $methodParams, $statement, $param, $operation);
                 }
             }
         }
     }
 
-
-    private function validateRelationInsertBatchStatements(MapperIr $mapper, array $methodParams): void
-    {
-        foreach ($mapper->getResultMaps() as $resultMap) {
-            foreach ($resultMap->getCollections() as $relation) {
-                $insertBatchId = $relation->getInsertBatchId();
-                if ($insertBatchId === null) {
-                    continue;
-                }
-                $statement = $mapper->getStatement($insertBatchId);
-                if ($statement === null) {
-                    throw new MapperParseException(
-                        "Unknown insertBatch statement for relation '{$relation->getProperty()}': {$insertBatchId}"
-                    );
-                }
-                if ($statement->getKind() !== StatementIr::KIND_INSERT) {
-                    throw new MapperParseException(
-                        "insertBatch statement '{$insertBatchId}' must reference an <insert> statement"
-                    );
-                }
-                $usedParams = $this->statementUsedParams($statement);
-                $batchParam = $relation->getInsertBatchParam();
-                if ($batchParam !== null) {
-                    if ($usedParams !== [$batchParam]) {
-                        throw new MapperParseException(
-                            "insertBatch statement '{$insertBatchId}' must use only parameter '{$batchParam}'"
-                        );
-                    }
-                } else {
-                    if (count($usedParams) !== 1) {
-                        throw new MapperParseException(
-                            "insertBatch statement '{$insertBatchId}' must have exactly one parameter"
-                        );
-                    }
-                    $batchParam = $usedParams[0];
-                }
-                if ($methodParams !== []) {
-                    $methodInfo = $methodParams[$insertBatchId] ?? null;
-                    if ($methodInfo === null) {
-                        throw new MapperParseException(
-                            "Method not found in interface for insertBatch '{$insertBatchId}'"
-                        );
-                    }
-                    $typeInfo = $batchParam !== null
-                        ? ($methodInfo['paramTypes'][$batchParam] ?? null)
-                        : null;
-                    if ($typeInfo === null) {
-                        throw new MapperParseException(
-                            "Missing type info for parameter '{$batchParam}' in {$insertBatchId}"
-                        );
-                    }
-                    if (!$this->isAllowedForeachCollectionType($typeInfo)) {
-                        $interface = $mapper->getInterface();
-                        $suffix = $interface ? " in {$interface}" : '';
-                        throw new MapperParseException(
-                            "insertBatch '{$insertBatchId}' parameter '{$batchParam}' must be array/iterable{$suffix}"
-                        );
-                    }
-                }
-            }
+    /** @param MethodSignatures $methodParams */
+    private function validateBatchParameter(
+        MapperIr $mapper,
+        array $methodParams,
+        StatementIr $statement,
+        ?string $batchParam,
+        string $operation,
+    ): string {
+        $id = $statement->getId();
+        $label = $operation === 'Relation batch select' ? $operation : "{$operation} statement";
+        $usedParams = $statement->getParamOrder();
+        if ($batchParam !== null && $usedParams !== [$batchParam]) {
+            throw new MapperParseException("{$label} '{$id}' must use only parameter '{$batchParam}'");
         }
+        if (count($usedParams) !== 1) {
+            throw new MapperParseException("{$label} '{$id}' must have exactly one parameter");
+        }
+        $param = $usedParams[0];
+        if ($methodParams === []) {
+            return $param;
+        }
+
+        if (!isset($methodParams[$id])) {
+            $method = $operation === 'Relation batch select' ? 'relation select' : $operation;
+            throw new MapperParseException("Method not found in interface for {$method} '{$id}'");
+        }
+        $type = $methodParams[$id]['paramTypes'][$param] ?? null;
+        if ($type === null) {
+            throw new MapperParseException("Missing type info for parameter '{$param}' in {$id}");
+        }
+        if (!$this->isAllowedForeachCollectionType($type)) {
+            $interface = $mapper->getInterface();
+            $suffix = $interface ? " in {$interface}" : '';
+            throw new MapperParseException("{$operation} '{$id}' parameter '{$param}' must be array/iterable{$suffix}");
+        }
+
+        return $param;
     }
 
-
-    private function validateRelationDeleteBatchStatements(MapperIr $mapper, array $methodParams): void
-    {
-        foreach ($mapper->getResultMaps() as $resultMap) {
-            foreach ($resultMap->getCollections() as $relation) {
-                $deleteBatchId = $relation->getDeleteBatchId();
-                if ($deleteBatchId === null) {
-                    continue;
-                }
-                $statement = $mapper->getStatement($deleteBatchId);
-                if ($statement === null) {
-                    throw new MapperParseException(
-                        "Unknown deleteBatch statement for relation '{$relation->getProperty()}': {$deleteBatchId}"
-                    );
-                }
-                if ($statement->getKind() !== StatementIr::KIND_DELETE) {
-                    throw new MapperParseException(
-                        "deleteBatch statement '{$deleteBatchId}' must reference a <delete> statement"
-                    );
-                }
-                $usedParams = $this->statementUsedParams($statement);
-                $batchParam = $relation->getDeleteBatchParam();
-                if ($batchParam !== null) {
-                    if ($usedParams !== [$batchParam]) {
-                        throw new MapperParseException(
-                            "deleteBatch statement '{$deleteBatchId}' must use only parameter '{$batchParam}'"
-                        );
-                    }
-                } else {
-                    if (count($usedParams) !== 1) {
-                        throw new MapperParseException(
-                            "deleteBatch statement '{$deleteBatchId}' must have exactly one parameter"
-                        );
-                    }
-                    $batchParam = $usedParams[0];
-                }
-                if ($methodParams !== []) {
-                    $methodInfo = $methodParams[$deleteBatchId] ?? null;
-                    if ($methodInfo === null) {
-                        throw new MapperParseException(
-                            "Method not found in interface for deleteBatch '{$deleteBatchId}'"
-                        );
-                    }
-                    $typeInfo = $batchParam !== null
-                        ? ($methodInfo['paramTypes'][$batchParam] ?? null)
-                        : null;
-                    if ($typeInfo === null) {
-                        throw new MapperParseException(
-                            "Missing type info for parameter '{$batchParam}' in {$deleteBatchId}"
-                        );
-                    }
-                    if (!$this->isAllowedForeachCollectionType($typeInfo)) {
-                        $interface = $mapper->getInterface();
-                        $suffix = $interface ? " in {$interface}" : '';
-                        throw new MapperParseException(
-                            "deleteBatch '{$deleteBatchId}' parameter '{$batchParam}' must be array/iterable{$suffix}"
-                        );
-                    }
-                }
-            }
-        }
-    }
-
-
-    private function validateRelationDetachBatchStatements(MapperIr $mapper, array $methodParams): void
-    {
-        foreach ($mapper->getResultMaps() as $resultMap) {
-            foreach ($resultMap->getCollections() as $relation) {
-                $detachBatchId = $relation->getDetachBatchId();
-                if ($detachBatchId === null) {
-                    continue;
-                }
-                $statement = $mapper->getStatement($detachBatchId);
-                if ($statement === null) {
-                    throw new MapperParseException(
-                        "Unknown detachBatch statement for relation '{$relation->getProperty()}': {$detachBatchId}"
-                    );
-                }
-                $kind = $statement->getKind();
-                if (!in_array($kind, [StatementIr::KIND_UPDATE, StatementIr::KIND_DELETE], true)) {
-                    throw new MapperParseException(
-                        "detachBatch statement '{$detachBatchId}' must reference an <update> or <delete> statement"
-                    );
-                }
-                $usedParams = $this->statementUsedParams($statement);
-                $batchParam = $relation->getDetachBatchParam();
-                if ($batchParam !== null) {
-                    if ($usedParams !== [$batchParam]) {
-                        throw new MapperParseException(
-                            "detachBatch statement '{$detachBatchId}' must use only parameter '{$batchParam}'"
-                        );
-                    }
-                } else {
-                    if (count($usedParams) !== 1) {
-                        throw new MapperParseException(
-                            "detachBatch statement '{$detachBatchId}' must have exactly one parameter"
-                        );
-                    }
-                    $batchParam = $usedParams[0];
-                }
-                if ($methodParams !== []) {
-                    $methodInfo = $methodParams[$detachBatchId] ?? null;
-                    if ($methodInfo === null) {
-                        throw new MapperParseException(
-                            "Method not found in interface for detachBatch '{$detachBatchId}'"
-                        );
-                    }
-                    $typeInfo = $batchParam !== null
-                        ? ($methodInfo['paramTypes'][$batchParam] ?? null)
-                        : null;
-                    if ($typeInfo === null) {
-                        throw new MapperParseException(
-                            "Missing type info for parameter '{$batchParam}' in {$detachBatchId}"
-                        );
-                    }
-                    if (!$this->isAllowedForeachCollectionType($typeInfo)) {
-                        $interface = $mapper->getInterface();
-                        $suffix = $interface ? " in {$interface}" : '';
-                        throw new MapperParseException(
-                            "detachBatch '{$detachBatchId}' parameter '{$batchParam}' must be array/iterable{$suffix}"
-                        );
-                    }
-                }
-            }
-        }
-    }
-
-
+    /** @param MethodSignatures $methodParams */
     private function validateRelationOrphanRemovalByOwnerStatements(MapperIr $mapper, array $methodParams): void
     {
         foreach ($mapper->getResultMaps() as $resultMap) {
@@ -468,9 +281,9 @@ final class RelationStatementValidator
                         }
                     }
                 }
-                $usedParams = $this->statementUsedParams($statement);
+                $usedParams = $this->ownerArgumentPaths($statement);
                 foreach ($usedParams as $param) {
-                    [$root, $property] = $this->splitPropertyPath($param, 'orphanRemovalByOwner');
+                    [$root, $property] = SqlTextProcessor::validatePropertyPath($param, 'orphanRemovalByOwner');
                     if (array_key_exists($root, $objectParams)) {
                         $rootType = $objectParams[$root];
                         if ($rootType !== $ownerType) {
@@ -515,7 +328,7 @@ final class RelationStatementValidator
         }
     }
 
-
+    /** @param MethodSignatures $methodParams */
     private function validateRelationUnlinkByOwnerStatements(MapperIr $mapper, array $methodParams): void
     {
         foreach ($mapper->getResultMaps() as $resultMap) {
@@ -571,9 +384,9 @@ final class RelationStatementValidator
                         }
                     }
                 }
-                $usedParams = $this->statementUsedParams($statement);
+                $usedParams = $this->ownerArgumentPaths($statement);
                 foreach ($usedParams as $param) {
-                    [$root, $property] = $this->splitPropertyPath($param, 'unlinkByOwner');
+                    [$root, $property] = SqlTextProcessor::validatePropertyPath($param, 'unlinkByOwner');
                     if (array_key_exists($root, $objectParams)) {
                         $rootType = $objectParams[$root];
                         if ($rootType !== $ownerType) {
@@ -618,8 +431,8 @@ final class RelationStatementValidator
         }
     }
 
-
-    private function statementUsedParams(StatementIr $statement): array
+    /** @return list<string> */
+    private function ownerArgumentPaths(StatementIr $statement): array
     {
         $used = [
             ...$statement->getParamNames(),
@@ -632,6 +445,4 @@ final class RelationStatementValidator
         }
         return array_values(array_unique($used));
     }
-
-
 }

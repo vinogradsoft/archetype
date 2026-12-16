@@ -3,7 +3,6 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Generator;
 
-use Archetype\Codegen\Ir\FieldMapIr;
 use Archetype\Codegen\Ir\ResultMapIr;
 
 final class ResultMapTokenPropertyResolver
@@ -44,7 +43,7 @@ final class ResultMapTokenPropertyResolver
     {
         if (!str_contains($property, '.')) {
             foreach ($resultMap->getFields() as $field) {
-                if ($field instanceof FieldMapIr && $field->getProperty() === $property) {
+                if ($field->getProperty() === $property) {
                     return true;
                 }
             }

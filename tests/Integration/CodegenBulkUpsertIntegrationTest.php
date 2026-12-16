@@ -34,14 +34,14 @@ final class CodegenBulkUpsertIntegrationTest extends TestCase
         $updateBulkBlock = $this->extractMethodBlock($code, 'updateUsersBulk');
         $this->assertStringContainsString('foreach ($users as $__bulkItem)', $updateBulkBlock);
         $this->assertStringContainsString("'tenantId' => \$tenantId", $updateBulkBlock);
-        $this->assertStringContainsString("MapperHelper::readKey(\$__bulkItem, 'email')", $updateBulkBlock);
-        $this->assertStringContainsString("MapperHelper::readKey(\$__bulkItem, 'id')", $updateBulkBlock);
+        $this->assertStringContainsString("PropertyAccessHelper::readProperty(\$__bulkItem, 'email',", $updateBulkBlock);
+        $this->assertStringContainsString("PropertyAccessHelper::readProperty(\$__bulkItem, 'id',", $updateBulkBlock);
         $this->assertStringContainsString('$__totalRowCount', $updateBulkBlock);
         $this->assertStringContainsString('ProviderCapabilities::FEATURE_BULK', $updateBulkBlock);
 
         $deleteBulkBlock = $this->extractMethodBlock($code, 'deleteUsersBulk');
         $this->assertStringContainsString('foreach ($users as $__bulkItem)', $deleteBulkBlock);
-        $this->assertStringContainsString("MapperHelper::readKey(\$__bulkItem, 'id')", $deleteBulkBlock);
+        $this->assertStringContainsString("PropertyAccessHelper::readProperty(\$__bulkItem, 'id',", $deleteBulkBlock);
         $this->assertStringContainsString('ProviderCapabilities::FEATURE_BULK', $deleteBulkBlock);
     }
 

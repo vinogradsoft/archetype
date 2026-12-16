@@ -145,6 +145,8 @@ final class CodegenCollectionCacheTargetWriteMapRuntimeTest extends TestCase
 
 final class TargetWriteMapCollectionCacheTestClient implements Client
 {
+    use \Test\Support\StreamsSelectedRows;
+
     /** @var array<int, list<array<string, mixed>>> */
     private array $postsByUserId = [];
 
@@ -202,14 +204,6 @@ final class TargetWriteMapCollectionCacheTestClient implements Client
         }
 
         return [];
-    }
-
-    #[\Override]
-    public function selectStream(string $query, ?array $bindValues = null): iterable
-    {
-        foreach ($this->select($query, $bindValues) as $row) {
-            yield $row;
-        }
     }
 
     #[\Override]

@@ -32,14 +32,7 @@ final class SqlPolicyScope
 
         $normalizedBindings = [];
         foreach ($bindings as $key => $value) {
-            if (!is_string($key) || $key === '') {
-                throw new \InvalidArgumentException('Policy scope binding key must be a non-empty string');
-            }
-            // Normalize named placeholders: treat ":foo" and "foo" as the same key to avoid collisions.
-            $normalizedKey = $key[0] === ':' ? substr($key, 1) : $key;
-            if ($normalizedKey === '') {
-                throw new \InvalidArgumentException('Policy scope binding key must not be ":"');
-            }
+            $normalizedKey = self::normalizeBindingKey($key);
             if (array_key_exists($normalizedKey, $normalizedBindings)) {
                 throw new \InvalidArgumentException("Policy scope binding key '{$normalizedKey}' collides after normalization");
             }
@@ -64,6 +57,18 @@ final class SqlPolicyScope
     public function getBindings(): array
     {
         return $this->bindings;
+    }
+
+    private static function normalizeBindingKey(int|string $key): string
+    {
+        if (!is_string($key) || $key === '') {
+            throw new \InvalidArgumentException('Policy scope binding key must be a non-empty string');
+        }
+        $normalizedKey = $key[0] === ':' ? substr($key, 1) : $key;
+        if ($normalizedKey === '') {
+            throw new \InvalidArgumentException('Policy scope binding key must not be ":"');
+        }
+        return $normalizedKey;
     }
 
     private static function containsSqlCommentToken(string $sql): bool

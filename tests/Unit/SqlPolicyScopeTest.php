@@ -8,6 +8,14 @@ use PHPUnit\Framework\TestCase;
 
 final class SqlPolicyScopeTest extends TestCase
 {
+    public function testRejectsNumericBindingKeys(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('Policy scope binding key must be a non-empty string');
+
+        new SqlPolicyScope('author_id = :id', [1]);
+    }
+
     public function testRejectsSemicolon(): void
     {
         $this->expectException(\InvalidArgumentException::class);

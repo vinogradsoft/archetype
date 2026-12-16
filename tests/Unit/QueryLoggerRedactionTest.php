@@ -6,6 +6,7 @@ namespace Test\Unit;
 use Archetype\Diagnostics\QueryLogger;
 use PHPUnit\Framework\TestCase;
 
+/** @group security */
 final class QueryLoggerRedactionTest extends TestCase
 {
     public function testBindRedactorIsAppliedToSinkAndHooks(): void

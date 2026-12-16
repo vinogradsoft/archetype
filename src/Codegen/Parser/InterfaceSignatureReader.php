@@ -3,16 +3,16 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Parser;
 
+/**
+ * @phpstan-type ParameterType array{type: ?string, allowsNull: bool, builtin: bool}
+ * @phpstan-type ParameterTypes array<string, ParameterType>
+ * @phpstan-type MethodSignatures array<string, array{
+ *     params: list<string>, paramTypes: ParameterTypes, returnType: ?string, returnAllowsNull: bool
+ * }>
+ */
 final class InterfaceSignatureReader
 {
-    /**
-     * @return array<string, array{
-     *   params:string[],
-     *   paramTypes:array<string, array{type:?string, allowsNull:bool, builtin:bool}>,
-     *   returnType:?string,
-     *   returnAllowsNull:bool
-     * }>
-     */
+    /** @return MethodSignatures */
     public function read(string $interfaceFqcn): array
     {
         if (!interface_exists($interfaceFqcn)) {
@@ -85,9 +85,7 @@ final class InterfaceSignatureReader
         );
     }
 
-    /**
-     * @return array{type:?string, allowsNull:bool, builtin:bool}
-     */
+    /** @return ParameterType */
     private function readParamType(\ReflectionMethod $method, \ReflectionParameter $param): array
     {
         $type = $param->getType();

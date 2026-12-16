@@ -43,16 +43,11 @@ final class PaginationGenerator
             }
         }
         $bodyWriter->addBlock($this->renderApplyMethod($pagination), 2);
-        $bodyWriter->addBlock($this->renderAppendWhereMethod(), 2);
-        $bodyWriter->addBlock($this->renderAppendOrderMethod(), 2);
-        $bodyWriter->addBlock($this->renderAppendLimitMethod(), 2);
-        $bodyWriter->addBlock($this->renderAppendOffsetMethod(), 2);
-        $bodyWriter->addBlock($this->renderNextParamNameMethod(), 2);
         $body = $bodyWriter->toString();
 
         $props = $pagination->getMode() === PaginationIr::MODE_KEYSET
             ? "    /** @var array<string, mixed> */\n    private array \$cursor = [];\n"
-            : '';
+            : "    private ?int \$offset = null;\n";
 
         return <<<PHP
 <?php
@@ -63,7 +58,6 @@ namespace {$namespace};
 final class {$class}
 {
     private ?int \$limit = null;
-    private ?int \$offset = null;
 {$props}
 
 {$body}
@@ -87,8 +81,12 @@ PHP;
     {
         \$page = max(1, \$page);
         \$size = max(0, \$size);
+        \$offset = (\$page - 1) * \$size;
+        if (!is_int(\$offset)) {
+            throw new \\OutOfRangeException('Page offset exceeds the integer range');
+        }
         \$this->limit = \$size;
-        \$this->offset = (\$page - 1) * \$size;
+        \$this->offset = \$offset;
         return \$this;
     }
 PHP;
@@ -128,10 +126,10 @@ PHP;
     {
         \$bind = \$bind ?? [];
         if (\$this->limit !== null) {
-            \$sql = \$this->appendLimit(\$sql, \$this->limit);
+            \$sql = \\Archetype\\Codegen\\Runtime\\SqlHelper::appendLimitClause(\$sql, \$this->limit);
         }
         if (\$this->offset !== null) {
-            \$sql = \$this->appendOffset(\$sql, \$this->offset);
+            \$sql = \\Archetype\\Codegen\\Runtime\\SqlHelper::appendOffsetClause(\$sql, \$this->offset);
         }
         return ['sql' => \$sql, 'bind' => \$bind];
     }
@@ -142,26 +140,21 @@ PHP;
         $fieldNames = array_map(static fn($field): string => $field->getName(), $fields);
         $fieldNamesExport = $this->context->renderArrayLiteral($fieldNames, 8);
 
+        $counter = 0;
         $clauses = [];
         $fieldCount = count($fields);
         for ($i = 0; $i < $fieldCount; $i++) {
             $parts = [];
-            for ($j = 0; $j < $i; $j++) {
+            for ($j = 0; $j <= $i; $j++) {
                 $field = $fields[$j];
                 $nameKey = var_export($field->getName(), true);
-                $columnExpr = var_export($field->getColumn(), true);
-                $parts[] = "\$param = \$this->nextParamName(\$bind, \$counter++);";
+                $operator = $j < $i ? '=' : ($field->getDir() === 'ASC' ? '>' : '<');
+                $comparison = var_export($field->getColumn() . ' ' . $operator . ' :', true);
+                $param = '__page' . $counter++;
+                $parts[] = "\$param = \\Archetype\\Codegen\\Runtime\\SqlHelper::availableParamName('{$param}', \$bind);";
                 $parts[] = "\$bind[\$param] = \$this->cursor[{$nameKey}];";
-                $parts[] = "\$andParts[] = {$columnExpr} . ' = :' . \$param;";
+                $parts[] = "\$andParts[] = {$comparison} . \$param;";
             }
-            $field = $fields[$i];
-            $nameKey = var_export($field->getName(), true);
-            $columnExpr = var_export($field->getColumn(), true);
-            $op = $field->getDir() === 'ASC' ? '>' : '<';
-            $opExpr = var_export($op, true);
-            $parts[] = "\$param = \$this->nextParamName(\$bind, \$counter++);";
-            $parts[] = "\$bind[\$param] = \$this->cursor[{$nameKey}];";
-            $parts[] = "\$andParts[] = {$columnExpr} . ' ' . {$opExpr} . ' :' . \$param;";
             $block = implode("\n            ", $parts);
             $clauses[] = <<<PHP
             \$andParts = [];
@@ -171,13 +164,8 @@ PHP;
         }
         $clausesBlock = implode("\n", $clauses);
 
-        $orderParts = [];
-        foreach ($fields as $field) {
-            $columnExpr = var_export($field->getColumn(), true);
-            $dirExpr = var_export($field->getDir(), true);
-            $orderParts[] = "{$columnExpr} . ' ' . {$dirExpr}";
-        }
-        $orderBlock = implode("\n        ", array_map(static fn($line): string => "\$order[] = {$line};", $orderParts));
+        $orders = array_map(static fn($field): string => $field->getColumn() . ' ' . $field->getDir(), $fields);
+        $orderBlock = $this->context->renderArrayLiteral($orders, 8);
 
         return <<<PHP
     /**
@@ -187,6 +175,7 @@ PHP;
     public function apply(string \$sql, ?array \$bind = null): array
     {
         \$bind = \$bind ?? [];
+        \\Archetype\\Codegen\\Runtime\\SqlHelper::assertKeysetSource(\$sql);
         if (\$this->cursor !== []) {
             \$required = {$fieldNamesExport};
             foreach (\$required as \$name) {
@@ -194,22 +183,14 @@ PHP;
                     throw new \\RuntimeException('Missing cursor value for keyset field: ' . \$name);
                 }
             }
-            \$counter = 0;
             \$orParts = [];
 {$clausesBlock}
-            if (\$orParts !== []) {
-                \$sql = \$this->appendWhere(\$sql, implode(' OR ', \$orParts));
-            }
+            \$sql = \\Archetype\\Codegen\\Runtime\\SqlHelper::appendWhereClause(\$sql, implode(' OR ', \$orParts));
         }
 
-        \$order = [];
-        {$orderBlock}
-        if (\$order !== []) {
-            \$sql = \$this->appendOrder(\$sql, \$order);
-        }
-
+        \$sql = \\Archetype\\Codegen\\Runtime\\SqlHelper::appendOrderByClauses(\$sql, {$orderBlock});
         if (\$this->limit !== null) {
-            \$sql = \$this->appendLimit(\$sql, \$this->limit);
+            \$sql = \\Archetype\\Codegen\\Runtime\\SqlHelper::appendLimitClause(\$sql, \$this->limit);
         }
 
         return ['sql' => \$sql, 'bind' => \$bind];
@@ -233,8 +214,11 @@ PHP;
             if (!in_array(\$key, \$allowed, true)) {
                 throw new \\RuntimeException('Unknown keyset field: ' . \$key);
             }
-            \$this->cursor[\$key] = \$value;
+            if (\$value === null) {
+                throw new \\RuntimeException('Null cursor value for keyset field: ' . \$key);
+            }
         }
+        \$this->cursor = \$cursor;
         return \$this;
     }
 PHP;
@@ -249,6 +233,9 @@ PHP;
         return <<<PHP
     public function {$methodName}(mixed \$value): self
     {
+        if (\$value === null) {
+            throw new \\RuntimeException('Null cursor value for keyset field: ' . {$key});
+        }
         \$this->cursor[{$key}] = \$value;
         return \$this;
     }
@@ -261,67 +248,6 @@ PHP;
     public function offset(int \$offset): self
     {
         throw new \\RuntimeException('Keyset pagination does not support offset');
-    }
-PHP;
-    }
-
-    private function renderAppendWhereMethod(): string
-    {
-        return <<<PHP
-    private function appendWhere(string \$sql, string \$clause): string
-    {
-        return \\Archetype\\Codegen\\Runtime\\SqlHelper::appendWhereClause(\$sql, \$clause);
-    }
-PHP;
-    }
-
-    private function renderAppendOrderMethod(): string
-    {
-        return <<<PHP
-    /**
-     * @param string[] \$orders
-     */
-    private function appendOrder(string \$sql, array \$orders): string
-    {
-        return \\Archetype\\Codegen\\Runtime\\SqlHelper::appendOrderByClauses(\$sql, \$orders);
-    }
-PHP;
-    }
-
-    private function renderNextParamNameMethod(): string
-    {
-        return <<<PHP
-    private function nextParamName(array \$bind, int \$index): string
-    {
-        \$base = '__page' . \$index;
-        if (!array_key_exists(\$base, \$bind)) {
-            return \$base;
-        }
-        \$suffix = 1;
-        while (array_key_exists(\$base . '_' . \$suffix, \$bind)) {
-            \$suffix++;
-        }
-        return \$base . '_' . \$suffix;
-    }
-PHP;
-    }
-
-    private function renderAppendLimitMethod(): string
-    {
-        return <<<PHP
-    private function appendLimit(string \$sql, int \$limit): string
-    {
-        return \\Archetype\\Codegen\\Runtime\\SqlHelper::appendLimitClause(\$sql, \$limit);
-    }
-PHP;
-    }
-
-    private function renderAppendOffsetMethod(): string
-    {
-        return <<<PHP
-    private function appendOffset(string \$sql, int \$offset): string
-    {
-        return \\Archetype\\Codegen\\Runtime\\SqlHelper::appendOffsetClause(\$sql, \$offset);
     }
 PHP;
     }

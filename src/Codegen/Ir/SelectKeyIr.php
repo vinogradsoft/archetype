@@ -18,7 +18,8 @@ final class SelectKeyIr
         private readonly array $textParams = [],
         private readonly ?string $keyProperty = null,
         private readonly ?string $keyParam = null,
-        private readonly ?string $keyFromParam = null
+        private readonly ?string $keyFromParam = null,
+        private readonly ?string $keyParamType = null
     ) {}
 
     public function getSql(): string
@@ -58,6 +59,11 @@ final class SelectKeyIr
     public function getKeyParam(): ?string
     {
         return $this->keyParam;
+    }
+
+    public function getKeyParamType(): ?string
+    {
+        return $this->keyParamType;
     }
 
     public function getKeyFromParam(): ?string

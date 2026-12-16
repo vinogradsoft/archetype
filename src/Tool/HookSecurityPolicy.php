@@ -97,7 +97,6 @@ final class HookSecurityPolicy
         }
 
         $repoRoot = null;
-        $repoPrefix = null;
         if ($hookPolicy !== 'any') {
             $repoRootValue = trim($this->repoRoot);
             if ($repoRootValue === '') {
@@ -114,7 +113,6 @@ final class HookSecurityPolicy
             if ($repoRoot === '') {
                 $repoRoot = DIRECTORY_SEPARATOR;
             }
-            $repoPrefix = $repoRoot . DIRECTORY_SEPARATOR;
         }
 
         $normalized = [];
@@ -137,7 +135,7 @@ final class HookSecurityPolicy
                 $real = DIRECTORY_SEPARATOR;
             }
 
-            if ($repoRoot !== null && $repoPrefix !== null && !$this->isPathWithinRoot($real, $repoRoot)) {
+            if ($repoRoot !== null && !$this->isPathWithinRoot($real, $repoRoot)) {
                 throw new ToolException(
                     sprintf(
                         "Schema hook allow-root is outside repoRoot (policy=%s): %s",
@@ -284,7 +282,7 @@ final class HookSecurityPolicy
     /**
      * @param list<string> $hookAllowedRoots
      */
-    public function assertHookScriptAllowedByPolicy(
+    private function assertHookScriptAllowedByPolicy(
         string $script,
         string $stage,
         string $hookPolicy,
@@ -401,7 +399,7 @@ final class HookSecurityPolicy
             );
         }
         $tokens = preg_split('/\s+/', $spec);
-        if (!is_array($tokens) || $tokens === [] || !is_string($tokens[0]) || $tokens[0] === '') {
+        if ($tokens === false || $tokens[0] === '') {
             throw new ToolException(
                 sprintf("Schema %s hook script has invalid shebang interpreter (policy=%s): %s", $stage, $hookPolicy, $script),
                 $exitCode
@@ -459,13 +457,13 @@ final class HookSecurityPolicy
             return null;
         }
 
-        if (($tokens[0] ?? '') === '-S') {
+        if ($tokens[0] === '-S') {
             $expr = trim((string)($tokens[1] ?? ''));
             if ($expr === '') {
                 return null;
             }
             $parts = preg_split('/\s+/', $expr);
-            if (!is_array($parts) || $parts === []) {
+            if ($parts === false) {
                 return null;
             }
             return $this->extractEnvShebangCommand($parts);
@@ -632,7 +630,7 @@ final class HookSecurityPolicy
             if ($value === false && isset($_SERVER[$key])) {
                 $value = $_SERVER[$key];
             }
-            if ($value === false || (!is_scalar($value) && $value !== null)) {
+            if ($value === false || !is_scalar($value)) {
                 continue;
             }
             $env[$key] = (string)$value;
@@ -662,7 +660,7 @@ final class HookSecurityPolicy
             return $path;
         }
         $base = $this->repoRoot !== '' ? $this->repoRoot : getcwd();
-        if ($base === false || $base === '') {
+        if ($base === false) {
             return $path;
         }
         return rtrim($base, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . ltrim($path, DIRECTORY_SEPARATOR);

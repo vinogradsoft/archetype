@@ -7,7 +7,7 @@ final class EntityCacheRefreshPlan
 {
     /**
      * @param list<array{paramName: string, property: string}> $paramPropertyMap
-     *   Ordered by statement's orderedParams() — NOT by id columns.
+     *   In DataAccess method signature order.
      */
     public function __construct(
         public readonly string $statementId,

@@ -1,4 +1,4 @@
-# 🧊 L2 Cache: ops, bootstrap и rollout
+# L2 Cache: ops, bootstrap и rollout
 
 Практический reference для запуска, наблюдения и rollout L2 cache в Archetype.
 
@@ -8,8 +8,6 @@
 - CLI surface: [CLI-команды](cli-reference.md)
 
 Benchmark и perf-guard сценарии живут в отдельном репозитории `archetype-examples`.
-
----
 
 ## Что именно есть в L2
 
@@ -28,8 +26,6 @@ Archetype L2 состоит из четырёх region types:
 
 Если в XML маппера включён хотя бы один cache-механизм (`cacheTtl`, entity cache или поддержанный collection cache), codegen добавляет интерфейс `\Archetype\Cache\L2CacheApi` к итоговому `...Mapper.php`.
 Runtime/backend wiring при этом приходит извне через `\Archetype\Cache\L2CacheFactory`.
-
----
 
 ## Bootstrap contract для CLI
 
@@ -73,8 +69,6 @@ return $runtime;
 2. один cache-enabled mapper, который implements `\Archetype\Cache\L2CacheApi`
 
 Если bootstrap возвращает что-то ещё, `l2-cache` завершится ошибкой.
-
----
 
 ## Поддержанные backend-ы
 
@@ -142,8 +136,6 @@ $factory = new \Archetype\Cache\MemcachedL2CacheFactory(
 );
 ```
 
----
-
 ## Общая backend-модель
 
 Все canonical backend-ы используют один и тот же runtime contract:
@@ -159,17 +151,15 @@ $factory = new \Archetype\Cache\MemcachedL2CacheFactory(
 - разные мапперы/region kinds не должны инвалидировать друг друга случайно
 - переключение `Array -> Redis -> Memcached` не меняет generated cache semantics
 
----
-
 ## Что оператор может делать через CLI
 
 ```bash
-php bin/archetype l2-cache --bootstrap var/l2-cache.php
-php bin/archetype l2-cache --bootstrap var/l2-cache.php --list
-php bin/archetype l2-cache --bootstrap var/l2-cache.php --mapper users --evict-query-region users.list
-php bin/archetype l2-cache --bootstrap var/l2-cache.php --evict-entity-region App\\Entity\\User
-php bin/archetype l2-cache --bootstrap var/l2-cache.php --evict-collection-region App\\Entity\\Post::comments
-php bin/archetype l2-cache --bootstrap var/l2-cache.php --evict-all --json
+php vendor/bin/archetype l2-cache --bootstrap var/l2-cache.php
+php vendor/bin/archetype l2-cache --bootstrap var/l2-cache.php --list
+php vendor/bin/archetype l2-cache --bootstrap var/l2-cache.php --mapper users --evict-query-region users.list
+php vendor/bin/archetype l2-cache --bootstrap var/l2-cache.php --evict-entity-region App\\Entity\\User
+php vendor/bin/archetype l2-cache --bootstrap var/l2-cache.php --evict-collection-region App\\Entity\\Post::comments
+php vendor/bin/archetype l2-cache --bootstrap var/l2-cache.php --evict-all --json
 ```
 
 CLI умеет:
@@ -181,8 +171,6 @@ CLI умеет:
    - collection region by relation id
    - query region by name
    - all declared regions
-
----
 
 ## Rollout strategy
 
@@ -230,8 +218,6 @@ CLI умеет:
 2. сначала выключайте самые churn-heavy regions, а не весь L2 сразу
 3. не делайте backend-wide destructive flush, если достаточно region-level eviction
 
----
-
 ## Distributed caveats
 
 ### L1 и L2 решают разные задачи
@@ -262,8 +248,6 @@ L2 region eviction реализован через region version bump.
 - не затрагивает чужие namespace
 - не требует destructive backend-wide flush
 
----
-
 ## Что мониторить
 
 Минимальный operational набор:
@@ -276,8 +260,6 @@ L2 region eviction реализован через region version bump.
 
 Если у региона низкий hit-rate и высокий eviction churn, его обычно лучше выключить или пересмотреть lifetime/usage.
 
----
-
 ## Когда не надо включать L2
 
 Не включайте L2 автоматически:
@@ -286,8 +268,6 @@ L2 region eviction реализован через region version bump.
 2. для relation paths, где invalidation сложнее выгоды
 3. для данных с чувствительными consistency требованиями, если вы не готовы к `READ_WRITE`
 4. для mapper-ов, где L1 и query/result cache уже закрывают реальную нагрузку
-
----
 
 ## См. также
 

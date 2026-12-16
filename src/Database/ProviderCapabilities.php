@@ -13,6 +13,7 @@ final class ProviderCapabilities
     public const string FEATURE_LOCKS = 'locks';
     public const string FEATURE_UPSERT = 'upsert';
     public const string FEATURE_RETURNING = 'returning';
+    public const string FEATURE_LAST_INSERT_ID = 'lastInsertId';
     public const string FEATURE_STREAM = 'stream';
     public const string FEATURE_BULK = 'bulk';
 
@@ -22,13 +23,16 @@ final class ProviderCapabilities
         private readonly bool $upsert,
         private readonly bool $returning,
         private readonly bool $stream,
-        private readonly bool $bulk
+        private readonly bool $bulk,
+        private readonly bool $lastInsertId,
+        public readonly bool $usesLockInShareMode = false,
+        public readonly bool $usesMySqlComments = false,
     ) {
     }
 
     public static function allEnabled(): self
     {
-        return new self(true, true, true, true, true, true);
+        return new self(true, true, true, true, true, true, true);
     }
 
     public function supports(string $feature): bool
@@ -38,6 +42,7 @@ final class ProviderCapabilities
             self::FEATURE_LOCKS => $this->locks,
             self::FEATURE_UPSERT => $this->upsert,
             self::FEATURE_RETURNING => $this->returning,
+            self::FEATURE_LAST_INSERT_ID => $this->lastInsertId,
             self::FEATURE_STREAM => $this->stream,
             self::FEATURE_BULK => $this->bulk,
             default => throw new \InvalidArgumentException("Unknown provider feature '{$feature}'"),

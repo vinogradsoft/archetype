@@ -6,6 +6,7 @@ namespace Test\Unit;
 use Archetype\Database\HttpClientPolicy;
 use PHPUnit\Framework\TestCase;
 
+/** @group security */
 final class HttpClientPolicyTest extends TestCase
 {
     public function testProductionPolicyAcceptsStrictProfile(): void

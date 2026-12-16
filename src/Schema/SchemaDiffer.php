@@ -3,11 +3,17 @@ declare(strict_types=1);
 
 namespace Archetype\Schema;
 
+/**
+ * @phpstan-import-type Snapshot from SchemaSnapshot
+ * @phpstan-import-type ColumnDefinition from SchemaSnapshot
+ * @phpstan-import-type IndexDefinition from SchemaSnapshot
+ * @phpstan-import-type ForeignKeyDefinition from SchemaSnapshot
+ */
 final class SchemaDiffer
 {
     /**
-     * @param array $from
-     * @param array $to
+     * @param Snapshot $from
+     * @param Snapshot $to
      * @return array{changes: string[], details: array<int,array<string,mixed>>}
      */
     public function diff(array $from, array $to): array
@@ -15,8 +21,8 @@ final class SchemaDiffer
         $changes = [];
         $details = [];
 
-        $fromTables = $from['tables'] ?? [];
-        $toTables = $to['tables'] ?? [];
+        $fromTables = $from['tables'];
+        $toTables = $to['tables'];
 
         $fromTableNames = array_keys($fromTables);
         $toTableNames = array_keys($toTables);
@@ -34,10 +40,10 @@ final class SchemaDiffer
 
         $common = array_intersect($fromTableNames, $toTableNames);
         foreach ($common as $table) {
-            $fromTable = $fromTables[$table] ?? [];
-            $toTable = $toTables[$table] ?? [];
+            $fromTable = $fromTables[$table];
+            $toTable = $toTables[$table];
 
-            $this->diffColumns($table, $fromTable['columns'] ?? [], $toTable['columns'] ?? [], $changes, $details);
+            $this->diffColumns($table, $fromTable['columns'], $toTable['columns'], $changes, $details);
             $this->diffPrimaryKey($table, $fromTable['primaryKey'] ?? [], $toTable['primaryKey'] ?? [], $changes, $details);
             $this->diffForeignKeys($table, $fromTable['foreignKeys'] ?? [], $toTable['foreignKeys'] ?? [], $changes, $details);
             $this->diffIndexes($table, $fromTable['indexes'] ?? [], $toTable['indexes'] ?? [], $changes, $details);
@@ -47,8 +53,8 @@ final class SchemaDiffer
     }
 
     /**
-     * @param array<string,array{type:string,nullable:bool,default:mixed}> $from
-     * @param array<string,array{type:string,nullable:bool,default:mixed}> $to
+     * @param array<string,ColumnDefinition> $from
+     * @param array<string,ColumnDefinition> $to
      * @param string[] $changes
      * @param array<int,array<string,mixed>> $details
      */
@@ -70,19 +76,21 @@ final class SchemaDiffer
         foreach (array_intersect($fromCols, $toCols) as $col) {
             $a = $from[$col];
             $b = $to[$col];
-            if (($a['type'] ?? null) !== ($b['type'] ?? null)) {
+            if ($a['type'] !== $b['type']) {
                 $changes[] = "~ column {$table}.{$col} type: {$a['type']} -> {$b['type']}";
                 $details[] = ['op' => 'alter_column', 'table' => $table, 'column' => $col, 'field' => 'type', 'from' => $a['type'], 'to' => $b['type']];
             }
-            if (($a['nullable'] ?? null) !== ($b['nullable'] ?? null)) {
+            if ($a['nullable'] !== $b['nullable']) {
                 $changes[] = "~ column {$table}.{$col} nullable: " . ($a['nullable'] ? 'true' : 'false') . ' -> ' . ($b['nullable'] ? 'true' : 'false');
                 $details[] = ['op' => 'alter_column', 'table' => $table, 'column' => $col, 'field' => 'nullable', 'from' => $a['nullable'], 'to' => $b['nullable']];
             }
-            if (($a['default'] ?? null) !== ($b['default'] ?? null)) {
-                $fromDef = $a['default'] === null ? 'NULL' : (string)$a['default'];
-                $toDef = $b['default'] === null ? 'NULL' : (string)$b['default'];
+            $oldDefault = $a['default'] ?? null;
+            $newDefault = $b['default'] ?? null;
+            if ($oldDefault !== $newDefault) {
+                $fromDef = $oldDefault === null ? 'NULL' : (string)$oldDefault;
+                $toDef = $newDefault === null ? 'NULL' : (string)$newDefault;
                 $changes[] = "~ column {$table}.{$col} default: {$fromDef} -> {$toDef}";
-                $details[] = ['op' => 'alter_column', 'table' => $table, 'column' => $col, 'field' => 'default', 'from' => $a['default'], 'to' => $b['default']];
+                $details[] = ['op' => 'alter_column', 'table' => $table, 'column' => $col, 'field' => 'default', 'from' => $oldDefault, 'to' => $newDefault];
             }
         }
     }
@@ -90,6 +98,8 @@ final class SchemaDiffer
     /**
      * @param string[] $from
      * @param string[] $to
+     * @param string[] $changes
+     * @param array<int,array<string,mixed>> $details
      */
     private function diffPrimaryKey(string $table, array $from, array $to, array &$changes, array &$details): void
     {
@@ -102,8 +112,10 @@ final class SchemaDiffer
     }
 
     /**
-     * @param array<string,array{columns:string[],refTable:string,refColumns:string[],onUpdate:?string,onDelete:?string}> $from
-     * @param array<string,array{columns:string[],refTable:string,refColumns:string[],onUpdate:?string,onDelete:?string}> $to
+     * @param array<string,ForeignKeyDefinition> $from
+     * @param array<string,ForeignKeyDefinition> $to
+     * @param string[] $changes
+     * @param array<int,array<string,mixed>> $details
      */
     private function diffForeignKeys(string $table, array $from, array $to, array &$changes, array &$details): void
     {
@@ -121,8 +133,10 @@ final class SchemaDiffer
     }
 
     /**
-     * @param array<string,array{columns:string[],unique:bool}> $from
-     * @param array<string,array{columns:string[],unique:bool}> $to
+     * @param array<string,IndexDefinition> $from
+     * @param array<string,IndexDefinition> $to
+     * @param string[] $changes
+     * @param array<int,array<string,mixed>> $details
      */
     private function diffIndexes(string $table, array $from, array $to, array &$changes, array &$details): void
     {
@@ -133,23 +147,16 @@ final class SchemaDiffer
 
         foreach (array_diff($toNames, $fromNames) as $name) {
             $changes[] = "+ index {$table}.{$name}";
-            $details[] = ['op' => 'add_index', 'table' => $table, 'index' => $name, 'def' => $to[$name] ?? null];
+            $details[] = ['op' => 'add_index', 'table' => $table, 'index' => $name, 'def' => $to[$name]];
         }
         foreach (array_diff($fromNames, $toNames) as $name) {
             $changes[] = "- index {$table}.{$name}";
-            $details[] = ['op' => 'drop_index', 'table' => $table, 'index' => $name, 'def' => $from[$name] ?? null];
+            $details[] = ['op' => 'drop_index', 'table' => $table, 'index' => $name, 'def' => $from[$name]];
         }
         foreach (array_intersect($fromNames, $toNames) as $name) {
-            $a = $from[$name] ?? null;
-            $b = $to[$name] ?? null;
-            if (!is_array($a) || !is_array($b)) {
-                continue;
-            }
-            $aCols = $a['columns'] ?? [];
-            $bCols = $b['columns'] ?? [];
-            $aUnique = (bool)($a['unique'] ?? false);
-            $bUnique = (bool)($b['unique'] ?? false);
-            if ($aCols !== $bCols || $aUnique !== $bUnique) {
+            $a = $from[$name];
+            $b = $to[$name];
+            if ($a['columns'] !== $b['columns'] || ($a['unique'] ?? false) !== ($b['unique'] ?? false)) {
                 $changes[] = "~ index {$table}.{$name}";
                 $details[] = [
                     'op' => 'alter_index',
@@ -163,16 +170,16 @@ final class SchemaDiffer
     }
 
     /**
-     * @param array<string,array{columns:string[],refTable:string,refColumns:string[],onUpdate:?string,onDelete:?string}> $fks
+     * @param array<string,ForeignKeyDefinition> $fks
      * @return array<string,array{label:string,columns:string[],refTable:string,refColumns:string[],onUpdate:?string,onDelete:?string}>
      */
     private function fkSignatureMap(array $fks): array
     {
         $out = [];
         foreach ($fks as $name => $fk) {
-            $columns = $fk['columns'] ?? [];
-            $refColumns = $fk['refColumns'] ?? [];
-            $refTable = $fk['refTable'] ?? '';
+            $columns = $fk['columns'];
+            $refColumns = $fk['refColumns'];
+            $refTable = $fk['refTable'];
             $onUpdate = $fk['onUpdate'] ?? null;
             $onDelete = $fk['onDelete'] ?? null;
             $sig = implode(',', $columns) . '->' . $refTable . '(' . implode(',', $refColumns) . ')';

@@ -36,7 +36,7 @@ final class MemcachedConcurrentRegion extends MemcachedRegion implements Concurr
         $deadline = microtime(true) + ($this->lockWaitTimeoutMs / 1000);
 
         while (true) {
-            if ($this->memcached->add($lockKey, $lockValue, $this->lockLifetime)) {
+            if ($this->memcached->add($lockKey, $lockValue, $this->expiration($this->lockLifetime))) {
                 return new Lock($lockValue, $this->lockLifetime);
             }
 

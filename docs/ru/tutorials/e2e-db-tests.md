@@ -1,186 +1,49 @@
-# 🧪 E2E DB tests и окружение
+# Проверка Archetype с PostgreSQL и MariaDB
 
-Как запускать E2E-тесты с реальными БД (PostgreSQL/MySQL), какие env-переменные нужны и как быстро дебажить падения.
+[Учебные примеры](README.md) · [Инструкция участника](../../../CONTRIBUTING.md)
 
----
+Это проверка исходников библиотеки. Для [первого приложения на SQLite](getting-started.md) она не нужна.
 
-## 📋 Содержание
+Тесты из [tests/E2E](../../../tests/E2E) выполняют SQL через реальные драйверы PDO. Они проверяют запись и чтение, загрузку связей, блокировки, режимы `flush()` и операции с двумя подключениями.
 
-1. [Что проверяют E2E](#-что-проверяют-e2e)
-2. [Быстрый запуск](#-быстрый-запуск)
-3. [Переменные окружения](#-переменные-окружения)
-4. [Матрица PG/MySQL и skip-поведение](#-матрица-pgmysql-и-skip-поведение)
-5. [ci-e2e: полезные опции](#-ci-e2e-полезные-опции)
-6. [Как дебажить падения](#-как-дебажить-падения)
-7. [Типичные проблемы](#-типичные-проблемы)
+## Подготовка
 
----
+**Создайте отдельные тестовые базы.** Набор создаёт, меняет и удаляет таблицы. У каждой учётной записи должны быть права на работу с тестовыми таблицами.
 
-## 🎯 Что проверяют E2E
+1. Установите расширения `pdo_pgsql` и `pdo_mysql` для консольной версии PHP.
+2. Из корня клона библиотеки выполните `composer install`.
+3. Создайте локальный файл `.env` на основе [.env.example](../../../.env.example). Если такой файл уже есть, проверьте его значения.
+4. Укажите параметры двух тестовых баз. Не добавляйте пароли в Git.
 
-E2E-тесты в `tests/E2E` прогоняют рабочие сценарии на реальной БД:
+| Подключение | Переменные |
+| --- | --- |
+| PostgreSQL | `ARCHETYPE_TEST_PG_HOST`, `_PORT`, `_DB`, `_USER`, `_PASS`, `_SSLMODE` |
+| MariaDB или MySQL | `ARCHETYPE_TEST_MYSQL_HOST`, `_PORT`, `_DB`, `_USER`, `_PASS`, `_CHARSET` |
+| MySQL через Unix-сокет | `ARCHETYPE_TEST_MYSQL_SOCKET` вместо хоста и порта |
 
-- базовый CRUD;
-- relation и ownership (`owned` / `link`);
-- batch-select / batch-write;
-- Criteria/Pagination/PolicyScope;
-- embeddable/inheritance;
-- lock-сценарии;
-- schema apply / flush modes.
+Во второй колонке после первого имени указаны окончания переменных с тем же префиксом. Например, имя базы PostgreSQL передаётся в `ARCHETYPE_TEST_PG_DB`.
 
-Обычно в каждом тестовом файле есть отдельные кейсы для Postgres и MySQL.
+## Запуск
 
----
+PHPUnit читает переменные окружения процесса. В Bash можно загрузить их из своего доверенного файла с синтаксисом оболочки. Круглые скобки ограничивают время жизни настроек.
 
-## 🚀 Быстрый запуск
-
-```bash
-# Только phpunit E2E-набор
-composer tests-e2e
-
-# CI-матрица через Archetype CLI
-composer tests-e2e-ci
-# или
-php bin/archetype ci-e2e
+```sh
+(
+  set -a
+  . ./.env
+  set +a
+  composer test-e2e -- --fail-on-skipped
+)
 ```
 
-`composer tests-e2e` запускает `tests/E2E` напрямую.  
-`ci-e2e` запускает фиксированный CI-набор E2E-файлов (дефолтная матрица) и проверяет DB-окружение перед стартом.
+При заданных переменных окружения достаточно команды `composer test-e2e -- --fail-on-skipped`. Флаг заставляет PHPUnit вернуть ненулевой код при пропущенной проверке. Чтобы увидеть причины пропуска, запустите `composer test-e2e -- --verbose`.
 
-Деталь:
+Проверить отдельно режимы записи можно командой `composer test-e2e -- --filter DbE2eFlushModesTest`. У полного набора должны быть доступны оба подключения. В [CI](../../../.github/workflows/ci.yml) PostgreSQL и MariaDB запускаются вместе.
 
-- по умолчанию `ci-e2e` использует `vendor/bin/phpunit`;
-- по умолчанию `ci-e2e` запускает не “всю папку”, а список файлов (матрицу), заданный в `CiE2eOptions`.
+## Если тест завершается с ошибкой
 
----
+- При `could not find driver` проверьте `php -m` и `php --ini` в том окружении, где выполняется PHPUnit.
+- Если соединение отклонено, проверьте имя узла, порт и доступ пользователя к нужной тестовой базе.
+- Если тест пропущен, убедитесь, что нужные переменные экспортированы в тот же процесс.
 
-## 🔧 Переменные окружения
-
-Скопируйте шаблон:
-
-```bash
-cp .env.example .env
-```
-
-Минимально для Postgres:
-
-- `ARCHETYPE_TEST_PG_HOST`
-- `ARCHETYPE_TEST_PG_DB`
-- `ARCHETYPE_TEST_PG_USER`
-
-Минимально для MySQL/MariaDB:
-
-- `ARCHETYPE_TEST_MYSQL_DB`
-- `ARCHETYPE_TEST_MYSQL_USER`
-- `ARCHETYPE_TEST_MYSQL_HOST` **или** `ARCHETYPE_TEST_MYSQL_SOCKET`
-
-Часто используемые дополнительные переменные:
-
-- `ARCHETYPE_TEST_PG_PASS`, `ARCHETYPE_TEST_PG_PORT`, `ARCHETYPE_TEST_PG_SSLMODE`
-- `ARCHETYPE_TEST_MYSQL_PASS`, `ARCHETYPE_TEST_MYSQL_PORT`, `ARCHETYPE_TEST_MYSQL_CHARSET`
-- `ARCHETYPE_TEST_SQL_LOG=1` (включить SQL-лог в части E2E-тестов)
-- `ARCHETYPE_TEST_SQL_FORMAT=json` (поддерживается в отдельных E2E, например link-сценарий)
-
----
-
-## 🧩 Матрица PG/MySQL и skip-поведение
-
-`php bin/archetype ci-e2e` по умолчанию работает в режиме матрицы:
-
-- ожидает, что настроены **обе** БД (PG и MySQL);
-- если env неполный, печатает `E2E skipped (...)` и завершает `0`.
-
-Это удобно для CI: отсутствие DB env не роняет pipeline на этапе, где E2E не должны запускаться.
-
-Для запуска только с одной БД используйте:
-
-```bash
-php bin/archetype ci-e2e --allow-single-db
-```
-
----
-
-## 🛠️ ci-e2e: полезные опции
-
-Запуск подмножества конкретных тестов:
-
-```bash
-php bin/archetype ci-e2e --allow-single-db \
-  --tests tests/E2E/DbE2eCrudTest.php,tests/E2E/DbE2eLinkTest.php
-```
-
-Запуск произвольного пути через phpunit (если не нужен фиксированный CI-список):
-
-```bash
-php bin/archetype ci-e2e --allow-single-db --tests-path ./tests/E2E
-```
-
-Опции:
-
-- `--allow-single-db` - разрешить запуск при одной доступной БД.
-- `--tests` - CSV-список файлов E2E (переопределяет CI-список).
-- `--tests-path` - путь для phpunit, когда фиксированный список отключён (любой путь, отличный от дефолта `tests/E2E`).
-
----
-
-## 🔐 Заметки по безопасности
-
-- Никогда не направляйте E2E env на production БД: тесты выполняют DDL/DML и могут повредить данные.
-- `ci-e2e` валидирует пути (phpunit/targets) и не позволяет запускать тесты вне репозитория. Дополнительно он проверяет, что пути не “подменились” между планированием и запуском (защита от symlink/file swap).
-
----
-
-## 🔍 Как дебажить падения
-
-Повторить один тест напрямую:
-
-```bash
-php ./vendor/bin/phpunit --colors=always tests/E2E/DbE2eCrudTest.php
-```
-
-Повторить конкретный метод:
-
-```bash
-php ./vendor/bin/phpunit --colors=always \
-  --filter testCrudWithPostgres tests/E2E/DbE2eCrudTest.php
-```
-
-Включить SQL-логи:
-
-```bash
-ARCHETYPE_TEST_SQL_LOG=1 php ./vendor/bin/phpunit --colors=always tests/E2E/DbE2eCrudTest.php
-```
-
-Рекомендация для CI-разбора:
-
-1. Сначала локализовать падение до одного файла/метода (`--tests` или `--filter`).
-2. Включить SQL-лог.
-3. Проверить env для нужного драйвера (host/db/user и socket/port).
-
----
-
-## ⚠️ Типичные проблемы
-
-1. Нет `vendor/bin/phpunit`
-
-- Для `ci-e2e` phpunit должен быть установлен в проекте.
-
-2. Команда `ci-e2e` ничего не запускает
-
-- Скорее всего сработал skip из-за неполного DB env.
-
-3. MySQL не поднимается через TCP
-
-- Используйте `ARCHETYPE_TEST_MYSQL_SOCKET`, если тестовая БД доступна только через unix socket.
-
-4. Нестабильный вывод в логах
-
-- Для сравнения логов между запусками используйте `ARCHETYPE_TEST_SQL_FORMAT=json` там, где формат поддерживается тестом.
-
----
-
-## 🔗 См. также
-
-- [CLI Reference](../reference/cli-reference.md)
-- [Using Unit of Work](using-unit-of-work.md)
-- [Working With Relations](working-with-relations.md)
+Для проверки только маппингов выполните `php bin/archetype diagnostics --in tests/fixtures/xml/e2e --no-sql --strict`. Эта команда читает XML без подключения к базе.

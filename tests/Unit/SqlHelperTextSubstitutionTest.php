@@ -8,6 +8,16 @@ use PHPUnit\Framework\TestCase;
 
 final class SqlHelperTextSubstitutionTest extends TestCase
 {
+    public function testSubstitutionSkipsLiteralsAndCommentsEvenWhenTheNameMatches(): void
+    {
+        $sql = <<<'SQL'
+SELECT '${field}', $$${field}$$, ${field} /* ${field} */ FROM items -- ${field}
+SQL;
+        self::assertSame(<<<'SQL'
+SELECT '${field}', $$${field}$$, name /* ${field} */ FROM items -- ${field}
+SQL, SqlHelper::replaceTextParams($sql, ['field' => 'name'], 'identifier'));
+    }
+
     public function testIdentifierAllowsExtendedSyntax(): void
     {
         $sql = 'SELECT * FROM users ORDER BY ${orderBy}';

@@ -3,8 +3,18 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Runtime;
 
+use Archetype\Database\Client;
+use Archetype\Database\ProviderCapabilities;
+use Archetype\Database\ProviderCapabilitiesProvider;
+use Archetype\Database\TransactionScope;
+use Archetype\Query\BindableQuery;
+
 final class SqlHelper
 {
+    private const string PROJECTION = '/*projection*/';
+    private const string GROUP_BY = '/*groupBy*/';
+    private const string IDENTIFIER_START = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_';
+    private const string IDENTIFIER_CHARS = self::IDENTIFIER_START . '0123456789';
     private const int MAX_IDENTIFIER_TEXT_PARAM_LENGTH = 8192;
     private const int MAX_IDENTIFIER_EXPR_DEPTH = 32;
 
@@ -12,11 +22,11 @@ final class SqlHelper
      * Runtime capability guard. No-op for legacy/custom clients that do not expose capabilities.
      */
     public static function assertClientFeature(
-        \Archetype\Database\Client $client,
+        Client $client,
         string $feature,
         string $context = ''
     ): void {
-        if (!$client instanceof \Archetype\Database\ProviderCapabilitiesProvider) {
+        if (!$client instanceof ProviderCapabilitiesProvider) {
             return;
         }
         $client->providerCapabilities()->assertFeature($feature, $context !== '' ? $context : null);
@@ -37,7 +47,7 @@ final class SqlHelper
 
     /**
      * Validate and return a comma-separated identifier list (safe for raw SQL).
-     * @param string|Stringable|array<int, string|Stringable> $value
+     * @param string|\Stringable|array<array-key, string|\Stringable> $value
      */
     public static function identifierList(string|\Stringable|array $value): string
     {
@@ -53,7 +63,7 @@ final class SqlHelper
 
     /**
      * Alias for identifierList, useful for ORDER BY.
-     * @param string|Stringable|array<int, string|Stringable> $value
+     * @param string|\Stringable|array<array-key, string|\Stringable> $value
      */
     public static function orderBy(string|\Stringable|array $value): string
     {
@@ -62,7 +72,7 @@ final class SqlHelper
 
     /**
      * Alias for identifierList, useful for SELECT lists.
-     * @param string|Stringable|array<int, string|Stringable> $value
+     * @param string|\Stringable|array<array-key, string|\Stringable> $value
      */
     public static function selectList(string|\Stringable|array $value): string
     {
@@ -105,7 +115,7 @@ final class SqlHelper
         $resolvedAllowlist = self::normalizeIdentifierAllowlist($allowlist, $context);
         $parts = [];
         foreach ($keys as $idx => $key) {
-            if (!is_string($key) && !(is_object($key) && method_exists($key, '__toString'))) {
+            if (!self::isStringable($key)) {
                 throw new \RuntimeException("{$context} allowlist key at index {$idx} must be stringable");
             }
             $resolvedKey = self::normalizeAllowlistKey((string)$key);
@@ -116,335 +126,363 @@ final class SqlHelper
     }
 
     /**
-     * Duplicate named placeholders are not supported by some PDO drivers (notably MySQL with native prepares).
-     * This helper rewrites repeated placeholders to unique names and mirrors bind values.
-     *
-     * @param array<string, mixed> $bindValues
-     * @return array{sql:string, bind:array<string, mixed>}
+     * PDO accepts both spellings of a named slot, including when its value is null.
+     * @internal
+     * @param array<string, mixed> $bind
      */
-    public static function uniquifyNamedPlaceholders(string $sql, array $bindValues): array
+    public static function availableParamName(string $base, array $bind): string
     {
-        if ($bindValues === [] || !self::isAssocArray($bindValues)) {
-            return ['sql' => $sql, 'bind' => $bindValues];
+        $name = $base;
+        $suffix = 0;
+        while (array_key_exists($name, $bind) || array_key_exists(':' . $name, $bind)) {
+            $name = $base . '_' . ++$suffix;
         }
-
-        $valueByName = [];
-        $prefersColonKey = [];
-        $knownNames = [];
-        foreach ($bindValues as $key => $value) {
-            if (!is_string($key) || $key === '') {
-                continue;
-            }
-            $hasColon = $key[0] === ':';
-            $name = $hasColon ? substr($key, 1) : $key;
-            if ($name === '') {
-                continue;
-            }
-            $valueByName[$name] = $value;
-            if (!isset($prefersColonKey[$name])) {
-                $prefersColonKey[$name] = $hasColon;
-            }
-            $knownNames[$name] = true;
-        }
-        if ($valueByName === []) {
-            return ['sql' => $sql, 'bind' => $bindValues];
-        }
-
-        $len = strlen($sql);
-        $out = '';
-        $seen = [];
-        $extra = [];
-        $inSingle = false;
-        $inDouble = false;
-        $inBacktick = false;
-        $inLineComment = false;
-        $inBlockComment = false;
-        $dollarDelim = null;
-
-        for ($i = 0; $i < $len; $i++) {
-            $ch = $sql[$i];
-
-            if ($inLineComment) {
-                $out .= $ch;
-                if ($ch === "\n") {
-                    $inLineComment = false;
-                }
-                continue;
-            }
-
-            if ($inBlockComment) {
-                $out .= $ch;
-                if ($ch === '*' && $i + 1 < $len && $sql[$i + 1] === '/') {
-                    $out .= '/';
-                    $i++;
-                    $inBlockComment = false;
-                }
-                continue;
-            }
-
-            if ($dollarDelim !== null) {
-                $out .= $ch;
-                if ($ch === '$') {
-                    $delimLen = strlen($dollarDelim);
-                    if ($delimLen > 0 && substr($sql, $i, $delimLen) === $dollarDelim) {
-                        if ($delimLen > 1) {
-                            $out .= substr($sql, $i + 1, $delimLen - 1);
-                        }
-                        $i += $delimLen - 1;
-                        $dollarDelim = null;
-                    }
-                }
-                continue;
-            }
-
-            if ($inSingle) {
-                $out .= $ch;
-                if ($ch === '\\' && $i + 1 < $len) {
-                    $out .= $sql[$i + 1];
-                    $i++;
-                    continue;
-                }
-                if ($ch === "'") {
-                    if ($i + 1 < $len && $sql[$i + 1] === "'") {
-                        $out .= "'";
-                        $i++;
-                        continue;
-                    }
-                    $inSingle = false;
-                }
-                continue;
-            }
-
-            if ($inDouble) {
-                $out .= $ch;
-                if ($ch === '\\' && $i + 1 < $len) {
-                    $out .= $sql[$i + 1];
-                    $i++;
-                    continue;
-                }
-                if ($ch === '"') {
-                    if ($i + 1 < $len && $sql[$i + 1] === '"') {
-                        $out .= '"';
-                        $i++;
-                        continue;
-                    }
-                    $inDouble = false;
-                }
-                continue;
-            }
-
-            if ($inBacktick) {
-                $out .= $ch;
-                if ($ch === '`') {
-                    if ($i + 1 < $len && $sql[$i + 1] === '`') {
-                        $out .= '`';
-                        $i++;
-                        continue;
-                    }
-                    $inBacktick = false;
-                }
-                continue;
-            }
-
-            if ($ch === '-' && $i + 1 < $len && $sql[$i + 1] === '-') {
-                $out .= '--';
-                $i++;
-                $inLineComment = true;
-                continue;
-            }
-            if ($ch === '#') {
-                $out .= $ch;
-                $inLineComment = true;
-                continue;
-            }
-            if ($ch === '/' && $i + 1 < $len && $sql[$i + 1] === '*') {
-                $out .= '/*';
-                $i++;
-                $inBlockComment = true;
-                continue;
-            }
-
-            if ($ch === "'") {
-                $out .= $ch;
-                $inSingle = true;
-                continue;
-            }
-            if ($ch === '"') {
-                $out .= $ch;
-                $inDouble = true;
-                continue;
-            }
-            if ($ch === '`') {
-                $out .= $ch;
-                $inBacktick = true;
-                continue;
-            }
-            if ($ch === '$') {
-                $delim = self::readDollarQuoteDelimiter($sql, $i);
-                if ($delim !== null) {
-                    $out .= $delim;
-                    $i += strlen($delim) - 1;
-                    $dollarDelim = $delim;
-                    continue;
-                }
-            }
-
-            if (
-                $ch === ':'
-                && $i + 1 < $len
-                && self::isPlaceholderStart($sql[$i + 1])
-                && ($i === 0 || $sql[$i - 1] !== ':')
-            ) {
-                $j = $i + 2;
-                while ($j < $len && self::isPlaceholderPart($sql[$j])) {
-                    $j++;
-                }
-                $name = substr($sql, $i + 1, $j - $i - 1);
-                if (!array_key_exists($name, $valueByName)) {
-                    $out .= ':' . $name;
-                    $i = $j - 1;
-                    continue;
-                }
-
-                $count = ($seen[$name] ?? 0) + 1;
-                $seen[$name] = $count;
-                if ($count === 1) {
-                    $out .= ':' . $name;
-                    $i = $j - 1;
-                    continue;
-                }
-
-                $suffix = $count;
-                $newName = $name . '__dup' . $suffix;
-                while (isset($knownNames[$newName])) {
-                    $suffix++;
-                    $newName = $name . '__dup' . $suffix;
-                }
-                $knownNames[$newName] = true;
-
-                $bindKey = ($prefersColonKey[$name] ?? false) ? ':' . $newName : $newName;
-                $extra[$bindKey] = $valueByName[$name];
-                $out .= ':' . $newName;
-                $i = $j - 1;
-                continue;
-            }
-
-            $out .= $ch;
-        }
-
-        if ($extra === []) {
-            return ['sql' => $sql, 'bind' => $bindValues];
-        }
-
-        return ['sql' => $out, 'bind' => array_merge($bindValues, $extra)];
-    }
-    public static function normalizeSql(string $sql): string
-    {
-        $out = '';
-        $len = strlen($sql);
-        $inSingle = false;
-        $inDouble = false;
-        $inBacktick = false;
-        $lastWasSpace = false;
-
-        for ($i = 0; $i < $len; $i++) {
-            $ch = $sql[$i];
-
-            if ($inSingle) {
-                $out .= $ch;
-                if ($ch === '\\' && $i + 1 < $len) {
-                    $out .= $sql[$i + 1];
-                    $i++;
-                    continue;
-                }
-                if ($ch === "'") {
-                    if ($i + 1 < $len && $sql[$i + 1] === "'") {
-                        $out .= "'";
-                        $i++;
-                        continue;
-                    }
-                    $inSingle = false;
-                }
-                continue;
-            }
-
-            if ($inDouble) {
-                $out .= $ch;
-                if ($ch === '\\' && $i + 1 < $len) {
-                    $out .= $sql[$i + 1];
-                    $i++;
-                    continue;
-                }
-                if ($ch === '"') {
-                    if ($i + 1 < $len && $sql[$i + 1] === '"') {
-                        $out .= '"';
-                        $i++;
-                        continue;
-                    }
-                    $inDouble = false;
-                }
-                continue;
-            }
-
-            if ($inBacktick) {
-                $out .= $ch;
-                if ($ch === '`') {
-                    if ($i + 1 < $len && $sql[$i + 1] === '`') {
-                        $out .= '`';
-                        $i++;
-                        continue;
-                    }
-                    $inBacktick = false;
-                }
-                continue;
-            }
-
-            if ($ch === "'") {
-                $inSingle = true;
-                $out .= $ch;
-                $lastWasSpace = false;
-                continue;
-            }
-            if ($ch === '"') {
-                $inDouble = true;
-                $out .= $ch;
-                $lastWasSpace = false;
-                continue;
-            }
-            if ($ch === '`') {
-                $inBacktick = true;
-                $out .= $ch;
-                $lastWasSpace = false;
-                continue;
-            }
-
-            if (ctype_space($ch)) {
-                if (!$lastWasSpace) {
-                    $out .= ' ';
-                    $lastWasSpace = true;
-                }
-                continue;
-            }
-
-            $out .= $ch;
-            $lastWasSpace = false;
-        }
-
-        return trim($out);
+        return $name;
     }
 
-    public static function appendLock(string $sql, string $lock): string
+    /**
+     * Plan repeated names for PDO drivers that require a separate bind per occurrence.
+     * The plan depends only on the final SQL, never on the values of the first execution.
+     *
+     * @internal
+     * @return array{sql:string, bindings:array<string, list<string>>} Required names and their aliases, only for repeats.
+     */
+    public static function planNamedPlaceholders(string $sql): array
     {
-        $sql = trim($sql);
-        $lock = trim($lock);
-        if ($sql === '' || $lock === '') {
+        $names = [];
+        $repeated = [];
+        foreach (self::scanSql($sql, 'parameters', 'mysql') as $offset => $name) {
+            if (isset($names[$name])) {
+                $repeated[$offset] = $name;
+            } else {
+                $names[$name] = 1;
+            }
+        }
+        if ($repeated === []) {
+            return ['sql' => $sql, 'bindings' => []];
+        }
+
+        $out = '';
+        $start = 0;
+        $bindings = array_fill_keys(array_keys($names), []);
+        foreach ($repeated as $offset => $name) {
+            do {
+                $alias = $name . '__dup' . ++$names[$name];
+            } while (isset($names[$alias]));
+            $bindings[$name][] = $alias;
+            $out .= substr($sql, $start, $offset - $start) . ':' . $alias;
+            $start = $offset + 1 + strlen($name);
+        }
+
+        return ['sql' => $out . substr($sql, $start), 'bindings' => $bindings];
+    }
+
+    /**
+     * Parse portable comments before collecting mapper parameters. Only the SQL
+     * emitter can specialize the remaining operators for the selected provider.
+     * @param 'portable'|'standard'|'mysql' $dialect
+     */
+    public static function stripLineComments(string $sql, string $dialect = 'portable'): string
+    {
+        if (!str_contains($sql, '--') && ($dialect !== 'mysql' || !str_contains($sql, '#'))) {
             return $sql;
         }
-        $sql = rtrim($sql, " \t\n\r\0\x0B;");
-        if ($sql === '') {
+        $out = '';
+        $start = 0;
+        foreach (self::scanSql($sql, 'comments', $dialect) as $offset => $comment) {
+            $out .= substr($sql, $start, $offset - $start) . ' ';
+            $start = $offset + strlen($comment);
+        }
+        return $start === 0 ? $sql : $out . substr($sql, $start);
+    }
+
+    /**
+     * Apply a transformation only between quoted literals, identifiers and comments.
+     * @internal
+     * @param callable(string):string $transform
+     */
+    public static function mapSqlCode(string $sql, callable $transform): string
+    {
+        if (strpbrk($sql, "'\"`/$-") === false) {
+            return $transform($sql);
+        }
+        $out = '';
+        $pos = 0;
+        foreach (self::scanSql($sql, 'spans') as $offset => $span) {
+            if ($pos < $offset) {
+                $out .= $transform(substr($sql, $pos, $offset - $pos));
+            }
+            $out .= $span;
+            $pos = $offset + strlen($span);
+        }
+        return $pos === strlen($sql) ? $out : $out . $transform(substr($sql, $pos));
+    }
+
+    /**
+     * @param 'parameters'|'comments'|'tokens'|'columns'|'spans' $mode
+     * @param 'portable'|'standard'|'mysql' $dialect
+     * @return \Generator<int, string> Byte offset => name, comment, top-level token or protected span.
+     */
+    private static function scanSql(string $sql, string $mode, string $dialect = 'portable'): \Generator
+    {
+        $len = strlen($sql);
+        $depth = 0;
+        $skip = match ($mode) {
+            'spans', 'comments' => "'\"`/$-#",
+            'parameters' => "'\"`/$-#:",
+            default => null,
+        };
+        for ($i = 0; $i < $len; $i++) {
+            if ($skip !== null) {
+                $i += strcspn($sql, $skip, $i);
+                if ($i === $len) {
+                    break;
+                }
+            }
+            $ch = $sql[$i];
+
+            // PostgreSQL uses # for XOR. MySQL parses --2 as arithmetic.
+            $dashComment = $ch === '-' && ($sql[$i + 1] ?? '') === '-'
+                && ($dialect === 'standard' || !isset($sql[$i + 2]) || ctype_space($sql[$i + 2]));
+            if ($dashComment || ($ch === '#' && $dialect === 'mysql')) {
+                $size = strcspn($sql, "\r\n", $i);
+                if ($mode === 'comments' || $mode === 'spans') {
+                    yield $i => substr($sql, $i, $size);
+                }
+                $i += $size - 1;
+                continue;
+            }
+
+            $start = $i;
+            if ($ch === '/' && ($sql[$i + 1] ?? '') === '*') {
+                $end = strpos($sql, '*/', $i + 2);
+                $i = $end === false ? $len - 1 : $end + 1;
+            } elseif ($mode === 'columns' && $ch === '[') {
+                $end = strpos($sql, ']', $i + 1);
+                $i = $end === false ? $len - 1 : $end;
+            } elseif ($ch === "'" || $ch === '"' || $ch === '`') {
+                // Backticks escape only by doubling. Other quotes also accept a backslash.
+                $stops = $ch === '`' ? $ch : $ch . '\\';
+                $i++;
+                while ($i < $len) {
+                    $i += strcspn($sql, $stops, $i);
+                    if ($i === $len) {
+                        break;
+                    }
+                    if ($sql[$i] === $ch && ($sql[$i + 1] ?? '') !== $ch) {
+                        break;
+                    }
+                    $i += 2;
+                }
+            } elseif ($ch === '$' && ($delimiter = self::readDollarQuoteDelimiter($sql, $i)) !== null) {
+                $size = strlen($delimiter);
+                $end = strpos($sql, $delimiter, $i + $size);
+                $i = $end === false ? $len - 1 : $end + $size - 1;
+            }
+            if ($i !== $start) {
+                if ($mode === 'spans') {
+                    yield $start => substr($sql, $start, $i - $start + 1);
+                } elseif ($mode === 'tokens' && $depth === 0 && $ch === '/') {
+                    $marker = substr($sql, $start, $i - $start + 1);
+                    if ($marker === self::PROJECTION || $marker === self::GROUP_BY) {
+                        yield $start => $marker;
+                    }
+                } elseif ($mode === 'tokens' && $depth === 0 && ($ch === '"' || $ch === '`')) {
+                    yield $start => '"'; // A quoted name occupies one token but never forms a keyword.
+                } elseif ($mode === 'columns' && $ch !== '/' && $depth === 0) {
+                    yield $start => strtoupper(substr($sql, $start + 1, $i - $start - 1));
+                }
+                continue;
+            }
+
+            if ($mode === 'tokens' || $mode === 'columns') {
+                if ($ch === '(') {
+                    if ($depth++ === 0) {
+                        yield $i => '(';
+                    }
+                } elseif ($ch === ')') {
+                    if ($depth > 0 && --$depth === 0) {
+                        yield $i => ')';
+                    }
+                } elseif ($depth === 0 && $ch === ',' && $mode === 'tokens') {
+                    yield $i => ',';
+                } elseif ($depth === 0 && $ch === '|' && ($sql[$i + 1] ?? '') === '|') {
+                    yield $i => '||';
+                    $i++;
+                } elseif ($depth === 0 && str_contains(self::IDENTIFIER_START, $ch)) {
+                    $start = $i;
+                    $i += strspn($sql, self::IDENTIFIER_CHARS, $i + 1);
+                    if ($start === 0 || $sql[$start - 1] !== ':') {
+                        yield $start => strtoupper(substr($sql, $start, $i - $start + 1));
+                    }
+                }
+                continue;
+            }
+            if (
+                $ch === ':'
+                && $mode === 'parameters'
+                && $i + 1 < $len
+                && str_contains(self::IDENTIFIER_START, $sql[$i + 1])
+                && ($i === 0 || $sql[$i - 1] !== ':')
+            ) {
+                $j = $i + 2 + strspn($sql, self::IDENTIFIER_CHARS, $i + 2);
+                $name = substr($sql, $i + 1, $j - $i - 1);
+                yield $i => $name;
+                $i = $j - 1;
+            }
+        }
+    }
+
+    /** @return \Generator<int, string> Only complete, unquoted marker comments. */
+    private static function projectionMarkers(string $sql): \Generator
+    {
+        foreach (self::scanSql($sql, 'spans') as $offset => $span) {
+            if ($span === self::PROJECTION || $span === self::GROUP_BY) {
+                yield $offset => $span;
+            }
+        }
+    }
+
+    /** @internal */
+    public static function hasProjection(string $sql): bool
+    {
+        foreach (self::projectionMarkers($sql) as $marker) {
+            if ($marker === self::PROJECTION) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * @internal
+     * @param list<string> $select
+     * @param list<string> $group
+     */
+    public static function applyProjection(string $sql, array $select, array $group): string
+    {
+        $columns = implode(', ', $select);
+        $groupBy = $group === [] ? '' : 'GROUP BY ' . implode(', ', $group);
+        $projected = $grouped = false;
+        $result = '';
+        $start = 0;
+        foreach (self::projectionMarkers($sql) as $offset => $marker) {
+            $result .= substr($sql, $start, $offset - $start);
+            $start = $offset + strlen($marker);
+            // A comment can be the only separator between two SQL tokens.
+            if ($offset > 0 && !ctype_space($sql[$offset - 1])) {
+                $result .= ' ';
+            }
+            if ($marker === self::PROJECTION) {
+                $projected = true;
+                $result .= $columns;
+            } else {
+                $grouped = true;
+                $result .= $groupBy;
+            }
+            if (isset($sql[$start]) && !ctype_space($sql[$start]) && !str_contains(',);', $sql[$start])) {
+                $result .= ' ';
+            }
+        }
+        if (!$projected) {
+            throw new \RuntimeException('Projection placeholder not found in SQL');
+        }
+        if (!$grouped && $group !== []) {
+            throw new \RuntimeException('Projection groupBy placeholder not found in SQL');
+        }
+        return $result . substr($sql, $start);
+    }
+
+    /** Collapse SQL whitespace without changing the contents of quoted spans. */
+    public static function normalizeSql(string $sql): string
+    {
+        // An optional branch can leave just a comment, e.g. an omitted foreach item.
+        if ((str_contains($sql, '/*') || str_contains($sql, '--')) && trim(self::codeMask($sql)) === '') {
             return '';
         }
-        return $sql . ' ' . $lock;
+        // Isolated ASCII spaces need no rewriting, even inside quotes.
+        if (preg_match('/\s{2}|[^\S ]/', $sql) === 0) {
+            return trim($sql);
+        }
+        // Leave dialect-specific line boundaries to the server. A collapsed newline can
+        // turn a predicate into part of a PostgreSQL --comment or a MySQL # comment.
+        if ((str_contains($sql, "\n") || str_contains($sql, "\r")) && self::mayContainLineComment($sql)) {
+            return trim($sql);
+        }
+
+        return trim(self::mapSqlCode($sql, static fn(string $part): string =>
+            preg_replace('/\s+/', ' ', $part)
+                ?? throw new \RuntimeException('Cannot normalize SQL whitespace: ' . preg_last_error_msg())
+        ));
+    }
+
+    private static function mayContainLineComment(string $sql): bool
+    {
+        return str_contains($sql, '--') || (str_contains($sql, '#') && preg_match('/#(?![{>-])/', $sql) === 1);
+    }
+
+    /** Expose SQL boundaries without interpreting punctuation inside quotes or comments. */
+    private static function codeMask(string $sql): string
+    {
+        $code = '';
+        $start = 0;
+        foreach (self::scanSql($sql, 'spans') as $offset => $span) {
+            // Preserve byte offsets. MySQL and MariaDB can execute versioned comments.
+            $comment = $span[0] === '-' || ($span[0] === '/' && $span !== self::PROJECTION && $span !== self::GROUP_BY
+                && !str_starts_with($span, '/*!') && !str_starts_with($span, '/*M!'));
+            $code .= substr($sql, $start, $offset - $start) . str_repeat($comment ? ' ' : 'x', strlen($span));
+            $start = $offset + strlen($span);
+        }
+        return $code . substr($sql, $start);
+    }
+
+    /** Keep trailing comments in the same statement as the clause being added. */
+    private static function statementBody(string $sql): string
+    {
+        if (!str_contains($sql, ';')) {
+            return rtrim($sql);
+        }
+        $code = self::codeMask($sql);
+        $end = strpos($code, ';');
+        if ($end !== false && trim(substr($code, $end), " \t\n\r\v\f;") !== '') {
+            throw new \RuntimeException('SQL clause composition requires a single statement');
+        }
+        while ($end !== false) {
+            $sql[$end] = ' ';
+            $end = strpos($code, ';', $end + 1);
+        }
+        return rtrim($sql);
+    }
+
+    private static function beforeClause(string $head, string $separator = ' '): string
+    {
+        return self::statementBody($head) . (self::mayContainLineComment($head) ? "\n" : $separator);
+    }
+
+    /** @internal Both lock clauses are compiled from the validated mapping. */
+    public static function appendLock(
+        Client $client,
+        TransactionScope $scope,
+        string $sql,
+        string $context,
+        string $lock,
+        ?string $shareMode = null,
+    ): string {
+        if ($client instanceof ProviderCapabilitiesProvider) {
+            $capabilities = $client->providerCapabilities();
+            $capabilities->assertFeature(ProviderCapabilities::FEATURE_LOCKS, $context);
+            $capabilities->assertFeature(ProviderCapabilities::FEATURE_TRANSACTIONS, $context);
+            if ($shareMode !== null && $capabilities->usesLockInShareMode) {
+                $lock = $shareMode;
+            }
+        }
+        $scope->assertLock($context);
+        $sql = self::statementBody($sql);
+        if ($sql === '') {
+            throw new \RuntimeException("Empty SQL for {$context}");
+        }
+        // A raw SQL fragment can end in a line comment, even after the mapper was compiled.
+        return $sql . "\n" . $lock;
     }
 
     public static function appendWhereClause(string $sql, string $clause): string
@@ -455,26 +493,115 @@ final class SqlHelper
             return $sql;
         }
 
-        [$head, $tail, $hasWhere, $hasTopLevelSetOperator] = self::splitSqlSuffixAndDetectWhere($sql);
-        if ($hasTopLevelSetOperator) {
+        $positions = self::clausePositions($sql);
+        if ($positions['setOperator'] !== null) {
             throw new \RuntimeException(
                 'Cannot append WHERE clause to top-level UNION/INTERSECT/EXCEPT query; apply filter in each branch'
             );
         }
-        $prefix = $hasWhere ? ' AND ' : ' WHERE ';
-        $tail = $tail === '' ? '' : ' ' . ltrim($tail);
+        $cut = self::firstTopLevelPos([
+            $positions['group'], $positions['having'], $positions['window'], $positions['order'],
+            $positions['limit'],
+            $positions['offset'], $positions['fetch'], $positions['lock'], $positions['returning'],
+        ]);
+        $head = $cut === null ? $sql : substr($sql, 0, $cut);
+        $tail = $cut === null ? '' : substr($sql, $cut);
+        $where = $positions['where'];
+        $hasWhere = $where !== null && ($cut === null || $where < $cut);
+        if ($hasWhere) {
+            $head = self::groupDisjunction($head, $where + 5);
+            $clause = self::groupDisjunction($clause);
+        }
+        return self::beforeClause($head) . ($hasWhere ? 'AND ' : 'WHERE ')
+            . ($tail === '' ? $clause : self::beforeClause($clause) . ltrim($tail));
+    }
 
-        return rtrim($head) . $prefix . $clause . $tail;
+    /**
+     * @internal
+     * @param string[] $conditions
+     */
+    public static function joinConditions(array $conditions): string
+    {
+        $group = count($conditions) > 1;
+        $sql = '';
+        foreach ($conditions as $condition) {
+            if ($sql !== '') {
+                $sql = self::beforeClause($sql) . 'AND ';
+            }
+            $sql .= $group ? self::groupDisjunction($condition) : $condition;
+        }
+        return self::beforeClause($sql, '');
+    }
+
+    /** AND binds more tightly than OR and MySQL XOR on either side of a new filter. */
+    private static function groupDisjunction(string $sql, int $start = 0): string
+    {
+        if (preg_match('/\bX?OR\b|\|\|/i', $sql, offset: $start) !== 1) {
+            return $sql;
+        }
+        $predicate = substr($sql, $start);
+        foreach (self::scanSql($predicate, 'tokens') as $word) {
+            if ($word === 'OR' || $word === 'XOR' || $word === '||') {
+                $prefix = $start === 0 ? '' : substr($sql, 0, $start) . ' ';
+                return $prefix . '(' . self::beforeClause(ltrim($predicate), '') . ')';
+            }
+        }
+
+        return $sql;
+    }
+
+    /** @internal The keyset predicate and the outer sort must describe the same sequence. */
+    public static function assertKeysetSource(string $sql): void
+    {
+        if (preg_match('/\b(?:ORDER|OFFSET|FETCH|LIMIT|UNION|INTERSECT|EXCEPT)\b/i', $sql) !== 1) {
+            return;
+        }
+        $positions = self::clausePositions($sql);
+        if ($positions['order'] !== null) {
+            throw new \RuntimeException('Keyset pagination defines its own ORDER BY');
+        }
+        if ($positions['limit'] !== null || $positions['offset'] !== null || $positions['fetch'] !== null) {
+            throw new \RuntimeException('Use keyset limit() instead of an outer LIMIT, OFFSET or FETCH');
+        }
+        if ($positions['setOperator'] !== null) {
+            throw new \RuntimeException('Wrap UNION/INTERSECT/EXCEPT in a subquery for keyset pagination');
+        }
     }
 
     public static function hasTopLevelSetOperator(string $sql): bool
     {
-        $sql = trim($sql);
-        if ($sql === '') {
+        return self::clausePositions($sql)['setOperator'] !== null;
+    }
+
+    public static function hasTopLevelRowLock(string $sql): bool
+    {
+        return self::clausePositions($sql)['lock'] !== null;
+    }
+
+    /** @param 'portable'|'standard'|'mysql' $dialect */
+    public static function hasTopLevelReturning(string $sql, string $dialect = 'portable'): bool
+    {
+        return stripos($sql, 'returning') !== false && self::clausePositions($sql, $dialect)['returning'] !== null;
+    }
+
+    public static function hasTopLevelConflict(string $sql): bool
+    {
+        return self::clausePositions($sql)['conflict'] !== null;
+    }
+
+    /** @internal ON CONFLICT DO UPDATE can change an existing row without inserting the attempted key. */
+    public static function hasConflictUpdate(string $sql): bool
+    {
+        if (stripos($sql, 'conflict') === false || stripos($sql, 'update') === false) {
             return false;
         }
-        [, , , $hasTopLevelSetOperator] = self::splitSqlSuffixAndDetectWhere($sql);
-        return $hasTopLevelSetOperator;
+        $positions = self::clausePositions($sql, 'standard');
+        return $positions['conflict'] !== null && $positions['set'] !== null && $positions['set'] > $positions['conflict'];
+    }
+
+    public static function appendReturningClause(string $sql, string $columns): string
+    {
+        return self::beforeClause($sql) . 'RETURNING ' . $columns;
     }
 
     /**
@@ -489,7 +616,7 @@ final class SqlHelper
 
         $normalized = [];
         foreach ($orders as $idx => $order) {
-            if (!is_string($order) && !(is_object($order) && method_exists($order, '__toString'))) {
+            if (!self::isStringable($order)) {
                 throw new \RuntimeException("ORDER BY clause at index {$idx} must be stringable");
             }
             $part = trim((string)$order);
@@ -501,12 +628,12 @@ final class SqlHelper
             return $sql;
         }
 
-        $positions = self::findTopLevelOrderLimitPositions($sql);
+        $positions = self::clausePositions($sql);
         $cut = self::firstTopLevelPos([
             $positions['limit'],
             $positions['offset'],
             $positions['fetch'],
-            $positions['for'],
+            $positions['lock'],
             $positions['returning'],
         ]);
         $hasOrderBy = $positions['order'] !== null && ($cut === null || $positions['order'] < $cut);
@@ -514,10 +641,10 @@ final class SqlHelper
         $head = $cut === null ? $sql : substr($sql, 0, $cut);
         $tail = $cut === null ? '' : substr($sql, $cut);
 
-        $prefix = $hasOrderBy ? ', ' : ' ORDER BY ';
+        $prefix = $hasOrderBy ? self::beforeClause($head, '') . ', ' : self::beforeClause($head) . 'ORDER BY ';
         $tail = $tail === '' ? '' : ' ' . ltrim($tail);
 
-        return rtrim($head) . $prefix . implode(', ', $normalized) . $tail;
+        return $prefix . implode(', ', $normalized) . $tail;
     }
 
     public static function appendLimitClause(string $sql, int $limit): string
@@ -528,22 +655,21 @@ final class SqlHelper
         }
         $limit = max(0, $limit);
 
-        $positions = self::findTopLevelOrderLimitPositions($sql);
-        if ($positions['limit'] !== null) {
+        $positions = self::clausePositions($sql);
+        if ($positions['limit'] !== null || $positions['fetch'] !== null) {
             return $sql;
         }
 
         $cut = self::firstTopLevelPos([
             $positions['offset'],
-            $positions['fetch'],
-            $positions['for'],
+            $positions['lock'],
             $positions['returning'],
         ]);
         $head = $cut === null ? $sql : substr($sql, 0, $cut);
         $tail = $cut === null ? '' : substr($sql, $cut);
         $tail = $tail === '' ? '' : ' ' . ltrim($tail);
 
-        return rtrim($head) . ' LIMIT ' . $limit . $tail;
+        return self::beforeClause($head) . 'LIMIT ' . $limit . $tail;
     }
 
     public static function appendOffsetClause(string $sql, int $offset): string
@@ -554,21 +680,22 @@ final class SqlHelper
         }
         $offset = max(0, $offset);
 
-        $positions = self::findTopLevelOrderLimitPositions($sql);
+        $positions = self::clausePositions($sql);
         if ($positions['offset'] !== null) {
             return $sql;
         }
 
         $cut = self::firstTopLevelPos([
             $positions['fetch'],
-            $positions['for'],
+            $positions['lock'],
             $positions['returning'],
         ]);
         $head = $cut === null ? $sql : substr($sql, 0, $cut);
         $tail = $cut === null ? '' : substr($sql, $cut);
         $tail = $tail === '' ? '' : ' ' . ltrim($tail);
 
-        return rtrim($head) . ' OFFSET ' . $offset . $tail;
+        $limit = $positions['limit'] === null && $positions['fetch'] === null ? 'LIMIT ' . PHP_INT_MAX . ' ' : '';
+        return self::beforeClause($head) . $limit . 'OFFSET ' . $offset . $tail;
     }
 
     public static function appendSetAssignment(string $sql, string $assignment): string
@@ -579,938 +706,120 @@ final class SqlHelper
             return $sql;
         }
 
-        ['set' => $setPos, 'suffix' => $suffixPos] = self::findTopLevelUpdateSetAndSuffixPos($sql);
-        if ($setPos === null) {
+        $positions = self::clausePositions($sql);
+        if ($positions['set'] === null) {
             return $sql;
         }
-
-        $head = $suffixPos === null ? $sql : substr($sql, 0, $suffixPos);
-        $tail = $suffixPos === null ? '' : substr($sql, $suffixPos);
-
-        $head = rtrim($head);
-        if ($head === '') {
-            return $sql;
-        }
-        if (preg_match('/,\s*$/', $head) === 1) {
-            $head .= ' ' . $assignment;
-        } else {
-            $head .= ', ' . $assignment;
-        }
-        if ($tail === '') {
-            return $head;
-        }
-        return $head . ' ' . ltrim($tail);
+        $cut = self::firstTopLevelPos([
+            $positions['from'], $positions['where'], $positions['group'], $positions['having'],
+            $positions['order'], $positions['limit'], $positions['offset'], $positions['fetch'],
+            $positions['lock'], $positions['returning'],
+        ]);
+        $head = $cut === null ? $sql : substr($sql, 0, $cut);
+        $tail = $cut === null ? '' : ' ' . substr($sql, $cut);
+        $head = self::beforeClause($head, '');
+        return $head . (str_ends_with($head, ',') ? ' ' : ', ') . $assignment . $tail;
     }
 
-    public static function appendInsertColumnValue(string $sql, string $column, string $valueExpr): string
+    /**
+     * @internal
+     * @param array<string, string> $values Policy column => SQL expression
+     */
+    public static function applyInsertPolicy(string $sql, array $values): string
     {
         $sql = trim($sql);
-        $column = trim($column);
-        $valueExpr = trim($valueExpr);
-        if ($sql === '' || $column === '' || $valueExpr === '') {
+        if ($values === []) {
             return $sql;
         }
+        $valueExpr = implode(', ', $values);
 
-        $insertPos = self::findTopLevelKeywordPos($sql, 'INSERT');
-        if ($insertPos === null) {
-            return $sql;
+        // Only the outer list and tuple parentheses are tokens. Stop before
+        // ON CONFLICT, ON DUPLICATE KEY or RETURNING can introduce more pairs.
+        $insert = false;
+        $into = false;
+        $columnsStart = null;
+        $columnsEnd = null;
+        $inValues = false;
+        $out = '';
+        $start = 0;
+        foreach (self::scanSql($sql, 'tokens') as $offset => $token) {
+            if (!$insert) {
+                $insert = $token === 'INSERT';
+                continue;
+            }
+            if (!$into) {
+                $into = $token === 'INTO';
+                continue;
+            }
+            if (!$inValues) {
+                if (in_array($token, ['SELECT', 'SET', 'DEFAULT'], true)) {
+                    break;
+                }
+                if ($token === '(') {
+                    $columnsStart = $offset + 1;
+                } elseif ($token === ')') {
+                    $columnsEnd = $offset;
+                } elseif ($token === 'VALUES' || $token === 'VALUE') {
+                    if ($columnsStart === null || $columnsEnd === null) {
+                        break;
+                    }
+                    // SQLite silently keeps the first value when a column occurs twice.
+                    $columns = substr($sql, $columnsStart, $columnsEnd - $columnsStart);
+                    $reserved = array_change_key_case($values, CASE_UPPER);
+                    foreach (self::scanSql($columns, 'columns') as $name) {
+                        if (isset($reserved[$name])) {
+                            throw new \RuntimeException("INSERT already specifies policy column '" . strtolower($name) . "'");
+                        }
+                    }
+                    $inValues = true;
+                    $out = substr($sql, 0, $columnsEnd) . ', ' . implode(', ', array_keys($values));
+                    $start = $columnsEnd;
+                }
+                continue;
+            }
+            if ($token === ')') {
+                $out .= substr($sql, $start, $offset - $start) . ', ' . $valueExpr;
+                $start = $offset;
+            } elseif ($token !== '(' && $token !== ',' && $token !== 'ROW') {
+                break;
+            }
         }
-        $intoPos = self::findTopLevelKeywordPos($sql, 'INTO', $insertPos + strlen('INSERT'));
-        if ($intoPos === null) {
-            return $sql;
+        if (!$inValues || $start === $columnsEnd) {
+            throw new \RuntimeException('Insert policies require INSERT INTO table (columns) VALUES (expressions)');
         }
+        return $out . substr($sql, $start);
+    }
 
-        $columnsOpen = self::findSqlCharPos($sql, '(', $intoPos + strlen('INTO'), true);
-        if ($columnsOpen === null) {
-            return $sql;
+    /** @return array{string, string, string} Leading trivia, expression, trailing trivia. */
+    private static function fragmentEdges(string $sql): array
+    {
+        $sql = trim($sql);
+        if (!str_contains($sql, '/*') && !str_contains($sql, '--')) {
+            return ['', $sql, ''];
         }
-        $columnsClose = self::findMatchingParen($sql, $columnsOpen);
-        if ($columnsClose === null) {
-            return $sql;
+        $code = self::codeMask($sql);
+        $end = strlen(rtrim($code));
+        if ($end === 0) {
+            return ['', '', ''];
         }
-
-        $valuesPos = self::findTopLevelKeywordPos($sql, 'VALUES', $columnsClose + 1);
-        if ($valuesPos === null) {
-            return $sql;
-        }
-        $valuesOpen = self::findSqlCharPos($sql, '(', $valuesPos + strlen('VALUES'), true);
-        if ($valuesOpen === null) {
-            return $sql;
-        }
-        $valuesClose = self::findMatchingParen($sql, $valuesOpen);
-        if ($valuesClose === null) {
-            return $sql;
-        }
-
-        $sql = substr($sql, 0, $columnsClose) . ', ' . $column . substr($sql, $columnsClose);
-        $shift = strlen(', ' . $column);
-        $valuesOpen += $shift;
-        $valuesClose += $shift;
-        return substr($sql, 0, $valuesClose) . ', ' . $valueExpr . substr($sql, $valuesClose);
+        $start = strlen($code) - strlen(ltrim($code));
+        return [substr($sql, 0, $start), substr($sql, $start, $end - $start), substr($sql, $end)];
     }
 
     public static function applyWhere(string $sql): string
     {
-        $sql = trim($sql);
-        if ($sql === '') {
-            return '';
+        [$head, $sql, $tail] = self::fragmentEdges($sql);
+        while (preg_match('/^(?:AND|OR)(?![\w$])\s*/i', $sql, $match) === 1) {
+            $sql = substr($sql, strlen($match[0]));
         }
-        while (preg_match('/^(AND|OR)\\b\\s*/i', $sql, $m) === 1) {
-            $sql = ltrim(substr($sql, strlen($m[0])));
-        }
-        if ($sql === '') {
-            return '';
-        }
-        return 'WHERE ' . $sql;
+        return $sql === '' ? '' : 'WHERE ' . $head . $sql . $tail;
     }
 
     public static function applySet(string $sql): string
     {
-        $sql = trim($sql);
-        if ($sql === '') {
-            return '';
-        }
-        while (str_starts_with($sql, ',')) {
-            $sql = ltrim(substr($sql, 1));
-        }
-        while (str_ends_with($sql, ',')) {
-            $sql = rtrim(substr($sql, 0, -1));
-        }
-        $sql = trim($sql);
-        if ($sql === '') {
-            return '';
-        }
-        return 'SET ' . $sql;
-    }
-
-    /**
-     * @return array{0:string,1:string,2:bool,3:bool} [head, tail, hasTopLevelWhere, hasTopLevelSetOperator]
-     */
-    private static function splitSqlSuffixAndDetectWhere(string $sql): array
-    {
-        $len = strlen($sql);
-        $depth = 0;
-
-        $inSingle = false;
-        $inDouble = false;
-        $inBacktick = false;
-        $inLineComment = false;
-        $inBlockComment = false;
-        $dollarDelim = null; // e.g. "$$" or "$tag$" (Postgres dollar-quoted string)
-
-        $hasWhere = false;
-        $hasTopLevelSetOperator = false;
-        $cut = null;
-
-        $pending = null;
-        $pendingPos = null;
-
-        for ($i = 0; $i < $len; $i++) {
-            $ch = $sql[$i];
-
-            if ($inLineComment) {
-                if ($ch === "\n") {
-                    $inLineComment = false;
-                }
-                continue;
-            }
-            if ($inBlockComment) {
-                if ($ch === '*' && $i + 1 < $len && $sql[$i + 1] === '/') {
-                    $i++;
-                    $inBlockComment = false;
-                }
-                continue;
-            }
-
-            if ($dollarDelim !== null) {
-                if ($ch === '$') {
-                    $delimLen = strlen($dollarDelim);
-                    if ($delimLen > 0 && substr($sql, $i, $delimLen) === $dollarDelim) {
-                        $i += $delimLen - 1;
-                        $dollarDelim = null;
-                    }
-                }
-                continue;
-            }
-
-            if ($inSingle) {
-                if ($ch === '\\\\' && $i + 1 < $len) {
-                    $i++;
-                    continue;
-                }
-                if ($ch === "'") {
-                    if ($i + 1 < $len && $sql[$i + 1] === "'") {
-                        $i++;
-                        continue;
-                    }
-                    $inSingle = false;
-                }
-                continue;
-            }
-            if ($inDouble) {
-                if ($ch === '\\\\' && $i + 1 < $len) {
-                    $i++;
-                    continue;
-                }
-                if ($ch === '"') {
-                    if ($i + 1 < $len && $sql[$i + 1] === '"') {
-                        $i++;
-                        continue;
-                    }
-                    $inDouble = false;
-                }
-                continue;
-            }
-            if ($inBacktick) {
-                if ($ch === '\\\\' && $i + 1 < $len) {
-                    $i++;
-                    continue;
-                }
-                if ($ch === '`') {
-                    if ($i + 1 < $len && $sql[$i + 1] === '`') {
-                        $i++;
-                        continue;
-                    }
-                    $inBacktick = false;
-                }
-                continue;
-            }
-
-            // comments (outside strings)
-            if ($ch === '-' && $i + 1 < $len && $sql[$i + 1] === '-') {
-                $next = $i + 2 < $len ? $sql[$i + 2] : '';
-                if ($next === '' || ctype_space($next)) {
-                    $inLineComment = true;
-                    $i++;
-                    continue;
-                }
-            }
-            if ($ch === '/' && $i + 1 < $len && $sql[$i + 1] === '*') {
-                $inBlockComment = true;
-                $i++;
-                continue;
-            }
-
-            // strings/quoted identifiers
-            if ($ch === "'") {
-                $inSingle = true;
-                continue;
-            }
-            if ($ch === '"') {
-                $inDouble = true;
-                continue;
-            }
-            if ($ch === '`') {
-                $inBacktick = true;
-                continue;
-            }
-            if ($ch === '$') {
-                // Best-effort support for Postgres dollar-quoted strings ($$...$$ or $tag$...$tag$).
-                $end = strpos($sql, '$', $i + 1);
-                if ($end !== false) {
-                    $tag = substr($sql, $i + 1, $end - ($i + 1));
-                    if ($tag === '' || preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/', $tag) === 1) {
-                        $dollarDelim = substr($sql, $i, ($end - $i) + 1);
-                        $i = $end;
-                        continue;
-                    }
-                }
-            }
-
-            // parens depth (outside strings/comments)
-            if ($ch === '(') {
-                $depth++;
-                continue;
-            }
-            if ($ch === ')') {
-                if ($depth > 0) {
-                    $depth--;
-                }
-                continue;
-            }
-
-            if ($depth !== 0) {
-                continue;
-            }
-
-            if (!self::isIdentifierStart($ch)) {
-                continue;
-            }
-
-            $start = $i;
-            $i++;
-            while ($i < $len && self::isIdentifierPart($sql[$i])) {
-                $i++;
-            }
-            $token = strtoupper(substr($sql, $start, $i - $start));
-
-            if ($pending !== null) {
-                $matched = false;
-                if (($pending === 'ORDER' || $pending === 'GROUP') && $token === 'BY') {
-                    $matched = true;
-                } elseif ($pending === 'FOR' && ($token === 'UPDATE' || $token === 'SHARE')) {
-                    $matched = true;
-                } elseif ($pending === 'FETCH' && $token === 'FIRST') {
-                    $matched = true;
-                }
-                if ($matched) {
-                    $cut = $pendingPos;
-                    break;
-                }
-                $pending = null;
-                $pendingPos = null;
-            }
-
-            if ($token === 'WHERE') {
-                $hasWhere = true;
-            } elseif ($token === 'UNION' || $token === 'INTERSECT' || $token === 'EXCEPT') {
-                $hasTopLevelSetOperator = true;
-            } elseif (
-                $token === 'HAVING'
-                || $token === 'LIMIT'
-                || $token === 'OFFSET'
-                || $token === 'RETURNING'
-            ) {
-                $cut = $start;
-                break;
-            } elseif ($token === 'ORDER' || $token === 'GROUP' || $token === 'FOR' || $token === 'FETCH') {
-                $pending = $token;
-                $pendingPos = $start;
-            }
-
-            // The for-loop will increment $i once more, so rewind to last char of token.
-            $i--;
-        }
-
-        if ($cut === null) {
-            return [$sql, '', $hasWhere, $hasTopLevelSetOperator];
-        }
-        return [substr($sql, 0, $cut), substr($sql, $cut), $hasWhere, $hasTopLevelSetOperator];
-    }
-
-    /**
-     * @return array{set:?int,suffix:?int}
-     */
-    private static function findTopLevelUpdateSetAndSuffixPos(string $sql): array
-    {
-        $len = strlen($sql);
-        $depth = 0;
-
-        $inSingle = false;
-        $inDouble = false;
-        $inBacktick = false;
-        $inLineComment = false;
-        $inBlockComment = false;
-        $dollarDelim = null;
-
-        $seenUpdate = false;
-        $setPos = null;
-        $suffixPos = null;
-        $pending = null;
-        $pendingPos = null;
-
-        for ($i = 0; $i < $len; $i++) {
-            $ch = $sql[$i];
-
-            if ($inLineComment) {
-                if ($ch === "\n") {
-                    $inLineComment = false;
-                }
-                continue;
-            }
-            if ($inBlockComment) {
-                if ($ch === '*' && $i + 1 < $len && $sql[$i + 1] === '/') {
-                    $i++;
-                    $inBlockComment = false;
-                }
-                continue;
-            }
-
-            if ($dollarDelim !== null) {
-                if ($ch === '$') {
-                    $delimLen = strlen($dollarDelim);
-                    if ($delimLen > 0 && substr($sql, $i, $delimLen) === $dollarDelim) {
-                        $i += $delimLen - 1;
-                        $dollarDelim = null;
-                    }
-                }
-                continue;
-            }
-
-            if ($inSingle) {
-                if ($ch === '\\\\' && $i + 1 < $len) {
-                    $i++;
-                    continue;
-                }
-                if ($ch === "'") {
-                    if ($i + 1 < $len && $sql[$i + 1] === "'") {
-                        $i++;
-                        continue;
-                    }
-                    $inSingle = false;
-                }
-                continue;
-            }
-            if ($inDouble) {
-                if ($ch === '\\\\' && $i + 1 < $len) {
-                    $i++;
-                    continue;
-                }
-                if ($ch === '"') {
-                    if ($i + 1 < $len && $sql[$i + 1] === '"') {
-                        $i++;
-                        continue;
-                    }
-                    $inDouble = false;
-                }
-                continue;
-            }
-            if ($inBacktick) {
-                if ($ch === '\\\\' && $i + 1 < $len) {
-                    $i++;
-                    continue;
-                }
-                if ($ch === '`') {
-                    if ($i + 1 < $len && $sql[$i + 1] === '`') {
-                        $i++;
-                        continue;
-                    }
-                    $inBacktick = false;
-                }
-                continue;
-            }
-
-            if ($ch === '-' && $i + 1 < $len && $sql[$i + 1] === '-') {
-                $next = $i + 2 < $len ? $sql[$i + 2] : '';
-                if ($next === '' || ctype_space($next)) {
-                    $inLineComment = true;
-                    $i++;
-                    continue;
-                }
-            }
-            if ($ch === '/' && $i + 1 < $len && $sql[$i + 1] === '*') {
-                $inBlockComment = true;
-                $i++;
-                continue;
-            }
-
-            if ($ch === "'") {
-                $inSingle = true;
-                continue;
-            }
-            if ($ch === '"') {
-                $inDouble = true;
-                continue;
-            }
-            if ($ch === '`') {
-                $inBacktick = true;
-                continue;
-            }
-            if ($ch === '$') {
-                $delim = self::readDollarQuoteDelimiter($sql, $i);
-                if ($delim !== null) {
-                    $dollarDelim = $delim;
-                    $i += strlen($delim) - 1;
-                    continue;
-                }
-            }
-
-            if ($ch === '(') {
-                $depth++;
-                continue;
-            }
-            if ($ch === ')') {
-                if ($depth > 0) {
-                    $depth--;
-                }
-                continue;
-            }
-            if ($depth !== 0 || !self::isIdentifierStart($ch)) {
-                continue;
-            }
-
-            $start = $i;
-            $i++;
-            while ($i < $len && self::isPlaceholderPart($sql[$i])) {
-                $i++;
-            }
-            $token = strtoupper(substr($sql, $start, $i - $start));
-
-            if ($pending !== null) {
-                $matched = false;
-                if (($pending === 'ORDER' || $pending === 'GROUP') && $token === 'BY') {
-                    $matched = true;
-                } elseif ($pending === 'FETCH' && $token === 'FIRST') {
-                    $matched = true;
-                } elseif ($pending === 'FOR' && ($token === 'UPDATE' || $token === 'SHARE')) {
-                    $matched = true;
-                }
-                if ($matched && $setPos !== null) {
-                    $suffixPos = $pendingPos;
-                    break;
-                }
-                $pending = null;
-                $pendingPos = null;
-            }
-
-            if (!$seenUpdate) {
-                if ($token === 'UPDATE') {
-                    $seenUpdate = true;
-                }
-                $i--;
-                continue;
-            }
-
-            if ($setPos === null) {
-                if ($token === 'SET') {
-                    $setPos = $start;
-                }
-                $i--;
-                continue;
-            }
-
-            if (
-                $token === 'WHERE'
-                || $token === 'RETURNING'
-                || $token === 'LIMIT'
-                || $token === 'OFFSET'
-                || $token === 'HAVING'
-            ) {
-                $suffixPos = $start;
-                break;
-            }
-
-            if ($token === 'ORDER' || $token === 'GROUP' || $token === 'FETCH' || $token === 'FOR') {
-                $pending = $token;
-                $pendingPos = $start;
-            }
-
-            $i--;
-        }
-
-        return ['set' => $setPos, 'suffix' => $suffixPos];
-    }
-
-    private static function findTopLevelKeywordPos(string $sql, string $keyword, int $offset = 0): ?int
-    {
-        $keyword = strtoupper($keyword);
-        $len = strlen($sql);
-        $depth = 0;
-
-        $inSingle = false;
-        $inDouble = false;
-        $inBacktick = false;
-        $inLineComment = false;
-        $inBlockComment = false;
-        $dollarDelim = null;
-
-        for ($i = 0; $i < $len; $i++) {
-            $ch = $sql[$i];
-
-            if ($inLineComment) {
-                if ($ch === "\n") {
-                    $inLineComment = false;
-                }
-                continue;
-            }
-            if ($inBlockComment) {
-                if ($ch === '*' && $i + 1 < $len && $sql[$i + 1] === '/') {
-                    $i++;
-                    $inBlockComment = false;
-                }
-                continue;
-            }
-
-            if ($dollarDelim !== null) {
-                if ($ch === '$') {
-                    $delimLen = strlen($dollarDelim);
-                    if ($delimLen > 0 && substr($sql, $i, $delimLen) === $dollarDelim) {
-                        $i += $delimLen - 1;
-                        $dollarDelim = null;
-                    }
-                }
-                continue;
-            }
-
-            if ($inSingle) {
-                if ($ch === '\\\\' && $i + 1 < $len) {
-                    $i++;
-                    continue;
-                }
-                if ($ch === "'") {
-                    if ($i + 1 < $len && $sql[$i + 1] === "'") {
-                        $i++;
-                        continue;
-                    }
-                    $inSingle = false;
-                }
-                continue;
-            }
-            if ($inDouble) {
-                if ($ch === '\\\\' && $i + 1 < $len) {
-                    $i++;
-                    continue;
-                }
-                if ($ch === '"') {
-                    if ($i + 1 < $len && $sql[$i + 1] === '"') {
-                        $i++;
-                        continue;
-                    }
-                    $inDouble = false;
-                }
-                continue;
-            }
-            if ($inBacktick) {
-                if ($ch === '\\\\' && $i + 1 < $len) {
-                    $i++;
-                    continue;
-                }
-                if ($ch === '`') {
-                    if ($i + 1 < $len && $sql[$i + 1] === '`') {
-                        $i++;
-                        continue;
-                    }
-                    $inBacktick = false;
-                }
-                continue;
-            }
-
-            if ($ch === '-' && $i + 1 < $len && $sql[$i + 1] === '-') {
-                $next = $i + 2 < $len ? $sql[$i + 2] : '';
-                if ($next === '' || ctype_space($next)) {
-                    $inLineComment = true;
-                    $i++;
-                    continue;
-                }
-            }
-            if ($ch === '/' && $i + 1 < $len && $sql[$i + 1] === '*') {
-                $inBlockComment = true;
-                $i++;
-                continue;
-            }
-
-            if ($ch === "'") {
-                $inSingle = true;
-                continue;
-            }
-            if ($ch === '"') {
-                $inDouble = true;
-                continue;
-            }
-            if ($ch === '`') {
-                $inBacktick = true;
-                continue;
-            }
-            if ($ch === '$') {
-                $delim = self::readDollarQuoteDelimiter($sql, $i);
-                if ($delim !== null) {
-                    $dollarDelim = $delim;
-                    $i += strlen($delim) - 1;
-                    continue;
-                }
-            }
-
-            if ($ch === '(') {
-                $depth++;
-                continue;
-            }
-            if ($ch === ')') {
-                if ($depth > 0) {
-                    $depth--;
-                }
-                continue;
-            }
-            if ($depth !== 0 || !self::isIdentifierStart($ch)) {
-                continue;
-            }
-
-            $start = $i;
-            $i++;
-            while ($i < $len && self::isPlaceholderPart($sql[$i])) {
-                $i++;
-            }
-
-            if ($start >= $offset && strtoupper(substr($sql, $start, $i - $start)) === $keyword) {
-                return $start;
-            }
-
-            $i--;
-        }
-
-        return null;
-    }
-
-    private static function findSqlCharPos(
-        string $sql,
-        string $char,
-        int $offset = 0,
-        bool $topLevelOnly = false
-    ): ?int {
-        if ($char === '' || strlen($char) !== 1) {
-            return null;
-        }
-
-        $len = strlen($sql);
-        $depth = 0;
-
-        $inSingle = false;
-        $inDouble = false;
-        $inBacktick = false;
-        $inLineComment = false;
-        $inBlockComment = false;
-        $dollarDelim = null;
-
-        for ($i = 0; $i < $len; $i++) {
-            $ch = $sql[$i];
-
-            if ($inLineComment) {
-                if ($ch === "\n") {
-                    $inLineComment = false;
-                }
-                continue;
-            }
-            if ($inBlockComment) {
-                if ($ch === '*' && $i + 1 < $len && $sql[$i + 1] === '/') {
-                    $i++;
-                    $inBlockComment = false;
-                }
-                continue;
-            }
-
-            if ($dollarDelim !== null) {
-                if ($ch === '$') {
-                    $delimLen = strlen($dollarDelim);
-                    if ($delimLen > 0 && substr($sql, $i, $delimLen) === $dollarDelim) {
-                        $i += $delimLen - 1;
-                        $dollarDelim = null;
-                    }
-                }
-                continue;
-            }
-
-            if ($inSingle) {
-                if ($ch === '\\\\' && $i + 1 < $len) {
-                    $i++;
-                    continue;
-                }
-                if ($ch === "'") {
-                    if ($i + 1 < $len && $sql[$i + 1] === "'") {
-                        $i++;
-                        continue;
-                    }
-                    $inSingle = false;
-                }
-                continue;
-            }
-            if ($inDouble) {
-                if ($ch === '\\\\' && $i + 1 < $len) {
-                    $i++;
-                    continue;
-                }
-                if ($ch === '"') {
-                    if ($i + 1 < $len && $sql[$i + 1] === '"') {
-                        $i++;
-                        continue;
-                    }
-                    $inDouble = false;
-                }
-                continue;
-            }
-            if ($inBacktick) {
-                if ($ch === '\\\\' && $i + 1 < $len) {
-                    $i++;
-                    continue;
-                }
-                if ($ch === '`') {
-                    if ($i + 1 < $len && $sql[$i + 1] === '`') {
-                        $i++;
-                        continue;
-                    }
-                    $inBacktick = false;
-                }
-                continue;
-            }
-
-            if ($ch === '-' && $i + 1 < $len && $sql[$i + 1] === '-') {
-                $next = $i + 2 < $len ? $sql[$i + 2] : '';
-                if ($next === '' || ctype_space($next)) {
-                    $inLineComment = true;
-                    $i++;
-                    continue;
-                }
-            }
-            if ($ch === '/' && $i + 1 < $len && $sql[$i + 1] === '*') {
-                $inBlockComment = true;
-                $i++;
-                continue;
-            }
-
-            if ($ch === "'") {
-                $inSingle = true;
-                continue;
-            }
-            if ($ch === '"') {
-                $inDouble = true;
-                continue;
-            }
-            if ($ch === '`') {
-                $inBacktick = true;
-                continue;
-            }
-            if ($ch === '$') {
-                $delim = self::readDollarQuoteDelimiter($sql, $i);
-                if ($delim !== null) {
-                    $dollarDelim = $delim;
-                    $i += strlen($delim) - 1;
-                    continue;
-                }
-            }
-
-            if ($i >= $offset && $ch === $char && (!$topLevelOnly || $depth === 0)) {
-                return $i;
-            }
-
-            if ($ch === '(') {
-                $depth++;
-                continue;
-            }
-            if ($ch === ')') {
-                if ($depth > 0) {
-                    $depth--;
-                }
-            }
-        }
-
-        return null;
-    }
-
-    private static function findMatchingParen(string $sql, int $openPos): ?int
-    {
-        $len = strlen($sql);
-        $depth = 0;
-        $inSingle = false;
-        $inDouble = false;
-        $inBacktick = false;
-        $inLineComment = false;
-        $inBlockComment = false;
-        $dollarDelim = null;
-
-        for ($i = $openPos; $i < $len; $i++) {
-            $ch = $sql[$i];
-            if ($inLineComment) {
-                if ($ch === "\n") {
-                    $inLineComment = false;
-                }
-                continue;
-            }
-            if ($inBlockComment) {
-                if ($ch === '*' && $i + 1 < $len && $sql[$i + 1] === '/') {
-                    $i++;
-                    $inBlockComment = false;
-                }
-                continue;
-            }
-            if ($dollarDelim !== null) {
-                if ($ch === '$') {
-                    $delimLen = strlen($dollarDelim);
-                    if ($delimLen > 0 && substr($sql, $i, $delimLen) === $dollarDelim) {
-                        $i += $delimLen - 1;
-                        $dollarDelim = null;
-                    }
-                }
-                continue;
-            }
-
-            if ($inSingle) {
-                if ($ch === '\\' && $i + 1 < $len) {
-                    $i++;
-                    continue;
-                }
-                if ($ch === "'") {
-                    if ($i + 1 < $len && $sql[$i + 1] === "'") {
-                        $i++;
-                        continue;
-                    }
-                    $inSingle = false;
-                }
-                continue;
-            }
-            if ($inDouble) {
-                if ($ch === '\\' && $i + 1 < $len) {
-                    $i++;
-                    continue;
-                }
-                if ($ch === '"') {
-                    if ($i + 1 < $len && $sql[$i + 1] === '"') {
-                        $i++;
-                        continue;
-                    }
-                    $inDouble = false;
-                }
-                continue;
-            }
-            if ($inBacktick) {
-                if ($ch === '\\' && $i + 1 < $len) {
-                    $i++;
-                    continue;
-                }
-                if ($ch === '`') {
-                    if ($i + 1 < $len && $sql[$i + 1] === '`') {
-                        $i++;
-                        continue;
-                    }
-                    $inBacktick = false;
-                }
-                continue;
-            }
-
-            if ($ch === '-' && $i + 1 < $len && $sql[$i + 1] === '-') {
-                $next = $i + 2 < $len ? $sql[$i + 2] : '';
-                if ($next === '' || ctype_space($next)) {
-                    $inLineComment = true;
-                    $i++;
-                    continue;
-                }
-            }
-            if ($ch === '/' && $i + 1 < $len && $sql[$i + 1] === '*') {
-                $inBlockComment = true;
-                $i++;
-                continue;
-            }
-
-            if ($ch === "'") {
-                $inSingle = true;
-                continue;
-            }
-            if ($ch === '"') {
-                $inDouble = true;
-                continue;
-            }
-            if ($ch === '`') {
-                $inBacktick = true;
-                continue;
-            }
-            if ($ch === '$') {
-                $delim = self::readDollarQuoteDelimiter($sql, $i);
-                if ($delim !== null) {
-                    $dollarDelim = $delim;
-                    $i += strlen($delim) - 1;
-                    continue;
-                }
-            }
-            if ($ch === '(') {
-                $depth++;
-                continue;
-            }
-            if ($ch === ')') {
-                $depth--;
-                if ($depth === 0) {
-                    return $i;
-                }
-            }
-        }
-
-        return null;
+        [$head, $sql, $tail] = self::fragmentEdges($sql);
+        $sql = trim($sql, ", \t\r\n\v\f");
+        return $sql === '' ? '' : 'SET ' . $head . $sql . $tail;
     }
 
     /**
@@ -1524,7 +833,7 @@ final class SqlHelper
         array $prefixOverrides,
         array $suffixOverrides
     ): string {
-        $sql = trim($sql);
+        [$head, $sql, $tail] = self::fragmentEdges($sql);
         if ($sql === '') {
             return '';
         }
@@ -1533,9 +842,10 @@ final class SqlHelper
             if ($token === '') {
                 continue;
             }
-            $pattern = '/^' . preg_quote($token, '/') . (preg_match('/^[A-Za-z0-9_]+$/', $token) ? '\\\\b' : '') . '\\\\s*/i';
+            $boundary = preg_match('/\w$/', $token) ? '(?![\w$])' : '';
+            $pattern = '/^' . preg_quote($token, '/') . $boundary . '/i';
             if (preg_match($pattern, $sql) === 1) {
-                $sql = preg_replace($pattern, '', $sql, 1) ?? $sql;
+                $sql = ltrim(substr($sql, strlen($token)));
                 break;
             }
         }
@@ -1544,9 +854,10 @@ final class SqlHelper
             if ($token === '') {
                 continue;
             }
-            $pattern = '/\\\\s*' . preg_quote($token, '/') . (preg_match('/^[A-Za-z0-9_]+$/', $token) ? '\\\\b' : '') . '$/i';
+            $boundary = preg_match('/^\w/', $token) ? '(?<![\w$.:])' : '';
+            $pattern = '/' . $boundary . preg_quote($token, '/') . '$/i';
             if (preg_match($pattern, $sql) === 1) {
-                $sql = preg_replace($pattern, '', $sql, 1) ?? $sql;
+                $sql = rtrim(substr($sql, 0, -strlen($token)));
                 break;
             }
         }
@@ -1554,6 +865,7 @@ final class SqlHelper
         if ($sql === '') {
             return '';
         }
+        $sql = $head . $sql . $tail;
         if ($prefix !== null && $prefix !== '') {
             $sql = $prefix . ' ' . $sql;
         }
@@ -1572,230 +884,103 @@ final class SqlHelper
             return $sql;
         }
 
-        $len = strlen($sql);
         $out = '';
-        $inSingle = false;
-        $inDouble = false;
-        $inBacktick = false;
-        $inLineComment = false;
-        $inBlockComment = false;
-        $dollarDelim = null;
-
-        for ($i = 0; $i < $len; $i++) {
-            $ch = $sql[$i];
-
-            if ($inLineComment) {
-                $out .= $ch;
-                if ($ch === "\n") {
-                    $inLineComment = false;
-                }
-                continue;
+        $start = 0;
+        foreach (self::scanSql($sql, 'parameters') as $offset => $name) {
+            $end = $offset + 1 + strlen($name);
+            if (($sql[$end] ?? '') === '.' && isset($sql[$end + 1]) && str_contains(self::IDENTIFIER_START, $sql[$end + 1])) {
+                $property = $end + 1;
+                $end = $property + strspn($sql, self::IDENTIFIER_CHARS, $property);
+                $name .= '.' . substr($sql, $property, $end - $property);
             }
-
-            if ($inBlockComment) {
-                $out .= $ch;
-                if ($ch === '*' && $i + 1 < $len && $sql[$i + 1] === '/') {
-                    $out .= '/';
-                    $i++;
-                    $inBlockComment = false;
-                }
-                continue;
+            if (isset($map[$name])) {
+                $out .= substr($sql, $start, $offset - $start) . ':' . $map[$name];
+                $start = $end;
             }
-
-            if ($dollarDelim !== null) {
-                $out .= $ch;
-                if ($ch === '$') {
-                    $delimLen = strlen($dollarDelim);
-                    if ($delimLen > 0 && substr($sql, $i, $delimLen) === $dollarDelim) {
-                        if ($delimLen > 1) {
-                            $out .= substr($sql, $i + 1, $delimLen - 1);
-                        }
-                        $i += $delimLen - 1;
-                        $dollarDelim = null;
-                    }
-                }
-                continue;
-            }
-
-            if ($inSingle) {
-                $out .= $ch;
-                if ($ch === '\\' && $i + 1 < $len) {
-                    $out .= $sql[$i + 1];
-                    $i++;
-                    continue;
-                }
-                if ($ch === "'") {
-                    if ($i + 1 < $len && $sql[$i + 1] === "'") {
-                        $out .= "'";
-                        $i++;
-                        continue;
-                    }
-                    $inSingle = false;
-                }
-                continue;
-            }
-
-            if ($inDouble) {
-                $out .= $ch;
-                if ($ch === '\\' && $i + 1 < $len) {
-                    $out .= $sql[$i + 1];
-                    $i++;
-                    continue;
-                }
-                if ($ch === '"') {
-                    if ($i + 1 < $len && $sql[$i + 1] === '"') {
-                        $out .= '"';
-                        $i++;
-                        continue;
-                    }
-                    $inDouble = false;
-                }
-                continue;
-            }
-
-            if ($inBacktick) {
-                $out .= $ch;
-                if ($ch === '`') {
-                    if ($i + 1 < $len && $sql[$i + 1] === '`') {
-                        $out .= '`';
-                        $i++;
-                        continue;
-                    }
-                    $inBacktick = false;
-                }
-                continue;
-            }
-
-            if ($ch === '-' && $i + 1 < $len && $sql[$i + 1] === '-') {
-                $out .= '--';
-                $i++;
-                $inLineComment = true;
-                continue;
-            }
-            if ($ch === '#') {
-                $out .= $ch;
-                $inLineComment = true;
-                continue;
-            }
-            if ($ch === '/' && $i + 1 < $len && $sql[$i + 1] === '*') {
-                $out .= '/*';
-                $i++;
-                $inBlockComment = true;
-                continue;
-            }
-
-            if ($ch === "'") {
-                $out .= $ch;
-                $inSingle = true;
-                continue;
-            }
-            if ($ch === '"') {
-                $out .= $ch;
-                $inDouble = true;
-                continue;
-            }
-            if ($ch === '`') {
-                $out .= $ch;
-                $inBacktick = true;
-                continue;
-            }
-            if ($ch === '$') {
-                $delim = self::readDollarQuoteDelimiter($sql, $i);
-                if ($delim !== null) {
-                    $out .= $delim;
-                    $i += strlen($delim) - 1;
-                    $dollarDelim = $delim;
-                    continue;
-                }
-            }
-
-            if (
-                $ch === ':'
-                && $i + 1 < $len
-                && self::isPlaceholderStart($sql[$i + 1])
-                && ($i === 0 || $sql[$i - 1] !== ':')
-            ) {
-                $j = $i + 2;
-                while ($j < $len && self::isPlaceholderPart($sql[$j])) {
-                    $j++;
-                }
-                $name = substr($sql, $i + 1, $j - $i - 1);
-
-                if ($j < $len && $sql[$j] === '.' && $j + 1 < $len && self::isPlaceholderStart($sql[$j + 1])) {
-                    $k = $j + 2;
-                    while ($k < $len && self::isPlaceholderPart($sql[$k])) {
-                        $k++;
-                    }
-                    $dotted = $name . '.' . substr($sql, $j + 1, $k - $j - 1);
-                    if (array_key_exists($dotted, $map)) {
-                        $out .= ':' . $map[$dotted];
-                    } else {
-                        $out .= ':' . $dotted;
-                    }
-                    $i = $k - 1;
-                    continue;
-                }
-
-                if (array_key_exists($name, $map)) {
-                    $out .= ':' . $map[$name];
-                } else {
-                    $out .= ':' . $name;
-                }
-                $i = $j - 1;
-                continue;
-            }
-
-            $out .= $ch;
         }
 
-        return $out;
+        return $start === 0 ? $sql : $out . substr($sql, $start);
+    }
+
+    /**
+     * Give a nested query its own set of placeholders. Rewrite all names in one
+     * pass so generated names cannot be mistaken for another source key.
+     * @internal
+     * @param array<string, mixed> $bind
+     */
+    public static function embedQuery(BindableQuery $query, string $prefix, array &$bind): string
+    {
+        $sql = (string)$query;
+        $keys = [];
+        foreach ($query->getBindParams() as $key => $value) {
+            $name = ltrim($key, ':');
+            if (!preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/D', $name)) {
+                throw new \InvalidArgumentException("Invalid subquery parameter '{$key}'");
+            }
+            $target = $prefix . $name;
+            if (array_key_exists($target, $bind)) {
+                throw new \RuntimeException("Subquery parameter '{$target}' is already bound");
+            }
+            $keys[$name] = $target;
+            $bind[$target] = $value;
+        }
+        return self::beforeClause(self::replaceParamKeys($sql, $keys), '');
     }
 
     /**
      * @param array<string, mixed> $params
+     * @param array<string, mixed>|null $bind
      */
-    public static function replaceTextParams(string $sql, array $params, string $mode): string
-    {
+    public static function replaceTextParams(
+        string $sql,
+        array $params,
+        string $mode,
+        ?array &$bind = null,
+        string $site = '0',
+    ): string {
         if ($params === []) {
             return $sql;
         }
+
+        $replacements = [];
+        $nested = [];
+        $index = 0;
         foreach ($params as $name => $value) {
-            $token = '${' . $name . '}';
-            $sql = str_replace($token, self::formatTextParam($value, $mode), $sql);
+            $replacements['${' . $name . '}'] = self::formatTextParam($value, $mode, $site, $index, $nested);
+        }
+        $sql = self::mapSqlCode($sql, static fn(string $part): string => strtr($part, $replacements));
+        if ($nested !== []) {
+            if ($bind === null) {
+                throw new \InvalidArgumentException('A bind array is required for a parameterized subquery');
+            }
+            if (array_intersect_key($bind, $nested) !== []) {
+                throw new \RuntimeException('Subquery binding collides with an existing parameter');
+            }
+            $bind += $nested;
         }
         return $sql;
     }
 
-    /**
-     * Extract bind parameters from BindableQuery instances in text params.
-     *
-     * @param array<string, mixed> $textParams
-     * @return array<string, mixed>
-     */
-    public static function extractBindableQueryParams(array $textParams): array
-    {
-        $bind = [];
-        foreach ($textParams as $value) {
-            if ($value instanceof \Archetype\Query\BindableQuery) {
-                foreach ($value->getBindParams() as $k => $v) {
-                    $bind[$k] = $v;
-                }
-            }
-        }
-        return $bind;
-    }
-
-    private static function formatTextParam(mixed $value, string $mode): string
-    {
+    /** @param array<string, mixed> $bindings */
+    private static function formatTextParam(
+        mixed $value,
+        string $mode,
+        string $site,
+        int &$index,
+        array &$bindings,
+    ): string {
         if ($mode === 'none') {
             throw new \RuntimeException('Text substitution is disabled');
         }
         if (is_array($value)) {
             $parts = [];
             foreach ($value as $item) {
-                $parts[] = self::formatTextParam($item, $mode);
+                $parts[] = self::formatTextParam($item, $mode, $site, $index, $bindings);
             }
             return implode(', ', $parts);
+        }
+        if ($value instanceof BindableQuery && $mode === 'raw') {
+            return self::embedQuery($value, "__text_{$site}_" . $index++ . '_', $bindings);
         }
         if (is_object($value)) {
             if (!method_exists($value, '__toString')) {
@@ -1933,13 +1118,10 @@ final class SqlHelper
 
     private static function parseIdentifier(string $value, int &$pos, int $len): void
     {
-        if ($pos >= $len || !self::isIdentifierStart($value[$pos])) {
+        if ($pos >= $len || !str_contains(self::IDENTIFIER_START, $value[$pos])) {
             throw self::invalidIdentifierListException($value);
         }
-        $pos++;
-        while ($pos < $len && self::isIdentifierPart($value[$pos])) {
-            $pos++;
-        }
+        $pos += strspn($value, self::IDENTIFIER_CHARS, $pos);
     }
 
     private static function parseNumberLiteral(string $value, int &$pos, int $len): void
@@ -2003,13 +1185,18 @@ final class SqlHelper
             if (array_key_exists($allowlistKey, $normalized)) {
                 throw new \RuntimeException("{$context} allowlist contains duplicate key '{$allowlistKey}'");
             }
-            if (!is_string($fragment) && !(is_object($fragment) && method_exists($fragment, '__toString'))) {
+            if (!self::isStringable($fragment)) {
                 throw new \RuntimeException("{$context} allowlist fragment for key '{$allowlistKey}' must be stringable");
             }
             $normalized[$allowlistKey] = self::identifier($fragment);
         }
 
         return $normalized;
+    }
+
+    private static function isStringable(mixed $value): bool
+    {
+        return is_string($value) || $value instanceof \Stringable;
     }
 
     private static function normalizeAllowlistKey(string|\Stringable $key): string
@@ -2048,21 +1235,11 @@ final class SqlHelper
             return false;
         }
         $next = $pos + $kwLen;
-        if ($next < $len && self::isIdentifierPart($value[$next])) {
+        if ($next < $len && str_contains(self::IDENTIFIER_CHARS, $value[$next])) {
             return false;
         }
         $pos = $next;
         return true;
-    }
-
-    private static function isIdentifierStart(string $ch): bool
-    {
-        return ($ch >= 'A' && $ch <= 'Z') || ($ch >= 'a' && $ch <= 'z') || $ch === '_';
-    }
-
-    private static function isIdentifierPart(string $ch): bool
-    {
-        return self::isIdentifierStart($ch) || ($ch >= '0' && $ch <= '9');
     }
 
     private static function isNumberStart(string $ch): bool
@@ -2071,208 +1248,78 @@ final class SqlHelper
     }
 
     /**
-     * @return array{order:?int,limit:?int,offset:?int,fetch:?int,for:?int,returning:?int}
+     * @param 'portable'|'standard'|'mysql' $dialect
+     * @return array{set:?int,from:?int,where:?int,group:?int,having:?int,window:?int,order:?int,limit:?int,offset:?int,
+     *     fetch:?int,lock:?int,returning:?int,conflict:?int,setOperator:?int}
      */
-    private static function findTopLevelOrderLimitPositions(string $sql): array
+    private static function clausePositions(string $sql, string $dialect = 'portable'): array
     {
         $positions = [
-            'order' => null,
-            'limit' => null,
-            'offset' => null,
-            'fetch' => null,
-            'for' => null,
-            'returning' => null,
+            'set' => null, 'from' => null, 'where' => null, 'group' => null, 'having' => null,
+            'window' => null, 'order' => null,
+            'limit' => null, 'offset' => null, 'fetch' => null, 'lock' => null,
+            'returning' => null, 'conflict' => null, 'setOperator' => null,
         ];
-
-        $len = strlen($sql);
-        $depth = 0;
-
-        $inSingle = false;
-        $inDouble = false;
-        $inBacktick = false;
-        $inLineComment = false;
-        $inBlockComment = false;
-        $dollarDelim = null;
-
         $pending = null;
-        $pendingPos = null;
-
-        for ($i = 0; $i < $len; $i++) {
-            $ch = $sql[$i];
-
-            if ($inLineComment) {
-                if ($ch === "\n") {
-                    $inLineComment = false;
-                }
-                continue;
+        $start = 0;
+        $update = false;
+        $distinct = false;
+        $projection = false;
+        $window = $windowName = $windowAs = null;
+        foreach (self::scanSql($sql, 'tokens', $dialect) as $offset => $word) {
+            // Static tenant filters and dynamic policies can run before projection expansion.
+            if ($word === self::PROJECTION) {
+                $projection = true;
+            } elseif ($word === self::GROUP_BY && $projection) {
+                $positions['group'] ??= $offset;
             }
-            if ($inBlockComment) {
-                if ($ch === '*' && $i + 1 < $len && $sql[$i + 1] === '/') {
-                    $i++;
-                    $inBlockComment = false;
-                }
-                continue;
+            // Only WINDOW name AS (...) starts a clause. SQLite also allows a column called window.
+            if ($word === '(' && $windowAs !== null) {
+                $positions['window'] ??= $windowAs;
             }
-
-            if ($dollarDelim !== null) {
-                if ($ch === '$') {
-                    $delimLen = strlen($dollarDelim);
-                    if ($delimLen > 0 && substr($sql, $i, $delimLen) === $dollarDelim) {
-                        $i += $delimLen - 1;
-                        $dollarDelim = null;
-                    }
-                }
-                continue;
-            }
-
-            if ($inSingle) {
-                if ($ch === '\\\\' && $i + 1 < $len) {
-                    $i++;
-                    continue;
-                }
-                if ($ch === "'") {
-                    if ($i + 1 < $len && $sql[$i + 1] === "'") {
-                        $i++;
-                        continue;
-                    }
-                    $inSingle = false;
-                }
-                continue;
-            }
-            if ($inDouble) {
-                if ($ch === '\\\\' && $i + 1 < $len) {
-                    $i++;
-                    continue;
-                }
-                if ($ch === '"') {
-                    if ($i + 1 < $len && $sql[$i + 1] === '"') {
-                        $i++;
-                        continue;
-                    }
-                    $inDouble = false;
-                }
-                continue;
-            }
-            if ($inBacktick) {
-                if ($ch === '\\\\' && $i + 1 < $len) {
-                    $i++;
-                    continue;
-                }
-                if ($ch === '`') {
-                    if ($i + 1 < $len && $sql[$i + 1] === '`') {
-                        $i++;
-                        continue;
-                    }
-                    $inBacktick = false;
-                }
-                continue;
-            }
-
-            if ($ch === '-' && $i + 1 < $len && $sql[$i + 1] === '-') {
-                $next = $i + 2 < $len ? $sql[$i + 2] : '';
-                if ($next === '' || ctype_space($next)) {
-                    $inLineComment = true;
-                    $i++;
-                    continue;
-                }
-            }
-            if ($ch === '/' && $i + 1 < $len && $sql[$i + 1] === '*') {
-                $inBlockComment = true;
-                $i++;
-                continue;
-            }
-
-            if ($ch === "'") {
-                $inSingle = true;
-                continue;
-            }
-            if ($ch === '"') {
-                $inDouble = true;
-                continue;
-            }
-            if ($ch === '`') {
-                $inBacktick = true;
-                continue;
-            }
-            if ($ch === '$') {
-                $end = strpos($sql, '$', $i + 1);
-                if ($end !== false) {
-                    $tag = substr($sql, $i + 1, $end - ($i + 1));
-                    if ($tag === '' || preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/', $tag) === 1) {
-                        $dollarDelim = substr($sql, $i, ($end - $i) + 1);
-                        $i = $end;
-                        continue;
-                    }
-                }
-            }
-
-            if ($ch === '(') {
-                $depth++;
-                continue;
-            }
-            if ($ch === ')') {
-                if ($depth > 0) {
-                    $depth--;
-                }
-                continue;
-            }
-            if ($depth !== 0 || !self::isIdentifierStart($ch)) {
-                continue;
-            }
-
-            $start = $i;
-            $i++;
-            while ($i < $len && self::isIdentifierPart($sql[$i])) {
-                $i++;
-            }
-            $token = strtoupper(substr($sql, $start, $i - $start));
+            $windowAs = $word === 'AS' ? $windowName : null;
+            $windowName = $window;
+            $window = $word === 'WINDOW' ? $offset : null;
 
             if ($pending !== null) {
-                $matched = false;
-                if ($pending === 'ORDER' && $token === 'BY') {
-                    if ($positions['order'] === null) {
-                        $positions['order'] = $pendingPos;
-                    }
-                    $matched = true;
-                } elseif ($pending === 'FOR' && ($token === 'UPDATE' || $token === 'SHARE')) {
-                    if ($positions['for'] === null) {
-                        $positions['for'] = $pendingPos;
-                    }
-                    $matched = true;
-                } elseif ($pending === 'FETCH' && $token === 'FIRST') {
-                    if ($positions['fetch'] === null) {
-                        $positions['fetch'] = $pendingPos;
-                    }
-                    $matched = true;
+                $phrase = $pending . ' ' . $word;
+                if (in_array($phrase, ['FOR NO', 'FOR NO KEY', 'FOR KEY', 'LOCK IN', 'LOCK IN SHARE', 'ON DUPLICATE'], true)) {
+                    $pending = $phrase;
+                    continue;
                 }
                 $pending = null;
-                $pendingPos = null;
-                if ($matched) {
-                    $i--;
+                $key = match ($phrase) {
+                    'GROUP BY' => 'group',
+                    'ORDER BY' => 'order',
+                    'ON CONFLICT', 'ON DUPLICATE KEY' => 'conflict',
+                    'FETCH FIRST', 'FETCH NEXT' => 'fetch',
+                    'FOR UPDATE', 'FOR SHARE', 'FOR NO KEY UPDATE', 'FOR KEY SHARE', 'LOCK IN SHARE MODE' => 'lock',
+                    default => null,
+                };
+                if ($key !== null) {
+                    $positions[$key] ??= $start;
                     continue;
                 }
             }
-
-            if ($token === 'LIMIT') {
-                if ($positions['limit'] === null) {
-                    $positions['limit'] = $start;
-                }
-            } elseif ($token === 'OFFSET') {
-                if ($positions['offset'] === null) {
-                    $positions['offset'] = $start;
-                }
-            } elseif ($token === 'RETURNING') {
-                if ($positions['returning'] === null) {
-                    $positions['returning'] = $start;
-                }
-            } elseif ($token === 'ORDER' || $token === 'FOR' || $token === 'FETCH') {
-                $pending = $token;
-                $pendingPos = $start;
+            if ($word === 'UPDATE') {
+                $update = true;
+            } elseif ($update && $word === 'SET') {
+                $positions['set'] ??= $offset;
+            } elseif ($positions['set'] !== null && $word === 'FROM' && !$distinct) {
+                $positions['from'] ??= $offset;
+            } elseif (in_array($word, ['ORDER', 'GROUP', 'FETCH', 'FOR', 'LOCK', 'ON'], true)) {
+                $pending = $word;
+                $start = $offset;
+            } elseif (in_array($word, ['UNION', 'INTERSECT', 'EXCEPT'], true)) {
+                $positions['setOperator'] ??= $offset;
+            } elseif ($word === ',' && $positions['limit'] !== null && $positions['returning'] === null && $positions['lock'] === null) {
+                // MySQL and SQLite LIMIT offset, count specifies both bounds.
+                $positions['offset'] ??= $offset;
+            } elseif (in_array($word, ['WHERE', 'HAVING', 'LIMIT', 'OFFSET', 'RETURNING'], true)) {
+                $positions[strtolower($word)] ??= $offset;
             }
-
-            $i--;
+            $distinct = $word === 'DISTINCT';
         }
-
         return $positions;
     }
 
@@ -2293,11 +1340,6 @@ final class SqlHelper
         return $cut;
     }
 
-    private static function isAssocArray(array $value): bool
-    {
-        return array_keys($value) !== range(0, count($value) - 1);
-    }
-
     private static function readDollarQuoteDelimiter(string $sql, int $offset): ?string
     {
         if (($sql[$offset] ?? '') !== '$') {
@@ -2315,17 +1357,5 @@ final class SqlHelper
         }
 
         return null;
-    }
-
-    private static function isPlaceholderStart(string $char): bool
-    {
-        return ($char >= 'a' && $char <= 'z')
-            || ($char >= 'A' && $char <= 'Z')
-            || $char === '_';
-    }
-
-    private static function isPlaceholderPart(string $char): bool
-    {
-        return self::isPlaceholderStart($char) || ($char >= '0' && $char <= '9');
     }
 }

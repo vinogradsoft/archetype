@@ -10,6 +10,7 @@ use Traversable;
 class ArrayList implements Collection
 {
 
+    /** @var array<array-key, object> */
     protected array $elements = [];
 
     /**

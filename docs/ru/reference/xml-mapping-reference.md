@@ -1,30 +1,8 @@
-# 📖 XML-маппинг — полная спецификация
+# XML-маппинг — полная спецификация
 
 Полный справочник по всем элементам и атрибутам XML-маппера Archetype.
 
----
-
-## 📋 Содержание
-
-1. [mapper — корневой элемент](#-mapper--корневой-элемент)
-2. [resultMap](#-resultmap)
-3. [constructor](#-constructor)
-4. [discriminator](#-discriminator)
-5. [embeddableMap](#-embeddablemap)
-6. [embeddable в resultMap](#-embeddable-в-resultmap)
-7. [propertyMap](#-propertymap)
-8. [writeMap](#-writemap)
-9. [sql / include](#-sql--include)
-10. [select](#-select)
-11. [insert](#-insert)
-12. [selectKey](#-selectkey)
-13. [update](#-update)
-14. [delete](#-delete)
-15. [Общие правила](#-общие-правила)
-
----
-
-## 📄 mapper — корневой элемент
+## mapper — корневой элемент
 
 ```xml
 <mapper namespace="App\User"
@@ -34,13 +12,13 @@
         writeAccess="reflection"
         constructor="auto"
         textSubstitution="none">
-  ...
+  <select id="countUsers" resultType="int">SELECT COUNT(*) FROM users</select>
 </mapper>
 ```
 
 | Атрибут | Обязательный | Значения | Описание |
 |---------|:---:|----------|----------|
-| `namespace` | ✅ | PHP namespace | Namespace сгенерированных классов |
+| `namespace` | Да | PHP namespace | Namespace сгенерированных классов |
 | `interface` | | FQCN | Интерфейс для генерации Repository |
 | `name` | | `^[A-Za-z_]\w*$` | Префикс классов (по умолчанию — последний сегмент namespace) |
 | `classPrefix` | | `^[A-Za-z_]\w*$` | Алиас для `name` |
@@ -60,11 +38,11 @@
 | `auditUpdatedByColumn` | | `column` или `table.column` | Автозаполнение из `auditActorParam` при `<insert>/<update>` |
 | `auditActorParam` | | `^[A-Za-z_]\w*$` | Имя scalar-параметра метода для `*_by` колонок |
 
-> ⚠️ `tenantColumn` и `tenantParam` должны быть заданы вместе.
+> **Важно.** `tenantColumn` и `tenantParam` должны быть заданы вместе.
 
----
+Генератор сохраняет значения параметров интерфейса по умолчанию. Ссылки на `self::` и `parent::` разрешаются в классе или интерфейсе, объявившем метод. Можно использовать доступные константы и варианты `enum`. Приватная константа и создание объекта через `new` в значении по умолчанию не поддерживаются. Для такого объекта передавайте аргумент явно или создавайте его в вызывающем коде.
 
-## 🗺️ resultMap
+## resultMap
 
 ```xml
 <resultMap id="UserMap" type="App\User\User"
@@ -81,14 +59,14 @@
 
 | Атрибут | Обязательный | Значения | Описание |
 |---------|:---:|----------|----------|
-| `id` | ✅ | string | Уникальный ID в маппере |
-| `type` | ✅ | FQCN | Класс сущности |
+| `id` | Да | string | Уникальный ID в маппере |
+| `type` | Да | FQCN | Класс сущности |
 | `idStrategy` | | `assigned\|generated` | Стратегия ID (по умолчанию `assigned`) |
 | `persistMissingId` | | `error\|insert` | Политика persist без ID (только при `generated`) |
 | `insert` | | string | ID `<insert>` оператора |
 | `update` | | string | ID `<update>` оператора (список через `,`) |
 | `delete` | | string | ID `<delete>` оператора (список через `,`) |
-| `cacheUsage` | | `read_only\|nonstrict_read_write\|read_write` | Включает entity L2 cache |
+| `cacheUsage` | | `read_only\|nonstrict_read_write\|read_write` | Задаёт стратегию L2 для явного поиска по ключу |
 | `cacheRegion` | | string | Имя entity region; требует `cacheUsage`, по умолчанию = `type` |
 | `readAccess` | | `getter\|reflection\|mixed` | Переопределение чтения |
 | `writeAccess` | | `setter\|reflection\|mixed` | Переопределение записи |
@@ -99,8 +77,8 @@
 
 | Атрибут | Обязательный | Описание |
 |---------|:---:|----------|
-| `property` | ✅ | Имя свойства в сущности |
-| `column` | ✅ | Имя колонки в SQL-результате |
+| `property` | Да | Имя свойства в сущности |
+| `column` | Да | Имя колонки в SQL-результате |
 | `cast` | | Каст типа |
 | `converter` | | Класс конвертера (метод `from()`) |
 | `secret` | | `true\|false`; при `true` использует field-level `converter` или mapper-level `secretConverter` |
@@ -121,11 +99,9 @@
 | `class:FQCN` | `new FQCN($value)` |
 | `class:FQCN::method` | `FQCN::method($value)` |
 
-> ⚠️ `converter` и `cast` взаимоисключающие. Преобразования не применяются к `NULL`.
+> **Важно.** `converter` и `cast` взаимоисключающие. Преобразования не применяются к `NULL`.
 
----
-
-## 🏗️ constructor
+## constructor
 
 ```xml
 <resultMap id="UserMap" type="App\User\User" constructor="explicit">
@@ -144,9 +120,7 @@
 | `explicit` | Порядок задаётся через `<constructor><arg property="..."/></constructor>` |
 | `none` | Объект создаётся без вызова конструктора |
 
----
-
-## 🔀 discriminator
+## discriminator
 
 `<discriminator>` используется для STI, JTI и TPC. Для STI это прямой маппинг из одной таблицы, для JTI/TPC — выбор дочернего `resultMap`, где уже задаются нужные DML-цепочки.
 
@@ -180,11 +154,9 @@
 | JTI | `JOIN` базовой и дочерней таблиц | Часто список IDs через `,` | Выполняется строго слева направо; обычно `insert`: base → child, `delete`: child → base |
 | TPC | `UNION ALL` по таблицам типов | Обычно по одному statement на тип | Если указан список IDs, тоже выполняется слева направо |
 
-> 💡 Порядок statement задаётся самим списком в атрибуте и не переставляется рантаймом. Подробные примеры JTI/TPC: [Наследование](inheritance-mapping.md).
+> Порядок statement задаётся самим списком в атрибуте и не переставляется рантаймом. Подробные примеры JTI/TPC: [Наследование](inheritance-mapping.md).
 
----
-
-## 📦 embeddableMap
+## embeddableMap
 
 Value object / композит:
 
@@ -210,9 +182,7 @@ Value object / композит:
 | `constructor` | `auto\|explicit\|none` |
 | `readAccess`, `writeAccess` | Как в resultMap |
 
----
-
-## 📎 embeddable в resultMap
+## embeddable в resultMap
 
 ```xml
 <resultMap id="ProductMap" type="App\Product">
@@ -227,9 +197,7 @@ Value object / композит:
 | `map` | ID `embeddableMap` |
 | `columnPrefix` | Префикс для колонок (опционально) |
 
----
-
-## 🔧 propertyMap
+## propertyMap
 
 Карта доступа к свойствам для `#{param.prop}`:
 
@@ -250,9 +218,7 @@ Value object / композит:
 | `reflection` | Через bound closure |
 | `method` | Произвольный метод (требует атрибут `method`) |
 
----
-
-## ✏️ writeMap
+## writeMap
 
 Карта свойств для операций записи:
 
@@ -272,9 +238,7 @@ Value object / композит:
 | `both` | INSERT и UPDATE (по умолчанию) |
 | `never` | Игнорируется |
 
----
-
-## 📦 sql / include
+## sql / include
 
 ```xml
 <sql id="UserColumns">id, email, name</sql>
@@ -290,9 +254,7 @@ Value object / композит:
 - Циклические ссылки запрещены
 - Вложенные include разрешены
 
----
-
-## 🔍 select
+## select
 
 ```xml
 <select id="getUser" resultMap="UserMap" client="default"
@@ -308,10 +270,11 @@ Value object / композит:
 | `resultMap` | ID resultMap |
 | `resultType` | `int\|float\|string\|bool\|array` |
 | `client` | Имя клиента (по умолчанию `default`) |
-| `lock` | `update\|share` — `FOR UPDATE` / `FOR SHARE` |
+| `lock` | `update\|share` — [блокировка строк](pessimistic-locking.md) в транзакции выбранного клиента |
 | `lockWait` | `nowait\|skip_locked` (требует `lock`) |
 | `stream` | `true\|false`; потоковая выборка |
 | `readOnly` | `true\|false`; отключает identity map/snapshot |
+| `lookup` | `primaryKey` включает [поиск в Identity Map перед SQL](identity-map.md#поиск-по-первичному-ключу) по полному ключу. Требует `resultMap` и типизированный интерфейс |
 | `noIdentity` | `true\|false`; принудительно отключает identity map/snapshot |
 | `cacheTtl` | Положительное целое; включает TTL result cache |
 | `cacheRegion` | Имя query region; требует `cacheTtl` |
@@ -331,13 +294,16 @@ Value object / композит:
 Ограничения:
 - `stream="true"` нельзя сочетать с `resultType="array"`.
 - `cacheTtl` нельзя сочетать с `stream="true"` или `lock`.
+- Для `lock` откройте транзакцию до вызова маппера. Блокирующий запрос нельзя использовать с `lookup="primaryKey"` или как загрузчик кешируемой коллекции.
 - `stream/readOnly/noIdentity` не поддерживаются для `resultMap` с relations.
 - `withDeletedParam` требует soft-delete policy на select и bool-параметр метода.
 - Для top-level `UNION/INTERSECT/EXCEPT` policy-фильтры (`tenantScope/softDelete/policyScope/globalFilter`) не добавляются автоматически.
 
----
+### Сброс кеша после записи
 
-## ➕ insert
+У `insert`, `update` и `delete` по умолчанию включён сброс всех регионов запросов текущего маппера. Для точечного сброса задайте `cacheEvictRegions="users.list, users.detail"`. Указывать можно только регионы, которые используются в `select` с `cacheTtl` в этом маппере. Параметр `cacheEvict="false"` отключает сброс и несовместим с `cacheEvictRegions`. См. [кеш запросов](l2-cache.md#границы-видимости).
+
+## insert
 
 ```xml
 <insert id="insertUser" keyProperty="id" returning="id"
@@ -357,9 +323,8 @@ Value object / композит:
 | `assignToParam` | Записать результат RETURNING в параметр |
 | `writeMap` | ID writeMap |
 | `writeParam` | Имя параметра для writeMap |
-| `bulkParam` | Параметр `array|iterable` для bulk insert |
-| `bulkChunk` | Положительное число; требует `bulkParam` |
-| `upsert` | Диалект upsert: `pg|postgres|postgresql|mysql|mariadb` |
+| `bulkParam` | Параметр `array` или `iterable` для bulk insert |
+| `upsert` | Диалект upsert `pg` или `mysql` |
 | `upsertConflict` | Список conflict-колонок через запятую (только с `upsert`) |
 | `upsertUpdate` | Список update-колонок через запятую (только с `upsert`) |
 
@@ -369,11 +334,10 @@ Value object / композит:
 - `upsertConflict/upsertUpdate` без `upsert` — ошибка.
 - `upsert` нельзя использовать, если SQL уже содержит `ON CONFLICT`/`ON DUPLICATE KEY`.
 - `upsert="pg"` + пустой `upsertUpdate` => `DO NOTHING`.
+- Для получения ключа из `ON CONFLICT DO UPDATE` укажите `returning="id"`. При `DO NOTHING` пропущенная строка даёт `null` для метода с необязательным ключом.
 - `upsert="mysql"` + пустой `upsertUpdate` => no-op update по первой conflict-колонке.
 
----
-
-## 🔑 selectKey
+## selectKey
 
 ```xml
 <insert id="insertUser">
@@ -391,9 +355,7 @@ Value object / композит:
 | `keyProperty` | Свойство для записи ключа |
 | `keyFromParam` | Взять из параметра (тело пустое) |
 
----
-
-## ✏️ update
+## update
 
 ```xml
 <update id="updateUser" optimisticLock="true" versionProperty="version"
@@ -409,14 +371,11 @@ Value object / композит:
 | `client` | Имя клиента |
 | `writeMap` | ID writeMap |
 | `writeParam` | Имя параметра для writeMap |
-| `bulkParam` | Параметр `array|iterable` для bulk update |
-| `bulkChunk` | Положительное число; требует `bulkParam` |
+| `bulkParam` | Параметр `array` или `iterable` для bulk update |
 | `optimisticLock` | `true` — проверять rowCount, бросать исключение при 0 |
 | `versionProperty` | Свойство версии (инкрементируется после update) |
 
----
-
-## 🗑️ delete
+## delete
 
 ```xml
 <delete id="deleteUser" writeMap="UserWrite">
@@ -430,18 +389,16 @@ Value object / композит:
 | `client` | Имя клиента |
 | `writeMap` | ID writeMap |
 | `writeParam` | Имя параметра для writeMap |
-| `bulkParam` | Параметр `array|iterable` для bulk delete |
-| `bulkChunk` | Положительное число; требует `bulkParam` |
+| `bulkParam` | Параметр `array` или `iterable` для bulk delete |
 
 Ограничения для `<update>/<delete>`:
 - `writeParam` без `writeMap` — ошибка.
-- `bulkChunk` без `bulkParam` — ошибка.
 - `bulkParam` не поддерживается с dynamic SQL и `${...}`.
 - Для `update`: `versionProperty` требует `optimisticLock="true"`.
 
----
+## Общие правила
 
-## 📏 Общие правила
+Для `bulkParam="rows"` обязателен хотя бы один плейсхолдер вида `#{rows.id}`. Каждый элемент коллекции передаёт поля для одной операции. Параметры вроде `#{tenantId}` относятся ко всему вызову. Подробности приведены в [руководстве по пакетным операциям](../tutorials/batch-operations.md).
 
 ### Плейсхолдеры
 
@@ -475,15 +432,12 @@ Value object / композит:
 - `stream/readOnly/noIdentity` для `resultMap` с relations
 - `withDeletedParam` без soft-delete policy или с не-bool параметром
 - `policyScopeParam` ссылается на параметр без `PolicyScopeProvider`
-- `bulkChunk` без `bulkParam`
 - `bulkParam` с dynamic SQL или `${...}`
 - `upsertConflict/upsertUpdate` без `upsert`
 - `upsert` с dynamic SQL или с уже присутствующим conflict clause
 - Неподдерживаемые теги или атрибуты
 
----
-
-## 🔗 См. также
+## См. также
 
 - [XML-маппинг (основы)](xml-mapping.md) — введение с примерами
 - [Маппинг отношений](association-mapping.md) — association/collection

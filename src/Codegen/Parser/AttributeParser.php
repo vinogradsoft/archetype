@@ -4,9 +4,8 @@ declare(strict_types=1);
 namespace Archetype\Codegen\Parser;
 
 use Archetype\Codegen\Ir\MapperIr;
-use Archetype\Codegen\Ir\ParamIr;
-use Archetype\Codegen\Ir\Sql\SqlTextNode;
 use Archetype\Codegen\Ir\StatementIr;
+use Archetype\Codegen\Runtime\SqlHelper;
 use Archetype\Mapping\Delete;
 use Archetype\Mapping\Insert;
 use Archetype\Mapping\Mapper;
@@ -23,22 +22,18 @@ final class AttributeParser
         Delete::class => StatementIr::KIND_DELETE,
     ];
 
-    private const string DYNAMIC_TAG_PATTERN = '/<(if|choose|where|set|trim|foreach|bind)\b/';
+    private const string DYNAMIC_TAG_PATTERN = '/<(?:if|choose|where|set|trim|foreach|bind)(?=[\s\/>])/';
 
     public function parse(string $interfaceFqcn): MapperIr
     {
         if (!interface_exists($interfaceFqcn)) {
-            throw new \RuntimeException("Interface not found: {$interfaceFqcn}");
+            throw new MapperParseException("Interface not found: {$interfaceFqcn}");
         }
 
         $ref = new \ReflectionClass($interfaceFqcn);
-        if (!$ref->isInterface()) {
-            throw new \RuntimeException("Not an interface: {$interfaceFqcn}");
-        }
-
         $mapperAttrs = $ref->getAttributes(Mapper::class);
         if ($mapperAttrs === []) {
-            throw new \RuntimeException(
+            throw new MapperParseException(
                 "Missing #[Mapper] attribute on interface {$interfaceFqcn}"
             );
         }
@@ -47,7 +42,6 @@ final class AttributeParser
         $mapperAttr = $mapperAttrs[0]->newInstance();
 
         $mapper = new MapperIr($mapperAttr->namespace);
-        $mapper->setInterface($interfaceFqcn);
         $this->parseInto($mapper, $interfaceFqcn, $mapperAttr->client);
 
         return $mapper;
@@ -66,64 +60,34 @@ final class AttributeParser
         string $defaultClient = 'default',
     ): void {
         if (!interface_exists($interfaceFqcn)) {
-            throw new \RuntimeException("Interface not found: {$interfaceFqcn}");
+            throw new MapperParseException("Interface not found: {$interfaceFqcn}");
         }
 
         $ref = new \ReflectionClass($interfaceFqcn);
+        $mapper->setInterface($interfaceFqcn);
 
-        $mapperAttr = new Mapper(
-            namespace: $mapper->getNamespace(),
-            client: $defaultClient,
-        );
-
-        $sigReader = new InterfaceSignatureReader();
-        $signatures = $sigReader->read($interfaceFqcn);
-        $hadExistingDefinitions = $mapper->getStatements() !== []
-            || $mapper->getResultMaps() !== []
-            || $mapper->getEmbeddableMaps() !== []
-            || $mapper->getPropertyMaps() !== []
-            || $mapper->getWriteMaps() !== [];
-
-        $seenIds = [];
-
+        $parser = new MapperXmlParser();
+        $lookups = [];
         foreach ($ref->getMethods() as $method) {
-            $methodName = $method->getName();
-
-            // Check for duplicate with existing (e.g. XML-defined) statements
-            $stmtAttr = null;
-            foreach (self::STATEMENT_ATTRIBUTES as $attrClass => $kind) {
-                $attrs = $method->getAttributes($attrClass);
-                if ($attrs !== []) {
-                    $stmtAttr = $attrs[0];
-                    break;
-                }
+            $node = $this->statementNode($method, $defaultClient);
+            if ($node === null) {
+                continue;
             }
-
-            if ($stmtAttr !== null && $mapper->getStatement($methodName) !== null) {
-                throw new \RuntimeException(
-                    "Statement '{$methodName}' is already defined in XML, cannot redefine via attribute"
-                );
+            $name = $method->getName();
+            if ($mapper->getStatement($name) !== null) {
+                throw new MapperParseException("Statement '{$name}' is already defined in XML, cannot redefine via attribute");
             }
-
-            $this->parseMethod($method, $mapperAttr, $mapper, $signatures, $seenIds);
+            $statement = $parser->parseStatement($node, $mapper);
+            if ($node->hasAttribute('lookup')) {
+                $lookups[] = [$statement, $node->getAttribute('lookup')];
+            }
         }
 
-        if ($hadExistingDefinitions) {
-            (new MapperValidator())->validate($mapper, $interfaceFqcn);
-        }
+        (new MapperValidator())->validate($mapper, $interfaceFqcn, $lookups);
     }
 
-    /**
-     * @param array<string, array{params:string[], paramTypes:array<string, array{type:?string, allowsNull:bool, builtin:bool}>, returnType:?string, returnAllowsNull:bool}> $signatures
-     * @param array<string, true> $seenIds
-     */
-    private function parseMethod(
-        \ReflectionMethod $method,
-        Mapper $mapperAttr,
-        MapperIr $mapper,
-        array $signatures,
-        array &$seenIds,
-    ): void {
+    private function statementNode(\ReflectionMethod $method, string $defaultClient): ?\DOMElement
+    {
         $stmtAttr = null;
         $stmtKind = null;
 
@@ -131,7 +95,7 @@ final class AttributeParser
             $attrs = $method->getAttributes($attrClass);
             if ($attrs !== []) {
                 if ($stmtAttr !== null) {
-                    throw new \RuntimeException(
+                    throw new MapperParseException(
                         "Method {$method->getName()} has multiple statement attributes"
                     );
                 }
@@ -144,128 +108,70 @@ final class AttributeParser
         $resultMapAttrs = $method->getAttributes(ResultMap::class);
         if ($resultMapAttrs !== [] && $stmtKind !== StatementIr::KIND_SELECT) {
             if ($stmtAttr === null) {
-                throw new \RuntimeException(
+                throw new MapperParseException(
                     "#[ResultMap] on method {$method->getName()} requires a #[Select] attribute"
                 );
             }
-            throw new \RuntimeException(
+            throw new MapperParseException(
                 "#[ResultMap] on method {$method->getName()} is only allowed with #[Select]"
             );
         }
 
-        if ($stmtAttr === null) {
-            return;
-        }
-
-        $methodName = $method->getName();
-
-        if (isset($seenIds[$methodName])) {
-            throw new \RuntimeException("Duplicate statement id: {$methodName}");
-        }
-        $seenIds[$methodName] = true;
-
-        $rawSql = $stmtAttr->sql;
-        $sql = SqlTextProcessor::normalizeWhitespace($rawSql);
-
-        // Determine client
-        $client = $stmtAttr->client ?? $mapperAttr->client;
-
-        // Determine resultMapId
-        $resultMapId = null;
-        if ($resultMapAttrs !== []) {
-            /** @var ResultMap $resultMapInst */
-            $resultMapInst = $resultMapAttrs[0]->newInstance();
-            $resultMapId = $resultMapInst->id;
-        }
-
-        // Detect dynamic SQL
-        $hasDynamic = (bool) preg_match(self::DYNAMIC_TAG_PATTERN, $rawSql);
-
-        if ($hasDynamic) {
-            $nodeBuilder = $this->createStandaloneSqlNodeBuilder();
-            $sqlNodes = $nodeBuilder->buildSqlNodesFromString($rawSql);
-            [$nodeParams, $textParams, $testParams, $foreachCollections, $bindNames, $bindParams] =
-                $nodeBuilder->collectSqlNodeParams($sqlNodes);
-
-            $statement = new StatementIr($stmtKind, $methodName, $sql, $client, $resultMapId);
-            $statement->setSqlNodes($sqlNodes);
-
-            if ($testParams !== []) {
-                $statement->setTestParams($testParams);
-            }
-            if ($foreachCollections !== []) {
-                $statement->setForeachCollections($foreachCollections);
-            }
-            if ($bindNames !== []) {
-                $statement->setBindNames($bindNames);
-                $statement->setBindParams($bindParams);
-            }
-            if ($textParams !== []) {
-                $statement->setTextParams($textParams);
-            }
-
-            // For dynamic SQL, params come from the node analysis
-            $allParams = array_values(array_unique([...$nodeParams, ...$testParams, ...$foreachCollections, ...$bindParams]));
-            foreach ($allParams as $index => $name) {
-                $statement->addParam(new ParamIr($name, $index + 1));
-            }
-
-            // Set paramOrder for dynamic SQL
-            $statement->setParamOrder($nodeParams);
-        } else {
-            $params = SqlTextProcessor::extractParams($sql);
-            $textParams = SqlTextProcessor::extractTextParams($sql);
-
-            $statement = new StatementIr($stmtKind, $methodName, $sql, $client, $resultMapId);
-
-            foreach ($params as $index => $name) {
-                $statement->addParam(new ParamIr($name, $index + 1));
-            }
-
-            if ($textParams !== []) {
-                $statement->setTextParams($textParams);
-            }
-        }
-
-        // Set return type from interface signature
-        $sig = $signatures[$methodName] ?? null;
-        if ($sig !== null && $sig['returnType'] !== null) {
-            $statement->setReturnType($sig['returnType'], $sig['returnAllowsNull']);
-        }
-
-        // Set selectResultType if specified
-        if ($stmtKind === StatementIr::KIND_SELECT && $stmtAttr instanceof Select && $stmtAttr->resultType !== null) {
-            $statement->setSelectResultType($stmtAttr->resultType);
-        } elseif ($stmtKind === StatementIr::KIND_SELECT && $resultMapId === null && $sig !== null) {
-            $inferredResultType = $this->inferSelectResultTypeFromSignature($sig['returnType'] ?? null);
-            if ($inferredResultType !== null) {
-                $statement->setSelectResultType($inferredResultType);
-            }
-        }
-
-        $mapper->addStatement($statement);
-    }
-
-    private function createStandaloneSqlNodeBuilder(): SqlNodeBuilder
-    {
-        return new SqlNodeBuilder(
-            [],
-            static fn(string $text): SqlTextNode => new SqlTextNode(
-                SqlTextProcessor::convertPlaceholders($text),
-                SqlTextProcessor::extractParams($text),
-                SqlTextProcessor::extractTextParams($text),
-            ),
-        );
-    }
-
-    private function inferSelectResultTypeFromSignature(?string $returnType): ?string
-    {
-        if ($returnType === null) {
+        if ($stmtAttr === null || $stmtKind === null) {
             return null;
         }
 
-        return in_array($returnType, ['int', 'float', 'string', 'bool', 'array'], true)
-            ? $returnType
-            : null;
+        $doc = new \DOMDocument();
+        if (self::hasDynamicTags($stmtAttr->sql)) {
+            $previous = libxml_use_internal_errors(true);
+            try {
+                $loaded = $doc->loadXML("<{$stmtKind}>{$stmtAttr->sql}</{$stmtKind}>", LIBXML_NONET | LIBXML_NOCDATA);
+                if (!$loaded || $doc->documentElement === null) {
+                    throw new MapperParseException("Failed to parse dynamic SQL for {$method->getName()}");
+                }
+                $node = $doc->documentElement;
+            } finally {
+                libxml_clear_errors();
+                libxml_use_internal_errors($previous);
+            }
+        } else {
+            // Static SQL may contain literal < or & without XML escaping.
+            $node = $doc->createElement($stmtKind);
+            $doc->appendChild($node);
+            $node->appendChild($doc->createTextNode($stmtAttr->sql));
+        }
+
+        $node->setAttribute('id', $method->getName());
+        $node->setAttribute('client', $stmtAttr->client ?? $defaultClient);
+        if ($stmtAttr instanceof Select) {
+            if ($resultMapAttrs !== []) {
+                $node->setAttribute('resultMap', $resultMapAttrs[0]->newInstance()->id);
+            }
+            $resultType = $stmtAttr->resultType;
+            $return = $method->getReturnType();
+            if ($resultType === null && $resultMapAttrs === [] && $return instanceof \ReflectionNamedType && $return->isBuiltin()) {
+                $resultType = $return->getName();
+            }
+            if ($resultType !== null) {
+                $node->setAttribute('resultType', $resultType);
+            }
+            if ($stmtAttr->lookup !== null) {
+                $node->setAttribute('lookup', $stmtAttr->lookup);
+            }
+        }
+        return $node;
+    }
+
+    private static function hasDynamicTags(string $sql): bool
+    {
+        if (!str_contains($sql, '<')) {
+            return false;
+        }
+        $found = false;
+        SqlHelper::mapSqlCode($sql, static function (string $part) use (&$found): string {
+            $found = $found || preg_match(self::DYNAMIC_TAG_PATTERN, $part) === 1;
+            return $part;
+        });
+        return $found;
     }
 }

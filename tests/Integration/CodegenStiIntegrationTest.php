@@ -4,11 +4,109 @@ declare(strict_types=1);
 namespace Test\Integration;
 
 use Archetype\Codegen\Generator\StubGenerator;
+use Archetype\Codegen\Parser\MapperParseException;
 use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\Sti\ExampleSti\Cat;
+use Archetype\Codegen\Sti\ExampleSti\Dog;
 use PHPUnit\Framework\TestCase;
+
+abstract class AbstractAnimal extends \Archetype\Codegen\Sti\ExampleSti\Animal {}
+
+class ProtectedAnimal extends \Archetype\Codegen\Sti\ExampleSti\Animal
+{
+    protected function __construct() {}
+}
+
+final class Pet extends ProtectedAnimal {}
+
+interface AdoptionRepository
+{
+    public function getAnimals(): array;
+}
 
 final class CodegenStiIntegrationTest extends TestCase
 {
+    public function testNumericDiscriminatorsKeepLeadingZeroesAcrossDriverTypes(): void
+    {
+        $xml = file_get_contents($this->rootPath('tests/fixtures/xml/codegen/codegen-sti.xml'));
+        $ir = (new MapperXmlParser())->parseString(str_replace(
+            ['<mapper ', 'value="dog"', 'value="cat"', 'property="type" column="type"'],
+            ['<mapper classPrefix="NumericAnimal" ', 'value="1"', 'value="01"', 'property="type" column="type" cast="string"'],
+            $xml
+        ));
+        foreach ((new StubGenerator())->write($ir, $this->rootPath('var/generated')) as $file) {
+            if (str_ends_with($file, 'ObjectConstructor.php')) {
+                require_once $file;
+            }
+        }
+        $builder = new \Archetype\Codegen\Sti\ExampleSti\NumericAnimalObjectConstructor();
+        $row = ['p_id' => 1, 'p_name' => 'Rex', 'p_barks' => true, 'p_lives' => 9];
+        $dog = $builder->buildForAnimal(['p_type' => 1] + $row, 'p_');
+        self::assertInstanceOf(Dog::class, $dog);
+        $builder->hydrateForAnimal($dog, ['p_type' => '1'] + $row, 'p_');
+        self::assertInstanceOf(Dog::class, $builder->buildForAnimal(['p_type' => '1'] + $row, 'p_'));
+        self::assertInstanceOf(Cat::class, $builder->buildForAnimal(['p_type' => '01'] + $row, 'p_'));
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('Missing column: p_type');
+        $builder->buildForAnimal($row, 'p_');
+    }
+
+    public static function invalidTargets(): iterable
+    {
+        yield 'unrelated class' => ['type="Archetype\Codegen\Sti\ExampleSti\Dog"', 'type="stdClass"', 'must extend'];
+        yield 'abstract subtype' => ['type="Archetype\Codegen\Sti\ExampleSti\Dog"', 'type="Test\Integration\AbstractAnimal"', 'concrete'];
+        yield 'different key column' => ['column="id"', 'column="dog_id"', 'same <id> columns'];
+    }
+
+    /** @dataProvider invalidTargets */
+    public function testDiscriminatorCannotSelectAnIncompatibleTarget(string $from, string $to, string $message): void
+    {
+        $xml = file_get_contents($this->rootPath('tests/fixtures/xml/codegen/codegen-sti.xml'));
+        [$base, $children] = explode('<resultMap id="DogMap"', $xml, 2);
+        $this->expectException(MapperParseException::class);
+        $this->expectExceptionMessage($message);
+        (new MapperXmlParser())->parseString($base . '<resultMap id="DogMap"' . str_replace($from, $to, $children));
+    }
+
+    private function baseMapping(string $base): string
+    {
+        return <<<XML
+            <mapper namespace="Test\Integration" classPrefix="Adoption" interface="Test\Integration\AdoptionRepository">
+              <resultMap id="Base" type="{$base}">
+                <id property="id" column="id"/>
+                <result property="type" column="type"/>
+                <discriminator column="type" default="base">
+                  <case value="pet" resultMap="Pet"/>
+                </discriminator>
+              </resultMap>
+              <resultMap id="Pet" type="Test\Integration\Pet">
+                <id property="id" column="id"/>
+              </resultMap>
+              <select id="getAnimals" resultMap="Base">SELECT id, type FROM animals</select>
+            </mapper>
+            XML;
+    }
+
+    public function testDefaultBaseRejectsAnAbstractClass(): void
+    {
+        $this->expectException(MapperParseException::class);
+        $this->expectExceptionMessage('default="base" requires a concrete class');
+        (new MapperXmlParser())->parseString($this->baseMapping(AbstractAnimal::class));
+    }
+
+    public function testDefaultBaseAllowsAProtectedConstructorWhenHydratingWithoutIt(): void
+    {
+        $ir = (new MapperXmlParser())->parseString($this->baseMapping(ProtectedAnimal::class));
+        foreach ((new StubGenerator())->write($ir, $this->rootPath('var/generated')) as $file) {
+            if (str_ends_with($file, 'ObjectConstructor.php')) {
+                require_once $file;
+            }
+        }
+        $builder = new AdoptionObjectConstructor();
+        self::assertSame(ProtectedAnimal::class, $builder->buildForProtectedAnimal(['id' => 1, 'type' => 'other'])::class);
+        self::assertSame(Pet::class, $builder->buildForProtectedAnimal(['id' => 2, 'type' => 'pet'])::class);
+    }
+
     public function testDiscriminatorRoutesAndIdentityTypeUsesBase(): void
     {
         $parser = new MapperXmlParser();

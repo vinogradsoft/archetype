@@ -5,6 +5,7 @@ namespace Archetype\Codegen\Generator;
 
 final class CodeWriter
 {
+    /** @var list<string> */
     private array $lines = [];
     private int $indentLevel = 0;
 
@@ -13,12 +14,11 @@ final class CodeWriter
         private readonly int $baseIndent = 0
     ) {}
 
+    /** @param string[] $lines */
     public static function fromLines(array $lines): string
     {
         $writer = new self();
-        foreach ($lines as $line) {
-            $writer->line($line);
-        }
+        $writer->addLines($lines);
         return $writer->toString();
     }
 
@@ -44,6 +44,7 @@ final class CodeWriter
         $this->indentLevel--;
     }
 
+    /** @param string[] $lines */
     public function addLines(array $lines): void
     {
         foreach ($lines as $line) {

@@ -3,11 +3,13 @@ declare(strict_types=1);
 
 namespace Test\Integration;
 
+use Archetype\Cache\ArrayCacheStore;
 use Archetype\Cache\ArrayL2CacheFactory;
 use Archetype\Cache\ConcurrentRegion;
 use Archetype\Cache\L2CacheFactory;
 use Archetype\Cache\MemcachedL2CacheFactory;
 use Archetype\Cache\RedisL2CacheFactory;
+use Archetype\Cache\RegionKeySpace;
 use Archetype\Cache\RegionsConfiguration;
 use PHPUnit\Framework\TestCase;
 
@@ -24,6 +26,36 @@ final class L2CacheBackendCompatibilityIntegrationTest extends TestCase
         );
 
         $this->assertCanonicalBackendSemantics($factory);
+    }
+
+    public function testSharingAnArrayStorePreservesRegionIsolationAndLockOwnership(): void
+    {
+        $store = new ArrayCacheStore();
+        $config = new RegionsConfiguration();
+        $a = new ArrayL2CacheFactory($config, 'first', $store, lockWaitTimeoutMs: 0);
+        $b = new ArrayL2CacheFactory($config, 'first', $store, lockWaitTimeoutMs: 0);
+        $other = new ArrayL2CacheFactory($config, 'second', $store, lockWaitTimeoutMs: 0);
+        $writer = $a->getEntityRegion('items');
+        $reader = $b->getEntityRegion('items');
+        $isolated = $other->getEntityRegion('items');
+        $writer->put('01', 'first', 0);
+        $writer->put('1', 'another', 0);
+        $isolated->put('01', 'second', 0);
+        self::assertSame('first', $reader->get('01'));
+        self::assertSame('another', $reader->get('1'));
+        $old = $writer->lock('01');
+        $reader->evictAll();
+        self::assertNull($writer->get('01'));
+        self::assertSame('second', $isolated->get('01'));
+        $new = $reader->lock('01');
+        $writer->unlock('01', $old);
+        try {
+            $this->expectException(\RuntimeException::class);
+            $this->expectExceptionMessage('Failed to acquire cache lock');
+            $writer->lock('01');
+        } finally {
+            $reader->unlock('01', $new);
+        }
     }
 
     public function testRedisBackendImplementsCanonicalRegionSemantics(): void
@@ -52,6 +84,70 @@ final class L2CacheBackendCompatibilityIntegrationTest extends TestCase
         );
 
         $this->assertCanonicalBackendSemantics($factory);
+    }
+
+    public function testLostRedisVersionCannotReviveAnEvictedEntry(): void
+    {
+        $backend = $this->connectRedis();
+        $namespace = $this->namespace('redis-version');
+        $factory = new RedisL2CacheFactory($backend, new RegionsConfiguration(), $namespace);
+        $this->assertNoResurrection($factory, $namespace, $backend->del(...));
+    }
+
+    public function testLostMemcachedVersionCannotReviveAnEvictedEntry(): void
+    {
+        $backend = $this->connectMemcached();
+        $namespace = $this->namespace('memcached-version');
+        $factory = new MemcachedL2CacheFactory($backend, new RegionsConfiguration(), $namespace);
+        $this->assertNoResurrection($factory, $namespace, $backend->delete(...));
+    }
+
+    private function assertNoResurrection(L2CacheFactory $factory, string $namespace, callable $drop): void
+    {
+        $version = (new RegionKeySpace('query', 'history', $namespace))->versionKey();
+        $region = $factory->getQueryRegion('history');
+        try {
+            $region->put('id', 'obsolete', 30);
+            self::assertSame('obsolete', $region->get('id'));
+            $region->evictAll();
+            self::assertNull($region->get('id'));
+            self::assertTrue((bool) $drop($version));
+            self::assertNull($region->get('id'));
+
+            $region->put('id', 'another revision', 30);
+            self::assertTrue((bool) $drop($version));
+            $region->evictAll();
+            self::assertNull($region->get('id'));
+        } finally {
+            $drop($version);
+        }
+    }
+
+    public function testLongMemcachedLifetimeIsRelativeForEntriesAndLocks(): void
+    {
+        $backend = $this->connectMemcached();
+        $namespace = $this->namespace('memcached-long-ttl');
+        $factory = new MemcachedL2CacheFactory(
+            $backend, new RegionsConfiguration(), $namespace, lockLifetime: 31 * 86400, lockWaitTimeoutMs: 0,
+        );
+        $region = $factory->getEntityRegion('long');
+        $space = new RegionKeySpace('entity', 'long', $namespace);
+        try {
+            foreach ([30 * 86400, 30 * 86400 + 1, 365 * 86400] as $ttl) {
+                $region->put('item', $ttl, $ttl);
+                self::assertSame($ttl, $region->get('item'));
+            }
+            $lock = $region->lock('item');
+            try {
+                [$version] = explode(':', $lock->getValue());
+                self::assertSame($lock->getValue(), $backend->get($space->lockKey($version, 'item')));
+            } finally {
+                $region->unlock('item', $lock);
+            }
+        } finally {
+            $region->evict('item');
+            $backend->delete($space->versionKey());
+        }
     }
 
     private function assertCanonicalBackendSemantics(L2CacheFactory $factory): void
@@ -85,6 +181,12 @@ final class L2CacheBackendCompatibilityIntegrationTest extends TestCase
         $this->assertSame($collectionValue, $collection->get('same-key'));
         $this->assertSame($queryValue, $query->get('same-key'));
         $this->assertIsInt($timestamps->getTimestamp('posts'));
+        $stamps = [];
+        for ($i = 0; $i < 5; $i++) {
+            $timestamps->update('posts');
+            $stamps[] = $timestamps->getTimestamp('posts');
+        }
+        $this->assertCount(5, array_unique($stamps));
 
         $entity->evictAll();
 

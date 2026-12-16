@@ -5,147 +5,123 @@ namespace Test\Unit;
 
 use Archetype\Codegen\Generator\GeneratorContext;
 use Archetype\Codegen\Generator\Planner\EntityCacheRefreshPlanner;
-use Archetype\Codegen\Ir\FieldMapIr;
-use Archetype\Codegen\Ir\MapperIr;
-use Archetype\Codegen\Ir\ParamIr;
-use Archetype\Codegen\Ir\ResultMapIr;
-use Archetype\Codegen\Ir\StatementIr;
+use Archetype\Codegen\Generator\StubGenerator;
+use Archetype\Codegen\Parser\AttributeParser;
+use Archetype\Codegen\Parser\MapperParseException;
+use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Mapping\ResultMap;
+use Archetype\Mapping\Select;
 use PHPUnit\Framework\TestCase;
 
 final class EntityCacheRefreshPlannerTest extends TestCase
 {
-    private function buildPlanner(): EntityCacheRefreshPlanner
+    private const string XML = <<<'XML'
+<mapper namespace="App\Lookup">
+  <resultMap id="Pair" type="Test\Unit\LookupPair" cacheUsage="read_write">
+    <id property="groupId" column="group_id" cast="int"/>
+    <id property="code" column="code"/>
+    <result property="name" column="name"/>
+  </resultMap>
+  <select id="query" resultMap="Pair">
+    SELECT group_id, code, name FROM pairs WHERE group_id = #{groupId} AND code = #{code}
+  </select>
+  <select id="find" resultMap="Pair" lookup="primaryKey">
+    SELECT group_id, code, name FROM pairs WHERE code = #{value} AND group_id = #{group}
+  </select>
+</mapper>
+XML;
+
+    public function testKeyFollowsIdOrderAndRefreshFollowsMethodSignature(): void
     {
-        return new EntityCacheRefreshPlanner(new GeneratorContext());
+        $mapper = (new MapperXmlParser())->parseString(self::XML, LookupRepository::class);
+        self::assertSame([], $mapper->getStatement('query')->getPrimaryKeyBindings());
+        self::assertSame(['group' => 'groupId', 'value' => 'code'], $mapper->getStatement('find')->getPrimaryKeyBindings());
+        $plan = (new EntityCacheRefreshPlanner(new GeneratorContext()))->plan($mapper, $mapper->getResultMap('Pair'));
+        self::assertSame('find', $plan->statementId);
+        self::assertSame(['code', 'groupId'], array_column($plan->paramPropertyMap, 'property'));
+        $code = (new StubGenerator())->generate($mapper)['App/Lookup/LookupMapper.php'];
+        self::assertStringContainsString('IdentityKey::encode([$group, $value])', $code);
+        self::assertSame(1, substr_count($code, '$__lookupKey = '));
     }
 
-    private function makeMapper(): MapperIr
+    public function testUnmarkedSqlCannotRefreshOrShortCircuit(): void
     {
-        return new MapperIr('App\\Test');
+        $xml = str_replace(' lookup="primaryKey"', '', self::XML);
+        $mapper = (new MapperXmlParser())->parseString($xml, LookupRepository::class);
+        $plan = (new EntityCacheRefreshPlanner(new GeneratorContext()))->plan($mapper, $mapper->getResultMap('Pair'));
+        self::assertNull($plan);
+        $code = (new StubGenerator())->generate($mapper)['App/Lookup/LookupMapper.php'];
+        self::assertStringNotContainsString('$__lookupKey', $code);
     }
 
-    private function makeResultMap(string $id = 'TestMap', string $type = 'App\\Test\\Entity'): ResultMapIr
+    public function testHybridSelectUsesSameLookupContract(): void
     {
-        $rm = new ResultMapIr($id, $type, null, null, null, null, 'assigned', 'error', null, null, null);
-        $rm->addField(new FieldMapIr('id', 'id', 'id'));
-        return $rm;
+        $xml = strstr(self::XML, '<select', true) . '</mapper>';
+        $mapper = (new MapperXmlParser())->parseString($xml, AttributeLookupRepository::class);
+        (new AttributeParser())->parseInto($mapper, AttributeLookupRepository::class);
+        $stmt = $mapper->getStatement('byKey');
+        $sql = (new StubGenerator())->generate($mapper)['App/Lookup/LookupDataAccess.php'];
+        self::assertStringContainsString('WHERE group_id = :group AND code = :value', $sql);
+        self::assertSame(['group' => 'groupId', 'value' => 'code'], $stmt->getPrimaryKeyBindings());
     }
 
-    public function testPlanFindsEligibleStatement(): void
+    /** @dataProvider unsupportedLookups */
+    public function testRejectsUnsafeOptIn(string $from, string $to): void
     {
-        $mapper = $this->makeMapper();
-        $resultMap = $this->makeResultMap();
-        $mapper->addResultMap($resultMap);
-
-        $stmt = new StatementIr(StatementIr::KIND_SELECT, 'getTest', 'SELECT id FROM test WHERE id = :id', 'default', 'TestMap');
-
-        $stmt->addParam(new ParamIr('id', 1));
-        $mapper->addStatement($stmt);
-
-        $plan = $this->buildPlanner()->plan($mapper, $resultMap);
-
-        $this->assertNotNull($plan);
-        $this->assertSame('getTest', $plan->statementId);
-        $this->assertCount(1, $plan->paramPropertyMap);
-        $this->assertSame('id', $plan->paramPropertyMap[0]['paramName']);
-        $this->assertSame('id', $plan->paramPropertyMap[0]['property']);
+        $this->expectException(MapperParseException::class);
+        $this->expectExceptionMessage('lookup');
+        (new MapperXmlParser())->parseString(str_replace($from, $to, self::XML), LookupRepository::class);
     }
 
-    public function testPlanReturnsNullWhenNoEligible(): void
+    public static function unsupportedLookups(): iterable
     {
-        $mapper = $this->makeMapper();
-        $resultMap = $this->makeResultMap();
-        $mapper->addResultMap($resultMap);
-
-        // Only INSERT — no eligible SELECT
-        $stmt = new StatementIr(StatementIr::KIND_INSERT, 'insertTest', 'INSERT INTO test (id) VALUES (:id)', 'default');
-        $stmt->addParam(new ParamIr('id', 1));
-        $mapper->addStatement($stmt);
-
-        $plan = $this->buildPlanner()->plan($mapper, $resultMap);
-        $this->assertNull($plan);
+        $key = 'code = #{value} AND group_id = #{group}';
+        foreach ([
+            'extra literal' => $key . ' AND visible = 1',
+            'or' => $key . ' OR 1 = 1',
+            'partial key' => 'code = #{value}',
+            'wrong column' => 'code = #{value} AND other_id = #{group}',
+            'duplicate column' => 'code = #{value} AND code = #{group}',
+            'duplicate binding' => 'code = #{value} AND group_id = #{value}',
+            'comment' => 'code = #{value} /* AND group_id = #{group} */',
+            'lock SQL' => $key . ' FOR UPDATE',
+            'limit' => $key . ' LIMIT 0',
+            'union' => $key . ' UNION SELECT group_id, code, name FROM pairs',
+            'dynamic' => $key . ' <if test="group"> AND visible = 1</if>',
+        ] as $why => $predicate) {
+            yield $why => [$key, $predicate];
+        }
+        yield 'join' => ['FROM pairs WHERE code', 'FROM pairs JOIN flags USING (code) WHERE code'];
+        yield 'projection' => ['SELECT group_id, code, name', 'SELECT group_id, code'];
+        yield 'expression' => ['SELECT group_id, code, name', 'SELECT group_id, code, upper(name) AS name'];
+        yield 'unknown' => ['lookup="primaryKey"', 'lookup="auto"'];
+        yield 'other reader' => ['id="query"', 'id="query" client="secondary"'];
+        yield 'tenant' => ['<mapper ', '<mapper tenantColumn="tenant_id" tenantParam="tenantId" '];
+        yield 'soft delete' => ['<mapper ', '<mapper softDeleteColumn="deleted_at" '];
+        yield 'global filter' => ['<mapper ', '<mapper globalFilter="enabled = 1" '];
+        foreach (['client="replica"', 'lock="update"', 'readOnly="true"', 'noIdentity="true"',
+            'stream="true"', 'cacheTtl="15"', 'policyScopeParam="scope"', 'globalFilter="enabled = 1"'] as $attr) {
+            yield $attr => ['id="find"', 'id="find" ' . $attr];
+        }
     }
+}
 
-    public function testPlanRejectsDynamicStatement(): void
-    {
-        $mapper = $this->makeMapper();
-        $resultMap = $this->makeResultMap();
-        $mapper->addResultMap($resultMap);
+final class LookupPair
+{
+    public int $groupId;
+    public string $code;
+    public string $name;
+}
 
-        $stmt = new StatementIr(StatementIr::KIND_SELECT, 'getTest', 'SELECT id FROM test WHERE id = :id', 'default', 'TestMap');
+interface LookupRepository
+{
+    public function query(int $groupId, string $code): ?LookupPair;
+    public function find(string $value, int $group): ?LookupPair;
+}
 
-        $stmt->addParam(new ParamIr('id', 1));
-        $stmt->setSqlNodes([]); // makes it dynamic
-        $mapper->addStatement($stmt);
-
-        $plan = $this->buildPlanner()->plan($mapper, $resultMap);
-        $this->assertNull($plan);
-    }
-
-    public function testPlanRejectsStreamStatement(): void
-    {
-        $mapper = $this->makeMapper();
-        $resultMap = $this->makeResultMap();
-        $mapper->addResultMap($resultMap);
-
-        $stmt = new StatementIr(StatementIr::KIND_SELECT, 'getTest', 'SELECT id FROM test WHERE id = :id', 'default', 'TestMap');
-
-        $stmt->setStream(true);
-        $stmt->addParam(new ParamIr('id', 1));
-        $mapper->addStatement($stmt);
-
-        $plan = $this->buildPlanner()->plan($mapper, $resultMap);
-        $this->assertNull($plan);
-    }
-
-    public function testParamPropertyMapInOrderedParamsOrder(): void
-    {
-        $mapper = $this->makeMapper();
-        $rm = new ResultMapIr('TestMap', 'App\\Test\\Entity', null, null, null, null, 'assigned', 'error', null, null, null);
-        $rm->addField(new FieldMapIr('id', 'id', 'id'));
-        $rm->addField(new FieldMapIr('id', 'tenantId', 'tenant_id'));
-        $mapper->addResultMap($rm);
-
-        // Statement has params in specific order: tenantId first, then id
-        $stmt = new StatementIr(StatementIr::KIND_SELECT, 'getTest', 'SELECT * FROM test WHERE tenant_id = :tenantId AND id = :id', 'default', 'TestMap');
-
-        $stmt->addParam(new ParamIr('tenantId', 1));
-        $stmt->addParam(new ParamIr('id', 2));
-        $mapper->addStatement($stmt);
-
-        $plan = $this->buildPlanner()->plan($mapper, $rm);
-
-        $this->assertNotNull($plan);
-        // Must preserve orderedParams order: tenantId, id
-        $this->assertSame('tenantId', $plan->paramPropertyMap[0]['paramName']);
-        $this->assertSame('id', $plan->paramPropertyMap[1]['paramName']);
-    }
-
-    public function testFirstEligibleWins(): void
-    {
-        $mapper = $this->makeMapper();
-        $resultMap = $this->makeResultMap();
-        $mapper->addResultMap($resultMap);
-
-        // First: ineligible (dynamic)
-        $stmt1 = new StatementIr(StatementIr::KIND_SELECT, 'getDynamic', 'SELECT id FROM test WHERE id = :id', 'default', 'TestMap');
-        $stmt1->addParam(new ParamIr('id', 1));
-        $stmt1->setSqlNodes([]);
-        $mapper->addStatement($stmt1);
-
-        // Second: eligible
-        $stmt2 = new StatementIr(StatementIr::KIND_SELECT, 'getStatic', 'SELECT id FROM test WHERE id = :id', 'default', 'TestMap');
-        $stmt2->addParam(new ParamIr('id', 1));
-        $mapper->addStatement($stmt2);
-
-        // Third: also eligible but should not be selected
-        $stmt3 = new StatementIr(StatementIr::KIND_SELECT, 'getOther', 'SELECT id FROM test WHERE id = :id', 'default', 'TestMap');
-        $stmt3->addParam(new ParamIr('id', 1));
-        $mapper->addStatement($stmt3);
-
-        $plan = $this->buildPlanner()->plan($mapper, $resultMap);
-
-        $this->assertNotNull($plan);
-        $this->assertSame('getStatic', $plan->statementId); // First eligible, not getOther
-    }
+interface AttributeLookupRepository
+{
+    #[Select('SELECT group_id, code, name FROM pairs WHERE group_id = #{group} AND code = #{value}', lookup: 'primaryKey')]
+    #[ResultMap('Pair')]
+    public function byKey(string $value, int $group): ?LookupPair;
 }

@@ -3,10 +3,12 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Generator;
 
+use Archetype\Codegen\Generator\Planner\RelationPlanner;
 use Archetype\Codegen\Generator\Renderer\BindPlanBuilder;
 use Archetype\Codegen\Generator\Renderer\PropertyAccessRenderer;
 use Archetype\Codegen\Generator\Renderer\SqlNodeRenderer;
 use Archetype\Codegen\Ir\MapperIr;
+use Archetype\Codegen\Ir\SelectKeyIr;
 use Archetype\Codegen\Ir\StatementIr;
 
 final class DataAccessGenerator
@@ -14,28 +16,23 @@ final class DataAccessGenerator
     private PropertyAccessRenderer $propertyAccess;
     private BindPlanBuilder $bindPlanBuilder;
     private SqlNodeRenderer $sqlNodeRenderer;
-    private L2CollectionCachePlanner $collectionCachePlanner;
     private bool $usesResultCache = false;
-    private bool $usesEntityCache = false;
-    private bool $usesCollectionCache = false;
 
     public function __construct(
         private readonly GeneratorContext $context,
-        private readonly TemplateRenderer $templates
+        private readonly TemplateRenderer $templates,
+        private readonly RelationPlanner $relations,
     ) {
         $this->propertyAccess = new PropertyAccessRenderer($this->context);
-        $this->bindPlanBuilder = new BindPlanBuilder($this->context, $this->propertyAccess);
+        $this->bindPlanBuilder = new BindPlanBuilder($this->propertyAccess);
         $this->sqlNodeRenderer = new SqlNodeRenderer($this->context, $this->bindPlanBuilder, $this->propertyAccess);
-        $this->collectionCachePlanner = new L2CollectionCachePlanner($this->context);
     }
 
     public function render(MapperIr $mapper, string $dataAccessClass): string
     {
         $namespace = $this->context->namespaceOf($dataAccessClass);
         $class = $this->context->classNameOf($dataAccessClass);
-        $this->usesResultCache = $this->mapperUsesResultCache($mapper);
-        $this->usesEntityCache = $this->mapperUsesEntityCache($mapper);
-        $this->usesCollectionCache = $this->mapperUsesCollectionCache($mapper);
+        $this->usesResultCache = $mapper->queryCacheRegions() !== [];
 
         $this->propertyAccess->reset();
         $this->propertyAccess->setMapper($mapper);
@@ -63,8 +60,8 @@ final class DataAccessGenerator
             $bodyWriter->addBlock($this->renderResultCacheSupport($mapper), 0);
             $hasBody = true;
         }
-        if ($this->usesEntityCache || $this->usesCollectionCache) {
-            $bodyWriter->addBlock($this->renderL2CacheTransactionSupport(), $hasBody ? 2 : 0);
+        if ($mapper->needsTransactionAccess()) {
+            $bodyWriter->addBlock($this->renderTransactionAccess(), $hasBody ? 2 : 0);
             $hasBody = true;
         }
         foreach ($methods as $method) {
@@ -84,126 +81,153 @@ final class DataAccessGenerator
         ]);
     }
 
+    private function renderClientCall(StatementIr|SelectKeyIr $statement, string $bind): string
+    {
+        $kind = $statement instanceof SelectKeyIr ? StatementIr::KIND_SELECT : $statement->getKind();
+        $arguments = $bind === 'null' ? '$sql' : "\$sql, {$bind}";
+        if ($statement instanceof StatementIr && $statement->isStream()) {
+            if ($kind !== StatementIr::KIND_SELECT) {
+                throw new \RuntimeException('Streaming is supported only for select statements');
+            }
+            if ($statement->getResultMapId() === null) {
+                $arguments .= ', firstColumn: true';
+            }
+            return "\$client->selectStream({$arguments})";
+        }
+
+        if ($statement instanceof StatementIr && $this->relations->forStatement($statement)?->usesCursor()) {
+            return "\$client instanceof \\Archetype\\Database\\ProviderCapabilitiesProvider"
+                . " && !\$client->providerCapabilities()->supports(\\Archetype\\Database\\ProviderCapabilities::FEATURE_STREAM)\n"
+                . "            ? \$client->select({$arguments})\n"
+                . "            : \$client->selectStream({$arguments})";
+        }
+
+        return match ($kind) {
+            StatementIr::KIND_SELECT, StatementIr::KIND_INSERT, StatementIr::KIND_UPDATE, StatementIr::KIND_DELETE =>
+                "\$client->{$kind}({$arguments})",
+            default => throw new \RuntimeException("Unsupported statement kind: {$kind}"),
+        };
+    }
+
     private function renderDataAccessMethod(MapperIr $mapper, StatementIr $statement): string
     {
         if ($statement->isBulk()) {
             return $this->renderBulkDataAccessMethod($mapper, $statement);
         }
-        if ($statement->isDynamic()) {
-            return $this->renderDynamicDataAccessMethod($mapper, $statement);
-        }
-        $resultCacheTtl = $statement->getResultCacheTtl();
-        $invalidateResultCache = $this->usesResultCache
-            && $statement->getKind() !== StatementIr::KIND_SELECT
-            && $statement->isResultCacheEvictEnabled();
-        $isStreamSelect = $statement->getKind() === StatementIr::KIND_SELECT && $statement->isStream();
-        $returnType = $isStreamSelect ? 'iterable' : 'array';
+        $returnType = $statement->isStream() || $this->relations->forStatement($statement)?->usesCursor()
+            ? 'iterable' : 'array';
         $methodName = $statement->getId();
-        $params = $this->context->orderedParams($statement);
+        $params = $statement->getParamOrder();
         $method = $this->context->getInterfaceMethod($mapper, $statement->getId());
         $signature = $method ? $this->context->renderReflectionSignature($method) : $this->context->renderParamSignature($params);
-        $placeholders = $this->context->statementParamNames($statement);
         $context = $this->bindPlanBuilder->buildParamContext($mapper, $statement, $method);
-        $plan = $this->bindPlanBuilder->buildBindPlan($mapper, $statement, $placeholders, $context);
-        $textParams = $statement->getTextParams();
-        $textMode = $statement->getTextSubstitution();
-
-        $criteriaParam = $this->findCriteriaParamName($mapper, $statement, $method);
-        $projectionParam = $this->findProjectionParamName($mapper, $statement, $method);
-        $paginationParam = $this->findPaginationParamName($mapper, $statement, $method);
-        $policyScopeParam = $this->findPolicyScopeParamName($statement, $method);
-        $selectPolicyLines = $this->renderSelectPolicyLines($statement, $plan->replacements);
-        $hasSelectPolicy = $selectPolicyLines !== [];
-        $hasAuditPolicy = $statement->getAuditInsertColumns() !== []
-            || $statement->getAuditUpdateAssignments() !== [];
-        $hasTenantPolicy = $statement->getTenantColumn() !== null && $statement->getTenantParam() !== null;
-        $sqlSource = $statement->getSql();
-        if ($plan->replacements !== []) {
-            $sqlSource = \Archetype\Codegen\Runtime\SqlHelper::replaceParamKeys($sqlSource, $plan->replacements);
-        }
-        $sqlSource = $this->applyAuditSql($statement, $sqlSource, $plan->replacements);
-        $sqlSource = $this->applyTenantSql($statement, $sqlSource, $plan->replacements);
-        $lockClause = $statement->getLockClause();
-        if ($lockClause !== null && $criteriaParam === null && $paginationParam === null) {
-            $sqlSource = \Archetype\Codegen\Runtime\SqlHelper::appendLock($sqlSource, $lockClause);
-        }
-        $sql = $this->context->renderSqlNowdoc($sqlSource);
         $client = var_export($statement->getClient(), true);
-        if ($criteriaParam === null
-            && $projectionParam === null
-            && $paginationParam === null
-            && !$hasSelectPolicy
-            && !$hasAuditPolicy
-            && !$hasTenantPolicy
-            && $policyScopeParam === null
-            && $plan->simple
-            && $plan->replacements === []
-            && $resultCacheTtl === null
-            && !$invalidateResultCache
-        ) {
-            $bind = $this->renderBindArray($placeholders);
-            $clientCall = $this->context->renderClientCall($statement->getKind(), $bind, $isStreamSelect);
-            $featureGuards = $this->renderCapabilityGuardBlock($statement, 8);
-            $textReplace = '';
-            if ($textParams !== [] && $textMode !== null) {
-                $textMap = $this->bindPlanBuilder->renderTextParamMap($textParams, $context);
-                $modeExpr = var_export($textMode, true);
-                $textReplace = "        \$sql = \\Archetype\\Codegen\\Runtime\\SqlHelper::replaceTextParams(\$sql, {$textMap}, {$modeExpr});\n";
-                $extractLine = "        \$__textBind = \\Archetype\\Codegen\\Runtime\\SqlHelper::extractBindableQueryParams({$textMap});\n";
-                if ($bind === 'null') {
-                    $featureGuards .= $extractLine;
-                    $clientCall = $this->context->renderClientCall($statement->getKind(), '$__textBind !== [] ? $__textBind : null', $isStreamSelect);
-                } else {
-                    $featureGuards .= "        \$__allBind = {$bind};\n"
-                        . $extractLine
-                        . "        if (\$__textBind !== []) { foreach (\$__textBind as \$__k => \$__v) { \$__allBind[\$__k] = \$__v; } }\n";
-                    $clientCall = $this->context->renderClientCall($statement->getKind(), '$__allBind !== [] ? $__allBind : null', $isStreamSelect);
-                }
+        $lines = [...$context->captureParameters(), "\$client = \$this->clientRegistry->get({$client});"];
+        array_push($lines, ...$this->renderCapabilityGuardLines($statement));
+        if ($statement->getLockMode() !== null) {
+            // Binding a property or applying a policy can run application code.
+            $lines[] = '$__lockScope = new \Archetype\Database\TransactionScope($client->getTransactionManager());';
+        }
+
+        if ($statement->isDynamic()) {
+            $context = $context->withParamKeyMap($this->bindPlanBuilder->buildParamKeyMap(
+                [...$this->context->sqlPlaceholders($statement), ...$statement->getBindNames()]
+            ));
+            $this->sqlNodeRenderer->reset();
+            array_push($lines, ...$this->sqlNodeRenderer->renderDynamicSqlLines($statement, $context));
+            $bind = '$bind';
+            $replacements = $this->bindPlanBuilder->buildReplacementMap(
+                $statement->getGlobalFilterParams(), $context->paramKeyMap
+            );
+        } else {
+            $plan = $this->bindPlanBuilder->buildBindPlan($this->context->sqlPlaceholders($statement), $context);
+            [$staticLines, $bind] = $this->renderStaticSqlLines($statement, $plan, $context, $statement->getTextSubstitution());
+            array_push($lines, ...$staticLines);
+            $replacements = $plan->replacements;
+        }
+
+        if ($statement->getKind() === StatementIr::KIND_SELECT) {
+            array_push($lines, ...$this->renderSelectPolicyLines($statement, $context, $replacements));
+            $options = $this->renderSelectOptions($mapper, $statement, $context);
+            if ($options !== [] && $bind !== '$bind') {
+                $lines[] = '$bind = ' . ($bind === 'null' ? '[]' : $bind) . ';';
+                $bind = '$bind';
             }
-            return <<<PHP
+            array_push($lines, ...$options);
+        }
+        array_push($lines, ...$this->renderExecutionLines($statement, $bind));
+        $bodyWriter = new CodeWriter(4, 8);
+        $bodyWriter->addLines($lines);
+        $body = $bodyWriter->toString();
+
+        return <<<PHP
     public function {$methodName}({$signature}): {$returnType}
     {
-        \$client = \$this->clientRegistry->get({$client});
-        \$sql = {$sql};
-{$textReplace}
-{$featureGuards}
-        {$clientCall}
+{$body}
     }
 PHP;
-        }
+    }
 
+    /** @param array<string, string> $replacements */
+    private function renderStaticSql(StatementIr|SelectKeyIr $statement, array $replacements): string
+    {
+        $sql = \Archetype\Codegen\Runtime\SqlHelper::replaceParamKeys($statement->getSql(), $replacements);
+        $policies = $statement instanceof StatementIr && $statement->getTextParams() === []
+            ? fn(string $source): string => $this->applyStatementPolicies($statement, $source, $replacements)
+            : null;
+        return $this->sqlNodeRenderer->renderSqlExpression($sql, $policies);
+    }
+
+    /** @return array{list<string>, string} SQL setup and the expression for its bindings. */
+    private function renderStaticSqlLines(
+        StatementIr|SelectKeyIr $statement,
+        BindPlan $plan,
+        ParamContext $context,
+        ?string $textMode,
+    ): array {
+        $sql = $this->renderStaticSql($statement, $plan->replacements);
+        $lines = ['$sql = ' . $sql . ';'];
+        $bind = $this->renderBindArrayFromBindings($plan->bindings);
+        $textParams = $statement->getTextParams();
+        if ($textParams === [] || $textMode === null) {
+            return [$lines, $bind];
+        }
+        $lines[] = '$bind = ' . ($bind === 'null' ? '[]' : $bind) . ';';
+        $textMap = $this->bindPlanBuilder->renderTextParamMap($textParams, $context);
+        $mode = var_export($textMode, true);
+        $lines[] = "\$sql = \\Archetype\\Codegen\\Runtime\\SqlHelper::replaceTextParams(\$sql, {$textMap}, {$mode}, \$bind);";
+        if ($statement instanceof StatementIr) {
+            // A substituted fragment can introduce new clauses, columns or OR branches.
+            array_push($lines, ...$this->sqlNodeRenderer->renderStatementPolicies($statement, $plan->replacements));
+        }
+        return [$lines, '$bind'];
+    }
+
+    /** @return list<string> */
+    private function renderSelectOptions(MapperIr $mapper, StatementIr $statement, ParamContext $context): array
+    {
+        $option = static function (?string $id, string $kind) use ($mapper, $statement, $context): ?string {
+            if ($id === null) {
+                return null;
+            }
+            if ($mapper->getInterface() === null) {
+                throw new \RuntimeException("{$kind} requires interface method for {$statement->getId()}");
+            }
+            $class = ltrim($mapper->getNamespace() . '\\' . $id, '\\');
+            foreach ($context->paramTypes as $name => $type) {
+                if ($type['type'] === $class) {
+                    return $context->variable($name);
+                }
+            }
+            throw new \RuntimeException("{$kind} param not found for {$statement->getId()}");
+        };
+        $criteriaParam = $option($statement->getCriteriaId(), 'Criteria');
+        $projectionParam = $option($statement->getProjectionId(), 'Projection');
+        $paginationParam = $option($statement->getPaginationId(), 'Pagination');
+        $policyScopeParam = $statement->getPolicyScopeParam();
         $lines = [];
-        $lines[] = "\$client = \$this->clientRegistry->get({$client});";
-        $lines = array_merge($lines, $this->renderCapabilityGuardLines($statement));
-        $lines[] = "\$sql = {$sql};";
-        $hasTextParams = $textParams !== [] && $textMode !== null;
-        if ($hasTextParams) {
-            $textMap = $this->bindPlanBuilder->renderTextParamMap($textParams, $context);
-            $modeExpr = var_export($textMode, true);
-            $lines[] = "\$sql = \\Archetype\\Codegen\\Runtime\\SqlHelper::replaceTextParams(\$sql, {$textMap}, {$modeExpr});";
-            $lines[] = "\$__textBind = \\Archetype\\Codegen\\Runtime\\SqlHelper::extractBindableQueryParams({$textMap});";
-        }
-        if ($selectPolicyLines !== []) {
-            $lines = array_merge($lines, $selectPolicyLines);
-        }
-        $bindExpr = $this->renderBindArrayFromBindings($plan->bindings);
-        $auditBindLines = $this->renderAuditBindLines($statement, $context, $plan->replacements);
-        $tenantBindLines = $this->renderTenantBindLines($statement, $context, $plan->replacements);
-        $needsBindVar = $auditBindLines !== [] || $tenantBindLines !== [] || $policyScopeParam !== null || $hasTextParams;
-        if ($needsBindVar) {
-            $lines[] = "\$bind = {$bindExpr};";
-            $lines[] = "\$bind = \$bind ?? [];";
-        }
-        if ($hasTextParams) {
-            $lines[] = "if (\$__textBind !== []) { foreach (\$__textBind as \$__k => \$__v) { \$bind[\$__k] = \$__v; } }";
-        }
-        if ($auditBindLines !== []) {
-            $lines = array_merge($lines, $auditBindLines);
-        }
-        if ($tenantBindLines !== []) {
-            $lines = array_merge($lines, $tenantBindLines);
-        }
         if ($policyScopeParam !== null) {
+            $policyScopeParam = $context->variable($policyScopeParam);
             $lines[] = "\$__policyScope = {$policyScopeParam}->providePolicyScope();";
             $lines[] = "\$__policyWhere = \$__policyScope->getWhereClause();";
             $lines[] = "if (\$__policyWhere !== '') {";
@@ -222,64 +246,22 @@ PHP;
         if ($projectionParam !== null) {
             $lines[] = "\$sql = {$projectionParam}->apply(\$sql);";
         }
-        $bindVar = $needsBindVar ? '$bind' : $bindExpr;
         if ($criteriaParam !== null) {
-            $lines[] = "\$bind = {$bindExpr};";
-            $lines[] = "\$bind = \$bind ?? [];";
-            $lines[] = "\$criteriaResult = {$criteriaParam}->apply(\$sql, \$bind);";
+            $page = '';
+            if ($mapper->getCriteriaPage($statement) !== null) {
+                $page = ', ' . $paginationParam;
+                $paginationParam = null;
+            }
+            $lines[] = "\$criteriaResult = {$criteriaParam}->apply(\$sql, \$bind{$page});";
             $lines[] = "\$sql = \$criteriaResult['sql'];";
             $lines[] = "\$bind = \$criteriaResult['bind'];";
-            $bindVar = '$bind';
         }
         if ($paginationParam !== null) {
-            if ($bindVar !== '$bind') {
-                $lines[] = "\$bind = {$bindExpr};";
-                $lines[] = "\$bind = \$bind ?? [];";
-                $bindVar = '$bind';
-            }
-            $lines[] = "\$paginationResult = {$paginationParam}->apply(\$sql, {$bindVar});";
+            $lines[] = "\$paginationResult = {$paginationParam}->apply(\$sql, \$bind);";
             $lines[] = "\$sql = \$paginationResult['sql'];";
             $lines[] = "\$bind = \$paginationResult['bind'];";
-            $bindVar = '$bind';
         }
-        if ($lockClause !== null) {
-            $lockExpr = var_export($lockClause, true);
-            $lines[] = "\$sql = \\Archetype\\Codegen\\Runtime\\SqlHelper::appendLock(\$sql, {$lockExpr});";
-        }
-        if ($bindVar === '$bind') {
-            $lines[] = "\$bind = \$bind !== [] ? \$bind : null;";
-        }
-        if ($statement->getKind() === StatementIr::KIND_SELECT && $resultCacheTtl !== null) {
-            $resultCacheRegionExpr = var_export($this->resultCacheRegion($mapper, $statement), true);
-            $resultCacheModeExpr = var_export($statement->getResultCacheMode(), true);
-            if ($bindVar !== '$bind') {
-                $lines[] = "\$bind = {$bindVar};";
-                $lines[] = "\$bind = \$bind !== [] ? \$bind : null;";
-            }
-            $lines[] = "\$__cacheKey = \$this->resultCacheKey({$resultCacheRegionExpr}, \$sql, \$bind);";
-            $lines[] = "\$__cached = \$this->resultCacheGet({$resultCacheRegionExpr}, {$resultCacheModeExpr}, \$__cacheKey);";
-            $lines[] = "if (\$__cached !== null) {";
-            $lines[] = "    return \$__cached;";
-            $lines[] = "}";
-            $lines[] = "\$__rows = \$client->select(\$sql, \$bind);";
-            $lines[] = "return \$this->resultCachePut({$resultCacheRegionExpr}, {$resultCacheModeExpr}, \$__cacheKey, {$resultCacheTtl}, \$__rows);";
-        } elseif ($invalidateResultCache) {
-            $lines[] = "\$__result = " . $this->renderClientCallExpr($statement->getKind(), $bindVar, $isStreamSelect) . ';';
-            $lines[] = $this->renderResultCacheInvalidationCall($statement);
-            $lines[] = "return \$__result;";
-        } else {
-            $lines[] = $this->context->renderClientCall($statement->getKind(), $bindVar, $isStreamSelect);
-        }
-        $bodyWriter = new CodeWriter(4, 8);
-        $bodyWriter->addLines($lines);
-        $body = $bodyWriter->toString();
-
-        return <<<PHP
-    public function {$methodName}({$signature}): {$returnType}
-    {
-{$body}
-    }
-PHP;
+        return $lines;
     }
 
     private function renderBulkDataAccessMethod(MapperIr $mapper, StatementIr $statement): string
@@ -294,73 +276,32 @@ PHP;
         if ($bulkParam === null) {
             throw new \RuntimeException("Missing bulkParam for bulk statement: {$methodName}");
         }
-        $params = $this->context->orderedParams($statement);
+        $params = $statement->getParamOrder();
         $method = $this->context->getInterfaceMethod($mapper, $methodName);
         $signature = $method ? $this->context->renderReflectionSignature($method) : $this->context->renderParamSignature($params);
-        $placeholders = $this->context->statementParamNames($statement);
+        $placeholders = $this->context->sqlPlaceholders($statement);
         $context = $this->bindPlanBuilder->buildParamContext($mapper, $statement, $method);
-
-        $methodParamNames = $params;
-        if ($method !== null) {
-            $methodParamNames = [];
-            foreach ($method->getParameters() as $param) {
-                $methodParamNames[] = $param->getName();
-            }
-        }
-        $methodParamSet = array_fill_keys($methodParamNames, true);
 
         $paramKeyMap = $this->bindPlanBuilder->buildParamKeyMap($placeholders);
         $replacements = $this->bindPlanBuilder->buildReplacementMap($placeholders, $paramKeyMap);
         $bindings = [];
         foreach ($placeholders as $placeholder) {
-            [$root, $property] = array_pad(explode('.', $placeholder, 2), 2, null);
-            $key = $paramKeyMap[$placeholder] ?? $placeholder;
-
-            if ($root === $bulkParam) {
-                if ($property === null) {
-                    throw new \RuntimeException("Invalid bulk placeholder '{$placeholder}' in {$methodName}");
-                }
-                $bindings[$key] = $this->renderBulkItemReadExpr($property);
-                continue;
-            }
-
-            if (isset($methodParamSet[$root])) {
-                $bindings[$key] = $this->bindPlanBuilder->renderParamValueExpr($placeholder, $context);
-                continue;
-            }
-
-            if ($property !== null) {
-                throw new \RuntimeException("Unsupported bulk placeholder '{$placeholder}' in {$methodName}");
-            }
-            $bindings[$key] = $this->renderBulkItemReadExpr($placeholder);
-        }
-        foreach ($statement->getAuditBindParams() as $auditParam) {
-            $key = $replacements[$auditParam] ?? $auditParam;
-            $bindings[$key] = $this->bindPlanBuilder->renderParamValueExpr($auditParam, $context);
-        }
-        $tenantParam = $statement->getTenantParam();
-        if ($tenantParam !== null) {
-            $key = $replacements[$tenantParam] ?? $tenantParam;
-            $bindings[$key] = $this->bindPlanBuilder->renderParamValueExpr($tenantParam, $context);
+            $key = $paramKeyMap[$placeholder];
+            $bindings[$key] = str_starts_with($placeholder, $bulkParam . '.')
+                ? $this->propertyAccess->renderPropertyAccessExpr('$__bulkItem', substr($placeholder, strlen($bulkParam) + 1), null)
+                : $this->bindPlanBuilder->renderParamValueExpr($placeholder, $context);
         }
 
-        $sqlSource = $statement->getSql();
-        if ($replacements !== []) {
-            $sqlSource = \Archetype\Codegen\Runtime\SqlHelper::replaceParamKeys($sqlSource, $replacements);
-        }
-        $sqlSource = $this->applyAuditSql($statement, $sqlSource, $replacements);
-        $sqlSource = $this->applyTenantSql($statement, $sqlSource, $replacements);
-        $sql = $this->context->renderSqlNowdoc($sqlSource);
+        $sql = $this->renderStaticSql($statement, $replacements);
         $client = var_export($statement->getClient(), true);
         $clientMethod = match ($kind) {
             StatementIr::KIND_INSERT => 'insert',
             StatementIr::KIND_UPDATE => 'update',
             StatementIr::KIND_DELETE => 'delete',
-            default => throw new \RuntimeException("Unsupported statement kind for bulk: {$kind}"),
         };
         $bindExpr = $this->renderBindArrayFromBindings($bindings);
 
-        $lines = [];
+        $lines = $context->captureParameters();
         $lines[] = "\$client = \$this->clientRegistry->get({$client});";
         $lines = array_merge($lines, $this->renderCapabilityGuardLines($statement));
         $lines[] = "\$sql = {$sql};";
@@ -368,22 +309,34 @@ PHP;
         if ($kind === StatementIr::KIND_INSERT) {
             $lines[] = "\$__lastInsertId = null;";
         }
-        $lines[] = "foreach (\${$bulkParam} as \$__bulkItem) {";
+        $loop = [];
+        $loop[] = "foreach ({$context->variable($bulkParam)} as \$__bulkItem) {";
         if ($bindExpr !== 'null') {
-            $lines[] = "    \$__bind = {$bindExpr};";
-            $lines[] = "    \$__result = \$client->{$clientMethod}(\$sql, \$__bind);";
+            $loop[] = "    \$__bind = {$bindExpr};";
+            $loop[] = "    \$__result = \$client->{$clientMethod}(\$sql, \$__bind);";
         } else {
-            $lines[] = "    \$__result = \$client->{$clientMethod}(\$sql);";
+            $loop[] = "    \$__result = \$client->{$clientMethod}(\$sql);";
         }
-        $lines[] = "    \$__totalRowCount += (int)(\$__result['rowCount'] ?? 0);";
+        $loop[] = "    \$__totalRowCount += (int)(\$__result['rowCount'] ?? 0);";
         if ($kind === StatementIr::KIND_INSERT) {
-            $lines[] = "    if (array_key_exists('lastInsertId', \$__result) && \$__result['lastInsertId'] !== null) {";
-            $lines[] = "        \$__lastInsertId = (string)\$__result['lastInsertId'];";
-            $lines[] = "    }";
+            $loop[] = "    if (array_key_exists('lastInsertId', \$__result) && \$__result['lastInsertId'] !== null) {";
+            $loop[] = "        \$__lastInsertId = (string)\$__result['lastInsertId'];";
+            $loop[] = "    }";
         }
-        $lines[] = "}";
-        if ($this->usesResultCache && $statement->isResultCacheEvictEnabled()) {
-            $lines[] = $this->renderResultCacheInvalidationCall($statement);
+        $loop[] = "}";
+        if ($this->invalidatesQueries($statement)) {
+            // Outside a transaction earlier rows may already be committed when a later item fails.
+            $lines[] = 'try {';
+            foreach ($loop as $line) {
+                $lines[] = '    ' . $line;
+            }
+            $lines[] = '} finally {';
+            $lines[] = '    if ($__totalRowCount > 0) {';
+            $lines[] = '        ' . $this->renderResultCacheInvalidationCall($statement);
+            $lines[] = '    }';
+            $lines[] = '}';
+        } else {
+            array_push($lines, ...$loop);
         }
         if ($kind === StatementIr::KIND_INSERT) {
             $lines[] = "return ['lastInsertId' => \$__lastInsertId, 'rowCount' => \$__totalRowCount, 'rows' => []];";
@@ -402,56 +355,60 @@ PHP;
 PHP;
     }
 
-    private function renderDynamicDataAccessMethod(MapperIr $mapper, StatementIr $statement): string
-    {
-        $isStreamSelect = $statement->getKind() === StatementIr::KIND_SELECT && $statement->isStream();
-        $returnType = $isStreamSelect ? 'iterable' : 'array';
-        $methodName = $statement->getId();
-        $params = $this->context->orderedParams($statement);
-        $method = $this->context->getInterfaceMethod($mapper, $statement->getId());
-        $signature = $method ? $this->context->renderReflectionSignature($method) : $this->context->renderParamSignature($params);
-        $context = $this->bindPlanBuilder->buildParamContext($mapper, $statement, $method);
-        $context = $context->withParamKeyMap($this->bindPlanBuilder->buildParamKeyMap(
-            $statement->getParamNames(),
-            array_keys($context->bindNameSet)
-        ));
-
-        $client = var_export($statement->getClient(), true);
-
-        $criteriaParam = $this->findCriteriaParamName($mapper, $statement, $method);
-        $projectionParam = $this->findProjectionParamName($mapper, $statement, $method);
-        $paginationParam = $this->findPaginationParamName($mapper, $statement, $method);
-        $policyScopeParam = $this->findPolicyScopeParamName($statement, $method);
-        $invalidateResultCache = $this->usesResultCache
-            && $statement->getKind() !== StatementIr::KIND_SELECT
-            && $statement->isResultCacheEvictEnabled();
-        $this->sqlNodeRenderer->reset();
+    /** @return list<string> */
+    private function renderExecutionLines(
+        StatementIr $statement,
+        string $bindVar,
+    ): array {
         $lines = [];
-        $lines[] = "\$client = \$this->clientRegistry->get({$client});";
-        $lines = array_merge($lines, $this->renderCapabilityGuardLines($statement));
-        $lines = array_merge(
-            $lines,
-            $this->sqlNodeRenderer->renderDynamicSqlLines(
-                $statement,
-                $context,
-                $criteriaParam,
-                $projectionParam,
-                $paginationParam,
-                $policyScopeParam,
-                $invalidateResultCache,
-                $statement->getResultCacheEvictRegions()
-            )
-        );
-        $bodyWriter = new CodeWriter(4, 8);
-        $bodyWriter->addLines($lines);
-        $body = $bodyWriter->toString();
-
-        return <<<PHP
-    public function {$methodName}({$signature}): {$returnType}
-    {
-{$body}
-    }
-PHP;
+        $resultCacheTtl = $statement->getResultCacheTtl();
+        if ($statement->getLockMode() !== null) {
+            $wait = match ($statement->getLockWait()) {
+                null => '',
+                StatementIr::LOCK_WAIT_NOWAIT => ' NOWAIT',
+                StatementIr::LOCK_WAIT_SKIP_LOCKED => ' SKIP LOCKED',
+            };
+            $clauses = match ($statement->getLockMode()) {
+                StatementIr::LOCK_UPDATE => "'FOR UPDATE{$wait}'",
+                StatementIr::LOCK_SHARE => "'FOR SHARE{$wait}', 'LOCK IN SHARE MODE{$wait}'",
+            };
+            if ($bindVar !== 'null' && $bindVar !== '$bind') {
+                $lines[] = '$bind = ' . $bindVar . ';';
+                $bindVar = '$bind';
+            }
+            $context = var_export('select ' . $statement->getId(), true);
+            $lines[] = "\$sql = \\Archetype\\Codegen\\Runtime\\SqlHelper::appendLock(\$client, \$__lockScope, \$sql, {$context}, {$clauses});";
+        }
+        if ($bindVar === '$bind') {
+            $lines[] = "\$bind = \$bind !== [] ? \$bind : null;";
+        }
+        if ($statement->getLockMode() !== null) {
+            $lines[] = '$__rows = ' . $this->renderClientCall($statement, $bindVar) . ';';
+            $lines[] = '$__lockScope->assertLock();';
+            $lines[] = $statement->isStream()
+                ? 'return $__lockScope->guardLockedRows($__rows);'
+                : 'return $__rows;';
+        } elseif ($statement->getKind() === StatementIr::KIND_SELECT && $resultCacheTtl !== null) {
+            $region = var_export($statement->getResultCacheRegion(), true);
+            $source = var_export($statement->getClient(), true);
+            [$read, $ttl] = match ($statement->getResultCacheMode()) {
+                StatementIr::RESULT_CACHE_MODE_NORMAL => ['true', $resultCacheTtl],
+                StatementIr::RESULT_CACHE_MODE_GET => ['true', 'null'],
+                StatementIr::RESULT_CACHE_MODE_PUT, StatementIr::RESULT_CACHE_MODE_REFRESH => ['false', $resultCacheTtl],
+            };
+            if ($bindVar !== '$bind') {
+                $lines[] = "\$bind = {$bindVar};";
+                $lines[] = "\$bind = \$bind !== [] ? \$bind : null;";
+            }
+            $lines[] = "return \$this->queryCache()->select(\$client, {$source}, \$sql, \$bind, {$region}, read: {$read}, ttl: {$ttl});";
+        } elseif ($this->invalidatesQueries($statement)) {
+            $lines[] = "\$__result = " . $this->renderClientCall($statement, $bindVar) . ';';
+            $lines[] = $this->renderResultCacheInvalidationCall($statement);
+            $lines[] = "return \$__result;";
+        } else {
+            $lines[] = 'return ' . $this->renderClientCall($statement, $bindVar) . ';';
+        }
+        return $lines;
     }
 
     private function renderSelectKeyMethod(
@@ -463,70 +420,15 @@ PHP;
         if ($selectKey === null) {
             throw new \RuntimeException("Missing selectKey for method {$statement->getId()}");
         }
-        $params = $this->context->orderedParams($statement);
+        $params = $statement->getParamOrder();
         $method = $this->context->getInterfaceMethod($mapper, $statement->getId());
         $signature = $method ? $this->context->renderReflectionSignature($method) : $this->context->renderParamSignature($params);
-        $placeholders = $selectKey->getParams();
         $context = $this->bindPlanBuilder->buildParamContext($mapper, $statement, $method);
-        $plan = $this->bindPlanBuilder->buildBindPlan($mapper, $statement, $placeholders, $context);
-        $textParams = $selectKey->getTextParams();
-        $textMode = $statement->getTextSubstitution();
-
-        $sqlSource = $selectKey->getSql();
-        if ($plan->replacements !== []) {
-            $sqlSource = \Archetype\Codegen\Runtime\SqlHelper::replaceParamKeys($sqlSource, $plan->replacements);
-        }
-        $sql = $this->context->renderSqlNowdoc($sqlSource);
+        $plan = $this->bindPlanBuilder->buildBindPlan($selectKey->getParams(), $context);
+        [$lines, $bind] = $this->renderStaticSqlLines($selectKey, $plan, $context, $statement->getTextSubstitution());
         $client = var_export($statement->getClient(), true);
-        if ($plan->simple && $plan->replacements === []) {
-            $bind = $this->renderBindArray($placeholders);
-            $clientCall = $this->context->renderClientCall(StatementIr::KIND_SELECT, $bind);
-            $textReplace = '';
-            if ($textParams !== [] && $textMode !== null) {
-                $textMap = $this->bindPlanBuilder->renderTextParamMap($textParams, $context);
-                $modeExpr = var_export($textMode, true);
-                $textReplace = "        \$sql = \\Archetype\\Codegen\\Runtime\\SqlHelper::replaceTextParams(\$sql, {$textMap}, {$modeExpr});\n";
-                $extractLine = "        \$__textBind = \\Archetype\\Codegen\\Runtime\\SqlHelper::extractBindableQueryParams({$textMap});\n";
-                if ($bind === 'null') {
-                    $textReplace .= $extractLine;
-                    $clientCall = $this->context->renderClientCall(StatementIr::KIND_SELECT, '$__textBind !== [] ? $__textBind : null');
-                } else {
-                    $textReplace .= "        \$__allBind = {$bind};\n"
-                        . $extractLine
-                        . "        if (\$__textBind !== []) { foreach (\$__textBind as \$__k => \$__v) { \$__allBind[\$__k] = \$__v; } }\n";
-                    $clientCall = $this->context->renderClientCall(StatementIr::KIND_SELECT, '$__allBind !== [] ? $__allBind : null');
-                }
-            }
-            return <<<PHP
-    public function {$methodName}({$signature}): array
-    {
-        \$client = \$this->clientRegistry->get({$client});
-        \$sql = {$sql};
-{$textReplace}
-        {$clientCall}
-    }
-PHP;
-        }
-
-        $lines = [];
-        $lines[] = "\$client = \$this->clientRegistry->get({$client});";
-        $lines[] = "\$sql = {$sql};";
-        $hasTextParams = $textParams !== [] && $textMode !== null;
-        if ($hasTextParams) {
-            $textMap = $this->bindPlanBuilder->renderTextParamMap($textParams, $context);
-            $modeExpr = var_export($textMode, true);
-            $lines[] = "\$sql = \\Archetype\\Codegen\\Runtime\\SqlHelper::replaceTextParams(\$sql, {$textMap}, {$modeExpr});";
-            $lines[] = "\$__textBind = \\Archetype\\Codegen\\Runtime\\SqlHelper::extractBindableQueryParams({$textMap});";
-        }
-        $bindExpr = $this->renderBindArrayFromBindings($plan->bindings);
-        if ($hasTextParams) {
-            $lines[] = "\$bind = {$bindExpr};";
-            $lines[] = "\$bind = \$bind ?? [];";
-            $lines[] = "if (\$__textBind !== []) { foreach (\$__textBind as \$__k => \$__v) { \$bind[\$__k] = \$__v; } }";
-            $lines[] = $this->context->renderClientCall(StatementIr::KIND_SELECT, '$bind !== [] ? $bind : null');
-        } else {
-            $lines[] = $this->context->renderClientCall(StatementIr::KIND_SELECT, $bindExpr);
-        }
+        $lines = [...$context->captureParameters(), "\$client = \$this->clientRegistry->get({$client});", ...$lines];
+        $lines[] = 'return ' . $this->renderClientCall($selectKey, $bind === '$bind' ? '$bind !== [] ? $bind : null' : $bind) . ';';
         $bodyWriter = new CodeWriter(4, 8);
         $bodyWriter->addLines($lines);
         $body = $bodyWriter->toString();
@@ -547,11 +449,16 @@ PHP;
         $contextExpr = var_export($statement->getKind() . ' ' . $statement->getId(), true);
         $lines = [];
 
+        if ($this->invalidatesQueries($statement)) {
+            $lines[] = '$__cacheTx = $client->getTransactionManager();';
+            $lines[] = 'if ($__cacheTx->getLevel() === 0) {';
+            $lines[] = '    $__cacheTx = null;';
+            $lines[] = '} elseif (!$__cacheTx instanceof \Archetype\Database\TransactionHookExecutor) {';
+            $lines[] = "    throw new \\LogicException('Query cache invalidation requires transaction hooks.');";
+            $lines[] = '}';
+        }
         if ($statement->isStream()) {
             $lines[] = "\\Archetype\\Codegen\\Runtime\\SqlHelper::assertClientFeature(\$client, \\Archetype\\Database\\ProviderCapabilities::FEATURE_STREAM, {$contextExpr});";
-        }
-        if ($statement->getLockClause() !== null) {
-            $lines[] = "\\Archetype\\Codegen\\Runtime\\SqlHelper::assertClientFeature(\$client, \\Archetype\\Database\\ProviderCapabilities::FEATURE_LOCKS, {$contextExpr});";
         }
         if ($statement->isBulk()) {
             $lines[] = "\\Archetype\\Codegen\\Runtime\\SqlHelper::assertClientFeature(\$client, \\Archetype\\Database\\ProviderCapabilities::FEATURE_BULK, {$contextExpr});";
@@ -561,124 +468,20 @@ PHP;
         }
         if ($statement->getKind() === StatementIr::KIND_INSERT && $statement->getReturning() !== null) {
             $lines[] = "\\Archetype\\Codegen\\Runtime\\SqlHelper::assertClientFeature(\$client, \\Archetype\\Database\\ProviderCapabilities::FEATURE_RETURNING, {$contextExpr});";
+        } elseif ($statement->requiresLastInsertId()) {
+            $hint = var_export("insert {$statement->getId()}, specify returning or selectKey for the key", true);
+            $lines[] = "\\Archetype\\Codegen\\Runtime\\SqlHelper::assertClientFeature(\$client, \\Archetype\\Database\\ProviderCapabilities::FEATURE_LAST_INSERT_ID, {$hint});";
         }
 
         return $lines;
     }
 
-    private function renderCapabilityGuardBlock(StatementIr $statement, int $indent): string
-    {
-        $lines = $this->renderCapabilityGuardLines($statement);
-        if ($lines === []) {
-            return '';
-        }
-        $pad = str_repeat(' ', $indent);
-        return implode("\n", array_map(static fn(string $line): string => $pad . $line, $lines)) . "\n";
-    }
-
-    private function findCriteriaParamName(
-        MapperIr $mapper,
-        StatementIr $statement,
-        ?\ReflectionMethod $method
-    ): ?string {
-        $criteriaId = $statement->getCriteriaId();
-        if ($criteriaId === null) {
-            return null;
-        }
-        $criteriaClass = $mapper->getNamespace() . '\\' . $criteriaId;
-        if ($method === null) {
-            throw new \RuntimeException("Criteria requires interface method for {$statement->getId()}");
-        }
-        foreach ($method->getParameters() as $param) {
-            $type = $param->getType();
-            if (!$type instanceof \ReflectionNamedType) {
-                continue;
-            }
-            if (ltrim($type->getName(), '\\') === ltrim($criteriaClass, '\\')) {
-                return '$' . $param->getName();
-            }
-        }
-        throw new \RuntimeException("Criteria param not found for {$statement->getId()}");
-    }
-
-    private function findProjectionParamName(
-        MapperIr $mapper,
-        StatementIr $statement,
-        ?\ReflectionMethod $method
-    ): ?string {
-        $projectionId = $statement->getProjectionId();
-        if ($projectionId === null) {
-            return null;
-        }
-        $projectionClass = $mapper->getNamespace() . '\\' . $projectionId;
-        if ($method === null) {
-            throw new \RuntimeException("Projection requires interface method for {$statement->getId()}");
-        }
-        foreach ($method->getParameters() as $param) {
-            $type = $param->getType();
-            if (!$type instanceof \ReflectionNamedType) {
-                continue;
-            }
-            if (ltrim($type->getName(), '\\') === ltrim($projectionClass, '\\')) {
-                return '$' . $param->getName();
-            }
-        }
-        throw new \RuntimeException("Projection param not found for {$statement->getId()}");
-    }
-
-    private function findPaginationParamName(
-        MapperIr $mapper,
-        StatementIr $statement,
-        ?\ReflectionMethod $method
-    ): ?string {
-        $paginationId = $statement->getPaginationId();
-        if ($paginationId === null) {
-            return null;
-        }
-        $paginationClass = $mapper->getNamespace() . '\\' . $paginationId;
-        if ($method === null) {
-            throw new \RuntimeException("Pagination requires interface method for {$statement->getId()}");
-        }
-        foreach ($method->getParameters() as $param) {
-            $type = $param->getType();
-            if (!$type instanceof \ReflectionNamedType) {
-                continue;
-            }
-            if (ltrim($type->getName(), '\\') === ltrim($paginationClass, '\\')) {
-                return '$' . $param->getName();
-            }
-        }
-        throw new \RuntimeException("Pagination param not found for {$statement->getId()}");
-    }
-
-    private function findPolicyScopeParamName(
-        StatementIr $statement,
-        ?\ReflectionMethod $method
-    ): ?string {
-        $paramName = $statement->getPolicyScopeParam();
-        if ($paramName === null) {
-            return null;
-        }
-        if ($method === null) {
-            return '$' . $paramName;
-        }
-        foreach ($method->getParameters() as $param) {
-            if ($param->getName() === $paramName) {
-                return '$' . $paramName;
-            }
-        }
-        throw new \RuntimeException("policyScopeParam '{$paramName}' not found for {$statement->getId()}");
-    }
-
     /**
+     * @param array<string, string> $replacements
      * @return string[]
      */
-    private function renderSelectPolicyLines(StatementIr $statement, array $replacements = []): array
+    private function renderSelectPolicyLines(StatementIr $statement, ParamContext $context, array $replacements): array
     {
-        if ($statement->getKind() !== StatementIr::KIND_SELECT) {
-            return [];
-        }
-
         $lines = [];
         foreach ($statement->getGlobalFilters() as $clause) {
             if ($replacements !== []) {
@@ -696,7 +499,7 @@ PHP;
         $clauseExpr = var_export($softDeleteColumn . ' IS NULL', true);
         $withDeletedParam = $statement->getWithDeletedParam();
         if ($withDeletedParam !== null) {
-            $lines[] = "if (\${$withDeletedParam} !== true) {";
+            $lines[] = "if ({$context->variable($withDeletedParam)} !== true) {";
             $lines[] = "    \$sql = \\Archetype\\Codegen\\Runtime\\SqlHelper::appendWhereClause(\$sql, {$clauseExpr});";
             $lines[] = "}";
             return $lines;
@@ -709,17 +512,14 @@ PHP;
     /**
      * @param array<string, string> $replacements
      */
-    private function applyAuditSql(StatementIr $statement, string $sql, array $replacements): string
+    private function applyStatementPolicies(StatementIr $statement, string $sql, array $replacements): string
     {
-        foreach ($statement->getAuditInsertColumns() as $idx => $column) {
-            $value = $statement->getAuditInsertValues()[$idx] ?? null;
-            if ($value === null) {
-                continue;
+        if ($statement->getKind() === StatementIr::KIND_INSERT) {
+            if ($statement->getInsertPolicyValues() === []) {
+                return $sql;
             }
-            if ($replacements !== []) {
-                $value = \Archetype\Codegen\Runtime\SqlHelper::replaceParamKeys($value, $replacements);
-            }
-            $sql = \Archetype\Codegen\Runtime\SqlHelper::appendInsertColumnValue($sql, $column, $value);
+            $values = $this->bindPlanBuilder->buildInsertPolicy($statement, $replacements);
+            return \Archetype\Codegen\Runtime\SqlHelper::applyInsertPolicy($sql, $values);
         }
         foreach ($statement->getAuditUpdateAssignments() as $assignment) {
             if ($replacements !== []) {
@@ -727,77 +527,16 @@ PHP;
             }
             $sql = \Archetype\Codegen\Runtime\SqlHelper::appendSetAssignment($sql, $assignment);
         }
-        return $sql;
-    }
-
-    /**
-     * @param array<string, string> $replacements
-     */
-    private function applyTenantSql(StatementIr $statement, string $sql, array $replacements): string
-    {
         $tenantColumn = $statement->getTenantColumn();
         $tenantParam = $statement->getTenantParam();
         if ($tenantColumn === null || $tenantParam === null) {
             return $sql;
         }
         $key = $replacements[$tenantParam] ?? $tenantParam;
-        if ($statement->getKind() === StatementIr::KIND_INSERT) {
-            return \Archetype\Codegen\Runtime\SqlHelper::appendInsertColumnValue(
-                $sql,
-                $tenantColumn,
-                ':' . $key
-            );
-        }
         return \Archetype\Codegen\Runtime\SqlHelper::appendWhereClause(
             $sql,
             $tenantColumn . ' = :' . $key
         );
-    }
-
-    /**
-     * @param array<string, string> $replacements
-     * @return string[]
-     */
-    private function renderAuditBindLines(StatementIr $statement, ParamContext $context, array $replacements = []): array
-    {
-        $params = $statement->getAuditBindParams();
-        if ($params === []) {
-            return [];
-        }
-        $lines = [];
-        foreach ($params as $param) {
-            $key = $replacements[$param] ?? $param;
-            $valueExpr = $this->bindPlanBuilder->renderParamValueExpr($param, $context);
-            $lines[] = "\$bind['{$key}'] = {$valueExpr};";
-        }
-        return $lines;
-    }
-
-    /**
-     * @param array<string, string> $replacements
-     * @return string[]
-     */
-    private function renderTenantBindLines(StatementIr $statement, ParamContext $context, array $replacements = []): array
-    {
-        $tenantParam = $statement->getTenantParam();
-        if ($tenantParam === null) {
-            return [];
-        }
-        $key = $replacements[$tenantParam] ?? $tenantParam;
-        $valueExpr = $this->bindPlanBuilder->renderParamValueExpr($tenantParam, $context);
-        return ["\$bind['{$key}'] = {$valueExpr};"];
-    }
-
-    private function renderBindArray(array $params): string
-    {
-        if ($params === []) {
-            return 'null';
-        }
-        $items = [];
-        foreach ($params as $name) {
-            $items[] = "'" . $name . "' => $" . $name;
-        }
-        return '[' . implode(', ', $items) . ']';
     }
 
     /**
@@ -815,22 +554,22 @@ PHP;
         return '[' . implode(', ', $items) . ']';
     }
 
-    private function renderBulkItemReadExpr(string $field): string
+    private function invalidatesQueries(StatementIr $statement): bool
     {
-        return '\\Archetype\\Codegen\\Runtime\\MapperHelper::readKey($__bulkItem, '
-            . var_export($field, true)
-            . ')';
+        return $this->usesResultCache
+            && $statement->getKind() !== StatementIr::KIND_SELECT
+            && $statement->isResultCacheEvictEnabled();
     }
 
     private function renderResultCacheInvalidationCall(StatementIr $statement): string
     {
         $regions = $statement->getResultCacheEvictRegions();
         if ($regions === []) {
-            return '$this->resultCacheInvalidateQueryRegions($client->getTransactionManager());';
+            return '$this->queryCache()->invalidate($__cacheTx);';
         }
 
         $regionsExpr = $this->renderStringListExpr($regions);
-        return "\$this->resultCacheInvalidateQueryRegions(\$client->getTransactionManager(), {$regionsExpr});";
+        return "\$this->queryCache()->invalidate(\$__cacheTx, {$regionsExpr});";
     }
 
     /**
@@ -850,380 +589,28 @@ PHP;
         return '[' . implode(', ', $parts) . ']';
     }
 
-    private function mapperUsesResultCache(MapperIr $mapper): bool
-    {
-        foreach ($mapper->getStatements() as $statement) {
-            if ($statement->getKind() === StatementIr::KIND_SELECT && $statement->getResultCacheTtl() !== null) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private function mapperUsesEntityCache(MapperIr $mapper): bool
-    {
-        foreach ($mapper->getResultMaps() as $resultMap) {
-            if (!$resultMap->hasCache()) {
-                continue;
-            }
-            if ($this->context->resultMapIdColumns($resultMap) === []) {
-                continue;
-            }
-            return true;
-        }
-        return false;
-    }
-
-    private function mapperUsesCollectionCache(MapperIr $mapper): bool
-    {
-        return $this->collectionCachePlanner->usesCollectionCache($mapper);
-    }
-
-    private function resultCacheRegion(MapperIr $mapper, StatementIr $statement): string
-    {
-        return $statement->getResultCacheRegion() ?? $mapper->getNamespace();
-    }
-
-    /**
-     * @return string[]
-     */
-    private function resultCacheRegions(MapperIr $mapper): array
-    {
-        $regions = [];
-        foreach ($mapper->getStatements() as $statement) {
-            if ($statement->getKind() !== StatementIr::KIND_SELECT || $statement->getResultCacheTtl() === null) {
-                continue;
-            }
-            $regions[$this->resultCacheRegion($mapper, $statement)] = true;
-        }
-        $list = array_keys($regions);
-        sort($list, SORT_STRING);
-        return $list;
-    }
-
     private function renderResultCacheSupport(MapperIr $mapper): string
     {
-        $regionLiterals = [];
-        foreach ($this->resultCacheRegions($mapper) as $region) {
-            $regionLiterals[] = var_export($region, true);
-        }
-        $regions = '[' . implode(', ', $regionLiterals) . ']';
-
+        $regions = $this->renderStringListExpr($mapper->queryCacheRegions());
         return <<<PHP
-    /** @var list<string> */
-    private const array RESULT_CACHE_REGIONS = {$regions};
+    private ?\\Archetype\\Cache\\QueryResultCache \$queryCache = null;
 
-    /** @var array<string, array{expiresAt: int, regionTs: int, value: array}> */
-    private array \$resultCache = [];
-    /** @var array<string, int> */
-    private array \$resultCacheRegionTimestamps = [];
-    /** @var array<int, array{all: bool, regions: array<string, bool>}> */
-    private array \$resultCachePendingTxInvalidation = [];
-
-    /**
-     * @return list<string>
-     */
-    public function l2QueryCacheRegions(): array
+    public function queryCache(): \\Archetype\\Cache\\QueryResultCache
     {
-        return self::RESULT_CACHE_REGIONS;
-    }
-
-    /**
-     * @param list<string>|null \$regions
-     */
-    public function l2EvictQueryRegions(?array \$regions = null): void
-    {
-        \$this->resultCacheInvalidateQueryRegions(null, \$regions);
-    }
-
-    private function resultCacheKey(string \$region, string \$sql, ?array \$bind): string
-    {
-        return md5(\$region . "\0" . \$sql . "\0" . serialize(\$bind));
-    }
-
-    private function resultCacheModeReadAllowed(string \$mode): bool
-    {
-        return \$mode === 'normal' || \$mode === 'get';
-    }
-
-    private function resultCacheModeWriteAllowed(string \$mode): bool
-    {
-        return \$mode === 'normal' || \$mode === 'put' || \$mode === 'refresh';
-    }
-
-    private function resultCacheGet(string \$region, string \$mode, string \$key): ?array
-    {
-        if (!\$this->resultCacheModeReadAllowed(\$mode)) {
-            return null;
-        }
-
-        if (\$this->l2CacheFactory !== null) {
-            try {
-                \$entry = \$this->l2CacheFactory->getQueryRegion(\$region)->get(\$key);
-            } catch (\\Throwable) {
-                \$this->l2CacheLogger?->miss(\$region, \$key);
-                return null;
-            }
-        } else {
-            \$entry = \$this->resultCache[\$key] ?? null;
-        }
-        if (!is_array(\$entry)) {
-            \$this->l2CacheLogger?->miss(\$region, \$key);
-            return null;
-        }
-
-        \$expiresAt = (int)(\$entry['expiresAt'] ?? 0);
-        if (\$expiresAt !== 0 && \$expiresAt < time()) {
-            \$this->resultCacheEvictKey(\$region, \$key);
-            \$this->l2CacheLogger?->miss(\$region, \$key);
-            \$this->l2CacheLogger?->evict(\$region, \$key);
-            return null;
-        }
-
-        \$entryRegionTs = (int)(\$entry['regionTs'] ?? 0);
-        \$currentRegionTs = \$this->resultCacheRegionTimestamp(\$region);
-        if (\$currentRegionTs === null) {
-            \$this->l2CacheLogger?->miss(\$region, \$key);
-            return null;
-        }
-        if (\$entryRegionTs < \$currentRegionTs) {
-            \$this->resultCacheEvictKey(\$region, \$key);
-            \$this->l2CacheLogger?->miss(\$region, \$key);
-            \$this->l2CacheLogger?->evict(\$region, \$key);
-            return null;
-        }
-
-        \$value = \$entry['value'] ?? null;
-        if (!is_array(\$value)) {
-            \$this->l2CacheLogger?->miss(\$region, \$key);
-            return null;
-        }
-
-        \$this->l2CacheLogger?->hit(\$region, \$key);
-        return \$value;
-    }
-
-    private function resultCacheResolveTtl(string \$region, int \$ttl): int
-    {
-        if (\$this->l2CacheFactory === null) {
-            return \$ttl;
-        }
-
-        try {
-            \$configured = \$this->l2CacheFactory->getRegionsConfiguration()->getLifetime(\$region);
-        } catch (\\Throwable) {
-            return \$ttl;
-        }
-        if (\$configured > 0) {
-            return \$configured;
-        }
-
-        return \$ttl;
-    }
-
-    private function resultCachePut(string \$region, string \$mode, string \$key, int \$ttl, array \$value): array
-    {
-        if (!\$this->resultCacheModeWriteAllowed(\$mode)) {
-            return \$value;
-        }
-
-        \$effectiveTtl = \$this->resultCacheResolveTtl(\$region, \$ttl);
-        \$regionTs = \$this->resultCacheRegionTimestamp(\$region);
-        if (\$regionTs === null) {
-            return \$value;
-        }
-        \$entry = [
-            'expiresAt' => \$effectiveTtl > 0 ? time() + \$effectiveTtl : 0,
-            'regionTs' => \$regionTs,
-            'value' => \$value,
-        ];
-        if (\$this->l2CacheFactory !== null) {
-            try {
-                \$this->l2CacheFactory->getQueryRegion(\$region)->put(\$key, \$entry, \$effectiveTtl);
-            } catch (\\Throwable) {
-                return \$value;
-            }
-        } else {
-            \$this->resultCache[\$key] = \$entry;
-        }
-        \$this->l2CacheLogger?->put(\$region, \$key);
-        return \$value;
-    }
-
-    private function resultCacheEvictKey(string \$region, string \$key): void
-    {
-        if (\$this->l2CacheFactory !== null) {
-            try {
-                \$this->l2CacheFactory->getQueryRegion(\$region)->evict(\$key);
-            } catch (\\Throwable) {
-                // Cache backend failure must not break read path.
-            }
-            return;
-        }
-
-        unset(\$this->resultCache[\$key]);
-    }
-
-    private function resultCacheRegionTimestamp(string \$region): ?int
-    {
-        if (\$this->l2CacheFactory !== null) {
-            try {
-                \$ts = \$this->l2CacheFactory->getTimestampRegion()->getTimestamp(\$region);
-            } catch (\\Throwable) {
-                return null;
-            }
-            return \$ts ?? 0;
-        }
-        return \$this->resultCacheRegionTimestamps[\$region] ?? 0;
-    }
-
-    private function resultCacheTouchRegion(string \$region): void
-    {
-        if (\$this->l2CacheFactory !== null) {
-            try {
-                \$this->l2CacheFactory->getTimestampRegion()->update(\$region);
-            } catch (\\Throwable) {
-                try {
-                    \$this->l2CacheFactory->getQueryRegion(\$region)->evictAll();
-                } catch (\\Throwable) {
-                    // Cache backend failure must not break write path.
-                }
-                \$this->l2CacheLogger?->evictRegion(\$region);
-                return;
-            }
-        } else {
-            \$this->resultCacheRegionTimestamps[\$region] = time();
-        }
-        \$this->l2CacheLogger?->evictRegion(\$region);
-    }
-
-    /**
-     * @param list<string>|null \$regions
-     * @return list<string>
-     */
-    private function resultCacheNormalizeRegions(?array \$regions): array
-    {
-        if (\$regions === null || \$regions === []) {
-            return self::RESULT_CACHE_REGIONS;
-        }
-
-        \$allowed = array_fill_keys(self::RESULT_CACHE_REGIONS, true);
-        \$normalized = [];
-        foreach (\$regions as \$region) {
-            if (!is_string(\$region)) {
-                continue;
-            }
-            \$name = trim(\$region);
-            if (\$name === '' || !isset(\$allowed[\$name])) {
-                continue;
-            }
-            \$normalized[\$name] = true;
-        }
-
-        return array_keys(\$normalized);
-    }
-
-    /**
-     * @param list<string>|null \$regions
-     */
-    private function resultCacheInvalidateNow(?array \$regions = null): void
-    {
-        foreach (\$this->resultCacheNormalizeRegions(\$regions) as \$region) {
-            \$this->resultCacheTouchRegion(\$region);
-        }
-        if (\$this->l2CacheFactory === null) {
-            \$this->resultCache = [];
-        }
-    }
-
-    /**
-     * @param list<string>|null \$regions
-     */
-    private function resultCacheInvalidateQueryRegions(
-        ?\Archetype\Database\TransactionExecutor \$transaction = null,
-        ?array \$regions = null
-    ): void
-    {
-        \$targetRegions = \$this->resultCacheNormalizeRegions(\$regions);
-        if (\$targetRegions === []) {
-            return;
-        }
-
-        if (\$transaction instanceof \Archetype\Database\TransactionHookExecutor && \$transaction->getLevel() > 0) {
-            \$txId = spl_object_id(\$transaction);
-            if (!isset(\$this->resultCachePendingTxInvalidation[\$txId])) {
-                \$this->resultCachePendingTxInvalidation[\$txId] = ['all' => false, 'regions' => []];
-                \$transaction->addAfterCommitCallback(function () use (\$txId): void {
-                    \$pending = \$this->resultCachePendingTxInvalidation[\$txId] ?? null;
-                    unset(\$this->resultCachePendingTxInvalidation[\$txId]);
-                    if (!is_array(\$pending)) {
-                        return;
-                    }
-                    if ((\$pending['all'] ?? false) === true) {
-                        \$this->resultCacheInvalidateNow();
-                        return;
-                    }
-                    /** @var array<string, bool> \$pendingRegions */
-                    \$pendingRegions = (array)(\$pending['regions'] ?? []);
-                    if (\$pendingRegions === []) {
-                        return;
-                    }
-                    \$this->resultCacheInvalidateNow(array_keys(\$pendingRegions));
-                });
-                \$transaction->addAfterRollbackCallback(function () use (\$txId): void {
-                    unset(\$this->resultCachePendingTxInvalidation[\$txId]);
-                });
-            }
-
-            if (count(\$targetRegions) === count(self::RESULT_CACHE_REGIONS)) {
-                \$this->resultCachePendingTxInvalidation[\$txId]['all'] = true;
-                \$this->resultCachePendingTxInvalidation[\$txId]['regions'] = [];
-                return;
-            }
-
-            if ((\$this->resultCachePendingTxInvalidation[\$txId]['all'] ?? false) === true) {
-                return;
-            }
-
-            foreach (\$targetRegions as \$region) {
-                \$this->resultCachePendingTxInvalidation[\$txId]['regions'][\$region] = true;
-            }
-            return;
-        }
-
-        \$this->resultCacheInvalidateNow(\$targetRegions);
-    }
-
-    private function resultCacheClear(): void
-    {
-        \$this->resultCacheInvalidateQueryRegions();
+        return \$this->queryCache ??= new \\Archetype\\Cache\\QueryResultCache(
+            {$regions}, \$this->l2CacheFactory, \$this->l2CacheLogger
+        );
     }
 PHP;
     }
 
-    private function renderL2CacheTransactionSupport(): string
+    private function renderTransactionAccess(): string
     {
         return <<<PHP
-    public function l2CacheTransactionExecutor(string \$client): \\Archetype\\Database\\TransactionExecutor
+    public function transactionExecutor(string \$client): \\Archetype\\Database\\TransactionExecutor
     {
         return \$this->clientRegistry->get(\$client)->getTransactionManager();
     }
 PHP;
     }
-
-    private function renderClientCallExpr(string $kind, string $bindVar, bool $stream = false): string
-    {
-        $method = match ($kind) {
-            StatementIr::KIND_SELECT => $stream ? 'selectStream' : 'select',
-            StatementIr::KIND_INSERT => 'insert',
-            StatementIr::KIND_UPDATE => 'update',
-            StatementIr::KIND_DELETE => 'delete',
-            default => throw new \RuntimeException("Unsupported statement kind: {$kind}"),
-        };
-        if ($bindVar === 'null') {
-            return "\$client->{$method}(\$sql)";
-        }
-        return "\$client->{$method}(\$sql, {$bindVar})";
-    }
-
 }

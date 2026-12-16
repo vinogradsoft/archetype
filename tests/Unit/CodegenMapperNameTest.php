@@ -81,10 +81,16 @@ XML;
             $this->expectException(\RuntimeException::class);
             $this->expectExceptionMessage('Unsafe output path');
             $generator->writeFiles([
+                'First.php' => '<?php',
                 '../../tmp/archetype-pwn.php' => '<?php echo 1;',
             ], $outDir);
         } finally {
-            @rmdir($outDir);
+            try {
+                self::assertFileDoesNotExist($outDir . '/First.php');
+            } finally {
+                @unlink($outDir . '/First.php');
+                @rmdir($outDir);
+            }
         }
     }
 

@@ -166,6 +166,8 @@ final class CodegenCollectionCacheEntryRuntimeTest extends TestCase
 
 final class TargetEntityCollectionCacheTestClient implements Client
 {
+    use \Test\Support\StreamsSelectedRows;
+
     /** @var array<int, array<int, array<string, mixed>>> */
     private array $postsByUserId = [];
 
@@ -258,14 +260,6 @@ final class TargetEntityCollectionCacheTestClient implements Client
         }
 
         return [];
-    }
-
-    #[\Override]
-    public function selectStream(string $query, ?array $bindValues = null): iterable
-    {
-        foreach ($this->select($query, $bindValues) as $row) {
-            yield $row;
-        }
     }
 
     #[\Override]

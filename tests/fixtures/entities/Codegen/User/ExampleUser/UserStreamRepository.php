@@ -7,6 +7,8 @@ interface UserStreamRepository
 {
     public function streamUsers(): iterable;
 
+    public function streamManagedUsers(): iterable;
+
     public function streamUsernames(): iterable;
 
     public function listUsersReadOnly(): array;

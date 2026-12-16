@@ -22,11 +22,8 @@ final class CodegenSecretPolicyIntegrationTest extends TestCase
         $constructorPath = 'Archetype/Codegen/Policy/ExampleSecret/ExampleSecretObjectConstructor.php';
         $this->assertArrayHasKey($constructorPath, $files);
         $constructorCode = $files[$constructorPath];
-        $this->assertGreaterThanOrEqual(
-            2,
-            substr_count($constructorCode, "SecretStringConverter', \$value"),
-            'Expected secret converter to be applied at least for resultMap and embeddable fields.'
-        );
+        $this->assertStringContainsString("SecretStringConverter', \$val_token)", $constructorCode);
+        $this->assertStringContainsString("SecretStringConverter', \$val_apiKey)", $constructorCode);
 
         $dataAccessPath = 'Archetype/Codegen/Policy/ExampleSecret/ExampleSecretDataAccess.php';
         $this->assertArrayHasKey($dataAccessPath, $files);

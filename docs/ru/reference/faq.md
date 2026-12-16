@@ -1,21 +1,8 @@
-# ❓ FAQ
+# FAQ
 
 Короткие ответы по частым проблемам в текущей версии Archetype: parser/codegen, runtime, UnitOfWork, performance и транзакции.
 
----
-
-## 📋 Содержание
-
-1. [Общие вопросы](#-общие-вопросы)
-2. [Генерация и XML-маппинг](#-генерация-и-xml-маппинг)
-3. [UnitOfWork и Identity Map](#-unitofwork-и-identity-map)
-4. [Производительность: N+1, batch, cache](#-производительность-n1-batch-cache)
-5. [Транзакции, locks и retry](#-транзакции-locks-и-retry)
-6. [Быстрый чек перед дебагом](#-быстрый-чек-перед-дебагом)
-
----
-
-## 🧭 Общие вопросы
+## Общие вопросы
 
 ### Почему XML + codegen, а не runtime mapping?
 
@@ -24,21 +11,21 @@
 - репозитории и data-access слой генерируются заранее, поэтому runtime проще;
 - SQL контролируемый (и не “прячется” в runtime метаданных).
 
-См. также: [🩺 Диагностика и валидация](diagnostics.md), [📌 Ограничения](limitations.md).
+См. также: [Диагностика и валидация](diagnostics.md), [Ограничения](limitations.md).
 
 ### С чего начинать в новом проекте?
 
 Минимальный путь:
-1. [🎓 Быстрый старт](../tutorials/getting-started.md)
-2. [🛠️ Первое CRUD-приложение](../tutorials/first-crud.md)
-3. [✅ Путь в прод (checklist)](../tutorials/path-to-production.md)
+1. [Быстрый старт](../tutorials/getting-started.md)
+2. [Первое CRUD-приложение](../tutorials/first-crud.md)
+3. [Путь в прод (checklist)](../tutorials/path-to-production.md)
 
 ### Как обновлять сгенерированный код?
 
 - Если меняли XML, запускайте `codegen` заново.
 - Перед codegen полезно прогонять `diagnostics --strict`, чтобы ловить ошибки раньше.
 
-См. также: [🖥️ CLI-команды](cli-reference.md).
+См. также: [CLI-команды](cli-reference.md).
 
 ### Как проверять мапперы в CI “как gate”, а не формально?
 
@@ -51,7 +38,7 @@
 
 Если вы хотите фейлить пайплайн при “нет DB env”, используйте `--json` и проверяйте `sql.skipped=false`.
 
-См. также: [🩺 Диагностика и валидация](diagnostics.md).
+См. также: [Диагностика и валидация](diagnostics.md).
 
 ### Как дебажить SQL и понять, что происходит в рантайме?
 
@@ -60,14 +47,14 @@
 - посмотрите warnings/errors в `diagnostics`;
 - если похоже на N+1, проверьте batch-select и лог повторяющихся select.
 
-См. также: [📊 SQL-логирование и метрики](logging.md), [📦 Batch-select и N+1](batch-select.md).
+См. также: [SQL-логирование и метрики](logging.md), [Batch-select и N+1](batch-select.md).
 
 ### Как безопасно использовать `${...}` для сортировки/колонок?
 
 Не прокидывайте в `${...}` пользовательский ввод напрямую.
 Используйте `textSubstitution="identifier"` и allowlist-хелперы `SqlHelper` (external key -> заранее известный safe fragment).
 
-См. также: [🛡️ Безопасность](security.md).
+См. также: [Безопасность](security.md).
 
 ### Что делать, если нужно “production-safe” wiring (HTTP/logging/schema hooks)?
 
@@ -75,9 +62,7 @@
 
 См. [подготовку к запуску в продакшене](../tutorials/path-to-production.md).
 
----
-
-## 🧩 Генерация и XML-маппинг
+## Генерация и XML-маппинг
 
 ### `Interface not found: ...` / `Not an interface: ...`
 
@@ -138,9 +123,7 @@
 Ошибка в выражениях `<bind value="...">` или `test="..."` у dynamic SQL.
 Проверьте синтаксис выражения и используемые функции/операторы.
 
----
-
-## 🔁 UnitOfWork и Identity Map
+## UnitOfWork и Identity Map
 
 ### `Id not null.`
 
@@ -174,9 +157,7 @@ Insert для `idStrategy=generated` не вернул/не присвоил id.
 В одном UoW уже есть объект с тем же identity key.
 Используйте `merge()` для повторного присоединения или работайте с одним экземпляром сущности в контексте UoW.
 
----
-
-## ⚡ Производительность: N+1, batch, cache
+## Производительность: N+1, batch, cache
 
 ### Как понять, что у меня N+1?
 
@@ -201,19 +182,14 @@ Insert для `idStrategy=generated` не вернул/не присвоил id.
 
 ### Почему `cacheTtl` не даёт ожидаемого эффекта?
 
-Важно:
-- result cache работает только для `select` с `cacheTtl`;
-- кэш хранится в памяти сгенерённого data-access класса (in-process);
-- любой `insert/update/delete` этого mapper очищает его result cache.
+Проверьте, что запрос выполняется вне транзакции и допускает чтение кеша. Для попадания должны совпасть имя клиента, регион, SQL и параметры. Без `L2CacheFactory` новый экземпляр `DataAccess` начинает с пустого кеша. После записи учитывайте `cacheEvict` и `cacheEvictRegions`. См. [правила инвалидации](caching.md#инвалидация).
 
 ### Что с statement cache?
 
 Для PDO-клиентов настройте `statement_cache_size` (`>= 0`) или `statement_cache`.
 Для production обычно имеет смысл положительный размер cache.
 
----
-
-## 🔒 Транзакции, locks и retry
+## Транзакции, locks и retry
 
 ### `Optimistic lock failed for ...`
 
@@ -261,23 +237,19 @@ $uow->setRetryPolicy(
 Нет, это best-effort координация через `CompositeTransactionManager`, не 2PC.
 При частичном сбое commit между источниками возможен partial commit.
 
----
-
-## ✅ Быстрый чек перед дебагом
+## Быстрый чек перед дебагом
 
 1. Прогоните валидацию:
 
 ```bash
-php bin/archetype diagnostics --in mappers --strict --json
+php vendor/bin/archetype diagnostics --in mappers --strict --json
 ```
 
 2. Проверьте runtime capabilities в выводе diagnostics.
 3. Сверьте `profile/fetch-profile`, `resultMap`, return types интерфейса и XML `id`.
 4. Для runtime-конфликтов проверьте логи SQL и retry-статистику UoW (`retryStats()`).
 
----
-
-## 🔗 См. также
+## См. также
 
 - [XML-маппинг (полная спецификация)](xml-mapping-reference.md)
 - [Динамический SQL](dynamic-sql-reference.md)

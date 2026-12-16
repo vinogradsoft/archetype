@@ -1,25 +1,12 @@
-# 🔧 Troubleshooting
+# Troubleshooting
 
 Быстрый поиск решения по тексту ошибки или симптому.
 
 Если ваша проблема не описана здесь, попробуйте:
-1. `php bin/archetype diagnostics --in mappers --strict --json`
+1. `php vendor/bin/archetype diagnostics --in mappers --strict --json`
 2. [FAQ](faq.md) — частые вопросы по категориям.
 
----
-
-## 📋 Содержание
-
-1. [Ошибки codegen и diagnostics](#-ошибки-codegen-и-diagnostics)
-2. [Ошибки runtime](#-ошибки-runtime)
-3. [UnitOfWork и Identity Map](#-unitofwork-и-identity-map)
-4. [Производительность](#-производительность)
-5. [Schema tools](#-schema-tools)
-6. [Быстрый чек перед дебагом](#-быстрый-чек-перед-дебагом)
-
----
-
-## 🔨 Ошибки codegen и diagnostics
+## Ошибки codegen и diagnostics
 
 | Сообщение | Причина | Решение |
 |-----------|---------|---------|
@@ -41,21 +28,19 @@
 | `bulkParam is not compatible with dynamic SQL` | Bulk + dynamic SQL | Bulk DML работает только со статическим SQL |
 | `globalFilter must not contain ${...}` | Text substitution в globalFilter | Используйте `#{param}` для bind values |
 
----
-
-## ⚡ Ошибки runtime
+## Ошибки runtime
 
 | Сообщение | Причина | Решение |
 |-----------|---------|---------|
+| `Pessimistic lock requires an active transaction` | У выбранного клиента нет открытой транзакции | Вызовите маппер внутри [транзакции этого клиента](pessimistic-locking.md) |
+| `Cannot refresh a locked … with unsaved changes or a missing snapshot` | Управляемый объект изменён или потерян снимок | Завершите локальные изменения или используйте отдельное чтение с `noIdentity="true"` для плоской карты |
 | `Database client does not support feature '...'` | Capability-guard: statement использует фичу, недоступную клиенту | Проверьте capabilities через `diagnostics`. Пример: HTTP client не поддерживает `locks` |
 | `Transaction executor does not support transactions` | Flush/transactional на нетранзакционном клиенте (HTTP/noop) | Используйте PDO client или `FlushOptions::withoutTransaction()` |
 | `Optimistic lock failed for ...` | Версия строки изменилась (конкурентная запись) | Перечитайте сущность, примените изменения, повторите update |
 | `Column ... not found in row` | SQL не возвращает колонку из resultMap | Проверьте SELECT-список и alias'ы в SQL |
 | Connection refused / timeout | БД недоступна | Проверьте host/port/credentials в `registerPdoPg`/`registerPdoMy` |
 
----
-
-## 💾 UnitOfWork и Identity Map
+## UnitOfWork и Identity Map
 
 | Сообщение | Причина | Решение |
 |-----------|---------|---------|
@@ -67,20 +52,16 @@
 | `Identity map already has a different instance.` | Два объекта с одним ID в одном UoW | Используйте `merge()` или работайте с одним экземпляром |
 | `Mapper does not implement AttachMergeMapper` | Вызов `attach`/`merge` без поддержки | Настройте mapper для attach/merge |
 
----
-
-## 🚀 Производительность
+## Производительность
 
 | Симптом | Вероятная причина | Решение |
 |---------|-------------------|---------|
 | Много одинаковых SELECT в логах | N+1 при загрузке связей | `batch="true"` на relation или JOIN через `resultMap` |
 | Медленный flush с большим количеством сущностей | Много отдельных INSERT/UPDATE | `persistAll` с `bulkOperation` или bulk DML |
 | Высокое потребление памяти | identity map/snapshot растут | `readOnly="true"` для read-only select, `clear()` между батчами |
-| `cacheTtl` не даёт эффекта | In-memory cache, сбрасывается при DML | Ожидаемое поведение: cache per data-access instance, не distributed |
+| `cacheTtl` не даёт эффекта | Транзакция, новый локальный кеш или сброс региона после записи | Проверьте `cacheMode`, область жизни фабрики и [правила инвалидации](caching.md#инвалидация) |
 
----
-
-## 🗄️ Schema tools
+## Schema tools
 
 | Сообщение | Причина | Решение |
 |-----------|---------|---------|
@@ -89,16 +70,14 @@
 | `Hook script not found / not executable` | Hook-скрипт отсутствует или нет execute bit | `chmod +x script.sh`, проверьте путь |
 | `Hook policy violation: ...` | Script вне разрешённого каталога (`--hook-allow-root`) | Переместите hook или добавьте его каталог в `--hook-allow-root` |
 
----
-
-## ✅ Быстрый чек перед дебагом
+## Быстрый чек перед дебагом
 
 ```bash
 # 1. Валидация маппинга
-php bin/archetype diagnostics --in mappers --strict --json
+php vendor/bin/archetype diagnostics --in mappers --strict --json
 
 # 2. Проверка capabilities (нужна БД)
-php bin/archetype diagnostics --in mappers --strict
+php vendor/bin/archetype diagnostics --in mappers --strict
 
 # 3. SQL-логирование на dev
 # Включите QueryLogger и смотрите повторяющиеся шаблоны
@@ -109,9 +88,7 @@ php bin/archetype diagnostics --in mappers --strict
 - Проверьте retry-статистику: `$uow->retryStats()`
 - Сверьте `profile`/`fetchProfile` и return types интерфейса.
 
----
-
-## 🔗 См. также
+## См. также
 
 - [FAQ](faq.md) — частые вопросы по категориям
 - [Ограничения](limitations.md) — жёсткие ограничения текущей версии

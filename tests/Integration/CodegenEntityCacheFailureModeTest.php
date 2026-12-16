@@ -184,6 +184,8 @@ final class CodegenEntityCacheFailureModeTest extends TestCase
 
 final class EntityCacheFailureTestClient implements Client
 {
+    use \Test\Support\StreamsSelectedRows;
+
     /** @var array<string, array<string, mixed>> */
     private array $rowsById = [];
     private int $selectCount = 0;
@@ -225,14 +227,6 @@ final class EntityCacheFailureTestClient implements Client
             return [];
         }
         return [$row];
-    }
-
-    #[\Override]
-    public function selectStream(string $query, ?array $bindValues = null): iterable
-    {
-        foreach ($this->select($query, $bindValues) as $row) {
-            yield $row;
-        }
     }
 
     #[\Override]

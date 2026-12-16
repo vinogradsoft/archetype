@@ -52,7 +52,7 @@ final class CollectionKeyMutationDetector
         $candidates = [];
 
         foreach ($paramColumns as $paramName => $column) {
-            if (is_string($column) && $column !== '') {
+            if ($column !== '') {
                 $candidates[$column] = true;
             }
 
