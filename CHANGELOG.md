@@ -36,7 +36,7 @@
 - Locking reads require an active transaction on the mapped client. Custom implementations of the internal `TransactionCapabilitiesProvider` contract must implement `isTransactionActive()`.
 - Standalone PHP attributes now pass the same argument and result checks as XML mappings. For objects, reference an XML result map with `#[ResultMap]`. Class names in `resultType` are rejected during generation.
 - The `seed` command selects the requested MySQL database before listing tables or executing SQL.
-- The XML schema remains at `resources/xsd/mapper-v1.xsd`. Application templates now live in the `archetype-examples` project.
+- The XML schema remains at `resources/xsd/mapper-v1.xsd`. The [SQLite example](https://github.com/vinogradsoft/archetype-examples) is a standalone application with a Composer lock file.
 - Run database tests with `composer test-e2e` from a source checkout. The library CLI no longer includes the development-only `ci-e2e` command.
 - Composer metadata now matches the BSD 3-Clause license. OPcache is optional.
 

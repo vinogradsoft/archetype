@@ -4,7 +4,7 @@
 
 Start with a question you can answer by running a few lines of PHP. If you read a temperature of `12`, set it to `15` and load the station again, which value comes back?
 
-[Build a mapper with SQLite](getting-started.md) to try it. The walkthrough includes the whole application, from a local Composer installation to the final read. Run it twice, once with `flush()` and once without it. Each run starts with a fresh table in memory.
+[Run the weather station](https://github.com/vinogradsoft/archetype-examples) or [build it step by step](getting-started.md). Try it twice, once with `flush()` and once without it. Each run starts with a fresh SQLite table in memory.
 
 ## Explore the example
 

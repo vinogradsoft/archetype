@@ -48,9 +48,18 @@ $work->flush();
 
 ## Try it locally
 
-[Build the example in English](docs/en/getting-started.md) or [пройдите пример на русском](docs/ru/tutorials/getting-started.md). The script creates its own table in memory, reads `12`, writes `15` and reads the new value back. You'll need PHP 8.4+, Composer 2.2+, DOM, cURL and PDO SQLite.
+The [weather station example](https://github.com/vinogradsoft/archetype-examples) runs in memory with SQLite. You need PHP 8.4+, Composer 2.2+, DOM, cURL and PDO SQLite. Composer installs Archetype from GitHub.
 
-If you cloned this repository, put the example application in a **separate directory** next to `archetype/`. The tutorial shows how to install the checkout through a Composer path repository. If your Composer repository already provides the package, use `composer require vinogradsoft/archetype` in the application directory.
+```sh
+git clone https://github.com/vinogradsoft/archetype-examples.git
+cd archetype-examples
+composer install
+composer demo
+```
+
+You should see `12` and then `15`. To see what `flush()` does, comment out just that line in [run.php](https://github.com/vinogradsoft/archetype-examples/blob/main/run.php) and run `composer demo` again. The second query now reads `12` from SQLite.
+
+Build the same application step by step [in English](docs/en/getting-started.md) or [на русском](docs/ru/tutorials/getting-started.md).
 
 ## Use Archetype in an application
 
@@ -80,7 +89,5 @@ Archetype is under active development. Check the [changelog](CHANGELOG.md) befor
 - [Object identity, writes and transactions](docs/en/runtime.md)
 - [Command line tools](docs/en/cli.md)
 - [Примеры запросов, связей и транзакций на русском](docs/ru/tutorials/README.md)
-
-The separate `archetype-examples` project contains a starter application, integrations and benchmarks.
 
 Archetype is distributed under the [BSD 3-Clause License](LICENSE).

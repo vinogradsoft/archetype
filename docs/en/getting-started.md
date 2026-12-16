@@ -4,9 +4,11 @@
 
 Read the temperature at a weather station, change it and verify the stored value. The example creates a table in memory on each run. You need PHP 8.4+, Composer 2.2+, DOM, cURL and PDO SQLite. No database server or environment file is involved.
 
+To run the finished application, clone [archetype-examples](https://github.com/vinogradsoft/archetype-examples) and run `composer install` followed by `composer demo` there. The steps below build the same application from scratch.
+
 ## Create an application
 
-If you have a checkout, start in the directory that contains `archetype/`. Create a sibling directory for the application and run the rest of the commands from there.
+Create the application in its own directory. Run all subsequent commands from `weather/`.
 
 ```sh
 mkdir -p weather/src/Weather weather/mappers
@@ -35,14 +37,19 @@ Save the following file in `weather/`. Composer will look for application classe
 }
 ```
 
-For a local checkout, tell Composer where to find the library and install its dependencies.
+Tell Composer to fetch Archetype from GitHub. The second command installs the current revision of `main` and records it in `composer.lock`.
+
+```sh
+composer config repositories.archetype vcs https://github.com/vinogradsoft/archetype
+composer require vinogradsoft/archetype:dev-main
+```
+
+To test local changes in a checkout at `../archetype`, use these two commands in place of the GitHub commands.
 
 ```sh
 composer config repositories.archetype path ../archetype
 composer require vinogradsoft/archetype:@dev
 ```
-
-If your Composer repository already provides the package, you can replace both commands with `composer require vinogradsoft/archetype`.
 
 ## Define the PHP contract
 

@@ -4,9 +4,11 @@
 
 Прочитаем показание метеостанции, изменим температуру и проверим сохранённое значение. При каждом запуске пример сам создаёт таблицу в памяти. Понадобятся PHP 8.4+, Composer 2.2+, расширения DOM, cURL и PDO SQLite. Сервер базы данных и файл окружения не нужны.
 
+Чтобы сразу запустить [готовый пример](https://github.com/vinogradsoft/archetype-examples), клонируйте его и выполните в нём `composer install` и `composer demo`. Дальше мы соберём это же приложение с нуля.
+
 ## Создайте приложение
 
-Если вы скачали исходники Archetype, откройте каталог, в котором лежит папка `archetype/`. Создайте рядом с ней приложение. Все дальнейшие команды выполняйте из `weather/`.
+Создайте приложение в отдельном каталоге. Все дальнейшие команды выполняйте из `weather/`.
 
 ```sh
 mkdir -p weather/src/Weather weather/mappers
@@ -35,14 +37,14 @@ cd weather
 }
 ```
 
-Подключите локальную копию библиотеки. Первая команда сообщает Composer, где её искать, вторая устанавливает зависимости.
+Укажите Composer, где найти Archetype на GitHub. Вторая команда установит текущую версию ветки `main` и запишет идентификатор коммита в `composer.lock`.
 
 ```sh
-composer config repositories.archetype path ../archetype
-composer require vinogradsoft/archetype:@dev
+composer config repositories.archetype vcs https://github.com/vinogradsoft/archetype
+composer require vinogradsoft/archetype:dev-main
 ```
 
-Если пакет уже доступен в вашем Composer-репозитории, эти две команды можно заменить одной — `composer require vinogradsoft/archetype`.
+Если вы проверяете свои изменения в локальной копии `../archetype`, вместо команд для GitHub выполните две команды из [инструкции по установке](../reference/installation.md#из-локальной-копии).
 
 ## Опишите контракт на PHP
 
