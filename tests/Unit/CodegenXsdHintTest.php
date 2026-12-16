@@ -35,6 +35,42 @@ final class CodegenXsdHintTest extends TestCase
         $this->assertNotNull($mapper->getStatement('insertUser'));
     }
 
+    /** @dataProvider mapperExamples */
+    public function testSchemaAcceptsMappedElements(string $fixture): void
+    {
+        $doc = new \DOMDocument();
+        self::assertTrue($doc->load($this->rootPath('tests/fixtures/xml/' . $fixture), LIBXML_NONET));
+        self::assertTrue($doc->schemaValidate($this->rootPath('resources/xsd/mapper-v1.xsd')));
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function mapperExamples(): iterable
+    {
+        yield 'property map' => ['codegen/codegen-user-propertymap.xml'];
+        yield 'projection' => ['codegen/codegen-projection.xml'];
+        yield 'index' => ['schema/schema-basic.xml'];
+    }
+
+    public function testSchemaReservesTheWildcardForOtherNamespaces(): void
+    {
+        $doc = new \DOMDocument();
+        $schema = $this->rootPath('resources/xsd/mapper-v1.xsd');
+        self::assertTrue($doc->loadXML(
+            '<mapper namespace="Example" xmlns:meta="urn:example"><meta:note/></mapper>',
+            LIBXML_NONET
+        ));
+        self::assertTrue($doc->schemaValidate($schema));
+
+        $doc->documentElement->appendChild($doc->createElement('note'));
+        $previous = libxml_use_internal_errors(true);
+        try {
+            self::assertFalse($doc->schemaValidate($schema));
+        } finally {
+            libxml_clear_errors();
+            libxml_use_internal_errors($previous);
+        }
+    }
+
     private function rootPath(string $relative): string
     {
         $root = dirname(__DIR__, 2);

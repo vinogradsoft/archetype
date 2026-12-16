@@ -27,7 +27,7 @@
       <xs:element ref="trim"/>
       <xs:element ref="foreach"/>
       <xs:element ref="selectKey"/>
-      <xs:any minOccurs="0" maxOccurs="unbounded" processContents="lax"/>
+      <xs:any namespace="##other" processContents="lax"/>
     </xs:choice>
     <xs:anyAttribute processContents="lax"/>
   </xs:complexType>
@@ -38,14 +38,16 @@
         <xs:element ref="sql"/>
         <xs:element ref="resultMap"/>
         <xs:element ref="embeddableMap"/>
+        <xs:element ref="propertyMap"/>
         <xs:element ref="writeMap"/>
         <xs:element ref="criteria"/>
+        <xs:element ref="projection"/>
         <xs:element ref="pagination"/>
         <xs:element ref="select"/>
         <xs:element ref="insert"/>
         <xs:element ref="update"/>
         <xs:element ref="delete"/>
-        <xs:any minOccurs="0" maxOccurs="unbounded" processContents="lax"/>
+        <xs:any namespace="##other" processContents="lax"/>
       </xs:choice>
       <xs:attribute name="namespace" type="xs:string" use="required"/>
       <xs:attribute name="interface" type="xs:string"/>
@@ -75,7 +77,14 @@
         <xs:element ref="collection"/>
         <xs:element ref="embeddable"/>
         <xs:element ref="discriminator"/>
-        <xs:any minOccurs="0" maxOccurs="unbounded" processContents="lax"/>
+        <xs:element name="index">
+          <xs:complexType>
+            <xs:attribute name="columns" type="xs:string" use="required"/>
+            <xs:attribute name="unique" type="xs:boolean"/>
+            <xs:attribute name="name" type="xs:string"/>
+          </xs:complexType>
+        </xs:element>
+        <xs:any namespace="##other" processContents="lax"/>
       </xs:choice>
       <xs:attribute name="id" type="identifierType" use="required"/>
       <xs:attribute name="type" type="xs:string" use="required"/>
@@ -92,7 +101,7 @@
       <xs:choice minOccurs="0" maxOccurs="unbounded">
         <xs:element ref="constructor"/>
         <xs:element ref="result"/>
-        <xs:any minOccurs="0" maxOccurs="unbounded" processContents="lax"/>
+        <xs:any namespace="##other" processContents="lax"/>
       </xs:choice>
       <xs:attribute name="id" type="identifierType" use="required"/>
       <xs:attribute name="type" type="xs:string" use="required"/>
@@ -103,12 +112,32 @@
     </xs:complexType>
   </xs:element>
 
+  <xs:element name="propertyMap">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="property" minOccurs="0" maxOccurs="unbounded">
+          <xs:complexType>
+            <xs:attribute name="name" type="identifierType" use="required"/>
+            <xs:attribute name="access" type="xs:string"/>
+            <xs:attribute name="method" type="identifierType"/>
+            <xs:attribute name="converter" type="xs:string"/>
+            <xs:attribute name="cast" type="xs:string"/>
+            <xs:attribute name="secret" type="xs:boolean"/>
+          </xs:complexType>
+        </xs:element>
+      </xs:sequence>
+      <xs:attribute name="id" type="identifierType" use="required"/>
+      <xs:attribute name="type" type="xs:string" use="required"/>
+      <xs:attribute name="access" type="xs:string"/>
+    </xs:complexType>
+  </xs:element>
+
   <xs:element name="writeMap">
     <xs:complexType>
       <xs:choice minOccurs="0" maxOccurs="unbounded">
         <xs:element ref="field"/>
         <xs:element ref="embeddable"/>
-        <xs:any minOccurs="0" maxOccurs="unbounded" processContents="lax"/>
+        <xs:any namespace="##other" processContents="lax"/>
       </xs:choice>
       <xs:attribute name="id" type="identifierType" use="required"/>
       <xs:attribute name="type" type="xs:string" use="required"/>
@@ -121,7 +150,7 @@
       <xs:choice minOccurs="0" maxOccurs="unbounded">
         <xs:element ref="field"/>
         <xs:element ref="sort"/>
-        <xs:any minOccurs="0" maxOccurs="unbounded" processContents="lax"/>
+        <xs:any namespace="##other" processContents="lax"/>
       </xs:choice>
       <xs:attribute name="id" type="identifierType" use="required"/>
       <xs:attribute name="resultMap" type="identifierType"/>
@@ -129,11 +158,31 @@
     </xs:complexType>
   </xs:element>
 
+  <xs:complexType name="ProjectionColumnType">
+    <xs:attribute name="name" type="identifierType" use="required"/>
+    <xs:attribute name="column" type="xs:string" use="required"/>
+  </xs:complexType>
+
+  <xs:element name="projection">
+    <xs:complexType>
+      <xs:choice maxOccurs="unbounded">
+        <xs:element name="field" type="ProjectionColumnType"/>
+        <xs:element name="count" type="ProjectionColumnType"/>
+        <xs:element name="sum" type="ProjectionColumnType"/>
+        <xs:element name="min" type="ProjectionColumnType"/>
+        <xs:element name="max" type="ProjectionColumnType"/>
+        <xs:element name="avg" type="ProjectionColumnType"/>
+      </xs:choice>
+      <xs:attribute name="id" type="identifierType" use="required"/>
+      <xs:attribute name="resultMap" type="identifierType"/>
+    </xs:complexType>
+  </xs:element>
+
   <xs:element name="pagination">
     <xs:complexType>
       <xs:choice minOccurs="0" maxOccurs="unbounded">
         <xs:element ref="field"/>
-        <xs:any minOccurs="0" maxOccurs="unbounded" processContents="lax"/>
+        <xs:any namespace="##other" processContents="lax"/>
       </xs:choice>
       <xs:attribute name="id" type="identifierType" use="required"/>
       <xs:attribute name="mode" type="xs:string"/>
@@ -149,6 +198,7 @@
           <xs:attribute name="resultMap" type="identifierType"/>
           <xs:attribute name="resultType" type="xs:string"/>
           <xs:attribute name="criteria" type="identifierType"/>
+          <xs:attribute name="projection" type="identifierType"/>
           <xs:attribute name="pagination" type="identifierType"/>
           <xs:attribute name="policyScopeParam" type="identifierType"/>
           <xs:attribute name="lock" type="xs:string"/>
@@ -292,7 +342,7 @@
     <xs:complexType>
       <xs:choice minOccurs="0" maxOccurs="unbounded">
         <xs:element ref="arg"/>
-        <xs:any minOccurs="0" maxOccurs="unbounded" processContents="lax"/>
+        <xs:any namespace="##other" processContents="lax"/>
       </xs:choice>
       <xs:anyAttribute processContents="lax"/>
     </xs:complexType>
