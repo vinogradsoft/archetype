@@ -406,10 +406,10 @@ final class HookSecurityPolicy
             );
         }
 
+        // Match the declared system path. The OS may provide it through a symlink.
         $interpreter = $tokens[0];
-        $normalizedInterpreter = realpath($interpreter) ?: $interpreter;
         if (basename($interpreter) === 'env') {
-            if (!in_array($normalizedInterpreter, self::STRICT_HOOK_ENV_PATH_ALLOWLIST, true)) {
+            if (!in_array($interpreter, self::STRICT_HOOK_ENV_PATH_ALLOWLIST, true)) {
                 throw new ToolException(
                     sprintf(
                         "Schema %s hook script env interpreter is not allowed (policy=%s): %s",
@@ -435,7 +435,7 @@ final class HookSecurityPolicy
             return;
         }
 
-        if (!in_array($normalizedInterpreter, self::STRICT_HOOK_INTERPRETER_PATH_ALLOWLIST, true)) {
+        if (!in_array($interpreter, self::STRICT_HOOK_INTERPRETER_PATH_ALLOWLIST, true)) {
             throw new ToolException(
                 sprintf(
                     "Schema %s hook script interpreter is not allowed (policy=%s): %s",

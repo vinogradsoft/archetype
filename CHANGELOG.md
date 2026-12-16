@@ -42,6 +42,7 @@
 
 ### Fixed
 
+- Strict schema hooks accept system interpreter paths such as `/usr/bin/env` when the OS provides them through symlinks. Hooks that name a project-local alias for the same interpreter are rejected.
 - XML parsing and merging preserve explicit separators between adjacent conditions and includes. A line beginning with the PHP nowdoc delimiter in a multiline query no longer breaks the generated class.
 - Code generation checks all outputs against each other and mapped types before writing. The CLI also reports conflicts across inputs in dry runs. Query class IDs must be valid, nonreserved PHP names.
 - Built-in client factories release their registry without waiting for PHP cycle collection. Keeping an HTTP client no longer retains unrelated database connections.

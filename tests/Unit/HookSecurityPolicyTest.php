@@ -87,6 +87,40 @@ final class HookSecurityPolicyTest extends TestCase
         }
     }
 
+    /**
+     * @group security
+     * @dataProvider interpreterAliases
+     */
+    public function testStrictHooksRejectProjectAliasesForSystemInterpreters(string $target, string $args): void
+    {
+        $root = sys_get_temp_dir() . '/hook-interpreter-' . bin2hex(random_bytes(8));
+        self::assertTrue(mkdir($root, 0700));
+        $alias = $root . '/' . basename($target);
+        $hook = $root . '/pre.sh';
+
+        try {
+            self::assertTrue(symlink($target, $alias));
+            self::assertNotFalse(file_put_contents($hook, "#!{$alias}{$args}\nexit 0\n"));
+            self::assertTrue(chmod($hook, 0700));
+
+            $policy = new HookSecurityPolicy($root);
+            $this->expectException(ToolException::class);
+            $this->expectExceptionMessage('interpreter is not allowed');
+            $policy->normalizeHookScripts([$hook], 'pre', 'repo-strict', []);
+        } finally {
+            @unlink($hook);
+            @unlink($alias);
+            @rmdir($root);
+        }
+    }
+
+    /** @return iterable<string, array{string, string}> */
+    public static function interpreterAliases(): iterable
+    {
+        yield 'env launcher' => ['/usr/bin/env', ' sh'];
+        yield 'direct shell' => ['/bin/sh', ''];
+    }
+
     public function testReadHookScriptSignatureReturnsDevInoHash(): void
     {
         $file = tempnam(sys_get_temp_dir(), 'hook_sig_');

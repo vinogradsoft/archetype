@@ -61,3 +61,5 @@ For an existing application, take a snapshot of the real starting schema with `s
 - To see the available cache names, run `php vendor/bin/archetype l2-cache --bootstrap var/l2-cache.php --list`. The [cache example](../ru/reference/l2-cache-ops.md) supplies the PHP file that returns the application's `L2CacheRuntime`. The command also accepts a single `L2CacheApi`.
 
 Only run application autoloaders, cache bootstraps and migration hooks you trust.
+
+With `--hook-policy=repo-strict`, start a migration hook with an approved system path such as `#!/bin/sh` or `#!/usr/bin/env sh`. The operating system can provide that path through a symlink. A project-local symlink to the same interpreter is rejected.
