@@ -2,20 +2,22 @@
 
 [Project overview](../../README.md) · [Русский](../ru/index.md)
 
-Archetype generates a PHP implementation of your repository interface. The SQL lives alongside the mapping, so you can see exactly which columns a read needs and which statement performs a write.
+Start with a question you can answer by running a few lines of PHP. If you read a temperature of `12`, set it to `15` and load the station again, which value comes back?
 
-## Start with a working application
+[Build a mapper with SQLite](getting-started.md) to try it. The walkthrough includes the whole application, from a local Composer installation to the final read. Run it twice, once with `flush()` and once without it. Each run starts with a fresh table in memory.
 
-[Build a mapper with SQLite](getting-started.md). The walkthrough includes every file, a Composer setup for a local checkout, a table in memory and a read after a change has been flushed.
+## Explore the example
 
-## Follow a query from source to database
+| Question | Guide |
+| --- | --- |
+| How does `degrees_c` become `$station->temperature`? | [Follow a value through the mapping](mapping.md) |
+| Can I use a PHP attribute for a query? | [Add a method that returns a single number](mapping.md#declare-a-query-with-php-attributes) |
+| How do I check a change before replacing the generated classes? | [Preview the generated files](cli.md#check-and-generate-a-mapper) |
+| Why can two reads give me the same PHP object? | [Look at identity and change tracking](runtime.md#understand-a-managed-object) |
+| What happens to my edits if the transaction rolls back? | [Try a transaction](runtime.md#use-a-transaction) |
 
-1. [Describe the query](mapping.md). Bind arguments, map columns to properties and choose the return type.
-2. [Generate and check the implementation](cli.md). Preview output, inspect diagnostics and keep generated classes on the application autoloader.
-3. [Use the generated mapper](runtime.md). Register a connection, read an object, track changes and set a transaction boundary.
+## Further reading
 
-## Go further
+The [Russian guides](../ru/index.md) include runnable examples of [dynamic filters](../ru/tutorials/dynamic-sql.md), [loading related objects](../ru/tutorials/working-with-relations.md), [batch writes](../ru/tutorials/batch-operations.md) and [second-level caching](../ru/reference/l2-cache.md).
 
-The [Russian reference](../ru/reference/README.md) covers [dynamic SQL](../ru/reference/dynamic-sql-reference.md), [relations](../ru/reference/association-mapping.md), [batch loading](../ru/reference/batch-select.md), [second-level caching](../ru/reference/l2-cache.md) and [schema tools](../ru/reference/schema-tools.md).
-
-For library development, see [Contributing](../../CONTRIBUTING.md). The [changelog](../../CHANGELOG.md) lists changes that affect applications.
+If you're changing Archetype itself, see [Contributing](../../CONTRIBUTING.md) for the test commands. Check the [changelog](../../CHANGELOG.md) before upgrading an application.

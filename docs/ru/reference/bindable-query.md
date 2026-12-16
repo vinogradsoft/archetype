@@ -1,24 +1,82 @@
-# BindableQuery и Query Builder
+# Как передать подзапрос вместе с параметрами
 
-`BindableQuery` — интерфейс для объектов, которые можно передать в `${...}` text substitution
-и автоматически получить merge bind-параметров в итоговый запрос.
-`Query` — встроенный fluent builder, реализующий этот интерфейс.
+[Справочник](README.md) · [Динамический SQL](dynamic-sql-reference.md) · [Запросы для отчётов](../cookbook/complex-queries.md)
 
-## Проблема
+Допустим, у приложения есть несколько способов выбрать адресатов рассылки. Одну и ту же группу хочется сначала пересчитать, а затем получить адреса для отправки. Для этого удобно передавать методам маппера подзапрос, который выбирает ID пользователей.
 
-`${...}` text substitution подставляет структуру SQL (ORDER BY, подзапрос и т.п.),
-но bind-параметры из подставляемого объекта терялись: mapper pipeline видел только
-итоговый SQL-текст без bind.
+В Archetype объект `Query` хранит SQL вместе со значениями его параметров. Сгенерированный маппер может встроить такой объект в свой запрос. Если нужен только один фиксированный фильтр, проще оставить его [в XML](dynamic-sql-reference.md).
 
-До `BindableQuery` приходилось либо:
+## Пример с адресатами
 
-- встраивать значения в SQL напрямую (SQL injection risk),
-- обходить mapper и использовать `Client` напрямую (теряя pipeline — policies, audit, tenant, cache).
+Возьмём [`users-db.php`](../tutorials/first-crud.md#данные-для-следующих-уроков) и выберем пользователей, чьи имена начинаются с A. Сначала опишем, что можно сделать с такой выборкой.
 
-Теперь codegen автоматически извлекает bind-параметры из `BindableQuery`-объектов
-в text substitution и merge-ит их в `$client->select($sql, $bind)`.
+### `src/Audience/Directory.php`
 
-## BindableQuery interface
+```php
+<?php
+declare(strict_types=1);
+
+namespace App\Audience;
+
+use Archetype\Query\BindableQuery;
+
+interface Directory
+{
+    public function countUsers(BindableQuery $ids): int;
+    public function addresses(BindableQuery $ids): array;
+}
+```
+
+### `mappers/audience.xml`
+
+```xml
+<mapper namespace="App\Audience" interface="App\Audience\Directory">
+  <select id="countUsers" resultType="int" textSubstitution="raw">
+    SELECT COUNT(*) FROM users WHERE id IN (${ids})
+  </select>
+
+  <select id="addresses" resultType="array" textSubstitution="raw">
+    SELECT email FROM users WHERE id IN (${ids}) ORDER BY id
+  </select>
+</mapper>
+```
+
+`${ids}` обозначает место для текста подзапроса. Поэтому мы разрешили `raw` в двух конкретных запросах. Текст SQL будет задан в приложении. Строка поиска попадёт в отдельный параметр `?`.
+
+### `audience.php`
+
+```php
+<?php
+declare(strict_types=1);
+
+use App\Audience\AudienceRegistry;
+use Archetype\Query\Query;
+
+[$db, $clients] = require __DIR__ . '/users-db.php';
+$directory = AudienceRegistry::create($clients);
+
+$ids = Query::select('id')->from('users')->where('name LIKE ?', ['A%']);
+
+echo $directory->countUsers($ids), PHP_EOL;
+foreach ($directory->addresses($ids) as $row) {
+    echo $row['email'], PHP_EOL;
+}
+```
+
+```sh
+php vendor/bin/archetype codegen --in mappers/audience.xml --out var/generated
+php audience.php
+```
+
+```text
+2
+alex@example.org
+ada@example.org
+```
+
+Попробуйте заменить `'A%'` на `'M%'`. Оба запроса получат новое значение. Сам подзапрос выполняется в составе каждого запроса. В рабочей базе между подсчётом и чтением адресов данные могут измениться. Если это важно для рассылки, заранее определите, в какой момент фиксируется список получателей.
+
+## Что передаёт BindableQuery
 
 ```php
 namespace Archetype\Query;
@@ -32,37 +90,34 @@ interface BindableQuery extends \Stringable
 }
 ```
 
-Любой объект, реализующий `BindableQuery`, при подстановке через `${...}`:
+`__toString()` возвращает текст с именованными параметрами. `getBindParams()` возвращает их значения. При подстановке `${ids}` маппер присваивает параметрам собственные имена и передаёт их клиенту вместе с параметрами внешнего запроса. Даже если в двух подзапросах есть `:prefix`, их значения не перепутаются. Имена в строковых литералах и комментариях сохраняются.
 
-1. `__toString()` отдаёт SQL-фрагмент (проходит через identifier/raw валидацию).
-2. `getBindParams()` отдаёт массив именованных bind-параметров, которые автоматически merge-атся в итоговый bind.
-
-Можно реализовать свой класс:
+Объект нужно передавать целиком. Если заранее привести его к строке, значения параметров потеряются. Для своей реализации достаточно тех же двух методов. Например, вместо `$ids` из скрипта можно передать `new UsersByName('A%')`.
 
 ```php
 use Archetype\Query\BindableQuery;
 
-final class ActiveUsersSubquery implements BindableQuery
+final class UsersByName implements BindableQuery
 {
-    public function __construct(private readonly string $status) {}
+    public function __construct(private readonly string $pattern) {}
 
     public function __toString(): string
     {
-        return 'SELECT id FROM users WHERE status = :__sub_status';
+        return 'SELECT id FROM users WHERE name LIKE :pattern';
     }
 
     public function getBindParams(): array
     {
-        return ['__sub_status' => $this->status];
+        return ['pattern' => $this->pattern];
     }
 }
 ```
 
-## Query builder
+Правило объединения параметров действует в статическом и динамическом SQL, в том числе в `<foreach>` и `<selectKey>`. В режиме `identifier` текст проходит проверку как идентификатор. Для полноценного подзапроса нужен `raw`.
 
-`Query` — встроенный fluent builder для SELECT-запросов.
+## Как собрать SELECT на PHP
 
-### Базовый пример
+`Query::select()` создаёт запрос. Задайте таблицу через `from()` до преобразования в SQL, иначе получите `RuntimeException`. В следующих фрагментах предполагается `use Archetype\Query\Query;`. Примеры с дополнительными колонками и таблицами иллюстрируют отдельные схемы.
 
 ```php
 use Archetype\Query\Query;
@@ -82,44 +137,32 @@ $q->getBindParams();
 // ['__qb0' => 'active', '__qb1' => 18, '__qbL' => 10, '__qbO' => 20]
 ```
 
-### API
+Здесь легко увидеть текст и значения порознь. Внутренние имена параметров в комментариях приведены для наглядности. Приложению не стоит зависеть от этих имён.
 
-| Метод | Описание |
-|-------|----------|
-| `Query::select(string $columns = '*')` | Создаёт новый запрос |
-| `Query::union(BindableQuery ...$parts)` | UNION (min 2 запроса) |
-| `Query::unionAll(BindableQuery ...$parts)` | UNION ALL (min 2 запроса) |
-| `Query::raw(string $sql, array $params = [])` | Произвольный SQL-фрагмент |
-| `->from(string $table)` | Таблица (обязательно для select) |
-| `->join(string $joinClause)` | JOIN (можно вызывать несколько раз) |
-| `->where(string $condition, array $params = [])` | WHERE-условие; `?` заменяются на именованные `:__qbN`. `BindableQuery` в params — встроенный подзапрос |
-| `->having(string $condition, array $params = [])` | HAVING-условие; аналогично `where()` |
-| `->groupBy(string $columns)` | GROUP BY |
-| `->orderBy(string $columns)` | ORDER BY |
-| `->limit(int $limit)` | LIMIT через bind (`:__qbL`) |
-| `->offset(int $offset)` | OFFSET через bind (`:__qbO`) |
+| Метод | Назначение |
+|---|---|
+| `Query::select(string $columns = '*')` | Создать запрос с выбранными колонками |
+| `from(string $table)` | Указать источник строк |
+| `join(string $joinClause)` | Добавить фрагмент `JOIN`. Метод можно вызвать несколько раз |
+| `where(string $condition, array $params = [])` | Ограничить строки перед группировкой |
+| `groupBy(string $columns)` | Сгруппировать строки |
+| `having(string $condition, array $params = [])` | Оставить группы, прошедшие проверку |
+| `orderBy(string $columns)` | Добавить сортировку |
+| `limit(int $limit)`, `offset(int $offset)` | Ограничить число строк и задать смещение |
+| `Query::union(BindableQuery ...$parts)`, `Query::unionAll(BindableQuery ...$parts)` | Объединить два или больше запросов |
+| `Query::raw(string $sql, array $params = [])` | Создать фрагмент из готового SQL и его параметров |
 
-Последовательные вызовы `where()` и `having()` объединяют условия через `AND`. Если условие содержит `OR` верхнего уровня, оно получает скобки. Например, `where('a = ? OR b = ?', [1, 2])->where('c = ?', [3])` проверяет `(a = 1 OR b = 2) AND c = 3`.
-Несколько `groupBy()` и `orderBy()` объединяются через `, `.
+Для вставки, изменения и удаления используйте соответствующие методы маппера или клиента.
 
-### Bind-параметры
+### Условия и параметры
 
-Все значения идут через именованные bind-параметры:
+Последовательные вызовы `where()` объединяют условия через `AND`. Если на верхнем уровне одного условия есть `OR`, оно получает скобки. Например, `where('a = ? OR b = ?', [1, 2])->where('c = ?', [3])` проверяет `(a = 1 OR b = 2) AND c = 3`. Повторные `groupBy()` и `orderBy()` дополняют список через запятую.
 
-- `?` в `where()` и `having()` заменяется на `:__qb0`, `:__qb1`, ...
-- `limit()` использует `:__qbL`
-- `offset()` использует `:__qbO`
-- Подзапросы: bind remapятся с префиксом `__qbs{N}_`
-- Union: bind remapятся с префиксом `__qbu{N}_`
-- Raw: bind используют префикс `__qbr{N}`
+Передайте по одному значению на каждый `?`. Вопросительные знаки внутри литералов, имён в кавычках и комментариев не расходуют параметры. Для оператора PostgreSQL с вопросительным знаком используйте экранирование PDO `??`. Если значений больше или меньше, `raw()`, `where()` и `having()` выбросят исключение. Неудачный вызов оставит исходный запрос без изменений.
 
-Отрицательные значения `limit()` и `offset()` приводятся к нулю. При `limit(0)` методы `fetchAll()`, `fetchOne()` и `fetchInt()` возвращают соответственно `[]`, `null` и `0`. При вызове `offset()` без явного лимита запрос получает `LIMIT` со значением `PHP_INT_MAX`. Вызов `limit()` может изменить его.
+### Условия после группировки
 
-Передавайте по одному значению для каждого `?` в SQL. Символы вопроса внутри литералов, имён в кавычках и комментариев не расходуют параметры. Для оператора PostgreSQL с вопросительным знаком используйте экранирование PDO `??`. Если значений не хватает или есть лишние, `raw()`, `where()` и `having()` выбросят исключение. Неудачный вызов оставит запрос без изменений.
-
-## HAVING
-
-`having()` работает аналогично `where()`, но добавляет условие в HAVING-секцию (после GROUP BY).
+`having()` отбирает целые группы. Например, оставим статусы, которые встречаются более пяти раз и для которых средний возраст пользователей меньше 50 лет. Оба условия должны выполниться.
 
 ```php
 $q = Query::select('status, COUNT(*) AS cnt')
@@ -132,24 +175,9 @@ $q = Query::select('status, COUNT(*) AS cnt')
 // Bind: ['__qb0' => 5, '__qb1' => 50]
 ```
 
-Несколько `having()` объединяются через `AND`.
+### Подзапрос в условии
 
-## Subquery в where
-
-Если в `params` передан объект, реализующий `BindableQuery`, его SQL встраивается на место `?`,
-а bind-параметры автоматически merge-атся с изоляцией ключей (префикс `__qbs{N}_`).
-
-```php
-$sub = Query::select('id')->from('users')->where('status = ?', ['active']);
-$main = Query::select('*')->from('orders')->where('user_id IN (?)', [$sub]);
-
-// SQL: SELECT * FROM orders WHERE user_id IN (SELECT id FROM users WHERE status = :__qbs0___qb0)
-// Bind: ['__qbs0___qb0' => 'active']
-```
-
-Подзапросы можно вкладывать на любую глубину — каждый уровень получает свой префикс.
-
-Можно комбинировать скалярные параметры и подзапросы:
+Вместо значения на месте `?` может быть другой `BindableQuery`. Ниже внешний запрос отбирает заказы, а внутренний находит пользователей с нужной ролью.
 
 ```php
 $sub = Query::select('id')->from('users')->where('role = ?', ['admin']);
@@ -159,9 +187,11 @@ $main = Query::select('*')
     ->where('user_id IN (?)', [$sub]);
 ```
 
-## UNION / UNION ALL
+Каждый уровень вложенности получает свои имена параметров. У внешнего запроса статус заказа остаётся `pending`, у внутреннего роль остаётся `admin`.
 
-Static factories для объединения нескольких SELECT-запросов:
+### Объединение выборок
+
+`union()` исключает повторяющиеся строки. Если нужны все строки, включая повторы, используйте `unionAll()`.
 
 ```php
 $q1 = Query::select('id, name')->from('active_users')->where('score > ?', [100]);
@@ -174,102 +204,29 @@ $result = Query::union($q1, $q2)->orderBy('name')->limit(20);
 // Bind: ['__qbu0___qb0' => 100, '__qbu1___qb0' => 50, '__qbL' => 20]
 ```
 
-`Query::unionAll(...)` сохраняет повторяющиеся строки. Обе функции фиксируют SQL и параметры каждой ветви при объединении. Позднейшие изменения `$q1` или `$q2` не влияют на `$result`. Каждая ветвь сохраняет свои `ORDER BY` и `LIMIT`.
+При объединении фиксируются SQL и параметры каждой ветки, включая её сортировку и ограничение. Последующие изменения `$q1` и `$q2` не повлияют на `$result`. У общего результата можно задать `orderBy()`, `limit()` и `offset()`. Вызов `where()`, `from()`, `join()`, `groupBy()` или `having()` после объединения вызовет `RuntimeException`. Применяйте их внутри веток.
 
-В union mode доступны только `orderBy()`, `limit()`, `offset()`.
-Вызов `where()`, `from()`, `join()`, `groupBy()`, `having()` бросит `RuntimeException`.
+### Готовый SQL
 
-`fetchAll()`, `fetchOne()`, `fetchInt()` работают и в union mode.
-
-## Raw expression
-
-`Query::raw()` создаёт произвольный SQL-фрагмент с поддержкой `?` → named bind:
+`Query::raw()` пригодится, когда подходящий SQL уже есть. Возвращаемый объект реализует `BindableQuery`. Его можно передать в `where()`, `union()` или маппер. В примере с адресатами достаточно заменить строку, в которой создаётся `$ids`.
 
 ```php
-$expr = Query::raw('SELECT * FROM users WHERE status = ? AND age > ?', ['active', 18]);
-// SQL: SELECT * FROM users WHERE status = :__qbr0 AND age > :__qbr1
-// Bind: ['__qbr0' => 'active', '__qbr1' => 18]
+$ids = Query::raw('SELECT id FROM users WHERE name LIKE ?', ['A%']);
 ```
 
-`RawExpression` реализует `BindableQuery`, поэтому его можно:
-- передать как subquery в `where()`:
-  ```php
-  $raw = Query::raw('SELECT id FROM vip_users WHERE level > ?', [5]);
-  $main = Query::select('*')->from('orders')->where('user_id IN (?)', [$raw]);
-  ```
-- передать в `Query::union()`:
-  ```php
-  $union = Query::union($query1, Query::raw('SELECT id, name FROM legacy_users'));
-  ```
-- использовать как `${...}` text substitution в mapper.
+В `raw()`, `where()` и `having()` для значений используйте `?`. Если у готового фрагмента уже есть именованные параметры, опишите их в своей реализации `BindableQuery`.
 
-## Использование с mapper (codegen)
+## Как выполнить запрос через клиент
 
-Основной сценарий: передать `Query` (или любой `BindableQuery`) как параметр `${...}`
-в XML-запрос, чтобы codegen автоматически подхватил bind-параметры.
-
-### XML
-
-```xml
-<mapper namespace="App\Report" textSubstitution="raw">
-  <select id="getReport" resultType="array">
-    SELECT r.* FROM reports r
-    WHERE r.user_id IN (${subquery})
-    ORDER BY r.created_at DESC
-  </select>
-</mapper>
-```
-
-### PHP
+У `Query` есть три метода чтения. Они работают и после объединения выборок. В примере с рассылкой `$db` — тот же клиент, который мы получили из `users-db.php`.
 
 ```php
-use Archetype\Query\Query;
-
-$subquery = Query::select('id')
-    ->from('users')
-    ->where('status = ?', ['active'])
-    ->where('department_id = ?', [42]);
-
-$rows = $mapper->getReport(subquery: $subquery);
+$rows = $ids->fetchAll($db);
+$first = $ids->orderBy('id')->fetchOne($db);
+$count = Query::select('COUNT(*)')->from('users')->fetchInt($db);
 ```
 
-При подстановке `${subquery}` в режиме `raw` метод `SqlHelper::replaceTextParams()` одновременно встраивает SQL и добавляет значения `'active'` и `42` в массив параметров. Каждое место подстановки получает собственные имена. Два подзапроса могут использовать одинаковые исходные ключи. Внутренние имена параметров не входят в контракт маппера.
-
-Это работает во всех codegen-путях:
-
-- **Простой select** (static SQL)
-- **Сложный select** (с policy, audit, tenant, criteria, pagination)
-- **SelectKey**
-- **Динамический SQL** (`<if>`, `<where>`, `<foreach>` и т.п.)
-
-## Прямое использование через Client
-
-`Query` можно использовать напрямую через `Client`, минуя mapper:
-
-```php
-use Archetype\Query\Query;
-
-$client = $clientRegistry->get('default');
-
-// fetchAll — список строк
-$rows = Query::select('id, name')
-    ->from('users')
-    ->where('status = ?', ['active'])
-    ->limit(10)
-    ->fetchAll($client);
-
-// fetchOne — одна строка или null
-$user = Query::select('id, name, email')
-    ->from('users')
-    ->where('id = ?', [42])
-    ->fetchOne($client);
-
-// fetchInt — для COUNT(*) и подобных
-$count = Query::select('COUNT(*)')
-    ->from('users')
-    ->where('status = ?', ['active'])
-    ->fetchInt($client);
-```
+Здесь `$ids` — исходный объект из `Query::select()`. В `$rows` будут две строки с ключом `id`, в `$first` — строка с ID 7. В последнем запросе нет фильтра, поэтому `$count` равен трём.
 
 | Метод | Возвращает | Описание |
 |-------|-----------|----------|
@@ -277,28 +234,10 @@ $count = Query::select('COUNT(*)')
 | `fetchOne(Client)` | `?array<string, mixed>` | Первая строка или `null` |
 | `fetchInt(Client)` | `int` | Первое значение первой строки как `int` |
 
-> `fetchOne()` выполняет копию запроса с `LIMIT 1`. Исходный запрос сохраняет свой лимит даже при исключении.
+`fetchOne()` выполняет копию запроса с `LIMIT 1`. Исходный запрос сохраняет свой лимит даже при исключении. Отрицательные значения `limit()` и `offset()` приводятся к нулю. При `limit(0)` методы `fetchAll()`, `fetchOne()` и `fetchInt()` возвращают соответственно `[]`, `null` и `0`. При вызове `offset()` без размера запрос получает `LIMIT` со значением `PHP_INT_MAX`. Последующий `limit()` может его изменить.
 
-## Безопасность
+## Какие условия попадут в подзапрос
 
-- Передавайте пользовательские значения через параметры `?`. Текст SQL собирайте из доверенных фрагментов.
-- SQL-структура (имена таблиц, колонок, JOIN-ы) задаётся в коде, не из пользовательского ввода.
-- При использовании с `textSubstitution="identifier"`, `__toString()` результат проходит через identifier-валидацию. Для подзапросов используйте `textSubstitution="raw"` с доверенным источником SQL.
-- Имена параметров подзапроса меняются только в исполняемом SQL. Литералы и комментарии сохраняются.
+Фильтры XML-маппера относятся к его собственному запросу. Если подзапрос или прямой вызов клиента должен учитывать организацию и мягкое удаление, задайте условия в том SQL, который их читает.
 
-> **Важно.** Если вы собираете SQL-структуру (таблицы, колонки) из пользовательского ввода, используйте allowlist-валидацию перед передачей в `Query::from()`, `join()`, `orderBy()` и т.п.
-
-## Ограничения
-
-- `Query` поддерживает только `SELECT`. Для INSERT/UPDATE/DELETE используйте mapper или Client напрямую.
-- `from()` обязателен для обычных запросов — вызов `__toString()` без `from()` бросит `RuntimeException`. Для union mode `from()` не нужен.
-- `where()` и `having()` поддерживают только `?` (positional) → `named` замену. Для именованных параметров реализуйте свой `BindableQuery`.
-- Bind-ключи автоматически изолируются: `__qb{N}` для where/having, `__qbs{N}_` для subquery, `__qbu{N}_` для union, `__qbr{N}` для raw.
-- В union mode нельзя вызывать `where()`, `from()`, `join()`, `groupBy()`, `having()` — только `orderBy()`, `limit()`, `offset()`.
-
-## См. также
-
-- [Динамический SQL — `${...}` text substitution](dynamic-sql-reference.md#textsubstitution-)
-- [Criteria, Projection, Pagination](query-api.md) — декларативные query-хелперы из XML
-- [Безопасность](security.md) — bind vs text substitution
-- [Сложные запросы (cookbook)](../cookbook/complex-queries.md)
+Передавайте пользовательские значения параметрами. Имена таблиц, колонки, `JOIN` и сортировки выбирайте из заданного в приложении списка. Для фиксированного набора вариантов подойдут [критерии и проекции](query-api.md). Если нужен фрагмент SQL, сверьтесь с [правилами текстовой подстановки](dynamic-sql-reference.md#textsubstitution-).

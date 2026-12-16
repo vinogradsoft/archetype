@@ -1,274 +1,159 @@
-# Интеграция с Symfony
+# Как подключить Archetype к Symfony
 
-Практический способ подключить Archetype в Symfony-приложение через DI-контейнер.
+Начнём с одного обработчика, который меняет почту пользователя. Обработчику нужны репозиторий и Unit of Work. Подключение, создание сгенерированного маппера и выбор транзакции оставим в фабрике сервисов.
 
-> В проекте нет официального Symfony Bundle. Рекомендуемый путь — явная регистрация сервисов.
+Пример рассчитан на обычный HTTP-запрос и PostgreSQL. Для него достаточно контейнера Symfony. Остальная часть приложения может пользоваться привычным набором сервисов.
 
-**Задача.** подключить Archetype через DI так, чтобы репозитории и write-путь работали в одном контексте `UnitOfWork`.
+## Подготовьте репозиторий
 
-**Ограничения.** репозитории должны резолвиться из `MapperRegistry`, иначе будут разные mapper instances и разные identity/snapshot maps.
+Возьмите `src/User/User.php`, `src/User/Repository.php` и `mappers/user.xml` из [урока про CRUD](../tutorials/first-crud.md). В тестовой базе должна быть таблица `users` со столбцами `id`, `email` и `name`. Если таблица уже есть, сначала проверьте соответствие имён в XML.
 
-### Пример из жизни
+[Подключите Archetype](../reference/installation.md) и добавьте `var/generated/App/` вторым путём для `App\` в `composer.json`. Сгенерируйте классы до сборки контейнера.
 
-Сценарий: в Symfony-проекте модуль «Биллинг» переезжает с Doctrine на Archetype из-за сложных SQL-запросов и partial-update.
-
-- У вас уже настроен DI через `services.yaml`, и вы хотите подключить Archetype так, чтобы остальная часть приложения (включая модули на Doctrine) не знала о переходе.
-- Через `ArchetypeFactory` вы создаёте `ClientRegistry`, `MapperRegistry`, `UnitOfWork` и биндите `InvoiceRepository` как сервис.
-- Контроллеры и сервисы зависят от интерфейса `InvoiceRepository` — им всё равно, Doctrine за ним или Archetype:
-
-```php
-public function __construct(
-    private readonly InvoiceRepository $invoices,
-    private readonly EntityManager $em,
-) {}
+```bash
+composer dump-autoload
+php vendor/bin/archetype diagnostics --in mappers --no-sql --strict
+php vendor/bin/archetype codegen --in mappers --out var/generated
 ```
 
-- Codegen вешается на `post-install-cmd` в `composer.json` — генерация происходит автоматически при деплое.
+## Соберите сервисы из одного реестра
 
-Итого: Archetype и Doctrine могут работать в одном проекте параллельно. Миграция идёт модуль за модулем, без big bang.
+Вызов `UserRegistry::create()` создаёт маппер для одного пространства имён. `MapperRegistry` связывает мапперы приложения с классами сущностей. В методе `users()` мы передаём маппер из этого реестра в сгенерированный `UserRepository`. Именно `UserRepository` реализует интерфейс `App\User\Repository`. Тот же реестр передаём в Unit of Work.
 
-## Что настраиваем
-
-Минимальный набор:
-
-- `ClientRegistry` как инфраструктурный сервис;
-- `MapperRegistry` с фабриками `*Registry::create($clients)` из generated-кода;
-- `UnitOfWork` + `EntityManager` для write-сценариев;
-- binding интерфейса репозитория через `MapperRegistry`.
-
-## Базовая конфигурация сервисов
-
-Пример `config/services.yaml`:
-
-```yaml
-services:
-  App\Infrastructure\Archetype\ArchetypeFactory: ~
-
-  Archetype\Database\ClientRegistry:
-    factory: ['App\Infrastructure\Archetype\ArchetypeFactory', 'createClientRegistry']
-
-  Archetype\Mapper\SharedIdentityMap: ~
-  Archetype\Mapper\SharedSnapshotMap: ~
-
-  Archetype\Mapper\MapperRegistry:
-    factory: ['App\Infrastructure\Archetype\ArchetypeFactory', 'createMapperRegistry']
-    arguments:
-      - '@Archetype\Database\ClientRegistry'
-      - '@Archetype\Mapper\SharedIdentityMap'
-      - '@Archetype\Mapper\SharedSnapshotMap'
-
-  Archetype\Mapper\UnitOfWork:
-    factory: ['App\Infrastructure\Archetype\ArchetypeFactory', 'createUnitOfWork']
-    arguments:
-      - '@Archetype\Mapper\MapperRegistry'
-      - '@Archetype\Database\ClientRegistry'
-
-  Archetype\Mapper\EntityManager:
-    arguments:
-      - '@Archetype\Mapper\UnitOfWork'
-
-  App\User\UserRepository:
-    factory: ['App\Infrastructure\Archetype\ArchetypeFactory', 'createUserRepository']
-    arguments:
-      - '@Archetype\Mapper\MapperRegistry'
-```
-
-## Factory-класс для Archetype
-
-Пример `src/Infrastructure/Archetype/ArchetypeFactory.php`:
+### `src/Infrastructure/ArchetypeFactory.php`
 
 ```php
 <?php
-
 declare(strict_types=1);
 
-namespace App\Infrastructure\Archetype;
+namespace App\Infrastructure;
 
+use App\User\Repository;
 use App\User\User;
 use App\User\UserRegistry;
 use App\User\UserRepository;
 use Archetype\Database\ClientRegistry;
 use Archetype\Mapper\MapperRegistry;
-use Archetype\Mapper\SharedIdentityMap;
-use Archetype\Mapper\SharedSnapshotMap;
 use Archetype\Mapper\UnitOfWork;
 
 final class ArchetypeFactory
 {
-    public static function createClientRegistry(): ClientRegistry
+    public static function clients(array $params): ClientRegistry
     {
         $clients = new ClientRegistry();
-
-        $clients->registerPdoPg('default', [
-            'host' => $_ENV['DB_HOST'] ?? '127.0.0.1',
-            'port' => (int)($_ENV['DB_PORT'] ?? 5432),
-            'dbname' => $_ENV['DB_NAME'] ?? 'app',
-            'username' => $_ENV['DB_USER'] ?? 'app',
-            'password' => $_ENV['DB_PASS'] ?? '',
-            'connection_name' => 'default',
-            'statement_cache_size' => 128,
-            'emulate_prepares' => false,
-        ]);
-
+        $clients->registerPdoPg('default', $params);
         return $clients;
     }
 
-    public static function createMapperRegistry(
-        ClientRegistry $clients,
-        SharedIdentityMap $identityMap,
-        SharedSnapshotMap $snapshotMap
-    ): MapperRegistry {
-        return new MapperRegistry(
-            mappers: [
-                User::class => static fn() => UserRegistry::create($clients),
-            ],
-            identityMap: $identityMap,
-            snapshotMap: $snapshotMap,
-        );
-    }
-
-    public static function createUnitOfWork(
-        MapperRegistry $registry,
-        ClientRegistry $clients
-    ): UnitOfWork {
-        return new UnitOfWork($registry, $clients->get('default')->getTransactionManager());
-    }
-
-    public static function createUserRepository(MapperRegistry $registry): UserRepository
+    public static function mappers(ClientRegistry $clients): MapperRegistry
     {
-        $mapper = $registry->getMapper(User::class);
-        if (!$mapper instanceof UserRepository) {
-            throw new \RuntimeException('Archetype mapper does not implement UserRepository.');
-        }
+        return new MapperRegistry([User::class => UserRegistry::create($clients)]);
+    }
 
-        return $mapper;
+    public static function users(MapperRegistry $mappers): Repository
+    {
+        return new UserRepository($mappers->getMapper(User::class));
+    }
+
+    public static function work(MapperRegistry $mappers, ClientRegistry $clients): UnitOfWork
+    {
+        $db = $clients->get('default');
+        return new UnitOfWork($mappers, $db->getTransactionManager());
     }
 }
 ```
 
-Ключевой принцип: интерфейс репозитория должен резолвиться из `MapperRegistry`, а не отдельным `UserRegistry::create(...)`. Так чтение/запись работают на одном mapper-инстансе и в одном `IdentityMap/SnapshotMap`.
+Добавьте определения в существующий раздел `services` файла `config/services.yaml`. В примере параметры подключения приходят из переменных окружения приложения. Если у вас уже настроено другое соединение, учтите, что передача тех же параметров создаст отдельное подключение.
 
-## Использование в контроллере
+```yaml
+services:
+  Archetype\Database\ClientRegistry:
+    factory: ['App\Infrastructure\ArchetypeFactory', 'clients']
+    arguments:
+      - host: '%env(DB_HOST)%'
+        port: '%env(int:DB_PORT)%'
+        dbname: '%env(DB_NAME)%'
+        username: '%env(DB_USER)%'
+        password: '%env(DB_PASSWORD)%'
+
+  Archetype\Mapper\MapperRegistry:
+    factory: ['App\Infrastructure\ArchetypeFactory', 'mappers']
+    arguments: ['@Archetype\Database\ClientRegistry']
+
+  App\User\Repository:
+    factory: ['App\Infrastructure\ArchetypeFactory', 'users']
+    arguments: ['@Archetype\Mapper\MapperRegistry']
+
+  Archetype\Mapper\UnitOfWork:
+    factory: ['App\Infrastructure\ArchetypeFactory', 'work']
+    arguments:
+      - '@Archetype\Mapper\MapperRegistry'
+      - '@Archetype\Database\ClientRegistry'
+
+  App\Action\ChangeEmail:
+    autowire: true
+```
+
+## Проверьте обработчик
+
+На вход поступает адрес, уже проверенный приложением. Отсутствие строки и ошибка выполнения SQL требуют разной реакции. Метод вернёт `false` только в первом случае.
+
+### `src/Action/ChangeEmail.php`
 
 ```php
 <?php
-
 declare(strict_types=1);
 
-namespace App\Controller;
+namespace App\Action;
 
-use App\User\UserRepository;
-use Archetype\Mapper\EntityManager;
-use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
-use Symfony\Component\HttpFoundation\JsonResponse;
-use Symfony\Component\HttpFoundation\Request;
-use Symfony\Component\Routing\Annotation\Route;
+use App\User\Repository;
+use Archetype\Mapper\UnitOfWork;
 
-final class UserController extends AbstractController
+final readonly class ChangeEmail
 {
-    public function __construct(
-        private readonly UserRepository $users,
-        private readonly EntityManager $em,
-    ) {
+    public function __construct(private Repository $users, private UnitOfWork $work)
+    {
     }
 
-    #[Route('/users/{id}', methods: ['GET'])]
-    public function show(int $id): JsonResponse
+    public function __invoke(int $id, string $email): bool
     {
-        try {
-            $user = $this->users->getUser($id);
-        } catch (\RuntimeException) {
-            return $this->json(['message' => 'User not found'], 404);
+        $user = $this->users->getUser($id);
+        if ($user === null) {
+            return false;
         }
 
-        return $this->json([
-            'id' => $user->id,
-            'email' => $user->email,
-        ]);
-    }
-
-    #[Route('/users', methods: ['POST'])]
-    public function create(Request $request): JsonResponse
-    {
-        $user = new \App\User\User();
-        $user->id = (int)$request->request->get('id');
-        $user->email = (string)$request->request->get('email');
-        $user->name = (string)$request->request->get('name');
-
-        $this->em->add($user);
-        $this->em->flush();
-
-        return $this->json(['id' => $user->id], 201);
+        $user->email = $email;
+        $this->work->flush();
+        return true;
     }
 }
 ```
 
-## Codegen в рабочем цикле
-
-Archetype требует генерацию кода из XML перед запуском приложения.
-
-Пример для `composer.json`:
-
-```json
-{
-  "scripts": {
-    "archetype:diagnostics": "php vendor/bin/archetype diagnostics --in mappers --strict",
-    "archetype:codegen": "php vendor/bin/archetype codegen --in mappers --out src/Generated",
-    "post-install-cmd": [
-      "@archetype:codegen"
-    ],
-    "post-update-cmd": [
-      "@archetype:codegen"
-    ]
-  }
-}
-```
-
-Если в приложении есть локальная обёртка `bin/archetype`, можно использовать её вместо `vendor/bin/archetype`.
-
-Для CI/CD обычно добавляют шаги:
+Проверьте сборку контейнера. Затем в тестовой базе подготовьте пользователя с `id = 7` и убедитесь, что строка видна соединению Archetype.
 
 ```bash
-php vendor/bin/archetype diagnostics --in mappers --strict
-php vendor/bin/archetype codegen --in mappers --out src/Generated
+php bin/console lint:container
 ```
 
-## Тестирование в Symfony
+Если приложение ещё не использует обработчик, сделайте его доступным в тестовом контейнере, чтобы его определение сохранилось при сборке.
 
-1. Для `KernelTestCase` держите отдельную test-конфигурацию DB (`APP_ENV=test`, `DB_*`).
-2. Перед интеграционными тестами запускайте:
+В интеграционном тесте на базе `KernelTestCase` можно прочитать результат напрямую со стороны базы. Так тест заметит ситуацию, когда объект в памяти изменился, а SQL не выполнился.
 
-```bash
-php vendor/bin/archetype diagnostics --in mappers --strict
-php vendor/bin/archetype codegen --in mappers --out src/Generated
+```php
+self::bootKernel();
+$container = static::getContainer();
+$changeEmail = $container->get(\App\Action\ChangeEmail::class);
+self::assertTrue($changeEmail(7, 'new@example.org'));
+
+$db = $container->get(\Archetype\Database\ClientRegistry::class)->get('default');
+$rows = $db->select('SELECT email FROM users WHERE id = 7');
+self::assertSame('new@example.org', $rows[0]['email']);
 ```
 
-3. Для unit-тестов подменяйте `App\User\UserRepository` через test-container.
+Если контейнер не находит `UserRegistry`, сверьте пространство имён в XML и [пути автозагрузки](../reference/installation.md#автозагрузка-сгенерированных-классов). Если запрос чтения прошёл, но обновление не выполнилось, проверьте, что в карте есть `update="updateUser"` и что все сервисы используют общий `MapperRegistry`.
 
-## Частые ошибки
+## Если обработчик работает в очереди
 
-1. Генерация не запущена
+В одном процессе могут последовательно выполняться задания для разных пользователей. Не переносите загруженные объекты, незавершённые изменения и снимки между заданиями. Выделите каждому заданию свой набор сервисов или явно [очищайте состояние Unit of Work](../reference/unit-of-work.md) на границе обработки. Проверьте также путь с исключением.
 
-Симптом: Symfony не находит `*Registry`/`*Repository` реализации.
-
-Решение: запускать `codegen` до `cache:warmup` и перед тестами.
-
-2. Разные mapper-инстансы для чтения и записи
-
-Симптом: данные читаются stale-снимком, а `EntityManager` работает с другим контекстом.
-
-Решение: резолвить интерфейс репозитория из `MapperRegistry::getMapper(...)`.
-
-3. Несовпадение namespace в XML и автозагрузке
-
-Симптом: codegen прошёл, но Symfony не может найти generated-классы.
-
-Решение: сверить `namespace` в `<mapper>` и autoload в `composer.json`.
-
-## См. также
-
-- [Установка](../reference/installation.md)
-- [Конфигурация](../reference/configuration.md)
-- [Unit of Work](../reference/unit-of-work.md)
-- [CLI-команды](../reference/cli-reference.md)
-- [Тестирование](testing.md)
+[Проверка SQL и маппинга](testing.md) · [Транзакции](../reference/transactions.md) · [Настройка Laravel](integration-laravel.md)

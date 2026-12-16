@@ -2,38 +2,32 @@
 
 [Documentation](index.md) · [Mapping](mapping.md) · [Unit of work reference in Russian](../ru/reference/unit-of-work.md)
 
-The [SQLite tutorial](getting-started.md#read-update-and-verify) uses one connection and one unit of work. Keep those objects together for the operation that reads and writes the data.
+The [SQLite tutorial](getting-started.md#read-update-and-verify) reads a station, changes the temperature and calls `flush()`. Why does a change to a plain PHP property lead to an `UPDATE`? Start with the objects that share responsibility for that one write.
 
 ## Connect a generated mapper
+
+In `run.php`, two registries answer different questions. `ClientRegistry` knows which connection to use. `MapperRegistry` knows which mapper handles a `Station`.
 
 1. Register the database client with `ClientRegistry`. The default client name is `default`. The tutorial registers an existing `PdoClient` so each query sees the same in-memory database.
 2. Call the generated registry factory, for example `WeatherRegistry::create($clients)`. It creates the mapper, data access class and object constructor.
 3. Register the mapper under its entity class in `MapperRegistry`. Use `getMapper(Station::class)` to obtain the mapper for a station.
 4. Construct `UnitOfWork` with that registry and the transaction manager of the connection that performs the writes.
 
-For a server database, `registerPdoPg()` and `registerPdoMy()` create named PostgreSQL and MySQL clients. Provide connection settings from the application environment. Choose a matching client name in the mapping when using multiple connections.
-
-When replacing a connection to the same data source, register the new factory outside an active transaction. A subsequent `get()` rebuilds dependent clients, including read/write pairs. Existing references keep their original connection. When changing databases or tenants, start with fresh registries and a separate cache namespace.
-
-`PdoClient` requires `PDO::ERRMODE_EXCEPTION` and `PDO::FETCH_ASSOC`. It binds integers, booleans and nulls using their native PDO types. An explicit binding is a pair such as `[$id, PDO::PARAM_INT]`. A stream is read from its current position into memory once per execution. Repeated occurrences of that parameter receive the same bytes. The client clears binary bindings before returning a statement to the cache.
-
-With `registerReadWrite()`, SQL reads use the primary during a transaction. The `stickySeconds` interval starts after a successful autocommit write or the outer commit. Rolled-back writes do not extend it. With a replica and a positive interval, transactional writes require a primary with `TransactionHookExecutor`. The interval belongs to this client instance.
+Use the same registry to read the station and to construct the unit of work. The two share the information that identifies the object and records its original values.
 
 ## Understand a managed object
 
-Pass shared maps to the `MapperRegistry` constructor. A custom mapper opts into map injection through `IdentityMapAware` and `SnapshotAware`. The registry treats an invokable object as a mapper. Use `$factory(...)` to register its first-class callable as a factory. The registry resolves each mapper once and reports dependency cycles.
+Suppose you read `MSK-01` twice before calling `flush()`. Between the two reads, you set the temperature to `15`.
 
-During automatic change detection, the registry skips unrelated classes and read-only mappers. A registered factory that throws or returns an invalid value stops the flush before the write begins. Correct the factory and repeat the flush.
-
-The identity map associates a class and key with an object instance. A snapshot records the values used for change detection. With the default change tracking configuration, reading a station, changing the temperature and calling `flush()` invokes the update associated with its result map.
+- The **identity map** remembers the instance for the station's class and key. An ordinary managed read can return that very object, including your edit. This can happen even if the mapper runs another `SELECT`.
+- The **snapshot** still records `12`, the value originally read. With automatic change detection, `flush()` sees the difference and calls the update named by `StationMap`.
+- The **database** holds `12` until the update runs. In the tutorial, `clearManagedState()` makes the final lookup build a fresh object from the stored row. A [scalar query](mapping.md#declare-a-query-with-php-attributes) can also show you the database value.
 
 Keep the ID stable after loading or scheduling an object. A second instance with the same key cannot join a queued write. If you explicitly update a detached copy, the mapper evicts the previous managed instance. Read the object again before making further edits.
 
-Generated graph methods record snapshots on insert and update, including direct calls outside `UnitOfWork`. Custom `WriteGraphMapper` implementations must do the same through the registry's `SharedSnapshotMap`. Call `$snapshots->put($type, $key, $snapshot, $writtenFields, $tx, $entity)` with the written instance. For a partial update, include only the fields actually written in `$writtenFields`. Regenerate all classes together when upgrading.
+### Decide when to write
 
-If a generated key maps to a backed property with PHP hooks, declare a default value such as `= null` on a nullable ID. PHP cannot unset a hooked property on rollback. The generator rejects this mapping without a declared default, even if the constructor normally assigns the key.
-
-Generated writes capture field values before executing SQL. Edits made by an SQL observer remain visible to the next flush. The snapshot includes generated keys, the updated optimistic version and any row hydrated by `RETURNING` with `assignToParam`. A change to an assigned key during a write or to tracked fields between statements of one insert or update interrupts the operation.
+For an ordinary edit to a managed station, `flush()` is enough. To insert a new station or remove an existing one, first define the corresponding statements in your mapping. The tutorial only defines an update.
 
 | Operation | Effect |
 | --- | --- |
@@ -44,31 +38,80 @@ Generated writes capture field values before executing SQL. Edits made by an SQL
 | `clear()` | Discard the pending queue while keeping managed objects and snapshots |
 | `clearManagedState()` | Discard the queue, shared identity map and shared snapshots |
 
-Finish pending work before clearing state. Clearing the queue alone leaves managed changes available to the next change detection pass. In a long-running worker, clear managed state between independent units of work.
+Try calling `clear()` immediately before `flush()` in the original script. The final reading is still `15`. Although the queue is empty, change detection still sees the edit. Replace that first `clear()` with `clearManagedState()` and the final reading is `12`. In a worker, finish pending work before clearing managed state between jobs.
 
-A flush includes work scheduled by `preFlush` and `onFlush`. Once SQL execution starts, newly scheduled operations belong to the next flush. A failed write restores the original batch and discards additions from that attempt. Multiple field masks for an instance are combined. An explicit `persist()` requests a full update even when the same instance also has a partial mask.
+## Use a transaction
 
-`persistAll()` and `removeAll()` read the entire input before writing and capture each key as the iterator yields its object. Repeating an instance counts once, in order of first appearance. Two different instances with the same identity are rejected. The return value and `bulkThreshold` use this distinct object count.
+Restore the original `run.php`. Replace the assignment `$station->temperature = 15;` and the explicit `$work->flush();` with this block.
 
-Regular batches merge requests with pending changes before the first flush. Removing a pending insert cancels it. Batches process the explicit queue and skip the session-wide scan. Call `flush()` separately to save other managed edits. Each batch commits independently by default. Wrap the call in `transactional()` for a shared rollback on one connection.
+```php
+$work->transactional(static function () use ($station): void {
+    $station->temperature = 15;
+});
+```
 
-When a bulk callback is selected, the ORM drains the earlier queue and rechecks the input keys. Keep the transaction and assigned keys unchanged. Inserts may assign distinct missing IDs. The callback may enqueue future work. Calling `flush()`, `persistAll()`, `removeAll()` or `transactional()` again on the same unit of work during a write throws. A failed callback or rolled-back commit restores the queue as it stood at callback entry. An exception after commit preserves queued work. In autocommit mode, successful statements can remain committed if a later check fails.
+The script still prints `12` and `15`. `transactional()` runs your callback, flushes pending work and commits. An exception that leaves the callback triggers a rollback.
 
-If the bulk callback calls a graph mapper, `persistAll()` keeps that mapper's snapshot, including the mask of a partial update. Rolling back a savepoint removes the writes made within it. For custom bulk SQL, write each submitted object in full and leave its properties equal to the stored values when the callback returns. The ORM uses these properties for its snapshot.
+### See what a rollback changes
 
-The queue retains its keys during aggregate sorting. Before each graph operation the unit of work checks that its target still has the scheduled ID. If an earlier callback changes a later target's ID, the flush stops before using that ID. With transactions disabled, earlier SQL statements remain in effect.
+Replace just the block above with this one. Leave the last `clearManagedState()` and the final read in place.
 
-## Write a graph
+```php
+try {
+    $work->transactional(static function (UnitOfWork $inside) use ($station, $db): void {
+        $station->temperature = 15;
+        $inside->flush(\Archetype\Mapper\FlushOptions::joinExisting());
+        $rows = $db->select("SELECT degrees_c FROM weather_stations WHERE station_key = 'MSK-01'");
+        echo 'Inside the transaction: ', $rows[0]['degrees_c'], PHP_EOL;
+        throw new DomainException('Reading rejected');
+    });
+} catch (DomainException $error) {
+    echo $error->getMessage(), PHP_EOL;
+    echo 'PHP object: ', $station->temperature, PHP_EOL;
+}
+```
 
-Map each concrete class that participates in a write. A relation accepts its declared type and the variants listed in its discriminator. The concrete map selects the SQL for individual writes. All variants share the root identity space and its entity cache. After commit, a subtype write evicts the affected key or refreshes it through the root lookup for `read_write`. Owned updates can cross an intermediate owner with no update of its own. Call `updateGraph($owner)` for that case. A partial update requires an update statement with a `fields` parameter on the owner.
+Run `php run.php`. This time the explicit flush makes the change visible on the same connection before the exception.
 
-When a link declares `unlinkByOwner`, the mapper reads and validates all replacement targets before it deletes the links. It loads a single lazy proxy before reading the ID. For a collection or iterator it holds the targets and their IDs in memory until replacement. Assign `[]` to clear a collection explicitly. A nullable single association can be cleared with `null`. Use a transaction for the complete write, since a database constraint can still reject a later statement.
+```text
+12
+Inside the transaction: 15
+Reading rejected
+PHP object: 15
+12
+```
 
-An owned `insertBatch` needs assigned keys for all variants. The mapper records child identities and snapshots per chunk. For a direct `CASE id WHEN … THEN … END` update over the same IDs, it advances only the mapped fields that the statement assigns. When the compiler cannot identify the assignments, the mapper evicts the affected children. Reload them before editing them again. If an evicted child also has an automatic update pending, the unit of work rejects that flush to protect the database result. An explicit update remains an explicit request.
+The database rolled back the update. The variable `$station` still points to the object you edited. To discard that edit, clear managed state and use the fresh instance returned by the next read. Restore the original example before trying another exercise.
 
-When deleting an owner with `deleteMode="detach"`, a statement taking a child removes that child from the identity and snapshot maps. A statement taking only the owner can affect unseen rows, so the mapper evicts the entire child type. Save pending changes before calling the mapper directly. A rollback restores the previous entries.
+### Decide whether a failed operation can be repeated
 
-Custom `WriteGraphMapper` implementations must accept the owner as the first argument of `removeOrphans(object $owner, string $relation, iterable $items)` and `removeOrphansByOwner(object $owner, string $relation)`. Choose the delete operation using both the owner class and the relation name. Regenerate the mapper, data access class, object constructor and lazy proxies together.
+On failure before commit, `transactional()` restores the queue it received. With `TransactionHookExecutor`, a confirmed rollback restores generated IDs, incremented versions and the affected entries in the identity and snapshot maps.
+
+An `AfterCommitException` means the write has already committed. Do not repeat it. Commit callbacks can queue work for the next `flush()`. Calling `flush()` recursively while a flush is in progress raises `LogicException`.
+
+An `AfterRollbackException` means the database rolled back but a callback failed. All remaining rollback callbacks still run. Inspect `$error->callbackFailure` for the first failure and `$error->getPrevious()` for the original operation error, if any. Clear the session and reload the affected objects before issuing new writes. Automatic retries require the same queued operations, instances, field masks and keys after rollback.
+
+Leave the transaction open for `transactional()` to finish. Close any additional savepoints before returning. Ending the original transaction and starting another at the same depth aborts the automatic flush or commit. The replacement belongs to the caller. A retry also requires the original parent scope.
+
+### What happens to related objects
+
+With transaction hooks, rolling back a read removes the objects first loaded within that scope from the identity map and restores their previous snapshot entries. A released savepoint passes its rollback work to the parent. A commit keeps those objects managed. Clearing managed state prevents a later rollback from bringing back discarded entries.
+
+When a join builds a new graph, rollback detaches it while preserving the links between its new objects. A constructor, getter or setter that replaces the active transaction or savepoint during hydration prevents the new object from being registered.
+
+When a read replaces an association, collection or back-reference, rollback restores the previous property value if it still matches the assigned value (`===`). This includes a secondary query on a separate connection. Ordinary uninitialized typed properties return to their uninitialized state. Restoration requires writable storage. It cannot undo setter side effects or in-place edits to a collection, or unset a hooked property.
+
+A lazy proxy first loaded inside a rolled-back transaction or savepoint reloads on the next intercepted method call. A lazy collection must extend `ArrayObject` or have a public instance method `clear()` with no required arguments. The proxy clears partial contents before retrying a failed load. For a single association whose class depends on a discriminator, use an eager select. A lazy collection can contain multiple subtypes.
+
+Finish consuming a managed stream within the transaction or savepoint that opened it. If another transaction replaces that scope, the mapper rejects the next row before registering it.
+
+### More than one connection
+
+Use `withTransaction()` with transactional clients only. The coordinator rejects clients such as HTTP that report no database transaction support. Before committing the first connection, it checks every participant's scope ID and looks for known failures such as a PostgreSQL statement error caught by application code. Commits run sequentially. A subsequent failure can still leave a partial commit.
+
+Inside a multi-client bulk operation, map changes made by a generated mapper follow the query connection's savepoint. Rolling it back restores those entries immediately. Bulk synchronization skips changes already applied by the mapper.
+
+For applications that already control the transaction boundary, check [transaction scopes](../ru/reference/transactions.md) and [flush options](../ru/reference/unit-of-work.md). For concurrent updates, see [optimistic locking](../ru/reference/optimistic-locking.md).
 
 ## Retrieve the inserted key
 
@@ -86,63 +129,69 @@ If `ON CONFLICT DO NOTHING` skips a row, a nullable key method returns `null`. A
 
 Choose `string` for keys with significant leading zeroes or values beyond the PHP integer range. A lossy conversion raises `UnexpectedValueException`. A key supplied via `keyFromParam` is checked before the insert. A returned key can only be checked after the statement runs. Use a transaction if rejecting that key must also undo the insert.
 
-## Use a transaction
+If a generated key maps to a backed property with PHP hooks, declare a default value such as `= null` on a nullable ID. PHP cannot unset a hooked property on rollback. The generator rejects this mapping without a declared default, even if the constructor normally assigns the key.
 
-In the tutorial you can replace the assignment and explicit flush with this block.
+## Write a graph
 
-```php
-$work->transactional(static function () use ($station): void {
-    $station->temperature = 15;
-});
-```
+A graph write can save an owner together with its children. For example, changing an order might replace its links to products and update the quantities on the order lines. Decide which records the owner controls before choosing the [relation mapping](../ru/reference/association-mapping.md).
 
-`transactional()` runs the callback and flushes inside the transaction before committing. On failure before commit it restores the incoming queue. With `TransactionHookExecutor`, a confirmed rollback restores generated IDs, incremented versions and the affected graph entries in both maps. Your edits remain on the objects. Use `clearManagedState()` and reload to discard them.
+### Choose the update for each object
 
-With transaction hooks, rolling back a read removes the objects first loaded within that scope from the identity map and restores their previous snapshot entries. A released savepoint passes its rollback work to the parent. A commit keeps those objects managed. Clearing managed state prevents a later rollback from bringing back discarded entries.
+Map each concrete class that participates in a write. A relation accepts its declared type and the variants listed in its discriminator. The concrete map selects the SQL for each write. All variants share the root identity space and its entity cache. After commit, a subtype write evicts the affected key or refreshes it through the root lookup for `read_write`.
 
-When a join builds a new graph, rollback detaches it while preserving the links between its new objects. A constructor, getter or setter that replaces the active transaction or savepoint during hydration prevents the new object from being registered.
+An owned update can pass through an intermediate owner that has no update of its own. Call `updateGraph($owner)` in that case. A partial update needs an update statement with a `fields` parameter on the owner.
 
-When a read replaces an association, collection or back-reference, rollback restores the previous property value if it still matches the assigned value (`===`). This includes a secondary query on a separate connection. Ordinary uninitialized typed properties return to their uninitialized state. Restoration requires writable storage. It cannot undo setter side effects or in-place edits to a collection, or unset a hooked property.
+### Replace links or detach children
 
-A lazy proxy first loaded inside a rolled-back transaction or savepoint reloads on the next intercepted method call. A lazy collection must extend `ArrayObject` or have a public instance method `clear()` with no required arguments. The proxy clears partial contents before retrying a failed load. For a single association whose class depends on a discriminator, use an eager select. A lazy collection can contain multiple subtypes.
+When a link declares `unlinkByOwner`, the mapper reads and validates all replacement targets before it deletes the links. It loads a single lazy proxy before reading the ID. For a collection or iterator it holds the targets and their IDs in memory until replacement. Assign `[]` to clear a collection explicitly. A nullable single association can be cleared with `null`. Use a transaction for the complete write, since a database constraint can still reject a later statement.
 
-Inside a multi-client bulk operation, map changes made by a generated mapper follow the query connection's savepoint. Rolling it back restores those entries immediately. Bulk synchronization skips changes already applied by the mapper.
+When deleting an owner with `deleteMode="detach"`, a statement taking a child removes that child from the identity and snapshot maps. A statement taking only the owner can affect unseen rows, so the mapper evicts the entire child type. Save pending changes before calling the mapper directly. A rollback restores the previous entries.
 
-Finish consuming a managed stream within the transaction or savepoint that opened it. If another transaction replaces that scope, the mapper rejects the next row before registering it.
+### Save children in batches
 
-An `AfterCommitException` means the write has already committed. Do not repeat it. Commit callbacks can queue work for the next `flush()`. Calling `flush()` recursively while a flush is in progress raises `LogicException`.
+An owned `insertBatch` needs assigned keys for all variants. The mapper records child identities and snapshots per chunk. For a direct `CASE id WHEN … THEN … END` update over the same IDs, it advances only the mapped fields that the statement assigns.
 
-An `AfterRollbackException` means the database rolled back but a callback failed. All remaining rollback callbacks still run. Inspect `$error->callbackFailure` for the first failure and `$error->getPrevious()` for the original operation error, if any. Clear the session and reload the affected objects before issuing new writes. Automatic retries require the same queued operations, instances, field masks and keys after rollback.
+When the compiler cannot identify the assignments, the mapper evicts the affected children. Reload them before editing them again. If an evicted child also has an automatic update pending, the unit of work rejects that flush to protect the database result. An explicit update remains an explicit request.
 
-Leave the transaction open for `transactional()` to finish. Close any additional savepoints before returning. Ending the original transaction and starting another at the same depth aborts the automatic flush or commit. The replacement belongs to the caller. A retry also requires the original parent scope.
+## Flush a queue or write a batch
 
-Custom implementations of `TransactionExecutor` must implement `getScopeId(?int $level = null): ?int`. Return the current ID by default, or the ID at the requested one-based depth. Return `null` for inactive levels. Assign a fresh ID for every successful begin, including savepoints. Remove closed levels before running callbacks. `AbstractDbTransactionExecutor` manages these IDs. Use `getLevel()` in subclasses and route transaction boundaries through the same executor.
+Use `flush()` to save pending operations and detected changes. Use `persistAll()` or `removeAll()` when the input to the operation is a specific set of objects. See the [batch walkthrough](../ru/tutorials/batch-operations.md) for an example.
 
-For each executor, the ORM synchronizes cache entries and routing before ordinary after-commit observers run. Custom implementations of `TransactionHookExecutor` must accept `addAfterCommitCallback(callable $callback, bool $synchronize = false): void`. Run the synchronization group first and preserve registration order within each group. A released savepoint transfers its groups to the parent. A rollback discards them.
+### Which changes belong to a flush?
 
-Use `withTransaction()` with transactional clients only. The coordinator rejects clients such as HTTP that report no database transaction support. Before committing the first connection, it checks every participant's scope ID and looks for known failures such as a PostgreSQL statement error caught by application code. Commits run sequentially. A subsequent failure can still leave a partial commit.
+A flush includes work scheduled by `preFlush` and `onFlush`. Once SQL execution starts, newly scheduled operations belong to the next flush. A failed write restores the original batch and discards additions from that attempt. Multiple field masks for an instance are combined. An explicit `persist()` requests a full update even when the same instance also has a partial mask.
 
-For applications that already control the transaction boundary, check [transaction scopes](../ru/reference/transactions.md) and [flush options](../ru/reference/unit-of-work.md). For concurrent updates, see [optimistic locking](../ru/reference/optimistic-locking.md).
+The queue retains its keys during aggregate sorting. Before each graph operation the unit of work checks that its target still has the scheduled ID. If an earlier callback changes a later target's ID, the flush stops before using that ID. With transactions disabled, earlier SQL statements remain in effect.
 
-Generated methods resolve default constants in the scope that declared the method. Use accessible constants or enum cases in repository and lazy class signatures. Pass objects explicitly if the default would require a `new` expression.
+Generated writes capture field values before executing SQL. Edits made by an SQL observer remain visible to the next flush. The snapshot includes generated keys, the updated optimistic version and any row hydrated by `RETURNING` with `assignToParam`. A change to an assigned key during a write or to tracked fields between statements of one insert or update interrupts the operation.
 
-## Read through the cache
+### How batches count and group objects
 
-A query with `cacheTtl` caches rows by client name, region, SQL and bound values. Without a factory, the cache belongs to a single generated `DataAccess` instance. Use a shared factory to reuse entries between mappers. Assign separate cache namespaces to deployments that use the same client names for different databases.
+`persistAll()` and `removeAll()` read the entire input before writing and capture each key as the iterator yields its object. Repeating an instance counts once, in order of first appearance. Two different instances with the same identity are rejected. The return value and `bulkThreshold` use this distinct object count.
 
-Bindings and result rows containing streams or objects bypass caching. An entity cache hit must match the requested ID and the row metadata. A collection stores ordered IDs. A hit does not renew the lifetime of its target entities. If a target disappears, the mapper rebuilds the list.
+Regular batches merge requests with pending changes before the first flush. Removing a pending insert cancels it. Batches process the explicit queue and skip the session-wide scan. Call `flush()` separately to save other managed edits. Each batch commits independently by default. Wrap the call in `transactional()` for a shared rollback on one connection.
 
-SQL and cache loggers are diagnostic observers. Their exceptions cannot turn a completed write into a failure or hide the database exception. Monitor the log sink separately.
+### When you supply a bulk callback
 
-Leave the caller's transaction and savepoints open in a PDO query logger. If a logger changes the current scope, the client raises `LogicException` before returning a successful result or completing a fully consumed cursor. A logger may open and close its own savepoint. If the SQL itself fails, the original database exception takes precedence.
+When a bulk callback is selected, the ORM drains the earlier queue and rechecks the input keys. Keep the transaction and assigned keys unchanged. Inserts may assign distinct missing IDs.
 
-Query and collection reads bypass the cache while their client has an open transaction. This includes lazy loads and `cacheMode="refresh"`. The identity map still owns managed objects. When a batch loads a collection, SQL rows determine membership even if a managed object has an unsaved foreign key change.
+The callback may queue future work. Calling `flush()`, `persistAll()`, `removeAll()` or `transactional()` again on the same unit of work during a write throws. A failed callback or rolled-back commit restores the queue as it stood at callback entry. An exception after commit preserves queued work. In autocommit mode, successful statements can remain committed if a later check fails.
 
-Writes invalidate query regions after the outer commit. Rolling back a savepoint cancels invalidations requested within that scope. A custom executor must implement `TransactionHookExecutor` for transactional writes that invalidate queries. In autocommit mode, a failed `bulkParam` operation can leave earlier items committed. Archetype invalidates affected query regions on partial success. Use a transaction on one connection when the entire batch must succeed or roll back together.
+If the bulk callback calls a graph mapper, `persistAll()` keeps that mapper's snapshot, including the mask of a partial update. Rolling back a savepoint removes the writes made within it. For custom bulk SQL, write each submitted object in full and leave its properties equal to the stored values when the callback returns. The ORM uses these properties for its snapshot.
 
-For flat, uncached batch selects, `stream="true"` lets the mapper consume rows as they arrive. The resulting objects still occupy memory. `batchChunk` limits parent keys per query. Nested mappings combine rows across chunks before assembling the graph.
+## Connect to a server database
 
-To cache a collection, use `cacheUsage` on a `collection` with a secondary `select`. The single and batch selects must use the same result map and cannot stream or lock rows. See the [L2 reference](../ru/reference/l2-cache.md) for configuration.
+For a server database, `registerPdoPg()` and `registerPdoMy()` create named PostgreSQL and MySQL clients. Provide connection settings from the application environment. Choose a matching client name in the mapping when using multiple connections.
+
+### Read replicas and connection changes
+
+With `registerReadWrite()`, SQL reads use the primary during a transaction. The `stickySeconds` interval starts after a successful autocommit write or the outer commit. Rolled-back writes do not extend it. With a replica and a positive interval, transactional writes require a primary with `TransactionHookExecutor`. The interval belongs to this client instance.
+
+When replacing a connection to the same data source, register the new factory outside an active transaction. A subsequent `get()` rebuilds dependent clients, including read/write pairs. Existing references keep their original connection. When changing databases or tenants, start with fresh registries and a separate cache namespace.
+
+### PDO settings and bindings
+
+`PdoClient` requires `PDO::ERRMODE_EXCEPTION` and `PDO::FETCH_ASSOC`. It binds integers, booleans and nulls using their native PDO types. An explicit binding is a pair such as `[$id, PDO::PARAM_INT]`. A stream is read from its current position into memory once per execution. Repeated occurrences of that parameter receive the same bytes. The client clears binary bindings before returning a statement to the cache.
 
 ## Lock a row
 
@@ -160,6 +209,8 @@ another worker holds the remaining jobs. See the [two-worker example](../ru/refe
 PostgreSQL and MySQL 8.4 use `FOR SHARE`. MariaDB uses `LOCK IN SHARE MODE`.
 SQLite and HTTP clients do not support this mapping option.
 
+### What a locking read can refresh
+
 The mapper computes a snapshot before registering a new instance. A locking
 read refreshes a clean managed instance and its snapshot. It checks the
 incoming columns, conversions and read-only values before assigning fields.
@@ -173,6 +224,8 @@ consuming results, including scalar and detached streams. Replacing a savepoint
 at the same depth raises a `LogicException`. Use the transaction executor for
 all boundaries.
 
+### Recover after a failed or rolled-back refresh
+
 If a locking read changed the object's tracked values, a rollback with
 transaction hooks detaches it and discards the refreshed snapshot. References
 held by application code still contain those values. Clearing managed state
@@ -185,3 +238,53 @@ before the refresh will fail at `flush()` with a `LogicException`. If the queue
 still contains that instance, save any other pending changes you need to
 reapply, then call `clear()` to discard the whole queue. Reload the row and
 apply the intended edits to the fresh instance.
+
+## Read through the cache
+
+The identity map answers “which PHP object represents this key?” A query cache answers “can I reuse the rows from an earlier query?” Keeping those questions separate helps explain what you see inside a transaction.
+
+A query with `cacheTtl` caches rows by client name, region, SQL and bound values. Without a factory, the cache belongs to a single generated `DataAccess` instance. Use a shared factory to reuse entries between mappers. Assign separate cache namespaces to deployments that use the same client names for different databases.
+
+Bindings and result rows containing streams or objects bypass caching. An entity cache hit must match the requested ID and the row metadata. A collection stores ordered IDs. A hit does not renew the lifetime of its target entities. If a target disappears, the mapper rebuilds the list.
+
+### Reads and invalidation in a transaction
+
+Query and collection reads bypass the cache while their client has an open transaction. This includes lazy loads and `cacheMode="refresh"`. The identity map still owns managed objects. When a batch loads a collection, SQL rows determine membership even if a managed object has an unsaved foreign key change.
+
+Writes invalidate query regions after the outer commit. Rolling back a savepoint cancels invalidations requested within that scope. A custom executor must implement `TransactionHookExecutor` for transactional writes that invalidate queries. In autocommit mode, a failed `bulkParam` operation can leave earlier items committed. Archetype invalidates affected query regions on partial success. Use a transaction on one connection when the entire batch must succeed or roll back together.
+
+### Loading collections
+
+To cache a collection, use `cacheUsage` on a `collection` with a secondary `select`. The single and batch selects must use the same result map and cannot stream or lock rows. See the [L2 reference](../ru/reference/l2-cache.md) for configuration.
+
+For flat, uncached batch selects, `stream="true"` lets the mapper consume rows as they arrive. The resulting objects still occupy memory. `batchChunk` limits parent keys per query. Nested mappings combine rows across chunks before assembling the graph.
+
+### Logging SQL and cache operations
+
+SQL and cache loggers are diagnostic observers. Their exceptions cannot turn a completed write into a failure or hide the database exception. Monitor the log sink separately.
+
+Leave the caller's transaction and savepoints open in a PDO query logger. If a logger changes the current scope, the client raises `LogicException` before returning a successful result or completing a fully consumed cursor. A logger may open and close its own savepoint. If the SQL itself fails, the original database exception takes precedence.
+
+## Implement a custom mapper or transaction executor
+
+The generated mappers and the built-in database executors already follow these contracts. This section is for applications that supply their own implementations.
+
+### Register a mapper factory
+
+Pass shared maps to the `MapperRegistry` constructor. A custom mapper opts into map injection through `IdentityMapAware` and `SnapshotAware`. The registry treats an invokable object as a mapper. Use `$factory(...)` to register its first-class callable as a factory. The registry resolves each mapper once and reports dependency cycles.
+
+During automatic change detection, the registry skips unrelated classes and read-only mappers. A registered factory that throws or returns an invalid value stops the flush before the write begins. Correct the factory and repeat the flush.
+
+Generated methods resolve default constants in the scope that declared the method. Use accessible constants or enum cases in repository and lazy class signatures. Pass objects explicitly if the default would require a `new` expression.
+
+### Track custom graph writes
+
+Generated graph methods record snapshots on insert and update, including direct calls outside `UnitOfWork`. Custom `WriteGraphMapper` implementations must do the same through the registry's `SharedSnapshotMap`. Call `$snapshots->put($type, $key, $snapshot, $writtenFields, $tx, $entity)` with the written instance. For a partial update, include only the fields actually written in `$writtenFields`. Regenerate all classes together when upgrading.
+
+Custom `WriteGraphMapper` implementations must accept the owner as the first argument of `removeOrphans(object $owner, string $relation, iterable $items)` and `removeOrphansByOwner(object $owner, string $relation)`. Choose the delete operation using both the owner class and the relation name. Regenerate the mapper, data access class, object constructor and lazy proxies together.
+
+### Keep transaction scopes distinct
+
+Custom implementations of `TransactionExecutor` must implement `getScopeId(?int $level = null): ?int`. Return the current ID by default, or the ID at the requested one-based depth. Return `null` for inactive levels. Assign a fresh ID for every successful begin, including savepoints. Remove closed levels before running callbacks. `AbstractDbTransactionExecutor` manages these IDs. Use `getLevel()` in subclasses and route transaction boundaries through the same executor.
+
+For each executor, the ORM synchronizes cache entries and routing before ordinary after-commit observers run. Custom implementations of `TransactionHookExecutor` must accept `addAfterCommitCallback(callable $callback, bool $synchronize = false): void`. Run the synchronization group first and preserve registration order within each group. A released savepoint transfers its groups to the parent. A rollback discards them.

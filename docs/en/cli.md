@@ -2,43 +2,62 @@
 
 [Documentation](index.md) · [Russian command reference](../ru/reference/cli-reference.md)
 
-Run `php vendor/bin/archetype list` in an application installed with Composer. From a checkout of the library itself, use `php bin/archetype list`. Add `--help` to a command for its full set of options.
+Run these examples from the `weather/` application in the [SQLite tutorial](getting-started.md). The application uses `php vendor/bin/archetype`. In a checkout of the library itself, use `php bin/archetype` instead. Run `list` to see all commands, or `help codegen` for one command's options.
 
 ## Check and generate a mapper
 
-From the [SQLite tutorial](getting-started.md) directory, run
+Suppose you just renamed `readStation()`. You need the same name in the PHP interface and the XML statement. Before replacing the generated PHP files, run these two checks.
 
 ```sh
 php vendor/bin/archetype diagnostics --in mappers --no-sql --strict --json
 php vendor/bin/archetype codegen --in mappers --out var/generated --list --dry-run
-php vendor/bin/archetype codegen --in mappers --out var/generated
 ```
 
-`diagnostics` reads XML. With `--no-sql` it can check the mapping offline. With a configured test connection it can also check SQL, and `--schema` requests metadata checks. Inspect the JSON report for skipped checks. `--strict` stops on the first error.
+1. Read the JSON report. With just `weather.xml` you should see `parse.parsed` equal to `1` and `status` equal to `ok`. The `--strict` flag stops the check on the first error.
+2. Look at the file list. You should see the weather mapper and its registry under `App/Weather`. A dry run leaves the existing files in place.
 
-`codegen` accepts an XML file or a directory. A directory can contain XML mappings and PHP interfaces with `#[Mapper]`. Choose an output directory explicitly. The default is `src` under the Composer project root. Keep generated files outside the directory scanned for PHP interfaces. Use `--profile` or `--fetch-profile` when selecting named SQL or relation profiles at generation time.
+**What did that check?** The first command reads XML offline. With `--no-sql`, both `sql.skipped` and `schema.skipped` are true. SQL can still refer to a column that doesn't exist. To check the query in this example, run the application against the SQLite table it creates.
+
+```sh
+php vendor/bin/archetype codegen --in mappers --out var/generated
+php run.php
+```
+
+If you renamed a method, update its callers in `run.php` as well. You should still see `12` followed by `15`.
+
+For PostgreSQL, MySQL or MariaDB, configure a [test connection](../ru/reference/diagnostics.md#подключение-к-тестовой-базе), omit `--no-sql` and add `--schema` to check column metadata. Check the two `skipped` flags and read any warnings for individual statements. The CLI uses its own connection and cannot see an in-memory SQLite database in another PHP process.
+
+### Where the generator looks for files
+
+`codegen` accepts a single XML file or a directory. A directory can contain XML mappings and PHP interfaces with `#[Mapper]`. To try attributes, [add a scalar query](mapping.md#declare-a-query-with-php-attributes) in `src/Stats` and scan that directory.
+
+Specify `--out` to keep generated files separate from the input. Without it, the default is `src/` under the Composer project root. When a mapping defines named profiles, select the SQL profile with `--profile` and the relation profile with `--fetch-profile`.
 
 ## Inspect an XML merge
+
+When two files define the same statement in the same namespace, you may want to see which SQL the application will use. Both diagnostics and generation merge the input files. To inspect the result separately, use a different output directory.
 
 ```sh
 php vendor/bin/archetype xml:merge --in mappers --out var/merged --strict --json
 ```
 
-Use a separate output directory to inspect the merged XML and diagnose conflicting overrides. [Merge rules and examples](../ru/reference/xml-merge.md) describe the input format.
+With just `weather.xml` you should find both `readStation` and `changeTemperature` in the merged XML. With several files, `--strict` stops on conflicting definitions. The [merge walkthrough](../ru/reference/xml-merge.md) shows how to trace each statement back to its source.
 
-## Inspect a schema change
+## Preview a schema change
 
-Given two exported snapshots, preview the SQL without running a migration.
+Suppose you want to record notes about a station. The [schema walkthrough](../ru/reference/schema-tools.md#сравнение-без-подключения-к-базе) provides two complete files. Save them as `var/schema/before.json` and `var/schema/after.json`. The first describes an empty database. The second adds `station_notes`.
 
 ```sh
-php vendor/bin/archetype schema diff --from before.json --to after.json --sql
+php vendor/bin/archetype schema diff --from var/schema/before.json --to var/schema/after.json --sql --show-rollback
 ```
 
-Use `schema export` to capture a PostgreSQL or MySQL schema and `schema plan` to prepare a migration. An intentionally empty snapshot contains `{"tables":{}}`. Review the SQL, manual steps and rollback policy before using `schema apply`. Use `schema status` to inspect recorded migrations. The [schema reference](../ru/reference/schema-tools.md) explains database settings and review options.
+This preview needs no server. Look for `CREATE TABLE` in the forward SQL and `DROP TABLE` in the rollback. Dropping the table would also delete any notes added since the migration.
+
+For an existing application, take a snapshot of the real starting schema with `schema export`. On MySQL 8.4, pass the database name explicitly with `--schema`. Use `schema plan` to save a plan for review. Inspect the SQL, manual steps and rollback policy before running `schema apply` against a test database. Check `schema status` afterwards to see the recorded migration.
 
 ## Inspect fixtures and caches
 
-- `php vendor/bin/archetype seed --in fixtures --dry-run` lists the SQL input files. Without `--dry-run` this command executes SQL. The optional `--truncate` flag clears tables first. Use a disposable database for fixtures.
-- `php vendor/bin/archetype l2-cache --bootstrap cache.php --list` loads an application bootstrap that returns an `L2CacheRuntime` and lists its entries. [Cache operations](../ru/reference/l2-cache-ops.md) describes how to select regions.
+- To see which [fixture files](../ru/reference/schema-tools.md#как-загрузить-тестовую-строку) the loader found, run `php vendor/bin/archetype seed --in var/schema/fixtures --dry-run`. Removing `--dry-run` executes the SQL. The optional `--truncate` flag clears tables first. Use a disposable database.
+- To see the available cache names, run `php vendor/bin/archetype l2-cache --bootstrap var/l2-cache.php --list`. The [cache example](../ru/reference/l2-cache-ops.md) supplies the PHP file that returns the application's `L2CacheRuntime`. The command also accepts a single `L2CacheApi`.
 
 Only run application autoloaders, cache bootstraps and migration hooks you trust.

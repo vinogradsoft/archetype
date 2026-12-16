@@ -1,136 +1,95 @@
-# Кастомные коллекции
+# Как вернуть свою коллекцию из маппера
 
-`collectionClass` позволяет вернуть для `<collection>` объект-коллекцию вместо сырого `array`.
+В [уроке про связи](../tutorials/working-with-relations.md) мы получили авторов с публикациями. Для вывода заголовков пришлось вспомнить, как устроена публикация, и написать `array_column($author->posts, 'title')`. Если заголовки нужны и в ленте, и в рассылке, удобнее один раз научить саму коллекцию отвечать на этот вопрос.
 
-Рецепт синхронизирован с текущими parser/runtime (`MapperXmlParser`, `CollectionHelper`, `LazyClassGenerator`, `RelationCodeRenderer`).
+Поменяем тип `Author::$posts` и проверим, что и `JOIN`, и пакетная загрузка по-прежнему дают одну и ту же ленту.
 
-**Задача.** иметь типизированное свойство-коллекцию (и/или доменные методы) вместо `array`.
+## Соберите заголовки в одном месте
 
-**Ограничения.** для `lazy="true"` `collectionClass` обязателен; класс должен создаваться без аргументов и поддерживать заполнение через `merge(...)` или `add(...)`.
-
-### Пример из жизни
-
-Сценарий: в интернет-магазине у `Category` есть коллекция `products`.
-
-- Вы возвращаете `$category->products` в API-контроллере, и фронтенд ожидает уже отфильтрованный список — только опубликованные товары с ненулевым остатком.
-- С `array` вы пишете `array_filter(...)` в каждом месте, где нужна фильтрация. Где-то забыли, где-то фильтр отличается — начинается рассинхрон.
-- С типизированной коллекцией `ProductList` вы добавляете метод `available()` один раз и переиспользуете его:
+### `src/Feed/PostList.php`
 
 ```php
-$available = $category->products->available(); // ProductList с товарами в наличии
-```
+<?php
+declare(strict_types=1);
 
-Итого: доменная логика фильтрации живёт в одном месте, а не размазана по контроллерам и сервисам. Бонус: IDE подсказывает методы, а `lazy="true"` загружает данные только при обращении.
+namespace App\Feed;
 
-## Когда нужен `collectionClass`
-
-Используйте `collectionClass`, когда нужно:
-
-- зафиксировать тип свойства (`PostList` вместо `array`);
-- добавить доменные методы (`published()`, `byAuthor()` и т.д.);
-- использовать `lazy="true"` для `<collection>` (без `collectionClass` это невалидно).
-
-Если `collectionClass` не задан, relation-коллекции остаются обычными массивами.
-
-## Реальный контракт runtime
-
-`CollectionHelper::build()` работает так:
-
-1. Класс должен существовать (`class_exists`).
-2. Класс должен создаваться без аргументов (`new $class()`).
-3. Данные заполняются первым доступным способом: `merge(array $items)`, `add(object $item)`, `set(int|string $key, object $item)`, `ArrayAccess` (`$collection[$key] = $item`).
-4. Если ни один способ не подходит, будет `RuntimeException("Unsupported collection class: ...")`.
-
-Практический вывод: для стабильной работы коллекция должна иметь пустой конструктор и минимум один write-path из списка выше.
-
-## Рекомендуемый шаблон коллекции
-
-Самый безопасный путь: наследоваться от `Archetype\Util\ArrayList` и добавлять доменные методы.
-
-```php
-namespace App\Collection;
-
-use App\Post\Post;
 use Archetype\Util\ArrayList;
 
-final class PostList extends ArrayList
+class PostList extends ArrayList
 {
-    public function add(object $value): void
+    /** @return list<string> */
+    public function titles(): array
     {
-        if (!$value instanceof Post) {
-            throw new \InvalidArgumentException('PostList accepts only Post');
+        $titles = [];
+        foreach ($this as $post) {
+            $titles[] = $post->title;
         }
-        parent::add($value);
-    }
-
-    public function published(): self
-    {
-        $out = new self();
-        $this->each(static function (int|string $_, object $item) use ($out): void {
-            if ($item instanceof Post && $item->status === 'published') {
-                $out->add($item);
-            }
-        });
-        return $out;
+        return $titles;
     }
 }
 ```
 
-## XML-настройка
+В классе `App\Feed\Author` замените объявление свойства `public array $posts = [];` на следующее.
 
-### JOIN-связь (`resultMap`)
-
-```xml
-<collection property="posts"
-            resultMap="PostMap"
-            columnPrefix="post_"
-            collectionClass="App\Collection\PostList"/>
+```php
+public PostList $posts;
 ```
 
-### Select-связь (`select`)
+## Укажите тип в обеих картах
+
+В `mappers/feed/joined.xml` сохраните префикс столбцов.
 
 ```xml
-<collection property="posts"
-            select="findPostsByUserId"
-            column="id"
-            collectionClass="App\Collection\PostList"/>
+<collection property="posts" resultMap="PostMap" columnPrefix="post_"
+            collectionClass="App\Feed\PostList"/>
 ```
 
-### Lazy collection
+В `mappers/feed/batched.xml` оставьте отдельный запрос и размер пакета.
 
 ```xml
-<collection property="posts"
-            select="findPostsByUserId"
-            column="id"
-            collectionClass="App\Collection\PostList"
-            lazy="true"/>
+<collection property="posts" select="postsByAuthor"
+            column="user_id" batch="true" batchChunk="100"
+            collectionClass="App\Feed\PostList"/>
 ```
 
-## Ограничения lazy-режима
+Обе карты заполняют одно и то же свойство. Если изменить только одну, вторая попытается присвоить ему массив.
 
-Для `<collection lazy="true">` parser/runtime требуют:
+В `feed.php` замените строку с `array_column` и повторите генерацию.
 
-- `lazy` только вместе с `select`;
-- `lazy + batch="true"` запрещено;
-- `collectionClass` обязателен.
+```php
+$titles = $author->posts->titles();
+```
 
-В lazy-режиме генератор создаёт прокси `...Lazy extends collectionClass` и переопределяет фиксированный набор методов:
+```bash
+php vendor/bin/archetype codegen --in mappers/feed --out var/generated
+php feed.php
+```
 
-- `contains`, `getKeyOf`, `keys`, `get`, `set`, `each`, `sort`, `add`, `merge`, `remove`, `removeIf`, `clear`, `isEmpty`, `getGenerator`, `getIterator`, `count`.
+У Alex по-прежнему два заголовка, Draft и Notes. Обратите внимание на Ada. У неё нет публикаций, но вызов `titles()` работает и возвращает пустой массив. Для вывода строки «нет публикаций» дополнительных проверок не понадобилось.
 
-Поэтому `collectionClass` должен быть совместим с этим surface API. На практике это означает: используйте `ArrayList` как базу или полностью повторите его контракт.
+## Если у вас уже есть класс коллекции
 
-## Типовые ошибки
+Без `collectionClass` маппер возвращает обычный массив. Если класс указан, маппер создаёт его без аргументов. Для непустого результата он выбирает первый доступный способ заполнения.
 
-1. Класс в `collectionClass` не существует -> runtime error `Collection class not found`.
-2. У класса нет конструктора без аргументов -> ошибка при `new $class()`.
-3. Нет `merge/add/set` и класс не `ArrayAccess` -> runtime error `Unsupported collection class`.
-4. `lazy="true"` без `select` или без `collectionClass` -> parse error.
-5. `lazy="true"` вместе с `batch="true"` -> parse error.
+| Вызов | Что получает коллекция |
+| --- | --- |
+| `merge($items)` | Весь массив за один вызов |
+| `add($item)` | По одному элементу без ключа |
+| `set($key, $item)` | Ключ и элемент |
+| `$collection[$key] = $item` | Пару ключа и значения через `ArrayAccess` |
 
-## См. также
+У `ArrayList` есть и `merge()`, и `add()`. Если проверять тип элемента только в переопределённом `add()`, при массовом заполнении проверка не сработает. Проверяйте коллекцию на примере автора хотя бы с одной публикацией. Пустая выборка не выявит отсутствие подходящего метода.
 
-- [Маппинг отношений](../reference/association-mapping.md)
-- [Ленивая загрузка](../reference/lazy-loading.md)
-- [Batch-select и N+1](../reference/batch-select.md)
-- [Главная](../index.md)
+## Если публикации нужны только иногда
+
+Для [отложенной загрузки](../reference/lazy-loading.md) нужен отдельный запрос на **одного** автора. Его сигнатуру и XML придётся добавить отдельно. Например, при наличии метода `postsByUserId(int $id)` связь может выглядеть так.
+
+```xml
+<collection property="posts" select="postsByUserId" column="id"
+            collectionClass="App\Feed\PostList" lazy="true"/>
+```
+
+Генератор создаёт наследника `PostList`, который при первом вызове `titles()` загрузит публикации. Поэтому класс должен быть доступен при генерации, допускать наследование и создание без аргументов. Для повторной загрузки нужен публичный `clear()` без обязательных аргументов либо наследование от `ArrayObject`. У `ArrayList` уже есть `clear()`.
+
+Не совмещайте `lazy="true"` с `batch="true"`. Если выводите заголовки **всех** авторов, оставьте [пакетную загрузку](../reference/batch-select.md). Иначе первый вызов `titles()` у каждого автора добавит ещё один запрос.

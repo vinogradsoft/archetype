@@ -1,111 +1,169 @@
-# Criteria, Projection, Pagination
+# Фильтры, отчёты и страницы результатов
 
-`Query API` в Archetype — это генерация типизированных helper-классов для фильтрации (`criteria`), SELECT-листа (`projection`) и пагинации (`pagination`) с безопасной подстановкой bind-параметров.
+[Справочник](README.md) · [Динамический SQL](dynamic-sql-reference.md) · [Пакетная загрузка связей](batch-select.md)
 
-## Что генерируется
+В каталоге пользователей можно искать по имени, сортировать результаты и листать страницы. У отчёта по тем же данным другая задача — показать, сколько раз встречается каждое имя. Базовые запросы зададим в XML. Приложение будет выбирать из тех полей и операций, которые мы разрешили в маппере.
 
-Для каждого блока XML:
+| Что передать в метод | Что объявить в XML | Какие методы появятся в PHP |
+|---|---|---|
+| Фильтры и сортировку | [`criteria`](#criteria) | `where*`, `orderBy*`, а когда допустимо — `limit` и `offset` |
+| Поля отчёта и группировку | [`projection`](#projection) | `select*`, `groupBy*` |
+| Номер страницы или положение последней строки | [`pagination`](#pagination) | `page` и `offset` либо `after*`, а также `limit` |
 
-- `<criteria id="...">` -> класс `${id}` с `where*`, `orderBy*`, `apply(...)` и, если допустима пагинация, `limit/offset`.
-- `<projection id="...">` -> класс `${id}` с `select*`, `groupBy*`, `apply(...)`.
-- `<pagination id="...">` -> класс `${id}` с `page/limit/offset` (offset mode) или `after*` (keyset mode), `apply(...)`.
+## Пример на трёх пользователях
 
-Значение `id` задаёт имя PHP-класса в пространстве имён маппера. Выбирайте допустимые имена без зарезервированных
-слов. Например, `PostPage` и `postpage` совпадают для PHP. Учитывайте и путь PSR-0, где подчёркивание в имени
-класса становится разделителем каталогов. Проверить конфликты между файлами можно через [codegen --dry-run](cli-reference.md).
+В [примере CRUD](../tutorials/first-crud.md#данные-для-следующих-уроков) мы уже создали `App\User\User` и `users-db.php` с таблицей в памяти. Добавьте к ним три файла. В интерфейсе будут ссылки на классы, которые появятся после генерации.
 
-`<select ... criteria="..." projection="..." pagination="...">` подключает эти классы в сгенерированный data-access метод.
+### `src/Browse/Directory.php`
 
-Если у mapper задан `interface`, parser требует параметр соответствующего типа:
+```php
+<?php
+declare(strict_types=1);
 
-- `criteria` -> параметр типа `Namespace\CriteriaId`
-- `projection` -> параметр типа `Namespace\ProjectionId`
-- `pagination` -> параметр типа `Namespace\PaginationId`
+namespace App\Browse;
 
-## Когда применять
+use App\User\User;
 
-- Нужен безопасный и типизированный “поисковый API” поверх SQL: фильтры, сортировка, page/limit.
-- Нужно дать потребителям запроса выбор набора полей (projection), но не позволять “произвольный SQL”.
-- Нужна предсказуемая пагинация для больших таблиц: keyset mode вместо `OFFSET`-сканов.
-- Хотите централизовать правила: какие поля можно фильтровать/сортировать/агрегировать, и в каком виде.
+interface Directory
+{
+    /** @return User[] */
+    public function find(UserCriteria $criteria, UserPage $page): array;
 
-### Пример из жизни
+    /** @return User[] */
+    public function next(UserCursor $cursor): array;
 
-Есть экран “Пользователи”:
+    public function report(NameReport $projection): array;
+}
+```
 
-- фильтры: `status IN (...)`, `email LIKE ...`, `createdAt between ...`
-- сортировка: по `createdAt` или `id`
-- пагинация: “вниз по ленте” без провалов по производительности
+### `mappers/browse.xml`
 
-Вместо того, чтобы собирать SQL из входных параметров вручную, вы объявляете allowlist в XML (`<criteria>`, `<projection>`, `<pagination>`), а дальше используете только сгенерированные методы.
+```xml
+<mapper namespace="App\Browse" interface="App\Browse\Directory">
+  <resultMap id="UserMap" type="App\User\User">
+    <id property="id" column="id" cast="int"/>
+    <result property="email" column="email"/>
+    <result property="name" column="name"/>
+  </resultMap>
+
+  <criteria id="UserCriteria" resultMap="UserMap">
+    <field name="id" column="id" ops="eq,in"/>
+    <field name="name" column="name" ops="eq,like"/>
+    <sort name="id" column="id"/>
+  </criteria>
+
+  <pagination id="UserPage"/>
+  <pagination id="UserCursor" mode="keyset">
+    <field name="name" column="name" dir="asc"/>
+    <field name="id" column="id" dir="asc"/>
+  </pagination>
+
+  <projection id="NameReport">
+    <field name="name" column="name"/>
+    <count name="total" column="*"/>
+  </projection>
+
+  <select id="find" resultMap="UserMap" criteria="UserCriteria" pagination="UserPage">
+    SELECT id, email, name FROM users
+  </select>
+
+  <select id="next" resultMap="UserMap" pagination="UserCursor">
+    SELECT id, email, name FROM users
+  </select>
+
+  <select id="report" resultType="array" projection="NameReport">
+    SELECT /*projection*/ FROM users /*groupBy*/ ORDER BY name
+  </select>
+</mapper>
+```
+
+Каждый `id` в `criteria`, `projection` и `pagination` задаёт имя класса в пространстве имён маппера. Например, `UserCriteria` станет `App\Browse\UserCriteria`. У метода `find()` есть параметр ровно этого типа. Первые два запроса возвращают объекты, а последний — строки отчёта с ключами `name` и `total`.
+
+```sh
+php vendor/bin/archetype codegen --in mappers/browse.xml --out var/generated
+```
+
+### `browse.php`
+
+```php
+<?php
+declare(strict_types=1);
+
+use App\Browse\BrowseRegistry;
+use App\Browse\NameReport;
+use App\Browse\UserCriteria;
+use App\Browse\UserCursor;
+use App\Browse\UserPage;
+
+[$db, $clients] = require __DIR__ . '/users-db.php';
+$directory = BrowseRegistry::create($clients);
+
+$criteria = (new UserCriteria())->whereNameLike('A%')->orderByIdAsc();
+$page = (new UserPage())->page(2, 1);
+foreach ($directory->find($criteria, $page) as $user) {
+    echo 'Page 2 — ', $user->name, PHP_EOL;
+}
+
+$cursor = (new UserCursor())->limit(2);
+$first = $directory->next($cursor);
+if ($first !== []) {
+    $last = $first[array_key_last($first)];
+    $cursor->after(['name' => $last->name, 'id' => $last->id]);
+    foreach ($directory->next($cursor) as $user) {
+        echo 'Next — ', $user->name, PHP_EOL;
+    }
+}
+
+$db->update("INSERT INTO users (id, name, email) VALUES (15, 'Ada', 'ada2@example.org')");
+$report = (new NameReport())->selectName()->selectTotal()->groupByName();
+foreach ($directory->report($report) as $row) {
+    echo $row['name'], ' — ', $row['total'], PHP_EOL;
+}
+```
+
+Запустите `php browse.php`.
+
+```text
+Page 2 — Ada
+Next — Maya
+Ada — 2
+Alex — 1
+Maya — 1
+```
+
+У двух выборок разный порядок. В первой фильтр оставил Alex и Ada. По ID Alex идёт первым, поэтому на второй странице из одной строки оказалась Ada. Для курсора мы взяли всех пользователей и упорядочили их по имени. Первая порция закончилась на Alex, за ним идёт Maya. Перед отчётом мы добавили ещё одну Ada, и в группе с этим именем стало две строки.
+
+**Попробуйте изменить пример.** Замените `whereNameLike('A%')` на `whereIdIn([])`. Первая строка вывода исчезнет. Курсор и отчёт продолжат работать со всеми строками, потому что критерии переданы только в `find()`.
 
 ## Criteria
 
-### XML
-
-```xml
-<criteria id="UserCriteria" resultMap="UserMap">
-  <field name="id" column="id" ops="eq,in"/>
-  <field name="email" column="email" ops="eq,like"/>
-  <field name="status" column="status" ops="eq,in,isNull,isNotNull"/>
-  <sort name="id" column="id"/>
-  <sort name="email" column="email"/>
-</criteria>
-```
+`<field>` разрешает операции для поля, а `<sort>` — сортировку по нему. В примере можно отбирать пользователей по имени, но метода `orderByNameAsc()` у `UserCriteria` нет. Чтобы он появился, добавьте `<sort name="name" column="name"/>` внутрь `<criteria>` и повторите генерацию.
 
 ### Атрибуты
 
 | Элемент | Атрибуты |
 |---------|----------|
-| `<criteria>` | `id` (обяз.), `resultMap` (обяз.) |
-| `<field>` | `name` (обяз.), `column` (обяз.), `ops` (обяз.) |
-| `<sort>` | `name` (обяз.), `column` (обяз.) |
+| `<criteria>` | `id` (обязательно), `resultMap` (обязательно) |
+| `<field>` | `name` (обязательно), `column` (обязательно), `ops` (обязательно) |
+| `<sort>` | `name` (обязательно), `column` (обязательно) |
 
-Поддерживаемые `ops`:
+В `ops` через запятую перечисляются `eq`, `ne`, `gt`, `gte`, `lt`, `lte`, `like`, `in`, `between`, `isNull` и `isNotNull`. Парсер приводит `isnull` и `isnotnull` к `isNull` и `isNotNull`.
 
-- `eq`, `ne`, `gt`, `gte`, `lt`, `lte`, `like`, `in`, `between`, `isNull`, `isNotNull`
-- parser также принимает `isnull`/`isnotnull` и нормализует в `isNull`/`isNotNull`
+Методы `where*` объединяются через `AND`. Пустой список для `in` даёт заведомо ложное условие `1=0`. Значения передаются отдельно от SQL. При выборе имён параметров генератор учитывает обе формы имени в PDO, например `__crit1` и `:__crit1`.
 
-### Поведение runtime
-
-- Все условия из `where*` объединяются через `AND`.
-- `in([])` безопасно превращается в `1=0`.
-- Значения условий передаются отдельно от SQL. При выборе имён параметров генератор учитывает обе записи одного имени в PDO, например `__crit1` и `:__crit1`.
-- `limit()`/`offset()` принимают `int` и приводят к `max(0, value)`.
-- Методы `orderBy*` дополняют уже заданный порядок сортировки.
-
-### Подключение к `<select>`
-
-```xml
-<select id="findUsers" resultMap="UserMap" criteria="UserCriteria">
-  SELECT id, email, status
-  FROM users
-</select>
-```
-
-```php
-/** @return User[] */
-public function findUsers(UserCriteria $criteria): array;
-```
+Методы `orderBy*` дополняют уже заданную сортировку. При отрицательном аргументе `limit()` и `offset()` используют ноль. У карты с коллекцией из `JOIN` есть [дополнительные ограничения](#страницы-и-коллекции).
 
 ## Projection
 
-### XML
-
-```xml
-<projection id="UserStatsProjection" resultMap="UserStatMap">
-  <field name="status" column="status"/>
-  <count name="total" column="id"/>
-</projection>
-```
+В `NameReport` мы объявили две возможности — выбрать колонку `name` и посчитать строки. Нужные выражения попадают в запрос только после вызовов `selectName()` и `selectTotal()`.
 
 ### Атрибуты
 
 | Элемент | Атрибуты |
 |---------|----------|
-| `<projection>` | `id` (обяз.), `resultMap` (опц.) |
+| `<projection>` | `id` (обязательно), `resultMap` (необязательно) |
 | `<field>` | `name`, `column` |
-| `<count|sum|min|max|avg>` | `name`, `column` |
+| `<count>`, `<sum>`, `<min>`, `<max>`, `<avg>` | `name`, `column` |
 
 Проекция должна объявлять хотя бы одно поле или агрегат. Каждое имя `name` уникально в пределах проекции и становится псевдонимом SQL. Например, PostgreSQL вернёт ключ `postCount` для `COUNT(*) AS "postCount"`. Если у проекции указан `resultMap`, его столбцы должны включать все такие имена.
 
@@ -115,48 +173,44 @@ public function findUsers(UserCriteria $criteria): array;
 
 Генератор заменяет отдельный комментарий `/*projection*/` списком выбранных выражений. Такой же текст внутри строкового литерала, кавычек или другого комментария остаётся без изменений.
 
-```xml
-<select id="findUserStats" resultMap="UserStatMap" projection="UserStatsProjection">
-  SELECT /*projection*/
-  FROM users
-  /*groupBy*/
-</select>
+Для запроса `report` из примера результат эквивалентен такому SQL.
+
+```sql
+SELECT name AS name, COUNT(*) AS total
+FROM users GROUP BY name ORDER BY name
 ```
 
-Поместите `/*groupBy*/` после фильтров и перед `HAVING`, `WINDOW` и `ORDER BY`. Маркер нужен при вызове `groupBy*()`. Для каждой выбранной колонки без агрегата укажите группировку, если запрос содержит агрегаты или вы задали хотя бы одну группировку. Например, для подсчёта пользователей по статусу вызовите `selectStatus()->selectTotal()->groupByStatus()`. Для одного `selectTotal()` группировка не нужна.
+Поместите `/*groupBy*/` после фильтров и перед `HAVING`, `WINDOW` и `ORDER BY`. Маркер нужен при вызове `groupBy*()`. Для каждой выбранной колонки без агрегата укажите группировку, если запрос содержит агрегаты или вы задали хотя бы одну группировку. Если нужен только общий итог, достаточно `selectTotal()`. В таком запросе уберите и сортировку по имени.
 
-### Ошибки runtime `Projection::apply(...)`
+### Ошибки при сборке отчёта
 
-- Не выбрано ни одного `select*` -> `Projection requires at least one field or aggregate`.
-- Выбраны и fields, и aggregates, но нет `groupBy*` -> `Projection with aggregates requires groupBy`.
-- Выбрано поле вне группировки -> `Projection field must be grouped`.
-- Нет `/*projection*/` -> `Projection placeholder not found in SQL`.
-- Есть groupBy, но нет `/*groupBy*/` -> `Projection groupBy placeholder not found in SQL`.
+| Сообщение `apply()` | Как исправить |
+|---|---|
+| `Projection requires at least one field or aggregate` | Выберите хотя бы одно выражение через `select*()` |
+| `Projection with aggregates requires groupBy` | Сгруппируйте выбранные поля без агрегата |
+| `Projection field must be grouped` | Добавьте пропущенное поле в группировку |
+| `Projection placeholder not found in SQL` | Укажите в `SELECT` маркер `/*projection*/` |
+| `Projection groupBy placeholder not found in SQL` | Укажите маркер `/*groupBy*/` там, где нужна группировка |
 
 ## Pagination
 
-### Offset mode (по умолчанию)
+### Переход по номеру страницы
 
-```xml
-<pagination id="UserPage"/>
-```
+По умолчанию `<pagination id="UserPage"/>` использует смещение. Вызов `page(3, 20)` запрашивает двадцать строк, пропуская первые сорок. Укажите устойчивый порядок, например по первичному ключу. Без него база может вернуть те же строки на другой странице.
 
-API:
-
-- `page(int $page, int $size)` -> выставляет `limit/offset`
-- `limit(int $limit)`
-- `offset(int $offset)`
-
-`page()` делает:
-
-- `page = max(1, page)`
-- `size = max(0, size)`
-- `limit = size`
-- `offset = (page - 1) * size`
+Номер страницы начинается с единицы. Меньшее значение заменяется единицей. Размер ограничен снизу нулём. Смещение равно `(page - 1) * size`. Можно задать размер и смещение по отдельности через `limit()` и `offset()`. В этом режиме элементы `<field>` в `<pagination>` не допускаются.
 
 Если смещение превышает `PHP_INT_MAX`, метод выбрасывает `OutOfRangeException` и сохраняет прежние настройки страницы. При вызове `offset()` без размера страницы генератор добавляет `LIMIT` со значением `PHP_INT_MAX`, если во внешнем запросе ещё нет `LIMIT` или `FETCH`. Так тот же запрос работает на SQLite, PostgreSQL, MySQL и MariaDB.
 
-### Keyset mode
+### Приоритет размера и смещения
+
+При переходе по номеру страницы размер и смещение выбираются независимо. Для каждого ограничения приоритет имеет внешний SQL, затем Criteria, затем объект страницы. `FETCH FIRST` и `FETCH NEXT` задают размер. Форма `LIMIT offset, count` задаёт сразу оба ограничения.
+
+Например, при `$criteria->offset(1)` и `$page->page(3, 2)` запрос получает `LIMIT 2 OFFSET 1`. Значение `limit(0)` даёт пустую страницу. Исходный объект страницы можно использовать повторно. Если в XML одновременно указаны `criteria` и `pagination` со смещением, сгенерированный метод вызывает `$criteria->apply($sql, $bind, $page)` и применяет ограничения один раз.
+
+### Продолжение по курсору
+
+Когда пользователь нажимает «Показать ещё», можно продолжить с последней увиденной строки. Сохраните значения **всех** полей сортировки. В нашем каталоге это имя и ID. Для ленты с новыми записями в начале возьмём другую пару — дату создания и ID.
 
 ```xml
 <pagination id="UserKeyset" mode="keyset">
@@ -165,11 +219,7 @@ API:
 </pagination>
 ```
 
-Ограничения parser:
-
-- `mode="offset"` -> `<field>` запрещены
-- `mode="keyset"` требует хотя бы один `<field>`. Имена полей и записи `column` не должны повторяться.
-- `dir` только `asc|desc` (регистр не важен)
+Для режима `keyset` нужен хотя бы один `<field>`. Имена и значения `column` не должны повторяться. Направление `dir` принимает `asc` и `desc` в любом регистре.
 
 Укажите поля в порядке сортировки. Их комбинация должна однозначно определять позицию строки. Здесь `id` задаёт порядок для записей с одинаковым `created_at`. Используйте столбцы без `NULL`.
 
@@ -178,9 +228,9 @@ API:
 - Неизвестное поле или значение `null` вызывает исключение и оставляет предыдущий курсор без изменений.
 - `offset(...)` и `page(...)` выбрасывают `RuntimeException`.
 
-### Как строится keyset SQL
+### Как курсор ограничивает выборку
 
-Для полей `[created_at DESC, id DESC]` генерируется лексикографический фильтр через OR-цепочку, например:
+Допустим, последняя строка создана в полдень и имеет ID 42. При сортировке по убыванию нужны все более ранние записи, а среди созданных ровно в полдень — записи с ID меньше 42. Поэтому в условии два сравнения даты.
 
 ```sql
 WHERE (created_at < :__page0)
@@ -188,10 +238,8 @@ WHERE (created_at < :__page0)
 ORDER BY created_at DESC, id DESC
 ```
 
-Нюансы:
+Значения курсора передаются параметрами `:__page*`. Если установлен только один из двух ключей, `apply()` сообщит `Missing cursor value for keyset field: ...`. Для первой страницы оставьте курсор пустым.
 
-- Все cursor-значения идут в bind (`:__page*`), без конкатенации в SQL.
-- Если cursor задан частично, `apply()` бросит `Missing cursor value for keyset field: ...`.
 - Порядок задают поля `<pagination>`, размер страницы задаёт `limit()`. Удалите внешние `ORDER BY`, `LIMIT`, `OFFSET` и `FETCH` из SQL. В Criteria для этого запроса используйте только условия отбора.
 - `UNION`, `INTERSECT` и `EXCEPT` можно поместить в подзапрос. Внутренние сортировки и ограничения подзапроса сохраняются.
 - Статический SQL проверяется при разборе XML, динамический запрос проверяется при вызове `apply()`.
@@ -202,43 +250,29 @@ ORDER BY created_at DESC, id DESC
 
 Парсер отклоняет `pagination` для такого `resultMap`, в том числе при коллекции внутри `association`. У его Criteria остаются фильтры и сортировка, а `limit()` и `offset()` не генерируются. Для постраничного чтения выбирайте в основном запросе по строке на родителя. Загружайте коллекцию через отдельный `select` или [пакетный запрос](batch-select.md). Учитывайте кратность строк самостоятельно, если задаёте ограничение прямо в SQL.
 
-## Порядок применения в select
+## В каком порядке маппер собирает запрос
 
-1. Маппер собирает SQL и привязки, добавляет условия политик доступа.
+1. Маппер собирает SQL и привязки, добавляет общие фильтры маппера.
 2. Проекция формирует список выражений и группировку.
 3. Criteria добавляет условия и сортировку. Условия попадают перед группировкой и именованными окнами.
-4. Для offset-пагинации маппер объединяет ограничения Criteria и страницы. Для keyset он проверяет исходный запрос, затем применяет курсор, порядок и размер.
+4. При переходе по номеру страницы маппер объединяет ограничения Criteria и страницы. Для курсора он проверяет исходный запрос, затем применяет курсор, порядок и размер.
 5. Если задан `lock`, маппер добавляет [блокировку строк](pessimistic-locking.md) в синтаксисе выбранной СУБД.
 
-## Заметки по безопасности
+## Если запрос не генерируется
 
-- Criteria/Projection/Pagination проектируются как allowlist: колонка и операция берутся из XML, а значения всегда уходят в bind-параметры.
-- Не принимайте от пользователя “сырые” имена колонок/`ORDER BY`/`SELECT`-листы: маппьте вход в вызовы сгенерированных методов.
-- `IN (...)`: `in([])` безопасно превращается в `1=0`, но большой список значений может превратить запрос в DoS. Ограничивайте размер входного массива.
-- Offset pagination: большие `page/offset` создают тяжелые сканы. Для публичных/неограниченных списков предпочитайте keyset mode и ставьте верхнюю границу на `limit`.
-- Если вы используете text substitution (см. Dynamic SQL), следите, чтобы подстановки были только по безопасным allowlist-правилам: Query API защищает bind-параметры, но не может “обезопасить” произвольные текстовые вставки.
+1. Убедитесь, что `criteria`, `projection` и `pagination` подключены к `<select>`. Если у маппера есть `interface`, у метода нужен аргумент соответствующего класса для каждого подключённого элемента.
+2. Сверьте карты. Для `criteria` у запроса и критериев должна быть одна и та же `resultMap`. Если у проекции указана карта, она тоже должна совпадать с картой запроса. Для `resultType="array"` оставьте проекцию без карты, как в `report`.
+3. Проверьте маркер `/*projection*/`. Для статического SQL его ищет парсер. В динамическом запросе он должен остаться после выбора веток.
+4. Проверьте имена. Колонки должны быть допустимыми SQL-идентификаторами, имена классов и методов — различимыми в PHP. Например, `PostPage` и `postpage` совпадают. При автозагрузке по PSR-0 подчёркивание в имени класса становится разделителем каталогов. [`codegen --dry-run`](cli-reference.md) поможет найти пересечения между файлами и ошибки вида `Generated ... method name collision`.
 
-## Ограничения и ошибки
+## Если параметры приходят из формы
 
-- `criteria/projection/pagination` разрешены только для `<select>`.
-- `criteria` требует `resultMap` у statement (select только с `resultType` не может использовать criteria).
-- `criteria` должен ссылаться на тот же `resultMap`, что и statement.
-- `projection` с `resultMap` должен ссылаться на тот же `resultMap`, что и statement.
-- `projection` с `resultMap` нельзя комбинировать с `resultType`.
-- Для статического SQL parser требует `/*projection*/`, если указан `projection` (для dynamic SQL placeholder проверяется runtime).
-- Валидация колонок в `criteria/projection/pagination` идёт через SQL identifier checks (защита от небезопасных значений).
-- Есть проверка коллизий имён сгенерированных методов (`Generated ... method name collision`).
-
-### Приоритет размера и смещения
-
-В режиме offset размер и смещение выбираются независимо. Для каждого ограничения приоритет имеет внешний SQL, затем Criteria, затем объект страницы. `FETCH FIRST` и `FETCH NEXT` задают размер. Форма `LIMIT offset, count` задаёт сразу оба ограничения.
-
-Например, при `$criteria->offset(1)` и `$page->page(3, 2)` запрос получает `LIMIT 2 OFFSET 1`. Значение `limit(0)` даёт пустую страницу. Исходный объект страницы можно использовать повторно. Если в XML одновременно указаны `criteria` и offset-`pagination`, сгенерированный метод вызывает `$criteria->apply($sql, $bind, $page)` и применяет ограничения один раз.
+Свяжите каждый вариант сортировки или фильтра с конкретным сгенерированным методом. Ограничьте число значений в `IN` и размер страницы. Для длинной ленты с большим смещением рассмотрите курсор. Если в базовом SQL остались [текстовые подстановки](dynamic-sql-reference.md#textsubstitution-), их нужно ограничивать отдельно.
 
 ## См. также
 
-- [BindableQuery и Query Builder](bindable-query.md) — fluent builder и bind merge через `${...}`
+- [Как передать подзапрос и его параметры](bindable-query.md)
 - [XML-маппинг (основы)](xml-mapping.md)
-- [XML-маппинг (полная спецификация)](xml-mapping-reference.md)
+- [Элементы и атрибуты XML-маппера](xml-mapping-reference.md)
 - [Динамический SQL](dynamic-sql-reference.md)
-- [Пессимистичные блокировки](pessimistic-locking.md)
+- [Пессимистическая блокировка](pessimistic-locking.md)

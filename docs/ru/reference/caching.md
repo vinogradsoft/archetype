@@ -1,171 +1,133 @@
 # Кэширование
 
-В Archetype есть несколько уровней кэширования с разной областью жизни:
+[Справочник](README.md) · [Карта идентичности](identity-map.md) · [Кэш второго уровня](l2-cache.md)
 
-1. PDO statement cache (на уровне клиента БД).
-2. Query/result cache (`cacheTtl`) для `<select>`.
-3. L2 cache (`entity` / `collection` / `query` / `timestamp` regions).
-4. Identity Map (на уровне `MapperRegistry`).
-5. OPcache (на уровне PHP runtime).
+Вы дважды вызвали `getUser(7)` и получили тот же объект. Можно ли считать, что второго запроса к базе не было? По одному сравнению `===` этого не узнать. Разные части Archetype повторно используют разные результаты работы.
 
-## Когда применять
+| Что хочется использовать повторно | Механизм | Где живут данные | Выполнится ли SQL |
+|---|---|---|---|
+| Подготовленное выражение | Кэш `PDOStatement` | В клиенте PDO | Да, с новыми параметрами |
+| Строки результата | `cacheTtl` у `<select>` | В экземпляре `DataAccess` или в хранилище фабрики L2 | При попадании в кэш запрос не нужен |
+| Объект PHP | [Карта идентичности](identity-map.md) | В пределах реестра мапперов | Обычно да. Для поиска в карте до SQL нужен [`lookup="primaryKey"`](identity-map.md#поиск-по-первичному-ключу) |
+| Данные сущности или коллекции | [Кэш второго уровня](l2-cache.md) | В хранилище, выбранном для L2 | Зависит от способа чтения и состояния кэша |
+| Скомпилированный PHP-код | OPcache | В среде выполнения PHP | На выполнение SQL не влияет |
 
-- PDO statement cache: почти всегда (это “дешёвый” буст для повторяющихся запросов).
-- Query/result cache (`cacheTtl`): дорогие SELECT, которые часто повторяются. Без `L2CacheFactory` он локальный, с `L2CacheFactory` становится shared query region.
-- L2 cache: shared read-mostly entity/collection/query paths, где нужен reuse между mapper instances / workers и явный region contract.
-- Identity Map: по умолчанию внутри одного `MapperRegistry` (обычно один HTTP-request).
-- OPcache: production-окружение.
+## Что меняет cacheTtl
 
-## PDO statement cache
+Покажем, как возникает устаревший результат. В [учебной базе](../tutorials/first-crud.md#данные-для-следующих-уроков) три пользователя. Подсчитаем их, удалим одну строку напрямую через клиент и снова вызовем тот же метод. Для наглядности выберем число. Так на результат не повлияет карта идентичности.
 
-`PdoClient` кеширует подготовленные `PDOStatement` по SQL-строке, чтобы не делать повторный `prepare()`.
-
-### Настройка
+### `src/Counter/Repository.php`
 
 ```php
-$clients->registerPdoPg('default', [
-    'host' => '127.0.0.1',
-    'dbname' => 'myapp',
-    'username' => 'postgres',
-    'password' => 'secret',
-    'statement_cache_size' => 256,
-]);
+<?php
+declare(strict_types=1);
+
+namespace App\Counter;
+
+interface Repository
+{
+    public function countUsers(): int;
+    public function removeUser(int $id): int;
+}
 ```
 
-### Параметры
-
-| Параметр | Тип | По умолчанию | Описание |
-|----------|-----|:---:|----------|
-| `statement_cache_size` | `int` | `128` | Размер cache (`>= 0`) |
-| `statement_cache` | `bool` | `true` | Быстрый флаг on/off |
-
-### Поведение
-
-- Ключ кеша включает SQL и для `pdo_mysql` учитывает [типы параметров](configuration.md#pdo-параметры).
-  В кеше остаются только свободные выражения.
-- Один и тот же [набор именованных ключей](configuration.md#pdo-параметры)
-  можно передавать в разном порядке. Клиент привязывает значения заново.
-- При переполнении первым вытесняется выражение, которое раньше остальных
-  вернулось в [кеш клиента](performance.md#1-statement-cache-pdo-client).
-
-Отключение:
-
-```php
-$clients->registerPdoPg('default', [
-    // ...
-    'statement_cache' => false,
-]);
-```
-
-или
-
-```php
-$params['statement_cache_size'] = 0;
-$clients->registerPdoPg('default', $params);
-```
-
-## Query/result cache (`cacheTtl`)
-
-Query/result cache включается на уровне конкретного `<select>`:
+### `mappers/counter.xml`
 
 ```xml
-<select id="findActiveUsers" resultMap="UserMap" cacheTtl="30">
-  SELECT id, name, email FROM users WHERE active = true
-</select>
+<mapper namespace="App\Counter" interface="App\Counter\Repository">
+  <select id="countUsers" resultType="int" cacheTtl="60" cacheRegion="users.count">
+    SELECT COUNT(*) FROM users
+  </select>
+
+  <delete id="removeUser" cacheEvictRegions="users.count">
+    DELETE FROM users WHERE id = #{id}
+  </delete>
+</mapper>
 ```
 
-`cacheTtl`:
-- положительное целое число (секунды);
-- кеширует строки по имени клиента, региону, SQL и значениям параметров.
+### `counter.php`
 
-### Ограничения парсера
+```php
+<?php
+declare(strict_types=1);
 
-`cacheTtl` нельзя сочетать с:
-- `stream="true"`;
-- `lock="..."` / `lockWait="..."`.
+use App\Counter\CounterRegistry;
 
-Если на `<select>` дополнительно указаны:
+[$db, $clients] = require __DIR__ . '/users-db.php';
+$counter = CounterRegistry::create($clients);
 
-- `cacheRegion`, то переопределяется имя query region;
-- `cacheMode`, то меняется режим `normal|get|put|refresh`.
+echo $counter->countUsers(), PHP_EOL;
+$db->delete('DELETE FROM users WHERE id = 7');
+echo $counter->countUsers(), PHP_EOL;
 
-### Область жизни и режим работы
+$counter->evictQueryRegions(['users.count']);
+echo $counter->countUsers(), PHP_EOL;
 
-Без `L2CacheFactory` кеш живёт в экземпляре `DataAccess`. Чтобы переиспользовать результаты между мапперами, передайте общую фабрику. Для нескольких процессов нужно общее хранилище, например Redis или Memcached.
+$counter->removeUser(9);
+echo $counter->countUsers(), PHP_EOL;
+```
 
-Во время транзакции запросы этого клиента обходят кеш даже в режиме `refresh`. Уже загруженные объекты по-прежнему могут вернуться из Identity Map.
+```sh
+php vendor/bin/archetype codegen --in mappers/counter.xml --out var/generated
+php counter.php
+```
+
+При запуске скрипта целиком вы увидите четыре числа.
+
+```text
+3
+3
+2
+1
+```
+
+1. Первый запрос получил из базы число `3` и сохранил его на 60 секунд.
+2. Клиент удалил Alex напрямую. Маппер об этом не узнал и вернул прежнее `3`.
+3. После явного сброса региона `users.count` запрос снова обратился к базе и получил `2`.
+4. Maya удалена через тот же маппер. Он сам сбросил результат, поэтому новый подсчёт вернул `1`.
+
+Регион — это имя группы записей кэша, которые можно сбросить вместе. Ключ результата учитывает клиент, регион, итоговый SQL и значения параметров. Если видимость данных зависит от организации, убедитесь, что её идентификатор участвует в самом запросе. Подробнее об этом в [примере с двумя организациями](../cookbook/multi-tenancy.md).
 
 ### Инвалидация
 
-По умолчанию запись сбрасывает все регионы запросов маппера. `cacheEvictRegions="users.list, users.detail"` ограничивает сброс перечисленными регионами. Их нужно объявить через `cacheTtl` в том же маппере. `cacheEvict="false"` отключает автоматический сброс для этой операции.
+По умолчанию запись сбрасывает все регионы запросов маппера. `cacheEvictRegions="users.list, users.detail"` ограничивает сброс перечисленными регионами. Объявите их в том же маппере на запросах с `cacheTtl`. Атрибут `cacheEvict="false"` отключает автоматический сброс для конкретной операции.
 
-При открытой транзакции изменения кеша вступают в силу после внешнего коммита. Вне транзакции успешные элементы `bulkParam` могут сохраниться до ошибки на следующем элементе. В этом случае ORM сбрасывает кеш и передаёт ошибку вызывающему коду. Если вся пачка должна записаться атомарно, выполняйте её в [транзакции](transactions.md) на одном соединении.
+В транзакции запросы клиента обходят кэш результатов даже в режиме `refresh`. Изменения кэша вступают в силу после внешнего коммита. Уже загруженный объект при этом всё ещё может вернуться из карты идентичности.
 
-Подробности о сроках хранения, метках и точках сохранения приведены в [справочнике L2](l2-cache.md).
+Если `bulkParam` выполняется без транзакции, часть изменений может сохраниться до ошибки. В этом случае маппер сбросит кэш и передаст исключение приложению. Если нужно сохранить всю пачку целиком или отменить её, выполняйте запись в [одной транзакции](transactions.md) на одном соединении.
 
-## Заметки по безопасности
+### Когда результат можно разделить между мапперами
 
-- Query/result cache живёт дольше одного SQL-вызова: локально в памяти `DataAccess` или в shared backend-е, если передан `L2CacheFactory`. Для персональных/секретных данных включайте его только когда scope действительно входит в SQL/bind contract.
-- Ключ cache зависит от итогового `sql` и `bind`. Это значит:
-  - если вы добавляете ограничения доступа через policy/tenant scope (SQL и/или bind), они автоматически участвуют в ключе;
-  - если вы случайно “забыли” фильтры доступа в запросе, кэш это не исправит и может закрепить ошибку.
-- Не используйте `cacheTtl` для запросов с `FOR UPDATE/SHARE`: это запрещено парсером, чтобы кэш не ломал семантику блокировок.
+Без `L2CacheFactory` результат живёт в текущем `DataAccess`. Для повторного использования между мапперами передайте им общую фабрику. `ArrayL2CacheFactory` хранит данные в памяти процесса. Для разных процессов подойдут Redis или Memcached. В [примере L2](l2-cache.md) можно проверить попадание в кэш по счётчикам.
 
-## L2 cache
+`cacheTtl` задаётся положительным целым числом секунд. Для `cacheRegion` и `cacheMode` у `<select>` он обязателен. Его нельзя сочетать с `stream="true"` и [блокировкой строки](pessimistic-locking.md). Для получения блокировки требуется обращение к базе.
 
-Archetype поддерживает generated L2 cache с явной region model и каноническим runtime API.
+## Как сэкономить на подготовке SQL
 
-Главное:
+При одинаковом SQL с разными значениями `PdoClient` может повторно использовать подготовленный `PDOStatement`. Например, запрос пользователя 7 и запрос пользователя 9 могут использовать одно выражение. Значения привязываются заново при каждом выполнении.
 
-- если в XML маппера включён хотя бы один cache-механизм (`cacheTtl`, entity cache или поддержанный collection cache), codegen добавляет интерфейс `\Archetype\Cache\L2CacheApi` к итоговому `...Mapper.php`;
-- backend wiring приходит через `\Archetype\Cache\L2CacheFactory`;
-- built-in factories: `ArrayL2CacheFactory`, `RedisL2CacheFactory`, `MemcachedL2CacheFactory`;
-- query cache через `cacheTtl` тоже входит в этот L2 surface, если mapper создан с `L2CacheFactory`;
-- public API умеет explicit `contains/evict` по entity/collection и query-region eviction/listing;
-- backend failure не должен ломать основной read/write flow: generated code деградирует к DB / write path.
-
-Подробный contract, XML-примеры, `cacheUsage`, lifetime policy, runtime API и ограничения собраны отдельно:
-[L2 cache](l2-cache.md).
-
-За bootstrap, CLI eviction, rollout и distributed caveats отвечает:
-[L2 Cache: ops, bootstrap и rollout](l2-cache-ops.md).
-
-## Identity Map как L1-кэш
-
-`SharedIdentityMap` возвращает тот же объект по тому же ключу сущности внутри одного `MapperRegistry`.
+Укажите размер кэша в [параметрах подключения](configuration.md) до регистрации клиента. Здесь `$params` уже содержит параметры PostgreSQL.
 
 ```php
-$user = $mapper->getUser(1);  // SQL + hydration
-$same = $mapper->getUser(1);  // тот же объект из Identity Map
+$params['statement_cache_size'] = 256;
+$clients->registerPdoPg('default', $params);
 ```
 
-Рекомендация для HTTP:
-- создавайте новый `MapperRegistry` на каждый запрос.
+| Настройка | По умолчанию | Что меняет |
+|---|---|---|
+| `statement_cache_size` | `128` | Число свободных выражений. При нуле хранение отключено |
+| `statement_cache` | `true` | Значение `false` отключает кэш без изменения размера |
 
-Очистка:
+Для `pdo_mysql` ключ дополнительно учитывает [типы параметров](configuration.md#pdo-параметры). Один набор именованных параметров можно передавать в разном порядке. Занятое выражение, например с открытым курсором, не выдаётся другому запросу. При переполнении первым вытесняется выражение, которое раньше остальных вернулось в кэш.
 
-```php
-$mapperRegistry->getIdentityMap()->clear();
-```
+## Срок жизни объектов и кода
 
-## OPcache для сгенерированного кода
+Создавайте отдельный `MapperRegistry` для каждого HTTP-запроса. В долгоживущем обработчике завершите запись и вызовите `clearManagedState()` между независимыми заданиями. Это очистит объекты, снимки и очередь. Общие регионы L2 останутся без изменений.
 
-Сгенерированные классы Archetype - обычные PHP-файлы, OPcache ускоряет их загрузку.
+Сгенерированные классы — обычные файлы PHP. Если `opcache.validate_timestamps=0`, включите перезапуск PHP-FPM и долгоживущих обработчиков в процедуру выкладки. Иначе процесс может продолжить выполнять прежний код после генерации новых файлов.
 
-```ini
-opcache.enable=1
-opcache.validate_timestamps=0
-opcache.max_accelerated_files=10000
-opcache.memory_consumption=128
-```
+## Дальше
 
-Для production при `opcache.validate_timestamps=0` после перегенерации кода перезапускайте PHP-FPM.
-
-## См. также
-
-- [Identity Map](identity-map.md)
-- [L2 cache](l2-cache.md)
-- [L2 Cache: ops, bootstrap и rollout](l2-cache-ops.md)
-- [Расширенная конфигурация](configuration.md)
-- [Оптимизация производительности](performance.md)
-- [Главная](../index.md)
+- [Регионы, срок хранения и стратегии L2](l2-cache.md)
+- [Подключение хранилища и сброс через CLI](l2-cache-ops.md)
+- [Как измерить эффект кэширования](performance.md)

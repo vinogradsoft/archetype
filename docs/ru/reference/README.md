@@ -2,6 +2,10 @@
 
 [Документация](../index.md) · [Учебные примеры](../tutorials/README.md) · [Практические задачи](../cookbook/README.md)
 
+Если разбираетесь с конкретным методом, проследите его путь от [XML](xml-mapping.md) или [PHP-атрибута](attribute-mapping.md) до [объекта](result-mapping.md). За повторное чтение того же объекта отвечает [карта идентичности](identity-map.md), за запись изменений при `flush()` — [Unit of Work](unit-of-work.md).
+
+Впервые открыли проект? Начните с [примера на SQLite](../tutorials/getting-started.md). Если уже получили ошибку, найдите её по [симптому](troubleshooting.md).
+
 ## Установка и генерация
 
 - [Установка и автозагрузка](installation.md)
@@ -36,15 +40,15 @@
 - [Идентичность объектов](identity-map.md)
 - [Unit of Work](unit-of-work.md)
 - [Транзакции](transactions.md)
-- [Оптимистичные блокировки](optimistic-locking.md)
-- [Пессимистичные блокировки](pessimistic-locking.md)
+- [Оптимистическая блокировка](optimistic-locking.md)
+- [Пессимистическая блокировка](pessimistic-locking.md)
 - [События](events-dispatcher.md)
 - [Снимки схемы, миграции и загрузка данных](schema-tools.md)
 
 ## Эксплуатация
 
-- [Кеширование](caching.md)
-- [Кеш второго уровня](l2-cache.md) и [управление его регионами](l2-cache-ops.md)
+- [Кэширование](caching.md)
+- [Кэш второго уровня](l2-cache.md) и [управление его регионами](l2-cache-ops.md)
 - [Производительность](performance.md)
 - [Журналирование и метрики](logging.md)
 - [Безопасность приложения](security.md)

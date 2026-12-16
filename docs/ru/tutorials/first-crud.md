@@ -6,7 +6,7 @@
 
 ## Контракт репозитория
 
-Создайте два файла. Один описывает объект, второй задаёт имена и типы методов. Возвращаемый тип `?User` позволяет проверить отсутствие записи после удаления.
+Создайте каталог `src/User/` и сохраните в нём два файла. Обратите внимание на разницу между `getUser()` и `listUsers()`. Если таблица пуста, первый метод вернёт `null`, а второй — пустой массив. Поэтому у `getUser()` указан тип `?User`, а у `listUsers()` есть аннотация с типом элементов.
 
 ### `src/User/User.php`
 
@@ -89,16 +89,18 @@ interface Repository
 
 ## Генерация кода
 
-Запустите из корня приложения
+Проверьте новый маппинг и сгенерируйте классы для пользователей. Файлы метеостанции можно оставить на месте.
 
 ```sh
 php vendor/bin/archetype diagnostics --in mappers/user.xml --no-sql --strict
 php vendor/bin/archetype codegen --in mappers/user.xml --out var/generated
 ```
 
+Откройте `var/generated/App/User/`. В скрипте мы будем вызывать методы `UserMapper` напрямую. Его собирает `UserRegistry::create($clients)`. Если обработчик принимает именно интерфейс `App\User\Repository`, передайте ему `new \App\User\UserRepository($users)`, где `$users` — уже созданный маппер. Так устроены примеры для [Laravel](../cookbook/integration-laravel.md) и [Symfony](../cookbook/integration-symfony.md).
+
 ## Выполнение запросов
 
-Здесь методы записи вызываются напрямую. Для группировки нескольких изменений в один `flush()` см. [Unit of Work](using-unit-of-work.md).
+Создайте `crud.php` рядом с `run.php`. Здесь каждую запись выполняет прямой вызов метода. Например, `updateUser($saved)` сразу отправляет `UPDATE` в базу. Дополнительный `flush()` для него не нужен. В [уроке про Unit of Work](using-unit-of-work.md) мы соберём несколько изменений и сохраним их вместе.
 
 ### `crud.php`
 
@@ -142,7 +144,7 @@ $users->deleteUser(7);
 echo $users->getUser(7) === null ? 'deleted' : 'found', PHP_EOL;
 ```
 
-Выполните `php crud.php`. Ожидаемый вывод
+Запустите `php crud.php`. Сначала программа выведет адрес из новой записи, затем имя после изменения. Последняя строка означает, что поиск по ID после удаления вернул `null`.
 
 ```text
 alex@example.org
@@ -150,4 +152,41 @@ Alex Lee
 deleted
 ```
 
+**Проверьте, откуда берётся второе имя.** Временно уберите вызов `$users->updateUser($saved);`. Хотя в `$saved->name` уже записано `Alex Lee`, список покажет `Alex`. Верните вызов и запустите скрипт ещё раз.
+
 При повторном запуске скрипт создаёт новую базу. Если загрузчик не находит `UserRegistry`, проверьте [пути PSR-4](../reference/installation.md#автозагрузка-сгенерированных-классов) и повторите генерацию. Чтобы перейти к постоянной базе данных, настройте [подключение](../reference/configuration.md) и создайте таблицу через миграцию приложения.
+
+## Данные для следующих уроков
+
+Дальше мы будем менять одних и тех же пользователей в разных примерах. Чтобы каждый раз начинать с известного состояния, сохраните один вспомогательный файл рядом с `crud.php`. Он возвращает клиент SQLite и реестр, через который мапперы получат этот же клиент.
+
+### `users-db.php`
+
+```php
+<?php
+declare(strict_types=1);
+
+use Archetype\Database\AbstractPdoDatabaseAccess;
+use Archetype\Database\ClientRegistry;
+use Archetype\Database\PdoClient;
+
+require_once __DIR__ . '/vendor/autoload.php';
+
+$db = new PdoClient(new class([]) extends AbstractPdoDatabaseAccess {
+    public function getDsn(): string
+    {
+        return 'sqlite::memory:';
+    }
+});
+$db->update('CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT NOT NULL, name TEXT NOT NULL)');
+$db->update("INSERT INTO users (id, email, name) VALUES
+    (7, 'alex@example.org', 'Alex'),
+    (9, 'maya@example.org', 'Maya'),
+    (12, 'ada@example.org', 'Ada')");
+
+$clients = new ClientRegistry();
+$clients->register('default', static fn() => $db);
+return [$db, $clients];
+```
+
+Каждый новый запуск начинается с трёх строк. В [уроке про динамический SQL](dynamic-sql.md) отберём пользователей по имени и списку ID. В [уроке про Unit of Work](using-unit-of-work.md) изменим одну из строк, удалим другую и добавим нового пользователя.

@@ -1,236 +1,115 @@
-# Диагностика и валидация
+# Как читать отчёт diagnostics
 
-Проверка XML-мапперов перед деплоем: парсинг, SQL-валидация, schema-check и runtime capabilities.
+`diagnostics` может завершиться успешно на машине без базы данных. Это удобно при сборке, пока вы проверяете соответствие между XML и PHP. Если вы рассчитывали проверить ещё и SQL, посмотрите, какие этапы действительно выполнялись.
 
 ## Запуск
 
-```bash
-php vendor/bin/archetype diagnostics --in mappers/
+Начните с [маппера пользователей](../tutorials/first-crud.md). Из корня приложения выполните команду для одного файла.
+
+```sh
+php vendor/bin/archetype diagnostics --in mappers/user.xml --no-sql --strict --json
 ```
 
-Для одного файла:
-
-```bash
-php vendor/bin/archetype diagnostics --in mappers/user.xml
-```
-
-## Опции
-
-| Опция | Описание |
-|-------|----------|
-| `--in <path>` | XML-файл или директория (обязательно) |
-| `--autoload <path>` | Путь к `vendor/autoload.php` |
-| `--autoload-policy <repo\|any>` | Политика автозагрузки (`repo` по умолчанию) |
-| `--interface <fqcn>` | Override интерфейса из XML |
-| `--profile <name>` | SQL-профиль (compile-time) |
-| `--fetch-profile <name>` | Fetch-профиль (compile-time) |
-| `--no-sql` | Пропустить SQL-проверку |
-| `--schema` | Включить schema-check по metadata БД |
-| `--strict` | Остановиться на первой ошибке |
-| `--json` | JSON-отчёт в stdout |
-| `--list` | Вывести список входных XML-файлов |
-
-## Что гарантирует diagnostics
-
-`diagnostics` предназначен для проверки мапперов перед деплоем и как CI gate.
-
-Что можно считать гарантией:
-- XML корректно парсится (и `xml:merge` не даёт конфликтов).
-- Контракты маппинга валидны: `resultMap/sql/statement` ссылки существуют, нет циклических include, имена плейсхолдеров совпадают с параметрами методов, включённые политики не нарушают ограничения.
-- Для **статического** SQL (без dynamic SQL узлов) выполняется DB-level `prepare` (без `execute`) и ловятся синтаксические ошибки на уровне драйвера.
-- Можно увидеть runtime capabilities и wiring (кэш statement'ов, returning/capabilities/tx executor) в summary.
-
-Что **не** является гарантией:
-- Dynamic SQL (`<if>`, `<foreach>`, ...) не исполняется и не “перебирает” все ветки, поэтому возможны warnings и не пойманные ошибки, которые проявятся только при конкретных runtime данных.
-- Schema-check (`--schema`) best-effort и зависит от DB metadata и того, удаётся ли вывести таблицу/колонки для конкретного `resultMap`.
-- Если в окружении нет DB env, SQL/schema этапы будут пропущены (и это не считается ошибкой само по себе).
-
-Практика:
-- В CI минимум держите parse-gate (`--no-sql --strict`).
-- Для production-ready gate добавьте прогон с DB env (SQL prepare и при необходимости `--schema`).
-
-## Что проверяется
-
-### 1) Парсинг XML
-
-- Валидность XML-структуры.
-
-Валидации `MapperXmlParser`, включая:
-- дубли `property/column`;
-- неизвестные `resultMap/sql/statement id`;
-- циклические `include`;
-- несовпадение `#{...}` плейсхолдеров и параметров метода;
-- несовместимые атрибуты и policy-ограничения.
-
-### 2) SQL-проверка (по умолчанию)
-
-- Для статических SQL выполняется `prepare` (без `execute`).
-- Для динамических SQL (`<if>`, `<foreach>`, ...) — warnings.
-
-Причины skip SQL:
-- `--no-sql`;
-- нет DB env;
-- `--strict` остановил процесс ещё на parse-этапе.
-
-### 3) Schema-check (`--schema`)
-
-- Проверка таблиц и колонок через metadata (best-effort).
-- Для `resultMap` — best-effort, если удаётся вывести таблицу.
-
-Причины skip schema:
-- не передан `--schema`;
-- нет DB env;
-- `--strict` остановил процесс ещё на parse-этапе.
-
-## Runtime-отчёт
-
-В обычном (не-JSON) режиме после валидации команда печатает блок `Runtime:` с диагностикой подключённого клиента:
-
-- `Statement cache`: `enabled`, `capacity`, `size`, `hits`, `misses`, `evictions`, `hitRatio`.
-- `Returning capability`: `status`, `mode`, `strict`, `driver`, `detail`.
-- `Provider capabilities`: `tx`, `locks`, `upsert`, `returning`, `stream`, `bulk`.
-- `Transaction executor`: `name`, `tx`, `level`.
-
-## JSON-формат отчёта
-
-```bash
-php vendor/bin/archetype diagnostics --in mappers/ --json
-```
-
-Пример структуры:
+В успешном отчёте найдите эти поля. Здесь приведена только часть JSON.
 
 ```json
 {
-  "input": {
-    "path": "mappers",
-    "files": [
-      "mappers/user.xml"
-    ],
-    "count": 1
-  },
-  "profile": null,
-  "fetchProfile": null,
-  "parse": {
-    "parsed": 1,
-    "errors": []
-  },
-  "sql": {
-    "skipped": false,
-    "warnings": [],
-    "errors": []
-  },
-  "schema": {
-    "skipped": true,
-    "warnings": [],
-    "errors": []
-  },
-  "strict": false,
+  "parse": {"parsed": 1, "errors": []},
+  "sql": {"skipped": true, "warnings": [], "errors": []},
+  "schema": {"skipped": true, "warnings": [], "errors": []},
+  "strict": true,
   "strictStopped": false,
-  "runtime": {
-    "statementCache": {},
-    "returning": {},
-    "capabilities": {},
-    "transactionExecutor": {}
-  },
+  "runtime": [],
   "status": "ok"
 }
 ```
 
-`status`:
-- `ok` — ошибок нет.
-- `error` — есть parse/sql/schema errors.
+Файл разобран, обращений к базе не было. Для проверки всего каталога уберите имя файла. Чтобы добавить подготовку запросов и проверку схемы, [настройте подключение](#подключение-к-тестовой-базе) и выполните следующую команду.
 
-Exit code:
-- `0` — успешно;
-- `2` — найдены ошибки валидации (parse/sql/schema).
+```sh
+php vendor/bin/archetype diagnostics --in mappers --schema --strict
+```
 
-Если `diagnostics` падает как tool (не как результат валидации), вернутся коды `ToolException`:
-- `1` — generic failure;
-- `2` — invalid input;
-- `30` — I/O error;
-- `40` — DB error.
+## Что именно проверено
 
-## CI-интеграция
+| Этап | Какие ошибки можно найти | Что проверить отдельно |
+| --- | --- | --- |
+| `parse` | Повторяющиеся поля, неизвестную карту результата, цикл `include`, расхождение `#{id}` с параметрами метода, несовместимые атрибуты | Сборку всех выходных файлов через [`codegen --dry-run`](cli-reference.md) |
+| `sql` | Ошибки, о которых сообщил драйвер при подготовке статического SQL через `prepare` | Выполнение запросов с конкретными параметрами и ветви `if`, `choose`, `foreach` |
+| `schema` | Расхождения между маппингом и метаданными БД, когда удалось определить таблицу и столбцы | Сложные выражения, соединения и ожидаемый состав возвращаемых строк |
 
-### GitHub Actions
+Этап `sql` не вызывает `execute`. Успешный `prepare` сам по себе не доказывает, что все ветви запроса выполнятся. Проверьте [интеграционным тестом](../cookbook/testing.md) хотя бы типичный вызов и один граничный случай, например пустой список ключей.
+
+### Как отличить пропущенную проверку от пройденной
+
+- `sql.skipped = true` означает, что этап не запускался. Проверьте `--no-sql`, переменные подключения и `strictStopped` после ошибки разбора.
+- `sql.skipped = false` означает, что этап запустился. У отдельных запросов всё равно могут быть предупреждения в `sql.warnings`. Например, `dynamic SQL skipped` относится к одному запросу. Предупреждение о незарегистрированном клиенте стоит сверить с `client` этого запроса.
+- `schema.skipped = true` ожидаемо без `--schema`. При включённом флаге проверьте подключение и ошибки разбора.
+
+`status` принимает значение `error`, когда есть ошибки разбора, SQL или схемы. Предупреждения сами по себе оставляют статус `ok`. `--strict` останавливает проверку при ошибке, но не превращает предупреждения в ошибки.
+
+### Ошибка 1064 при проверке параметра объекта
+
+У проверки статического SQL есть известное ограничение. На MariaDB 11.4 и MySQL 8.4 команда для `mappers/user.xml` из [урока про CRUD](../tutorials/first-crud.md) может вернуть код `2` для `insertUser`. В сообщении о синтаксисе видно `?.email` или `?.name`. При подготовке SQL диагностика обработала только часть имени параметра `#{user.email}`. Сгенерированный маппер обрабатывает весь путь свойства.
+
+Если совпадают метод и фрагмент сообщения, отдельно проверьте контракт через `--no-sql --strict` и выполните сгенерированный метод в тестовой базе. Сравните вставленную строку с исходным объектом. Остальные сообщения `1064` требуют самостоятельной проверки SQL.
+
+У `schema` также бывают предупреждения для отдельных запросов. Например, при проверке `getUser` вы можете увидеть `schema check skipped (unsupported SQL)`. Это означает, что команда не смогла определить набор колонок для этого запроса. Успешная проверка других частей маппера не заменяет вызов `getUser()` в тесте.
+
+## Подключение к тестовой базе
+
+Команда создаёт клиент `default` из переменных окружения процесса. Примените миграции к отдельной тестовой базе. Регистрация клиентов в контейнере вашего веб-приложения на этот запуск не влияет.
+
+| Драйвер | Требуется | Дополнительно |
+| --- | --- | --- |
+| PostgreSQL | `ARCHETYPE_TEST_PG_HOST`, `ARCHETYPE_TEST_PG_DB`, `ARCHETYPE_TEST_PG_USER` | `ARCHETYPE_TEST_PG_PASS`, `ARCHETYPE_TEST_PG_PORT`, `ARCHETYPE_TEST_PG_SSLMODE` |
+| MySQL или MariaDB | `ARCHETYPE_TEST_MYSQL_HOST` или `ARCHETYPE_TEST_MYSQL_SOCKET`, а также `ARCHETYPE_TEST_MYSQL_DB` и `ARCHETYPE_TEST_MYSQL_USER` | `ARCHETYPE_TEST_MYSQL_PASS`, `ARCHETYPE_TEST_MYSQL_PORT`, `ARCHETYPE_TEST_MYSQL_CHARSET` |
+
+Если заданы оба полных набора, команда выберет PostgreSQL. Для проверки на двух движках сделайте два отдельных запуска. У MySQL путь к сокету имеет приоритет над хостом и портом.
+
+В текстовом отчёте блок `Runtime` показывает настройки и состояние подключённого клиента. Там можно увидеть вместимость и попадания кэша выражений, поддержку `RETURNING`, транзакций, блокировок, потоков и пакетных операций. В JSON эти сведения находятся в `runtime`.
+
+## Проверка при сборке
+
+Например, на раннем шаге GitHub Actions можно проверить маппинг без доступа к базе.
 
 ```yaml
-- name: Validate mappers
-  run: php vendor/bin/archetype diagnostics --in mappers/ --strict --json > diagnostics.json
-  env:
-    ARCHETYPE_TEST_PG_HOST: postgres
-    ARCHETYPE_TEST_PG_DB: test
-    ARCHETYPE_TEST_PG_USER: postgres
-    ARCHETYPE_TEST_PG_PASS: secret
+- name: Validate mappings
+  run: php vendor/bin/archetype diagnostics --in mappers --no-sql --strict
 ```
 
-### Без БД (только parse)
+На шаге с тестовой базой пригодится дополнительная проверка. Следующий фрагмент завершит сборку с ошибкой, если подключение забыли настроить и один из запрошенных этапов был пропущен. Он предполагает, что переменные окружения уже заданы.
 
-```yaml
-- name: Validate XML only
-  run: php vendor/bin/archetype diagnostics --in mappers/ --no-sql --strict
+```sh
+set -e
+php vendor/bin/archetype diagnostics --in mappers --schema --strict --json > diagnostics.json
+php -r '
+    $report = json_decode(file_get_contents("diagnostics.json"), true, 512, JSON_THROW_ON_ERROR);
+    foreach (["sql", "schema"] as $step) {
+        if (($report[$step]["skipped"] ?? true) !== false) {
+            fwrite(STDERR, "Skipped check: " . $step . PHP_EOL);
+            exit(1);
+        }
+    }
+'
 ```
 
-### Если хотите “фейлить CI при no-db”
+Сохраните `diagnostics.json` в результатах сборки, чтобы видеть и предупреждения. Код завершения `0` означает, что команда не нашла ошибок. Код `2` бывает и при ошибках проверки, и при некорректных аргументах. Если отчёта нет, посмотрите стандартный поток ошибок. Для сбоев самого инструмента также используются `1` (общая ошибка), `30` (ввод-вывод) и `40` (база данных).
 
-Когда нет DB env, `diagnostics` пропускает SQL/schema этапы и может вернуть exit code `0`.
-Если это нежелательно, проверяйте JSON-отчёт на `sql.skipped=false` (и `schema.skipped=false`, если используете `--schema`).
+## Опции
 
-### Переменные окружения для SQL/schema-проверки
+| Опция | Назначение |
+| --- | --- |
+| `--in <path>` | Обязательный путь к XML-файлу или каталогу |
+| `--list` | Показать входные файлы |
+| `--autoload <path>` | Указать загрузчик Composer |
+| `--autoload-policy <repo\|any>` | Определить допустимые пути загрузчика. По умолчанию `repo` |
+| `--interface <fqcn>` | Указать полное имя интерфейса вместо значения из XML |
+| `--profile <name>` | Выбрать вариант SQL |
+| `--fetch-profile <name>` | Выбрать профиль загрузки связей |
+| `--no-sql` | Пропустить подготовку SQL |
+| `--schema` | Сопоставить маппинг с метаданными доступной БД |
+| `--strict` | Остановиться при первой ошибке проверки |
+| `--json` | Записать структурированный отчёт в стандартный вывод |
 
-**PostgreSQL**
-```bash
-ARCHETYPE_TEST_PG_HOST=localhost
-ARCHETYPE_TEST_PG_DB=myapp
-ARCHETYPE_TEST_PG_USER=postgres
-ARCHETYPE_TEST_PG_PASS=secret
-```
-
-**MySQL/MariaDB**
-```bash
-ARCHETYPE_TEST_MYSQL_HOST=localhost
-ARCHETYPE_TEST_MYSQL_DB=myapp
-ARCHETYPE_TEST_MYSQL_USER=root
-ARCHETYPE_TEST_MYSQL_PASS=root
-```
-
-## Типичные ошибки
-
-### Duplicate property
-
-```
-ERROR: Duplicate property "email" in resultMap "UserMap"
-```
-
-Решение: убедитесь, что property уникальны внутри одного `resultMap`.
-
-### Unknown resultMap
-
-```
-ERROR: Unknown resultMap "PostMap" in association
-```
-
-Решение: добавьте или исправьте `resultMap id`.
-
-### Circular include
-
-```
-ERROR: Circular reference in <include refid="...">
-```
-
-Решение: разорвите цикл между SQL-фрагментами.
-
-### Placeholder mismatch
-
-```
-ERROR: Placeholder "userId" does not match any method parameter
-```
-
-Решение: синхронизируйте имена параметров интерфейса и `#{...}`.
-
-## См. также
-
-- [CLI-команды](cli-reference.md)
-- [XML-маппинг (полная спецификация)](xml-mapping-reference.md)
-- [Путь в прод (checklist)](../tutorials/path-to-production.md)
-- [Главная](../index.md)
+[Поиск по сообщению об ошибке](troubleshooting.md) · [Все команды](cli-reference.md) · [Подготовка к развёртыванию](../tutorials/path-to-production.md)

@@ -1,767 +1,192 @@
-# Сложные запросы
+# Как собрать отчёт о продажах
 
-Рецепты для типовых сценариев за пределами базового CRUD:
-отчёты с агрегацией, фильтры с пагинацией, подзапросы, полнотекстовый поиск.
+В январе Alex оформил два заказа. В первом было две позиции, во втором одна. В отчёте нужно показать **два заказа**, а сумму посчитать по **трём позициям**. После `JOIN` на каждую позицию приходится отдельная строка. Если просто вызвать `COUNT(*)`, получится правдоподобная, но неверная цифра.
 
-## Отчёт с GROUP BY и агрегатами
+Ниже мы посчитаем выручку по месяцам, найдём покупателей с оплаченными заказами и проверим, попала ли в отчёт покупка ровно в полночь первого февраля. Для запуска нужен [`users-db.php`](../tutorials/first-crud.md#данные-для-следующих-уроков). Все дополнительные таблицы скрипт создаст в памяти.
 
-**Задача.** сумма продаж по месяцам за указанный период.
+## Опишите результаты
 
-### Интерфейс
+Отчёту достаточно строк с названиями столбцов. Для проверки наличия заказа нужно одно логическое значение. Поэтому здесь нет классов `Order` и `OrderItem`. Если хотите загрузить заказ целиком, посмотрите [пример с магазином](../tutorials/real-world-example.md).
+
+### `src/Sales/Reports.php`
 
 ```php
-interface ReportRepository
+<?php
+declare(strict_types=1);
+
+namespace App\Sales;
+
+interface Reports
 {
-    /** @return array */
-    public function salesByMonth(string $dateFrom, string $dateTo): array;
+    /** @return list<array{month: string, order_count: int, total: int}> */
+    public function salesByMonth(string $start, string $end): array;
+
+    public function hasPaidOrder(int $id): bool;
+
+    /** @return list<array{id: int, name: string}> */
+    public function buyers(?string $prefix, bool $byName, int $limit, int $offset): array;
 }
 ```
 
-### XML
+## Запишите запросы
+
+В учебной базе даты хранятся как строки одного формата `YYYY-MM-DD HH:MM:SS` в одном часовом поясе. Первые семь символов обозначают месяц. В качестве цены используем целое число копеек на момент покупки.
+
+### `mappers/sales.xml`
 
 ```xml
-<select id="salesByMonth" resultType="array">
-  SELECT
-    TO_CHAR(o.created_at, 'YYYY-MM') AS month,
-    COUNT(*)                          AS order_count,
-    SUM(oi.quantity * oi.price)       AS total_amount
-  FROM orders o
-  JOIN order_items oi ON oi.order_id = o.id
-  WHERE o.created_at >= #{dateFrom}::timestamp
-    AND o.created_at &lt; #{dateTo}::timestamp
-  GROUP BY TO_CHAR(o.created_at, 'YYYY-MM')
-  ORDER BY month
-</select>
+<mapper namespace="App\Sales" interface="App\Sales\Reports">
+  <select id="salesByMonth" resultType="array">
+    SELECT substr(o.created_at, 1, 7) AS month,
+           COUNT(DISTINCT o.id) AS order_count,
+           SUM(i.price * i.quantity) AS total
+    FROM orders o
+    JOIN order_items i ON i.order_id = o.id
+    WHERE o.status = 'paid'
+      AND o.created_at >= #{start}
+      AND o.created_at &lt; #{end}
+    GROUP BY substr(o.created_at, 1, 7)
+    ORDER BY month
+  </select>
+
+  <sql id="paidOrder">
+    EXISTS (
+      SELECT 1 FROM orders o
+      WHERE o.customer_id = u.id AND o.status = 'paid'
+    )
+  </sql>
+
+  <select id="hasPaidOrder" resultType="bool">
+    SELECT EXISTS (
+      SELECT 1 FROM users u
+      WHERE u.id = #{id} AND <include refid="paidOrder"/>
+    )
+  </select>
+
+  <select id="buyers" resultType="array">
+    SELECT u.id, u.name FROM users u
+    <where>
+      <include refid="paidOrder"/>
+      <if test="prefix != null">
+        <bind name="pattern" value="prefix + '%'"/>
+        AND u.name LIKE #{pattern}
+      </if>
+    </where>
+    <choose>
+      <when test="byName">ORDER BY u.name, u.id</when>
+      <otherwise>ORDER BY u.id</otherwise>
+    </choose>
+    LIMIT #{limit} OFFSET #{offset}
+  </select>
+</mapper>
 ```
 
-**Замечание:** `resultType="array"` возвращает массив ассоциативных массивов — удобно для отчётов,
-где нет доменной сущности. Если нужна типизация, создайте DTO и используйте `resultMap`.
+В отчёте `COUNT(DISTINCT o.id)` учитывает каждый заказ один раз. `SUM` использует все позиции, в том числе несколько экземпляров одного товара. Заказ без позиций в этот отчёт не попадёт из-за внутреннего соединения.
 
-> В XML символ `<` нужно экранировать как `&lt;`. Альтернатива — `CDATA`:
-> ```xml
-> <![CDATA[ AND o.created_at < #{dateTo}::timestamp ]]>
-> ```
+В двух других запросах важен сам факт оплаты. Подзапрос `EXISTS` проверяет его без размножения строк покупателя. Оба запроса используют общий фрагмент `paidOrder`, который ссылается на псевдоним `u` из внешнего запроса. Если переименуете таблицу во внешнем запросе, обновите и фрагмент.
 
-## Каталог с фильтрами и пагинацией
+## Запустите отчёт
 
-**Задача.** список товаров с опциональными фильтрами (категория, цена от-до, поиск по имени)
-и пагинацией LIMIT/OFFSET.
-
-### Интерфейс
+### `sales.php`
 
 ```php
-interface ProductRepository
-{
-    /** @return Product[] */
-    public function findProducts(
-        ?int $categoryId,
-        ?int $priceMin,
-        ?int $priceMax,
-        ?string $search,
-        int $limit,
-        int $offset
-    ): array;
+<?php
+declare(strict_types=1);
+
+use App\Sales\SalesRegistry;
+
+[$db, $clients] = require __DIR__ . '/users-db.php';
+$db->update('CREATE TABLE orders (
+    id INTEGER PRIMARY KEY, customer_id INTEGER, created_at TEXT, status TEXT
+)');
+$db->update('CREATE TABLE order_items (order_id INTEGER, price INTEGER, quantity INTEGER)');
+$db->update("INSERT INTO orders VALUES
+    (1, 7,  '2026-01-01 00:00:00', 'paid'),
+    (2, 7,  '2026-01-31 23:59:59', 'paid'),
+    (3, 12, '2026-02-01 00:00:00', 'paid'),
+    (4, 9,  '2026-01-20 12:00:00', 'cancelled')");
+$db->update('INSERT INTO order_items VALUES
+    (1, 500, 2), (1, 300, 1), (2, 700, 1), (3, 400, 1), (4, 900, 1)');
+
+$reports = SalesRegistry::create($clients);
+$months = $reports->salesByMonth('2026-01-01 00:00:00', '2026-03-01 00:00:00');
+foreach ($months as $row) {
+    echo implode(' / ', $row), PHP_EOL;
 }
+
+echo $reports->hasPaidOrder(9) ? 'yes' : 'no', PHP_EOL;
+echo implode(', ', array_column($reports->buyers(null, true, 10, 0), 'name')), PHP_EOL;
+echo implode(', ', array_column($reports->buyers('Al', true, 10, 0), 'name')), PHP_EOL;
 ```
 
-### XML
+```bash
+php vendor/bin/archetype diagnostics --in mappers/sales.xml --no-sql --strict
+php vendor/bin/archetype codegen --in mappers/sales.xml --out var/generated
+php sales.php
+```
+
+```text
+2026-01 / 2 / 2000
+2026-02 / 1 / 400
+no
+Ada, Alex
+Alex
+```
+
+В январе получилось `500 × 2 + 300 + 700 = 2000` копеек. Заказ Maya отменён, поэтому его нет ни в сумме, ни в списке покупателей. У Alex два заказа, но его имя появляется один раз.
+
+Попробуйте задать `'2026-02-01 00:00:00'` как конец периода. В отчёте останется только январь. Нижняя граница включена, верхняя исключена. Так покупка в полночь попадёт в февраль ровно один раз. В XML знак «меньше» записан как `&lt;`.
+
+## Как добавить фильтры и сортировку
+
+У `buyers()` два варианта сортировки. В обоих есть уникальный `u.id`. Если у двух покупателей совпадут имена, их порядок всё равно будет определён. Проверьте это с `limit = 1` и смещениями `0` и `1`. При изменениях между запросами смещение может сдвинуть страницу. Для продолжения после последней увиденной строки рассмотрите [пагинацию по ключу](../reference/query-api.md).
+
+Для каталога с необязательными границами цены пригодится такой фрагмент. Значение `0` может означать бесплатный товар, поэтому проверяем именно `null`.
 
 ```xml
-<select id="findProducts" resultMap="ProductMap">
-  SELECT p.id, p.name, p.price, p.category_id
-  FROM products p
-  <where>
-    <if test="categoryId != null">
-      p.category_id = #{categoryId}
-    </if>
-    <if test="priceMin != null">
-      AND p.price >= #{priceMin}
-    </if>
-    <if test="priceMax != null">
-      AND p.price &lt;= #{priceMax}
-    </if>
-    <if test="search != null">
-      AND p.name ILIKE '%' || #{search} || '%'
-    </if>
-  </where>
-  ORDER BY p.name
-  LIMIT #{limit} OFFSET #{offset}
-</select>
+<where>
+  <if test="categoryId != null">AND p.category_id = #{categoryId}</if>
+  <if test="priceMin != null">AND p.price >= #{priceMin}</if>
+  <if test="priceMax != null">AND p.price &lt;= #{priceMax}</if>
+</where>
 ```
 
-**Как работает `<where>`:**
-- Если ни один `<if>` не сработал, `WHERE` не добавляется.
-- Лишние `AND` в начале автоматически удаляются.
-- Каждый фильтр независим: можно передать любую комбинацию.
+Если все три аргумента равны `null`, `<where>` не добавит ничего. Если задана только верхняя граница, получится одно условие без начального `AND`. Нужен ещё и общий счётчик для страниц? Вынесите фильтры в `<sql>` и подключите один фрагмент к выборке и к `COUNT(*)`.
 
-> Для строгой пагинации (keyset / cursor-based) смотрите
-> [Query API — pagination](../reference/query-api.md).
+Для двух порядков сортировки легко прочитать `<choose>`. Если пользователь может комбинировать множество фильтров и выбирать колонки, опишите разрешённые поля в [`criteria` и `projection`](../reference/query-api.md). Направление сортировки и имя столбца входят в структуру SQL. Через `#{...}` передаются только значения.
 
-## Подзапрос в WHERE
+## Если отчёт зависит от СУБД
 
-**Задача.** найти клиентов, у которых есть хотя бы один заказ со статусом "completed".
+В PostgreSQL для столбца `timestamp` можно группировать записи по `to_char(o.created_at, 'YYYY-MM')`. Используйте одно и то же выражение в `SELECT` и `GROUP BY`. Для времени с часовым поясом заранее определите, в каком поясе у магазина заканчивается день.
 
-### Интерфейс
-
-```php
-interface CustomerRepository
-{
-    /** @return Customer[] */
-    public function findCustomersWithCompletedOrders(): array;
-}
-```
-
-### XML
+Ещё один пример для PostgreSQL — поиск по каталогу с готовым полем `search_vector` типа `tsvector`. В этом фрагменте запроса самые подходящие результаты идут первыми. При одинаковом рейтинге порядок определяет `id`.
 
 ```xml
-<select id="findCustomersWithCompletedOrders" resultMap="CustomerMap">
-  SELECT c.id, c.name, c.email
-  FROM customers c
-  WHERE EXISTS (
-    SELECT 1 FROM orders o
-    WHERE o.customer_id = c.id
-      AND o.status = 'completed'
-  )
-  ORDER BY c.name
-</select>
-```
-
-**Замечание:** подзапросы работают без ограничений — SQL в Archetype пишется напрямую.
-Если подзапрос повторяется в нескольких select, вынесите его в `<sql>` фрагмент:
-
-```xml
-<sql id="HasCompletedOrder">
-  EXISTS (
-    SELECT 1 FROM orders o
-    WHERE o.customer_id = c.id AND o.status = 'completed'
-  )
-</sql>
-
-<select id="findCustomersWithCompletedOrders" resultMap="CustomerMap">
-  SELECT c.id, c.name, c.email
-  FROM customers c
-  WHERE <include refid="HasCompletedOrder"/>
-  ORDER BY c.name
-</select>
-```
-
-## Полнотекстовый поиск (PostgreSQL)
-
-**Задача.** поиск товаров по `tsvector` с ранжированием.
-
-### Интерфейс
-
-```php
-interface ProductRepository
-{
-    /** @return Product[] */
-    public function searchProducts(string $query, int $limit): array;
-}
-```
-
-### XML
-
-```xml
-<select id="searchProducts" resultMap="ProductMap">
+<select id="searchProducts" resultType="array">
   SELECT p.id, p.name, p.price,
          ts_rank(p.search_vector, websearch_to_tsquery('russian', #{query})) AS rank
   FROM products p
   WHERE p.search_vector @@ websearch_to_tsquery('russian', #{query})
-  ORDER BY rank DESC
+  ORDER BY rank DESC, p.id
   LIMIT #{limit}
 </select>
 ```
 
-**Замечание:** platform-specific SQL — одна из сильных сторон Archetype.
-Вы контролируете запрос целиком: `tsvector`, `GIN`-индексы, `ts_rank` — всё доступно напрямую.
+## Если структуру запроса удобнее собрать в PHP
 
-## EXISTS-проверка
-
-**Задача.** быстро проверить, существует ли запись (без загрузки данных).
-
-### Интерфейс
+Сверим январскую сумму из отчёта отдельным запросом. Добавьте в конец `sales.php` следующий фрагмент.
 
 ```php
-interface UserRepository
-{
-    public function emailExists(string $email): bool;
-}
-```
-
-### XML
-
-```xml
-<select id="emailExists" resultType="bool">
-  SELECT EXISTS (
-    SELECT 1 FROM users WHERE email = #{email}
-  )
-</select>
-```
-
-Return type `bool` + `resultType="bool"` — Archetype приведёт результат к boolean.
-
-## Сложная сортировка через allowlist
-
-**Задача.** пользователь выбирает поле сортировки из UI (name, price, created_at).
-Нельзя подставлять user input в SQL напрямую.
-
-### Интерфейс
-
-```php
-interface ProductRepository
-{
-    /** @return Product[] */
-    public function listProducts(string $sortKey): array;
-}
-```
-
-### Сервис (PHP)
-
-```php
-use Archetype\Codegen\Runtime\SqlHelper;
-
-// Маппинг внешних ключей на безопасные SQL-фрагменты
-$sortColumn = SqlHelper::identifierFromAllowlist($sortKey, [
-    'name'       => 'p.name',
-    'price'      => 'p.price',
-    'newest'     => 'p.created_at DESC',
-    'cheapest'   => 'p.price ASC',
-]);
-
-$products = $productMapper->listProducts($sortColumn);
-```
-
-### XML
-
-```xml
-<mapper namespace="App\Product" textSubstitution="identifier">
-  <select id="listProducts" resultMap="ProductMap">
-    SELECT p.id, p.name, p.price
-    FROM products p
-    ORDER BY ${sortKey}
-  </select>
-</mapper>
-```
-
-**Как это работает:**
-1. `SqlHelper::identifierFromAllowlist()` принимает внешний ключ и возвращает безопасный фрагмент из allowlist.
-2. `textSubstitution="identifier"` дополнительно валидирует syntax подставляемого значения.
-3. Если ключ не в allowlist — exception. SQL-инъекция невозможна.
-
-Подробнее: [Безопасность — text substitution](../reference/security.md).
-
-## Dynamic Repository — замена QueryBuilder
-
-**Задача.** типичный CRUD-репозиторий с гибким поиском: произвольные фильтры, сортировка
-от пользователя, keyset-пагинация, partial update — всё через один mapper.
-
-Это паттерн, который в Doctrine решается через `QueryBuilder`. В Archetype комбинация
-dynamic SQL + criteria + pagination покрывает те же сценарии декларативно.
-
-### Интерфейс
-
-```php
-interface ProductRepository
-{
-    /** @return Product[] */
-    public function search(ProductCriteria $criteria, ProductPage $page): array;
-
-    public function countByFilter(
-        ?int $categoryId,
-        ?string $status,
-        ?string $search,
-    ): int;
-
-    public function updatePartial(
-        int $id,
-        ?string $name,
-        ?int $price,
-        ?string $status,
-    ): void;
-}
-```
-
-### XML — criteria + keyset pagination
-
-```xml
-<criteria id="ProductCriteria" resultMap="ProductMap">
-  <field name="categoryId" column="p.category_id" ops="eq,in"/>
-  <field name="status"     column="p.status"       ops="eq,in,isNull"/>
-  <field name="price"      column="p.price"        ops="gte,lte,between"/>
-  <field name="name"       column="p.name"          ops="like"/>
-  <sort  name="price"      column="p.price"/>
-  <sort  name="name"       column="p.name"/>
-  <sort  name="createdAt"  column="p.created_at"/>
-</criteria>
-
-<pagination id="ProductPage" mode="keyset">
-  <field name="createdAt" column="p.created_at" dir="desc"/>
-  <field name="id"        column="p.id"         dir="desc"/>
-</pagination>
-```
-
-### XML — search (criteria + pagination вместо QueryBuilder)
-
-```xml
-<select id="search" resultMap="ProductMap"
-        criteria="ProductCriteria" pagination="ProductPage">
-  SELECT p.id, p.name, p.price, p.status, p.category_id, p.created_at
-  FROM products p
-</select>
-```
-
-Один `<select>` — а клиентский код может:
-- фильтровать по любой комбинации полей (`.whereStatus('active')`, `.wherePriceBetween(100, 500)`)
-- сортировать по allowlist-полям (`.orderByPrice('asc')`)
-- paginate keyset-курсором (`.afterCreatedAt($lastDate)->afterId($lastId)`)
-
-### XML — count с dynamic SQL (аналог `->select('COUNT(*)')->from(...)`)
-
-```xml
-<select id="countByFilter" resultType="int">
-  SELECT COUNT(*)
-  FROM products p
-  <where>
-    <if test="categoryId != null">
-      AND p.category_id = #{categoryId}
-    </if>
-    <if test="status != null">
-      AND p.status = #{status}
-    </if>
-    <if test="search != null">
-      AND p.name ILIKE '%' || #{search} || '%'
-    </if>
-  </where>
-</select>
-```
-
-### XML — partial update (аналог `$qb->update()->set(...)`)
-
-```xml
-<update id="updatePartial">
-  UPDATE products
-  <set>
-    <if test="name != null">
-      name = #{name},
-    </if>
-    <if test="price != null">
-      price = #{price},
-    </if>
-    <if test="status != null">
-      status = #{status},
-    </if>
-  </set>
-  WHERE id = #{id}
-</update>
-```
-
-### PHP — использование
-
-```php
-// Поиск: фильтр + сортировка + keyset-пагинация
-$criteria = ProductCriteria::create()
-    ->whereStatus('active')
-    ->wherePriceBetween(100, 500)
-    ->orderByPrice('asc');
-
-$page = ProductPage::create()
-    ->afterCreatedAt($cursor->createdAt)
-    ->afterId($cursor->id)
-    ->limit(20);
-
-$products = $productMapper->search($criteria, $page);
-
-// Count с фильтрами
-$total = $productMapper->countByFilter(
-    categoryId: $request->categoryId,
-    status: 'active',
-    search: $request->q,
-);
-
-// Partial update — обновляются только переданные поля
-$productMapper->updatePartial(
-    id: 42,
-    name: 'New Name',
-    price: null,    // не обновится — <if test="price != null"> = false
-    status: null,   // не обновится
-);
-```
-
-### Сравнение с Doctrine QueryBuilder
-
-| Doctrine QueryBuilder | Archetype эквивалент |
-|-----------------------|---------------------|
-| `->select('p')` | `<select>` + `resultMap` |
-| `->from(Product::class, 'p')` | `FROM products p` в SQL |
-| `->andWhere('p.status = :s')` | `<if test="status != null">` или `criteria.whereStatus()` |
-| `->orderBy('p.price', 'ASC')` | `criteria.orderByPrice('asc')` или `${orderBy}` |
-| `->setMaxResults(20)` | `pagination.limit(20)` или `LIMIT #{limit}` |
-| `->setFirstResult(40)` | `pagination.offset(40)` или keyset cursor |
-| `->getQuery()->getResult()` | `$mapper->search($criteria, $page)` |
-
-**Что Archetype не покрывает в этом паттерне:**
-- Программное добавление JOIN, которого нет в XML (для ad-hoc отчётов нужен отдельный statement).
-- Произвольный SELECT-лист в runtime (используйте `<projection>` с allowlist или отдельные statements).
-
-**Что Archetype делает лучше:**
-- SQL виден целиком, нет "магической" генерации запросов.
-- Criteria/projection/pagination — allowlist: невозможно запросить поле, не объявленное в XML.
-- Все значения уходят в bind-параметры: SQL-инъекция невозможна.
-- Валидация на этапе codegen: если criteria ссылается на несуществующий resultMap — ошибка до деплоя.
-
-## Raw Query Repository — полностью динамический SQL
-
-**Задача.** универсальный query executor для внутренних отчётов, админ-панелей, ad-hoc запросов —
-когда структура запроса (таблица, колонки, JOIN, WHERE) определяется в runtime.
-
-Это максимальный уровень динамики: `${}` в режиме `raw` подставляет **структуру** SQL,
-`#{}` подставляет **значения** через bind-параметры, `<if>` включает/выключает блоки.
-
-> **Предупреждение о безопасности.** `textSubstitution="raw"` отключает валидацию подставляемого текста.
-> Значения `${}` встраиваются в SQL как есть. Если хоть одно значение приходит от пользователя
-> без фильтрации — вы получите SQL-инъекцию.
->
-> Этот паттерн безопасен **только** когда вызывающий код — доверенный (ваш сервис/контроллер),
-> а не user input напрямую.
->
-> Для пользовательских фильтров используйте [criteria](#dynamic-repository--замена-querybuilder)
-> или `<if>`/`<where>` с `#{...}`.
-
-### Интерфейс
-
-```php
-interface RawQueryRepository
-{
-    /** @return array<int, array<string, mixed>> */
-    public function query(
-        string $columns,
-        string $table,
-        ?string $joinClause,
-        ?string $whereClause,
-        ?string $groupByClause,
-        ?string $orderByClause,
-        ?int $limitVal,
-        ?int $offsetVal,
-    ): array;
-
-    public function count(
-        string $table,
-        ?string $joinClause,
-        ?string $whereClause,
-    ): int;
-
-    public function execute(
-        string $sql,
-    ): int;
-}
-```
-
-### XML
-
-```xml
-<mapper namespace="App\RawQuery" textSubstitution="raw">
-
-  <!-- Полностью динамический SELECT → массив ассоциативных массивов -->
-  <select id="query" resultType="array">
-    SELECT ${columns}
-    FROM ${table}
-    <if test="joinClause != null">
-      ${joinClause}
-    </if>
-    <if test="whereClause != null">
-      <where>
-        ${whereClause}
-      </where>
-    </if>
-    <if test="groupByClause != null">
-      GROUP BY ${groupByClause}
-    </if>
-    <if test="orderByClause != null">
-      ORDER BY ${orderByClause}
-    </if>
-    <if test="limitVal != null">
-      LIMIT #{limitVal}
-    </if>
-    <if test="offsetVal != null">
-      OFFSET #{offsetVal}
-    </if>
-  </select>
-
-  <!-- Универсальный count -->
-  <select id="count" resultType="int">
-    SELECT COUNT(*)
-    FROM ${table}
-    <if test="joinClause != null">
-      ${joinClause}
-    </if>
-    <if test="whereClause != null">
-      <where>
-        ${whereClause}
-      </where>
-    </if>
-  </select>
-
-  <!-- Произвольный DML (UPDATE/DELETE/INSERT) -->
-  <update id="execute">
-    ${sql}
-  </update>
-
-</mapper>
-```
-
-### PHP — сервис-обёртка с безопасными методами
-
-Ключевая идея: **Raw-репозиторий не вызывается напрямую из контроллера**.
-Поверх него строится сервис, который формирует SQL из доверенных частей:
-
-```php
-final class ReportService
-{
-    public function __construct(
-        private readonly RawQueryRepository $raw,
-    ) {}
-
-    /**
-     * Отчёт: продажи по категориям за период.
-     * Все структурные части — литералы в коде, не user input.
-     * Значения дат — через bind (#{...}) было бы идеально,
-     * но в raw-паттерне мы передаём их как литералы в WHERE.
-     *
-     * Для безопасной передачи значений используйте отдельный
-     * типизированный statement с <if>/<where> + #{...}.
-     */
-    public function salesByCategory(string $dateFrom, string $dateTo): array
-    {
-        return $this->raw->query(
-            columns: 'c.name AS category, COUNT(*) AS orders, SUM(oi.price * oi.qty) AS total',
-            table: 'orders o',
-            joinClause: 'JOIN order_items oi ON oi.order_id = o.id '
-                      . 'JOIN categories c ON c.id = oi.category_id',
-            whereClause: "o.created_at >= '{$dateFrom}' AND o.created_at < '{$dateTo}'",
-            groupByClause: 'c.name',
-            orderByClause: 'total DESC',
-            limitVal: 50,
-            offsetVal: null,
-        );
-    }
-
-    /** Топ пользователей по количеству заказов */
-    public function topCustomers(int $limit): array
-    {
-        return $this->raw->query(
-            columns: 'u.id, u.name, u.email, COUNT(o.id) AS order_count',
-            table: 'users u',
-            joinClause: 'LEFT JOIN orders o ON o.user_id = u.id',
-            whereClause: null,
-            groupByClause: 'u.id, u.name, u.email',
-            orderByClause: 'order_count DESC',
-            limitVal: $limit,
-            offsetVal: null,
-        );
-    }
-
-    /** Сколько активных пользователей в данном отделе */
-    public function countActiveInDepartment(int $deptId): int
-    {
-        return $this->raw->count(
-            table: 'users u',
-            joinClause: null,
-            whereClause: "u.department_id = {$deptId} AND u.status = 'active'",
-        );
-    }
-}
-```
-
-### Как разделяются ответственности
-
-| Часть запроса | Механизм | Пример |
-|---------------|----------|--------|
-| Таблица, JOIN | `${}` raw | `${table}`, `${joinClause}` |
-| WHERE-условия (структура) | `${}` raw + `<if>` | `${whereClause}` |
-| WHERE-значения (данные) | `#{}` bind | `LIMIT #{limitVal}` |
-| GROUP BY, ORDER BY | `${}` raw | `${groupByClause}` |
-| LIMIT, OFFSET | `#{}` bind | безопасно через PDO |
-
-### Ограничения и когда НЕ использовать
-
-1. **Нет entity mapping.** `resultType="array"` возвращает `array<int, array<string, mixed>>`.
-   Нет identity map, UoW, snapshot, relations. Это чистый "SQL → data".
-
-2. **Нет защиты от SQL injection в `${}`-параметрах.** Все строковые значения в WHERE
-   через `${}` — raw SQL. Для user input используйте typed statements с `#{...}`.
-
-3. **Нет compile-time валидации.** `diagnostics --strict` не может проверить
-   правильность SQL, который формируется в runtime.
-
-4. **Значения в WHERE.** В примере `"o.created_at >= '{$dateFrom}'"` — это string interpolation
-   в PHP, **не** bind-параметр. Для числовых значений это приемлемо (int cast),
-   для строк — потенциально опасно. Безопаснее: создавайте отдельные typed statements
-   для запросов с user-provided значениями.
-
-### Когда raw-паттерн оправдан
-
-- Внутренние отчёты, где структура запроса меняется по бизнес-логике.
-- Админ-панель с доверенным кодом (не user input).
-- Миграционные скрипты, data-fix утилиты.
-- Прототипирование, когда лень писать отдельный XML для каждого отчёта.
-
-### Более безопасная альтернатива: гибрид raw + bind
-
-Для случаев, когда структура динамическая, но **значения** должны быть безопасны,
-комбинируйте `${}` для структуры и `<foreach>`/`#{...}` для данных:
-
-```xml
-<select id="flexibleSearch" resultType="array" textSubstitution="raw">
-  SELECT ${columns}
-  FROM ${table}
-  <if test="joinClause != null">
-    ${joinClause}
-  </if>
-  <where>
-    <if test="statusFilter != null">
-      AND status = #{statusFilter}
-    </if>
-    <if test="ids != null">
-      AND id IN
-      <foreach collection="ids" item="id" open="(" close=")" separator=",">
-        #{id}
-      </foreach>
-    </if>
-  </where>
-  <if test="orderByClause != null">
-    ORDER BY ${orderByClause}
-  </if>
-  LIMIT #{limit}
-</select>
-```
-
-Здесь `${columns}`, `${table}`, `${joinClause}`, `${orderByClause}` — доверенная структура,
-а `#{statusFilter}`, `#{id}`, `#{limit}` — безопасные bind-значения от пользователя.
-
-## Query Builder — ad-hoc запросы с безопасным bind
-
-**Задача.** собрать динамический SELECT в PHP-коде (как Doctrine QueryBuilder),
-но с безопасными bind-параметрами и возможностью прокинуть через mapper pipeline.
-
-Это улучшение [Raw Query Repository](#raw-query-repository--полностью-динамический-sql):
-вместо string interpolation для WHERE-значений, `Query` автоматически заменяет `?` на
-именованные bind-параметры.
-
-### Прямое использование через Client
-
-```php
-use Archetype\Query\Query;
-
-// Отчёт: продажи по категориям
-$rows = Query::select('c.name AS category, COUNT(*) AS orders, SUM(oi.price * oi.qty) AS total')
+$total = \Archetype\Query\Query::select('SUM(i.price * i.quantity)')
     ->from('orders o')
-    ->join('JOIN order_items oi ON oi.order_id = o.id')
-    ->join('JOIN categories c ON c.id = oi.category_id')
-    ->where('o.created_at >= ?', [$dateFrom])
-    ->where('o.created_at < ?', [$dateTo])
-    ->groupBy('c.name')
-    ->orderBy('total DESC')
-    ->limit(50)
-    ->fetchAll($client);
-
-// COUNT
-$count = Query::select('COUNT(*)')
-    ->from('users')
-    ->where('status = ?', ['active'])
-    ->where('department_id = ?', [$deptId])
-    ->fetchInt($client);
-
-// Одна строка
-$user = Query::select('id, name, email')
-    ->from('users')
-    ->where('id = ?', [42])
-    ->fetchOne($client);
+    ->join('JOIN order_items i ON i.order_id = o.id')
+    ->where('o.status = ?', ['paid'])
+    ->where('o.created_at >= ?', ['2026-01-01 00:00:00'])
+    ->where('o.created_at < ?', ['2026-02-01 00:00:00'])
+    ->fetchInt($db);
+echo $total, PHP_EOL;
 ```
 
-Все значения (`$dateFrom`, `$dateTo`, `'active'`, `$deptId`, `42`) уходят в bind-параметры.
-SQL-инъекция через данные невозможна.
+Вы получите `2000`. Здесь `fetchInt()` обращается прямо к клиенту. Условия, которые вы описали в XML, при этом не применяются. Если запрос должен пройти через маппер, смотрите [`BindableQuery`](../reference/bindable-query.md). Передавайте значения отдельно от SQL и оставляйте выбор таблиц, соединений и выражений коду приложения.
 
-### Через mapper pipeline (BindableQuery)
-
-Если нужен mapper pipeline (policies, audit, tenant, cache), передайте `Query`
-как параметр `${...}`:
-
-```xml
-<mapper namespace="App\Report" textSubstitution="raw">
-  <select id="run" resultType="array">
-    ${q}
-  </select>
-</mapper>
-```
-
-```php
-$q = Query::select('u.id, u.name, COUNT(o.id) AS orders')
-    ->from('users u')
-    ->join('LEFT JOIN orders o ON o.user_id = u.id')
-    ->where('u.status = ?', ['active'])
-    ->where('u.department_id = ?', [3])
-    ->groupBy('u.id, u.name')
-    ->orderBy('orders DESC')
-    ->limit(20);
-
-// bind-параметры из Query merge-атся в pipeline автоматически
-$rows = $reportMapper->run(q: $q);
-```
-
-### Сравнение с Raw Query Repository
-
-| Аспект | Raw Repository (string interpolation) | Query Builder |
-|--------|---------------------------------------|---------------|
-| WHERE-значения | `"status = '{$val}'"` — нет bind | `->where('status = ?', [$val])` — bind |
-| SQL-инъекция (данные) | Возможна без валидации | Невозможна |
-| Mapper pipeline | Работает | Работает (через `BindableQuery`) |
-| Прямой вызов без mapper | Через `Client` вручную | `->fetchAll($client)` |
-| Гибкость SQL-структуры | Максимальная | Только SELECT |
-
-### Свой BindableQuery
-
-Если `Query` не подходит (CTE, UNION, специфический SQL), реализуйте `BindableQuery`:
-
-```php
-use Archetype\Query\BindableQuery;
-
-final class MonthlyReport implements BindableQuery
-{
-    public function __construct(
-        private readonly int $year,
-        private readonly string $status,
-    ) {}
-
-    public function __toString(): string
-    {
-        return <<<SQL
-            SELECT DATE_TRUNC('month', created_at) AS month,
-                   COUNT(*) AS total
-            FROM orders
-            WHERE EXTRACT(YEAR FROM created_at) = :__rpt_year
-              AND status = :__rpt_status
-            GROUP BY month
-            ORDER BY month
-        SQL;
-    }
-
-    public function getBindParams(): array
-    {
-        return [
-            '__rpt_year' => $this->year,
-            '__rpt_status' => $this->status,
-        ];
-    }
-}
-```
-
-Подробнее: [BindableQuery и Query Builder (reference)](../reference/bindable-query.md).
-
-## См. также
-
-- [XML-маппинг (основы)](../reference/xml-mapping.md) — базовые конструкции
-- [Динамический SQL](../reference/dynamic-sql-reference.md) — `<if>`, `<choose>`, `<foreach>`
-- [Query API](../reference/query-api.md) — criteria, projection, pagination
-- [BindableQuery и Query Builder](../reference/bindable-query.md) — fluent builder с bind merge
-- [Безопасность](../reference/security.md) — `${...}` и allowlist
-- [Пакетные операции](../tutorials/batch-operations.md) — bulk DML
+[Динамический SQL](../tutorials/dynamic-sql.md) · [Частичное обновление](partial-updates.md) · [Практические задачи](README.md)

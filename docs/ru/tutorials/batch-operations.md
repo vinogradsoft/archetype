@@ -1,199 +1,159 @@
-# Пакетные операции
+# Как записать несколько строк за один вызов
 
-Пошаговый туториал: как делать batch insert/update/delete и как подключать batch в write-graph через `UnitOfWork`.
+[Учебные примеры](README.md) · [Динамический SQL](dynamic-sql.md) · [Unit of Work](using-unit-of-work.md)
 
-## Зачем нужны batch-операции
+Вы импортируете двух пользователей. В PHP удобно передать обоих одним массивом. Для базы за таким вызовом могут стоять разные операции. Можно собрать один `INSERT` с двумя строками в `VALUES`. Можно также дважды выполнить один и тот же короткий `INSERT` с разными значениями.
 
-Без batch вы обычно получаете один SQL-запрос на один элемент.
+Сравним оба способа на таблице `users` из [урока про CRUD](first-crud.md). Для запуска понадобятся класс `User`, сгенерированный `UserRegistry` и [файл `users-db.php`](first-crud.md#данные-для-следующих-уроков).
 
-С batch можно отправлять сразу пачку, что уменьшает:
+## Опишите операции импорта
 
-- количество round-trip к БД;
-- накладные расходы на парсинг SQL;
-- время flush для больших коллекций.
+Создайте каталог `src/Import/` для интерфейса. Два первых метода принимают одинаковые объекты. Для обновления нам понадобятся только ID и новое имя, а для удаления хватит списка ID.
 
-### Пример из жизни
-
-Есть заказ с 2000 позициями. Вы хотите:
-
-- вставить/обновить/удалить позиции за минимальное число обращений к БД;
-- сделать это предсказуемо по времени (чтобы `flush()` не превращался в “2k запросов”).
-
-В Archetype для этого обычно используют:
-
-- “batch SQL” через `<foreach>` (один statement, который разворачивает список в SQL);
-- “bulk DML” через `bulkParam` (один statement, который выполняется много раз по элементам коллекции);
-- batch в write-graph (`UnitOfWork`) для owned-коллекций (`insertBatch/updateBatch/deleteBatch/detachBatch`).
-
-## Batch INSERT
-
-```xml
-<insert id="insertItemsBatch">
-  INSERT INTO items (id, order_id, name, price)
-  VALUES
-  <foreach collection="items" item="item" separator=",">
-    (#{item.id}, #{item.orderId}, #{item.name}, #{item.price})
-  </foreach>
-</insert>
-```
+### `src/Import/Users.php`
 
 ```php
-interface OrderRepository
+<?php
+declare(strict_types=1);
+
+namespace App\Import;
+
+use App\User\User;
+
+interface Users
 {
-    /** @param Item[] $items */
-public function insertItemsBatch(array $items): void;
+    /** @param User[] $items */
+    public function insertMany(array $items): void;
+
+    /** @param User[] $items */
+    public function insertEach(array $items): void;
+
+    /** @param User[] $items */
+    public function renameMany(array $items): void;
+
+    /** @param int[] $ids */
+    public function deleteMany(array $ids): void;
 }
 ```
 
-## Batch UPDATE
-
-Частый шаблон - `CASE` + `IN`:
+### `mappers/import.xml`
 
 ```xml
-<update id="updateItemsBatch">
-  UPDATE items
-  <set>
-    price = CASE id
-    <foreach collection="items" item="item" separator=" ">
-      WHEN #{item.id} THEN #{item.price}
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="App\Import" interface="App\Import\Users">
+  <insert id="insertMany">
+    INSERT INTO users (id, email, name) VALUES
+    <foreach collection="items" item="user" separator="," empty="error">
+      (#{user.id}, #{user.email}, #{user.name})
     </foreach>
+  </insert>
+
+  <insert id="insertEach" bulkParam="items">
+    INSERT INTO users (id, email, name)
+    VALUES (#{items.id}, #{items.email}, #{items.name})
+  </insert>
+
+  <update id="renameMany">
+    UPDATE users SET name = CASE id
+      <foreach collection="items" item="user" separator=" " empty="error">
+        WHEN #{user.id} THEN #{user.name}
+      </foreach>
     END
-  </set>
-  WHERE id IN
-  <foreach collection="items" item="item" open="(" close=")" separator=",">
-    #{item.id}
-  </foreach>
-</update>
+    WHERE id IN
+    <foreach collection="items" item="user" open="(" close=")" separator="," empty="error">
+      #{user.id}
+    </foreach>
+  </update>
+
+  <delete id="deleteMany">
+    DELETE FROM users WHERE id IN
+    <foreach collection="ids" item="id" open="(" close=")" separator="," empty="error">
+      #{id}
+    </foreach>
+  </delete>
+</mapper>
 ```
 
-## Batch DELETE
+### Что увидит база
 
-```xml
-<delete id="deleteItemsBatch">
-  DELETE FROM items
-  WHERE id IN
-  <foreach collection="items" item="item" open="(" close=")" separator=",">
-    #{item.id}
-  </foreach>
-</delete>
+В `insertMany` узел `foreach` повторит скобки со значениями и поставит между ними запятые. Для двух пользователей получится один запрос с шестью параметрами. В `insertEach` атрибут `bulkParam="items"` укажет генератору, по какой коллекции пройти циклом. В каждом выполнении будут три параметра. Путь `#{items.name}` берёт имя текущего пользователя.
+
+В `renameMany` один список использован дважды. Выражение `CASE` подбирает имя по ID, а `WHERE` ограничивает набор обновляемых строк. Без `WHERE` запрос затронул бы и пользователей, которых нет в списке. Передавайте каждый ID один раз, иначе сработает только первый подходящий `WHEN`.
+
+Во всех циклах стоит `empty="error"`. Для этого импорта пустая пачка означает ошибку. Если в вашем приложении она означает, что работы нет, проверьте список до вызова метода.
+
+## Выполните импорт
+
+После сохранения XML проверьте маппинг и сгенерируйте классы.
+
+```sh
+php vendor/bin/archetype diagnostics --in mappers/import.xml --no-sql --strict
+php vendor/bin/archetype codegen --in mappers/import.xml --out var/generated
 ```
 
-Если удобнее удалять по массиву ID, можно использовать `collection="ids"` и `item="id"`.
-
-## Bulk DML через `bulkParam`
-
-С `bulkParam` генератор создаёт цикл по коллекции. Каждый элемент может быть объектом или массивом с именованными полями. Для него выполняется отдельный `INSERT`, `UPDATE` или `DELETE`. Поддерживаются массивы и `iterable`, включая генераторы PHP.
-
-SQL и количество параметров остаются постоянными. Для атомарной записи всей коллекции оберните вызов в [транзакцию](../reference/transactions.md). Если нужен один `INSERT` на несколько строк, соберите список `VALUES` через `<foreach>`.
-
-### Пример: bulk insert
-
-```xml
-<insert id="insertItemsBulk" bulkParam="items">
-  INSERT INTO items (id, order_id, name, price)
-  VALUES (#{items.id}, #{items.orderId}, #{items.name}, #{items.price})
-</insert>
-```
+### `import.php`
 
 ```php
-interface OrderRepository
-{
-    /** @param Item[] $items */
-    public function insertItemsBulk(array $items): void;
+<?php
+declare(strict_types=1);
+
+use App\Import\ImportRegistry;
+use App\User\User;
+use App\User\UserRegistry;
+
+[$db, $clients] = require __DIR__ . '/users-db.php';
+$import = ImportRegistry::create($clients);
+$users = UserRegistry::create($clients);
+$show = static function () use ($users): void {
+    echo implode(', ', array_column($users->listUsers(), 'name')), PHP_EOL;
+};
+
+$items = [];
+foreach ([21 => 'Lee', 22 => 'Sam'] as $id => $name) {
+    $user = new User();
+    $user->id = $id;
+    $user->name = $name;
+    $user->email = strtolower($name) . '@example.org';
+    $items[] = $user;
+}
+
+$import->insertMany($items);
+$show();
+$items[0]->name = 'Lee Wu';
+$items[1]->name = 'Sam Kay';
+$import->renameMany($items);
+$show();
+$import->deleteMany([21, 22]);
+$show();
+$import->insertEach($items);
+$show();
+```
+
+Запустите `php import.php`. Обновление и удаление касаются только двух новых записей. В последней строке вернутся полные имена, потому что изменённые объекты всё ещё лежат в `$items`.
+
+```text
+Alex, Maya, Ada, Lee, Sam
+Alex, Maya, Ada, Lee Wu, Sam Kay
+Alex, Maya, Ada
+Alex, Maya, Ada, Lee Wu, Sam Kay
+```
+
+## Как выбрать размер пакета
+
+Посчитайте, сколько параметров приходится на одну запись. В `insertMany` это три значения. Пакет из 200 объектов потребует 600 параметров. Учитывайте ограничения драйвера и сервера, а также параметры за пределами цикла. Для прямого вызова `insertMany` разделите большой массив в приложении.
+
+```php
+foreach (array_chunk($items, 200) as $chunk) {
+    $import->insertMany($chunk);
 }
 ```
 
-Правила и ограничения:
+Если все части импорта должны сохраниться вместе, поместите цикл в [одну транзакцию](../reference/transactions.md). То же относится к `insertEach`. Без общей транзакции сбой на втором выполнении может оставить первую строку в таблице.
 
-- `bulkParam` поддерживается только для DML: `<insert>/<update>/<delete>`.
-- `bulkParam` не поддерживается с dynamic SQL (узлы `if/foreach/...`) и с `${...}` (textSubstitution).
-- Путь `#{items.id}` читает поле `id` текущего элемента. Для `bulkParam="items"` требуется хотя бы один такой путь. Плейсхолдер `#{id}` обозначает отдельный аргумент метода, общий для всей коллекции.
-- Обращения к коллекции целиком (`#{items}`) и вложенные пути (`#{items.user.id}`) не поддерживаются.
+При `bulkParam` форма SQL фиксирована. Допустимы `insert`, `update` и `delete` с путями вида `#{items.id}` и общими аргументами метода. Передавать весь элемент через `#{items}`, обращаться к `#{items.user.id}`, добавлять узлы динамического SQL и подстановки `${...}` в такой запрос нельзя.
 
-Нюанс по провайдерам:
+## А если список принадлежит объекту
 
-- для bulk-операций есть capability guard `ProviderCapabilities::FEATURE_BULK`.
+У заказа может быть две тысячи позиций. Для коллекции с `ownership="owned"` укажите `insertBatch`, `updateBatch`, `deleteBatch` или `detachBatch` и задайте положительный `batchChunk`. Например, при `batchChunk="500"` генератор разделит две тысячи позиций на четыре вызова пакетного метода. Сколько будет SQL-запросов, зависит от реализации этого метода.
 
-## Batch через `UnitOfWork` и owned-коллекции
-
-Для write-graph batch на relation используются атрибуты:
-
-- `insertBatch` / `insertBatchParam`;
-- `updateBatch` / `updateBatchParam`;
-- `deleteBatch` / `deleteBatchParam`;
-- `detachBatch` / `detachBatchParam` (для `deleteMode="detach"`).
-
-Пример owned-коллекции:
-
-```xml
-<resultMap id="OrderMap" type="App\Order\Order"
-           insert="insertOrder" update="updateOrder" delete="deleteOrder">
-  <id property="id" column="id"/>
-  <result property="total" column="total"/>
-
-  <collection property="items"
-              resultMap="ItemMap"
-              ownership="owned"
-              insertBatch="insertItemsBatch"
-              updateBatch="updateItemsBatch"
-              deleteBatch="deleteItemsBatch"
-              batchChunk="1000"/>
-</resultMap>
-```
-
-```php
-$uow->add($order);
-$uow->flush();
-```
-
-`UnitOfWork` при flush будет использовать batch-statement-ы для этой коллекции.
-
-## `batchChunk` - разбиение на пакеты
-
-`batchChunk` ограничивает размер одной пачки для relation batch (write-graph) и для batch-select.
-
-```xml
-<collection property="items"
-            resultMap="ItemMap"
-            ownership="owned"
-            insertBatch="insertItemsBatch"
-            deleteBatch="deleteItemsBatch"
-            batchChunk="1000"/>
-```
-
-Если элементов 5000 и `batchChunk="1000"`, будет 5 batch-вызовов.
-
-Рекомендация старта:
-
-- узкие записи: `1000`;
-- широкие записи: `200-500`.
-
-## Batch-select для чтения связей
-
-Отдельный сценарий: `batch="true"` для relation с `select`, чтобы убрать N+1.
-
-```xml
-<association property="author"
-             select="findUsersByIds"
-             column="user_id"
-             batch="true"
-             batchChunk="200"/>
-```
-
-Это batch для чтения, а не для write-graph.
-
-## Подводные камни
-
-- Write-batch атрибуты (`insertBatch/updateBatch/deleteBatch/detachBatch`) разрешены только для `ownership="owned"` у `<collection>`.
-- `batchChunk` должен быть положительным целым.
-- Если у batch-statement параметр называется не `items`, задайте `*BatchParam` (`insertBatchParam`, `updateBatchParam` и т.д.).
-- Для `batch="true"` (select relation) нельзя одновременно включать `lazy="true"`.
-- Для bulk (`bulkParam`) нельзя использовать dynamic SQL и `${...}`.
-- `IN (...)` и `CASE`-батчи легко превратить в DoS, если размер списка приходит извне. Ограничивайте входные массивы и используйте chunking там, где это имеет смысл.
-
-## См. также
-
-- [Batch-select и N+1](../reference/batch-select.md)
-- [Unit of Work](../reference/unit-of-work.md)
-- [Маппинг отношений](../reference/association-mapping.md)
-- [Главная](../index.md)
+В [примере магазина](real-world-example.md) позиции получают ключи до записи и сохраняются вместе с заказом. Если вам нужно загрузить коллекцию, смотрите [пакетную загрузку](../reference/batch-select.md). Она решает другую задачу — сокращает число запросов при чтении.

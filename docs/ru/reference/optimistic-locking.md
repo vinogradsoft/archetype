@@ -1,98 +1,152 @@
-# Оптимистичные блокировки
+# Оптимистическая блокировка
 
-Оптимистичный lock в Archetype настраивается через `<update optimisticLock="true">` и работает через write-graph путь (`UnitOfWork`).
+[Справочник](README.md) · [Unit of Work](unit-of-work.md) · [Пессимистическая блокировка](pessimistic-locking.md)
 
-## Что делает optimistic lock
+Два редактора открыли профиль Alex с версией 1. Первый сохранил имя Alex Lee, и в базе уже версия 2. Если второй отправит свои правки с прежней версией, полезнее показать ему конфликт, чем молча стереть работу коллеги.
 
-Optimistic lock в Archetype завязан на write-graph (Unit of Work). Для statement с `optimisticLock="true"` runtime проверяет `rowCount` результата update:
+Для этого в `UPDATE` нужны две части. В `WHERE` сравните версию из формы с версией строки. В `SET` увеличьте версию при успешной записи. Обе части вы пишете сами.
 
-- `rowCount > 0` -> update считается успешным;
-- `rowCount == 0` -> бросается `\Archetype\Mapper\OptimisticLockException`.
+| Как вызван запрос | Если версия совпала | Если запрос затронул ноль строк |
+|---|---|---|
+| Через `UnitOfWork` с `optimisticLock="true"` | При наличии `versionProperty` маппер увеличит версию и в объекте | `flush()` выбросит `OptimisticLockException` |
+| Напрямую, `updateUser($user): int` | Метод вернёт число затронутых строк. Версия в объекте останется прежней | Метод вернёт `0`. Конфликт обрабатывает вызывающий код |
 
-Это обнаруживает конфликт конкурентного обновления (обычно когда версия в `WHERE` уже не совпадает).
+## Как воспроизвести конфликт
 
-Важно:
+Используем [`users-db.php`](../tutorials/first-crud.md#данные-для-следующих-уроков) со знакомой таблицей в памяти. Добавим колонку `version` только в этом примере. Чтобы не зависеть от скорости двух запросов, последовательно загрузим два экземпляра одного профиля и сохраним их по очереди.
 
-- Archetype не “добавляет версию в SQL” автоматически. Защиту от lost update вы обеспечиваете самим SQL (обычно `... WHERE id = ... AND version = ...`).
-- Если вы вызываете update-метод напрямую (не через UnitOfWork/write graph), то исключение не бросается: вы получите обычный результат с `rowCount` и сами решаете, что делать.
+### `src/Editing/Profile.php`
 
-## XML-атрибуты
+```php
+<?php
+declare(strict_types=1);
 
-Опции доступны только для `<update>`:
+namespace App\Editing;
 
-| Атрибут | Значение |
-|---------|----------|
-| `optimisticLock` | `true/false` |
-| `versionProperty` | имя свойства версии (identifier) |
-
-Правило parser:
-- `versionProperty` допустим только вместе с `optimisticLock="true"`.
-
-Минимальный пример:
-
-```xml
-<update id="updateUser" optimisticLock="true" versionProperty="version">
-  UPDATE users
-  SET name = #{user.name},
-      version = #{user.version} + 1
-  WHERE id = #{user.id}
-    AND version = #{user.version}
-</update>
+final class Profile
+{
+    public int $id;
+    public string $name;
+    public int $version;
+}
 ```
 
-## Где именно выполняется проверка
+### `src/Editing/Repository.php`
 
-Проверка optimistic lock генерируется в write-graph методах:
-- `update*Self(...)`;
-- `update*Fields(...)`.
+```php
+<?php
+declare(strict_types=1);
 
-Именно эти методы вызывает `UnitOfWork` при `persist()/markDirty()/flush()`.
+namespace App\Editing;
 
-Нюанс:
-- обычный statement-метод `updateUser(...)` сам по себе optimistic-check не делает;
-- lock-семантика ожидается через UoW/write-graph путь.
+interface Repository
+{
+    public function getUser(int $id): Profile;
+    public function updateUser(Profile $user): int;
+}
+```
 
-## `versionProperty` и авто-инкремент в объекте
+### `mappers/editing.xml`
 
-Если указан `versionProperty`:
+```xml
+<mapper namespace="App\Editing" interface="App\Editing\Repository">
+  <resultMap id="ProfileMap" type="App\Editing\Profile" update="updateUser">
+    <id property="id" column="id" cast="int"/>
+    <result property="name" column="name"/>
+    <result property="version" column="version" cast="int"/>
+  </resultMap>
 
-- перед update считывается текущее значение версии из сущности;
-- после успешного update в объект записывается `version + 1`.
+  <select id="getUser" resultMap="ProfileMap">
+    SELECT id, name, version FROM users WHERE id = #{id}
+  </select>
 
-При активной транзакции с `TransactionHookExecutor` маппер запоминает значение
-до каждого увеличения версии. Если отменить запись, версия в объекте вернётся
-к значению на момент открытия транзакции или соответствующей точки сохранения.
-Закрытие точки сохранения через `commit()` переносит обработчик отката на внешний
-уровень. Несколько обновлений одного объекта отменяются в обратном порядке.
+  <update id="updateUser" optimisticLock="true" versionProperty="version">
+    UPDATE users
+    SET name = #{user.name}, version = #{user.version} + 1
+    WHERE id = #{user.id} AND version = #{user.version}
+  </update>
+</mapper>
+```
 
-Например, при записи двух объектов первый `UPDATE` увеличил версию с 2 до 3,
-а второй вызвал конфликт. После отката у первого объекта снова версия 2.
-Изменения остальных полей сохраняются в памяти. При повторе после временной
-ошибки `UnitOfWork` передаст в `WHERE` версию 2.
+Атрибут `update="updateUser"` связывает карту с операцией записи. Благодаря ему `UnitOfWork` знает, какой запрос выполнить. Проверка числа строк находится в сгенерированных методах записи объекта или отдельных полей (`update*Self` и `update*Fields`).
 
-Обработчик привязан к клиенту из `<update>` и использует заданный в маппинге
-способ присваивания. Пользовательский сеттер должен принимать предыдущее значение.
-Без активной транзакции или при использовании исполнителя без поддержки
-`TransactionHookExecutor` автоматическое восстановление версии недоступно.
+### `conflict.php`
 
-Если `versionProperty` не указан:
-- будет только проверка `rowCount`;
-- авто-обновления поля версии в объекте не происходит.
+```php
+<?php
+declare(strict_types=1);
 
-## Partial update (`fields.*`)
+use App\Editing\EditingRegistry;
+use App\Editing\Profile;
+use Archetype\Mapper\MapperRegistry;
+use Archetype\Mapper\OptimisticLockException;
+use Archetype\Mapper\UnitOfWork;
 
-Если задан `versionProperty`, сгенерированный маппер добавляет имя
-версии к непустой маске полей. В простом `<set>`, составленном из проверок
-`fields.*`, укажите отдельное присваивание для версии. Если такого ключа
-нет, генерация завершается ошибкой.
+[$db, $clients] = require __DIR__ . '/users-db.php';
+$db->update('ALTER TABLE users ADD COLUMN version INTEGER NOT NULL DEFAULT 1');
 
-После успешной записи маппер сохраняет новую версию в снимке.
-Следующее сравнение не вызовет лишний `UPDATE` из-за изменения версии.
-Если проверка числа строк выявит конфликт, маппер выбросит
-`OptimisticLockException` с именем класса и идентификатором запроса.
-Версия в объекте и снимок останутся прежними.
+$first = EditingRegistry::create($clients);
+$second = EditingRegistry::create($clients);
+$alex = $first->getUser(7);
+$other = $second->getUser(7);
 
-Пример SQL-шаблона:
+$work = new UnitOfWork(
+    new MapperRegistry([Profile::class => $first]),
+    $db->getTransactionManager(),
+);
+$alex->name = 'Alex Lee';
+$work->persist($alex);
+$work->flush();
+echo $alex->name, ' / ', $alex->version, PHP_EOL;
+
+$other->name = 'Alex Fox';
+$otherWork = new UnitOfWork(
+    new MapperRegistry([Profile::class => $second]),
+    $db->getTransactionManager(),
+);
+try {
+    $otherWork->persist($other);
+    $otherWork->flush();
+} catch (OptimisticLockException) {
+    echo 'Conflict / ', $other->version, PHP_EOL;
+}
+
+$current = EditingRegistry::create($clients)->getUser(7);
+echo $current->name, ' / ', $current->version, PHP_EOL;
+```
+
+```sh
+php vendor/bin/archetype codegen --in mappers/editing.xml --out var/generated
+php conflict.php
+```
+
+```text
+Alex Lee / 2
+Conflict / 1
+Alex Lee / 2
+```
+
+Два маппера нужны для двух независимых [карт идентичности](identity-map.md). Если дважды загрузить профиль через один и тот же маппер, обе переменные могут указывать на один объект. Последнее чтение выполняется через новый маппер, чтобы увидеть сохранённую строку.
+
+**Проверьте прямой вызов.** Замените создание `$otherWork` и весь блок `try/catch` одной строкой `echo $second->updateUser($other), PHP_EOL;`. Посередине появится `0`. Сравнение версии в SQL по-прежнему защитило строку, а исключение теперь никто не создаёт.
+
+## Как обработать конфликт
+
+В форме редактирования сохраните версию, которую получил пользователь при открытии. Если перед записью взять последнюю версию из базы и безусловно подставить её в `WHERE`, проверка пропустит чужое изменение.
+
+При конфликте перечитайте актуальную запись и предложите сравнить правки. В HTTP API для этого часто возвращают код 409. Не повторяйте старое изменение с новой версией без решения пользователя или явного правила слияния.
+
+По одному счётчику строк нельзя узнать, менял ли запись другой пользователь. Строка могла быть удалена или стать недоступной. Проверяйте права отдельно и включайте ограничения организации в запрос записи. Подробнее — в [примере с несколькими организациями](../cookbook/multi-tenancy.md).
+
+## Как задать версию
+
+У `<update>` атрибут `optimisticLock="true"` включает проверку количества строк при записи через `UnitOfWork`. Если операций обновления несколько, такую проверку можно назначить только одной из них. Две проверки в одной цепочке приведут к ошибке генерации.
+
+В `versionProperty` укажите имя свойства версии. Атрибут допустим только вместе с `optimisticLock="true"`. Без `versionProperty` останется проверка числа строк, а за обновление версии в объекте отвечает приложение.
+
+### Частичное обновление
+
+Если метод принимает [маску полей](dynamic-sql-reference.md#маска-полей-для-частичного-обновления), маппер при записи через `UnitOfWork` добавит к непустой маске поле из `versionProperty`. В `<set>` нужна отдельная ветка для этого поля. Ниже показана замена `<update>` для метода с дополнительным аргументом `array $fields`.
 
 ```xml
 <update id="updateUser" optimisticLock="true" versionProperty="version">
@@ -105,70 +159,12 @@ Optimistic lock в Archetype завязан на write-graph (Unit of Work). Д�
 </update>
 ```
 
-## Ограничения и ошибки
+После успешной записи маппер сохраняет новую версию в снимке. Следующее сравнение не вызовет лишний `UPDATE` из-за версии. При конфликте исключение `Archetype\Mapper\OptimisticLockException` указывает класс и имя запроса. Версия в объекте и снимок остаются прежними.
 
-- Для одного update-chain допускается только один statement с `optimisticLock="true"` (иначе ошибка генерации).
-- Parser не проверяет бизнес-смысл SQL: защиту от lost update вы обеспечиваете сами через `WHERE ... version = ...`.
-- `versionProperty` должен быть валидным identifier.
-- Тип конфликтного исключения: `\Archetype\Mapper\OptimisticLockException`.
+### Откат транзакции
 
-## Рабочий пример
+Представьте, что в одной транзакции обновляются два профиля. У первого версия уже выросла с 2 до 3, а второй вызвал конфликт. После отката у первого снова будет версия 2. Остальные правки останутся в памяти. Если запись нужно повторить после временной ошибки, в `WHERE` попадёт версия 2.
 
-```xml
-<resultMap id="UserMap" type="App\User" update="updateUser">
-  <id property="id" column="id"/>
-  <result property="name" column="name"/>
-  <result property="version" column="version"/>
-</resultMap>
+Для восстановления нужен исполнитель с поддержкой `TransactionHookExecutor` и активная [транзакция](transactions.md) на клиенте из `<update>`. Перед каждым увеличением маппер запоминает прежнюю версию. При откате изменения версий отменяются в обратном порядке до начала транзакции или соответствующей точки сохранения. При закрытии точки сохранения через `commit()` обработчик отката переходит на внешний уровень.
 
-<update id="updateUser" optimisticLock="true" versionProperty="version">
-  UPDATE users
-  SET name = #{user.name},
-      version = #{user.version} + 1
-  WHERE id = #{user.id}
-    AND version = #{user.version}
-</update>
-```
-
-```php
-use Archetype\Mapper\OptimisticLockException;
-
-try {
-    $user->name = 'Alice';
-    $uow->persist($user);
-    $uow->flush();
-} catch (OptimisticLockException $e) {
-    // конфликт конкурентного обновления
-}
-```
-
-## Когда использовать
-
-### Пример из жизни
-
-Есть форма “Редактировать профиль”, которую могут открыть и сохранить в разное время два оператора.
-Вы не хотите “тихо перетереть” изменения второго сохранения первым.
-
-Оптимистичная блокировка в этом случае работает как “контроль версий”:
-
-1. При чтении вы отдаёте `version` вместе с данными.
-2. При сохранении делаете `UPDATE ... WHERE id = :id AND version = :version`.
-3. Если `rowCount == 0`, значит кто-то уже изменил запись: вы возвращаете конфликт (например, HTTP 409) и предлагаете перезагрузить данные.
-
-Используйте optimistic lock, когда:
-
-- конфликт редкий, и вы хотите избегать блокировок (`FOR UPDATE`).
-- важна защита от lost update.
-
-## Заметки по безопасности
-
-- Optimistic lock решает гонки обновления, но не заменяет авторизацию. Если у вас есть tenant/policy scope, убедитесь, что они участвуют в `WHERE` (явно или через policy/tenant scope), иначе можно обновить “чужую” запись.
-- Не полагайтесь только на `rowCount` как на “проверку прав”: `rowCount == 0` означает и “конфликт версии”, и “не найдено/нет доступа”. В публичных API обычно нельзя раскрывать, какая из причин сработала.
-- Если вы обновляете несколько таблиц/объектов одной командой, держите в голове, что optimistic lock проверяется ровно для одного statement в update-chain (по правилам генератора).
-
-## См. также
-
-- [Unit of Work](unit-of-work.md)
-- [XML-маппинг (справочник)](xml-mapping-reference.md)
-- [Частичные обновления](../cookbook/partial-updates.md)
-- [Пессимистичные блокировки](pessimistic-locking.md)
+Маппер возвращает значение тем же способом, которым присваивает версию. Если для этого указан сеттер, он должен принимать и предыдущее значение. Без активной транзакции или поддержки обработчиков исполнителем автоматического восстановления версии нет.

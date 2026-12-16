@@ -1,319 +1,228 @@
-# Работа с отношениями
+# Как загрузить авторов вместе с публикациями
 
-Пошагово: как описывать связи `association`/`collection`, когда выбирать `JOIN` или nested `select`, и как включать `ownership` для записи через Unit of Work.
+[Учебные примеры](README.md) · [Справочник по связям](../reference/association-mapping.md)
 
-## Обзор
+У Alex две публикации, у Maya одна, а Ada ещё ничего не написала. Список авторов должен содержать ровно три объекта. У Ada будет пустой массив, и Alex появится в списке один раз.
 
-Есть два базовых способа загрузки relation:
-
-| Способ | Как настраивается | Когда подходит |
-| --- | --- | --- |
-| `JOIN` | `resultMap` + `columnPrefix` | Нужна связь сразу в одном SQL |
-| Nested `select` | `select` + `column` | Связь читается отдельно (в т.ч. batch) |
-
-И два relation-элемента:
-
-- `<association>`: один объект (`User -> Profile`).
-- `<collection>`: список объектов (`User -> Post[]`).
+Получим этот результат двумя способами. Сначала соберём объекты из строк `LEFT JOIN`. Затем запросим авторов отдельно и загрузим все их публикации ещё одним запросом. Во втором случае можно ограничить размер страницы, не потеряв часть публикаций.
 
 ## Подготовка
 
-### Таблицы
+Используйте приложение из [урока про CRUD](first-crud.md) и его [`users-db.php`](first-crud.md#данные-для-следующих-уроков). В каталоге `src/Feed/` создайте два класса. Оба способа чтения будут возвращать эти объекты. Класс `Author` представляет пользователя на странице публикаций. Для этого экрана достаточно имени, ID и списка публикаций.
 
-```sql
-CREATE TABLE users (
-    id   SERIAL PRIMARY KEY,
-    name VARCHAR(255) NOT NULL
-);
-
-CREATE TABLE profiles (
-    id      SERIAL PRIMARY KEY,
-    user_id INT NOT NULL REFERENCES users(id),
-    bio     TEXT
-);
-
-CREATE TABLE posts (
-    id      SERIAL PRIMARY KEY,
-    user_id INT NOT NULL REFERENCES users(id),
-    title   VARCHAR(255) NOT NULL
-);
-
-CREATE TABLE tags (
-    id   SERIAL PRIMARY KEY,
-    name VARCHAR(100) NOT NULL
-);
-
-CREATE TABLE post_tags (
-    post_id INT NOT NULL REFERENCES posts(id),
-    tag_id  INT NOT NULL REFERENCES tags(id),
-    PRIMARY KEY (post_id, tag_id)
-);
-```
-
-### Сущности
+### `src/Feed/Author.php`
 
 ```php
-final class User
+<?php
+declare(strict_types=1);
+
+namespace App\Feed;
+
+final class Author
 {
     public int $id;
     public string $name;
-    public ?Profile $profile = null;
     /** @var Post[] */
     public array $posts = [];
 }
+```
 
-final class Profile
-{
-    public int $id;
-    public int $userId;
-    public string $bio;
-}
+### `src/Feed/Post.php`
+
+```php
+<?php
+declare(strict_types=1);
+
+namespace App\Feed;
 
 final class Post
 {
     public int $id;
     public int $userId;
     public string $title;
-    /** @var Tag[] */
-    public array $tags = [];
 }
+```
 
-final class Tag
+## Один запрос или два
+
+Сделаем два маппера с одинаковым методом `authors()`. В каждом будет своя карта `Author`. Если поместить обе карты с идентификаторами в один маппер, генератор попытается создать в нём два метода `attachAuthor()`. Разные пространства имён также позволяют генерировать обе реализации за один запуск CLI.
+
+Создайте каталоги `src/Feed/Joined/`, `src/Feed/Batched/` и `mappers/feed/`.
+
+### `src/Feed/Joined/Queries.php`
+
+```php
+<?php
+declare(strict_types=1);
+
+namespace App\Feed\Joined;
+
+use App\Feed\Author;
+
+interface Queries
 {
-    public int $id;
-    public string $name;
+    /** @return Author[] */
+    public function authors(): array;
 }
 ```
 
-## One-to-One через association
+В `JoinedAuthor` атрибут `resultMap="PostMap"` говорит мапперу, что публикации уже есть в строках основного запроса.
 
-`JOIN`-вариант: профиль грузится вместе с пользователем.
-
-```xml
-<resultMap id="ProfileMap" type="App\Profile">
-  <id property="id" column="id"/>
-  <result property="userId" column="user_id"/>
-  <result property="bio" column="bio"/>
-</resultMap>
-
-<resultMap id="UserMap" type="App\User">
-  <id property="id" column="id"/>
-  <result property="name" column="name"/>
-  <association property="profile"
-               resultMap="ProfileMap"
-               columnPrefix="profile_"/>
-</resultMap>
-
-<select id="getUserWithProfile" resultMap="UserMap">
-  SELECT
-    u.id,
-    u.name,
-    p.id      AS profile_id,
-    p.user_id AS profile_user_id,
-    p.bio     AS profile_bio
-  FROM users u
-  LEFT JOIN profiles p ON p.user_id = u.id
-  WHERE u.id = #{id}
-</select>
-```
-
-Важно:
-
-- `columnPrefix` применяется ко всем колонкам target `resultMap`.
-- Если все relation-колонки `NULL`, `association` станет `null`.
-
-## One-to-Many через collection
-
-`JOIN`-вариант: пользователь и его посты одним SQL.
+### `mappers/feed/joined.xml`
 
 ```xml
-<resultMap id="PostMap" type="App\Post">
-  <id property="id" column="id"/>
-  <result property="userId" column="user_id"/>
-  <result property="title" column="title"/>
-</resultMap>
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="App\Feed\Joined" interface="App\Feed\Joined\Queries">
+  <resultMap id="PostMap" type="App\Feed\Post">
+    <id property="id" column="id" cast="int"/>
+    <result property="userId" column="user_id" cast="int"/>
+    <result property="title" column="title"/>
+  </resultMap>
 
-<resultMap id="UserWithPostsMap" type="App\User">
-  <id property="id" column="id"/>
-  <result property="name" column="name"/>
-  <collection property="posts"
-              resultMap="PostMap"
-              columnPrefix="post_"/>
-</resultMap>
+  <resultMap id="JoinedAuthor" type="App\Feed\Author">
+    <id property="id" column="id" cast="int"/>
+    <result property="name" column="name"/>
+    <collection property="posts" resultMap="PostMap" columnPrefix="post_"/>
+  </resultMap>
 
-<select id="getUserWithPosts" resultMap="UserWithPostsMap">
-  SELECT
-    u.id,
-    u.name,
-    p.id      AS post_id,
-    p.user_id AS post_user_id,
-    p.title   AS post_title
-  FROM users u
-  LEFT JOIN posts p ON p.user_id = u.id
-  WHERE u.id = #{id}
-  ORDER BY p.id
-</select>
+  <select id="authors" resultMap="JoinedAuthor">
+    SELECT u.id, u.name,
+           p.id AS post_id, p.user_id AS post_user_id, p.title AS post_title
+    FROM users u LEFT JOIN posts p ON p.user_id = u.id
+    ORDER BY u.id, p.id
+  </select>
+</mapper>
 ```
 
-## Many-to-Many через ownership link
+Второму мапперу понадобится ещё один метод. В `BatchedAuthor` атрибут `select="postsByAuthor"` указывает, откуда получить публикации.
 
-Для чтения можно сделать обычный `JOIN` через link-таблицу.
-Для записи через UoW добавьте `ownership="link"` и statement-ы для link/unlink.
+### `src/Feed/Batched/Queries.php`
+
+```php
+<?php
+declare(strict_types=1);
+
+namespace App\Feed\Batched;
+
+use App\Feed\Author;
+use App\Feed\Post;
+
+interface Queries
+{
+    /** @return Author[] */
+    public function authors(): array;
+
+    /** @return Post[] */
+    public function postsByAuthor(array $ids): array;
+}
+```
+
+### `mappers/feed/batched.xml`
 
 ```xml
-<resultMap id="TagMap" type="App\Tag">
-  <id property="id" column="id"/>
-  <result property="name" column="name"/>
-</resultMap>
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="App\Feed\Batched" interface="App\Feed\Batched\Queries">
+  <resultMap id="PostMap" type="App\Feed\Post">
+    <id property="id" column="id" cast="int"/>
+    <result property="userId" column="user_id" cast="int"/>
+    <result property="title" column="title"/>
+  </resultMap>
 
-<resultMap id="PostMap" type="App\Post"
-           insert="insertPost" update="updatePost" delete="deletePost">
-  <id property="id" column="id"/>
-  <result property="title" column="title"/>
-  <collection property="tags"
-              resultMap="TagMap"
-              columnPrefix="tag_"
-              ownership="link"
-              link="linkPostTag"
-              unlink="unlinkPostTag"
-              unlinkByOwner="unlinkPostTags"/>
-</resultMap>
+  <resultMap id="BatchedAuthor" type="App\Feed\Author">
+    <id property="id" column="id" cast="int"/>
+    <result property="name" column="name"/>
+    <collection property="posts" select="postsByAuthor"
+                column="user_id" batch="true" batchChunk="100"/>
+  </resultMap>
 
-<insert id="linkPostTag">
-  INSERT INTO post_tags (post_id, tag_id)
-  VALUES (#{post.id}, #{tag.id})
-</insert>
+  <select id="authors" resultMap="BatchedAuthor">
+    SELECT id, name, id AS user_id FROM users ORDER BY id
+  </select>
 
-<delete id="unlinkPostTag">
-  DELETE FROM post_tags
-  WHERE post_id = #{post.id} AND tag_id = #{tag.id}
-</delete>
-
-<delete id="unlinkPostTags">
-  DELETE FROM post_tags
-  WHERE post_id = #{post.id}
-</delete>
+  <select id="postsByAuthor" resultMap="PostMap">
+    SELECT id, user_id, title FROM posts WHERE user_id IN
+    <foreach collection="ids" item="id" open="(" close=")" separator="," empty="null">
+      #{id}
+    </foreach>
+    ORDER BY user_id, id
+  </select>
+</mapper>
 ```
 
-`ownership="link"` управляет только link-таблицей, не удаляя сами `Tag`.
+### Как разобрать строку JOIN
 
-## Вложенный SELECT
+У обеих таблиц есть столбец `id`. Без псевдонимов непонятно, какое значение принадлежит публикации. Префикс `post_` применяется ко всем столбцам `PostMap`. Например, `user_id` в карте соответствует `post_user_id` в результате запроса.
 
-Вместо `JOIN` relation можно читать отдельным statement-ом:
+| id | name | post_id | post_user_id | post_title |
+| --- | --- | --- | --- | --- |
+| 7 | Alex | 1 | 7 | Draft |
+| 7 | Alex | 2 | 7 | Notes |
+| 9 | Maya | 3 | 9 | Review |
+| 12 | Ada | `NULL` | `NULL` | `NULL` |
 
-```xml
-<resultMap id="UserSelectMap" type="App\User">
-  <id property="id" column="id"/>
-  <result property="name" column="name"/>
-  <collection property="posts"
-              select="findPostsByUserId"
-              column="id"/>
-</resultMap>
+Первые две строки относятся к одному автору, потому что у них один и тот же `id`. В последней строке ключ публикации пуст, поэтому маппер не добавит объект `Post`. Если заменить `LEFT JOIN` на `INNER JOIN`, база не вернёт строку Ada вообще.
 
-<select id="findUsers" resultMap="UserSelectMap">
-  SELECT id, name
-  FROM users
-  ORDER BY id
-</select>
+### Зачем в запросе авторов дважды указан id
 
-<select id="findPostsByUserId" resultMap="PostMap">
-  SELECT id, user_id, title
-  FROM posts
-  WHERE user_id = #{userId}
-</select>
+Второй маппер читает `id` как ключ автора. То же значение под именем `user_id` нужно для сопоставления с результатом `postsByAuthor()`. Маппер передаст этому методу `[7, 9, 12]`, затем сгруппирует публикации по `user_id`.
+
+При отдельном запросе на каждого из трёх авторов получилось бы четыре обращения к базе. Это и есть проблема N+1. Здесь ключи помещаются в один пакет, поэтому достаточно двух обращений. Когда ключей станет больше ста, `batchChunk="100"` разделит их на несколько пакетов.
+
+## Сравните результаты
+
+Проверьте контракт и сгенерируйте классы.
+
+```sh
+php vendor/bin/archetype diagnostics --in mappers/feed --no-sql --strict
+php vendor/bin/archetype codegen --in mappers/feed --out var/generated
 ```
 
-Этот вариант прост, но на списках часто даёт N+1.
+### `feed.php`
 
-## Batch-select против N+1
+```php
+<?php
+declare(strict_types=1);
 
-Чтобы не вызывать relation-select на каждую строку, включайте `batch="true"`:
+use App\Feed\Joined\JoinedRegistry;
+use App\Feed\Batched\BatchedRegistry;
 
-```xml
-<resultMap id="PostBatchMap" type="App\Post">
-  <id property="id" column="id"/>
-  <result property="userId" column="user_id"/>
-  <result property="title" column="title"/>
-</resultMap>
+[$db, $clients] = require __DIR__ . '/users-db.php';
+$db->update('CREATE TABLE posts (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, title TEXT NOT NULL)');
+$db->update("INSERT INTO posts VALUES (1, 7, 'Draft'), (2, 7, 'Notes'), (3, 9, 'Review')");
 
-<resultMap id="UserBatchMap" type="App\User">
-  <id property="id" column="id"/>
-  <result property="name" column="name"/>
-  <collection property="posts"
-              select="findPostsByUserIds"
-              column="user_id"
-              batch="true"
-              batchParam="ids"
-              batchChunk="200"/>
-</resultMap>
-
-<select id="findUsersBatch" resultMap="UserBatchMap">
-  SELECT
-    u.id,
-    u.name,
-    u.id AS user_id
-  FROM users u
-  WHERE u.id IN
-  <foreach collection="ids" item="id" open="(" close=")" separator=",">
-    #{id}
-  </foreach>
-</select>
-
-<select id="findPostsByUserIds" resultMap="PostBatchMap">
-  SELECT id, user_id, title
-  FROM posts
-  WHERE user_id IN
-  <foreach collection="ids" item="id" open="(" close=")" separator=",">
-    #{id}
-  </foreach>
-</select>
+$feeds = [
+    'joined' => JoinedRegistry::create($clients),
+    'batched' => BatchedRegistry::create($clients),
+];
+foreach ($feeds as $method => $feed) {
+    echo $method, PHP_EOL;
+    foreach ($feed->authors() as $author) {
+        $titles = array_column($author->posts, 'title');
+        echo $author->name, ' — ', implode(', ', $titles) ?: 'нет публикаций', PHP_EOL;
+    }
+}
 ```
 
-Важно:
+Для каждого способа мы создаём свой маппер, чтобы второй вызов начинался с пустой карты идентичности. После `php feed.php` обе части вывода должны совпасть.
 
-- Для batch target `resultMap` должен содержать key-колонку relation (`user_id` в примере).
-- `batchParam` необязателен, если в batch-select ровно один параметр.
-- Если `column` задан как composite map (`column="{a=col_a,b=col_b}"`) и параметров больше одного, для batch-режима обычно нужен `selectBatchId` (отдельный statement под batch).
-- `lazy="true"` нельзя сочетать с `batch="true"`.
-
-## Ownership режимы
-
-| Режим | Что означает |
-| --- | --- |
-| `reference` | Только ссылка, без каскадной записи |
-| `owned` | Child часть агрегата owner, доступны каскады |
-| `link` | Управление link-таблицей (`link/unlink/unlinkByOwner`) |
-
-Пример `owned`-коллекции с batch-DML:
-
-```xml
-<collection property="posts"
-            resultMap="PostMap"
-            columnPrefix="post_"
-            ownership="owned"
-            orphanRemoval="true"
-            insertBatch="insertPostsBatch"
-            insertBatchParam="items"
-            updateBatch="updatePostsBatch"
-            deleteBatch="deletePostsBatch"
-            deleteBatchParam="items"
-            batchChunk="500"/>
+```text
+joined
+Alex — Draft, Notes
+Maya — Review
+Ada — нет публикаций
+batched
+Alex — Draft, Notes
+Maya — Review
+Ada — нет публикаций
 ```
 
-Если нужен `deleteMode="detach"`, вместо `deleteBatch` используйте `detach`/`detachBatch`.
+**Попробуйте ограничить выдачу одним автором.** Временно добавьте `LIMIT 1` после `ORDER BY` в обоих запросах `authors`. Оставьте `postsByAuthor` без изменений. Повторите генерацию и запуск. В первом случае у Alex останется только Draft. Во втором случае ограничение выберет самого Alex, и отдельный запрос вернёт обе публикации.
 
-## Чек-лист валидной связи
+Поэтому для страницы родителей с коллекциями используйте [пакетную загрузку](../reference/batch-select.md). Для встроенной пагинации генератор отклоняет карту с коллекцией из того же JOIN. Вручную написанный `LIMIT` действует так, как его исполняет база.
 
-- Для relation указывайте что-то одно: `resultMap` или `select`.
-- При `select` обязателен `column` (или `column="{...}"`), а `columnPrefix` запрещён.
-- `collectionClass` допустим только у `<collection>` и обязателен для lazy-collection.
-- `fetchProfile="a,b,c"` позволяет включать/выключать relation на этапе генерации (передайте `--fetch-profile` в `codegen/diagnostics`).
-- `orphanRemoval` работает только для `ownership="owned"` + `<collection>`.
-- Для `ownership="link"` атрибут `link` обязателен.
+## Если связь устроена иначе
 
-## Что дальше
-
-- [Маппинг отношений (Reference)](../reference/association-mapping.md)
-- [Batch-select и N+1 (Reference)](../reference/batch-select.md)
-- [Ленивая загрузка (Reference)](../reference/lazy-loading.md)
-- [Unit of Work (Tutorial)](using-unit-of-work.md)
+- У автора один профиль. Используйте `association` со свойством типа `?Profile` и `LEFT JOIN`, если профиля может не быть. Для отдельного запроса укажите `select` и `column`. Префикс нужен только для колонок, которые пришли в общей строке.
+- Публикации нужны только после явного обращения. Посмотрите, как устроена [ленивая загрузка](../reference/lazy-loading.md). У одной связи нельзя одновременно включить `lazy="true"` и `batch="true"`.
+- У публикации несколько общих с другими публикациями тегов. Режим `ownership="link"` позволяет менять записи в промежуточной таблице. Удаление связи оставляет сам тег в базе. В [справочнике](../reference/association-mapping.md) разобраны `link`, `unlink` и `unlinkByOwner`.
+- Позиции принадлежат одному заказу и сохраняются вместе с ним. В [примере оформления заказа](real-world-example.md) разберём `ownership="owned"` и [Unit of Work](using-unit-of-work.md). В нашем примере оставлен режим `reference`, поэтому чтение связи само по себе не включает каскадную запись.

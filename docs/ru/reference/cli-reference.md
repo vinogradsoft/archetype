@@ -1,28 +1,22 @@
-# CLI-команды
+# Команды Archetype
 
-Запускайте команды из корня приложения. Полный список опций доступен по `php vendor/bin/archetype help <команда>`.
-
-## Общее использование
+Запускайте команды из корня приложения. Если вы впервые изменили маппинг, проверьте его, затем посмотрите, какие файлы собирается создать генератор.
 
 ```bash
-php vendor/bin/archetype list
+php vendor/bin/archetype diagnostics --in mappers --no-sql --strict
+php vendor/bin/archetype codegen --in mappers --out var/generated --dry-run --list
 ```
 
-| Команда | Описание |
-|---------|----------|
-| `codegen` | Генерация классов из XML и PHP-атрибутов |
-| `diagnostics` | Валидация XML/SQL/schema |
-| `l2-cache` | Просмотр регионов и очистка кеша второго уровня |
-| `xml:merge` | Объединение XML с проверкой конфликтов |
-| `schema` | `export` / `diff` / `plan` / `apply` / `status` |
-| `seed` | Загрузка SQL-фикстур |
+В клоне самой библиотеки замените `php vendor/bin/archetype` на `php bin/archetype`. Список команд доступен через `list`, справка по конкретной команде — через `help`, например `php vendor/bin/archetype help codegen`.
 
-## Режим запуска CLI
-
-| Контекст | Команда |
-|----------|---------|
-| Разработка в репозитории Archetype | `php bin/archetype <command> ...` |
-| Приложение с зависимостью Composer | `php vendor/bin/archetype <command> ...` |
+| Что вы хотите сделать | Команда |
+| --- | --- |
+| Получить PHP-классы по XML и атрибутам | `codegen` |
+| [Проверить маппинг, SQL и схему](diagnostics.md) | `diagnostics` |
+| [Посмотреть и очистить регионы кэша](l2-cache-ops.md) | `l2-cache` |
+| [Объединить несколько XML-файлов](xml-merge.md) | `xml:merge` |
+| [Сравнить схемы или подготовить миграцию](schema-tools.md) | `schema` |
+| Загрузить тестовые данные из SQL-файлов | `seed` |
 
 ## codegen — генерация кода
 
@@ -30,8 +24,7 @@ php vendor/bin/archetype list
 php vendor/bin/archetype codegen --in mappers/ --out var/generated
 ```
 
-При запуске через `vendor/bin/archetype` CLI использует автозагрузчик и корень приложения Composer.
-От этого корня отсчитывается граница политики `--autoload-policy repo`.
+Команда `vendor/bin/archetype` загружает классы приложения через Composer. При `--autoload-policy repo` CLI использует корень этого приложения для проверки путей.
 Без `--out` генератор пишет в `src/` корневого проекта. Для отдельного каталога
 сгенерированных файлов укажите `--out var/generated` и настройте [автозагрузку](installation.md).
 
@@ -49,26 +42,16 @@ CLI сводит XML, атрибуты и гибридные маппинги в
 | `--in <path>` | Да | XML-файл или каталог с XML и PHP-интерфейсами |
 | `--out <dir>` | | Директория вывода (рекомендуется указывать явно) |
 | `--autoload <path>` | | Путь к `vendor/autoload.php` |
-| `--autoload-policy <policy>` | | Политика автозагрузки: `repo` (по умолчанию) или `any` |
-| `--interface <fqcn>` | | Override интерфейса |
-| `--profile <name>` | | SQL-профиль (compile-time) |
-| `--fetch-profile <name>` | | Fetch-профиль (compile-time) |
+| `--autoload-policy <policy>` | | Выберите `repo` (по умолчанию) или `any` |
+| `--interface <fqcn>` | | Полное имя интерфейса вместо указанного в XML |
+| `--profile <name>` | | Профиль SQL для генерации |
+| `--fetch-profile <name>` | | Профиль загрузки связей для генерации |
 | `--list` | | Печатать пути файлов |
 | `--dry-run` | | Не записывать файлы |
 
-### Вызов из PHP
+## diagnostics — проверка мапперов
 
-`CodegenTool::execute(CodegenOptions): CodegenResult`
-
-`CodegenOptions`: `inPath`, `outDir`, `autoloadPath`, `interface`, `profile`, `fetchProfile`, `list`, `dryRun`, `autoloadPolicy`.
-
-`CodegenResult`: `totalFiles`, `outDir`, `dryRun`, `generatedPaths`, `listedPaths`.
-
-## diagnostics — валидация
-
-```bash
-php vendor/bin/archetype diagnostics --in mappers/
-```
+Команда разбирает XML и при наличии подключения проверяет статические запросы. Сначала определите, нужен ли вам доступ к базе на этом шаге. При запуске в CI проверяйте [содержимое отчёта](diagnostics.md), включая пропущенные этапы.
 
 ### Опции
 
@@ -77,14 +60,14 @@ php vendor/bin/archetype diagnostics --in mappers/
 | `--in <path>` | XML-файл или директория (обязательно) |
 | `--autoload <path>` | Путь к `vendor/autoload.php` |
 | `--autoload-policy <policy>` | `repo` (по умолчанию) или `any` |
-| `--interface <fqcn>` | Override интерфейса |
+| `--interface <fqcn>` | Полное имя интерфейса вместо указанного в XML |
 | `--profile <name>` | SQL-профиль |
-| `--fetch-profile <name>` | Fetch-профиль |
+| `--fetch-profile <name>` | Профиль загрузки связей |
 | `--no-sql` | Пропустить SQL-проверку |
-| `--schema` | Включить schema-check (best-effort) |
+| `--schema` | Сопоставить доступные метаданные таблиц и маппинг |
 | `--strict` | Остановиться на первой ошибке |
 | `--list` | Вывести список XML-файлов |
-| `--json` | JSON-отчёт в stdout |
+| `--json` | Вывести отчёт в JSON |
 
 ### Примеры
 
@@ -95,88 +78,56 @@ php vendor/bin/archetype diagnostics --in mappers/ --schema --strict
 php vendor/bin/archetype diagnostics --in mappers/ --json
 ```
 
-`diagnostics` в текстовом режиме дополнительно печатает runtime summary:
-- `statementCache`
-- `returning`
-- `capabilities` (`tx/locks/upsert/returning/stream/bulk`)
-- `transactionExecutor`
+В текстовом режиме раздел `Runtime` показывает статистику кэша выражений, поддержку `RETURNING`, возможности драйвера и состояние транзакции.
 
-### Вызов из PHP
+## l2-cache — управление кэшем второго уровня
 
-`DiagnosticsTool::execute(DiagnosticsOptions): DiagnosticsResult`
-
-`DiagnosticsOptions`: `inPath`, `autoloadPath`, `interface`, `profile`, `fetchProfile`, `noSql`, `schema`, `strict`, `autoloadPolicy`.
-
-`DiagnosticsResult`:
-- базовые поля: `inputPath`, `files`, `parsedCount`, `parseErrors`
-- SQL/schema: `sqlSkipped`, `sqlSkipReason`, `sqlWarnings`, `sqlErrors`, `schemaSkipped`, `schemaSkipReason`, `schemaWarnings`, `schemaErrors`
-- флаги запуска: `noSqlRequested`, `schemaRequested`, `strict`, `strictStopped`
-- runtime: `runtimeMetrics`
-- методы: `hasErrors()`, `exitCode()`, `toReportArray()`
-
-## l2-cache — L2 cache ops
-
-```bash
-php vendor/bin/archetype l2-cache --bootstrap var/l2-cache.php
-```
-
-`l2-cache` работает через явный PHP bootstrap, который должен вернуть
-`\Archetype\Cache\L2CacheRuntime` (или один `\Archetype\Cache\L2CacheApi`).
-Это intentional contract: CLI не пытается угадывать application container.
+Для работы с кэшем команде нужен PHP-файл приложения. При загрузке он должен вернуть `\Archetype\Cache\L2CacheRuntime` или один объект `\Archetype\Cache\L2CacheApi`. Сначала выполните команду с `--list` и проверьте имена. Пример настройки приведён в [руководстве по управлению регионами](l2-cache-ops.md).
 
 ### Опции
 
 | Опция | Описание |
 |-------|----------|
-| `--bootstrap <file>` | PHP bootstrap (обязательно) |
+| `--bootstrap <file>` | Путь к обязательному PHP-файлу настройки |
 | `--bootstrap-policy <policy>` | `repo` (по умолчанию) или `any` |
-| `--mapper <name>` | Ограничить операцию конкретным runtime entry (повторяемая опция) |
-| `--list` | Вывести выбранные runtime entry перед summary |
-| `--evict-all` | Evict всех declared regions выбранного runtime |
-| `--evict-entity-region <type>` | Evict entity region по FQCN type (повторяемая опция) |
-| `--evict-collection-region <relationId>` | Evict collection region по `OwnerType::property` (повторяемая опция) |
-| `--evict-query-region <region>` | Evict query region по имени (повторяемая опция) |
-| `--json` | JSON-отчёт в stdout |
+| `--mapper <name>` | Выбрать маппер по имени (повторяемая опция) |
+| `--list` | Показать выбранные мапперы перед сводкой |
+| `--evict-all` | Очистить все объявленные регионы выбранных мапперов |
+| `--evict-entity-region <type>` | Очистить регион сущности по полному имени класса (повторяемая опция) |
+| `--evict-collection-region <relationId>` | Очистить регион коллекции по `OwnerType::property` (повторяемая опция) |
+| `--evict-query-region <region>` | Очистить регион запросов по имени (повторяемая опция) |
+| `--json` | Вывести отчёт в JSON |
 
 ### Примеры
 
 ```bash
-php vendor/bin/archetype l2-cache --bootstrap var/l2-cache.php
 php vendor/bin/archetype l2-cache --bootstrap var/l2-cache.php --list
-php vendor/bin/archetype l2-cache --bootstrap var/l2-cache.php --mapper users --evict-query-region users.list
-php vendor/bin/archetype l2-cache --bootstrap var/l2-cache.php --evict-entity-region App\\Entity\\User --evict-collection-region App\\Entity\\Post::comments
-php vendor/bin/archetype l2-cache --bootstrap var/l2-cache.php --evict-all --json
+php vendor/bin/archetype l2-cache --bootstrap var/l2-cache.php --mapper users --evict-query-region users.count
 ```
 
-### Вызов из PHP
-
-`L2CacheTool::execute(L2CacheOptions): L2CacheResult`
-
-`L2CacheOptions`: `bootstrapPath`, `bootstrapPolicy`, `mappers`, `list`, `evictAll`, `evictEntityRegions`, `evictCollectionRegions`, `evictQueryRegions`.
-
-`L2CacheResult`: `bootstrapPath`, `availableCaches`, `selectedCaches`, `actions`, `summary`, `hasActions()`, `toReportArray()`.
-
-Feature contract, runtime API и стратегии описаны отдельно в [L2 cache](l2-cache.md).
-Operational context, backend wiring и rollout recommendations вынесены в
-[L2 Cache: ops, bootstrap и rollout](l2-cache-ops.md).
-
-## xml:merge — merge XML-мапперов
+В [примере настройки](l2-cache-ops.md) маппер `users` объявляет регион запроса `users.count`. Вторая команда очищает только его. Для очистки региона сущности укажите класс, для коллекции — класс владельца и имя свойства. Например, если приложение хранит в кэше пользователей и комментарии к записям, команда может выглядеть так.
 
 ```bash
-php vendor/bin/archetype xml:merge --in mappers/overrides --out var/merged-xml
+php vendor/bin/archetype l2-cache --bootstrap var/l2-cache.php \
+    --evict-entity-region 'App\Entity\User' \
+    --evict-collection-region 'App\Entity\Post::comments'
 ```
+
+## xml:merge — объединение мапперов
+
+Если базовые запросы и их переопределения хранятся отдельно, сначала посмотрите [отчёт о конфликтах](xml-merge.md). После проверки записывайте результат в отдельный каталог. При генерации укажите этот каталог в `--in`.
 
 ### Опции
 
 | Опция | Описание |
 |-------|----------|
 | `--in <path>` | XML-файл или директория (обязательно) |
-| `--out <dir>` | Куда писать merged XML |
+| `--out <dir>` | Каталог для объединённых XML-файлов |
 | `--report-out <file>` | Куда писать JSON-отчёт |
-| `--list` | Печатать записанные merged-файлы |
-| `--strict` | Падать при конфликтах merge |
-| `--json` | JSON-отчёт в stdout |
-| `--pretty` | Pretty-print для JSON |
+| `--list` | Показать пути записанных файлов |
+| `--strict` | Завершиться с ошибкой при конфликте |
+| `--json` | Вывести отчёт в JSON |
+| `--pretty` | Добавить отступы в JSON |
 
 ### Примеры
 
@@ -185,32 +136,18 @@ php vendor/bin/archetype xml:merge --in mappers/ --json --pretty
 php vendor/bin/archetype xml:merge --in mappers/ --out var/merged --report-out var/merge-report.json --strict
 ```
 
-### Вызов из PHP
-
-`XmlMergeTool::execute(XmlMergeOptions): XmlMergeResult`
-
-`XmlMergeOptions`: `inPath`, `outDir`, `reportOut`, `pretty`, `strict`.
-
-`XmlMergeResult`: `inputPath`, `files`, `mapperKeys`, `writtenFiles`, `conflicts`, `origins`, `outDir`, `reportOut`, `toReportArray()`.
-
 ## schema — инструменты схемы
 
-Формат команды:
-
-```bash
-php vendor/bin/archetype schema <action> [options]
-```
-
-Где `<action>`: `export`, `diff`, `plan`, `apply`, `status`.
+Начните со снимка и сравнения схем. Прежде чем применять изменения, просмотрите SQL, ручные шаги и возможность отката. Подготовка базы, форматы файлов и ограничения описаны в [руководстве по схемам](schema-tools.md).
 
 ### Основные действия
 
 | Действие | Назначение |
 |----------|------------|
-| `schema export` | Экспорт snapshot БД в JSON |
-| `schema diff` | Diff двух snapshot (`db`/файл) |
-| `schema plan` | Построение migration plan (JSON) |
-| `schema apply` | Применение SQL diff в БД |
+| `schema export` | Сохранить снимок схемы в JSON |
+| `schema diff` | Сравнить два снимка или снимок с базой |
+| `schema plan` | Подготовить план миграции в JSON |
+| `schema apply` | Применить изменения к базе |
 | `schema status` | Состояние `schema_migrations` |
 
 ### Ключевые опции schema
@@ -219,101 +156,86 @@ php vendor/bin/archetype schema <action> [options]
 |-------|-------------------|----------|
 | `--db <pg\|mysql>` | все действия, где нужен `db` | Драйвер |
 | `--schema <name>` | `export/diff/plan/apply/status` | Имя схемы/БД |
-| `--out <file>` | `export/plan` | Файл для snapshot/plan |
+| `--out <file>` | `export/plan` | Путь для снимка или плана |
 | `--from <db\|file>` | `diff/plan/apply` | Источник |
 | `--to <db\|file>` | `diff/plan/apply` | Цель |
-| `--from-mapping <dir>` | `diff/plan` | Mapping-derived schema input (вместо `--from`) |
-| `--to-mapping <dir>` | `diff/plan` | Mapping-derived schema input (вместо `--to`) |
-| `--json` | `diff/plan/apply/status` | JSON-вывод в stdout |
-| `--pretty` | `diff/plan/apply/status/export` | pretty JSON |
-| `--sql` | `diff` | SQL diff вместо структурного diff |
-| `--compat-strict` | `diff/apply` | Блокировать breaking compatibility |
-| `--manual-strict` | `diff/plan/apply` | Блокировать manual zones |
-| `--idempotent-strict` | `diff/plan/apply` | Блокировать non-idempotent SQL |
-| `--show-rollback` | `diff/apply` при SQL-выводе | Печатать rollback-секцию |
-| `--prev <migrationId>` | `plan` | Ссылка на previous migration |
-| `--verify` | `plan` | Проверить существующий plan-файл |
-| `--verify-chain <dir\|file\|glob>` | `plan` | Проверить непрерывность цепочки plan-файлов |
+| `--from-mapping <dir>` | `diff/plan` | Взять схему из маппинга (вместо `--from`) |
+| `--to-mapping <dir>` | `diff/plan` | Взять схему из маппинга (вместо `--to`) |
+| `--json` | `diff/plan/apply/status` | Вывести результат в JSON |
+| `--pretty` | `diff/plan/apply/status/export` | Добавить отступы в JSON |
+| `--sql` | `diff` | Показать SQL, который изменит схему |
+| `--compat-strict` | `diff/apply` | Остановиться при нарушении совместимости |
+| `--manual-strict` | `diff/plan/apply` | Остановиться, если требуются ручные шаги |
+| `--idempotent-strict` | `diff/plan/apply` | Отклонить SQL, повтор которого меняет результат |
+| `--show-rollback` | `diff/apply` при SQL-выводе | Показать также SQL для отката |
+| `--prev <migrationId>` | `plan` | Идентификатор предыдущей миграции |
+| `--verify` | `plan` | Проверить существующий файл плана |
+| `--verify-chain <dir\|file\|glob>` | `plan` | Проверить непрерывность цепочки планов |
 | `--dry-run` | `apply` | Не выполнять SQL |
-| `--preflight-only` | `apply` | Рассчитать preflight/decision без выполнения |
-| `--rollback` | `apply` | Применять rollback (`down`) вместо `up` |
-| `--allow-manual` | `apply` | Разрешить apply при manual zones |
-| `--fail-on-unapproved-manual` | `apply` | Блокировать apply без подтверждённого plan |
-| `--manual-approval-plan <file>` | `apply` | Plan с approved `manualSteps` |
+| `--preflight-only` | `apply` | Показать решение предварительной проверки без выполнения SQL |
+| `--rollback` | `apply` | Выполнить обратные изменения (`down`) |
+| `--allow-manual` | `apply` | Разрешить применение при наличии ручных шагов |
+| `--fail-on-unapproved-manual` | `apply` | Требовать согласования ручных шагов |
+| `--manual-approval-plan <file>` | `apply` | План с подтверждёнными `manualSteps` |
 | `--force` | `apply` | Игнорировать «уже применено» в истории |
-| `--lock-timeout <sec>` | `apply` | Lock timeout (PostgreSQL) |
+| `--lock-timeout <sec>` | `apply` | Предел ожидания блокировки в PostgreSQL |
 | `--tx-scope <auto\|all\|none>` | `apply` | Политика транзакции |
 | `--continue-on-error` | `apply` | Продолжать после ошибок (только `--tx-scope=none`) |
-| `--retry <n>` | `apply` | Кол-во retry при retriable DB ошибках |
-| `--retry-base-ms <ms>` | `apply` | База backoff |
-| `--retry-max-ms <ms>` | `apply` | Максимум backoff |
-| `--actor <name>` | `apply` | Actor для `schema_migrations` |
-| `--pre-hook <script>` | `apply` | Pre-hook (повторяемая опция) |
-| `--post-hook <script>` | `apply` | Post-hook (повторяемая опция) |
-| `--hook-env <NAME>` | `apply` | Доп. env vars для хуков (повторяемая опция) |
-| `--hook-policy <any\|repo\|repo-strict>` | `apply` | Политика безопасности хуков |
-| `--hook-allow-root <dir>` | `apply` | Доп. allowlist root для хуков (повторяемая опция) |
-| `--hook-timeout <sec>` | `apply` | Таймаут хука (`0` отключает) |
-| `--report-out <file>` | `apply` | Записать JSON-артефакт apply |
+| `--retry <n>` | `apply` | Число повторов при временных ошибках базы |
+| `--retry-base-ms <ms>` | `apply` | Начальная задержка между попытками |
+| `--retry-max-ms <ms>` | `apply` | Предельная задержка между попытками |
+| `--actor <name>` | `apply` | Автор записи в `schema_migrations` |
+| `--pre-hook <script>` | `apply` | Скрипт до применения (повторяемая опция) |
+| `--post-hook <script>` | `apply` | Скрипт после применения (повторяемая опция) |
+| `--hook-env <NAME>` | `apply` | Переменная окружения для скриптов (повторяемая опция) |
+| `--hook-policy <any\|repo\|repo-strict>` | `apply` | Правила допуска скриптов |
+| `--hook-allow-root <dir>` | `apply` | Дополнительный разрешённый каталог для скриптов (повторяемая опция) |
+| `--hook-timeout <sec>` | `apply` | Ограничение времени работы скрипта (`0` отключает) |
+| `--report-out <file>` | `apply` | Сохранить отчёт о применении в JSON |
 | `--limit <n>` | `status` | Лимит строк истории (`1..5000`) |
 
-Ограничения/валидация опций:
+### Как сочетать параметры
+
 - `--from` и `--from-mapping` нельзя комбинировать.
 - `--to` и `--to-mapping` нельзя комбинировать.
-- Mapping input (`--from-mapping`/`--to-mapping`) поддержан только для `diff` и `plan`; `apply` с mapping input не поддержан.
+- Пути к маппингу можно передать только в `diff` и `plan`. Для `apply` нужны снимки или подключение к базе.
 - `--continue-on-error` требует `--tx-scope=none`.
-- `--retry` не совместим с `--continue-on-error`.
+- `--retry` несовместим с `--continue-on-error`.
 - `--retry-base-ms` не может быть больше `--retry-max-ms`.
 - `schema plan --verify-chain` нельзя комбинировать с `--verify`.
-- Для `schema plan` нужен `--out`, если не включён `--json`.
+- Чтобы сохранить план, укажите `--out`. Для просмотра без записи используйте `--json`. При `--verify` команда читает существующий файл `--out`.
 
 ### Примеры
 
+Возьмите [снимки `before.json` и `after.json`](schema-tools.md#сравнение-без-подключения-к-базе). Команды ниже покажут SQL, запишут план, проверят цепочку и сообщат, можно ли применить изменения. Их можно выполнить без сервера базы данных.
+
 ```bash
-# export
-php vendor/bin/archetype schema export --out schema.json --db pg --pretty
+php vendor/bin/archetype schema diff --from var/schema/before.json --to var/schema/after.json --sql --show-rollback
+mkdir -p var/schema/plans
+php vendor/bin/archetype schema plan --from var/schema/before.json --to var/schema/after.json --out var/schema/plans/notes.json --pretty
+php vendor/bin/archetype schema plan --verify-chain 'var/schema/plans/*.json' --json
+php vendor/bin/archetype schema apply --from var/schema/before.json --to var/schema/after.json --db pg --preflight-only --json
+```
 
-# diff (структурный)
-php vendor/bin/archetype schema diff --from db --to schema.json --db pg --json
+Для [сравнения с XML](schema-tools.md#как-сравнить-снимок-с-маппингом) запросите список изменений в формате JSON. При `--to-mapping` генератору SQL может не хватить сведений о драйвере.
 
-# diff (SQL)
-php vendor/bin/archetype schema diff --from old.json --to new.json --sql --show-rollback
+```bash
+php vendor/bin/archetype schema diff --from var/schema/before.json --to-mapping var/schema/mapping --json --pretty
+```
 
-# diff (mapping target)
-php vendor/bin/archetype schema diff --from db --to-mapping src/Mappers --db pg
-php vendor/bin/archetype schema diff --from baseline.json --to-mapping src/Mappers --sql --show-rollback
+После [настройки подключения](schema-tools.md#как-подключить-тестовую-базу) можно сохранить фактическую схему тестовой базы и посмотреть историю миграций.
 
-# plan
-php vendor/bin/archetype schema plan --from old.json --to new.json --out plans/2026-02-20.plan.json --pretty
-php vendor/bin/archetype schema plan --from baseline.json --to-mapping src/Mappers --out plans/next.plan.json --pretty
-php vendor/bin/archetype schema plan --verify-chain plans/*.json
-
-# apply
-php vendor/bin/archetype schema apply --from old.json --to new.json --db pg --preflight-only --json
-php vendor/bin/archetype schema apply --from old.json --to new.json --db pg --allow-manual --report-out var/apply-report.json
-
-# status
+```bash
+php vendor/bin/archetype schema export --db pg --out var/schema/actual.json --pretty
 php vendor/bin/archetype schema status --db pg --limit 50
 ```
 
-### Вызов из PHP
+## seed — загрузка тестовых данных
 
-`SchemaTool::execute(SchemaOptions): SchemaResult`
-
-`SchemaOptions` включает:
-- базовые поля: `action`, `db`, `schema`, `out`, `from`, `to`, `fromMapping`, `toMapping`, `prev`, `verifyChain`, `statusLimit`
-- формат: `json`, `pretty`, `sql`, `showRollback`
-- strict-политики: `compatStrict`, `manualStrict`, `idempotentStrict`
-- plan/apply: `verify`, `dryRun`, `preflightOnly`, `rollback`, `allowManual`, `failOnUnapprovedManual`, `manualApprovalPlan`, `force`
-- apply policy: `lockTimeoutSeconds`, `txScope`, `stopOnError`, `retryAttempts`, `retryBaseDelayMs`, `retryMaxDelayMs`, `actor`
-- hooks/report: `preHooks`, `postHooks`, `hookEnvAllowlist`, `hookPolicy`, `hookAllowedRoots`, `hookTimeoutSeconds`, `reportOut`
-
-`SchemaResult`: `action`, `outPath`, `diff`, `sqlDiff`, `compatibility`, `plan`, `planInfo`, `status`, `applyInfo`, `applyReportPath`, `applied`, `skipped`, `dryRun`, `direction`, `executedStatements`, `json`, `pretty`.
-
-## seed — загрузка фикстур
+Подготовьте [файл с тестовой строкой](schema-tools.md#как-загрузить-тестовую-строку) и проверьте список найденных файлов. Для выполнения выберите отдельную тестовую базу, настройте [подключение](schema-tools.md#как-подключить-тестовую-базу) и уберите `--dry-run`.
 
 ```bash
-php vendor/bin/archetype seed --in fixtures/ --db pg
+php vendor/bin/archetype seed --in var/schema/fixtures/ --db pg --dry-run
 ```
 
 ### Опции
@@ -327,37 +249,74 @@ php vendor/bin/archetype seed --in fixtures/ --db pg
 | `--truncate` | Очистить таблицы перед загрузкой. Используйте отдельную тестовую базу |
 | `--dry-run` | Показать план без выполнения |
 
-### Вызов из PHP
+## Вызов из PHP
 
-`SeedTool::execute(SeedOptions): SeedResult`
+Если проверка нужна в тесте или в команде вашего приложения, можно вызвать инструмент напрямую. Например, этот скрипт из корня приложения разбирает мапперы без подключения к базе и завершает работу с тем же кодом, что и проверка через CLI.
 
-`SeedOptions`: `inputPath`, `db`, `schema`, `pattern`, `truncate`, `dryRun`.
+```php
+<?php
+declare(strict_types=1);
 
-`SeedResult`: `dryRun`, `files`, `appliedFiles`, `totalStatements`.
+use Archetype\Tool\DiagnosticsOptions;
+use Archetype\Tool\DiagnosticsTool;
+use Archetype\Tool\ToolException;
+
+require __DIR__ . '/vendor/autoload.php';
+try {
+    $result = (new DiagnosticsTool(__DIR__))->execute(new DiagnosticsOptions(
+        inPath: __DIR__ . '/mappers',
+        noSql: true,
+        strict: true,
+    ));
+} catch (ToolException $error) {
+    fwrite(STDERR, $error->getMessage() . PHP_EOL);
+    exit($error->exitCode());
+}
+
+echo json_encode($result->toReportArray(), JSON_THROW_ON_ERROR | JSON_PRETTY_PRINT), PHP_EOL;
+exit($result->exitCode());
+```
+
+Запустите скрипт из консоли. Если результат содержит ошибки разбора, `$result->hasErrors()` вернёт `true`, а `$result->exitCode()` — `2`. Если сам каталог `mappers` отсутствует, инструмент выбросит [`ToolException`](../../../src/Tool/ToolException.php) до создания отчёта. В этом случае скрипт напечатает причину в `STDERR`.
+
+В PHP можно узнать и причину пропуска проверки. Например, у `DiagnosticsResult` есть свойства `sqlSkipReason` и `schemaSkipReason`. В JSON из `toReportArray()` виден только факт пропуска в `sql.skipped` и `schema.skipped`.
+
+### Как выбрать инструмент
+
+У каждого инструмента есть метод `execute()`. В таблице приведены ссылки на классы, в которых можно посмотреть точные имена аргументов, значения по умолчанию и поля результата.
+
+| Команда | Инструмент | Аргумент | Результат |
+| --- | --- | --- | --- |
+| `codegen` | [`CodegenTool`](../../../src/Tool/CodegenTool.php) | [`CodegenOptions`](../../../src/Tool/CodegenOptions.php) | [`CodegenResult`](../../../src/Tool/CodegenResult.php) |
+| `diagnostics` | [`DiagnosticsTool`](../../../src/Tool/DiagnosticsTool.php) | [`DiagnosticsOptions`](../../../src/Tool/DiagnosticsOptions.php) | [`DiagnosticsResult`](../../../src/Tool/DiagnosticsResult.php) |
+| `l2-cache` | [`L2CacheTool`](../../../src/Tool/L2CacheTool.php) | [`L2CacheOptions`](../../../src/Tool/L2CacheOptions.php) | [`L2CacheResult`](../../../src/Tool/L2CacheResult.php) |
+| `xml:merge` | [`XmlMergeTool`](../../../src/Tool/XmlMergeTool.php) | [`XmlMergeOptions`](../../../src/Tool/XmlMergeOptions.php) | [`XmlMergeResult`](../../../src/Tool/XmlMergeResult.php) |
+| `schema` | [`SchemaTool`](../../../src/Tool/SchemaTool.php) | [`SchemaOptions`](../../../src/Tool/SchemaOptions.php) | [`SchemaResult`](../../../src/Tool/SchemaResult.php) |
+| `seed` | [`SeedTool`](../../../src/Tool/SeedTool.php) | [`SeedOptions`](../../../src/Tool/SeedOptions.php) | [`SeedResult`](../../../src/Tool/SeedResult.php) |
+
+### Где искать результат
+
+- Если генератор сообщил о шести файлах, но на диске их нет, проверьте `dryRun`. В этом режиме `generatedPaths` содержит запланированные пути. При `list: true` свойство `listedPaths` содержит те же пути в алфавитном порядке.
+- При объединении XML проверьте `hasConflicts()`. Массив `origins` подскажет, из какого файла взят каждый запрос.
+- Для кэша сравните `availableCaches` и `selectedCaches`. Метод `hasActions()` показывает, были ли операции очистки. Их список находится в `actions`.
+- У `SchemaResult` читайте поле, соответствующее действию. Например, `diff` содержит изменения структуры, `sqlDiff` — SQL, `plan` — план миграции, `applyInfo` — сведения о применении, `status` — историю.
+- Для загрузки данных сравните найденные файлы в `files` с обработанными в `appliedFiles`. Счётчик `totalStatements` показывает число выполненных команд.
 
 ## Коды завершения
 
-Основные коды:
-
-| Код | Значение |
-|-----|----------|
-| `0` | Успех |
-| `1` | Общая ошибка CLI/Tool |
-| `2` | Ошибки валидации (`diagnostics`) или invalid-input в части tool-команд |
-| `20` | `schema`: compatibility block (`--compat-strict`) |
-| `21` | `schema`: manual block (`--manual-strict`/manual-zone policy) |
-| `22` | `schema`: idempotency block (`--idempotent-strict`) |
-| `23` | `schema`: rollback block |
-| `24` | `schema`: approval block |
-| `30` | I/O ошибка (`schema/xml:merge`) |
-| `40` | DB ошибка (`schema apply`) |
-| `41` | Hook ошибка (`schema apply`) |
-
-По командам:
-- `diagnostics`: `0` при отсутствии ошибок; `2` при parse/sql/schema errors.
-- `l2-cache`: `2` при invalid bootstrap / unknown mapper / unsafe bootstrap policy path.
-- `xml:merge`: `2` при `--strict` и конфликте merge.
-- `schema`: ненулевой код зависит от политики/фазы (таблица выше).
+| Код | Что произошло |
+| --- | --- |
+| `0` | Команда завершилась успешно. В отчёте всё ещё могут быть предупреждения. |
+| `1` | Общая ошибка команды или инструмента |
+| `2` | Некорректные входные данные или ошибка проверки. Например, `diagnostics` нашла ошибку маппинга, `xml:merge --strict` обнаружил конфликт либо `l2-cache` не смог загрузить указанный маппер. |
+| `20` | Изменение схемы нарушает требования совместимости |
+| `21` | Обнаружены шаги, требующие ручного вмешательства |
+| `22` | SQL нельзя выполнить повторно с тем же результатом |
+| `23` | Невозможно продолжить откат |
+| `24` | Отсутствует необходимое подтверждение плана |
+| `30` | Ошибка чтения или записи файла |
+| `40` | Ошибка базы данных |
+| `41` | Сбой скрипта, запущенного при применении миграции |
 
 ## См. также
 

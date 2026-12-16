@@ -1,96 +1,80 @@
-# Troubleshooting
+# Как найти причину ошибки
 
-Быстрый поиск решения по тексту ошибки или симптому.
+Если у вас есть сообщение об ошибке, найдите на странице его начало. Если сообщение отсутствует, а данные выглядят неверно, сначала выясните, на каком шаге они изменились.
 
-Если ваша проблема не описана здесь, попробуйте:
-1. `php vendor/bin/archetype diagnostics --in mappers --strict --json`
-2. [FAQ](faq.md) — частые вопросы по категориям.
+1. **До подключения к базе** проверьте контракт из корня приложения. Команда `php vendor/bin/archetype diagnostics --in mappers --no-sql --strict --json` покажет ошибки разбора и несоответствия интерфейсу.
+2. **После генерации** откройте `…DataAccess.php` в `var/generated/` и найдите свой запрос. Если там старая версия, проверьте входной путь, профиль и [команду генерации](cli-reference.md).
+3. **При выполнении** сравните [журнал запросов](logging.md), строку, прочитанную напрямую из базы, и свойства объекта. Если SQL не отправлялся, проверьте [кэш](caching.md), [карту идентичности](identity-map.md) и границы транзакции.
 
-## Ошибки codegen и diagnostics
+При настроенном тестовом подключении запустите [диагностику SQL](diagnostics.md) без `--no-sql`. Посмотрите в отчёте, какие запросы действительно проверены.
 
-| Сообщение | Причина | Решение |
-|-----------|---------|---------|
-| `Interface not found: ...` | Интерфейс не существует или не загружен | Проверьте FQCN в `mapper@interface` и autoload |
-| `Not an interface: ...` | Указан class вместо interface | `mapper@interface` должен быть именно `interface` |
-| `Interface method has no statement: ...` | Метод интерфейса не покрыт XML statement | Добавьте `<select/insert/update/delete>` с таким `id` |
-| `Unknown resultMap id: ...` | Опечатка в ссылке на `resultMap` | Проверьте `id` у `<resultMap>` в этом же mapper |
-| `Unsupported return type ...` | Return type метода не совместим с XML | Сверьте return type интерфейса с типом statement |
-| `Invalid profile name: ...` | Невалидное имя profile | Допустимы: `^[a-zA-Z_][a-zA-Z0-9_]*$` |
-| `secret="true" requires ...` | Поле secret без converter | Задайте `secretConverter` на mapper или `converter` на поле |
-| `converter and cast are mutually exclusive` | Оба атрибута на одном поле | Уберите один из двух: `cast` или `converter` |
-| `Invalid bind expression ...` | Ошибка в `<bind value="...">` | Проверьте синтаксис выражения |
-| `Unexpected token in test expression` | Ошибка в `test="..."` | Допустимы: identifiers, literals, boolean ops, comparisons |
-| `Cannot redeclare ...` | Коллизия имён generated методов | Переименуйте statement `id` — конфликт с другим id или инфраструктурным методом |
-| `stream select does not support relations` | `stream="true"` + relations | Уберите relations из `resultMap` или откажитесь от `stream` |
-| `readOnly/noIdentity select does not support relations` | read-only + relations | Используйте обычный select или плоский resultMap |
-| `cacheTtl is not allowed with stream/lock` | Несовместимые опции | `cacheTtl` работает только с обычным select |
-| `lockWait requires lock` | `lockWait` без `lock` | Добавьте `lock="update"` или `lock="share"` |
-| `bulkParam is not compatible with dynamic SQL` | Bulk + dynamic SQL | Bulk DML работает только со статическим SQL |
-| `globalFilter must not contain ${...}` | Text substitution в globalFilter | Используйте `#{param}` для bind values |
+## Генерация и XML
 
-## Ошибки runtime
+| Фрагмент сообщения | Что проверить |
+| --- | --- |
+| `Interface not found` | Проверьте полное имя в `<mapper interface="…">` и правила Composer. Исходный интерфейс должен загружаться **до** генерации. |
+| `Not an interface` | В `interface` указано имя класса. Укажите объявленный в приложении PHP-интерфейс. |
+| `Interface method has no statement` | Сопоставьте имя метода с `id` запроса. Если используете профили, проверьте выбранный вариант. |
+| `Unknown resultMap id` | Сравните `resultMap` у запроса и `id` карты в этом маппере. |
+| `Unsupported return type` | Сверьте тип метода, возможность `null` и [способ чтения результата](result-mapping.md). |
+| `Invalid profile name` | Начните имя с латинской буквы или `_`. Дальше допустимы также цифры. |
+| `secret="true" requires mapper secretConverter` | Укажите `secretConverter` на `<mapper>`. Отдельный конвертер поля не отменяет это требование. |
+| `converter and cast are mutually exclusive` | Выберите [встроенное преобразование или свой конвертер](type-conversion.md) для этого поля. |
+| `1064` и `?.email` при проверке `insertUser` | Для параметров вида `#{user.email}` на MySQL и MariaDB есть [ограничение диагностики](diagnostics.md#ошибка-1064-при-проверке-параметра-объекта). Проверьте запись через сгенерированный метод на тестовой базе. |
+| `Invalid bind expression` или `Unexpected token in test expression` | Сверьте выражение с [синтаксисом динамического SQL](dynamic-sql-reference.md). В `test` и `value` доступен ограниченный набор операций. |
+| `Cannot redeclare` | Проверьте совпадения имён методов и классов, включая варианты, отличающиеся только регистром. Проверьте также, не подключены ли две копии сгенерированных файлов. |
 
-| Сообщение | Причина | Решение |
-|-----------|---------|---------|
-| `Pessimistic lock requires an active transaction` | У выбранного клиента нет открытой транзакции | Вызовите маппер внутри [транзакции этого клиента](pessimistic-locking.md) |
-| `Cannot refresh a locked … with unsaved changes or a missing snapshot` | Управляемый объект изменён или потерян снимок | Завершите локальные изменения или используйте отдельное чтение с `noIdentity="true"` для плоской карты |
-| `Database client does not support feature '...'` | Capability-guard: statement использует фичу, недоступную клиенту | Проверьте capabilities через `diagnostics`. Пример: HTTP client не поддерживает `locks` |
-| `Transaction executor does not support transactions` | Flush/transactional на нетранзакционном клиенте (HTTP/noop) | Используйте PDO client или `FlushOptions::withoutTransaction()` |
-| `Optimistic lock failed for ...` | Версия строки изменилась (конкурентная запись) | Перечитайте сущность, примените изменения, повторите update |
-| `Column ... not found in row` | SQL не возвращает колонку из resultMap | Проверьте SELECT-список и alias'ы в SQL |
-| Connection refused / timeout | БД недоступна | Проверьте host/port/credentials в `registerPdoPg`/`registerPdoMy` |
+## Несовместимые настройки запроса
 
-## UnitOfWork и Identity Map
+| Фрагмент сообщения | Что изменить |
+| --- | --- |
+| `stream select does not support relations` | Для потока используйте плоскую карту. Связи можно догрузить отдельной выборкой по ключам. |
+| `readOnly/noIdentity select does not support relations` | Для графа объектов выберите обычное чтение с отслеживанием либо оставьте в результате только поля самой строки. |
+| `cacheTtl is not allowed with stream select` или `with lock select` | Уберите кэш результата у потокового запроса или запроса с блокировкой. |
+| `lockWait requires lock` или `Unsupported lock wait` | Сначала задайте `lock="update"` или `lock="share"`. Проверьте поддержку `nowait` или `skip_locked` в [вашей СУБД](pessimistic-locking.md). |
+| `batchChunk` | Проверьте положительный размер пакета и наличие [пакетной операции](batch-select.md) именно на этой коллекции. |
+| `bulkParam is not supported with dynamic SQL` | Выберите статический запрос с `bulkParam` либо [построение списка через `foreach`](../tutorials/batch-operations.md). |
+| `globalFilter does not support text substitution` | Разместите структуру фильтра в XML, значения передавайте через `#{...}`. |
 
-| Сообщение | Причина | Решение |
-|-----------|---------|---------|
-| `Id not null.` | `persist()`/`update()` вызван для объекта без ID | Для новых: `add()`/`insert()`. Или настройте `persistMissingId="insert"` |
-| `Generated id was not assigned for ...` | Insert с `idStrategy=generated`, но ID не вернулся | Проверьте `keyProperty`, `returning` или `selectKey` |
-| `Mapper does not support updateFields for ...` | `markDirty($e, $fields)`, но mapper без partial-update | Настройте `writeMap` и `updateFields` в resultMap |
-| `Invalid dirty field name: ...` | Невалидное имя поля в `markDirty` | Допустимы: `^[a-zA-Z_][a-zA-Z0-9_]*$` |
-| `Invalid relation name: ...` | `removeOrphans*` с невалидным именем relation | Используйте имя relation из mapper |
-| `Identity map already has a different instance.` | Два объекта с одним ID в одном UoW | Используйте `merge()` или работайте с одним экземпляром |
-| `Mapper does not implement AttachMergeMapper` | Вызов `attach`/`merge` без поддержки | Настройте mapper для attach/merge |
+## Выполнение SQL и транзакции
 
-## Производительность
+| Сообщение или симптом | Что проверить |
+| --- | --- |
+| `Connection refused` или тайм-аут | Убедитесь, что сервер и порт доступны из процесса, который запускает PHP. В контейнере `localhost` указывает на сам контейнер. Затем сверьте [параметры клиента](configuration.md). |
+| В результате нет нужной колонки | Сравните фактические имена в строке с `column`. У связей учтите `columnPrefix` и псевдонимы в `SELECT`. |
+| `Database client does not support feature` | Сверьте операцию с [возможностями клиента](limitations.md). Например, у HTTP-клиента нет блокировок строк. |
+| `Transaction executor` … `does not support transactions` | Для операции, требующей атомарности, нужен клиент с транзакциями. Проверьте, к какому клиенту привязан запрос. |
+| `Pessimistic lock requires an active transaction` | Откройте транзакцию [на том же клиенте](pessimistic-locking.md), который выполнит чтение. |
+| `Cannot refresh a locked` … `with unsaved changes or a missing snapshot` | Решите, что делать с несохранёнными изменениями. Если нужен отдельный результат для сравнения, рассмотрите плоскую карту с `noIdentity="true"`. |
+| `Optimistic lock failed for` | Перечитайте актуальную версию в свежем контексте и сравните её с исходной. Решите, можно ли [повторно применить изменения](optimistic-locking.md). |
+| Операция выполнилась несколько раз | Сверьте `$work->retryStats()` с [правилами повтора](transactions.md) и проверьте повторную доставку задания. |
 
-| Симптом | Вероятная причина | Решение |
-|---------|-------------------|---------|
-| Много одинаковых SELECT в логах | N+1 при загрузке связей | `batch="true"` на relation или JOIN через `resultMap` |
-| Медленный flush с большим количеством сущностей | Много отдельных INSERT/UPDATE | `persistAll` с `bulkOperation` или bulk DML |
-| Высокое потребление памяти | identity map/snapshot растут | `readOnly="true"` для read-only select, `clear()` между батчами |
-| `cacheTtl` не даёт эффекта | Транзакция, новый локальный кеш или сброс региона после записи | Проверьте `cacheMode`, область жизни фабрики и [правила инвалидации](caching.md#инвалидация) |
+## Объекты и запись
 
-## Schema tools
+| Фрагмент сообщения | Что проверить |
+| --- | --- |
+| `Id not null.` | Операции нужен ключ. У нового объекта используйте `add()` и проверьте `idStrategy`. Для `persist()` без ключа поведение определяет `persistMissingId`. |
+| `Generated id was not assigned for` | Проверьте, как вставка получает и присваивает ключ. Сверьте `keyProperty`, `returning` или `selectKey` с драйвером и [картой результата](result-mapping.md). |
+| `Mapper does not support updateFields for` | Сверьте запрос обновления и маску полей с [рабочим примером](../cookbook/partial-updates.md). |
+| `Invalid dirty field name` | Передайте имя свойства без точки и префикса объекта. Например, `['name']`. |
+| `Invalid relation name` или `Unsupported orphan relation` | Сверьте имя свойства с [картой связи](association-mapping.md) и проверьте, разрешено ли удаление объектов без владельца. |
+| `Identity map already has a different instance` | Для этого ключа уже есть объект. Меняйте его или используйте результат `merge()`, если нужно перенести состояние другого экземпляра. |
+| `Mapper must implement AttachMergeMapper` | Выбранный маппер не поддерживает `attach()` или `merge()`. Проверьте класс, который вернул `MapperRegistry`. |
 
-| Сообщение | Причина | Решение |
-|-----------|---------|---------|
-| `--continue-on-error requires --tx-scope=none` | Несовместимые флаги | Либо уберите `--continue-on-error`, либо добавьте `--tx-scope=none` |
-| `Unapproved manual steps` | Manual zone без approval plan | Передайте `--manual-approval-plan plan.json` или уберите `--fail-on-unapproved-manual` |
-| `Hook script not found / not executable` | Hook-скрипт отсутствует или нет execute bit | `chmod +x script.sh`, проверьте путь |
-| `Hook policy violation: ...` | Script вне разрешённого каталога (`--hook-allow-root`) | Переместите hook или добавьте его каталог в `--hook-allow-root` |
+## Время выполнения и память
 
-## Быстрый чек перед дебагом
+- **Один и тот же запрос повторяется для каждого автора.** Сравните журнал с примером [N+1](batch-select.md). Проверьте обращения к отложенным связям в шаблоне и при сериализации.
+- **При импорте растёт память.** Посчитайте объекты, на которые приложение продолжает ссылаться. После успешной обработки независимой порции можно вызвать `clearManagedState()`. Он также сбрасывает незаписанные операции. Убедитесь, что очередь пуста.
+- **Долго выполняется flush().** Посчитайте обращения к базе. Объединение объектов в один вызов `persistAll()` само по себе не превращает записи в один SQL. Сравните с [пакетной записью](../tutorials/batch-operations.md).
+- **После включения cacheTtl запрос всё ещё виден в журнале.** Проверьте транзакцию, время жизни фабрики, `cacheMode` и [сброс данных после записи](caching.md#инвалидация).
 
-```bash
-# 1. Валидация маппинга
-php vendor/bin/archetype diagnostics --in mappers --strict --json
+## Изменение схемы
 
-# 2. Проверка capabilities (нужна БД)
-php vendor/bin/archetype diagnostics --in mappers --strict
+| Сообщение или симптом | Что проверить |
+| --- | --- |
+| `--continue-on-error requires --tx-scope=none` | Определите, можно ли применить миграцию частично. Если нет, уберите `--continue-on-error`. |
+| Не согласованы ручные шаги | Проверьте [план изменений](schema-tools.md) для целевой схемы. Убедитесь, что в `--manual-approval-plan` указан проверенный файл для текущей разницы схем. |
+| Не найден или не запускается скрипт | Проверьте путь и право выполнения от имени пользователя, который запускает команду. |
+| `Hook policy violation` | Сверьте расположение скрипта с разрешённым каталогом `--hook-allow-root`. |
 
-# 3. SQL-логирование на dev
-# Включите QueryLogger и смотрите повторяющиеся шаблоны
-```
-
-Если ошибка только в runtime:
-- Включите SQL-логирование: [Логирование](logging.md)
-- Проверьте retry-статистику: `$uow->retryStats()`
-- Сверьте `profile`/`fetchProfile` и return types интерфейса.
-
-## См. также
-
-- [FAQ](faq.md) — частые вопросы по категориям
-- [Ограничения](limitations.md) — жёсткие ограничения текущей версии
-- [Диагностика](diagnostics.md) — как использовать `diagnostics`
-- [Логирование](logging.md) — SQL-логирование и метрики
+[Частые вопросы](faq.md) · [Справочник](README.md)

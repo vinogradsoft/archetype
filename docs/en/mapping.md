@@ -2,9 +2,24 @@
 
 [Documentation](index.md) · [SQLite tutorial](getting-started.md) · [XML reference in Russian](../ru/reference/xml-mapping-reference.md)
 
-A mapping connects a method signature, a SQL statement and the shape of its result. The [weather example](getting-started.md#map-columns-and-write-sql) shows how all three fit together.
+The application calls `$weather->readStation('MSK-01')` and gets a `Station` with a `temperature` property. The database knows that property as `degrees_c`. The mapping is where you connect those names.
+
+## Follow one reading through the mapper
+
+Keep [`weather.xml`](getting-started.md#map-columns-and-write-sql) open and follow the method in four steps.
+
+1. **Find the method.** The `interface` attribute points to `App\Weather\Observations`, which Composer must be able to load. The statement `id="readStation"` matches the method name. The `namespace` attribute determines where the generated classes live.
+2. **Bind the argument.** `#{code}` takes its value from the `$code` parameter. The driver receives `MSK-01` as a bound value.
+3. **Identify the row.** The select names `StationMap` as its result map. Its `<id>` entry takes `station_key` from the row and assigns it to `Station::$code`.
+4. **Fill in the other fields.** The `<result>` entry for `temperature` takes `degrees_c` and converts it to a PHP integer. If you alias that column in SQL, use the alias in the mapping.
+
+The update goes the other way. Its argument is an object called `$station`, so `#{station.temperature}` reads the PHP property. The SQL still uses the database name `degrees_c`.
+
+Use bound values for data. Keep identifiers such as table names in the SQL. For a sort order selected by a user, translate each supported choice to a fixed SQL fragment. See [dynamic SQL](../ru/reference/dynamic-sql-reference.md) for conditional clauses and lists.
 
 ## Choose the shape of the result
+
+What should happen if the station doesn't exist? A lookup by a code supplied in a form might reasonably find nothing. A missing station in an import that expects every code to exist might instead signal an error. Express that choice in the return type.
 
 | Query | PHP contract | Mapping |
 | --- | --- | --- |
@@ -13,29 +28,11 @@ A mapping connects a method signature, a SQL statement and the shape of its resu
 | Several stations | `allStations(): array` | The same result map and a query that returns several rows |
 | A count | `countStations(): int` | `resultType="int"` and a single column |
 
-For a required object, a missing row raises an exception. Use a nullable return type when absence is a valid result. Choose the query's ordering and limits explicitly.
-
-In XML, `mapper@namespace` determines the generated namespace. The fully qualified name in `mapper@interface` points to a PHP interface that Composer can load. Each statement `id` names a method on that interface.
-
-A `resultMap` connects the column aliases in the result to properties on a PHP class. The `id` field supplies the identity key. Select every part of a composite key. Set `cast` when the driver and PHP property use different scalar types.
-
-Use `cast="strict:int"` when the value must fit in a PHP integer. A decimal string outside that range raises an exception before it can become a different key. `strict:float` rejects non-finite results, nonzero numbers that round to zero and integer inputs that lose precision. Decimal fractions and exponent notation use normal floating-point precision. The same conversions apply to bound values in a `propertyMap`.
-
-A scalar ID must keep its identity key after conversion. Converting `"1"` to the integer `1` is valid. Converting `"001"` to `1` raises `UnexpectedValueException`. Use string identifiers when leading zeroes are significant. This applies to each part of a composite ID.
-
-With a discriminator, each case must use the base map's ID properties and columns in the same order. Select the discriminator column even with `default="base"`. Integer `1` and string `"1"` choose the same case. The string `"01"` remains distinct. When accessing mapped fields by reflection, the mapper uses the closest declaration, including a private field inherited from a parent.
-
-For a `LEFT JOIN`, select all child key aliases. For an association without a key, select all mapped columns, including embedded fields. A missing alias raises an exception. An absent child sets the association to `null`, even on a previously loaded parent. Declare that property or setter parameter nullable. For embedded objects, `nullIfAll` and `nullIfAny` inspect the raw columns before casts, converters and required-field checks.
-
-## Bind values
-
-`#{code}` binds the value of the method's `$code` argument. In an update, `#{station.temperature}` reads a property of the `$station` argument. Keep identifiers such as table names in SQL. When a user controls the sort order, map each supported choice to a fixed SQL fragment in application code.
-
-For conditional clauses, repeated lists and reusable SQL, see the [dynamic SQL reference](../ru/reference/dynamic-sql-reference.md). Use the [XML schema](../../resources/xsd/mapper-v1.xsd) for editor completion. Run the generator to check the mapping against actual PHP contracts.
+A required object raises an exception when there is no matching row. A nullable return type lets the caller handle `null`. Specify ordering and limits in the SQL when they matter.
 
 ## Declare a query with PHP attributes
 
-To add a scalar query to the tutorial, create the interface below in a separate namespace. It reads the table created by `run.php`.
+Sometimes a caller only needs a number. Add one method to the [tutorial application](getting-started.md) to read the stored temperature directly. The method uses the same table and connection as the XML mapper.
 
 ### `src/Stats/Readings.php`
 
@@ -56,25 +53,53 @@ interface Readings
 }
 ```
 
-Scan the directory containing the interface.
+From the application root, scan the directory containing the new interface.
 
 ```sh
 php vendor/bin/archetype codegen --in src/Stats --out var/generated
 ```
 
-Append these lines to the tutorial's `run.php` and run it again. The last line should be `15`.
+Append these lines to `run.php` and run `php run.php`. Leave the existing script in place so the new query can see the in-memory table.
 
 ```php
 $stats = \App\Stats\StatsRegistry::create($clients);
 echo $stats->temperature('MSK-01'), PHP_EOL;
 ```
 
-Use `resultType` for `int`, `float`, `string`, `bool` or `array`. A query returning `array` with `resultType: 'int'` gives a list of integers from the first column. Without an explicit result type, an `array` return type gives a list of rows.
+The last line should be `15`. Try moving these two lines just above `$work->flush();`. You'll see `12` at that point, even though `$station->temperature` is already `15`. The scalar query reads the stored value. [Change tracking](runtime.md#understand-a-managed-object) explains what happens when you ask for the object again.
 
-To read objects, define the result map in XML and reference it with `#[ResultMap('StationMap')]` on the select method. Set the `xml` argument on `#[Mapper]` to a path relative to the input directory. Define each statement once. The [attribute reference](../ru/reference/attribute-mapping.md) includes a runnable example that uses XML and attributes together.
+### Return a list or an object
 
-## Change a mapping
+For a method returning `array`, a plain select gives a list of rows. Add `resultType: 'int'` to the attribute to get a list of integers from the first column. The supported `resultType` values are `int`, `float`, `string`, `bool` and `array`.
 
-For a graph insert with `idStrategy="generated"`, leave the ID unset. The first insert must supply a scalar key or hydrate the same result map through `returning="*"` and `assignToParam`. The graph rejects an insert that returns no key. For a direct insert that may skip a row, declare a nullable key result. Use a concrete, non-nullable object parameter for key assignment and provide a writable instance property or reversible getter and setter.
+To read objects with an attributed method, define a result map in XML. Set the `xml` argument of `#[Mapper]` to the file path relative to the input directory. Reference the map with `#[ResultMap('StationMap')]` on the method. Define each statement once. The [attribute guide](../ru/reference/attribute-mapping.md) has a complete example.
 
-Run [diagnostics and generation](cli.md) after changing column names, return types or statements. Deploy the new PHP classes with the application. If the database schema also changes, review and apply that migration separately.
+## Preserve the identity of a row
+
+Imagine a station with the code `001`. Casting it to an integer would make it indistinguishable from `1`. Archetype rejects the conversion with `UnexpectedValueException`. Converting the string `"1"` to the integer `1` is fine because the key stays the same. Use a string for identifiers with significant leading zeroes. For a composite key, select every key column. The same rule applies to each part.
+
+Use `cast="strict:int"` when the value must fit in a PHP integer. An out-of-range decimal string raises an exception. `strict:float` rejects non-finite results, nonzero values that round to zero and integer inputs that lose precision. Decimal fractions and exponent notation use normal floating-point precision. These conversions also apply to bound values in a `propertyMap`.
+
+### When a join finds no related row
+
+For a `LEFT JOIN`, the mapper needs to distinguish two cases. The query might return the child key as `NULL`, or the query might have left out the key column altogether.
+
+- Select all child key aliases. For an association without a key, select all mapped columns, including embedded fields. A missing alias raises an exception.
+- If there is no child, the mapper sets the association to `null`, even on a previously loaded parent. Declare the property or setter parameter nullable.
+- For [embedded objects](../ru/reference/embeddables.md), `nullIfAll` and `nullIfAny` inspect the raw columns before casts, converters and required-field checks.
+
+### When a column selects the class
+
+A [discriminator](../ru/reference/inheritance-mapping.md) chooses a concrete class from a column value. Select that column even with `default="base"`. Integer `1` and string `"1"` choose the same case. The string `"01"` stays distinct.
+
+Each case must use the base map's ID properties and columns in the same order. When accessing mapped fields by reflection, the mapper uses the closest declaration, including a private field inherited from a parent.
+
+## Map a database-generated key
+
+When inserting a graph with `idStrategy="generated"`, leave the ID unset. The first insert must return a scalar key or populate the same result map through `returning="*"` and `assignToParam`. The graph needs that key to save related rows. It rejects an insert that returns no key.
+
+For a direct insert that can skip a row, declare a nullable key result. To assign a key to an argument, use a concrete, non-nullable object parameter. Provide a writable instance property or a getter and setter that can restore the previous value. See [retrieving an inserted key](runtime.md#retrieve-the-inserted-key) for a PostgreSQL example.
+
+## Check a change
+
+Use the [XML schema](../../resources/xsd/mapper-v1.xsd) for editor completion. After changing a statement, a column alias or a PHP signature, [check the mapping and regenerate](cli.md). Deploy the generated classes with the application. If the database schema also changes, review and apply the migration separately.

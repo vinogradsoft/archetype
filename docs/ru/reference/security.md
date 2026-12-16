@@ -1,165 +1,111 @@
-# Безопасность
+# Как передавать параметры и обрабатывать закрытые данные
 
-Практики безопасной работы с SQL в Archetype: bind-параметры, text substitution, secret-поля и безопасное логирование.
+[Справочник](README.md) · [Подготовка приложения к запуску](../tutorials/path-to-production.md) · [Журнал SQL](logging.md)
 
-## Опасные места (TL;DR)
+Пользователь ввёл имя и выбрал сортировку по адресу. Оба значения пришли из одной формы, но участвуют в запросе по-разному. Имя нужно сравнить с данными в строке. Сортировка определяет, какая колонка появится в `ORDER BY`.
 
-- Не передавайте пользовательский ввод в `${...}`. Для `${...}` используйте `textSubstitution="identifier"` и allowlist-хелперы `SqlHelper`.
-- Не включайте query logging с raw bind values в production. Используйте `QueryLogger::forProduction(...)` и `QueryLoggerPolicy::assertProductionSafe(...)`.
-- Любые “raw SQL фрагменты” (например policy scope WHERE / globalFilter) считайте trusted-by-owner и не прокидывайте туда user input.
+| Что меняется | Как передать |
+|---|---|
+| ID, имя, дата или другая величина | Параметром `#{…}` |
+| Набор значений для `IN` | Через [`<foreach>`](dynamic-sql-reference.md#foreach) с отдельными параметрами |
+| Порядок сортировки | Через `<choose>` или выбор из заданного в приложении списка |
+| Набор колонок отчёта | Через [проекцию](query-api.md#projection) или список разрешённых колонок |
+| Подзапрос из кода приложения | Объектом [`BindableQuery`](bindable-query.md) вместе с его параметрами |
 
-Настройку приложения перед запуском разбирает [руководство по подготовке к продакшену](../tutorials/path-to-production.md).
+## Значения в WHERE
 
-## Bind-параметры (`#{...}`)
-
-`#{...}` компилируется в именованные placeholders PDO и передаётся отдельно от SQL.
+Для метода `getUser(int $id)` достаточно одного параметра.
 
 ```xml
 <select id="getUser" resultMap="UserMap">
-  SELECT id, name FROM users WHERE id = #{id}
+  SELECT id, email, name FROM users WHERE id = #{id}
 </select>
 ```
 
-Это основной механизм защиты от SQL injection по данным.
+Маппер передаёт значение `id` клиенту отдельно от SQL. У параметра `#{id}` не нужны кавычки. Внутри строкового литерала такая последовательность останется текстом.
 
-### Важный нюанс выполнения
+У `PdoClient` запрос с параметрами проходит через `prepare()` и `execute()`. При чтении без параметров клиент может вызвать `query()` с готовым SQL. Значения, заранее вставленные в текст запроса, станут частью этого текста. [Параметры PDO](configuration.md#pdo-параметры) и отключённая по умолчанию эмуляция подготовленных запросов этого не меняют.
 
-- При наличии bind-параметров `PdoClient` использует `prepare + execute`.
-- Если bind пустой (`null/[]`), может использоваться прямой `query()` (для уже сформированного SQL).
+## Выбор сортировки
 
-Поэтому безопасность зависит от того, как формируется SQL-текст (см. `textSubstitution`).
-
-### emulate_prepares
-
-По умолчанию `PDO::ATTR_EMULATE_PREPARES = false`.
-
-```php
-$clients->registerPdoPg('default', [
-    // ...
-    'emulate_prepares' => false,
-]);
-```
-
-Для production обычно оставляют `false`.
-
-## Text substitution (`${...}`)
-
-`${...}` встраивает текст напрямую в SQL. Используется только для SQL-структуры (идентификаторы, ORDER BY и т.п.).
-
-> **Важно.** `${...}` не экранирует значения как bind-параметры.
-
-Режим задаётся `textSubstitution` на mapper или statement уровне.
-
-| Режим | Описание |
-|-------|----------|
-| `none` | Подстановка запрещена |
-| `identifier` | Разрешены только безопасные identifier-выражения |
-| `raw` | Любой текст без проверок |
-
-Если в SQL есть `${...}`, но effective mode = `none`, парсер вернёт ошибку.
-
-### Пример безопасного режима
+Если в форме два варианта, их удобно перечислить прямо в маппере. У метода `findUsers(string $name, bool $byEmail)` второй аргумент выбирает одну из двух заранее известных веток.
 
 ```xml
-<mapper namespace="App\Report" textSubstitution="identifier">
-  <select id="report" resultType="array">
-    SELECT ${columns} FROM reports ORDER BY ${orderBy}
-  </select>
-</mapper>
+<select id="findUsers" resultMap="UserMap">
+  SELECT id, email, name FROM users WHERE name = #{name}
+  <choose>
+    <when test="byEmail">ORDER BY email, id</when>
+    <otherwise>ORDER BY id</otherwise>
+  </choose>
+</select>
 ```
 
-### Пример опасного режима
-
-```xml
-<mapper namespace="App\Report" textSubstitution="raw">
-  <select id="report" resultType="array">
-    SELECT ${rawSql}
-  </select>
-</mapper>
-```
-
-`raw` допускается только для полностью доверенного источника.
-
-## SqlHelper для `identifier`-режима
-
-Основные runtime-хелперы:
+Если одну и ту же сортировку используют несколько запросов, список допустимых вариантов можно хранить в PHP. Передайте в приложение ключ `email`, а значение SQL возьмите из словаря.
 
 ```php
 use Archetype\Codegen\Runtime\SqlHelper;
 
-SqlHelper::identifier('users');
-SqlHelper::identifierList(['id', 'name']);
-SqlHelper::orderBy('created_at DESC, id ASC');
-SqlHelper::selectList('id, COUNT(id) AS c');
+$sort = 'email';
+$orderBy = SqlHelper::identifierFromAllowlist($sort, [
+    'email' => 'email ASC, id',
+    'name' => 'name ASC, id',
+], 'order-by');
 ```
 
-Эти методы валидируют identifier-выражения и бросают исключение при недопустимом вводе.
+Для этого варианта замените второй параметр интерфейса на `string $orderBy` и передайте в него полученную строку. В XML предыдущий запрос замените следующим.
 
-Дополнительно для пользовательского ввода полезны allowlist-хелперы:
-
-```php
-SqlHelper::identifierFromAllowlist($key, $allowlist, 'order-by');
-SqlHelper::identifierListFromAllowlist($keys, $allowlist, 'projection');
+```xml
+<select id="findUsers" resultMap="UserMap" textSubstitution="identifier">
+  SELECT id, email, name FROM users WHERE name = #{name}
+  ORDER BY ${orderBy}
+</select>
 ```
 
-## Secret fields и `secretConverter`
+### Где проходит граница проверки
 
-В mapping можно помечать поля как secret:
+`${…}` вставляет текст непосредственно в SQL. Режим задаёт `textSubstitution` у `<mapper>` или конкретного запроса. Настройка запроса имеет приоритет.
+
+| Режим | Как маппер обрабатывает текст |
+|---|---|
+| `none` по умолчанию | Парсер отклоняет подстановку |
+| `identifier` | Проверяет форму идентификаторов и поддерживаемых выражений |
+| `raw` | Вставляет текст без такой проверки |
+
+Существующее имя колонки может быть корректным с точки зрения SQL, но недоступным для выбора в конкретном отчёте. Список допустимых вариантов определяет приложение. Для нескольких ключей используйте `SqlHelper::identifierListFromAllowlist()`. Методы `identifier()`, `identifierList()`, `orderBy()` и `selectList()` проверяют только форму выражений.
+
+Не передавайте полученный из формы SQL в `raw`, `globalFilter` или условие `PolicyScopeProvider`. В примере [подзапроса для рассылки](bindable-query.md) текст подзапроса определён в PHP. Строка поиска передаётся как параметр.
+
+## Что означает secret
+
+`secret="true"` сообщает парсеру, что поле должно пройти через конвертер. У `resultMap` и `embeddableMap` настройка относится к чтению значения из строки. У `propertyMap` она относится к получению параметра для записи.
 
 ```xml
 <mapper namespace="App\User" secretConverter="App\Security\SecretStringConverter">
   <resultMap id="UserMap" type="App\User\User">
+    <id property="id" column="id"/>
     <result property="email" column="email" secret="true"/>
   </resultMap>
+
+  <propertyMap id="UserProps" type="App\User\User" access="reflection">
+    <property name="email" secret="true"/>
+  </propertyMap>
 </mapper>
 ```
 
-Поведение:
-- `secret="true"` использует field-level `converter`, если он указан.
-- Иначе берётся mapper-level `secretConverter`.
-- Если нет ни field converter, ни `secretConverter`, парсер падает.
+`App\Security\SecretStringConverter` — класс приложения. Способ преобразования данных определяет его реализация. Если у поля задан свой `converter`, он имеет приоритет. Если нет ни своего, ни общего конвертера, парсер сообщит об ошибке.
 
-`secret="true"` поддерживается в:
-- `resultMap` fields,
-- `embeddableMap` fields,
-- `propertyMap` properties.
+Атрибут сам по себе не шифрует значения и не меняет содержимое журнала. [Пример конвертера](../cookbook/custom-converters.md) показывает, как согласовать чтение и запись одного поля.
 
-> Важно: `secret` — это mapping-конвертация данных, а не автоматическая маскировка логов/исключений.
+## Что остаётся в журнале
 
-## Безопасное SQL-логирование
-
-Для production используйте `QueryLogger::forProduction(...)` или явно `bindRedactor`:
+Для наблюдения за временем выполнения обычно достаточно типа операции, подключения и длительности. Пример получателя `sink` приведён в [разделе о журналировании](logging.md). При запуске приложения можно проверить, что для `QueryLogger` включена обработка параметров.
 
 ```php
 use Archetype\Diagnostics\QueryLogger;
-
-$logger = QueryLogger::forProduction($sink);
-```
-
-Проверка policy:
-
-```php
 use Archetype\Diagnostics\QueryLoggerPolicy;
 
+$logger = QueryLogger::forProduction($sink, slowThresholdMs: 50.0);
 QueryLoggerPolicy::assertProductionSafe($logger, 'db-main');
 ```
 
-Это защищает bind-значения от утечек в логах.
-
-## Рекомендации
-
-1. Данные пользователя передавайте только через `#{...}`.
-2. Для `${...}` используйте `identifier`, не `raw`.
-3. Для динамических identifier-ов используйте allowlist (`identifierFromAllowlist`).
-4. Для ad-hoc запросов с динамическими значениями используйте [`BindableQuery`](bindable-query.md) — bind-параметры merge-атся автоматически через `${...}` без потери pipeline.
-5. Для чувствительных полей включайте `secret="true"` + converter policy.
-6. Для production-логов включайте bind redaction и policy-check.
-
-## См. также
-
-- [BindableQuery и Query Builder](bindable-query.md) — безопасный bind merge для ad-hoc запросов
-- [Динамический SQL](dynamic-sql-reference.md)
-- [Типы и конвертеры](type-conversion.md)
-- [SQL-логирование](logging.md)
-- [XML-маппинг (справочник)](xml-mapping-reference.md)
-- [Главная](../index.md)
+Встроенное маскирование ориентируется на имена параметров. `assertProductionSafe()` проверяет наличие обработчика маскирования. Содержимое SQL, значения позиционных параметров, дополнительные поля журнала и вывод `explainProvider` требуют отдельного внимания. Проверьте реальную запись журнала на тестовых данных, прежде чем включать подробный вывод.

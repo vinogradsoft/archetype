@@ -1,67 +1,160 @@
-# Кастомные конвертеры
+# Как преобразовать значение при чтении и записи
 
-Практические рецепты для `converter`/`cast`: UUID, DateTime, Money/Decimal, JSON и безопасная политика `secret`.
+В каталоге все цены указаны в рублях. База хранит целое число копеек, а в PHP с ценой работает объект `Price`. Покупатель получил скидку в 100 копеек. Как убедиться, что в таблицу попадёт `1400`, если изначально там было `1500`?
 
-**Задача.** контролировать преобразование типов (row <-> объект) и валидировать значения на границе БД.
+Для этого нужны два преобразования. При чтении маппер передаёт значение столбца в `from()`, а при записи получает параметр SQL из `to()`. Проверим оба направления на одной строке.
 
-**Ограничения.** `cast` и `converter` взаимоисключающие; ошибки strict-cast и converter попадают в исключения (не кладите туда чувствительные значения).
+## Цена в одной валюте
 
-### Пример из жизни
+Возьмите [проект из урока про CRUD](../tutorials/first-crud.md#данные-для-следующих-уроков). Скрипт создаст отдельную таблицу `offers` в памяти.
 
-Сценарий: в платёжном сервисе суммы хранятся в базе как `integer` (центы), а в PHP-коде используется value object `Money`.
-
-- Без конвертера вы вручную делаете `new Money($row['amount'])` после каждого SELECT и `$money->toCents()` перед каждым INSERT/UPDATE. Это разбросано по десяткам мест, и однажды кто-то забывает конвертацию — в базу уезжают доллары вместо центов.
-- С конвертером вы описываете преобразование один раз (`from()` / `to()`), а дальше маппер работает автоматически:
-
-```xml
-<result property="amount" column="amount" converter="App\Converter\CentsToMoneyConverter"/>
-```
+### `src/Pricing/Price.php`
 
 ```php
-$order = $repo->getOrder(42);
-$order->amount; // Money(1500, 'USD') — уже объект, не int
-```
+<?php
+declare(strict_types=1);
 
-Итого: граница «БД ↔ домен» описана в одном месте. Любой разработчик в команде получает корректный тип без ручной конвертации.
+namespace App\Pricing;
 
-## Что выбрать: cast или converter
-
-Короткое правило:
-
-- `cast` используйте, когда хватает стандартного преобразования (`int/float/string/bool`, `strict:*`, `enum:*`, `class:*`).
-- `converter` используйте, когда нужна бизнес-логика (валидация, fallback, сериализация/десериализация, формат даты и т.д.).
-
-`cast` и `converter` взаимоисключающие в одном field/property.
-
-## Базовый шаблон конвертера
-
-```php
-namespace App\Converter;
-
-final class ValueConverter
+final readonly class Price
 {
-    // Чтение из БД: row value -> значение в объекте
-    public function from(mixed $value): mixed
+    public function __construct(public int $kopecks)
     {
-        return $value;
-    }
-
-    // Запись в БД: значение объекта -> bind value
-    public function to(mixed $value): mixed
-    {
-        return $value;
+        if ($kopecks < 0) {
+            throw new \InvalidArgumentException('Price cannot be negative');
+        }
     }
 }
 ```
 
-Как это вызывается:
+Драйвер может вернуть целое число в виде строки. Прежде чем создавать цену, проверим, что значение целое. Иначе обычное приведение `(int)` могло бы отбросить дробную часть.
 
-- `resultMap`/`embeddableMap`: `ResultMapHelper` использует `from()`, если его нет, пытается `to()`.
-- `propertyMap`: `PropertyAccessHelper` вызывает `to()`.
+### `src/Pricing/PriceConverter.php`
 
-## UUID: чтение и запись
+```php
+<?php
+declare(strict_types=1);
 
-### Конвертер
+namespace App\Pricing;
+
+final class PriceConverter
+{
+    public function from(int|string $value): Price
+    {
+        $kopecks = filter_var($value, FILTER_VALIDATE_INT);
+        if ($kopecks === false) {
+            throw new \UnexpectedValueException('Expected whole kopecks');
+        }
+
+        return new Price($kopecks);
+    }
+
+    public function to(Price $price): int
+    {
+        return $price->kopecks;
+    }
+}
+```
+
+### `src/Pricing/Offer.php`
+
+```php
+<?php
+declare(strict_types=1);
+
+namespace App\Pricing;
+
+final class Offer
+{
+    public int $id;
+    public Price $price;
+}
+```
+
+### `src/Pricing/Offers.php`
+
+```php
+<?php
+declare(strict_types=1);
+
+namespace App\Pricing;
+
+interface Offers
+{
+    public function offer(int $id): ?Offer;
+    public function reprice(Offer $offer): void;
+    public function storedPrice(int $id): int;
+}
+```
+
+У `resultMap` и `propertyMap` разные задачи. Первый описывает, как заполнить `Offer` из строки. Второй описывает, как прочитать свойство `price` при подстановке параметра `#{offer.price}`. Чтобы проверить, что хранит база, метод `storedPrice()` вернёт число напрямую.
+
+### `mappers/pricing.xml`
+
+```xml
+<mapper namespace="App\Pricing" interface="App\Pricing\Offers">
+  <resultMap id="OfferMap" type="App\Pricing\Offer">
+    <id property="id" column="id" cast="int"/>
+    <result property="price" column="price_kopecks" converter="App\Pricing\PriceConverter"/>
+  </resultMap>
+  <propertyMap id="OfferProps" type="App\Pricing\Offer">
+    <property name="price" converter="App\Pricing\PriceConverter"/>
+  </propertyMap>
+
+  <select id="offer" resultMap="OfferMap">
+    SELECT id, price_kopecks FROM offers WHERE id = #{id}
+  </select>
+  <update id="reprice">
+    UPDATE offers SET price_kopecks = #{offer.price} WHERE id = #{offer.id}
+  </update>
+  <select id="storedPrice" resultType="int">
+    SELECT price_kopecks FROM offers WHERE id = #{id}
+  </select>
+</mapper>
+```
+
+### `pricing.php`
+
+```php
+<?php
+declare(strict_types=1);
+
+use App\Pricing\Price;
+use App\Pricing\PricingRegistry;
+
+[$db, $clients] = require __DIR__ . '/users-db.php';
+$db->update('CREATE TABLE offers (id INTEGER PRIMARY KEY, price_kopecks INTEGER NOT NULL)');
+$db->update('INSERT INTO offers VALUES (1, 1500)');
+
+$offers = PricingRegistry::create($clients);
+$offer = $offers->offer(1) ?? throw new RuntimeException('Missing offer');
+echo $offer->price->kopecks, PHP_EOL;
+
+$offer->price = new Price($offer->price->kopecks - 100);
+$offers->reprice($offer);
+echo $offers->storedPrice(1), PHP_EOL;
+```
+
+```bash
+php vendor/bin/archetype codegen --in mappers/pricing.xml --out var/generated
+php pricing.php
+```
+
+Сначала вы увидите `1500` из объекта `Price`, затем `1400` из таблицы. Замените скидку на `1500`. Нулевая цена допустима, поэтому вторая строка должна содержать `0`. Если скидка больше цены, конструктор отклонит значение ещё до вызова `reprice()`.
+
+## Когда достаточно готового преобразования
+
+Если в PHP тоже нужны целые копейки, достаточно `cast="int"`. Для UUID, который конструктор принимает в том же виде, в каком его хранит база, можно указать класс. Для статической фабрики перечисления укажите имя метода.
+
+```xml
+<result property="uuid" column="uuid" cast="class:App\ValueObject\Uuid"/>
+```
+
+```xml
+<result property="status" column="status" cast="enum:App\UserStatus::fromDb"/>
+```
+
+Это фрагменты карты чтения. При записи UUID в текстовый столбец может понадобиться обратное преобразование. Следующий пример предполагает, что `Uuid` проверяет формат в конструкторе и реализует `__toString()`.
 
 ```php
 namespace App\Converter;
@@ -80,111 +173,11 @@ final class UuidConverter
 }
 ```
 
-### XML
+Укажите этот класс в `converter` на соответствующих `<result>` и `<property>`, как в примере с ценой. У одного поля может быть только один из атрибутов `cast` и `converter`.
 
-```xml
-<resultMap id="UserMap" type="App\User\User">
-  <id property="id" column="id" cast="int"/>
-  <result property="uuid" column="uuid" converter="App\Converter\UuidConverter"/>
-</resultMap>
+## Как хранить сумму вместе с валютой
 
-<propertyMap id="UserProps" type="App\User\User" access="reflection">
-  <property name="uuid" converter="App\Converter\UuidConverter"/>
-</propertyMap>
-
-<writeMap id="UserWrite" type="App\User\User" propertyMap="UserProps">
-  <field property="id" column="id" write="never"/>
-  <field property="uuid" column="uuid" write="both"/>
-</writeMap>
-
-<update id="updateUserUuid" writeMap="UserWrite" writeParam="user">
-  UPDATE users SET uuid = #{user.uuid} WHERE id = #{user.id}
-</update>
-```
-
-### Когда хватит `cast`
-
-Если нужен только read-path, можно обойтись `class:`:
-
-```xml
-<result property="uuid" column="uuid" cast="class:App\ValueObject\Uuid"/>
-```
-
-## DateTimeImmutable: строка/Unix timestamp
-
-```php
-namespace App\Converter;
-
-final class DateTimeDbConverter
-{
-    public function from(mixed $value): \DateTimeImmutable
-    {
-        return new \DateTimeImmutable((string) $value);
-    }
-
-    public function to(mixed $value): mixed
-    {
-        if ($value instanceof \DateTimeInterface) {
-            return $value->format('Y-m-d H:i:s');
-        }
-        return $value;
-    }
-}
-```
-
-Unix timestamp вариант:
-
-```php
-final class DateTimeUnixConverter
-{
-    public function from(mixed $value): \DateTimeImmutable
-    {
-        return (new \DateTimeImmutable())->setTimestamp((int) $value);
-    }
-
-    public function to(mixed $value): mixed
-    {
-        return $value instanceof \DateTimeInterface ? $value->getTimestamp() : $value;
-    }
-}
-```
-
-```xml
-<result property="createdAt" column="created_at"
-        converter="App\Converter\DateTimeDbConverter"/>
-
-<propertyMap id="UserProps" type="App\User\User">
-  <property name="createdAt" converter="App\Converter\DateTimeDbConverter"/>
-</propertyMap>
-```
-
-## Money / Decimal: одна колонка и embeddable
-
-### Вариант A: одна колонка (конвертер)
-
-```php
-namespace App\Converter;
-
-final class CentsConverter
-{
-    public function from(mixed $value): int
-    {
-        return (int) $value;
-    }
-
-    public function to(mixed $value): mixed
-    {
-        return (int) $value;
-    }
-}
-```
-
-```xml
-<result property="priceCents" column="price_cents"
-        converter="App\Converter\CentsConverter"/>
-```
-
-### Вариант B: `embeddableMap` для amount/currency (рекомендуется)
+Если у товара есть столбцы `price_amount` и `price_currency`, конвертер одного значения уже не видит всю цену. Опишите [вложенный объект](../reference/embeddables.md) с двумя аргументами конструктора.
 
 ```xml
 <embeddableMap id="MoneyMap" type="App\ValueObject\Money"
@@ -203,21 +196,79 @@ final class CentsConverter
 </resultMap>
 ```
 
-## JSON: массив и value object
+Префикс `price_` применяется к обоим столбцам. При `nullIfAll="true"` два значения `NULL` означают, что цены нет. Свойство `Product::$price` в таком случае должно допускать `null`.
+
+## Дата и время
+
+Выберите формат по фактическому типу столбца. В этом примере приложение и база трактуют строку без часового пояса как UTC. Для Unix-времени храним число секунд.
+
+```php
+namespace App\Converter;
+
+final class DateTimeDbConverter
+{
+    public function from(string $value): \DateTimeImmutable
+    {
+        return new \DateTimeImmutable($value, new \DateTimeZone('UTC'));
+    }
+
+    public function to(\DateTimeImmutable $value): string
+    {
+        return $value->setTimezone(new \DateTimeZone('UTC'))->format('Y-m-d H:i:s');
+    }
+}
+
+final class DateTimeUnixConverter
+{
+    public function from(int|string $value): \DateTimeImmutable
+    {
+        return new \DateTimeImmutable('@' . $value);
+    }
+
+    public function to(\DateTimeImmutable $value): int
+    {
+        return $value->getTimestamp();
+    }
+}
+```
+
+```xml
+<result property="createdAt" column="created_at"
+        converter="App\Converter\DateTimeDbConverter"/>
+
+<propertyMap id="UserProps" type="App\User\User">
+  <property name="createdAt" converter="App\Converter\DateTimeDbConverter"/>
+</propertyMap>
+```
+
+При проверке сохраните одну дату с ненулевым смещением и сравните `getTimestamp()` до и после записи. Оба варианта здесь сохраняют время с точностью до секунды.
+
+## JSON со списком значений
+
+Если столбец содержит JSON-массив, проверьте форму данных после декодирования. Синтаксически корректная строка `"red"` тоже является JSON, но списком она не станет.
 
 ```php
 namespace App\Converter;
 
 final class JsonConverter
 {
-    public function from(mixed $value): array
+    public function from(string $value): array
     {
-        return json_decode((string) $value, true, 512, JSON_THROW_ON_ERROR);
+        $list = json_decode($value, false, 512, JSON_THROW_ON_ERROR);
+        if (!is_array($list)) {
+            throw new \UnexpectedValueException('Expected a JSON array');
+        }
+
+        return $list;
     }
 
-    public function to(mixed $value): mixed
+    public function to(array $list): string
     {
-        return json_encode($value, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE);
+        if (!array_is_list($list)) {
+            throw new \InvalidArgumentException('Expected a list');
+        }
+
+        return json_encode($list, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE);
     }
 }
 ```
@@ -230,15 +281,13 @@ final class JsonConverter
 </propertyMap>
 ```
 
-Если нужен enum fallback из БД, используйте `cast="enum:FQCN::method"`:
+Проверьте и пустой список. После записи он должен остаться `[]`. Если вы удалили элемент из середины списка, восстановите последовательные индексы вызовом `array_values()` перед сохранением.
 
-```xml
-<result property="status" column="status" cast="enum:App\UserStatus::fromDb"/>
-```
+## Что делать с NULL и закрытыми данными
 
-## Secret-поля через mapper policy
+При чтении `NULL` маппер пропускает преобразование в `resultMap` и `embeddableMap`. При записи через `propertyMap` значение `null` может попасть в `to()`. Для необязательной цены измените тип свойства на `?Price` и объявите `to(?Price $price): ?int` с возвратом `$price?->kopecks`.
 
-`secret="true"` подставляет mapper-level `secretConverter`, если field/property-level `converter` не задан.
+Для полей с общей политикой обработки укажите `secretConverter` в `<mapper>` и пометьте поле с обеих сторон.
 
 ```xml
 <mapper namespace="App\User"
@@ -255,34 +304,6 @@ final class JsonConverter
 </mapper>
 ```
 
-Если `secret="true"` и `secretConverter` не задан, parser выбросит ошибку.
+У отдельного поля можно задать собственный `converter`. Если нет ни такого конвертера, ни общего `secretConverter`, парсер отклонит `secret="true"`. Каким образом преобразовать значение, определяет ваш класс. Сам флаг не шифрует данные. В сообщении об ошибке достаточно назвать поле и ожидаемый формат. Исходный токен туда включать не стоит.
 
-## Нюансы runtime
-
-1. Для `resultMap`/`embeddableMap` преобразование (`converter`/`cast`) выполняется только когда значение колонки не `null`.
-2. Для `propertyMap` преобразование вызывается всегда на прочитанном значении свойства, включая `null`.
-3. Для `propertyMap` конвертер должен иметь рабочий `to()`; именно он вызывается при bind.
-4. Для `resultMap` конвертер без `from()` допустим только если есть `to()` (fallback путь).
-5. FQCN валидируется на этапе parser, но существование класса и методы окончательно проверяются в runtime.
-
-## Заметки по безопасности
-
-Конвертеры работают на границе «БД ↔ приложение» — это чувствительная зона.
-
-**Почему это важно:**
-
-- **Secret-поля.** `secret="true"` гарантирует, что значение пройдёт через `secretConverter` при чтении и записи. Без `secretConverter` parser не пропустит маппер — это fail-safe. Используйте это для токенов, API-ключей, персональных данных, которые должны храниться зашифрованными.
-- **Утечка в исключениях.** Ошибки `strict:*` cast и converter попадают в исключения. Не кладите чувствительные значения (пароли, токены) в сообщения ошибок конвертера. Пишите `"Invalid value for field X"`, а не `"Cannot convert 'sk-live-abc123...'`.
-- **Конвертер без валидации.** Если `from()` принимает произвольную строку и создаёт объект без проверки формата, это может привести к некорректному состоянию. Валидируйте входные данные в конвертере, особенно для UUID, email, денежных сумм.
-
-**Safe defaults:**
-
-- Для шифрования используйте `secretConverter` на уровне маппера, а не field-level конвертер в каждом поле.
-- Для `JSON` конвертера всегда передавайте `JSON_THROW_ON_ERROR` — тихий `null` при невалидном JSON опаснее исключения.
-
-## См. также
-
-- [Типы, касты и конвертеры](../reference/type-conversion.md)
-- [Embeddables](../reference/embeddables.md)
-- [XML-маппинг (полная спецификация)](../reference/xml-mapping-reference.md)
-- [Главная](../index.md)
+[Справочник по типам и преобразованиям](../reference/type-conversion.md) · [Практические задачи](README.md)

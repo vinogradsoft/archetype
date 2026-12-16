@@ -1,279 +1,137 @@
-# L2 Cache: ops, bootstrap и rollout
+# Как подключить и обслуживать кэш второго уровня
 
-Практический reference для запуска, наблюдения и rollout L2 cache в Archetype.
+[Справочник](README.md) · [Как работает L2](l2-cache.md) · [Параметры команды l2-cache](cli-reference.md)
 
-Этот документ не дублирует XML-спецификацию и не заменяет CLI reference:
-- общий обзор уровней cache: [Кэширование](caching.md)
-- feature contract L2: [L2 cache](l2-cache.md)
-- CLI surface: [CLI-команды](cli-reference.md)
+Представьте, что приложение уже показывает новый список пользователей, а счётчик всё ещё старый. Для начала нужно выяснить, где хранится результат и как называется его регион. После этого можно сбросить только счётчик, сохранив остальной кэш.
 
-Benchmark и perf-guard сценарии живут в отдельном репозитории `archetype-examples`.
+## Как проверить настройки через CLI
 
-## Что именно есть в L2
+Команда `l2-cache` загружает указанный PHP-файл. Он создаёт мапперы с теми же настройками хранилища, которые использует приложение. По умолчанию файл должен находиться внутри корня проекта Composer. Запускайте только свой доверенный код.
 
-Archetype L2 состоит из четырёх region types:
+Возьмите `CounterRegistry` из [примера с подсчётом пользователей](caching.md#что-меняет-cachettl). Поместите файл в `var/` рядом с каталогом `generated/`.
 
-1. `entity region`
-2. `collection region`
-3. `query region`
-4. `timestamp region`
-
-И трёх usage strategies:
-
-1. `read_only`
-2. `nonstrict_read_write`
-3. `read_write`
-
-Если в XML маппера включён хотя бы один cache-механизм (`cacheTtl`, entity cache или поддержанный collection cache), codegen добавляет интерфейс `\Archetype\Cache\L2CacheApi` к итоговому `...Mapper.php`.
-Runtime/backend wiring при этом приходит извне через `\Archetype\Cache\L2CacheFactory`.
-
-## Bootstrap contract для CLI
-
-`bin/archetype l2-cache` не пытается угадывать DI-контейнер приложения. Вместо этого ему передаётся явный bootstrap:
+### `var/l2-cache.php`
 
 ```php
 <?php
 declare(strict_types=1);
 
+use App\Counter\CounterRegistry;
 use Archetype\Cache\ArrayL2CacheFactory;
 use Archetype\Cache\L2CacheRuntime;
 use Archetype\Cache\RegionsConfiguration;
-use App\Mapper\UserMapperRegistry;
-use App\Mapper\PostMapperRegistry;
-use Archetype\Database\ClientRegistry;
+use Archetype\Cache\StatisticsCacheLogger;
 
-$clients = new ClientRegistry();
-// ... register db clients ...
+[$db, $clients] = require dirname(__DIR__) . '/users-db.php';
 
-$factory = new ArrayL2CacheFactory(
-    new RegionsConfiguration(
-        defaultLifetime: 60,
-        lifetimes: [
-            'users.entity' => 300,
-            'posts.comments' => 120,
-            'users.list' => 30,
-        ]
-    )
+$factory = new ArrayL2CacheFactory(new RegionsConfiguration(defaultLifetime: 60));
+$logger = new StatisticsCacheLogger();
+
+return new L2CacheRuntime(
+    ['users' => CounterRegistry::create($clients, $factory, $logger)],
+    $factory,
+    $logger,
 );
-
-$runtime = new L2CacheRuntime();
-$runtime->register('users', UserMapperRegistry::create($clients, $factory));
-$runtime->register('posts', PostMapperRegistry::create($clients, $factory));
-
-return $runtime;
 ```
 
-Допустимы два return shape:
+Ключ `users` — имя для выбора маппера через `--mapper`. В XML запрос `countUsers` объявляет регион `users.count`. Это два разных имени.
 
-1. `\Archetype\Cache\L2CacheRuntime`
-2. один cache-enabled mapper, который implements `\Archetype\Cache\L2CacheApi`
+```sh
+php vendor/bin/archetype l2-cache --bootstrap var/l2-cache.php --list
+php vendor/bin/archetype l2-cache --bootstrap var/l2-cache.php --mapper users --json
+```
 
-Если bootstrap возвращает что-то ещё, `l2-cache` завершится ошибкой.
+В JSON проверьте `caches.selected` и `summary.regions`. В этом примере там будут `users` и `users.count`. Для региона указан срок 60 секунд. Счётчики попаданий относятся к переданному `StatisticsCacheLogger`. Новый процесс CLI с новым объектом статистики не покажет историю обращений веб-приложения.
 
-## Поддержанные backend-ы
+Если мапперов несколько, перечислите их в первом аргументе `L2CacheRuntime`. Если один и не нужны дополнительные сведения о фабрике и статистике, PHP-файл может вернуть сам маппер с интерфейсом `L2CacheApi`. В этом случае в CLI он будет доступен под именем `default`. Другие типы результата команда отклонит.
 
-### In-memory / dev
+## Как сбросить только нужный регион
 
-`Archetype\Cache\ArrayL2CacheFactory`
+```sh
+php vendor/bin/archetype l2-cache --bootstrap var/l2-cache.php --mapper users --evict-query-region users.count --json
+```
 
-Когда использовать:
-- локальная разработка
-- unit/integration tests
-- single-process runtime
+Проверьте список `actions` в отчёте. Учебный пример с `ArrayL2CacheFactory` показывает выбор маппера и региона. Каждый запуск CLI создаёт собственное хранилище в памяти, поэтому эта команда **не удалит записи другого процесса**. Чтобы воздействовать на кэш приложения, подключите CLI к тому же Redis или Memcached с тем же пространством имён.
 
-Свойства:
-- versioned region invalidation
-- `ConcurrentRegion` для entity/collection
-- `TimestampRegion`
-- не shared между PHP processes
+| Что сбросить | Параметр | Что указать |
+|---|---|---|
+| Результаты запросов | `--evict-query-region` | Имя региона, например `users.count` |
+| Данные сущности | `--evict-entity-region` | Полное имя класса, например `'App\Entity\User'` |
+| Списки по связи | `--evict-collection-region` | Идентификатор связи, например `'App\Entity\Post::comments'` |
+| Все объявленные регионы выбранных мапперов | `--evict-all` | Дополнительное значение не требуется |
+
+Сброс региона меняет его версию. Данные других приложений в том же хранилище не затрагиваются, если приложения используют отдельные пространства имён. Если два маппера намеренно разделяют регион одного вида, сброс через один из них будет виден обоим.
+
+## Как подключить общее хранилище
+
+В `var/l2-cache.php` замените создание `$factory` одним из фрагментов ниже. Ту же конфигурацию используйте в приложении. В примерах имена `redis` и `memcached` должны разрешаться в вашей сети. Пространство имён `directory:test` отделяет учебные записи от остальных. Для независимых окружений выбирайте разные значения.
 
 ### Redis
 
-`Archetype\Cache\RedisL2CacheFactory`
-
-Когда использовать:
-- shared L2 cache между PHP workers
-- production/staging с несколькими processes/containers
-
-Требования:
-- `ext-redis`
-- заранее сконфигурированный и авторизованный `\Redis` client
-
-Пример:
+Понадобятся расширение `ext-redis` и доступ к серверу. В примере пароль берётся из окружения, если сервер его требует. Тайм-аут подключения равен одной секунде.
 
 ```php
 $redis = new Redis();
 $redis->connect('redis', 6379, 1.0);
-$redis->auth($_ENV['REDIS_PASSWORD']);
+$password = getenv('REDIS_PASSWORD');
+if ($password !== false && $password !== '') {
+    $redis->auth($password);
+}
 
 $factory = new \Archetype\Cache\RedisL2CacheFactory(
     $redis,
-    new \Archetype\Cache\RegionsConfiguration(defaultLifetime: 60)
+    new RegionsConfiguration(defaultLifetime: 60),
+    namespace: 'directory:test',
 );
 ```
 
 ### Memcached
 
-`Archetype\Cache\MemcachedL2CacheFactory`
-
-Когда использовать:
-- shared cache без persistence
-- read-heavy scenarios с простым operational model
-
-Требования:
-- `ext-memcached`
-- заранее сконфигурированный `\Memcached` client
-
-Пример:
+Для этого варианта нужно расширение `ext-memcached`. Здесь у клиента один сервер. Если у приложения несколько серверов, укажите в CLI тот же список и параметры распределения ключей.
 
 ```php
 $memcached = new Memcached();
 $memcached->addServer('memcached', 11211);
-
 $factory = new \Archetype\Cache\MemcachedL2CacheFactory(
     $memcached,
-    new \Archetype\Cache\RegionsConfiguration(defaultLifetime: 60)
+    new RegionsConfiguration(defaultLifetime: 60),
+    namespace: 'directory:test',
 );
 ```
 
-## Общая backend-модель
+Параметры подключения, аутентификацию, повторные попытки и тайм-ауты настраивает приложение при создании клиентов. Библиотека получает уже подготовленные объекты. Если ошибка возникла ещё при подключении, обработайте её в коде инициализации.
 
-Все canonical backend-ы используют один и тот же runtime contract:
+### Как убедиться, что два процесса видят одно значение
 
-1. region invalidation через versioned namespace, а не через global flush
-2. unified key-space (`entity` / `collection` / `query` / `timestamp` не пересекаются даже при одинаковом region name)
-3. unified payload serialization для values
-4. `ConcurrentRegion` только для entity/collection
-5. query cache остаётся non-locking
+1. В отдельной тестовой среде выполните `countUsers()` и убедитесь, что в статистике этого процесса появился промах и запись в кэш.
+2. Из другого процесса с той же конфигурацией запустите тот же запрос до истечения срока хранения. При совпадении клиента, региона, SQL и параметров ожидается попадание.
+3. Выполните команду сброса `users.count`. При следующем чтении из приложения ожидается промах и обращение к базе.
 
-Это важно операционно:
-- `evictAll()` в L2 region не означает `FLUSHALL` / `flush_all` backend-а
-- разные мапперы/region kinds не должны инвалидировать друг друга случайно
-- переключение `Array -> Redis -> Memcached` не меняет generated cache semantics
+Проверяйте это вне открытой транзакции. Внутри неё маппер обращается к базе даже при заполненном регионе. Для сущностей учитывайте также [карту идентичности](identity-map.md). Если объект уже загружен, сброс L2 не изменит его задним числом.
 
-## Что оператор может делать через CLI
+## Как вводить кэш в работающем приложении
 
-```bash
-php vendor/bin/archetype l2-cache --bootstrap var/l2-cache.php
-php vendor/bin/archetype l2-cache --bootstrap var/l2-cache.php --list
-php vendor/bin/archetype l2-cache --bootstrap var/l2-cache.php --mapper users --evict-query-region users.list
-php vendor/bin/archetype l2-cache --bootstrap var/l2-cache.php --evict-entity-region App\\Entity\\User
-php vendor/bin/archetype l2-cache --bootstrap var/l2-cache.php --evict-collection-region App\\Entity\\Post::comments
-php vendor/bin/archetype l2-cache --bootstrap var/l2-cache.php --evict-all --json
-```
+Выберите один часто повторяющийся запрос. До включения кэша запишите число обращений к базе и время выполнения. Определите, какие операции меняют результат и как долго можно показывать прежние данные.
 
-CLI умеет:
+1. Задайте в маппере имя региона, срок хранения или [стратегию записи](l2-cache.md#стратегии-cacheusage). Перегенерируйте классы и проверьте список через `--list`.
+2. Сравните время ответа при первом и повторном чтении. Проверьте изменение результата после записи и после отката. Используйте то хранилище, которое будет подключено в рабочей среде.
+3. Заранее проверьте команду сброса именно для этого региона. При несовместимом изменении формата записей разделите старые и новые процессы по пространствам имён. Уберите старые записи после переключения всех процессов.
+4. Сравните число запросов к базе и задержки с исходными. Если промахи и сбросы встречаются чаще полезных чтений, пересмотрите срок хранения и сам выбор запроса.
 
-1. summary declared regions + lifetimes + hit-rate
-2. list selected runtime entries
-3. manual eviction:
-   - entity region by type
-   - collection region by relation id
-   - query region by name
-   - all declared regions
+### Что наблюдать после выкладки
 
-## Rollout strategy
+- `hits`, `misses` и `hitRate` по отдельным регионам. Общая доля попаданий может скрыть один неудачно настроенный запрос.
+- `puts`, `evictions` и `regionEvictions`. Частые сбросы после записей объясняют, почему даже длинный срок хранения мало помогает.
+- Количество разных ключей, объём памяти, время обращений к хранилищу и нагрузку на базу при промахах.
 
-Рекомендуемый rollout:
+### Если хранилище недоступно
 
-1. Начать с query cache и `READ_ONLY` entity/collection cache на стабильных read-mostly данных.
-2. Затем включать `NONSTRICT_READ_WRITE` там, где краткое stale-window приемлемо.
-3. `READ_WRITE` оставлять только для тех entity/relations, где нужен lock-capable region и есть понятный write profile.
-4. Включать cache явно по mapper metadata, а не глобальным “магическим” switch.
-5. На rollout держать под рукой `l2-cache --evict-*` и per-region metrics.
+При сбое чтения из кэша сгенерированный маппер попытается получить данные из базы. Если не сработал сброс при записи, база уже могла сохранить изменения. После восстановления хранилища очистите затронутые регионы перед тем, как снова направлять туда чтение. Повторять запись в базу только из-за отказа кэша опасно.
 
-Практически это означает:
+### Как отключить кэш
 
-1. задавайте `cacheUsage` и `cacheRegion` только там, где ожидаете реальную выгоду
-2. не включайте L2 сразу на все `resultMap`/relations
-3. сначала проверьте hit-rate, затем расширяйте coverage
+Сначала сохраните список регионов и команды их сброса, пока прежняя конфигурация ещё доступна. Остановите заполнение старых регионов, очистите их и уберите связанные настройки из маппинга. Проверьте также ссылки на них в `cacheEvictRegions`. Снова сгенерируйте классы и обновите работающие процессы.
 
-### Release checklist
+Если убрать только общую фабрику, запросы с `cacheTtl` продолжат кэшироваться локально в `DataAccess`. Для полного отключения кэша результатов удалите у этих запросов `cacheTtl`, `cacheRegion` и `cacheMode`.
 
-Перед выкладкой L2 в новую область:
-
-1. прогоните L2 benchmark из `archetype-examples` на том backend-е, который реально пойдёт в rollout
-2. зафиксируйте expected regions/lifetimes через `bin/archetype l2-cache --bootstrap ... --list`
-4. заранее подготовьте команды selective eviction для entity/collection/query regions, которые пойдут в первую волну rollout
-5. убедитесь, что backend timeouts/auth/connect policy заданы в bootstrap явно, а не зависят от неявных defaults
-
-### Rollback playbook
-
-Если rollout даёт неожиданный stale-read churn или backend pressure:
-
-1. selective rollback:
-   - `bin/archetype l2-cache --bootstrap ... --evict-query-region users.list`
-   - `bin/archetype l2-cache --bootstrap ... --evict-collection-region App\\Entity\\Post::comments`
-   - `bin/archetype l2-cache --bootstrap ... --evict-entity-region App\\Entity\\User`
-2. broad rollback:
-   - `bin/archetype l2-cache --bootstrap ... --evict-all`
-3. config rollback:
-   - снять `cacheUsage`/`cacheRegion` с конкретного `resultMap` или relation и перегенерировать mapper
-4. backend rollback:
-   - временно переключить bootstrap на `ArrayL2CacheFactory` или передать `null`, если нужна полная остановка shared L2 без удаления generated code
-
-Практическое правило:
-
-1. сначала evict, потом убирайте metadata
-2. сначала выключайте самые churn-heavy regions, а не весь L2 сразу
-3. не делайте backend-wide destructive flush, если достаточно region-level eviction
-
-## Distributed caveats
-
-### L1 и L2 решают разные задачи
-
-- `SharedIdentityMap` остаётся L1 внутри `MapperRegistry`
-- L2 shared между mapper instances / workers только если backend shared (`Redis`/`Memcached`)
-
-Если объект уже живёт в L1 текущего request, L2 на этот read path может вообще не понадобиться.
-
-### Backend failure = best-effort cache, не отказ бизнес-операции
-
-Generated mapper заворачивает L2 read/store/evict path в `try/catch (\Throwable)` и деградирует к DB / основному write flow.
-
-Следствие:
-- business read/write не должен падать только из-за L2 backend problem
-- при отказе backend-а консистентность cache становится best-effort до восстановления backend-а
-
-### Memcached/Redis client policy задаётся снаружи
-
-Таймауты, auth, server list, retry/connect policy задаются при создании `\Redis` / `\Memcached` клиента в bootstrap.
-CLI/runtime не подменяет эти политики.
-
-### `evictAll()` не очищает весь backend
-
-L2 region eviction реализован через region version bump.
-Это intentional behavior:
-- безопаснее для shared backend
-- не затрагивает чужие namespace
-- не требует destructive backend-wide flush
-
-## Что мониторить
-
-Минимальный operational набор:
-
-1. aggregate hit-rate
-2. per-region hit/miss ratio
-3. `puts`, `evictions`, `regionEvictions`
-4. unusual growth query regions
-5. rollback/manual eviction events на rollout
-
-Если у региона низкий hit-rate и высокий eviction churn, его обычно лучше выключить или пересмотреть lifetime/usage.
-
-## Когда не надо включать L2
-
-Не включайте L2 автоматически:
-
-1. для highly-volatile data без read locality
-2. для relation paths, где invalidation сложнее выгоды
-3. для данных с чувствительными consistency требованиями, если вы не готовы к `READ_WRITE`
-4. для mapper-ов, где L1 и query/result cache уже закрывают реальную нагрузку
-
-## См. также
-
-- [Кэширование](caching.md)
-- [L2 cache](l2-cache.md)
-- [CLI-команды](cli-reference.md)
-- [Диагностика и валидация](diagnostics.md)
-- [Оптимизация производительности](performance.md)
-- [Reference index](README.md)
+См. также [диагностику](diagnostics.md) и [измерение производительности](performance.md).

@@ -1,134 +1,69 @@
-# Чтение с реплик
+# Как читать с реплики и видеть только что внесённые изменения
 
-Роутинг запросов между primary и replica: автоматический split через `registerReadWrite` и ручной выбор клиента через `client` в XML.
+Покупатель изменил адрес доставки и сразу открыл заказ. На основном сервере уже новый адрес, а реплика ещё возвращает старый. Для каталога такая задержка может быть приемлемой. Для подтверждения заказа она особенно некстати.
 
-**Задача.** разгрузить primary чтениями, но не получить stale-read после записи.
+В Archetype можно на время направить чтения на основной сервер после записи. Для запроса, который всегда должен видеть данные основного сервера, укажите его явно.
 
-Величина `stickySeconds` зависит от задержки репликации и нагрузки.
+## Проверьте выбор сервера без настройки репликации
 
-### Пример из жизни
+Дважды подключим [`users-db.php`](../tutorials/first-crud.md#данные-для-следующих-уроков). Получатся две независимые базы SQLite с одинаковыми данными. Изменим имя в первой и намеренно оставим старое имя во второй. Так мы будем точно знать, какая из них ответила.
 
-Сценарий: интернет-магазин с 10 000 запросов/мин на каталог товаров и 200 запросов/мин на оформление заказов.
-
-- Primary-сервер перегружен чтениями каталога, хотя 95% трафика — это SELECT без записи.
-- Вы добавляете реплику и настраиваете `registerReadWrite` с `stickySeconds: 1.0`. Каталог читается с реплики, а при оформлении заказа (write + последующий read подтверждения) чтение автоматически переключается на primary на 1 секунду:
+### `replicas.php`
 
 ```php
-$clients->registerReadWrite(
-    name: 'default',
-    primaryName: 'app.primary',
-    replicaName: 'app.replica',
-    stickySeconds: 1.0,
-);
-```
+<?php
+declare(strict_types=1);
 
-- Покупатель нажимает «Оформить заказ» → INSERT на primary → следующий SELECT (страница «Ваш заказ») идёт на primary (sticky) → через секунду каталог снова читается с реплики.
-
-Так каталог можно читать с реплики. Окно действует на конкретный экземпляр клиента и только на запросы, дошедшие до БД. Если подтверждение заказа открывается в новом HTTP-запросе с другим клиентом, явно используйте primary и учитывайте состояние кеша.
-
-## Подходы
-
-В Archetype есть 2 практики:
-
-1. `registerReadWrite(...)` в `ClientRegistry`: один логический клиент, который сам отправляет `select` на replica, а DML на primary.
-2. Явный `client` на уровне `<mapper>`/statement: полный ручной контроль, если нужно разные базы/кластеры для отдельных запросов.
-
-## Вариант A: `registerReadWrite` (рекомендуется)
-
-### Настройка
-
-```php
 use Archetype\Database\ClientRegistry;
 
+$makeDb = static fn() => require __DIR__ . '/users-db.php';
+[$primary] = $makeDb();
+[$replica] = $makeDb();
+
 $clients = new ClientRegistry();
-
-$clients->registerPdoPg('app.primary', [
-    'host' => 'db-primary.example.com',
-    'dbname' => 'myapp',
-    'username' => 'postgres',
-    'password' => 'secret',
-]);
-
-$clients->registerPdoPg('app.replica', [
-    'host' => 'db-replica.example.com',
-    'dbname' => 'myapp',
-    'username' => 'postgres',
-    'password' => 'secret',
-]);
-
+$clients->register('app.primary', static fn() => $primary);
+$clients->register('app.replica', static fn() => $replica);
 $clients->registerReadWrite(
     name: 'default',
     primaryName: 'app.primary',
     replicaName: 'app.replica',
-    stickySeconds: 1.0
+    stickySeconds: 10.0,
 );
+
+$db = $clients->get('default');
+$sql = 'SELECT name FROM users WHERE id = 7';
+$db->update("UPDATE users SET name = 'Alex Lee' WHERE id = 7");
+
+echo $db->select($sql)[0]['name'], PHP_EOL;
+echo $replica->select($sql)[0]['name'], PHP_EOL;
 ```
 
-### Что делает split-клиент
+Выполните `php replicas.php`. Сначала вы увидите `Alex Lee`. Клиент `default` помнит о записи и направляет чтение на основной сервер. Прямой запрос к реплике вернёт `Alex`. Теперь задайте `stickySeconds: 0.0` и повторите запуск. Вне транзакции оба чтения вернут `Alex`.
 
-- `select` и `selectStream` идут на replica.
-- `insert`, `update`, `delete` идут на primary.
-- Отсчёт `stickySeconds` начинается после успешной записи в autocommit или после внешнего `commit`. Откат и ошибки SQL не продлевают окно.
-- С репликой и положительным `stickySeconds` для записи внутри транзакции нужен `TransactionHookExecutor` на primary.
-- Если активна транзакция (`tx level > 0`), чтения всегда идут на primary.
-- Для [запроса с `lock`](../reference/pessimistic-locking.md) откройте транзакцию
-  на этом клиенте. Без неё маппер отклонит вызов до отправки SQL.
-- Если `replicaName` не задан, чтения тоже идут на primary.
+Десять секунд в примере дают запас времени для проверки. В приложении выбирайте интервал с учётом измеренной задержки репликации. Клиент не запрашивает у реплики подтверждения синхронизации.
 
-## Вариант B: явный `client` в XML
+## Что происходит в транзакции
 
-Если нужен полный ручной роутинг, регистрируйте отдельные клиенты и указывайте `client` на statement.
+| Когда выполняется операция через `default` | Куда она попадает |
+| --- | --- |
+| `insert`, `update`, `delete` | На основной сервер |
+| `select` и `selectStream` внутри транзакции | На основной сервер даже при нулевом интервале |
+| Чтение сразу после успешной записи вне транзакции | На основной сервер на время `stickySeconds` |
+| Чтение после фиксации изменений | Интервал начинается с внешнего `commit` |
+| Обычное чтение после окончания интервала | На реплику, если она настроена |
+
+Ошибка записи и откат не продлевают интервал. При положительном `stickySeconds` и подключённой реплике для записи внутри транзакции нужен `TransactionHookExecutor` на основном сервере. Для [запроса с блокировкой](../reference/pessimistic-locking.md) откройте транзакцию на том клиенте, которым выполняете запрос.
+
+## Как читать актуальные данные в следующем HTTP-запросе
+
+Интервал хранится в экземпляре клиента. После перенаправления браузера новый обработчик может создать другой экземпляр, который ничего не знает о предыдущей записи. Направьте чтение адреса прямо на `app.primary`.
 
 ```xml
-<mapper namespace="App\User"
-        interface="App\User\UserRepository"
-        client="master">
-
-  <select id="getUser" resultMap="UserMap" client="replica">
-    SELECT id, name, email FROM users WHERE id = #{id}
-  </select>
-
-  <update id="updateUser">
-    UPDATE users SET name = #{user.name} WHERE id = #{user.id}
-  </update>
-
-  <select id="getUserAfterWrite" resultMap="UserMap" client="master">
-    SELECT id, name, email FROM users WHERE id = #{id}
-  </select>
-</mapper>
+<select id="deliveryAddress" resultType="string" client="app.primary">
+  SELECT delivery_address FROM orders WHERE id = #{orderId}
+</select>
 ```
 
-Правила разрешения клиента:
+Укажите `client` у самого запроса. У корневого `<mapper>` такого атрибута нет. Без явного выбора запрос использует `default`. Так можно оставить каталог на автоматическом распределении, а для подтверждения заказа выбрать основной сервер. Прямая запись через `app.primary` тоже обходит `default` и не запускает у него отсчёт.
 
-- `client` на `<mapper>` задаёт клиент по умолчанию.
-- `client` на statement переопределяет значение маппера.
-- Если `client` не указан нигде, используется `default`.
-
-## Read-after-write и ограничения
-
-- Реплика может отставать от primary.
-- Для критичного read-after-write используйте split-клиент со `stickySeconds` или явно направляйте конкретный SELECT на primary (`client="master"`).
-- Слишком маленький `stickySeconds` может дать stale-read при высокой реплика-лаг задержке.
-- Слишком большой `stickySeconds` уменьшает разгрузку replica.
-
-## Заметки по безопасности
-
-Read-replica — это не только про производительность, но и про консистентность данных.
-
-**Почему это важно:**
-
-- **Stale read после security-критичного write.** Если пользователь сменил пароль или отозвал токен, а следующий auth-check читает с реплики, которая отстаёт — старый пароль/токен всё ещё «валиден». Для auth/security-критичных запросов направляйте SELECT на primary (`client="master"`) или используйте достаточный `stickySeconds`.
-- **Разные права доступа.** Если replica-пользователь имеет расширенные права (например, для аналитики), убедитесь, что application-level код не использует эти права для обычных запросов.
-- **Утечка через timing.** При `stickySeconds=0` запрос может попасть на реплику, которая ещё не получила `DELETE`/soft-delete — удалённые данные «всплывут» на короткое время.
-
-**Safe defaults:**
-
-- `stickySeconds: 1.0` — разумный минимум для большинства нагрузок.
-- Для auth-критичных путей (смена пароля, отзыв сессии) используйте явный `client="master"`.
-- В транзакции чтения автоматически идут на primary — это корректное поведение для write-after-read сценариев.
-
-## См. также
-
-- [Расширенная конфигурация](../reference/configuration.md)
-- [XML-маппинг (основы)](../reference/xml-mapping.md)
-- [Главная](../index.md)
+В рабочем приложении замените две SQLite-базы [подключениями к вашим серверам](../reference/configuration.md), сохранив те же имена клиентов. Если в ответе всё ещё старые данные, проверьте, дошёл ли запрос до базы. На уже загруженный объект в [карте идентичности](../reference/identity-map.md) и результат из [кэша](../reference/caching.md) выбор сервера не влияет.

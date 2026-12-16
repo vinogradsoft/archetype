@@ -1,160 +1,91 @@
-# Мягкое удаление
+# Мягкое удаление и восстановление записи
 
-В Archetype есть встроенная policy для soft-delete: фильтр `IS NULL` добавляется автоматически для `select`.
+[Практические задачи](README.md) · [Правила чтения в XML](../reference/xml-mapping-reference.md)
 
-**Задача.** скрывать удалённые записи по умолчанию, но уметь читать “включая удалённые” и выполнять restore/hard-delete.
+Пользователь закрыл учётную запись. В обычном списке её больше нет, но поддержка ещё может найти запись и восстановить её. Для этого достаточно хранить дату удаления в столбце `deleted_at`. Пока он равен `NULL`, учётная запись активна.
 
-**Ограничения.** policy-фильтры не умеют auto-append для top-level `UNION/INTERSECT/EXCEPT` (фильтруйте ветки вручную).
+В Archetype за видимость строк отвечает `softDeleteColumn`. Само удаление вы описываете отдельно. Для обратимой операции нужен `UPDATE`, который установит дату. Написанный вручную `DELETE` по-прежнему удалит строку из таблицы.
 
-### Пример из жизни
+## Опишите два режима чтения
 
-Сценарий: маркетплейс, где продавцы могут «удалять» свои товары, но данные нужны для аналитики и возможного восстановления.
+Список `accounts()` показывает только активные записи. Для экрана поддержки можно вызвать `accounts(true)`. Флаг включает в результат и активные, и удалённые записи. Если нужен только архив, задайте отдельный запрос с `softDelete="false"` и явным `WHERE deleted_at IS NOT NULL`.
 
-- Без soft-delete policy разработчик пишет `WHERE deleted_at IS NULL` в 15 из 18 SELECT-ов, а в трёх забывает. Удалённые товары всплывают в поиске и в API — пользователи видят «призраков».
-- С `softDeleteColumn="deleted_at"` фильтр добавляется ко всем SELECT автоматически. Для аналитического дашборда, где нужны все товары, вы явно передаёте `withDeleted: true`:
+### `src/Accounts/Directory.php`
 
 ```php
-$active = $productRepo->findProducts();                   // deleted_at IS NULL — автоматически
-$all    = $productRepo->findProducts(withDeleted: true);  // без фильтра — для аналитики
+<?php
+declare(strict_types=1);
+
+namespace App\Accounts;
+
+interface Directory
+{
+    public function accounts(bool $withDeleted = false): array;
+    public function closeAccount(int $id): void;
+    public function restoreAccount(int $id): void;
+}
 ```
 
-- Продавец передумал — вызываете `restoreProduct($id)`, и товар снова появляется в каталоге. Без удаления строк, без потери связей.
-
-Итого: soft-delete policy убирает класс ошибок «забыли фильтр» целиком. Любое исключение из правила (`softDelete="false"`, `withDeletedParam`) видно в XML и проходит code review.
-
-## Подход
-
-Soft-delete делится на две части:
-
-1. Политика чтения: скрывать удалённые записи по умолчанию.
-2. DML-операции: помечать запись удалённой и уметь восстановить.
-
-Для чтения используйте встроенные атрибуты:
-- `softDeleteColumn` на уровне `<mapper>`
-- `softDelete="true|false"` и `withDeletedParam` на уровне `<select>`
-
-## Встроенная policy (`deleted_at`)
-
-### Таблица
-
-```sql
-CREATE TABLE users (
-    id         SERIAL PRIMARY KEY,
-    name       VARCHAR(100) NOT NULL,
-    email      VARCHAR(200) NOT NULL,
-    deleted_at TIMESTAMP DEFAULT NULL
-);
-```
-
-### XML
+### `mappers/accounts.xml`
 
 ```xml
-<mapper namespace="App\User"
+<mapper namespace="App\Accounts" interface="App\Accounts\Directory"
         softDeleteColumn="deleted_at">
-
-  <resultMap id="UserMap" type="App\User\User">
-    <id property="id" column="id"/>
-    <result property="name" column="name"/>
-    <result property="email" column="email"/>
-    <result property="deletedAt" column="deleted_at"
-            converter="App\Converter\DateTimeFromString"/>
-  </resultMap>
-
-  <!-- По умолчанию soft-delete policy активна -->
-  <select id="findActiveUsers" resultMap="UserMap">
-    SELECT id, name, email, deleted_at FROM users
+  <select id="accounts" resultType="array" withDeletedParam="withDeleted">
+    SELECT id, name, deleted_at FROM users ORDER BY id
   </select>
-
-  <!-- Переключатель "включая удалённые" -->
-  <select id="findUsers" resultMap="UserMap" withDeletedParam="withDeleted">
-    SELECT id, name, email, deleted_at FROM users
-  </select>
-
-  <!-- Можно отключить policy для конкретного select -->
-  <select id="findAllUsersRaw" resultMap="UserMap" softDelete="false">
-    SELECT id, name, email, deleted_at FROM users
-  </select>
-
-  <update id="softDeleteUser">
-    UPDATE users SET deleted_at = NOW() WHERE id = #{id}
+  <update id="closeAccount">
+    UPDATE users SET deleted_at = CURRENT_TIMESTAMP
+    WHERE id = #{id} AND deleted_at IS NULL
   </update>
-
-  <update id="restoreUser">
-    UPDATE users SET deleted_at = NULL WHERE id = #{id}
+  <update id="restoreAccount">
+    UPDATE users SET deleted_at = NULL
+    WHERE id = #{id} AND deleted_at IS NOT NULL
   </update>
 </mapper>
 ```
 
-### Использование
+Для обычного чтения маппер добавит `deleted_at IS NULL` перед `ORDER BY`. Значение `true` отключит этот фильтр для одного вызова. Если метод вообще не должен показывать удалённые записи, уберите `withDeletedParam` и соответствующий аргумент интерфейса.
+
+Условие `deleted_at IS NULL` в `closeAccount` мы добавили сами. Оно сохраняет дату первого закрытия, даже если команда придёт повторно.
+
+## Проверьте видимость записи
+
+В [приложении из урока про CRUD](../tutorials/first-crud.md#данные-для-следующих-уроков) выполните `php vendor/bin/archetype codegen --in mappers/accounts.xml --out var/generated`. В учебной базе столбца `deleted_at` пока нет. Добавим его перед обращением к мапперу.
+
+### `accounts.php`
 
 ```php
-$active = $mapper->findActiveUsers();                // deleted_at IS NULL
-$all = $mapper->findUsers(withDeleted: true);        // фильтр не добавляется
-$raw = $mapper->findAllUsersRaw();                   // фильтр отключён в XML
+<?php
+declare(strict_types=1);
+
+use App\Accounts\AccountsRegistry;
+
+[$db, $clients] = require __DIR__ . '/users-db.php';
+$db->update('ALTER TABLE users ADD COLUMN deleted_at TIMESTAMP DEFAULT NULL');
+$directory = AccountsRegistry::create($clients);
+
+$directory->closeAccount(9);
+echo implode(', ', array_column($directory->accounts(), 'name')), PHP_EOL;
+echo implode(', ', array_column($directory->accounts(true), 'name')), PHP_EOL;
+$directory->restoreAccount(9);
+echo implode(', ', array_column($directory->accounts(), 'name')), PHP_EOL;
 ```
 
-## Вариант с `is_deleted`
+Запустите `php accounts.php`. Во второй строке Maya видна благодаря флагу, а в третьей — потому что мы восстановили запись.
 
-Для флага `is_deleted` используйте `globalFilter` (а не `softDeleteColumn`):
-
-```xml
-<mapper namespace="App\User"
-        globalFilter="is_deleted = FALSE">
-  <select id="findActiveUsers" resultMap="UserMap">
-    SELECT id, name, email, is_deleted FROM users
-  </select>
-</mapper>
+```text
+Alex, Ada
+Alex, Maya, Ada
+Alex, Maya, Ada
 ```
 
-Для DML логика остаётся такой же:
+## Если таблица устроена иначе
 
-```xml
-<update id="softDeleteUser">
-  UPDATE users SET is_deleted = TRUE WHERE id = #{id}
-</update>
+Для столбца `is_deleted` с логическими значениями используйте `globalFilter="is_deleted = FALSE"` на маппере. В таком случае закрытие записывает `TRUE`, восстановление — `FALSE`. Управлять этим фильтром можно через `applyGlobalFilter`. Аргумент `withDeletedParam` относится к правилу `softDeleteColumn`.
 
-<update id="restoreUser">
-  UPDATE users SET is_deleted = FALSE WHERE id = #{id}
-</update>
-```
+## Что ещё проверить
 
-## Восстановление и hard-delete
-
-```xml
-<update id="restoreUser">
-  UPDATE users SET deleted_at = NULL WHERE id = #{id}
-</update>
-
-<delete id="hardDeleteUser">
-  DELETE FROM users WHERE id = #{id}
-</delete>
-```
-
-## Ограничения
-
-- `withDeletedParam` требует активной soft-delete policy на select.
-- `withDeletedParam` должен ссылаться на bool-параметр метода.
-- `softDeleteColumn` используется как `<column> IS NULL`, поэтому обычно это `deleted_at`-колонка.
-- Для top-level `UNION/INTERSECT/EXCEPT` policy-фильтры не добавляются автоматически; фильтруйте каждую ветку вручную.
-
-## Заметки по безопасности
-
-Soft-delete — это не только UX-удобство (восстановление данных), но и вопрос безопасности и compliance.
-
-**Почему это важно:**
-
-- **Утечка «удалённых» данных.** Если забыть фильтр хотя бы в одном SELECT, пользователь увидит записи, которые считает удалёнными. В контексте GDPR/персональных данных это может быть нарушением. Policy `softDeleteColumn` устраняет этот класс ошибок автоматически.
-- **Hard-delete без аудита.** Если вы используете `DELETE FROM ... WHERE id = ?` напрямую, данные исчезают безвозвратно. Soft-delete даёт время на расследование инцидента и восстановление.
-- **Забытые связи.** При soft-delete родительской записи дочерние записи (заказы, комментарии) остаются. Убедитесь, что бизнес-логика учитывает статус родителя.
-
-**Что стоит проверять:**
-
-- API и публичные endpoint-ы не должны возвращать soft-deleted записи без явного флага.
-- `softDelete="false"` и `withDeletedParam` в XML видны на code review — используйте это как контрольную точку.
-- Для данных с retention policy рассмотрите фоновый процесс, который через N дней выполняет hard-delete по `deleted_at < NOW() - INTERVAL ...`.
-
-## См. также
-
-- [XML-маппинг (основы)](../reference/xml-mapping.md) — атрибуты mapper/select
-- [XML-маппинг — полная спецификация](../reference/xml-mapping-reference.md) — все ограничения
-- [Главная](../index.md) — навигация
+- Закрытие учётной записи не меняет автоматически связанные заказы и комментарии. Решите, на каких экранах они должны оставаться видимыми, и проверьте соответствующие [запросы со связями](../reference/association-mapping.md).
+- Для запроса с `UNION`, `INTERSECT` или `EXCEPT` на верхнем уровне укажите фильтр в каждой ветке и отключите автоматический фильтр этого запроса.
+- Передавайте `true` только после проверки прав на просмотр архива. Если требуется окончательное удаление, выделите отдельный метод с явным `DELETE` и проверьте поведение внешних ключей.

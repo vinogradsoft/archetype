@@ -1,29 +1,42 @@
-# Пессимистичные блокировки
+# Пессимистическая блокировка
 
-Задайте `lock` у `<select>`, чтобы прочитать строку и удерживать блокировку до
-завершения транзакции. Откройте [транзакцию](transactions.md) **на клиенте из
-маппинга** до вызова метода. Прочитайте данные и выполните зависимую запись
-в той же транзакции. После обновления библиотеки перегенерируйте мапперы,
-`DataAccess` и `ObjectConstructor` вместе.
+[Справочник](README.md) · [Транзакции](transactions.md) · [Проверка версии при записи](optimistic-locking.md)
+
+Два обработчика одновременно ищут следующую задачу. Если оба прочитают одно и то же задание, клиент может получить два письма. Чтобы второй обработчик пропустил уже занятую строку, первый должен удерживать её блокировку от чтения до смены статуса.
+
+Для этого откройте транзакцию на том же клиенте, который указан в маппере. Задайте `lock` у `<select>`, выполните зависимую запись и завершите транзакцию. Долгую работу, например отправку письма, выполняйте уже после её завершения.
 
 ## Как забрать задачу из очереди
 
-В этом примере приложение использует таблицу `jobs` с первичным ключом `id`
-и колонкой `status`. Для MySQL и MariaDB используйте InnoDB. Два обработчика
-могут одновременно искать работу. Если первый уже занял строку, второй пропустит её.
+Для примера нужна отдельная тестовая база PostgreSQL, MySQL или MariaDB. В MySQL и MariaDB используйте InnoDB. SQLite и HTTP-клиент блокировки через `lock` не поддерживают.
+
+```sql
+CREATE TABLE jobs (
+    id INTEGER PRIMARY KEY,
+    status VARCHAR(20) NOT NULL
+);
+INSERT INTO jobs (id, status) VALUES (1, 'pending'), (2, 'pending');
+```
+
+### `src/Queue/Repository.php`
 
 ```php
+<?php
+declare(strict_types=1);
+
 namespace App\Queue;
 
-interface JobRepository
+interface Repository
 {
     public function nextPending(): array;
     public function reserve(int $id): int;
 }
 ```
 
+### `mappers/jobs.xml`
+
 ```xml
-<mapper namespace="App\Queue" classPrefix="Job" interface="App\Queue\JobRepository">
+<mapper namespace="App\Queue" name="Job" interface="App\Queue\Repository">
   <select id="nextPending" resultType="array" lock="update" lockWait="skip_locked">
     SELECT id FROM jobs WHERE status = 'pending' ORDER BY id LIMIT 1
   </select>
@@ -33,8 +46,13 @@ interface JobRepository
 </mapper>
 ```
 
-Зарегистрируйте клиент `default` в `$clients`. Вызовите сгенерированный маппер
-и верните идентификатор после успешного коммита.
+Сгенерируйте маппер и [зарегистрируйте клиент](configuration.md) с именем `default` в `$clients`. Он должен подключаться к базе с таблицей `jobs`.
+
+```sh
+php vendor/bin/archetype codegen --in mappers/jobs.xml --out var/generated
+```
+
+Функция внутри `withTransaction()` проверяет, что удалось перевести в работу ровно одну задачу. Если проверка не пройдена, исключение приведёт к откату транзакции.
 
 ```php
 $jobs = \App\Queue\JobRegistry::create($clients);
@@ -52,8 +70,9 @@ $jobId = $clients->withTransaction(['default'], static function () use ($jobs): 
 });
 ```
 
-Обрабатывайте задачу после выхода из `withTransaction()`. Пустой результат
-означает, что сейчас нет доступной строки. Все подходящие задачи могут быть заняты.
+При трёх последовательных вызовах `$jobId` примет значения `1`, `2` и `null`. Если в это время первый обработчик уже заблокировал строку 1, второй сможет сразу получить строку 2. Пустой результат означает, что **сейчас нет доступной строки**. Задачи могут ещё оставаться в очереди, пока их удерживают другие обработчики.
+
+Захват задачи сам по себе не гарантирует однократную доставку письма. Подумайте, как повторять работу после сбоя, если статус уже стал `running`.
 
 ## Режимы
 
@@ -76,12 +95,11 @@ $jobId = $clients->withTransaction(['default'], static function () use ($jobs): 
 [MySQL](https://dev.mysql.com/doc/refman/8.4/en/innodb-locking-reads.html)
 и [MariaDB](https://mariadb.com/docs/server/reference/sql-statements/data-manipulation/selecting-data/select).
 
-## Как работает маппер
+## Проверки перед чтением
 
 - Если транзакции нет, вызов завершается с `LogicException` до отправки
   запроса. При [разделении чтения и записи](../cookbook/read-replicas.md)
-  транзакция привязывает чтение к primary. SQLite и HTTP не поддерживают
-  блокировку строк через `lock`.
+  транзакция направляет чтение на основной сервер.
 - Для статического и динамического SQL блокировка добавляется один раз после
   фильтров, проекции, [критериев и пагинации](query-api.md). Укажите её в XML
   и оставьте основной `SELECT` без ручного `FOR UPDATE` или `FOR SHARE`.
@@ -93,8 +111,11 @@ $jobId = $clients->withTransaction(['default'], static function () use ($jobs): 
   выполняется до выбора клиента.
 - `lockWait` требует `lock`. Блокирующий запрос несовместим с `cacheTtl`,
   `lookup="primaryKey"` и использованием в `select` или `selectBatchId`
-  кешируемой коллекции. Получить блокировку можно только при выполнении SQL.
-- Для [Identity Map](identity-map.md) маппер сохраняет тот же экземпляр,
+  кэшируемой коллекции. Получить блокировку можно только при выполнении SQL.
+
+## Что станет с уже загруженным объектом
+
+- В [карте идентичности](identity-map.md) маппер сохраняет тот же экземпляр,
   обновляет поля из возвращённой строки и записывает новый снимок. Если
   отслеживаемые поля изменены локально, снимок отсутствует, сменился тип
   сущности или требуется заменить значение `readonly`, он выбрасывает
@@ -118,6 +139,9 @@ $jobId = $clients->withTransaction(['default'], static function () use ($jobs): 
   выбросит `LogicException` до отправки обновления. Ошибка сохраняет очередь.
   Запомните другие нужные правки, сбросьте всю очередь через `clear()`,
   перечитайте строку и перенесите нужные изменения в новый экземпляр.
+
+## Границы транзакции и потоковое чтение
+
 - При `JOIN` маппер сначала получает все строки, затем обновляет управляемые
   объекты. Дополнительные запросы загрузки связей используют собственные настройки.
   Для `stream="true"` завершите обход потока в той же транзакции и точке
@@ -138,4 +162,4 @@ $jobId = $clients->withTransaction(['default'], static function () use ($jobs): 
 
 - [Транзакции](transactions.md)
 - [XML-маппинг](xml-mapping-reference.md)
-- [Оптимистичные блокировки](optimistic-locking.md)
+- [Оптимистическая блокировка](optimistic-locking.md)

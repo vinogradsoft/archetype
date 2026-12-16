@@ -1,10 +1,79 @@
-# Events / Dispatcher
+# События Unit of Work
 
-Lifecycle-события Archetype для `UnitOfWork`: точки расширения вокруг flush-цикла, entity-операций и интеграции с PSR dispatcher.
+[Справочник](README.md) · [Сохранение изменений](unit-of-work.md) · [Транзакции](transactions.md)
 
-## Lifecycle-события
+До записи вы хотите проверить адрес пользователя. После записи — посчитать, сколько профилей изменилось. А когда транзакция окончательно подтверждена, нужно уведомить другую часть приложения. Это три разных момента. Ключевой вопрос при выборе события — может ли база ещё откатить изменения.
 
-Список событий задан в `Archetype\Event\Events`:
+| Задача | Когда выполнять |
+|---|---|
+| Добавить связанную операцию в текущую очередь | `preFlush` или `onFlush` |
+| Оценить объём ожидающей работы | `onFlush` |
+| Проверить объект перед записью | `preInsert`, `preUpdate` или `preRemove` |
+| Зарегистрировать выполнение операции над объектом | `postInsert`, `postUpdate` или `postRemove` |
+| Получить счётчики всего вызова `flush()` | `postFlush` |
+| Выполнить действие после подтверждения внешней транзакции | [`addAfterCommitCallback()`](transactions.md#обработчики-завершения-транзакции) на исполнителе транзакции |
+
+## В каком порядке вызываются обработчики
+
+Возьмём маппер и [`users-db.php`](../tutorials/first-crud.md#данные-для-следующих-уроков) из примера CRUD. Обновим одно имя и дважды вызовем `flush()`. Во второй раз ничего менять не будем.
+
+### `events.php`
+
+```php
+<?php
+declare(strict_types=1);
+
+use App\User\User;
+use App\User\UserRegistry;
+use Archetype\Event\EntityEventArgs;
+use Archetype\Event\EventManager;
+use Archetype\Event\Events;
+use Archetype\Event\FlushEventArgs;
+use Archetype\Mapper\MapperRegistry;
+use Archetype\Mapper\UnitOfWork;
+
+[$db, $clients] = require __DIR__ . '/users-db.php';
+$registry = new MapperRegistry([User::class => UserRegistry::create($clients)]);
+$events = new EventManager();
+
+foreach ([Events::PRE_FLUSH, Events::ON_FLUSH, Events::POST_FLUSH] as $name) {
+    $events->addEventListener($name, static function (FlushEventArgs $args) use ($name): void {
+        echo $name, ' / ', $args->getPendingCount(), PHP_EOL;
+    });
+}
+foreach ([Events::PRE_UPDATE, Events::POST_UPDATE] as $name) {
+    $events->addEventListener($name, static function (EntityEventArgs $args) use ($name): void {
+        echo $name, ' / ', $args->getEntity()::class, PHP_EOL;
+    });
+}
+
+$work = new UnitOfWork($registry, $db->getTransactionManager(), eventManager: $events);
+$user = $registry->getMapper(User::class)->getUser(7) ?? throw new RuntimeException('Missing Alex');
+$user->name = 'Alex Lee';
+$work->flush();
+$work->flush();
+```
+
+Выполните `php events.php`.
+
+```text
+preFlush / 1
+onFlush / 1
+preUpdate / App\User\User
+postUpdate / App\User\User
+postFlush / 1
+preFlush / 0
+onFlush / 0
+postFlush / 0
+```
+
+Первый `flush()` обнаружил новое имя до вызова `preFlush`. В `postFlush` видно, сколько операций было в этой записи, хотя выполненная очередь уже отделена. Второй вызов сообщил о пустой очереди. События отдельного объекта ему не понадобились, транзакция для записи не открывалась.
+
+Эти события относятся к `UnitOfWork`. При прямом вызове `updateUser()` у маппера такого цикла нет.
+
+## Список событий
+
+Константы объявлены в `Archetype\Event\Events`.
 
 | Константа | Имя события | Args |
 |----------|-------------|------|
@@ -18,9 +87,9 @@ Lifecycle-события Archetype для `UnitOfWork`: точки расшир�
 | `Events::PRE_REMOVE` | `preRemove` | `EntityEventArgs` |
 | `Events::POST_REMOVE` | `postRemove` | `EntityEventArgs` |
 
-## Payload объектов событий
+### Какие данные видит обработчик
 
-### `EntityEventArgs`
+`EntityEventArgs` передаёт объект и контекст записи. Маска `getUpdateFields()` содержит имена полей при частичном обновлении. При полном обновлении она может быть равна `null`.
 
 ```php
 $args->getUnitOfWork();   // UnitOfWork
@@ -28,9 +97,7 @@ $args->getEntity();       // object
 $args->getUpdateFields(); // ?array<string, bool>
 ```
 
-`getUpdateFields()` актуален для update-сценариев partial update и может быть `null`.
-
-### `FlushEventArgs`
+У `FlushEventArgs` есть счётчики вставок, обновлений, удалений и удаления дочерних записей. `getPendingCount()` возвращает их сумму. Это число операций в очереди. С одним объектом маппер может выполнить несколько SQL-запросов.
 
 ```php
 $args->getUnitOfWork();         // UnitOfWork
@@ -42,63 +109,32 @@ $args->getOrphanRemovalCount(); // int
 $args->getPendingCount();       // int (сумма)
 ```
 
-## EventManager API
+## Как остановить запись до SQL
 
-`Archetype\Event\EventManager` предоставляет:
-
-- `addEventListener(string|array $eventNames, callable|object $listener)`
-- `removeEventListener(string|array $eventNames, callable|object $listener)`
-- `addEventSubscriber(EventSubscriber $subscriber)`
-- `removeEventSubscriber(EventSubscriber $subscriber)`
-- `hasListeners(string $eventName): bool` — есть ли локальные listeners
-- `shouldDispatch(string $eventName): bool` — есть ли локальные listeners или PSR dispatcher
-- `dispatchEvent(string $eventName, object $eventArgs): void`
-- `setPsrEventDispatcher(?EventDispatcherInterface $dispatcher): void`
-- `getPsrEventDispatcher(): ?EventDispatcherInterface`
-
-Ограничение имен событий при регистрации:
-- имя должно соответствовать `^[a-zA-Z_][a-zA-Z0-9_]*$`;
-- иначе выбрасывается `InvalidArgumentException`.
-
-## Listener и Subscriber
-
-### Callable listener
+Добавьте этот обработчик в `events.php` перед первым вызовом `flush()`. Если вместо `'Alex Lee'` присвоить пустую строку, до `UPDATE` дело не дойдёт.
 
 ```php
-use Archetype\Event\Events;
-use Archetype\Event\EntityEventArgs;
-
-$events->addEventListener(Events::POST_UPDATE, static function (EntityEventArgs $args): void {
-    $entity = $args->getEntity();
-    // ...
+$events->addEventListener(Events::PRE_UPDATE, static function (EntityEventArgs $args): void {
+    $user = $args->getEntity();
+    if ($user instanceof User && trim($user->name) === '') {
+        throw new DomainException('Name is required');
+    }
 });
 ```
 
-### Object listener
+`EventManager` передаёт исключение вызывающему коду. Внутри `transactional()` исключение, вышедшее из переданной функции, приведёт к откату. Для записи автора и времени изменения в самой таблице посмотрите [пример аудита](../cookbook/audit-logging.md).
 
-Если передан объект и у него есть метод с именем события, вызывается этот метод:
+## Когда удобнее класс
 
-```php
-final class AuditListener
-{
-    public function preInsert(\Archetype\Event\EntityEventArgs $args): void
-    {
-        // ...
-    }
-}
-
-$events->addEventListener(\Archetype\Event\Events::PRE_INSERT, new AuditListener());
-```
-
-### Subscriber
+Функции достаточно для одного действия. Если обработчику нужны зависимости или он реагирует на несколько событий, можно вынести его в отдельный класс. Подписчик сам сообщает, на какие события подписан.
 
 ```php
 use Archetype\Event\EventSubscriber;
-use Archetype\Event\Events;
-use Archetype\Event\EntityEventArgs;
 
-final class UserSubscriber implements EventSubscriber
+final class UpdateCounter implements EventSubscriber
 {
+    public int $updates = 0;
+
     public function getSubscribedEvents(): array
     {
         return [Events::POST_UPDATE];
@@ -106,191 +142,41 @@ final class UserSubscriber implements EventSubscriber
 
     public function postUpdate(EntityEventArgs $args): void
     {
-        // ...
+        ++$this->updates;
     }
 }
+
+$counter = new UpdateCounter();
+$events->addEventSubscriber($counter);
 ```
 
-## Интеграция с UnitOfWork и EntityManager
+Если подписаться до первого `flush()` в нашем примере, после двух вызовов `$counter->updates` будет равен единице. Для снятия подписки передайте тот же экземпляр в `$events->removeEventSubscriber($counter)`.
 
-### Через `UnitOfWork`
+Обычный объект также можно зарегистрировать через `addEventListener()` для одного имени или списка имён. Если у него есть доступный метод с именем события, будет вызван этот метод. Иначе объект должен допускать вызов как функция. Для удаления используйте `removeEventListener()` с тем же обработчиком. Имена событий должны соответствовать `^[a-zA-Z_][a-zA-Z0-9_]*$`, иначе регистрация завершится с `InvalidArgumentException`.
 
-```php
-use Archetype\Event\EventManager;
-use Archetype\Mapper\UnitOfWork;
+## Что произойдёт с очередью
 
-$events = new EventManager();
-$uow = new UnitOfWork($mapperRegistry, $tx, eventManager: $events);
-```
+1. `UnitOfWork` обнаруживает изменения и вызывает `preFlush`, затем `onFlush`. Добавленные в этот момент операции попадут в текущую запись.
+2. После `onFlush` фиксируются состав объектов и маски полей **для событий**. Затем вызываются `preInsert`, `preUpdate` и `preRemove`. Например, если `preUpdate` добавит поле для записи, `postUpdate` всё равно получит первоначальную маску. Передаются те же экземпляры объектов.
+3. Мапперы выполняют [запросы в установленном порядке](unit-of-work.md#порядок-выполнения). После успешной записи следуют `postInsert`, `postUpdate`, `postRemove` и `postFlush`.
+4. Операции, добавленные после коммита или в событиях `post*`, ждут следующего `flush()`. Повторный вход в `flush()` до завершения текущего вызова приведёт к `LogicException`.
 
-Или после создания:
+### Ошибка записи и повтор
 
-```php
-$uow->setEventManager($events);
-$current = $uow->getEventManager();
-```
+Если запись или фиксация собственной транзакции завершилась ошибкой, `flush()` передаст исключение вызывающему коду и пропустит события `post*`. При автоматическом [повторе транзакции](transactions.md#когда-можно-повторить-запись) повторяются операции базы. События `pre*` вызываются один раз, а `post*` — один раз после успеха.
 
-### Через `EntityManager`
+### Почему postFlush может быть слишком ранним
 
-`EntityManager` проксирует эти методы в `UnitOfWork`:
+При работе внутри внешней транзакции `postFlush` может выполниться до внешнего `COMMIT`. Например, обработчик уже увидел переименование пользователя, а следующая проверка отменила всю операцию. Если действие зависит от фиксации, зарегистрируйте его на исполнителе активной транзакции через `addAfterCommitCallback()`. При ошибке такого обработчика запись уже сохранена. [Разбор ошибок после коммита](transactions.md#обработчики-завершения-транзакции) объясняет, почему нельзя автоматически повторять запись.
 
-```php
-$entityManager->setEventManager($events);
-$events = $entityManager->getEventManager();
-```
+## Подключение к приложению
 
-## Порядок dispatch в flush
+Менеджер событий можно передать в конструктор `UnitOfWork`, как в `events.php`, или установить позже через `setEventManager()`. Для чтения текущего значения есть `getEventManager()`. Методы с теми же именами у `EntityManager` работают с его `UnitOfWork`.
 
-Стабильный порядок lifecycle dispatch:
+### Поддержка PSR-14
 
-1. `preFlush`
-2. `onFlush`
-3. `preInsert` / `preUpdate` / `preRemove`
-4. DB-операции (`insert/update/orphan/remove`)
-5. `postInsert` / `postUpdate` / `postRemove`
-6. `postFlush`
+Если приложение использует `Psr\EventDispatcher\EventDispatcherInterface`, передайте его в `new EventManager($psrDispatcher)` или вызовите `setPsrEventDispatcher()`. Получить текущий диспетчер можно через `getPsrEventDispatcher()`.
 
-Если после проверки изменений и работы слушателей очередь пуста, вызываются
-`preFlush`, `onFlush` и `postFlush`. В этом случае `flush()` не открывает транзакцию.
-Операции, добавленные в `preFlush` или `onFlush`, попадают в текущую запись.
-После `onFlush` Unit of Work фиксирует состав очереди и маски полей для событий.
-Например, если `preUpdate` добавит поле для записи, `postUpdate` получит ту же маску,
-что и `preUpdate`. Обработчикам передаются те же экземпляры сущностей.
-К моменту `postFlush` выполненная очередь уже отделена. Операции, добавленные
-обработчиками после коммита или событиями `post*`, остаются до следующей записи.
-Повторный вызов `flush()` до выхода из текущего вызова приводит к `LogicException`.
-Для действий, зависящих от фиксации внешней транзакции, используйте
-[обработчик после COMMIT](transactions.md#транзакции-в-unitofwork).
+При `dispatchEvent($eventName, $args)` первыми вызываются локальные слушатели. Затем диспетчер получает `Archetype\Event\PsrLifecycleEvent`. У него `getName()` возвращает имя события, а `getArgs()` — исходный `EntityEventArgs` или `FlushEventArgs`.
 
-Отдельных lifecycle-событий для orphan-removal нет.
-
-## Ошибки, rollback и retry
-
-### Если flush завершился ошибкой
-
-Если запись или фиксация собственной транзакции завершилась ошибкой, `flush()`
-передаёт исключение вызывающему коду и пропускает события `post*`.
-Ошибка обработчика после успешного коммита также прерывает `flush()`. Выполненные
-записи сохраняются. События `post*` внутри внешней транзакции могут произойти
-до её фиксации.
-
-### Если сработал retry (`RetryPolicy`)
-
-При retriable ошибке (`deadlock/serialization`) `UnitOfWork` повторяет DB-операции, но lifecycle-события dispatch-ятся один раз на весь `flush()` вызов:
-
-- pre-события не дублируются на каждую retry-попытку;
-- post-события вызываются один раз после успешного завершения flush.
-
-## PSR-14 bridge
-
-`EventManager` может дополнительно отправлять lifecycle-события в `Psr\EventDispatcher\EventDispatcherInterface`.
-
-```php
-use Archetype\Event\EventManager;
-
-$events = new EventManager($psrDispatcher);
-// или: $events->setPsrEventDispatcher($psrDispatcher);
-```
-
-В PSR dispatcher уходит `Archetype\Event\PsrLifecycleEvent`:
-
-- `getName(): string` — имя lifecycle-события (`preUpdate`, `postFlush`, ...);
-- `getArgs(): object` — исходный payload (`EntityEventArgs` или `FlushEventArgs`).
-
-## Типовые сценарии: когда какое событие
-
-### Аудит: кто какие сущности менял
-
-Используйте `postInsert` / `postUpdate` / `postRemove` для записи аудит-лога
-после успешного выполнения DB-операции.
-
-```php
-use Archetype\Event\Events;
-use Archetype\Event\EntityEventArgs;
-
-$events->addEventListener(Events::POST_INSERT, function (EntityEventArgs $args): void {
-    $entity = $args->getEntity();
-    $logger->info('INSERT', [
-        'type' => $entity::class,
-        'entity' => $entity,
-    ]);
-});
-
-$events->addEventListener(Events::POST_UPDATE, function (EntityEventArgs $args): void {
-    $entity = $args->getEntity();
-    $fields = $args->getUpdateFields(); // ?array — какие поля обновились
-    $logger->info('UPDATE', [
-        'type' => $entity::class,
-        'fields' => $fields ? array_keys($fields) : 'all',
-    ]);
-});
-```
-
-### Инвалидация кэша после flush
-
-Используйте `postFlush` — он вызывается один раз после успешного завершения всех операций.
-
-```php
-use Archetype\Event\Events;
-use Archetype\Event\FlushEventArgs;
-
-$events->addEventListener(Events::POST_FLUSH, function (FlushEventArgs $args) use ($cache): void {
-    if ($args->getInsertCount() + $args->getUpdateCount() + $args->getRemoveCount() > 0) {
-        $cache->invalidateTag('products');
-    }
-});
-```
-
-### Валидация перед записью
-
-Используйте `preInsert` / `preUpdate` для проверки бизнес-правил непосредственно перед DB-операцией.
-Исключение в таком обработчике прерывает `flush()` до выполнения записи.
-`transactional()` откатит открытую им транзакцию при выходе с исключением.
-
-```php
-use Archetype\Event\Events;
-use Archetype\Event\EntityEventArgs;
-
-$events->addEventListener(Events::PRE_INSERT, function (EntityEventArgs $args): void {
-    $entity = $args->getEntity();
-    if ($entity instanceof Order && empty($entity->customerName)) {
-        throw new \DomainException('Order must have a customer name');
-    }
-});
-```
-
-### Подсчёт статистики flush
-
-`onFlush` позволяет увидеть, что будет выполнено, до начала DB-операций.
-
-```php
-use Archetype\Event\Events;
-use Archetype\Event\FlushEventArgs;
-
-$events->addEventListener(Events::ON_FLUSH, function (FlushEventArgs $args): void {
-    $metrics->gauge('uow.pending', $args->getPendingCount());
-});
-```
-
-### Какое событие для чего — таблица
-
-| Задача | Событие | Почему |
-|--------|---------|--------|
-| Аудит-лог | `postInsert` / `postUpdate` / `postRemove` | После успешной DB-операции |
-| Инвалидация кэша | `postFlush` | Один раз после всех операций |
-| Бизнес-валидация | `preInsert` / `preUpdate` | Исключение останавливает запись до SQL |
-| Метрики/observability | `onFlush` / `postFlush` | Подсчёт pending/результатов |
-| Модификация очереди | `preFlush` | До формирования операций |
-
-## Ограничения и нюансы
-
-1. Исключение в listener/subscriber не перехватывается `EventManager` и ломает текущий flush-path.
-2. `hasListeners()` проверяет только локальные listeners/subscribers `EventManager`.
-3. `UnitOfWork` dispatch-ит события если есть локальные listeners **или** подключён PSR dispatcher. PSR-only bridge работает без no-op заглушек.
-
-## См. также
-
-- [Unit of Work](unit-of-work.md)
-- [Транзакции](transactions.md)
-- [Ограничения](limitations.md)
-- [Архитектура](architecture.md)
+`hasListeners()` учитывает только локальные регистрации. `shouldDispatch()` учитывает и диспетчер PSR-14. Если приложению достаточно PSR-14, локальные обработчики не требуются.

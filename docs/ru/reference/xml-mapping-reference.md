@@ -1,8 +1,18 @@
-# XML-маппинг — полная спецификация
+# Элементы и атрибуты XML-маппера
 
-Полный справочник по всем элементам и атрибутам XML-маппера Archetype.
+[Справочник](README.md) · [Как устроен XML-маппер](xml-mapping.md)
+
+Здесь можно сверить имена атрибутов и допустимые сочетания. Примеры показывают отдельные фрагменты разных мапперов. Для запуска возьмите [полный пример с пользователями](../tutorials/first-crud.md).
+
+- [Как назвать классы](#mapper--корневой-элемент) и [описать результат](#resultmap)
+- [Конструктор](#constructor), [наследование](#discriminator) и [вложенный объект](#embeddablemap)
+- [Чтение свойств](#propertymap), [запись полей](#writemap) и [общие фрагменты SQL](#sql--include)
+- [Выборка](#select), [вставка](#insert), [получение ключа](#selectkey), [обновление](#update) и [удаление](#delete)
+- [Параметры SQL и проверка маппинга](#общие-правила)
 
 ## mapper — корневой элемент
+
+Из `namespace` генератор получает пространство имён классов и, по умолчанию, их общий префикс. В примере появятся `App\User\UserMapper` и `App\User\UserRegistry`. Атрибут `interface` связывает запросы с методами интерфейса. Здесь ему нужен метод `countUsers(): int`.
 
 ```xml
 <mapper namespace="App\User"
@@ -18,31 +28,33 @@
 
 | Атрибут | Обязательный | Значения | Описание |
 |---------|:---:|----------|----------|
-| `namespace` | Да | PHP namespace | Namespace сгенерированных классов |
-| `interface` | | FQCN | Интерфейс для генерации Repository |
-| `name` | | `^[A-Za-z_]\w*$` | Префикс классов (по умолчанию — последний сегмент namespace) |
-| `classPrefix` | | `^[A-Za-z_]\w*$` | Алиас для `name` |
-| `readAccess` | | `getter\|reflection\|mixed` | Стратегия чтения свойств для bind |
-| `writeAccess` | | `setter\|reflection\|mixed` | Стратегия записи полей при гидрации |
-| `assign` | | `setter\|reflection` | Стратегия присваивания связей/ключей |
+| `namespace` | Да | Пространство имён PHP | Пространство имён сгенерированных классов |
+| `interface` | | FQCN | Интерфейс репозитория |
+| `name` | | `^[A-Za-z_]\w*$` | Префикс классов (по умолчанию — последняя часть `namespace`) |
+| `classPrefix` | | `^[A-Za-z_]\w*$` | Префикс классов. Если задан также `name`, значения должны совпадать |
+| `readAccess` | | `getter\|reflection\|mixed` | Как читать свойства при подстановке параметров |
+| `writeAccess` | | `setter\|reflection\|mixed` | Как заполнять свойства объекта из строки |
+| `assign` | | `setter\|reflection` | Как присваивать связи и отдельно полученный ключ после вставки |
 | `constructor` | | `auto\|explicit\|none` | Стратегия создания объекта |
-| `textSubstitution` | | `raw\|identifier\|none` | Режим `${}` подстановки |
-| `softDeleteColumn` | | `column` или `table.column` | Колонка soft-delete policy |
+| `textSubstitution` | | `raw\|identifier\|none` | Режим текстовой подстановки `${…}` |
+| `softDeleteColumn` | | `column` или `table.column` | Колонка, по которой отбираются неудалённые строки |
 | `globalFilter` | | SQL выражение | Фильтр, автоматически добавляемый к `<select>` |
-| `tenantColumn` | | `column` или `table.column` | Колонка tenant scope policy |
-| `tenantParam` | | `^[A-Za-z_]\w*$` | Имя scalar-параметра метода для tenant scope |
-| `secretConverter` | | FQCN | Mapper-level converter для `secret="true"` |
+| `tenantColumn` | | `column` или `table.column` | Колонка с идентификатором организации |
+| `tenantParam` | | `^[A-Za-z_]\w*$` | Имя скалярного параметра с идентификатором организации |
+| `secretConverter` | | FQCN | Общий конвертер полей с `secret="true"` |
 | `auditCreatedAtColumn` | | `column` или `table.column` | Автозаполнение `CURRENT_TIMESTAMP` при `<insert>` |
-| `auditUpdatedAtColumn` | | `column` или `table.column` | Автозаполнение `CURRENT_TIMESTAMP` при `<insert>/<update>` |
+| `auditUpdatedAtColumn` | | `column` или `table.column` | `CURRENT_TIMESTAMP` при вставке и обновлении |
 | `auditCreatedByColumn` | | `column` или `table.column` | Автозаполнение из `auditActorParam` при `<insert>` |
 | `auditUpdatedByColumn` | | `column` или `table.column` | Автозаполнение из `auditActorParam` при `<insert>/<update>` |
-| `auditActorParam` | | `^[A-Za-z_]\w*$` | Имя scalar-параметра метода для `*_by` колонок |
+| `auditActorParam` | | `^[A-Za-z_]\w*$` | Имя скалярного параметра с идентификатором автора |
 
-> **Важно.** `tenantColumn` и `tenantParam` должны быть заданы вместе.
+Настройте `tenantColumn` и `tenantParam` вместе. В [примере с двумя организациями](../cookbook/multi-tenancy.md) показано, как проверить изоляцию при чтении и записи. За выбор подключения отвечает `client` в конкретном запросе. [Пример с репликой](../cookbook/read-replicas.md) показывает, почему это важно сразу после обновления.
 
 Генератор сохраняет значения параметров интерфейса по умолчанию. Ссылки на `self::` и `parent::` разрешаются в классе или интерфейсе, объявившем метод. Можно использовать доступные константы и варианты `enum`. Приватная константа и создание объекта через `new` в значении по умолчанию не поддерживаются. Для такого объекта передавайте аргумент явно или создавайте его в вызывающем коде.
 
 ## resultMap
+
+`id` карты используется в `<select resultMap="…">`, а `type` задаёт класс объекта. Атрибуты `insert`, `update` и `delete` указывают [Unit of Work](unit-of-work.md), какими запросами сохранять этот объект. Если вы только читаете данные, их можно опустить.
 
 ```xml
 <resultMap id="UserMap" type="App\User\User"
@@ -61,16 +73,16 @@
 |---------|:---:|----------|----------|
 | `id` | Да | string | Уникальный ID в маппере |
 | `type` | Да | FQCN | Класс сущности |
-| `idStrategy` | | `assigned\|generated` | Стратегия ID (по умолчанию `assigned`) |
-| `persistMissingId` | | `error\|insert` | Политика persist без ID (только при `generated`) |
-| `insert` | | string | ID `<insert>` оператора |
-| `update` | | string | ID `<update>` оператора (список через `,`) |
-| `delete` | | string | ID `<delete>` оператора (список через `,`) |
+| `idStrategy` | | `assigned\|generated` | Источник ключа (по умолчанию `assigned`) |
+| `persistMissingId` | | `error\|insert` | Как `persist()` обрабатывает объект без ключа (только при `generated`) |
+| `insert` | | string | Имя запроса `<insert>` |
+| `update` | | string | Имена запросов `<update>` через запятую |
+| `delete` | | string | Имена запросов `<delete>` через запятую |
 | `cacheUsage` | | `read_only\|nonstrict_read_write\|read_write` | Задаёт стратегию L2 для явного поиска по ключу |
-| `cacheRegion` | | string | Имя entity region; требует `cacheUsage`, по умолчанию = `type` |
+| `cacheRegion` | | string | Имя региона объектов. Требует `cacheUsage`, по умолчанию совпадает с `type` |
 | `readAccess` | | `getter\|reflection\|mixed` | Переопределение чтения |
 | `writeAccess` | | `setter\|reflection\|mixed` | Переопределение записи |
-| `assign` | | `setter\|reflection` | Переопределение присваивания |
+| `assign` | | `setter\|reflection` | Как присваивать связи и отдельно полученный ключ в этой карте. [Пример с сеттером](result-mapping.md#чем-assign-отличается-от-writeaccess) |
 | `constructor` | | `auto\|explicit\|none` | Переопределение конструктора |
 
 ### Атрибуты id / result
@@ -79,12 +91,12 @@
 |---------|:---:|----------|
 | `property` | Да | Имя свойства в сущности |
 | `column` | Да | Имя колонки в SQL-результате |
-| `cast` | | Каст типа |
+| `cast` | | Приведение типа |
 | `converter` | | Класс конвертера (метод `from()`) |
-| `secret` | | `true\|false`; при `true` использует field-level `converter` или mapper-level `secretConverter` |
-| `readAccess` | | `getter\|reflection` |
-| `writeAccess` | | `setter\|reflection` |
-| `assign` | | Алиас для `writeAccess` |
+| `secret` | | `true\|false`. При `true` нужен `converter` поля или общий `secretConverter` |
+| `readAccess` | | `getter\|reflection\|mixed` |
+| `writeAccess` | | `setter\|reflection\|mixed` |
+| `assign` | | На отдельном поле задаёт способ записи значения, как `writeAccess`. Разные значения на одном поле вызовут ошибку |
 | `getter` | | Имя метода при `readAccess="getter"` |
 | `setter` | | Имя метода при `writeAccess="setter"` |
 
@@ -93,15 +105,17 @@
 | Cast | Описание |
 |------|----------|
 | `int`, `float`, `string`, `bool` | Простое приведение |
-| `strict:int`, `strict:float`, `strict:string`, `strict:bool` | Строгое (ошибка при потере данных) |
+| `strict:int`, `strict:float`, `strict:string`, `strict:bool` | [Проверка типа и диапазона](type-conversion.md). Для дробей сохраняются ограничения точности `float` |
 | `enum:FQCN` | `FQCN::from($value)` |
 | `enum:FQCN::method` | `FQCN::method($value)` |
 | `class:FQCN` | `new FQCN($value)` |
 | `class:FQCN::method` | `FQCN::method($value)` |
 
-> **Важно.** `converter` и `cast` взаимоисключающие. Преобразования не применяются к `NULL`.
+Для поля выберите `converter` или `cast`. Значение `NULL` проходит без преобразования. В [описании типов](type-conversion.md) есть примеры с перечислениями и классами.
 
 ## constructor
+
+Если порядок аргументов важен, перечислите свойства в том порядке, в котором их принимает конструктор. В примере сначала передаётся `id`, затем `email`.
 
 ```xml
 <resultMap id="UserMap" type="App\User\User" constructor="explicit">
@@ -116,13 +130,13 @@
 
 | Стратегия | Описание |
 |-----------|----------|
-| `auto` | Все параметры конструктора матчатся по `property` из `<id>/<result>/<embeddable>` |
+| `auto` | Маппер сопоставляет имена параметров конструктора с `property` в `<id>`, `<result>` и `<embeddable>` |
 | `explicit` | Порядок задаётся через `<constructor><arg property="..."/></constructor>` |
 | `none` | Объект создаётся без вызова конструктора |
 
 ## discriminator
 
-`<discriminator>` используется для STI, JTI и TPC. Для STI это прямой маппинг из одной таблицы, для JTI/TPC — выбор дочернего `resultMap`, где уже задаются нужные DML-цепочки.
+Значение из колонки `type` определяет класс объекта. При `dog` маппер выберет `DogMap` и прочитает ещё и породу. Неизвестное значение при `default="error"` вызовет исключение.
 
 ```xml
 <resultMap id="AnimalMap" type="App\Animal">
@@ -139,26 +153,32 @@
   <result property="type" column="type"/>
   <result property="breed" column="breed"/>
 </resultMap>
+
+<resultMap id="CatMap" type="App\Cat">
+  <id property="id" column="id"/>
+  <result property="type" column="type"/>
+  <result property="lives" column="lives" cast="int"/>
+</resultMap>
 ```
 
 | Атрибут | Описание |
 |---------|----------|
-| `column` | Колонка-дискриминатор (должна быть в `<id>/<result>` этого resultMap) |
+| `column` | Колонка, объявленная в `<id>` или `<result>` этой карты |
 | `default` | `error` (`RuntimeException` при неизвестном значении) или `base` (объект базового типа) |
 
-### Нюансы стратегий (STI/JTI/TPC)
+### Порядок запросов при наследовании
 
-| Стратегия | SELECT | `insert/update/delete` в дочернем `resultMap` | Порядок выполнения |
-|-----------|--------|-----------------------------------------------|--------------------|
-| STI | Одна таблица | Обычно по одному statement на операцию | Не критичен (один statement) |
-| JTI | `JOIN` базовой и дочерней таблиц | Часто список IDs через `,` | Выполняется строго слева направо; обычно `insert`: base → child, `delete`: child → base |
-| TPC | `UNION ALL` по таблицам типов | Обычно по одному statement на тип | Если указан список IDs, тоже выполняется слева направо |
+| Стратегия | Откуда читает `SELECT` | Как задать запись |
+|---|---|---|
+| STI | Одна таблица на всю иерархию | Обычно достаточно одного запроса на операцию |
+| JTI | `JOIN` базовой и дочерней таблиц | Перечислите запросы через запятую. При вставке обычно нужна сначала базовая строка, при удалении — дочерняя |
+| TPC | `UNION ALL` по таблицам конкретных типов | Обычно у каждого типа свой запрос |
 
-> Порядок statement задаётся самим списком в атрибуте и не переставляется рантаймом. Подробные примеры JTI/TPC: [Наследование](inheritance-mapping.md).
+Маппер выполняет запросы слева направо в порядке, указанном в карте. Примеры для трёх схем есть в разделе [Наследование](inheritance-mapping.md).
 
 ## embeddableMap
 
-Value object / композит:
+Сумма и валюта могут лежать в двух колонках одной строки. Карта собирает из них один объект `Money`. Если обе колонки содержат `NULL`, в примере получится `null`.
 
 ```xml
 <embeddableMap id="MoneyMap" type="App\Money"
@@ -176,13 +196,15 @@ Value object / композит:
 | Атрибут | Описание |
 |---------|----------|
 | `id` | Уникальный ID |
-| `type` | Класс value object |
-| `nullIfAll` | Если все поля `NULL` → вернуть `null` |
-| `nullIfAny` | Если хотя бы одно поле `NULL` → вернуть `null` |
+| `type` | Класс вложенного объекта |
+| `nullIfAll` | Вернуть `null`, когда все поля равны `NULL` |
+| `nullIfAny` | Вернуть `null`, когда хотя бы одно поле равно `NULL` |
 | `constructor` | `auto\|explicit\|none` |
 | `readAccess`, `writeAccess` | Как в resultMap |
 
 ## embeddable в resultMap
+
+Префикс `price_` добавляется к именам из `MoneyMap`. Запрос для `ProductMap` должен вернуть `id`, `price_amount` и `price_currency`. Так можно [использовать одну карту](embeddables.md) для нескольких денежных сумм в одном объекте.
 
 ```xml
 <resultMap id="ProductMap" type="App\Product">
@@ -199,7 +221,7 @@ Value object / композит:
 
 ## propertyMap
 
-Карта доступа к свойствам для `#{param.prop}`:
+Когда встречается `#{user.email}`, маппер должен прочитать адрес из объекта. В примере чтение `email` пойдёт через геттер, даже если у объекта есть публичное поле.
 
 ```xml
 <propertyMap id="UserProps" type="App\User\User" access="auto">
@@ -212,22 +234,21 @@ Value object / композит:
 
 | access | Описание |
 |--------|----------|
-| `auto` | getter → public property → reflection |
+| `auto` | Сначала геттер, затем публичное свойство, затем доступ через рефлексию |
 | `getter` | `get{Name}()` / `is{Name}()` |
 | `property` | Публичное свойство |
-| `reflection` | Через bound closure |
+| `reflection` | Через замыкание с доступом к свойствам класса |
 | `method` | Произвольный метод (требует атрибут `method`) |
 
 ## writeMap
 
-Карта свойств для операций записи:
+Карта задаёт, какие поля можно использовать при вставке и изменении. Например, у `id` в этой карте стоит `never`, у `status` — `update`. Пример совместного применения с маской полей есть в [руководстве по частичному обновлению](../cookbook/partial-updates.md).
 
 ```xml
-<writeMap id="UserWrite" type="App\User\User" propertyMap="UserProps">
+<writeMap id="UserWrite" type="App\User\User">
   <field property="id" column="id" write="never"/>
   <field property="email" column="email" write="both"/>
   <field property="status" column="status" write="update"/>
-  <embeddable property="price" map="MoneyMap" columnPrefix="price_" write="both"/>
 </writeMap>
 ```
 
@@ -249,17 +270,15 @@ Value object / композит:
 </select>
 ```
 
-- `<sql>` — только на верхнем уровне внутри `<mapper>`
-- `<include>` — внутри statements и `<sql>`
-- Циклические ссылки запрещены
-- Вложенные include разрешены
+Объявляйте `<sql>` непосредственно внутри `<mapper>`. Вставить его с помощью `<include>` можно в запрос или в другой фрагмент. Если фрагменты ссылаются друг на друга по кругу, генерация остановится.
 
 ## select
 
+Для объекта укажите `resultMap`, для скаляра или строки в виде массива — `resultType`. Вместе их задать нельзя. Пример ниже берёт блокировку при чтении и требует открытой транзакции.
+
 ```xml
 <select id="getUser" resultMap="UserMap" client="default"
-        lock="update" lockWait="nowait"
-        criteria="UserCriteria" pagination="UserPage">
+        lock="update" lockWait="nowait">
   SELECT id, email, name FROM users WHERE id = #{id}
 </select>
 ```
@@ -272,42 +291,66 @@ Value object / композит:
 | `client` | Имя клиента (по умолчанию `default`) |
 | `lock` | `update\|share` — [блокировка строк](pessimistic-locking.md) в транзакции выбранного клиента |
 | `lockWait` | `nowait\|skip_locked` (требует `lock`) |
-| `stream` | `true\|false`; потоковая выборка |
-| `readOnly` | `true\|false`; отключает identity map/snapshot |
+| `stream` | `true\|false`. Читать строки последовательно |
+| `readOnly` | `true\|false`. Пропустить карту идентичности и создание снимка |
 | `lookup` | `primaryKey` включает [поиск в Identity Map перед SQL](identity-map.md#поиск-по-первичному-ключу) по полному ключу. Требует `resultMap` и типизированный интерфейс |
-| `noIdentity` | `true\|false`; принудительно отключает identity map/snapshot |
-| `cacheTtl` | Положительное целое; включает TTL result cache |
-| `cacheRegion` | Имя query region; требует `cacheTtl` |
-| `cacheMode` | `normal\|get\|put\|refresh`; требует `cacheTtl`, задаёт режим query cache |
+| `noIdentity` | `true\|false`. Отключить карту идентичности и создание снимка |
+| `cacheTtl` | Срок хранения результата запроса в секундах. Укажите положительное целое число |
+| `cacheRegion` | Имя региона запросов. Требует `cacheTtl` |
+| `cacheMode` | `normal\|get\|put\|refresh`. Режим кэша запросов, требует `cacheTtl` |
 | `criteria` | ID `<criteria>` |
 | `projection` | ID `<projection>` |
 | `pagination` | ID `<pagination>` |
-| `softDelete` | `true\|false`; вкл/выкл soft-delete policy для select |
-| `withDeletedParam` | Имя bool-параметра; `true` отключает soft-delete фильтр |
+| `softDelete` | `true\|false`. Применять ли фильтр мягкого удаления |
+| `withDeletedParam` | Имя аргумента типа `bool`. Значение `true` включает в выборку удалённые строки |
 | `policyScopeParam` | Имя параметра с `PolicyScopeProvider` |
 | `globalFilter` | Дополнительный фильтр на уровне select |
-| `applyGlobalFilter` | `true\|false`; применять ли mapper-level `globalFilter` |
-| `applyTenantScope` | `true\|false`; применять ли mapper-level tenant scope |
-| `profile` | SQL-профиль (compile-time) |
+| `applyGlobalFilter` | `true\|false`. Применять ли `globalFilter` маппера |
+| `applyTenantScope` | `true\|false`. Применять ли фильтр организации из `<mapper>` |
+| `profile` | Профиль SQL для генерации |
 | `textSubstitution` | Режим `${}` |
 
-Ограничения:
+### Сочетания атрибутов чтения
+
 - `stream="true"` нельзя сочетать с `resultType="array"`.
 - `cacheTtl` нельзя сочетать с `stream="true"` или `lock`.
-- Для `lock` откройте транзакцию до вызова маппера. Блокирующий запрос нельзя использовать с `lookup="primaryKey"` или как загрузчик кешируемой коллекции.
-- `stream/readOnly/noIdentity` не поддерживаются для `resultMap` с relations.
-- `withDeletedParam` требует soft-delete policy на select и bool-параметр метода.
-- Для top-level `UNION/INTERSECT/EXCEPT` policy-фильтры (`tenantScope/softDelete/policyScope/globalFilter`) не добавляются автоматически.
+- Для `lock` откройте транзакцию до вызова маппера. Блокирующий запрос нельзя использовать с `lookup="primaryKey"` или как загрузчик кэшируемой коллекции.
+- `stream/readOnly/noIdentity` не поддерживаются для `resultMap` со связями.
+- `withDeletedParam` требует включённого фильтра мягкого удаления и параметра метода типа `bool`.
+- `cacheRegion` и `cacheMode` у запроса требуют `cacheTtl`. Кэш объектов в `resultMap` настраивается отдельно.
 
-### Сброс кеша после записи
+### Общий фильтр для нескольких выборок
 
-У `insert`, `update` и `delete` по умолчанию включён сброс всех регионов запросов текущего маппера. Для точечного сброса задайте `cacheEvictRegions="users.list, users.detail"`. Указывать можно только регионы, которые используются в `select` с `cacheTtl` в этом маппере. Параметр `cacheEvict="false"` отключает сброс и несовместим с `cacheEvictRegions`. См. [кеш запросов](l2-cache.md#границы-видимости).
+Парсер отклонит `UNION`, `INTERSECT` или `EXCEPT` на верхнем уровне, если к запросу нужно добавить фильтр организации, мягкого удаления, `policyScopeParam` или `globalFilter`. Условие в конце составного запроса могло бы затронуть только последнюю ветку.
+
+Если обе выборки возвращают одинаковую колонку для фильтра, оберните их в подзапрос. Здесь фильтр `deleted_at IS NULL` относится к результату обеих веток. Для метода `countVisible(): int` понадобятся две таблицы с колонкой `deleted_at`.
+
+```xml
+<mapper namespace="App\Directory" interface="App\Directory\Repository"
+        softDeleteColumn="deleted_at">
+  <select id="countVisible" resultType="int">
+    SELECT COUNT(*)
+    FROM (
+      SELECT deleted_at FROM users
+      UNION ALL
+      SELECT deleted_at FROM guests
+    ) AS people
+  </select>
+</mapper>
+```
+
+Если условия различаются, задайте их в каждой ветке явно и проверьте, что в каждой исключены недоступные строки.
+
+### Сброс кэша после записи
+
+У `insert`, `update` и `delete` по умолчанию включён сброс всех регионов запросов текущего маппера. Для точечного сброса задайте `cacheEvictRegions="users.list, users.detail"`. Указывать можно только регионы, которые используются в `select` с `cacheTtl` в этом маппере. Параметр `cacheEvict="false"` отключает сброс и несовместим с `cacheEvictRegions`. См. [кэш запросов](l2-cache.md#границы-видимости).
 
 ## insert
 
+В этом примере PostgreSQL возвращает `id`, а маппер записывает его в свойство объекта. Другие варианты и поведение при ошибке присваивания описаны в [разделе о ключах](xml-mapping.md#кто-назначает-ключ-при-вставке).
+
 ```xml
-<insert id="insertUser" keyProperty="id" returning="id"
-        writeMap="UserWrite" writeParam="user">
+<insert id="insertUser" keyProperty="id" returning="id">
   INSERT INTO users (email, name) VALUES (#{user.email}, #{user.name})
 </insert>
 ```
@@ -318,26 +361,29 @@ Value object / композит:
 | `client` | Имя клиента |
 | `keyProperty` | Свойство для записи сгенерированного ID |
 | `keyFromParam` | Взять ключ из параметра метода |
-| `returning` | Выражение RETURNING (PostgreSQL) или `*` |
+| `returning` | Имя колонки или `*` для `RETURNING` в PostgreSQL |
 | `resultMap` | ID resultMap (только при `returning="*"`) |
 | `assignToParam` | Записать результат RETURNING в параметр |
 | `writeMap` | ID writeMap |
 | `writeParam` | Имя параметра для writeMap |
-| `bulkParam` | Параметр `array` или `iterable` для bulk insert |
+| `bulkParam` | Параметр `array` или `iterable` для пакетной вставки |
 | `upsert` | Диалект upsert `pg` или `mysql` |
-| `upsertConflict` | Список conflict-колонок через запятую (только с `upsert`) |
-| `upsertUpdate` | Список update-колонок через запятую (только с `upsert`) |
+| `upsertConflict` | Колонки для проверки конфликта через запятую (только с `upsert`) |
+| `upsertUpdate` | Колонки для обновления через запятую (только с `upsert`) |
 
-Ограничения:
+### Пакетная вставка и конфликты ключей
+
 - `bulkParam` нельзя комбинировать с `returning`, `selectKey`, `keyProperty`, `keyFromParam`, `assignToParam`.
-- `bulkParam` и `upsert` поддерживаются только для статического SQL (без dynamic SQL и `${...}`).
+- `bulkParam` и `upsert` поддерживаются только для статического SQL (без динамического SQL и `${...}`).
 - `upsertConflict/upsertUpdate` без `upsert` — ошибка.
 - `upsert` нельзя использовать, если SQL уже содержит `ON CONFLICT`/`ON DUPLICATE KEY`.
-- `upsert="pg"` + пустой `upsertUpdate` => `DO NOTHING`.
+- Если `upsertUpdate` пуст, при `upsert="pg"` генератор добавит `DO NOTHING`.
 - Для получения ключа из `ON CONFLICT DO UPDATE` укажите `returning="id"`. При `DO NOTHING` пропущенная строка даёт `null` для метода с необязательным ключом.
-- `upsert="mysql"` + пустой `upsertUpdate` => no-op update по первой conflict-колонке.
+- Пустой `upsertUpdate` при `upsert="mysql"` даёт присваивание первой колонке из `upsertConflict` её же значения.
 
 ## selectKey
+
+Если приложению нужен отдельный запрос для получения ключа, поместите его в `<selectKey>`. Он выполнится после вставки. В примере используется функция MySQL.
 
 ```xml
 <insert id="insertUser">
@@ -357,9 +403,10 @@ Value object / композит:
 
 ## update
 
+Выражение в `SET` увеличивает версию в базе. Сравнение в `WHERE` защищает от перезаписи более свежих данных. [Проверка числа строк и обновление версии в объекте](optimistic-locking.md) выполняются при записи через `UnitOfWork`. При прямом вызове метода проверяйте его результат самостоятельно.
+
 ```xml
-<update id="updateUser" optimisticLock="true" versionProperty="version"
-        writeMap="UserWrite">
+<update id="updateUser" optimisticLock="true" versionProperty="version">
   UPDATE users SET name = #{user.name}, version = #{user.version} + 1
   WHERE id = #{user.id} AND version = #{user.version}
 </update>
@@ -371,14 +418,16 @@ Value object / композит:
 | `client` | Имя клиента |
 | `writeMap` | ID writeMap |
 | `writeParam` | Имя параметра для writeMap |
-| `bulkParam` | Параметр `array` или `iterable` для bulk update |
-| `optimisticLock` | `true` — проверять rowCount, бросать исключение при 0 |
-| `versionProperty` | Свойство версии (инкрементируется после update) |
+| `bulkParam` | Параметр `array` или `iterable` для пакетного обновления |
+| `optimisticLock` | При `true` маппер в `UnitOfWork` выбрасывает исключение, если запрос не затронул ни одной строки |
+| `versionProperty` | Свойство версии. При успешной записи через `UnitOfWork` увеличивается на единицу |
 
 ## delete
 
+Здесь удаляется сама строка. Для [мягкого удаления](../cookbook/soft-deletes.md) используйте `UPDATE`, который заполняет дату удаления.
+
 ```xml
-<delete id="deleteUser" writeMap="UserWrite">
+<delete id="deleteUser">
   DELETE FROM users WHERE id = #{id}
 </delete>
 ```
@@ -389,12 +438,13 @@ Value object / композит:
 | `client` | Имя клиента |
 | `writeMap` | ID writeMap |
 | `writeParam` | Имя параметра для writeMap |
-| `bulkParam` | Параметр `array` или `iterable` для bulk delete |
+| `bulkParam` | Параметр `array` или `iterable` для пакетного удаления |
 
-Ограничения для `<update>/<delete>`:
+Для `<update>` и `<delete>` действуют общие правила.
+
 - `writeParam` без `writeMap` — ошибка.
-- `bulkParam` не поддерживается с dynamic SQL и `${...}`.
-- Для `update`: `versionProperty` требует `optimisticLock="true"`.
+- `bulkParam` не поддерживается с динамическим SQL и `${...}`.
+- У `<update>` атрибут `versionProperty` требует `optimisticLock="true"`.
 
 ## Общие правила
 
@@ -402,45 +452,33 @@ Value object / композит:
 
 ### Плейсхолдеры
 
-- `#{name}` — скалярный параметр (bind value)
-- `#{param.prop}` — свойство объекта (глубина = 1)
-- `#{prop}` — краткая форма при одном объектном параметре
-- `${name}` — текстовая подстановка (требует `textSubstitution`)
+| Запись | Откуда берётся значение |
+|---|---|
+| `#{name}` | Скалярный параметр метода |
+| `#{param.prop}` | Свойство объекта. Поддерживается один уровень вложенности |
+| `#{prop}` | Сокращение при одном объектном аргументе, если имя свойства не занято параметром метода |
+| `${name}` | Текстовая подстановка по правилам [`textSubstitution`](dynamic-sql-reference.md) |
 
 ### Нормализация SQL
 
-- Последовательности пробелов → один пробел
-- Строковые литералы в кавычках не изменяются
-- Применяется после сборки динамического SQL
+После сборки динамического запроса генератор сводит последовательности пробелов между частями SQL к одному пробелу. Содержимое строковых литералов сохраняется.
 
-### Валидация
+### Что проверить перед генерацией
 
-Генератор отвергает XML при:
-- Дублирование property/column в resultMap
-- Ссылка на несуществующий resultMap/sql/statement
-- Циклические include или owned-связи
-- Несовпадение параметров с плейсхолдерами
-- `converter` + `cast` одновременно
-- `secret="true"` без field-level `converter` и без mapper-level `secretConverter`
-- `tenantColumn` и `tenantParam` заданы не вместе
-- `auditCreatedByColumn/auditUpdatedByColumn` без `auditActorParam` (и наоборот)
-- `globalFilter` пустой, содержит `;`, `${...}` или `:param` вместо `#{param}`
-- `resultMap` + `resultType` в одном select
-- `stream="true"` с `resultType="array"`
-- `cacheTtl` с `stream` или `lock`
-- `cacheRegion` или `cacheMode` без `cacheTtl`
-- `stream/readOnly/noIdentity` для `resultMap` с relations
-- `withDeletedParam` без soft-delete policy или с не-bool параметром
-- `policyScopeParam` ссылается на параметр без `PolicyScopeProvider`
-- `bulkParam` с dynamic SQL или `${...}`
-- `upsertConflict/upsertUpdate` без `upsert`
-- `upsert` с dynamic SQL или с уже присутствующим conflict clause
-- Неподдерживаемые теги или атрибуты
+Запустите [диагностику](diagnostics.md). Если ошибка указывает на карту или запрос, начните с соответствующей группы.
+
+- **Имена и ссылки.** Каждое свойство и колонка в карте должны быть однозначны. Проверьте, что ссылки на `resultMap`, фрагменты `sql` и запросы ведут к существующим элементам. Циклы в `include` и во владении объектами недопустимы.
+- **Поля.** Для `secret="true"` задайте `converter` на поле или `secretConverter` на маппере. На одном поле нельзя сочетать `converter` и `cast`.
+- **Аргументы.** Сверьте имена в `#{…}` с сигнатурой метода. Аргумент для `policyScopeParam` должен реализовать `PolicyScopeProvider`.
+- **Общие условия.** `globalFilter` должен содержать выражение без `;` и `${…}`. Для параметра используйте `#{param}` вместо `:param`. Настройте `tenantColumn` вместе с `tenantParam`.
+- **Аудит.** Если указана хотя бы одна колонка автора (`auditCreatedByColumn` или `auditUpdatedByColumn`), задайте `auditActorParam`. Если обе колонки отсутствуют, уберите этот параметр.
+
+Сочетания, зависящие от операции, перечислены в разделах [select](#select), [insert](#insert), [update](#update) и [delete](#delete). Если парсер не узнаёт атрибут, сверьте его расположение с [XSD](../../../resources/xsd/mapper-v1.xsd).
 
 ## См. также
 
-- [XML-маппинг (основы)](xml-mapping.md) — введение с примерами
-- [Маппинг отношений](association-mapping.md) — association/collection
-- [L2 cache](l2-cache.md) — entity/query/collection cache contract
-- [Динамический SQL](dynamic-sql-reference.md) — if, where, foreach
-- [Главная](../index.md) — навигация
+- [Как связать SQL с методом PHP](xml-mapping.md)
+- [Связи между объектами](association-mapping.md)
+- [Как кэшировать объекты, запросы и коллекции](l2-cache.md)
+- [Условия и циклы в динамическом SQL](dynamic-sql-reference.md)
+- [Все разделы документации](../index.md)

@@ -1,61 +1,51 @@
-# Интеграция с Laravel
+# Как подключить Archetype к Laravel
 
-Практический рецепт подключения Archetype в Laravel через Service Provider и контейнер.
+Представьте, что вы добавляете в приложение одну операцию через Archetype. Обработчик получает пользователя по ID, меняет имя и вызывает `flush()`. Для этого контейнер должен передать ему репозиторий и Unit of Work, которые знают об **одном и том же** загруженном пользователе.
 
-> В проекте нет официального Laravel-пакета. Рекомендуемый путь — явная регистрация сервисов.
+Покажем это на интерфейсе `App\User\Repository` из [урока про CRUD](../tutorials/first-crud.md). Остальные модели приложения могут продолжать работать через Eloquent. Отдельный пакет интеграции с Laravel для этого примера не требуется.
 
-**Задача.** подключить Archetype так, чтобы все репозитории разделяли один `MapperRegistry` и один `UnitOfWork` в рамках запроса.
+## Подготовьте классы и таблицу
 
-**Ограничения.** не создавайте отдельные экземпляры mapper'ов “на каждый репозиторий”, иначе ломается консистентность identity/snapshot maps.
+[Подключите библиотеку](../reference/installation.md) и перенесите `User.php` и `Repository.php` в `app/User/`, а файл `user.xml` в `mappers/`. Ваша тестовая база должна содержать таблицу `users` со столбцами `id`, `email` и `name`. В этом примере полагаемся на миграции приложения. Генератор таблицу не создаёт.
 
-### Пример из жизни
+Если `App\` в вашем приложении соответствует `app/`, дополните существующую запись в `composer.json` вторым путём. Сохраните остальные пространства имён.
 
-Сценарий: команда переводит Laravel-проект с Eloquent на Archetype для модуля «Каталог товаров», где нужен точный контроль SQL и partial-update.
-
-- Вы уже используете Laravel DI, `config/database.php`, Artisan и PHPUnit. Не хочется ломать привычный workflow.
-- Через `ArchetypeServiceProvider` вы регистрируете `ClientRegistry` (берёт настройки из стандартного `database.php`), `MapperRegistry`, `UnitOfWork` и `EntityManager` как singleton.
-- Интерфейс `ProductRepository` резолвится из `MapperRegistry`, а не создаётся отдельно — чтение и запись работают в одном `IdentityMap`.
-- В контроллере ничего не меняется по стилю:
-
-```php
-public function update(int $id, Request $request): JsonResponse
+```json
 {
-    $product = $this->products->getProduct($id);
-    $product->name = $request->input('name');
-    $this->em->persist($product);
-    $this->em->flush();
-    return response()->json($product);
+  "autoload": {
+    "psr-4": {
+      "App\\": ["app/", "var/generated/App/"]
+    }
+  }
 }
 ```
 
-Итого: Archetype встраивается в Laravel без изменения привычек команды. Artisan-команда `archetype:codegen` запускается в CI рядом с `php artisan test`.
+```bash
+composer dump-autoload
+php vendor/bin/archetype diagnostics --in mappers --no-sql --strict
+php vendor/bin/archetype codegen --in mappers --out var/generated
+```
 
-## Что настраиваем
+Теперь `App\User\UserRegistry` можно загрузить из `var/generated/App/User/`. При сборке приложения повторяйте генерацию после каждого изменения маппинга или интерфейса. Если в проекте используется закрытый список классов Composer (`--classmap-authoritative`), обновляйте его после генерации.
 
-Минимальный набор:
+## Зарегистрируйте сервисы
 
-- `ClientRegistry` для подключения к БД;
-- `MapperRegistry` с фабриками `*Registry::create($clients)` из generated-кода;
-- `UnitOfWork` + `EntityManager` для write-сценариев;
-- binding интерфейсов репозиториев в Laravel DI.
+Ниже провайдер для подключения по имени хоста и порту. Он берёт параметры из `database.connections` и создаёт отдельный клиент Archetype. При такой настройке транзакция Eloquent не охватывает запись через Archetype, даже если оба соединения ведут в одну базу.
 
-## Service Provider
+### `app/Providers/ArchetypeServiceProvider.php`
 
 ```php
 <?php
-
 declare(strict_types=1);
 
 namespace App\Providers;
 
+use App\User\Repository;
 use App\User\User;
 use App\User\UserRegistry;
 use App\User\UserRepository;
 use Archetype\Database\ClientRegistry;
-use Archetype\Mapper\EntityManager;
 use Archetype\Mapper\MapperRegistry;
-use Archetype\Mapper\SharedIdentityMap;
-use Archetype\Mapper\SharedSnapshotMap;
 use Archetype\Mapper\UnitOfWork;
 use Illuminate\Support\ServiceProvider;
 
@@ -63,275 +53,113 @@ final class ArchetypeServiceProvider extends ServiceProvider
 {
     public function register(): void
     {
-        $this->app->singleton(ClientRegistry::class, function (): ClientRegistry {
+        $this->app->scoped(ClientRegistry::class, static function ($app): ClientRegistry {
+            $config = $app->make('config');
+            $name = $config->get('database.default');
+            $db = $config->get("database.connections.{$name}");
+            $driver = $db['driver'] ?? '';
+            if (!in_array($driver, ['pgsql', 'mysql', 'mariadb'], true)) {
+                throw new \RuntimeException("Unsupported database driver for {$name}");
+            }
+
+            $params = [
+                'host' => $db['host'],
+                'port' => (int) ($db['port'] ?? ($driver === 'pgsql' ? 5432 : 3306)),
+                'dbname' => $db['database'],
+                'username' => $db['username'],
+                'password' => $db['password'],
+            ];
+
             $clients = new ClientRegistry();
-
-            $default = (string)config('database.default', 'pgsql');
-            $db = (array)config("database.connections.{$default}", []);
-            $driver = (string)($db['driver'] ?? '');
-
             if ($driver === 'pgsql') {
-                $clients->registerPdoPg('default', [
-                    'host' => (string)($db['host'] ?? '127.0.0.1'),
-                    'port' => (int)($db['port'] ?? 5432),
-                    'dbname' => (string)($db['database'] ?? 'app'),
-                    'username' => (string)($db['username'] ?? 'app'),
-                    'password' => (string)($db['password'] ?? ''),
-                    'connection_name' => 'default',
-                    'statement_cache_size' => (int)config('archetype.statement_cache_size', 128),
-                    'emulate_prepares' => false,
-                ]);
-            } elseif (in_array($driver, ['mysql', 'mariadb'], true)) {
-                $clients->registerPdoMy('default', [
-                    'host' => (string)($db['host'] ?? '127.0.0.1'),
-                    'port' => (int)($db['port'] ?? 3306),
-                    'dbname' => (string)($db['database'] ?? 'app'),
-                    'username' => (string)($db['username'] ?? 'app'),
-                    'password' => (string)($db['password'] ?? ''),
-                    'charset' => (string)($db['charset'] ?? 'utf8mb4'),
-                    'connection_name' => 'default',
-                    'statement_cache_size' => (int)config('archetype.statement_cache_size', 128),
-                    'emulate_prepares' => false,
-                ]);
+                $clients->registerPdoPg('default', $params);
             } else {
-                throw new \RuntimeException("Archetype: unsupported Laravel DB driver '{$driver}'.");
+                $params['charset'] = $db['charset'] ?? 'utf8mb4';
+                $clients->registerPdoMy('default', $params);
             }
 
             return $clients;
         });
 
-        $this->app->singleton(SharedIdentityMap::class);
-        $this->app->singleton(SharedSnapshotMap::class);
-
-        $this->app->singleton(MapperRegistry::class, function ($app): MapperRegistry {
+        $this->app->scoped(MapperRegistry::class, static function ($app): MapperRegistry {
             $clients = $app->make(ClientRegistry::class);
-
-            return new MapperRegistry(
-                mappers: [
-                    User::class => static fn() => UserRegistry::create($clients),
-                ],
-                identityMap: $app->make(SharedIdentityMap::class),
-                snapshotMap: $app->make(SharedSnapshotMap::class),
-            );
+            return new MapperRegistry([User::class => UserRegistry::create($clients)]);
         });
 
-        $this->app->singleton(UnitOfWork::class, function ($app): UnitOfWork {
-            $clients = $app->make(ClientRegistry::class);
-            $registry = $app->make(MapperRegistry::class);
-
-            return new UnitOfWork($registry, $clients->get('default')->getTransactionManager());
-        });
-
-        $this->app->singleton(EntityManager::class, function ($app): EntityManager {
-            return new EntityManager($app->make(UnitOfWork::class));
-        });
-
-        $this->app->singleton(UserRepository::class, function ($app): UserRepository {
+        $this->app->scoped(Repository::class, static function ($app): Repository {
             $mapper = $app->make(MapperRegistry::class)->getMapper(User::class);
-            if (!$mapper instanceof UserRepository) {
-                throw new \RuntimeException('Archetype mapper does not implement UserRepository.');
-            }
+            return new UserRepository($mapper);
+        });
 
-            return $mapper;
+        $this->app->scoped(UnitOfWork::class, static function ($app): UnitOfWork {
+            $db = $app->make(ClientRegistry::class)->get('default');
+            return new UnitOfWork(
+                $app->make(MapperRegistry::class),
+                $db->getTransactionManager(),
+            );
         });
     }
 }
 ```
 
-Ключевой принцип: для интерфейса репозитория возвращайте mapper из `MapperRegistry`, а не создавайте новый через `UserRegistry::create(...)`. Тогда чтение/запись используют общий `IdentityMap`/`SnapshotMap`.
+Здесь легко перепутать два сгенерированных класса. `UserRegistry::create()` возвращает `UserMapper`. Интерфейс `App\User\Repository` реализует `UserRepository`, и его конструктору нужен этот маппер. Если вернуть маппер напрямую из фабрики `Repository`, PHP сообщит о несовпадении типов.
 
-Регистрация провайдера:
+Добавьте `App\Providers\ArchetypeServiceProvider::class` в список провайдеров приложения. В проектах с файлом `bootstrap/providers.php` это возвращаемый им массив. Если у вас список хранится в `config/app.php`, используйте раздел `providers`.
 
-- Laravel 11+: `bootstrap/providers.php`
-- Laravel 10 и ниже: `config/app.php` (`providers`)
+Почему здесь `scoped()`? В пределах запроса или задания очереди все потребители получают общий реестр. При переходе к следующему заданию контейнер должен начать с чистого состояния. В долгоживущем процессе убедитесь, что цикл обработки сбрасывает эту область и что другие сервисы не удерживают ссылку на старый репозиторий.
 
-## Конфигурация и autoload
+## Проверьте сохранение
 
-`config/archetype.php`:
+В примере имя уже прошло проверку на уровне приложения. Если пользователя нет, обработчик возвращает `false`. Исключение базы данных при этом не превращается в сообщение «пользователь не найден».
 
-```php
-<?php
-
-return [
-    'statement_cache_size' => (int)env('ARCHETYPE_STMT_CACHE', 128),
-    'mappers_path' => base_path('mappers'),
-    'generated_path' => base_path('app/Generated'),
-];
-```
-
-Чтобы Laravel видел generated-классы, добавьте путь в `composer.json`:
-
-```json
-{
-  "autoload": {
-    "classmap": [
-      "app/Generated/"
-    ]
-  }
-}
-```
-
-После генерации обновляйте autoload:
-
-```bash
-composer dump-autoload
-```
-
-## Artisan-команда для codegen
+### `app/Actions/RenameUser.php`
 
 ```php
 <?php
-
 declare(strict_types=1);
 
-namespace App\Console\Commands;
+namespace App\Actions;
 
-use Illuminate\Console\Command;
+use App\User\Repository;
+use Archetype\Mapper\UnitOfWork;
 
-final class ArchetypeCodegenCommand extends Command
+final readonly class RenameUser
 {
-    protected $signature = 'archetype:codegen
-                            {--in= : Путь к XML или директории}
-                            {--out= : Путь для generated-классов}
-                            {--strict : Сначала запустить diagnostics --strict}';
-
-    protected $description = 'Генерация кода Archetype из XML-маппинга';
-
-    public function handle(): int
+    public function __construct(private Repository $users, private UnitOfWork $work)
     {
-        $in = (string)($this->option('in') ?: config('archetype.mappers_path', base_path('mappers')));
-        $out = (string)($this->option('out') ?: config('archetype.generated_path', base_path('app/Generated')));
-        $bin = $this->resolveArchetypeBin();
-
-        if ($this->option('strict')) {
-            $diagnostics = sprintf(
-                'php %s diagnostics --in %s --strict',
-                escapeshellarg($bin),
-                escapeshellarg($in),
-            );
-            passthru($diagnostics, $code);
-            if ($code !== 0) {
-                return $code;
-            }
-        }
-
-        $codegen = sprintf(
-            'php %s codegen --in %s --out %s',
-            escapeshellarg($bin),
-            escapeshellarg($in),
-            escapeshellarg($out),
-        );
-
-        passthru($codegen, $code);
-        return $code;
     }
 
-    private function resolveArchetypeBin(): string
-    {
-        $vendorBin = base_path('vendor/bin/archetype');
-        if (is_file($vendorBin)) {
-            return $vendorBin;
-        }
-
-        return base_path('bin/archetype');
-    }
-}
-```
-
-Использование:
-
-```bash
-php artisan archetype:codegen
-php artisan archetype:codegen --strict
-php artisan archetype:codegen --in=mappers --out=app/Generated
-```
-
-## Использование в контроллере
-
-```php
-<?php
-
-declare(strict_types=1);
-
-namespace App\Http\Controllers;
-
-use App\User\User;
-use App\User\UserRepository;
-use Archetype\Mapper\EntityManager;
-use Illuminate\Http\JsonResponse;
-use Illuminate\Http\Request;
-
-final class UserController extends Controller
-{
-    public function __construct(
-        private readonly UserRepository $users,
-        private readonly EntityManager $em,
-    ) {
-    }
-
-    public function show(int $id): JsonResponse
-    {
-        return response()->json($this->users->getUser($id));
-    }
-
-    public function store(Request $request): JsonResponse
-    {
-        $user = new User();
-        $user->id = (int)$request->input('id');
-        $user->email = (string)$request->input('email');
-        $user->name = (string)$request->input('name');
-
-        $this->em->add($user);
-        $this->em->flush();
-
-        return response()->json($user, 201);
-    }
-
-    public function update(int $id, Request $request): JsonResponse
+    public function __invoke(int $id, string $name): bool
     {
         $user = $this->users->getUser($id);
-        $user->name = (string)$request->input('name', $user->name);
+        if ($user === null) {
+            return false;
+        }
 
-        $this->em->persist($user);
-        $this->em->flush();
-
-        return response()->json($user);
+        $user->name = $name;
+        $this->work->flush();
+        return true;
     }
 }
 ```
 
-## Тестирование
+В интеграционном тесте подготовьте строку с `id = 7` и именем Alex. Сделайте её видимой для соединения Archetype. Например, если тестовый фреймворк открывает транзакцию на другом соединении и вставляет строку внутри неё, клиент Archetype может эту строку не увидеть.
 
-1. Unit: подменяйте интерфейс репозитория через `$this->app->instance(UserRepository::class, $mock)`.
-2. Integration: используйте отдельную тестовую БД и тот же Service Provider.
-3. Перед интеграционными тестами запускайте генерацию:
-
-```bash
-php artisan archetype:codegen --strict
+```php
+$rename = $this->app->make(\App\Actions\RenameUser::class);
+self::assertTrue($rename(7, 'Alex Lee'));
+$this->assertDatabaseHas('users', ['id' => 7, 'name' => 'Alex Lee']);
 ```
 
-## Частые ошибки
+Если в памяти имя изменилось, а в базе осталось прежним, сравните объекты, которые вернули маппер и репозиторий для одной строки в этом же тесте.
 
-1. `Class ...Registry not found`
+```php
+self::assertSame(
+    $this->app->make(\Archetype\Mapper\MapperRegistry::class)->getMapper(\App\User\User::class)->getUser(7),
+    $this->app->make(\App\User\Repository::class)->getUser(7),
+);
+```
 
-Причина: не запускали codegen или не обновили autoload после генерации.
+В провайдере есть ровно один вызов `UserRegistry::create()`. Второй такой вызов в привязке `Repository` создал бы отдельный маппер. Тогда Unit of Work мог бы не увидеть снимок, с которым нужно сравнить изменённый объект.
 
-2. Разный mapper-объект для чтения и записи
-
-Причина: `UserRepository` создаётся отдельно через `UserRegistry::create(...)`, а `UnitOfWork` работает с mapper из `MapperRegistry`.
-
-Решение: bind интерфейс через `MapperRegistry::getMapper(User::class)`.
-
-3. Неверный драйвер из `database.connections.*`
-
-Причина: в provider не обработан текущий `driver`.
-
-Решение: явно поддержать `pgsql` и `mysql/mariadb` в `ClientRegistry`.
-
-## См. также
-
-- [Интеграция с Symfony](integration-symfony.md)
-- [Конфигурация](../reference/configuration.md)
-- [Unit of Work](../reference/unit-of-work.md)
-- [CLI-команды](../reference/cli-reference.md)
-- [Тестирование](testing.md)
+[Как работает Unit of Work](../tutorials/using-unit-of-work.md) · [Тестирование](testing.md) · [Настройка Symfony](integration-symfony.md)

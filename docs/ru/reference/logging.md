@@ -1,27 +1,79 @@
-# SQL-логирование и метрики
+# Журнал SQL и метрики
 
-Логирование запросов, метрики, tracing-хуки и policy-проверка безопасного production-конфига.
+[Справочник](README.md) · [Подключения](configuration.md) · [Производительность](performance.md)
 
-## Базовый logger в PDO-клиенте
+Почему список из трёх пользователей открывается медленно? Это может быть один дорогой запрос или три одинаковых запроса с разными ID. Начните с подсчёта обращений к базе. Для этого не нужно записывать в журнал адреса пользователей и значения всех параметров.
 
-`registerPdoPg/registerPdoMy` принимают `logger` callable.
+## Как найти повторяющийся запрос
+
+В `queries.php` намеренно создадим ситуацию N+1. Сначала получим три идентификатора, затем запросим каждого пользователя по отдельности. Понадобятся [маппер пользователей и `users-db.php`](../tutorials/first-crud.md).
+
+### `queries.php`
 
 ```php
-$clients->registerPdoPg('default', [
-    'host' => '127.0.0.1',
-    'dbname' => 'myapp',
-    'username' => 'postgres',
-    'password' => 'secret',
-    'logger' => function (
-        string $kind,
-        string $sql,
-        ?array $bind,
-        string $connection,
-        ?float $durationMs
-    ): void {
-        // ...
-    },
-]);
+<?php
+declare(strict_types=1);
+
+use App\User\UserRegistry;
+use Archetype\Diagnostics\QueryLogger;
+use Archetype\Diagnostics\QueryMetrics;
+use Archetype\Diagnostics\QueryNPlusOneDetector;
+
+[$db, $clients] = require __DIR__ . '/users-db.php';
+$metrics = new QueryMetrics();
+$detector = new QueryNPlusOneDetector(minCount: 3, minUniqueBinds: 2);
+
+$sink = static function (
+    string $level,
+    string $kind,
+    string $sql,
+    ?array $bind,
+    string $connection,
+    ?float $durationMs,
+): void {
+    echo $level, ' / ', $kind, PHP_EOL;
+};
+$logger = QueryLogger::forProduction(
+    $sink,
+    minLevel: 'debug',
+    metrics: $metrics,
+    nPlusOne: $detector,
+);
+$db->setLogger($logger);
+$users = UserRegistry::create($clients);
+
+foreach ($db->select('SELECT id FROM users ORDER BY id') as $row) {
+    $users->getUser((int) $row['id']);
+}
+
+echo 'Queries — ', $metrics->snapshot()['byKind']['select']['count'], PHP_EOL;
+foreach ($detector->snapshot()['suspects'] as $query) {
+    echo 'Repeated — ', $query['count'], ' / ', $query['uniqueBinds'], PHP_EOL;
+}
+```
+
+Запустите `php queries.php`. Подключение журнала после загрузки `users-db.php` оставляет создание и заполнение таблицы за пределами измерения.
+
+```text
+debug / select
+debug / select
+debug / select
+debug / select
+Queries — 4
+Repeated — 3 / 3
+```
+
+Последняя строка означает, что один и тот же запрос выполнился три раза с тремя разными наборами параметров. Это повод проверить место вызова. Похожая картина бывает и при намеренной обработке записей по одной.
+
+**Проверьте исправление на тех же данных.** Замените первый цикл целиком на `$users->listUsers();`. Останется один `SELECT`, строка `Repeated` исчезнет. Для связей разберите [пакетную загрузку](batch-select.md).
+
+## Как подключить обработчик к клиенту
+
+У существующего клиента можно вызвать `setLogger($logger)`. При создании клиента через `registerPdoPg()` или `registerPdoMy()` добавьте обработчик к [параметрам подключения](configuration.md).
+
+```php
+$params['logger'] = $logger;
+$clients->registerPdoPg('default', $params);
 ```
 
 `PdoClient` и `HttpClient` определяют сигнатуру при установке логгера.
@@ -31,7 +83,7 @@ $clients->registerPdoPg('default', [
 объекты, методы и строки вида `Класс::метод`.
 
 Клиент передаёт исходные SQL и параметры текущего вызова, в том числе при
-попадании в кеш выражений. У `PdoClient::selectStream()` запись появляется при
+попадании в кэш выражений. У `PdoClient::selectStream()` запись появляется при
 закрытии курсора, а длительность включает время обхода потока. Событие получает
 обработчик, установленный на момент закрытия. Если при открытии курсора
 логгер был включён, замена обработчика сохраняет время начала запроса.
@@ -47,182 +99,89 @@ $clients->registerPdoPg('default', [
 и закрыть собственную точку сохранения. При ошибке самого SQL сохраняется
 исходное исключение базы данных.
 
-Исключения `L2CacheLogger` не меняют результат операции с кешем. При записи и удалении ключа в режиме `read_write` кеш уведомляет логгер после снятия блокировки.
+Исключения `L2CacheLogger` не меняют результат операции с кэшем. При записи и удалении ключа в режиме `read_write` кэш уведомляет логгер после снятия блокировки.
 
 ## QueryLogger
 
-`QueryLogger` — обёртка поверх sink с уровнями, sampling, метриками и хуками.
+Обработчик, переданный напрямую клиенту, и получатель событий `QueryLogger` (`sink`) принимают разные аргументы. В `queries.php` клиент вызывает `QueryLogger`, а тот передаёт данные функции `$sink`. У неё шесть аргументов, первым приходит уровень сообщения.
 
-```php
-use Archetype\Diagnostics\QueryLogger;
-use Archetype\Diagnostics\QueryMetrics;
+### Аргументы получателя
 
-$metrics = new QueryMetrics();
+| Количество | Аргументы по порядку |
+|---|---|
+| 5 | `kind`, `sql`, `bind`, `connection`, `durationMs` |
+| 6 | `level`, `kind`, `sql`, `bind`, `connection`, `durationMs` |
+| 7 | Те же шесть и контекст `trace`, если он доступен |
 
-$logger = new QueryLogger(
-    sink: function (
-        string $level,
-        string $kind,
-        string $sql,
-        ?array $bind,
-        string $conn,
-        ?float $ms
-    ): void {
-        // ...
-    },
-    sampleRate: 0.1,
-    slowThresholdMs: 50.0,
-    minLevel: 'debug',
-    metrics: $metrics,
-);
-```
-
-### Сигнатуры sink
-
-`QueryLogger` может вызывать sink в нескольких вариантах (или вы можете сделать sink variadic):
-- 5 аргументов: `kind, sql, bind, connection, durationMs` (без `level`);
-- 6 аргументов: `level, kind, sql, bind, connection, durationMs`;
-- 7 аргументов: `level, kind, sql, bind, connection, durationMs, trace` (если trace context включен).
-
-Важно: если вы используете `QueryLogger`, его sink должен принимать хотя бы 5 аргументов (или быть variadic).
+Принимайте не менее пяти аргументов или используйте переменное число параметров. Седьмой аргумент сделайте необязательным, чтобы обработчик мог работать и без контекста.
 
 ### Конструктор (ключевые параметры)
 
 | Параметр | Тип | Описание |
 |----------|-----|----------|
-| `sink` | `callable` | Целевой логгер |
-| `sampleRate` | `float` | Диапазон `0.0..1.0` |
-| `slowThresholdMs` | `?float` | Порог slow-query |
-| `minLevel` | `int|string` | `debug/info/warn/error` |
+| `sink` | `callable` | Функция, принимающая события |
+| `sampleRate` | `float` | Доля событий от 0 до 1 |
+| `slowThresholdMs` | `?float` | Порог медленного запроса в миллисекундах |
+| `minLevel` | `int\|string` | `debug/info/warn/error` |
 | `metrics` | `?QueryMetrics` | Сбор метрик |
-| `nPlusOne` | `?QueryNPlusOneDetector` | N+1 детектор |
-| `traceContextProvider` | `?callable` | Возвращает trace context (`array|null`) |
-| `traceHook` | `?callable` | Хук по лог-событию |
-| `slowQueryHook` | `?callable` | Хук только для slow-query |
-| `explainProvider` | `?callable` | Источник EXPLAIN payload для slow-query |
-| `bindRedactor` | `?callable` | Маскирование bind before logging |
+| `nPlusOne` | `?QueryNPlusOneDetector` | Поиск повторяющихся запросов |
+| `traceContextProvider` | `?callable` | Возвращает контекст запроса (`array\|null`) |
+| `traceHook` | `?callable` | Получает события после фильтров |
+| `slowQueryHook` | `?callable` | Получает медленные запросы |
+| `explainProvider` | `?callable` | Запрашивает план медленного запроса |
+| `bindRedactor` | `?callable` | Скрывает значения параметров перед выводом |
 
-### Уровни
+### Какой уровень выбрать
 
-Сейчас QueryLogger вычисляет уровень так:
-- `warn` — если `durationMs >= slowThresholdMs`;
-- `debug` — иначе.
+При заданном пороге `slowThresholdMs` запрос с известной длительностью не меньше порога получает уровень `warn`. Остальные запросы получают `debug`. Затем применяются минимальный уровень `minLevel` и доля сохраняемых событий `sampleRate`.
 
-`minLevel` фильтрует события после вычисления уровня.
-
-## Tracing и slow-query hooks
-
-### Trace context + traceHook
+У `QueryLogger::forProduction()` по умолчанию задан `minLevel: 'info'`. Если порог медленных запросов не настроен, все запросы попадут в `debug` и до получателя не дойдут. В учебном примере мы явно выбрали `debug`, чтобы увидеть каждую строку. Для вывода только медленных запросов можно оставить `info` и задать порог.
 
 ```php
-$logger = new QueryLogger(
-    sink: $sink,
-    traceContextProvider: static fn (): array => [
-        'trace_id' => '...',
-        'span_id' => '...',
-        'request_id' => '...',
-    ],
-    traceHook: static function (array $event): void {
-        // event: level, kind, sql, bind, connection, duration_ms, trace?
-    }
-);
+$logger = QueryLogger::forProduction($sink, slowThresholdMs: 50.0, metrics: $metrics);
+$db->setLogger($logger);
 ```
 
-Особенности:
-- `traceHook` вызывается только если событие прошло `minLevel` и `sampleRate`.
-- Если sink умеет принимать 7 аргументов (или variadic), в него передаётся `trace` седьмым аргументом.
+## Счётчики и поиск N+1
 
-### Slow-query hook + explainProvider
+`QueryMetrics` и `QueryNPlusOneDetector` получают события до фильтра по уровню и частоте. Поэтому даже при редких записях в журнал можно увидеть общее число запросов.
+
+- В `snapshot()['byKind']` для каждой операции есть число вызовов `count`, суммарное время `totalMs` и максимум `maxMs`. Длительность измеряется в миллисекундах. Запрос без известной длительности всё равно увеличивает `count`.
+- В `snapshot()['byLevel']` собраны количества сообщений каждого уровня.
+- В `QueryNPlusOneDetector::snapshot()` список `suspects` содержит запросы, у которых достигнуты оба порога, `minCount` и `minUniqueBinds`. По умолчанию это пять вызовов и два набора параметров. `onlySelect` по умолчанию включён, `maxUniqueBinds` ограничивает число отслеживаемых наборов, по умолчанию их 500.
+
+У обоих объектов есть `reset()`. В долгоживущем процессе сохраните результаты и обнулите счётчики между независимыми заданиями. Иначе пять одиночных запросов из пяти заданий могут выглядеть как одна серия N+1.
+
+## Как увидеть медленные запросы
+
+При обработке запроса полезно связать длительность SQL с конкретным заданием или HTTP-запросом. Верните идентификатор из `traceContextProvider`. Если он доступен, его увидят `traceHook` и получатель с седьмым аргументом.
 
 ```php
-$logger = new QueryLogger(
-    sink: $sink,
+$logger = QueryLogger::forProduction(
+    $sink,
     slowThresholdMs: 50.0,
-    explainProvider: static function (string $kind, string $sql, ?array $bind, string $conn): array {
-        return ['plan' => '...'];
-    },
+    traceContextProvider: static fn(): array => ['request_id' => $requestId],
     slowQueryHook: static function (array $event): void {
-        // event['slow'] = true
-        // event['slow_threshold_ms'] = ...
-        // event['explain'] | event['explain_error']
-    }
+        error_log(sprintf('%s took %.1f ms', $event['kind'], $event['duration_ms']));
+    },
 );
+$db->setLogger($logger);
 ```
 
-Особенности:
-- `slowQueryHook` вызывается до sampling-фильтра (даже при `sampleRate=0`).
-- Исключение в `explainProvider` не ломает поток: в событие пишется `explain_error`.
+Два обработчика вызываются в разное время.
 
-## Bind redaction
+- `slowQueryHook` получает медленный запрос до проверки `minLevel` и `sampleRate`. Его можно использовать для отдельной статистики, даже если обычные события почти не попадают в журнал.
+- `traceHook` получает только прошедшие оба фильтра события. В массиве есть `level`, `kind`, `sql`, `bind`, `connection`, `duration_ms` и при наличии `trace`.
 
-`bindRedactor` применяется к bind и для sink, и для hook payload.
+Если передать `explainProvider`, он получит тип операции, SQL, **исходные параметры** и имя подключения. Его результат будет доступен в `explain` у медленного события. При исключении появится `explain_error`. Перед выгрузкой плана проверьте, какие значения он содержит.
 
-Встроенный redactor:
+## Какие данные попадут в журнал
 
-```php
-use Archetype\Diagnostics\QueryLogger;
+Встроенный метод `QueryLogger::redactBindValues()` маскирует значения по именам чувствительных параметров. `forProduction()` включает его по умолчанию. При вызове конструктора напрямую задайте `bindRedactor: [QueryLogger::class, 'redactBindValues']` или свою функцию. Она должна вернуть массив или `null`.
 
-$logger = new QueryLogger(
-    sink: $sink,
-    bindRedactor: [QueryLogger::class, 'redactBindValues']
-);
-```
+Маскирование применяется к параметрам, переданным в `sink`, `traceHook` и `slowQueryHook`. Оно не удаляет литералы из SQL. Из имени позиционного параметра также нельзя узнать, какое значение в нём хранится. Если достаточно уровня, длительности и типа операции, как в примере, не выводите SQL и параметры.
 
-`QueryLogger::forProduction(...)` включает встроенный redaction по умолчанию:
-
-```php
-$logger = QueryLogger::forProduction($sink);
-```
-
-> **Важно.** `explainProvider` получает исходные bind-значения. Если explain payload логируется, маскируйте его отдельно.
-
-## QueryMetrics
-
-```php
-$metrics = new QueryMetrics();
-$snapshot = $metrics->snapshot();
-$metrics->reset();
-```
-
-Формат snapshot:
-
-```php
-$snapshot = [
-  'byKind' => [
-    'select' => ['count' => 42, 'totalMs' => 156.7, 'maxMs' => 30.1],
-  ],
-  'byLevel' => [
-    'debug' => 40,
-    'warn' => 2,
-  ],
-];
-```
-
-Метрики собираются независимо от sampling логгера.
-
-## N+1 detector
-
-```php
-use Archetype\Diagnostics\QueryNPlusOneDetector;
-
-$n1 = new QueryNPlusOneDetector(
-    minCount: 5,
-    minUniqueBinds: 2,
-    onlySelect: true,
-    maxUniqueBinds: 500,
-);
-
-$logger = new QueryLogger(sink: $sink, nPlusOne: $n1);
-$report = $n1->snapshot();
-```
-
-Событие попадает в suspects, если:
-- `count >= minCount`
-- `uniqueBinds >= minUniqueBinds`
-
-## Production policy
-
-`QueryLoggerPolicy` позволяет проверить, что логгер безопасен для production (включена маскировка bind):
+При запуске приложения можно проверить конфигурацию.
 
 ```php
 use Archetype\Diagnostics\QueryLoggerPolicy;
@@ -230,41 +189,7 @@ use Archetype\Diagnostics\QueryLoggerPolicy;
 QueryLoggerPolicy::assertProductionSafe($logger, 'db-main');
 ```
 
-Что считается safe:
-- `null` logger;
-- `QueryLogger` (или `[$queryLogger, '__invoke']`) с включённым bind redaction.
-
-## Как подключить QueryLogger к клиенту
-
-`QueryLogger` реализует `__invoke(...)`, поэтому его можно передать напрямую в `logger`:
-
-```php
-use Archetype\Database\ClientRegistry;
-use Archetype\Diagnostics\QueryLogger;
-
-$clients = new ClientRegistry();
-
-$sink = static function (
-    string $level,
-    string $kind,
-    string $sql,
-    ?array $bind,
-    string $connection,
-    ?float $durationMs
-): void {
-    // ...
-};
-
-$qlog = QueryLogger::forProduction($sink, slowThresholdMs: 50.0);
-
-$clients->registerPdoPg('default', [
-    'host' => '127.0.0.1',
-    'dbname' => 'myapp',
-    'username' => 'postgres',
-    'password' => 'secret',
-    'logger' => $qlog,
-]);
-```
+Проверка принимает `null` или `QueryLogger` с включённой функцией маскирования, включая форму `[$logger, '__invoke']`. Она проверяет наличие функции, а содержимое итоговых сообщений зависит от вашего обработчика.
 
 ## См. также
 

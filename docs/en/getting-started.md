@@ -6,7 +6,14 @@ Read the temperature at a weather station, change it and verify the stored value
 
 ## Create an application
 
-Start in an empty directory. Composer will look for application classes in `src/` and generated classes in `var/generated/App/`.
+If you have a checkout, start in the directory that contains `archetype/`. Create a sibling directory for the application and run the rest of the commands from there.
+
+```sh
+mkdir -p weather/src/Weather weather/mappers
+cd weather
+```
+
+Save the following file in `weather/`. Composer will look for application classes in `src/` and generated classes in `var/generated/App/`.
 
 ### `composer.json`
 
@@ -28,14 +35,14 @@ Start in an empty directory. Composer will look for application classes in `src/
 }
 ```
 
-If the package is available from your Composer repository, run `composer require vinogradsoft/archetype`.
-
-To try an unpublished checkout, place the application next to the `archetype` directory and use the following commands instead.
+For a local checkout, tell Composer where to find the library and install its dependencies.
 
 ```sh
 composer config repositories.archetype path ../archetype
 composer require vinogradsoft/archetype:@dev
 ```
+
+If your Composer repository already provides the package, you can replace both commands with `composer require vinogradsoft/archetype`.
 
 ## Define the PHP contract
 
@@ -73,7 +80,9 @@ interface Observations
 
 ## Map columns and write SQL
 
-The column names differ from the PHP properties. `resultMap` connects them, `id` identifies a station and `update` tells the unit of work which method writes a changed station. The XSD path provides IDE completion. The generator validates the mapping against the PHP types.
+Follow the `code` argument through `readStation()`. Archetype binds it to `#{code}` in the query. When a row comes back, `StationMap` identifies the station by `station_key` and turns `degrees_c` into an integer for the `temperature` property.
+
+The update takes the reverse path. `#{station.temperature}` reads a property of the object passed to `changeTemperature()`. The `update` attribute tells the unit of work which statement saves a changed station. The XSD path enables completion in your editor.
 
 ### `mappers/weather.xml`
 
@@ -98,14 +107,14 @@ The column names differ from the PHP properties. `resultMap` connects them, `id`
 </mapper>
 ```
 
-From the application root, run
+Check the mapping and generate its PHP implementation from the application root.
 
 ```sh
 php vendor/bin/archetype diagnostics --in mappers --no-sql --strict
 php vendor/bin/archetype codegen --in mappers --out var/generated
 ```
 
-These commands read the source files without running the SQL. Repeat generation after changing mappings or PHP contracts. Keep the generated directory out of version control and include it in the deployment build.
+Neither command needs a database table. Open `var/generated/App/Weather/` to find the `WeatherRegistry` used below. You can also look for your `SELECT` in `WeatherDataAccess.php`. Repeat generation after changing a mapping or interface.
 
 ## Read, update and verify
 
@@ -151,12 +160,14 @@ $work->clearManagedState();
 echo $weather->readStation('MSK-01')->temperature, PHP_EOL;
 ```
 
-Run `php run.php`. The two lines should be
+Run `php run.php` and compare the output with these two readings.
 
 ```text
 12
 15
 ```
+
+**Try removing just `$work->flush();`.** Leave the call to `clearManagedState()` in place. The next run prints `12` twice. The assignment changed the object, but the second read went back to SQLite and found the original row. Restore the call to `flush()` before continuing.
 
 If `WeatherRegistry` is missing, check the PSR-4 paths, run `composer dump-autoload` after changing them and repeat generation. A missing driver means that the CLI PHP binary needs PDO SQLite. The table disappears when the process exits.
 

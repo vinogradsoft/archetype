@@ -1,403 +1,130 @@
-# Использование Unit of Work
+# Когда Unit of Work записывает изменения
 
-Пошаговое руководство по Unit of Work: как управлять изменениями нескольких сущностей в одной транзакции.
+[Учебные примеры](README.md) · [Справочник Unit of Work](../reference/unit-of-work.md)
 
-**Задача.** научиться собирать несколько `insert/update/delete` в один `flush()` и понимать границы транзакций.
+Нужно переименовать пользователя, удалить старую учётную запись и создать новую. Если третья операция завершится ошибкой, первые две тоже должны отмениться. Это удобно проверить на одной таблице и одном подключении.
 
-**Подготовка.** для сущностей настроен write-graph (в `resultMap` указаны `insert/update/delete` statement'ы), и выполнен `codegen`.
+В [уроке про CRUD](first-crud.md) мы вызывали `insertUser()` и `updateUser()` напрямую. Здесь отложим запись до общего `flush()`, а затем посмотрим, как сделать откат уже выполненного SQL.
 
-**Ожидаемый результат.** вы выполняете несколько операций так, что они проходят “всё или ничего” в одной транзакции.
+## Подготовка
 
-Если вы собираете пример в один файл-скрипт — не забудьте `require __DIR__ . '/vendor/autoload.php';`.
+Вам понадобятся `App\User\User`, `App\User\Repository`, `mappers/user.xml` и [`users-db.php`](first-crud.md#данные-для-следующих-уроков). Если вы только что прошли урок про CRUD, всё готово. При изменении интерфейса или XML повторите генерацию.
 
-## Зачем нужен Unit of Work
-
-Без UoW каждый вызов маппера — отдельная операция. Если вы создаёте пользователя
-и заказ, а на втором INSERT произойдёт ошибка — первый останется в БД:
-
-```php
-// Без UoW — нет транзакции между операциями
-$userMapper->insertUser($user);   //  выполнен
-$orderMapper->insertOrder($order); // Внимание ошибка — user уже в БД!
+```sh
+php vendor/bin/archetype codegen --in mappers/user.xml --out var/generated
 ```
 
-Unit of Work решает эту проблему:
+Откройте `UserMap` в XML. В атрибутах `insert`, `update` и `delete` указаны имена трёх запросов. По ним маппер определяет, какой SQL выполнить для каждой операции. В этом примере `idStrategy="assigned"`, так что новому пользователю мы сами присвоим ID.
+
+## Измените три записи
+
+Сохраните файл рядом с `users-db.php`. Список `listUsers()` в нашем маппинге помечен `readOnly="true"`. Поэтому вывод показывает содержимое таблицы и позволяет сравнить его с состоянием объектов в PHP.
+
+### `changes.php`
 
 ```php
-// С UoW — одна транзакция
-$uow->add($user);
-$uow->add($order);
-$uow->flush(); // Всё в одной транзакции: или всё, или ничего
-```
+<?php
+declare(strict_types=1);
 
-## Настройка
-
-```php
-use Archetype\Database\ClientRegistry;
-use Archetype\Mapper\MapperRegistry;
-use Archetype\Mapper\UnitOfWork;
 use App\User\User;
 use App\User\UserRegistry;
-use App\Order\Order;
-use App\Order\OrderRegistry;
+use Archetype\Mapper\MapperRegistry;
+use Archetype\Mapper\UnitOfWork;
 
-// 1. Подключение к БД
-$clients = new ClientRegistry();
-$clients->registerPdoPg('default', [
-    'host'     => '127.0.0.1',
-    'dbname'   => 'myapp',
-    'username' => 'postgres',
-    'password' => 'secret',
-]);
+[$db, $clients] = require __DIR__ . '/users-db.php';
+$mappers = new MapperRegistry([User::class => UserRegistry::create($clients)]);
+$users = $mappers->getMapper(User::class);
+$work = new UnitOfWork($mappers, $db->getTransactionManager());
 
-// 2. Реестр мапперов — lazy-фабрики для каждого типа сущности
-$mapperRegistry = new MapperRegistry([
-    User::class  => fn() => UserRegistry::create($clients),
-    Order::class => fn() => OrderRegistry::create($clients),
-]);
+$alex = $users->getUser(7) ?? throw new RuntimeException('Missing Alex');
+$maya = $users->getUser(9) ?? throw new RuntimeException('Missing Maya');
+$alex->name = 'Alex Lee';
+$work->remove($maya);
 
-// 3. Получаем менеджер транзакций
-$client = $clients->get('default');
-$tx = $client->getTransactionManager();
+$sam = new User();
+$sam->id = 15;
+$sam->name = 'Sam';
+$sam->email = 'sam@example.org';
+$work->add($sam);
 
-// 4. Создаём UoW
-$uow = new UnitOfWork($mapperRegistry, $tx);
+echo implode(', ', array_column($users->listUsers(), 'name')), PHP_EOL;
+$work->flush();
+echo implode(', ', array_column($users->listUsers(), 'name')), PHP_EOL;
 ```
 
-> MapperRegistry принимает массив `[ClassName => callable]`.
-> Callable вызывается лениво при первом обращении к маппер.
+Запустите `php changes.php`. Обратите внимание, что в первой строке ещё есть Maya, а Sam появляется только во второй.
 
-## Создание сущностей (add)
-
-```php
-$user = new User();
-$user->email = 'alice@example.com';
-$user->name = 'Alice';
-
-$uow->add($user);
-// Эквивалентно: $uow->insert($user);
+```text
+Alex, Maya, Ada
+Alex Lee, Ada, Sam
 ```
 
-Вы можете добавить несколько сущностей:
+### Как маппер узнал об изменении имени
+
+Мы получили `$alex` через маппер из того же `MapperRegistry`, с которым работает Unit of Work. При чтении маппер запомнил исходные значения полей. Такой набор значений называют снимком. Вызов `flush()` сравнил объект со снимком и обнаружил новое имя. Поэтому в примере нет отдельного вызова `persist($alex)`.
+
+Для удаления и вставки требовалось явное решение приложения. Вызов `remove($maya)` поставил удаление в очередь, а `add($sam)` назначил вставку. В частности, наличие ID у Sam само по себе ничего не говорит о наличии строки в таблице. При вызове `persist($sam)` с заданным ID маппер попытался бы обновить существующую строку.
+
+Попробуйте перед изменением имени вызвать `$work->setAutoDetectChanges(false);`. Вторая строка начнётся с `Alex`. Добавьте `$work->persist($alex);` после присваивания, и имя снова обновится. В этом режиме вы сами указываете, какие объекты следует записать.
+
+## Проверьте откат
+
+По умолчанию `flush()` открывает транзакцию на время записи. Иногда в неё нужно включить и другой запрос, например проверку результата перед подтверждением. Метод `transactional()` открывает транзакцию **до** вызова переданной функции.
+
+В отдельном скрипте изменим имя, принудительно отправим обновление в базу и сымитируем отказ проверки. Промежуточный `flush()` нужен здесь, чтобы увидеть изменение внутри транзакции. В обычном случае `transactional()` сам вызывает `flush()` после успешного завершения функции.
+
+### `rollback.php`
 
 ```php
-$user1 = new User();
-$user1->email = 'alice@example.com';
-$user1->name = 'Alice';
+<?php
+declare(strict_types=1);
 
-$user2 = new User();
-$user2->email = 'bob@example.com';
-$user2->name = 'Bob';
-
-$uow->add($user1);
-$uow->add($user2);
-
-// Ничего ещё не записано в БД!
-// Всё произойдёт при flush()
-```
-
-## Обновление сущностей (persist)
-
-```php
-// Сначала читаем через маппер
-$userMapper = UserRegistry::create($clients);
-$user = $userMapper->getUser(1);
-
-// Изменяем
-$user->name = 'Alice Updated';
-
-// Регистрируем для обновления
-$uow->persist($user);
-// Эквивалентно: $uow->update($user);
-```
-
-> **Важно.** `persist()/update()` требуют ID.
-> Исключение: если в XML `resultMap` включен `persistMissingId="insert"` (и `idStrategy="generated"`), объект без ID попадёт в insert.
-
-### Частичное обновление (partial-update)
-
-Если маппер поддерживает partial-update, можно обновить только нужные поля:
-
-```php
-$uow->markDirty($user, ['name', 'email']);
-$uow->flush();
-// SQL: UPDATE users SET name = ?, email = ? WHERE id = ?
-```
-
-## Удаление сущностей (remove)
-
-```php
-$user = $userMapper->getUser(99);
-$uow->remove($user);
-```
-
-## flush и транзакции
-
-`flush()` выполняет накопленные операции в порядке:
-
-1. INSERT
-2. UPDATE
-3. orphanRemoval
-4. DELETE
-
-По умолчанию `flush()` использует режим `FlushOptions::perFlush()`.
-
-```php
-$uow->add($newUser);
-$uow->persist($updatedUser);
-$uow->remove($deletedUser);
-
-$uow->flush();
-// 1. BEGIN TRANSACTION
-// 2. INSERT INTO users ... (newUser)
-// 3. UPDATE users ... (updatedUser)
-// 4. DELETE FROM users ... (deletedUser)
-// 5. COMMIT
-```
-
-### FlushOptions
-
-```php
+use App\User\User;
+use App\User\UserRegistry;
 use Archetype\Mapper\FlushOptions;
+use Archetype\Mapper\MapperRegistry;
+use Archetype\Mapper\UnitOfWork;
 
-$uow->flush(FlushOptions::joinExisting());      // использовать внешнюю tx, если она открыта
-$uow->flush(FlushOptions::withoutTransaction()); // без begin/commit
-$uow->flush(FlushOptions::fastSingleStatement()); // fast-path: один DML без явной транзакции
-```
+[$db, $clients] = require __DIR__ . '/users-db.php';
+$mappers = new MapperRegistry([User::class => UserRegistry::create($clients)]);
+$users = $mappers->getMapper(User::class);
+$work = new UnitOfWork($mappers, $db->getTransactionManager());
 
-Примечания:
-- `joinExisting()` открывает транзакцию только если внешней транзакции нет (уровень `0`).
-- `fastSingleStatement()` сработает только если в очереди ровно одна операция (insert/update/delete), нет orphan-removal, и вы не внутри транзакции.
-
-### При ошибке
-
-```php
 try {
-    $uow->flush();
-} catch (\Throwable $e) {
-    // Если UoW открывал транзакцию сам (perFlush), он сделает rollback.
-    // Если вы в внешней транзакции (joinExisting), rollback должен сделать внешний код.
-    echo "Ошибка: " . $e->getMessage();
+    $work->transactional(function (UnitOfWork $inside) use ($users): void {
+        $user = $users->getUser(7) ?? throw new RuntimeException('Missing Alex');
+        $user->name = 'Alex Lee';
+        $inside->flush(FlushOptions::joinExisting());
+        echo $users->listUsers()[0]->name, PHP_EOL;
+        throw new DomainException('Name rejected');
+    });
+} catch (DomainException $error) {
+    echo $error->getMessage(), PHP_EOL;
 }
+
+echo $users->listUsers()[0]->name, PHP_EOL;
 ```
 
-### После flush
+Выполните `php rollback.php`. На том же соединении новое имя видно сразу после `UPDATE`. Исключение выходит из функции, `transactional()` откатывает изменения и передаёт исключение вызывающему коду. Последний запрос снова видит исходную строку.
 
-После успешного `flush()` очереди автоматически очищаются.
-Можно начинать новый цикл:
-
-```php
-$uow->flush(); // Первый цикл
-
-// Новый цикл
-$uow->add($anotherUser);
-$uow->flush(); // Второй цикл
+```text
+Alex Lee
+Name rejected
+Alex
 ```
 
-## Пакетная обработка
+Уберите строку с `throw new DomainException` и повторите запуск. Обе строки с именем теперь совпадут. Если бы проверка перехватила исключение внутри функции и вернула управление как при успехе, транзакция тоже могла бы зафиксироваться.
 
-Для потоковой записи удобно комбинировать `flushEvery(...)` и `flushPending(...)`:
+## Как выбрать способ записи
 
-```php
-use Archetype\Mapper\FlushOptions;
+| Ситуация | Что сделать |
+| --- | --- |
+| Вы только что загрузили объект и изменили свойство | При включённом отслеживании достаточно `flush()` того же Unit of Work. |
+| Вы хотите явно поставить обновление в очередь | Вызовите `persist($user)` для объекта с известным ID. |
+| Требуется менять только заданные столбцы | Опишите условный `SET` и передайте маску полей в `markDirty()`. См. [частичное обновление](../cookbook/partial-updates.md). |
+| Нужно сохранить много объектов из потока | Для явной очереди вызывайте `flushEvery(100)` в цикле и `flushPending()` после него. Объекты с изменёнными свойствами до проверки снимков могут ещё не попасть в очередь. |
+| Внешний код уже открыл транзакцию | Передайте `FlushOptions::joinExisting()`. Подтверждение и откат остаются за кодом, который открыл транзакцию. |
 
-foreach ($users as $user) {
-    $uow->persist($user);
-    $uow->flushEvery(100, FlushOptions::joinExisting());
-}
-$uow->flushPending(FlushOptions::joinExisting());
-```
+Если операция затрагивает несколько подключений, одна транзакция на `$db` не гарантирует согласованной записи в каждую базу. Границы транзакций, вложенные вызовы и повторные попытки разобраны в [справочнике](../reference/transactions.md).
 
-Есть и batch-API:
-
-```php
-$uow->persistAll(
-    entities: $users,
-    bulkOperation: null, // или callback для bulk-пути
-    bulkThreshold: 200,
-    flushEvery: 100
-);
-```
-
-```php
-$uow->removeAll(
-    entities: $usersToDelete,
-    bulkOperation: null,
-    bulkThreshold: 200,
-    flushEvery: 100
-);
-```
-
-## transactional(...)
-
-```php
-$result = $uow->transactional(function (UnitOfWork $inner) use ($user): string {
-    $inner->persist($user);
-    return 'ok';
-});
-```
-
-Поведение:
-
-- UoW открывает транзакцию.
-- Выполняет callback.
-- Делает `flush(FlushOptions::joinExisting())`.
-- Коммитит транзакцию.
-- При исключении делает rollback и пробрасывает ошибку.
-
-Примечание про `RetryPolicy`: retry применяется к `flush()` только когда UoW сам управляет транзакцией (`FlushOptions::perFlush()`).
-Внутри `transactional()` по умолчанию используется `FlushOptions::joinExisting()`, и retry не выполняется.
-
-## snapshot и markDirty
-
-### Автоматический dirty-checking
-
-По умолчанию `flush()` автоматически обнаруживает изменённые сущности.
-Если сущность загружена через маппер (snapshot снимается автоматически),
-достаточно просто мутировать и вызвать `flush()`:
-
-```php
-$user = $userMapper->getUser(1);
-
-$user->name = 'Alice Updated';
-
-$uow->flush(); // markDirty() не нужен — изменения обнаружатся автоматически
-// UPDATE users SET name = ? WHERE id = ?
-```
-
-Если ничего не изменилось, UPDATE не выполняется.
-
-### Ручной режим
-
-Для точного контроля можно по-прежнему использовать `snapshot()` + `markDirty()`:
-
-```php
-$uow->snapshot($user);
-
-$user->name = 'Alice Updated';
-$uow->markDirty($user); // посчитает diff от snapshot
-
-$uow->flush();
-```
-
-Явный partial-update:
-
-```php
-$uow->markDirty($user, ['name', 'email']);
-$uow->flush();
-```
-
-### Отключение auto-detect для batch
-
-В batch-сценариях автоматический скан можно отключить:
-
-```php
-$uow->setAutoDetectChanges(false);
-// Теперь markDirty() обязателен
-```
-
-## Каскадные операции (owned)
-
-Если в XML описана связь `ownership="owned"`, каскадные операции выполняются автоматически:
-
-```php
-$uow->add($userWithPosts);
-$uow->flush();
-// insert owner + insert children
-
-$uow->remove($userWithPosts);
-$uow->flush();
-// delete children + delete owner
-```
-
-```xml
-<resultMap id="UserMap" type="App\User\User"
-           insert="insertUser" delete="deleteUser">
-  <id property="id" column="id"/>
-  <result property="name" column="name"/>
-  <collection property="posts"
-              resultMap="PostMap"
-              columnPrefix="post_"
-              ownership="owned"
-              orphanRemoval="true"/>
-</resultMap>
-```
-
-Удаление сирот:
-
-```php
-$uow->removeOrphans($user, 'posts', [$oldPost1, $oldPost2]);
-$uow->flush();
-```
-
-```php
-$uow->removeOrphansByOwner($user, 'posts');
-$uow->flush();
-```
-
-## Типичные ошибки
-
-### 1. Забыли вызвать flush()
-
-```php
-$uow->add($user);
-// Забыли $uow->flush() — ничего не записано в БД!
-```
-
-### 2. persist() без ID
-
-```php
-$user = new User();
-$uow->persist($user); // RuntimeException, если в маппинге не разрешен persistMissingId="insert"
-// Для новых сущностей используйте add()/insert()
-```
-
-### 3. Некорректный размер batch
-
-```php
-$uow->flushEvery(0); // InvalidArgumentException: batchSize must be >= 1
-```
-
-### 4. Не зарегистрировали сущность в MapperRegistry
-
-Если тип сущности не зарегистрирован, UoW не сможет найти write-graph mapper:
-
-```php
-$mapperRegistry = new MapperRegistry([
-    User::class => fn() => UserRegistry::create($clients),
-    // Order::class => ... забыли
-]);
-```
-
-Исправление: добавьте все типы, которые планируете писать через UoW, в `MapperRegistry`.
-
-### 5. Нет write-graph в resultMap (insert/update/delete)
-
-UoW пишет не “магией”, а через statement'ы, указанные в `resultMap`.
-Убедитесь, что у `resultMap` заданы нужные операции:
-
-```xml
-<resultMap id="UserMap" type="App\\User\\User"
-           insert="insertUser" update="updateUser" delete="deleteUser">
-  ...
-</resultMap>
-```
-
-### 6. joinExisting() и rollback “снаружи”
-
-Если вы используете `FlushOptions::joinExisting()` внутри внешней транзакции, то при ошибке rollback делает внешний код.
-Если вы хотите, чтобы UoW сам управлял границами, используйте `FlushOptions::perFlush()` (по умолчанию).
-
-## Что дальше?
-
-| Тема | Описание |
-|------|----------|
-| [Unit of Work (Reference)](../reference/unit-of-work.md) | Полный API: snapshot, markDirty, attach, merge |
-| [Транзакции](../reference/transactions.md) | Savepoints, RetryPolicy |
-| [Частичные обновления](../cookbook/partial-updates.md) | markDirty с полями |
-
-## См. также
-
-- [Работа с отношениями](working-with-relations.md) — association, collection
-- [Первое CRUD-приложение](first-crud.md) — базовые операции
-- [Главная](../index.md) — навигация по документации
+Дальше можно [записать целый заказ с позициями](real-world-example.md) или [сравнить способы пакетной записи](batch-operations.md).

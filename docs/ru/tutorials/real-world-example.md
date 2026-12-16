@@ -1,78 +1,40 @@
-# Сквозной пример: интернет-магазин
+# Оформление заказа в интернет-магазине
 
-Полный рабочий пример от пустого каталога до работающего кода.
-Три сущности, отношения, UnitOfWork, динамический SQL — всё в одном месте.
+[Учебные примеры](README.md) · [Unit of Work](using-unit-of-work.md) · [Пакетная запись](batch-operations.md)
 
-**Задача.** построить минимальный backend каталога товаров с заказами.
+Alex заказал две тетради и одну ручку. Магазин должен сохранить заказ со всеми позициями, а затем показать его в списке новых заказов. Завтра цены в каталоге могут измениться. Сумма вчерашнего заказа должна остаться прежней.
 
-## Что строим
+Поэтому в примере есть два разных поля цены. У товара хранится текущая цена, у позиции заказа — цена в момент покупки. Обе суммы указаны в копейках. Товар можно купить снова, а позиция принадлежит только одному заказу. Это различие определяет, какие объекты мы будем сохранять вместе.
 
-```text
-Product (id, name, price)
-    |
-Order (id, customer_name, status, created_at)
-    |
-    └── OrderItem (id, order_id, product_id, quantity, price)
-```
+## Что понадобится
 
-Операции:
-- Получить список товаров.
-- Создать заказ с позициями через UnitOfWork.
-- Получить список заказов с фильтром по статусу (dynamic SQL).
+Работаем в приложении из [первого урока](getting-started.md). Сохраните [`users-db.php`](first-crud.md#данные-для-следующих-уроков), если ещё этого не сделали. Он создаст базу SQLite в памяти и пользователя Alex с ID 7. Таблицы магазина и два товара создаст сам скрипт `checkout.php`.
 
-## Структура проекта
+Создайте каталог `src/Shop/`. Сначала опишем данные, с которыми работает приложение. В PHP-классах нет вызовов SQL.
 
-```text
-shop/
-├── composer.json
-├── mappers/
-│   ├── product.xml
-│   └── order.xml
-├── src/
-│   ├── Product/
-│   │   ├── Product.php
-│   │   └── ProductRepository.php
-│   └── Order/
-│       ├── Order.php
-│       ├── OrderItem.php
-│       └── OrderRepository.php
-├── var/generated/          ← сюда codegen
-└── run.php                 ← точка входа
-```
-
-## Сущности
+### `src/Shop/Product.php`
 
 ```php
-// src/Product/Product.php
-namespace App\Product;
+<?php
+declare(strict_types=1);
+
+namespace App\Shop;
 
 final class Product
 {
     public int $id;
     public string $name;
-    public int $price; // в копейках
+    public int $price;
 }
 ```
 
-```php
-// src/Order/Order.php
-namespace App\Order;
-
-final class Order
-{
-    public int $id;
-    public string $customerName;
-    public string $status = 'new';
-    public string $createdAt;
-
-    /** @var OrderItem[] */
-    public array $items = [];
-}
-```
+### `src/Shop/OrderItem.php`
 
 ```php
-// src/Order/OrderItem.php
-namespace App\Order;
+<?php
+declare(strict_types=1);
+
+namespace App\Shop;
 
 final class OrderItem
 {
@@ -81,311 +43,243 @@ final class OrderItem
     public int $productId;
     public int $quantity;
     public int $price;
-}
-```
 
-## Интерфейс репозитория
-
-```php
-// src/Product/ProductRepository.php
-namespace App\Product;
-
-interface ProductRepository
-{
-    public function getProduct(int $id): Product;
-
-    /** @return Product[] */
-    public function getAllProducts(): array;
-}
-```
-
-```php
-// src/Order/OrderRepository.php
-namespace App\Order;
-
-interface OrderRepository
-{
-    public function getOrder(int $id): Order;
-
-    /** @return Order[] */
-    public function findOrders(?string $status): array;
-
-    public function insertOrder(Order $order): void;
-
-    public function insertItem(OrderItem $item): void;
-}
-```
-
-## XML-маппер
-
-### product.xml
-
-```xml
-<?xml version="1.0" encoding="UTF-8"?>
-<mapper namespace="App\Product" interface="App\Product\ProductRepository">
-
-  <resultMap id="ProductMap" type="App\Product\Product">
-    <id property="id" column="id"/>
-    <result property="name" column="name"/>
-    <result property="price" column="price"/>
-  </resultMap>
-
-  <select id="getProduct" resultMap="ProductMap">
-    SELECT id, name, price
-    FROM products
-    WHERE id = #{id}
-  </select>
-
-  <select id="getAllProducts" resultMap="ProductMap">
-    SELECT id, name, price
-    FROM products
-    ORDER BY name
-  </select>
-
-</mapper>
-```
-
-### order.xml
-
-```xml
-<?xml version="1.0" encoding="UTF-8"?>
-<mapper namespace="App\Order" interface="App\Order\OrderRepository">
-
-  <resultMap id="OrderMap" type="App\Order\Order"
-             idStrategy="generated" insert="insertOrder">
-    <id property="id" column="id"/>
-    <result property="customerName" column="customer_name"/>
-    <result property="status" column="status"/>
-    <result property="createdAt" column="created_at"/>
-
-    <!-- JOIN-связь: позиции заказа -->
-    <collection property="items" resultMap="OrderItemMap" columnPrefix="item_"/>
-  </resultMap>
-
-  <resultMap id="OrderItemMap" type="App\Order\OrderItem"
-             idStrategy="generated" insert="insertItem">
-    <id property="id" column="id"/>
-    <result property="orderId" column="order_id"/>
-    <result property="productId" column="product_id"/>
-    <result property="quantity" column="quantity"/>
-    <result property="price" column="price"/>
-  </resultMap>
-
-  <!-- Чтение одного заказа с позициями (JOIN) -->
-  <select id="getOrder" resultMap="OrderMap">
-    SELECT
-      o.id, o.customer_name, o.status, o.created_at,
-      oi.id AS item_id,
-      oi.order_id AS item_order_id,
-      oi.product_id AS item_product_id,
-      oi.quantity AS item_quantity,
-      oi.price AS item_price
-    FROM orders o
-    LEFT JOIN order_items oi ON oi.order_id = o.id
-    WHERE o.id = #{id}
-  </select>
-
-  <!-- Список заказов с фильтром по статусу (dynamic SQL) -->
-  <select id="findOrders" resultMap="OrderMap">
-    SELECT
-      o.id, o.customer_name, o.status, o.created_at,
-      oi.id AS item_id,
-      oi.order_id AS item_order_id,
-      oi.product_id AS item_product_id,
-      oi.quantity AS item_quantity,
-      oi.price AS item_price
-    FROM orders o
-    LEFT JOIN order_items oi ON oi.order_id = o.id
-    <where>
-      <if test="status != null">
-        o.status = #{status}
-      </if>
-    </where>
-    ORDER BY o.created_at DESC
-  </select>
-
-  <!-- Создание заказа -->
-  <insert id="insertOrder" keyProperty="id" returning="id">
-    INSERT INTO orders (customer_name, status, created_at)
-    VALUES (#{customerName}, #{status}, CURRENT_TIMESTAMP)
-  </insert>
-
-  <!-- Создание позиции заказа -->
-  <insert id="insertItem" keyProperty="id" returning="id">
-    INSERT INTO order_items (order_id, product_id, quantity, price)
-    VALUES (#{orderId}, #{productId}, #{quantity}, #{price})
-  </insert>
-
-</mapper>
-```
-
-### Что здесь использовано
-
-| Концепция | Где | Описание |
-|-----------|-----|----------|
-| `resultMap` | оба маппера | Маппинг колонок на свойства сущности |
-| `idStrategy="generated"` | OrderMap, OrderItemMap | ID генерируется БД (SERIAL) |
-| `collection` + `columnPrefix` | OrderMap → items | JOIN-связь Order → OrderItem |
-| `<where>` + `<if>` | findOrders | Dynamic SQL: фильтр по статусу, если передан |
-| `returning="id"` | insert | Получение ID после INSERT (PostgreSQL) |
-
-## Генерация кода
-
-```bash
-php vendor/bin/archetype codegen --in mappers --out var/generated
-```
-
-Перед codegen полезно проверить валидность:
-
-```bash
-php vendor/bin/archetype diagnostics --in mappers --strict
-```
-
-Обновите autoload:
-
-```bash
-composer dump-autoload
-```
-
-## Bootstrap
-
-```php
-// bootstrap.php
-use Archetype\Database\ClientRegistry;
-use Archetype\Mapper\MapperRegistry;
-use Archetype\Mapper\UnitOfWork;
-use App\Order\Order;
-use App\Order\OrderRegistry;
-use App\Product\ProductRegistry;
-
-require_once __DIR__ . '/vendor/autoload.php';
-
-// 1. Подключение к БД
-$clients = new ClientRegistry();
-$clients->registerPdoPg('default', [
-    'host' => $_ENV['DB_HOST'] ?? '127.0.0.1',
-    'dbname' => $_ENV['DB_NAME'] ?? 'shop',
-    'username' => $_ENV['DB_USER'] ?? 'postgres',
-    'password' => $_ENV['DB_PASS'] ?? 'secret',
-]);
-
-// 2. Mapper-ы для чтения
-$productMapper = ProductRegistry::create($clients);
-$orderMapper = OrderRegistry::create($clients);
-
-// 3. UnitOfWork для записи (если нужно)
-$mapperRegistry = new MapperRegistry([
-    Order::class => fn() => OrderRegistry::create($clients),
-]);
-
-$tx = $clients->get('default')->getTransactionManager();
-$uow = new UnitOfWork($mapperRegistry, $tx);
-```
-
-## Сервис: создание заказа
-
-```php
-// Создаём заказ с двумя позициями
-
-$order = new Order();
-$order->customerName = 'Иван Петров';
-$order->status = 'new';
-
-$uow->add($order);
-$uow->flush(); // order.id теперь заполнен
-
-// Позиции
-$item1 = new OrderItem();
-$item1->orderId = $order->id;
-$item1->productId = 1;
-$item1->quantity = 2;
-$item1->price = 1500;
-
-$item2 = new OrderItem();
-$item2->orderId = $order->id;
-$item2->productId = 3;
-$item2->quantity = 1;
-$item2->price = 3200;
-
-$orderMapper->insertItem($item1);
-$orderMapper->insertItem($item2);
-
-echo "Заказ #{$order->id} создан\n";
-```
-
-> Здесь используются оба подхода: UoW для основной сущности (Order)
-> и прямой вызов mapper для дочерних (OrderItem). В реальном проекте
-> с `ownership="owned"` можно вставлять граф целиком через UoW.
-
-## Сервис: список заказов с фильтром
-
-```php
-// Все заказы
-$allOrders = $orderMapper->findOrders(null);
-
-// Только новые (dynamic SQL: <if test="status != null">)
-$newOrders = $orderMapper->findOrders('new');
-
-foreach ($newOrders as $o) {
-    echo "Заказ #{$o->id}: {$o->customerName} ({$o->status})\n";
-    foreach ($o->items as $item) {
-        echo "  - товар #{$item->productId}: {$item->quantity} x {$item->price}\n";
+    public function subtotal(): int
+    {
+        return $this->quantity * $this->price;
     }
 }
 ```
 
-## Запуск
+### `src/Shop/Order.php`
 
-Создайте таблицы:
+```php
+<?php
+declare(strict_types=1);
 
-```sql
-CREATE TABLE products (
-    id SERIAL PRIMARY KEY,
-    name VARCHAR(255) NOT NULL,
-    price INT NOT NULL
-);
+namespace App\Shop;
 
-CREATE TABLE orders (
-    id SERIAL PRIMARY KEY,
-    customer_name VARCHAR(255) NOT NULL,
-    status VARCHAR(50) NOT NULL DEFAULT 'new',
-    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
-);
+final class Order
+{
+    public int $id;
+    public int $customerId;
+    public string $status = 'new';
 
-CREATE TABLE order_items (
-    id SERIAL PRIMARY KEY,
-    order_id INT NOT NULL REFERENCES orders(id),
-    product_id INT NOT NULL REFERENCES products(id),
-    quantity INT NOT NULL,
-    price INT NOT NULL
-);
+    /** @var OrderItem[] */
+    public array $items = [];
 
-INSERT INTO products (name, price) VALUES
-  ('Кофе молотый 250г', 750),
-  ('Чай зелёный 100 пак', 450),
-  ('Какао 200г', 520);
+    public function total(): int
+    {
+        $sum = 0;
+        foreach ($this->items as $item) {
+            $sum += $item->subtotal();
+        }
+        return $sum;
+    }
+}
 ```
 
-Запуск:
+## Что должен уметь репозиторий
 
-```bash
-php run.php
+Приложение прочитает каталог, сохранит заказ и найдёт его по статусу. Методы `insertOrder` и `insertItems` понадобятся мапперу, когда Unit of Work получит команду записать заказ.
+
+### `src/Shop/Sales.php`
+
+```php
+<?php
+declare(strict_types=1);
+
+namespace App\Shop;
+
+interface Sales
+{
+    /** @return Product[] */
+    public function products(): array;
+
+    public function insertOrder(Order $order): void;
+
+    /** @param OrderItem[] $items */
+    public function insertItems(array $items): void;
+
+    public function getOrder(int $id): ?Order;
+
+    /** @return Order[] */
+    public function findOrders(?string $status): array;
+}
 ```
 
-## Что использовано в этом примере
+## Как описать запись заказа
 
-| Концепция | Где изучить подробнее |
-|-----------|----------------------|
-| XML-маппинг | [XML-маппинг (основы)](../reference/xml-mapping.md) |
-| Отношения (collection + JOIN) | [Маппинг отношений](../reference/association-mapping.md) |
-| Dynamic SQL (`<if>`, `<where>`) | [Динамический SQL](../reference/dynamic-sql-reference.md) |
-| UnitOfWork | [Unit of Work](../reference/unit-of-work.md) |
-| ClientRegistry | [Конфигурация](../reference/configuration.md) |
-| RETURNING id | [Insert + returning](../reference/xml-mapping.md#insert--создание-записей) |
+На карте `OrderMap` найдите два имени. Атрибут `insert="insertOrder"` указывает, как записать сам заказ. Внутри `collection` атрибут `insertBatch="insertItems"` задаёт запрос для его позиций. Режим `ownership="owned"` связывает их жизненный цикл с заказом.
 
-## См. также
+В этом примере приложение назначает ключи заранее. До вызова `flush()` у каждой позиции должны быть собственный `id` и правильный `orderId`. Если база сама выдаёт ключи новых строк, учитывайте [ограничения пакетной вставки](../reference/association-mapping.md).
 
-- [Быстрый старт](getting-started.md) — минимальный рабочий путь
-- [Первое CRUD-приложение](first-crud.md) — детальный CRUD
-- [Пакетные операции](batch-operations.md) — bulk insert/update
-- [Путь в прод](path-to-production.md) — checklist перед релизом
+### `mappers/shop.xml`
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="App\Shop" interface="App\Shop\Sales">
+  <resultMap id="ProductMap" type="App\Shop\Product">
+    <id property="id" column="id" cast="int"/>
+    <result property="name" column="name"/>
+    <result property="price" column="price" cast="int"/>
+  </resultMap>
+
+  <resultMap id="ItemMap" type="App\Shop\OrderItem" idStrategy="assigned">
+    <id property="id" column="id" cast="int"/>
+    <result property="orderId" column="order_id" cast="int"/>
+    <result property="productId" column="product_id" cast="int"/>
+    <result property="quantity" column="quantity" cast="int"/>
+    <result property="price" column="price" cast="int"/>
+  </resultMap>
+
+  <resultMap id="OrderMap" type="App\Shop\Order"
+             idStrategy="assigned" insert="insertOrder">
+    <id property="id" column="id" cast="int"/>
+    <result property="customerId" column="customer_id" cast="int"/>
+    <result property="status" column="status"/>
+    <collection property="items" resultMap="ItemMap" columnPrefix="item_"
+                ownership="owned" insertBatch="insertItems" batchChunk="100"/>
+  </resultMap>
+
+  <select id="products" resultMap="ProductMap">
+    SELECT id, name, price FROM products ORDER BY id
+  </select>
+
+  <insert id="insertOrder">
+    INSERT INTO orders (id, customer_id, status)
+    VALUES (#{order.id}, #{order.customerId}, #{order.status})
+  </insert>
+
+  <insert id="insertItems">
+    INSERT INTO order_items (id, order_id, product_id, quantity, price) VALUES
+    <foreach collection="items" item="line" separator="," empty="error">
+      (#{line.id}, #{line.orderId}, #{line.productId}, #{line.quantity}, #{line.price})
+    </foreach>
+  </insert>
+
+  <sql id="orderDetails">
+    SELECT o.id, o.customer_id, o.status,
+           i.id AS item_id, i.order_id AS item_order_id,
+           i.product_id AS item_product_id, i.quantity AS item_quantity,
+           i.price AS item_price
+    FROM orders o LEFT JOIN order_items i ON i.order_id = o.id
+  </sql>
+
+  <select id="getOrder" resultMap="OrderMap">
+    <include refid="orderDetails"/> WHERE o.id = #{id} ORDER BY i.id
+  </select>
+
+  <select id="findOrders" resultMap="OrderMap">
+    <include refid="orderDetails"/>
+    <where><if test="status != null">o.status = #{status}</if></where>
+    ORDER BY o.id, i.id
+  </select>
+</mapper>
+```
+
+Оба запроса чтения используют `orderDetails`. Для каждой позиции база вернёт отдельную строку с тем же `o.id`. Маппер соберёт позиции в `Order::$items` по правилам из [урока о связях](working-with-relations.md). В запросе нет обращения к текущей цене из `products`.
+
+## Сгенерируйте классы
+
+Выполните из корня приложения обе команды. В каталоге `var/generated/App/Shop/` появится, среди прочего, класс `ShopRegistry`.
+
+```sh
+php vendor/bin/archetype diagnostics --in mappers/shop.xml --no-sql --strict
+php vendor/bin/archetype codegen --in mappers/shop.xml --out var/generated
+```
+
+## Оформите заказ и измените цену в каталоге
+
+Скрипт создаёт таблицы на том же соединении, через которое работают мапперы. Ограничение `CHECK` на количестве пригодится для проверки отката.
+
+### `checkout.php`
+
+```php
+<?php
+declare(strict_types=1);
+
+use App\Shop\Order;
+use App\Shop\OrderItem;
+use App\Shop\ShopRegistry;
+use Archetype\Mapper\MapperRegistry;
+use Archetype\Mapper\UnitOfWork;
+
+[$db, $clients] = require __DIR__ . '/users-db.php';
+$db->update('PRAGMA foreign_keys = ON');
+$db->update('CREATE TABLE products (
+    id INTEGER PRIMARY KEY, name TEXT NOT NULL, price INTEGER NOT NULL
+)');
+$db->update('CREATE TABLE orders (
+    id INTEGER PRIMARY KEY, customer_id INTEGER NOT NULL REFERENCES users(id),
+    status TEXT NOT NULL
+)');
+$db->update('CREATE TABLE order_items (
+    id INTEGER PRIMARY KEY, order_id INTEGER NOT NULL REFERENCES orders(id),
+    product_id INTEGER NOT NULL REFERENCES products(id),
+    quantity INTEGER NOT NULL CHECK (quantity > 0), price INTEGER NOT NULL
+)');
+$db->update("INSERT INTO products VALUES (1, 'Тетрадь', 4500), (2, 'Ручка', 2500)");
+
+$mappers = new MapperRegistry([Order::class => ShopRegistry::create($clients)]);
+$shop = $mappers->getMapper(Order::class);
+$work = new UnitOfWork($mappers, $db->getTransactionManager());
+
+$order = new Order();
+$order->id = 101;
+$order->customerId = 7;
+$cart = [1 => 2, 2 => 1];
+foreach ($shop->products() as $product) {
+    if (!isset($cart[$product->id])) {
+        continue;
+    }
+    $item = new OrderItem();
+    $item->id = 1001 + count($order->items);
+    $item->orderId = $order->id;
+    $item->productId = $product->id;
+    $item->quantity = $cart[$product->id];
+    $item->price = $product->price;
+    $order->items[] = $item;
+}
+
+$work->add($order);
+$work->flush();
+$work->clearManagedState();
+
+$db->update('UPDATE products SET price = 6000 WHERE id = 1');
+$saved = $shop->getOrder(101) ?? throw new RuntimeException('Order not found');
+echo 'Позиций в заказе — ', count($saved->items), PHP_EOL;
+echo 'Сумма в копейках — ', $saved->total(), PHP_EOL;
+echo 'Новых заказов — ', count($shop->findOrders('new')), PHP_EOL;
+echo 'Отправленных заказов — ', count($shop->findOrders('shipped')), PHP_EOL;
+```
+
+Выполните `php checkout.php`.
+
+```text
+Позиций в заказе — 2
+Сумма в копейках — 11500
+Новых заказов — 1
+Отправленных заказов — 0
+```
+
+Сумма равна `2 × 4500 + 2500`. Мы очистили состояние маппера и подняли цену тетради до 6000 копеек. При повторном чтении заказ всё равно стоит 115 рублей, потому что `OrderItem` хранит цену покупки.
+
+## Что произойдёт, если позиция не сохранится
+
+Поставьте в корзине для ручки количество `0`. Временно замените строку `$work->flush();` следующим блоком.
+
+```php
+try {
+    $work->flush();
+} catch (Throwable $error) {
+    $work->clearManagedState();
+    echo $error->getMessage(), PHP_EOL;
+    echo count($shop->findOrders(null)), PHP_EOL;
+    return;
+}
+```
+
+При следующем запуске SQLite отклонит запись из-за `CHECK (quantity > 0)`. Проверьте причину в сообщении. Последняя строка должна содержать `0`. Заказ успел попасть в таблицу до попытки записи позиций, но обе операции входили в одну транзакцию. После отката в базе нет пустого заказа.
+
+В приложении следует проверять количество до обращения к базе и выбирать уникальные ключи для каждого заказа. Здесь фиксированные ID удобны, поскольку каждый запуск создаёт новую базу. Если вы готовы перенести пример на постоянную БД, начните с [настройки подключения](../reference/configuration.md) и [проверок перед развёртыванием](path-to-production.md).

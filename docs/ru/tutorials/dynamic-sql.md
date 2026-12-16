@@ -1,305 +1,128 @@
 # Динамический SQL
 
-Пошаговый туториал: как собирать SQL из условий, ветвлений, циклов и безопасной текстовой подстановки.
+[Учебные примеры](README.md) · [Синтаксис динамического SQL](../reference/dynamic-sql-reference.md)
 
-## Зачем нужен динамический SQL
+У страницы поиска есть два фильтра. Пользователь выбирает несколько записей и может уточнить поиск по началу имени. Если поле имени пусто, мы хотим видеть всю выборку. Если сама выборка пуста, показывать всех пользователей было бы ошибкой.
 
-Статический SQL быстро становится неудобным, когда у запроса есть:
+Напишем один метод для обоих случаев. Вам понадобятся класс `App\User\User` и [файл `users-db.php` из урока про CRUD](first-crud.md#данные-для-следующих-уроков). Примеры выполняются в том же каталоге приложения.
 
-- опциональные фильтры;
-- ветвление по приоритету условий;
-- `IN (...)` для массивов;
-- динамический `ORDER BY`.
+## Договоритесь о значении аргументов
 
-В Archetype это решается XML-узлами `if/choose/where/set/trim/foreach/bind`.
+Создайте каталог `src/Search/`. Метод `find` получает идентификаторы выбранных пользователей, необязательное начало имени и признак сортировки. Отсутствие фильтра по имени будем обозначать значением `null`.
 
-### Пример из жизни
-
-Есть страница “Список пользователей”:
-
-- часть фильтров опциональная (email, статус, период)
-- есть фильтр `IN (...)` по списку статусов
-- нужна сортировка, но только по разрешённым колонкам
-
-Динамический SQL позволяет собрать один statement, который остаётся читаемым и безопасным (все значения идут в bind), и при этом не превращается в “конструктор строк” в PHP-коде.
-
-## `if` - условные блоки
-
-```xml
-<select id="findUsers" resultMap="UserMap">
-  SELECT id, name, status
-  FROM users
-  <where>
-    <if test="name != null and name != ''">
-      AND name LIKE #{name}
-    </if>
-    <if test="status != null">
-      AND status = #{status}
-    </if>
-  </where>
-</select>
-```
-
-`<if>` добавляет SQL-фрагмент только если `test` выражение истинно.
-
-## `choose/when/otherwise` - ветвление
-
-```xml
-<select id="findUsers" resultMap="UserMap">
-  SELECT id, email, status
-  FROM users
-  <where>
-    <choose>
-      <when test="id != null">
-        AND id = #{id}
-      </when>
-      <when test="email != null">
-        AND email = #{email}
-      </when>
-      <otherwise>
-        AND status = 'active'
-      </otherwise>
-    </choose>
-  </where>
-</select>
-```
-
-Работает как `switch`: используется первый подходящий `<when>`, иначе `<otherwise>`.
-
-## `where`, `set`, `trim`
-
-### `where`
-
-Добавляет `WHERE` только если внутри остался SQL, и убирает ведущие `AND/OR`.
-
-```xml
-<where>
-  <if test="status != null">AND status = #{status}</if>
-  <if test="role != null">AND role = #{role}</if>
-</where>
-```
-
-### `set`
-
-Добавляет `SET` и убирает лишние запятые по краям.
-
-```xml
-<update id="updateUser">
-  UPDATE users
-  <set>
-    <if test="name != null">name = #{name},</if>
-    <if test="email != null">email = #{email},</if>
-  </set>
-  WHERE id = #{id}
-</update>
-```
-
-### `trim`
-
-Универсальный вариант для сборки префиксов/суффиксов.
-
-```xml
-<trim prefix="WHERE" prefixOverrides="AND|OR">
-  <if test="status != null">AND status = #{status}</if>
-  <if test="role != null">AND role = #{role}</if>
-</trim>
-```
-
-## `foreach` и пустые коллекции
-
-Типичный `IN`-запрос:
-
-```xml
-<select id="findByIds" resultMap="UserMap">
-  SELECT id, name
-  FROM users
-  WHERE id IN
-  <foreach collection="ids" item="id" open="(" close=")" separator=",">
-    #{id}
-  </foreach>
-</select>
-```
-
-### `empty` для пустой коллекции
-
-```xml
-<select id="findByStatuses" resultMap="UserMap">
-  SELECT id, name, status
-  FROM users
-  WHERE status IN
-  <foreach collection="statuses" item="status"
-           open="(" close=")" separator="," empty="null">
-    #{status}
-  </foreach>
-</select>
-```
-
-Режимы `empty`:
-
-- `skip` (по умолчанию): ничего не добавлять;
-- `error`: бросить исключение;
-- `null`: вставить `NULL` (с учётом `open/close`);
-- любой другой текст: вставить как SQL-фрагмент.
-
-Практика:
-
-- для фильтра `IN (...)` чаще всего лучше `empty="error"` (явно запретить пустой список) или `empty="null"` (получится “ничего не найдено”);
-- `empty="skip"` для `IN` обычно приводит к невалидному SQL (`WHERE x IN`).
-
-## `bind` - локальные переменные
-
-`<bind>` вычисляет выражение и сохраняет его в локальную переменную.
-
-```xml
-<select id="findByName" resultMap="UserMap">
-  <bind name="pattern" value="'%' + upper(trim(name)) + '%'"/>
-  SELECT id, name
-  FROM users
-  WHERE UPPER(name) LIKE #{pattern}
-</select>
-```
-
-Поддерживается:
-
-- конкатенация `+` и `.`;
-- литералы (`'text'`, число, `null`, `true`, `false`);
-- параметры и property-path (`user.name`);
-- функции `trim(...)` и `upper(...)`.
-
-## Text substitution
-
-`${...}` работает только когда включён `textSubstitution` (`identifier` или `raw`) у `<mapper>` или конкретного statement.
-
-```xml
-<select id="listUsers" resultMap="UserMap" textSubstitution="identifier">
-  SELECT id, name, created_at
-  FROM users
-  ORDER BY ${orderBy}
-</select>
-```
+### `src/Search/Directory.php`
 
 ```php
-use Archetype\Codegen\Runtime\SqlHelper;
+<?php
+declare(strict_types=1);
 
-$orderBy = SqlHelper::orderBy(['created_at DESC', 'id']);
-$users = $repo->listUsers(orderBy: $orderBy);
-```
+namespace App\Search;
 
-Для `identifier` подстановка валидируется как список SQL-идентификаторов/выражений.
+use App\User\User;
 
-### Безопасная схема для внешнего ввода
-
-Если `orderBy` приходит извне (query params, JSON), не передавайте его “как строку”.
-Вместо этого сделайте allowlist:
-
-```php
-use Archetype\Codegen\Runtime\SqlHelper;
-
-$orderBy = SqlHelper::identifierFromAllowlist(
-    $sortKey, // например: "createdAtDesc"
-    [
-        'createdAtDesc' => 'created_at DESC',
-        'idAsc' => 'id ASC',
-    ],
-    context: 'orderBy'
-);
-```
-
-Так вы получаете гибкость `${...}`, но не открываете SQL-инъекции.
-
-## `sql` fragments и `include`
-
-Если один и тот же кусок SQL нужен в нескольких statements, вынесите его в `<sql id="...">` и подключайте через `<include refid="..."/>`.
-
-```xml
-<sql id="UserBase">
-  FROM users u
-  <where>
-    <if test="status != null">
-      AND u.status = #{status}
-    </if>
-  </where>
-</sql>
-
-<select id="findUsers" resultMap="UserMap">
-  SELECT u.id, u.email
-  <include refid="UserBase"/>
-</select>
-```
-
-Parser:
-
-- разворачивает `<include>` в месте подключения;
-- детектит циклы (`A -> B -> A`) и выбрасывает ошибку.
-
-## Практический пример
-
-### XML
-
-```xml
-<select id="searchUsers" resultMap="UserMap">
-  <bind name="namePattern" value="'%' + upper(trim(name)) + '%'"/>
-  SELECT id, name, email, status, created_at
-  FROM users
-  <where>
-    <if test="name != null and name != ''">
-      AND UPPER(name) LIKE #{namePattern}
-    </if>
-    <if test="statuses != null">
-      AND status IN
-      <foreach collection="statuses" item="status"
-               open="(" close=")" separator="," empty="null">
-        #{status}
-      </foreach>
-    </if>
-    <if test="createdAfter != null">
-      AND created_at >= #{createdAfter}
-    </if>
-  </where>
-  <choose>
-    <when test="sortBy == 'name'">ORDER BY name ASC</when>
-    <when test="sortBy == 'created_at'">ORDER BY created_at DESC</when>
-    <otherwise>ORDER BY id ASC</otherwise>
-  </choose>
-</select>
-```
-
-### Интерфейс
-
-```php
-interface UserRepository
+interface Directory
 {
     /** @return User[] */
-    public function searchUsers(
-        ?string $name = null,
-        ?array $statuses = null,
-        ?string $createdAfter = null,
-        string $sortBy = 'id',
-    ): array;
+    public function find(array $ids, ?string $prefix, bool $byName): array;
 }
 ```
 
-### Использование
+## Соберите запрос
 
-```php
-$users = $repo->searchUsers(
-    name: 'alice',
-    statuses: ['active', 'pending'],
-    sortBy: 'created_at',
-);
+Ограничение по `id` нужно при любом вызове. Вынесем его за пределы `if`. Фильтр по имени добавим только при заданном `prefix`, а одну из двух сортировок выберем через `choose`.
+
+### `mappers/search.xml`
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="App\Search" interface="App\Search\Directory">
+  <resultMap id="UserMap" type="App\User\User">
+    <id property="id" column="id" cast="int"/>
+    <result property="email" column="email"/>
+    <result property="name" column="name"/>
+  </resultMap>
+
+  <sql id="userColumns">id, email, name</sql>
+
+  <select id="find" resultMap="UserMap" readOnly="true">
+    SELECT <include refid="userColumns"/> FROM users
+    <where>
+      <if test="prefix != null">
+        <bind name="pattern" value="trim(prefix) + '%'"/>
+        AND name LIKE #{pattern}
+      </if>
+      AND id IN
+      <foreach collection="ids" item="id" open="(" close=")" separator="," empty="null">
+        #{id}
+      </foreach>
+    </where>
+    <choose>
+      <when test="byName">ORDER BY name, id</when>
+      <otherwise>ORDER BY id</otherwise>
+    </choose>
+  </select>
+</mapper>
 ```
 
-## Подводные камни
+При вызове `find([7, 9, 12], 'A', true)` произойдёт следующее.
 
-- В `test` используйте `==` для сравнения, `=` невалиден.
-- `${...}` запрещён без `textSubstitution`.
-- В `bind` доступны только `trim(...)` и `upper(...)`.
-- Для `IN (...)` при пустых массивах задавайте `empty`, иначе легко получить некорректный SQL.
-- В `test` можно использовать dotted path (`user.profile.id`), но если промежуточное значение `null`, выражение может упасть. Обычно решается проверками вида `user.profile != null and user.profile.id != null`.
-- Значение `${...}` не может быть `null`.
+1. Генератор уже подставил список столбцов из `userColumns` на место `include`. Такой фрагмент удобно разделить с другими запросами.
+2. Условие `prefix != null` выполнено. `bind` вычислит строку `A%`, а `#{pattern}` передаст её в запрос как значение. В `LIKE` символы `%` и `_` сохраняют смысл шаблона.
+3. `foreach` создаст по параметру на каждый ID. `where` уберёт первый `AND` и добавит `WHERE`. Если пропустить фильтр по имени, первым окажется `AND id IN`, и правило сработает точно так же.
+4. `choose` выберет первую подходящую ветку. При сортировке по имени второй ключ `id` определяет порядок записей с одинаковыми именами.
 
-## См. также
+В результате база получит запрос такой формы. Знаки вопроса здесь обозначают места для значений.
 
-- [Динамический SQL (справочник)](../reference/dynamic-sql-reference.md)
-- [XML-маппинг](../reference/xml-mapping.md)
-- [Главная](../index.md)
+```sql
+SELECT id, email, name FROM users
+WHERE name LIKE ? AND id IN (?, ?, ?)
+ORDER BY name, id
+```
+
+## Проверьте три варианта
+
+Выполните команды из корня приложения.
+
+```sh
+php vendor/bin/archetype diagnostics --in mappers/search.xml --no-sql --strict
+php vendor/bin/archetype codegen --in mappers/search.xml --out var/generated
+```
+
+### `search.php`
+
+```php
+<?php
+declare(strict_types=1);
+
+use App\Search\SearchRegistry;
+
+[$db, $clients] = require __DIR__ . '/users-db.php';
+$directory = SearchRegistry::create($clients);
+
+foreach ([
+    [[7, 9, 12], 'A', true],
+    [[7, 9, 12], null, false],
+    [[], null, false],
+] as [$ids, $prefix, $byName]) {
+    $users = $directory->find($ids, $prefix, $byName);
+    echo json_encode(array_column($users, 'name'), JSON_THROW_ON_ERROR), PHP_EOL;
+}
+```
+
+Запустите `php search.php`. Сначала появятся два имени по алфавиту, затем все три записи по ID и, наконец, пустой список.
+
+```text
+["Ada","Alex"]
+["Alex","Maya","Ada"]
+[]
+```
+
+Последняя строка получается благодаря `empty="null"`. Если список пуст, выражение `id IN (NULL)` не выберет ни одной строки. Это справедливо и при заданном `prefix`. Для `NOT IN` такой приём не годится. Если пустой список означает ошибку вызывающего кода, задайте `empty="error"`. Режим `skip` оставил бы в нашем запросе незавершённое `id IN`.
+
+## Как изменить запрос
+
+Чтобы добавить третью сортировку, замените флаг на строковый параметр и добавьте ещё один `when` с фиксированным `ORDER BY`. Для более длинного списка вариантов в справочнике разобраны [текстовые подстановки](../reference/dynamic-sql-reference.md). Через `#{...}` передавайте значения. Имя столбца или направление сортировки выбирайте из заранее заданных вариантов.
+
+Когда условия влияют на список изменяемых столбцов, удобно использовать `set`. Он уберёт запятую после последнего присваивания. Для собственных префиксов и суффиксов есть `trim`. Пример с несколькими полями приведён в [рецепте частичного обновления](../cookbook/partial-updates.md).
+
+Дальше попробуйте [загрузить пользователей вместе с их публикациями](working-with-relations.md).

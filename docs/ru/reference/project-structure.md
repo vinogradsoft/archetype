@@ -2,6 +2,8 @@
 
 [Справочник](README.md) · [Установка](installation.md)
 
+Если вы скачали исходники, в корне лежит сама библиотека. Каталоги `weather/` и `mappers/` из уроков появятся, когда вы создадите своё приложение рядом с ней. Такое разделение позволяет заменить локальную копию библиотеки пакетом Composer, сохранив файлы приложения на месте.
+
 ## Приложение
 
 В [учебном приложении](../tutorials/getting-started.md) интерфейсы и сущности хранятся в `src/`, SQL — в `mappers/`. Каталог для сгенерированных классов задаёт параметр `--out`.
@@ -15,6 +17,11 @@ weather/
 │   ├── Observations.php
 │   └── Station.php
 ├── var/generated/App/Weather/
+│   ├── WeatherRegistry.php
+│   ├── WeatherMapper.php
+│   ├── WeatherRepository.php
+│   ├── WeatherDataAccess.php
+│   └── WeatherObjectConstructor.php
 └── run.php
 ```
 

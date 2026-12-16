@@ -1,168 +1,111 @@
-# Мультитенантность
+# Как разделить данные компаний в одной таблице
 
-Практический рецепт для tenant-изоляции в Archetype: встроенная tenant policy (`tenantColumn/tenantParam`) и альтернатива через schema-per-tenant.
+[Практические задачи](README.md) · [Настройка подключений](../reference/configuration.md) · [Ограничения маппинга](../reference/limitations.md)
 
-**Задача.** гарантировать tenant-изоляцию на уровне mapper-слоя (минимизировать риск “забыли tenant-фильтр”).
+Две компании завели задачу с номером 7. Менеджер первой компании меняет название. Если в `UPDATE` оставить только `WHERE id = 7`, новое название получат обе задачи.
 
-**Ограничения.** при top-level `UNION/INTERSECT/EXCEPT` auto-append policy не работает; для таких statement используйте `applyTenantScope="false"` и фильтрацию вручную в каждой ветке.
+В общей таблице ключ задачи состоит из двух частей — `tenant_id` и `id`. Опишем границу компании в маппинге и проверим, что запись второй компании останется прежней.
 
-### Пример из жизни
+## Передайте компанию в метод
 
-Сценарий: SaaS-платформа для управления проектами. Каждая компания — отдельный tenant, данные хранятся в одной БД.
+В приложении берите идентификатор компании из контекста, для которого уже проверены права пользователя. В примере `tenantId` передаётся в каждый метод явно. Маппер может проверить наличие аргумента и привязать значение к SQL. Решение о том, с какой компанией разрешено работать, принимает приложение.
 
-- Без tenant policy разработчик забывает добавить `WHERE tenant_id = ?` в один из SELECT — и пользователь видит задачи чужой компании. Это не баг с ошибкой 500, это утечка данных — самый неприятный класс инцидентов.
-- С `tenantColumn="tenant_id"` + `tenantParam="tenantId"` фильтр добавляется автоматически к каждому `select/update/delete`, а `tenant_id` вставляется в каждый `insert`:
+### `src/Tasks/Repository.php`
 
 ```php
-// tenantId обязателен в сигнатуре — его невозможно «забыть»
-$tasks = $taskRepo->findTasks(tenantId: $currentTenant->id);
+<?php
+declare(strict_types=1);
+
+namespace App\Tasks;
+
+interface Repository
+{
+    public function tasks(int $tenantId): array;
+    public function addTask(int $id, string $title, int $tenantId): void;
+    public function renameTask(int $id, string $title, int $tenantId): void;
+    public function deleteTask(int $id, int $tenantId): void;
+}
 ```
 
-- Для административного dashboard, где нужен cross-tenant доступ, вы явно отключаете policy: `applyTenantScope="false"`. Это сознательное решение, видимое в XML, а не случайное отсутствие фильтра.
-
-Итого: tenant-изоляция становится контрактом на уровне маппера. Parser не даст скомпилировать маппер без `tenantParam` в интерфейсе — защита работает на этапе codegen, а не в продакшене.
-
-## Рекомендуемый подход
-
-Для большинства проектов используйте встроенную policy:
-
-- mapper-level `tenantColumn` + `tenantParam`;
-- автоматическое добавление tenant-условия/значения в SQL;
-- явное отключение через `applyTenantScope="false"` только там, где это действительно нужно.
-
-Это уменьшает риск «забыли tenant-фильтр в одном запросе».
-
-## Встроенная tenant policy
-
-### XML
+### `mappers/tasks.xml`
 
 ```xml
-<mapper namespace="App\User"
-        interface="App\User\Repository"
-        tenantColumn="tenant_id"
-        tenantParam="tenantId">
-
-  <select id="findUsers" resultType="array">
-    SELECT id, email FROM users ORDER BY id
+<mapper namespace="App\Tasks" interface="App\Tasks\Repository"
+        tenantColumn="tenant_id" tenantParam="tenantId">
+  <select id="tasks" resultType="array">
+    SELECT id, title FROM tasks ORDER BY id
   </select>
-
-  <insert id="insertUser">
-    INSERT INTO users (id, email) VALUES (#{id}, #{email})
+  <insert id="addTask">
+    INSERT INTO tasks (id, title) VALUES (#{id}, #{title})
   </insert>
-
-  <update id="renameUser">
-    UPDATE users SET email = #{email} WHERE id = #{id}
+  <update id="renameTask">
+    UPDATE tasks SET title = #{title} WHERE id = #{id}
   </update>
-
-  <delete id="deleteUser">
-    DELETE FROM users WHERE id = #{id}
+  <delete id="deleteTask">
+    DELETE FROM tasks WHERE id = #{id}
   </delete>
 </mapper>
 ```
 
-### Что добавится автоматически
+Задавайте `tenantColumn` и `tenantParam` вместе. Первый атрибут задаёт столбец, второй — имя скалярного аргумента без обращения к свойствам через точку. При генерации Archetype проверяет, есть ли этот аргумент у методов, к которым применяется правило.
 
-- `select/update/delete`: `... AND tenant_id = :tenantId` (или `WHERE tenant_id = :tenantId`, если `WHERE` ещё нет).
-- `insert`: колонка `tenant_id` и значение `:tenantId` будут добавлены в `INSERT ... VALUES`.
-
-Политика действует в статическом и динамическом SQL, в том числе в `bulkParam`. При нескольких строках `VALUES` каждая строка получает значение `tenantId`. Указывайте список колонок явно. Автоматическое дополнение `INSERT ... SELECT` не поддерживается.
-
-Не указывайте `tenant_id` в списке колонок `INSERT` при активной политике. Генератор отвергнет повторную колонку. Если список колонок вычисляется при выполнении, проверка пройдёт после сборки запроса, до обращения к базе.
-
-Если `WHERE` содержит `OR`, условие арендатора действует на обе ветви, в том числе после подстановки SQL-фрагмента. Например, поиск по двум идентификаторам даст следующий фильтр.
+В `INSERT` маппер добавит столбец `tenant_id` и значение аргумента. Повторять его в списке столбцов не нужно. В `SELECT`, `UPDATE` и `DELETE` появится дополнительное условие. Если исходный фильтр содержит `OR`, область компании должна охватывать обе ветки. Вот как выглядит такое условие в итоговом SQL.
 
 ```sql
 WHERE (id = :first OR id = :second) AND tenant_id = :tenantId
 ```
 
-## Контракт интерфейса и `tenantParam`
+## Проверьте две компании с одинаковым номером задачи
 
-Если policy активна для statement, параметр `tenantParam` должен быть в сигнатуре метода и быть scalar-типом.
+Используйте [приложение на SQLite](../tutorials/first-crud.md#данные-для-следующих-уроков). Выполните `php vendor/bin/archetype codegen --in mappers/tasks.xml --out var/generated`.
+
+### `tasks.php`
 
 ```php
-interface Repository
-{
-    /** @return array<int, array<string,mixed>> */
-    public function findUsers(int $tenantId): array;
+<?php
+declare(strict_types=1);
 
-    public function insertUser(int $id, string $email, int $tenantId): int;
+use App\Tasks\TasksRegistry;
 
-    public function renameUser(int $id, string $email, int $tenantId): int;
-
-    public function deleteUser(int $id, int $tenantId): int;
-}
+[$db, $clients] = require __DIR__ . '/users-db.php';
+$db->update('CREATE TABLE tasks (
+    tenant_id INTEGER NOT NULL, id INTEGER NOT NULL, title TEXT NOT NULL,
+    PRIMARY KEY (tenant_id, id)
+)');
+$tasks = TasksRegistry::create($clients);
+$tasks->addTask(7, 'Draft', 1);
+$tasks->addTask(7, 'Review', 2);
+$tasks->renameTask(7, 'Ready', 1);
+echo $tasks->tasks(1)[0]['title'], PHP_EOL;
+echo $tasks->tasks(2)[0]['title'], PHP_EOL;
+$tasks->deleteTask(7, 1);
+echo count($tasks->tasks(1)), ' / ', count($tasks->tasks(2)), PHP_EOL;
 ```
 
-Parser валидирует:
+Запустите `php tasks.php`. Вторая строка показывает, что переименование не затронуло соседнюю компанию. После удаления у второй компании по-прежнему есть задача.
 
-- `tenantColumn` и `tenantParam` задаются только вместе;
-- `tenantParam` существует в интерфейсе;
-- тип `tenantParam` scalar.
+```text
+Ready
+Review
+0 / 1
+```
 
-## Точечное отключение policy
+Здесь методы возвращают строки. Если возвращаете сущности, включите обе части ключа в `resultMap` либо разделяйте состояние мапперов по компаниям. Иначе объект с тем же локальным ID может уже находиться в [карте идентичности](../reference/identity-map.md). При загрузке связей учитывайте оба столбца и в условии соединения, и в [ключе пакетной загрузки](../reference/batch-select.md).
 
-Для административных/cross-tenant запросов можно отключить tenant-scope на конкретном statement.
+## Где нужна ручная проверка SQL
+
+- В запросе с `JOIN` укажите, какие таблицы связаны одним `tenant_id`. Условие на основной таблице само по себе не определяет, какие строки дочерней таблицы относятся к компании.
+- Если верхний уровень запроса содержит `UNION`, `INTERSECT` или `EXCEPT`, автоматическое дополнение недоступно. Задайте ограничение в каждой ветке и передайте `tenantId` через `#{tenantId}`. Для такого запроса правило можно отключить атрибутом `applyTenantScope="false"`.
+- Выборка по всем компаниям тоже требует явного исключения. Выделите её в отдельный административный метод и проверяйте право на его вызов.
+
+## Если у каждой компании своя схема
+
+Имя схемы является частью SQL. Обычный параметр `#{...}` для него не подходит. Сначала найдите разрешённую схему по ID компании в конфигурации приложения. Затем передайте это имя в запрос с `textSubstitution="identifier"`.
 
 ```xml
-<select id="findUsersNoTenant" resultType="array" applyTenantScope="false">
-  SELECT id, email FROM users ORDER BY id
+<select id="tasksInSchema" resultType="array" textSubstitution="identifier">
+  SELECT id, title FROM ${schema}.tasks ORDER BY id
 </select>
 ```
 
-Важно: после отключения вы полностью отвечаете за tenant-ограничения в этом запросе.
-
-## Ограничения и edge cases
-
-1. Top-level `UNION/INTERSECT/EXCEPT` не поддерживается вместе с auto-append policy-фильтрами (включая tenant-scope).
-2. Если statement уже содержит ручной tenant-фильтр и policy не отключена, условие может дублироваться.
-3. `tenantColumn` должен быть SQL-identifier (`column` или `table.column`).
-4. `tenantParam` — только identifier, без dotted-path.
-
-Практика: если используете set-операторы, отключайте `applyTenantScope` и добавляйте tenant-фильтрацию вручную в каждую ветку.
-
-## Schema per tenant (альтернатива)
-
-Когда нужна физическая изоляция на уровне схемы, используйте `${...}` только в `identifier`-режиме.
-
-```xml
-<mapper namespace="App\User" textSubstitution="identifier">
-  <select id="findUsers" resultType="array">
-    SELECT id, email FROM ${schema}.users
-  </select>
-</mapper>
-```
-
-```php
-interface Repository
-{
-    /** @return array<int, array<string,mixed>> */
-    public function findUsers(string $schema): array;
-}
-```
-
-Для строгой изоляции на уровне подключения используйте разные клиенты в `ClientRegistry` (или `registerReadWrite` на каждый tenant).
-
-## Заметки по безопасности
-
-Мультитенантность — один из самых критичных аспектов безопасности в SaaS-приложениях. Утечка данных между tenant-ами — это не просто баг, это инцидент с юридическими последствиями.
-
-**От чего защищает встроенная policy:**
-
-- **Случайный cross-tenant доступ.** Без policy каждый SELECT/UPDATE/DELETE должен содержать ручной `WHERE tenant_id = ?`. Один пропущенный фильтр — и данные одного клиента видны другому. Policy устраняет этот класс ошибок: фильтр добавляется автоматически, а `tenantParam` обязателен в сигнатуре метода.
-- **INSERT без tenant.** Policy автоматически добавляет `tenant_id` в INSERT — невозможно создать запись без привязки к tenant-у.
-- **Неконтролируемое отключение.** `applyTenantScope="false"` задаётся явно в XML и видно на code review. Это сознательное исключение, а не случайность.
-
-**Что стоит проверять:**
-
-- В CI: `diagnostics --strict` поймает маппер с `tenantColumn` без `tenantParam` в интерфейсе.
-- При `applyTenantScope="false"` убедитесь, что statement доступен только администраторам / системным процессам.
-- Для `UNION/INTERSECT/EXCEPT` добавляйте tenant-фильтр вручную в каждую ветку — auto-append в этом случае не работает.
-- При schema-per-tenant (`${schema}`) используйте только `textSubstitution="identifier"` — режим `raw` допускает SQL-инъекцию через имя схемы.
-
-## См. также
-
-- [XML-маппинг (основы)](../reference/xml-mapping.md)
-- [Расширенная конфигурация](../reference/configuration.md)
-- [Динамический SQL](../reference/dynamic-sql-reference.md)
-- [Безопасность](../reference/security.md)
-- [Главная](../index.md)
+Это фрагмент отдельного маппера без `tenantColumn`. Метод `tasksInSchema(string $schema): array` получает готовое имя. Синтаксически корректное имя может указывать на чужую схему, поэтому проверка [текстовых подстановок](../reference/dynamic-sql-reference.md) дополняет проверку прав доступа в [приложении](../reference/security.md).

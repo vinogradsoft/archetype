@@ -1,80 +1,41 @@
-# HTTP-транспорт для микросервисов
+# Как выполнять запросы через HTTP
 
-Практический рецепт для `registerHttp`: выполнение mapper-statement через HTTP-клиент (`HttpClient`) с OAuth2 Client Credentials.
+У сервиса заказов нет прямого подключения к базе пользователей. Вместо него доступен внутренний шлюз, который принимает SQL и параметры, выполняет запрос и возвращает строки в JSON. В таком случае метод `findUsers('active')` можно оставить в PHP-интерфейсе, а для его выполнения выбрать HTTP-клиент.
 
-**Задача.** выполнять statement не локально, а через удалённый SQL-gateway, сохранив единый mapper-интерфейс.
+Сначала проверьте контракт шлюза. Если другой сервис предоставляет только `GET /users/{id}`, этот транспорт ему не подойдёт. Archetype отправляет SQL, поэтому на стороне сервиса нужен обработчик именно такого протокола. Готовый сервер в поставку не входит.
 
-**Ограничения.** нет транзакций/locks/upsert/returning; endpoint-ы фиксированы (`/select|/insert|/update|/delete`); для prod обязателен safety-профиль и policy-check.
+## Что получит шлюз
 
-### Пример из жизни
+Каждая операция отправляет `POST` на фиксированный путь относительно `base_uri`. Поле `query` содержит подготовленный текст запроса, `bind` содержит значения параметров. Например, запрос без параметров может выглядеть так.
 
-Сценарий: у вас микросервисная архитектура. Сервис «Заказы» должен читать пользователей из сервиса «Аккаунты», у которого своя БД.
-
-- Раньше вы вручную писали HTTP-клиент, парсили JSON, маппили на DTO. При добавлении нового поля нужно было менять и HTTP-запрос, и маппинг, и тесты.
-- С HTTP-транспортом Archetype сервис «Аккаунты» выставляет SQL-gateway (фиксированные `/select`, `/insert`, ...), а сервис «Заказы» использует тот же mapper-интерфейс, что и для локальной БД:
-
-```php
-// В сервисе "Заказы" — тот же интерфейс, что работал бы с локальной БД
-$user = $userRepo->getUser(42); // HTTP POST -> users-api/select
+```json
+{"query":"SELECT id, email FROM users ORDER BY id","bind":{}}
 ```
 
-- OAuth2 Client Credentials обеспечивает авторизацию между сервисами, токен кэшируется автоматически.
+| Путь | Пример ответа |
+| --- | --- |
+| `/select` | `{"rows":[{"id":7,"email":"alex@example.org"}]}` или `{"data":[]}` |
+| `/insert` | `{"rowCount":1,"lastInsertId":"7","rows":[]}` |
+| `/update` | `{"rowCount":1}` |
+| `/delete` | `{"rowCount":1}` |
 
-Итого: при переходе модуля в отдельный микросервис вам не нужно переписывать бизнес-логику. Меняется только конфигурация клиента: `registerPdoPg` → `registerHttp`.
+Для первой проверки удобно вернуть из шлюза одну известную строку. Если клиент получил ответ, но свойство объекта осталось пустым, сравните имена полей JSON с `column` в карте результата.
 
-## Когда использовать
+## Как зарегистрировать клиента
 
-HTTP-клиент полезен, когда SQL выполняется не локально, а в удалённом data-сервисе (SQL-gateway), и вы хотите оставить единый mapper-интерфейс.
-
-Важно: это не «прямой REST-mapper». Встроенный `HttpClient` отправляет statement в фиксированные endpoint-ы `/select`, `/insert`, `/update`, `/delete`.
-
-## Как это работает в рантайме
-
-Для любого statement с `client="..."` на HTTP-клиенте отправляется POST JSON:
-
-- URI: `{base_uri}/select|insert|update|delete`
-- body: `{"query": "...", "bind": {...}}`
-
-`query` — SQL/текст statement из XML после подстановок и bind-нормализации.
-
-Ожидаемый формат ответа:
-
-- `select`: `{"rows": [...]}` или `{"data": [...]}`
-- `insert`: `{"rowCount": n, "lastInsertId": "...", "rows": [...]}`
-- `update/delete`: `{"rowCount": n}`
-
-## Базовая настройка `registerHttp`
+Пример предполагает, что шлюз использует OAuth 2.0 Client Credentials. Замените оба адреса и передайте секрет через окружение приложения. Вызов `assertProductionSafe()` проверяет ту же конфигурацию, которую получит клиент.
 
 ```php
 use Archetype\Database\ClientRegistry;
+use Archetype\Database\HttpClientPolicy;
 
 $clients = new ClientRegistry();
-
-$clients->registerHttp('users-api', [
+$config = [
     'base_uri' => 'https://api.example.com',
-    'headers' => [
-        'Accept' => 'application/json',
-        'X-Service' => 'orders-service',
-    ],
-]);
-```
-
-Поддерживаемые ключи конфигурации:
-
-- `base_uri` (обязателен)
-- `headers`
-- `logger`
-- `transport` (`HttpTransportInterface`) или legacy `http_client`
-- `oauth`
-- `allow_private_network`
-- `strict_dns_resolution`
-- `host_allowlist`
-
-## OAuth2 Client Credentials
-
-```php
-$clients->registerHttp('users-api', [
-    'base_uri' => 'https://api.example.com',
+    'headers' => ['X-Service' => 'orders-service'],
+    'strict_dns_resolution' => true,
+    'allow_private_network' => false,
+    'host_allowlist' => ['api.example.com', 'auth.example.com'],
     'oauth' => [
         'token_url' => 'https://auth.example.com/oauth/token',
         'client_id' => 'orders-service',
@@ -82,93 +43,65 @@ $clients->registerHttp('users-api', [
         'extra_form' => ['scope' => 'users:read users:write'],
         'include_error_body_in_exception' => false,
     ],
-]);
+];
+
+HttpClientPolicy::assertProductionSafe($config, 'users-api');
+$clients->registerHttp('users-api', $config);
 ```
 
-Поведение:
+Клиент получает токен по `grant_type=client_credentials`, сохраняет его на время действия и отправляет в заголовке `Authorization: Bearer …`. При ответе `401` он обновляет токен и повторяет запрос. Для шлюза без OAuth пропустите блок `oauth`. Проверка конфигурации не устанавливает соединение со шлюзом.
 
-- токен запрашивается по `grant_type=client_credentials`;
-- кэшируется до истечения (`expires_in`, с защитным leeway);
-- при `401` делается refresh и повтор запроса;
-- токен ставится в `Authorization: Bearer ...`.
+## Как направить запросы на шлюз
 
-## Mapper с HTTP-клиентом
+Ниже приведены фрагменты для приложения с классом `App\Directory\User`, у которого есть свойства `int $id` и `string $email`. Клиента выбирают для каждого запроса отдельно. Здесь оба метода обращаются к шлюзу, поэтому `client="users-api"` указан и у `<select>`, и у `<update>`.
 
-`client` задаётся на уровне statement (не на уровне `<mapper>`).
+### `src/Directory/Repository.php`
+
+```php
+<?php
+declare(strict_types=1);
+
+namespace App\Directory;
+
+interface Repository
+{
+    /** @return list<User> */
+    public function findUsers(string $status): array;
+
+    public function changeEmail(int $id, string $email): int;
+}
+```
+
+### `mappers/directory.xml`
 
 ```xml
-<mapper namespace="App\User" interface="App\User\Repository">
-  <resultMap id="UserMap" type="App\User\User">
-    <id property="id" column="id"/>
+<mapper namespace="App\Directory" interface="App\Directory\Repository">
+  <resultMap id="UserMap" type="App\Directory\User">
+    <id property="id" column="id" cast="int"/>
     <result property="email" column="email"/>
   </resultMap>
-
   <select id="findUsers" client="users-api" resultMap="UserMap">
     SELECT id, email FROM users WHERE status = #{status}
   </select>
-
-  <update id="renameUser" client="users-api">
+  <update id="changeEmail" client="users-api">
     UPDATE users SET email = #{email} WHERE id = #{id}
   </update>
 </mapper>
 ```
 
-```php
-interface Repository
-{
-    /** @return User[] */
-    public function findUsers(string $status): array;
-
-    public function renameUser(int $id, string $email): int;
-}
-```
-
-## Ограничения
-
-1. У HTTP-клиента нет транзакций (`NoopTransactionExecutor`).
-2. Capability-ограничения: нет `locks`, `upsert`, `returning`; есть `stream` и `bulk`.
-3. Endpoint-ы фиксированы (`/select`, `/insert`, `/update`, `/delete`) и не настраиваются.
-
-## Заметки по безопасности
-
-HTTP-транспорт отправляет SQL и bind-параметры по сети. Это принципиально другая модель угроз по сравнению с локальным PDO.
-
-**От чего защищают встроенные механизмы:**
-
-- **SSRF (Server-Side Request Forgery).** Без ограничений злоумышленник может подставить `base_uri`, указывающий на внутренний сервис (`http://169.254.169.254/...`). Включайте `strict_dns_resolution=true` и `allow_private_network=false` в production.
-- **Утечка credentials.** OAuth `client_secret` и токены передаются в заголовках. Используйте только `https` для `base_uri` и `oauth.token_url`.
-- **Неконтролируемые хосты.** `host_allowlist` ограничивает набор хостов, к которым клиент может подключаться. Без allowlist любой redirect может увести запрос на чужой сервер.
-
-**Production-профиль:**
+После [генерации](../reference/cli-reference.md) создайте маппер с тем же реестром клиентов.
 
 ```php
-use Archetype\Database\HttpClientPolicy;
-
-HttpClientPolicy::assertProductionSafe([
-    'base_uri' => 'https://api.example.com',
-    'strict_dns_resolution' => true,
-    'allow_private_network' => false,
-    'host_allowlist' => ['api.example.com', 'auth.example.com'],
-    'oauth' => [
-        'token_url' => 'https://auth.example.com/oauth/token',
-        'client_id' => 'orders-service',
-        'client_secret' => '***',
-    ],
-], 'users-api');
+$directory = \App\Directory\DirectoryRegistry::create($clients);
+$users = $directory->findUsers('active');
 ```
 
-Вызывайте `assertProductionSafe()` при старте приложения или в CI — метод выбросит исключение, если конфиг не соответствует безопасным defaults.
+## Что проверить перед записью
 
-**Что будет, если игнорировать:**
+При временных ошибках, включая `429` и `5xx`, клиент может повторить отправку. Если шлюз выполнил запись, а ответ потерялся, повторное присвоение того же адреса и повторное увеличение баланса будут иметь разные последствия. Для операций, которые нельзя выполнять дважды, заранее определите, как шлюз распознаёт повтор.
 
-- `allow_private_network=true` в production — риск SSRF к metadata-сервисам облака (AWS IMDSv1, GCP metadata).
-- `http://` вместо `https://` — SQL и bind-значения передаются открытым текстом.
-- Пустой `host_allowlist` — redirect от скомпрометированного gateway уведёт запрос куда угодно.
+HTTP-клиент не поддерживает транзакции, блокировки, `upsert` и `returning`. Два успешных вызова по HTTP остаются отдельными операциями. Если их нужно зафиксировать вместе, граница транзакции должна находиться там, где выполняется SQL.
 
-## См. также
+Можно выполнять пакетные запросы и перебирать строки через `selectStream()`. HTTP-клиент сначала получает и разбирает весь ответ. Для больших выборок ограничьте размер страницы.
 
-- [Расширенная конфигурация](../reference/configuration.md)
-- [Ограничения](../reference/limitations.md)
-- [Транзакции](../reference/transactions.md)
-- [Безопасность](../reference/security.md)
-- [Главная](../index.md)
+[Конфигурация клиентов](../reference/configuration.md) · [Ограничения](../reference/limitations.md) · [Обработка закрытых данных](../reference/security.md)

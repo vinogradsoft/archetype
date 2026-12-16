@@ -1,8 +1,68 @@
-# ResultMap и гидрация
+# Как из строки получается объект
 
-`resultMap` описывает, как SQL-строка превращается в объект: поля, доступ к свойствам, конструктор и преобразования.
+В таблице `weather_stations` есть столбцы `station_key` и `degrees_c`. Объект `Station` в [первом уроке](../tutorials/getting-started.md) называет эти значения `code` и `temperature`. Их соответствие задаёт `resultMap`. Чтение строки и заполнение объекта по этой карте называют гидрацией.
 
-## Базовая структура
+```xml
+<resultMap id="StationMap" type="App\Weather\Station" update="changeTemperature">
+  <id property="code" column="station_key"/>
+  <result property="temperature" column="degrees_c" cast="int"/>
+</resultMap>
+```
+
+Для строки с `station_key = 'MSK-01'` и `degrees_c = '12'` маппер прочитает ключ `'MSK-01'` и запишет в `temperature` целое число `12`. У `<id>` есть дополнительная роль. По нему маппер узнаёт уже загруженную станцию и может использовать тот же экземпляр при повторном чтении.
+
+Если у столбца в `SELECT` есть псевдоним, укажите в `column` именно его. Например, для `SELECT degrees_c AS degrees` карта должна читать `column="degrees"`.
+
+## Атрибуты resultMap
+
+Указывайте `id` карты в запросе, например `<select id="readStation" resultMap="StationMap">`. Тип метода определит, нужен один объект или список. Для числа, строки и результата в виде массива достаточно [`resultType`](xml-mapping.md).
+
+| Атрибут | Обязательный | Значения | Примечание |
+|---------|:---:|----------|------------|
+| `id` | Да | Идентификатор | Уникальное имя карты |
+| `type` | Да | Полное имя класса | Класс сущности |
+| `idStrategy` | | `assigned` / `generated` | По умолчанию `assigned` |
+| `persistMissingId` | | `error` / `insert` | Только с `idStrategy="generated"` |
+| `insert` | | Имена запросов через запятую | Порядок вставок |
+| `update` | | Имена запросов через запятую | Порядок обновлений |
+| `delete` | | Имена запросов через запятую | Порядок удалений |
+| `constructor` | | `auto` / `explicit` / `none` | По умолчанию наследуется от маппера |
+| `readAccess` | | `reflection` / `getter` / `mixed` | Чтение свойств объекта |
+| `writeAccess` | | `reflection` / `setter` / `mixed` | Как заполнять поля объекта из строки SQL |
+| `assign` | | `reflection` / `setter` | Как присваивать связи и отдельно полученный ключ после вставки |
+
+## Атрибуты id и result
+
+| Атрибут | Обязательный | Примечание |
+|---------|:---:|------------|
+| `property` | Да | Имя свойства сущности |
+| `column` | Да | Колонка SQL-результата |
+| `cast` | | Встроенное преобразование |
+| `converter` | | Полное имя класса конвертера |
+| `secret` | | При `true` применяется конвертер поля или `secretConverter` маппера |
+| `readAccess` | | `reflection` / `getter` / `mixed` |
+| `writeAccess` | | `reflection` / `setter` / `mixed` |
+| `assign` | | На отдельном поле задаёт способ записи значения в это поле. Предпочитайте `writeAccess` |
+| `getter` | | Только при `readAccess="getter"` |
+| `setter` | | Только при `writeAccess="setter"` |
+
+## Кто назначает идентификатор
+
+Если приложение заранее знает ID, оставьте `idStrategy="assigned"` и установите свойство перед `add()`. Так мы создаём пользователя в [уроке про запись](../tutorials/using-unit-of-work.md).
+
+Если ключ выдаёт база, выберите `idStrategy="generated"`. Парсер потребует ровно один `<id>`. Укажите, как вставка вернёт созданное значение, и проверьте ID у объекта после `flush()`. Ключ понадобится, например, для вставки связанных строк.
+
+При обычном вызове `persist()` маппер ожидает, что объект уже имеет ключ. По умолчанию его отсутствие приводит к ошибке. Если для генерируемого ключа вызов без ID должен означать вставку, задайте `persistMissingId="insert"` и имя запроса `insert` в `resultMap`. При `assigned` атрибут `persistMissingId` недопустим.
+
+## Когда вызывается конструктор
+
+| `constructor` | Как создаётся объект |
+| --- | --- |
+| `none` | Без вызова конструктора. Этот режим действует, если настройка отсутствует и у карты, и у маппера. |
+| `auto` | По именам аргументов `__construct` и свойств из `id`, `result` и `embeddable` |
+| `explicit` | В порядке `<arg>`, перечисленных в `<constructor>` |
+
+Для `auto` и `explicit` класс с публичным конструктором должен быть доступен при разборе. `explicit` требует блока `<constructor>`. Его аргументы ссылаются на объявленные поля или вложенные объекты. Например, в следующей карте конструктор пользователя принимает адрес почты.
 
 ```xml
 <resultMap id="UserMap" type="App\User\User"
@@ -21,148 +81,68 @@
 </resultMap>
 ```
 
-## Атрибуты resultMap
+Это фрагмент другого маппера. Для него нужны класс пользователя с соответствующими свойствами, перечисление `UserStatus`, запросы записи и `secretConverter` на `<mapper>`. У поля `secretEmail` задано `secret="true"`. Обработку при записи задайте также в [`propertyMap`](type-conversion.md).
 
-| Атрибут | Обязательный | Значения | Примечание |
-|---------|:---:|----------|------------|
-| `id` | Да | identifier | Уникальный ID карты |
-| `type` | Да | FQCN | Класс сущности |
-| `idStrategy` | | `assigned` / `generated` | По умолчанию `assigned` |
-| `persistMissingId` | | `error` / `insert` | Только с `idStrategy="generated"` |
-| `insert` | | statement id (или CSV) | DML-цепочка INSERT |
-| `update` | | statement id (или CSV) | DML-цепочка UPDATE |
-| `delete` | | statement id (или CSV) | DML-цепочка DELETE |
-| `constructor` | | `auto` / `explicit` / `none` | По умолчанию берётся с mapper-level; если не задано, используется путь без вызова конструктора |
-| `readAccess` | | `reflection` / `getter` / `mixed` | Чтение свойств (bind/runtime) |
-| `writeAccess` | | `reflection` / `setter` / `mixed` | Запись при гидрации |
-| `assign` | | `reflection` / `setter` | Алиас для `writeAccess` |
+## Как выбирается доступ к свойствам
 
-## Атрибуты id/result
+Названия `readAccess` и `writeAccess` относятся к объекту PHP. При загрузке строки маппер **записывает** значение в объект. При получении ключа или создании снимка он **читает** его из объекта.
 
-| Атрибут | Обязательный | Примечание |
-|---------|:---:|------------|
-| `property` | Да | Имя свойства сущности |
-| `column` | Да | Колонка SQL-результата |
-| `cast` | | Встроенный cast |
-| `converter` | | FQCN converter-класса |
-| `secret` | | `true/false`; при `true` используется field converter или mapper `secretConverter` |
-| `readAccess` | | `reflection` / `getter` / `mixed` |
-| `writeAccess` | | `reflection` / `setter` / `mixed` |
-| `assign` | | Алиас для `writeAccess` (`reflection`/`setter`) |
-| `getter` | | Только при `readAccess="getter"` |
-| `setter` | | Только при `writeAccess="setter"` |
+Сначала учитывается настройка поля, затем карты, затем маппера. Для чтения доступны `reflection`, `getter` и `mixed`, для записи — `reflection`, `setter` и `mixed`. По умолчанию имена методов строятся из свойства. Например, для `temperature` это `getTemperature()` и `setTemperature()`.
 
-## idStrategy и persistMissingId
+```xml
+<result property="temperature" column="degrees_c" cast="int"
+        readAccess="getter" getter="degrees"
+        writeAccess="setter" setter="setDegrees"/>
+```
 
-### `idStrategy`
+Такую настройку имеет смысл использовать, если в вашем классе действительно есть методы `degrees()` и `setDegrees()`. Для открытых свойств из первого урока достаточно исходной карты.
 
-- `assigned` - ID ожидается от приложения.
-- `generated` - ID генерируется БД.
+### Чем assign отличается от writeAccess
 
-Для `generated` parser требует **ровно один** `<id>`.
+На уровне `<mapper>` и `<resultMap>` эти настройки можно сочетать. Например, имя автора нужно записать прямо в свойство, а список публикаций передать методу `setPosts()`. Покажем это на [примере с двумя способами загрузки](../tutorials/working-with-relations.md).
 
-### `persistMissingId`
+Добавьте в класс `App\Feed\Author` метод с временным выводом для проверки.
 
-- `error` (по умолчанию) - при `persist()` без ID будет ошибка.
-- `insert` - при `persist()` без ID UoW может выполнить insert-путь (если задан `insert` statement).
+```php
+public function setPosts(array $posts): void
+{
+    echo 'setPosts ', count($posts), PHP_EOL;
+    $this->posts = $posts;
+}
+```
 
-Ограничения parser:
-- `persistMissingId` разрешён только с `idStrategy="generated"`;
-- `persistMissingId="insert"` требует `insert="..."` у `resultMap`.
+В `mappers/feed/batched.xml` добавьте `writeAccess="reflection"` и `assign="setter"` к открывающему тегу карты `BatchedAuthor`. Оставьте остальные поля и запросы без изменений.
 
-## constructor (auto/explicit/none)
+```xml
+<resultMap id="BatchedAuthor" type="App\Feed\Author"
+           writeAccess="reflection" assign="setter">
+  <id property="id" column="id" cast="int"/>
+  <result property="name" column="name"/>
+  <collection property="posts" select="postsByAuthor"
+              column="user_id" batch="true" batchChunk="100"/>
+</resultMap>
+```
 
-| Режим | Поведение |
-|------|-----------|
-| `auto` | Параметры `__construct` матчатся по именам `property` из `<id>/<result>/<embeddable>` |
-| `explicit` | Аргументы задаются явно через `<constructor><arg property="..."/></constructor>` |
-| `none` | Объект создаётся через `newInstanceWithoutConstructor()` |
+Повторите [генерацию и запуск `feed.php`](../tutorials/working-with-relations.md#сравните-результаты). Сразу после `batched` станут видны три строки — `setPosts 2`, `setPosts 1` и `setPosts 0`. Последняя строка показывает, что для Ada метод получил пустой массив. Для `id` и `name` сеттеры не потребовались. Вывод `joined` остался прежним.
 
-Если `constructor` не задан ни в `resultMap`, ни в `mapper`, применяется runtime-путь `none`.
+После проверки верните исходную карту, повторите генерацию и уберите временный метод из `Author`.
 
-Важные проверки:
-- `explicit` требует блок `<constructor>`;
-- `<arg property="...">` должен ссылаться на существующее поле/embeddable;
-- при `auto/explicit` класс должен существовать и иметь public constructor.
+При вставке `assign` определяет и способ записи отдельно полученного ID. Если маппер получает всю строку через `returning="*"` и заполняет объект по карте результата, действуют правила `writeAccess` для полей.
 
-## readAccess/writeAccess/assign
-
-Приоритет: field-level > resultMap-level > mapper-level.
-
-### Значения
-
-- `readAccess`: `reflection`, `getter`, `mixed`
-- `writeAccess`: `reflection`, `setter`, `mixed`
-- `assign`: алиас `writeAccess` (только `reflection|setter`)
-
-### Getter/Setter имена
-
-- по умолчанию getter: `get{Property}()`;
-- по умолчанию setter: `set{Property}()`;
-- нестандартные имена задаются `getter="..."` / `setter="..."`.
+У отдельного `<id>` или `<result>` атрибут `assign` задаёт тот же способ записи, что и `writeAccess`. Если на одном поле эти атрибуты различаются, парсер сообщит о конфликте. Чтобы настройку поля было проще отличить от настройки связей, используйте для поля `writeAccess`.
 
 ### Чтение ключей и снимков
 
-Для извлечения идентификаторов, снимков и значений графа записи генератор
-выбирает способ чтения при сборке маппера. Явный `readAccess="getter"`
-вызывает геттер, а `readAccess="reflection"` использует `MapperHelper::readKey`.
+Для извлечения идентификаторов, снимков и значений графа записи генератор выбирает способ чтения при сборке маппера. Явный `readAccess="getter"` вызывает метод чтения, а `readAccess="reflection"` использует `MapperHelper::readKey`.
 
-При `mixed` или без явного режима генератор читает известное публичное
-свойство экземпляра напрямую через `($entity->name ?? null)`. Для
-неинициализированного свойства результатом будет `null`. Для непубличных
-свойств, свойств с хуками, классов с `__get` или `__isset` и элементов
-пакета без известного типа сохраняется чтение через `MapperHelper::readKey`.
+При `mixed` или без явного режима генератор читает известное публичное свойство напрямую через `($entity->name ?? null)`. Для неинициализированного свойства результатом будет `null`. Для непубличных свойств, свойств с хуками, классов с `__get` или `__isset` и элементов пакета без известного типа сохраняется чтение через `MapperHelper::readKey`.
 
-При привязке параметров SQL генератор также может подобрать публичный
-`getName()` или `isActive()` по соглашению. Если снимок и SQL должны читать
-одно и то же вычисленное значение, укажите `readAccess="getter"` явно.
+При привязке параметров SQL генератор также может подобрать публичный `getName()` или `isActive()` по соглашению. Если снимок и SQL должны читать одно и то же вычисленное значение, укажите `readAccess="getter"` явно.
 
-## cast, converter, secret
+## Если карта не проходит проверку
 
-### Cast
+Внутри одной карты проверьте повторы `property` и `column`. Для вложенного значения используйте [`embeddable`](embeddables.md) или [связь](association-mapping.md). Нельзя обозначить вложенное свойство точкой в `<result property="…">`.
 
-Поддерживаются:
-- `int`, `float`, `string`, `bool`
-- `strict:int`, `strict:float`, `strict:string`, `strict:bool`
-- `enum:FQCN`, `enum:FQCN::method`
-- `class:FQCN`, `class:FQCN::method`
+Если указываете собственное имя метода в `getter` или `setter`, задайте на том же поле `readAccess="getter"` или `writeAccess="setter"` соответственно. Для одного поля выбирайте один [способ преобразования](type-conversion.md) — `cast` либо `converter`.
 
-### Converter
-
-`ResultMapHelper::convertValue(...)`:
-- если у converter есть `from()` - вызывается `from()`;
-- иначе, если есть `to()` - вызывается `to()`;
-- иначе `RuntimeException`.
-
-Экземпляры converter-классов кешируются в runtime.
-
-### `secret="true"`
-
-Если на поле указан `secret="true"`:
-- при наличии field-level `converter` используется он;
-- иначе используется mapper-level `secretConverter`;
-- если `secretConverter` не задан - ошибка parser.
-
-### Общие правила
-
-- `cast` и `converter` взаимоисключающие.
-- Для `resultMap` преобразование выполняется только когда значение колонки не `null`.
-- Преобразование при записи в bind-параметры описывается через `propertyMap` (см. [Типы, касты и конвертеры](type-conversion.md)).
-
-## Что валидируется в parser
-
-Основные ошибки, которые ловятся на parse-этапе:
-- дубли `property` или `column` в одном `resultMap`;
-- некорректные идентификаторы/вложенные property path в field;
-- конфликт `assign` и `writeAccess`;
-- `getter` без `readAccess="getter"`;
-- `setter` без `writeAccess="setter"`;
-- unsupported значения `cast/access/constructor/idStrategy/persistMissingId`.
-
-## См. также
-
-- [XML-маппинг (основы)](xml-mapping.md)
-- [XML-маппинг (полная спецификация)](xml-mapping-reference.md)
-- [Типы, касты и конвертеры](type-conversion.md)
-- [Embeddables](embeddables.md)
-- [Главная](../index.md)
+[Элементы XML](xml-mapping-reference.md) · [Карта идентичности](identity-map.md) · [Разбор ошибок](troubleshooting.md)
