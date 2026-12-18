@@ -29,14 +29,11 @@ use Archetype\Codegen\Ir\WriteFieldIr;
 use Archetype\Codegen\Ir\WriteMapIr;
 use Archetype\Codegen\Ir\Sql\SqlNode;
 use Archetype\Codegen\Runtime\SqlHelper;
-use DOMDocument;
 use DOMElement;
 
 final class MapperXmlParser
 {
     use MapperParserHelpers;
-
-    private const int DEFAULT_MAX_MAPPER_XML_BYTES = 10485760; // 10 MiB
 
     /** @var array<string, DOMElement> */
     private array $sqlFragments = [];
@@ -53,19 +50,7 @@ final class MapperXmlParser
         ?string $fetchProfile = null
     ): MapperIr
     {
-        $maxBytes = $this->maxMapperXmlBytes();
-        $size = @filesize($path);
-        if ($size !== false && $size > $maxBytes) {
-            throw new MapperParseException("Mapper XML exceeds max size ({$size} bytes > {$maxBytes} bytes): {$path}");
-        }
-        $xml = @file_get_contents($path);
-        if ($xml === false) {
-            throw new MapperParseException("Failed to read XML file: {$path}");
-        }
-        if (strlen($xml) > $maxBytes) {
-            $size = strlen($xml);
-            throw new MapperParseException("Mapper XML exceeds max size ({$size} bytes > {$maxBytes} bytes): {$path}");
-        }
+        $xml = MapperXmlDocument::readFile($path);
         return $this->parseString($xml, $interfaceFqcn, $interfaceOverride, $profile, $fetchProfile);
     }
 
@@ -77,40 +62,7 @@ final class MapperXmlParser
         ?string $fetchProfile = null
     ): MapperIr
     {
-        $maxBytes = $this->maxMapperXmlBytes();
-        if (strlen($xml) > $maxBytes) {
-            $size = strlen($xml);
-            throw new MapperParseException("Mapper XML exceeds max size ({$size} bytes > {$maxBytes} bytes)");
-        }
-
-        $doc = new DOMDocument();
-        // Whitespace-only nodes can separate SQL fragments, including inside a literal.
-        // Defense-in-depth: keep entity loading/substitution disabled even if defaults change.
-        $doc->resolveExternals = false;
-        $doc->substituteEntities = false;
-        $doc->validateOnParse = false;
-
-        $prevUseErrors = libxml_use_internal_errors(true);
-        $loaded = $doc->loadXML($xml, LIBXML_NOCDATA | LIBXML_NONET);
-        $errors = libxml_get_errors();
-        libxml_clear_errors();
-        libxml_use_internal_errors($prevUseErrors);
-
-        if (!$loaded) {
-            $msg = $errors ? trim($errors[0]->message) : 'Unknown XML parse error';
-            throw new MapperParseException("Invalid XML: {$msg}");
-        }
-
-        // DTD/DOCTYPE is not required for Archetype mappers; reject to avoid XXE class issues.
-        if ($doc->doctype !== null) {
-            throw new MapperParseException('DOCTYPE is not allowed in mapper XML');
-        }
-
-        $root = $doc->documentElement;
-        if (!$root || $root->nodeName !== 'mapper') {
-            throw new MapperParseException('Root element must be <mapper>');
-        }
-
+        $root = MapperXmlDocument::root($xml);
         $this->fetchProfile = $fetchProfile;
         $this->resultMapParser = null;
         $this->sqlNodeBuilder = null;
@@ -136,7 +88,11 @@ final class MapperXmlParser
             'auditUpdatedByColumn',
             'auditActorParam',
         ]);
-        $namespace = $this->normalizeNamespace($this->requireAttribute($root, 'namespace'));
+        $rawNamespace = $this->requireAttribute($root, 'namespace');
+        $namespace = MapperXmlDocument::normalizeNamespace($rawNamespace);
+        if (!$this->isValidClassName($namespace)) {
+            throw new MapperParseException("Invalid namespace '{$rawNamespace}' in mapper");
+        }
         $interfaceFromXml = $root->getAttribute('interface') ?: null;
         $nameFromXml = $this->readOptionalNonEmptyAttribute($root, 'name');
         $classPrefixFromXml = $this->readOptionalNonEmptyAttribute($root, 'classPrefix');
@@ -300,23 +256,6 @@ final class MapperXmlParser
             : new \Archetype\Schema\Ir\MapperSchemaIr();
 
         return $mapper;
-    }
-
-    private function maxMapperXmlBytes(): int
-    {
-        $raw = getenv('ARCHETYPE_MAPPER_MAX_XML_BYTES');
-        if ($raw === false) {
-            return self::DEFAULT_MAX_MAPPER_XML_BYTES;
-        }
-        $raw = trim($raw);
-        if ($raw === '') {
-            return self::DEFAULT_MAX_MAPPER_XML_BYTES;
-        }
-        $value = (int)$raw;
-        if ($value <= 0) {
-            return self::DEFAULT_MAX_MAPPER_XML_BYTES;
-        }
-        return $value;
     }
 
     public function getLastSchemaIr(): \Archetype\Schema\Ir\MapperSchemaIr
@@ -1001,15 +940,6 @@ final class MapperXmlParser
         if (!in_array($mode, $allowed, true)) {
             throw new MapperParseException("Unsupported {$context} textSubstitution '{$mode}'");
         }
-    }
-    private function normalizeNamespace(string $value): string
-    {
-        $namespace = trim($value);
-        $namespace = trim($namespace, '\\');
-        if ($namespace === '' || !$this->isValidClassName($namespace)) {
-            throw new MapperParseException("Invalid namespace '{$value}' in mapper");
-        }
-        return $namespace;
     }
     private function isSupportedWriteMode(string $mode): bool
     {

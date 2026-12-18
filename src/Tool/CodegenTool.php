@@ -7,11 +7,10 @@ use Archetype\Codegen\Generator\AggregateOrderGenerator;
 use Archetype\Codegen\Generator\GeneratedFiles;
 use Archetype\Codegen\Generator\GeneratorContext;
 use Archetype\Codegen\Generator\StubGenerator;
+use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Parser\AttributeParser;
 use Archetype\Codegen\Parser\MapperXmlParser;
 use Archetype\Mapping\Mapper;
-use Archetype\XmlMerge\XmlMergeException;
-use Archetype\XmlMerge\XmlMergeService;
 
 final class CodegenTool
 {
@@ -42,250 +41,134 @@ final class CodegenTool
 
         $this->requireAutoload($options->autoloadPath, $autoloadPolicy);
 
-        $files = $this->collectXmlFiles($options->inPath);
-        $phpInterfaces = $this->collectPhpInterfaces($options->inPath);
+        $mappers = $this->parseMappers($options);
+        $context = new GeneratorContext();
+        $generator = new StubGenerator($context);
+        $output = new GeneratedFiles();
+        foreach ($mappers as $source => $mapper) {
+            $output->add($source, $generator->generate($mapper));
+        }
+        $orderMap = (new AggregateOrderGenerator())->generate($mappers);
+        if ($orderMap !== []) {
+            $namespaces = array_map(static fn($m) => $m->getNamespace(), array_values($mappers));
+            $rootNs = $this->commonNamespacePrefix($namespaces);
+            $aggregateNamespace = $rootNs !== '' ? $rootNs . '\\Generated' : 'Generated';
+            $aggregateClass = $aggregateNamespace . '\\AggregateOrder';
+            $output->add('aggregate order', [
+                $context->psr0Path($aggregateClass) => $this->renderAggregateOrder(
+                    $context->namespaceOf($aggregateClass),
+                    $context->classNameOf($aggregateClass),
+                    $orderMap
+                ),
+            ]);
+        }
 
-        if ($files === [] && $phpInterfaces === []) {
+        $output->checkMappedTypes($context, $mappers);
+        $allWritten = $generator->writeFiles($output->all(), $outDir, $options->dryRun);
+        $listedPaths = [];
+        if ($options->list) {
+            $listedPaths = $allWritten;
+            sort($listedPaths, SORT_STRING);
+        }
+
+        return new CodegenResult(
+            count($allWritten),
+            $outDir,
+            $options->dryRun,
+            $allWritten,
+            $listedPaths
+        );
+    }
+
+    /** @return array<string, MapperIr> Mappers keyed by source for generation diagnostics. */
+    private function parseMappers(CodegenOptions $options): array
+    {
+        $input = new MappingInput($options->inPath, ToolException::EXIT_GENERIC, includePhp: true);
+        $interfaces = $this->collectPhpInterfaces($input->phpFiles);
+        if (!$input->hasXml() && $interfaces === []) {
             $this->fail('No XML files or PHP mapper interfaces found');
         }
 
-        $parser = new MapperXmlParser();
-        $context = new GeneratorContext();
-        $generator = new StubGenerator($context);
-        $aggregateGenerator = new AggregateOrderGenerator();
+        $hybridFiles = [];
+        foreach ($interfaces as $fqcn => $attribute) {
+            if ($attribute->xml !== null) {
+                $hybridFiles[$fqcn] = $input->addHybridXml($attribute->xml, $fqcn);
+            }
+        }
+
         $attrParser = new AttributeParser();
-
-        $output = new GeneratedFiles();
         $seenNamespaces = [];
-        $interfaceOverride = $options->interface !== null;
         $mappers = [];
-
-        // Phase 2: Process hybrid interfaces (XML + attributes on the same interface)
-        $hybridXmlPaths = [];
-        $hybridFqcns = [];
-        if ($phpInterfaces !== []) {
-            $inDir = realpath($options->inPath);
-            if ($inDir === false) {
-                $inDir = $options->inPath;
+        if ($input->hasXml()) {
+            $merged = $input->merge();
+            // Keep hybrid interfaces first, followed by the remaining XML in mapper-key order.
+            $bindings = [];
+            foreach ($hybridFiles as $fqcn => $file) {
+                $key = $merged->mapperKeyByFile[$file];
+                if (isset($bindings[$key])) {
+                    $this->fail("Namespace '{$key}' already processed from hybrid:{$bindings[$key]}, conflict with hybrid interface {$fqcn}");
+                }
+                $bindings[$key] = $fqcn;
             }
-            $inDir = rtrim($inDir, DIRECTORY_SEPARATOR);
-
-            foreach ($phpInterfaces as $fqcn) {
-                $ref = new \ReflectionClass($fqcn);
-                $mapperAttrs = $ref->getAttributes(Mapper::class);
-                if ($mapperAttrs === []) {
-                    continue;
-                }
-                /** @var Mapper $mapperAttr */
-                $mapperAttr = $mapperAttrs[0]->newInstance();
-
-                if ($mapperAttr->xml === null) {
-                    continue;
-                }
-
-                // Resolve XML path relative to --in directory
-                $xmlPath = $inDir . DIRECTORY_SEPARATOR . $mapperAttr->xml;
-                $xmlReal = realpath($xmlPath);
-                if ($xmlReal === false || !is_file($xmlReal)) {
-                    $this->fail("Hybrid XML file not found: {$xmlPath} (referenced by {$fqcn})");
-                }
-
-                // Symlink safety: XML must be under inDir
-                $inDirPrefix = $inDir . DIRECTORY_SEPARATOR;
-                if ($xmlReal !== $inDir && !str_starts_with($xmlReal, $inDirPrefix)) {
-                    $this->fail("Hybrid XML file escapes input root via symlink: {$xmlPath}");
-                }
-
-                $hybridXmlPaths[$xmlReal] = true;
-                $hybridFqcns[] = $fqcn;
-
-                // Parse XML first (provides resultMaps, policies, complex statements)
-                $mapper = $parser->parseFile($xmlReal, $fqcn, true, $options->profile, $options->fetchProfile);
-
-                // Overlay attribute-defined statements
-                $attrParser->parseInto($mapper, $fqcn, $mapperAttr->client);
-
-                $ns = $mapper->getNamespace();
-                if (isset($seenNamespaces[$ns])) {
-                    $this->fail("Namespace '{$ns}' already processed from {$seenNamespaces[$ns]}, conflict with hybrid interface {$fqcn}");
-                }
-                $seenNamespaces[$ns] = 'hybrid:' . $fqcn;
-
-                $mappers['hybrid:' . $fqcn] = $mapper;
-            }
-        }
-
-        // Filter out hybrid XML paths so they are not processed again
-        if ($hybridXmlPaths !== []) {
-            $files = array_values(array_filter($files, static fn(string $f) => !isset($hybridXmlPaths[$f])));
-        }
-
-        $merged = $files !== [] ? $this->prepareMergedInputs($files) : ['inputs' => [], 'tempDir' => ''];
-        $inputs = $merged['inputs'];
-        $tempDir = $merged['tempDir'];
-
-        try {
-            foreach ($inputs as $input) {
-                $mapper = $parser->parseFile($input['path'], $options->interface, $interfaceOverride, $options->profile, $options->fetchProfile);
-                $seenNamespaces[$mapper->getNamespace()] = $input['source'];
-                $mappers[$input['source'] . ' (' . $input['mapperKey'] . ')'] = $mapper;
+            foreach ($merged->mergedXml as $key => $_) {
+                $bindings[$key] ??= null;
             }
 
-            // Process pure attribute interfaces (no xml field)
-            if ($phpInterfaces !== []) {
-                $pureAttrInterfaces = array_diff($phpInterfaces, $hybridFqcns);
-                foreach ($pureAttrInterfaces as $fqcn) {
-                    $mapper = $attrParser->parse($fqcn);
-                    $ns = $mapper->getNamespace();
-                    if (isset($seenNamespaces[$ns])) {
-                        $this->fail("Namespace '{$ns}' already processed from {$seenNamespaces[$ns]}, conflict with attribute interface {$fqcn}");
+            $parser = new MapperXmlParser();
+            foreach ($bindings as $key => $hybrid) {
+                $interface = $hybrid ?? $options->interface;
+                try {
+                    $mapper = $parser->parseString(
+                        $merged->mergedXml[$key],
+                        $interface,
+                        $interface !== null,
+                        $options->profile,
+                        $options->fetchProfile,
+                    );
+                    if ($hybrid !== null) {
+                        $attrParser->parseInto($mapper, $hybrid, $interfaces[$hybrid]->client);
                     }
-                    $seenNamespaces[$ns] = 'attribute:' . $fqcn;
-                    $mappers['attribute:' . $fqcn] = $mapper;
+                } catch (\RuntimeException $error) {
+                    $this->fail(MappingInput::parseError($merged, $key, $error));
                 }
+                $source = $hybrid !== null ? 'hybrid:' . $hybrid : $merged->sourceOf($key) . ' (' . $key . ')';
+                $seenNamespaces[$mapper->getNamespace()] = $source;
+                $mappers[$source] = $mapper;
             }
-
-            foreach ($mappers as $source => $mapper) {
-                $output->add($source, $generator->generate($mapper));
-            }
-            if ($mappers !== []) {
-                $orderMap = $aggregateGenerator->generate($mappers);
-                if ($orderMap !== []) {
-                    $namespaces = array_map(static fn($m) => $m->getNamespace(), array_values($mappers));
-                    $rootNs = $this->commonNamespacePrefix($namespaces);
-                    $aggregateNamespace = $rootNs !== '' ? $rootNs . '\\Generated' : 'Generated';
-                    $aggregateClass = $aggregateNamespace . '\\AggregateOrder';
-                    $output->add('aggregate order', [
-                        $context->psr0Path($aggregateClass) => $this->renderAggregateOrder(
-                            $context->namespaceOf($aggregateClass),
-                            $context->classNameOf($aggregateClass),
-                            $orderMap
-                        ),
-                    ]);
-                }
-            }
-
-            $output->checkMappedTypes($context, $mappers);
-            $allWritten = $generator->writeFiles($output->all(), $outDir, $options->dryRun);
-            $listedPaths = [];
-            if ($options->list) {
-                $listedPaths = $allWritten;
-                sort($listedPaths, SORT_STRING);
-            }
-
-            return new CodegenResult(
-                count($allWritten),
-                $outDir,
-                $options->dryRun,
-                $allWritten,
-                $listedPaths
-            );
-        } finally {
-            $this->removeDirectory($tempDir);
         }
+
+        foreach ($interfaces as $fqcn => $attribute) {
+            if ($attribute->xml !== null) {
+                continue;
+            }
+            $mapper = $attrParser->parse($fqcn);
+            $ns = $mapper->getNamespace();
+            if (isset($seenNamespaces[$ns])) {
+                $this->fail("Namespace '{$ns}' already processed from {$seenNamespaces[$ns]}, conflict with attribute interface {$fqcn}");
+            }
+            $seenNamespaces[$ns] = 'attribute:' . $fqcn;
+            $mappers['attribute:' . $fqcn] = $mapper;
+        }
+        return $mappers;
     }
 
     /**
-     * @return list<string>
+     * @param list<string> $phpFiles
+     * @return array<string, Mapper>
      */
-    private function collectXmlFiles(string $in): array
+    private function collectPhpInterfaces(array $phpFiles): array
     {
-        $files = [];
-        if (is_file($in)) {
-            if (strtolower(pathinfo($in, PATHINFO_EXTENSION)) === 'xml') {
-                $real = realpath($in);
-                if ($real === false || !is_file($real)) {
-                    $this->fail('Failed to resolve XML file: ' . $in);
-                }
-                $files[] = $real;
-            }
-        } elseif (is_dir($in)) {
-            $root = realpath($in);
-            if ($root === false || !is_dir($root)) {
-                $this->fail("Input directory could not be resolved: {$in}");
-            }
-            $root = rtrim($root, DIRECTORY_SEPARATOR);
-            $prefix = $root . DIRECTORY_SEPARATOR;
-
-            $iter = new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($root, \FilesystemIterator::SKIP_DOTS));
-            foreach ($iter as $file) {
-                if ($file->isFile() && strtolower($file->getExtension()) === 'xml') {
-                    $path = (string)$file->getPathname();
-                    $real = realpath($path);
-                    if ($real === false || !is_file($real)) {
-                        $this->fail('Failed to resolve XML file: ' . $path);
-                    }
-                    if ($real !== $root && !str_starts_with($real, $prefix)) {
-                        $this->fail('XML file escapes input root via symlink: ' . $path);
-                    }
-                    $files[] = $real;
-                }
-            }
-            $files = array_values(array_unique($files));
-            sort($files, SORT_STRING);
-        } else {
-            $this->fail("Input path not found: {$in}");
-        }
-
-        return $files;
-    }
-
-    /**
-     * @return list<string> FQCN list of interfaces with #[Mapper] attribute
-     */
-    private function collectPhpInterfaces(string $in): array
-    {
-        if (!is_dir($in)) {
-            return [];
-        }
-
-        $root = realpath($in);
-        if ($root === false || !is_dir($root)) {
-            return [];
-        }
-        $root = rtrim($root, DIRECTORY_SEPARATOR);
-        $prefix = $root . DIRECTORY_SEPARATOR;
-
-        $phpFiles = [];
-        $iter = new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($root, \FilesystemIterator::SKIP_DOTS));
-        foreach ($iter as $file) {
-            if ($file->isFile() && strtolower($file->getExtension()) === 'php') {
-                $path = (string)$file->getPathname();
-                $real = realpath($path);
-                if ($real === false || !is_file($real)) {
-                    continue;
-                }
-                if ($real !== $root && !str_starts_with($real, $prefix)) {
-                    continue;
-                }
-                $phpFiles[] = $real;
-            }
-        }
-
-        sort($phpFiles, SORT_STRING);
-
         $interfaces = [];
         foreach ($phpFiles as $phpFile) {
             $fqcn = $this->extractFqcnFromFile($phpFile);
-            if ($fqcn === null) {
+            if ($fqcn === null || !interface_exists($fqcn)) {
                 continue;
             }
-
-            if (!interface_exists($fqcn)) {
-                continue;
+            $attributes = (new \ReflectionClass($fqcn))->getAttributes(Mapper::class);
+            if ($attributes !== []) {
+                $interfaces[$fqcn] = $attributes[0]->newInstance();
             }
-
-            $ref = new \ReflectionClass($fqcn);
-            if (!$ref->isInterface()) {
-                continue;
-            }
-            if ($ref->getAttributes(Mapper::class) === []) {
-                continue;
-            }
-
-            $interfaces[] = $fqcn;
         }
-
         return $interfaces;
     }
 
@@ -312,53 +195,6 @@ final class CodegenTool
         }
 
         return $namespace !== null ? $namespace . '\\' . $interface : $interface;
-    }
-
-    /**
-     * @param list<string> $files
-     * @return array{
-     *   inputs:list<array{mapperKey:string,path:string,source:string}>,
-     *   tempDir:string
-     * }
-     */
-    private function prepareMergedInputs(array $files): array
-    {
-        try {
-            $merged = (new XmlMergeService())->mergeFiles($files);
-        } catch (XmlMergeException $e) {
-            $this->fail($e->getMessage());
-        }
-
-        $tmpBase = rtrim(sys_get_temp_dir(), DIRECTORY_SEPARATOR);
-        $tmpDir = $tmpBase . DIRECTORY_SEPARATOR . 'archetype-codegen-merge-' . bin2hex(random_bytes(8));
-        if (!mkdir($tmpDir, 0775, true) && !is_dir($tmpDir)) {
-            $this->fail("Failed to create temp directory: {$tmpDir}");
-        }
-
-        $inputs = [];
-        $i = 0;
-        foreach ($merged->mergedXml as $mapperKey => $xml) {
-            $safe = preg_replace('/[^A-Za-z0-9_.-]+/', '_', $mapperKey);
-            if (!is_string($safe) || $safe === '') {
-                $safe = 'mapper';
-            }
-            $path = $tmpDir . DIRECTORY_SEPARATOR . sprintf('%04d-%s.xml', $i, $safe);
-            if (file_put_contents($path, $xml) === false) {
-                $this->fail("Failed to write merged XML: {$path}");
-            }
-            $source = $merged->sourceOfMapper($mapperKey) ?? ('merged:' . $mapperKey);
-            $inputs[] = [
-                'mapperKey' => $mapperKey,
-                'path' => $path,
-                'source' => $source,
-            ];
-            $i++;
-        }
-
-        return [
-            'inputs' => $inputs,
-            'tempDir' => $tmpDir,
-        ];
     }
 
     /**
@@ -463,31 +299,4 @@ PHP;
 
         return $path === $root || str_starts_with($path, $prefix);
     }
-
-    private function removeDirectory(string $dir): void
-    {
-        if ($dir === '' || !is_dir($dir)) {
-            return;
-        }
-
-        $items = scandir($dir);
-        if ($items === false) {
-            return;
-        }
-
-        foreach ($items as $item) {
-            if ($item === '.' || $item === '..') {
-                continue;
-            }
-            $path = $dir . DIRECTORY_SEPARATOR . $item;
-            if (is_dir($path)) {
-                $this->removeDirectory($path);
-                continue;
-            }
-            @unlink($path);
-        }
-
-        @rmdir($dir);
-    }
-
 }

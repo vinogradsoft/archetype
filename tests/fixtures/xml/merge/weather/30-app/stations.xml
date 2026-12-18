@@ -1,0 +1,5 @@
+<mapper namespace="Test\Generated\Weather">
+  <select id="stations" resultType="array">
+    SELECT id, temperature FROM stations WHERE <include refid="scope"/> ORDER BY temperature DESC
+  </select>
+</mapper>

@@ -67,11 +67,12 @@ XML
 
         self::assertFalse($result->hasConflicts());
         self::assertArrayHasKey('App.User.Repository', $result->mergedXml);
+        self::assertSame([$base => 'App.User.Repository', $override => 'App.User.Repository'], $result->mapperKeyByFile);
         self::assertStringContainsString('SELECT 2', $result->mergedXml['App.User.Repository']);
         self::assertStringNotContainsString('SELECT 1', $result->mergedXml['App.User.Repository']);
         self::assertSame(
             $override,
-            $result->origins['App.User.Repository|statement|findUser'] ?? null
+            $result->sourceOf('App.User.Repository', 'statement', 'findUser')
         );
     }
 
@@ -113,6 +114,46 @@ XML
         self::assertSame('App.Sync.Repository|statement|syncRow', $conflict->toArray()['mergeKey']);
         self::assertStringContainsString('SELECT 1', $result->mergedXml['App.Sync.Repository']);
         self::assertStringNotContainsString('UPDATE t SET a = 1', $result->mergedXml['App.Sync.Repository']);
+    }
+
+    public function testStatementTypeCannotChangeBetweenProfiles(): void
+    {
+        $base = $this->writeXml('base.xml', <<<'XML'
+<mapper namespace="App\Weather">
+  <select id="read">SELECT 1</select>
+  <select id="read" profile="pg">SELECT 2</select>
+</mapper>
+XML);
+        $override = $this->writeXml('override.xml', <<<'XML'
+<mapper namespace="App\Weather">
+  <update id="read" profile="mysql">UPDATE stations SET temperature = 0</update>
+</mapper>
+XML);
+        $result = (new XmlMergeService())->mergeFiles([$base, $override], failOnConflict: false);
+        self::assertCount(1, $result->conflicts);
+        self::assertSame('App\Weather|statement|read|mysql', $result->conflicts[0]->mergeKey());
+        self::assertSame($base, $result->sourceOf('App\Weather', 'statement', 'read'));
+        self::assertSame($base, $result->sourceOf('App\Weather', 'statement', 'read', 'pg'));
+        self::assertNull($result->sourceOf('App\Weather', 'statement', 'read', 'mysql'));
+        self::assertStringNotContainsString('UPDATE', $result->mergedXml['App\Weather']);
+    }
+
+    public function testMapperKeyUsesTheSameNamespaceAsTheParser(): void
+    {
+        $base = $this->writeXml('base.xml', <<<'XML'
+<mapper namespace="App\Weather">
+  <sql id="scope">temperature &gt; 0</sql>
+</mapper>
+XML);
+        $override = $this->writeXml('override.xml', <<<'XML'
+<mapper namespace="\App\Weather">
+  <select id="warm" resultType="array">SELECT id FROM stations WHERE <include refid="scope"/></select>
+</mapper>
+XML);
+        $result = (new XmlMergeService())->mergeFiles([$base, $override]);
+        self::assertSame(['App\Weather'], array_keys($result->mergedXml));
+        self::assertSame($base, $result->sourceOf('App\Weather', 'sql', 'scope'));
+        self::assertSame($override, $result->sourceOf('App\Weather', 'statement', 'warm'));
     }
 
     public function testMergeBuildsOutputForMultipleMappers(): void
@@ -197,7 +238,7 @@ XML
         self::assertStringNotContainsString('SELECT 1', $result->mergedXml['App.Duplicate.Repository']);
         self::assertSame(
             $file,
-            $result->origins['App.Duplicate.Repository|statement|findUser'] ?? null
+            $result->sourceOf('App.Duplicate.Repository', 'statement', 'findUser')
         );
     }
 
@@ -287,7 +328,7 @@ XML
         $second = $service->mergeFiles([$a, $b]);
 
         self::assertSame($first->mergedXml, $second->mergedXml);
-        self::assertSame($first->origins, $second->origins);
+        self::assertEquals($first->origins, $second->origins);
         self::assertSame(count($first->conflicts), count($second->conflicts));
     }
 
@@ -323,14 +364,14 @@ XML
         $service = new XmlMergeService();
         $result = $service->mergeFiles([$base, $override]);
 
-        self::assertSame($override, $result->sourceOfMapper('App.Origin.Repository'));
+        self::assertSame($override, $result->sourceOf('App.Origin.Repository'));
         self::assertSame($base, $result->sourceOf('App.Origin.Repository', 'statement', 'findUser'));
         self::assertSame($override, $result->sourceOf('App.Origin.Repository', 'resultMap', 'UserMap'));
         self::assertSame($override, $result->sourceOf('App.Origin.Repository', 'sql', 'baseCols'));
 
         $entryKinds = array_map(
             static fn($entry): string => $entry->kind . ':' . ($entry->id ?? ''),
-            $result->originEntries
+            $result->origins
         );
         self::assertContains('mapper:', $entryKinds);
         self::assertContains('statement:findUser', $entryKinds);
@@ -369,7 +410,7 @@ XML
         @unlink($inside);
         symlink($outside, $inside);
 
-        $revalidate = new \ReflectionMethod(XmlMergeService::class, 'revalidateXmlFileBeforeLoad');
+        $revalidate = new \ReflectionMethod(XmlMergeService::class, 'readValidatedXmlFile');
 
         $this->expectException(\RuntimeException::class);
         $this->expectExceptionMessage('changed after validation');
@@ -406,7 +447,7 @@ XML
 XML
         );
 
-        $revalidate = new \ReflectionMethod(XmlMergeService::class, 'revalidateXmlFileBeforeLoad');
+        $revalidate = new \ReflectionMethod(XmlMergeService::class, 'readValidatedXmlFile');
 
         $this->expectException(\RuntimeException::class);
         $this->expectExceptionMessage('changed after validation');

@@ -35,13 +35,22 @@ Specify `--out` to keep generated files separate from the input. Without it, the
 
 ## Inspect an XML merge
 
-When two files define the same statement in the same namespace, you may want to see which SQL the application will use. Both diagnostics and generation merge the input files. To inspect the result separately, use a different output directory.
+`codegen` and `diagnostics` merge XML in memory. `schema diff` and `schema plan` follow the same rules for each mapping directory. You can pass them the source directory directly. To inspect the merged XML and trace a query back to its source, export to a separate directory.
 
 ```sh
 php vendor/bin/archetype xml:merge --in mappers --out var/merged --strict --json
 ```
 
-With just `weather.xml` you should find both `readStation` and `changeTemperature` in the merged XML. With several files, `--strict` stops on conflicting definitions. The [merge walkthrough](../ru/reference/xml-merge.md) shows how to trace each statement back to its source.
+With just `weather.xml` you should find both `readStation` and `changeTemperature` in the merged XML. In a larger project, files are processed in sorted order by their resolved paths. Within one mapper namespace a later statement replaces an earlier one with the same ID and SQL profile. Overriding `profile="pg"` leaves the default SQL intact. The `origins` report names the winning file for each variant. Changing a `select` to an `update` is a conflict even across profiles. Check the exit code before using the export.
+
+For a hybrid mapper, point `codegen --in` at the directory containing the PHP interface and its XML files. The path in `#[Mapper(xml: ...)]` identifies the mapper. The generator merges its XML overrides first and then adds the statements declared in PHP. The XML export alone contains no PHP attributes.
+
+Try the [package, module and application example](../../tests/fixtures/xml/merge/weather) from a source checkout. The package defines the table, the module filters out nonpositive temperatures and the application sorts the list. The second command should report an empty `changes` array.
+
+```sh
+php bin/archetype xml:merge --in tests/fixtures/xml/merge/weather --out var/merged-xml/weather --strict --json
+php bin/archetype schema diff --from-mapping tests/fixtures/xml/merge/weather --to-mapping var/merged-xml/weather --json
+```
 
 ## Preview a schema change
 

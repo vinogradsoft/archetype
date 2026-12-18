@@ -73,7 +73,7 @@ final class DiagnosticsCommand extends ScriptCommand
                 $this->writeError($output, $err);
             }
 
-            if ($result->sqlSkipped && $result->sqlSkipReason === 'no-sql' && !$result->schemaRequested) {
+            if ($result->sqlSkipped && $result->sqlSkipReason === 'no-sql') {
                 $output->writeln('SQL validation skipped (--no-sql)');
             }
             if ($result->sqlSkipped && $result->sqlSkipReason === 'no-db') {
@@ -99,7 +99,7 @@ final class DiagnosticsCommand extends ScriptCommand
 
             $this->writeRuntimeSummary($output, $result->runtimeMetrics);
 
-            if (!$result->hasErrors()) {
+            if (!$result->sqlSkipped && !$result->hasErrors()) {
                 $output->writeln('SQL validation OK');
             }
         } else {

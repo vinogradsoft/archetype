@@ -4,7 +4,6 @@ declare(strict_types=1);
 namespace Archetype\Tool;
 
 use Archetype\XmlMerge\XmlMergeException;
-use Archetype\XmlMerge\XmlMergeService;
 
 final class XmlMergeTool
 {
@@ -21,10 +20,8 @@ final class XmlMergeTool
             $this->fail('Missing required input path', ToolException::EXIT_INVALID_INPUT);
         }
 
-        $files = $this->collectXmlFiles($options->inPath);
-        $merged = (new XmlMergeService())->mergeFiles($files, false);
-
-        $mapperKeys = array_keys($merged->mergedXml);
+        $merged = (new MappingInput($options->inPath))->merge(failOnConflict: false);
+        $mapperKeys = array_map('strval', array_keys($merged->mergedXml));
         $writtenFiles = [];
         if ($options->outDir !== null && $options->outDir !== '') {
             $writtenFiles = $this->writeMergedXml($merged->mergedXml, $options->outDir);
@@ -35,15 +32,16 @@ final class XmlMergeTool
                 'mapperKey' => $origin->mapperKey,
                 'kind' => $origin->kind,
                 'id' => $origin->id,
+                ...($origin->profile === null ? [] : ['profile' => $origin->profile]),
                 'sourceFile' => $origin->sourceFile,
             ],
-            $merged->originEntries
+            array_values($merged->origins)
         );
         $conflicts = array_map(static fn($item): array => $item->toArray(), $merged->conflicts);
 
         $result = new XmlMergeResult(
             inputPath: $options->inPath,
-            files: $files,
+            files: array_keys($merged->mapperKeyByFile),
             mapperKeys: $mapperKeys,
             writtenFiles: $writtenFiles,
             conflicts: $conflicts,
@@ -64,53 +62,6 @@ final class XmlMergeTool
     }
 
     /**
-     * @return list<string>
-     */
-    private function collectXmlFiles(string $in): array
-    {
-        $files = [];
-        if (is_file($in)) {
-            $real = realpath($in);
-            if ($real === false || !is_file($real)) {
-                $this->fail('Failed to resolve XML file: ' . $in, ToolException::EXIT_INVALID_INPUT);
-            }
-            $files[] = $real;
-        } elseif (is_dir($in)) {
-            $root = realpath($in);
-            if ($root === false || !is_dir($root)) {
-                $this->fail("Input directory could not be resolved: {$in}", ToolException::EXIT_INVALID_INPUT);
-            }
-            $root = rtrim($root, DIRECTORY_SEPARATOR);
-            $prefix = $root . DIRECTORY_SEPARATOR;
-
-            $iter = new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($root, \FilesystemIterator::SKIP_DOTS));
-            foreach ($iter as $file) {
-                if ($file->isFile() && strtolower($file->getExtension()) === 'xml') {
-                    $path = (string)$file->getPathname();
-                    $real = realpath($path);
-                    if ($real === false || !is_file($real)) {
-                        $this->fail('Failed to resolve XML file: ' . $path, ToolException::EXIT_INVALID_INPUT);
-                    }
-                    if ($real !== $root && !str_starts_with($real, $prefix)) {
-                        $this->fail('XML file escapes input root via symlink: ' . $path, ToolException::EXIT_INVALID_INPUT);
-                    }
-                    $files[] = $real;
-                }
-            }
-            $files = array_values(array_unique($files));
-            sort($files, SORT_STRING);
-        } else {
-            $this->fail("Input path not found: {$in}", ToolException::EXIT_INVALID_INPUT);
-        }
-
-        if ($files === []) {
-            $this->fail('No XML files found', ToolException::EXIT_INVALID_INPUT);
-        }
-
-        return $files;
-    }
-
-    /**
      * @param array<string,string> $mergedXml
      * @return list<string>
      */
@@ -124,7 +75,7 @@ final class XmlMergeTool
         $written = [];
         $i = 0;
         foreach ($mergedXml as $mapperKey => $xml) {
-            $safe = preg_replace('/[^A-Za-z0-9_.-]+/', '_', $mapperKey);
+            $safe = preg_replace('/[^A-Za-z0-9_.-]+/', '_', (string)$mapperKey);
             if (!is_string($safe) || $safe === '') {
                 $safe = 'mapper';
             }

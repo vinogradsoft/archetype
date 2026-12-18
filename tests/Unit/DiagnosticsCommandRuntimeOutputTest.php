@@ -6,9 +6,27 @@ namespace Test\Unit;
 use Archetype\Cli\DiagnosticsCommand;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Console\Output\BufferedOutput;
+use Symfony\Component\Console\Tester\CommandTester;
 
 final class DiagnosticsCommandRuntimeOutputTest extends TestCase
 {
+    public function testOfflineMergeReportsOneMapperWithoutClaimingSqlWasChecked(): void
+    {
+        $command = new CommandTester(new DiagnosticsCommand());
+        $exit = $command->execute([
+            '--in' => __DIR__ . '/../fixtures/xml/merge/weather',
+            '--list' => true,
+            '--no-sql' => true,
+            '--strict' => true,
+        ]);
+        self::assertSame(0, $exit);
+        $display = $command->getDisplay();
+        self::assertSame(3, substr_count($display, 'stations.xml'));
+        self::assertStringContainsString('Parsed: 1 mapper(s)', $display);
+        self::assertStringContainsString('SQL validation skipped (--no-sql)', $display);
+        self::assertStringNotContainsString('SQL validation OK', $display);
+    }
+
     public function testWriteRuntimeSummaryPrintsReturningAndStatementCache(): void
     {
         $command = new DiagnosticsCommand();

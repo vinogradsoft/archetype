@@ -12,8 +12,6 @@ use Archetype\Database\StatementCacheStatsProvider;
 use Archetype\Database\TransactionCapabilitiesProvider;
 use Archetype\Diagnostics\SchemaDiagnostics;
 use Archetype\Diagnostics\SqlDiagnostics;
-use Archetype\XmlMerge\XmlMergeException;
-use Archetype\XmlMerge\XmlMergeService;
 
 final class DiagnosticsTool
 {
@@ -30,153 +28,74 @@ final class DiagnosticsTool
         $autoloadPolicy = $this->normalizeAutoloadPolicy($options->autoloadPolicy);
         $this->requireAutoload($options->autoloadPath, $autoloadPolicy);
 
-        $files = $this->collectXmlFiles($options->inPath);
-        $merged = $this->prepareMergedInputs($files);
-        $inputs = $merged['inputs'];
-        $tempDir = $merged['tempDir'];
+        $merged = (new MappingInput($options->inPath, ToolException::EXIT_GENERIC))->merge();
+        $files = array_keys($merged->mapperKeyByFile);
 
         $parser = new MapperXmlParser();
         $interfaceOverride = $options->interface !== null;
         $mappers = [];
         $parseErrors = [];
         $strictStopped = false;
-        try {
-            foreach ($inputs as $input) {
-                try {
-                    $mappers[] = $parser->parseFile(
-                        $input['path'],
-                        $options->interface,
-                        $interfaceOverride,
-                        $options->profile,
-                        $options->fetchProfile
-                    );
-                } catch (\Throwable $e) {
-                    $parseErrors[] = "[parse] {$input['source']}: " . $e->getMessage();
-                    if ($options->strict) {
-                        $strictStopped = true;
-                        break;
-                    }
+        foreach ($merged->mergedXml as $mapperKey => $xml) {
+            try {
+                $mappers[] = $parser->parseString(
+                    $xml,
+                    $options->interface,
+                    $interfaceOverride,
+                    $options->profile,
+                    $options->fetchProfile
+                );
+            } catch (\Throwable $e) {
+                $parseErrors[] = '[parse] ' . MappingInput::parseError($merged, $mapperKey, $e);
+                if ($options->strict) {
+                    $strictStopped = true;
+                    break;
                 }
             }
-
-            if ($options->strict && $parseErrors !== []) {
-                return new DiagnosticsResult(
-                    inputPath: $options->inPath,
-                    files: $files,
-                    profile: $options->profile,
-                    fetchProfile: $options->fetchProfile,
-                    parsedCount: count($mappers),
-                    parseErrors: $parseErrors,
-                    sqlSkipped: true,
-                    sqlSkipReason: 'strict-parse',
-                    sqlWarnings: [],
-                    sqlErrors: [],
-                    schemaSkipped: true,
-                    schemaSkipReason: 'strict-parse',
-                    schemaWarnings: [],
-                    schemaErrors: [],
-                    noSqlRequested: $options->noSql,
-                    schemaRequested: $options->schema,
-                    strict: $options->strict,
-                    strictStopped: true,
-                    runtimeMetrics: [],
-                );
-            }
-
-            if ($options->noSql && !$options->schema) {
-                return new DiagnosticsResult(
-                    inputPath: $options->inPath,
-                    files: $files,
-                    profile: $options->profile,
-                    fetchProfile: $options->fetchProfile,
-                    parsedCount: count($mappers),
-                    parseErrors: $parseErrors,
-                    sqlSkipped: true,
-                    sqlSkipReason: 'no-sql',
-                    sqlWarnings: [],
-                    sqlErrors: [],
-                    schemaSkipped: true,
-                    schemaSkipReason: 'not-requested',
-                    schemaWarnings: [],
-                    schemaErrors: [],
-                    noSqlRequested: true,
-                    schemaRequested: false,
-                    strict: $options->strict,
-                    strictStopped: $strictStopped,
-                    runtimeMetrics: [],
-                );
-            }
-
-            $registry = new ClientRegistry();
-            $dbConfigured = $this->registerDiagDb($registry);
-            if (!$dbConfigured) {
-                return new DiagnosticsResult(
-                    inputPath: $options->inPath,
-                    files: $files,
-                    profile: $options->profile,
-                    fetchProfile: $options->fetchProfile,
-                    parsedCount: count($mappers),
-                    parseErrors: $parseErrors,
-                    sqlSkipped: true,
-                    sqlSkipReason: 'no-db',
-                    sqlWarnings: [],
-                    sqlErrors: [],
-                    schemaSkipped: true,
-                    schemaSkipReason: $options->schema ? 'no-db' : 'not-requested',
-                    schemaWarnings: [],
-                    schemaErrors: [],
-                    noSqlRequested: $options->noSql,
-                    schemaRequested: $options->schema,
-                    strict: $options->strict,
-                    strictStopped: $strictStopped,
-                    runtimeMetrics: [],
-                );
-            }
-
-            $sqlWarnings = [];
-            $sqlErrors = [];
-            if (!$options->noSql) {
-                $sqlResult = SqlDiagnostics::validate($mappers, $registry, $options->strict);
-                $sqlWarnings = $sqlResult['warnings'];
-                $sqlErrors = $sqlResult['errors'];
-                $strictStopped = $strictStopped || !empty($sqlResult['stopped']);
-            }
-
-            $schemaWarnings = [];
-            $schemaErrors = [];
-            if ($options->schema) {
-                $schemaResult = SchemaDiagnostics::validate($mappers, $registry, $options->strict);
-                $schemaWarnings = $schemaResult['warnings'];
-                $schemaErrors = $schemaResult['errors'];
-                $strictStopped = $strictStopped || !empty($schemaResult['stopped']);
-            }
-
-            $runtimeMetrics = $this->collectRuntimeMetrics($registry);
-
-            return new DiagnosticsResult(
-                inputPath: $options->inPath,
-                files: $files,
-                profile: $options->profile,
-                fetchProfile: $options->fetchProfile,
-                parsedCount: count($mappers),
-                parseErrors: $parseErrors,
-                sqlSkipped: $options->noSql,
-                sqlSkipReason: $options->noSql ? 'no-sql' : null,
-                sqlWarnings: $sqlWarnings,
-                sqlErrors: $sqlErrors,
-                schemaSkipped: !$options->schema,
-                schemaSkipReason: !$options->schema ? 'not-requested' : null,
-                schemaWarnings: $schemaWarnings,
-                schemaErrors: $schemaErrors,
-                noSqlRequested: $options->noSql,
-                schemaRequested: $options->schema,
-                strict: $options->strict,
-                strictStopped: $strictStopped,
-                runtimeMetrics: $runtimeMetrics,
-            );
-        } finally {
-            $this->removeDirectory($tempDir);
         }
+
+        $sqlSkipReason = $options->noSql ? 'no-sql' : null;
+        $schemaSkipReason = $options->schema ? null : 'not-requested';
+        $registry = null;
+        if ($strictStopped) {
+            $sqlSkipReason = $schemaSkipReason = 'strict-parse';
+        } elseif (!$options->noSql || $options->schema) {
+            $registry = new ClientRegistry();
+            if (!$this->registerDiagDb($registry)) {
+                $registry = null;
+                $sqlSkipReason = 'no-db';
+                $schemaSkipReason ??= 'no-db';
+            }
+        }
+
+        $sql = $registry !== null && $sqlSkipReason === null
+            ? SqlDiagnostics::validate($mappers, $registry, $options->strict)
+            : [];
+        $schema = $registry !== null && $schemaSkipReason === null
+            ? SchemaDiagnostics::validate($mappers, $registry, $options->strict)
+            : [];
+
+        return new DiagnosticsResult(
+            inputPath: $options->inPath,
+            files: $files,
+            profile: $options->profile,
+            fetchProfile: $options->fetchProfile,
+            parsedCount: count($mappers),
+            parseErrors: $parseErrors,
+            sqlSkipped: $sqlSkipReason !== null,
+            sqlSkipReason: $sqlSkipReason,
+            sqlWarnings: $sql['warnings'] ?? [],
+            sqlErrors: $sql['errors'] ?? [],
+            schemaSkipped: $schemaSkipReason !== null,
+            schemaSkipReason: $schemaSkipReason,
+            schemaWarnings: $schema['warnings'] ?? [],
+            schemaErrors: $schema['errors'] ?? [],
+            noSqlRequested: $options->noSql,
+            schemaRequested: $options->schema,
+            strict: $options->strict,
+            strictStopped: $strictStopped || !empty($sql['stopped']) || !empty($schema['stopped']),
+            runtimeMetrics: $registry === null ? [] : $this->collectRuntimeMetrics($registry),
+        );
     }
 
     private function validateOptions(DiagnosticsOptions $options): void
@@ -193,123 +112,6 @@ final class DiagnosticsTool
         if ($options->fetchProfile !== null && $options->fetchProfile === '') {
             $this->fail('fetchProfile must not be empty');
         }
-    }
-
-    /**
-     * @return list<string>
-     */
-    private function collectXmlFiles(string $in): array
-    {
-        $files = [];
-        if (is_file($in)) {
-            $real = realpath($in);
-            if ($real === false || !is_file($real)) {
-                $this->fail('Failed to resolve XML file: ' . $in);
-            }
-            $files[] = $real;
-        } elseif (is_dir($in)) {
-            $root = realpath($in);
-            if ($root === false || !is_dir($root)) {
-                $this->fail("Input directory could not be resolved: {$in}");
-            }
-            $root = rtrim($root, DIRECTORY_SEPARATOR);
-            $prefix = $root . DIRECTORY_SEPARATOR;
-
-            $iter = new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($root, \FilesystemIterator::SKIP_DOTS));
-            foreach ($iter as $file) {
-                if ($file->isFile() && strtolower($file->getExtension()) === 'xml') {
-                    $path = (string)$file->getPathname();
-                    $real = realpath($path);
-                    if ($real === false || !is_file($real)) {
-                        $this->fail('Failed to resolve XML file: ' . $path);
-                    }
-                    if ($real !== $root && !str_starts_with($real, $prefix)) {
-                        $this->fail('XML file escapes input root via symlink: ' . $path);
-                    }
-                    $files[] = $real;
-                }
-            }
-            $files = array_values(array_unique($files));
-            sort($files, SORT_STRING);
-        } else {
-            $this->fail("Input path not found: {$in}");
-        }
-
-        if ($files === []) {
-            $this->fail('No XML files found');
-        }
-
-        return $files;
-    }
-
-    /**
-     * @param list<string> $files
-     * @return array{
-     *   inputs:list<array{mapperKey:string,path:string,source:string}>,
-     *   tempDir:string
-     * }
-     */
-    private function prepareMergedInputs(array $files): array
-    {
-        try {
-            $merged = (new XmlMergeService())->mergeFiles($files);
-        } catch (XmlMergeException $e) {
-            $this->fail($e->getMessage());
-        }
-
-        $tmpBase = rtrim(sys_get_temp_dir(), DIRECTORY_SEPARATOR);
-        $tmpDir = $tmpBase . DIRECTORY_SEPARATOR . 'archetype-diagnostics-merge-' . bin2hex(random_bytes(8));
-        if (!mkdir($tmpDir, 0775, true) && !is_dir($tmpDir)) {
-            $this->fail("Failed to create temp directory: {$tmpDir}");
-        }
-
-        $inputs = [];
-        $i = 0;
-        foreach ($merged->mergedXml as $mapperKey => $xml) {
-            $safe = preg_replace('/[^A-Za-z0-9_.-]+/', '_', $mapperKey);
-            if (!is_string($safe) || $safe === '') {
-                $safe = 'mapper';
-            }
-            $path = $tmpDir . DIRECTORY_SEPARATOR . sprintf('%04d-%s.xml', $i, $safe);
-            if (file_put_contents($path, $xml) === false) {
-                $this->fail("Failed to write merged XML: {$path}");
-            }
-            $source = $merged->sourceOfMapper($mapperKey) ?? ('merged:' . $mapperKey);
-            $inputs[] = [
-                'mapperKey' => $mapperKey,
-                'path' => $path,
-                'source' => $source,
-            ];
-            $i++;
-        }
-
-        return [
-            'inputs' => $inputs,
-            'tempDir' => $tmpDir,
-        ];
-    }
-
-    private function removeDirectory(string $path): void
-    {
-        if ($path === '' || !is_dir($path)) {
-            return;
-        }
-        $items = scandir($path);
-        if ($items === false) {
-            return;
-        }
-        foreach ($items as $item) {
-            if ($item === '.' || $item === '..') {
-                continue;
-            }
-            $full = $path . DIRECTORY_SEPARATOR . $item;
-            if (is_dir($full)) {
-                $this->removeDirectory($full);
-                continue;
-            }
-            @unlink($full);
-        }
-        @rmdir($path);
     }
 
     private function registerDiagDb(ClientRegistry $registry): bool

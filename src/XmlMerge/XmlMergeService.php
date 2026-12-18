@@ -3,10 +3,12 @@ declare(strict_types=1);
 
 namespace Archetype\XmlMerge;
 
+use Archetype\Codegen\Parser\MapperParseException;
+use Archetype\Codegen\Parser\MapperXmlDocument;
+
+/** @phpstan-type ElementIndex array<string, array{type:string, nodes:non-empty-array<string,\DOMElement>}> */
 final class XmlMergeService
 {
-    private const int DEFAULT_MAX_MAPPER_XML_BYTES = 10485760; // 10 MiB
-
     /** @var array<string, true> */
     private const STATEMENT_TAGS = [
         'select' => true,
@@ -24,48 +26,27 @@ final class XmlMergeService
             throw new \InvalidArgumentException('XML file list must not be empty');
         }
 
-        $maxBytes = $this->maxMapperXmlBytes();
+        $maxBytes = MapperXmlDocument::maxBytes();
         $fileSignatures = $this->captureXmlFileSignatures($files, $maxBytes);
 
-        /** @var array<string, array{doc:\DOMDocument, root:\DOMElement, index:array<string,array{node:\DOMElement, kind:string, id:string, type:string, source:string}>}> $states */
+        /** @var array<string, array{doc:\DOMDocument, root:\DOMElement, index:ElementIndex}> $states */
         $states = [];
-        /** @var array<string, string> $origins */
+        $mapperKeyByFile = [];
+        /** @var array<string, XmlMergeOrigin> $origins */
         $origins = [];
-        /** @var array<string, XmlMergeOrigin> $originEntries */
-        $originEntries = [];
         /** @var list<XmlMergeConflict> $conflicts */
         $conflicts = [];
 
         foreach ($files as $file) {
-            $this->revalidateXmlFileBeforeLoad($file, $fileSignatures[$file] ?? null, $maxBytes);
-            $xml = @file_get_contents($file);
-            if (!is_string($xml)) {
-                throw new \RuntimeException("Failed to read XML file: {$file}");
-            }
-            $size = strlen($xml);
-            if ($size > $maxBytes) {
-                throw new \RuntimeException("Mapper XML exceeds max size ({$size} bytes > {$maxBytes} bytes): {$file}");
-            }
-
-            $doc = new \DOMDocument('1.0', 'UTF-8');
-            // Retain separators between SQL elements, even when the only text is whitespace.
-            // Defense-in-depth: avoid any DTD/entity related behavior regardless of environment defaults.
-            $doc->resolveExternals = false;
-            $doc->substituteEntities = false;
-            $doc->validateOnParse = false;
-            if ($doc->loadXML($xml, \LIBXML_NONET) === false) {
-                throw new \RuntimeException("Failed to parse XML: {$file}");
-            }
-            if ($doc->doctype !== null) {
-                throw new \RuntimeException("DOCTYPE is not allowed in mapper XML: {$file}");
-            }
-
-            $root = $doc->documentElement;
-            if (!$root instanceof \DOMElement || strtolower($root->tagName) !== 'mapper') {
-                throw new \RuntimeException("Root <mapper> is required: {$file}");
+            $xml = $this->readValidatedXmlFile($file, $fileSignatures[$file], $maxBytes);
+            try {
+                $root = MapperXmlDocument::root($xml, preserveCdata: true);
+            } catch (MapperParseException $error) {
+                throw new \RuntimeException("{$file}: " . $error->getMessage(), 0, $error);
             }
 
             $mapperKey = $this->mapperKey($root, $file);
+            $mapperKeyByFile[$file] = $mapperKey;
             if (!isset($states[$mapperKey])) {
                 $stateDoc = new \DOMDocument('1.0', 'UTF-8');
                 // Pretty-printing would insert whitespace between adjacent includes.
@@ -81,46 +62,35 @@ final class XmlMergeService
                 ];
             }
 
-            $state = $states[$mapperKey];
-            $targetDoc = $state['doc'];
-            $targetRoot = $state['root'];
-            $index = $state['index'];
-
-            // Last wins for mapper-level attributes (namespace/interface/classPrefix/etc.).
-            $this->copyRootAttributes($root, $targetRoot);
-            $this->setOrigin($origins, $originEntries, $mapperKey, 'mapper', null, $file);
-
+            $this->copyRootAttributes($root, $states[$mapperKey]['root']);
+            $origins[XmlMergeOrigin::key($mapperKey, 'mapper')] = new XmlMergeOrigin($mapperKey, 'mapper', null, $file);
             foreach ($this->elementChildren($root) as $incomingChild) {
                 $this->mergeChildNode(
-                    $targetDoc,
-                    $targetRoot,
+                    $states[$mapperKey]['doc'],
+                    $states[$mapperKey]['root'],
                     $incomingChild,
                     $mapperKey,
                     $file,
-                    $index,
+                    $states[$mapperKey]['index'],
                     $origins,
-                    $originEntries,
-                    $conflicts
+                    $conflicts,
                 );
             }
-
-            $states[$mapperKey] = [
-                'doc' => $targetDoc,
-                'root' => $targetRoot,
-                'index' => $index,
-            ];
         }
 
         /** @var array<string, string> $merged */
         $merged = [];
         foreach ($states as $mapperKey => $state) {
             $xml = $state['doc']->saveXML();
-            $merged[$mapperKey] = $xml === false ? '' : $xml;
+            if ($xml === false) {
+                throw new \RuntimeException("Failed to serialize merged XML: {$mapperKey}");
+            }
+            $merged[$mapperKey] = $xml;
         }
         ksort($merged, \SORT_STRING);
-        ksort($originEntries, \SORT_STRING);
+        ksort($origins, \SORT_STRING);
 
-        $result = new XmlMergeResult($files, $merged, $origins, $conflicts, array_values($originEntries));
+        $result = new XmlMergeResult($mapperKeyByFile, $merged, $origins, $conflicts);
         if ($failOnConflict && $result->hasConflicts()) {
             throw new XmlMergeException($result->conflicts);
         }
@@ -135,32 +105,33 @@ final class XmlMergeService
     {
         $signatures = [];
         foreach ($files as $file) {
-            $signatures[$file] = $this->readXmlFileSignature($file, 'validation', $maxBytes);
+            $identity = $this->fileIdentity($file, 'validation', $maxBytes);
+            $hash = @hash_file('sha256', $file);
+            if ($hash === false) {
+                throw new \RuntimeException("Failed to hash XML file: {$file}");
+            }
+            $signatures[$file] = $identity + ['hash' => $hash];
         }
         return $signatures;
     }
 
-    /**
-     * @param array{dev:int,ino:int,hash:string}|null $expected
-     */
-    private function revalidateXmlFileBeforeLoad(string $file, ?array $expected, int $maxBytes): void
+    /** @param array{dev:int,ino:int,hash:string} $expected */
+    private function readValidatedXmlFile(string $file, array $expected, int $maxBytes): string
     {
-        if ($expected === null) {
-            throw new \RuntimeException("Missing XML file validation state: {$file}");
-        }
-
-        $actual = $this->readXmlFileSignature($file, 'before-load', $maxBytes);
-        if ($actual['dev'] !== $expected['dev']
-            || $actual['ino'] !== $expected['ino']
-            || $actual['hash'] !== $expected['hash']) {
+        $actual = $this->fileIdentity($file, 'before-load', $maxBytes);
+        if ($actual['dev'] !== $expected['dev'] || $actual['ino'] !== $expected['ino']) {
             throw new \RuntimeException("XML file changed after validation: {$file}");
         }
+        // Verify the bytes we pass to DOM, without opening the path again after the check.
+        $xml = MapperXmlDocument::readFile($file);
+        if (hash('sha256', $xml) !== $expected['hash']) {
+            throw new \RuntimeException("XML file changed after validation: {$file}");
+        }
+        return $xml;
     }
 
-    /**
-     * @return array{dev:int,ino:int,hash:string}
-     */
-    private function readXmlFileSignature(string $file, string $phase, int $maxBytes): array
+    /** @return array{dev:int,ino:int} */
+    private function fileIdentity(string $file, string $phase, int $maxBytes): array
     {
         clearstatcache(true, $file);
 
@@ -173,48 +144,20 @@ final class XmlMergeService
             throw new \RuntimeException("XML file changed after validation: {$file}");
         }
 
-        $size = @filesize($file);
-        if ($size !== false && $size > $maxBytes) {
-            throw new \RuntimeException("Mapper XML exceeds max size ({$size} bytes > {$maxBytes} bytes): {$file}");
-        }
-
         $stat = @stat($file);
         if ($stat === false) {
             throw new \RuntimeException("Failed to stat XML file ({$phase}): {$file}");
         }
-
-        $hash = hash_file('sha256', $file);
-        if ($hash === false) {
-            throw new \RuntimeException("Failed to hash XML file ({$phase}): {$file}");
+        $size = $stat['size'];
+        if ($size > $maxBytes) {
+            throw new \RuntimeException("Mapper XML exceeds max size ({$size} bytes > {$maxBytes} bytes): {$file}");
         }
-
-        return [
-            'dev' => (int)$stat['dev'],
-            'ino' => (int)$stat['ino'],
-            'hash' => $hash,
-        ];
-    }
-
-    private function maxMapperXmlBytes(): int
-    {
-        $raw = getenv('ARCHETYPE_MAPPER_MAX_XML_BYTES');
-        if ($raw === false) {
-            return self::DEFAULT_MAX_MAPPER_XML_BYTES;
-        }
-        $raw = trim($raw);
-        if ($raw === '') {
-            return self::DEFAULT_MAX_MAPPER_XML_BYTES;
-        }
-        $value = (int)$raw;
-        if ($value <= 0) {
-            return self::DEFAULT_MAX_MAPPER_XML_BYTES;
-        }
-        return $value;
+        return ['dev' => $stat['dev'], 'ino' => $stat['ino']];
     }
 
     private function mapperKey(\DOMElement $root, string $file): string
     {
-        $namespace = trim($root->getAttribute('namespace'));
+        $namespace = MapperXmlDocument::normalizeNamespace($root->getAttribute('namespace'));
         if ($namespace !== '') {
             return $namespace;
         }
@@ -242,7 +185,7 @@ final class XmlMergeService
     }
 
     /**
-     * @return array{kind:string, id:string, type:string}|null
+     * @return array{kind:string, id:string, type:string, profile?:?string}|null
      */
     private function nodeMeta(\DOMElement $node): ?array
     {
@@ -257,6 +200,7 @@ final class XmlMergeService
                 'kind' => 'statement',
                 'id' => $id,
                 'type' => $tag,
+                'profile' => $node->hasAttribute('profile') ? trim($node->getAttribute('profile')) : null,
             ];
         }
 
@@ -279,19 +223,6 @@ final class XmlMergeService
         return null;
     }
 
-    private function indexKey(string $kind, string $id): string
-    {
-        return $kind . ':' . $id;
-    }
-
-    private function originKey(string $mapperKey, string $kind, ?string $id): string
-    {
-        if ($id === null) {
-            return $mapperKey . '|' . $kind;
-        }
-        return $mapperKey . '|' . $kind . '|' . $id;
-    }
-
     private function copyRootAttributes(\DOMElement $incomingRoot, \DOMElement $targetRoot): void
     {
         foreach ($incomingRoot->attributes as $attr) {
@@ -300,9 +231,8 @@ final class XmlMergeService
     }
 
     /**
-     * @param array<string,array{node:\DOMElement, kind:string, id:string, type:string, source:string}> $index
-     * @param array<string,string> $origins
-     * @param array<string, XmlMergeOrigin> $originEntries
+     * @param ElementIndex $index
+     * @param array<string, XmlMergeOrigin> $origins
      * @param list<XmlMergeConflict> $conflicts
      */
     private function mergeChildNode(
@@ -313,13 +243,12 @@ final class XmlMergeService
         string $sourceFile,
         array &$index,
         array &$origins,
-        array &$originEntries,
         array &$conflicts
     ): void {
         $meta = $this->nodeMeta($incomingChild);
         $imported = $targetDoc->importNode($incomingChild, true);
         if (!$imported instanceof \DOMElement) {
-            return;
+            throw new \RuntimeException("Failed to import <{$incomingChild->tagName}> from {$sourceFile}");
         }
 
         if ($meta === null) {
@@ -327,30 +256,21 @@ final class XmlMergeService
             return;
         }
 
-        $indexKey = $this->indexKey($meta['kind'], $meta['id']);
-        if (!isset($index[$indexKey])) {
-            $targetRoot->appendChild($imported);
-            $index[$indexKey] = [
-                'node' => $imported,
-                'kind' => $meta['kind'],
-                'id' => $meta['id'],
-                'type' => $meta['type'],
-                'source' => $sourceFile,
-            ];
-            $this->setOrigin($origins, $originEntries, $mapperKey, $meta['kind'], $meta['id'], $sourceFile);
-            return;
-        }
-
-        $current = $index[$indexKey];
-        if ($current['type'] !== $meta['type']) {
+        // Profiles keep independent SQL, but a method has one operation across all profiles.
+        $profile = $meta['profile'] ?? null;
+        $groupKey = XmlMergeOrigin::key($mapperKey, $meta['kind'], $meta['id']);
+        $key = $profile === null ? $groupKey : XmlMergeOrigin::key($mapperKey, $meta['kind'], $meta['id'], $profile);
+        $group = $index[$groupKey] ?? null;
+        if ($group !== null && $group['type'] !== $meta['type']) {
+            $current = $origins[$key] ?? $origins[array_key_first($group['nodes'])];
             $message = sprintf(
                 'Type conflict for %s:%s in mapper %s (%s vs %s), current=%s incoming=%s',
                 $meta['kind'],
                 $meta['id'],
                 $mapperKey,
-                $current['type'],
+                $group['type'],
                 $meta['type'],
-                $current['source'],
+                $current->sourceFile,
                 $sourceFile
             );
             $conflicts[] = new XmlMergeConflict(
@@ -358,40 +278,24 @@ final class XmlMergeService
                 $mapperKey,
                 $meta['kind'],
                 $meta['id'],
-                $current['type'],
+                $group['type'],
                 $meta['type'],
-                $current['source'],
+                $current->sourceFile,
                 $sourceFile,
-                $message
+                $message,
+                $profile,
             );
             return;
         }
 
-        $targetRoot->replaceChild($imported, $current['node']);
-        $index[$indexKey] = [
-            'node' => $imported,
-            'kind' => $meta['kind'],
-            'id' => $meta['id'],
-            'type' => $meta['type'],
-            'source' => $sourceFile,
-        ];
-        $this->setOrigin($origins, $originEntries, $mapperKey, $meta['kind'], $meta['id'], $sourceFile);
-    }
-
-    /**
-     * @param array<string,string> $origins
-     * @param array<string, XmlMergeOrigin> $originEntries
-     */
-    private function setOrigin(
-        array &$origins,
-        array &$originEntries,
-        string $mapperKey,
-        string $kind,
-        ?string $id,
-        string $sourceFile
-    ): void {
-        $key = $this->originKey($mapperKey, $kind, $id);
-        $origins[$key] = $sourceFile;
-        $originEntries[$key] = new XmlMergeOrigin($mapperKey, $kind, $id, $sourceFile);
+        $nodes = $group['nodes'] ?? [];
+        if (isset($nodes[$key])) {
+            $targetRoot->replaceChild($imported, $nodes[$key]);
+        } else {
+            $targetRoot->appendChild($imported);
+        }
+        $nodes[$key] = $imported;
+        $index[$groupKey] = ['type' => $meta['type'], 'nodes' => $nodes];
+        $origins[$key] = new XmlMergeOrigin($mapperKey, $meta['kind'], $meta['id'], $sourceFile, $profile);
     }
 }

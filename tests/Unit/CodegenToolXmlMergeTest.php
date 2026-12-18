@@ -10,6 +10,7 @@ use PHPUnit\Framework\TestCase;
 
 final class CodegenToolXmlMergeTest extends TestCase
 {
+    private const string FIXTURES = __DIR__ . '/../fixtures/xml/merge';
     private ?string $tmpDir = null;
 
     protected function tearDown(): void
@@ -22,55 +23,9 @@ final class CodegenToolXmlMergeTest extends TestCase
 
     public function testCodegenUsesMergedOverrideForSameMapper(): void
     {
-        $inDir = $this->mkdirPath('in');
+        $inDir = realpath(self::FIXTURES . '/ok');
+        self::assertIsString($inDir);
         $outDir = $this->mkdirPath('out');
-
-        $base = <<<'XML'
-<?xml version="1.0" encoding="UTF-8"?>
-<mapper namespace="Archetype\Codegen\User\ExampleUser" interface="Archetype\Codegen\User\ExampleUser\UserRepository">
-  <resultMap id="UserMap" type="Archetype\Codegen\User\ExampleUser\User">
-    <id property="id" column="id"/>
-    <result property="username" column="username"/>
-    <result property="uuid" column="uuid"/>
-  </resultMap>
-
-  <select id="getUser" resultMap="UserMap">
-    SELECT id, username, uuid
-    FROM users
-    WHERE id = #{id}
-  </select>
-
-  <insert id="insertUser">
-    INSERT INTO users (username, uuid)
-    VALUES (#{username}, #{uuid})
-  </insert>
-
-  <update id="renameUser">
-    UPDATE users
-    SET username = #{username}
-    WHERE id = #{id}
-  </update>
-
-  <delete id="deleteUser">
-    DELETE FROM users
-    WHERE id = #{id}
-  </delete>
-</mapper>
-XML;
-        $override = <<<'XML'
-<?xml version="1.0" encoding="UTF-8"?>
-<mapper namespace="Archetype\Codegen\User\ExampleUser" interface="Archetype\Codegen\User\ExampleUser\UserRepository">
-  <select id="getUser" resultMap="UserMap">
-    SELECT id, username, uuid
-    FROM users
-    WHERE id = #{id} AND active = 1
-  </select>
-</mapper>
-XML;
-
-        file_put_contents($inDir . '/base.xml', $base);
-        file_put_contents($inDir . '/override.xml', $override);
-
         $tool = new CodegenTool(dirname(__DIR__, 2));
         $result = $tool->execute(new CodegenOptions(
             inPath: $inDir,
@@ -84,59 +39,16 @@ XML;
         self::assertFileExists($dataAccessPath);
         $code = (string)file_get_contents($dataAccessPath);
         self::assertStringContainsString('active = 1', $code);
+        self::assertStringContainsString('INSERT INTO users', $code);
+        self::assertStringContainsString('UPDATE users', $code);
+        self::assertStringContainsString('DELETE FROM users', $code);
     }
 
     public function testCodegenFailsWhenXmlMergeTypeConflictDetected(): void
     {
-        $inDir = $this->mkdirPath('in-conflict');
-        $outDir = $this->mkdirPath('out-conflict');
-
-        $base = <<<'XML'
-<?xml version="1.0" encoding="UTF-8"?>
-<mapper namespace="Archetype\Codegen\User\ExampleUser" interface="Archetype\Codegen\User\ExampleUser\UserRepository">
-  <resultMap id="UserMap" type="Archetype\Codegen\User\ExampleUser\User">
-    <id property="id" column="id"/>
-    <result property="username" column="username"/>
-    <result property="uuid" column="uuid"/>
-  </resultMap>
-
-  <select id="getUser" resultMap="UserMap">
-    SELECT id, username, uuid
-    FROM users
-    WHERE id = #{id}
-  </select>
-
-  <insert id="insertUser">
-    INSERT INTO users (username, uuid)
-    VALUES (#{username}, #{uuid})
-  </insert>
-
-  <update id="renameUser">
-    UPDATE users
-    SET username = #{username}
-    WHERE id = #{id}
-  </update>
-
-  <delete id="deleteUser">
-    DELETE FROM users
-    WHERE id = #{id}
-  </delete>
-</mapper>
-XML;
-        $override = <<<'XML'
-<?xml version="1.0" encoding="UTF-8"?>
-<mapper namespace="Archetype\Codegen\User\ExampleUser" interface="Archetype\Codegen\User\ExampleUser\UserRepository">
-  <update id="getUser">
-    UPDATE users
-    SET username = #{username}
-    WHERE id = #{id}
-  </update>
-</mapper>
-XML;
-
-        file_put_contents($inDir . '/base.xml', $base);
-        file_put_contents($inDir . '/override.xml', $override);
-
+        $inDir = realpath(self::FIXTURES . '/conflict');
+        self::assertIsString($inDir);
+        $outDir = $this->mkdirPath('out');
         $tool = new CodegenTool(dirname(__DIR__, 2));
 
         try {
@@ -148,11 +60,43 @@ XML;
             ));
             $this->fail('Expected ToolException was not thrown');
         } catch (ToolException $e) {
+            self::assertSame(ToolException::EXIT_GENERIC, $e->exitCode());
+            self::assertSame(['.', '..'], scandir($outDir));
             self::assertStringContainsString('XML merge conflict:', $e->getMessage());
             self::assertStringContainsString('Archetype\\Codegen\\User\\ExampleUser|statement|getUser', $e->getMessage());
-            self::assertStringContainsString($inDir . '/base.xml', $e->getMessage());
-            self::assertStringContainsString($inDir . '/override.xml', $e->getMessage());
+            self::assertStringContainsString($inDir . '/10-vendor/user.xml', $e->getMessage());
+            self::assertStringContainsString($inDir . '/20-app/user-conflict.xml', $e->getMessage());
         }
+    }
+
+    public function testAttributesWithoutXmlRemainValidAlongsideUnrelatedXml(): void
+    {
+        $input = $this->mkdirPath('input');
+        copy(__DIR__ . '/../Support/Interfaces/ScalarReturnRepository.php', $input . '/Stats.php');
+        $tool = new CodegenTool();
+        $attrs = $tool->execute(new CodegenOptions($input, dryRun: true));
+        self::assertSame(5, $attrs->totalFiles);
+        file_put_contents($input . '/weather.xml', <<<'XML'
+<mapper namespace="App\Weather">
+  <select id="count" resultType="int">SELECT COUNT(*) FROM stations</select>
+</mapper>
+XML);
+        $mixed = $tool->execute(new CodegenOptions($input, dryRun: true));
+        self::assertSame(9, $mixed->totalFiles);
+        self::assertSame([], array_diff($attrs->generatedPaths, $mixed->generatedPaths));
+    }
+
+    public function testHybridInterfacesCannotClaimTheSameMergedMapperTwice(): void
+    {
+        $input = $this->mkdirPath('input');
+        mkdir($input . '/hybrid');
+        copy(__DIR__ . '/../fixtures/xml/hybrid/hybrid-order-mapper.xml', $input . '/hybrid/hybrid-order-mapper.xml');
+        foreach (['HybridOrderRepository', 'HybridDuplicateRepository'] as $name) {
+            copy(__DIR__ . '/../Support/Interfaces/' . $name . '.php', $input . '/' . $name . '.php');
+        }
+        $this->expectException(ToolException::class);
+        $this->expectExceptionMessage('conflict with hybrid interface');
+        (new CodegenTool())->execute(new CodegenOptions($input, dryRun: true));
     }
 
     private function mkdirPath(string $name): string
@@ -189,4 +133,3 @@ XML;
         @rmdir($path);
     }
 }
-

@@ -15,12 +15,13 @@ final class XmlMergeConflict
         public readonly string $currentFile,
         public readonly string $incomingFile,
         public readonly string $message,
+        public readonly ?string $profile = null,
     ) {
     }
 
     public function mergeKey(): string
     {
-        return $this->mapperKey . '|' . $this->entityKind . '|' . $this->entityId;
+        return XmlMergeOrigin::key($this->mapperKey, $this->entityKind, $this->entityId, $this->profile);
     }
 
     /**
@@ -33,6 +34,7 @@ final class XmlMergeConflict
             'mapperKey' => $this->mapperKey,
             'entityKind' => $this->entityKind,
             'entityId' => $this->entityId,
+            ...($this->profile === null ? [] : ['profile' => $this->profile]),
             'mergeKey' => $this->mergeKey(),
             'currentType' => $this->currentType,
             'incomingType' => $this->incomingType,

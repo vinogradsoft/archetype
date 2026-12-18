@@ -10,15 +10,16 @@ final class XmlMergeOrigin
         public readonly string $kind,
         public readonly ?string $id,
         public readonly string $sourceFile,
+        public readonly ?string $profile = null,
     ) {
     }
 
-    public function key(): string
-    {
-        if ($this->id === null) {
-            return $this->mapperKey . '|' . $this->kind;
-        }
-        return $this->mapperKey . '|' . $this->kind . '|' . $this->id;
+    public static function key(
+        string $mapperKey,
+        string $kind,
+        ?string $id = null,
+        ?string $profile = null,
+    ): string {
+        return $mapperKey . '|' . $kind . ($id === null ? '' : '|' . $id) . ($profile === null ? '' : '|' . $profile);
     }
 }
-

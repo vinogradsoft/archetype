@@ -1,0 +1,11 @@
+<mapper namespace="Test\Generated\Weather">
+  <resultMap id="StationMap" type="Test\Support\WeatherStation" table="stations">
+    <id property="id" column="id" dbType="integer"/>
+    <result property="temperature" column="temperature" dbType="integer" nullable="false"/>
+  </resultMap>
+  <sql id="scope">1 = 1</sql>
+  <select id="stations" resultType="array">
+    SELECT id, temperature FROM stations WHERE <include refid="scope"/> ORDER BY temperature
+  </select>
+  <select id="countAll" resultType="int">SELECT COUNT(*) FROM stations</select>
+</mapper>

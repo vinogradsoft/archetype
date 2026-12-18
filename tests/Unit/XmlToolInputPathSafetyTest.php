@@ -7,6 +7,8 @@ use Archetype\Tool\CodegenOptions;
 use Archetype\Tool\CodegenTool;
 use Archetype\Tool\DiagnosticsOptions;
 use Archetype\Tool\DiagnosticsTool;
+use Archetype\Tool\SchemaOptions;
+use Archetype\Tool\SchemaTool;
 use Archetype\Tool\ToolException;
 use Archetype\Tool\XmlMergeOptions;
 use Archetype\Tool\XmlMergeTool;
@@ -89,6 +91,55 @@ final class XmlToolInputPathSafetyTest extends TestCase
             self::assertSame(realpath($outside), $result->files[0] ?? null);
         } finally {
             $this->rmrf($base);
+        }
+    }
+
+    public function testSchemaRejectsSymlinkedXmlOutsideInputRoot(): void
+    {
+        [$base, $root] = $this->prepareSymlinkedXmlFixture();
+        try {
+            $this->expectException(ToolException::class);
+            $this->expectExceptionMessage('XML file escapes input root via symlink');
+            (new SchemaTool())->execute(new SchemaOptions('diff', fromMapping: $root, toMapping: $root));
+        } finally {
+            $this->rmrf($base);
+        }
+    }
+
+    public function testHybridReferenceCannotFollowADirectoryLinkOutsideTheInputRoot(): void
+    {
+        $base = sys_get_temp_dir() . '/archetype-hybrid-path-' . bin2hex(random_bytes(6));
+        $root = $base . '/input';
+        mkdir($root, 0700, true);
+        try {
+            copy(__DIR__ . '/../Support/Interfaces/HybridOrderRepository.php', $root . '/HybridOrderRepository.php');
+            symlink(realpath(__DIR__ . '/../fixtures/xml/hybrid'), $root . '/hybrid');
+            $this->expectException(ToolException::class);
+            $this->expectExceptionMessage('XML file escapes input root via symlink');
+            (new CodegenTool())->execute(new CodegenOptions($root, dryRun: true));
+        } finally {
+            $this->rmrf($base);
+        }
+    }
+
+    public function testInternalAliasCannotReapplyAnEarlierOverride(): void
+    {
+        $root = sys_get_temp_dir() . '/archetype-alias-' . bin2hex(random_bytes(6));
+        mkdir($root, 0700);
+        try {
+            $base = $root . '/10.XML';
+            $override = $root . '/20.xml';
+            file_put_contents($base, '<mapper namespace="Weather"><sql id="scope">1 = 1</sql></mapper>');
+            file_put_contents($override, '<mapper namespace="Weather"><sql id="scope">temperature &gt; 0</sql></mapper>');
+            symlink($base, $root . '/30.xml');
+            $merge = (new XmlMergeTool())->execute(new XmlMergeOptions($root, strict: true));
+            self::assertSame([realpath($base), realpath($override)], $merge->files);
+            self::assertSame(realpath($override), array_column($merge->origins, 'sourceFile', 'id')['scope']);
+            $diagnostics = (new DiagnosticsTool())->execute(new DiagnosticsOptions($root, noSql: true));
+            self::assertSame($merge->files, $diagnostics->files);
+            self::assertSame(1, $diagnostics->parsedCount);
+        } finally {
+            $this->rmrf($root);
         }
     }
 

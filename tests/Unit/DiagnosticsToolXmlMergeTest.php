@@ -10,6 +10,7 @@ use PHPUnit\Framework\TestCase;
 
 final class DiagnosticsToolXmlMergeTest extends TestCase
 {
+    private const string FIXTURES = __DIR__ . '/../fixtures/xml/merge';
     private ?string $tmpDir = null;
 
     protected function tearDown(): void
@@ -22,54 +23,8 @@ final class DiagnosticsToolXmlMergeTest extends TestCase
 
     public function testDiagnosticsUsesMergedOverrideForSameMapper(): void
     {
-        $inDir = $this->mkdirPath('in');
-
-        $base = <<<'XML'
-<?xml version="1.0" encoding="UTF-8"?>
-<mapper namespace="Archetype\Codegen\User\ExampleUser" interface="Archetype\Codegen\User\ExampleUser\UserRepository">
-  <resultMap id="UserMap" type="Archetype\Codegen\User\ExampleUser\User">
-    <id property="id" column="id"/>
-    <result property="username" column="username"/>
-    <result property="uuid" column="uuid"/>
-  </resultMap>
-
-  <select id="getUser" resultMap="UserMap">
-    SELECT id, username, uuid
-    FROM users
-    WHERE id = #{id}
-  </select>
-
-  <insert id="insertUser">
-    INSERT INTO users (username, uuid)
-    VALUES (#{username}, #{uuid})
-  </insert>
-
-  <update id="renameUser">
-    UPDATE users
-    SET username = #{username}
-    WHERE id = #{id}
-  </update>
-
-  <delete id="deleteUser">
-    DELETE FROM users
-    WHERE id = #{id}
-  </delete>
-</mapper>
-XML;
-        $override = <<<'XML'
-<?xml version="1.0" encoding="UTF-8"?>
-<mapper namespace="Archetype\Codegen\User\ExampleUser" interface="Archetype\Codegen\User\ExampleUser\UserRepository">
-  <select id="getUser" resultMap="UserMap">
-    SELECT id, username, uuid
-    FROM users
-    WHERE id = #{id} AND active = 1
-  </select>
-</mapper>
-XML;
-
-        file_put_contents($inDir . '/base.xml', $base);
-        file_put_contents($inDir . '/override.xml', $override);
-
+        $inDir = realpath(self::FIXTURES . '/ok');
+        self::assertIsString($inDir);
         $tool = new DiagnosticsTool(dirname(__DIR__, 2));
         $result = $tool->execute(new DiagnosticsOptions(
             inPath: $inDir,
@@ -84,54 +39,8 @@ XML;
 
     public function testDiagnosticsFailsWhenXmlMergeTypeConflictDetected(): void
     {
-        $inDir = $this->mkdirPath('in-conflict');
-
-        $base = <<<'XML'
-<?xml version="1.0" encoding="UTF-8"?>
-<mapper namespace="Archetype\Codegen\User\ExampleUser" interface="Archetype\Codegen\User\ExampleUser\UserRepository">
-  <resultMap id="UserMap" type="Archetype\Codegen\User\ExampleUser\User">
-    <id property="id" column="id"/>
-    <result property="username" column="username"/>
-    <result property="uuid" column="uuid"/>
-  </resultMap>
-
-  <select id="getUser" resultMap="UserMap">
-    SELECT id, username, uuid
-    FROM users
-    WHERE id = #{id}
-  </select>
-
-  <insert id="insertUser">
-    INSERT INTO users (username, uuid)
-    VALUES (#{username}, #{uuid})
-  </insert>
-
-  <update id="renameUser">
-    UPDATE users
-    SET username = #{username}
-    WHERE id = #{id}
-  </update>
-
-  <delete id="deleteUser">
-    DELETE FROM users
-    WHERE id = #{id}
-  </delete>
-</mapper>
-XML;
-        $override = <<<'XML'
-<?xml version="1.0" encoding="UTF-8"?>
-<mapper namespace="Archetype\Codegen\User\ExampleUser" interface="Archetype\Codegen\User\ExampleUser\UserRepository">
-  <update id="getUser">
-    UPDATE users
-    SET username = #{username}
-    WHERE id = #{id}
-  </update>
-</mapper>
-XML;
-
-        file_put_contents($inDir . '/base.xml', $base);
-        file_put_contents($inDir . '/override.xml', $override);
-
+        $inDir = realpath(self::FIXTURES . '/conflict');
+        self::assertIsString($inDir);
         $tool = new DiagnosticsTool(dirname(__DIR__, 2));
 
         try {
@@ -141,11 +50,61 @@ XML;
             ));
             $this->fail('Expected ToolException was not thrown');
         } catch (ToolException $e) {
+            self::assertSame(ToolException::EXIT_GENERIC, $e->exitCode());
             self::assertStringContainsString('XML merge conflict:', $e->getMessage());
             self::assertStringContainsString('Archetype\\Codegen\\User\\ExampleUser|statement|getUser', $e->getMessage());
-            self::assertStringContainsString($inDir . '/base.xml', $e->getMessage());
-            self::assertStringContainsString($inDir . '/override.xml', $e->getMessage());
+            self::assertStringContainsString($inDir . '/10-vendor/user.xml', $e->getMessage());
+            self::assertStringContainsString($inDir . '/20-app/user-conflict.xml', $e->getMessage());
         }
+    }
+
+    public function testStrictModeStopsAtTheFirstInvalidMapperInKeyOrder(): void
+    {
+        $dir = $this->mkdirPath('mappers');
+        file_put_contents($dir . '/10.xml', '<mapper namespace="Z"><select id="read" resultMap="Missing">SELECT 1</select></mapper>');
+        file_put_contents($dir . '/20.XML', '<mapper namespace="B" />');
+        file_put_contents($dir . '/30.xml', '<mapper namespace="C" invalid="true" />');
+        $tool = new DiagnosticsTool();
+        $all = $tool->execute(new DiagnosticsOptions($dir, noSql: true));
+        self::assertCount(3, $all->files);
+        self::assertSame(1, $all->parsedCount);
+        self::assertCount(2, $all->parseErrors);
+        self::assertStringContainsString('/30.xml', $all->parseErrors[0]);
+        self::assertStringContainsString('/10.xml', $all->parseErrors[1]);
+        self::assertStringContainsString('Missing', $all->parseErrors[1]);
+        self::assertFalse($all->strictStopped);
+
+        $strict = $tool->execute(new DiagnosticsOptions($dir, noSql: true, strict: true));
+        self::assertTrue($strict->strictStopped);
+        self::assertSame(1, $strict->parsedCount);
+        self::assertSame([$all->parseErrors[0]], $strict->parseErrors);
+        self::assertSame($all->files, $strict->files);
+    }
+
+    public function testInvalidNumericNamespaceIsReportedWithItsPath(): void
+    {
+        $file = $this->mkdirPath('mappers') . '/bad.xml';
+        file_put_contents($file, '<mapper namespace="123"/>');
+        $result = (new DiagnosticsTool())->execute(new DiagnosticsOptions($file, noSql: true));
+        self::assertSame(2, $result->exitCode());
+        self::assertStringContainsString($file, $result->parseErrors[0]);
+        self::assertStringContainsString("Invalid namespace '123'", $result->parseErrors[0]);
+    }
+
+    public function testDiagnosticsValidatesTheSelectedProfileAfterMerge(): void
+    {
+        $dir = $this->mkdirPath('profiles');
+        file_put_contents($dir . '/base.xml', <<<'XML'
+<mapper namespace="Weather">
+  <select id="count" profile="pg" resultMap="UnknownMap">SELECT COUNT(*) FROM stations</select>
+  <select id="count" resultType="int">SELECT COUNT(*) FROM stations</select>
+</mapper>
+XML);
+        $tool = new DiagnosticsTool();
+        $default = $tool->execute(new DiagnosticsOptions($dir, noSql: true));
+        self::assertSame([], $default->parseErrors);
+        $pg = $tool->execute(new DiagnosticsOptions($dir, profile: 'pg', noSql: true));
+        self::assertStringContainsString('UnknownMap', $pg->parseErrors[0]);
     }
 
     private function mkdirPath(string $name): string
@@ -182,4 +141,3 @@ XML;
         @rmdir($path);
     }
 }
-

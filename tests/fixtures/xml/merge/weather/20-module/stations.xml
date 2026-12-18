@@ -1,0 +1,3 @@
+<mapper namespace="Test\Generated\Weather">
+  <sql id="scope">temperature &gt; 0</sql>
+</mapper>

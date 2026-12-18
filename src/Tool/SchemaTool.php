@@ -2515,52 +2515,28 @@ WHERE migration_id = :migration_id AND direction = :direction',
     /** @return Snapshot */
     private function loadMappingSnapshot(string $dir): array
     {
-        $files = $this->discoverMappingXmlFiles($dir);
-        if ($files === []) {
-            $this->fail("No XML files found in mapping directory: {$dir}", ToolException::EXIT_INVALID_INPUT);
+        if (!is_dir($dir)) {
+            $this->fail("Mapping directory not found: {$dir}", ToolException::EXIT_INVALID_INPUT);
         }
+        $merged = (new MappingInput($dir))->merge();
         $parser = new MapperXmlParser();
         $schemas = [];
-        foreach ($files as $path) {
-            $parser->parseFile($path);
+        foreach ($merged->mergedXml as $mapperKey => $xml) {
+            try {
+                $parser->parseString($xml);
+            } catch (\RuntimeException $error) {
+                $this->fail(MappingInput::parseError($merged, $mapperKey, $error), ToolException::EXIT_INVALID_INPUT);
+            }
             $schema = $parser->getLastSchemaIr();
             if (!$schema->isEmpty()) {
                 $schemas[] = $schema;
             }
         }
-        return (new MappingSchemaExtractor())->extract($schemas);
-    }
-
-    /**
-     * @return list<string>
-     */
-    private function discoverMappingXmlFiles(string $dir): array
-    {
-        $root = realpath($dir);
-        if ($root === false || !is_dir($root)) {
-            $this->fail("Mapping directory not found: {$dir}", ToolException::EXIT_INVALID_INPUT);
+        try {
+            return (new MappingSchemaExtractor())->extract($schemas);
+        } catch (\RuntimeException $error) {
+            $this->fail("{$dir}: " . $error->getMessage(), ToolException::EXIT_INVALID_INPUT);
         }
-        $prefix = $root . \DIRECTORY_SEPARATOR;
-        $files = [];
-        $iter = new \RecursiveIteratorIterator(
-            new \RecursiveDirectoryIterator($root, \FilesystemIterator::SKIP_DOTS)
-        );
-        foreach ($iter as $file) {
-            if ($file->isFile() && strtolower($file->getExtension()) === 'xml') {
-                $path = (string) $file->getPathname();
-                $real = realpath($path);
-                if ($real === false || !is_file($real)) {
-                    $this->fail('Failed to resolve mapping XML file: ' . $path, ToolException::EXIT_IO);
-                }
-                if ($real !== $root && !str_starts_with($real, $prefix)) {
-                    $this->fail('Mapping XML escapes input root via symlink: ' . $path, ToolException::EXIT_INVALID_INPUT);
-                }
-                $files[] = $real;
-            }
-        }
-        $files = array_values(array_unique($files));
-        sort($files, \SORT_STRING);
-        return $files;
     }
 
     /**
