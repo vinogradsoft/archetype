@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Test\Unit;
 
 use Archetype\Database\TransactionExecutor;
+use Archetype\Mapper\IdentityKey;
 use Archetype\Mapper\MapperRegistry;
 use Archetype\Mapper\SharedIdentityMap;
 use Archetype\Mapper\SharedSnapshotMap;
@@ -22,7 +23,9 @@ final class UnitOfWorkChangeTrackingTest extends TestCase
 
         $entity = new TestTrackedEntity(1, 'alpha');
         $uow->snapshot($entity);
+        $mapper->typeReads = 0;
         $uow->markDirty($entity);
+        self::assertSame(1, $mapper->typeReads);
         $uow->flush();
 
         $this->assertSame([], $mapper->updatedGraphCalls);
@@ -135,12 +138,52 @@ final class UnitOfWorkChangeTrackingTest extends TestCase
         $identityMap->put(TestTrackedEntity::class, '11', $entity);
         $uow->snapshot($entity);
         $mapper->idReads = 0;
+        $mapper->typeReads = 0;
 
         $uow->flush();
 
         self::assertSame(1, $mapper->idReads);
+        self::assertSame(1, $mapper->typeReads);
         $this->assertSame([], $mapper->updatedGraphCalls);
         self::assertSame($entity, $identityMap->get(TestTrackedEntity::class, '11'));
+    }
+
+    public function testMissingSnapshotSchedulesAFullUpdateOnlyForItsOwnType(): void
+    {
+        $mapper = new TestChangeTrackingMapper();
+        $registry = new MapperRegistry([TestTrackedEntity::class => $mapper]);
+        $uow = new UnitOfWork($registry, new RecordingTransactionExecutor());
+        $entity = new TestTrackedEntity(42, 'alpha');
+        $registry->getIdentityMap()->put(TestTrackedEntity::class, '42', $entity);
+        $registry->getSnapshotMap()->put('AnotherType', '42', $mapper->snapshotEntity($entity));
+
+        $uow->flush();
+
+        self::assertSame([[$entity, null]], $mapper->updatedGraphCalls);
+    }
+
+    public function testSnapshotComparisonDistinguishesAbsentFieldsFromNullAndIgnoresKeyOrder(): void
+    {
+        $entity = new TestTrackedEntity(43, 'alpha');
+        $mapper = $this->createMock(WriteGraphMapper::class);
+        $mapper->method('extractId')->willReturn(['a:b', 'c']);
+        $mapper->method('identityType')->willReturn('Tracked');
+        $mapper->method('snapshotEntity')->willReturnOnConsecutiveCalls(
+            ['quantity' => 1, 'old' => null],
+            ['old' => null, 'quantity' => 1],
+            ['quantity' => '1', 'new' => null],
+        );
+        $mapper->method('supportsFieldUpdate')->willReturn(true);
+        $fields = ['quantity' => true, 'new' => true, 'old' => true];
+        $mapper->expects(self::once())->method('updateGraph')->with($entity, $fields)->willReturn($fields);
+        $registry = new MapperRegistry([TestTrackedEntity::class => $mapper]);
+        $uow = new UnitOfWork($registry, new RecordingTransactionExecutor());
+        $uow->snapshot($entity);
+        $uow->markDirty($entity);
+        self::assertSame(0, $uow->pendingCount());
+
+        $registry->getIdentityMap()->put('Tracked', IdentityKey::encode(['a:b', 'c']), $entity);
+        $uow->flush();
     }
 
     public function testFlushAutoDetectSkipsAlreadyDirtyEntities(): void
@@ -225,6 +268,7 @@ final class TestTrackedEntity
 final class TestChangeTrackingMapper implements WriteGraphMapper
 {
     public int $idReads = 0;
+    public int $typeReads = 0;
 
     /** @var array<int, array{0:object,1:?array}> */
     public array $updatedGraphCalls = [];
@@ -251,6 +295,7 @@ final class TestChangeTrackingMapper implements WriteGraphMapper
 
     public function identityType(object $entity): string
     {
+        ++$this->typeReads;
         return TestTrackedEntity::class;
     }
 

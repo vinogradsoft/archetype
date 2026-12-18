@@ -271,30 +271,28 @@ class UnitOfWork
             return;
         }
 
-        $this->detectChanges($entity, $mapper, $idKey, $key);
+        $diff = $this->mapperRegistry->getSnapshotMap()->changedFields($key, $mapper, $entity);
+        if ($diff !== []) {
+            $this->scheduleChanges($entity, $mapper, $key, $diff);
+        }
     }
 
-    private function detectChanges(
+    /** @param non-empty-array<string, true>|null $diff */
+    private function scheduleChanges(
         object $entity,
         WriteGraphMapper $mapper,
-        string $idKey,
         string $key,
+        ?array $diff,
         bool $automatic = false
     ): void {
         $fields = null;
-        $snapshot = $this->mapperRegistry->getSnapshotMap()->get($mapper->identityType($entity), $idKey);
-        if ($snapshot !== null) {
-            $current = $mapper->snapshotEntity($entity);
-            if ($current === $snapshot) {
-                return;
-            }
-            $diff = $this->diffSnapshotFields($snapshot, $current);
+        if ($diff !== null) {
             $allowlist = $mapper->updateFieldsAllowlist($entity);
             if ($allowlist !== null) {
                 $diff = array_intersect_key($diff, $allowlist);
-            }
-            if ($diff === []) {
-                return;
+                if ($diff === []) {
+                    return;
+                }
             }
             if ($mapper->supportsFieldUpdate($entity)) {
                 $fields = $diff;
@@ -302,7 +300,7 @@ class UnitOfWork
         }
 
         $this->pending->queueUpdate($entity, $key, $fields);
-        if ($automatic && $snapshot !== null) {
+        if ($automatic && $diff !== null) {
             $this->pending->detected[$key] = $diff;
         }
     }
@@ -691,23 +689,26 @@ class UnitOfWork
     private function computeChangeSets(): int
     {
         $unchecked = $this->pendingCount();
+        $snapshots = $this->mapperRegistry->getSnapshotMap();
         foreach ($this->mapperRegistry->getIdentityMap()->getAll() as $key => $entity) {
-            $class = $entity::class;
             $mapper = $this->flushMapper($entity, required: false);
             if ($mapper === null) {
                 continue;
             }
             $idKey = IdentityKey::encode($mapper->extractId($entity));
             if ($idKey === null || $mapper->identityType($entity) . ':' . $idKey !== $key) {
-                throw new \RuntimeException('Managed entity identifier changed for ' . $class);
+                throw new \RuntimeException('Managed entity identifier changed for ' . $entity::class);
             }
             $scheduled = $this->pending->scheduled($key);
-            if ($scheduled === $entity) {
-                $unchecked--;
+            if ($scheduled !== null) {
+                if ($scheduled === $entity) {
+                    $unchecked--;
+                }
                 continue;
             }
-            if ($scheduled === null) {
-                $this->detectChanges($entity, $mapper, $idKey, $key, automatic: true);
+            $diff = $snapshots->changedFields($key, $mapper, $entity);
+            if ($diff !== []) {
+                $this->scheduleChanges($entity, $mapper, $key, $diff, automatic: true);
             }
         }
         return $unchecked;
@@ -793,27 +794,6 @@ class UnitOfWork
             $out[$field] = true;
         }
         return $out;
-    }
-
-    /**
-     * @param array<string, mixed> $previous
-     * @param array<string, mixed> $current
-     * @return array<string, true>
-     */
-    private function diffSnapshotFields(array $previous, array $current): array
-    {
-        $changed = [];
-        foreach ($current as $key => $value) {
-            if (!array_key_exists($key, $previous) || $previous[$key] !== $value) {
-                $changed[$key] = true;
-            }
-        }
-        foreach ($previous as $key => $_) {
-            if (!array_key_exists($key, $current)) {
-                $changed[$key] = true;
-            }
-        }
-        return $changed;
     }
 
     /**

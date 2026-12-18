@@ -35,11 +35,42 @@ final class SharedSnapshotMap
     /** @return array<string, mixed>|null */
     public function get(string $type, ?string $key): ?array
     {
-        if ($key === null) {
+        return $key === null ? null : $this->lookup($type . ':' . $key);
+    }
+
+    /** @return array<string, mixed>|null */
+    private function lookup(string $managedKey): ?array
+    {
+        return $this->map[$managedKey] ?? null;
+    }
+
+    /**
+     * @internal Compare using the full identity key already checked by UnitOfWork.
+     * @return array<string, true>|null Missing snapshots require a full update. An empty diff needs no write.
+     */
+    public function changedFields(string $managedKey, WriteGraphMapper $mapper, object $entity): ?array
+    {
+        $previous = $this->lookup($managedKey);
+        if ($previous === null) {
             return null;
         }
-        $id = $type . ':' . $key;
-        return $this->map[$id] ?? null;
+        $current = $mapper->snapshotEntity($entity);
+        if ($previous === $current) {
+            return [];
+        }
+
+        $changed = [];
+        foreach ($current as $key => $value) {
+            if (!array_key_exists($key, $previous) || $previous[$key] !== $value) {
+                $changed[$key] = true;
+            }
+        }
+        foreach ($previous as $key => $_) {
+            if (!array_key_exists($key, $current)) {
+                $changed[$key] = true;
+            }
+        }
+        return $changed;
     }
 
     /**
@@ -59,7 +90,7 @@ final class SharedSnapshotMap
         }
         $id = $type . ':' . $key;
         if ($writtenFields !== null) {
-            $stored = $this->map[$id] ?? [];
+            $stored = $this->lookup($id) ?? [];
             foreach ($writtenFields as $field => $_) {
                 if (array_key_exists($field, $snapshot)) {
                     $stored[$field] = $snapshot[$field];

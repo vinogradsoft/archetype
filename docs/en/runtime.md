@@ -23,7 +23,9 @@ Suppose you read `MSK-01` twice before calling `flush()`. Between the two reads,
 - The **snapshot** still records `12`, the value originally read. With automatic change detection, `flush()` sees the difference and calls the update named by `StationMap`.
 - The **database** holds `12` until the update runs. In the tutorial, `clearManagedState()` makes the final lookup build a fresh object from the stored row. A [scalar query](mapping.md#declare-a-query-with-php-attributes) can also show you the database value.
 
-Keep the ID stable after loading or scheduling an object. A second instance with the same key cannot join a queued write. If you explicitly update a detached copy, the mapper evicts the previous managed instance. Read the object again before making further edits.
+Keep the ID stable after loading or scheduling an object. During automatic change detection, `flush()` checks each writable object's type and ID against its managed key. The snapshot map uses that key to compare the current values with the original ones. If the snapshot is missing, the unit of work schedules a full update.
+
+A second instance with the same key cannot join a queued write. If you explicitly update a detached copy, the mapper evicts the previous managed instance. Read the object again before making further edits.
 
 ### Decide when to write
 
