@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Generator;
 
+use Archetype\Codegen\Generator\Planner\CollectionCachePlan;
 use Archetype\Codegen\Generator\Planner\WriteMapColumnPlanner;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\ResultMapIr;
@@ -10,36 +11,31 @@ use Archetype\Codegen\Ir\StatementIr;
 use Archetype\Codegen\Ir\WriteMapIr;
 
 /**
- * @phpstan-import-type RelationMutation from L2CollectionCachePlanner
- * @phpstan-import-type ResultMapLookup from L2CollectionCachePlanner
+ * @phpstan-import-type RelationMutation from CollectionCachePlan
+ * @phpstan-import-type ResultMapLookup from CollectionCachePlan
  */
 final class L2CollectionCacheContractValidator
 {
-    public function __construct(
-        private readonly GeneratorContext $context,
-        private readonly L2CollectionCachePlanner $planner
-    ) {
-    }
+    public function __construct(private readonly GeneratorContext $context) {}
 
-    public function assertDeterministicMutationContracts(MapperIr $mapper): void
+    public function assertDeterministicMutationContracts(MapperIr $mapper, CollectionCachePlan $cache): void
     {
-        if (!$this->planner->usesCollectionCache($mapper)) {
+        if ($cache->relations === []) {
             return;
         }
 
-        $this->assertOwnerCrudContracts($mapper);
-        $this->assertRelationMutationContracts($mapper);
-        $this->assertTargetCrudContracts($mapper);
-        $this->assertWriteGraphContracts($mapper);
+        $this->assertOwnerCrudContracts($mapper, $cache);
+        $this->assertRelationMutationContracts($mapper, $cache);
+        $this->assertTargetCrudContracts($mapper, $cache);
+        $this->assertWriteGraphContracts($mapper, $cache);
     }
 
-    private function assertOwnerCrudContracts(MapperIr $mapper): void
+    private function assertOwnerCrudContracts(MapperIr $mapper, CollectionCachePlan $cache): void
     {
-        foreach ($this->planner->buildOwnerCrudRelationConfigsByStatementId($mapper) as $statementId => $plans) {
+        foreach ($cache->ownerCrudByStatement as $statementId => $bindings) {
             $statement = $this->requireStatement($mapper, $statementId);
-            foreach ($plans as $plan) {
-                $relationId = $plan['relationId'];
-                $ownerMapId = $plan['ownerMapId'];
+            foreach ($bindings as ['relationId' => $relationId, 'mapId' => $ownerMapId]) {
+                $plan = $cache->relations[$relationId];
                 $ownerMap = $mapper->getResultMap($ownerMapId);
                 if (!$ownerMap instanceof ResultMapIr) {
                     throw new \RuntimeException("Unknown owner resultMap id: {$ownerMapId}");
@@ -120,9 +116,9 @@ final class L2CollectionCacheContractValidator
         }
     }
 
-    private function assertRelationMutationContracts(MapperIr $mapper): void
+    private function assertRelationMutationContracts(MapperIr $mapper, CollectionCachePlan $cache): void
     {
-        foreach ($this->planner->buildMutationRelationConfigsByStatementId($mapper) as $statementId => $plans) {
+        foreach ($cache->mutationsByStatement as $statementId => $plans) {
             $statement = $this->requireStatement($mapper, $statementId);
             foreach ($plans as $plan) {
                 $relationId = $plan['relationId'];
@@ -228,13 +224,12 @@ final class L2CollectionCacheContractValidator
         $this->failCollectionCacheMutation($relationId, "relation mutation '{$mutationType}' key recovery");
     }
 
-    private function assertTargetCrudContracts(MapperIr $mapper): void
+    private function assertTargetCrudContracts(MapperIr $mapper, CollectionCachePlan $cache): void
     {
-        foreach ($this->planner->buildTargetCrudRelationConfigsByStatementId($mapper) as $statementId => $plans) {
+        foreach ($cache->targetCrudByStatement as $statementId => $bindings) {
             $statement = $this->requireStatement($mapper, $statementId);
-            foreach ($plans as $plan) {
-                $relationId = $plan['relationId'];
-                $targetMapId = $plan['targetMapId'];
+            foreach ($bindings as ['relationId' => $relationId, 'mapId' => $targetMapId]) {
+                $plan = $cache->relations[$relationId];
                 $targetMap = $mapper->getResultMap($targetMapId);
                 if (!$targetMap instanceof ResultMapIr) {
                     throw new \RuntimeException("Unknown target resultMap id: {$targetMapId}");
@@ -310,18 +305,13 @@ final class L2CollectionCacheContractValidator
         }
     }
 
-    private function assertWriteGraphContracts(MapperIr $mapper): void
+    private function assertWriteGraphContracts(MapperIr $mapper, CollectionCachePlan $cache): void
     {
-        $relationConfigs = $this->planner->buildRelationConfigs($mapper);
-        if ($relationConfigs === []) {
-            return;
-        }
-
         foreach ($mapper->getResultMaps() as $resultMap) {
             $type = ltrim($resultMap->getType(), '\\');
 
             if ($resultMap->getUpdateIds() !== []) {
-                foreach ($relationConfigs as $relationId => $config) {
+                foreach ($cache->relations as $relationId => $config) {
                     if ($config['ownerType'] === $type) {
                         $paramOrder = $config['paramOrder'];
                         $paramColumns = $config['paramColumns'];

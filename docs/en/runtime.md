@@ -261,6 +261,8 @@ Writes invalidate query regions after the outer commit. Rolling back a savepoint
 
 To cache a collection, use `cacheUsage` on a `collection` with a secondary `select`. The single and batch selects must use the same result map and cannot stream or lock rows. See the [L2 reference](../ru/reference/l2-cache.md) for configuration.
 
+Moving a comment from one post to another makes both lists of comments stale. Each generation builds one plan for the cached collections. Archetype uses it to check how to recover the affected keys and to emit invalidation code for both individual statements and graph writes.
+
 For flat, uncached batch selects, `stream="true"` lets the mapper consume rows as they arrive. The resulting objects still occupy memory. `batchChunk` limits parent keys per query. Nested mappings combine rows across chunks before assembling the graph.
 
 ### Logging SQL and cache operations

@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Generator;
 
+use Archetype\Codegen\Generator\Planner\CollectionCachePlan;
 use Archetype\Codegen\Generator\Planner\WriteMapColumnPlanner;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\RelationMapIr;
@@ -10,271 +11,112 @@ use Archetype\Codegen\Ir\ResultMapIr;
 use Archetype\Codegen\Ir\StatementIr;
 
 /**
- * @phpstan-type ResultMapLookup array{statementId:string, paramOrder:string[], paramColumns:array<string,string>}
- * @phpstan-type RelationConfig array{
- *     relationId:string, usage:string, region:string, client:string, idColumns:string[], ownerType:string, targetType:string,
- *     paramOrder:string[], paramColumns:array<string,string>,
- *     ownerProperties:?array<string,string>, ownerLookup:?ResultMapLookup,
- *     targetProperties:?array<string,string>, targetLookup:?ResultMapLookup
- * }
- * @phpstan-type OwnerCrudConfig array{
- *     relationId:string, ownerMapId:string, paramOrder:string[], paramColumns:array<string,string>,
- *     ownerProperties:?array<string,string>, ownerLookup:?ResultMapLookup
- * }
- * @phpstan-type TargetCrudConfig array{
- *     relationId:string, targetMapId:string, paramOrder:string[], paramColumns:array<string,string>,
- *     targetProperties:?array<string,string>, targetLookup:?ResultMapLookup
- * }
- * @phpstan-type RelationMutation array{
- *     relationId:string, ownerMapId:string, targetMapId:string, mutationType:string, batchParam:?string,
- *     paramOrder:string[], paramColumns:array<string,string>, ownerProperties:?array<string,string>,
- *     targetProperties:?array<string,string>, targetLookup:?ResultMapLookup
- * }
+ * @phpstan-import-type ResultMapLookup from CollectionCachePlan
+ * @phpstan-import-type RelationConfig from CollectionCachePlan
+ * @phpstan-import-type CrudBinding from CollectionCachePlan
  */
 final class L2CollectionCachePlanner
 {
-    public function __construct(
-        private readonly GeneratorContext $context
-    ) {}
+    public function __construct(private readonly GeneratorContext $context) {}
 
-    public function usesCollectionCache(MapperIr $mapper): bool
+    public function plan(MapperIr $mapper): CollectionCachePlan
     {
-        return $this->buildRelationConfigs($mapper) !== [];
-    }
-
-    /** @return array<string,RelationConfig> */
-    public function buildRelationConfigs(MapperIr $mapper): array
-    {
-        $config = [];
+        $relations = $mutations = [];
         foreach ($mapper->getResultMaps() as $ownerMap) {
             foreach ($ownerMap->getCollections() as $relation) {
-                $supported = $this->resolveSupportedRelation($mapper, $ownerMap, $relation);
-                if ($supported === null) {
+                if (!$relation->hasCache()) {
                     continue;
                 }
-
-                $relationId = $supported['relationId'];
-
-                $existing = $config[$relationId] ?? null;
-                if ($existing !== null) {
-                    if ($existing !== $supported) {
-                        throw new \RuntimeException(
-                            "Conflicting collection cache config for relation '{$relationId}'."
-                        );
-                    }
-                    continue;
+                [$config, $targetId] = $this->resolveRelation($mapper, $ownerMap, $relation);
+                $relationId = $config['relationId'];
+                if (isset($relations[$relationId]) && $relations[$relationId] !== $config) {
+                    throw new \RuntimeException("Conflicting collection cache config for relation '{$relationId}'.");
                 }
+                $relations[$relationId] = $config;
 
-                $config[$relationId] = $supported;
-            }
-        }
-
-        ksort($config);
-
-        return $config;
-    }
-
-    /**
-     * @return array<string, string[]>
-     */
-    public function buildOwnerRelationIdsByType(MapperIr $mapper): array
-    {
-        $affected = [];
-        foreach ($this->buildRelationConfigs($mapper) as $relationId => $config) {
-            $type = $config['ownerType'];
-            if (!isset($affected[$type])) {
-                $affected[$type] = [];
-            }
-            if (!in_array($relationId, $affected[$type], true)) {
-                $affected[$type][] = $relationId;
-            }
-        }
-
-        ksort($affected);
-        foreach ($affected as &$relationIds) {
-            sort($relationIds);
-        }
-        unset($relationIds);
-
-        return $affected;
-    }
-
-    /**
-     * @return array<string, string[]>
-     */
-    public function buildTargetRelationIdsByType(MapperIr $mapper): array
-    {
-        $affected = [];
-        foreach ($this->buildRelationConfigs($mapper) as $relationId => $config) {
-            $type = $config['targetType'];
-            if (!isset($affected[$type])) {
-                $affected[$type] = [];
-            }
-            if (!in_array($relationId, $affected[$type], true)) {
-                $affected[$type][] = $relationId;
-            }
-        }
-
-        ksort($affected);
-        foreach ($affected as &$relationIds) {
-            sort($relationIds);
-        }
-        unset($relationIds);
-
-        return $affected;
-    }
-
-    /** @return array<string,list<OwnerCrudConfig>> */
-    public function buildOwnerCrudRelationConfigsByStatementId(MapperIr $mapper): array
-    {
-        $config = [];
-        $relationConfigs = $this->buildRelationConfigs($mapper);
-
-        foreach ($mapper->getResultMaps() as $ownerMap) {
-            $normalizedType = ltrim($ownerMap->getType(), '\\');
-            $entries = [];
-            foreach ($relationConfigs as $relationId => $relationConfig) {
-                if ($relationConfig['ownerType'] !== $normalizedType) {
-                    continue;
-                }
-                $entries[] = [
-                    'relationId' => $relationId,
-                    'ownerMapId' => $ownerMap->getId(),
-                    'paramOrder' => $relationConfig['paramOrder'],
-                    'paramColumns' => $relationConfig['paramColumns'],
-                    'ownerProperties' => $relationConfig['ownerProperties'],
-                    'ownerLookup' => $relationConfig['ownerLookup'],
-                ];
-            }
-            if ($entries === []) {
-                continue;
-            }
-
-            foreach ($this->resultMapCrudStatementIds($ownerMap) as $statementId) {
-                if (!isset($config[$statementId])) {
-                    $config[$statementId] = [];
-                }
-                foreach ($entries as $entry) {
-                    if (!in_array($entry, $config[$statementId], true)) {
-                        $config[$statementId][] = $entry;
-                    }
-                }
-                usort(
-                    $config[$statementId],
-                    static fn(array $left, array $right): int => strcmp($left['relationId'], $right['relationId'])
-                );
-            }
-        }
-
-        ksort($config);
-
-        return $config;
-    }
-
-    /** @return array<string,list<RelationMutation>> */
-    public function buildMutationRelationConfigsByStatementId(MapperIr $mapper): array
-    {
-        $config = [];
-
-        foreach ($mapper->getResultMaps() as $ownerMap) {
-            foreach ($ownerMap->getCollections() as $relation) {
-                $supported = $this->resolveSupportedRelation($mapper, $ownerMap, $relation);
-                if ($supported === null) {
-                    continue;
-                }
-
-                $entry = [
-                    'relationId' => $supported['relationId'],
-                    'ownerMapId' => $ownerMap->getId(),
-                    'targetMapId' => $this->requireTargetMapId($mapper, $relation),
-                    'mutationType' => '',
-                    'batchParam' => null,
-                    'paramOrder' => $supported['paramOrder'],
-                    'paramColumns' => $supported['paramColumns'],
-                    'ownerProperties' => $supported['ownerProperties'],
-                    'targetProperties' => $supported['targetProperties'],
-                    'targetLookup' => $supported['targetLookup'],
-                ];
-
+                // Distinct maps for one PHP type can share a cache but declare different writes.
                 foreach ($this->relationMutationStatements($mapper, $relation) as $mutation) {
-                    $statementId = $mutation['statementId'];
-                    $entry['mutationType'] = $mutation['mutationType'];
-                    $entry['batchParam'] = $mutation['batchParam'];
-                    if (!isset($config[$statementId])) {
-                        $config[$statementId] = [];
-                    }
-                    if (!in_array($entry, $config[$statementId], true)) {
-                        $config[$statementId][] = $entry;
-                    }
-                    usort(
-                        $config[$statementId],
-                        static fn(array $left, array $right): int => strcmp($left['relationId'], $right['relationId'])
-                    );
+                    $mutations[$mutation['statementId']][] = [
+                        'relationId' => $relationId,
+                        'ownerMapId' => $ownerMap->getId(),
+                        'targetMapId' => $targetId,
+                        'mutationType' => $mutation['mutationType'],
+                        'batchParam' => $mutation['batchParam'],
+                        'paramOrder' => $config['paramOrder'],
+                        'paramColumns' => $config['paramColumns'],
+                        'ownerProperties' => $config['ownerProperties'],
+                        'targetProperties' => $config['targetProperties'],
+                        'targetLookup' => $config['targetLookup'],
+                    ];
                 }
             }
         }
 
-        ksort($config);
+        if ($relations === []) {
+            return new CollectionCachePlan([], [], [], [], [], []);
+        }
 
-        return $config;
+        // Each relation ID occurs once. Both indexes inherit its deterministic order.
+        ksort($relations);
+        $owners = $targets = [];
+        foreach ($relations as $relationId => $config) {
+            $owners[$config['ownerType']][] = $relationId;
+            $targets[$config['targetType']][] = $relationId;
+        }
+        ksort($owners);
+        ksort($targets);
+
+        return new CollectionCachePlan(
+            $relations,
+            $owners,
+            $targets,
+            $this->crudByStatement($mapper, $owners),
+            $this->crudByStatement($mapper, $targets),
+            $this->orderByStatement($mutations),
+        );
     }
 
-    /** @return array<string,list<TargetCrudConfig>> */
-    public function buildTargetCrudRelationConfigsByStatementId(MapperIr $mapper): array
+    /**
+     * @param array<string, list<string>> $idsByType
+     * @return array<string, list<CrudBinding>>
+     */
+    private function crudByStatement(MapperIr $mapper, array $idsByType): array
     {
-        $config = [];
-        $relationConfigs = $this->buildRelationConfigs($mapper);
-
-        foreach ($mapper->getResultMaps() as $targetMap) {
-            $normalizedType = ltrim($targetMap->getType(), '\\');
-            $entries = [];
-            foreach ($relationConfigs as $relationId => $relationConfig) {
-                if ($relationConfig['targetType'] !== $normalizedType) {
-                    continue;
-                }
-                $entries[] = [
-                    'relationId' => $relationId,
-                    'targetMapId' => $targetMap->getId(),
-                    'paramOrder' => $relationConfig['paramOrder'],
-                    'paramColumns' => $relationConfig['paramColumns'],
-                    'targetProperties' => $relationConfig['targetProperties'],
-                    'targetLookup' => $relationConfig['targetLookup'],
-                ];
-            }
-            if ($entries === []) {
+        $bindings = [];
+        foreach ($mapper->getResultMaps() as $map) {
+            $ids = $idsByType[ltrim($map->getType(), '\\')] ?? [];
+            if ($ids === []) {
                 continue;
             }
+            foreach ($this->resultMapCrudStatementIds($map) as $statementId) {
+                foreach ($ids as $relationId) {
+                    $bindings[$statementId][] = ['relationId' => $relationId, 'mapId' => $map->getId()];
+                }
+            }
+        }
+        return $this->orderByStatement($bindings);
+    }
 
-            foreach ($this->resultMapCrudStatementIds($targetMap) as $statementId) {
-                if (!isset($config[$statementId])) {
-                    $config[$statementId] = [];
-                }
-                foreach ($entries as $entry) {
-                    if (!in_array($entry, $config[$statementId], true)) {
-                        $config[$statementId][] = $entry;
-                    }
-                }
-                usort(
-                    $config[$statementId],
-                    static fn(array $left, array $right): int => strcmp($left['relationId'], $right['relationId'])
-                );
+    /**
+     * @template T of array{relationId:string, ...}
+     * @param array<string, list<T>> $byStatement
+     * @return array<string, list<T>>
+     */
+    private function orderByStatement(array $byStatement): array
+    {
+        ksort($byStatement);
+        foreach ($byStatement as $statementId => $entries) {
+            if (count($entries) > 1) {
+                usort($byStatement[$statementId], static fn(array $a, array $b): int => strcmp($a['relationId'], $b['relationId']));
             }
         }
 
-        ksort($config);
-
-        return $config;
+        return $byStatement;
     }
 
-    /** @return RelationConfig|null */
-    private function resolveSupportedRelation(
-        MapperIr $mapper,
-        ResultMapIr $ownerMap,
-        RelationMapIr $relation
-    ): ?array {
-        if (!$relation->hasCache()) {
-            return null;
-        }
+    /** @return array{RelationConfig, string} */
+    private function resolveRelation(MapperIr $mapper, ResultMapIr $ownerMap, RelationMapIr $relation): array
+    {
         $selectId = $relation->getSelectId() ?? throw new \LogicException('Missing cache select');
         $statement = $mapper->getStatement($selectId) ?? throw new \LogicException("Unknown select '{$selectId}'");
         $targetId = $statement->getResultMapId() ?? throw new \LogicException("Missing resultMap for '{$selectId}'");
@@ -284,7 +126,7 @@ final class L2CollectionCachePlanner
         $read = $mapper->getStatement($relation->getSelectBatchId() ?? $selectId)
             ?? throw new \LogicException("Missing collection select for '{$relation->getProperty()}'");
 
-        return [
+        return [[
             'client' => $read->getClient(),
             'relationId' => $relation->relationId($ownerMap->getType()),
             'usage' => $relation->getCacheUsage() ?? throw new \LogicException('Missing cache usage'),
@@ -298,7 +140,7 @@ final class L2CollectionCachePlanner
             'ownerLookup' => $this->resolveResultMapLookup($mapper, $ownerMap),
             'targetProperties' => $this->resolveRelationKeyProperties($mapper, $targetResultMap, $columns),
             'targetLookup' => $this->resolveResultMapLookup($mapper, $targetResultMap, $read->getClient()),
-        ];
+        ], $targetId];
     }
 
     /**
@@ -456,26 +298,6 @@ final class L2CollectionCachePlanner
         }
 
         return $orderedParams[0];
-    }
-
-    private function requireTargetMapId(MapperIr $mapper, RelationMapIr $relation): string
-    {
-        $selectId = $relation->getSelectId();
-        if ($selectId === null || $selectId === '') {
-            throw new \RuntimeException("Collection cache relation '{$relation->getProperty()}' requires select statement.");
-        }
-
-        $statement = $mapper->getStatement($selectId);
-        if ($statement === null) {
-            throw new \RuntimeException("Unknown select statement '{$selectId}' for relation '{$relation->getProperty()}'.");
-        }
-
-        $resultMapId = $statement->getResultMapId();
-        if ($resultMapId === null || $resultMapId === '') {
-            throw new \RuntimeException("Collection cache relation '{$relation->getProperty()}' select '{$selectId}' requires resultMap.");
-        }
-
-        return $resultMapId;
     }
 
     /** @return ResultMapLookup|null */

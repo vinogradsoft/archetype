@@ -26,6 +26,17 @@ final class CollectionCacheMutationPlanner
 {
     public function __construct(private readonly GeneratorContext $context) {}
 
+    /**
+     * @param KeyConfig $config
+     * @return array<string, string>
+     */
+    private function keyProperties(array $config, CrudSide $side): array
+    {
+        return $side === CrudSide::OWNER
+            ? ($config['ownerProperties'] ?? [])
+            : ($config['targetProperties'] ?? []);
+    }
+
     /** @param KeyConfig $config */
     public function planWriteGraphEmission(
         MapperIr $mapper,
@@ -40,13 +51,10 @@ final class CollectionCacheMutationPlanner
     ): WriteGraphEvictionPlan {
         $paramOrder = $config['paramOrder'];
         $paramColumns = $config['paramColumns'];
-        $properties = $side === CrudSide::OWNER
-            ? ($config['ownerProperties'] ?? null)
-            : ($config['targetProperties'] ?? null);
-        $propertiesArray = is_array($properties) ? $properties : [];
+        $properties = $this->keyProperties($config, $side);
 
         [$mutatesKey, $guardFields] = $this->resolveWriteGraphKeyStability(
-            $mapper, $resultMap, $paramOrder, $paramColumns, $propertiesArray, $fieldsVar,
+            $mapper, $resultMap, $paramOrder, $paramColumns, $properties, $fieldsVar,
         );
 
         $currentKeyMode = match (true) {
@@ -807,12 +815,11 @@ final class CollectionCacheMutationPlanner
     ): CrudEmissionPlan {
         $paramOrder = $config['paramOrder'];
         $paramColumns = $config['paramColumns'];
-        $properties = $config['ownerProperties'] ?? $config['targetProperties'] ?? null;
-        $propertiesArray = is_array($properties) ? $properties : [];
+        $properties = $this->keyProperties($config, $side);
 
         [$mutatesKey, $guardFields] = $this->resolveCrudKeyStability(
             $mapper, $statement, $resultMap,
-            $paramOrder, $paramColumns, $propertiesArray, $side,
+            $paramOrder, $paramColumns, $properties, $side,
         );
 
         $currentKeyMode = match (true) {

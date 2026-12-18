@@ -5,7 +5,7 @@ namespace Archetype\Codegen\Generator\Renderer;
 
 use Archetype\Codegen\Generator\CodeWriter;
 use Archetype\Codegen\Generator\GeneratorContext;
-use Archetype\Codegen\Generator\L2CollectionCachePlanner;
+use Archetype\Codegen\Generator\Planner\CollectionCachePlan;
 use Archetype\Codegen\Generator\Planner\CollectionCacheMutationPlanner;
 use Archetype\Codegen\Generator\Planner\CrudSide;
 use Archetype\Codegen\Generator\Planner\CurrentKeyMode;
@@ -35,7 +35,7 @@ final class WriteGraphRenderer
     public function __construct(
         private readonly GeneratorContext $context,
         private readonly CollectionCacheMutationPlanner $mutationPlanner,
-        private readonly L2CollectionCachePlanner $collectionCachePlanner,
+        private readonly CollectionCachePlan $collectionCache,
         private readonly L2CacheSyncRenderer $l2CacheSyncRenderer,
         private readonly \Archetype\Codegen\Generator\Planner\EntityCacheRefreshPlanner $entityCacheRefreshPlanner,
     ) {}
@@ -557,17 +557,16 @@ PHP;
         $methodName = $this->context->updateSelfMethodName($resultMap);
         $entityType = '\\' . ltrim($resultMap->getType(), '\\');
         $entityVar = '$entity';
-        $usesOwnerCollectionCache = $this->usesOwnerCollectionCache($mapper, $resultMap);
-        $usesTargetCollectionCache = $this->usesTargetCollectionCache($mapper, $resultMap);
+        $usesCollectionCache = $this->collectionCache->affectsType($resultMap->getType());
         $identityTypeLiteral = $this->context->identityTypeLiteral($resultMap);
         $cacheIdentityKeyLines = $this->renderWriteIdentity($mapper, $resultMap, $entityVar, forUpdate: true);
         $usesCollectionCacheKeyEviction = $cacheIdentityKeyLines !== []
-            && ($usesOwnerCollectionCache || $usesTargetCollectionCache);
+            && $usesCollectionCache;
         $statements = $plan->statements;
         $cacheSyncClient = $this->resolveWriteClient($statements);
         $lines = [];
         $collectionFieldsVar = null;
-        if ($plan->masks !== [] && ($usesOwnerCollectionCache || $usesTargetCollectionCache)) {
+        if ($plan->masks !== [] && $usesCollectionCache) {
             $collectionFieldsVar = '$__collectionFields';
             $fields = array_replace([], ...array_values($plan->masks));
             $lines[] = $collectionFieldsVar . ' = ' . $this->renderFieldMask($fields) . ';';
@@ -621,12 +620,11 @@ PHP;
         $methodName = $this->context->updateFieldsMethodName($resultMap);
         $entityType = '\\' . ltrim($resultMap->getType(), '\\');
         $entityVar = '$entity';
-        $usesOwnerCollectionCache = $this->usesOwnerCollectionCache($mapper, $resultMap);
-        $usesTargetCollectionCache = $this->usesTargetCollectionCache($mapper, $resultMap);
+        $usesCollectionCache = $this->collectionCache->affectsType($resultMap->getType());
         $identityTypeLiteral = $this->context->identityTypeLiteral($resultMap);
         $cacheIdentityKeyLines = $this->renderWriteIdentity($mapper, $resultMap, $entityVar, forUpdate: true);
         $usesCollectionCacheKeyEviction = $cacheIdentityKeyLines !== []
-            && ($usesOwnerCollectionCache || $usesTargetCollectionCache);
+            && $usesCollectionCache;
         $statements = $plan->statements;
         $cacheSyncClient = $this->resolveWriteClient($statements);
 
@@ -1909,14 +1907,12 @@ PHP;
         ?string $fieldsVar = null,
     ): array {
         $normalizedType = ltrim($resultMap->getType(), '\\');
-        $ownerRelations = $this->collectionCachePlanner->buildOwnerRelationIdsByType($mapper);
-        $targetRelations = $this->collectionCachePlanner->buildTargetRelationIdsByType($mapper);
 
         $setup = [];
         $action = [];
         $captureVars = [];
 
-        if (($ownerRelations[$normalizedType] ?? []) !== []) {
+        if (isset($this->collectionCache->ownerIdsByType[$normalizedType])) {
             if ($entityVar !== null && $useKeyEviction) {
                 [$ownerSetup, $ownerAction, $ownerCaptureVars] = $this->renderCollectionCacheOwnerEvictionActions(
                     $mapper,
@@ -1936,7 +1932,7 @@ PHP;
             }
         }
 
-        if (($targetRelations[$normalizedType] ?? []) !== []) {
+        if (isset($this->collectionCache->targetIdsByType[$normalizedType])) {
             if ($entityVar !== null && $useKeyEviction) {
                 [$targetSetup, $targetAction, $targetCaptureVars] = $this->renderCollectionCacheTargetEvictionActions(
                     $mapper,
@@ -1988,11 +1984,8 @@ PHP;
             $captureVars[] = $ownerSnapshotVar;
         }
 
-        foreach ($this->collectionCachePlanner->buildRelationConfigs($mapper) as $relationId => $config) {
-            if ($config['ownerType'] !== $normalizedType) {
-                continue;
-            }
-
+        foreach ($this->collectionCache->ownerIdsByType[$normalizedType] as $relationId) {
+            $config = $this->collectionCache->relations[$relationId];
             $counter++;
             $relationIdLiteral = var_export($relationId, true);
             $paramOrder = $config['paramOrder'];
@@ -2186,11 +2179,8 @@ PHP;
             $captureVars[] = $entitySnapshotVar;
         }
 
-        foreach ($this->collectionCachePlanner->buildRelationConfigs($mapper) as $relationId => $config) {
-            if ($config['targetType'] !== $normalizedType) {
-                continue;
-            }
-
+        foreach ($this->collectionCache->targetIdsByType[$normalizedType] as $relationId) {
+            $config = $this->collectionCache->relations[$relationId];
             $counter++;
             $relationIdLiteral = var_export($relationId, true);
             $paramOrder = $config['paramOrder'];
@@ -2733,18 +2723,6 @@ PHP;
             $props[$field->getProperty()] = true;
         }
         return $props;
-    }
-
-    private function usesOwnerCollectionCache(MapperIr $mapper, ResultMapIr $resultMap): bool
-    {
-        $ownerRelations = $this->collectionCachePlanner->buildOwnerRelationIdsByType($mapper);
-        return ($ownerRelations[ltrim($resultMap->getType(), '\\')] ?? []) !== [];
-    }
-
-    private function usesTargetCollectionCache(MapperIr $mapper, ResultMapIr $resultMap): bool
-    {
-        $targetRelations = $this->collectionCachePlanner->buildTargetRelationIdsByType($mapper);
-        return ($targetRelations[ltrim($resultMap->getType(), '\\')] ?? []) !== [];
     }
 
     private function resolveWriteMap(MapperIr $mapper, StatementIr $statement): ?WriteMapIr

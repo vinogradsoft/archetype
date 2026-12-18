@@ -10,16 +10,15 @@ final class StubGenerator
 {
     private GeneratorContext $context;
     private TemplateRenderer $templates;
+    private L2CollectionCachePlanner $collectionCachePlanner;
     private L2CollectionCacheContractValidator $collectionCacheContractValidator;
 
     public function __construct(?GeneratorContext $context = null, ?TemplateRenderer $templates = null)
     {
         $this->context = $context ?? new GeneratorContext();
         $this->templates = $templates ?? new TemplateRenderer(__DIR__ . '/templates');
-        $this->collectionCacheContractValidator = new L2CollectionCacheContractValidator(
-            $this->context,
-            new L2CollectionCachePlanner($this->context)
-        );
+        $this->collectionCachePlanner = new L2CollectionCachePlanner($this->context);
+        $this->collectionCacheContractValidator = new L2CollectionCacheContractValidator($this->context);
     }
 
     /**
@@ -27,7 +26,8 @@ final class StubGenerator
      */
     public function generate(MapperIr $mapper): array
     {
-        $this->collectionCacheContractValidator->assertDeterministicMutationContracts($mapper);
+        $collectionCache = $this->collectionCachePlanner->plan($mapper);
+        $this->collectionCacheContractValidator->assertDeterministicMutationContracts($mapper, $collectionCache);
 
         $namespace = $mapper->getNamespace();
         $baseName = $mapper->getClassPrefix() ?? $this->context->baseNameFromNamespace($namespace);
@@ -44,7 +44,7 @@ final class StubGenerator
         $projectionGenerator = new ProjectionGenerator($this->context);
         $paginationGenerator = new PaginationGenerator($this->context);
         $objectConstructorGenerator = new ObjectConstructorGenerator($this->context, $this->templates);
-        $mapperGenerator = new MapperGenerator($this->context, $this->templates, $relations);
+        $mapperGenerator = new MapperGenerator($this->context, $this->templates, $relations, $collectionCache);
         $registryGenerator = new RegistryGenerator($this->context, $this->templates);
         $repositoryGenerator = new RepositoryGenerator($this->context, $this->templates);
         $lazyClassGenerator = new LazyClassGenerator($this->context, $this->templates);

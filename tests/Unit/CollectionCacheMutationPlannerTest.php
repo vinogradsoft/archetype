@@ -4,7 +4,6 @@ declare(strict_types=1);
 namespace Test\Unit;
 
 use Archetype\Codegen\Generator\GeneratorContext;
-use Archetype\Codegen\Generator\L2CollectionCachePlanner;
 use Archetype\Codegen\Generator\Planner\BatchEmissionPath;
 use Archetype\Codegen\Generator\Planner\BatchEmissionPlan;
 use Archetype\Codegen\Generator\Planner\CollectionCacheMutationPlanner;
@@ -22,7 +21,6 @@ use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\ResultMapIr;
 use Archetype\Codegen\Ir\StatementIr;
 use Archetype\Codegen\Ir\ParamIr;
-use Archetype\Codegen\Parser\MapperXmlParser;
 use PHPUnit\Framework\TestCase;
 
 final class CollectionCacheMutationPlannerTest extends TestCase
@@ -30,33 +28,6 @@ final class CollectionCacheMutationPlannerTest extends TestCase
     private function buildPlanner(): CollectionCacheMutationPlanner
     {
         return new CollectionCacheMutationPlanner(new GeneratorContext());
-    }
-
-    public function testDeleteSelectsTheOwnerAndTargetForTheSameCollection(): void
-    {
-        $mapper = (new MapperXmlParser())->parseFile(
-            dirname(__DIR__) . '/fixtures/xml/codegen/codegen-post-select-collection-cache.xml'
-        );
-        $planner = new L2CollectionCachePlanner(new GeneratorContext());
-        $owners = $planner->buildOwnerCrudRelationConfigsByStatementId($mapper);
-        $targets = $planner->buildTargetCrudRelationConfigsByStatementId($mapper);
-
-        self::assertSame('PostMap', $owners['deletePost'][0]['ownerMapId']);
-        self::assertSame('CommentMap', $targets['deleteComment'][0]['targetMapId']);
-        self::assertSame($owners['deletePost'][0]['relationId'], $targets['deleteComment'][0]['relationId']);
-        self::assertArrayNotHasKey('deleteComment', $owners);
-        self::assertArrayNotHasKey('deletePost', $targets);
-    }
-
-    public function testNonCachedMapperHasNoEvictionTargets(): void
-    {
-        $mapper = $this->makeMinimalMapper();
-        $mapper->addResultMap($this->makeResultMap(updateId: 'updateItem'));
-        $mapper->addStatement($this->makeStatement(StatementIr::KIND_UPDATE, 'updateItem', 'UPDATE items SET value = :value'));
-
-        $planner = new L2CollectionCachePlanner(new GeneratorContext());
-        self::assertSame([], $planner->buildOwnerCrudRelationConfigsByStatementId($mapper));
-        self::assertSame([], $planner->buildTargetCrudRelationConfigsByStatementId($mapper));
     }
 
     private function makeMinimalMapper(): MapperIr
@@ -86,6 +57,7 @@ final class CollectionCacheMutationPlannerTest extends TestCase
             'paramOrder' => ['user_id'],
             'paramColumns' => ['user_id' => 'user_id'],
             'ownerProperties' => ['user_id' => 'userId'],
+            'targetProperties' => ['user_id' => 'authorId'],
         ];
     }
 
@@ -369,7 +341,20 @@ final class CollectionCacheMutationPlannerTest extends TestCase
             withFieldsParam: true,
         );
         $this->assertSame(CurrentKeyMode::GUARDED, $plan->currentKeyMode);
-        $this->assertNotEmpty($plan->guardFields);
+        $this->assertSame(['user_id', 'userId'], $plan->guardFields);
+    }
+
+    public function testTargetUpdateGuardUsesOnlyTheTargetPropertyFromTheSharedRelation(): void
+    {
+        $plan = $this->planCrudEmission(
+            StatementIr::KIND_UPDATE,
+            $this->availability(current: true, snapshot: true, snapshotOld: true),
+            CrudSide::TARGET,
+            dynamic: true,
+            withFieldsParam: true,
+        );
+        self::assertSame(CurrentKeyMode::GUARDED, $plan->currentKeyMode);
+        self::assertSame(['user_id', 'authorId'], $plan->guardFields);
     }
 
     public function testDynamicUpdateWithoutFieldsProducesUnavailable(): void

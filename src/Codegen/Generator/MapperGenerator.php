@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Archetype\Codegen\Generator;
 
 use Archetype\Codegen\Generator\Planner\CollectionCacheMutationPlanner;
+use Archetype\Codegen\Generator\Planner\CollectionCachePlan;
 use Archetype\Codegen\Generator\Planner\EntityCacheRefreshPlanner;
 use Archetype\Codegen\Generator\Planner\RelationPlanner;
 use Archetype\Codegen\Generator\Planner\WriteGraphPlan;
@@ -15,7 +16,7 @@ use Archetype\Codegen\Generator\Renderer\WriteGraphRenderer;
 use Archetype\Codegen\Ir\MapperIr;
 
 /**
- * @phpstan-import-type RelationConfig from L2CollectionCachePlanner
+ * @phpstan-import-type RelationConfig from CollectionCachePlan
  */
 final class MapperGenerator
 {
@@ -24,26 +25,25 @@ final class MapperGenerator
     private LazyLoaderRenderer $lazyLoaderRenderer;
     private WriteGraphRenderer $writeGraphRenderer;
     private IdentityMapRenderer $identityMapRenderer;
-    private L2CollectionCachePlanner $collectionCachePlanner;
-    private CollectionCacheMutationPlanner $mutationPlanner;
+
     public function __construct(
         private readonly GeneratorContext $context,
         private readonly TemplateRenderer $templates,
         private readonly RelationPlanner $relations,
+        private readonly CollectionCachePlan $collectionCache,
     ) {
         $this->identityMapRenderer = new IdentityMapRenderer($this->context);
         $this->relationRenderer = new RelationCodeRenderer($this->context, $this->relations, $this->identityMapRenderer);
-        $this->collectionCachePlanner = new L2CollectionCachePlanner($this->context);
-        $this->mutationPlanner = new CollectionCacheMutationPlanner($this->context);
+        $mutationPlanner = new CollectionCacheMutationPlanner($this->context);
         $l2CacheSyncRenderer = new \Archetype\Codegen\Generator\Renderer\L2CacheSyncRenderer();
         $this->methodRenderer = new MapperMethodRenderer(
-            $this->context, $this->relationRenderer, $this->mutationPlanner,
-            $this->collectionCachePlanner, $l2CacheSyncRenderer, $this->identityMapRenderer,
+            $this->context, $this->relationRenderer, $mutationPlanner,
+            $collectionCache, $l2CacheSyncRenderer, $this->identityMapRenderer,
         );
         $this->lazyLoaderRenderer = new LazyLoaderRenderer($this->context, $this->relationRenderer, $this->identityMapRenderer);
         $entityCacheRefreshPlanner = new EntityCacheRefreshPlanner($this->context);
         $this->writeGraphRenderer = new WriteGraphRenderer(
-            $this->context, $this->mutationPlanner, $this->collectionCachePlanner, $l2CacheSyncRenderer,
+            $this->context, $mutationPlanner, $collectionCache, $l2CacheSyncRenderer,
             $entityCacheRefreshPlanner,
         );
     }
@@ -59,10 +59,7 @@ final class MapperGenerator
         $dataAccessShort = $this->context->classNameOf($dataAccessClass);
         $objectConstructorShort = $this->context->classNameOf($objectConstructorClass);
         $entityCacheConfig = $this->buildEntityCacheConfig($mapper);
-        $collectionCachePlan = $this->collectionCachePlanner->buildRelationConfigs($mapper);
-        $collectionCacheConfig = $this->buildCollectionCacheRuntimeConfig($collectionCachePlan);
-        $collectionCacheOwnerRelations = $this->collectionCachePlanner->buildOwnerRelationIdsByType($mapper);
-        $collectionCacheTargetRelations = $this->collectionCachePlanner->buildTargetRelationIdsByType($mapper);
+        $collectionCacheConfig = $this->buildCollectionCacheRuntimeConfig($this->collectionCache->relations);
         $usesQueryCache = $mapper->queryCacheRegions() !== [];
         $usesEntityCache = $entityCacheConfig !== [];
         $usesCollectionCache = $collectionCacheConfig !== [];
@@ -134,8 +131,8 @@ final class MapperGenerator
                 . "    private array \$l2CollectionPersisters = [];";
             $l2Support .= "\n\n" . $this->renderCollectionCacheSupport(
                 $collectionCacheConfig,
-                $collectionCacheOwnerRelations,
-                $collectionCacheTargetRelations,
+                $this->collectionCache->ownerIdsByType,
+                $this->collectionCache->targetIdsByType,
                 array_intersect(array_column($collectionCacheConfig, 'targetType'), array_keys($entityCacheConfig)) !== [],
             );
         }

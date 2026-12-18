@@ -5,7 +5,7 @@ namespace Archetype\Codegen\Generator\Renderer;
 
 use Archetype\Codegen\Generator\CodeWriter;
 use Archetype\Codegen\Generator\GeneratorContext;
-use Archetype\Codegen\Generator\L2CollectionCachePlanner;
+use Archetype\Codegen\Generator\Planner\CollectionCachePlan;
 use Archetype\Codegen\Generator\Planner\CurrentKeyPlan;
 use Archetype\Codegen\Generator\Planner\BatchEmissionPath;
 use Archetype\Codegen\Generator\Planner\CollectionCacheMutationPlanner;
@@ -30,7 +30,7 @@ use Archetype\Codegen\Ir\StatementIr;
 use Archetype\Codegen\Ir\WriteMapIr;
 
 /**
- * @phpstan-import-type RelationMutation from L2CollectionCachePlanner
+ * @phpstan-import-type RelationMutation from CollectionCachePlan
  */
 final class MapperMethodRenderer
 {
@@ -40,7 +40,7 @@ final class MapperMethodRenderer
         private readonly GeneratorContext $context,
         private readonly RelationCodeRenderer $relationRenderer,
         private readonly CollectionCacheMutationPlanner $mutationPlanner,
-        private readonly L2CollectionCachePlanner $collectionCachePlanner,
+        private readonly CollectionCachePlan $collectionCache,
         private readonly L2CacheSyncRenderer $l2CacheSyncRenderer,
         private readonly IdentityMapRenderer $identityMapRenderer,
     ) {}
@@ -708,8 +708,8 @@ PHP;
      */
     private function renderOwnerCrudCollectionCacheActions(StatementIr $statement, MapperIr $mapper): array
     {
-        $configs = $this->collectionCachePlanner->buildOwnerCrudRelationConfigsByStatementId($mapper)[$statement->getId()] ?? [];
-        if ($configs === []) {
+        $bindings = $this->collectionCache->ownerCrudByStatement[$statement->getId()] ?? [];
+        if ($bindings === []) {
             return [[], [], []];
         }
 
@@ -718,11 +718,10 @@ PHP;
         $captureVars = [];
         $counter = 1500;
 
-        foreach ($configs as $config) {
+        foreach ($bindings as ['relationId' => $relationId, 'mapId' => $ownerMapId]) {
             $counter++;
-            $relationId = $config['relationId'];
+            $config = $this->collectionCache->relations[$relationId];
             $relationIdLiteral = var_export($relationId, true);
-            $ownerMapId = $config['ownerMapId'];
             $ownerMap = $mapper->getResultMap($ownerMapId);
             if ($ownerMap === null) {
                 throw new \RuntimeException("Unknown owner resultMap id: {$ownerMapId}");
@@ -1002,7 +1001,7 @@ PHP;
      */
     private function renderRelationMutationCollectionCacheActions(StatementIr $statement, MapperIr $mapper): array
     {
-        $plans = $this->collectionCachePlanner->buildMutationRelationConfigsByStatementId($mapper)[$statement->getId()] ?? [];
+        $plans = $this->collectionCache->mutationsByStatement[$statement->getId()] ?? [];
         if ($plans === []) {
             return [[], [], []];
         }
@@ -1132,8 +1131,8 @@ PHP;
      */
     private function renderTargetCrudCollectionCacheActions(StatementIr $statement, MapperIr $mapper): array
     {
-        $configs = $this->collectionCachePlanner->buildTargetCrudRelationConfigsByStatementId($mapper)[$statement->getId()] ?? [];
-        if ($configs === []) {
+        $bindings = $this->collectionCache->targetCrudByStatement[$statement->getId()] ?? [];
+        if ($bindings === []) {
             return [[], [], []];
         }
 
@@ -1142,11 +1141,10 @@ PHP;
         $captureVars = [];
         $counter = 2000;
 
-        foreach ($configs as $config) {
+        foreach ($bindings as ['relationId' => $relationId, 'mapId' => $targetMapId]) {
             $counter++;
-            $relationId = $config['relationId'];
+            $config = $this->collectionCache->relations[$relationId];
             $relationIdLiteral = var_export($relationId, true);
-            $targetMapId = $config['targetMapId'];
             $targetMap = $mapper->getResultMap($targetMapId);
             if ($targetMap === null) {
                 throw new \RuntimeException("Unknown target resultMap id: {$targetMapId}");
