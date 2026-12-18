@@ -829,12 +829,7 @@ final class CollectionCacheMutationPlanner
         };
 
         $path = $this->resolveCrudEmissionPath(
-            $availability, $statement->getKind(), $side, $currentKeyMode,
-        );
-
-        $this->validateCrudEmissionPath(
-            $path, $availability, $currentKeyMode,
-            $config['relationId'], $side, $statement->getKind(),
+            $availability, $statement->getKind(), $side, $currentKeyMode, $config['relationId'],
         );
 
         return new CrudEmissionPlan($path, $currentKeyMode, $guardFields);
@@ -927,122 +922,66 @@ final class CollectionCacheMutationPlanner
     }
 
     private function resolveCrudEmissionPath(
-        CrudResolutionAvailability $a,
+        CrudResolutionAvailability $keys,
         string $mutationKind,
         CrudSide $side,
-        CurrentKeyMode $currentKeyMode,
-    ): CrudEmissionPath {
-        if ($mutationKind === StatementIr::KIND_INSERT) {
-            return $a->currentResolved
-                ? CrudEmissionPath::INSERT_CURRENT
-                : CrudEmissionPath::FAIL;
-        }
-
-        if ($mutationKind === StatementIr::KIND_UPDATE) {
-            if ($a->currentResolved && $a->snapshotResolved && $a->snapshotOldResolved) {
-                if ($a->whereOldResolved) {
-                    return CrudEmissionPath::UPDATE_SNAPSHOT_DUAL_FALLBACK_WHERE;
-                }
-                if ($a->lookupOldResolved) {
-                    return CrudEmissionPath::UPDATE_SNAPSHOT_DUAL_FALLBACK_LOOKUP;
-                }
-                return CrudEmissionPath::UPDATE_SNAPSHOT_DUAL_FALLBACK_GUARDED;
-            }
-            if ($a->currentResolved && $a->whereOldResolved) {
-                return CrudEmissionPath::UPDATE_WHERE_DUAL;
-            }
-            if ($a->currentResolved && $a->lookupOldResolved) {
-                return CrudEmissionPath::UPDATE_LOOKUP_DUAL;
-            }
-            if ($a->currentResolved && $currentKeyMode !== CurrentKeyMode::UNAVAILABLE) {
-                return CrudEmissionPath::UPDATE_GUARDED_CURRENT;
-            }
-            return CrudEmissionPath::FAIL;
-        }
-
-        if ($mutationKind === StatementIr::KIND_DELETE) {
-            if ($a->currentResolved && $a->snapshotResolved && $a->snapshotOldResolved) {
-                if ($a->whereOldResolved) {
-                    return CrudEmissionPath::DELETE_SNAPSHOT_DUAL_FALLBACK_WHERE;
-                }
-                if ($a->lookupOldResolved) {
-                    return CrudEmissionPath::DELETE_SNAPSHOT_DUAL_FALLBACK_LOOKUP;
-                }
-                return CrudEmissionPath::DELETE_SNAPSHOT_DUAL_FALLBACK_CURRENT;
-            }
-            if ($a->currentResolved && $a->whereOldResolved) {
-                return CrudEmissionPath::DELETE_WHERE_DUAL;
-            }
-            if ($a->currentResolved && $a->lookupOldResolved) {
-                return CrudEmissionPath::DELETE_LOOKUP_DUAL;
-            }
-            if ($a->currentResolved) {
-                return CrudEmissionPath::DELETE_CURRENT_ONLY;
-            }
-            if ($side === CrudSide::OWNER) {
-                if ($a->whereOldResolved) {
-                    return CrudEmissionPath::DELETE_WHERE_ONLY;
-                }
-                if ($a->lookupOldResolved) {
-                    return CrudEmissionPath::DELETE_LOOKUP_ONLY;
-                }
-            } else {
-                if ($a->lookupOldResolved) {
-                    return CrudEmissionPath::DELETE_LOOKUP_ONLY;
-                }
-                if ($a->whereOldResolved) {
-                    return CrudEmissionPath::DELETE_WHERE_ONLY;
-                }
-            }
-            return CrudEmissionPath::FAIL;
-        }
-
-        return CrudEmissionPath::FAIL;
-    }
-
-    private function validateCrudEmissionPath(
-        CrudEmissionPath $path,
-        CrudResolutionAvailability $availability,
         CurrentKeyMode $currentKeyMode,
         string $relationId,
-        CrudSide $side,
-        string $mutationKind,
-    ): void {
-        $sideLabel = $side->value;
-
-        if ($path === CrudEmissionPath::UPDATE_SNAPSHOT_DUAL_FALLBACK_GUARDED
-            && $currentKeyMode === CurrentKeyMode::UNAVAILABLE
-        ) {
-            $this->failCrudMutation($relationId, "{$sideLabel} snapshot miss fallback");
-        }
-
-        if ($path !== CrudEmissionPath::FAIL) {
-            return;
-        }
-
+    ): CrudEmissionPath {
+        $snapshot = $keys->snapshotResolved && $keys->snapshotOldResolved;
         if ($mutationKind === StatementIr::KIND_INSERT) {
-            $this->failCrudMutation($relationId, "{$sideLabel} insert key recovery");
+            if (!$keys->currentResolved) {
+                $this->failCrudMutation($relationId, "{$side->value} insert key recovery");
+            }
+            return CrudEmissionPath::INSERT_CURRENT;
         }
 
         if ($mutationKind === StatementIr::KIND_UPDATE) {
-            $this->failCrudMutation($relationId, "{$sideLabel} update without deterministic current key");
+            if (!$keys->currentResolved) {
+                $this->failCrudMutation($relationId, "{$side->value} update without deterministic current key");
+            }
+            if ($keys->whereOldResolved) {
+                return $snapshot ? CrudEmissionPath::UPDATE_SNAPSHOT_DUAL_FALLBACK_WHERE : CrudEmissionPath::UPDATE_WHERE_DUAL;
+            }
+            if ($keys->lookupOldResolved) {
+                return $snapshot ? CrudEmissionPath::UPDATE_SNAPSHOT_DUAL_FALLBACK_LOOKUP : CrudEmissionPath::UPDATE_LOOKUP_DUAL;
+            }
+            if ($currentKeyMode === CurrentKeyMode::UNAVAILABLE) {
+                $reason = $snapshot ? 'snapshot miss fallback' : 'update without deterministic current key';
+                $this->failCrudMutation($relationId, "{$side->value} {$reason}");
+            }
+            return $snapshot ? CrudEmissionPath::UPDATE_SNAPSHOT_DUAL_FALLBACK_GUARDED : CrudEmissionPath::UPDATE_GUARDED_CURRENT;
         }
 
         if ($mutationKind === StatementIr::KIND_DELETE) {
-            if ($availability->snapshotResolved && $availability->snapshotOldResolved) {
-                $context = $sideLabel === 'owner'
+            if ($keys->currentResolved) {
+                if ($keys->whereOldResolved) {
+                    return $snapshot ? CrudEmissionPath::DELETE_SNAPSHOT_DUAL_FALLBACK_WHERE : CrudEmissionPath::DELETE_WHERE_DUAL;
+                }
+                if ($keys->lookupOldResolved) {
+                    return $snapshot ? CrudEmissionPath::DELETE_SNAPSHOT_DUAL_FALLBACK_LOOKUP : CrudEmissionPath::DELETE_LOOKUP_DUAL;
+                }
+                return $snapshot ? CrudEmissionPath::DELETE_SNAPSHOT_DUAL_FALLBACK_CURRENT : CrudEmissionPath::DELETE_CURRENT_ONLY;
+            }
+
+            // Without a current key the target lookup takes precedence over the WHERE clause.
+            if ($keys->whereOldResolved && ($side === CrudSide::OWNER || !$keys->lookupOldResolved)) {
+                return CrudEmissionPath::DELETE_WHERE_ONLY;
+            }
+            if ($keys->lookupOldResolved) {
+                return CrudEmissionPath::DELETE_LOOKUP_ONLY;
+            }
+            if ($snapshot) {
+                $context = $side === CrudSide::OWNER
                     ? 'owner delete snapshot miss without deterministic current key'
                     : 'target delete snapshot miss without deterministic fallback key';
                 $this->failCrudMutation($relationId, $context);
             }
         }
 
-        $this->failCrudMutation($relationId, "{$sideLabel} CRUD fallback");
+        $this->failCrudMutation($relationId, "{$side->value} CRUD fallback");
     }
 
-    /**
-     * @return never
-     */
     private function failCrudMutation(string $relationId, string $context): never
     {
         throw new \RuntimeException(

@@ -14,10 +14,8 @@ use Archetype\Codegen\Generator\Planner\RelationMutationEmissionPath;
 use Archetype\Codegen\Generator\Planner\WhereOldKeyPlan;
 use Archetype\Codegen\Generator\Planner\CrudCurrentKeyPlan;
 use Archetype\Codegen\Generator\Planner\CrudCurrentKeySourceKind;
-use Archetype\Codegen\Generator\Planner\CrudEmissionPath;
 use Archetype\Codegen\Generator\Planner\CrudResolutionAvailability;
 use Archetype\Codegen\Generator\Planner\CrudSide;
-use Archetype\Codegen\Generator\Planner\CurrentKeyMode;
 use Archetype\Codegen\Generator\Planner\RelationPlan;
 use Archetype\Codegen\Generator\Planner\WriteGraphPlan;
 use Archetype\Codegen\Generator\Planner\WriteMapColumnPlanner;
@@ -674,17 +672,19 @@ PHP;
      */
     private function renderCollectionCacheSyncMutationParts(StatementIr $statement, MapperIr $mapper): array
     {
-        [$ownerSetup, $ownerAction, $ownerCaptureVars] = $this->renderOwnerCrudCollectionCacheActions(
+        [$ownerSetup, $ownerAction, $ownerCaptureVars] = $this->renderCrudCollectionCacheActions(
             $statement,
-            $mapper
+            $mapper,
+            CrudSide::OWNER,
         );
         [$relationSetup, $relationAction, $relationCaptureVars] = $this->renderRelationMutationCollectionCacheActions(
             $statement,
             $mapper
         );
-        [$targetSetup, $targetAction, $targetCaptureVars] = $this->renderTargetCrudCollectionCacheActions(
+        [$targetSetup, $targetAction, $targetCaptureVars] = $this->renderCrudCollectionCacheActions(
             $statement,
-            $mapper
+            $mapper,
+            CrudSide::TARGET,
         );
 
         $setup = array_merge($ownerSetup, $relationSetup, $targetSetup);
@@ -706,291 +706,84 @@ PHP;
     /**
      * @return array{0:string[],1:string[],2:string[]}
      */
-    private function renderOwnerCrudCollectionCacheActions(StatementIr $statement, MapperIr $mapper): array
+    private function renderCrudCollectionCacheActions(StatementIr $statement, MapperIr $mapper, CrudSide $side): array
     {
-        $bindings = $this->collectionCache->ownerCrudByStatement[$statement->getId()] ?? [];
+        $owner = $side === CrudSide::OWNER;
+        $bindings = $owner
+            ? ($this->collectionCache->ownerCrudByStatement[$statement->getId()] ?? [])
+            : ($this->collectionCache->targetCrudByStatement[$statement->getId()] ?? []);
         if ($bindings === []) {
             return [[], [], []];
         }
 
-        $setup = [];
-        $action = [];
-        $captureVars = [];
-        $counter = 1500;
-
-        foreach ($bindings as ['relationId' => $relationId, 'mapId' => $ownerMapId]) {
+        $setup = $action = $captureVars = [];
+        $prefix = $owner ? '$__colCacheOwner' : '$__colCacheTarget';
+        $counter = $owner ? 1500 : 2000;
+        foreach ($bindings as ['relationId' => $relationId, 'mapId' => $mapId]) {
             $counter++;
             $config = $this->collectionCache->relations[$relationId];
-            $relationIdLiteral = var_export($relationId, true);
-            $ownerMap = $mapper->getResultMap($ownerMapId);
-            if ($ownerMap === null) {
-                throw new \RuntimeException("Unknown owner resultMap id: {$ownerMapId}");
-            }
-
+            $map = $mapper->getResultMap($mapId)
+                ?? throw new \RuntimeException("Unknown {$side->value} resultMap id: {$mapId}");
             $paramOrder = $config['paramOrder'];
-            $paramColumns = $config['paramColumns'];
-            $ownerProperties = $config['ownerProperties'];
-            $ownerLookup = $config['ownerLookup'];
-            if ($paramOrder === [] || !is_array($ownerProperties) || count($paramColumns) !== count($paramOrder)) {
-                $this->failCollectionCacheMutation($relationId, 'owner CRUD relation config');
+            $columns = $config['paramColumns'];
+            $properties = $owner ? $config['ownerProperties'] : $config['targetProperties'];
+            if ($paramOrder === [] || count($columns) !== count($paramOrder) || ($owner && $properties === null)) {
+                $this->failCollectionCacheMutation($relationId, "{$side->value} CRUD relation config");
             }
 
-            // --- Resolution phase ---
-            $currentKeyPlan = $this->mutationPlanner->planCrudOwnerCurrentKey(
-                $mapper, $statement, $ownerMap, $paramOrder, $ownerProperties,
+            $currentPlan = $owner
+                ? $this->mutationPlanner->planCrudOwnerCurrentKey($mapper, $statement, $map, $paramOrder, $properties)
+                : $this->mutationPlanner->planCrudTargetCurrentKey($mapper, $statement, $map, $paramOrder, $properties, $columns);
+            $current = $currentPlan === null ? null : $this->resolveCrudCurrentArgVars(
+                $currentPlan, $mapper, $map, $prefix . 'Arg', $counter,
             );
-            $currentResolved = $currentKeyPlan !== null
-                ? $this->resolveCrudCurrentArgVars($currentKeyPlan, $mapper, $ownerMap, '$__colCacheOwnerArg', $counter)
-                : null;
-            $snapshotResolved = $this->resolveResultMapSnapshotVar($mapper, $statement, $ownerMap, $counter);
-            $snapshotVar = null;
-            $oldResolved = null;
-            $whereOldResolved = null;
-            $lookupOldResolved = null;
-            if ($snapshotResolved !== null) {
-                [$snapshotSetup, $snapshotVar, $snapshotCaptureVars] = $snapshotResolved;
+
+            $snapshot = $this->resolveResultMapSnapshotVar($mapper, $statement, $map, $counter);
+            $snapshotVar = $old = null;
+            if ($snapshot !== null && $properties !== null) {
+                [$snapshotSetup, $snapshotVar, $snapshotCaptures] = $snapshot;
                 $setup = array_merge($setup, $snapshotSetup);
-                $captureVars = array_merge($captureVars, $snapshotCaptureVars);
-                $oldResolved = $this->resolveCollectionCacheSnapshotArgVars(
-                    $paramOrder, $ownerProperties, $paramColumns, $snapshotVar,
-                    '$__colCacheOwnerOldArg', $counter
+                $captureVars = array_merge($captureVars, $snapshotCaptures);
+                $old = $this->resolveCollectionCacheSnapshotArgVars(
+                    $paramOrder, $properties, $columns, $snapshotVar, $prefix . 'OldArg', $counter,
                 );
             }
-            $kind = $statement->getKind();
-            if (in_array($kind, [StatementIr::KIND_UPDATE, StatementIr::KIND_DELETE], true)) {
-                $whereOldKeyPlan = $this->mutationPlanner->planCrudWhereOldRecovery(
-                    $mapper, $statement, $ownerMap, $paramOrder, $paramColumns, $ownerProperties,
-                );
-                $whereOldResolved = $whereOldKeyPlan !== null
-                    ? $this->resolveCrudWhereOldArgVars($whereOldKeyPlan, $mapper, $statement, $ownerMap, '$__colCacheOwnerWhereArg', $counter)
-                    : null;
 
-                $lookupKeyPlan = $this->mutationPlanner->planLookupOldRecovery(
-                    $mapper, $statement, $ownerMap, $paramOrder, $paramColumns, $ownerProperties, $ownerLookup,
+            $where = $lookup = null;
+            if (in_array($statement->getKind(), [StatementIr::KIND_UPDATE, StatementIr::KIND_DELETE], true)) {
+                $wherePlan = $this->mutationPlanner->planCrudWhereOldRecovery(
+                    $mapper, $statement, $map, $paramOrder, $columns, $properties,
                 );
-                $lookupOldResolved = $lookupKeyPlan !== null
-                    ? $this->resolveLookupOldArgVarsFromPlan($lookupKeyPlan, $mapper, $statement, $ownerMap, $paramOrder, '$__colCacheOwnerLookupOldArg', $counter)
-                    : null;
+                if ($wherePlan !== null) {
+                    $where = $this->resolveCrudWhereOldArgVars(
+                        $wherePlan, $mapper, $statement, $map, $prefix . 'WhereArg', $counter,
+                    );
+                }
+                $lookupPlan = $this->mutationPlanner->planLookupOldRecovery(
+                    $mapper, $statement, $map, $paramOrder, $columns, $properties,
+                    $owner ? $config['ownerLookup'] : $config['targetLookup'],
+                );
+                if ($lookupPlan !== null) {
+                    $lookup = $this->resolveLookupOldArgVarsFromPlan(
+                        $lookupPlan, $mapper, $statement, $map, $paramOrder, $prefix . 'LookupOldArg', $counter,
+                    );
+                }
             }
 
-            // --- Planning phase: planner decides the emission path ---
             $availability = new CrudResolutionAvailability(
-                currentResolved: $currentResolved !== null,
-                snapshotResolved: $snapshotResolved !== null,
-                snapshotOldResolved: $oldResolved !== null,
-                whereOldResolved: $whereOldResolved !== null,
-                lookupOldResolved: $lookupOldResolved !== null,
+                currentResolved: $current !== null,
+                snapshotResolved: $snapshot !== null,
+                snapshotOldResolved: $old !== null,
+                whereOldResolved: $where !== null,
+                lookupOldResolved: $lookup !== null,
             );
-            $emissionPlan = $this->mutationPlanner->planCrudEmission(
-                $mapper, $statement, $ownerMap, $config, $availability, CrudSide::OWNER,
+            $plan = $this->mutationPlanner->planCrudEmission($mapper, $statement, $map, $config, $availability, $side);
+            [$prepare, $evict, $captures] = $this->l2CacheSyncRenderer->renderCrudEviction(
+                $plan, $relationId, $paramOrder, $counter, $current, $old, $snapshotVar, $where, $lookup,
             );
-            $stableExpr = $this->currentKeyModeToStableExpr($emissionPlan->currentKeyMode, $emissionPlan->guardFields);
-
-            // --- Emission phase ---
-            // DELETE pre-adds current/old setup unconditionally (matches original behavior)
-            if ($kind === StatementIr::KIND_DELETE) {
-                if ($currentResolved !== null) {
-                    [$currentSetup, $currentArgVars, $currentCaptureVars] = $currentResolved;
-                    $setup = array_merge($setup, $currentSetup);
-                    $captureVars = array_merge($captureVars, $currentCaptureVars);
-                }
-                if ($oldResolved !== null) {
-                    [$oldSetup, $oldArgVars, $oldCaptureVars] = $oldResolved;
-                    $setup = array_merge($setup, $oldSetup);
-                    $captureVars = array_merge($captureVars, $oldCaptureVars);
-                }
-            }
-
-            match ($emissionPlan->path) {
-                CrudEmissionPath::INSERT_CURRENT => (function () use (&$setup, &$action, &$captureVars, $currentResolved, $relationIdLiteral, $paramOrder, $counter) {
-                    [$currentSetup, $currentArgVars, $currentCaptureVars] = $currentResolved;
-                    $setup = array_merge($setup, $currentSetup);
-                    $captureVars = array_merge($captureVars, $currentCaptureVars);
-                    $action = array_merge($action, $this->l2CacheSyncRenderer->renderCollectionCacheKeyEvictAction(
-                        $relationIdLiteral, $paramOrder, $currentArgVars, $counter
-                    ));
-                })(),
-
-                CrudEmissionPath::UPDATE_SNAPSHOT_DUAL_FALLBACK_WHERE => (function () use (&$setup, &$action, &$captureVars, $currentResolved, $oldResolved, $whereOldResolved, $snapshotVar, $relationIdLiteral, $paramOrder, $counter) {
-                    [$currentSetup, $currentArgVars, $currentCaptureVars] = $currentResolved;
-                    [$oldSetup, $oldArgVars, $oldCaptureVars] = $oldResolved;
-                    $setup = array_merge($setup, $currentSetup, $oldSetup);
-                    $captureVars = array_merge($captureVars, $currentCaptureVars, $oldCaptureVars);
-                    [$whereOldSetup, $whereOldArgVars, $whereOldCaptureVars] = $whereOldResolved;
-                    $setup = array_merge($setup, $whereOldSetup);
-                    $captureVars = array_merge($captureVars, $whereOldCaptureVars);
-                    $action[] = "if (!is_array({$snapshotVar})) {";
-                    foreach ($this->l2CacheSyncRenderer->renderCollectionCacheDualKeyEvictAction(
-                        $relationIdLiteral, $paramOrder, $currentArgVars, $whereOldArgVars, $counter, 4
-                    ) as $line) { $action[] = $line; }
-                    $action[] = '} else {';
-                    foreach ($this->l2CacheSyncRenderer->renderCollectionCacheDualKeyEvictAction(
-                        $relationIdLiteral, $paramOrder, $currentArgVars, $oldArgVars, $counter, 4
-                    ) as $line) { $action[] = $line; }
-                    $action[] = '}';
-                })(),
-
-                CrudEmissionPath::UPDATE_SNAPSHOT_DUAL_FALLBACK_LOOKUP => (function () use (&$setup, &$action, &$captureVars, $currentResolved, $oldResolved, $lookupOldResolved, $snapshotVar, $relationIdLiteral, $paramOrder, $counter) {
-                    [$currentSetup, $currentArgVars, $currentCaptureVars] = $currentResolved;
-                    [$oldSetup, $oldArgVars, $oldCaptureVars] = $oldResolved;
-                    $setup = array_merge($setup, $currentSetup, $oldSetup);
-                    $captureVars = array_merge($captureVars, $currentCaptureVars, $oldCaptureVars);
-                    [$lookupOldSetup, $lookupOldArgVars, $lookupOldCaptureVars] = $lookupOldResolved;
-                    $setup = array_merge($setup, $lookupOldSetup);
-                    $captureVars = array_merge($captureVars, $lookupOldCaptureVars);
-                    $action[] = "if (!is_array({$snapshotVar})) {";
-                    foreach ($this->l2CacheSyncRenderer->renderCollectionCacheDualKeyEvictAction(
-                        $relationIdLiteral, $paramOrder, $currentArgVars, $lookupOldArgVars, $counter, 4
-                    ) as $line) { $action[] = $line; }
-                    $action[] = '} else {';
-                    foreach ($this->l2CacheSyncRenderer->renderCollectionCacheDualKeyEvictAction(
-                        $relationIdLiteral, $paramOrder, $currentArgVars, $oldArgVars, $counter, 4
-                    ) as $line) { $action[] = $line; }
-                    $action[] = '}';
-                })(),
-
-                CrudEmissionPath::UPDATE_SNAPSHOT_DUAL_FALLBACK_GUARDED => (function () use (&$setup, &$action, &$captureVars, $currentResolved, $oldResolved, $snapshotVar, $stableExpr, $relationIdLiteral, $paramOrder, $counter) {
-                    [$currentSetup, $currentArgVars, $currentCaptureVars] = $currentResolved;
-                    [$oldSetup, $oldArgVars, $oldCaptureVars] = $oldResolved;
-                    $setup = array_merge($setup, $currentSetup, $oldSetup);
-                    $captureVars = array_merge($captureVars, $currentCaptureVars, $oldCaptureVars);
-                    $setup = array_merge($setup, $this->renderDynamicFieldsMutationGuardSetup($stableExpr, $relationIdLiteral, $snapshotVar));
-                    $action[] = "if (!is_array({$snapshotVar})) {";
-                    foreach ($this->renderGuardedCurrentKeyAction(
-                        $stableExpr, $relationIdLiteral, $paramOrder, $currentArgVars, $counter, 4
-                    ) as $line) { $action[] = $line; }
-                    $action[] = '} else {';
-                    foreach ($this->l2CacheSyncRenderer->renderCollectionCacheDualKeyEvictAction(
-                        $relationIdLiteral, $paramOrder, $currentArgVars, $oldArgVars, $counter, 4
-                    ) as $line) { $action[] = $line; }
-                    $action[] = '}';
-                })(),
-
-                CrudEmissionPath::UPDATE_WHERE_DUAL => (function () use (&$setup, &$action, &$captureVars, $currentResolved, $whereOldResolved, $relationIdLiteral, $paramOrder, $counter) {
-                    [$currentSetup, $currentArgVars, $currentCaptureVars] = $currentResolved;
-                    [$whereOldSetup, $whereOldArgVars, $whereOldCaptureVars] = $whereOldResolved;
-                    $setup = array_merge($setup, $currentSetup, $whereOldSetup);
-                    $captureVars = array_merge($captureVars, $currentCaptureVars, $whereOldCaptureVars);
-                    $action = array_merge($action, $this->l2CacheSyncRenderer->renderCollectionCacheDualKeyEvictAction(
-                        $relationIdLiteral, $paramOrder, $currentArgVars, $whereOldArgVars, $counter
-                    ));
-                })(),
-
-                CrudEmissionPath::UPDATE_LOOKUP_DUAL => (function () use (&$setup, &$action, &$captureVars, $currentResolved, $lookupOldResolved, $relationIdLiteral, $paramOrder, $counter) {
-                    [$currentSetup, $currentArgVars, $currentCaptureVars] = $currentResolved;
-                    [$lookupOldSetup, $lookupOldArgVars, $lookupOldCaptureVars] = $lookupOldResolved;
-                    $setup = array_merge($setup, $currentSetup, $lookupOldSetup);
-                    $captureVars = array_merge($captureVars, $currentCaptureVars, $lookupOldCaptureVars);
-                    $action = array_merge($action, $this->l2CacheSyncRenderer->renderCollectionCacheDualKeyEvictAction(
-                        $relationIdLiteral, $paramOrder, $currentArgVars, $lookupOldArgVars, $counter
-                    ));
-                })(),
-
-                CrudEmissionPath::UPDATE_GUARDED_CURRENT => (function () use (&$setup, &$action, &$captureVars, $currentResolved, $stableExpr, $relationIdLiteral, $paramOrder, $counter) {
-                    [$currentSetup, $currentArgVars, $currentCaptureVars] = $currentResolved;
-                    $setup = array_merge($setup, $currentSetup);
-                    $setup = array_merge($setup, $this->renderDynamicFieldsMutationGuardSetup($stableExpr, $relationIdLiteral));
-                    $captureVars = array_merge($captureVars, $currentCaptureVars);
-                    $action = array_merge($action, $this->renderGuardedCurrentKeyAction(
-                        $stableExpr, $relationIdLiteral, $paramOrder, $currentArgVars, $counter
-                    ));
-                })(),
-
-                CrudEmissionPath::DELETE_SNAPSHOT_DUAL_FALLBACK_WHERE => (function () use (&$setup, &$action, &$captureVars, $currentResolved, $oldResolved, $whereOldResolved, $snapshotVar, $relationIdLiteral, $paramOrder, $counter) {
-                    [, $currentArgVars,] = $currentResolved;
-                    [, $oldArgVars,] = $oldResolved;
-                    [$whereOldSetup, $whereOldArgVars, $whereOldCaptureVars] = $whereOldResolved;
-                    $setup = array_merge($setup, $whereOldSetup);
-                    $captureVars = array_merge($captureVars, $whereOldCaptureVars);
-                    $action[] = "if (!is_array({$snapshotVar})) {";
-                    foreach ($this->l2CacheSyncRenderer->renderCollectionCacheDualKeyEvictAction(
-                        $relationIdLiteral, $paramOrder, $currentArgVars, $whereOldArgVars, $counter, 4
-                    ) as $line) { $action[] = $line; }
-                    $action[] = '} else {';
-                    foreach ($this->l2CacheSyncRenderer->renderCollectionCacheDualKeyEvictAction(
-                        $relationIdLiteral, $paramOrder, $currentArgVars, $oldArgVars, $counter, 4
-                    ) as $line) { $action[] = $line; }
-                    $action[] = '}';
-                })(),
-
-                CrudEmissionPath::DELETE_SNAPSHOT_DUAL_FALLBACK_LOOKUP => (function () use (&$setup, &$action, &$captureVars, $currentResolved, $oldResolved, $lookupOldResolved, $snapshotVar, $relationIdLiteral, $paramOrder, $counter) {
-                    [, $currentArgVars,] = $currentResolved;
-                    [, $oldArgVars,] = $oldResolved;
-                    [$lookupOldSetup, $lookupOldArgVars, $lookupOldCaptureVars] = $lookupOldResolved;
-                    $setup = array_merge($setup, $lookupOldSetup);
-                    $captureVars = array_merge($captureVars, $lookupOldCaptureVars);
-                    $action[] = "if (!is_array({$snapshotVar})) {";
-                    foreach ($this->l2CacheSyncRenderer->renderCollectionCacheDualKeyEvictAction(
-                        $relationIdLiteral, $paramOrder, $currentArgVars, $lookupOldArgVars, $counter, 4
-                    ) as $line) { $action[] = $line; }
-                    $action[] = '} else {';
-                    foreach ($this->l2CacheSyncRenderer->renderCollectionCacheDualKeyEvictAction(
-                        $relationIdLiteral, $paramOrder, $currentArgVars, $oldArgVars, $counter, 4
-                    ) as $line) { $action[] = $line; }
-                    $action[] = '}';
-                })(),
-
-                CrudEmissionPath::DELETE_SNAPSHOT_DUAL_FALLBACK_CURRENT => (function () use (&$action, $currentResolved, $oldResolved, $snapshotVar, $relationIdLiteral, $paramOrder, $counter) {
-                    [, $currentArgVars,] = $currentResolved;
-                    [, $oldArgVars,] = $oldResolved;
-                    $action[] = "if (!is_array({$snapshotVar})) {";
-                    foreach ($this->l2CacheSyncRenderer->renderCollectionCacheKeyEvictAction(
-                        $relationIdLiteral, $paramOrder, $currentArgVars, $counter, 4
-                    ) as $line) { $action[] = $line; }
-                    $action[] = '} else {';
-                    foreach ($this->l2CacheSyncRenderer->renderCollectionCacheDualKeyEvictAction(
-                        $relationIdLiteral, $paramOrder, $currentArgVars, $oldArgVars, $counter, 4
-                    ) as $line) { $action[] = $line; }
-                    $action[] = '}';
-                })(),
-
-                CrudEmissionPath::DELETE_WHERE_DUAL => (function () use (&$setup, &$action, &$captureVars, $currentResolved, $whereOldResolved, $relationIdLiteral, $paramOrder, $counter) {
-                    [, $currentArgVars,] = $currentResolved;
-                    [$whereOldSetup, $whereOldArgVars, $whereOldCaptureVars] = $whereOldResolved;
-                    $setup = array_merge($setup, $whereOldSetup);
-                    $captureVars = array_merge($captureVars, $whereOldCaptureVars);
-                    $action = array_merge($action, $this->l2CacheSyncRenderer->renderCollectionCacheDualKeyEvictAction(
-                        $relationIdLiteral, $paramOrder, $currentArgVars, $whereOldArgVars, $counter
-                    ));
-                })(),
-
-                CrudEmissionPath::DELETE_LOOKUP_DUAL => (function () use (&$setup, &$action, &$captureVars, $currentResolved, $lookupOldResolved, $relationIdLiteral, $paramOrder, $counter) {
-                    [, $currentArgVars,] = $currentResolved;
-                    [$lookupOldSetup, $lookupOldArgVars, $lookupOldCaptureVars] = $lookupOldResolved;
-                    $setup = array_merge($setup, $lookupOldSetup);
-                    $captureVars = array_merge($captureVars, $lookupOldCaptureVars);
-                    $action = array_merge($action, $this->l2CacheSyncRenderer->renderCollectionCacheDualKeyEvictAction(
-                        $relationIdLiteral, $paramOrder, $currentArgVars, $lookupOldArgVars, $counter
-                    ));
-                })(),
-
-                CrudEmissionPath::DELETE_CURRENT_ONLY => (function () use (&$action, $currentResolved, $relationIdLiteral, $paramOrder, $counter) {
-                    [, $currentArgVars,] = $currentResolved;
-                    $action = array_merge($action, $this->l2CacheSyncRenderer->renderCollectionCacheKeyEvictAction(
-                        $relationIdLiteral, $paramOrder, $currentArgVars, $counter
-                    ));
-                })(),
-
-                CrudEmissionPath::DELETE_WHERE_ONLY => (function () use (&$setup, &$action, &$captureVars, $whereOldResolved, $relationIdLiteral, $paramOrder, $counter) {
-                    [$whereOldSetup, $whereOldArgVars, $whereOldCaptureVars] = $whereOldResolved;
-                    $setup = array_merge($setup, $whereOldSetup);
-                    $captureVars = array_merge($captureVars, $whereOldCaptureVars);
-                    $action = array_merge($action, $this->l2CacheSyncRenderer->renderCollectionCacheKeyEvictAction(
-                        $relationIdLiteral, $paramOrder, $whereOldArgVars, $counter
-                    ));
-                })(),
-
-                CrudEmissionPath::DELETE_LOOKUP_ONLY => (function () use (&$setup, &$action, &$captureVars, $lookupOldResolved, $relationIdLiteral, $paramOrder, $counter) {
-                    [$lookupOldSetup, $lookupOldArgVars, $lookupOldCaptureVars] = $lookupOldResolved;
-                    $setup = array_merge($setup, $lookupOldSetup);
-                    $captureVars = array_merge($captureVars, $lookupOldCaptureVars);
-                    $action = array_merge($action, $this->l2CacheSyncRenderer->renderCollectionCacheKeyEvictAction(
-                        $relationIdLiteral, $paramOrder, $lookupOldArgVars, $counter
-                    ));
-                })(),
-
-                default => null, // FAIL handled by planner validation
-            };
+            $setup = array_merge($setup, $prepare);
+            $action = array_merge($action, $evict);
+            $captureVars = array_merge($captureVars, $captures);
         }
 
         return [$setup, $action, $captureVars];
@@ -1121,301 +914,6 @@ PHP;
                     $counter
                 )
             );
-        }
-
-        return [$setup, $action, $captureVars];
-    }
-
-    /**
-     * @return array{0:string[],1:string[],2:string[]}
-     */
-    private function renderTargetCrudCollectionCacheActions(StatementIr $statement, MapperIr $mapper): array
-    {
-        $bindings = $this->collectionCache->targetCrudByStatement[$statement->getId()] ?? [];
-        if ($bindings === []) {
-            return [[], [], []];
-        }
-
-        $setup = [];
-        $action = [];
-        $captureVars = [];
-        $counter = 2000;
-
-        foreach ($bindings as ['relationId' => $relationId, 'mapId' => $targetMapId]) {
-            $counter++;
-            $config = $this->collectionCache->relations[$relationId];
-            $relationIdLiteral = var_export($relationId, true);
-            $targetMap = $mapper->getResultMap($targetMapId);
-            if ($targetMap === null) {
-                throw new \RuntimeException("Unknown target resultMap id: {$targetMapId}");
-            }
-
-            $paramOrder = $config['paramOrder'];
-            $paramColumns = $config['paramColumns'];
-            $targetProperties = $config['targetProperties'];
-            if ($paramOrder === [] || count($paramColumns) !== count($paramOrder)) {
-                $this->failCollectionCacheMutation($relationId, 'target CRUD relation config');
-            }
-
-            // --- Resolution phase ---
-            $targetCurrentKeyPlan = $this->mutationPlanner->planCrudTargetCurrentKey(
-                $mapper, $statement, $targetMap, $paramOrder, $targetProperties, $paramColumns,
-            );
-            $currentResolved = $targetCurrentKeyPlan !== null
-                ? $this->resolveCrudCurrentArgVars($targetCurrentKeyPlan, $mapper, $targetMap, '$__colCacheTargetArg', $counter)
-                : null;
-            $whereOldResolved = null;
-            $lookupOldResolved = null;
-            $kind = $statement->getKind();
-            if (in_array($kind, [StatementIr::KIND_UPDATE, StatementIr::KIND_DELETE], true)) {
-                $whereOldKeyPlan = $this->mutationPlanner->planCrudWhereOldRecovery(
-                    $mapper, $statement, $targetMap, $paramOrder, $paramColumns, $targetProperties,
-                );
-                $whereOldResolved = $whereOldKeyPlan !== null
-                    ? $this->resolveCrudWhereOldArgVars($whereOldKeyPlan, $mapper, $statement, $targetMap, '$__colCacheTargetWhereArg', $counter)
-                    : null;
-
-                $lookupKeyPlan = $this->mutationPlanner->planLookupOldRecovery(
-                    $mapper, $statement, $targetMap, $paramOrder, $paramColumns,
-                    is_array($targetProperties) ? $targetProperties : null,
-                    $config['targetLookup'],
-                );
-                $lookupOldResolved = $lookupKeyPlan !== null
-                    ? $this->resolveLookupOldArgVarsFromPlan($lookupKeyPlan, $mapper, $statement, $targetMap, $paramOrder, '$__colCacheTargetLookupOldArg', $counter)
-                    : null;
-            }
-            $snapshotResolved = $this->resolveResultMapSnapshotVar($mapper, $statement, $targetMap, $counter);
-            $snapshotVar = null;
-            $oldResolved = null;
-            if ($snapshotResolved !== null && is_array($targetProperties)) {
-                [$snapshotSetup, $snapshotVar, $snapshotCaptureVars] = $snapshotResolved;
-                $setup = array_merge($setup, $snapshotSetup);
-                $captureVars = array_merge($captureVars, $snapshotCaptureVars);
-                $oldResolved = $this->resolveCollectionCacheSnapshotArgVars(
-                    $paramOrder, $targetProperties, $paramColumns, $snapshotVar,
-                    '$__colCacheTargetOldArg', $counter
-                );
-            }
-
-            // --- Planning phase ---
-            $availability = new CrudResolutionAvailability(
-                currentResolved: $currentResolved !== null,
-                snapshotResolved: $snapshotResolved !== null,
-                snapshotOldResolved: $oldResolved !== null,
-                whereOldResolved: $whereOldResolved !== null,
-                lookupOldResolved: $lookupOldResolved !== null,
-            );
-            $emissionPlan = $this->mutationPlanner->planCrudEmission(
-                $mapper, $statement, $targetMap, $config, $availability, CrudSide::TARGET,
-            );
-            $stableExpr = $this->currentKeyModeToStableExpr($emissionPlan->currentKeyMode, $emissionPlan->guardFields);
-
-            // --- Emission phase ---
-            // DELETE pre-adds current/old setup unconditionally (matches original behavior)
-            if ($kind === StatementIr::KIND_DELETE) {
-                if ($currentResolved !== null) {
-                    [$currentSetup, $currentArgVars, $currentCaptureVars] = $currentResolved;
-                    $setup = array_merge($setup, $currentSetup);
-                    $captureVars = array_merge($captureVars, $currentCaptureVars);
-                }
-                if ($oldResolved !== null) {
-                    [$oldSetup, $oldArgVars, $oldCaptureVars] = $oldResolved;
-                    $setup = array_merge($setup, $oldSetup);
-                    $captureVars = array_merge($captureVars, $oldCaptureVars);
-                }
-            }
-
-            match ($emissionPlan->path) {
-                CrudEmissionPath::INSERT_CURRENT => (function () use (&$setup, &$action, &$captureVars, $currentResolved, $relationIdLiteral, $paramOrder, $counter) {
-                    [$currentSetup, $currentArgVars, $currentCaptureVars] = $currentResolved;
-                    $setup = array_merge($setup, $currentSetup);
-                    $captureVars = array_merge($captureVars, $currentCaptureVars);
-                    $action = array_merge($action, $this->l2CacheSyncRenderer->renderCollectionCacheKeyEvictAction(
-                        $relationIdLiteral, $paramOrder, $currentArgVars, $counter
-                    ));
-                })(),
-
-                // Target UPDATE snapshot paths: pre-resolve WHERE/lookup setup BEFORE the if block
-                CrudEmissionPath::UPDATE_SNAPSHOT_DUAL_FALLBACK_WHERE => (function () use (&$setup, &$action, &$captureVars, $currentResolved, $oldResolved, $whereOldResolved, $snapshotVar, $relationIdLiteral, $paramOrder, $counter) {
-                    [$currentSetup, $currentArgVars, $currentCaptureVars] = $currentResolved;
-                    [$oldSetup, $oldArgVars, $oldCaptureVars] = $oldResolved;
-                    $setup = array_merge($setup, $currentSetup, $oldSetup);
-                    $captureVars = array_merge($captureVars, $currentCaptureVars, $oldCaptureVars);
-                    [$whereOldSetup, $whereOldArgVars, $whereOldCaptureVars] = $whereOldResolved;
-                    $setup = array_merge($setup, $whereOldSetup);
-                    $captureVars = array_merge($captureVars, $whereOldCaptureVars);
-                    $action[] = "if (!is_array({$snapshotVar})) {";
-                    foreach ($this->l2CacheSyncRenderer->renderCollectionCacheDualKeyEvictAction(
-                        $relationIdLiteral, $paramOrder, $currentArgVars, $whereOldArgVars, $counter, 4
-                    ) as $line) { $action[] = $line; }
-                    $action[] = '} else {';
-                    foreach ($this->l2CacheSyncRenderer->renderCollectionCacheDualKeyEvictAction(
-                        $relationIdLiteral, $paramOrder, $currentArgVars, $oldArgVars, $counter, 4
-                    ) as $line) { $action[] = $line; }
-                    $action[] = '}';
-                })(),
-
-                CrudEmissionPath::UPDATE_SNAPSHOT_DUAL_FALLBACK_LOOKUP => (function () use (&$setup, &$action, &$captureVars, $currentResolved, $oldResolved, $lookupOldResolved, $snapshotVar, $relationIdLiteral, $paramOrder, $counter) {
-                    [$currentSetup, $currentArgVars, $currentCaptureVars] = $currentResolved;
-                    [$oldSetup, $oldArgVars, $oldCaptureVars] = $oldResolved;
-                    $setup = array_merge($setup, $currentSetup, $oldSetup);
-                    $captureVars = array_merge($captureVars, $currentCaptureVars, $oldCaptureVars);
-                    [$lookupOldSetup, $lookupOldArgVars, $lookupOldCaptureVars] = $lookupOldResolved;
-                    $setup = array_merge($setup, $lookupOldSetup);
-                    $captureVars = array_merge($captureVars, $lookupOldCaptureVars);
-                    $action[] = "if (!is_array({$snapshotVar})) {";
-                    foreach ($this->l2CacheSyncRenderer->renderCollectionCacheDualKeyEvictAction(
-                        $relationIdLiteral, $paramOrder, $currentArgVars, $lookupOldArgVars, $counter, 4
-                    ) as $line) { $action[] = $line; }
-                    $action[] = '} else {';
-                    foreach ($this->l2CacheSyncRenderer->renderCollectionCacheDualKeyEvictAction(
-                        $relationIdLiteral, $paramOrder, $currentArgVars, $oldArgVars, $counter, 4
-                    ) as $line) { $action[] = $line; }
-                    $action[] = '}';
-                })(),
-
-                CrudEmissionPath::UPDATE_SNAPSHOT_DUAL_FALLBACK_GUARDED => (function () use (&$setup, &$action, &$captureVars, $currentResolved, $oldResolved, $snapshotVar, $stableExpr, $relationIdLiteral, $paramOrder, $counter) {
-                    [$currentSetup, $currentArgVars, $currentCaptureVars] = $currentResolved;
-                    [$oldSetup, $oldArgVars, $oldCaptureVars] = $oldResolved;
-                    $setup = array_merge($setup, $currentSetup, $oldSetup);
-                    $captureVars = array_merge($captureVars, $currentCaptureVars, $oldCaptureVars);
-                    $setup = array_merge($setup, $this->renderDynamicFieldsMutationGuardSetup($stableExpr, $relationIdLiteral, $snapshotVar));
-                    $action[] = "if (!is_array({$snapshotVar})) {";
-                    foreach ($this->renderGuardedCurrentKeyAction(
-                        $stableExpr, $relationIdLiteral, $paramOrder, $currentArgVars, $counter, 4
-                    ) as $line) { $action[] = $line; }
-                    $action[] = '} else {';
-                    foreach ($this->l2CacheSyncRenderer->renderCollectionCacheDualKeyEvictAction(
-                        $relationIdLiteral, $paramOrder, $currentArgVars, $oldArgVars, $counter, 4
-                    ) as $line) { $action[] = $line; }
-                    $action[] = '}';
-                })(),
-
-                CrudEmissionPath::UPDATE_WHERE_DUAL => (function () use (&$setup, &$action, &$captureVars, $currentResolved, $whereOldResolved, $relationIdLiteral, $paramOrder, $counter) {
-                    [$currentSetup, $currentArgVars, $currentCaptureVars] = $currentResolved;
-                    [$whereOldSetup, $whereOldArgVars, $whereOldCaptureVars] = $whereOldResolved;
-                    $setup = array_merge($setup, $currentSetup, $whereOldSetup);
-                    $captureVars = array_merge($captureVars, $currentCaptureVars, $whereOldCaptureVars);
-                    $action = array_merge($action, $this->l2CacheSyncRenderer->renderCollectionCacheDualKeyEvictAction(
-                        $relationIdLiteral, $paramOrder, $currentArgVars, $whereOldArgVars, $counter
-                    ));
-                })(),
-
-                CrudEmissionPath::UPDATE_LOOKUP_DUAL => (function () use (&$setup, &$action, &$captureVars, $currentResolved, $lookupOldResolved, $relationIdLiteral, $paramOrder, $counter) {
-                    [$currentSetup, $currentArgVars, $currentCaptureVars] = $currentResolved;
-                    [$lookupOldSetup, $lookupOldArgVars, $lookupOldCaptureVars] = $lookupOldResolved;
-                    $setup = array_merge($setup, $currentSetup, $lookupOldSetup);
-                    $captureVars = array_merge($captureVars, $currentCaptureVars, $lookupOldCaptureVars);
-                    $action = array_merge($action, $this->l2CacheSyncRenderer->renderCollectionCacheDualKeyEvictAction(
-                        $relationIdLiteral, $paramOrder, $currentArgVars, $lookupOldArgVars, $counter
-                    ));
-                })(),
-
-                CrudEmissionPath::UPDATE_GUARDED_CURRENT => (function () use (&$setup, &$action, &$captureVars, $currentResolved, $stableExpr, $relationIdLiteral, $paramOrder, $counter) {
-                    [$currentSetup, $currentArgVars, $currentCaptureVars] = $currentResolved;
-                    $setup = array_merge($setup, $currentSetup);
-                    $setup = array_merge($setup, $this->renderDynamicFieldsMutationGuardSetup($stableExpr, $relationIdLiteral));
-                    $captureVars = array_merge($captureVars, $currentCaptureVars);
-                    $action = array_merge($action, $this->renderGuardedCurrentKeyAction(
-                        $stableExpr, $relationIdLiteral, $paramOrder, $currentArgVars, $counter
-                    ));
-                })(),
-
-                CrudEmissionPath::DELETE_SNAPSHOT_DUAL_FALLBACK_WHERE => (function () use (&$setup, &$action, &$captureVars, $currentResolved, $oldResolved, $whereOldResolved, $snapshotVar, $relationIdLiteral, $paramOrder, $counter) {
-                    [, $currentArgVars,] = $currentResolved;
-                    [, $oldArgVars,] = $oldResolved;
-                    [$whereOldSetup, $whereOldArgVars, $whereOldCaptureVars] = $whereOldResolved;
-                    $setup = array_merge($setup, $whereOldSetup);
-                    $captureVars = array_merge($captureVars, $whereOldCaptureVars);
-                    $action[] = "if (!is_array({$snapshotVar})) {";
-                    foreach ($this->l2CacheSyncRenderer->renderCollectionCacheDualKeyEvictAction(
-                        $relationIdLiteral, $paramOrder, $currentArgVars, $whereOldArgVars, $counter, 4
-                    ) as $line) { $action[] = $line; }
-                    $action[] = '} else {';
-                    foreach ($this->l2CacheSyncRenderer->renderCollectionCacheDualKeyEvictAction(
-                        $relationIdLiteral, $paramOrder, $currentArgVars, $oldArgVars, $counter, 4
-                    ) as $line) { $action[] = $line; }
-                    $action[] = '}';
-                })(),
-
-                CrudEmissionPath::DELETE_SNAPSHOT_DUAL_FALLBACK_LOOKUP => (function () use (&$setup, &$action, &$captureVars, $currentResolved, $oldResolved, $lookupOldResolved, $snapshotVar, $relationIdLiteral, $paramOrder, $counter) {
-                    [, $currentArgVars,] = $currentResolved;
-                    [, $oldArgVars,] = $oldResolved;
-                    [$lookupOldSetup, $lookupOldArgVars, $lookupOldCaptureVars] = $lookupOldResolved;
-                    $setup = array_merge($setup, $lookupOldSetup);
-                    $captureVars = array_merge($captureVars, $lookupOldCaptureVars);
-                    $action[] = "if (!is_array({$snapshotVar})) {";
-                    foreach ($this->l2CacheSyncRenderer->renderCollectionCacheDualKeyEvictAction(
-                        $relationIdLiteral, $paramOrder, $currentArgVars, $lookupOldArgVars, $counter, 4
-                    ) as $line) { $action[] = $line; }
-                    $action[] = '} else {';
-                    foreach ($this->l2CacheSyncRenderer->renderCollectionCacheDualKeyEvictAction(
-                        $relationIdLiteral, $paramOrder, $currentArgVars, $oldArgVars, $counter, 4
-                    ) as $line) { $action[] = $line; }
-                    $action[] = '}';
-                })(),
-
-                CrudEmissionPath::DELETE_SNAPSHOT_DUAL_FALLBACK_CURRENT => (function () use (&$action, $currentResolved, $oldResolved, $snapshotVar, $relationIdLiteral, $paramOrder, $counter) {
-                    [, $currentArgVars,] = $currentResolved;
-                    [, $oldArgVars,] = $oldResolved;
-                    $action[] = "if (!is_array({$snapshotVar})) {";
-                    foreach ($this->l2CacheSyncRenderer->renderCollectionCacheKeyEvictAction(
-                        $relationIdLiteral, $paramOrder, $currentArgVars, $counter, 4
-                    ) as $line) { $action[] = $line; }
-                    $action[] = '} else {';
-                    foreach ($this->l2CacheSyncRenderer->renderCollectionCacheDualKeyEvictAction(
-                        $relationIdLiteral, $paramOrder, $currentArgVars, $oldArgVars, $counter, 4
-                    ) as $line) { $action[] = $line; }
-                    $action[] = '}';
-                })(),
-
-                CrudEmissionPath::DELETE_WHERE_DUAL => (function () use (&$setup, &$action, &$captureVars, $currentResolved, $whereOldResolved, $relationIdLiteral, $paramOrder, $counter) {
-                    [, $currentArgVars,] = $currentResolved;
-                    [$whereOldSetup, $whereOldArgVars, $whereOldCaptureVars] = $whereOldResolved;
-                    $setup = array_merge($setup, $whereOldSetup);
-                    $captureVars = array_merge($captureVars, $whereOldCaptureVars);
-                    $action = array_merge($action, $this->l2CacheSyncRenderer->renderCollectionCacheDualKeyEvictAction(
-                        $relationIdLiteral, $paramOrder, $currentArgVars, $whereOldArgVars, $counter
-                    ));
-                })(),
-
-                CrudEmissionPath::DELETE_LOOKUP_DUAL => (function () use (&$setup, &$action, &$captureVars, $currentResolved, $lookupOldResolved, $relationIdLiteral, $paramOrder, $counter) {
-                    [, $currentArgVars,] = $currentResolved;
-                    [$lookupOldSetup, $lookupOldArgVars, $lookupOldCaptureVars] = $lookupOldResolved;
-                    $setup = array_merge($setup, $lookupOldSetup);
-                    $captureVars = array_merge($captureVars, $lookupOldCaptureVars);
-                    $action = array_merge($action, $this->l2CacheSyncRenderer->renderCollectionCacheDualKeyEvictAction(
-                        $relationIdLiteral, $paramOrder, $currentArgVars, $lookupOldArgVars, $counter
-                    ));
-                })(),
-
-                CrudEmissionPath::DELETE_CURRENT_ONLY => (function () use (&$action, $currentResolved, $relationIdLiteral, $paramOrder, $counter) {
-                    [, $currentArgVars,] = $currentResolved;
-                    $action = array_merge($action, $this->l2CacheSyncRenderer->renderCollectionCacheKeyEvictAction(
-                        $relationIdLiteral, $paramOrder, $currentArgVars, $counter
-                    ));
-                })(),
-
-                CrudEmissionPath::DELETE_LOOKUP_ONLY => (function () use (&$setup, &$action, &$captureVars, $lookupOldResolved, $relationIdLiteral, $paramOrder, $counter) {
-                    [$lookupOldSetup, $lookupOldArgVars, $lookupOldCaptureVars] = $lookupOldResolved;
-                    $setup = array_merge($setup, $lookupOldSetup);
-                    $captureVars = array_merge($captureVars, $lookupOldCaptureVars);
-                    $action = array_merge($action, $this->l2CacheSyncRenderer->renderCollectionCacheKeyEvictAction(
-                        $relationIdLiteral, $paramOrder, $lookupOldArgVars, $counter
-                    ));
-                })(),
-
-                CrudEmissionPath::DELETE_WHERE_ONLY => (function () use (&$setup, &$action, &$captureVars, $whereOldResolved, $relationIdLiteral, $paramOrder, $counter) {
-                    [$whereOldSetup, $whereOldArgVars, $whereOldCaptureVars] = $whereOldResolved;
-                    $setup = array_merge($setup, $whereOldSetup);
-                    $captureVars = array_merge($captureVars, $whereOldCaptureVars);
-                    $action = array_merge($action, $this->l2CacheSyncRenderer->renderCollectionCacheKeyEvictAction(
-                        $relationIdLiteral, $paramOrder, $whereOldArgVars, $counter
-                    ));
-                })(),
-
-                default => null, // FAIL handled by planner validation
-            };
         }
 
         return [$setup, $action, $captureVars];
@@ -2068,121 +1566,6 @@ PHP;
         }
 
         return $this->renderWriteMapObjectReadExpr('$' . $root, $property);
-    }
-
-    private function relationIdFromLiteral(string $relationIdLiteral): string
-    {
-        return stripslashes(trim($relationIdLiteral, "'"));
-    }
-
-    /**
-     * Build a PHP guard expression from planner-provided guard field names.
-     *
-     * @param string[] $guardFields
-     */
-    private function renderGuardExprFromFields(array $guardFields): string
-    {
-        return implode(' && ', array_map(
-            static fn(string $name): string => '!array_key_exists(' . var_export($name, true) . ', $fields)',
-            $guardFields
-        ));
-    }
-
-    /**
-     * Convert planner's CurrentKeyMode + guardFields to the stableExpr string
-     * that emission helpers (renderDynamicFieldsMutationGuardSetup, renderGuardedCurrentKeyAction) expect.
-     *
-     * @param string[]|null $guardFields
-     */
-    private function currentKeyModeToStableExpr(CurrentKeyMode $mode, ?array $guardFields): ?string
-    {
-        return match ($mode) {
-            CurrentKeyMode::STABLE => 'true',
-            CurrentKeyMode::GUARDED => $this->renderGuardExprFromFields($guardFields ?? []),
-            CurrentKeyMode::UNAVAILABLE => null,
-        };
-    }
-
-    /**
-     * @return string[]
-     */
-    private function renderDynamicFieldsMutationGuardSetup(
-        ?string $stableExpr,
-        string $relationIdLiteral,
-        ?string $snapshotVar = null
-    ): array {
-        if ($stableExpr === null || $stableExpr === 'true') {
-            return [];
-        }
-
-        $relationId = $this->relationIdFromLiteral($relationIdLiteral);
-        $message = var_export(
-            "Cached collection relation '{$relationId}' requires deterministic old-key source when dynamic fields mutate collection key.",
-            true
-        );
-
-        if ($snapshotVar !== null) {
-            return [
-                "if (!is_array({$snapshotVar}) && !({$stableExpr})) {",
-                "    throw new \\RuntimeException({$message});",
-                '}',
-            ];
-        }
-
-        return [
-            "if (!({$stableExpr})) {",
-            "    throw new \\RuntimeException({$message});",
-            '}',
-        ];
-    }
-
-    /**
-     * @param string[] $paramOrder
-     * @param array<string, string> $argVars
-     * @return string[]
-     */
-    private function renderGuardedCurrentKeyAction(
-        string $stableExpr,
-        string $relationIdLiteral,
-        array $paramOrder,
-        array $argVars,
-        int $counter,
-        int $indent = 0
-    ): array {
-        if ($stableExpr === 'true') {
-            return $this->l2CacheSyncRenderer->renderCollectionCacheKeyEvictAction(
-                $relationIdLiteral,
-                $paramOrder,
-                $argVars,
-                $counter,
-                $indent
-            );
-        }
-
-        $lines = [];
-        $pad = str_repeat(' ', $indent);
-        $runtimeIndent = $indent + 4;
-        $runtimePad = str_repeat(' ', $runtimeIndent);
-        $relationId = $this->relationIdFromLiteral($relationIdLiteral);
-
-        $lines[] = "{$pad}if ({$stableExpr}) {";
-        foreach ($this->l2CacheSyncRenderer->renderCollectionCacheKeyEvictAction(
-            $relationIdLiteral,
-            $paramOrder,
-            $argVars,
-            $counter,
-            $runtimeIndent
-        ) as $line) {
-            $lines[] = $line;
-        }
-        $lines[] = "{$pad}} else {";
-        $lines[] = "{$runtimePad}throw new \\RuntimeException(" . var_export(
-            "Cached collection relation '{$relationId}' requires deterministic old-key source when dynamic fields mutate collection key.",
-            true
-        ) . ');';
-        $lines[] = "{$pad}}";
-
-        return $lines;
     }
 
     private function failCollectionCacheMutation(string $relationId, string $context): never

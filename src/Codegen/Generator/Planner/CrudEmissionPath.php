@@ -22,6 +22,4 @@ enum CrudEmissionPath: string
     case DELETE_CURRENT_ONLY = 'delete_current_only';
     case DELETE_WHERE_ONLY = 'delete_where_only';
     case DELETE_LOOKUP_ONLY = 'delete_lookup_only';
-
-    case FAIL = 'fail';
 }

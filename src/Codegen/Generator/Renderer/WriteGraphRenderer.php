@@ -2066,9 +2066,9 @@ PHP;
             // Emit based on planner's decision
             match ($plan->path) {
                 WriteGraphEmissionPath::NO_SNAPSHOT_EVICT_CURRENT => (function () use (
-                    &$setup, &$action, $currentKeyStableExpr, $relationIdLiteral, $paramOrder, $argVars, $counter,
+                    &$setup, &$action, $currentKeyStableExpr, $relationId, $relationIdLiteral, $paramOrder, $argVars, $counter,
                 ): void {
-                    $setup = array_merge($setup, $this->renderDynamicFieldsMutationGuardSetup($currentKeyStableExpr, $relationIdLiteral));
+                    $setup = array_merge($setup, $this->l2CacheSyncRenderer->renderDynamicFieldsMutationGuardSetup($currentKeyStableExpr, $relationId));
                     $action = array_merge(
                         $action,
                         $this->l2CacheSyncRenderer->renderCollectionCacheKeyEvictAction(
@@ -2122,16 +2122,16 @@ PHP;
                 })(),
 
                 WriteGraphEmissionPath::SNAPSHOT_MISS_GUARDED => (function () use (
-                    &$setup, &$action, $currentKeyStableExpr,
+                    &$setup, &$action, $currentKeyStableExpr, $relationId,
                     $ownerSnapshotVar, $relationIdLiteral, $paramOrder, $argVars, $oldArgVars, $counter,
                 ): void {
                     $setup = array_merge(
                         $setup,
-                        $this->renderDynamicFieldsMutationGuardSetup($currentKeyStableExpr, $relationIdLiteral, $ownerSnapshotVar),
+                        $this->l2CacheSyncRenderer->renderDynamicFieldsMutationGuardSetup($currentKeyStableExpr, $relationId, $ownerSnapshotVar),
                     );
                     $action[] = "if (!is_array({$ownerSnapshotVar})) {";
-                    foreach ($this->renderGuardedCurrentKeyAction(
-                        $currentKeyStableExpr, $relationIdLiteral, $paramOrder, $argVars, $counter, 4,
+                    foreach ($this->l2CacheSyncRenderer->renderGuardedCurrentKeyAction(
+                        $currentKeyStableExpr, $relationId, $paramOrder, $argVars, $counter, 4,
                     ) as $line) {
                         $action[] = $line;
                     }
@@ -2282,9 +2282,9 @@ PHP;
                 })(),
 
                 WriteGraphEmissionPath::NO_SNAPSHOT_EVICT_CURRENT => (function () use (
-                    &$setup, &$action, $currentKeyStableExpr, $relationIdLiteral, $paramOrder, $argVars, $counter,
+                    &$setup, &$action, $currentKeyStableExpr, $relationId, $relationIdLiteral, $paramOrder, $argVars, $counter,
                 ): void {
-                    $setup = array_merge($setup, $this->renderDynamicFieldsMutationGuardSetup($currentKeyStableExpr, $relationIdLiteral));
+                    $setup = array_merge($setup, $this->l2CacheSyncRenderer->renderDynamicFieldsMutationGuardSetup($currentKeyStableExpr, $relationId));
                     $action = array_merge(
                         $action,
                         $this->l2CacheSyncRenderer->renderCollectionCacheKeyEvictAction(
@@ -2338,16 +2338,16 @@ PHP;
                 })(),
 
                 WriteGraphEmissionPath::SNAPSHOT_MISS_GUARDED => (function () use (
-                    &$setup, &$action, $currentKeyStableExpr,
+                    &$setup, &$action, $currentKeyStableExpr, $relationId,
                     $entitySnapshotVar, $relationIdLiteral, $paramOrder, $argVars, $oldArgVars, $counter,
                 ): void {
                     $setup = array_merge(
                         $setup,
-                        $this->renderDynamicFieldsMutationGuardSetup($currentKeyStableExpr, $relationIdLiteral, $entitySnapshotVar),
+                        $this->l2CacheSyncRenderer->renderDynamicFieldsMutationGuardSetup($currentKeyStableExpr, $relationId, $entitySnapshotVar),
                     );
                     $action[] = "if (!is_array({$entitySnapshotVar})) {";
-                    foreach ($this->renderGuardedCurrentKeyAction(
-                        $currentKeyStableExpr, $relationIdLiteral, $paramOrder, $argVars, $counter, 4,
+                    foreach ($this->l2CacheSyncRenderer->renderGuardedCurrentKeyAction(
+                        $currentKeyStableExpr, $relationId, $paramOrder, $argVars, $counter, 4,
                     ) as $line) {
                         $action[] = $line;
                     }
@@ -2586,93 +2586,6 @@ PHP;
         }
 
         return $this->renderReadExpr($mapper, $resultMap, $entityVar, $property);
-    }
-
-    private function relationIdFromLiteral(string $relationIdLiteral): string
-    {
-        return stripslashes(trim($relationIdLiteral, "'"));
-    }
-
-    /**
-     * @return string[]
-     */
-    private function renderDynamicFieldsMutationGuardSetup(
-        ?string $stableExpr,
-        string $relationIdLiteral,
-        ?string $snapshotVar = null
-    ): array {
-        if ($stableExpr === null || $stableExpr === 'true') {
-            return [];
-        }
-
-        $relationId = $this->relationIdFromLiteral($relationIdLiteral);
-        $message = var_export(
-            "Cached collection relation '{$relationId}' requires deterministic old-key source when dynamic fields mutate collection key.",
-            true
-        );
-
-        if ($snapshotVar !== null) {
-            return [
-                "if (!is_array({$snapshotVar}) && !({$stableExpr})) {",
-                "    throw new \\RuntimeException({$message});",
-                '}',
-            ];
-        }
-
-        return [
-            "if (!({$stableExpr})) {",
-            "    throw new \\RuntimeException({$message});",
-            '}',
-        ];
-    }
-
-    /**
-     * @param string[] $paramOrder
-     * @param array<string, string> $argVars
-     * @return string[]
-     */
-    private function renderGuardedCurrentKeyAction(
-        string $stableExpr,
-        string $relationIdLiteral,
-        array $paramOrder,
-        array $argVars,
-        int $counter,
-        int $indent = 0
-    ): array {
-        if ($stableExpr === 'true') {
-            return $this->l2CacheSyncRenderer->renderCollectionCacheKeyEvictAction(
-                $relationIdLiteral,
-                $paramOrder,
-                $argVars,
-                $counter,
-                $indent
-            );
-        }
-
-        $lines = [];
-        $pad = str_repeat(' ', $indent);
-        $runtimeIndent = $indent + 4;
-        $runtimePad = str_repeat(' ', $runtimeIndent);
-        $relationId = $this->relationIdFromLiteral($relationIdLiteral);
-
-        $lines[] = "{$pad}if ({$stableExpr}) {";
-        foreach ($this->l2CacheSyncRenderer->renderCollectionCacheKeyEvictAction(
-            $relationIdLiteral,
-            $paramOrder,
-            $argVars,
-            $counter,
-            $runtimeIndent
-        ) as $line) {
-            $lines[] = $line;
-        }
-        $lines[] = "{$pad}} else {";
-        $lines[] = "{$runtimePad}throw new \\RuntimeException(" . var_export(
-            "Cached collection relation '{$relationId}' requires deterministic old-key source when dynamic fields mutate collection key.",
-            true
-        ) . ');';
-        $lines[] = "{$pad}}";
-
-        return $lines;
     }
 
     private function failCollectionCacheMutation(string $relationId, string $context): never

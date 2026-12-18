@@ -3,6 +3,14 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Generator\Renderer;
 
+use Archetype\Codegen\Generator\Planner\CrudEmissionPath;
+use Archetype\Codegen\Generator\Planner\CrudEmissionPlan;
+use Archetype\Codegen\Generator\Planner\CurrentKeyMode;
+
+/**
+ * @internal
+ * @phpstan-type ResolvedKey array{0:string[], 1:array<string, string>, 2:string[]}
+ */
 final class L2CacheSyncRenderer
 {
     /**
@@ -43,6 +51,146 @@ final class L2CacheSyncRenderer
         $lines[] = '}';
 
         return $lines;
+    }
+
+    /**
+     * Each resolved key carries its setup lines, argument variables and closure captures.
+     *
+     * @param string[] $paramOrder
+     * @param ResolvedKey|null $current
+     * @param ResolvedKey|null $old
+     * @param ResolvedKey|null $where
+     * @param ResolvedKey|null $lookup
+     * @return array{string[], string[], string[]}
+     */
+    public function renderCrudEviction(
+        CrudEmissionPlan $plan,
+        string $relationId,
+        array $paramOrder,
+        int $counter,
+        ?array $current,
+        ?array $old,
+        ?string $snapshotVar,
+        ?array $where,
+        ?array $lookup,
+    ): array {
+        [$recovery, $snapshot, $guard] = match ($plan->path) {
+            CrudEmissionPath::INSERT_CURRENT,
+            CrudEmissionPath::DELETE_CURRENT_ONLY => [null, null, null],
+
+            CrudEmissionPath::UPDATE_WHERE_DUAL,
+            CrudEmissionPath::DELETE_WHERE_DUAL,
+            CrudEmissionPath::DELETE_WHERE_ONLY => [$where, null, null],
+
+            CrudEmissionPath::UPDATE_LOOKUP_DUAL,
+            CrudEmissionPath::DELETE_LOOKUP_DUAL,
+            CrudEmissionPath::DELETE_LOOKUP_ONLY => [$lookup, null, null],
+
+            CrudEmissionPath::UPDATE_SNAPSHOT_DUAL_FALLBACK_WHERE,
+            CrudEmissionPath::DELETE_SNAPSHOT_DUAL_FALLBACK_WHERE => [$where, $snapshotVar, null],
+
+            CrudEmissionPath::UPDATE_SNAPSHOT_DUAL_FALLBACK_LOOKUP,
+            CrudEmissionPath::DELETE_SNAPSHOT_DUAL_FALLBACK_LOOKUP => [$lookup, $snapshotVar, null],
+
+            CrudEmissionPath::DELETE_SNAPSHOT_DUAL_FALLBACK_CURRENT => [null, $snapshotVar, null],
+            CrudEmissionPath::UPDATE_SNAPSHOT_DUAL_FALLBACK_GUARDED => [null, $snapshotVar, $this->guardExpr($plan)],
+            CrudEmissionPath::UPDATE_GUARDED_CURRENT => [null, null, $this->guardExpr($plan)],
+        };
+
+        // Capture arguments before the write. The eviction itself can run after commit.
+        $previous = $plan->path === CrudEmissionPath::INSERT_CURRENT ? null : $old;
+        $setup = array_merge($current[0] ?? [], $previous[0] ?? [], $recovery[0] ?? []);
+        $captures = array_merge($current[2] ?? [], $previous[2] ?? [], $recovery[2] ?? []);
+
+        $literal = var_export($relationId, true);
+        $indent = $snapshot === null ? 0 : 4;
+        if ($guard !== null) {
+            $setup = array_merge($setup, $this->renderDynamicFieldsMutationGuardSetup($guard, $relationId, $snapshot));
+            $action = $this->renderGuardedCurrentKeyAction($guard, $relationId, $paramOrder, $current[1], $counter, $indent);
+        } elseif ($current !== null && $recovery !== null) {
+            $action = $this->renderCollectionCacheDualKeyEvictAction(
+                $literal, $paramOrder, $current[1], $recovery[1], $counter, $indent,
+            );
+        } else {
+            $args = $current[1] ?? $recovery[1] ?? throw new \LogicException("Missing eviction key for {$relationId}.");
+            $action = $this->renderCollectionCacheKeyEvictAction($literal, $paramOrder, $args, $counter, $indent);
+        }
+
+        if ($snapshot !== null) {
+            $action = [
+                "if (!is_array({$snapshot})) {",
+                ...$action,
+                '} else {',
+                ...$this->renderCollectionCacheDualKeyEvictAction($literal, $paramOrder, $current[1], $old[1], $counter, 4),
+                '}',
+            ];
+        }
+
+        return [$setup, $action, $captures];
+    }
+
+    private function guardExpr(CrudEmissionPlan $plan): string
+    {
+        return match ($plan->currentKeyMode) {
+            CurrentKeyMode::STABLE => 'true',
+            CurrentKeyMode::GUARDED => implode(' && ', array_map(
+                static fn(string $name): string => '!array_key_exists(' . var_export($name, true) . ', $fields)',
+                $plan->guardFields ?? throw new \LogicException('Missing collection key guard fields.'),
+            )),
+            CurrentKeyMode::UNAVAILABLE => throw new \LogicException('A guarded write requires a recoverable collection key.'),
+        };
+    }
+
+    /** @return string[] */
+    public function renderDynamicFieldsMutationGuardSetup(
+        ?string $stableExpr,
+        string $relationId,
+        ?string $snapshotVar = null,
+    ): array {
+        if ($stableExpr === null || $stableExpr === 'true') {
+            return [];
+        }
+
+        $missing = $snapshotVar !== null ? "!is_array({$snapshotVar}) && " : '';
+        return [
+            "if ({$missing}!({$stableExpr})) {",
+            '    ' . $this->guardFailure($relationId),
+            '}',
+        ];
+    }
+
+    /**
+     * @param string[] $paramOrder
+     * @param array<string, string> $argVars
+     * @return string[]
+     */
+    public function renderGuardedCurrentKeyAction(
+        string $stableExpr,
+        string $relationId,
+        array $paramOrder,
+        array $argVars,
+        int $counter,
+        int $indent = 0,
+    ): array {
+        $literal = var_export($relationId, true);
+        if ($stableExpr === 'true') {
+            return $this->renderCollectionCacheKeyEvictAction($literal, $paramOrder, $argVars, $counter, $indent);
+        }
+
+        $pad = str_repeat(' ', $indent);
+        return [
+            "{$pad}if ({$stableExpr}) {",
+            ...$this->renderCollectionCacheKeyEvictAction($literal, $paramOrder, $argVars, $counter, $indent + 4),
+            "{$pad}} else {",
+            $pad . '    ' . $this->guardFailure($relationId),
+            "{$pad}}",
+        ];
+    }
+
+    private function guardFailure(string $relationId): string
+    {
+        $message = "Cached collection relation '{$relationId}' requires deterministic old-key source when dynamic fields mutate collection key.";
+        return 'throw new \RuntimeException(' . var_export($message, true) . ');';
     }
 
     /**
