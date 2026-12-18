@@ -90,6 +90,43 @@ final class MergedMappingInputTest extends TestCase
         self::assertSame(3, $queries->countAll());
     }
 
+    public function testRebuildingAfterDisablingOrRenamingAModuleMatchesDirectCodegen(): void
+    {
+        $input = $this->dir . '/input';
+        $export = $this->dir . '/export';
+        mkdir($input);
+        $options = new XmlMergeOptions($input, $export, $export . '/report.json', strict: true);
+        $tool = new XmlMergeTool();
+        $generator = new CodegenTool();
+        $module = '<mapper namespace="App\History"><select id="countAll" resultType="int">SELECT 2</select></mapper>';
+        file_put_contents($input . '/package.xml', str_replace(['History', 'SELECT 2'], ['Stations', 'SELECT 1'], $module));
+        file_put_contents($input . '/module.xml', $module);
+        $first = $tool->execute($options);
+        self::assertSame(['App\History', 'App\Stations'], $first->mapperKeys);
+        self::assertSame(8, $generator->execute(new CodegenOptions($export, dryRun: true))->totalFiles);
+
+        // Disabling the first mapper shifts the remaining mapper to a new file name.
+        unlink($input . '/module.xml');
+        $second = $tool->execute($options);
+        self::assertSame(['App\Stations'], $second->mapperKeys);
+        foreach ($first->writtenFiles as $previous) {
+            self::assertFileDoesNotExist($previous);
+        }
+        self::assertSame(4, $generator->execute(new CodegenOptions($export, dryRun: true))->totalFiles);
+
+        file_put_contents($input . '/module.xml', str_replace('History', 'Weather', $module));
+        $third = $tool->execute($options);
+        self::assertSame(['App\Stations', 'App\Weather'], $third->mapperKeys);
+        self::assertSame($third->writtenFiles, glob($export . '/*.xml'));
+        self::assertSame($third->toReportArray(), json_decode(file_get_contents($options->reportOut), true));
+        $direct = $generator->execute(new CodegenOptions($input, $this->dir . '/direct'));
+        $merged = $generator->execute(new CodegenOptions($export, $this->dir . '/merged'));
+        self::assertSame(8, $merged->totalFiles);
+        foreach ($direct->generatedPaths as $path) {
+            self::assertFileEquals($path, $merged->outDir . substr($path, strlen($direct->outDir)));
+        }
+    }
+
     public function testSchemaDiffAndPlanUseTheSameMapAndFragmentAsCodegen(): void
     {
         $export = $this->dir . '/export';
@@ -126,6 +163,15 @@ XML;
             'diff', fromMapping: self::FIXTURES . '/ok', toMapping: $input,
         ));
         self::assertSame(['+ table records', '+ table stations'], $result->diff['changes']);
+
+        $export = $this->dir . '/export';
+        $tool = new XmlMergeTool();
+        $options = new XmlMergeOptions($input, $export, strict: true);
+        $tool->execute($options);
+        unlink($input . '/30-app.xml');
+        $tool->execute($options);
+        $diff = (new SchemaTool())->execute(new SchemaOptions('diff', fromMapping: $input, toMapping: $export));
+        self::assertSame([], $diff->diff['changes'], 'An old export must not bring back the records table.');
     }
 
     /** @dataProvider invalidMappings */

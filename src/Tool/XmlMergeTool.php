@@ -7,7 +7,7 @@ use Archetype\XmlMerge\XmlMergeException;
 
 final class XmlMergeTool
 {
-    private string $repoRoot;
+    private readonly string $repoRoot;
 
     public function __construct(?string $repoRoot = null)
     {
@@ -17,15 +17,16 @@ final class XmlMergeTool
     public function execute(XmlMergeOptions $options): XmlMergeResult
     {
         if ($options->inPath === '') {
-            $this->fail('Missing required input path', ToolException::EXIT_INVALID_INPUT);
+            throw new ToolException('Missing required input path', ToolException::EXIT_INVALID_INPUT);
         }
 
         $merged = (new MappingInput($options->inPath))->merge(failOnConflict: false);
-        $mapperKeys = array_map('strval', array_keys($merged->mergedXml));
-        $writtenFiles = [];
-        if ($options->outDir !== null && $options->outDir !== '') {
-            $writtenFiles = $this->writeMergedXml($merged->mergedXml, $options->outDir);
-        }
+        $blocked = $options->strict && $merged->hasConflicts();
+        $output = new XmlMergeOutput(
+            $blocked ? null : $this->absolutePath($options->outDir),
+            $this->absolutePath($options->reportOut),
+            $merged->mergedXml,
+        );
 
         $origins = array_map(
             static fn($origin): array => [
@@ -42,79 +43,26 @@ final class XmlMergeTool
         $result = new XmlMergeResult(
             inputPath: $options->inPath,
             files: array_keys($merged->mapperKeyByFile),
-            mapperKeys: $mapperKeys,
-            writtenFiles: $writtenFiles,
+            mapperKeys: array_map('strval', array_keys($merged->mergedXml)),
+            writtenFiles: $output->paths(),
             conflicts: $conflicts,
             origins: $origins,
             outDir: $options->outDir,
             reportOut: $options->reportOut,
         );
 
-        if ($options->reportOut !== null && $options->reportOut !== '') {
-            $this->writeReport($result, $options->reportOut, $options->pretty);
-        }
-
-        if ($options->strict && $result->hasConflicts()) {
+        $output->write($result, $options->pretty);
+        if ($blocked) {
             throw new ToolException((new XmlMergeException($merged->conflicts))->getMessage(), ToolException::EXIT_INVALID_INPUT);
         }
 
         return $result;
     }
 
-    /**
-     * @param array<string,string> $mergedXml
-     * @return list<string>
-     */
-    private function writeMergedXml(array $mergedXml, string $outDir): array
+    private function absolutePath(?string $path): ?string
     {
-        $dir = $this->absolutePath($outDir);
-        if (!is_dir($dir) && !mkdir($dir, 0775, true) && !is_dir($dir)) {
-            $this->fail("Failed to create output directory: {$dir}", ToolException::EXIT_IO);
-        }
-
-        $written = [];
-        $i = 0;
-        foreach ($mergedXml as $mapperKey => $xml) {
-            $safe = preg_replace('/[^A-Za-z0-9_.-]+/', '_', (string)$mapperKey);
-            if (!is_string($safe) || $safe === '') {
-                $safe = 'mapper';
-            }
-            $path = $dir . DIRECTORY_SEPARATOR . sprintf('%04d-%s.xml', $i, $safe);
-            if (file_put_contents($path, $xml) === false) {
-                $this->fail("Failed to write merged XML file: {$path}", ToolException::EXIT_IO);
-            }
-            $written[] = $path;
-            $i++;
-        }
-
-        return $written;
-    }
-
-    private function writeReport(XmlMergeResult $result, string $reportOut, bool $pretty): void
-    {
-        $path = $this->absolutePath($reportOut);
-        $dir = dirname($path);
-        if (!is_dir($dir) && !mkdir($dir, 0775, true) && !is_dir($dir)) {
-            $this->fail("Failed to create report directory: {$dir}", ToolException::EXIT_IO);
-        }
-
-        $flags = JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE;
-        if ($pretty) {
-            $flags |= JSON_PRETTY_PRINT;
-        }
-        $json = json_encode($result->toReportArray(), $flags);
-        if (!is_string($json)) {
-            $this->fail('Failed to encode merge report JSON', ToolException::EXIT_IO);
-        }
-        if (file_put_contents($path, $json) === false) {
-            $this->fail("Failed to write merge report: {$path}", ToolException::EXIT_IO);
-        }
-    }
-
-    private function absolutePath(string $path): string
-    {
-        if ($path === '') {
-            return $path;
+        if ($path === null || $path === '') {
+            return null;
         }
         if (str_starts_with($path, DIRECTORY_SEPARATOR)) {
             return $path;
@@ -123,10 +71,5 @@ final class XmlMergeTool
             return $path;
         }
         return $this->repoRoot . DIRECTORY_SEPARATOR . $path;
-    }
-
-    private function fail(string $message, int $code = ToolException::EXIT_GENERIC): never
-    {
-        throw new ToolException($message, $code);
     }
 }

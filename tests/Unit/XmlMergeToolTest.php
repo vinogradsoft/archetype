@@ -5,162 +5,301 @@ namespace Test\Unit;
 
 use Archetype\Tool\ToolException;
 use Archetype\Tool\XmlMergeOptions;
+use Archetype\Tool\XmlMergeResult;
 use Archetype\Tool\XmlMergeTool;
 use PHPUnit\Framework\TestCase;
 
 final class XmlMergeToolTest extends TestCase
 {
-    private ?string $tmpDir = null;
+    private const string FIXTURES = __DIR__ . '/../fixtures/xml/merge';
+    private string $dir;
+    private string $input;
+    private string $out;
+    private string $report;
+    private XmlMergeTool $tool;
+
+    protected function setUp(): void
+    {
+        $this->dir = sys_get_temp_dir() . '/archetype-xml-merge-tool-' . bin2hex(random_bytes(6));
+        $this->input = $this->dir . '/in';
+        $this->out = $this->dir . '/out';
+        $this->report = $this->out . '/report.json';
+        $this->tool = new XmlMergeTool($this->dir);
+        mkdir($this->input, 0700, true);
+        file_put_contents($this->input . '/a.xml', '<mapper namespace="A"><sql id="filter">x = 1</sql></mapper>');
+        file_put_contents($this->input . '/b.xml', '<mapper namespace="B"/>');
+    }
 
     protected function tearDown(): void
     {
-        if ($this->tmpDir !== null && is_dir($this->tmpDir)) {
-            $this->deleteDir($this->tmpDir);
+        $paths = new \RecursiveIteratorIterator(
+            new \RecursiveDirectoryIterator($this->dir, \FilesystemIterator::SKIP_DOTS),
+            \RecursiveIteratorIterator::CHILD_FIRST,
+        );
+        foreach ($paths as $path) {
+            if ($path->isDir() && !$path->isLink()) {
+                rmdir($path->getPathname());
+            } else {
+                unlink($path->getPathname());
+            }
         }
-        $this->tmpDir = null;
+        rmdir($this->dir);
     }
 
     public function testMergeWritesOutputAndJsonReport(): void
     {
-        $inDir = $this->mkdirPath('in');
-        $outDir = $this->mkdirPath('out');
-        $report = $this->mkdirPath('artifacts') . '/xml-merge-report.json';
-
-        file_put_contents($inDir . '/base.xml', $this->baseXml());
-        file_put_contents($inDir . '/override.xml', $this->overrideXml());
-
-        $tool = new XmlMergeTool(dirname(__DIR__, 2));
-        $result = $tool->execute(new XmlMergeOptions(
-            inPath: $inDir,
-            outDir: $outDir,
-            reportOut: $report,
-            pretty: true,
-            strict: false
-        ));
-
+        $options = new XmlMergeOptions(self::FIXTURES . '/ok', 'out', 'artifacts/report.json', pretty: true);
+        $result = $this->tool->execute($options);
         self::assertFalse($result->hasConflicts());
-        self::assertSame(1, count($result->mapperKeys));
-        self::assertSame(1, count($result->writtenFiles));
-        self::assertFileExists($result->writtenFiles[0]);
-        self::assertStringContainsString('active = 1', (string)file_get_contents($result->writtenFiles[0]));
-        self::assertFileExists($report);
-        $decoded = json_decode((string)file_get_contents($report), true);
-        self::assertIsArray($decoded);
-        self::assertSame('ok', $decoded['status'] ?? null);
-        self::assertSame(1, $decoded['merged']['count'] ?? null);
-        self::assertSame([], $decoded['conflicts'] ?? null);
+        self::assertCount(1, $result->writtenFiles);
+        self::assertStringContainsString('active = 1', file_get_contents($result->writtenFiles[0]));
+        $json = file_get_contents($this->dir . '/artifacts/report.json');
+        self::assertStringContainsString("\n", $json);
+        self::assertSame($result->toReportArray(), json_decode($json, true));
+        self::assertSame($result->writtenFiles, $this->tool->execute($options)->writtenFiles);
     }
 
-    public function testStrictModeFailsOnConflictAndStillWritesReport(): void
+    public function testRebuildReplacesQueriesAndPreservesUnrelatedFiles(): void
     {
-        $inDir = $this->mkdirPath('in-conflict');
-        $outDir = $this->mkdirPath('out-conflict');
-        $report = $this->mkdirPath('artifacts-conflict') . '/xml-merge-report.json';
+        $first = $this->export();
+        file_put_contents($this->out . '/README.md', 'keep');
+        file_put_contents($this->input . '/override.xml', '<mapper namespace="A"><sql id="filter">x = 2</sql></mapper>');
+        $second = $this->export();
+        self::assertSame($first->writtenFiles, $second->writtenFiles);
+        self::assertStringContainsString('x = 2', file_get_contents($second->writtenFiles[0]));
+        unlink($this->input . '/override.xml');
+        $third = $this->export();
+        self::assertStringContainsString('x = 1', file_get_contents($third->writtenFiles[0]));
+        self::assertSame('keep', file_get_contents($this->out . '/README.md'));
+        self::assertSame($third->toReportArray(), json_decode(file_get_contents($this->report), true));
+    }
 
-        file_put_contents($inDir . '/base.xml', $this->baseXml());
-        file_put_contents($inDir . '/override.xml', $this->conflictXml());
-
-        $tool = new XmlMergeTool(dirname(__DIR__, 2));
-
+    public function testStrictConflictWritesOnlyTheReportAndTheNextRunCanRecover(): void
+    {
+        $previous = $this->export();
+        $before = $this->snapshot();
         try {
-            $tool->execute(new XmlMergeOptions(
-                inPath: $inDir,
-                outDir: $outDir,
-                reportOut: $report,
-                pretty: true,
-                strict: true
-            ));
-            $this->fail('Expected ToolException was not thrown');
+            $this->tool->execute(new XmlMergeOptions(self::FIXTURES . '/conflict', $this->out, $this->report, strict: true));
+            self::fail('Expected a merge conflict');
         } catch (ToolException $e) {
+            self::assertSame(2, $e->exitCode());
             self::assertStringContainsString('XML merge conflict:', $e->getMessage());
-            self::assertFileExists($report);
-            $decoded = json_decode((string)file_get_contents($report), true);
-            self::assertIsArray($decoded);
-            self::assertSame('conflict', $decoded['status'] ?? null);
-            self::assertNotEmpty($decoded['conflicts'] ?? []);
+        }
+        $report = json_decode(file_get_contents($this->report), true);
+        self::assertSame('conflict', $report['status']);
+        self::assertNotEmpty($report['conflicts']);
+        self::assertSame([], $report['merged']['writtenFiles']);
+        $before[$this->report] = file_get_contents($this->report);
+        self::assertSame($before, $this->snapshot());
+
+        $next = $this->tool->execute(new XmlMergeOptions(self::FIXTURES . '/ok', $this->out, $this->report, strict: true));
+        self::assertSame($next->writtenFiles, glob($this->out . '/*.xml'));
+        self::assertFileDoesNotExist($previous->writtenFiles[0]);
+        self::assertSame('ok', json_decode(file_get_contents($this->report), true)['status']);
+    }
+
+    public function testNonStrictConflictStillExportsTheSelectedStatement(): void
+    {
+        $result = $this->tool->execute(new XmlMergeOptions(self::FIXTURES . '/conflict', $this->out, $this->report));
+        self::assertTrue($result->hasConflicts());
+        self::assertStringContainsString('<select id="getUser"', file_get_contents($result->writtenFiles[0]));
+        self::assertSame($result->toReportArray(), json_decode(file_get_contents($this->report), true));
+    }
+
+    public function testRebuildChecksBothStaleAndCurrentFilesBeforeWriting(): void
+    {
+        [, $second] = $this->export()->writtenFiles;
+        file_put_contents($this->input . '/a.xml', '<mapper namespace="A"/>');
+        file_put_contents($second, 'manual change');
+        $options = new XmlMergeOptions($this->input, $this->out, $this->report);
+        $this->assertRejected($options, $second);
+        unlink($this->input . '/b.xml');
+        $this->assertRejected($options, $second);
+    }
+
+    public function testMissingManifestOrMissingXmlBlocksTheEntireUpdate(): void
+    {
+        [$first, $second] = $this->export()->writtenFiles;
+        $manifest = $this->out . '/.archetype-xml-merge.json';
+        $options = new XmlMergeOptions($this->input, $this->out, $this->report);
+        unlink($second);
+        $this->assertRejected($options, $manifest);
+        unlink($manifest);
+        $this->assertRejected($options, $first);
+    }
+
+    public function testInvalidManifestCannotSupplyDeletionTargets(): void
+    {
+        $this->export();
+        $manifest = $this->out . '/.archetype-xml-merge.json';
+        $outside = $this->input . '/a.xml';
+        $hashes = json_decode(file_get_contents($manifest), true);
+        $hashes['../in/a.xml'] = hash_file('sha256', $outside);
+        foreach ([json_encode($hashes, JSON_PRETTY_PRINT) . "\n", '{"0000-A.xml":1e999}', 'broken'] as $json) {
+            file_put_contents($manifest, $json);
+            $this->assertRejected(new XmlMergeOptions($this->input, $this->out), $manifest);
         }
     }
 
-    private function baseXml(): string
+    public function testForeignNestedXmlIsDetectedEvenWhenTheRootFilesMatch(): void
     {
-        return <<<'XML'
-<?xml version="1.0" encoding="UTF-8"?>
-<mapper namespace="Archetype\Codegen\User\ExampleUser" interface="Archetype\Codegen\User\ExampleUser\UserRepository">
-  <resultMap id="UserMap" type="Archetype\Codegen\User\ExampleUser\User">
-    <id property="id" column="id"/>
-    <result property="username" column="username"/>
-    <result property="uuid" column="uuid"/>
-  </resultMap>
-
-  <select id="getUser" resultMap="UserMap">
-    SELECT id, username, uuid
-    FROM users
-    WHERE id = #{id}
-  </select>
-</mapper>
-XML;
+        $this->export();
+        mkdir($this->out . '/nested');
+        $path = $this->out . '/nested/other.XML';
+        file_put_contents($path, 'foreign');
+        $this->assertRejected(new XmlMergeOptions($this->input, $this->out, $this->report), $path);
     }
 
-    private function overrideXml(): string
+    /** @dataProvider linkedPaths */
+    public function testLinkedPathsDoNotTransferOwnership(string $relative, bool $hardLink): void
     {
-        return <<<'XML'
-<?xml version="1.0" encoding="UTF-8"?>
-<mapper namespace="Archetype\Codegen\User\ExampleUser" interface="Archetype\Codegen\User\ExampleUser\UserRepository">
-  <select id="getUser" resultMap="UserMap">
-    SELECT id, username, uuid
-    FROM users
-    WHERE id = #{id} AND active = 1
-  </select>
-</mapper>
-XML;
+        $this->export();
+        unlink($this->input . '/b.xml');
+        $path = $this->out . $relative;
+        $outside = $this->dir . '/outside';
+        rename($path, $outside);
+        if ($hardLink) {
+            link($outside, $path);
+        } else {
+            symlink($outside, $path);
+        }
+        $this->assertRejected(new XmlMergeOptions($this->input, $this->out), $path);
     }
 
-    private function conflictXml(): string
+    public static function linkedPaths(): iterable
     {
-        return <<<'XML'
-<?xml version="1.0" encoding="UTF-8"?>
-<mapper namespace="Archetype\Codegen\User\ExampleUser" interface="Archetype\Codegen\User\ExampleUser\UserRepository">
-  <update id="getUser">
-    UPDATE users
-    SET username = #{username}
-    WHERE id = #{id}
-  </update>
-</mapper>
-XML;
+        yield 'output directory' => ['', false];
+        yield 'current XML' => ['/0000-A.xml', false];
+        yield 'obsolete XML' => ['/0001-B.xml', false];
+        yield 'hard-linked XML' => ['/0001-B.xml', true];
+        yield 'manifest' => ['/.archetype-xml-merge.json', false];
+        yield 'hard-linked manifest' => ['/.archetype-xml-merge.json', true];
     }
 
-    private function mkdirPath(string $name): string
+    public function testEmptyInputIsNotAnInstructionToClearTheLastExport(): void
     {
-        if ($this->tmpDir === null) {
-            $this->tmpDir = sys_get_temp_dir() . '/archetype-xml-merge-tool-' . bin2hex(random_bytes(6));
-            mkdir($this->tmpDir, 0775, true);
-        }
-
-        $path = $this->tmpDir . '/' . $name;
-        if (!is_dir($path)) {
-            mkdir($path, 0775, true);
-        }
-        return $path;
+        $this->export();
+        unlink($this->input . '/a.xml');
+        unlink($this->input . '/b.xml');
+        $this->assertRejected(new XmlMergeOptions($this->input, $this->out, $this->report), $this->input);
     }
 
-    private function deleteDir(string $path): void
+    public function testDifferentNamespacesThatShareAFileNameStemCanChangePlaces(): void
     {
-        $items = scandir($path);
-        if ($items === false) {
-            return;
+        file_put_contents($this->input . '/a.xml', '<mapper namespace="App\History"/>');
+        file_put_contents($this->input . '/b.xml', '<mapper namespace="App_History"/>');
+        $first = $this->export();
+        self::assertCount(2, $first->writtenFiles);
+        unlink($this->input . '/a.xml');
+        $second = $this->export();
+        self::assertSame([$first->writtenFiles[0]], $second->writtenFiles);
+        self::assertStringContainsString('namespace="App_History"', file_get_contents($second->writtenFiles[0]));
+        self::assertFileDoesNotExist($first->writtenFiles[1]);
+    }
+
+    public function testFirstExportDoesNotAdoptMatchingFilesByNameOrContents(): void
+    {
+        $first = $this->export()->writtenFiles[0];
+        mkdir($this->dir . '/other');
+        $path = $this->dir . '/other/' . basename($first);
+        copy($first, $path);
+        $this->assertRejected(new XmlMergeOptions($this->input, 'other'), $path);
+    }
+
+    public function testRepeatedExportKeepsUnchangedXmlInPlaceAcrossPathSpellings(): void
+    {
+        $first = $this->export();
+        $path = $first->writtenFiles[0];
+        touch($path, 1000000000);
+        $again = $this->tool->execute(new XmlMergeOptions($this->input, 'out/./'));
+        self::assertSame($first->writtenFiles, $again->writtenFiles);
+        clearstatcache();
+        self::assertSame(1000000000, filemtime($path));
+        self::assertFileExists($this->report);
+    }
+
+    public function testReportCannotReplaceANewExportDirectoryOrItsWorkArea(): void
+    {
+        $this->assertRejected(new XmlMergeOptions($this->input, 'out', 'out'), $this->out, 30);
+        $path = $this->out . '/.archetype-xml-merge.tmp';
+        $this->assertRejected(new XmlMergeOptions($this->input, 'out', $path), $path);
+        $this->assertRejected(new XmlMergeOptions($this->input, reportOut: $path . '/old-0'), $path);
+    }
+
+    public function testBusyExportDoesNotTouchAnUnfinishedBuild(): void
+    {
+        $this->export();
+        unlink($this->input . '/a.xml');
+        $path = $this->out . '/.archetype-xml-merge.tmp';
+        mkdir($path);
+        file_put_contents($path . '/backup', 'keep');
+        $this->assertRejected(new XmlMergeOptions($this->input, $this->out), $path, 30);
+    }
+
+    public function testInvalidDestinationRestoresPreviouslyMovedFiles(): void
+    {
+        $this->export();
+        unlink($this->input . '/a.xml');
+        // The filesystem can stage the XML but cannot install a file with this name.
+        file_put_contents($this->input . '/z.xml', '<mapper namespace="' . str_repeat('Z', 300) . '"/>');
+        $this->assertRejected(new XmlMergeOptions($this->input, $this->out, $this->report), '0001-Z', 30);
+    }
+
+    public function testExportInTheInputTreeIsRejectedEvenThroughAnAlias(): void
+    {
+        symlink($this->input, $this->dir . '/alias');
+        $this->assertRejected(new XmlMergeOptions($this->input, 'alias/generated'), $this->input);
+        $this->assertRejected(new XmlMergeOptions($this->input, $this->input), $this->input);
+    }
+
+    public function testUnsafeReportsCannotOverwriteTheExportOrItsInputs(): void
+    {
+        [$first, $second] = $this->export()->writtenFiles;
+        unlink($this->input . '/b.xml');
+        foreach ([$first, $second, $this->out . '/.archetype-xml-merge.json', $this->input . '/a.xml'] as $path) {
+            $this->assertRejected(new XmlMergeOptions($this->input, $this->out, $path), $path);
         }
-        foreach ($items as $item) {
-            if ($item === '.' || $item === '..') {
-                continue;
-            }
-            $full = $path . '/' . $item;
-            if (is_dir($full)) {
-                $this->deleteDir($full);
-            } else {
-                @unlink($full);
-            }
+        symlink($first, $this->out . '/link.json');
+        $this->assertRejected(new XmlMergeOptions($this->input, $this->out, $this->out . '/link.json'), 'link.json');
+    }
+
+    public function testInvalidReportDestinationLeavesTheLastExportIntact(): void
+    {
+        $this->export();
+        unlink($this->input . '/b.xml');
+        $this->assertRejected(new XmlMergeOptions($this->input, $this->out, $this->out), $this->out, 30);
+        $longPath = $this->dir . '/' . str_repeat('R', 300) . '.json';
+        $this->assertRejected(new XmlMergeOptions($this->input, $this->out, $longPath), $longPath, 30);
+        self::assertCount(1, $this->export()->writtenFiles);
+    }
+
+    private function export(): XmlMergeResult
+    {
+        return $this->tool->execute(new XmlMergeOptions($this->input, $this->out, $this->report));
+    }
+
+    private function assertRejected(XmlMergeOptions $options, string $path, int $exit = 2): void
+    {
+        $before = $this->snapshot();
+        try {
+            $this->tool->execute($options);
+            self::fail('Expected unsafe output to be rejected for ' . $path);
+        } catch (ToolException $e) {
+            self::assertSame($exit, $e->exitCode(), $e->getMessage());
+            self::assertStringContainsString($path, $e->getMessage());
         }
-        @rmdir($path);
+        self::assertSame($before, $this->snapshot());
+    }
+
+    /** @return array<string,string> */
+    private function snapshot(): array
+    {
+        $files = [];
+        foreach (new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($this->dir, \FilesystemIterator::SKIP_DOTS)) as $entry) {
+            $path = $entry->getPathname();
+            $files[$path] = is_link($path) ? 'link:' . readlink($path) : file_get_contents($path);
+        }
+        ksort($files);
+        return $files;
     }
 }
-

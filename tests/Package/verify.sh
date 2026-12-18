@@ -36,6 +36,14 @@ if [[ -n "$unexpected" ]]; then
 fi
 
 php vendor/bin/archetype diagnostics --in mappers --no-sql --strict --json
+
+# Reuse the export directory after removing the user mapper from the input.
+php vendor/bin/archetype xml:merge --in mappers --out var/merged --strict
+php vendor/bin/archetype xml:merge --in mappers/weather.xml --out var/merged --report-out var/merged/report.json --strict
+php vendor/bin/archetype codegen --in var/merged --out var/from-export
+php vendor/bin/archetype codegen --in mappers/weather.xml --out var/from-source
+diff -r var/from-source var/from-export
+
 php vendor/bin/archetype codegen --in mappers --out var/generated
 printf '12\n15\n' > expected.txt
 php run.php > actual.txt

@@ -9,52 +9,26 @@ use Symfony\Component\Console\Tester\CommandTester;
 
 final class XmlMergeCommandTest extends TestCase
 {
-    private ?string $tmpDir = null;
-
-    protected function tearDown(): void
-    {
-        if ($this->tmpDir !== null && is_dir($this->tmpDir)) {
-            $this->deleteDir($this->tmpDir);
-        }
-        $this->tmpDir = null;
-    }
+    private const string FIXTURES = __DIR__ . '/../fixtures/xml/merge';
 
     public function testJsonOutputContainsMergedSummary(): void
     {
-        $inDir = $this->mkdirPath('in');
-        file_put_contents($inDir . '/base.xml', $this->baseXml());
-        file_put_contents($inDir . '/override.xml', $this->overrideXml());
-
-        $app = new ArchetypeApplication();
-        $command = $app->find('xml:merge');
-        $tester = new CommandTester($command);
-
-        $exit = $tester->execute([
-            '--in' => $inDir,
-            '--json' => true,
-            '--pretty' => true,
-        ]);
+        $tester = new CommandTester((new ArchetypeApplication())->find('xml:merge'));
+        $exit = $tester->execute(['--in' => self::FIXTURES . '/ok', '--json' => true, '--pretty' => true]);
 
         self::assertSame(0, $exit);
         $decoded = json_decode($tester->getDisplay(), true);
-        self::assertIsArray($decoded);
-        self::assertSame('ok', $decoded['status'] ?? null);
-        self::assertSame(1, $decoded['merged']['count'] ?? null);
-        self::assertSame([], $decoded['conflicts'] ?? null);
+        self::assertSame('ok', $decoded['status']);
+        self::assertSame(1, $decoded['merged']['count']);
+        self::assertSame([], $decoded['merged']['writtenFiles']);
+        self::assertSame([], $decoded['conflicts']);
     }
 
     public function testStrictModeReturnsErrorJsonOnConflict(): void
     {
-        $inDir = $this->mkdirPath('in-conflict');
-        file_put_contents($inDir . '/base.xml', $this->baseXml());
-        file_put_contents($inDir . '/override.xml', $this->conflictXml());
-
-        $app = new ArchetypeApplication();
-        $command = $app->find('xml:merge');
-        $tester = new CommandTester($command);
-
+        $tester = new CommandTester((new ArchetypeApplication())->find('xml:merge'));
         $exit = $tester->execute([
-            '--in' => $inDir,
+            '--in' => self::FIXTURES . '/conflict',
             '--strict' => true,
             '--json' => true,
             '--pretty' => true,
@@ -62,90 +36,40 @@ final class XmlMergeCommandTest extends TestCase
 
         self::assertSame(2, $exit);
         $decoded = json_decode($tester->getDisplay(), true);
-        self::assertIsArray($decoded);
-        self::assertFalse((bool)($decoded['ok'] ?? true));
-        self::assertStringContainsString('XML merge conflict:', (string)($decoded['error']['message'] ?? ''));
+        self::assertFalse($decoded['ok']);
+        self::assertStringContainsString('XML merge conflict:', $decoded['error']['message']);
     }
 
-    private function baseXml(): string
+    public function testJsonNamesUnmanagedOutputAndListOnlyIncludesCurrentXml(): void
     {
-        return <<<'XML'
-<?xml version="1.0" encoding="UTF-8"?>
-<mapper namespace="Archetype\Codegen\User\ExampleUser" interface="Archetype\Codegen\User\ExampleUser\UserRepository">
-  <resultMap id="UserMap" type="Archetype\Codegen\User\ExampleUser\User">
-    <id property="id" column="id"/>
-    <result property="username" column="username"/>
-    <result property="uuid" column="uuid"/>
-  </resultMap>
-  <select id="getUser" resultMap="UserMap">
-    SELECT id, username, uuid
-    FROM users
-    WHERE id = #{id}
-  </select>
-</mapper>
-XML;
-    }
+        $dir = sys_get_temp_dir() . '/archetype-xml-merge-command-<info>' . bin2hex(random_bytes(6));
+        mkdir($dir, 0700);
+        $file = $dir . '/custom.XML';
+        $tester = new CommandTester((new ArchetypeApplication())->find('xml:merge'));
+        $args = ['--in' => self::FIXTURES . '/ok', '--out' => $dir];
+        try {
+            file_put_contents($file, 'manual');
+            self::assertSame(2, $tester->execute($args + ['--json' => true]));
+            $error = json_decode($tester->getDisplay(), true);
+            self::assertFalse($error['ok']);
+            self::assertSame(2, $error['error']['code']);
+            self::assertStringContainsString($file, $error['error']['message']);
+            self::assertSame('manual', file_get_contents($file));
+            self::assertSame([], glob($dir . '/*.xml'));
+            self::assertSame(2, $tester->execute($args));
+            self::assertStringContainsString($file, $tester->getDisplay());
 
-    private function overrideXml(): string
-    {
-        return <<<'XML'
-<?xml version="1.0" encoding="UTF-8"?>
-<mapper namespace="Archetype\Codegen\User\ExampleUser" interface="Archetype\Codegen\User\ExampleUser\UserRepository">
-  <select id="getUser" resultMap="UserMap">
-    SELECT id, username, uuid
-    FROM users
-    WHERE id = #{id} AND active = 1
-  </select>
-</mapper>
-XML;
-    }
-
-    private function conflictXml(): string
-    {
-        return <<<'XML'
-<?xml version="1.0" encoding="UTF-8"?>
-<mapper namespace="Archetype\Codegen\User\ExampleUser" interface="Archetype\Codegen\User\ExampleUser\UserRepository">
-  <update id="getUser">
-    UPDATE users
-    SET username = #{username}
-    WHERE id = #{id}
-  </update>
-</mapper>
-XML;
-    }
-
-    private function mkdirPath(string $name): string
-    {
-        if ($this->tmpDir === null) {
-            $this->tmpDir = sys_get_temp_dir() . '/archetype-xml-merge-command-' . bin2hex(random_bytes(6));
-            mkdir($this->tmpDir, 0775, true);
-        }
-
-        $path = $this->tmpDir . '/' . $name;
-        if (!is_dir($path)) {
-            mkdir($path, 0775, true);
-        }
-        return $path;
-    }
-
-    private function deleteDir(string $path): void
-    {
-        $items = scandir($path);
-        if ($items === false) {
-            return;
-        }
-        foreach ($items as $item) {
-            if ($item === '.' || $item === '..') {
-                continue;
+            unlink($file);
+            self::assertSame(0, $tester->execute($args + ['--list' => true]));
+            self::assertStringStartsWith(glob($dir . '/*.xml')[0] . "\nMerged 1 mapper", $tester->getDisplay(true));
+            self::assertSame(0, $tester->execute($args + ['--json' => true]));
+            $summary = json_decode($tester->getDisplay(), true, flags: JSON_THROW_ON_ERROR);
+            self::assertSame(glob($dir . '/*.xml'), $summary['merged']['writtenFiles']);
+        } finally {
+            foreach (new \FilesystemIterator($dir) as $entry) {
+                unlink($entry->getPathname());
             }
-            $full = $path . '/' . $item;
-            if (is_dir($full)) {
-                $this->deleteDir($full);
-            } else {
-                @unlink($full);
-            }
+            rmdir($dir);
         }
-        @rmdir($path);
     }
 }
-

@@ -9,6 +9,7 @@
 
 ### Changed
 
+- Start `xml:merge --out` in a fresh directory outside the input tree. Keep `.archetype-xml-merge.json` alongside the XML. Rebuilds verify the previous export before replacing or removing files. An older untracked export or manually edited XML stops the command. A conflict with `--strict` preserves the last XML export and still writes the requested JSON report.
 - For direct callers of `XmlMergeService`, replace `$result->files` with `array_keys($result->mapperKeyByFile)`. The map includes fully overridden files. `$result->origins` now holds `XmlMergeOrigin` objects and replaces `originEntries`. Use `sourceOf($key)` in place of `sourceOfMapper($key)` or `sourceOf($key, 'statement', $id, $profile)` for a specific variant. Build keys with `XmlMergeOrigin::key($key, $kind, $id, $profile)`. The CLI report keeps `origins` as a list.
 - The JSON for `schema diff --sql` and the `sqlDiff` section of apply reports now include `driver` and `schema`. Check the exit code for driver errors. The old `warnings` field has been removed. `idempotencyWarnings` and structural compatibility warnings are unchanged.
 - Use `UnitOfWork` directly. The `EntityManager` facade has been removed. Replace `UnitOfWork::insert()` with `add()`, `UnitOfWork::update()` with `persist()`, and the facade's `delete()` and `deleteAll()` with `remove()` and `removeAll()`. Use `MapperRegistry::getMapper()` to obtain a mapper. SQL client methods are unchanged.

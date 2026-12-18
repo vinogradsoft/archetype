@@ -41,7 +41,11 @@ Specify `--out` to keep generated files separate from the input. Without it, the
 php vendor/bin/archetype xml:merge --in mappers --out var/merged --strict --json
 ```
 
-With just `weather.xml` you should find both `readStation` and `changeTemperature` in the merged XML. In a larger project, files are processed in sorted order by their resolved paths. Within one mapper namespace a later statement replaces an earlier one with the same ID and SQL profile. Overriding `profile="pg"` leaves the default SQL intact. The `origins` report names the winning file for each variant. Changing a `select` to an `update` is a conflict even across profiles. Check the exit code before using the export.
+With just `weather.xml` you should find both `readStation` and `changeTemperature` in the merged XML. In a larger project, files are processed in sorted order by their resolved paths. Within one mapper namespace a later statement replaces an earlier one with the same ID and SQL profile. Overriding `profile="pg"` leaves the default SQL intact. The `origins` report names the winning file for each variant.
+
+Use a new directory outside the input tree for the first export. Rerun the same command after disabling a module. Its obsolete XML files disappear and queries it overrode revert to the remaining definitions. The tool checks the previous file names and SHA-256 hashes against `.archetype-xml-merge.json` before writing. If you edited an export, added another XML file or have an older export without this manifest, keep that directory, move any intended changes into your source mappings and export to a fresh directory.
+
+Changing a `select` to an `update` is a conflict even across profiles. With `--strict`, a conflict leaves the previous XML in place and returns exit code 2. Add `--report-out var/merge-report.json` to keep the conflict details, including an empty `merged.writtenFiles` list. Always wait for a successful exit before using the export.
 
 For a hybrid mapper, point `codegen --in` at the directory containing the PHP interface and its XML files. The path in `#[Mapper(xml: ...)]` identifies the mapper. The generator merges its XML overrides first and then adds the statements declared in PHP. The XML export alone contains no PHP attributes.
 
