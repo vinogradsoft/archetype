@@ -16,8 +16,10 @@ final class SchemaDiffer
      * @param Snapshot $to
      * @return array{changes: string[], details: array<int,array<string,mixed>>}
      */
-    public function diff(array $from, array $to): array
+    public function diff(array $from, array $to, ?string $driver = null): array
     {
+        $drivers = SchemaSnapshot::declaredDrivers($from, $to, $driver);
+        $driver = count($drivers) === 1 ? $drivers[0] : null;
         $changes = [];
         $details = [];
 
@@ -43,7 +45,7 @@ final class SchemaDiffer
             $fromTable = $fromTables[$table];
             $toTable = $toTables[$table];
 
-            $this->diffColumns($table, $fromTable['columns'], $toTable['columns'], $changes, $details);
+            $this->diffColumns($driver, $table, $fromTable['columns'], $toTable['columns'], $changes, $details);
             $this->diffPrimaryKey($table, $fromTable['primaryKey'] ?? [], $toTable['primaryKey'] ?? [], $changes, $details);
             $this->diffForeignKeys($table, $fromTable['foreignKeys'] ?? [], $toTable['foreignKeys'] ?? [], $changes, $details);
             $this->diffIndexes($table, $fromTable['indexes'] ?? [], $toTable['indexes'] ?? [], $changes, $details);
@@ -53,12 +55,46 @@ final class SchemaDiffer
     }
 
     /**
+     * @internal
+     * @param ColumnDefinition $from
+     * @param ColumnDefinition $to
+     * @return array{type?:true,nullable?:true,default?:true}
+     */
+    public static function changedColumnFields(?string $driver, array $from, array $to): array
+    {
+        $fields = [];
+        if ($from['type'] !== $to['type'] && self::typeKey($driver, $from['type']) !== self::typeKey($driver, $to['type'])) {
+            $fields['type'] = true;
+        }
+        if ($from['nullable'] !== $to['nullable']) {
+            $fields['nullable'] = true;
+        }
+        if (($from['default'] ?? null) !== ($to['default'] ?? null)) {
+            $fields['default'] = true;
+        }
+        return $fields;
+    }
+
+    private static function typeKey(?string $driver, string $type): string
+    {
+        if ($driver !== 'pgsql' && $driver !== 'mysql') {
+            return $type;
+        }
+
+        return match (strtolower(trim($type))) {
+            'integer', 'int' => 'integer',
+            'int(11)', 'integer(11)' => $driver === 'mysql' ? 'integer' : $type,
+            default => $type,
+        };
+    }
+
+    /**
      * @param array<string,ColumnDefinition> $from
      * @param array<string,ColumnDefinition> $to
      * @param string[] $changes
      * @param array<int,array<string,mixed>> $details
      */
-    private function diffColumns(string $table, array $from, array $to, array &$changes, array &$details): void
+    private function diffColumns(?string $driver, string $table, array $from, array $to, array &$changes, array &$details): void
     {
         $fromCols = array_keys($from);
         $toCols = array_keys($to);
@@ -76,17 +112,18 @@ final class SchemaDiffer
         foreach (array_intersect($fromCols, $toCols) as $col) {
             $a = $from[$col];
             $b = $to[$col];
-            if ($a['type'] !== $b['type']) {
+            $fields = self::changedColumnFields($driver, $a, $b);
+            if (isset($fields['type'])) {
                 $changes[] = "~ column {$table}.{$col} type: {$a['type']} -> {$b['type']}";
                 $details[] = ['op' => 'alter_column', 'table' => $table, 'column' => $col, 'field' => 'type', 'from' => $a['type'], 'to' => $b['type']];
             }
-            if ($a['nullable'] !== $b['nullable']) {
+            if (isset($fields['nullable'])) {
                 $changes[] = "~ column {$table}.{$col} nullable: " . ($a['nullable'] ? 'true' : 'false') . ' -> ' . ($b['nullable'] ? 'true' : 'false');
                 $details[] = ['op' => 'alter_column', 'table' => $table, 'column' => $col, 'field' => 'nullable', 'from' => $a['nullable'], 'to' => $b['nullable']];
             }
-            $oldDefault = $a['default'] ?? null;
-            $newDefault = $b['default'] ?? null;
-            if ($oldDefault !== $newDefault) {
+            if (isset($fields['default'])) {
+                $oldDefault = $a['default'] ?? null;
+                $newDefault = $b['default'] ?? null;
                 $fromDef = $oldDefault === null ? 'NULL' : (string)$oldDefault;
                 $toDef = $newDefault === null ? 'NULL' : (string)$newDefault;
                 $changes[] = "~ column {$table}.{$col} default: {$fromDef} -> {$toDef}";
@@ -103,10 +140,10 @@ final class SchemaDiffer
      */
     private function diffPrimaryKey(string $table, array $from, array $to, array &$changes, array &$details): void
     {
-        $fromKey = implode(',', $from);
-        $toKey = implode(',', $to);
-        if ($fromKey !== $toKey) {
-            $changes[] = "~ primary key {$table}: [{$fromKey}] -> [{$toKey}]";
+        if ($from !== $to) {
+            $fromKey = json_encode($from, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
+            $toKey = json_encode($to, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
+            $changes[] = "~ primary key {$table}: {$fromKey} -> {$toKey}";
             $details[] = ['op' => 'alter_primary_key', 'table' => $table, 'from' => $from, 'to' => $to];
         }
     }

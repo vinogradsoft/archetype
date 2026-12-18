@@ -9,6 +9,7 @@
 
 ### Changed
 
+- The JSON for `schema diff --sql` and the `sqlDiff` section of apply reports now include `driver` and `schema`. Check the exit code for driver errors. The old `warnings` field has been removed. `idempotencyWarnings` and structural compatibility warnings are unchanged.
 - Use `UnitOfWork` directly. The `EntityManager` facade has been removed. Replace `UnitOfWork::insert()` with `add()`, `UnitOfWork::update()` with `persist()`, and the facade's `delete()` and `deleteAll()` with `remove()` and `removeAll()`. Use `MapperRegistry::getMapper()` to obtain a mapper. SQL client methods are unchanged.
 - Regenerate Criteria, Projection, pagination and data access classes together. Page parent rows and load collections through a separate `select` or `selectBatchId`. Declared pagination on a joined collection is rejected, and its Criteria class omits `limit()` and `offset()`.
 - Include implicit tenant and filter arguments in relation column maps. A single key column supplies scalar batch items, including a one-entry map. Bind `#{item}` for a scalar and `#{item.member}` for each part of a composite key.
@@ -43,6 +44,9 @@
 
 ### Fixed
 
+- Regenerate database snapshots before planning migrations. MySQL 8.4 exports now detect the selected database and retain table, column, index and constraint metadata. Exported types come from the database's SQL type declarations. Comparing `integer` with `int` or MariaDB's `int(11)` no longer schedules an unnecessary column change.
+- On MySQL and MariaDB, adding a primary key to a table without one now issues just `ADD PRIMARY KEY`. Rolling back a dropped key works on both servers.
+- Schema plans and SQL diffs now use one driver for both directions. An XML mapping paired with a snapshot inherits its driver and schema, so adding a table produces both `CREATE TABLE` and the corresponding `DROP TABLE`. When neither input supplies a driver, pass `--db pg` or `--db mysql`. Missing, unsupported or conflicting drivers stop SQL generation with exit code `2`.
 - The mapper XSD now compiles on recent libxml versions. It declares property maps, projections and indexes explicitly so editors can validate their structure.
 - Strict schema hooks accept system interpreter paths such as `/usr/bin/env` when the OS provides them through symlinks. Hooks that name a project-local alias for the same interpreter are rejected.
 - XML parsing and merging preserve explicit separators between adjacent conditions and includes. A line beginning with the PHP nowdoc delimiter in a multiline query no longer breaks the generated class.

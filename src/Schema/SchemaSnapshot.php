@@ -22,6 +22,22 @@ use InvalidArgumentException;
  */
 final class SchemaSnapshot
 {
+    /**
+     * @param Snapshot $from
+     * @param Snapshot $to
+     * @return list<string>
+     */
+    public static function declaredDrivers(array $from, array $to, ?string $explicit): array
+    {
+        $drivers = [];
+        foreach ([$from['driver'] ?? null, $to['driver'] ?? null, $explicit] as $name) {
+            if ($name !== null && $name !== '' && !in_array($name, $drivers, true)) {
+                $drivers[] = $name;
+            }
+        }
+        return $drivers;
+    }
+
     /** @return Snapshot */
     public static function fromJson(string $json): array
     {

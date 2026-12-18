@@ -3,11 +3,14 @@ declare(strict_types=1);
 
 namespace Archetype\Tool;
 
+use Archetype\Schema\SchemaSqlGenerator;
+
+/** @phpstan-import-type SqlDiff from SchemaSqlGenerator */
 final class SchemaResult
 {
     /**
      * @param array<string, mixed>|null $diff
-     * @param array<string, mixed>|null $sqlDiff
+     * @param SqlDiff|null $sqlDiff
      * @param array<string, mixed>|null $compatibility
      * @param array<string, mixed>|null $plan
      * @param array<string, mixed>|null $status

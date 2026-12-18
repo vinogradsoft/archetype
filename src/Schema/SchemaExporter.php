@@ -17,161 +17,81 @@ final class SchemaExporter
     public function export(PdoClient $client, ?string $schema = null): array
     {
         $driver = $client->driverName();
-        if ($driver === 'pgsql') {
-            return $this->exportPg($client, $schema);
+        if ($driver !== 'pgsql' && $driver !== 'mysql') {
+            throw new \RuntimeException('Unsupported driver for schema export: ' . ($driver ?? 'unknown'));
         }
-        if ($driver === 'mysql') {
-            return $this->exportMy($client, $schema);
-        }
-        throw new \RuntimeException('Unsupported driver for schema export: ' . ($driver ?? 'unknown'));
-    }
 
-    /** @return Snapshot */
-    private function exportPg(PdoClient $client, ?string $schema): array
-    {
-        $schema = $schema ?: $this->defaultPgSchema($client);
-        $tables = $this->pgTables($client, $schema);
-        $export = [];
-        foreach ($tables as $table) {
-            $export[$table] = [
-                'columns' => $this->pgColumns($client, $schema, $table),
-                'primaryKey' => $this->pgPrimaryKey($client, $schema, $table),
-                'foreignKeys' => $this->pgForeignKeys($client, $schema, $table),
-                'indexes' => $this->pgIndexes($client, $schema, $table),
+        $postgres = $driver === 'pgsql';
+        if ($schema === null || $schema === '') {
+            $query = $postgres ? 'select current_schema() as selected_name' : 'select database() as selected_name';
+            $schema = (string)($client->select($query)[0]['selected_name'] ?? '');
+            if ($schema === '') {
+                throw new \RuntimeException('No schema selected. Provide --schema or select a database schema.');
+            }
+        }
+
+        $tables = [];
+        foreach ($this->tableNames($client, $schema) as $table) {
+            $tables[$table] = [
+                'columns' => $this->columns($client, $schema, $table, $postgres),
+                'primaryKey' => $this->primaryKey($client, $schema, $table),
+                'foreignKeys' => $postgres
+                    ? $this->pgForeignKeys($client, $schema, $table)
+                    : $this->myForeignKeys($client, $schema, $table),
+                'indexes' => $postgres
+                    ? $this->pgIndexes($client, $schema, $table)
+                    : $this->myIndexes($client, $schema, $table),
             ];
         }
-        return [
-            'driver' => 'pgsql',
-            'schema' => $schema,
-            'tables' => $export,
-        ];
-    }
-
-    /** @return Snapshot */
-    private function exportMy(PdoClient $client, ?string $schema): array
-    {
-        $schema = $schema ?: $this->defaultMySchema($client);
-        $tables = $this->myTables($client, $schema);
-        $export = [];
-        foreach ($tables as $table) {
-            $export[$table] = [
-                'columns' => $this->myColumns($client, $schema, $table),
-                'primaryKey' => $this->myPrimaryKey($client, $schema, $table),
-                'foreignKeys' => $this->myForeignKeys($client, $schema, $table),
-                'indexes' => $this->myIndexes($client, $schema, $table),
-            ];
-        }
-        return [
-            'driver' => 'mysql',
-            'schema' => $schema,
-            'tables' => $export,
-        ];
-    }
-
-    private function defaultPgSchema(PdoClient $client): string
-    {
-        $row = $client->select('select current_schema() as schema')[0] ?? null;
-        $schema = is_array($row) ? (string)($row['schema'] ?? '') : '';
-        return $schema !== '' ? $schema : 'public';
-    }
-
-    private function defaultMySchema(PdoClient $client): string
-    {
-        $row = $client->select('select database() as schema')[0] ?? null;
-        $schema = is_array($row) ? (string)($row['schema'] ?? '') : '';
-        if ($schema === '') {
-            throw new \RuntimeException('MySQL schema not selected. Provide --schema or select database.');
-        }
-        return $schema;
+        return ['driver' => $driver, 'schema' => $schema, 'tables' => $tables];
     }
 
     /** @return string[] */
-    private function pgTables(PdoClient $client, string $schema): array
+    private function tableNames(PdoClient $client, string $schema): array
     {
         $rows = $client->select(
-            'select table_name from information_schema.tables where table_schema = :schema and table_type = :type order by table_name',
-            ['schema' => $schema, 'type' => 'BASE TABLE']
-        );
-        return $this->pluck($rows, 'table_name');
-    }
-
-    /** @return string[] */
-    private function myTables(PdoClient $client, string $schema): array
-    {
-        $rows = $client->select(
-            'select table_name from information_schema.tables where table_schema = :schema and table_type = :type order by table_name',
+            'select table_name as table_name from information_schema.tables ' .
+            'where table_schema = :schema and table_type = :type order by table_name',
             ['schema' => $schema, 'type' => 'BASE TABLE']
         );
         return $this->pluck($rows, 'table_name');
     }
 
     /** @return array<string,ColumnDefinition> */
-    private function pgColumns(PdoClient $client, string $schema, string $table): array
+    private function columns(PdoClient $client, string $schema, string $table, bool $postgres): array
     {
-        $rows = $client->select(
-            'select column_name, data_type, is_nullable, column_default, character_maximum_length, numeric_precision, numeric_scale ' .
-            'from information_schema.columns where table_schema = :schema and table_name = :table order by ordinal_position',
-            ['schema' => $schema, 'table' => $table]
-        );
-        $out = [];
-        foreach ($rows as $row) {
-            if (!isset($row['column_name'])) {
-                continue;
-            }
-            $type = $this->formatType($row);
-            $out[(string)$row['column_name']] = [
-                'type' => $type,
-                'nullable' => ((string)($row['is_nullable'] ?? '')) === 'YES',
-                'default' => $row['column_default'] ?? null,
-            ];
-        }
-        return $out;
-    }
+        $sql = $postgres
+            ? 'select c.column_name, pg_catalog.format_type(a.atttypid, a.atttypmod) as column_type, ' .
+              'c.is_nullable, c.column_default from information_schema.columns c ' .
+              'join pg_catalog.pg_namespace n on n.nspname = c.table_schema ' .
+              'join pg_catalog.pg_class t on t.relnamespace = n.oid and t.relname = c.table_name ' .
+              'join pg_catalog.pg_attribute a on a.attrelid = t.oid and a.attnum = c.ordinal_position ' .
+              'where c.table_schema = :schema and c.table_name = :table order by c.ordinal_position'
+            : 'select column_name as column_name, column_type as column_type, ' .
+              'is_nullable as is_nullable, column_default as column_default from information_schema.columns ' .
+              'where table_schema = :schema and table_name = :table order by ordinal_position';
 
-    /** @return array<string,ColumnDefinition> */
-    private function myColumns(PdoClient $client, string $schema, string $table): array
-    {
-        $rows = $client->select(
-            'select column_name, data_type, is_nullable, column_default, character_maximum_length, numeric_precision, numeric_scale ' .
-            'from information_schema.columns where table_schema = :schema and table_name = :table order by ordinal_position',
-            ['schema' => $schema, 'table' => $table]
-        );
-        $out = [];
-        foreach ($rows as $row) {
-            if (!isset($row['column_name'])) {
-                continue;
-            }
-            $type = $this->formatType($row);
-            $out[(string)$row['column_name']] = [
-                'type' => $type,
-                'nullable' => ((string)($row['is_nullable'] ?? '')) === 'YES',
-                'default' => $row['column_default'] ?? null,
+        $columns = [];
+        foreach ($client->select($sql, ['schema' => $schema, 'table' => $table]) as $row) {
+            $columns[(string)$row['column_name']] = [
+                'type' => (string)$row['column_type'],
+                'nullable' => $row['is_nullable'] === 'YES',
+                'default' => $row['column_default'],
             ];
         }
-        return $out;
+        return $columns;
     }
 
     /** @return string[] */
-    private function pgPrimaryKey(PdoClient $client, string $schema, string $table): array
+    private function primaryKey(PdoClient $client, string $schema, string $table): array
     {
         $rows = $client->select(
-            'select kcu.column_name from information_schema.table_constraints tc ' .
+            'select kcu.column_name as column_name from information_schema.table_constraints tc ' .
             'join information_schema.key_column_usage kcu on tc.constraint_name = kcu.constraint_name ' .
             'and tc.table_schema = kcu.table_schema and tc.table_name = kcu.table_name ' .
             'where tc.constraint_type = :type and tc.table_schema = :schema and tc.table_name = :table ' .
             'order by kcu.ordinal_position',
             ['type' => 'PRIMARY KEY', 'schema' => $schema, 'table' => $table]
-        );
-        return $this->pluck($rows, 'column_name');
-    }
-
-    /** @return string[] */
-    private function myPrimaryKey(PdoClient $client, string $schema, string $table): array
-    {
-        $rows = $client->select(
-            'select column_name from information_schema.statistics ' .
-            'where table_schema = :schema and table_name = :table and index_name = :index order by seq_in_index',
-            ['schema' => $schema, 'table' => $table, 'index' => 'PRIMARY']
         );
         return $this->pluck($rows, 'column_name');
     }
@@ -200,8 +120,9 @@ final class SchemaExporter
     private function myForeignKeys(PdoClient $client, string $schema, string $table): array
     {
         $rows = $client->select(
-            'select kcu.constraint_name, kcu.column_name, kcu.referenced_table_name as foreign_table_name, ' .
-            'kcu.referenced_column_name as foreign_column_name, rc.update_rule, rc.delete_rule ' .
+            'select kcu.constraint_name as constraint_name, kcu.column_name as column_name, ' .
+            'kcu.referenced_table_name as foreign_table_name, kcu.referenced_column_name as foreign_column_name, ' .
+            'rc.update_rule as update_rule, rc.delete_rule as delete_rule ' .
             'from information_schema.key_column_usage kcu ' .
             'join information_schema.referential_constraints rc on kcu.constraint_name = rc.constraint_name ' .
             'and kcu.constraint_schema = rc.constraint_schema ' .
@@ -234,7 +155,7 @@ final class SchemaExporter
     private function myIndexes(PdoClient $client, string $schema, string $table): array
     {
         $rows = $client->select(
-            'select index_name, non_unique, seq_in_index, column_name ' .
+            'select index_name as index_name, (non_unique = 0) as is_unique, column_name as column_name ' .
             'from information_schema.statistics ' .
             'where table_schema = :schema and table_name = :table and index_name <> :pk ' .
             'order by index_name, seq_in_index',
@@ -250,15 +171,11 @@ final class SchemaExporter
     {
         $out = [];
         foreach ($rows as $row) {
-            if (!isset($row['index_name'])) {
-                continue;
-            }
             $name = (string)$row['index_name'];
             if (!isset($out[$name])) {
-                $unique = isset($row['non_unique']) ? ((int)$row['non_unique'] === 0) : (bool)($row['is_unique'] ?? false);
                 $out[$name] = [
                     'columns' => [],
-                    'unique' => $unique,
+                    'unique' => (bool)$row['is_unique'],
                 ];
             }
             $col = $row['column_name'] ?? null;
@@ -276,21 +193,18 @@ final class SchemaExporter
     {
         $out = [];
         foreach ($rows as $row) {
-            if (!isset($row['constraint_name'])) {
-                continue;
-            }
             $name = (string)$row['constraint_name'];
             if (!isset($out[$name])) {
                 $out[$name] = [
                     'columns' => [],
-                    'refTable' => (string)($row['foreign_table_name'] ?? ''),
+                    'refTable' => (string)$row['foreign_table_name'],
                     'refColumns' => [],
                     'onUpdate' => isset($row['update_rule']) ? (string)$row['update_rule'] : null,
                     'onDelete' => isset($row['delete_rule']) ? (string)$row['delete_rule'] : null,
                 ];
             }
-            $out[$name]['columns'][] = (string)($row['column_name'] ?? '');
-            $out[$name]['refColumns'][] = (string)($row['foreign_column_name'] ?? '');
+            $out[$name]['columns'][] = (string)$row['column_name'];
+            $out[$name]['refColumns'][] = (string)$row['foreign_column_name'];
         }
         return $out;
     }
@@ -303,29 +217,10 @@ final class SchemaExporter
         $out = [];
         foreach ($rows as $row) {
             if (!isset($row[$key])) {
-                continue;
+                throw new \RuntimeException("Expected '{$key}' in schema metadata.");
             }
             $out[] = (string)$row[$key];
         }
         return $out;
-    }
-
-    /** @param array<string,mixed> $row */
-    private function formatType(array $row): string
-    {
-        $type = (string)($row['data_type'] ?? '');
-        $len = $row['character_maximum_length'] ?? null;
-        $precision = $row['numeric_precision'] ?? null;
-        $scale = $row['numeric_scale'] ?? null;
-        if ($len !== null && $len !== '') {
-            return $type . '(' . $len . ')';
-        }
-        if ($precision !== null && $precision !== '') {
-            if ($scale !== null && $scale !== '') {
-                return $type . '(' . $precision . ',' . $scale . ')';
-            }
-            return $type . '(' . $precision . ')';
-        }
-        return $type;
     }
 }

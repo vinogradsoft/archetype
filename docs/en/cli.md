@@ -53,7 +53,21 @@ php vendor/bin/archetype schema diff --from var/schema/before.json --to var/sche
 
 This preview needs no server. Look for `CREATE TABLE` in the forward SQL and `DROP TABLE` in the rollback. Dropping the table would also delete any notes added since the migration.
 
-For an existing application, take a snapshot of the real starting schema with `schema export`. On MySQL 8.4, pass the database name explicitly with `--schema`. Use `schema plan` to save a plan for review. Inspect the SQL, manual steps and rollback policy before running `schema apply` against a test database. Check `schema status` afterwards to see the recorded migration.
+If your XML already describes the columns, you can use it as either side of a diff or plan. Save the [notes mapping](../ru/reference/schema-tools.md#как-сравнить-снимок-с-маппингом) in `var/schema/mapping/notes.xml` and run the following command.
+
+```sh
+php vendor/bin/archetype schema plan --from var/schema/before.json --to-mapping var/schema/mapping --json --pretty
+```
+
+Under `plan.migration`, check that `driver` matches the snapshot and that `statements.up` creates `station_notes` and `statements.down` drops it. The plan uses the target schema name when present, then the source name. You can override it with `--schema`. The SQL uses unqualified table names.
+
+A structural diff between two XML directories needs no driver. To generate SQL or a plan when neither input specifies a driver, pass `--db pg` for PostgreSQL or `--db mysql` for MySQL and MariaDB. Missing, unsupported or conflicting drivers stop SQL generation with exit code `2`. For `schema apply`, use snapshots or `db`.
+
+**A mapping directory describes the whole target schema.** A plan against a directory containing only `notes.xml` will propose dropping other tables present in the source.
+
+For an existing application, take a fresh snapshot with `schema export`. It reads the current PostgreSQL schema or the selected MySQL or MariaDB database. Pass `--schema` to choose one explicitly. Older MySQL 8.4 exports could omit tables, and older snapshots could contain invalid integer types.
+
+Use `schema plan` to save a plan for review. Inspect the SQL, manual steps and rollback policy before running `schema apply` against a test database. Check `schema status` afterwards to see the recorded migration.
 
 ## Inspect fixtures and caches
 

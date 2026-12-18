@@ -154,7 +154,7 @@ php vendor/bin/archetype xml:merge --in mappers/ --out var/merged --report-out v
 
 | Опция | Где используется | Описание |
 |-------|-------------------|----------|
-| `--db <pg\|mysql>` | все действия, где нужен `db` | Драйвер |
+| `--db <pg\|mysql>` | подключение к базе, `diff --sql`, `plan`, `apply` | Выбрать драйвер для подключения или генерации SQL по файлам |
 | `--schema <name>` | `export/diff/plan/apply/status` | Имя схемы/БД |
 | `--out <file>` | `export/plan` | Путь для снимка или плана |
 | `--from <db\|file>` | `diff/plan/apply` | Источник |
@@ -199,6 +199,7 @@ php vendor/bin/archetype xml:merge --in mappers/ --out var/merged --report-out v
 - `--from` и `--from-mapping` нельзя комбинировать.
 - `--to` и `--to-mapping` нельзя комбинировать.
 - Пути к маппингу можно передать только в `diff` и `plan`. Для `apply` нужны снимки или подключение к базе.
+- Для SQL нужен один драйвер. Команда берёт его из снимка или из `--db`. Для двух каталогов XML добавьте `--db pg` или `--db mysql`. Сравнение структуры работает и без драйвера.
 - `--continue-on-error` требует `--tx-scope=none`.
 - `--retry` несовместим с `--continue-on-error`.
 - `--retry-base-ms` не может быть больше `--retry-max-ms`.
@@ -217,10 +218,11 @@ php vendor/bin/archetype schema plan --verify-chain 'var/schema/plans/*.json' --
 php vendor/bin/archetype schema apply --from var/schema/before.json --to var/schema/after.json --db pg --preflight-only --json
 ```
 
-Для [сравнения с XML](schema-tools.md#как-сравнить-снимок-с-маппингом) запросите список изменений в формате JSON. При `--to-mapping` генератору SQL может не хватить сведений о драйвере.
+Для [сравнения с XML](schema-tools.md#как-сравнить-снимок-с-маппингом) сохраните `notes.xml` в отдельном каталоге. В этом примере обе команды используют драйвер из `before.json`.
 
 ```bash
-php vendor/bin/archetype schema diff --from var/schema/before.json --to-mapping var/schema/mapping --json --pretty
+php vendor/bin/archetype schema diff --from var/schema/before.json --to-mapping var/schema/mapping --sql --show-rollback
+php vendor/bin/archetype schema plan --from var/schema/before.json --to-mapping var/schema/mapping --json --pretty
 ```
 
 После [настройки подключения](schema-tools.md#как-подключить-тестовую-базу) можно сохранить фактическую схему тестовой базы и посмотреть историю миграций.

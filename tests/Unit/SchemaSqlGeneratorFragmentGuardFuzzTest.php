@@ -6,7 +6,10 @@ namespace Test\Unit;
 use Archetype\Schema\SchemaSqlGenerator;
 use PHPUnit\Framework\TestCase;
 
-/** @group security */
+/**
+ * @group security
+ * @phpstan-import-type SqlDiff from SchemaSqlGenerator
+ */
 final class SchemaSqlGeneratorFragmentGuardFuzzTest extends TestCase
 {
     /**
@@ -138,18 +141,7 @@ final class SchemaSqlGeneratorFragmentGuardFuzzTest extends TestCase
         yield 'now builtin' => ['NOW()'];
     }
 
-    /**
-     * @return array{
-     *   statements:string[],
-     *   rollback:string[],
-     *   warnings:string[],
-     *   manual:array<int,array<string,mixed>>,
-     *   rollbackPolicy:array{mode:string,reasons:string[]},
-     *   risk:array<string,mixed>,
-     *   idempotent:bool,
-     *   idempotencyWarnings:string[]
-     * }
-     */
+    /** @return SqlDiff */
     private function generateForType(string $driver, string $type): array
     {
         $from = [
@@ -173,18 +165,7 @@ final class SchemaSqlGeneratorFragmentGuardFuzzTest extends TestCase
         return (new SchemaSqlGenerator())->generate($from, $to);
     }
 
-    /**
-     * @return array{
-     *   statements:string[],
-     *   rollback:string[],
-     *   warnings:string[],
-     *   manual:array<int,array<string,mixed>>,
-     *   rollbackPolicy:array{mode:string,reasons:string[]},
-     *   risk:array<string,mixed>,
-     *   idempotent:bool,
-     *   idempotencyWarnings:string[]
-     * }
-     */
+    /** @return SqlDiff */
     private function generateForDefault(string $driver, string $default): array
     {
         $from = [

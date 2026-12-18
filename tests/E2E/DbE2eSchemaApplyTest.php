@@ -4,6 +4,9 @@ declare(strict_types=1);
 namespace Test\E2E;
 
 use Archetype\Database\ClientRegistry;
+use Archetype\Database\PdoClient;
+use Archetype\Schema\SchemaExporter;
+use Archetype\Schema\SchemaSqlGenerator;
 use Archetype\Tool\SchemaOptions;
 use Archetype\Tool\SchemaTool;
 use Archetype\Tool\ToolException;
@@ -11,32 +14,169 @@ use PHPUnit\Framework\TestCase;
 
 final class DbE2eSchemaApplyTest extends TestCase
 {
-    public function testSchemaApplyWithPostgres(): void
+    public static function databaseDrivers(): iterable
     {
-        $params = $this->pgParams();
-        if ($params === null) {
-            $this->markTestSkipped('Set ARCHETYPE_TEST_PG_HOST, ARCHETYPE_TEST_PG_DB, ARCHETYPE_TEST_PG_USER to run Postgres e2e test.');
-        }
-
-        $registry = new ClientRegistry();
-        $registry->registerPdoPg('default', $params);
-        $this->runScenario($registry, 'pg', 'pgsql');
+        yield 'PostgreSQL' => ['pg', 'pgsql'];
+        yield 'MySQL' => ['mysql', 'mysql'];
     }
 
-    public function testSchemaApplyWithMySql(): void
+    private function client(string $db): PdoClient
     {
-        $params = $this->mysqlParams();
-        if ($params === null) {
-            $this->markTestSkipped('Set ARCHETYPE_TEST_MYSQL_HOST (or _SOCKET), ARCHETYPE_TEST_MYSQL_DB, ARCHETYPE_TEST_MYSQL_USER to run MySQL e2e test.');
-        }
-
         $registry = new ClientRegistry();
-        $registry->registerPdoMy('default', $params);
-        $this->runScenario($registry, 'mysql', 'mysql');
+        if ($db === 'pg') {
+            $params = $this->pgParams();
+            if ($params === null) {
+                $this->markTestSkipped('Set ARCHETYPE_TEST_PG_HOST, ARCHETYPE_TEST_PG_DB, ARCHETYPE_TEST_PG_USER to run Postgres e2e test.');
+            }
+            $registry->registerPdoPg('default', $params);
+        } else {
+            $params = $this->mysqlParams();
+            if ($params === null) {
+                $this->markTestSkipped('Set ARCHETYPE_TEST_MYSQL_HOST (or _SOCKET), ARCHETYPE_TEST_MYSQL_DB, ARCHETYPE_TEST_MYSQL_USER to run MySQL e2e test.');
+            }
+            $registry->registerPdoMy('default', $params);
+        }
+        $client = $registry->get('default');
+        self::assertInstanceOf(PdoClient::class, $client);
+        return $client;
     }
 
-    private function runScenario(ClientRegistry $registry, string $db, string $driver): void
+    /** @dataProvider databaseDrivers */
+    public function testPlanFromDatabaseInheritsTheCurrentSchema(string $db, string $driver): void
     {
+        $client = $this->client($db);
+        $current = $driver === 'pgsql' ? 'current_schema()' : 'DATABASE()';
+        $schema = $client->select("SELECT {$current} AS selected_name")[0]['selected_name'];
+        $table = 'archetype_e2e_export_' . bin2hex(random_bytes(6));
+        $quoted = $this->quoteIdent($driver, $table);
+        $index = $table . '_body';
+        $fk = $table . '_fk';
+        $path = tempnam(sys_get_temp_dir(), 'schema_export_');
+        $tool = new SchemaTool();
+        $client->update("CREATE TABLE {$quoted} (
+            id integer NOT NULL PRIMARY KEY, body varchar(30) NOT NULL, parent_id integer,
+            CONSTRAINT {$fk} FOREIGN KEY (parent_id) REFERENCES {$quoted} (id)
+        )");
+        try {
+            $client->update("CREATE UNIQUE INDEX {$index} ON {$quoted} (body)");
+            $tool->execute(new SchemaOptions(action: 'export', db: $db, out: $path));
+            $snapshot = json_decode(file_get_contents($path), true, flags: JSON_THROW_ON_ERROR);
+            self::assertSame($schema, $snapshot['schema']);
+            self::assertArrayHasKey($table, $snapshot['tables']);
+            self::assertArrayHasKey('id', $snapshot['tables'][$table]['columns']);
+            self::assertSame(['id'], $snapshot['tables'][$table]['primaryKey']);
+            self::assertSame(['body'], $snapshot['tables'][$table]['indexes'][$index]['columns']);
+            self::assertTrue($snapshot['tables'][$table]['indexes'][$index]['unique']);
+            self::assertSame(['parent_id'], $snapshot['tables'][$table]['foreignKeys'][$fk]['columns']);
+            self::assertSame(['id'], $snapshot['tables'][$table]['foreignKeys'][$fk]['refColumns']);
+
+            $result = $tool->execute(new SchemaOptions(action: 'plan', db: $db, from: 'db', to: $path, json: true));
+            $migration = $result->plan['migration'];
+            self::assertSame($driver, $migration['driver']);
+            self::assertSame($schema, $migration['schema']);
+            self::assertSame(['up' => [], 'down' => []], $migration['statements']);
+        } finally {
+            unlink($path);
+            $client->update("DROP TABLE IF EXISTS {$quoted}");
+        }
+    }
+
+    /** @dataProvider databaseDrivers */
+    public function testMappingPlanCreatesAndDropsTable(string $db, string $driver): void
+    {
+        $client = $this->client($db);
+        $table = 'archetype_e2e_notes_' . bin2hex(random_bytes(6));
+        $quoted = $this->quoteIdent($driver, $table);
+        $schema = $driver === 'pgsql' ? 'current_schema()' : 'DATABASE()';
+        $lookup = "SELECT 1 FROM information_schema.tables WHERE table_schema = {$schema} AND table_name = :name";
+        self::assertSame([], $client->select($lookup, ['name' => $table]));
+
+        $dir = sys_get_temp_dir() . '/' . $table;
+        mkdir($dir, 0700);
+        $snapshot = $this->writeSnapshot(['driver' => $driver, 'tables' => []]);
+        try {
+            file_put_contents($dir . '/notes.xml', <<<XML
+<mapper namespace="App\Notes">
+    <resultMap id="NoteMap" type="App\Notes\Note" table="{$table}">
+        <id property="id" column="id" dbType="integer"/>
+        <result property="body" column="body" dbType="text" nullable="false"/>
+    </resultMap>
+</mapper>
+XML);
+            $result = (new SchemaTool())->execute(new SchemaOptions(
+                action: 'plan', from: $snapshot, toMapping: $dir, json: true,
+            ));
+            $migration = $result->plan['migration'];
+            self::assertSame($driver, $migration['driver']);
+            self::assertCount(1, $migration['statements']['up']);
+            self::assertCount(1, $migration['statements']['down']);
+
+            $client->update($migration['statements']['up'][0]);
+            self::assertCount(1, $client->select($lookup, ['name' => $table]));
+            $client->update("INSERT INTO {$quoted} (id, body) VALUES (1, 'Sensor moved')");
+            self::assertSame([['body' => 'Sensor moved']], $client->select("SELECT body FROM {$quoted} WHERE id = 1"));
+            $exported = (new SchemaExporter())->export($client);
+            self::assertArrayHasKey($table, $exported['tables']);
+            $exported['tables'] = [$table => $exported['tables'][$table]];
+            file_put_contents($snapshot, json_encode($exported, JSON_THROW_ON_ERROR));
+            $repeat = (new SchemaTool())->execute(new SchemaOptions(
+                action: 'plan', from: $snapshot, toMapping: $dir, json: true,
+            ));
+            self::assertSame(['up' => [], 'down' => []], $repeat->plan['migration']['statements']);
+            $restore = (new SchemaSqlGenerator())->generate(
+                $exported,
+                ['tables' => []],
+            );
+            self::assertSame($migration['statements']['down'], $restore['statements']);
+            $client->update($migration['statements']['down'][0]);
+            self::assertSame([], $client->select($lookup, ['name' => $table]));
+            $client->update($restore['rollback'][0]);
+            self::assertSame([], $client->select("SELECT id, body FROM {$quoted}"));
+        } finally {
+            unlink($dir . '/notes.xml');
+            rmdir($dir);
+            unlink($snapshot);
+            $client->update("DROP TABLE IF EXISTS {$quoted}");
+        }
+    }
+
+    /** @dataProvider databaseDrivers */
+    public function testRollbackRestoresADroppedPrimaryKey(string $db, string $driver): void
+    {
+        $client = $this->client($db);
+        $table = 'archetype_e2e_pk_' . bin2hex(random_bytes(6));
+        $quoted = $this->quoteIdent($driver, $table);
+        $schema = $driver === 'pgsql' ? 'current_schema()' : 'DATABASE()';
+        $keys = "SELECT 1 FROM information_schema.table_constraints
+                 WHERE table_schema = {$schema} AND table_name = :name AND constraint_type = 'PRIMARY KEY'";
+        $columns = ['id' => ['type' => 'integer', 'nullable' => false]];
+        $diff = (new SchemaSqlGenerator())->generate(
+            ['driver' => $driver, 'tables' => [$table => ['columns' => $columns, 'primaryKey' => ['id']]]],
+            ['tables' => [$table => ['columns' => $columns, 'primaryKey' => []]]],
+        );
+
+        $client->update("CREATE TABLE {$quoted} (id integer NOT NULL PRIMARY KEY)");
+        try {
+            $client->update("INSERT INTO {$quoted} (id) VALUES (1)");
+            self::assertCount(1, $client->select($keys, ['name' => $table]));
+            foreach ($diff['statements'] as $statement) {
+                $client->update($statement);
+            }
+            self::assertSame([], $client->select($keys, ['name' => $table]));
+            foreach ($diff['rollback'] as $statement) {
+                $client->update($statement);
+            }
+            self::assertCount(1, $client->select($keys, ['name' => $table]));
+            self::assertCount(1, $client->select("SELECT id FROM {$quoted} WHERE id = 1"));
+        } finally {
+            $client->update("DROP TABLE IF EXISTS {$quoted}");
+        }
+    }
+
+    /** @dataProvider databaseDrivers */
+    public function testSchemaApply(string $db, string $driver): void
+    {
+        $client = $this->client($db);
         $suffix = substr(bin2hex((string)random_bytes(6)), 0, 12);
         $table = 'archetype_e2e_schema_apply_' . $suffix;
         $quotedTable = $this->quoteIdent($driver, $table);
@@ -91,7 +231,6 @@ final class DbE2eSchemaApplyTest extends TestCase
         ]);
 
         $tool = new SchemaTool($this->rootPath(''));
-        $client = $registry->get('default');
         $actor = 'schema-e2e';
 
         try {
@@ -240,6 +379,9 @@ WHERE migration_id = :id AND direction = :direction',
             }
             self::assertFalse($fullNameColumnExists);
         } finally {
+            foreach ([$fromFile, $toFile, $manualFromFile, $manualToFile] as $snapshot) {
+                unlink($snapshot);
+            }
             try {
                 $client->update('DROP TABLE IF EXISTS ' . $quotedTable);
             } catch (\Throwable) {

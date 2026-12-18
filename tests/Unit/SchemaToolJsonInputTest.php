@@ -31,6 +31,54 @@ final class SchemaToolJsonInputTest extends TestCase
         self::assertSame(['- table items'], $result->diff['changes']);
     }
 
+    /** @dataProvider invalidSqlDrivers */
+    public function testInvalidDriverStopsSqlBeforeWritingAPlan(
+        string $action,
+        string $fromDriver,
+        string $toDriver,
+        ?string $db,
+        string $reason,
+    ): void {
+        $from = $this->writeSnapshot(['driver' => $fromDriver, 'tables' => []]);
+        $to = $this->writeSnapshot(['driver' => $toDriver, 'tables' => []]);
+        $out = $this->writeFile('existing plan');
+
+        try {
+            (new SchemaTool())->execute(new SchemaOptions(
+                action: $action, db: $db, from: $from, to: $to, out: $out,
+                sql: $action === 'diff', dryRun: $action === 'apply',
+            ));
+            self::fail('An invalid driver must stop SQL generation.');
+        } catch (ToolException $error) {
+            self::assertSame(ToolException::EXIT_INVALID_INPUT, $error->exitCode());
+            self::assertStringContainsString($reason, $error->getMessage());
+            self::assertSame('existing plan', file_get_contents($out));
+        }
+    }
+
+    public static function invalidSqlDrivers(): iterable
+    {
+        yield 'different snapshots' => ['plan', 'pgsql', 'mysql', null, 'Conflicting'];
+        yield 'different explicit connection' => ['apply', 'pgsql', 'pgsql', 'mysql', 'Conflicting'];
+        yield 'unsupported source' => ['diff', 'sqlite', 'mysql', null, 'sqlite'];
+        yield 'unsupported target' => ['plan', 'pgsql', 'other', 'pg', 'other'];
+        yield 'unknown CLI alias' => ['plan', '', '', 'sqlite', 'sqlite'];
+        yield 'missing driver' => ['apply', '', '', null, '--db'];
+    }
+
+    public function testInvalidAliasFailsBeforeConnectingToTheDatabase(): void
+    {
+        try {
+            (new SchemaTool())->execute(new SchemaOptions(
+                action: 'plan', db: 'sqlite', from: 'db', to: 'db', json: true,
+            ));
+            self::fail('An invalid --db value must be rejected before opening a connection.');
+        } catch (ToolException $error) {
+            self::assertSame(ToolException::EXIT_INVALID_INPUT, $error->exitCode());
+            self::assertStringContainsString('sqlite', $error->getMessage());
+        }
+    }
+
     /** @dataProvider invalidSnapshotProvider */
     public function testMalformedSnapshotCannotGenerateMigration(string $json, string $key): void
     {

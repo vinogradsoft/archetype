@@ -9,59 +9,52 @@ namespace Archetype\Schema;
  * @phpstan-import-type IndexDefinition from SchemaSnapshot
  * @phpstan-import-type ForeignKeyDefinition from SchemaSnapshot
  * @phpstan-import-type TableDefinition from SchemaSnapshot
+ * @phpstan-type DirectionRisk array{
+ *   overall:string,
+ *   summary:array{safe:int,recheck:int,manual:int},
+ *   steps:list<array{index:int,direction:string,level:string,reason:string,statement:string}>
+ * }
+ * @phpstan-type SqlDiff array{
+ *   driver:'pgsql'|'mysql',
+ *   schema:string,
+ *   statements:list<string>,
+ *   rollback:list<string>,
+ *   manual:list<array<string,mixed>>,
+ *   rollbackPolicy:array{mode:'auto'|'manual-only',reasons:list<string>},
+ *   risk:array{up:DirectionRisk,down:DirectionRisk},
+ *   idempotent:bool,
+ *   idempotencyWarnings:list<string>
+ * }
  */
 final class SchemaSqlGenerator
 {
     /**
      * @param Snapshot $from
      * @param Snapshot $to
-     * @return array{
-     *   statements:string[],
-     *   rollback:string[],
-     *   warnings:string[],
-     *   manual:array<int,array<string,mixed>>,
-     *   rollbackPolicy:array{mode:string,reasons:string[]},
-     *   risk:array{
-     *     up:array{
-     *       overall:string,
-     *       summary:array{safe:int,recheck:int,manual:int},
-     *       steps:array<int,array{
-     *         index:int,
-     *         direction:string,
-     *         level:string,
-     *         reason:string,
-     *         statement:string
-     *       }>
-     *     },
-     *     down:array{
-     *       overall:string,
-     *       summary:array{safe:int,recheck:int,manual:int},
-     *       steps:array<int,array{
-     *         index:int,
-     *         direction:string,
-     *         level:string,
-     *         reason:string,
-     *         statement:string
-     *       }>
-     *     }
-     *   },
-     *   idempotent:bool,
-     *   idempotencyWarnings:string[]
-     * }
+     * @return SqlDiff
      */
-    public function generate(array $from, array $to): array
-    {
-        [$statements, $warnings] = $this->generateStatements($from, $to);
-        [$rollback, $rollbackWarnings] = $this->generateStatements($to, $from);
-        $manual = $this->buildManualZones($from, $to);
-        $rollbackPolicy = $this->buildRollbackPolicy($statements, $rollback, $manual, $rollbackWarnings);
+    public function generate(
+        array $from,
+        array $to,
+        ?string $driver = null,
+        ?string $schema = null,
+    ): array {
+        $driver = $this->resolveDriver(SchemaSnapshot::declaredDrivers($from, $to, $driver));
+        if ($schema === null || $schema === '') {
+            $schema = ($to['schema'] ?? '') !== '' ? $to['schema'] : ($from['schema'] ?? '');
+        }
+        $statements = $this->generateStatements($driver, $from, $to);
+        $rollback = $this->generateStatements($driver, $to, $from);
+        $manual = $this->buildManualZones($driver, $from, $to);
+        $rollbackPolicy = $this->buildRollbackPolicy($statements, $rollback, $manual);
         $risk = $this->classifySqlRisk($statements, $rollback);
         $idempotency = $this->analyzeIdempotency($statements);
 
         return [
+            'driver' => $driver,
+            'schema' => $schema,
             'statements' => $statements,
             'rollback' => $rollback,
-            'warnings' => array_values(array_unique(array_merge($warnings, $rollbackWarnings))),
             'manual' => $manual,
             'rollbackPolicy' => $rollbackPolicy,
             'risk' => $risk,
@@ -71,22 +64,35 @@ final class SchemaSqlGenerator
     }
 
     /**
+     * @param list<string> $drivers
+     * @return 'pgsql'|'mysql'
+     */
+    private function resolveDriver(array $drivers): string
+    {
+        $resolved = null;
+        foreach ($drivers as $driver) {
+            if ($driver !== 'pgsql' && $driver !== 'mysql') {
+                throw new \InvalidArgumentException("Unsupported schema SQL driver '{$driver}'.");
+            }
+            if ($resolved !== null) {
+                throw new \InvalidArgumentException("Conflicting schema SQL drivers '{$resolved}' and '{$driver}'.");
+            }
+            $resolved = $driver;
+        }
+        return $resolved ?? throw new \InvalidArgumentException('A database driver is required to generate schema SQL.');
+    }
+
+    /**
      * @param Snapshot $from
      * @param Snapshot $to
-     * @return array{0:string[],1:string[]}
+     * @return list<string>
      */
-    private function generateStatements(array $from, array $to): array
+    private function generateStatements(string $driver, array $from, array $to): array
     {
-        $driver = (string)($to['driver'] ?? $from['driver'] ?? '');
-        if (!in_array($driver, ['pgsql', 'mysql'], true)) {
-            return [[], ['Unsupported driver for SQL diff: ' . ($driver !== '' ? $driver : 'unknown')]];
-        }
-
         $fromTables = $from['tables'];
         $toTables = $to['tables'];
 
         $statements = [];
-        $warnings = [];
 
         $fromNames = array_keys($fromTables);
         $toNames = array_keys($toTables);
@@ -111,12 +117,12 @@ final class SchemaSqlGenerator
             $toTable = $toTables[$table];
 
             $this->diffColumnsSql($driver, $table, $fromTable, $toTable, $statements);
-            $this->diffPrimaryKeySql($driver, $table, $fromTable, $toTable, $statements, $warnings);
+            $this->diffPrimaryKeySql($driver, $table, $fromTable, $toTable, $statements);
             $this->diffIndexesSql($driver, $table, $fromTable, $toTable, $statements);
             $this->diffForeignKeysSql($driver, $table, $fromTable, $toTable, $statements);
         }
 
-        return [$statements, $warnings];
+        return $statements;
     }
 
     /** @param TableDefinition $def */
@@ -143,7 +149,7 @@ final class SchemaSqlGenerator
     /**
      * @param TableDefinition $fromTable
      * @param TableDefinition $toTable
-     * @param string[] $statements
+     * @param list<string> $statements
      */
     private function diffColumnsSql(string $driver, string $table, array $fromTable, array $toTable, array &$statements): void
     {
@@ -168,19 +174,18 @@ final class SchemaSqlGenerator
         foreach (array_intersect($fromNames, $toNames) as $name) {
             $from = $fromCols[$name];
             $to = $toCols[$name];
-
-            if ($driver === 'mysql') {
-                $change = $from['type'] !== $to['type']
-                    || $from['nullable'] !== $to['nullable']
-                    || ($from['default'] ?? null) !== ($to['default'] ?? null);
-                if ($change) {
-                    $statements[] = 'ALTER TABLE ' . $this->quoteIdent($driver, $table)
-                        . ' MODIFY COLUMN ' . $this->columnDefinition($driver, $name, $to);
-                }
+            $changes = SchemaDiffer::changedColumnFields($driver, $from, $to);
+            if ($changes === []) {
                 continue;
             }
 
-            if ($from['type'] !== $to['type']) {
+            if ($driver === 'mysql') {
+                $statements[] = 'ALTER TABLE ' . $this->quoteIdent($driver, $table)
+                    . ' MODIFY COLUMN ' . $this->columnDefinition($driver, $name, $to);
+                continue;
+            }
+
+            if (isset($changes['type'])) {
                 $type = trim($to['type']);
                 if ($type === '') {
                     throw new \RuntimeException("Invalid column type for '{$name}': empty value");
@@ -190,12 +195,12 @@ final class SchemaSqlGenerator
                     . ' ALTER COLUMN ' . $this->quoteIdent($driver, $name)
                     . ' TYPE ' . $type;
             }
-            if ($from['nullable'] !== $to['nullable']) {
+            if (isset($changes['nullable'])) {
                 $statements[] = 'ALTER TABLE ' . $this->quoteIdent($driver, $table)
                     . ' ALTER COLUMN ' . $this->quoteIdent($driver, $name)
                     . ($to['nullable'] ? ' DROP NOT NULL' : ' SET NOT NULL');
             }
-            if (($from['default'] ?? null) !== ($to['default'] ?? null)) {
+            if (isset($changes['default'])) {
                 if (($to['default'] ?? null) === null) {
                     $statements[] = 'ALTER TABLE ' . $this->quoteIdent($driver, $table)
                         . ' ALTER COLUMN ' . $this->quoteIdent($driver, $name) . ' DROP DEFAULT';
@@ -211,46 +216,35 @@ final class SchemaSqlGenerator
     /**
      * @param TableDefinition $fromTable
      * @param TableDefinition $toTable
-     * @param string[] $statements
-     * @param string[] $warnings
+     * @param list<string> $statements
      */
-    private function diffPrimaryKeySql(string $driver, string $table, array $fromTable, array $toTable, array &$statements, array &$warnings): void
+    private function diffPrimaryKeySql(string $driver, string $table, array $fromTable, array $toTable, array &$statements): void
     {
         $from = $fromTable['primaryKey'] ?? [];
         $to = $toTable['primaryKey'] ?? [];
-        $fromKey = implode(',', $from);
-        $toKey = implode(',', $to);
-        if ($fromKey === $toKey) {
+        if ($from === $to) {
             return;
         }
 
-        if ($driver === 'pgsql') {
-            $statements[] = 'ALTER TABLE ' . $this->quoteIdent($driver, $table)
-                . ' DROP CONSTRAINT IF EXISTS ' . $this->quoteIdent($driver, $table . '_pkey');
-            if ($to !== []) {
-                $statements[] = 'ALTER TABLE ' . $this->quoteIdent($driver, $table)
-                    . ' ADD PRIMARY KEY (' . $this->joinColumns($driver, $to) . ')';
+        $alter = 'ALTER TABLE ' . $this->quoteIdent($driver, $table) . ' ';
+        if ($from !== []) {
+            if ($driver === 'pgsql') {
+                $statements[] = $alter . 'DROP CONSTRAINT IF EXISTS ' . $this->quoteIdent($driver, $table . '_pkey');
+            } elseif ($to === []) {
+                $statements[] = $alter . 'DROP PRIMARY KEY';
+            } else {
+                $alter .= 'DROP PRIMARY KEY, ';
             }
-            return;
         }
-
-        if ($driver === 'mysql') {
-            if ($to === []) {
-                $statements[] = 'ALTER TABLE ' . $this->quoteIdent($driver, $table) . ' DROP PRIMARY KEY';
-                return;
-            }
-            $statements[] = 'ALTER TABLE ' . $this->quoteIdent($driver, $table)
-                . ' DROP PRIMARY KEY, ADD PRIMARY KEY (' . $this->joinColumns($driver, $to) . ')';
-            return;
+        if ($to !== []) {
+            $statements[] = $alter . 'ADD PRIMARY KEY (' . $this->joinColumns($driver, $to) . ')';
         }
-
-        $warnings[] = 'Primary key diff not supported for driver: ' . $driver;
     }
 
     /**
      * @param TableDefinition $fromTable
      * @param TableDefinition $toTable
-     * @param string[] $statements
+     * @param list<string> $statements
      */
     private function diffIndexesSql(string $driver, string $table, array $fromTable, array $toTable, array &$statements): void
     {
@@ -280,7 +274,7 @@ final class SchemaSqlGenerator
     /**
      * @param TableDefinition $fromTable
      * @param TableDefinition $toTable
-     * @param string[] $statements
+     * @param list<string> $statements
      */
     private function diffForeignKeysSql(string $driver, string $table, array $fromTable, array $toTable, array &$statements): void
     {
@@ -598,11 +592,11 @@ final class SchemaSqlGenerator
     /**
      * @param Snapshot $from
      * @param Snapshot $to
-     * @return array<int,array<string,mixed>>
+     * @return list<array<string,mixed>>
      */
-    private function buildManualZones(array $from, array $to): array
+    private function buildManualZones(string $driver, array $from, array $to): array
     {
-        $details = (new SchemaDiffer())->diff($from, $to)['details'];
+        $details = (new SchemaDiffer())->diff($from, $to, $driver)['details'];
         $manual = [];
 
         $hasAddTable = false;
@@ -689,8 +683,8 @@ final class SchemaSqlGenerator
     }
 
     /**
-     * @param string[] $statements
-     * @return array{idempotent:bool,warnings:string[]}
+     * @param list<string> $statements
+     * @return array{idempotent:bool,warnings:list<string>}
      */
     private function analyzeIdempotency(array $statements): array
     {
@@ -741,30 +735,7 @@ final class SchemaSqlGenerator
     /**
      * @param string[] $up
      * @param string[] $down
-     * @return array{
-     *   up:array{
-     *     overall:string,
-     *     summary:array{safe:int,recheck:int,manual:int},
-     *     steps:array<int,array{
-     *       index:int,
-     *       direction:string,
-     *       level:string,
-     *       reason:string,
-     *       statement:string
-     *     }>
-     *   },
-     *   down:array{
-     *     overall:string,
-     *     summary:array{safe:int,recheck:int,manual:int},
-     *     steps:array<int,array{
-     *       index:int,
-     *       direction:string,
-     *       level:string,
-     *       reason:string,
-     *       statement:string
-     *     }>
-     *   }
-     * }
+     * @return array{up:DirectionRisk,down:DirectionRisk}
      */
     private function classifySqlRisk(array $up, array $down): array
     {
@@ -775,18 +746,8 @@ final class SchemaSqlGenerator
     }
 
     /**
-     * @param string[] $statements
-     * @return array{
-     *   overall:string,
-     *   summary:array{safe:int,recheck:int,manual:int},
-     *   steps:array<int,array{
-     *     index:int,
-     *     direction:string,
-     *     level:string,
-     *     reason:string,
-     *     statement:string
-     *   }>
-     * }
+     * @param list<string> $statements
+     * @return DirectionRisk
      */
     private function classifySqlRiskDirection(array $statements, string $direction): array
     {
@@ -909,15 +870,10 @@ final class SchemaSqlGenerator
      * @param string[] $up
      * @param string[] $down
      * @param array<int,array<string,mixed>> $manualForward
-     * @param string[] $rollbackWarnings
-     * @return array{mode:string,reasons:string[]}
+     * @return array{mode:'auto'|'manual-only',reasons:list<string>}
      */
-    private function buildRollbackPolicy(
-        array $up,
-        array $down,
-        array $manualForward,
-        array $rollbackWarnings
-    ): array {
+    private function buildRollbackPolicy(array $up, array $down, array $manualForward): array
+    {
         $reasons = [];
         if ($up !== [] && $down === []) {
             $reasons[] = 'Rollback SQL is empty for non-empty up migration.';
@@ -925,11 +881,6 @@ final class SchemaSqlGenerator
         if ($manualForward !== []) {
             $reasons[] = 'Forward diff contains manual migration zones.';
         }
-        if ($rollbackWarnings !== []) {
-            $reasons[] = 'Rollback generation contains warnings.';
-        }
-
-        $reasons = array_values(array_unique($reasons));
         return [
             'mode' => $reasons === [] ? 'auto' : 'manual-only',
             'reasons' => $reasons,

@@ -32,7 +32,8 @@ final class SeedTool
 
         $fileSignatures = $this->captureSqlFileSignatures($files);
 
-        [$client, $driver] = (new DatabaseConnector())->connect($options->db);
+        $driver = DatabaseConnector::driverFromOption($options->db);
+        [$client, $driver] = (new DatabaseConnector())->connect($driver);
         $this->applySchema($client, $driver, $options->schema);
 
         if ($options->truncate) {
@@ -260,13 +261,13 @@ final class SeedTool
         if ($schema === null || $schema === '') {
             return;
         }
-        $select = $driver === 'pg' ? 'SET search_path TO ' : 'USE ';
+        $select = $driver === 'pgsql' ? 'SET search_path TO ' : 'USE ';
         $client->update($select . $this->quoteIdent($schema, $driver));
     }
 
     private function truncateTables(PdoClient $client, string $driver, ?string $schema): void
     {
-        if ($driver === 'pg') {
+        if ($driver === 'pgsql') {
             $dbSchema = $schema !== null && $schema !== '' ? $schema : 'public';
             $rows = $client->select(
                 "SELECT tablename FROM pg_tables WHERE schemaname = :schema AND tablename NOT LIKE 'pg_%' AND tablename <> 'schema_migrations'",
@@ -314,7 +315,7 @@ final class SeedTool
 
     private function quoteIdent(string $name, string $driver): string
     {
-        $quote = $driver === 'pg' ? '"' : '`';
+        $quote = $driver === 'pgsql' ? '"' : '`';
         $escaped = str_replace($quote, $quote . $quote, $name);
         return $quote . $escaped . $quote;
     }

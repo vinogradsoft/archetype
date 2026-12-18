@@ -15,6 +15,7 @@ use Archetype\Schema\SchemaSqlGenerator;
 
 /**
  * @phpstan-import-type Snapshot from SchemaSnapshot
+ * @phpstan-import-type SqlDiff from SchemaSqlGenerator
  */
 final class SchemaTool
 {
@@ -32,11 +33,10 @@ final class SchemaTool
             $this->fail('Unknown command: ' . $options->action);
         }
 
-        $exporter = new SchemaExporter();
+        $driver = DatabaseConnector::driverFromOption($options->db);
 
         if ($options->action === 'status') {
-            [$client] = (new DatabaseConnector())->connect($options->db);
-            $driver = (string)($client->driverName() ?? '');
+            [$client, $driver] = (new DatabaseConnector())->connect($driver);
             $payload = $this->buildSchemaStatusPayload($client, $driver, $options->schema, $options->statusLimit);
 
             return new SchemaResult(
@@ -52,8 +52,8 @@ final class SchemaTool
             if ($out === null || $out === '') {
                 $this->fail('Missing --out for export');
             }
-            [$client] = (new DatabaseConnector())->connect($options->db);
-            $snapshot = $exporter->export($client, $options->schema);
+            [$client] = (new DatabaseConnector())->connect($driver);
+            $snapshot = (new SchemaExporter())->export($client, $options->schema);
             $flags = JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE;
             if ($options->pretty) {
                 $flags |= JSON_PRETTY_PRINT;
@@ -105,14 +105,13 @@ final class SchemaTool
 
         $fromSnapshot = ($options->fromMapping !== null && $options->fromMapping !== '')
             ? $this->loadMappingSnapshot($options->fromMapping)
-            : $this->loadSnapshot($options->from, $options);
+            : $this->loadSnapshot($options->from, $driver, $options->schema);
         $toSnapshot = ($options->toMapping !== null && $options->toMapping !== '')
             ? $this->loadMappingSnapshot($options->toMapping)
-            : $this->loadSnapshot($options->to, $options);
+            : $this->loadSnapshot($options->to, $driver, $options->schema);
 
-        if ($options->action === 'plan') {
-            $generator = new SchemaSqlGenerator();
-            $sql = $generator->generate($fromSnapshot, $toSnapshot);
+        if ($options->action === 'plan' || ($options->action === 'diff' && $options->sql)) {
+            $sql = $this->generateSql($fromSnapshot, $toSnapshot, $driver, $options->schema);
 
             if ($options->manualStrict && $sql['manual'] !== []) {
                 $first = $sql['manual'][0]['message'] ?? 'manual migration zones detected';
@@ -125,7 +124,17 @@ final class SchemaTool
                 $this->fail("Non-idempotent SQL diff ({$count}): {$first}", ToolException::EXIT_IDEMPOTENCY_BLOCK);
             }
 
-            $plan = $this->buildMigrationPlan($fromSnapshot, $toSnapshot, $sql, $options);
+            if ($options->action === 'diff') {
+                return new SchemaResult(
+                    action: 'diff',
+                    sqlDiff: $sql,
+                    json: $options->json,
+                    pretty: $options->pretty,
+                    showRollback: $options->showRollback
+                );
+            }
+
+            $plan = $this->buildMigrationPlan($sql, $options);
             $this->assertPlanConsistency($plan);
             $outPath = $options->out;
             if ($options->verify && ($outPath === null || $outPath === '')) {
@@ -197,39 +206,14 @@ final class SchemaTool
             );
         }
 
-        if ($options->sql && $options->action === 'diff') {
-            $generator = new SchemaSqlGenerator();
-            $sql = $generator->generate($fromSnapshot, $toSnapshot);
-
-            if ($options->manualStrict && $sql['manual'] !== []) {
-                $first = $sql['manual'][0]['message'] ?? 'manual migration zones detected';
-                $count = count($sql['manual']);
-                $this->fail("Manual migration zones detected ({$count}): {$first}", ToolException::EXIT_MANUAL_BLOCK);
-            }
-            if ($options->idempotentStrict && !$sql['idempotent']) {
-                $first = $sql['idempotencyWarnings'][0] ?? 'non-idempotent statements detected';
-                $count = count($sql['idempotencyWarnings']);
-                $this->fail("Non-idempotent SQL diff ({$count}): {$first}", ToolException::EXIT_IDEMPOTENCY_BLOCK);
-            }
-
-            return new SchemaResult(
-                action: 'diff',
-                sqlDiff: $sql,
-                json: $options->json,
-                pretty: $options->pretty,
-                showRollback: $options->showRollback
-            );
-        }
-
         if ($options->action === 'apply') {
-            $generator = new SchemaSqlGenerator();
-            $sql = $generator->generate($fromSnapshot, $toSnapshot);
+            $sql = $this->generateSql($fromSnapshot, $toSnapshot, $driver, $options->schema);
             $differ = new SchemaDiffer();
-            $diff = $differ->diff($fromSnapshot, $toSnapshot);
+            $diff = $differ->diff($fromSnapshot, $toSnapshot, $sql['driver']);
             $compatibility = (new SchemaCompatibilityChecker())->analyze($diff['details']);
             $txScope = $this->normalizeTxScope($options->txScope);
             $this->validateApplyPolicy($options, $txScope);
-            $rollbackPolicy = $this->normalizeRollbackPolicy($sql['rollbackPolicy']);
+            $rollbackPolicy = $sql['rollbackPolicy'];
             $manual = $sql['manual'];
             $manualApproval = [
                 'required' => false,
@@ -253,14 +237,14 @@ final class SchemaTool
                 if ($preflightOnly) {
                     if ($options->manualApprovalPlan !== null && $options->manualApprovalPlan !== '') {
                         try {
-                            $manualApproval = $this->verifyManualApprovalForApply($fromSnapshot, $toSnapshot, $sql, $options);
+                            $manualApproval = $this->verifyManualApprovalForApply($sql, $options);
                             $manualApproved = true;
                         } catch (ToolException $e) {
                             $manualApprovalError = $e->getMessage();
                         }
                     }
                 } else {
-                    $manualApproval = $this->verifyManualApprovalForApply($fromSnapshot, $toSnapshot, $sql, $options);
+                    $manualApproval = $this->verifyManualApprovalForApply($sql, $options);
                     $manualApproved = true;
                 }
             }
@@ -294,7 +278,6 @@ final class SchemaTool
             $preflight = $this->buildApplyPreflight(
                 sql: $sql,
                 compatibility: $compatibility,
-                rollbackPolicy: $rollbackPolicy,
                 options: $options,
                 manualAccessGranted: $manualAccessGranted,
                 manualApproved: $manualApproved,
@@ -363,12 +346,8 @@ final class SchemaTool
             if ($preflightOnly) {
                 $skipped = true;
             } elseif (!$options->dryRun && $statements !== []) {
-                $driver = (string)($toSnapshot['driver'] ?? $fromSnapshot['driver'] ?? '');
-                $db = $options->db;
-                if ($db === null || $db === '') {
-                    $db = $this->dbAliasFromDriver($driver);
-                }
-                [$client] = (new DatabaseConnector())->connect($db);
+                $driver = $sql['driver'];
+                [$client] = (new DatabaseConnector())->connect($driver);
                 $execution = $this->executeApply(
                     $client,
                     $statements,
@@ -499,7 +478,7 @@ final class SchemaTool
         }
 
         $differ = new SchemaDiffer();
-        $diff = $differ->diff($fromSnapshot, $toSnapshot);
+        $diff = $differ->diff($fromSnapshot, $toSnapshot, $driver);
         $compatibility = (new SchemaCompatibilityChecker())->analyze($diff['details']);
 
         if ($options->compatStrict && $compatibility['breaking'] !== []) {
@@ -1322,41 +1301,29 @@ WHERE table_schema = COALESCE(:schema_name, DATABASE())
      * @param mixed $value
      * @return array{mode:string,reasons:list<string>}
      */
-    private function normalizeRollbackPolicy(mixed $value, bool $strict = false): array
+    private function normalizeRollbackPolicy(mixed $value): array
     {
         if ($value === null) {
             return ['mode' => 'auto', 'reasons' => []];
         }
         if (!is_array($value)) {
-            if ($strict) {
-                $this->fail('Invalid rollbackPolicy: expected object');
-            }
-            return ['mode' => 'auto', 'reasons' => []];
+            $this->fail('Invalid rollbackPolicy: expected object');
         }
 
         $mode = strtolower((string)($value['mode'] ?? ''));
         if (!in_array($mode, ['auto', 'manual-only'], true)) {
-            if ($strict) {
-                $this->fail('Invalid rollbackPolicy.mode: expected auto|manual-only');
-            }
-            $mode = 'auto';
+            $this->fail('Invalid rollbackPolicy.mode: expected auto|manual-only');
         }
 
         $rawReasons = $value['reasons'] ?? [];
         if (!is_array($rawReasons)) {
-            if ($strict) {
-                $this->fail('Invalid rollbackPolicy.reasons: expected list');
-            }
-            $rawReasons = [];
+            $this->fail('Invalid rollbackPolicy.reasons: expected list');
         }
 
         $reasons = [];
         foreach ($rawReasons as $reason) {
             if (!is_string($reason)) {
-                if ($strict) {
-                    $this->fail('Invalid rollbackPolicy.reasons: expected list of strings');
-                }
-                continue;
+                $this->fail('Invalid rollbackPolicy.reasons: expected list of strings');
             }
             $reason = trim($reason);
             if ($reason === '') {
@@ -1367,16 +1334,10 @@ WHERE table_schema = COALESCE(:schema_name, DATABASE())
         $reasons = array_values(array_unique($reasons));
 
         if ($mode === 'auto' && $reasons !== []) {
-            if ($strict) {
-                $this->fail('Invalid rollbackPolicy: auto mode must not contain reasons');
-            }
-            return ['mode' => 'manual-only', 'reasons' => $reasons];
+            $this->fail('Invalid rollbackPolicy: auto mode must not contain reasons');
         }
         if ($mode === 'manual-only' && $reasons === []) {
-            if ($strict) {
-                $this->fail('Invalid rollbackPolicy: manual-only mode requires reasons');
-            }
-            $reasons = ['Rollback requires manual review.'];
+            $this->fail('Invalid rollbackPolicy: manual-only mode requires reasons');
         }
 
         return [
@@ -1508,9 +1469,8 @@ WHERE table_schema = COALESCE(:schema_name, DATABASE())
     }
 
     /**
-     * @param array<string,mixed> $sql
+     * @param SqlDiff $sql
      * @param array<string,mixed> $compatibility
-     * @param array{mode:string,reasons:list<string>} $rollbackPolicy
      * @return array{
      *   decision:string,
      *   reasons:list<string>,
@@ -1528,16 +1488,16 @@ WHERE table_schema = COALESCE(:schema_name, DATABASE())
     private function buildApplyPreflight(
         array $sql,
         array $compatibility,
-        array $rollbackPolicy,
         SchemaOptions $options,
         bool $manualAccessGranted,
         bool $manualApproved,
         ?string $manualApprovalError,
         string $direction
     ): array {
-        $manual = array_values((array)($sql['manual'] ?? []));
-        $idempotent = (bool)($sql['idempotent'] ?? false);
-        $idempotencyWarnings = array_values(array_map('strval', (array)($sql['idempotencyWarnings'] ?? [])));
+        $manual = $sql['manual'];
+        $rollbackPolicy = $sql['rollbackPolicy'];
+        $idempotent = $sql['idempotent'];
+        $idempotencyWarnings = $sql['idempotencyWarnings'];
         $breaking = array_values((array)($compatibility['breaking'] ?? []));
         $warnings = array_values((array)($compatibility['warnings'] ?? []));
 
@@ -1599,9 +1559,7 @@ WHERE table_schema = COALESCE(:schema_name, DATABASE())
     }
 
     /**
-     * @param array<string,mixed> $fromSnapshot
-     * @param array<string,mixed> $toSnapshot
-     * @param array<string,mixed> $sql
+     * @param SqlDiff $sql
      * @return array{
      *   required:bool,
      *   verified:bool,
@@ -1610,12 +1568,8 @@ WHERE table_schema = COALESCE(:schema_name, DATABASE())
      *   totalSteps:int
      * }
      */
-    private function verifyManualApprovalForApply(
-        array $fromSnapshot,
-        array $toSnapshot,
-        array $sql,
-        SchemaOptions $options
-    ): array {
+    private function verifyManualApprovalForApply(array $sql, SchemaOptions $options): array
+    {
         $planPath = $options->manualApprovalPlan;
         if ($planPath === null || trim($planPath) === '') {
             $this->fail(
@@ -1634,7 +1588,7 @@ WHERE table_schema = COALESCE(:schema_name, DATABASE())
             $this->fail('Invalid manual approval plan: missing migration section', ToolException::EXIT_APPROVAL_BLOCK);
         }
 
-        $currentPlan = $this->buildMigrationPlan($fromSnapshot, $toSnapshot, $sql, $options);
+        $currentPlan = $this->buildMigrationPlan($sql, $options);
         $currentMigration = $currentPlan['migration'] ?? null;
         if (!is_array($currentMigration)) {
             $this->fail(
@@ -1783,7 +1737,7 @@ WHERE table_schema = COALESCE(:schema_name, DATABASE())
         if (!is_array($manual)) {
             $this->fail('Invalid migration payload: manual must be array');
         }
-        $rollbackPolicy = $this->normalizeRollbackPolicy($migration['rollbackPolicy'] ?? null, true);
+        $rollbackPolicy = $this->normalizeRollbackPolicy($migration['rollbackPolicy'] ?? null);
 
         return [
             'up' => $up,
@@ -1976,20 +1930,18 @@ WHERE migration_id = :migration_id AND direction = :direction',
     }
 
     /**
-     * @param array<string,mixed> $fromSnapshot
-     * @param array<string,mixed> $toSnapshot
-     * @param array<string,mixed> $sql
+     * @param SqlDiff $sql
      * @return array<string,mixed>
      */
-    private function buildMigrationPlan(array $fromSnapshot, array $toSnapshot, array $sql, SchemaOptions $options): array
+    private function buildMigrationPlan(array $sql, SchemaOptions $options): array
     {
-        $up = array_values(array_map('strval', (array)($sql['statements'] ?? [])));
-        $down = array_values(array_map('strval', (array)($sql['rollback'] ?? [])));
-        $manual = array_values((array)($sql['manual'] ?? []));
+        $up = $sql['statements'];
+        $down = $sql['rollback'];
+        $manual = $sql['manual'];
         $manualSteps = $this->buildManualSteps($manual);
-        $rollbackPolicy = $this->normalizeRollbackPolicy($sql['rollbackPolicy'] ?? null);
-        $driver = (string)($toSnapshot['driver'] ?? $fromSnapshot['driver'] ?? '');
-        $schema = (string)($toSnapshot['schema'] ?? $fromSnapshot['schema'] ?? '');
+        $rollbackPolicy = $sql['rollbackPolicy'];
+        $driver = $sql['driver'];
+        $schema = $sql['schema'];
         $prev = $options->prev;
         $checksum = $this->planChecksum($driver, $schema, $prev, $up, $down, $manual, $rollbackPolicy);
 
@@ -2016,9 +1968,9 @@ WHERE migration_id = :migration_id AND direction = :direction',
                 'manual' => $manual,
                 'manualSteps' => $manualSteps,
                 'rollbackPolicy' => $rollbackPolicy,
-                'risk' => $this->normalizeRiskPayload($sql['risk'] ?? null),
-                'idempotent' => (bool)($sql['idempotent'] ?? false),
-                'idempotencyWarnings' => array_values((array)($sql['idempotencyWarnings'] ?? [])),
+                'risk' => $sql['risk'],
+                'idempotent' => $sql['idempotent'],
+                'idempotencyWarnings' => $sql['idempotencyWarnings'],
                 'generatedAt' => gmdate(DATE_ATOM),
                 'metadata' => [
                     'tool' => 'archetype',
@@ -2104,7 +2056,7 @@ WHERE migration_id = :migration_id AND direction = :direction',
             $this->fail('Invalid plan: migration.manual must be array');
         }
         $this->assertManualSteps($migration['manualSteps'] ?? null, $manual);
-        $rollbackPolicy = $this->normalizeRollbackPolicy($migration['rollbackPolicy'] ?? null, true);
+        $rollbackPolicy = $this->normalizeRollbackPolicy($migration['rollbackPolicy'] ?? null);
         if (array_key_exists('risk', $migration)) {
             $this->normalizeRiskPayload($migration['risk']);
         }
@@ -2529,12 +2481,11 @@ WHERE migration_id = :migration_id AND direction = :direction',
     }
 
     /** @return Snapshot */
-    private function loadSnapshot(string $source, SchemaOptions $options): array
+    private function loadSnapshot(string $source, ?string $driver, ?string $schema): array
     {
         if ($source === 'db') {
-            [$client] = (new DatabaseConnector())->connect($options->db);
-            $exporter = new SchemaExporter();
-            return $exporter->export($client, $options->schema);
+            [$client] = (new DatabaseConnector())->connect($driver);
+            return (new SchemaExporter())->export($client, $schema);
         }
         if (!is_file($source)) {
             $this->fail("Snapshot file not found: {$source}", ToolException::EXIT_INVALID_INPUT);
@@ -2612,15 +2563,21 @@ WHERE migration_id = :migration_id AND direction = :direction',
         return $files;
     }
 
-    private function dbAliasFromDriver(string $driver): ?string
+    /**
+     * @param Snapshot $from
+     * @param Snapshot $to
+     * @return SqlDiff
+     */
+    private function generateSql(array $from, array $to, ?string $driver, ?string $schema): array
     {
-        if ($driver === 'pgsql') {
-            return 'pg';
+        try {
+            return (new SchemaSqlGenerator())->generate($from, $to, $driver, $schema);
+        } catch (\InvalidArgumentException $error) {
+            $this->fail(
+                $error->getMessage() . ' Specify --db pg|mysql when the inputs omit the driver. All supplied drivers must match.',
+                ToolException::EXIT_INVALID_INPUT
+            );
         }
-        if ($driver === 'mysql') {
-            return 'mysql';
-        }
-        return null;
     }
 
     private function maxJsonBytes(): int

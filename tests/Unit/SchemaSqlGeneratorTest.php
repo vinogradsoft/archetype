@@ -3,11 +3,103 @@ declare(strict_types=1);
 
 namespace Test\Unit;
 
+use Archetype\Schema\SchemaDiffer;
 use Archetype\Schema\SchemaSqlGenerator;
 use PHPUnit\Framework\TestCase;
 
 final class SchemaSqlGeneratorTest extends TestCase
 {
+    public function testEmptyMetadataInOneSnapshotPreservesKnownDriverAndSchema(): void
+    {
+        $known = ['driver' => 'pgsql', 'schema' => 'weather', 'tables' => []];
+        $unknown = [
+            'driver' => '',
+            'schema' => '',
+            'tables' => ['notes' => ['columns' => ['id' => ['type' => 'integer', 'nullable' => false]]]],
+        ];
+
+        $generator = new SchemaSqlGenerator();
+        $up = $generator->generate($known, $unknown);
+        $down = $generator->generate($unknown, $known);
+        self::assertSame(['CREATE TABLE IF NOT EXISTS "notes" ("id" integer NOT NULL)'], $up['statements']);
+        self::assertSame(['DROP TABLE IF EXISTS "notes"'], $up['rollback']);
+        self::assertSame($up['statements'], $down['rollback']);
+        self::assertSame($up['rollback'], $down['statements']);
+        foreach ([$up, $down] as $sql) {
+            self::assertSame('pgsql', $sql['driver']);
+            self::assertSame('weather', $sql['schema']);
+            self::assertSame($sql['statements'], array_column($sql['risk']['up']['steps'], 'statement'));
+            self::assertSame($sql['rollback'], array_column($sql['risk']['down']['steps'], 'statement'));
+        }
+    }
+
+    public function testSchemaDefaultsToTargetUnlessExplicitlyOverridden(): void
+    {
+        $from = ['driver' => 'mysql', 'schema' => 'before', 'tables' => []];
+        $to = ['schema' => 'after', 'tables' => []];
+        $generator = new SchemaSqlGenerator();
+        self::assertSame('after', $generator->generate($from, $to)['schema']);
+        self::assertSame('weather', $generator->generate($from, $to, schema: 'weather')['schema']);
+    }
+
+    /** @dataProvider integerTypes */
+    public function testColumnTypeComparisonAgreesWithBothSqlDirections(string $driver, string $type, bool $same): void
+    {
+        $table = static fn(string $type): array => ['notes' => ['columns' => ['id' => ['type' => $type, 'nullable' => false]]]];
+        $from = ['driver' => $driver, 'tables' => $table($type)];
+        $to = ['tables' => $table('integer')];
+        $diff = (new SchemaDiffer())->diff($from, $to);
+        $sql = (new SchemaSqlGenerator())->generate($from, $to);
+        self::assertSame($same, $diff['changes'] === []);
+        self::assertSame($same, $sql['statements'] === []);
+        self::assertSame($same, $sql['rollback'] === []);
+    }
+
+    public static function integerTypes(): iterable
+    {
+        yield 'MySQL int' => ['mysql', 'int', true];
+        yield 'MariaDB default integer display width' => ['mysql', 'int(11)', true];
+        yield 'PostgreSQL int alias' => ['pgsql', 'INT', true];
+        yield 'PostgreSQL has no integer display width' => ['pgsql', 'int(11)', false];
+        yield 'unsigned' => ['mysql', 'int unsigned', false];
+        yield 'bigger range' => ['mysql', 'bigint', false];
+        yield 'smaller range' => ['pgsql', 'smallint', false];
+    }
+
+    public function testMySqlOnlyDropsAnExistingPrimaryKey(): void
+    {
+        $columns = [
+            'id' => ['type' => 'integer', 'nullable' => false],
+            'station_id' => ['type' => 'integer', 'nullable' => false],
+        ];
+        $snapshot = static fn(array $key): array => [
+            'driver' => 'mysql',
+            'tables' => ['notes' => ['columns' => $columns, 'primaryKey' => $key]],
+        ];
+        $generator = new SchemaSqlGenerator();
+        $add = $generator->generate($snapshot([]), $snapshot(['id']));
+        self::assertSame(['ALTER TABLE `notes` ADD PRIMARY KEY (`id`)'], $add['statements']);
+        self::assertSame(['ALTER TABLE `notes` DROP PRIMARY KEY'], $add['rollback']);
+
+        $replace = $generator->generate($snapshot(['id']), $snapshot(['station_id', 'id']));
+        self::assertSame(['ALTER TABLE `notes` DROP PRIMARY KEY, ADD PRIMARY KEY (`station_id`, `id`)'], $replace['statements']);
+        self::assertSame(['ALTER TABLE `notes` DROP PRIMARY KEY, ADD PRIMARY KEY (`id`)'], $replace['rollback']);
+    }
+
+    public function testACommaInOneColumnDoesNotTurnItIntoACompositeKey(): void
+    {
+        $columns = array_fill_keys(['a,b', 'a', 'b'], ['type' => 'integer', 'nullable' => false]);
+        $from = ['driver' => 'pgsql', 'tables' => ['notes' => ['columns' => $columns, 'primaryKey' => ['a,b']]]];
+        $to = $from;
+        $to['tables']['notes']['primaryKey'] = ['a', 'b'];
+
+        $diff = (new SchemaDiffer())->diff($from, $to);
+        self::assertSame(['~ primary key notes: ["a,b"] -> ["a","b"]'], $diff['changes']);
+        $sql = (new SchemaSqlGenerator())->generate($from, $to);
+        self::assertContains('ALTER TABLE "notes" ADD PRIMARY KEY ("a", "b")', $sql['statements']);
+        self::assertContains('ALTER TABLE "notes" ADD PRIMARY KEY ("a,b")', $sql['rollback']);
+    }
+
     public function testGenerateIncludesRollbackAndManualZones(): void
     {
         $from = [

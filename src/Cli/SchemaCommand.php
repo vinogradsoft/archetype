@@ -22,16 +22,16 @@ final class SchemaCommand extends ScriptCommand
             ->setName('schema')
             ->setDescription('Schema tooling (export/diff/plan/apply/status)')
             ->addArgument('action', InputArgument::REQUIRED, 'export, diff, apply, plan or status')
-            ->addOption('db', null, InputOption::VALUE_REQUIRED, 'Select DB driver (pg|mysql)')
+            ->addOption('db', null, InputOption::VALUE_REQUIRED, 'Choose pg or mysql for connections and SQL generation. Required for SQL between two mappings.')
             ->addOption('schema', null, InputOption::VALUE_REQUIRED, 'Override schema/database name')
-            ->addOption('out', null, InputOption::VALUE_REQUIRED, 'Output file for export')
+            ->addOption('out', null, InputOption::VALUE_REQUIRED, 'Snapshot or migration plan file (export, plan)')
             ->addOption('limit', null, InputOption::VALUE_REQUIRED, 'For status: max history rows', '100')
             ->addOption('from', null, InputOption::VALUE_REQUIRED, 'Source snapshot file or db')
             ->addOption('to', null, InputOption::VALUE_REQUIRED, 'Target snapshot file or db')
             ->addOption('prev', null, InputOption::VALUE_REQUIRED, 'For plan: previous migration id (prev link)')
             ->addOption('verify-chain', null, InputOption::VALUE_REQUIRED, 'For plan: verify chain in dir/file/glob')
             ->addOption('pretty', null, InputOption::VALUE_NONE, 'Pretty-print JSON output')
-            ->addOption('json', null, InputOption::VALUE_NONE, 'Emit JSON diff')
+            ->addOption('json', null, InputOption::VALUE_NONE, 'Print the result as JSON')
             ->addOption('sql', null, InputOption::VALUE_NONE, 'Emit SQL diff')
             ->addOption('compat-strict', null, InputOption::VALUE_NONE, 'Fail when breaking compatibility changes are detected')
             ->addOption('manual-strict', null, InputOption::VALUE_NONE, 'Fail when manual migration zones are detected in SQL diff')
@@ -288,60 +288,34 @@ final class SchemaCommand extends ScriptCommand
                 $output->writeln((string)json_encode($result->sqlDiff, $flags));
                 return;
             }
-            $warnings = $result->sqlDiff['warnings'] ?? [];
-            $idempotencyWarnings = $result->sqlDiff['idempotencyWarnings'] ?? [];
-            $manual = $result->sqlDiff['manual'] ?? [];
-            $rollbackPolicy = $result->sqlDiff['rollbackPolicy'] ?? null;
-            $risk = $result->sqlDiff['risk'] ?? null;
-            $idempotent = (bool)($result->sqlDiff['idempotent'] ?? false);
-            $statements = $result->sqlDiff['statements'] ?? [];
-            if ($result->action === 'apply' && $result->direction === 'down') {
-                $statements = $result->sqlDiff['rollback'] ?? [];
+            $sql = $result->sqlDiff;
+            $statements = $result->action === 'apply' && $result->direction === 'down'
+                ? $sql['rollback']
+                : $sql['statements'];
+            foreach ($sql['idempotencyWarnings'] as $warning) {
+                $output->writeln('-- IDEMPOTENCY: ' . $this->sanitizeConsoleMessage($warning));
             }
-            foreach ($warnings as $warning) {
-                $output->writeln('-- WARN: ' . $this->sanitizeConsoleMessage((string)$warning));
+            foreach ($sql['manual'] as $entry) {
+                $message = (string)($entry['message'] ?? 'manual migration zone');
+                $type = (string)($entry['type'] ?? 'manual');
+                $output->writeln('-- MANUAL [' . $this->sanitizeConsoleMessage($type) . ']: ' . $this->sanitizeConsoleMessage($message));
             }
-            foreach ($idempotencyWarnings as $warning) {
-                $output->writeln('-- IDEMPOTENCY: ' . $this->sanitizeConsoleMessage((string)$warning));
+            $output->writeln('-- ROLLBACK POLICY: ' . $sql['rollbackPolicy']['mode']);
+            foreach ($sql['rollbackPolicy']['reasons'] as $reason) {
+                $output->writeln('-- ROLLBACK REASON: ' . $this->sanitizeConsoleMessage($reason));
             }
-            foreach ($manual as $entry) {
-                if (is_array($entry)) {
-                    $message = (string)($entry['message'] ?? 'manual migration zone');
-                    $type = (string)($entry['type'] ?? 'manual');
-                    $output->writeln('-- MANUAL [' . $this->sanitizeConsoleMessage($type) . ']: ' . $this->sanitizeConsoleMessage($message));
-                } else {
-                    $output->writeln('-- MANUAL: ' . $this->sanitizeConsoleMessage((string)$entry));
-                }
+            foreach (['up', 'down'] as $dir) {
+                $risk = $sql['risk'][$dir];
+                $output->writeln(sprintf(
+                    '-- RISK %s: %s (safe=%d, recheck=%d, manual=%d)',
+                    strtoupper($dir),
+                    $this->sanitizeConsoleMessage($risk['overall']),
+                    $risk['summary']['safe'],
+                    $risk['summary']['recheck'],
+                    $risk['summary']['manual']
+                ));
             }
-            if (is_array($rollbackPolicy)) {
-                $mode = (string)($rollbackPolicy['mode'] ?? 'auto');
-                $output->writeln('-- ROLLBACK POLICY: ' . $this->sanitizeConsoleMessage($mode));
-                foreach ((array)($rollbackPolicy['reasons'] ?? []) as $reason) {
-                    $output->writeln('-- ROLLBACK REASON: ' . $this->sanitizeConsoleMessage((string)$reason));
-                }
-            }
-            if (is_array($risk)) {
-                foreach (['up', 'down'] as $dir) {
-                    $payload = $risk[$dir] ?? null;
-                    if (!is_array($payload)) {
-                        continue;
-                    }
-                    $overall = (string)($payload['overall'] ?? 'safe');
-                    $summary = is_array($payload['summary'] ?? null) ? $payload['summary'] : [];
-                    $safe = (int)($summary['safe'] ?? 0);
-                    $recheck = (int)($summary['recheck'] ?? 0);
-                    $manualCount = (int)($summary['manual'] ?? 0);
-                    $output->writeln(sprintf(
-                        '-- RISK %s: %s (safe=%d, recheck=%d, manual=%d)',
-                        strtoupper($dir),
-                        $overall,
-                        $safe,
-                        $recheck,
-                        $manualCount
-                    ));
-                }
-            }
-            $output->writeln('-- IDEMPOTENT: ' . ($idempotent ? 'yes' : 'no'));
+            $output->writeln('-- IDEMPOTENT: ' . ($sql['idempotent'] ? 'yes' : 'no'));
             if ($result->action === 'apply' && is_array($result->applyInfo['preflight'] ?? null)) {
                 $preflight = $result->applyInfo['preflight'];
                 $decision = (string)($preflight['decision'] ?? 'apply');
@@ -354,7 +328,7 @@ final class SchemaCommand extends ScriptCommand
                 $output->writeln($statement . ';');
             }
             if ($result->showRollback) {
-                $rollback = $result->sqlDiff['rollback'] ?? [];
+                $rollback = $sql['rollback'];
                 if ($rollback !== []) {
                     $output->writeln('-- ROLLBACK');
                     foreach ($rollback as $statement) {

@@ -9,21 +9,32 @@ use Archetype\Database\PdoClient;
 /** @internal Connection settings shared by the schema and seed commands. */
 final class DatabaseConnector
 {
-    /** @return array{PdoClient, 'pg'|'mysql'} */
+    /** @return 'pgsql'|'mysql'|null */
+    public static function driverFromOption(?string $db): ?string
+    {
+        return match ($db) {
+            null, '' => null,
+            'pg' => 'pgsql',
+            'mysql' => 'mysql',
+            default => throw new ToolException('Unsupported --db value: ' . $db, ToolException::EXIT_INVALID_INPUT),
+        };
+    }
+
+    /** @return array{PdoClient, 'pgsql'|'mysql'} */
     public function connect(?string $driver): array
     {
-        $driver = $driver ?: $this->inferDriver();
+        $driver ??= $this->inferDriver();
         if ($driver === null) {
             throw new ToolException('Unable to infer DB driver. Provide --db pg|mysql and env.');
         }
 
         $registry = new ClientRegistry();
-        if ($driver === 'pg') {
+        if ($driver === 'pgsql') {
             $registry->registerPdoPg('default', $this->envParams('PG'));
         } elseif ($driver === 'mysql') {
             $registry->registerPdoMy('default', $this->envParams('MYSQL'));
         } else {
-            throw new ToolException('Unsupported --db value: ' . $driver);
+            throw new ToolException('Unsupported database driver: ' . $driver, ToolException::EXIT_INVALID_INPUT);
         }
 
         $client = $registry->get('default');
@@ -36,7 +47,7 @@ final class DatabaseConnector
     private function inferDriver(): ?string
     {
         if ($this->envPresent('PG')) {
-            return 'pg';
+            return 'pgsql';
         }
         if ($this->envPresent('MYSQL')) {
             return 'mysql';

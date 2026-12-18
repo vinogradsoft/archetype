@@ -34,12 +34,12 @@ XML);
         return $dir;
     }
 
-    private function writeEmptySnapshot(string $driver = 'pgsql'): string
+    private function writeEmptySnapshot(string $driver = 'pgsql', string $schema = 'public'): string
     {
         $file = tempnam(sys_get_temp_dir(), 'schema_');
         file_put_contents($file, json_encode([
             'driver' => $driver,
-            'schema' => 'public',
+            'schema' => $schema,
             'tables' => [],
         ]));
         return $file;
@@ -56,67 +56,144 @@ XML);
                 toMapping: self::mappingFixtureDir(),
                 json: true,
             ));
-            self::assertNotNull($result->diff);
-            $changes = $result->diff['changes'] ?? [];
-            self::assertNotEmpty($changes);
-            // schema-basic.xml defines table "users"
-            $hasUsers = false;
-            foreach ($changes as $c) {
-                if (str_contains($c, 'users')) {
-                    $hasUsers = true;
-                }
+            self::assertContains('+ table users', $result->diff['changes']);
+        } finally {
+            @unlink($from);
+        }
+    }
+
+    /** @dataProvider snapshotDirections */
+    public function testPlanAndSqlDiffUseTheSnapshotInBothDirections(
+        string $driver,
+        string $schema,
+        string $quote,
+        bool $addTables,
+    ): void
+    {
+        $snapshot = $this->writeEmptySnapshot($driver, $schema);
+        $planFile = tempnam(sys_get_temp_dir(), 'plan_');
+        $mapping = self::mappingFixtureDir();
+        $inputs = $addTables
+            ? ['from' => $snapshot, 'toMapping' => $mapping]
+            : ['fromMapping' => $mapping, 'to' => $snapshot];
+        try {
+            $tool = new SchemaTool();
+            $diff = $tool->execute(new SchemaOptions(...$inputs, action: 'diff', sql: true));
+            $plan = $tool->execute(new SchemaOptions(...$inputs, action: 'plan', out: $planFile));
+            $migration = $plan->plan['migration'];
+            self::assertSame($driver, $migration['driver']);
+            self::assertSame($schema, $migration['schema']);
+            self::assertSame($mapping, $migration['source'][$addTables ? 'toMapping' : 'fromMapping']);
+            self::assertNull($migration['source'][$addTables ? 'fromMapping' : 'toMapping']);
+            self::assertSame($driver, $diff->sqlDiff['driver']);
+            self::assertSame($schema, $diff->sqlDiff['schema']);
+            self::assertSame($addTables ? 'auto' : 'manual-only', $migration['rollbackPolicy']['mode']);
+            self::assertSame($diff->sqlDiff['statements'], $migration['statements']['up']);
+            self::assertSame($diff->sqlDiff['rollback'], $migration['statements']['down']);
+
+            $create = $migration['statements'][$addTables ? 'up' : 'down'];
+            $drop = $migration['statements'][$addTables ? 'down' : 'up'];
+            self::assertCount(3, $create);
+            self::assertCount(3, $drop);
+            foreach (['comments', 'posts', 'users'] as $i => $table) {
+                $name = $quote . $table . $quote;
+                self::assertStringStartsWith("CREATE TABLE IF NOT EXISTS {$name} (", $create[$i]);
+                self::assertSame("DROP TABLE IF EXISTS {$name}", $drop[$i]);
             }
-            self::assertTrue($hasUsers, 'Diff should contain users table');
+            $verified = $tool->execute(new SchemaOptions(...$inputs, action: 'plan', out: $planFile, verify: true));
+            self::assertTrue($verified->planInfo['verified']);
+            self::assertSame($migration['checksum'], $verified->planInfo['expectedChecksum']);
         } finally {
-            @unlink($from);
+            unlink($snapshot);
+            unlink($planFile);
         }
     }
 
-    public function testMappingDirPlanProducesPlan(): void
+    public static function snapshotDirections(): iterable
     {
-        $from = $this->writeEmptySnapshot();
+        yield 'PostgreSQL to XML' => ['pgsql', 'weather', '"', true];
+        yield 'XML to PostgreSQL' => ['pgsql', 'weather', '"', false];
+        yield 'MySQL to XML' => ['mysql', 'stations', '`', true];
+        yield 'XML to MySQL' => ['mysql', 'stations', '`', false];
+    }
+
+    public function testVerifyRejectsAChangedSchemaEvenWithIdenticalSql(): void
+    {
+        $snapshot = $this->writeEmptySnapshot('pgsql', 'weather');
+        $out = tempnam(sys_get_temp_dir(), 'plan_');
+        $input = ['action' => 'plan', 'from' => $snapshot, 'toMapping' => self::mappingFixtureDir(), 'out' => $out];
         try {
-            $tool = new SchemaTool(sys_get_temp_dir());
-            $result = $tool->execute(new SchemaOptions(
-                action: 'plan',
-                from: $from,
-                toMapping: self::mappingFixtureDir(),
-                json: true,
-            ));
-            self::assertNotNull($result->plan);
-            // Plan has correct structure
-            self::assertArrayHasKey('migration', $result->plan);
-            self::assertArrayHasKey('checksum', $result->plan['migration']);
-            self::assertArrayHasKey('statements', $result->plan['migration']);
-            // Down statements exist (rollback = DROP TABLEs, always work because from has driver)
-            $down = $result->plan['migration']['statements']['down'] ?? [];
-            self::assertNotEmpty($down, 'Plan should contain rollback statements');
-            // Up statements require driver from "to" side; mapping snapshot has no driver
-            // so up DDL is empty — this is expected behavior for mapping-only snapshot
-            // Real usage: from=db (has driver), to-mapping=dir → driver resolves from db side
+            $tool = new SchemaTool();
+            $tool->execute(new SchemaOptions(...$input));
+            $this->expectException(ToolException::class);
+            $this->expectExceptionMessage('Plan mismatch');
+            $tool->execute(new SchemaOptions(...$input, schema: 'other', verify: true));
         } finally {
-            @unlink($from);
+            unlink($snapshot);
+            unlink($out);
         }
     }
 
-    public function testPlanSourceIncludesMappingInfo(): void
+    public function testTwoMappingsCanBeComparedWithoutADriver(): void
     {
-        $from = $this->writeEmptySnapshot();
+        $empty = self::noSchemaFixtureDir();
         try {
-            $tool = new SchemaTool(sys_get_temp_dir());
-            $result = $tool->execute(new SchemaOptions(
-                action: 'plan',
-                from: $from,
-                toMapping: self::mappingFixtureDir(),
-                json: true,
-            ));
-            self::assertNotNull($result->plan);
-            $source = $result->plan['migration']['source'] ?? [];
-            self::assertSame(self::mappingFixtureDir(), $source['toMapping'] ?? null);
-            self::assertNull($source['fromMapping'] ?? null);
+            $tool = new SchemaTool();
+            $inputs = ['fromMapping' => $empty, 'toMapping' => self::mappingFixtureDir()];
+            $result = $tool->execute(new SchemaOptions(...$inputs, action: 'diff'));
+            self::assertContains('+ table users', $result->diff['changes']);
+            self::assertNull($result->sqlDiff);
+
+            $sql = $tool->execute(new SchemaOptions(...$inputs, action: 'diff', sql: true, db: 'pg'));
+            self::assertSame('pgsql', $sql->sqlDiff['driver']);
+            self::assertContains('DROP TABLE IF EXISTS "users"', $sql->sqlDiff['rollback']);
+            self::assertCount(3, $sql->sqlDiff['statements']);
         } finally {
-            @unlink($from);
+            unlink($empty . '/no-meta.xml');
+            rmdir($empty);
         }
+    }
+
+    /** @dataProvider mappingDrivers */
+    public function testExplicitDriverAllowsAnEmptyPlanForEqualMappings(string $db, string $driver): void
+    {
+        $dir = self::mappingFixtureDir();
+        $result = (new SchemaTool())->execute(new SchemaOptions(
+            action: 'plan', db: $db, schema: 'weather', fromMapping: $dir, toMapping: $dir, json: true,
+        ));
+        $migration = $result->plan['migration'];
+        self::assertSame($driver, $migration['driver']);
+        self::assertSame('weather', $migration['schema']);
+        self::assertSame(['up' => [], 'down' => []], $migration['statements']);
+        self::assertSame([], $result->sqlDiff['manual']);
+        self::assertSame(['mode' => 'auto', 'reasons' => []], $migration['rollbackPolicy']);
+    }
+
+    public static function mappingDrivers(): iterable
+    {
+        yield ['pg', 'pgsql'];
+        yield ['mysql', 'mysql'];
+    }
+
+    /** @dataProvider missingDriverActions */
+    public function testTwoMappingsNeedAnExplicitDriverForSql(string $action): void
+    {
+        $dir = self::mappingFixtureDir();
+        try {
+            (new SchemaTool())->execute(new SchemaOptions(
+                action: $action, fromMapping: $dir, toMapping: $dir, sql: $action === 'diff', json: true,
+            ));
+            self::fail('SQL generation succeeded without a driver.');
+        } catch (ToolException $error) {
+            self::assertSame(ToolException::EXIT_INVALID_INPUT, $error->exitCode());
+            self::assertStringContainsString('--db', $error->getMessage());
+        }
+    }
+
+    public static function missingDriverActions(): iterable
+    {
+        yield ['plan'];
+        yield ['diff'];
     }
 
     public function testFromAndFromMappingBothSetFails(): void
