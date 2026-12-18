@@ -6,6 +6,7 @@ namespace Archetype\Codegen\Generator;
 use Archetype\Codegen\Generator\Planner\CollectionCachePlan;
 use Archetype\Codegen\Generator\Planner\WriteMapColumnPlanner;
 use Archetype\Codegen\Ir\MapperIr;
+use Archetype\Codegen\Ir\MethodSignatureIr;
 use Archetype\Codegen\Ir\ResultMapIr;
 use Archetype\Codegen\Ir\StatementIr;
 use Archetype\Codegen\Ir\WriteMapIr;
@@ -384,9 +385,9 @@ final class L2CollectionCacheContractValidator
             return false;
         }
 
-        $paramTypes = $this->resolveMethodParamTypes($mapper, $statement);
+        $signature = $statement->getMethodSignature();
         $statementParams = $statement->getParamOrder();
-        $objectParam = $this->resolveTypedObjectParamName($paramTypes, ltrim($resultMap->getType(), '\\'));
+        $objectParam = $signature?->firstParameterOfClass($resultMap->getType());
 
         foreach ($paramOrder as $paramName) {
             $property = $properties[$paramName] ?? null;
@@ -397,7 +398,7 @@ final class L2CollectionCacheContractValidator
             if (
                 $this->canResolveCollectionCacheResultMapParam(
                     $statementParams,
-                    $paramTypes,
+                    $signature,
                     $resultMap,
                     $paramName,
                     $property,
@@ -430,9 +431,9 @@ final class L2CollectionCacheContractValidator
             return false;
         }
 
-        $paramTypes = $this->resolveMethodParamTypes($mapper, $statement);
+        $signature = $statement->getMethodSignature();
         $statementParams = $statement->getParamOrder();
-        $objectParam = $this->resolveTypedObjectParamName($paramTypes, ltrim($resultMap->getType(), '\\'));
+        $objectParam = $signature?->firstParameterOfClass($resultMap->getType());
         $writeMap = $this->resolveWriteMap($mapper, $statement);
         $writeMapColumns = WriteMapColumnPlanner::properties($mapper, $writeMap);
         $writeMapMatches = $writeMap !== null
@@ -450,7 +451,7 @@ final class L2CollectionCacheContractValidator
                 && $property !== ''
                 && $this->canResolveCollectionCacheResultMapParam(
                     $statementParams,
-                    $paramTypes,
+                    $signature,
                     $resultMap,
                     $paramName,
                     $property,
@@ -463,7 +464,7 @@ final class L2CollectionCacheContractValidator
             if (
                 $this->canResolveTargetCrudStatementParam(
                     $statementParams,
-                    $paramTypes,
+                    $signature,
                     $objectParam,
                     $column,
                     $paramName,
@@ -555,9 +556,9 @@ final class L2CollectionCacheContractValidator
             $columnToProperty[$column] = $property;
         }
 
-        $paramTypes = $this->resolveMethodParamTypes($mapper, $statement);
+        $signature = $statement->getMethodSignature();
         $statementParams = $statement->getParamOrder();
-        $objectParam = $this->resolveTypedObjectParamName($paramTypes, ltrim($resultMap->getType(), '\\'));
+        $objectParam = $signature?->firstParameterOfClass($resultMap->getType());
 
         foreach ($lookupParamOrder as $lookupParamName) {
             $idColumn = $lookupParamColumns[$lookupParamName] ?? null;
@@ -573,7 +574,7 @@ final class L2CollectionCacheContractValidator
             if (
                 !$this->canResolveCollectionCacheResultMapParam(
                     $statementParams,
-                    $paramTypes,
+                    $signature,
                     $resultMap,
                     $lookupParamName,
                     $property,
@@ -824,11 +825,10 @@ final class L2CollectionCacheContractValidator
 
     /**
      * @param string[] $statementParams
-     * @param array<string,?string> $paramTypes
      */
     private function canResolveCollectionCacheResultMapParam(
         array $statementParams,
-        array $paramTypes,
+        ?MethodSignatureIr $signature,
         ResultMapIr $resultMap,
         string $paramName,
         string $property,
@@ -836,7 +836,7 @@ final class L2CollectionCacheContractValidator
     ): bool {
         if (
             in_array($paramName, $statementParams, true)
-            && $this->canResolveDirectResultMapParam($paramTypes, $resultMap, $paramName)
+            && $this->canResolveDirectResultMapParam($signature, $resultMap, $paramName)
         ) {
             return true;
         }
@@ -844,7 +844,7 @@ final class L2CollectionCacheContractValidator
         if (
             !str_contains($property, '.')
             && in_array($property, $statementParams, true)
-            && $this->canResolveDirectResultMapParam($paramTypes, $resultMap, $property)
+            && $this->canResolveDirectResultMapParam($signature, $resultMap, $property)
         ) {
             return true;
         }
@@ -854,22 +854,21 @@ final class L2CollectionCacheContractValidator
 
     /**
      * @param string[] $statementParams
-     * @param array<string,?string> $paramTypes
      * @param array<string,string> $writeMapColumns
      */
     private function canResolveTargetCrudStatementParam(
         array $statementParams,
-        array $paramTypes,
+        ?MethodSignatureIr $signature,
         ?string $objectParam,
         string $column,
         string $paramName,
         array $writeMapColumns,
         ?string $property = null
     ): bool {
-        if (in_array($paramName, $statementParams, true) && ($paramTypes[$paramName] ?? null) === null) {
+        if (in_array($paramName, $statementParams, true) && $signature?->parameterClass($paramName) === null) {
             return true;
         }
-        if (in_array($column, $statementParams, true) && ($paramTypes[$column] ?? null) === null) {
+        if (in_array($column, $statementParams, true) && $signature?->parameterClass($column) === null) {
             return true;
         }
 
@@ -884,7 +883,7 @@ final class L2CollectionCacheContractValidator
         if (
             !str_contains($writeProperty, '.')
             && in_array($writeProperty, $statementParams, true)
-            && ($paramTypes[$writeProperty] ?? null) === null
+            && $signature?->parameterClass($writeProperty) === null
         ) {
             return true;
         }
@@ -892,10 +891,9 @@ final class L2CollectionCacheContractValidator
         return $objectParam !== null;
     }
 
-    /** @param array<string,?string> $paramTypes */
-    private function canResolveDirectResultMapParam(array $paramTypes, ResultMapIr $resultMap, string $paramName): bool
+    private function canResolveDirectResultMapParam(?MethodSignatureIr $signature, ResultMapIr $resultMap, string $paramName): bool
     {
-        $typeName = $paramTypes[$paramName] ?? null;
+        $typeName = $signature?->parameterClass($paramName);
         if ($typeName === null) {
             return true;
         }
@@ -913,16 +911,16 @@ final class L2CollectionCacheContractValidator
             return false;
         }
 
-        $paramTypes = $this->resolveMethodParamTypes($mapper, $statement);
+        $signature = $statement->getMethodSignature();
         $root = $this->context->rootParamName($token);
-        $typeName = $paramTypes[$root] ?? null;
+        $typeName = $signature?->parameterClass($root);
 
         if ($root === $token) {
-            if (array_key_exists($root, $paramTypes)) {
+            if ($this->statementHasParam($statement, $root)) {
                 return $typeName === null;
             }
 
-            $objectParam = $this->resolveTypedObjectParamName($paramTypes, ltrim($resultMap->getType(), '\\'));
+            $objectParam = $signature?->firstParameterOfClass($resultMap->getType());
             if ($objectParam === null) {
                 return false;
             }
@@ -951,7 +949,7 @@ final class L2CollectionCacheContractValidator
             return false;
         }
 
-        return array_key_exists($root, $paramTypes);
+        return $this->statementHasParam($statement, $root);
     }
 
     private function canResolveWriteGraphWhereToken(
@@ -960,24 +958,7 @@ final class L2CollectionCacheContractValidator
         ResultMapIr $resultMap,
         string $token
     ): bool {
-        $method = $this->context->getInterfaceMethod($mapper, $statement->getId());
-        if ($method === null) {
-            return false;
-        }
-
-        $entityClass = ltrim($resultMap->getType(), '\\');
-        $entityParam = null;
-        foreach ($method->getParameters() as $param) {
-            $type = $param->getType();
-            if (!$type instanceof \ReflectionNamedType || $type->isBuiltin()) {
-                continue;
-            }
-            if ($this->normalizeClassName($type->getName()) !== $entityClass) {
-                continue;
-            }
-            $entityParam = $param->getName();
-            break;
-        }
+        $entityParam = $statement->getMethodSignature()?->firstParameterOfClass($resultMap->getType());
         if ($entityParam === null) {
             return false;
         }
@@ -1009,41 +990,6 @@ final class L2CollectionCacheContractValidator
             WriteMapColumnPlanner::properties($mapper, $this->resolveWriteMap($mapper, $statement)),
             $property
         ) !== null;
-    }
-
-    /** @return array<string,?string> */
-    private function resolveMethodParamTypes(MapperIr $mapper, StatementIr $statement): array
-    {
-        $paramTypes = [];
-        $method = $this->context->getInterfaceMethod($mapper, $statement->getId());
-        if ($method !== null) {
-            foreach ($method->getParameters() as $param) {
-                $type = $param->getType();
-                $paramTypes[$param->getName()] = $type instanceof \ReflectionNamedType && !$type->isBuiltin()
-                    ? $this->normalizeClassName($type->getName())
-                    : null;
-            }
-        }
-
-        foreach ($statement->getParamOrder() as $paramName) {
-            if (!array_key_exists($paramName, $paramTypes)) {
-                $paramTypes[$paramName] = null;
-            }
-        }
-
-        return $paramTypes;
-    }
-
-    /** @param array<string,?string> $paramTypes */
-    private function resolveTypedObjectParamName(array $paramTypes, string $className): ?string
-    {
-        foreach ($paramTypes as $paramName => $typeName) {
-            if ($typeName === $className) {
-                return $paramName;
-            }
-        }
-
-        return null;
     }
 
     private function normalizeClassName(string $className): string

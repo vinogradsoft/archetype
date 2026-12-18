@@ -23,6 +23,7 @@ use Archetype\Codegen\Generator\ResultMapTokenPropertyResolver;
 use Archetype\Codegen\Generator\WriteMapPropertyMatcher;
 use Archetype\Codegen\Ir\EmbeddableMapIr;
 use Archetype\Codegen\Ir\MapperIr;
+use Archetype\Codegen\Ir\MethodSignatureIr;
 use Archetype\Codegen\Ir\ResultMapIr;
 use Archetype\Codegen\Ir\StatementIr;
 use Archetype\Codegen\Ir\WriteMapIr;
@@ -53,10 +54,7 @@ final class MapperMethodRenderer
     ): string {
         $this->embeddableCounter = 0;
         $methodName = $statement->getId();
-        $params = $statement->getParamOrder();
-        $method = $this->context->getInterfaceMethod($mapper, $methodName);
-        $signature = $method ? $this->context->renderReflectionSignature($method) : $this->context->renderParamSignature($params);
-        $args = $method ? $this->context->renderArgsListFromReflection($method) : $this->context->renderArgsList($params);
+        [$signature, $args] = $this->context->renderStatementParameters($mapper, $statement);
 
         $returnDecl = $this->context->renderReturnDecl($statement);
         if ($statement->getKind() === StatementIr::KIND_SELECT) {
@@ -732,7 +730,7 @@ PHP;
             }
 
             $currentPlan = $owner
-                ? $this->mutationPlanner->planCrudOwnerCurrentKey($mapper, $statement, $map, $paramOrder, $properties)
+                ? $this->mutationPlanner->planCrudOwnerCurrentKey($statement, $map, $paramOrder, $properties)
                 : $this->mutationPlanner->planCrudTargetCurrentKey($mapper, $statement, $map, $paramOrder, $properties, $columns);
             $current = $currentPlan === null ? null : $this->resolveCrudCurrentArgVars(
                 $currentPlan, $mapper, $map, $prefix . 'Arg', $counter,
@@ -1272,9 +1270,9 @@ PHP;
         string $varPrefix,
         int $counter,
     ): ?array {
-        $paramTypes = $this->resolveMethodParamTypes($mapper, $statement);
+        $signature = $statement->getMethodSignature();
         $statementParams = $statement->getParamOrder();
-        $objectParam = $this->resolveTypedObjectParamName($paramTypes, ltrim($resultMap->getType(), '\\'));
+        $objectParam = $signature?->firstParameterOfClass($resultMap->getType());
 
         $setup = [];
         $argVars = [];
@@ -1284,7 +1282,7 @@ PHP;
             $property = $plan->paramProperties[$paramName];
 
             $expr = $this->resolveCollectionCacheResultMapParamExpr(
-                $mapper, $statementParams, $resultMap, $paramTypes, $objectParam,
+                $mapper, $statementParams, $resultMap, $signature, $objectParam,
                 $paramName, $property,
             );
             if ($expr === null) {
@@ -1317,9 +1315,9 @@ PHP;
         string $varPrefix,
         int $counter,
     ): ?array {
-        $paramTypes = $this->resolveMethodParamTypes($mapper, $statement);
+        $signature = $statement->getMethodSignature();
         $statementParams = $statement->getParamOrder();
-        $objectParam = $this->resolveTypedObjectParamName($paramTypes, ltrim($resultMap->getType(), '\\'));
+        $objectParam = $signature?->firstParameterOfClass($resultMap->getType());
 
         $setup = [];
         $captureVars = [];
@@ -1327,7 +1325,7 @@ PHP;
 
         foreach ($plan->lookupArgs as $idx => $arg) {
             $expr = $this->resolveCollectionCacheResultMapParamExpr(
-                $mapper, $statementParams, $resultMap, $paramTypes, $objectParam,
+                $mapper, $statementParams, $resultMap, $signature, $objectParam,
                 $arg['paramName'], $arg['property'],
             );
             if ($expr === null) {
@@ -1490,23 +1488,22 @@ PHP;
 
     /**
      * @param string[] $statementParams
-     * @param array<string, ?string> $paramTypes
      */
     private function resolveCollectionCacheResultMapParamExpr(
         MapperIr $mapper,
         array $statementParams,
         ResultMapIr $resultMap,
-        array $paramTypes,
+        ?MethodSignatureIr $signature,
         ?string $objectParam,
         string $paramName,
         string $property
     ): ?string {
         $expr = null;
         if (in_array($paramName, $statementParams, true)) {
-            $expr = $this->resolveDirectResultMapParamExpr($mapper, $resultMap, $paramName, $property, $paramTypes);
+            $expr = $this->resolveDirectResultMapParamExpr($mapper, $resultMap, $paramName, $property, $signature);
         }
         if ($expr === null && !str_contains($property, '.') && in_array($property, $statementParams, true)) {
-            $expr = $this->resolveDirectResultMapParamExpr($mapper, $resultMap, $property, $property, $paramTypes);
+            $expr = $this->resolveDirectResultMapParamExpr($mapper, $resultMap, $property, $property, $signature);
         }
         if ($expr === null && $objectParam !== null) {
             $expr = $this->renderResultMapObjectReadExpr($mapper, $resultMap, '$' . $objectParam, $property);
@@ -1526,14 +1523,14 @@ PHP;
             return null;
         }
 
-        $paramTypes = $this->resolveMethodParamTypes($mapper, $statement);
-        $typeName = $paramTypes[$root] ?? null;
+        $signature = $statement->getMethodSignature();
+        $typeName = $signature?->parameterClass($root);
         if ($root === $token) {
-            if (array_key_exists($root, $paramTypes)) {
+            if (isset($signature->parameters[$root])) {
                 return $typeName === null ? '$' . $root : null;
             }
 
-            $objectParam = $this->resolveTypedObjectParamName($paramTypes, ltrim($resultMap->getType(), '\\'));
+            $objectParam = $signature?->firstParameterOfClass($resultMap->getType());
             if ($objectParam === null) {
                 return null;
             }
@@ -1575,17 +1572,14 @@ PHP;
         );
     }
 
-    /**
-     * @param array<string, ?string> $paramTypes
-     */
     private function resolveDirectResultMapParamExpr(
         MapperIr $mapper,
         ResultMapIr $resultMap,
         string $paramName,
         string $property,
-        array $paramTypes
+        ?MethodSignatureIr $signature
     ): ?string {
-        $typeName = $paramTypes[$paramName] ?? null;
+        $typeName = $signature?->parameterClass($paramName);
         if ($typeName === null) {
             return '$' . $paramName;
         }
@@ -1646,43 +1640,6 @@ PHP;
     }
 
     /**
-     * @return array<string, ?string>
-     */
-    private function resolveMethodParamTypes(MapperIr $mapper, StatementIr $statement): array
-    {
-        $method = $this->context->getInterfaceMethod($mapper, $statement->getId());
-        if ($method === null) {
-            return [];
-        }
-
-        $paramTypes = [];
-        foreach ($method->getParameters() as $param) {
-            $paramType = $param->getType();
-            if (!$paramType instanceof \ReflectionNamedType || $paramType->isBuiltin()) {
-                $paramTypes[$param->getName()] = null;
-                continue;
-            }
-            $paramTypes[$param->getName()] = ltrim($paramType->getName(), '\\');
-        }
-
-        return $paramTypes;
-    }
-
-    /**
-     * @param array<string, ?string> $paramTypes
-     */
-    private function resolveTypedObjectParamName(array $paramTypes, string $normalizedType): ?string
-    {
-        foreach ($paramTypes as $name => $typeName) {
-            if ($typeName === $normalizedType) {
-                return $name;
-            }
-        }
-
-        return null;
-    }
-
-    /**
      * @return array{0:string[],1:string,2:string[]}|null
      */
     private function resolveResultMapSnapshotVar(
@@ -1697,9 +1654,9 @@ PHP;
             return null;
         }
 
-        $paramTypes = $this->resolveMethodParamTypes($mapper, $statement);
+        $signature = $statement->getMethodSignature();
         $statementParams = $statement->getParamOrder();
-        $objectParam = $this->resolveTypedObjectParamName($paramTypes, ltrim($resultMap->getType(), '\\'));
+        $objectParam = $signature?->firstParameterOfClass($resultMap->getType());
         $setup = [];
         $parts = [];
 
@@ -1723,7 +1680,7 @@ PHP;
                         $resultMap,
                         $candidate,
                         $property,
-                        $paramTypes
+                        $signature
                     );
                     if ($expr !== null) {
                         break;

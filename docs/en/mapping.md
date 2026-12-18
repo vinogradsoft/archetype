@@ -15,6 +15,8 @@ Keep [`weather.xml`](getting-started.md#map-columns-and-write-sql) open and foll
 
 The update goes the other way. Its argument is an object called `$station`, so `#{station.temperature}` reads the PHP property. The SQL still uses the database name `degrees_c`.
 
+With a PHP interface, the parser checks each statement against its method signature. For example, `readStation(string $code)` accepts `#{code}`. Changing the placeholder to `#{station.code}` would require an object parameter named `$station`. The generated method keeps the PHP argument order even if the SQL mentions the parameters in a different order. Without an interface, the parser derives the arguments from the mapping.
+
 Use bound values for data. Keep identifiers such as table names in the SQL. For a sort order selected by a user, translate each supported choice to a fixed SQL fragment. See [dynamic SQL](../ru/reference/dynamic-sql-reference.md) for conditional clauses and lists.
 
 ## Choose the shape of the result

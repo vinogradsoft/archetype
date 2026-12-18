@@ -21,25 +21,12 @@ final class BindPlanBuilder
         private readonly PropertyAccessRenderer $propertyAccess
     ) {}
 
-    public function buildParamContext(MapperIr $mapper, StatementIr $statement, ?\ReflectionMethod $method): ParamContext
+    public function buildParamContext(MapperIr $mapper, StatementIr $statement): ParamContext
     {
-        $paramNames = $statement->getParamOrder();
-        $paramTypes = [];
-        $objectParams = [];
-        if ($method !== null) {
-            foreach ($method->getParameters() as $param) {
-                $name = $param->getName();
-                $typeInfo = $this->readParamTypeInfo($param);
-                $paramTypes[$name] = $typeInfo;
-                if ($this->isObjectParamTypeInfo($typeInfo)) {
-                    $objectParams[] = $name;
-                }
-            }
-        }
-
-        $paramNameSet = array_fill_keys($paramNames, true);
-        $singleObjectParam = count($objectParams) === 1 ? $objectParams[0] : null;
-
+        $signature = $statement->getMethodSignature();
+        $objectParams = $signature?->objectParameters() ?? [];
+        $singleObjectParam = count($objectParams) === 1 ? array_key_first($objectParams) : null;
+        $paramNameSet = array_fill_keys($statement->getParamOrder(), true);
         $bindNameSet = array_fill_keys($statement->getBindNames(), true);
 
         $mapIdByParam = [];
@@ -53,28 +40,15 @@ final class BindPlanBuilder
                 $mapIdByParam[$writeParam] = $writeMap->getPropertyMapId();
             }
         }
-        foreach ($objectParams as $name) {
-            if (array_key_exists($name, $mapIdByParam)) {
-                continue;
+        foreach ($objectParams as $name => $type) {
+            if (!array_key_exists($name, $mapIdByParam) && $signature->parameterClass($name) !== null) {
+                $mapIdByParam[$name] = $this->findPropertyMapIdByType($mapper, $type);
             }
-            $typeInfo = $paramTypes[$name] ?? null;
-            if ($typeInfo === null) {
-                continue;
-            }
-            if ($typeInfo['builtin']) {
-                continue;
-            }
-            if ($typeInfo['type'] === null) {
-                continue;
-            }
-            $mapIdByParam[$name] = $this->findPropertyMapIdByType($mapper, $typeInfo['type']);
         }
 
         return new ParamContext(
-            $paramNames,
             $paramNameSet,
-            $paramTypes,
-            $objectParams,
+            $signature,
             $singleObjectParam,
             $mapIdByParam,
             $bindNameSet,
@@ -214,67 +188,6 @@ final class BindPlanBuilder
         }
 
         return [$name, null];
-    }
-
-    /**
-     * @return array{type:?string, allowsNull:bool, builtin:bool}
-     */
-    private function readParamTypeInfo(\ReflectionParameter $param): array
-    {
-        $type = $param->getType();
-        if ($type === null) {
-            return ['type' => null, 'allowsNull' => false, 'builtin' => false];
-        }
-
-        if ($type instanceof \ReflectionNamedType) {
-            return [
-                'type' => $type->getName(),
-                'allowsNull' => $type->allowsNull(),
-                'builtin' => $type->isBuiltin(),
-            ];
-        }
-
-        if ($type instanceof \ReflectionUnionType) {
-            $names = [];
-            $allowsNull = false;
-            $builtin = false;
-            foreach ($type->getTypes() as $inner) {
-                if (!$inner instanceof \ReflectionNamedType) {
-                    continue;
-                }
-                $name = $inner->getName();
-                if ($name === 'null') {
-                    $allowsNull = true;
-                    continue;
-                }
-                $names[] = $name;
-                $builtin = $inner->isBuiltin();
-            }
-            $names = array_values(array_unique($names));
-            if (count($names) === 1) {
-                return [
-                    'type' => $names[0],
-                    'allowsNull' => $allowsNull,
-                    'builtin' => $builtin,
-                ];
-            }
-        }
-
-        return ['type' => null, 'allowsNull' => false, 'builtin' => false];
-    }
-
-    /**
-     * @param array{type:?string, allowsNull:bool, builtin:bool} $typeInfo
-     */
-    private function isObjectParamTypeInfo(array $typeInfo): bool
-    {
-        if ($typeInfo['type'] === null) {
-            return false;
-        }
-        if (!$typeInfo['builtin']) {
-            return true;
-        }
-        return $typeInfo['type'] === 'object';
     }
 
     private function findPropertyMapIdByType(MapperIr $mapper, string $type): ?string

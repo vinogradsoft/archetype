@@ -41,7 +41,7 @@ final class PropertyAccessRenderer
         $column = $context->writeColumnsByParam[$param][$token] ?? null;
         $property = $column['property'] ?? $token;
         $mapId = $context->mapIdByParam[$param] ?? null;
-        $ownerType = $this->resolveParamType($param, $context);
+        $ownerType = $context->signature?->parameterClass($param);
         $input = $context->variable($param);
         if (!isset($column['embeddable'])) {
             return $this->renderPropertyAccessExpr($input, $property, $mapId, $ownerType);
@@ -360,18 +360,6 @@ PHP;
             }
         }
         return ['access' => 'reflection'];
-    }
-
-    private function resolveParamType(string $name, ParamContext $context): ?string
-    {
-        $typeInfo = $context->paramTypes[$name] ?? null;
-        if ($typeInfo === null) {
-            return null;
-        }
-        if ($typeInfo['builtin'] || $typeInfo['type'] === null) {
-            return null;
-        }
-        return $typeInfo['type'];
     }
 
     private function normalizeClassName(string $name): string

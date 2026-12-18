@@ -150,9 +150,8 @@ final class LazyClassGenerator
     private function renderLazyMethod(\ReflectionMethod $method): string
     {
         $name = $method->getName();
-        $signature = $this->context->renderReflectionSignature($method);
+        [$signature, $args] = $this->context->renderReflectionParameters($method);
         $returnDecl = $this->context->renderReflectionReturnDecl($method);
-        $args = $this->context->renderArgsListFromReflection($method);
         $byRef = $method->returnsReference() ? '&' : '';
         $return = in_array($returnDecl, [': void', ': never'], true) ? '' : 'return ';
 

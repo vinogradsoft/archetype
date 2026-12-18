@@ -117,10 +117,8 @@ final class DataAccessGenerator
         $returnType = $statement->isStream() || $this->relations->forStatement($statement)?->usesCursor()
             ? 'iterable' : 'array';
         $methodName = $statement->getId();
-        $params = $statement->getParamOrder();
-        $method = $this->context->getInterfaceMethod($mapper, $statement->getId());
-        $signature = $method ? $this->context->renderReflectionSignature($method) : $this->context->renderParamSignature($params);
-        $context = $this->bindPlanBuilder->buildParamContext($mapper, $statement, $method);
+        [$signature] = $this->context->renderStatementParameters($mapper, $statement);
+        $context = $this->bindPlanBuilder->buildParamContext($mapper, $statement);
         $client = var_export($statement->getClient(), true);
         $lines = [...$context->captureParameters(), "\$client = \$this->clientRegistry->get({$client});"];
         array_push($lines, ...$this->renderCapabilityGuardLines($statement));
@@ -213,13 +211,9 @@ PHP;
             if ($mapper->getInterface() === null) {
                 throw new \RuntimeException("{$kind} requires interface method for {$statement->getId()}");
             }
-            $class = ltrim($mapper->getNamespace() . '\\' . $id, '\\');
-            foreach ($context->paramTypes as $name => $type) {
-                if ($type['type'] === $class) {
-                    return $context->variable($name);
-                }
-            }
-            throw new \RuntimeException("{$kind} param not found for {$statement->getId()}");
+            $name = $context->signature?->firstParameterOfClass($mapper->getNamespace() . '\\' . $id)
+                ?? throw new \RuntimeException("{$kind} param not found for {$statement->getId()}");
+            return $context->variable($name);
         };
         $criteriaParam = $option($statement->getCriteriaId(), 'Criteria');
         $projectionParam = $option($statement->getProjectionId(), 'Projection');
@@ -276,11 +270,9 @@ PHP;
         if ($bulkParam === null) {
             throw new \RuntimeException("Missing bulkParam for bulk statement: {$methodName}");
         }
-        $params = $statement->getParamOrder();
-        $method = $this->context->getInterfaceMethod($mapper, $methodName);
-        $signature = $method ? $this->context->renderReflectionSignature($method) : $this->context->renderParamSignature($params);
+        [$signature] = $this->context->renderStatementParameters($mapper, $statement);
         $placeholders = $this->context->sqlPlaceholders($statement);
-        $context = $this->bindPlanBuilder->buildParamContext($mapper, $statement, $method);
+        $context = $this->bindPlanBuilder->buildParamContext($mapper, $statement);
 
         $paramKeyMap = $this->bindPlanBuilder->buildParamKeyMap($placeholders);
         $replacements = $this->bindPlanBuilder->buildReplacementMap($placeholders, $paramKeyMap);
@@ -420,10 +412,8 @@ PHP;
         if ($selectKey === null) {
             throw new \RuntimeException("Missing selectKey for method {$statement->getId()}");
         }
-        $params = $statement->getParamOrder();
-        $method = $this->context->getInterfaceMethod($mapper, $statement->getId());
-        $signature = $method ? $this->context->renderReflectionSignature($method) : $this->context->renderParamSignature($params);
-        $context = $this->bindPlanBuilder->buildParamContext($mapper, $statement, $method);
+        [$signature] = $this->context->renderStatementParameters($mapper, $statement);
+        $context = $this->bindPlanBuilder->buildParamContext($mapper, $statement);
         $plan = $this->bindPlanBuilder->buildBindPlan($selectKey->getParams(), $context);
         [$lines, $bind] = $this->renderStaticSqlLines($selectKey, $plan, $context, $statement->getTextSubstitution());
         $client = var_export($statement->getClient(), true);

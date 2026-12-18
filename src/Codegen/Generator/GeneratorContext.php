@@ -12,8 +12,8 @@ use Archetype\Codegen\Ir\StatementIr;
 
 final class GeneratorContext
 {
-    /** @var array<string, array<string, \ReflectionMethod>> */
-    private array $interfaceMethodCache = [];
+    /** @var array<string, array<string, array{string, string}>> PHP declarations and call arguments by interface and method. */
+    private array $interfaceParameters = [];
 
     public function baseNameFromNamespace(string $namespace): string
     {
@@ -135,54 +135,36 @@ final class GeneratorContext
         return substr($name, 0, $pos);
     }
 
-    /**
-     * @param string[] $params
-     */
-    public function renderParamSignature(array $params): string
+    /** @return array{string, string} Parameter declarations and corresponding call arguments. */
+    public function renderStatementParameters(MapperIr $mapper, StatementIr $statement): array
     {
-        if ($params === []) {
-            return '';
+        $interface = $mapper->getInterface();
+        if ($interface !== null) {
+            // Only declared methods have immutable syntax. SQL-only arguments come from the current statement.
+            $method = $statement->getId();
+            return $this->interfaceParameters[$interface][$method] ??=
+                $this->renderReflectionParameters(new \ReflectionMethod($interface, $method));
         }
-        $items = [];
-        foreach ($params as $name) {
-            $items[] = 'mixed $' . $name;
+
+        $parameters = [];
+        $arguments = [];
+        foreach ($statement->getParamOrder() as $name) {
+            $parameters[] = 'mixed $' . $name;
+            $arguments[] = '$' . $name;
         }
-        return implode(', ', $items);
+        return [implode(', ', $parameters), implode(', ', $arguments)];
     }
 
-    /**
-     * @param string[] $params
-     */
-    public function renderArgsList(array $params): string
+    /** @return array{string, string} */
+    public function renderReflectionParameters(\ReflectionMethod $method): array
     {
-        if ($params === []) {
-            return '';
+        $parameters = [];
+        $arguments = [];
+        foreach ($method->getParameters() as $parameter) {
+            $parameters[] = $this->renderReflectionParam($parameter);
+            $arguments[] = ($parameter->isVariadic() ? '...$' : '$') . $parameter->getName();
         }
-        $items = [];
-        foreach ($params as $name) {
-            $items[] = '$' . $name;
-        }
-        return implode(', ', $items);
-    }
-
-    /**
-     * @param string[] $items
-     */
-    public function renderArgsListFromStrings(array $items): string
-    {
-        if ($items === []) {
-            return '';
-        }
-        return implode(', ', $items);
-    }
-
-    public function renderArgsListFromReflection(\ReflectionMethod $method): string
-    {
-        $args = [];
-        foreach ($method->getParameters() as $param) {
-            $args[] = $param->isVariadic() ? '...' . '$' . $param->getName() : '$' . $param->getName();
-        }
-        return $this->renderArgsListFromStrings($args);
+        return [implode(', ', $parameters), implode(', ', $arguments)];
     }
 
     public function identityTypeLiteral(ResultMapIr $resultMap): string
@@ -561,7 +543,7 @@ final class GeneratorContext
         return $type instanceof \ReflectionNamedType && $type->getName() === 'void';
     }
 
-    public function renderReflectionParam(\ReflectionParameter $param): string
+    private function renderReflectionParam(\ReflectionParameter $param): string
     {
         $parts = [];
         $type = $param->getType();
@@ -655,37 +637,5 @@ final class GeneratorContext
         }
 
         throw new \RuntimeException('Unsupported reflection type');
-    }
-
-    public function renderReflectionSignature(\ReflectionMethod $method): string
-    {
-        $params = [];
-        foreach ($method->getParameters() as $param) {
-            $params[] = $this->renderReflectionParam($param);
-        }
-        return implode(', ', $params);
-    }
-
-    public function getInterfaceMethod(MapperIr $mapper, string $method): ?\ReflectionMethod
-    {
-        $interface = $mapper->getInterface();
-        if ($interface === null) {
-            return null;
-        }
-        if (!interface_exists($interface)) {
-            throw new \RuntimeException("Interface not found: {$interface}");
-        }
-        if (!isset($this->interfaceMethodCache[$interface])) {
-            $ref = new \ReflectionClass($interface);
-            if (!$ref->isInterface()) {
-                throw new \RuntimeException("Not an interface: {$interface}");
-            }
-            $map = [];
-            foreach ($ref->getMethods() as $m) {
-                $map[$m->getName()] = $m;
-            }
-            $this->interfaceMethodCache[$interface] = $map;
-        }
-        return $this->interfaceMethodCache[$interface][$method] ?? null;
     }
 }

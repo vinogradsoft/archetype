@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Test\Unit;
 
 use Archetype\Codegen\Generator\GeneratorContext;
+use Archetype\Codegen\Ir\ParamIr;
 use Archetype\Codegen\Parser\MapperParseException;
 use Archetype\Codegen\Parser\MapperXmlParser;
 use PHPUnit\Framework\TestCase;
@@ -34,12 +35,40 @@ final class CodegenInterfaceValidationTest extends TestCase
     public function testInheritedMethodRetainsDeclaringScopeForDefaultConstants(): void
     {
         $method = new \ReflectionMethod(SignatureProxy::class, 'entry');
-        $signature = (new GeneratorContext())->renderReflectionSignature($method);
+        [$signature, $arguments] = (new GeneratorContext())->renderReflectionParameters($method);
+        self::assertSame('$start, $end, $max, $mode', $arguments);
         self::assertSame(
             'int $start = \Test\Unit\SignatureBase::START, int $end = \Test\Unit\SignatureCollection::END, '
             . 'int $max = \PHP_INT_MAX, \Test\Unit\SignatureMode $mode = \Test\Unit\SignatureMode::Read',
             $signature,
         );
+    }
+
+    public function testDeclarationAndForwardingUseDifferentReferenceAndVariadicSyntax(): void
+    {
+        $method = new \ReflectionMethod(SignatureCollection::class, 'forward');
+        self::assertSame(
+            ['int &$count, string ...$names', '$count, ...$names'],
+            (new GeneratorContext())->renderReflectionParameters($method),
+        );
+    }
+
+    public function testSameMethodNameKeepsEachInterfaceAndSqlOnlyArgumentsIndependent(): void
+    {
+        $context = new GeneratorContext();
+        $parser = new MapperXmlParser();
+        $xml = '<mapper namespace="Test\Demo"><select id="all" resultType="array">SELECT #{key}</select></mapper>';
+        $first = $parser->parseString($xml, NumericKeys::class);
+        $second = $parser->parseString($xml, TextKeys::class);
+        $plain = $parser->parseString($xml);
+        $statement = $plain->getStatement('all');
+
+        self::assertSame(['int $key', '$key'], $context->renderStatementParameters($first, $first->getStatement('all')));
+        self::assertSame(['mixed $key', '$key'], $context->renderStatementParameters($plain, $statement));
+        self::assertSame(['string $key', '$key'], $context->renderStatementParameters($second, $second->getStatement('all')));
+        self::assertSame(['int $key', '$key'], $context->renderStatementParameters($first, $first->getStatement('all')));
+        $statement->addParam(new ParamIr('limit', 2));
+        self::assertSame(['mixed $key, mixed $limit', '$key, $limit'], $context->renderStatementParameters($plain, $statement));
     }
 
     public static function unsupportedDefaults(): iterable
@@ -55,7 +84,7 @@ final class CodegenInterfaceValidationTest extends TestCase
         $method = new \ReflectionMethod(SignatureCollection::class, $name);
         $this->expectException(\RuntimeException::class);
         $this->expectExceptionMessage($reason);
-        (new GeneratorContext())->renderReflectionSignature($method);
+        (new GeneratorContext())->renderReflectionParameters($method);
     }
 
     public function testInvalidInterfaceAttributeFailsFast(): void
@@ -82,6 +111,16 @@ interface XmlMethods
 
 interface ExplicitMethods extends XmlMethods {}
 
+interface NumericKeys
+{
+    public function all(int $key): array;
+}
+
+interface TextKeys
+{
+    public function all(string $key): array;
+}
+
 enum SignatureMode
 {
     case Read;
@@ -96,6 +135,8 @@ class SignatureCollection extends SignatureBase
 {
     public const int END = 10;
     private const int HIDDEN = 0;
+
+    public function forward(int &$count, string ...$names): void {}
 
     public function entry(
         int $start = parent::START,

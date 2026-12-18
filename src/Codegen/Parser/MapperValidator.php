@@ -27,12 +27,11 @@ final class MapperValidator
         }
         (new NameCollisionValidator())->validate($mapper);
         $this->validateMapper($mapper);
-        $methodParams = [];
         if ($interfaceFqcn !== null) {
-            $methodParams = (new InterfaceParamValidator())->validate($mapper, $interfaceFqcn);
+            InterfaceParamValidator::validate($mapper, $interfaceFqcn);
         }
         (new ReturnTypeValidator())->validate($mapper);
-        (new RelationStatementValidator())->validate($mapper, $methodParams);
+        (new RelationStatementValidator())->validate($mapper);
         $parser->validateScope($mapper);
     }
 

@@ -8,24 +8,19 @@ use Archetype\Codegen\Ir\RelationMapIr;
 use Archetype\Codegen\Ir\ResultMapIr;
 use Archetype\Codegen\Ir\StatementIr;
 
-/**
- * @phpstan-import-type MethodSignatures from InterfaceSignatureReader
- */
 final class RelationStatementValidator
 {
     use MapperParserHelpers;
 
-    /** @param MethodSignatures $methodParams */
-    public function validate(MapperIr $mapper, array $methodParams): void
+    public function validate(MapperIr $mapper): void
     {
-        $this->validateRelationSelectStatements($mapper, $methodParams);
-        $this->validateRelationBatchStatements($mapper, $methodParams);
-        $this->validateRelationOrphanRemovalByOwnerStatements($mapper, $methodParams);
-        $this->validateRelationUnlinkByOwnerStatements($mapper, $methodParams);
+        $this->validateRelationSelectStatements($mapper);
+        $this->validateRelationBatchStatements($mapper);
+        $this->validateRelationOrphanRemovalByOwnerStatements($mapper);
+        $this->validateRelationUnlinkByOwnerStatements($mapper);
     }
 
-    /** @param MethodSignatures $methodParams */
-    private function validateRelationSelectStatements(MapperIr $mapper, array $methodParams): void
+    private function validateRelationSelectStatements(MapperIr $mapper): void
     {
         foreach ($mapper->getResultMaps() as $resultMap) {
             foreach (array_merge($resultMap->getAssociations(), $resultMap->getCollections()) as $relation) {
@@ -41,9 +36,9 @@ final class RelationStatementValidator
                     throw new MapperParseException("Relation select '{$selectId}' must reference a <select> statement");
                 }
                 $batchId = $relation->isSelectBatch() ? ($relation->getSelectBatchId() ?? $selectId) : null;
-                $this->validateSelectKey($statement, $relation, $methodParams, $batchId === $selectId);
+                $this->validateSelectKey($statement, $relation, $batchId === $selectId);
                 if ($batchId !== null) {
-                    $this->validateBatchSelect($mapper, $methodParams, $relation, $statement, $batchId);
+                    $this->validateBatchSelect($mapper, $relation, $statement, $batchId);
                     continue;
                 }
 
@@ -64,11 +59,9 @@ final class RelationStatementValidator
         }
     }
 
-    /** @param MethodSignatures $methodParams */
     private function validateSelectKey(
         StatementIr $statement,
         RelationMapIr $relation,
-        array $methodParams,
         bool $takesKeyList,
     ): void {
         // The loader calls the complete method, including implicit tenant/filter arguments.
@@ -93,18 +86,16 @@ final class RelationStatementValidator
             return;
         }
         foreach ($params as $name) {
-            $type = $methodParams[$id]['paramTypes'][$name] ?? null;
-            if (($type !== null && (!$this->isAllowedScalarParamType($type) || $type['type'] === 'null'))
+            $type = $statement->getMethodSignature()?->parameters[$name] ?? null;
+            if (($type !== null && (!$type->acceptsScalarBinding() || $type->name === 'null'))
                 || in_array($name, $statement->getForeachCollections(), true)) {
                 throw new MapperParseException("Relation select '{$id}' parameter '{$name}' must accept a scalar column");
             }
         }
     }
 
-    /** @param MethodSignatures $methodParams */
     private function validateBatchSelect(
         MapperIr $mapper,
-        array $methodParams,
         RelationMapIr $relation,
         StatementIr $select,
         string $id,
@@ -116,7 +107,7 @@ final class RelationStatementValidator
         if ($batch->getKind() !== StatementIr::KIND_SELECT) {
             throw new MapperParseException("Relation batch select '{$id}' must reference a <select> statement");
         }
-        $param = $this->validateBatchParameter($mapper, $methodParams, $batch, $relation->getBatchParam(), 'Relation batch select');
+        $param = $this->validateBatchParameter($mapper, $batch, $relation->getBatchParam(), 'Relation batch select');
         $columns = $relation->selectColumns($select);
         foreach ($batch->getForeachItemBindings($param) as $path => $member) {
             if (count($columns) === 1 && $member !== null) {
@@ -149,8 +140,7 @@ final class RelationStatementValidator
         }
     }
 
-    /** @param MethodSignatures $methodParams */
-    private function validateRelationBatchStatements(MapperIr $mapper, array $methodParams): void
+    private function validateRelationBatchStatements(MapperIr $mapper): void
     {
         foreach ($mapper->getResultMaps() as $resultMap) {
             foreach ($resultMap->getCollections() as $relation) {
@@ -185,16 +175,14 @@ final class RelationStatementValidator
                             "insertBatch '{$id}' cannot assign generated IDs to individual children of '{$relation->getProperty()}'"
                         );
                     }
-                    $this->validateBatchParameter($mapper, $methodParams, $statement, $param, $operation);
+                    $this->validateBatchParameter($mapper, $statement, $param, $operation);
                 }
             }
         }
     }
 
-    /** @param MethodSignatures $methodParams */
     private function validateBatchParameter(
         MapperIr $mapper,
-        array $methodParams,
         StatementIr $statement,
         ?string $batchParam,
         string $operation,
@@ -209,19 +197,8 @@ final class RelationStatementValidator
             throw new MapperParseException("{$label} '{$id}' must have exactly one parameter");
         }
         $param = $usedParams[0];
-        if ($methodParams === []) {
-            return $param;
-        }
-
-        if (!isset($methodParams[$id])) {
-            $method = $operation === 'Relation batch select' ? 'relation select' : $operation;
-            throw new MapperParseException("Method not found in interface for {$method} '{$id}'");
-        }
-        $type = $methodParams[$id]['paramTypes'][$param] ?? null;
-        if ($type === null) {
-            throw new MapperParseException("Missing type info for parameter '{$param}' in {$id}");
-        }
-        if (!$this->isAllowedForeachCollectionType($type)) {
+        $signature = $statement->getMethodSignature();
+        if ($signature !== null && !$signature->parameters[$param]->acceptsCollection()) {
             $interface = $mapper->getInterface();
             $suffix = $interface ? " in {$interface}" : '';
             throw new MapperParseException("{$operation} '{$id}' parameter '{$param}' must be array/iterable{$suffix}");
@@ -230,8 +207,7 @@ final class RelationStatementValidator
         return $param;
     }
 
-    /** @param MethodSignatures $methodParams */
-    private function validateRelationOrphanRemovalByOwnerStatements(MapperIr $mapper, array $methodParams): void
+    private function validateRelationOrphanRemovalByOwnerStatements(MapperIr $mapper): void
     {
         foreach ($mapper->getResultMaps() as $resultMap) {
             foreach ($resultMap->getCollections() as $relation) {
@@ -250,23 +226,8 @@ final class RelationStatementValidator
                         "orphanRemovalByOwner statement '{$deleteByOwnerId}' must reference a <delete> statement"
                     );
                 }
-                $objectParams = [];
+                $objectParams = $statement->getMethodSignature()?->objectParameters() ?? [];
                 $ownerType = $this->normalizeClassName($resultMap->getType());
-                if ($methodParams !== []) {
-                    $methodInfo = $methodParams[$deleteByOwnerId] ?? null;
-                    if ($methodInfo === null) {
-                        throw new MapperParseException(
-                            "Method not found in interface for orphanRemovalByOwner '{$deleteByOwnerId}'"
-                        );
-                    }
-                    foreach ($methodInfo['paramTypes'] as $name => $typeInfo) {
-                        if (!$this->isObjectParamType($typeInfo)) {
-                            continue;
-                        }
-                        $type = $typeInfo['type'];
-                        $objectParams[$name] = $type !== null ? $this->normalizeClassName($type) : null;
-                    }
-                }
                 $ownerFields = [];
                 foreach ($resultMap->getFields() as $field) {
                     $ownerFields[$field->getProperty()] = true;
@@ -287,9 +248,8 @@ final class RelationStatementValidator
                     if (array_key_exists($root, $objectParams)) {
                         $rootType = $objectParams[$root];
                         if ($rootType !== $ownerType) {
-                            $typeLabel = $rootType ?? 'object';
                             throw new MapperParseException(
-                                "orphanRemovalByOwner statement '{$deleteByOwnerId}' must not use child parameter '{$root}' ({$typeLabel})"
+                                "orphanRemovalByOwner statement '{$deleteByOwnerId}' must not use child parameter '{$root}' ({$rootType})"
                             );
                         }
                         if ($property !== null && !isset($ownerFields[$property])) {
@@ -328,8 +288,7 @@ final class RelationStatementValidator
         }
     }
 
-    /** @param MethodSignatures $methodParams */
-    private function validateRelationUnlinkByOwnerStatements(MapperIr $mapper, array $methodParams): void
+    private function validateRelationUnlinkByOwnerStatements(MapperIr $mapper): void
     {
         foreach ($mapper->getResultMaps() as $resultMap) {
             $relations = array_merge($resultMap->getAssociations(), $resultMap->getCollections());
@@ -353,23 +312,8 @@ final class RelationStatementValidator
                         "unlinkByOwner statement '{$unlinkByOwnerId}' must reference an <update> or <delete> statement"
                     );
                 }
-                $objectParams = [];
+                $objectParams = $statement->getMethodSignature()?->objectParameters() ?? [];
                 $ownerType = $this->normalizeClassName($resultMap->getType());
-                if ($methodParams !== []) {
-                    $methodInfo = $methodParams[$unlinkByOwnerId] ?? null;
-                    if ($methodInfo === null) {
-                        throw new MapperParseException(
-                            "Method not found in interface for unlinkByOwner '{$unlinkByOwnerId}'"
-                        );
-                    }
-                    foreach ($methodInfo['paramTypes'] as $name => $typeInfo) {
-                        if (!$this->isObjectParamType($typeInfo)) {
-                            continue;
-                        }
-                        $type = $typeInfo['type'];
-                        $objectParams[$name] = $type !== null ? $this->normalizeClassName($type) : null;
-                    }
-                }
                 $ownerFields = [];
                 foreach ($resultMap->getFields() as $field) {
                     $ownerFields[$field->getProperty()] = true;
@@ -390,9 +334,8 @@ final class RelationStatementValidator
                     if (array_key_exists($root, $objectParams)) {
                         $rootType = $objectParams[$root];
                         if ($rootType !== $ownerType) {
-                            $typeLabel = $rootType ?? 'object';
                             throw new MapperParseException(
-                                "unlinkByOwner statement '{$unlinkByOwnerId}' must not use child parameter '{$root}' ({$typeLabel})"
+                                "unlinkByOwner statement '{$unlinkByOwnerId}' must not use child parameter '{$root}' ({$rootType})"
                             );
                         }
                         if ($property !== null && !isset($ownerFields[$property])) {

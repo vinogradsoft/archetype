@@ -25,8 +25,7 @@ final class StatementIr
     /** @var ParamIr[] */
     private array $params = [];
 
-    private ?string $returnType = null;
-    private bool $returnAllowsNull = false;
+    private ?MethodSignatureIr $methodSignature = null;
     private ?string $selectResultType = null;
     private ?SelectKeyIr $selectKey = null;
     private ?string $returning = null;
@@ -85,8 +84,6 @@ final class StatementIr
     private array $bindNames = [];
     /** @var string[] */
     private array $bindParams = [];
-    /** @var string[]|null */
-    private ?array $paramOrder = null;
     /** @var string[] */
     private array $textParams = [];
     private ?string $textSubstitution = null;
@@ -178,7 +175,8 @@ final class StatementIr
         if ($this->selectKey !== null) {
             return $this->selectKey->getKeyFromParam() === null && $this->selectKey->getSql() === '';
         }
-        return $this->returnType === 'int' || $this->returnType === 'string';
+        $type = $this->getReturnType();
+        return $type === 'int' || $type === 'string';
     }
 
     /**
@@ -632,20 +630,21 @@ final class StatementIr
         return $this->bindParams;
     }
 
-    /**
-     * @param string[] $names
-     */
-    public function setParamOrder(array $names): void
+    public function setMethodSignature(MethodSignatureIr $signature): void
     {
-        $this->paramOrder = $names;
+        $this->methodSignature = $signature;
+    }
+
+    public function getMethodSignature(): ?MethodSignatureIr
+    {
+        return $this->methodSignature;
     }
 
     /** @return string[] */
     public function getParamOrder(): array
     {
-        $order = $this->paramOrder;
-        if ($order !== null) {
-            return $order;
+        if ($this->methodSignature !== null) {
+            return array_keys($this->methodSignature->parameters);
         }
         $ordered = [];
         $selectKey = $this->getSelectKey();
@@ -709,20 +708,14 @@ final class StatementIr
         return $this->profile;
     }
 
-    public function setReturnType(?string $type, bool $allowsNull): void
-    {
-        $this->returnType = $type;
-        $this->returnAllowsNull = $allowsNull;
-    }
-
     public function getReturnType(): ?string
     {
-        return $this->returnType;
+        return $this->methodSignature !== null ? $this->methodSignature->returnType : $this->selectResultType;
     }
 
     public function returnAllowsNull(): bool
     {
-        return $this->returnAllowsNull;
+        return $this->methodSignature->returnAllowsNull ?? false;
     }
 
     public function setSelectResultType(?string $type): void

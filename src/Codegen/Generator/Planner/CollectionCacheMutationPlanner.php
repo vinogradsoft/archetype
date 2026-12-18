@@ -9,6 +9,7 @@ use Archetype\Codegen\Generator\GeneratorContext;
 use Archetype\Codegen\Generator\StatementPatternSql;
 use Archetype\Codegen\Generator\WriteMapPropertyMatcher;
 use Archetype\Codegen\Ir\MapperIr;
+use Archetype\Codegen\Ir\MethodSignatureIr;
 use Archetype\Codegen\Ir\ResultMapIr;
 use Archetype\Codegen\Ir\StatementIr;
 use Archetype\Codegen\Ir\WriteMapIr;
@@ -182,16 +183,15 @@ final class CollectionCacheMutationPlanner
      * @param array<string, string> $properties
      */
     public function planCrudOwnerCurrentKey(
-        MapperIr $mapper,
         StatementIr $statement,
         ResultMapIr $resultMap,
         array $paramOrder,
         array $properties,
     ): ?CrudCurrentKeyPlan {
-        $paramTypes = $this->resolveMethodParamTypes($mapper, $statement);
+        $signature = $statement->getMethodSignature();
         $statementParams = $statement->getParamOrder();
         $entityType = ltrim($resultMap->getType(), '\\');
-        $objectParam = $this->resolveTypedObjectParamName($paramTypes, $entityType);
+        $objectParam = $signature?->firstParameterOfClass($entityType);
 
         $paramSources = [];
         foreach ($paramOrder as $paramName) {
@@ -201,7 +201,7 @@ final class CollectionCacheMutationPlanner
             }
 
             $source = $this->resolveOwnerCurrentKeySource(
-                $statementParams, $paramTypes, $entityType, $objectParam,
+                $statementParams, $signature, $entityType, $objectParam,
                 $paramName, $property,
             );
             if ($source === null) {
@@ -239,10 +239,10 @@ final class CollectionCacheMutationPlanner
         ?array $properties,
         array $paramColumns,
     ): ?CrudCurrentKeyPlan {
-        $paramTypes = $this->resolveMethodParamTypes($mapper, $statement);
+        $signature = $statement->getMethodSignature();
         $statementParams = $statement->getParamOrder();
         $entityType = ltrim($resultMap->getType(), '\\');
-        $objectParam = $this->resolveTypedObjectParamName($paramTypes, $entityType);
+        $objectParam = $signature?->firstParameterOfClass($entityType);
         $writeMap = $this->resolveWriteMap($mapper, $statement);
         $writeMapMatches = $writeMap !== null
             && ltrim($writeMap->getType(), '\\') === $entityType;
@@ -257,7 +257,7 @@ final class CollectionCacheMutationPlanner
             }
 
             $source = $this->resolveTargetCurrentKeySource(
-                $statementParams, $paramTypes, $entityType, $objectParam,
+                $statementParams, $signature, $entityType, $objectParam,
                 $paramName, is_string($property) && $property !== '' ? $property : null,
                 $column, $writeMapColumns,
             );
@@ -272,12 +272,11 @@ final class CollectionCacheMutationPlanner
 
     /**
      * @param string[] $statementParams
-     * @param array<string,?string> $paramTypes
      * @return array{sourceKind: CrudCurrentKeySourceKind, sourceParam: string, property: ?string}|null
      */
     private function resolveOwnerCurrentKeySource(
         array $statementParams,
-        array $paramTypes,
+        ?MethodSignatureIr $signature,
         string $entityType,
         ?string $objectParam,
         string $paramName,
@@ -285,7 +284,7 @@ final class CollectionCacheMutationPlanner
     ): ?array {
         // 1-2: paramName in statement params
         if (in_array($paramName, $statementParams, true)) {
-            $typeName = $paramTypes[$paramName] ?? null;
+            $typeName = $signature?->parameterClass($paramName);
             if ($typeName === null) {
                 return ['sourceKind' => CrudCurrentKeySourceKind::SCALAR_PARAM, 'sourceParam' => $paramName, 'property' => null];
             }
@@ -296,7 +295,7 @@ final class CollectionCacheMutationPlanner
 
         // 3-4: property as param name (no dot)
         if (!str_contains($property, '.') && in_array($property, $statementParams, true)) {
-            $typeName = $paramTypes[$property] ?? null;
+            $typeName = $signature?->parameterClass($property);
             if ($typeName === null) {
                 return ['sourceKind' => CrudCurrentKeySourceKind::SCALAR_PARAM, 'sourceParam' => $property, 'property' => null];
             }
@@ -315,13 +314,12 @@ final class CollectionCacheMutationPlanner
 
     /**
      * @param string[] $statementParams
-     * @param array<string,?string> $paramTypes
      * @param array<string,string> $writeMapColumns
      * @return array{sourceKind: CrudCurrentKeySourceKind, sourceParam: string, property: ?string}|null
      */
     private function resolveTargetCurrentKeySource(
         array $statementParams,
-        array $paramTypes,
+        ?MethodSignatureIr $signature,
         string $entityType,
         ?string $objectParam,
         string $paramName,
@@ -330,17 +328,17 @@ final class CollectionCacheMutationPlanner
         array $writeMapColumns,
     ): ?array {
         // 1: paramName untyped (works regardless of property)
-        if (in_array($paramName, $statementParams, true) && ($paramTypes[$paramName] ?? null) === null) {
+        if (in_array($paramName, $statementParams, true) && $signature?->parameterClass($paramName) === null) {
             return ['sourceKind' => CrudCurrentKeySourceKind::SCALAR_PARAM, 'sourceParam' => $paramName, 'property' => null];
         }
 
         // 2-5: property-based tier (only when property is set)
         if ($property !== null) {
-            if (in_array($paramName, $statementParams, true) && ($paramTypes[$paramName] ?? null) === $entityType) {
+            if (in_array($paramName, $statementParams, true) && $signature?->parameterClass($paramName) === $entityType) {
                 return ['sourceKind' => CrudCurrentKeySourceKind::RESULT_MAP_OBJECT_READ, 'sourceParam' => $paramName, 'property' => $property];
             }
             if (!str_contains($property, '.') && in_array($property, $statementParams, true)) {
-                $typeName = $paramTypes[$property] ?? null;
+                $typeName = $signature?->parameterClass($property);
                 if ($typeName === null) {
                     return ['sourceKind' => CrudCurrentKeySourceKind::SCALAR_PARAM, 'sourceParam' => $property, 'property' => null];
                 }
@@ -354,7 +352,7 @@ final class CollectionCacheMutationPlanner
         }
 
         // 6: column as scalar param
-        if (in_array($column, $statementParams, true) && ($paramTypes[$column] ?? null) === null) {
+        if (in_array($column, $statementParams, true) && $signature?->parameterClass($column) === null) {
             return ['sourceKind' => CrudCurrentKeySourceKind::SCALAR_PARAM, 'sourceParam' => $column, 'property' => null];
         }
 
@@ -367,7 +365,7 @@ final class CollectionCacheMutationPlanner
             return null;
         }
 
-        if (!str_contains($writeProperty, '.') && in_array($writeProperty, $statementParams, true) && ($paramTypes[$writeProperty] ?? null) === null) {
+        if (!str_contains($writeProperty, '.') && in_array($writeProperty, $statementParams, true) && $signature?->parameterClass($writeProperty) === null) {
             return ['sourceKind' => CrudCurrentKeySourceKind::SCALAR_PARAM, 'sourceParam' => $writeProperty, 'property' => null];
         }
 
@@ -375,42 +373,6 @@ final class CollectionCacheMutationPlanner
             return ['sourceKind' => CrudCurrentKeySourceKind::WRITE_MAP_OBJECT_READ, 'sourceParam' => $objectParam, 'property' => $writeProperty];
         }
 
-        return null;
-    }
-
-    /**
-     * @return array<string, ?string> paramName → typeName (null if untyped/builtin)
-     */
-    private function resolveMethodParamTypes(MapperIr $mapper, StatementIr $statement): array
-    {
-        $method = $this->context->getInterfaceMethod($mapper, $statement->getId());
-        if ($method === null) {
-            return [];
-        }
-
-        $paramTypes = [];
-        foreach ($method->getParameters() as $param) {
-            $paramType = $param->getType();
-            if (!$paramType instanceof \ReflectionNamedType || $paramType->isBuiltin()) {
-                $paramTypes[$param->getName()] = null;
-                continue;
-            }
-            $paramTypes[$param->getName()] = ltrim($paramType->getName(), '\\');
-        }
-
-        return $paramTypes;
-    }
-
-    /**
-     * @param array<string, ?string> $paramTypes
-     */
-    private function resolveTypedObjectParamName(array $paramTypes, string $normalizedType): ?string
-    {
-        foreach ($paramTypes as $name => $typeName) {
-            if ($typeName === $normalizedType) {
-                return $name;
-            }
-        }
         return null;
     }
 

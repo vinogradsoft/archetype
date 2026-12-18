@@ -1205,16 +1205,13 @@ final class CollectionCacheMutationPlannerTest extends TestCase
 
     public function testCrudOwnerCurrentKeyScalarParam(): void
     {
-        $mapper = $this->makeMinimalMapper();
         $stmt = $this->makeStatement(StatementIr::KIND_INSERT, 'insertTest', 'INSERT INTO test (user_id) VALUES (:user_id)');
         $stmt->addParam(new ParamIr('user_id', 1));
-        $mapper->addStatement($stmt);
         $resultMap = $this->makeResultMap();
-        $mapper->addResultMap($resultMap);
 
         $planner = $this->buildPlanner();
         $plan = $planner->planCrudOwnerCurrentKey(
-            $mapper, $stmt, $resultMap, ['user_id'], ['user_id' => 'userId'],
+            $stmt, $resultMap, ['user_id'], ['user_id' => 'userId'],
         );
 
         $this->assertNotNull($plan);
@@ -1226,16 +1223,13 @@ final class CollectionCacheMutationPlannerTest extends TestCase
 
     public function testCrudOwnerCurrentKeyMissingPropertyReturnsNull(): void
     {
-        $mapper = $this->makeMinimalMapper();
         $stmt = $this->makeStatement(StatementIr::KIND_INSERT, 'insertTest', 'INSERT INTO test (user_id) VALUES (:user_id)');
         $stmt->addParam(new ParamIr('user_id', 1));
-        $mapper->addStatement($stmt);
         $resultMap = $this->makeResultMap();
-        $mapper->addResultMap($resultMap);
 
         $planner = $this->buildPlanner();
         $plan = $planner->planCrudOwnerCurrentKey(
-            $mapper, $stmt, $resultMap, ['user_id'], ['missing_param' => 'userId'],
+            $stmt, $resultMap, ['user_id'], ['missing_param' => 'userId'],
         );
 
         $this->assertNull($plan);

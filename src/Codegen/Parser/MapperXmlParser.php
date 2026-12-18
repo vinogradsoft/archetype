@@ -836,10 +836,7 @@ final class MapperXmlParser
         $statement->setBindParams($sqlResult['bindParams']);
         $statement->setTextParams($sqlResult['textParams']);
         $statement->setTextSubstitution($effectiveTextSubstitution === 'none' ? null : $effectiveTextSubstitution);
-        if ($selectResultType !== null) {
-            $statement->setSelectResultType($selectResultType);
-            $statement->setReturnType($selectResultType, false);
-        }
+        $statement->setSelectResultType($selectResultType);
         if ($insertReturning !== null) {
             $statement->setReturning($insertReturning);
         }

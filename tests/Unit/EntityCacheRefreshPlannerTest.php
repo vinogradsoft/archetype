@@ -3,7 +3,6 @@ declare(strict_types=1);
 
 namespace Test\Unit;
 
-use Archetype\Codegen\Generator\GeneratorContext;
 use Archetype\Codegen\Generator\Planner\EntityCacheRefreshPlanner;
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\Parser\AttributeParser;
@@ -36,7 +35,7 @@ XML;
         $mapper = (new MapperXmlParser())->parseString(self::XML, LookupRepository::class);
         self::assertSame([], $mapper->getStatement('query')->getPrimaryKeyBindings());
         self::assertSame(['group' => 'groupId', 'value' => 'code'], $mapper->getStatement('find')->getPrimaryKeyBindings());
-        $plan = (new EntityCacheRefreshPlanner(new GeneratorContext()))->plan($mapper, $mapper->getResultMap('Pair'));
+        $plan = (new EntityCacheRefreshPlanner())->plan($mapper, $mapper->getResultMap('Pair'));
         self::assertSame('find', $plan->statementId);
         self::assertSame(['code', 'groupId'], array_column($plan->paramPropertyMap, 'property'));
         $code = (new StubGenerator())->generate($mapper)['App/Lookup/LookupMapper.php'];
@@ -48,7 +47,7 @@ XML;
     {
         $xml = str_replace(' lookup="primaryKey"', '', self::XML);
         $mapper = (new MapperXmlParser())->parseString($xml, LookupRepository::class);
-        $plan = (new EntityCacheRefreshPlanner(new GeneratorContext()))->plan($mapper, $mapper->getResultMap('Pair'));
+        $plan = (new EntityCacheRefreshPlanner())->plan($mapper, $mapper->getResultMap('Pair'));
         self::assertNull($plan);
         $code = (new StubGenerator())->generate($mapper)['App/Lookup/LookupMapper.php'];
         self::assertStringNotContainsString('$__lookupKey', $code);

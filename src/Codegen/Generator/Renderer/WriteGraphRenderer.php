@@ -1285,7 +1285,7 @@ PHP;
             $childVar
         );
         [$lines, $args] = $this->splitRelationArgSpecs($specs, $counter);
-        $argsList = $this->context->renderArgsListFromStrings($args);
+        $argsList = implode(', ', $args);
         $method = $this->graph->dmlMethod($statement->getId());
         $call = [];
         if ($input !== null) {
@@ -1356,7 +1356,7 @@ PHP;
         array $extraArgs = []
     ): array {
         $args = $this->renderStatementArgs($mapper, $statement, $resultMap, $entityVar, $extraArgs);
-        $argsList = $this->context->renderArgsListFromStrings($args);
+        $argsList = implode(', ', $args);
         $viaMapper = WriteGraphPlan::usesMapper($resultMap, $statement);
         $target = $viaMapper ? '$this' : '$this->dataAccess';
         $method = $viaMapper ? $this->graph->dmlMethod($statement->getId()) : $statement->getId();
@@ -1420,7 +1420,7 @@ PHP;
         ?string $childVar
     ): array {
         [$args, ] = $this->relationStatementArgs($mapper, $statement, $ownerMap, $ownerVar, $childMap, $childVar);
-        $argsList = $this->context->renderArgsListFromStrings($args);
+        $argsList = implode(', ', $args);
         $method = $this->graph->dmlMethod($statement->getId());
         return ["\$this->{$method}({$argsList});"];
     }
@@ -1462,8 +1462,8 @@ PHP;
         ?ResultMapIr $childMap,
         ?string $childVar
     ): array {
-        $method = $this->context->getInterfaceMethod($mapper, $statement->getId());
-        if ($method === null) {
+        $signature = $statement->getMethodSignature();
+        if ($signature === null) {
             throw new \RuntimeException(
                 "CRUD graph requires interface method for statement '{$statement->getId()}'"
             );
@@ -1471,39 +1471,35 @@ PHP;
         $paramOrder = $statement->getParamOrder();
         $ownerClass = $this->normalizeClassName($ownerMap->getType());
         $childClass = $childMap !== null ? $this->normalizeClassName($childMap->getType()) : null;
-        $paramTypes = [];
-        foreach ($method->getParameters() as $param) {
-            $paramTypes[$param->getName()] = $param->getType();
-        }
 
         $ownerParam = null;
         $childParam = null;
-        foreach ($paramOrder as $name) {
-            $type = $paramTypes[$name] ?? null;
-            if ($type instanceof \ReflectionNamedType && !$type->isBuiltin()) {
-                $typeName = $this->normalizeClassName($type->getName());
-                if ($typeName === $ownerClass) {
-                    if ($ownerParam !== null) {
-                        throw new \RuntimeException(
-                            "Multiple owner params in statement '{$statement->getId()}'"
-                        );
-                    }
-                    $ownerParam = $name;
-                    continue;
-                }
-                if ($childClass !== null && $typeName === $childClass) {
-                    if ($childParam !== null) {
-                        throw new \RuntimeException(
-                            "Multiple child params in statement '{$statement->getId()}'"
-                        );
-                    }
-                    $childParam = $name;
-                    continue;
-                }
-                throw new \RuntimeException(
-                    "Unsupported param type '{$type->getName()}' in statement '{$statement->getId()}'"
-                );
+        foreach ($signature->parameters as $name => $type) {
+            $typeName = $type->className();
+            if ($typeName === null) {
+                continue;
             }
+            if ($typeName === $ownerClass) {
+                if ($ownerParam !== null) {
+                    throw new \RuntimeException(
+                        "Multiple owner params in statement '{$statement->getId()}'"
+                    );
+                }
+                $ownerParam = $name;
+                continue;
+            }
+            if ($childClass !== null && $typeName === $childClass) {
+                if ($childParam !== null) {
+                    throw new \RuntimeException(
+                        "Multiple child params in statement '{$statement->getId()}'"
+                    );
+                }
+                $childParam = $name;
+                continue;
+            }
+            throw new \RuntimeException(
+                "Unsupported param type '{$typeName}' in statement '{$statement->getId()}'"
+            );
         }
 
         $writeMap = $this->resolveWriteMap($mapper, $statement);
@@ -1669,36 +1665,32 @@ PHP;
         string $entityVar,
         array $extraArgs = []
     ): array {
-        $method = $this->context->getInterfaceMethod($mapper, $statement->getId());
-        if ($method === null) {
+        $signature = $statement->getMethodSignature();
+        if ($signature === null) {
             throw new \RuntimeException(
                 "CRUD graph requires interface method for statement '{$statement->getId()}'"
             );
         }
         $paramOrder = $statement->getParamOrder();
         $entityClass = $this->normalizeClassName($resultMap->getType());
-        $paramTypes = [];
-        foreach ($method->getParameters() as $param) {
-            $paramTypes[$param->getName()] = $param->getType();
-        }
 
         $entityParam = null;
-        foreach ($paramOrder as $name) {
-            $type = $paramTypes[$name] ?? null;
-            if ($type instanceof \ReflectionNamedType && !$type->isBuiltin()) {
-                $typeName = $this->normalizeClassName($type->getName());
-                if ($typeName === $entityClass) {
-                    if ($entityParam !== null) {
-                        throw new \RuntimeException(
-                            "Multiple entity params in statement '{$statement->getId()}'"
-                        );
-                    }
-                    $entityParam = $name;
-                } else {
+        foreach ($signature->parameters as $name => $type) {
+            $typeName = $type->className();
+            if ($typeName === null) {
+                continue;
+            }
+            if ($typeName === $entityClass) {
+                if ($entityParam !== null) {
                     throw new \RuntimeException(
-                        "Unsupported param type '{$type->getName()}' in statement '{$statement->getId()}'"
+                        "Multiple entity params in statement '{$statement->getId()}'"
                     );
                 }
+                $entityParam = $name;
+            } else {
+                throw new \RuntimeException(
+                    "Unsupported param type '{$typeName}' in statement '{$statement->getId()}'"
+                );
             }
         }
 
@@ -1844,7 +1836,7 @@ PHP;
                     $setup[] = "{$argVar} = " . $this->renderReadExpr($mapper, $resultMap, $entityVar, $entry['property']) . ';';
                     $argVars[] = $argVar;
                 }
-                $argsList = $this->context->renderArgsListFromStrings($argVars);
+                $argsList = implode(', ', $argVars);
                 $methodName = $refreshPlan->statementId;
                 $action = [
                     'try {',
@@ -2525,24 +2517,8 @@ PHP;
         string $entityVar,
         string $token
     ): ?string {
-        $method = $this->context->getInterfaceMethod($mapper, $statement->getId());
-        if ($method === null) {
-            return null;
-        }
-
-        $entityParam = null;
         $entityClass = $this->normalizeClassName($resultMap->getType());
-        foreach ($method->getParameters() as $param) {
-            $type = $param->getType();
-            if (!$type instanceof \ReflectionNamedType || $type->isBuiltin()) {
-                continue;
-            }
-            if ($this->normalizeClassName($type->getName()) !== $entityClass) {
-                continue;
-            }
-            $entityParam = $param->getName();
-            break;
-        }
+        $entityParam = $statement->getMethodSignature()?->firstParameterOfClass($entityClass);
         if ($entityParam === null) {
             return null;
         }

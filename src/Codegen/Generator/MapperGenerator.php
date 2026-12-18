@@ -41,7 +41,7 @@ final class MapperGenerator
             $collectionCache, $l2CacheSyncRenderer, $this->identityMapRenderer,
         );
         $this->lazyLoaderRenderer = new LazyLoaderRenderer($this->context, $this->relationRenderer, $this->identityMapRenderer);
-        $entityCacheRefreshPlanner = new EntityCacheRefreshPlanner($this->context);
+        $entityCacheRefreshPlanner = new EntityCacheRefreshPlanner();
         $this->writeGraphRenderer = new WriteGraphRenderer(
             $this->context, $mutationPlanner, $collectionCache, $l2CacheSyncRenderer,
             $entityCacheRefreshPlanner,

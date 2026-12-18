@@ -3,16 +3,12 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Parser;
 
-/**
- * @phpstan-type ParameterType array{type: ?string, allowsNull: bool, builtin: bool}
- * @phpstan-type ParameterTypes array<string, ParameterType>
- * @phpstan-type MethodSignatures array<string, array{
- *     params: list<string>, paramTypes: ParameterTypes, returnType: ?string, returnAllowsNull: bool
- * }>
- */
+use Archetype\Codegen\Ir\MethodSignatureIr;
+use Archetype\Codegen\Ir\ParameterTypeIr;
+
 final class InterfaceSignatureReader
 {
-    /** @return MethodSignatures */
+    /** @return array<string, MethodSignatureIr> */
     public function read(string $interfaceFqcn): array
     {
         if (!interface_exists($interfaceFqcn)) {
@@ -26,19 +22,12 @@ final class InterfaceSignatureReader
 
         $map = [];
         foreach ($ref->getMethods() as $method) {
-            $params = [];
             $paramTypes = [];
             foreach ($method->getParameters() as $param) {
-                $params[] = $param->getName();
                 $paramTypes[$param->getName()] = $this->readParamType($method, $param);
             }
             [$returnType, $returnAllowsNull] = $this->readReturnType($method);
-            $map[$method->getName()] = [
-                'params' => $params,
-                'paramTypes' => $paramTypes,
-                'returnType' => $returnType,
-                'returnAllowsNull' => $returnAllowsNull,
-            ];
+            $map[$method->getName()] = new MethodSignatureIr($paramTypes, $returnType, $returnAllowsNull);
         }
 
         return $map;
@@ -85,12 +74,11 @@ final class InterfaceSignatureReader
         );
     }
 
-    /** @return ParameterType */
-    private function readParamType(\ReflectionMethod $method, \ReflectionParameter $param): array
+    private function readParamType(\ReflectionMethod $method, \ReflectionParameter $param): ParameterTypeIr
     {
         $type = $param->getType();
         if ($type === null) {
-            return ['type' => null, 'allowsNull' => false, 'builtin' => false];
+            return new ParameterTypeIr(null, false, false);
         }
 
         if ($type instanceof \ReflectionNamedType) {
@@ -100,11 +88,7 @@ final class InterfaceSignatureReader
                     "Unsupported parameter type '{$name}' in " . $this->formatParamRef($method, $param)
                 );
             }
-            return [
-                'type' => $name,
-                'allowsNull' => $type->allowsNull(),
-                'builtin' => $type->isBuiltin(),
-            ];
+            return new ParameterTypeIr(ltrim($name, '\\'), $type->allowsNull(), $type->isBuiltin());
         }
 
         if ($type instanceof \ReflectionUnionType) {
@@ -134,11 +118,7 @@ final class InterfaceSignatureReader
                     'Unsupported union parameter type in ' . $this->formatParamRef($method, $param)
                 );
             }
-            return [
-                'type' => $names[0],
-                'allowsNull' => $allowsNull,
-                'builtin' => $builtin,
-            ];
+            return new ParameterTypeIr(ltrim($names[0], '\\'), $allowsNull, $builtin);
         }
 
         throw new MapperParseException(

@@ -35,7 +35,8 @@ final class RepositoryGenerator
             if ($statement === null) {
                 throw new \RuntimeException("Interface method has no statement: {$method->getName()}");
             }
-            $methods[] = $this->renderRepositoryMethod($method, $mapperShort);
+            [$signature, $args] = $this->context->renderStatementParameters($mapper, $statement);
+            $methods[] = $this->renderRepositoryMethod($method, $signature, $args);
         }
         $bodyWriter = new CodeWriter();
         $hasBody = false;
@@ -54,23 +55,19 @@ final class RepositoryGenerator
         ]);
     }
 
-    private function renderRepositoryMethod(\ReflectionMethod $method, string $mapperShort): string
-    {
+    private function renderRepositoryMethod(
+        \ReflectionMethod $method,
+        string $signature,
+        string $args
+    ): string {
         $methodName = $method->getName();
-        $params = [];
-        $args = [];
-        foreach ($method->getParameters() as $param) {
-            $params[] = $this->context->renderReflectionParam($param);
-            $args[] = $param->isVariadic() ? '...' . '$' . $param->getName() : '$' . $param->getName();
-        }
-        $signature = implode(', ', $params);
         $returnDecl = $this->context->renderReflectionReturnDecl($method);
 
         if ($this->context->isVoidReturn($method)) {
             return <<<PHP
     public function {$methodName}({$signature}){$returnDecl}
     {
-        \$this->mapper->{$methodName}({$this->context->renderArgsListFromStrings($args)});
+        \$this->mapper->{$methodName}({$args});
         return;
     }
 PHP;
@@ -79,7 +76,7 @@ PHP;
         return <<<PHP
     public function {$methodName}({$signature}){$returnDecl}
     {
-        return \$this->mapper->{$methodName}({$this->context->renderArgsListFromStrings($args)});
+        return \$this->mapper->{$methodName}({$args});
     }
 PHP;
     }

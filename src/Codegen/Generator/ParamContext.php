@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Archetype\Codegen\Generator;
 
 use Archetype\Codegen\Ir\EmbeddableMapIr;
+use Archetype\Codegen\Ir\MethodSignatureIr;
 
 final class ParamContext
 {
@@ -11,20 +12,15 @@ final class ParamContext
     private readonly array $aliases;
 
     /**
-     * @param string[] $paramNames
      * @param array<string, bool> $paramNameSet
-     * @param array<string, array{type:?string, allowsNull:bool, builtin:bool}> $paramTypes
-     * @param string[] $objectParams
      * @param array<string, ?string> $mapIdByParam
      * @param array<string, bool> $bindNameSet
      * @param array<string, array<string, array{property:string, write:string, embeddable?:EmbeddableMapIr}>> $writeColumnsByParam
      * @param array<string, string> $paramKeyMap
      */
     public function __construct(
-        public readonly array $paramNames,
         public readonly array $paramNameSet,
-        public readonly array $paramTypes,
-        public readonly array $objectParams,
+        public readonly ?MethodSignatureIr $signature,
         public readonly ?string $singleObjectParam,
         public readonly array $mapIdByParam,
         public readonly array $bindNameSet,
@@ -68,8 +64,8 @@ final class ParamContext
 
     public function isArrayParam(string $name): bool
     {
-        $type = $this->paramTypes[$name] ?? null;
-        return $type !== null && $type['builtin'] && $type['type'] === 'array';
+        $type = $this->signature->parameters[$name] ?? null;
+        return $type !== null && $type->builtin && $type->name === 'array';
     }
 
     /**
@@ -78,10 +74,8 @@ final class ParamContext
     public function withParamKeyMap(array $paramKeyMap): self
     {
         return new self(
-            $this->paramNames,
             $this->paramNameSet,
-            $this->paramTypes,
-            $this->objectParams,
+            $this->signature,
             $this->singleObjectParam,
             $this->mapIdByParam,
             $this->bindNameSet,

@@ -4,681 +4,360 @@ declare(strict_types=1);
 namespace Archetype\Codegen\Parser;
 
 use Archetype\Codegen\Ir\MapperIr;
+use Archetype\Codegen\Ir\MethodSignatureIr;
+use Archetype\Codegen\Ir\ParameterTypeIr;
 use Archetype\Codegen\Ir\SelectKeyIr;
 use Archetype\Codegen\Ir\StatementIr;
+use Archetype\Policy\PolicyScopeProvider;
 
-/**
- * @phpstan-import-type ParameterType from InterfaceSignatureReader
- * @phpstan-import-type ParameterTypes from InterfaceSignatureReader
- * @phpstan-import-type MethodSignatures from InterfaceSignatureReader
- */
 final class InterfaceParamValidator
 {
     use MapperParserHelpers;
 
-    /** @return MethodSignatures */
-    public function validate(MapperIr $mapper, string $interfaceFqcn): array
-    {
-        $reader = new InterfaceSignatureReader();
-        $methodParams = $reader->read($interfaceFqcn);
+    /** @var array<string, ParameterTypeIr> */
+    private array $unused;
 
+    private function __construct(
+        private readonly string $interface,
+        private readonly StatementIr $statement,
+        private readonly MethodSignatureIr $signature,
+    ) {
+        $this->unused = $signature->parameters;
+    }
+
+    public static function validate(MapperIr $mapper, string $interfaceFqcn): void
+    {
+        $signatures = (new InterfaceSignatureReader())->read($interfaceFqcn);
         foreach ($mapper->getStatements() as $statement) {
             $method = $statement->getId();
-            if (!isset($methodParams[$method])) {
-                throw new MapperParseException("Method not found in interface {$interfaceFqcn}: {$method}");
-            }
-            $info = $methodParams[$method];
-            $allowed = $info['params'];
-            $paramTypes = $info['paramTypes'];
-            $objectParams = $this->collectObjectParamNames($paramTypes);
-            $bulkParam = $statement->getBulkParam();
-            if ($bulkParam !== null) {
-                if (!in_array($bulkParam, $allowed, true)) {
-                    throw new MapperParseException("Unknown bulkParam '{$bulkParam}' for method {$method} in {$interfaceFqcn}");
-                }
-                $bulkParamType = $paramTypes[$bulkParam] ?? null;
-                if ($bulkParamType === null) {
-                    throw new MapperParseException("Missing type info for bulkParam '{$bulkParam}' in {$interfaceFqcn}");
-                }
-                if (!$this->isAllowedForeachCollectionType($bulkParamType)) {
-                    throw new MapperParseException(
-                        "bulkParam '{$bulkParam}' must be array/iterable in {$interfaceFqcn}"
-                    );
-                }
-            }
-            $statementParams = array_values(array_unique(array_merge($statement->getParamNames(), $statement->getTextParams())));
-            $bindNames = $statement->getBindNames();
-            if ($bindNames !== []) {
-                $collisions = array_values(array_intersect($bindNames, $allowed));
-                if ($collisions !== []) {
-                    throw new MapperParseException(
-                        'Bind name collides with method parameter for ' . $method . ': ' . implode(', ', $collisions)
-                    );
-                }
-            }
-            $statementParamRoots = [];
-            foreach ($statementParams as $param) {
-                [$root, $property] = SqlTextProcessor::validatePropertyPath($param, 'SQL placeholder');
-                if ($root === $bulkParam) {
-                    continue;
-                }
-                if ($bulkParam !== null && !in_array($root, $allowed, true)) {
-                    throw new MapperParseException(
-                        "Bulk placeholder '{$param}' must reference method parameter or bulk item field in {$interfaceFqcn}"
-                    );
-                }
-                if ($property !== null) {
-                    if (!in_array($root, $allowed, true)) {
-                        throw new MapperParseException("Unknown parameter '{$root}' for method {$method} in {$interfaceFqcn}");
-                    }
-                    $typeInfo = $paramTypes[$root] ?? null;
-                    if ($typeInfo === null) {
-                        throw new MapperParseException("Missing type info for parameter '{$root}' in {$interfaceFqcn}");
-                    }
-                    if (!$this->isObjectParamType($typeInfo)) {
-                        throw new MapperParseException(
-                            "Unsupported parameter type for SQL placeholder '{$param}' in {$interfaceFqcn}"
-                        );
-                    }
-                    $statementParamRoots[] = $root;
-                    continue;
-                }
+            $signature = $signatures[$method]
+                ?? throw new MapperParseException("Method not found in interface {$interfaceFqcn}: {$method}");
 
-                if (in_array($root, $allowed, true)) {
-                    $typeInfo = $paramTypes[$root] ?? null;
-                    if ($typeInfo === null) {
-                        throw new MapperParseException("Missing type info for parameter '{$root}' in {$interfaceFqcn}");
-                    }
-                    if (!$this->isAllowedScalarParamType($typeInfo)
-                        && (in_array($param, $statement->getParamNames(), true) || !$this->isTextParamType($typeInfo))) {
-                        throw new MapperParseException(
-                            "Unsupported parameter type for SQL placeholder '{$param}' in {$interfaceFqcn}"
-                        );
-                    }
-                    $statementParamRoots[] = $root;
-                    continue;
-                }
+            (new self($interfaceFqcn, $statement, $signature))->validateStatement($mapper);
+            $statement->setMethodSignature($signature);
+        }
+    }
 
-                if ($objectParams === []) {
-                    throw new MapperParseException("Unknown parameter '{$param}' for method {$method} in {$interfaceFqcn}");
-                }
-                if (count($objectParams) > 1) {
-                    throw new MapperParseException(
-                        "Ambiguous property '{$param}' for SQL placeholder in {$interfaceFqcn}; use param.property"
-                    );
-                }
-                $statementParamRoots[] = $objectParams[0];
-            }
+    private function validateStatement(MapperIr $mapper): void
+    {
+        // Run in diagnostic order. A key target is resolved before checking the key source.
+        $bulk = $this->statement->getBulkParam();
+        if ($bulk !== null) {
+            $this->validateBulkParameter($bulk);
+        }
+        $placeholders = $this->validateSql($bulk);
+        $this->validateQueryModifiers($mapper);
+        $this->validatePolicies();
+        $this->validateBindings();
+        $key = $this->statement->getSelectKey();
+        if ($key !== null) {
+            $this->validateSelectKey($key, $placeholders);
+        }
+        $this->validateDynamicSql();
+        $keySource = $key?->getKeyFromParam();
+        if ($keySource !== null) {
+            $this->validateKeySource($keySource);
+        }
+        $writeMap = $this->statement->getWriteMapId();
+        if ($writeMap !== null) {
+            $this->validateWriteMap($mapper, $writeMap);
+        }
+        $assignment = $this->statement->getAssignToParam();
+        if ($assignment !== null) {
+            $this->validateAssignment($mapper, $assignment);
+        }
 
-            $criteriaId = $statement->getCriteriaId();
-            $criteriaParamName = null;
-            if ($criteriaId !== null) {
-                $criteriaClass = $mapper->getNamespace() . '\\' . $criteriaId;
-                $foundCriteriaParam = false;
-                foreach ($paramTypes as $paramName => $typeInfo) {
-                    $type = $typeInfo['type'] ?? null;
-                    if ($type === null) {
-                        continue;
-                    }
-                    if (ltrim($type, '\\') === ltrim($criteriaClass, '\\')) {
-                        $foundCriteriaParam = true;
-                        $criteriaParamName = $paramName;
-                        break;
-                    }
-                }
-                if (!$foundCriteriaParam) {
-                    throw new MapperParseException(
-                        "criteria '{$criteriaId}' requires parameter of type '{$criteriaClass}'"
-                    );
-                }
-            }
+        if ($this->unused !== []) {
+            throw new MapperParseException(
+                'Interface parameters not used in SQL for ' . $this->statement->getId() . ': ' . implode(', ', array_keys($this->unused))
+            );
+        }
+    }
 
-            $projectionId = $statement->getProjectionId();
-            $projectionParamName = null;
-            if ($projectionId !== null) {
-                $projectionClass = $mapper->getNamespace() . '\\' . $projectionId;
-                $foundProjectionParam = false;
-                foreach ($paramTypes as $paramName => $typeInfo) {
-                    $type = $typeInfo['type'] ?? null;
-                    if ($type === null) {
-                        continue;
-                    }
-                    if (ltrim($type, '\\') === ltrim($projectionClass, '\\')) {
-                        $foundProjectionParam = true;
-                        $projectionParamName = $paramName;
-                        break;
-                    }
-                }
-                if (!$foundProjectionParam) {
-                    throw new MapperParseException(
-                        "projection '{$projectionId}' requires parameter of type '{$projectionClass}'"
-                    );
-                }
-            }
+    private function useParameter(string $name, string $context): ParameterTypeIr
+    {
+        $type = $this->signature->parameters[$name]
+            ?? throw new MapperParseException("Unknown parameter '{$name}' for {$context} in {$this->interface}");
+        unset($this->unused[$name]);
+        return $type;
+    }
 
-            $paginationId = $statement->getPaginationId();
-            $paginationParamName = null;
-            if ($paginationId !== null) {
-                $paginationClass = $mapper->getNamespace() . '\\' . $paginationId;
-                $foundPaginationParam = false;
-                foreach ($paramTypes as $paramName => $typeInfo) {
-                    $type = $typeInfo['type'] ?? null;
-                    if ($type === null) {
-                        continue;
-                    }
-                    if (ltrim($type, '\\') === ltrim($paginationClass, '\\')) {
-                        $foundPaginationParam = true;
-                        $paginationParamName = $paramName;
-                        break;
-                    }
-                }
-                if (!$foundPaginationParam) {
-                    throw new MapperParseException(
-                        "pagination '{$paginationId}' requires parameter of type '{$paginationClass}'"
-                    );
-                }
-            }
-            $withDeletedParam = $statement->getWithDeletedParam();
-            if ($withDeletedParam !== null) {
-                if (!in_array($withDeletedParam, $allowed, true)) {
-                    throw new MapperParseException(
-                        "Unknown parameter '{$withDeletedParam}' for withDeletedParam in {$interfaceFqcn}"
-                    );
-                }
-                $typeInfo = $paramTypes[$withDeletedParam] ?? null;
-                if ($typeInfo === null) {
-                    throw new MapperParseException(
-                        "Missing type info for parameter '{$withDeletedParam}' in {$interfaceFqcn}"
-                    );
-                }
-                $type = strtolower((string)($typeInfo['type'] ?? ''));
-                if ($type !== 'bool' && $type !== 'boolean') {
-                    throw new MapperParseException(
-                        "withDeletedParam '{$withDeletedParam}' must be bool in {$interfaceFqcn}"
-                    );
-                }
-            }
-            $policyScopeParamRoots = [];
-            $policyScopeParam = $statement->getPolicyScopeParam();
-            if ($policyScopeParam !== null) {
-                if (!in_array($policyScopeParam, $allowed, true)) {
-                    throw new MapperParseException(
-                        "Unknown parameter '{$policyScopeParam}' for policyScopeParam in {$interfaceFqcn}"
-                    );
-                }
-                $typeInfo = $paramTypes[$policyScopeParam] ?? null;
-                if ($typeInfo === null) {
-                    throw new MapperParseException(
-                        "Missing type info for parameter '{$policyScopeParam}' in {$interfaceFqcn}"
-                    );
-                }
-                if (!$this->isPolicyScopeProviderType($typeInfo)) {
-                    throw new MapperParseException(
-                        "policyScopeParam '{$policyScopeParam}' must implement \\Archetype\\Policy\\PolicyScopeProvider in {$interfaceFqcn}"
-                    );
-                }
-                $policyScopeParamRoots[] = $policyScopeParam;
-            }
-            $tenantParamRoots = [];
-            $tenantParam = $statement->getTenantParam();
-            if ($tenantParam !== null) {
-                if (!in_array($tenantParam, $allowed, true)) {
-                    throw new MapperParseException(
-                        "Unknown parameter '{$tenantParam}' for tenantParam in {$interfaceFqcn}"
-                    );
-                }
-                $typeInfo = $paramTypes[$tenantParam] ?? null;
-                if ($typeInfo === null) {
-                    throw new MapperParseException(
-                        "Missing type info for parameter '{$tenantParam}' in {$interfaceFqcn}"
-                    );
-                }
-                if (!$this->isAllowedScalarParamType($typeInfo)) {
-                    throw new MapperParseException(
-                        "tenantParam '{$tenantParam}' must be scalar in {$interfaceFqcn}"
-                    );
-                }
-                $tenantParamRoots[] = $tenantParam;
-            }
-            $auditBindParamRoots = [];
-            foreach ($statement->getAuditBindParams() as $auditBindParam) {
-                if (!in_array($auditBindParam, $allowed, true)) {
-                    throw new MapperParseException(
-                        "Unknown parameter '{$auditBindParam}' for auditActorParam in {$interfaceFqcn}"
-                    );
-                }
-                $typeInfo = $paramTypes[$auditBindParam] ?? null;
-                if ($typeInfo === null) {
-                    throw new MapperParseException(
-                        "Missing type info for parameter '{$auditBindParam}' in {$interfaceFqcn}"
-                    );
-                }
-                if (!$this->isAllowedScalarParamType($typeInfo)) {
-                    throw new MapperParseException(
-                        "auditActorParam '{$auditBindParam}' must be scalar in {$interfaceFqcn}"
-                    );
-                }
-                $auditBindParamRoots[] = $auditBindParam;
-            }
-            $bindParamRoots = [];
-            foreach ($statement->getBindParams() as $param) {
-                [$root, $property] = SqlTextProcessor::validatePropertyPath($param, 'bind');
-                if ($property !== null) {
-                    if (!in_array($root, $allowed, true)) {
-                        throw new MapperParseException("Unknown parameter '{$root}' for bind in {$interfaceFqcn}");
-                    }
-                    $typeInfo = $paramTypes[$root] ?? null;
-                    if ($typeInfo === null) {
-                        throw new MapperParseException("Missing type info for parameter '{$root}' in {$interfaceFqcn}");
-                    }
-                    if (!$this->isObjectParamType($typeInfo)) {
-                        throw new MapperParseException(
-                            "Unsupported parameter type for bind '{$param}' in {$interfaceFqcn}"
-                        );
-                    }
-                    $bindParamRoots[] = $root;
-                    continue;
-                }
+    private function validateBulkParameter(string $name): void
+    {
+        $method = $this->statement->getId();
+        $type = $this->signature->parameters[$name]
+            ?? throw new MapperParseException("Unknown bulkParam '{$name}' for method {$method} in {$this->interface}");
+        if (!$type->acceptsCollection()) {
+            throw new MapperParseException("bulkParam '{$name}' must be array/iterable in {$this->interface}");
+        }
+        unset($this->unused[$name]);
+    }
 
-                if (!in_array($root, $allowed, true)) {
-                    throw new MapperParseException("Unknown parameter '{$param}' for bind in {$interfaceFqcn}");
-                }
-                $typeInfo = $paramTypes[$root] ?? null;
-                if ($typeInfo === null) {
-                    throw new MapperParseException("Missing type info for parameter '{$root}' in {$interfaceFqcn}");
-                }
-                if (!$this->isAllowedScalarParamType($typeInfo)) {
-                    throw new MapperParseException(
-                        "Unsupported parameter type for bind '{$param}' in {$interfaceFqcn}"
-                    );
-                }
-                $bindParamRoots[] = $root;
-            }
-
-            $selectKey = $statement->getSelectKey();
-            $selectKeyParams = $selectKey ? array_merge($selectKey->getParams(), $selectKey->getTextParams()) : [];
-            $keyFromParam = $selectKey?->getKeyFromParam();
-            $testParams = $statement->getTestParams();
-            $foreachCollections = $statement->getForeachCollections();
-            $bindParams = $bindParamRoots;
-            $keyParam = null;
-            if ($selectKey !== null && $selectKey->getKeyProperty() !== null) {
-                [$keyParam, $keyProperty] = $this->resolveKeyPropertyTarget(
-                    $selectKey->getKeyProperty(),
-                    $paramTypes,
-                    [...$statementParams, ...$selectKeyParams]
-                );
-                $selectKey = new SelectKeyIr(
-                    $selectKey->getSql(),
-                    $selectKey->getOrder(),
-                    $selectKey->getResultType(),
-                    $selectKey->getParams(),
-                    $selectKey->getTextParams(),
-                    $keyProperty,
-                    $keyParam,
-                    $selectKey->getKeyFromParam(),
-                    $paramTypes[$keyParam]['type']
-                );
-                $statement->setSelectKey($selectKey);
-            }
-            $selectKeyParamRoots = [];
-            foreach ($selectKeyParams as $param) {
-                [$root, $property] = SqlTextProcessor::validatePropertyPath($param, 'selectKey placeholder');
-                if ($property !== null) {
-                    if (!in_array($root, $allowed, true)) {
-                        throw new MapperParseException("Unknown parameter '{$root}' for selectKey in {$interfaceFqcn}");
-                    }
-                    $typeInfo = $paramTypes[$root] ?? null;
-                    if ($typeInfo === null) {
-                        throw new MapperParseException("Missing type info for parameter '{$root}' in {$interfaceFqcn}");
-                    }
-                    if (!$this->isObjectParamType($typeInfo)) {
-                        throw new MapperParseException(
-                            "Unsupported parameter type for selectKey placeholder '{$param}' in {$interfaceFqcn}"
-                        );
-                    }
-                    $selectKeyParamRoots[] = $root;
-                    continue;
-                }
-
-                if (!in_array($root, $allowed, true)) {
-                    throw new MapperParseException("Unknown parameter '{$param}' for selectKey in {$interfaceFqcn}");
-                }
-                $typeInfo = $paramTypes[$root] ?? null;
-                if ($typeInfo === null) {
-                    throw new MapperParseException("Missing type info for parameter '{$root}' in {$interfaceFqcn}");
-                }
-                if (!$this->isAllowedScalarParamType($typeInfo)
-                    && (in_array($param, $selectKey->getParams(), true) || !$this->isTextParamType($typeInfo))) {
-                    throw new MapperParseException(
-                        "Unsupported parameter type for selectKey placeholder '{$param}' in {$interfaceFqcn}"
-                    );
-                }
-                $selectKeyParamRoots[] = $root;
-            }
-
-            $testParamRoots = [];
-            foreach ($testParams as $param) {
-                [$root, $property] = SqlTextProcessor::validatePropertyPath($param, 'test expression');
-                if ($property !== null) {
-                    if (!in_array($root, $allowed, true)) {
-                        throw new MapperParseException(
-                            "Unknown parameter '{$root}' for test expression in {$interfaceFqcn}"
-                        );
-                    }
-                    $typeInfo = $paramTypes[$root] ?? null;
-                    if ($typeInfo === null) {
-                        throw new MapperParseException("Missing type info for parameter '{$root}' in {$interfaceFqcn}");
-                    }
-                    if (!$this->isObjectOrArrayParamType($typeInfo)) {
-                        throw new MapperParseException(
-                            "Unsupported parameter type for test expression '{$param}' in {$interfaceFqcn}"
-                        );
-                    }
-                    $testParamRoots[] = $root;
-                    continue;
-                }
-                if (!in_array($root, $allowed, true)) {
-                    throw new MapperParseException(
-                        "Unknown parameter '{$param}' for test expression in {$interfaceFqcn}"
-                    );
-                }
-                $testParamRoots[] = $root;
-            }
-
-            foreach ($foreachCollections as $param) {
-                if (!in_array($param, $allowed, true)) {
-                    throw new MapperParseException(
-                        "Unknown parameter '{$param}' for foreach collection in {$interfaceFqcn}"
-                    );
-                }
-                $typeInfo = $paramTypes[$param] ?? null;
-                if ($typeInfo === null) {
-                    throw new MapperParseException(
-                        "Missing type info for parameter '{$param}' in {$interfaceFqcn}"
-                    );
-                }
-                if (!$this->isAllowedForeachCollectionType($typeInfo)) {
-                    throw new MapperParseException(
-                        "Unsupported parameter type for foreach collection '{$param}' in {$interfaceFqcn}"
-                    );
-                }
-            }
-
-            if ($keyFromParam !== null) {
-                if (!in_array($keyFromParam, $allowed, true)) {
-                    throw new MapperParseException(
-                        "Unknown parameter '{$keyFromParam}' for selectKey keyFromParam in {$interfaceFqcn}"
-                    );
-                }
-                $typeInfo = $paramTypes[$keyFromParam] ?? null;
-                if ($typeInfo === null) {
-                    throw new MapperParseException(
-                        "Missing type info for parameter '{$keyFromParam}' in {$interfaceFqcn}"
-                    );
-                }
-                if (!$this->isAllowedScalarParamType($typeInfo)) {
-                    throw new MapperParseException(
-                        "Unsupported parameter type for selectKey keyFromParam '{$keyFromParam}' in {$interfaceFqcn}"
-                    );
-                }
-            }
-
-            $writeMapId = $statement->getWriteMapId();
-            if ($writeMapId !== null) {
-                $writeMap = $mapper->getWriteMap($writeMapId);
-                if ($writeMap === null) {
-                    throw new MapperParseException("Unknown writeMap id: {$writeMapId}");
-                }
-                $targetType = $this->normalizeClassName($writeMap->getType());
-                $candidates = [];
-                foreach ($paramTypes as $paramName => $typeInfo) {
-                    if ($typeInfo['type'] === null || $typeInfo['builtin']) {
-                        continue;
-                    }
-                    if ($this->normalizeClassName($typeInfo['type']) === $targetType) {
-                        $candidates[] = $paramName;
-                    }
-                }
-                $writeParam = $statement->getWriteParam();
-                if ($writeParam !== null) {
-                    if (!in_array($writeParam, $allowed, true)) {
-                        throw new MapperParseException("Unknown parameter '{$writeParam}' for writeMap in {$interfaceFqcn}");
-                    }
-                    if (!in_array($writeParam, $candidates, true)) {
-                        throw new MapperParseException(
-                            "writeParam '{$writeParam}' does not match writeMap type '{$writeMap->getType()}'"
-                        );
-                    }
-                } else {
-                    if ($candidates === []) {
-                        throw new MapperParseException(
-                            "writeMap '{$writeMapId}' requires parameter of type '{$writeMap->getType()}'"
-                        );
-                    }
-                    if (count($candidates) > 1) {
-                        throw new MapperParseException(
-                            "writeMap '{$writeMapId}' is ambiguous; use writeParam"
-                        );
-                    }
-                    $statement->setWriteParam($candidates[0]);
-                }
-            }
-
-            $assignToParam = $statement->getAssignToParam();
-            if ($assignToParam !== null) {
-                if (!in_array($assignToParam, $allowed, true)) {
-                    throw new MapperParseException(
-                        "Unknown parameter '{$assignToParam}' for assignToParam in {$interfaceFqcn}"
-                    );
-                }
-                $typeInfo = $paramTypes[$assignToParam] ?? null;
-                if ($typeInfo === null) {
-                    throw new MapperParseException("Missing type info for parameter '{$assignToParam}' in {$interfaceFqcn}");
-                }
-                if ($typeInfo['type'] === null || $typeInfo['builtin'] || $typeInfo['allowsNull']) {
-                    throw new MapperParseException(
-                        "assignToParam '{$assignToParam}' requires a non-null class parameter in {$interfaceFqcn}"
-                    );
-                }
-                $map = $mapper->getResultMap($statement->getResultMapId() ?? '');
-                if ($map !== null && $this->normalizeClassName($typeInfo['type']) !== $this->normalizeClassName($map->getType())) {
-                    throw new MapperParseException(
-                        "assignToParam '{$assignToParam}' must match resultMap type '{$map->getType()}' in {$interfaceFqcn}"
-                    );
-                }
-            }
-
-            $used = array_values(array_unique([
-                ...$statementParamRoots,
-                ...$selectKeyParamRoots,
-                ...$testParamRoots,
-                ...$foreachCollections,
-                ...$bindParams,
-                ...$policyScopeParamRoots,
-                ...$tenantParamRoots,
-                ...$auditBindParamRoots,
-            ]));
-            if ($writeMapId !== null && $statement->getWriteParam() !== null) {
-                $used[] = $statement->getWriteParam();
-            }
-            if ($assignToParam !== null) {
-                $used[] = $assignToParam;
-            }
-            if ($criteriaParamName !== null) {
-                $used[] = $criteriaParamName;
-            }
-            if ($projectionParamName !== null) {
-                $used[] = $projectionParamName;
-            }
-            if ($paginationParamName !== null) {
-                $used[] = $paginationParamName;
-            }
-            if ($bulkParam !== null) {
-                $used[] = $bulkParam;
-            }
-            if ($withDeletedParam !== null) {
-                $used[] = $withDeletedParam;
-            }
-            $used = array_values(array_unique($used));
-            if ($keyFromParam !== null) {
-                $used[] = $keyFromParam;
-            }
-            $extra = array_values(array_diff($allowed, $used));
-            if ($keyParam !== null) {
-                $extra = array_values(array_diff($extra, [$keyParam]));
-            }
-            if ($selectKey !== null && $selectKey->getKeyProperty() !== null) {
-                $extra = $this->filterUnusedObjectParams($extra, $paramTypes);
-            }
-            if ($extra !== []) {
+    /** @return list<string> */
+    private function validateSql(?string $bulk): array
+    {
+        $method = $this->statement->getId();
+        $bindings = $this->statement->getBindNames();
+        if ($bindings !== []) {
+            $collisions = array_intersect($bindings, array_keys($this->signature->parameters));
+            if ($collisions !== []) {
                 throw new MapperParseException(
-                    'Interface parameters not used in SQL for ' . $method . ': ' . implode(', ', $extra)
+                    'Bind name collides with method parameter for ' . $method . ': ' . implode(', ', $collisions)
                 );
             }
-            $statement->setReturnType($info['returnType'], $info['returnAllowsNull']);
-            $statement->setParamOrder($allowed);
         }
 
-        return $methodParams;
+        $bound = $this->statement->getParamNames();
+        $text = $this->statement->getTextParams();
+        $params = $text === [] ? $bound : array_values(array_unique([...$bound, ...$text]));
+        $objects = null;
+        foreach ($params as $param) {
+            [$root, $property] = SqlTextProcessor::validatePropertyPath($param, 'SQL placeholder');
+            if ($root === $bulk) {
+                continue;
+            }
+            $type = $this->signature->parameters[$root] ?? null;
+            if ($type === null) {
+                if ($bulk !== null) {
+                    throw new MapperParseException(
+                        "Bulk placeholder '{$param}' must reference method parameter or bulk item field in {$this->interface}"
+                    );
+                }
+                $objects ??= $this->signature->objectParameters();
+                if ($property !== null || $objects === []) {
+                    throw new MapperParseException("Unknown parameter '{$root}' for method {$method} in {$this->interface}");
+                }
+                if (count($objects) > 1) {
+                    throw new MapperParseException(
+                        "Ambiguous property '{$param}' for SQL placeholder in {$this->interface}; use param.property"
+                    );
+                }
+                unset($this->unused[array_key_first($objects)]);
+                continue;
+            }
+            unset($this->unused[$root]);
+            $this->validateValue($type, $property, $param, 'SQL placeholder', $text !== [] && !in_array($param, $bound, true));
+        }
+        return $params;
     }
 
-    /** @param ParameterType $typeInfo */
-    private function isTextParamType(array $typeInfo): bool
-    {
-        $type = $typeInfo['type'];
-        return $type === 'array' || ($type !== null && !$typeInfo['builtin'] && is_a($type, \Stringable::class, true));
+    private function validateValue(
+        ParameterTypeIr $type,
+        ?string $property,
+        string $param,
+        string $context,
+        bool $textOnly = false,
+    ): void {
+        $valid = $property !== null
+            ? $type->isObject()
+            : $type->acceptsScalarBinding() || ($textOnly && $this->isTextParamType($type));
+        if (!$valid) {
+            throw new MapperParseException("Unsupported parameter type for {$context} '{$param}' in {$this->interface}");
+        }
     }
 
-    /**
-     * @param ParameterTypes $paramTypes
-     * @return list<string>
-     */
-    private function collectObjectParamNames(array $paramTypes): array
+    private function isTextParamType(ParameterTypeIr $type): bool
     {
-        $names = [];
-        foreach ($paramTypes as $name => $info) {
-            if ($this->isObjectParamType($info)) {
-                $names[] = $name;
+        $class = $type->className();
+        return $type->name === 'array' || ($class !== null && is_a($class, \Stringable::class, true));
+    }
+
+    private function validateQueryModifiers(MapperIr $mapper): void
+    {
+        foreach ([
+            'criteria' => $this->statement->getCriteriaId(),
+            'projection' => $this->statement->getProjectionId(),
+            'pagination' => $this->statement->getPaginationId(),
+        ] as $kind => $id) {
+            if ($id === null) {
+                continue;
+            }
+            $class = $mapper->getNamespace() . '\\' . $id;
+            $name = $this->signature->firstParameterOfClass($class)
+                ?? throw new MapperParseException("{$kind} '{$id}' requires parameter of type '{$class}'");
+            unset($this->unused[$name]);
+        }
+    }
+
+    private function validatePolicies(): void
+    {
+        $deleted = $this->statement->getWithDeletedParam();
+        if ($deleted !== null) {
+            $type = $this->useParameter($deleted, 'withDeletedParam');
+            if (!in_array(strtolower((string)$type->name), ['bool', 'boolean'], true)) {
+                throw new MapperParseException("withDeletedParam '{$deleted}' must be bool in {$this->interface}");
             }
         }
-        return $names;
+        $scope = $this->statement->getPolicyScopeParam();
+        if ($scope !== null) {
+            $class = $this->useParameter($scope, 'policyScopeParam')->className();
+            if ($class === null || !is_a($class, PolicyScopeProvider::class, true)) {
+                throw new MapperParseException(
+                    "policyScopeParam '{$scope}' must implement \\Archetype\\Policy\\PolicyScopeProvider in {$this->interface}"
+                );
+            }
+        }
+        $tenant = $this->statement->getTenantParam();
+        if ($tenant !== null) {
+            $this->validatePolicyScalar($tenant, 'tenantParam');
+        }
+        foreach ($this->statement->getAuditBindParams() as $actor) {
+            $this->validatePolicyScalar($actor, 'auditActorParam');
+        }
     }
 
-    /** @param ParameterType $typeInfo */
-    private function isObjectOrArrayParamType(array $typeInfo): bool
+    private function validatePolicyScalar(string $name, string $context): void
     {
-        if ($this->isObjectParamType($typeInfo)) {
-            return true;
+        if (!$this->useParameter($name, $context)->acceptsScalarBinding()) {
+            throw new MapperParseException("{$context} '{$name}' must be scalar in {$this->interface}");
         }
-        if (!$typeInfo['builtin']) {
-            return false;
-        }
-        return in_array($typeInfo['type'], ['array', 'iterable'], true);
     }
 
-    /** @param ParameterType $typeInfo */
-    private function isPolicyScopeProviderType(array $typeInfo): bool
+    private function validateBindings(): void
     {
-        $type = $typeInfo['type'];
-        if ($type === null || $typeInfo['builtin']) {
-            return false;
+        foreach ($this->statement->getBindParams() as $param) {
+            [$root, $property] = SqlTextProcessor::validatePropertyPath($param, 'bind');
+            $this->validateValue($this->useParameter($root, 'bind'), $property, $param, 'bind');
         }
-        $normalized = ltrim($type, '\\');
-        if ($normalized === 'Archetype\\Policy\\PolicyScopeProvider') {
-            return true;
+    }
+
+    /** @param list<string> $sqlParameters */
+    private function validateSelectKey(SelectKeyIr $key, array $sqlParameters): void
+    {
+        $bound = $key->getParams();
+        $params = [...$bound, ...$key->getTextParams()];
+        if ($key->getKeyProperty() !== null) {
+            [$name, $property] = $this->resolveKeyPropertyTarget($key->getKeyProperty(), [...$sqlParameters, ...$params]);
+            $this->statement->setSelectKey(new SelectKeyIr(
+                $key->getSql(),
+                $key->getOrder(),
+                $key->getResultType(),
+                $bound,
+                $key->getTextParams(),
+                $property,
+                $name,
+                $key->getKeyFromParam(),
+                $this->signature->parameterClass($name),
+            ));
+            // Object arguments can receive a generated key without appearing in SQL.
+            $this->unused = array_diff_key($this->unused, $this->signature->objectParameters());
         }
-        if (!class_exists($normalized) && !interface_exists($normalized)) {
-            return false;
+        foreach ($params as $param) {
+            [$root, $property] = SqlTextProcessor::validatePropertyPath($param, 'selectKey placeholder');
+            $type = $this->useParameter($root, 'selectKey');
+            $this->validateValue($type, $property, $param, 'selectKey placeholder', !in_array($param, $bound, true));
         }
-        return is_subclass_of($normalized, 'Archetype\\Policy\\PolicyScopeProvider');
     }
 
     /**
-     * @param ParameterTypes $paramTypes
      * @param string[] $placeholderParams
      * @return array{string, string}
      */
-    private function resolveKeyPropertyTarget(
-        string $raw,
-        array $paramTypes,
-        array $placeholderParams
-    ): array {
+    private function resolveKeyPropertyTarget(string $raw, array $placeholderParams): array
+    {
         $raw = trim($raw);
         if ($raw === '') {
             throw new MapperParseException('selectKey keyProperty is empty');
         }
-
         $parts = explode('.', $raw);
         if (count($parts) > 2) {
             throw new MapperParseException("Unsupported keyProperty path: {$raw}");
         }
+        foreach ($parts as $part) {
+            if (!$this->isValidIdentifier($part)) {
+                throw new MapperParseException("Invalid keyProperty: {$raw}");
+            }
+        }
 
         if (count($parts) === 2) {
-            [$paramName, $property] = $parts;
-            if (!$this->isValidIdentifier($paramName) || !$this->isValidIdentifier($property)) {
-                throw new MapperParseException("Invalid keyProperty: {$raw}");
-            }
+            [$name, $property] = $parts;
         } else {
-            $paramName = null;
             $property = $parts[0];
-            if (!$this->isValidIdentifier($property)) {
-                throw new MapperParseException("Invalid keyProperty: {$raw}");
-            }
+            $objects = $this->signature->objectParameters();
+            $name = match (count($objects)) {
+                0 => throw new MapperParseException("keyProperty '{$raw}' requires an object parameter"),
+                1 => array_key_first($objects),
+                default => throw new MapperParseException("Ambiguous keyProperty '{$raw}'; use param.property"),
+            };
         }
 
-        if ($paramName === null) {
-            $objectParams = [];
-            foreach ($paramTypes as $name => $info) {
-                if ($this->isObjectParamType($info)) {
-                    $objectParams[] = $name;
-                }
-            }
-            if (count($objectParams) === 1) {
-                $paramName = $objectParams[0];
-            } elseif ($objectParams === []) {
-                throw new MapperParseException("keyProperty '{$raw}' requires an object parameter");
-            } else {
-                throw new MapperParseException("Ambiguous keyProperty '{$raw}'; use param.property");
-            }
-        }
-
-        $typeInfo = $paramTypes[$paramName] ?? null;
-        if ($typeInfo === null || !$this->isObjectParamType($typeInfo)) {
+        $type = $this->signature->parameters[$name] ?? null;
+        if ($type === null || !$type->isObject()) {
             throw new MapperParseException("keyProperty '{$raw}' must reference an object parameter");
         }
-        if ($typeInfo['builtin'] || $typeInfo['allowsNull']) {
+        if ($type->builtin || $type->allowsNull) {
             throw new MapperParseException("keyProperty '{$raw}' requires a non-null class parameter");
         }
-
-        if (in_array($paramName, $placeholderParams, true)) {
-            throw new MapperParseException(
-                "Object parameter '{$paramName}' cannot be used in SQL placeholders"
-            );
+        if (in_array($name, $placeholderParams, true)) {
+            throw new MapperParseException("Object parameter '{$name}' cannot be used in SQL placeholders");
         }
-
-        return [$paramName, $property];
+        return [$name, $property];
     }
 
-    /**
-     * @param string[] $extra
-     * @param ParameterTypes $paramTypes
-     * @return list<string>
-     */
-    private function filterUnusedObjectParams(array $extra, array $paramTypes): array
+    private function validateDynamicSql(): void
     {
-        $remaining = [];
-        foreach ($extra as $name) {
-            $info = $paramTypes[$name] ?? null;
-            if ($info === null) {
-                $remaining[] = $name;
-                continue;
+        foreach ($this->statement->getTestParams() as $param) {
+            [$root, $property] = SqlTextProcessor::validatePropertyPath($param, 'test expression');
+            $type = $this->useParameter($root, 'test expression');
+            if ($property !== null && !$type->isObject() && !($type->builtin && $type->acceptsCollection())) {
+                throw new MapperParseException("Unsupported parameter type for test expression '{$param}' in {$this->interface}");
             }
-            if ($this->isObjectParamType($info)) {
-                continue;
-            }
-            $remaining[] = $name;
         }
-        return $remaining;
+        foreach ($this->statement->getForeachCollections() as $name) {
+            if (!$this->useParameter($name, 'foreach collection')->acceptsCollection()) {
+                throw new MapperParseException("Unsupported parameter type for foreach collection '{$name}' in {$this->interface}");
+            }
+        }
+    }
+
+    private function validateKeySource(string $name): void
+    {
+        if (!$this->useParameter($name, 'selectKey keyFromParam')->acceptsScalarBinding()) {
+            throw new MapperParseException(
+                "Unsupported parameter type for selectKey keyFromParam '{$name}' in {$this->interface}"
+            );
+        }
+    }
+
+    private function validateWriteMap(MapperIr $mapper, string $id): void
+    {
+        $map = $mapper->getWriteMap($id) ?? throw new MapperParseException("Unknown writeMap id: {$id}");
+        $target = $this->normalizeClassName($map->getType());
+        $name = $this->statement->getWriteParam();
+        if ($name !== null) {
+            if ($this->useParameter($name, 'writeMap')->className() !== $target) {
+                throw new MapperParseException("writeParam '{$name}' does not match writeMap type '{$map->getType()}'");
+            }
+            return;
+        }
+
+        foreach ($this->signature->parameters as $candidate => $type) {
+            if ($type->className() !== $target) {
+                continue;
+            }
+            if ($name !== null) {
+                throw new MapperParseException("writeMap '{$id}' is ambiguous; use writeParam");
+            }
+            $name = $candidate;
+        }
+        if ($name === null) {
+            throw new MapperParseException("writeMap '{$id}' requires parameter of type '{$map->getType()}'");
+        }
+        $this->statement->setWriteParam($name);
+        unset($this->unused[$name]);
+    }
+
+    private function validateAssignment(MapperIr $mapper, string $name): void
+    {
+        $type = $this->useParameter($name, 'assignToParam');
+        if ($type->className() === null || $type->allowsNull) {
+            throw new MapperParseException("assignToParam '{$name}' requires a non-null class parameter in {$this->interface}");
+        }
+        $map = $mapper->getResultMap($this->statement->getResultMapId() ?? '');
+        if ($map !== null && $type->className() !== $this->normalizeClassName($map->getType())) {
+            throw new MapperParseException(
+                "assignToParam '{$name}' must match resultMap type '{$map->getType()}' in {$this->interface}"
+            );
+        }
     }
 }

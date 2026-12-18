@@ -218,39 +218,4 @@ trait MapperParserHelpers
     {
         return ltrim($name, '\\');
     }
-
-    /** @param array{type:?string,builtin:bool} $typeInfo */
-    private function isAllowedScalarParamType(array $typeInfo): bool
-    {
-        return $typeInfo['type'] === null
-            || ($typeInfo['builtin'] && in_array($typeInfo['type'], ['int', 'float', 'string', 'bool', 'null'], true));
-    }
-
-    /** @param array{type:?string,builtin:bool} $typeInfo */
-    private function isAllowedForeachCollectionType(array $typeInfo): bool
-    {
-        $type = $typeInfo['type'];
-        $builtin = $typeInfo['builtin'];
-
-        if ($type === null) {
-            return true;
-        }
-        if (!$builtin) {
-            return false;
-        }
-        return in_array($type, ['array', 'iterable'], true);
-    }
-
-    /** @param array{type:?string,builtin:bool} $typeInfo */
-    private function isObjectParamType(array $typeInfo): bool
-    {
-        $type = $typeInfo['type'];
-        if ($type === null) {
-            return false;
-        }
-        if (!$typeInfo['builtin']) {
-            return true;
-        }
-        return $type === 'object';
-    }
 }

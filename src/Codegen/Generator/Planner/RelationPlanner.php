@@ -155,11 +155,9 @@ final class RelationPlanner
                 }
                 $columns = $childRelation->selectColumns($statement);
                 $argumentTypes = [];
-                $method = $this->context->getInterfaceMethod($mapper, $selectId);
-                foreach ($method?->getParameters() ?? [] as $parameter) {
-                    $type = $parameter->getType();
-                    if ($type instanceof \ReflectionNamedType && in_array($type->getName(), ['int', 'string'], true)) {
-                        $argumentTypes[$parameter->getName()] = $type->getName();
+                foreach ($statement->getMethodSignature()->parameters ?? [] as $name => $type) {
+                    if ($type->name === 'int' || $type->name === 'string') {
+                        $argumentTypes[$name] = $type->name;
                     }
                 }
                 $parentAssignAccess = $assignAccess;
