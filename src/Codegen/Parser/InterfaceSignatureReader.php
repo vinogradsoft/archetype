@@ -3,136 +3,80 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Parser;
 
+use Archetype\Codegen\Ir\InterfaceIr;
 use Archetype\Codegen\Ir\MethodSignatureIr;
-use Archetype\Codegen\Ir\ParameterTypeIr;
+use Archetype\Codegen\Ir\SignatureTypeIr;
 
 final class InterfaceSignatureReader
 {
-    /** @return array<string, MethodSignatureIr> */
-    public function read(string $interfaceFqcn): array
+    public function read(string $interface): InterfaceIr
     {
-        if (!interface_exists($interfaceFqcn)) {
-            throw new MapperParseException("Interface not found: {$interfaceFqcn}");
+        try {
+            $ref = new \ReflectionClass($interface);
+        } catch (\ReflectionException) {
+            throw new MapperParseException("Interface not found: {$interface}");
         }
-
-        $ref = new \ReflectionClass($interfaceFqcn);
         if (!$ref->isInterface()) {
-            throw new MapperParseException("Not an interface: {$interfaceFqcn}");
+            throw new MapperParseException("Not an interface: {$interface}");
         }
 
-        $map = [];
+        $methods = [];
         foreach ($ref->getMethods() as $method) {
-            $paramTypes = [];
+            $name = $method->getName();
+            $target = "{$interface}::{$name}";
+            if ($method->isStatic()) {
+                throw new MapperParseException("Static mapper method in {$target}(). Declare an instance method.");
+            }
+            if ($method->returnsReference()) {
+                throw new MapperParseException("Return by reference in {$target}(). Return the value directly.");
+            }
+
+            $parameters = [];
             foreach ($method->getParameters() as $param) {
-                $paramTypes[$param->getName()] = $this->readParamType($method, $param);
+                $parameters[$param->getName()] = $this->readType($method, $target, $param);
             }
-            [$returnType, $returnAllowsNull] = $this->readReturnType($method);
-            $map[$method->getName()] = new MethodSignatureIr($paramTypes, $returnType, $returnAllowsNull);
+            $methods[$name] = new MethodSignatureIr($parameters, $this->readType($method, $target));
         }
 
-        return $map;
+        return new InterfaceIr($interface, $methods);
     }
 
-    /**
-     * @return array{0:?string, 1:bool}
-     */
-    private function readReturnType(\ReflectionMethod $method): array
+    private function readType(\ReflectionMethod $method, string $target, ?\ReflectionParameter $param = null): SignatureTypeIr
     {
-        $type = $method->getReturnType();
+        // Inherited internal methods such as Countable::count() can have a tentative return type.
+        $type = $param !== null
+            ? $param->getType()
+            : ($method->getReturnType() ?? $method->getTentativeReturnType());
+
+        // PHP exposes nullable named types as ReflectionNamedType. Never discard a branch of a compound type.
+        if ($type !== null && !$type instanceof \ReflectionNamedType) {
+            if ($param !== null) {
+                throw new MapperParseException("Unsupported parameter type '{$type}' in {$target}(\${$param->getName()})");
+            }
+            throw new MapperParseException("Unsupported return type '{$type}' in {$target}()");
+        }
+
+        // The declaration describes one argument. The method receives all values in an array.
+        if ($param?->isVariadic()) {
+            return new SignatureTypeIr('array', false, true);
+        }
         if ($type === null) {
-            return [null, false];
+            return new SignatureTypeIr(null, false, false);
         }
 
-        if ($type instanceof \ReflectionNamedType) {
-            return [$type->getName(), $type->allowsNull()];
+        // Reflection can expose self as either the keyword or the declaring interface name.
+        $name = $type->getName();
+        if ($name === 'self') {
+            $name = $method->getDeclaringClass()->getName();
         }
-
-        if ($type instanceof \ReflectionUnionType) {
-            $names = [];
-            $allowsNull = false;
-            foreach ($type->getTypes() as $t) {
-                if (!$t instanceof \ReflectionNamedType) {
-                    continue;
-                }
-                if ($t->getName() === 'null') {
-                    $allowsNull = true;
-                    continue;
-                }
-                $names[] = $t->getName();
+        if ($param === null) {
+            if (in_array($name, ['parent', 'static', 'never'], true)) {
+                throw new MapperParseException("Unsupported return type '{$type}' in {$target}()");
             }
-            $names = array_values(array_unique($names));
-            if (count($names) === 1) {
-                return [$names[0], $allowsNull];
+            if (!$type->isBuiltin() && strcasecmp($name, $method->getDeclaringClass()->getName()) === 0) {
+                throw new MapperParseException("Cannot return the declaring interface '{$name}' in {$target}()");
             }
-            throw new MapperParseException(
-                'Unsupported union return type in ' . $method->getName()
-            );
         }
-
-        throw new MapperParseException(
-            'Unsupported return type in ' . $method->getName()
-        );
-    }
-
-    private function readParamType(\ReflectionMethod $method, \ReflectionParameter $param): ParameterTypeIr
-    {
-        $type = $param->getType();
-        if ($type === null) {
-            return new ParameterTypeIr(null, false, false);
-        }
-
-        if ($type instanceof \ReflectionNamedType) {
-            $name = $type->getName();
-            if (in_array($name, ['void', 'never'], true)) {
-                throw new MapperParseException(
-                    "Unsupported parameter type '{$name}' in " . $this->formatParamRef($method, $param)
-                );
-            }
-            return new ParameterTypeIr(ltrim($name, '\\'), $type->allowsNull(), $type->isBuiltin());
-        }
-
-        if ($type instanceof \ReflectionUnionType) {
-            $names = [];
-            $allowsNull = false;
-            $builtin = false;
-            foreach ($type->getTypes() as $t) {
-                if (!$t instanceof \ReflectionNamedType) {
-                    continue;
-                }
-                $name = $t->getName();
-                if ($name === 'null') {
-                    $allowsNull = true;
-                    continue;
-                }
-                if (in_array($name, ['void', 'never'], true)) {
-                    throw new MapperParseException(
-                        "Unsupported parameter type '{$name}' in " . $this->formatParamRef($method, $param)
-                    );
-                }
-                $names[] = $name;
-                $builtin = $t->isBuiltin();
-            }
-            $names = array_values(array_unique($names));
-            if (count($names) !== 1) {
-                throw new MapperParseException(
-                    'Unsupported union parameter type in ' . $this->formatParamRef($method, $param)
-                );
-            }
-            return new ParameterTypeIr(ltrim($names[0], '\\'), $allowsNull, $builtin);
-        }
-
-        throw new MapperParseException(
-            'Unsupported parameter type in ' . $this->formatParamRef($method, $param)
-        );
-    }
-
-    private function formatParamRef(\ReflectionMethod $method, \ReflectionParameter $param): string
-    {
-        return $method->getDeclaringClass()->getName()
-            . '::'
-            . $method->getName()
-            . '($'
-            . $param->getName()
-            . ')';
+        return new SignatureTypeIr($name, $type->allowsNull(), $type->isBuiltin());
     }
 }

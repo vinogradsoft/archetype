@@ -131,7 +131,11 @@ final class CodegenTool
             if ($attribute->xml !== null) {
                 continue;
             }
-            $mapper = $attrParser->parse($fqcn);
+            try {
+                $mapper = $attrParser->parse($fqcn);
+            } catch (\RuntimeException $error) {
+                $this->fail($error->getMessage());
+            }
             $ns = $mapper->getNamespace();
             if (isset($seenNamespaces[$ns])) {
                 $this->fail("Namespace '{$ns}' already processed from {$seenNamespaces[$ns]}, conflict with attribute interface {$fqcn}");

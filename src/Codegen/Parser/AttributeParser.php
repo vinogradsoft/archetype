@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Archetype\Codegen\Parser;
 
 use Archetype\Codegen\Ir\MapperIr;
+use Archetype\Codegen\Ir\SignatureTypeIr;
 use Archetype\Codegen\Ir\StatementIr;
 use Archetype\Codegen\Runtime\SqlHelper;
 use Archetype\Mapping\Delete;
@@ -26,10 +27,7 @@ final class AttributeParser
 
     public function parse(string $interfaceFqcn): MapperIr
     {
-        if (!interface_exists($interfaceFqcn)) {
-            throw new MapperParseException("Interface not found: {$interfaceFqcn}");
-        }
-
+        $interface = (new InterfaceSignatureReader())->read($interfaceFqcn);
         $ref = new \ReflectionClass($interfaceFqcn);
         $mapperAttrs = $ref->getAttributes(Mapper::class);
         if ($mapperAttrs === []) {
@@ -42,6 +40,7 @@ final class AttributeParser
         $mapperAttr = $mapperAttrs[0]->newInstance();
 
         $mapper = new MapperIr($mapperAttr->namespace);
+        $mapper->setInterface($interface);
         $this->parseInto($mapper, $interfaceFqcn, $mapperAttr->client);
 
         return $mapper;
@@ -59,21 +58,22 @@ final class AttributeParser
         string $interfaceFqcn,
         string $defaultClient = 'default',
     ): void {
-        if (!interface_exists($interfaceFqcn)) {
-            throw new MapperParseException("Interface not found: {$interfaceFqcn}");
+        $interface = $mapper->getInterface();
+        if ($interface === null || $interface->name !== $interfaceFqcn) {
+            $interface = (new InterfaceSignatureReader())->read($interfaceFqcn);
+            $mapper->setInterface($interface);
         }
 
         $ref = new \ReflectionClass($interfaceFqcn);
-        $mapper->setInterface($interfaceFqcn);
 
         $parser = new MapperXmlParser();
         $lookups = [];
         foreach ($ref->getMethods() as $method) {
-            $node = $this->statementNode($method, $defaultClient);
+            $name = $method->getName();
+            $node = $this->statementNode($method, $defaultClient, $interface->methods[$name]->returnType);
             if ($node === null) {
                 continue;
             }
-            $name = $method->getName();
             if ($mapper->getStatement($name) !== null) {
                 throw new MapperParseException("Statement '{$name}' is already defined in XML, cannot redefine via attribute");
             }
@@ -83,10 +83,10 @@ final class AttributeParser
             }
         }
 
-        (new MapperValidator())->validate($mapper, $interfaceFqcn, $lookups);
+        (new MapperValidator())->validate($mapper, $lookups);
     }
 
-    private function statementNode(\ReflectionMethod $method, string $defaultClient): ?\DOMElement
+    private function statementNode(\ReflectionMethod $method, string $defaultClient, SignatureTypeIr $return): ?\DOMElement
     {
         $stmtAttr = null;
         $stmtKind = null;
@@ -148,9 +148,8 @@ final class AttributeParser
                 $node->setAttribute('resultMap', $resultMapAttrs[0]->newInstance()->id);
             }
             $resultType = $stmtAttr->resultType;
-            $return = $method->getReturnType();
-            if ($resultType === null && $resultMapAttrs === [] && $return instanceof \ReflectionNamedType && $return->isBuiltin()) {
-                $resultType = $return->getName();
+            if ($resultType === null && $resultMapAttrs === [] && $return->builtin) {
+                $resultType = $return->name;
             }
             if ($resultType !== null) {
                 $node->setAttribute('resultType', $resultType);

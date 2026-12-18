@@ -174,13 +174,12 @@ final class MapperXmlParser
             }
             $interfaceFqcn = $interfaceFromXml;
         }
+        $mapper = new MapperIr($namespace);
         if ($interfaceFqcn !== null) {
             $this->assertValidPhpClassName($interfaceFqcn, 'mapper', 'interface');
+            $mapper->setInterface((new InterfaceSignatureReader())->read($interfaceFqcn));
         }
-
-        $mapper = new MapperIr($namespace);
         $mapper->setProfile($profile);
-        $mapper->setInterface($interfaceFqcn);
         $mapper->setClassPrefix($classPrefix);
         $mapper->setReadAccess($readAccess);
         $mapper->setWriteAccess($writeAccess);
@@ -249,7 +248,7 @@ final class MapperXmlParser
             throw new MapperParseException("Unsupported tag: <{$tag}>");
         }
 
-        (new MapperValidator())->validate($mapper, $interfaceFqcn, $lookups);
+        (new MapperValidator())->validate($mapper, $lookups);
 
         $this->lastSchemaIr = $this->resultMapParser !== null
             ? $this->resultMapParser->getCollectedSchema()

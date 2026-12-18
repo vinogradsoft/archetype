@@ -710,12 +710,12 @@ final class StatementIr
 
     public function getReturnType(): ?string
     {
-        return $this->methodSignature !== null ? $this->methodSignature->returnType : $this->selectResultType;
+        return $this->methodSignature !== null ? $this->methodSignature->returnType->name : $this->selectResultType;
     }
 
     public function returnAllowsNull(): bool
     {
-        return $this->methodSignature->returnAllowsNull ?? false;
+        return $this->methodSignature->returnType->allowsNull ?? false;
     }
 
     public function setSelectResultType(?string $type): void

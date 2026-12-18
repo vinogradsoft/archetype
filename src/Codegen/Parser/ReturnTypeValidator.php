@@ -15,11 +15,6 @@ final class ReturnTypeValidator
 
     public function validate(MapperIr $mapper): void
     {
-        $this->validateReturnTypes($mapper);
-    }
-
-    private function validateReturnTypes(MapperIr $mapper): void
-    {
         foreach ($mapper->getStatements() as $statement) {
             if ($statement->getKind() === StatementIr::KIND_SELECT) {
                 $this->validateSelectReturnType($mapper, $statement);
@@ -66,17 +61,12 @@ final class ReturnTypeValidator
     private function validateSelectReturnType(MapperIr $mapper, StatementIr $statement): void
     {
         $type = $statement->getReturnType() ?? 'mixed';
-        $kind = $statement->getKind();
         $selectResultType = $statement->getSelectResultType();
 
         if ($statement->isStream() && $type !== 'iterable' && $type !== 'mixed') {
             throw new MapperParseException(
                 "stream select requires return type 'iterable' (or 'mixed'): {$statement->getId()}"
             );
-        }
-
-        if (in_array($type, ['self', 'static', 'parent'], true)) {
-            throw new MapperParseException("Unsupported return type '{$type}' for {$kind}");
         }
 
         if ($selectResultType !== null) {
@@ -168,10 +158,6 @@ final class ReturnTypeValidator
             throw new MapperParseException(
                 "Insert '{$statement->getId()}' uses ON CONFLICT DO UPDATE. Specify returning to retrieve the affected key."
             );
-        }
-
-        if (in_array($type, ['self', 'static', 'parent'], true)) {
-            throw new MapperParseException("Unsupported return type '{$type}' for {$kind}");
         }
 
         if ($type === 'mixed' || $type === 'void' || $type === 'bool') {
@@ -280,9 +266,6 @@ final class ReturnTypeValidator
         if ($assignToParam !== null && $mapper->getInterface() === null) {
             throw new MapperParseException('assignToParam requires a mapper interface');
         }
-        if (in_array($type, ['self', 'static', 'parent'], true)) {
-            throw new MapperParseException("Unsupported return type '{$type}' for insert returning");
-        }
 
         if ($type === 'mixed') {
             trigger_error(
@@ -322,9 +305,6 @@ final class ReturnTypeValidator
         }
 
         $type = $statement->getReturnType() ?? 'mixed';
-        if (in_array($type, ['self', 'static', 'parent'], true)) {
-            throw new MapperParseException("Unsupported return type '{$type}' for insert returning");
-        }
 
         if ($type === 'mixed') {
             trigger_error(

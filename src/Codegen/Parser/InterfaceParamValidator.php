@@ -5,8 +5,8 @@ namespace Archetype\Codegen\Parser;
 
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\MethodSignatureIr;
-use Archetype\Codegen\Ir\ParameterTypeIr;
 use Archetype\Codegen\Ir\SelectKeyIr;
+use Archetype\Codegen\Ir\SignatureTypeIr;
 use Archetype\Codegen\Ir\StatementIr;
 use Archetype\Policy\PolicyScopeProvider;
 
@@ -14,7 +14,7 @@ final class InterfaceParamValidator
 {
     use MapperParserHelpers;
 
-    /** @var array<string, ParameterTypeIr> */
+    /** @var array<string, SignatureTypeIr> */
     private array $unused;
 
     private function __construct(
@@ -25,15 +25,18 @@ final class InterfaceParamValidator
         $this->unused = $signature->parameters;
     }
 
-    public static function validate(MapperIr $mapper, string $interfaceFqcn): void
+    public static function validate(MapperIr $mapper): void
     {
-        $signatures = (new InterfaceSignatureReader())->read($interfaceFqcn);
+        $interface = $mapper->getInterface();
+        if ($interface === null) {
+            return;
+        }
         foreach ($mapper->getStatements() as $statement) {
             $method = $statement->getId();
-            $signature = $signatures[$method]
-                ?? throw new MapperParseException("Method not found in interface {$interfaceFqcn}: {$method}");
+            $signature = $interface->methods[$method]
+                ?? throw new MapperParseException("Method not found in interface {$interface->name}: {$method}");
 
-            (new self($interfaceFqcn, $statement, $signature))->validateStatement($mapper);
+            (new self($interface->name, $statement, $signature))->validateStatement($mapper);
             $statement->setMethodSignature($signature);
         }
     }
@@ -74,7 +77,7 @@ final class InterfaceParamValidator
         }
     }
 
-    private function useParameter(string $name, string $context): ParameterTypeIr
+    private function useParameter(string $name, string $context): SignatureTypeIr
     {
         $type = $this->signature->parameters[$name]
             ?? throw new MapperParseException("Unknown parameter '{$name}' for {$context} in {$this->interface}");
@@ -142,7 +145,7 @@ final class InterfaceParamValidator
     }
 
     private function validateValue(
-        ParameterTypeIr $type,
+        SignatureTypeIr $type,
         ?string $property,
         string $param,
         string $context,
@@ -152,11 +155,13 @@ final class InterfaceParamValidator
             ? $type->isObject()
             : $type->acceptsScalarBinding() || ($textOnly && $this->isTextParamType($type));
         if (!$valid) {
-            throw new MapperParseException("Unsupported parameter type for {$context} '{$param}' in {$this->interface}");
+            throw new MapperParseException(
+                "Unsupported parameter type for {$context} '{$param}' in {$this->interface}::{$this->statement->getId()}()"
+            );
         }
     }
 
-    private function isTextParamType(ParameterTypeIr $type): bool
+    private function isTextParamType(SignatureTypeIr $type): bool
     {
         $class = $type->className();
         return $type->name === 'array' || ($class !== null && is_a($class, \Stringable::class, true));

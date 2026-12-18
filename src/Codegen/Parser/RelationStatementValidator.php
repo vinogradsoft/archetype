@@ -199,7 +199,7 @@ final class RelationStatementValidator
         $param = $usedParams[0];
         $signature = $statement->getMethodSignature();
         if ($signature !== null && !$signature->parameters[$param]->acceptsCollection()) {
-            $interface = $mapper->getInterface();
+            $interface = $mapper->getInterface()?->name;
             $suffix = $interface ? " in {$interface}" : '';
             throw new MapperParseException("{$operation} '{$id}' parameter '{$param}' must be array/iterable{$suffix}");
         }

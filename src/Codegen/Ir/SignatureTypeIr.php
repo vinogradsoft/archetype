@@ -3,8 +3,8 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Ir;
 
-/** The name is null for an untyped parameter. */
-final readonly class ParameterTypeIr
+/** Type visible inside the method. A missing declaration has no name. */
+final readonly class SignatureTypeIr
 {
     public function __construct(
         public ?string $name,

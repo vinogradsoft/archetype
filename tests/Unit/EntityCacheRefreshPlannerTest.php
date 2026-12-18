@@ -57,11 +57,20 @@ XML;
     {
         $xml = strstr(self::XML, '<select', true) . '</mapper>';
         $mapper = (new MapperXmlParser())->parseString($xml, AttributeLookupRepository::class);
+        $interface = $mapper->getInterface();
         (new AttributeParser())->parseInto($mapper, AttributeLookupRepository::class);
         $stmt = $mapper->getStatement('byKey');
+        self::assertSame($interface->methods['byKey'], $stmt->getMethodSignature());
         $sql = (new StubGenerator())->generate($mapper)['App/Lookup/LookupDataAccess.php'];
         self::assertStringContainsString('WHERE group_id = :group AND code = :value', $sql);
         self::assertSame(['group' => 'groupId', 'value' => 'code'], $stmt->getPrimaryKeyBindings());
+    }
+
+    public function testVariadicParametersCannotSupplyOnePartOfAnEntityKey(): void
+    {
+        $this->expectException(MapperParseException::class);
+        $this->expectExceptionMessage("lookup on select 'find' requires scalar int or string key parameters");
+        (new MapperXmlParser())->parseString(self::XML, VariadicLookupRepository::class);
     }
 
     /** @dataProvider unsupportedLookups */
@@ -116,6 +125,12 @@ interface LookupRepository
 {
     public function query(int $groupId, string $code): ?LookupPair;
     public function find(string $value, int $group): ?LookupPair;
+}
+
+interface VariadicLookupRepository
+{
+    public function query(int $groupId, string $code): ?LookupPair;
+    public function find(string $value, int ...$group): ?LookupPair;
 }
 
 interface AttributeLookupRepository

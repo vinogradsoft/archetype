@@ -13,7 +13,7 @@ final class PrimaryKeyLookupParser
 {
     private const string IDENTIFIER = '[a-zA-Z_][a-zA-Z_0-9]*';
 
-    public function parse(MapperIr $mapper, StatementIr $statement, string $lookup, ?string $interface): void
+    public function parse(MapperIr $mapper, StatementIr $statement, string $lookup): void
     {
         $id = $statement->getId();
         $context = "lookup on select '{$id}'";
@@ -22,7 +22,8 @@ final class PrimaryKeyLookupParser
         }
 
         $map = $mapper->getResultMap($statement->getResultMapId() ?? '');
-        if ($map === null || $interface === null || !method_exists($interface, $id)
+        $signature = $mapper->getInterface()->methods[$id] ?? null;
+        if ($map === null || $signature === null
             || $statement->isReadOnly() || $statement->isNoIdentity() || $statement->isStream()
             || $statement->getSelectResultType() !== null) {
             throw new MapperParseException("{$context} requires one managed entity and a typed interface");
@@ -41,18 +42,14 @@ final class PrimaryKeyLookupParser
         }
 
         $bindings = $this->parseSql($mapper, $map, $statement, $context);
-        $method = new \ReflectionMethod($interface, $id);
-        $return = $method->getReturnType();
-        if (!$return instanceof \ReflectionNamedType || $return->isBuiltin()) {
+        if ($signature->returnType->className() === null) {
             throw new MapperParseException("{$context} requires a single entity return type");
         }
-        if (count($bindings) !== $method->getNumberOfParameters()) {
+        if (count($bindings) !== count($signature->parameters)) {
             throw new MapperParseException("{$context} requires exactly one parameter per ID column");
         }
-        foreach ($method->getParameters() as $param) {
-            $type = $param->getType();
-            if (!isset($bindings[$param->getName()]) || $param->isVariadic()
-                || !$type instanceof \ReflectionNamedType || !in_array($type->getName(), ['int', 'string'], true)) {
+        foreach ($signature->parameters as $name => $type) {
+            if (!isset($bindings[$name]) || !in_array($type->name, ['int', 'string'], true)) {
                 throw new MapperParseException("{$context} requires scalar int or string key parameters");
             }
         }

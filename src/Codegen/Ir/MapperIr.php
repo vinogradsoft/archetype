@@ -27,7 +27,7 @@ final class MapperIr
     /** @var array<string, array<string, StatementIr>> */
     private array $statements = [];
 
-    private ?string $interfaceFqcn = null;
+    private ?InterfaceIr $interface = null;
     private ?string $classPrefix = null;
     private ?string $readAccess = null;
     private ?string $writeAccess = null;
@@ -55,14 +55,14 @@ final class MapperIr
         return $this->namespace;
     }
 
-    public function setInterface(?string $interfaceFqcn): void
+    public function setInterface(InterfaceIr $interface): void
     {
-        $this->interfaceFqcn = $interfaceFqcn;
+        $this->interface = $interface;
     }
 
-    public function getInterface(): ?string
+    public function getInterface(): ?InterfaceIr
     {
-        return $this->interfaceFqcn;
+        return $this->interface;
     }
 
     public function setClassPrefix(?string $classPrefix): void

@@ -17,6 +17,12 @@ The update goes the other way. Its argument is an object called `$station`, so `
 
 With a PHP interface, the parser checks each statement against its method signature. For example, `readStation(string $code)` accepts `#{code}`. Changing the placeholder to `#{station.code}` would require an object parameter named `$station`. The generated method keeps the PHP argument order even if the SQL mentions the parameters in a different order. Without an interface, the parser derives the arguments from the mapping.
 
+Declare instance methods that return by value. An inherited method follows the same rules. Use a single type such as `string` or a nullable type such as `?Station`. A union like `int|string` or an intersection like `Countable&Iterator` stops the build before it writes PHP files. The error identifies the interface, method and unsupported type.
+
+For a method that reads an object, return the type in the result map. A method cannot return its own declaring interface, whether written as `self` or by name. The return types `static` and `never` are also unsupported.
+
+The repository preserves parameter references, defaults and variadic arguments. For example, a call to `readMany('MSK-01', 'MSK-02')` passes two values to `readMany(string ...$codes)`. PHP collects them into an array. Use `<foreach collection="codes" item="code">` and bind each `#{code}` separately.
+
 Use bound values for data. Keep identifiers such as table names in the SQL. For a sort order selected by a user, translate each supported choice to a fixed SQL fragment. See [dynamic SQL](../ru/reference/dynamic-sql-reference.md) for conditional clauses and lists.
 
 ## Choose the shape of the result

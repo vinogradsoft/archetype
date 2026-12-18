@@ -103,7 +103,7 @@ final class GeneratorContext
         if ($interface === null) {
             return null;
         }
-        $interfaceShort = $this->classNameOf($interface);
+        $interfaceShort = $this->classNameOf($interface->name);
         $repoShort = $baseName . 'Repository';
         if (strcasecmp($interfaceShort, $repoShort) === 0) {
             $repoShort .= 'Impl';
@@ -138,7 +138,7 @@ final class GeneratorContext
     /** @return array{string, string} Parameter declarations and corresponding call arguments. */
     public function renderStatementParameters(MapperIr $mapper, StatementIr $statement): array
     {
-        $interface = $mapper->getInterface();
+        $interface = $mapper->getInterface()?->name;
         if ($interface !== null) {
             // Only declared methods have immutable syntax. SQL-only arguments come from the current statement.
             $method = $statement->getId();
@@ -486,46 +486,10 @@ final class GeneratorContext
 
     public function renderReturnDecl(StatementIr $statement): string
     {
-        $type = $statement->getReturnType();
-        $allowsNull = $statement->returnAllowsNull();
-        $decl = $this->formatReturnType($type, $allowsNull);
-        return $decl !== '' ? ': ' . $decl : '';
-    }
-
-    public function formatReturnType(?string $type, bool $allowsNull): string
-    {
-        $type = $type ?? 'mixed';
-
-        if ($type === 'self' || $type === 'static') {
-            throw new \RuntimeException("Unsupported return type: {$type}");
-        }
-
-        if ($type === 'mixed' || $type === 'void' || $type === 'null') {
-            return $type;
-        }
-
-        $isBuiltin = $this->isBuiltinType($type);
-        $base = $isBuiltin ? $type : '\\' . ltrim($type, '\\');
-        $nullable = $allowsNull && $type !== 'null';
-
-        return $nullable ? '?' . $base : $base;
-    }
-
-    public function isBuiltinType(string $type): bool
-    {
-        return in_array($type, [
-            'int',
-            'float',
-            'string',
-            'bool',
-            'array',
-            'iterable',
-            'mixed',
-            'void',
-            'object',
-            'callable',
-            'null',
-        ], true);
+        $type = $statement->getReturnType() ?? 'mixed';
+        $nullable = $statement->returnAllowsNull() && $type !== 'mixed' && $type !== 'null';
+        $qualifier = $statement->getMethodSignature()?->returnType->className() === null ? '' : '\\';
+        return ': ' . ($nullable ? '?' : '') . $qualifier . $type;
     }
 
     public function renderReflectionReturnDecl(\ReflectionMethod $method): string
@@ -535,12 +499,6 @@ final class GeneratorContext
             return '';
         }
         return ': ' . $this->formatReflectionType($type, $method->getDeclaringClass());
-    }
-
-    public function isVoidReturn(\ReflectionMethod $method): bool
-    {
-        $type = $method->getReturnType();
-        return $type instanceof \ReflectionNamedType && $type->getName() === 'void';
     }
 
     private function renderReflectionParam(\ReflectionParameter $param): string

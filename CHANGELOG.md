@@ -10,6 +10,7 @@
 
 ### Changed
 
+- For compiler integrations, `MapperIr::getInterface()` now returns `?InterfaceIr`. Read the name with `$mapper->getInterface()?->name`. Its `methods` map contains the checked signatures. Parameters and return types share `SignatureTypeIr`, with `name`, `allowsNull` and `builtin`.
 - Pass a list to `CodegenOptions`, `DiagnosticsOptions` and `XmlMergeOptions`, for example `inputPaths: [$path]` instead of `inPath: $path`. Merge and diagnostics results use `inputPaths` and JSON reports use `input.paths` in place of `input.path`. The `fromMapping` and `toMapping` fields in `SchemaOptions` and `migration.source` are lists, empty for snapshot or database inputs.
 - Start `xml:merge --out` in a fresh directory outside the input tree. Keep `.archetype-xml-merge.json` alongside the XML. Rebuilds verify the previous export before replacing or removing files. An older untracked export or manually edited XML stops the command. A conflict with `--strict` preserves the last XML export and still writes the requested JSON report.
 - For direct callers of `XmlMergeService`, replace `$result->files` with `array_keys($result->mapperKeyByFile)`. The map includes fully overridden files. `$result->origins` now holds `XmlMergeOrigin` objects and replaces `originEntries`. Use `sourceOf($key)` in place of `sourceOfMapper($key)` or `sourceOf($key, 'statement', $id, $profile)` for a specific variant. Build keys with `XmlMergeOrigin::key($key, $kind, $id, $profile)`. The CLI report keeps `origins` as a list.
@@ -48,6 +49,9 @@
 
 ### Fixed
 
+- Code generation rejects static mapper methods, returns by reference and unsupported compound types before writing files. Diagnostics name the interface and method. Nullable types, inherited methods, default arguments and parameters passed by reference remain supported.
+- Inherited parameter types resolve `self` in the declaring interface across PHP versions. A query cannot return that interface via `self` or by name. Internal methods such as `Countable::count()` retain their tentative return types.
+- A variadic parameter such as `int ...$ids` supplies an array to `<foreach collection="ids">`. Binding the whole array to one scalar placeholder now fails during parsing.
 - CLI reports preserve paths containing console markup. Schema actions that cannot use mapping inputs reject them before connecting to a database or verifying a plan chain.
 - `schema diff` and `schema plan` now read the same merged XML as `codegen` and `diagnostics`. A module can reuse result maps and SQL fragments from a package. Hybrid mappers apply XML overrides before adding PHP statements.
 - XML merging preserves both named and default SQL profiles. Only the matching profile is replaced. The CLI reports malformed or empty XML with the source path and lists the files involved in a merged mapping error.

@@ -37,7 +37,7 @@ final class GeneratedFiles
         foreach ($mappers as $source => $mapper) {
             $types = [];
             if ($mapper->getInterface() !== null) {
-                $types[$mapper->getInterface()] = true;
+                $types[$mapper->getInterface()->name] = true;
             }
             foreach ([
                 $mapper->getResultMaps(),

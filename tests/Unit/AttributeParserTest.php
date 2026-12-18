@@ -34,7 +34,7 @@ final class AttributeParserTest extends TestCase
         $mapper = $this->parser->parse(SimpleUserRepository::class);
 
         $this->assertSame('App\User', $mapper->getNamespace());
-        $this->assertSame(SimpleUserRepository::class, $mapper->getInterface());
+        $this->assertSame(SimpleUserRepository::class, $mapper->getInterface()->name);
 
         $stmt = $mapper->getStatement('getById');
         $this->assertNotNull($stmt);

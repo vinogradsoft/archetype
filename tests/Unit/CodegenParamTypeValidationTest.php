@@ -126,7 +126,7 @@ final class CodegenParamTypeValidationTest extends TestCase
 
         $this->assertSame(
             'Archetype\\Codegen\\User\\ExampleUser\\Nullable\\NullableRepository',
-            $mapper->getInterface()
+            $mapper->getInterface()->name
         );
 
         $statement = $mapper->getStatement('getUser');

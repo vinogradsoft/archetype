@@ -16,20 +16,18 @@ final class MapperValidator
     use MapperParserHelpers;
 
     /** @param list<array{StatementIr,string}> $lookups */
-    public function validate(MapperIr $mapper, ?string $interfaceFqcn = null, array $lookups = []): void
+    public function validate(MapperIr $mapper, array $lookups = []): void
     {
         $this->validateDiscriminators($mapper);
         $parser = new PrimaryKeyLookupParser();
         foreach ($lookups as [$statement, $lookup]) {
             if ($mapper->getStatement($statement->getId()) === $statement) {
-                $parser->parse($mapper, $statement, $lookup, $interfaceFqcn);
+                $parser->parse($mapper, $statement, $lookup);
             }
         }
         (new NameCollisionValidator())->validate($mapper);
         $this->validateMapper($mapper);
-        if ($interfaceFqcn !== null) {
-            InterfaceParamValidator::validate($mapper, $interfaceFqcn);
-        }
+        InterfaceParamValidator::validate($mapper);
         (new ReturnTypeValidator())->validate($mapper);
         (new RelationStatementValidator())->validate($mapper);
         $parser->validateScope($mapper);

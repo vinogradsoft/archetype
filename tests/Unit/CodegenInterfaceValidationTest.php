@@ -5,12 +5,86 @@ namespace Test\Unit;
 
 use Archetype\Codegen\Generator\GeneratorContext;
 use Archetype\Codegen\Ir\ParamIr;
+use Archetype\Codegen\Parser\AttributeParser;
 use Archetype\Codegen\Parser\MapperParseException;
 use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Mapping\Mapper;
+use Archetype\Mapping\Select;
 use PHPUnit\Framework\TestCase;
 
 final class CodegenInterfaceValidationTest extends TestCase
 {
+    /** @dataProvider unsupportedSignatures */
+    public function testRejectsTheEntireSignatureBeforeInferringSqlTypes(
+        string $mode,
+        string $interface,
+        string $reason,
+        string $parameter,
+    ): void {
+        $xml = new MapperXmlParser();
+        $attributes = new AttributeParser();
+        $this->expectException(MapperParseException::class);
+        $this->expectExceptionMessage($reason . ' in ' . $interface . '::read(' . $parameter . ')');
+        if ($mode === 'xml') {
+            $xml->parseString(
+                '<mapper namespace="Test\Queries"><select id="read" resultType="int">SELECT #{id}</select></mapper>',
+                $interface,
+            );
+        } elseif ($mode === 'attributes') {
+            $attributes->parse($interface);
+        } else {
+            $attributes->parseInto($xml->parseString('<mapper namespace="Test\Queries"/>'), $interface);
+        }
+    }
+
+    public static function unsupportedSignatures(): iterable
+    {
+        foreach (['xml', 'attributes', 'hybrid'] as $mode) {
+            foreach ([
+                StaticRead::class => ['Static mapper method', ''],
+                InheritedReferenceRead::class => ['Return by reference', ''],
+                UnionRead::class => ["Unsupported parameter type 'string|int'", '$id'],
+                IntersectionRead::class => ["Unsupported return type 'Countable&Iterator'", ''],
+                CompoundInput::class => ["Unsupported parameter type '(Countable&Iterator)|int'", '$id'],
+                CompoundResult::class => ["Unsupported return type '(Countable&Iterator)|int'", ''],
+                CompoundVariadic::class => ["Unsupported parameter type '(Countable&Iterator)|int'", '$id'],
+                RelativeResult::class => ["Cannot return the declaring interface '" . RelativeResult::class . "'", ''],
+                InheritedRelativeResult::class => ["Cannot return the declaring interface '" . RelativeResult::class . "'", ''],
+                NamedRelativeResult::class => ["Cannot return the declaring interface '" . NamedRelativeResult::class . "'", ''],
+                NeverResult::class => ["Unsupported return type 'never'", ''],
+            ] as $interface => [$reason, $parameter]) {
+                yield "{$mode} {$interface}" => [$mode, $interface, $reason, $parameter];
+            }
+        }
+    }
+
+    public function testClassNameInPlaceOfInterfaceIsReportedAsSuch(): void
+    {
+        $this->expectException(MapperParseException::class);
+        $this->expectExceptionMessage('Not an interface: ' . \stdClass::class);
+        (new MapperXmlParser())->parseString('<mapper namespace="Test\Queries" interface="stdClass"/>');
+    }
+
+    public function testInheritedSelfParameterUsesItsDeclaringInterface(): void
+    {
+        $mapper = (new MapperXmlParser())->parseString(
+            '<mapper namespace="Test\Queries"><select id="read" resultType="int">SELECT #{other.id}</select></mapper>',
+            InheritedRelativeInput::class,
+        );
+        $signature = $mapper->getStatement('read')->getMethodSignature();
+        self::assertSame(RelativeInput::class, $signature->parameterClass('other'));
+    }
+
+    public function testVariadicArgumentsCannotBeBoundAsOneScalar(): void
+    {
+        $this->expectException(MapperParseException::class);
+        $this->expectExceptionMessage("Unsupported parameter type for SQL placeholder 'ids' in " . VariadicRead::class . '::read()');
+        (new MapperXmlParser())->parseString(
+            '<mapper namespace="Test\Queries"><select id="read" resultType="int">SELECT #{ids}</select></mapper>',
+            VariadicRead::class,
+        );
+    }
+
     public function testXmlInterfaceWinsUnlessOverrideWasRequested(): void
     {
         $parser = new MapperXmlParser();
@@ -28,8 +102,8 @@ final class CodegenInterfaceValidationTest extends TestCase
         }
         self::assertCount(1, $warnings);
         self::assertStringContainsString('using XML value', $warnings[0]);
-        self::assertSame(XmlMethods::class, $default->getInterface());
-        self::assertSame(ExplicitMethods::class, $override->getInterface());
+        self::assertSame(XmlMethods::class, $default->getInterface()->name);
+        self::assertSame(ExplicitMethods::class, $override->getInterface()->name);
     }
 
     public function testInheritedMethodRetainsDeclaringScopeForDefaultConstants(): void
@@ -102,6 +176,93 @@ XML;
 
         $parser->parseString($xml);
     }
+}
+
+#[Mapper('Test\Queries')]
+interface StaticRead
+{
+    #[Select('SELECT #{id}')]
+    public static function read(int $id): int;
+}
+
+interface ReferenceRead
+{
+    #[Select('SELECT #{id}')]
+    public function &read(int $id): int;
+}
+
+#[Mapper('Test\Queries')]
+interface InheritedReferenceRead extends ReferenceRead {}
+
+#[Mapper('Test\Queries')]
+interface UnionRead
+{
+    #[Select('SELECT #{id}')]
+    public function read(int|string $id): int;
+}
+
+#[Mapper('Test\Queries')]
+interface IntersectionRead
+{
+    #[Select('SELECT #{id}')]
+    public function read(int $id): \Countable&\Iterator;
+}
+
+#[Mapper('Test\Queries')]
+interface CompoundInput
+{
+    #[Select('SELECT #{id}')]
+    public function read((\Countable&\Iterator)|int $id): int;
+}
+
+#[Mapper('Test\Queries')]
+interface CompoundResult
+{
+    #[Select('SELECT #{id}')]
+    public function read(int $id): (\Countable&\Iterator)|int;
+}
+
+#[Mapper('Test\Queries')]
+interface CompoundVariadic
+{
+    #[Select('SELECT #{id}')]
+    public function read((\Countable&\Iterator)|int ...$id): int;
+}
+
+interface VariadicRead
+{
+    public function read(int ...$ids): int;
+}
+
+#[Mapper('Test\Queries')]
+interface RelativeResult
+{
+    #[Select('SELECT #{id}')]
+    public function read(int $id): ?self;
+}
+
+#[Mapper('Test\Queries')]
+interface InheritedRelativeResult extends RelativeResult {}
+
+#[Mapper('Test\Queries')]
+interface NamedRelativeResult
+{
+    #[Select('SELECT #{id}')]
+    public function read(int $id): ?NamedRelativeResult;
+}
+
+interface RelativeInput
+{
+    public function read(self $other): int;
+}
+
+interface InheritedRelativeInput extends RelativeInput {}
+
+#[Mapper('Test\Queries')]
+interface NeverResult
+{
+    #[Select('SELECT #{id}')]
+    public function read(int $id): never;
 }
 
 interface XmlMethods

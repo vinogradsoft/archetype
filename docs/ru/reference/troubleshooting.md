@@ -15,6 +15,8 @@
 | `Interface not found` | Проверьте полное имя в `<mapper interface="…">` и правила Composer. Исходный интерфейс должен загружаться **до** генерации. |
 | `Not an interface` | В `interface` указано имя класса. Укажите объявленный в приложении PHP-интерфейс. |
 | `Interface method has no statement` | Сопоставьте имя метода с `id` запроса. Если используете профили, проверьте выбранный вариант. |
+| `Static mapper method`, `Return by reference` | Уберите `static` или `&` перед именем метода. Ссылки у параметров можно оставить. |
+| `Unsupported parameter type` | Проверьте [сигнатуру](xml-mapping-reference.md#сигнатура-метода). Для списка значений используйте [foreach](dynamic-sql-reference.md#foreach) и привязывайте каждый элемент отдельно. |
 | `Unknown resultMap id` | Сравните `resultMap` у запроса и `id` карты в этом маппере. |
 | `Unsupported return type` | Сверьте тип метода, возможность `null` и [способ чтения результата](result-mapping.md). |
 | `Invalid profile name` | Начните имя с латинской буквы или `_`. Дальше допустимы также цифры. |
