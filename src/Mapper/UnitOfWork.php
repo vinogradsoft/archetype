@@ -91,8 +91,6 @@ class UnitOfWork
         $this->totalRetries = 0;
     }
 
-    /**
-     */
     public function pendingCount(): int
     {
         return count($this->pending->newObjects)
@@ -230,32 +228,11 @@ class UnitOfWork
         return $count;
     }
 
-    /**
-     * @param object $entity
-     * @return void
-     */
-    public function add(object $entity): void
-    {
-        $this->insert($entity);
-    }
-
-    /**
-     * @param object $entity
-     * @return void
-     */
-    public function persist(object $entity): void
-    {
-        $this->update($entity);
-    }
-
-    /**
-     * @param object $entity
-     * @return void
-     */
     public function snapshot(object $entity): void
     {
         $mapper = $this->mapperRegistry->getWriteMapper($entity::class);
-        $key = IdentityKey::encode($mapper->extractId($entity)) ?? throw new \RuntimeException('Id not null.');
+        $key = IdentityKey::encode($mapper->extractId($entity))
+            ?? throw new \RuntimeException('Cannot take a snapshot of ' . $entity::class . ' without an ID.');
         $type = $mapper->identityType($entity);
         $managed = $this->mapperRegistry->getIdentityMap()->managedForWrite($type, $key, $entity);
         if ($managed !== null && $managed !== $entity) {
@@ -272,7 +249,8 @@ class UnitOfWork
     public function markDirty(object $entity, ?array $fields = null): void
     {
         $mapper = $this->mapperRegistry->getWriteMapper($entity::class);
-        $idKey = IdentityKey::encode($mapper->extractId($entity)) ?? throw new \RuntimeException('Id not null.');
+        $idKey = IdentityKey::encode($mapper->extractId($entity))
+            ?? throw new \RuntimeException('Cannot mark ' . $entity::class . ' dirty without an ID.');
         $key = $this->entityKey($mapper, $entity, $idKey);
 
         if ($fields !== null) {
@@ -329,22 +307,16 @@ class UnitOfWork
         }
     }
 
-    /**
-     * @param object $entity
-     * @return void
-     */
-    public function insert(object $entity): void
+    /** Schedule an insert, including when the application has already assigned the ID. */
+    public function add(object $entity): void
     {
         $mapper = $this->mapperRegistry->getWriteMapper($entity::class);
         $idKey = IdentityKey::encode($mapper->extractId($entity));
         $this->pending->queueInsert($entity, $this->entityKey($mapper, $entity, $idKey));
     }
 
-    /**
-     * @param object $entity
-     * @return void
-     */
-    public function update(object $entity): void
+    /** Schedule a full update, or an insert if the mapping allows it for a missing ID. */
+    public function persist(object $entity): void
     {
         $mapper = $this->mapperRegistry->getWriteMapper($entity::class);
         $idKey = IdentityKey::encode($mapper->extractId($entity));
@@ -355,10 +327,18 @@ class UnitOfWork
         $this->scheduleWrite($this->pending, $entity, $key, $idKey, deleted: false);
     }
 
+    /** Cancel a pending insert for this instance or schedule a delete. */
+    public function remove(object $entity): void
+    {
+        $mapper = $this->mapperRegistry->getWriteMapper($entity::class);
+        $idKey = IdentityKey::encode($mapper->extractId($entity));
+        $this->pending->queueRemoval($entity, $this->entityKey($mapper, $entity, $idKey), $idKey);
+    }
+
     private function requireInsertPolicy(WriteGraphMapper $mapper, object $entity): void
     {
         if ($mapper->persistMissingIdPolicy($entity) !== 'insert') {
-            throw new \RuntimeException('Id not null.');
+            throw new \RuntimeException('Cannot persist ' . $entity::class . ' without an ID.');
         }
     }
 
@@ -371,17 +351,6 @@ class UnitOfWork
         } else {
             $pending->queueUpdate($entity, $key);
         }
-    }
-
-    /**
-     * @param object $entity
-     * @return void
-     */
-    public function remove(object $entity): void
-    {
-        $mapper = $this->mapperRegistry->getWriteMapper($entity::class);
-        $idKey = IdentityKey::encode($mapper->extractId($entity));
-        $this->pending->queueRemoval($entity, $this->entityKey($mapper, $entity, $idKey), $idKey);
     }
 
     /**

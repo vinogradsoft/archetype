@@ -171,7 +171,7 @@ $events->addEventSubscriber($counter);
 
 ## Подключение к приложению
 
-Менеджер событий можно передать в конструктор `UnitOfWork`, как в `events.php`, или установить позже через `setEventManager()`. Для чтения текущего значения есть `getEventManager()`. Методы с теми же именами у `EntityManager` работают с его `UnitOfWork`.
+Менеджер событий можно передать в конструктор `UnitOfWork`, как в `events.php`, или установить позже через `setEventManager()`. Вызов `getEventManager()` вернёт текущий менеджер событий или `null`, если он не задан.
 
 ### Поддержка PSR-14
 

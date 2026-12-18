@@ -55,7 +55,7 @@ final class UnitOfWorkTransactionIntegrationTest extends TestCase
     {
         $tx = $this->db->getTransactionManager();
         $tx->beginTransaction();
-        $this->work->insert($this->newUser(1));
+        $this->work->add($this->newUser(1));
         $this->work->setRetryPolicy(new RetryPolicy(maxRetries: 1, sqlStates: ['23000']));
         $inserts = 0;
         $this->db->setLogger(function (string $kind) use ($tx, &$inserts): void {
@@ -84,7 +84,7 @@ final class UnitOfWorkTransactionIntegrationTest extends TestCase
     public function testRetryRechecksTheQueuedKeyAfterRollbackCallbacks(): void
     {
         $duplicate = $this->newUser(1);
-        $this->work->insert($duplicate);
+        $this->work->add($duplicate);
         $this->work->setRetryPolicy(new RetryPolicy(maxRetries: 1, sqlStates: ['23000']));
         $this->db->getTransactionManager()->addAfterRollbackCallback(static function () use ($duplicate): void {
             $duplicate->id = 2;
@@ -101,7 +101,7 @@ final class UnitOfWorkTransactionIntegrationTest extends TestCase
 
     public function testClearingTheQueueDuringRollbackCannotTurnAFailureIntoAnEmptySuccess(): void
     {
-        $this->work->insert($this->newUser(1));
+        $this->work->add($this->newUser(1));
         $this->work->setRetryPolicy(new RetryPolicy(maxRetries: 1, sqlStates: ['23000']));
         $this->db->getTransactionManager()->addAfterRollbackCallback($this->work->clear(...));
         try {
@@ -117,11 +117,11 @@ final class UnitOfWorkTransactionIntegrationTest extends TestCase
     public function testRetryDoesNotReplaceAnInsertWithWorkScheduledByARollbackHook(): void
     {
         $duplicate = $this->newUser(1);
-        $this->work->insert($duplicate);
+        $this->work->add($duplicate);
         $this->work->setRetryPolicy(new RetryPolicy(maxRetries: 1, sqlStates: ['23000']));
         $this->db->getTransactionManager()->addAfterRollbackCallback(function () use ($duplicate): void {
             $this->work->remove($duplicate);
-            $this->work->insert($this->newUser(2));
+            $this->work->add($this->newUser(2));
         });
         try {
             $this->work->flush();
@@ -198,7 +198,7 @@ final class UnitOfWorkTransactionIntegrationTest extends TestCase
         self::assertSame(['edited'], $this->storedNames());
         $this->expectException(\RuntimeException::class);
         $this->expectExceptionMessage('does not implement WriteGraphMapper');
-        $work->update(new \ArrayObject());
+        $work->persist(new \ArrayObject());
     }
 
     public function testAutomaticChangeTrackingCannotRedirectAnUpdateToAnotherRow(): void

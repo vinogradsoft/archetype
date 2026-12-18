@@ -9,10 +9,11 @@
 
 ### Changed
 
+- Use `UnitOfWork` directly. The `EntityManager` facade has been removed. Replace `UnitOfWork::insert()` with `add()`, `UnitOfWork::update()` with `persist()`, and the facade's `delete()` and `deleteAll()` with `remove()` and `removeAll()`. Use `MapperRegistry::getMapper()` to obtain a mapper. SQL client methods are unchanged.
 - Regenerate Criteria, Projection, pagination and data access classes together. Page parent rows and load collections through a separate `select` or `selectBatchId`. Declared pagination on a joined collection is rejected, and its Criteria class omits `limit()` and `offset()`.
 - Include implicit tenant and filter arguments in relation column maps. A single key column supplies scalar batch items, including a one-entry map. Bind `#{item}` for a scalar and `#{item.member}` for each part of a composite key.
 - Give each keyset field a distinct name and column. Give each projection a nonempty set of unique aliases. Only `count` accepts `column="*"`. Group every selected nonaggregate column when using aggregates or grouping.
-- Regenerate mappers, data access classes, object constructors and lazy proxies together. Custom `WriteGraphMapper` implementations now take the owner first in `removeOrphans($owner, $relation, $items)` and `removeOrphansByOwner($owner, $relation)`. The `UnitOfWork` and `EntityManager` signatures are unchanged.
+- Regenerate mappers, data access classes, object constructors and lazy proxies together. Custom `WriteGraphMapper` implementations now take the owner first in `removeOrphans($owner, $relation, $items)` and `removeOrphansByOwner($owner, $relation)`, just like `UnitOfWork`.
 - Pass an empty iterable to clear a link collection. A missing collection, an invalid element or a missing mapped child ID aborts the replacement. An owned `insertBatch` requires assigned child IDs.
 - Custom `TransactionExecutor` implementations must provide `getScopeId(?int $level = null): ?int`. Use a new ID for each open transaction or savepoint. Subclasses of `AbstractDbTransactionExecutor` inherit this behavior and use `getLevel()` for depth.
 - `persistAll()` and `removeAll()` flush the explicit queue without scanning unrelated managed objects. Call `flush()` to save other edits. When full and partial updates are queued together for one instance, the full update takes precedence.

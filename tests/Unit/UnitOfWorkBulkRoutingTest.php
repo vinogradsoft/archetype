@@ -49,7 +49,8 @@ final class UnitOfWorkBulkRoutingTest extends TestCase
             $work->{$method}([new BulkRouteEntity(1), new BulkRouteEntity(0)], flushEvery: 1);
             self::fail('A target without a required ID cannot be written.');
         } catch (\RuntimeException $error) {
-            self::assertSame('Id not null.', $error->getMessage());
+            $operation = $method === 'persistAll' ? 'persist' : 'remove';
+            self::assertSame("Cannot {$operation} " . BulkRouteEntity::class . ' without an ID.', $error->getMessage());
         }
         self::assertSame([], $tx->events);
         self::assertSame([], $mapper->updated);

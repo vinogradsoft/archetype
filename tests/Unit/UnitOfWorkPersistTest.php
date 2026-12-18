@@ -4,164 +4,113 @@ declare(strict_types=1);
 namespace Test\Unit;
 
 use Archetype\Mapper\MapperRegistry;
-use Archetype\Mapper\SharedIdentityMap;
 use Archetype\Mapper\UnitOfWork;
 use Archetype\Mapper\WriteGraphMapper;
+use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 use Test\Support\RecordingTransactionExecutor;
 
 final class UnitOfWorkPersistTest extends TestCase
 {
-    public function testPersistUpdatesDetachedEntity(): void
+    private WriteGraphMapper&MockObject $mapper;
+    private RecordingTransactionExecutor $tx;
+    private UnitOfWork $work;
+
+    protected function setUp(): void
     {
-        $mapper = new TestPersistMapper();
-        $registry = new MapperRegistry([TestEntityWithId::class => $mapper], new SharedIdentityMap());
-        $tx = new RecordingTransactionExecutor();
-        $uow = new UnitOfWork($registry, $tx);
-
-        $entity = new TestEntityWithId(10);
-        $uow->persist($entity);
-        $uow->flush();
-
-        $this->assertSame([$entity], $mapper->updated);
-        $this->assertSame(['begin', 'commit'], $tx->events);
+        $this->mapper = $this->createMock(WriteGraphMapper::class);
+        $this->mapper->method('identityType')->willReturn(\stdClass::class);
+        $this->tx = new RecordingTransactionExecutor();
+        $this->work = new UnitOfWork(new MapperRegistry([\stdClass::class => $this->mapper]), $this->tx);
     }
 
-    public function testPersistRequiresIdWhenExtractIdReturnsNull(): void
+    public function testAddInsertsEvenWithAnAssignedId(): void
     {
-        $mapper = new TestPersistMapper();
-        $registry = new MapperRegistry([TestEntityWithId::class => $mapper], new SharedIdentityMap());
-        $uow = new UnitOfWork($registry, new RecordingTransactionExecutor());
+        $entity = (object) ['id' => 10];
+        $this->mapper->method('extractId')->willReturn($entity->id);
+        $this->mapper->expects(self::never())->method('persistMissingIdPolicy');
+        $this->mapper->expects(self::once())->method('insertGraph')->with(self::identicalTo($entity));
+        $this->mapper->expects(self::never())->method('updateGraph');
 
+        $this->work->add($entity);
+        self::assertSame(1, $this->work->pendingCount());
+        self::assertSame([], $this->tx->events);
+        $this->work->flush();
+        self::assertSame(0, $this->work->pendingCount());
+    }
+
+    public function testPersistUpdatesADetachedObjectUsingTheMapperKey(): void
+    {
+        $entity = (object) ['code' => 'station-1'];
+        $this->mapper->method('extractId')->willReturn($entity->code);
+        $this->mapper->expects(self::never())->method('persistMissingIdPolicy');
+        $this->mapper->expects(self::never())->method('insertGraph');
+        $this->mapper->expects(self::once())->method('updateGraph')->with(self::identicalTo($entity), null);
+
+        $this->work->persist($entity);
+        self::assertSame([], $this->tx->events);
+        $this->work->flush();
+        self::assertSame(['begin', 'commit'], $this->tx->events);
+    }
+
+    public function testPersistInsertsWithoutAnIdWhenAllowedByTheMapper(): void
+    {
+        $entity = new \stdClass();
+        $this->mapper->method('extractId')->willReturn(null);
+        $this->mapper->method('persistMissingIdPolicy')->willReturn('insert');
+        $this->mapper->expects(self::once())->method('insertGraph')->with(self::identicalTo($entity));
+        $this->mapper->expects(self::never())->method('updateGraph');
+
+        $this->work->persist($entity);
+        $this->work->flush();
+    }
+
+    public function testRejectedPersistLeavesTheQueueUntouchedAndStillAllowsExplicitAdd(): void
+    {
+        $entity = new \stdClass();
+        $this->mapper->method('extractId')->willReturn(null);
+        $this->mapper->expects(self::once())->method('persistMissingIdPolicy')->willReturn('error');
+        $this->mapper->expects(self::once())->method('insertGraph')->with(self::identicalTo($entity));
+
+        try {
+            $this->work->persist($entity);
+            self::fail('Missing ID should be rejected before flush.');
+        } catch (\RuntimeException $error) {
+            self::assertSame('Cannot persist stdClass without an ID.', $error->getMessage());
+        }
+        self::assertSame(0, $this->work->pendingCount());
+        self::assertSame([], $this->tx->events);
+
+        $this->work->add($entity);
+        $this->work->flush();
+    }
+
+    public function testRemoveCancelsAnUnflushedInsertEvenWithoutAnId(): void
+    {
+        $entity = new \stdClass();
+        $this->mapper->method('extractId')->willReturn(null);
+        $this->mapper->expects(self::never())->method('insertGraph');
+        $this->mapper->expects(self::never())->method('deleteGraph');
+
+        $this->work->add($entity);
+        $this->work->remove($entity);
+        self::assertFalse($this->work->flushPending());
+        self::assertSame([], $this->tx->events);
+    }
+
+    public static function operationsRequiringAnId(): iterable
+    {
+        yield ['remove', 'Cannot remove stdClass without an ID.'];
+        yield ['snapshot', 'Cannot take a snapshot of stdClass without an ID.'];
+        yield ['markDirty', 'Cannot mark stdClass dirty without an ID.'];
+    }
+
+    /** @dataProvider operationsRequiringAnId */
+    public function testMissingIdIdentifiesTheRejectedOperation(string $method, string $message): void
+    {
+        $this->mapper->method('extractId')->willReturn(null);
         $this->expectException(\RuntimeException::class);
-
-        $uow->persist(new TestEntityWithId(null));
-    }
-
-    public function testPersistAllowsEntityWithoutId(): void
-    {
-        $mapper = new TestPersistMapperNoId();
-        $registry = new MapperRegistry([TestEntityWithoutId::class => $mapper], new SharedIdentityMap());
-        $uow = new UnitOfWork($registry, new RecordingTransactionExecutor());
-
-        $entity = new TestEntityWithoutId();
-        $uow->persist($entity);
-        $uow->flush();
-
-        $this->assertSame([$entity], $mapper->updated);
-    }
-}
-
-final class TestEntityWithId
-{
-    public function __construct(private ?int $id) {}
-
-    public function getId(): ?int
-    {
-        return $this->id;
-    }
-}
-
-final class TestEntityWithoutId
-{
-}
-
-final class TestPersistMapper implements WriteGraphMapper
-{
-    /** @var object[] */
-    public array $updated = [];
-
-    public function insertGraph(object $entity): void {}
-
-    public function updateGraph(object $entity, ?array $fields = null): ?array
-    {
-        $this->updated[] = $entity;
-        return $fields;
-    }
-
-    public function deleteGraph(object $entity): void {}
-
-    public function removeOrphans(object $owner, string $relation, iterable $items): void {}
-
-    public function removeOrphansByOwner(object $owner, string $relation): void {}
-
-    public function extractId(object $entity): mixed
-    {
-        return $entity instanceof TestEntityWithId ? $entity->getId() : null;
-    }
-
-    public function identityType(object $entity): string
-    {
-        return TestEntityWithId::class;
-    }
-
-    public function persistMissingIdPolicy(object $entity): string
-    {
-        return 'error';
-    }
-
-    public function snapshotEntity(object $entity): array
-    {
-        return [];
-    }
-
-    public function supportsFieldUpdate(object $entity): bool
-    {
-        return false;
-    }
-
-    public function updateFieldsAllowlist(object $entity): ?array
-    {
-        return null;
-    }
-}
-
-final class TestPersistMapperNoId implements WriteGraphMapper
-{
-    /** @var object[] */
-    public array $updated = [];
-
-    public function insertGraph(object $entity): void {}
-
-    public function updateGraph(object $entity, ?array $fields = null): ?array
-    {
-        $this->updated[] = $entity;
-        return $fields;
-    }
-
-    public function deleteGraph(object $entity): void {}
-
-    public function removeOrphans(object $owner, string $relation, iterable $items): void {}
-
-    public function removeOrphansByOwner(object $owner, string $relation): void {}
-
-    public function extractId(object $entity): mixed
-    {
-        return 1; // always has an id
-    }
-
-    public function identityType(object $entity): string
-    {
-        return TestEntityWithId::class;
-    }
-
-    public function persistMissingIdPolicy(object $entity): string
-    {
-        return 'error';
-    }
-
-    public function snapshotEntity(object $entity): array
-    {
-        return [];
-    }
-
-    public function supportsFieldUpdate(object $entity): bool
-    {
-        return false;
-    }
-
-    public function updateFieldsAllowlist(object $entity): ?array
-    {
-        return null;
+        $this->expectExceptionMessage($message);
+        $this->work->{$method}(new \stdClass());
     }
 }

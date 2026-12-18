@@ -227,7 +227,7 @@ final class CodegenOwnedBatchStateTest extends TestCase
         $member = $mapper->find(1);
         $member->name = 'mixed Case';
         $work = new UnitOfWork($this->registry, $this->db->getTransactionManager());
-        $work->update(new Team(10, [$member]));
+        $work->persist(new Team(10, [$member]));
         try {
             $work->flush();
             self::fail('An automatic write with an unknown baseline would overwrite the computed value.');
@@ -311,7 +311,7 @@ final class CodegenOwnedBatchStateTest extends TestCase
             $member->teamId = 11;
         }
         $work = new UnitOfWork($this->registry, $this->db->getTransactionManager());
-        $work->update(new Team(10, [$member]));
+        $work->persist(new Team(10, [$member]));
         $work->flush();
         self::assertSame([1], array_column($this->db->select('SELECT member_id FROM renames'), 'member_id'));
         self::assertSame(
@@ -328,7 +328,7 @@ final class CodegenOwnedBatchStateTest extends TestCase
         $member = $this->mapper->find(1);
         $member->name = 'renamed';
         $work = new UnitOfWork($this->registry, $this->db->getTransactionManager());
-        $work->update(new Team(10, [$member]));
+        $work->persist(new Team(10, [$member]));
         $work->markDirty($member, ['name']);
         $work->flush();
         self::assertSame([1, 1], array_column($this->db->select('SELECT member_id FROM renames'), 'member_id'));
@@ -342,7 +342,7 @@ final class CodegenOwnedBatchStateTest extends TestCase
         $member->name = 'renamed';
         $member->teamId = 11;
         $work = new UnitOfWork($this->registry, $this->db->getTransactionManager());
-        $work->update(new Team(10, [$member]));
+        $work->persist(new Team(10, [$member]));
         try {
             $work->flush();
             self::fail('Expected the second operation to fail.');
@@ -363,7 +363,7 @@ final class CodegenOwnedBatchStateTest extends TestCase
         $first->name = 'first update';
         $second->name = 'second update';
         $work = new UnitOfWork($this->registry, $this->db->getTransactionManager());
-        $work->update(new Team(10, [$first]));
+        $work->persist(new Team(10, [$first]));
         $this->db->setLogger(function () use ($work, $second): void {
             $this->db->setLogger(null);
             $work->snapshot($second);
@@ -377,7 +377,7 @@ final class CodegenOwnedBatchStateTest extends TestCase
         $member = $this->mapper->find(1);
         $member->name = 'bound';
         $work = new UnitOfWork($this->registry, $this->db->getTransactionManager());
-        $work->update(new Team(10, [$member]));
+        $work->persist(new Team(10, [$member]));
         $this->db->setLogger(function () use ($member): void {
             $this->db->setLogger(null);
             $member->name = 'next';
@@ -397,7 +397,7 @@ final class CodegenOwnedBatchStateTest extends TestCase
         $second->teamId = 11;
         $tx = $this->db->getTransactionManager();
         $work = new UnitOfWork($this->registry, $tx);
-        $work->update(new Team(10, [$first]));
+        $work->persist(new Team(10, [$first]));
         $this->db->setLogger(function () use ($tx, $second): void {
             $this->db->setLogger(null);
             $this->mapper->updateGraph($second, ['name' => true]);
@@ -423,7 +423,7 @@ final class CodegenOwnedBatchStateTest extends TestCase
         $member = $mapper->find(1);
         $member->name = 'renamed';
         $work = new UnitOfWork($this->registry, $this->db->getTransactionManager());
-        $work->update(new Team(10, [$member]));
+        $work->persist(new Team(10, [$member]));
         $work->flush();
         self::assertSame('renamed', $this->db->select('SELECT name FROM members WHERE id = 1')[0]['name']);
     }

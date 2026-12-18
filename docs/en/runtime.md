@@ -27,16 +27,20 @@ Keep the ID stable after loading or scheduling an object. A second instance with
 
 ### Decide when to write
 
-For an ordinary edit to a managed station, `flush()` is enough. To insert a new station or remove an existing one, first define the corresponding statements in your mapping. The tutorial only defines an update.
+For an ordinary edit to a managed station, `$work->flush()` is enough. To insert a new station or remove an existing one, first define the corresponding statements in your mapping. The tutorial only defines an update.
+
+For explicit writes, use the same `UnitOfWork` that tracks your objects. Suppose you assign a new station the code `MSK-02`. Call `add()` to insert it. Calling `persist()` with that code would schedule an update, even if the row does not exist.
 
 | Operation | Effect |
 | --- | --- |
-| `add($entity)` | Schedule a new entity for insertion |
-| `persist($entity)` | Schedule an update for an object with an ID. A generated ID mapping can opt into insertion on a missing ID with `persistMissingId="insert"` |
-| `remove($entity)` | Schedule a mapped deletion |
+| `add($entity)` | Schedule an insert. Supply an assigned ID or leave a generated ID empty |
+| `persist($entity)` | Schedule a full update for an entity with an ID |
+| `remove($entity)` | Schedule a deletion or cancel a pending insert of the same instance |
 | `flush()` | Detect changes, execute pending writes and clear the completed queue |
 | `clear()` | Discard the pending queue while keeping managed objects and snapshots |
 | `clearManagedState()` | Discard the queue, shared identity map and shared snapshots |
+
+By default, `persist()` rejects an entity with a missing ID before changing the queue. To schedule an insert instead, map an insert statement and set both `idStrategy="generated"` and `persistMissingId="insert"` on the result map. The database assigns the ID during `flush()`.
 
 Try calling `clear()` immediately before `flush()` in the original script. The final reading is still `15`. Although the queue is empty, change detection still sees the edit. Replace that first `clear()` with `clearManagedState()` and the final reading is `12`. In a worker, finish pending work before clearing managed state between jobs.
 

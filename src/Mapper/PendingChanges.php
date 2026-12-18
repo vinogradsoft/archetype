@@ -95,7 +95,7 @@ final class PendingChanges
         }
 
         if ($id === null) {
-            throw new \RuntimeException('Id not null.');
+            throw new \RuntimeException('Cannot remove ' . $entity::class . ' without an ID.');
         }
         unset($this->dirtyObjects[$key], $this->dirtyFields[$key], $this->dirtyFieldsExplicit[$key], $this->detected[$key]);
         $this->removedObjects[$key] = $entity;

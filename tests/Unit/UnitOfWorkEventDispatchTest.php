@@ -34,7 +34,7 @@ final class UnitOfWorkEventDispatchTest extends TestCase
         $update = new UnitOfWorkEventEntity(10);
         $remove = new UnitOfWorkEventEntity(20);
 
-        $uow->insert($insert);
+        $uow->add($insert);
         $uow->persist($update);
         $uow->remove($remove);
         $uow->flush();
@@ -231,7 +231,7 @@ final class UnitOfWorkEventDispatchTest extends TestCase
         $events = new EventManager($psrSpy);
 
         $uow = new UnitOfWork($registry, $tx, eventManager: $events);
-        $uow->insert(new UnitOfWorkEventEntity(null));
+        $uow->add(new UnitOfWorkEventEntity(null));
         $uow->persist(new UnitOfWorkEventEntity(10));
         $uow->remove(new UnitOfWorkEventEntity(20));
         $uow->flush();
