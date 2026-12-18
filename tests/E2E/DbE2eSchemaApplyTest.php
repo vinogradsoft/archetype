@@ -94,17 +94,20 @@ final class DbE2eSchemaApplyTest extends TestCase
         $dir = sys_get_temp_dir() . '/' . $table;
         mkdir($dir, 0700);
         $snapshot = $this->writeSnapshot(['driver' => $driver, 'tables' => []]);
+        $paths = [$dir . '/z-base.xml', $dir . '/a-notes.xml'];
         try {
-            file_put_contents($dir . '/notes.xml', <<<XML
+            $xml = <<<XML
 <mapper namespace="App\Notes">
     <resultMap id="NoteMap" type="App\Notes\Note" table="{$table}">
         <id property="id" column="id" dbType="integer"/>
         <result property="body" column="body" dbType="text" nullable="false"/>
     </resultMap>
 </mapper>
-XML);
+XML;
+            file_put_contents($paths[0], str_replace('dbType="text"', 'dbType="integer"', $xml));
+            file_put_contents($paths[1], $xml);
             $result = (new SchemaTool())->execute(new SchemaOptions(
-                action: 'plan', from: $snapshot, toMapping: $dir, json: true,
+                action: 'plan', from: $snapshot, toMapping: $paths, json: true,
             ));
             $migration = $result->plan['migration'];
             self::assertSame($driver, $migration['driver']);
@@ -120,7 +123,7 @@ XML);
             $exported['tables'] = [$table => $exported['tables'][$table]];
             file_put_contents($snapshot, json_encode($exported, JSON_THROW_ON_ERROR));
             $repeat = (new SchemaTool())->execute(new SchemaOptions(
-                action: 'plan', from: $snapshot, toMapping: $dir, json: true,
+                action: 'plan', from: $snapshot, toMapping: $paths, json: true,
             ));
             self::assertSame(['up' => [], 'down' => []], $repeat->plan['migration']['statements']);
             $restore = (new SchemaSqlGenerator())->generate(
@@ -133,7 +136,11 @@ XML);
             $client->update($restore['rollback'][0]);
             self::assertSame([], $client->select("SELECT id, body FROM {$quoted}"));
         } finally {
-            unlink($dir . '/notes.xml');
+            foreach ($paths as $path) {
+                if (is_file($path)) {
+                    unlink($path);
+                }
+            }
             rmdir($dir);
             unlink($snapshot);
             $client->update("DROP TABLE IF EXISTS {$quoted}");

@@ -22,7 +22,7 @@ final class XmlToolAutoloadPolicyTest extends TestCase
             $this->expectException(ToolException::class);
             $this->expectExceptionMessage("Autoload file escapes repository root under policy 'repo'");
             $tool->execute(new CodegenOptions(
-                inPath: $inDir,
+                inputPaths: [$inDir],
                 outDir: $outDir,
                 autoloadPath: $symlinkAutoload,
                 autoloadPolicy: 'repo',
@@ -43,7 +43,7 @@ final class XmlToolAutoloadPolicyTest extends TestCase
             $this->expectException(ToolException::class);
             $this->expectExceptionMessage("Autoload file escapes repository root under policy 'repo'");
             $tool->execute(new DiagnosticsOptions(
-                inPath: $inDir,
+                inputPaths: [$inDir],
                 autoloadPath: $symlinkAutoload,
                 autoloadPolicy: 'repo',
                 noSql: true
@@ -61,7 +61,7 @@ final class XmlToolAutoloadPolicyTest extends TestCase
         try {
             $tool = new CodegenTool($repoRoot);
             $result = $tool->execute(new CodegenOptions(
-                inPath: $inDir,
+                inputPaths: [$inDir],
                 outDir: $outDir,
                 autoloadPath: $symlinkAutoload,
                 autoloadPolicy: 'any',
@@ -85,7 +85,7 @@ final class XmlToolAutoloadPolicyTest extends TestCase
             $this->expectException(ToolException::class);
             $this->expectExceptionMessage('Invalid --autoload-policy, expected repo|any');
             $tool->execute(new CodegenOptions(
-                inPath: $inDir,
+                inputPaths: [$inDir],
                 outDir: $outDir,
                 autoloadPolicy: 'invalid-policy',
                 dryRun: true
@@ -102,7 +102,7 @@ final class XmlToolAutoloadPolicyTest extends TestCase
         try {
             $tool = new DiagnosticsTool($repoRoot);
             $result = $tool->execute(new DiagnosticsOptions(
-                inPath: $inDir,
+                inputPaths: [$inDir],
                 autoloadPath: $symlinkAutoload,
                 autoloadPolicy: 'any',
                 noSql: true
@@ -125,7 +125,7 @@ final class XmlToolAutoloadPolicyTest extends TestCase
             $this->expectException(ToolException::class);
             $this->expectExceptionMessage('Invalid --autoload-policy, expected repo|any');
             $tool->execute(new DiagnosticsOptions(
-                inPath: $inDir,
+                inputPaths: [$inDir],
                 autoloadPolicy: 'invalid-policy',
                 noSql: true
             ));

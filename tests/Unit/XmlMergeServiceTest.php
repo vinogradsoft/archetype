@@ -76,6 +76,17 @@ XML
         );
     }
 
+    public function testARepeatedFileIsAppliedOnceAtItsLastPosition(): void
+    {
+        $a = $this->writeXml('a.xml', '<mapper namespace="App"><sql id="scope">a</sql><criteria id="all"/></mapper>');
+        $b = $this->writeXml('b.xml', '<mapper namespace="App"><sql id="scope">b</sql></mapper>');
+        $result = (new XmlMergeService())->mergeFiles([$a, $b, $a]);
+
+        self::assertSame([$b, $a], array_keys($result->mapperKeyByFile));
+        self::assertSame($a, $result->sourceOf('App', 'sql', 'scope'));
+        self::assertSame(1, substr_count($result->mergedXml['App'], '<criteria '));
+    }
+
     public function testMergeCollectsConflictWhenStatementTypeDiffers(): void
     {
         $base = $this->writeXml(

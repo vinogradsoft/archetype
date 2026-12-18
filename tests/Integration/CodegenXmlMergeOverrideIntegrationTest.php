@@ -82,7 +82,7 @@ XML);
     {
         $this->expectException(ToolException::class);
         $this->expectExceptionMessage('getUser');
-        (new XmlMergeTool())->execute(new XmlMergeOptions(self::FIXTURES . '/conflict', strict: true));
+        (new XmlMergeTool())->execute(new XmlMergeOptions([self::FIXTURES . '/conflict'], strict: true));
     }
 }
 

@@ -23,9 +23,6 @@ final class CodegenTool
 
     public function execute(CodegenOptions $options): CodegenResult
     {
-        if ($options->inPath === '') {
-            $this->fail('inPath must not be empty');
-        }
         if ($options->interface !== null && $options->interface === '') {
             $this->fail('interface must not be empty');
         }
@@ -83,17 +80,10 @@ final class CodegenTool
     /** @return array<string, MapperIr> Mappers keyed by source for generation diagnostics. */
     private function parseMappers(CodegenOptions $options): array
     {
-        $input = new MappingInput($options->inPath, ToolException::EXIT_GENERIC, includePhp: true);
-        $interfaces = $this->collectPhpInterfaces($input->phpFiles);
+        $input = new MappingInput($options->inputPaths, ToolException::EXIT_GENERIC, includePhp: true);
+        [$interfaces, $hybridFiles] = $this->collectPhpInterfaces($input);
         if (!$input->hasXml() && $interfaces === []) {
             $this->fail('No XML files or PHP mapper interfaces found');
-        }
-
-        $hybridFiles = [];
-        foreach ($interfaces as $fqcn => $attribute) {
-            if ($attribute->xml !== null) {
-                $hybridFiles[$fqcn] = $input->addHybridXml($attribute->xml, $fqcn);
-            }
         }
 
         $attrParser = new AttributeParser();
@@ -152,24 +142,26 @@ final class CodegenTool
         return $mappers;
     }
 
-    /**
-     * @param list<string> $phpFiles
-     * @return array<string, Mapper>
-     */
-    private function collectPhpInterfaces(array $phpFiles): array
+    /** @return array{array<string, Mapper>, array<string, string>} */
+    private function collectPhpInterfaces(MappingInput $input): array
     {
         $interfaces = [];
-        foreach ($phpFiles as $phpFile) {
+        $hybridFiles = [];
+        foreach ($input->phpFiles as $phpFile => $root) {
             $fqcn = $this->extractFqcnFromFile($phpFile);
             if ($fqcn === null || !interface_exists($fqcn)) {
                 continue;
             }
             $attributes = (new \ReflectionClass($fqcn))->getAttributes(Mapper::class);
             if ($attributes !== []) {
-                $interfaces[$fqcn] = $attributes[0]->newInstance();
+                $mapper = $attributes[0]->newInstance();
+                $interfaces[$fqcn] = $mapper;
+                if ($mapper->xml !== null) {
+                    $hybridFiles[$fqcn] = $input->addHybridXml($root, $mapper->xml, $fqcn);
+                }
             }
         }
-        return $interfaces;
+        return [$interfaces, $hybridFiles];
     }
 
     private function extractFqcnFromFile(string $filePath): ?string

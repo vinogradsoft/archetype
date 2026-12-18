@@ -53,7 +53,7 @@ XML);
             $result = $tool->execute(new SchemaOptions(
                 action: 'diff',
                 from: $from,
-                toMapping: self::mappingFixtureDir(),
+                toMapping: [self::mappingFixtureDir()],
                 json: true,
             ));
             self::assertContains('+ table users', $result->diff['changes']);
@@ -74,8 +74,8 @@ XML);
         $planFile = tempnam(sys_get_temp_dir(), 'plan_');
         $mapping = self::mappingFixtureDir();
         $inputs = $addTables
-            ? ['from' => $snapshot, 'toMapping' => $mapping]
-            : ['fromMapping' => $mapping, 'to' => $snapshot];
+            ? ['from' => $snapshot, 'toMapping' => [$mapping]]
+            : ['fromMapping' => [$mapping], 'to' => $snapshot];
         try {
             $tool = new SchemaTool();
             $diff = $tool->execute(new SchemaOptions(...$inputs, action: 'diff', sql: true));
@@ -83,8 +83,8 @@ XML);
             $migration = $plan->plan['migration'];
             self::assertSame($driver, $migration['driver']);
             self::assertSame($schema, $migration['schema']);
-            self::assertSame($mapping, $migration['source'][$addTables ? 'toMapping' : 'fromMapping']);
-            self::assertNull($migration['source'][$addTables ? 'fromMapping' : 'toMapping']);
+            self::assertSame([$mapping], $migration['source'][$addTables ? 'toMapping' : 'fromMapping']);
+            self::assertSame([], $migration['source'][$addTables ? 'fromMapping' : 'toMapping']);
             self::assertSame($driver, $diff->sqlDiff['driver']);
             self::assertSame($schema, $diff->sqlDiff['schema']);
             self::assertSame($addTables ? 'auto' : 'manual-only', $migration['rollbackPolicy']['mode']);
@@ -121,7 +121,7 @@ XML);
     {
         $snapshot = $this->writeEmptySnapshot('pgsql', 'weather');
         $out = tempnam(sys_get_temp_dir(), 'plan_');
-        $input = ['action' => 'plan', 'from' => $snapshot, 'toMapping' => self::mappingFixtureDir(), 'out' => $out];
+        $input = ['action' => 'plan', 'from' => $snapshot, 'toMapping' => [self::mappingFixtureDir()], 'out' => $out];
         try {
             $tool = new SchemaTool();
             $tool->execute(new SchemaOptions(...$input));
@@ -139,7 +139,7 @@ XML);
         $empty = self::noSchemaFixtureDir();
         try {
             $tool = new SchemaTool();
-            $inputs = ['fromMapping' => $empty, 'toMapping' => self::mappingFixtureDir()];
+            $inputs = ['fromMapping' => [$empty], 'toMapping' => [self::mappingFixtureDir()]];
             $result = $tool->execute(new SchemaOptions(...$inputs, action: 'diff'));
             self::assertContains('+ table users', $result->diff['changes']);
             self::assertNull($result->sqlDiff);
@@ -159,7 +159,7 @@ XML);
     {
         $dir = self::mappingFixtureDir();
         $result = (new SchemaTool())->execute(new SchemaOptions(
-            action: 'plan', db: $db, schema: 'weather', fromMapping: $dir, toMapping: $dir, json: true,
+            action: 'plan', db: $db, schema: 'weather', fromMapping: [$dir], toMapping: [$dir], json: true,
         ));
         $migration = $result->plan['migration'];
         self::assertSame($driver, $migration['driver']);
@@ -181,7 +181,7 @@ XML);
         $dir = self::mappingFixtureDir();
         try {
             (new SchemaTool())->execute(new SchemaOptions(
-                action: $action, fromMapping: $dir, toMapping: $dir, sql: $action === 'diff', json: true,
+                action: $action, fromMapping: [$dir], toMapping: [$dir], sql: $action === 'diff', json: true,
             ));
             self::fail('SQL generation succeeded without a driver.');
         } catch (ToolException $error) {
@@ -205,7 +205,7 @@ XML);
             action: 'diff',
             from: '/some/file.json',
             to: '/some/other.json',
-            fromMapping: '/some/dir',
+            fromMapping: ['/some/dir'],
         ));
     }
 
@@ -218,33 +218,50 @@ XML);
             action: 'diff',
             from: '/some/file.json',
             to: '/some/other.json',
-            toMapping: '/some/dir',
+            toMapping: ['/some/dir'],
         ));
     }
 
-    public function testApplyWithMappingInputFails(): void
+    /** @dataProvider actionsWithoutMappings */
+    public function testUnsupportedActionsRejectMappingInputBeforeConnecting(string $action): void
     {
         $this->expectException(ToolException::class);
         $this->expectExceptionMessage('Mapping input is supported only for diff and plan');
         $tool = new SchemaTool(sys_get_temp_dir());
         $tool->execute(new SchemaOptions(
-            action: 'apply',
+            action: $action,
             from: '/some/file.json',
-            toMapping: self::mappingFixtureDir(),
+            toMapping: [self::mappingFixtureDir()],
         ));
     }
 
-    public function testNonexistentMappingDirFails(): void
+    public static function actionsWithoutMappings(): iterable
+    {
+        yield ['apply'];
+        yield ['export'];
+        yield ['status'];
+    }
+
+    public function testVerifyChainCannotSilentlyIgnoreMappingInputs(): void
+    {
+        $this->expectException(ToolException::class);
+        $this->expectExceptionMessage('Cannot combine --verify-chain with mapping input');
+        (new SchemaTool())->execute(new SchemaOptions(
+            action: 'plan', verifyChain: '/some/plans', fromMapping: [self::mappingFixtureDir()],
+        ));
+    }
+
+    public function testNonexistentMappingPathFails(): void
     {
         $from = $this->writeEmptySnapshot();
         try {
             $this->expectException(ToolException::class);
-            $this->expectExceptionMessage('Mapping directory not found');
+            $this->expectExceptionMessage('Input path not found: /nonexistent/dir/xyz');
             $tool = new SchemaTool(sys_get_temp_dir());
             $tool->execute(new SchemaOptions(
                 action: 'diff',
                 from: $from,
-                toMapping: '/nonexistent/dir/xyz',
+                toMapping: ['/nonexistent/dir/xyz'],
             ));
         } finally {
             @unlink($from);
@@ -260,7 +277,7 @@ XML);
             $result = $tool->execute(new SchemaOptions(
                 action: 'diff',
                 from: $from,
-                toMapping: $dir,
+                toMapping: [$dir],
                 json: true,
             ));
             self::assertNotNull($result->diff);

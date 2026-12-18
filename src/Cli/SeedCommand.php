@@ -10,7 +10,6 @@ use Archetype\Tool\ToolException;
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Input\InputOption;
-use Symfony\Component\Console\Output\ConsoleOutputInterface;
 use Symfony\Component\Console\Output\OutputInterface;
 
 final class SeedCommand extends ScriptCommand
@@ -70,25 +69,5 @@ final class SeedCommand extends ScriptCommand
             $output->writeln('Seeding ' . $fileResult->path . ' (' . $fileResult->statements . ' statements)');
         }
         $output->writeln('Done. Statements executed: ' . $result->totalStatements);
-    }
-
-    private function optionOrNull(InputInterface $input, string $name): ?string
-    {
-        $value = $input->getOption($name);
-        if ($value === null) {
-            return null;
-        }
-        $value = (string)$value;
-        return $value === '' ? null : $value;
-    }
-
-    private function writeError(OutputInterface $output, string $message): void
-    {
-        $message = $this->sanitizeConsoleMessage($message);
-        if ($output instanceof ConsoleOutputInterface) {
-            $output->getErrorOutput()->writeln('<error>' . $message . '</error>');
-            return;
-        }
-        $output->writeln('<error>' . $message . '</error>');
     }
 }

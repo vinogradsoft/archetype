@@ -29,32 +29,37 @@ For PostgreSQL, MySQL or MariaDB, configure a [test connection](../ru/reference/
 
 ### Where the generator looks for files
 
-`codegen` accepts a single XML file or a directory. A directory can contain XML mappings and PHP interfaces with `#[Mapper]`. To try attributes, [add a scalar query](mapping.md#declare-a-query-with-php-attributes) in `src/Stats` and scan that directory.
+Pass an XML file or directory with `--in`. Repeat the option to choose the order. A directory can contain XML mappings and PHP interfaces with `#[Mapper]`. To try attributes, [add a scalar query](mapping.md#declare-a-query-with-php-attributes) in `src/Stats` and scan that directory.
 
 Specify `--out` to keep generated files separate from the input. Without it, the default is `src/` under the Composer project root. When a mapping defines named profiles, select the SQL profile with `--profile` and the relation profile with `--fetch-profile`.
 
 ## Inspect an XML merge
 
-`codegen` and `diagnostics` merge XML in memory. `schema diff` and `schema plan` follow the same rules for each mapping directory. You can pass them the source directory directly. To inspect the merged XML and trace a query back to its source, export to a separate directory.
+`codegen` and `diagnostics` merge XML in memory. To inspect the merged XML and trace a query back to its source, pass the same inputs to `xml:merge` and export to a separate directory.
 
 ```sh
 php vendor/bin/archetype xml:merge --in mappers --out var/merged --strict --json
 ```
 
-With just `weather.xml` you should find both `readStation` and `changeTemperature` in the merged XML. In a larger project, files are processed in sorted order by their resolved paths. Within one mapper namespace a later statement replaces an earlier one with the same ID and SQL profile. Overriding `profile="pg"` leaves the default SQL intact. The `origins` report names the winning file for each variant.
+With just `weather.xml` you should find both `readStation` and `changeTemperature` in the merged XML. Within one mapper namespace, a later statement replaces an earlier one with the same operation, ID and SQL profile. Overriding `profile="pg"` leaves the default SQL intact.
 
-Use a new directory outside the input tree for the first export. Rerun the same command after disabling a module. Its obsolete XML files disappear and queries it overrode revert to the remaining definitions. The tool checks the previous file names and SHA-256 hashes against `.archetype-xml-merge.json` before writing. If you edited an export, added another XML file or have an older export without this manifest, keep that directory, move any intended changes into your source mappings and export to a fresh directory.
+If your application orders modules by dependency, supply their paths in that order. Archetype processes `--in` arguments from left to right. It sorts resolved paths within each directory. If several arguments include the same resolved file, it applies once at its last position. The JSON report shows the arguments in `input.paths`, the effective sequence in `input.files` and the winning file for each definition in `origins`.
+
+Use a new directory separate from all input trees for the first export. Rerun the command after removing a disabled module from the inputs. Its obsolete XML files disappear and queries it overrode revert to the remaining definitions. The tool checks the previous file names and SHA-256 hashes against `.archetype-xml-merge.json` before writing. If you edited an export, added another XML file or have an older export without this manifest, keep that directory, move any intended changes into your source mappings and export to a fresh directory.
 
 Changing a `select` to an `update` is a conflict even across profiles. With `--strict`, a conflict leaves the previous XML in place and returns exit code 2. Add `--report-out var/merge-report.json` to keep the conflict details, including an empty `merged.writtenFiles` list. Always wait for a successful exit before using the export.
 
-For a hybrid mapper, point `codegen --in` at the directory containing the PHP interface and its XML files. The path in `#[Mapper(xml: ...)]` identifies the mapper. The generator merges its XML overrides first and then adds the statements declared in PHP. The XML export alone contains no PHP attributes.
+For a hybrid mapper, the path in `#[Mapper(xml: ...)]` is relative to the `--in` directory where the generator found the PHP interface. Later inputs can override its XML. The generator merges the XML first and then adds the statements declared in PHP. The XML export alone contains no PHP attributes.
 
 Try the [package, module and application example](../../tests/fixtures/xml/merge/weather) from a source checkout. The package defines the table, the module filters out nonpositive temperatures and the application sorts the list. The second command should report an empty `changes` array.
 
 ```sh
-php bin/archetype xml:merge --in tests/fixtures/xml/merge/weather --out var/merged-xml/weather --strict --json
-php bin/archetype schema diff --from-mapping tests/fixtures/xml/merge/weather --to-mapping var/merged-xml/weather --json
+maps=tests/fixtures/xml/merge/weather
+php bin/archetype xml:merge --in "$maps/10-package" --in "$maps/20-module" --in "$maps/30-app/stations.xml" --out var/merged-xml/weather --strict --json
+php bin/archetype schema diff --from-mapping "$maps" --to-mapping var/merged-xml/weather --json
 ```
+
+Try moving `--in "$maps/10-package"` to the end. The package now supplies both the filter and the sort order. Look up `scope` and `stations` in `origins` to confirm.
 
 ## Preview a schema change
 
@@ -74,9 +79,9 @@ php vendor/bin/archetype schema plan --from var/schema/before.json --to-mapping 
 
 Under `plan.migration`, check that `driver` matches the snapshot and that `statements.up` creates `station_notes` and `statements.down` drops it. The plan uses the target schema name when present, then the source name. You can override it with `--schema`. The SQL uses unqualified table names.
 
-A structural diff between two XML directories needs no driver. To generate SQL or a plan when neither input specifies a driver, pass `--db pg` for PostgreSQL or `--db mysql` for MySQL and MariaDB. Missing, unsupported or conflicting drivers stop SQL generation with exit code `2`. For `schema apply`, use snapshots or `db`.
+For `schema diff` and `schema plan`, repeat `--from-mapping` and `--to-mapping` independently. Each side uses the same file and directory order as `codegen`. A structural diff between XML mappings needs no driver. To generate SQL or a plan when neither input specifies a driver, pass `--db pg` for PostgreSQL or `--db mysql` for MySQL and MariaDB. Missing, unsupported or conflicting drivers stop SQL generation with exit code `2`. For `schema apply`, use snapshots or `db`.
 
-**A mapping directory describes the whole target schema.** A plan against a directory containing only `notes.xml` will propose dropping other tables present in the source.
+**The combined target mappings describe the whole target schema.** A plan against only `notes.xml` will propose dropping other tables present in the source.
 
 For an existing application, take a fresh snapshot with `schema export`. It reads the current PostgreSQL schema or the selected MySQL or MariaDB database. Pass `--schema` to choose one explicitly. Older MySQL 8.4 exports could omit tables, and older snapshots could contain invalid integer types.
 

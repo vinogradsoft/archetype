@@ -28,7 +28,7 @@ final class DiagnosticsTool
         $autoloadPolicy = $this->normalizeAutoloadPolicy($options->autoloadPolicy);
         $this->requireAutoload($options->autoloadPath, $autoloadPolicy);
 
-        $merged = (new MappingInput($options->inPath, ToolException::EXIT_GENERIC))->merge();
+        $merged = (new MappingInput($options->inputPaths, ToolException::EXIT_GENERIC))->merge();
         $files = array_keys($merged->mapperKeyByFile);
 
         $parser = new MapperXmlParser();
@@ -76,7 +76,7 @@ final class DiagnosticsTool
             : [];
 
         return new DiagnosticsResult(
-            inputPath: $options->inPath,
+            inputPaths: $options->inputPaths,
             files: $files,
             profile: $options->profile,
             fetchProfile: $options->fetchProfile,
@@ -100,9 +100,6 @@ final class DiagnosticsTool
 
     private function validateOptions(DiagnosticsOptions $options): void
     {
-        if ($options->inPath === '') {
-            $this->fail('Missing required input path');
-        }
         if ($options->interface !== null && $options->interface === '') {
             $this->fail('interface must not be empty');
         }

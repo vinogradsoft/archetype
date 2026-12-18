@@ -28,7 +28,7 @@ final class CodegenToolXmlMergeTest extends TestCase
         $outDir = $this->mkdirPath('out');
         $tool = new CodegenTool(dirname(__DIR__, 2));
         $result = $tool->execute(new CodegenOptions(
-            inPath: $inDir,
+            inputPaths: [$inDir],
             outDir: $outDir,
             list: true,
             dryRun: false
@@ -53,7 +53,7 @@ final class CodegenToolXmlMergeTest extends TestCase
 
         try {
             $tool->execute(new CodegenOptions(
-                inPath: $inDir,
+                inputPaths: [$inDir],
                 outDir: $outDir,
                 list: true,
                 dryRun: false
@@ -74,14 +74,14 @@ final class CodegenToolXmlMergeTest extends TestCase
         $input = $this->mkdirPath('input');
         copy(__DIR__ . '/../Support/Interfaces/ScalarReturnRepository.php', $input . '/Stats.php');
         $tool = new CodegenTool();
-        $attrs = $tool->execute(new CodegenOptions($input, dryRun: true));
+        $attrs = $tool->execute(new CodegenOptions([$input], dryRun: true));
         self::assertSame(5, $attrs->totalFiles);
         file_put_contents($input . '/weather.xml', <<<'XML'
 <mapper namespace="App\Weather">
   <select id="count" resultType="int">SELECT COUNT(*) FROM stations</select>
 </mapper>
 XML);
-        $mixed = $tool->execute(new CodegenOptions($input, dryRun: true));
+        $mixed = $tool->execute(new CodegenOptions([$input], dryRun: true));
         self::assertSame(9, $mixed->totalFiles);
         self::assertSame([], array_diff($attrs->generatedPaths, $mixed->generatedPaths));
     }
@@ -96,7 +96,7 @@ XML);
         }
         $this->expectException(ToolException::class);
         $this->expectExceptionMessage('conflict with hybrid interface');
-        (new CodegenTool())->execute(new CodegenOptions($input, dryRun: true));
+        (new CodegenTool())->execute(new CodegenOptions([$input], dryRun: true));
     }
 
     private function mkdirPath(string $name): string

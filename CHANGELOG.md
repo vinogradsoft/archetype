@@ -4,11 +4,13 @@
 
 ### Added
 
+- Repeat `--in` in `xml:merge`, `diagnostics` and `codegen` to apply XML files and directories in the order supplied. For `schema diff` and `schema plan`, repeat `--from-mapping` and `--to-mapping` independently. Each directory is sorted by resolved path. Repeated files apply once at their last position.
 - A runnable SQLite tutorial in English and Russian. A package test installs the distribution and runs the documented application.
 - Validation of schema snapshot JSON before generating a migration. An empty schema must explicitly contain `tables`.
 
 ### Changed
 
+- Pass a list to `CodegenOptions`, `DiagnosticsOptions` and `XmlMergeOptions`, for example `inputPaths: [$path]` instead of `inPath: $path`. Merge and diagnostics results use `inputPaths` and JSON reports use `input.paths` in place of `input.path`. The `fromMapping` and `toMapping` fields in `SchemaOptions` and `migration.source` are lists, empty for snapshot or database inputs.
 - Start `xml:merge --out` in a fresh directory outside the input tree. Keep `.archetype-xml-merge.json` alongside the XML. Rebuilds verify the previous export before replacing or removing files. An older untracked export or manually edited XML stops the command. A conflict with `--strict` preserves the last XML export and still writes the requested JSON report.
 - For direct callers of `XmlMergeService`, replace `$result->files` with `array_keys($result->mapperKeyByFile)`. The map includes fully overridden files. `$result->origins` now holds `XmlMergeOrigin` objects and replaces `originEntries`. Use `sourceOf($key)` in place of `sourceOfMapper($key)` or `sourceOf($key, 'statement', $id, $profile)` for a specific variant. Build keys with `XmlMergeOrigin::key($key, $kind, $id, $profile)`. The CLI report keeps `origins` as a list.
 - The JSON for `schema diff --sql` and the `sqlDiff` section of apply reports now include `driver` and `schema`. Check the exit code for driver errors. The old `warnings` field has been removed. `idempotencyWarnings` and structural compatibility warnings are unchanged.
@@ -46,6 +48,7 @@
 
 ### Fixed
 
+- CLI reports preserve paths containing console markup. Schema actions that cannot use mapping inputs reject them before connecting to a database or verifying a plan chain.
 - `schema diff` and `schema plan` now read the same merged XML as `codegen` and `diagnostics`. A module can reuse result maps and SQL fragments from a package. Hybrid mappers apply XML overrides before adding PHP statements.
 - XML merging preserves both named and default SQL profiles. Only the matching profile is replaced. The CLI reports malformed or empty XML with the source path and lists the files involved in a merged mapping error.
 - `diagnostics` reports SQL validation as successful only when it ran. The input count includes each distinct XML path and the parsed count reflects merged mappers.

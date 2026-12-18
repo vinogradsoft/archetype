@@ -11,7 +11,6 @@ use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Input\InputArgument;
 use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Input\InputOption;
-use Symfony\Component\Console\Output\ConsoleOutputInterface;
 use Symfony\Component\Console\Output\OutputInterface;
 
 final class SchemaCommand extends ScriptCommand
@@ -59,8 +58,8 @@ final class SchemaCommand extends ScriptCommand
             ->addOption('hook-allow-root', null, InputOption::VALUE_REQUIRED | InputOption::VALUE_IS_ARRAY, 'Hook allowlist root directory (repeatable, optional)')
             ->addOption('hook-timeout', null, InputOption::VALUE_REQUIRED, 'Hook timeout in seconds (0 disables timeout)', '300')
             ->addOption('report-out', null, InputOption::VALUE_REQUIRED, 'For apply: write JSON report artifact (apply-report.json)')
-            ->addOption('from-mapping', null, InputOption::VALUE_REQUIRED, 'Source mapping XML directory for schema')
-            ->addOption('to-mapping', null, InputOption::VALUE_REQUIRED, 'Target mapping XML directory for schema');
+            ->addOption('from-mapping', null, InputOption::VALUE_REQUIRED | InputOption::VALUE_IS_ARRAY, 'Source mapping XML file or directory. Repeat in merge order.')
+            ->addOption('to-mapping', null, InputOption::VALUE_REQUIRED | InputOption::VALUE_IS_ARRAY, 'Target mapping XML file or directory. Repeat in merge order.');
     }
 
     protected function execute(InputInterface $input, OutputInterface $output): int
@@ -110,26 +109,22 @@ final class SchemaCommand extends ScriptCommand
             hookTimeoutSeconds: max(0, (int)$input->getOption('hook-timeout')),
             reportOut: $this->optionOrNull($input, 'report-out'),
             statusLimit: max(1, (int)$input->getOption('limit')),
-            fromMapping: $this->optionOrNull($input, 'from-mapping'),
-            toMapping: $this->optionOrNull($input, 'to-mapping'),
+            fromMapping: (array)$input->getOption('from-mapping'),
+            toMapping: (array)$input->getOption('to-mapping'),
         );
 
         try {
             $result = (new SchemaTool($this->repoRoot()))->execute($options);
         } catch (ToolException $e) {
             if ($options->json) {
-                $flags = JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE;
-                if ($options->pretty) {
-                    $flags |= JSON_PRETTY_PRINT;
-                }
-                $output->writeln((string)json_encode([
+                $this->writeJson($output, [
                     'ok' => false,
                     'action' => $options->action,
                     'error' => [
                         'message' => $e->getMessage(),
                         'code' => $e->exitCode(),
                     ],
-                ], $flags));
+                ], $options->pretty);
                 return $e->exitCode();
             }
             $this->writeError($output, $e->getMessage());
@@ -145,11 +140,7 @@ final class SchemaCommand extends ScriptCommand
         if ($result->action === 'status') {
             $payload = is_array($result->status) ? $result->status : [];
             if ($result->json) {
-                $flags = JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE;
-                if ($result->pretty) {
-                    $flags |= JSON_PRETTY_PRINT;
-                }
-                $output->writeln((string)json_encode($payload, $flags));
+                $this->writeJson($output, $payload, $result->pretty);
                 return;
             }
 
@@ -217,27 +208,19 @@ final class SchemaCommand extends ScriptCommand
             return;
         }
 
-            if ($result->action === 'plan') {
-                if ($result->json && $result->planInfo !== null) {
-                $flags = JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE;
-                if ($result->pretty) {
-                    $flags |= JSON_PRETTY_PRINT;
-                }
+        if ($result->action === 'plan') {
+            if ($result->json && $result->planInfo !== null) {
                 $payload = [
                     'planInfo' => $result->planInfo,
                 ];
                 if ($result->plan !== null) {
                     $payload['plan'] = $result->plan;
                 }
-                $output->writeln((string)json_encode($payload, $flags));
+                $this->writeJson($output, $payload, $result->pretty);
                 return;
             }
             if ($result->json || $result->outPath === null || $result->outPath === '') {
-                $flags = JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE;
-                if ($result->pretty) {
-                    $flags |= JSON_PRETTY_PRINT;
-                }
-                $output->writeln((string)json_encode($result->plan, $flags));
+                $this->writeJson($output, $result->plan, $result->pretty);
                 return;
             }
             if (($result->planInfo['mode'] ?? null) === 'verify') {
@@ -263,29 +246,21 @@ final class SchemaCommand extends ScriptCommand
                     $payload = [
                         'sqlDiff' => $result->sqlDiff,
                         'apply' => $result->applyInfo ?? [
-                        'mode' => $result->dryRun ? 'dry-run' : 'execute',
-                        'direction' => $result->direction,
-                        'applied' => $result->applied,
-                        'skipped' => $result->skipped,
-                        'forced' => false,
-                        'statementsTotal' => $result->executedStatements,
-                    ],
-                ];
+                            'mode' => $result->dryRun ? 'dry-run' : 'execute',
+                            'direction' => $result->direction,
+                            'applied' => $result->applied,
+                            'skipped' => $result->skipped,
+                            'forced' => false,
+                            'statementsTotal' => $result->executedStatements,
+                        ],
+                    ];
                     if ($result->applyReportPath !== null && $result->applyReportPath !== '') {
                         $payload['reportPath'] = $result->applyReportPath;
                     }
-                    $flags = JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE;
-                    if ($result->pretty) {
-                        $flags |= JSON_PRETTY_PRINT;
-                    }
-                    $output->writeln((string)json_encode($payload, $flags));
+                    $this->writeJson($output, $payload, $result->pretty);
                     return;
                 }
-                $flags = JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE;
-                if ($result->pretty) {
-                    $flags |= JSON_PRETTY_PRINT;
-                }
-                $output->writeln((string)json_encode($result->sqlDiff, $flags));
+                $this->writeJson($output, $result->sqlDiff, $result->pretty);
                 return;
             }
             $sql = $result->sqlDiff;
@@ -376,11 +351,7 @@ final class SchemaCommand extends ScriptCommand
             $diff['compatibility'] = $result->compatibility;
         }
         if ($result->json) {
-            $flags = JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE;
-            if ($result->pretty) {
-                $flags |= JSON_PRETTY_PRINT;
-            }
-            $output->writeln((string)json_encode($diff, $flags));
+            $this->writeJson($output, $diff, $result->pretty);
             return;
         }
 
@@ -408,16 +379,6 @@ final class SchemaCommand extends ScriptCommand
         }
     }
 
-    private function optionOrNull(InputInterface $input, string $name): ?string
-    {
-        $value = $input->getOption($name);
-        if ($value === null) {
-            return null;
-        }
-        $value = (string)$value;
-        return $value === '' ? null : $value;
-    }
-
     /**
      * @return list<string>
      */
@@ -439,15 +400,5 @@ final class SchemaCommand extends ScriptCommand
             $items[] = $entry;
         }
         return $items;
-    }
-
-    private function writeError(OutputInterface $output, string $message): void
-    {
-        $message = $this->sanitizeConsoleMessage($message);
-        if ($output instanceof ConsoleOutputInterface) {
-            $output->getErrorOutput()->writeln('<error>' . $message . '</error>');
-            return;
-        }
-        $output->writeln('<error>' . $message . '</error>');
     }
 }

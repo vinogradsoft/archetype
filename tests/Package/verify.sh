@@ -37,8 +37,17 @@ fi
 
 php vendor/bin/archetype diagnostics --in mappers --no-sql --strict --json
 
+# The installed CLI must keep both inputs and the caller's order.
+php vendor/bin/archetype xml:merge --in mappers/weather.xml --in mappers/user.xml --out var/merged --strict --json > ordered.json
+php -r '
+    $input = json_decode(file_get_contents("ordered.json"), true, flags: JSON_THROW_ON_ERROR)["input"];
+    $paths = ["mappers/weather.xml", "mappers/user.xml"];
+    if ($input["paths"] !== $paths || $input["files"] !== array_map("realpath", $paths)) {
+        throw new RuntimeException("Mapping input order was lost.");
+    }
+'
+
 # Reuse the export directory after removing the user mapper from the input.
-php vendor/bin/archetype xml:merge --in mappers --out var/merged --strict
 php vendor/bin/archetype xml:merge --in mappers/weather.xml --out var/merged --report-out var/merged/report.json --strict
 php vendor/bin/archetype codegen --in var/merged --out var/from-export
 php vendor/bin/archetype codegen --in mappers/weather.xml --out var/from-source

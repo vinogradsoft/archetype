@@ -5,8 +5,9 @@ namespace Archetype\Tool;
 
 final class CodegenOptions
 {
+    /** @param list<string> $inputPaths */
     public function __construct(
-        public readonly string $inPath,
+        public readonly array $inputPaths,
         public readonly ?string $outDir = null,
         public readonly ?string $autoloadPath = null,
         public readonly ?string $interface = null,

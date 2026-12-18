@@ -54,8 +54,10 @@ final class SchemaOptions
         public readonly int $hookTimeoutSeconds = 300,
         public readonly ?string $reportOut = null,
         public readonly int $statusLimit = 100,
-        public readonly ?string $fromMapping = null,
-        public readonly ?string $toMapping = null,
+        /** @var list<string> */
+        public readonly array $fromMapping = [],
+        /** @var list<string> */
+        public readonly array $toMapping = [],
     ) {
     }
 }

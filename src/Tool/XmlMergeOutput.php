@@ -45,11 +45,13 @@ final readonly class XmlMergeOutput
             return;
         }
 
-        $input = realpath($result->inputPath);
         $outRoot = rtrim($dir, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR;
-        $inRoot = rtrim((string)$input, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR;
-        if ($input === false || str_starts_with($outRoot, $inRoot) || str_starts_with($inRoot, $outRoot)) {
-            throw new ToolException("Use separate XML input and output paths: {$input} and {$dir}", ToolException::EXIT_INVALID_INPUT);
+        foreach ($result->inputPaths as $path) {
+            $input = realpath($path);
+            $inRoot = rtrim((string)$input, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR;
+            if ($input === false || str_starts_with($outRoot, $inRoot) || str_starts_with($inRoot, $outRoot)) {
+                throw new ToolException("Use separate XML input and output paths: {$path} and {$dir}", ToolException::EXIT_INVALID_INPUT);
+            }
         }
 
         // Only one writer can verify and replace this directory's previous export at a time.

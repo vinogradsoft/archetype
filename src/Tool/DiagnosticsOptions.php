@@ -5,8 +5,9 @@ namespace Archetype\Tool;
 
 final class DiagnosticsOptions
 {
+    /** @param list<string> $inputPaths */
     public function __construct(
-        public readonly string $inPath,
+        public readonly array $inputPaths,
         public readonly ?string $autoloadPath = null,
         public readonly ?string $interface = null,
         public readonly ?string $profile = null,

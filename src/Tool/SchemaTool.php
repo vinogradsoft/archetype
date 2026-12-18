@@ -33,6 +33,11 @@ final class SchemaTool
             $this->fail('Unknown command: ' . $options->action);
         }
 
+        $hasFromMapping = $options->fromMapping !== [];
+        $hasToMapping = $options->toMapping !== [];
+        if (($hasFromMapping || $hasToMapping) && !in_array($options->action, ['diff', 'plan'], true)) {
+            $this->fail('Mapping input is supported only for diff and plan. For apply, use snapshot or db inputs (--from/--to).');
+        }
         $driver = DatabaseConnector::driverFromOption($options->db);
 
         if ($options->action === 'status') {
@@ -75,6 +80,9 @@ final class SchemaTool
         }
 
         if ($options->action === 'plan' && $options->verifyChain !== null && $options->verifyChain !== '') {
+            if ($hasFromMapping || $hasToMapping) {
+                $this->fail('Cannot combine --verify-chain with mapping input');
+            }
             if ($options->verify) {
                 $this->fail('Cannot combine --verify-chain with --verify');
             }
@@ -87,26 +95,22 @@ final class SchemaTool
             );
         }
 
-        if ($options->from !== null && $options->from !== '' && $options->fromMapping !== null && $options->fromMapping !== '') {
+        $hasFrom = $options->from !== null && $options->from !== '';
+        $hasTo = $options->to !== null && $options->to !== '';
+        if ($hasFrom && $hasFromMapping) {
             $this->fail('Cannot combine --from with --from-mapping');
         }
-        if ($options->to !== null && $options->to !== '' && $options->toMapping !== null && $options->toMapping !== '') {
+        if ($hasTo && $hasToMapping) {
             $this->fail('Cannot combine --to with --to-mapping');
         }
-        if ($options->action === 'apply' && ($options->fromMapping !== null || $options->toMapping !== null)) {
-            $this->fail('Mapping input is supported only for diff and plan. For apply, use snapshot or db inputs (--from/--to).');
-        }
-
-        $hasFrom = ($options->from !== null && $options->from !== '') || ($options->fromMapping !== null && $options->fromMapping !== '');
-        $hasTo = ($options->to !== null && $options->to !== '') || ($options->toMapping !== null && $options->toMapping !== '');
-        if (!$hasFrom || !$hasTo) {
+        if ((!$hasFrom && !$hasFromMapping) || (!$hasTo && !$hasToMapping)) {
             $this->fail('Missing --from/--from-mapping or --to/--to-mapping for diff/plan/apply');
         }
 
-        $fromSnapshot = ($options->fromMapping !== null && $options->fromMapping !== '')
+        $fromSnapshot = $hasFromMapping
             ? $this->loadMappingSnapshot($options->fromMapping)
             : $this->loadSnapshot($options->from, $driver, $options->schema);
-        $toSnapshot = ($options->toMapping !== null && $options->toMapping !== '')
+        $toSnapshot = $hasToMapping
             ? $this->loadMappingSnapshot($options->toMapping)
             : $this->loadSnapshot($options->to, $driver, $options->schema);
 
@@ -2512,13 +2516,13 @@ WHERE migration_id = :migration_id AND direction = :direction',
         }
     }
 
-    /** @return Snapshot */
-    private function loadMappingSnapshot(string $dir): array
+    /**
+     * @param list<string> $paths
+     * @return Snapshot
+     */
+    private function loadMappingSnapshot(array $paths): array
     {
-        if (!is_dir($dir)) {
-            $this->fail("Mapping directory not found: {$dir}", ToolException::EXIT_INVALID_INPUT);
-        }
-        $merged = (new MappingInput($dir))->merge();
+        $merged = (new MappingInput($paths))->merge();
         $parser = new MapperXmlParser();
         $schemas = [];
         foreach ($merged->mergedXml as $mapperKey => $xml) {
@@ -2535,7 +2539,7 @@ WHERE migration_id = :migration_id AND direction = :direction',
         try {
             return (new MappingSchemaExtractor())->extract($schemas);
         } catch (\RuntimeException $error) {
-            $this->fail("{$dir}: " . $error->getMessage(), ToolException::EXIT_INVALID_INPUT);
+            $this->fail(implode(', ', $paths) . ': ' . $error->getMessage(), ToolException::EXIT_INVALID_INPUT);
         }
     }
 

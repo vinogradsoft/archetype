@@ -16,11 +16,7 @@ final class XmlMergeTool
 
     public function execute(XmlMergeOptions $options): XmlMergeResult
     {
-        if ($options->inPath === '') {
-            throw new ToolException('Missing required input path', ToolException::EXIT_INVALID_INPUT);
-        }
-
-        $merged = (new MappingInput($options->inPath))->merge(failOnConflict: false);
+        $merged = (new MappingInput($options->inputPaths))->merge(failOnConflict: false);
         $blocked = $options->strict && $merged->hasConflicts();
         $output = new XmlMergeOutput(
             $blocked ? null : $this->absolutePath($options->outDir),
@@ -41,7 +37,7 @@ final class XmlMergeTool
         $conflicts = array_map(static fn($item): array => $item->toArray(), $merged->conflicts);
 
         $result = new XmlMergeResult(
-            inputPath: $options->inPath,
+            inputPaths: $options->inputPaths,
             files: array_keys($merged->mapperKeyByFile),
             mapperKeys: array_map('strval', array_keys($merged->mergedXml)),
             writtenFiles: $output->paths(),

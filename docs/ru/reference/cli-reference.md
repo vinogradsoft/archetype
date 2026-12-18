@@ -39,7 +39,7 @@ CLI сводит XML, атрибуты и гибридные маппинги в
 
 | Опция | Обязательная | Описание |
 |-------|:---:|----------|
-| `--in <path>` | Да | XML-файл или каталог с XML и PHP-интерфейсами |
+| `--in <path>` | Да | XML-файл или каталог с XML и PHP-интерфейсами. Повторяйте в [порядке слияния](xml-merge.md#как-определяется-порядок) |
 | `--out <dir>` | | Директория вывода (рекомендуется указывать явно) |
 | `--autoload <path>` | | Путь к `vendor/autoload.php` |
 | `--autoload-policy <policy>` | | Выберите `repo` (по умолчанию) или `any` |
@@ -57,7 +57,7 @@ CLI сводит XML, атрибуты и гибридные маппинги в
 
 | Опция | Описание |
 |-------|----------|
-| `--in <path>` | XML-файл или директория (обязательно) |
+| `--in <path>` | Хотя бы один XML-файл или каталог. Повторяйте в порядке слияния |
 | `--autoload <path>` | Путь к `vendor/autoload.php` |
 | `--autoload-policy <policy>` | `repo` (по умолчанию) или `any` |
 | `--interface <fqcn>` | Полное имя интерфейса вместо указанного в XML |
@@ -115,13 +115,13 @@ php vendor/bin/archetype l2-cache --bootstrap var/l2-cache.php \
 
 ## xml:merge — объединение мапперов
 
-`codegen`, `diagnostics`, `schema diff` и `schema plan` сами объединяют XML из входного каталога. Через `xml:merge` можно [увидеть итоговый SQL и источники запросов](xml-merge.md), проверить конфликты или сохранить XML в отдельный каталог. В отчёте именованные варианты запроса различаются по полю `profile`.
+`codegen`, `diagnostics`, `schema diff` и `schema plan` сами объединяют XML в порядке переданных путей. Через `xml:merge` можно [увидеть итоговый SQL и источники запросов](xml-merge.md), проверить конфликты или сохранить XML в отдельный каталог. В отчёте именованные варианты запроса различаются по полю `profile`.
 
 ### Опции
 
 | Опция | Описание |
 |-------|----------|
-| `--in <path>` | XML-файл или директория (обязательно) |
+| `--in <path>` | Хотя бы один XML-файл или каталог. Повторяйте в порядке слияния |
 | `--out <dir>` | Обновить [отдельный каталог экспорта](xml-merge.md#повторный-экспорт) вне дерева исходных XML |
 | `--report-out <file>` | Записать JSON-отчёт, в том числе при конфликте с `--strict` |
 | `--list` | Показать пути всех XML текущего экспорта, включая неизменившиеся |
@@ -159,8 +159,8 @@ php vendor/bin/archetype xml:merge --in mappers/ --out var/merged --report-out v
 | `--out <file>` | `export/plan` | Путь для снимка или плана |
 | `--from <db\|file>` | `diff/plan/apply` | Источник |
 | `--to <db\|file>` | `diff/plan/apply` | Цель |
-| `--from-mapping <dir>` | `diff/plan` | Взять схему из маппинга (вместо `--from`) |
-| `--to-mapping <dir>` | `diff/plan` | Взять схему из маппинга (вместо `--to`) |
+| `--from-mapping <path>` | `diff/plan` | Исходная схема из XML-файла или каталога. Повторяйте в порядке слияния |
+| `--to-mapping <path>` | `diff/plan` | Целевая схема из XML-файла или каталога. Повторяйте в порядке слияния |
 | `--json` | `diff/plan/apply/status` | Вывести результат в JSON |
 | `--pretty` | `diff/plan/apply/status/export` | Добавить отступы в JSON |
 | `--sql` | `diff` | Показать SQL, который изменит схему |
@@ -198,7 +198,7 @@ php vendor/bin/archetype xml:merge --in mappers/ --out var/merged --report-out v
 
 - `--from` и `--from-mapping` нельзя комбинировать.
 - `--to` и `--to-mapping` нельзя комбинировать.
-- Пути к маппингу можно передать только в `diff` и `plan`. Каждый каталог обрабатывается отдельно с учётом [переопределений](xml-merge.md). Для `apply` нужны снимки или подключение к базе.
+- Пути к маппингу можно передать в `diff` и при построении или проверке одного плана. Для каждой стороны сравнения команда [объединяет все её XML по порядку](xml-merge.md). Для `apply` нужны снимки или подключение к базе. `--verify-chain` проверяет только готовую цепочку планов.
 - Для SQL нужен один драйвер. Команда берёт его из снимка или из `--db`. Для двух каталогов XML добавьте `--db pg` или `--db mysql`. Сравнение структуры работает и без драйвера.
 - `--continue-on-error` требует `--tx-scope=none`.
 - `--retry` несовместим с `--continue-on-error`.
@@ -218,7 +218,7 @@ php vendor/bin/archetype schema plan --verify-chain 'var/schema/plans/*.json' --
 php vendor/bin/archetype schema apply --from var/schema/before.json --to var/schema/after.json --db pg --preflight-only --json
 ```
 
-Для [сравнения с XML](schema-tools.md#как-сравнить-снимок-с-маппингом) сохраните `notes.xml` в отдельном каталоге. В этом примере обе команды используют драйвер из `before.json`.
+Для [сравнения с XML](schema-tools.md#как-сравнить-снимок-с-маппингом) сохраните `notes.xml` в `var/schema/mapping`. В этом примере обе команды используют драйвер из `before.json`.
 
 ```bash
 php vendor/bin/archetype schema diff --from var/schema/before.json --to-mapping var/schema/mapping --sql --show-rollback
@@ -266,7 +266,7 @@ use Archetype\Tool\ToolException;
 require __DIR__ . '/vendor/autoload.php';
 try {
     $result = (new DiagnosticsTool(__DIR__))->execute(new DiagnosticsOptions(
-        inPath: __DIR__ . '/mappers',
+        inputPaths: [__DIR__ . '/mappers'],
         noSql: true,
         strict: true,
     ));
@@ -278,6 +278,8 @@ try {
 echo json_encode($result->toReportArray(), JSON_THROW_ON_ERROR | JSON_PRETTY_PRINT), PHP_EOL;
 exit($result->exitCode());
 ```
+
+В `inputPaths` передайте список путей в том же порядке, в котором указали бы `--in`. Этот параметр есть у `DiagnosticsOptions`, `CodegenOptions` и `XmlMergeOptions`. У `SchemaOptions` два отдельных списка, `fromMapping` и `toMapping`.
 
 Запустите скрипт из консоли. Если результат содержит ошибки разбора, `$result->hasErrors()` вернёт `true`, а `$result->exitCode()` — `2`. Если сам каталог `mappers` отсутствует, инструмент выбросит [`ToolException`](../../../src/Tool/ToolException.php) до создания отчёта. В этом случае скрипт напечатает причину в `STDERR`.
 

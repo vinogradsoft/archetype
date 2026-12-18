@@ -9,7 +9,6 @@ use Archetype\Tool\ToolException;
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Input\InputOption;
-use Symfony\Component\Console\Output\ConsoleOutputInterface;
 use Symfony\Component\Console\Output\OutputInterface;
 
 final class L2CacheCommand extends ScriptCommand
@@ -58,10 +57,7 @@ final class L2CacheCommand extends ScriptCommand
         }
 
         if ($json) {
-            $output->writeln((string)json_encode(
-                $result->toReportArray(),
-                JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE
-            ));
+            $this->writeJson($output, $result->toReportArray(), pretty: true);
             return Command::SUCCESS;
         }
 
@@ -170,15 +166,5 @@ final class L2CacheCommand extends ScriptCommand
                 number_format((float)($region['hitRate'] ?? 0.0), 3, '.', '')
             ));
         }
-    }
-
-    private function writeError(OutputInterface $output, string $message): void
-    {
-        $message = $this->sanitizeConsoleMessage($message);
-        if ($output instanceof ConsoleOutputInterface) {
-            $output->getErrorOutput()->writeln('<error>' . $message . '</error>');
-            return;
-        }
-        $output->writeln('<error>' . $message . '</error>');
     }
 }

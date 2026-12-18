@@ -9,7 +9,6 @@ use Archetype\Tool\ToolException;
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Input\InputOption;
-use Symfony\Component\Console\Output\ConsoleOutputInterface;
 use Symfony\Component\Console\Output\OutputInterface;
 
 final class DiagnosticsCommand extends ScriptCommand
@@ -19,7 +18,7 @@ final class DiagnosticsCommand extends ScriptCommand
         $this
             ->setName('diagnostics')
             ->setDescription('Validate XML mappings and SQL')
-            ->addOption('in', null, InputOption::VALUE_REQUIRED, 'Path to XML file or directory with XML files')
+            ->addOption('in', null, InputOption::VALUE_REQUIRED | InputOption::VALUE_IS_ARRAY, 'XML file or directory with XML mappings. Repeat in merge order.')
             ->addOption('autoload', null, InputOption::VALUE_REQUIRED, 'Path to composer autoload.php')
             ->addOption('autoload-policy', null, InputOption::VALUE_REQUIRED, 'Autoload policy: repo|any', 'repo')
             ->addOption('interface', null, InputOption::VALUE_REQUIRED, 'Override interface FQCN from XML')
@@ -34,14 +33,14 @@ final class DiagnosticsCommand extends ScriptCommand
 
     protected function execute(InputInterface $input, OutputInterface $output): int
     {
-        $in = (string)$input->getOption('in');
-        if ($in === '') {
+        $paths = (array)$input->getOption('in');
+        if ($paths === []) {
             $this->writeError($output, 'Missing required option --in');
             return Command::FAILURE;
         }
 
         $options = new DiagnosticsOptions(
-            inPath: $in,
+            inputPaths: $paths,
             autoloadPath: $this->optionOrNull($input, 'autoload'),
             interface: $this->optionOrNull($input, 'interface'),
             profile: $this->optionOrNull($input, 'profile'),
@@ -63,7 +62,7 @@ final class DiagnosticsCommand extends ScriptCommand
 
         if ($list && !$json) {
             foreach ($result->files as $file) {
-                $output->writeln($file);
+                $output->writeln($file, OutputInterface::OUTPUT_RAW);
             }
         }
 
@@ -103,35 +102,12 @@ final class DiagnosticsCommand extends ScriptCommand
                 $output->writeln('SQL validation OK');
             }
         } else {
-            $report = $result->toReportArray();
-            $output->writeln((string)json_encode(
-                $report,
-                JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE
-            ));
+            $this->writeJson($output, $result->toReportArray(), pretty: true);
         }
 
         return $result->exitCode();
     }
 
-    private function optionOrNull(InputInterface $input, string $name): ?string
-    {
-        $value = $input->getOption($name);
-        if ($value === null) {
-            return null;
-        }
-        $value = (string)$value;
-        return $value === '' ? null : $value;
-    }
-
-    private function writeError(OutputInterface $output, string $message): void
-    {
-        $message = $this->sanitizeConsoleMessage($message);
-        if ($output instanceof ConsoleOutputInterface) {
-            $output->getErrorOutput()->writeln('<error>' . $message . '</error>');
-            return;
-        }
-        $output->writeln('<error>' . $message . '</error>');
-    }
 
     /**
      * @param array<string,mixed> $runtime

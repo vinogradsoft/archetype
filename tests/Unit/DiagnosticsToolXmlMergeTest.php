@@ -27,7 +27,7 @@ final class DiagnosticsToolXmlMergeTest extends TestCase
         self::assertIsString($inDir);
         $tool = new DiagnosticsTool(dirname(__DIR__, 2));
         $result = $tool->execute(new DiagnosticsOptions(
-            inPath: $inDir,
+            inputPaths: [$inDir],
             noSql: true
         ));
 
@@ -45,7 +45,7 @@ final class DiagnosticsToolXmlMergeTest extends TestCase
 
         try {
             $tool->execute(new DiagnosticsOptions(
-                inPath: $inDir,
+                inputPaths: [$inDir],
                 noSql: true
             ));
             $this->fail('Expected ToolException was not thrown');
@@ -65,7 +65,7 @@ final class DiagnosticsToolXmlMergeTest extends TestCase
         file_put_contents($dir . '/20.XML', '<mapper namespace="B" />');
         file_put_contents($dir . '/30.xml', '<mapper namespace="C" invalid="true" />');
         $tool = new DiagnosticsTool();
-        $all = $tool->execute(new DiagnosticsOptions($dir, noSql: true));
+        $all = $tool->execute(new DiagnosticsOptions([$dir], noSql: true));
         self::assertCount(3, $all->files);
         self::assertSame(1, $all->parsedCount);
         self::assertCount(2, $all->parseErrors);
@@ -74,7 +74,7 @@ final class DiagnosticsToolXmlMergeTest extends TestCase
         self::assertStringContainsString('Missing', $all->parseErrors[1]);
         self::assertFalse($all->strictStopped);
 
-        $strict = $tool->execute(new DiagnosticsOptions($dir, noSql: true, strict: true));
+        $strict = $tool->execute(new DiagnosticsOptions([$dir], noSql: true, strict: true));
         self::assertTrue($strict->strictStopped);
         self::assertSame(1, $strict->parsedCount);
         self::assertSame([$all->parseErrors[0]], $strict->parseErrors);
@@ -85,7 +85,7 @@ final class DiagnosticsToolXmlMergeTest extends TestCase
     {
         $file = $this->mkdirPath('mappers') . '/bad.xml';
         file_put_contents($file, '<mapper namespace="123"/>');
-        $result = (new DiagnosticsTool())->execute(new DiagnosticsOptions($file, noSql: true));
+        $result = (new DiagnosticsTool())->execute(new DiagnosticsOptions([$file], noSql: true));
         self::assertSame(2, $result->exitCode());
         self::assertStringContainsString($file, $result->parseErrors[0]);
         self::assertStringContainsString("Invalid namespace '123'", $result->parseErrors[0]);
@@ -101,9 +101,9 @@ final class DiagnosticsToolXmlMergeTest extends TestCase
 </mapper>
 XML);
         $tool = new DiagnosticsTool();
-        $default = $tool->execute(new DiagnosticsOptions($dir, noSql: true));
+        $default = $tool->execute(new DiagnosticsOptions([$dir], noSql: true));
         self::assertSame([], $default->parseErrors);
-        $pg = $tool->execute(new DiagnosticsOptions($dir, profile: 'pg', noSql: true));
+        $pg = $tool->execute(new DiagnosticsOptions([$dir], profile: 'pg', noSql: true));
         self::assertStringContainsString('UnknownMap', $pg->parseErrors[0]);
     }
 

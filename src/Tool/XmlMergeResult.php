@@ -6,6 +6,7 @@ namespace Archetype\Tool;
 final class XmlMergeResult
 {
     /**
+     * @param list<string> $inputPaths
      * @param list<string> $files
      * @param list<string> $mapperKeys
      * @param list<string> $writtenFiles
@@ -13,7 +14,7 @@ final class XmlMergeResult
      * @param list<array<string,string|null>> $origins
      */
     public function __construct(
-        public readonly string $inputPath,
+        public readonly array $inputPaths,
         public readonly array $files,
         public readonly array $mapperKeys,
         public readonly array $writtenFiles,
@@ -36,7 +37,7 @@ final class XmlMergeResult
     {
         return [
             'input' => [
-                'path' => $this->inputPath,
+                'paths' => $this->inputPaths,
                 'files' => $this->files,
                 'count' => count($this->files),
             ],

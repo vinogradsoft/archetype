@@ -48,7 +48,7 @@ final class XmlMergeToolTest extends TestCase
 
     public function testMergeWritesOutputAndJsonReport(): void
     {
-        $options = new XmlMergeOptions(self::FIXTURES . '/ok', 'out', 'artifacts/report.json', pretty: true);
+        $options = new XmlMergeOptions([self::FIXTURES . '/ok'], 'out', 'artifacts/report.json', pretty: true);
         $result = $this->tool->execute($options);
         self::assertFalse($result->hasConflicts());
         self::assertCount(1, $result->writtenFiles);
@@ -79,7 +79,7 @@ final class XmlMergeToolTest extends TestCase
         $previous = $this->export();
         $before = $this->snapshot();
         try {
-            $this->tool->execute(new XmlMergeOptions(self::FIXTURES . '/conflict', $this->out, $this->report, strict: true));
+            $this->tool->execute(new XmlMergeOptions([self::FIXTURES . '/conflict'], $this->out, $this->report, strict: true));
             self::fail('Expected a merge conflict');
         } catch (ToolException $e) {
             self::assertSame(2, $e->exitCode());
@@ -92,7 +92,7 @@ final class XmlMergeToolTest extends TestCase
         $before[$this->report] = file_get_contents($this->report);
         self::assertSame($before, $this->snapshot());
 
-        $next = $this->tool->execute(new XmlMergeOptions(self::FIXTURES . '/ok', $this->out, $this->report, strict: true));
+        $next = $this->tool->execute(new XmlMergeOptions([self::FIXTURES . '/ok'], $this->out, $this->report, strict: true));
         self::assertSame($next->writtenFiles, glob($this->out . '/*.xml'));
         self::assertFileDoesNotExist($previous->writtenFiles[0]);
         self::assertSame('ok', json_decode(file_get_contents($this->report), true)['status']);
@@ -100,7 +100,7 @@ final class XmlMergeToolTest extends TestCase
 
     public function testNonStrictConflictStillExportsTheSelectedStatement(): void
     {
-        $result = $this->tool->execute(new XmlMergeOptions(self::FIXTURES . '/conflict', $this->out, $this->report));
+        $result = $this->tool->execute(new XmlMergeOptions([self::FIXTURES . '/conflict'], $this->out, $this->report));
         self::assertTrue($result->hasConflicts());
         self::assertStringContainsString('<select id="getUser"', file_get_contents($result->writtenFiles[0]));
         self::assertSame($result->toReportArray(), json_decode(file_get_contents($this->report), true));
@@ -111,7 +111,7 @@ final class XmlMergeToolTest extends TestCase
         [, $second] = $this->export()->writtenFiles;
         file_put_contents($this->input . '/a.xml', '<mapper namespace="A"/>');
         file_put_contents($second, 'manual change');
-        $options = new XmlMergeOptions($this->input, $this->out, $this->report);
+        $options = new XmlMergeOptions([$this->input], $this->out, $this->report);
         $this->assertRejected($options, $second);
         unlink($this->input . '/b.xml');
         $this->assertRejected($options, $second);
@@ -121,7 +121,7 @@ final class XmlMergeToolTest extends TestCase
     {
         [$first, $second] = $this->export()->writtenFiles;
         $manifest = $this->out . '/.archetype-xml-merge.json';
-        $options = new XmlMergeOptions($this->input, $this->out, $this->report);
+        $options = new XmlMergeOptions([$this->input], $this->out, $this->report);
         unlink($second);
         $this->assertRejected($options, $manifest);
         unlink($manifest);
@@ -137,7 +137,7 @@ final class XmlMergeToolTest extends TestCase
         $hashes['../in/a.xml'] = hash_file('sha256', $outside);
         foreach ([json_encode($hashes, JSON_PRETTY_PRINT) . "\n", '{"0000-A.xml":1e999}', 'broken'] as $json) {
             file_put_contents($manifest, $json);
-            $this->assertRejected(new XmlMergeOptions($this->input, $this->out), $manifest);
+            $this->assertRejected(new XmlMergeOptions([$this->input], $this->out), $manifest);
         }
     }
 
@@ -147,7 +147,7 @@ final class XmlMergeToolTest extends TestCase
         mkdir($this->out . '/nested');
         $path = $this->out . '/nested/other.XML';
         file_put_contents($path, 'foreign');
-        $this->assertRejected(new XmlMergeOptions($this->input, $this->out, $this->report), $path);
+        $this->assertRejected(new XmlMergeOptions([$this->input], $this->out, $this->report), $path);
     }
 
     /** @dataProvider linkedPaths */
@@ -163,7 +163,7 @@ final class XmlMergeToolTest extends TestCase
         } else {
             symlink($outside, $path);
         }
-        $this->assertRejected(new XmlMergeOptions($this->input, $this->out), $path);
+        $this->assertRejected(new XmlMergeOptions([$this->input], $this->out), $path);
     }
 
     public static function linkedPaths(): iterable
@@ -181,7 +181,7 @@ final class XmlMergeToolTest extends TestCase
         $this->export();
         unlink($this->input . '/a.xml');
         unlink($this->input . '/b.xml');
-        $this->assertRejected(new XmlMergeOptions($this->input, $this->out, $this->report), $this->input);
+        $this->assertRejected(new XmlMergeOptions([$this->input], $this->out, $this->report), $this->input);
     }
 
     public function testDifferentNamespacesThatShareAFileNameStemCanChangePlaces(): void
@@ -203,7 +203,7 @@ final class XmlMergeToolTest extends TestCase
         mkdir($this->dir . '/other');
         $path = $this->dir . '/other/' . basename($first);
         copy($first, $path);
-        $this->assertRejected(new XmlMergeOptions($this->input, 'other'), $path);
+        $this->assertRejected(new XmlMergeOptions([$this->input], 'other'), $path);
     }
 
     public function testRepeatedExportKeepsUnchangedXmlInPlaceAcrossPathSpellings(): void
@@ -211,7 +211,7 @@ final class XmlMergeToolTest extends TestCase
         $first = $this->export();
         $path = $first->writtenFiles[0];
         touch($path, 1000000000);
-        $again = $this->tool->execute(new XmlMergeOptions($this->input, 'out/./'));
+        $again = $this->tool->execute(new XmlMergeOptions([$this->input], 'out/./'));
         self::assertSame($first->writtenFiles, $again->writtenFiles);
         clearstatcache();
         self::assertSame(1000000000, filemtime($path));
@@ -220,10 +220,10 @@ final class XmlMergeToolTest extends TestCase
 
     public function testReportCannotReplaceANewExportDirectoryOrItsWorkArea(): void
     {
-        $this->assertRejected(new XmlMergeOptions($this->input, 'out', 'out'), $this->out, 30);
+        $this->assertRejected(new XmlMergeOptions([$this->input], 'out', 'out'), $this->out, 30);
         $path = $this->out . '/.archetype-xml-merge.tmp';
-        $this->assertRejected(new XmlMergeOptions($this->input, 'out', $path), $path);
-        $this->assertRejected(new XmlMergeOptions($this->input, reportOut: $path . '/old-0'), $path);
+        $this->assertRejected(new XmlMergeOptions([$this->input], 'out', $path), $path);
+        $this->assertRejected(new XmlMergeOptions([$this->input], reportOut: $path . '/old-0'), $path);
     }
 
     public function testBusyExportDoesNotTouchAnUnfinishedBuild(): void
@@ -233,7 +233,7 @@ final class XmlMergeToolTest extends TestCase
         $path = $this->out . '/.archetype-xml-merge.tmp';
         mkdir($path);
         file_put_contents($path . '/backup', 'keep');
-        $this->assertRejected(new XmlMergeOptions($this->input, $this->out), $path, 30);
+        $this->assertRejected(new XmlMergeOptions([$this->input], $this->out), $path, 30);
     }
 
     public function testInvalidDestinationRestoresPreviouslyMovedFiles(): void
@@ -242,14 +242,38 @@ final class XmlMergeToolTest extends TestCase
         unlink($this->input . '/a.xml');
         // The filesystem can stage the XML but cannot install a file with this name.
         file_put_contents($this->input . '/z.xml', '<mapper namespace="' . str_repeat('Z', 300) . '"/>');
-        $this->assertRejected(new XmlMergeOptions($this->input, $this->out, $this->report), '0001-Z', 30);
+        $this->assertRejected(new XmlMergeOptions([$this->input], $this->out, $this->report), '0001-Z', 30);
     }
 
     public function testExportInTheInputTreeIsRejectedEvenThroughAnAlias(): void
     {
         symlink($this->input, $this->dir . '/alias');
-        $this->assertRejected(new XmlMergeOptions($this->input, 'alias/generated'), $this->input);
-        $this->assertRejected(new XmlMergeOptions($this->input, $this->input), $this->input);
+        $this->assertRejected(new XmlMergeOptions([$this->input], 'alias/generated'), $this->input);
+        $this->assertRejected(new XmlMergeOptions([$this->input], $this->input), $this->input);
+    }
+
+    public function testOverlappingInputsUseEachResolvedFileOnceAtItsLastPosition(): void
+    {
+        $a = $this->input . '/a.xml';
+        $b = $this->input . '/b.xml';
+        file_put_contents($b, '<mapper namespace="A"><sql id="filter">x = 2</sql></mapper>');
+        $alias = $this->dir . '/alias.xml';
+        symlink($a, $alias);
+        $merge = $this->tool->execute(new XmlMergeOptions([$a, $this->input, $alias], $this->out));
+        self::assertSame([$b, $a], $merge->files);
+        self::assertSame($a, array_column($merge->origins, 'sourceFile', 'id')['filter']);
+        self::assertStringContainsString('x = 1', file_get_contents($merge->writtenFiles[0]));
+    }
+
+    public function testAllInputsAreCheckedBeforeReplacingAnExport(): void
+    {
+        $files = $this->export()->writtenFiles;
+        $this->assertRejected(new XmlMergeOptions([$this->input, $files[0]], $this->out), $files[0]);
+        $this->assertRejected(new XmlMergeOptions([$this->input, $this->out], $this->out), $this->out);
+        $missing = $this->dir . '/missing.xml';
+        $this->assertRejected(new XmlMergeOptions([$missing, $this->input], $this->out), $missing);
+        $this->assertRejected(new XmlMergeOptions([$this->input, ''], $this->out), 'position 2');
+        $this->assertRejected(new XmlMergeOptions([], $this->out), 'non-empty list');
     }
 
     public function testUnsafeReportsCannotOverwriteTheExportOrItsInputs(): void
@@ -257,25 +281,25 @@ final class XmlMergeToolTest extends TestCase
         [$first, $second] = $this->export()->writtenFiles;
         unlink($this->input . '/b.xml');
         foreach ([$first, $second, $this->out . '/.archetype-xml-merge.json', $this->input . '/a.xml'] as $path) {
-            $this->assertRejected(new XmlMergeOptions($this->input, $this->out, $path), $path);
+            $this->assertRejected(new XmlMergeOptions([$this->input], $this->out, $path), $path);
         }
         symlink($first, $this->out . '/link.json');
-        $this->assertRejected(new XmlMergeOptions($this->input, $this->out, $this->out . '/link.json'), 'link.json');
+        $this->assertRejected(new XmlMergeOptions([$this->input], $this->out, $this->out . '/link.json'), 'link.json');
     }
 
     public function testInvalidReportDestinationLeavesTheLastExportIntact(): void
     {
         $this->export();
         unlink($this->input . '/b.xml');
-        $this->assertRejected(new XmlMergeOptions($this->input, $this->out, $this->out), $this->out, 30);
+        $this->assertRejected(new XmlMergeOptions([$this->input], $this->out, $this->out), $this->out, 30);
         $longPath = $this->dir . '/' . str_repeat('R', 300) . '.json';
-        $this->assertRejected(new XmlMergeOptions($this->input, $this->out, $longPath), $longPath, 30);
+        $this->assertRejected(new XmlMergeOptions([$this->input], $this->out, $longPath), $longPath, 30);
         self::assertCount(1, $this->export()->writtenFiles);
     }
 
     private function export(): XmlMergeResult
     {
-        return $this->tool->execute(new XmlMergeOptions($this->input, $this->out, $this->report));
+        return $this->tool->execute(new XmlMergeOptions([$this->input], $this->out, $this->report));
     }
 
     private function assertRejected(XmlMergeOptions $options, string $path, int $exit = 2): void

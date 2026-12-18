@@ -9,7 +9,6 @@ use Archetype\Tool\ToolException;
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Input\InputOption;
-use Symfony\Component\Console\Output\ConsoleOutputInterface;
 use Symfony\Component\Console\Output\OutputInterface;
 
 final class CodegenCommand extends ScriptCommand
@@ -19,7 +18,7 @@ final class CodegenCommand extends ScriptCommand
         $this
             ->setName('codegen')
             ->setDescription('Generate mappers from XML and PHP attributes')
-            ->addOption('in', null, InputOption::VALUE_REQUIRED, 'XML file or directory containing XML mappings or PHP mapper interfaces')
+            ->addOption('in', null, InputOption::VALUE_REQUIRED | InputOption::VALUE_IS_ARRAY, 'XML file or directory with mappings or PHP mapper interfaces. Repeat in merge order.')
             ->addOption('out', null, InputOption::VALUE_REQUIRED, 'Output directory for generated files (default: src)')
             ->addOption('autoload', null, InputOption::VALUE_REQUIRED, 'Path to composer autoload.php')
             ->addOption('autoload-policy', null, InputOption::VALUE_REQUIRED, 'Autoload policy: repo|any', 'repo')
@@ -32,14 +31,14 @@ final class CodegenCommand extends ScriptCommand
 
     protected function execute(InputInterface $input, OutputInterface $output): int
     {
-        $in = (string)$input->getOption('in');
-        if ($in === '') {
+        $paths = (array)$input->getOption('in');
+        if ($paths === []) {
             $this->writeError($output, 'Missing required option --in');
             return Command::FAILURE;
         }
 
         $options = new CodegenOptions(
-            inPath: $in,
+            inputPaths: $paths,
             outDir: $this->optionOrNull($input, 'out'),
             autoloadPath: $this->optionOrNull($input, 'autoload'),
             interface: $this->optionOrNull($input, 'interface'),
@@ -58,35 +57,12 @@ final class CodegenCommand extends ScriptCommand
         }
 
         foreach ($result->listedPaths as $path) {
-            $output->writeln($path);
+            $output->writeln($path, OutputInterface::OUTPUT_RAW);
         }
 
-        if ($result->dryRun) {
-            $output->writeln(sprintf('Would generate %d files into %s', $result->totalFiles, $result->outDir));
-        } else {
-            $output->writeln(sprintf('Generated %d files into %s', $result->totalFiles, $result->outDir));
-        }
+        $verb = $result->dryRun ? 'Would generate' : 'Generated';
+        $output->writeln("{$verb} {$result->totalFiles} files into {$result->outDir}", OutputInterface::OUTPUT_RAW);
 
         return Command::SUCCESS;
-    }
-
-    private function optionOrNull(InputInterface $input, string $name): ?string
-    {
-        $value = $input->getOption($name);
-        if ($value === null) {
-            return null;
-        }
-        $value = (string)$value;
-        return $value === '' ? null : $value;
-    }
-
-    private function writeError(OutputInterface $output, string $message): void
-    {
-        $message = $this->sanitizeConsoleMessage($message);
-        if ($output instanceof ConsoleOutputInterface) {
-            $output->getErrorOutput()->writeln('<error>' . $message . '</error>');
-            return;
-        }
-        $output->writeln('<error>' . $message . '</error>');
     }
 }

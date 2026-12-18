@@ -16,6 +16,8 @@ use Archetype\Tool\ToolException;
 use Archetype\Tool\XmlMergeOptions;
 use Archetype\Tool\XmlMergeTool;
 use PHPUnit\Framework\TestCase;
+use Symfony\Component\Console\Input\ArgvInput;
+use Symfony\Component\Console\Output\BufferedOutput;
 use Symfony\Component\Console\Tester\CommandTester;
 use Test\Generated\Weather\WeatherRegistry;
 use Test\Support\SqliteAccess;
@@ -51,7 +53,7 @@ final class MergedMappingInputTest extends TestCase
     public function testPackageModuleAndApplicationProduceTheSamePhpAndQueriesAsTheirExport(): void
     {
         $export = $this->dir . '/export';
-        $merge = (new XmlMergeTool())->execute(new XmlMergeOptions(self::WEATHER, $export, strict: true));
+        $merge = (new XmlMergeTool())->execute(new XmlMergeOptions([self::WEATHER], $export, strict: true));
         self::assertSame(['Test\Generated\Weather'], $merge->mapperKeys);
         self::assertCount(1, $merge->writtenFiles);
         $origins = array_column($merge->origins, 'sourceFile', 'id');
@@ -64,14 +66,14 @@ final class MergedMappingInputTest extends TestCase
         self::assertSame($module, $origins['scope']);
         self::assertSame($app, $origins['stations']);
 
-        $diag = (new DiagnosticsTool())->execute(new DiagnosticsOptions(self::WEATHER, noSql: true, strict: true));
+        $diag = (new DiagnosticsTool())->execute(new DiagnosticsOptions([self::WEATHER], noSql: true, strict: true));
         self::assertSame($merge->files, $diag->files);
         self::assertSame([], $diag->parseErrors);
         self::assertSame(1, $diag->parsedCount);
 
         $generator = new CodegenTool();
-        $direct = $generator->execute(new CodegenOptions(self::WEATHER, $this->dir . '/direct'));
-        $merged = $generator->execute(new CodegenOptions($export, $this->dir . '/merged'));
+        $direct = $generator->execute(new CodegenOptions([self::WEATHER], $this->dir . '/direct'));
+        $merged = $generator->execute(new CodegenOptions([$export], $this->dir . '/merged'));
         self::assertSame(5, $direct->totalFiles);
         self::assertSame($direct->totalFiles, $merged->totalFiles);
         foreach ($direct->generatedPaths as $path) {
@@ -95,7 +97,7 @@ final class MergedMappingInputTest extends TestCase
         $input = $this->dir . '/input';
         $export = $this->dir . '/export';
         mkdir($input);
-        $options = new XmlMergeOptions($input, $export, $export . '/report.json', strict: true);
+        $options = new XmlMergeOptions([$input], $export, $export . '/report.json', strict: true);
         $tool = new XmlMergeTool();
         $generator = new CodegenTool();
         $module = '<mapper namespace="App\History"><select id="countAll" resultType="int">SELECT 2</select></mapper>';
@@ -103,7 +105,7 @@ final class MergedMappingInputTest extends TestCase
         file_put_contents($input . '/module.xml', $module);
         $first = $tool->execute($options);
         self::assertSame(['App\History', 'App\Stations'], $first->mapperKeys);
-        self::assertSame(8, $generator->execute(new CodegenOptions($export, dryRun: true))->totalFiles);
+        self::assertSame(8, $generator->execute(new CodegenOptions([$export], dryRun: true))->totalFiles);
 
         // Disabling the first mapper shifts the remaining mapper to a new file name.
         unlink($input . '/module.xml');
@@ -112,15 +114,15 @@ final class MergedMappingInputTest extends TestCase
         foreach ($first->writtenFiles as $previous) {
             self::assertFileDoesNotExist($previous);
         }
-        self::assertSame(4, $generator->execute(new CodegenOptions($export, dryRun: true))->totalFiles);
+        self::assertSame(4, $generator->execute(new CodegenOptions([$export], dryRun: true))->totalFiles);
 
         file_put_contents($input . '/module.xml', str_replace('History', 'Weather', $module));
         $third = $tool->execute($options);
         self::assertSame(['App\Stations', 'App\Weather'], $third->mapperKeys);
         self::assertSame($third->writtenFiles, glob($export . '/*.xml'));
         self::assertSame($third->toReportArray(), json_decode(file_get_contents($options->reportOut), true));
-        $direct = $generator->execute(new CodegenOptions($input, $this->dir . '/direct'));
-        $merged = $generator->execute(new CodegenOptions($export, $this->dir . '/merged'));
+        $direct = $generator->execute(new CodegenOptions([$input], $this->dir . '/direct'));
+        $merged = $generator->execute(new CodegenOptions([$export], $this->dir . '/merged'));
         self::assertSame(8, $merged->totalFiles);
         foreach ($direct->generatedPaths as $path) {
             self::assertFileEquals($path, $merged->outDir . substr($path, strlen($direct->outDir)));
@@ -130,15 +132,15 @@ final class MergedMappingInputTest extends TestCase
     public function testSchemaDiffAndPlanUseTheSameMapAndFragmentAsCodegen(): void
     {
         $export = $this->dir . '/export';
-        (new XmlMergeTool())->execute(new XmlMergeOptions(self::WEATHER, $export, strict: true));
+        (new XmlMergeTool())->execute(new XmlMergeOptions([self::WEATHER], $export, strict: true));
         $schema = new SchemaTool();
-        $diff = $schema->execute(new SchemaOptions('diff', fromMapping: self::WEATHER, toMapping: $export));
+        $diff = $schema->execute(new SchemaOptions('diff', fromMapping: [self::WEATHER], toMapping: [$export]));
         self::assertSame([], $diff->diff['changes']);
 
         $empty = $this->dir . '/empty.json';
         file_put_contents($empty, '{"driver":"pgsql","schema":"public","tables":[]}');
-        $direct = $schema->execute(new SchemaOptions('plan', from: $empty, toMapping: self::WEATHER, json: true));
-        $merged = $schema->execute(new SchemaOptions('plan', from: $empty, toMapping: $export, json: true));
+        $direct = $schema->execute(new SchemaOptions('plan', from: $empty, toMapping: [self::WEATHER], json: true));
+        $merged = $schema->execute(new SchemaOptions('plan', from: $empty, toMapping: [$export], json: true));
         $migration = $direct->plan['migration'];
         self::assertStringContainsString('CREATE TABLE IF NOT EXISTS "stations"', $migration['statements']['up'][0]);
         self::assertSame($migration['statements'], $merged->plan['migration']['statements']);
@@ -160,17 +162,17 @@ XML;
         file_put_contents($input . '/20-module.xml', str_replace('old_stations', 'stations', $map));
         file_put_contents($input . '/30-app.xml', str_replace(['App\Weather', 'old_stations'], ['App\History', 'records'], $map));
         $result = (new SchemaTool())->execute(new SchemaOptions(
-            'diff', fromMapping: self::FIXTURES . '/ok', toMapping: $input,
+            'diff', fromMapping: [self::FIXTURES . '/ok'], toMapping: [$input],
         ));
         self::assertSame(['+ table records', '+ table stations'], $result->diff['changes']);
 
         $export = $this->dir . '/export';
         $tool = new XmlMergeTool();
-        $options = new XmlMergeOptions($input, $export, strict: true);
+        $options = new XmlMergeOptions([$input], $export, strict: true);
         $tool->execute($options);
         unlink($input . '/30-app.xml');
         $tool->execute($options);
-        $diff = (new SchemaTool())->execute(new SchemaOptions('diff', fromMapping: $input, toMapping: $export));
+        $diff = (new SchemaTool())->execute(new SchemaOptions('diff', fromMapping: [$input], toMapping: [$export]));
         self::assertSame([], $diff->diff['changes'], 'An old export must not bring back the records table.');
     }
 
@@ -221,15 +223,15 @@ XML;
         putenv('ARCHETYPE_MAPPER_MAX_XML_BYTES=150');
         try {
             $diagnostics = new DiagnosticsTool();
-            $single = $diagnostics->execute(new DiagnosticsOptions($input . '/a.xml', noSql: true));
+            $single = $diagnostics->execute(new DiagnosticsOptions([$input . '/a.xml'], noSql: true));
             self::assertSame([], $single->parseErrors);
-            $both = $diagnostics->execute(new DiagnosticsOptions($input, noSql: true));
+            $both = $diagnostics->execute(new DiagnosticsOptions([$input], noSql: true));
             self::assertSame(0, $both->parsedCount);
             self::assertStringContainsString('exceeds max size', $both->parseErrors[0]);
             self::assertStringContainsString($input . '/b.xml', $both->parseErrors[0]);
             $this->expectException(ToolException::class);
             $this->expectExceptionMessage('exceeds max size');
-            (new SchemaTool())->execute(new SchemaOptions('diff', fromMapping: $input, toMapping: $input));
+            (new SchemaTool())->execute(new SchemaOptions('diff', fromMapping: [$input], toMapping: [$input]));
         } finally {
             putenv('ARCHETYPE_MAPPER_MAX_XML_BYTES' . ($previous === false ? '' : '=' . $previous));
         }
@@ -247,26 +249,27 @@ XML);
         file_put_contents($input . '/scope.xml', '<mapper namespace="Weather"><sql id="scope">1 = 1</sql></mapper>');
         file_put_contents($input . '/unused.xml', '<mapper namespace="History"/>');
 
-        $diag = (new DiagnosticsTool())->execute(new DiagnosticsOptions($input, noSql: true));
+        $diag = (new DiagnosticsTool())->execute(new DiagnosticsOptions([$input], noSql: true));
         $message = "Weather [{$input}/package.xml, {$input}/scope.xml]: Unknown resultMap id: Missing";
         self::assertSame(['[parse] ' . $message], $diag->parseErrors);
         try {
-            (new CodegenTool())->execute(new CodegenOptions($input, dryRun: true));
+            (new CodegenTool())->execute(new CodegenOptions([$input], dryRun: true));
             self::fail('Code generation should have rejected the unknown map');
         } catch (ToolException $error) {
             self::assertSame($message, $error->getMessage());
         }
         $this->expectException(ToolException::class);
         $this->expectExceptionMessage($message);
-        (new SchemaTool())->execute(new SchemaOptions('diff', fromMapping: $input, toMapping: self::WEATHER));
+        (new SchemaTool())->execute(new SchemaOptions('diff', fromMapping: [$input], toMapping: [self::WEATHER]));
     }
 
     public function testOverrideReplacesOnlyTheNamedSqlProfileAndKeepsOtherQueries(): void
     {
         $input = $this->dir . '/input';
         mkdir($input);
-        copy(self::FIXTURES . '/../profile/profile-select.xml', $input . '/10-package.xml');
-        file_put_contents($input . '/20-module.xml', <<<'XML'
+        $paths = [$input . '/z-package.xml', $input . '/a-module.xml'];
+        copy(self::FIXTURES . '/../profile/profile-select.xml', $paths[0]);
+        file_put_contents($paths[1], <<<'XML'
 <mapper namespace="Archetype\Codegen\User\ExampleUser">
   <select id="getUser" profile="pg" resultMap="UserMap">
     SELECT id, username, uuid FROM active_users WHERE id = #{id}
@@ -274,19 +277,19 @@ XML);
 </mapper>
 XML);
         $export = $this->dir . '/export';
-        $merge = (new XmlMergeTool())->execute(new XmlMergeOptions($input, $export, strict: true));
+        $merge = (new XmlMergeTool())->execute(new XmlMergeOptions($paths, $export, strict: true));
         $sources = [];
         foreach ($merge->origins as $origin) {
             if ($origin['id'] === 'getUser') {
                 $sources[$origin['profile'] ?? 'default'] = basename($origin['sourceFile']);
             }
         }
-        self::assertSame(['default' => '10-package.xml', 'pg' => '20-module.xml'], $sources);
+        self::assertSame(['default' => 'z-package.xml', 'pg' => 'a-module.xml'], $sources);
         $generator = new CodegenTool();
         $path = '/Archetype/Codegen/User/ExampleUser/ExampleUserDataAccess.php';
         foreach ([null, 'pg', 'mysql'] as $profile) {
-            $direct = $generator->execute(new CodegenOptions($input, $this->dir . '/direct', profile: $profile));
-            $merged = $generator->execute(new CodegenOptions($export, $this->dir . '/merged', profile: $profile));
+            $direct = $generator->execute(new CodegenOptions($paths, $this->dir . '/direct', profile: $profile));
+            $merged = $generator->execute(new CodegenOptions([$export], $this->dir . '/merged', profile: $profile));
             self::assertFileEquals($direct->outDir . $path, $merged->outDir . $path);
             $php = file_get_contents($direct->outDir . $path);
             self::assertStringContainsString($profile === 'pg' ? 'FROM active_users' : 'FROM users', $php);
@@ -300,7 +303,7 @@ XML);
         $out = $this->dir . '/out.json';
         try {
             (new SchemaTool())->execute(new SchemaOptions(
-                $action, db: 'pg', out: $out, fromMapping: self::FIXTURES . '/conflict', toMapping: self::WEATHER,
+                $action, db: 'pg', out: $out, fromMapping: [self::FIXTURES . '/conflict'], toMapping: [self::WEATHER],
             ));
             self::fail('Expected a select/update conflict');
         } catch (ToolException $error) {
@@ -318,24 +321,135 @@ XML);
         yield ['plan'];
     }
 
-    public function testHybridInterfaceAddsAttributesAfterXmlOverrides(): void
+    public function testRepeatedInputOptionsPreserveTheOrderOfFilesAndDirectories(): void
+    {
+        $package = $this->dir . '/z-package.xml';
+        $changes = $this->dir . '/a-<info>-changes';
+        mkdir($changes);
+        copy(self::WEATHER . '/10-package/stations.xml', $package);
+        copy(self::WEATHER . '/30-app/stations.xml', $changes . '/20-order.xml');
+        copy(self::WEATHER . '/20-module/stations.xml', $changes . '/10-filter.xml');
+
+        $export = $this->dir . '/export';
+        $args = ['--in', $package, '--in=' . $changes];
+        $merge = json_decode($this->runCli(['xml:merge', '--out', $export, '--strict', '--json', ...$args]), true, flags: JSON_THROW_ON_ERROR);
+        self::assertSame([$package, $changes], $merge['input']['paths']);
+        self::assertSame([$package, $changes . '/10-filter.xml', $changes . '/20-order.xml'], $merge['input']['files']);
+        $sources = array_column($merge['origins'], 'sourceFile', 'id');
+        self::assertSame($package, $sources['countAll']);
+        self::assertSame($changes . '/10-filter.xml', $sources['scope']);
+        self::assertSame($changes . '/20-order.xml', $sources['stations']);
+        $diag = json_decode($this->runCli(['diagnostics', '--no-sql', '--strict', '--json', ...$args]), true, flags: JSON_THROW_ON_ERROR);
+        self::assertSame($merge['input'], $diag['input']);
+        self::assertSame(1, $diag['parse']['parsed']);
+
+        $this->runCli(['codegen', '--out', $this->dir . '/direct', ...$args]);
+        $this->runCli(['codegen', '--out', $this->dir . '/merged', '--in', $export]);
+        $path = '/Test/Generated/Weather/WeatherDataAccess.php';
+        self::assertFileEquals($this->dir . '/merged' . $path, $this->dir . '/direct' . $path);
+        self::assertStringContainsString('ORDER BY temperature DESC', file_get_contents($this->dir . '/direct' . $path));
+
+        $this->runCli(['codegen', '--out', $this->dir . '/reversed', '--in', $changes, '--in', $package]);
+        self::assertStringNotContainsString('ORDER BY temperature DESC', file_get_contents($this->dir . '/reversed' . $path));
+    }
+
+    public function testBothSidesOfSchemaCommandsHaveTheirOwnMappingOrder(): void
+    {
+        $before = $this->dir . '/z-<info>-before.xml';
+        $after = $this->dir . '/a-after.xml';
+        $xml = file_get_contents(self::WEATHER . '/10-package/stations.xml');
+        file_put_contents($before, $xml);
+        file_put_contents($after, str_replace('table="stations"', 'table="readings"', $xml));
+        $inputs = [
+            '--from-mapping', $after, '--from-mapping', $before,
+            '--to-mapping', $before, '--to-mapping', $after,
+        ];
+        $diff = json_decode($this->runCli(['schema', 'diff', '--json', ...$inputs]), true, flags: JSON_THROW_ON_ERROR);
+        self::assertEqualsCanonicalizing(['- table stations', '+ table readings'], $diff['changes']);
+        $plan = json_decode($this->runCli(['schema', 'plan', '--db', 'pg', '--json', ...$inputs]), true, flags: JSON_THROW_ON_ERROR);
+        $migration = $plan['plan']['migration'];
+        self::assertSame([$after, $before], $migration['source']['fromMapping']);
+        self::assertSame([$before, $after], $migration['source']['toMapping']);
+        $single = $this->runCli(['schema', 'plan', '--db', 'pg', '--json', '--from-mapping', $before, '--to-mapping', $after]);
+        $expected = json_decode($single, true, flags: JSON_THROW_ON_ERROR)['plan']['migration'];
+        self::assertSame($expected['statements'], $migration['statements']);
+        self::assertSame($expected['checksum'], $migration['checksum']);
+    }
+
+    public function testDuplicateTablesReportBothTargetInputs(): void
+    {
+        $base = self::WEATHER . '/10-package/stations.xml';
+        $other = $this->dir . '/other.xml';
+        file_put_contents($other, str_replace('Test\Generated\Weather', 'Test\Generated\Other', file_get_contents($base)));
+
+        $error = $this->runCli([
+            'schema', 'diff', '--from-mapping', $base, '--to-mapping', $base, '--to-mapping', $other, '--json',
+        ], 2);
+        self::assertStringContainsString("Duplicate table 'stations' across mapper schemas", $error);
+        self::assertStringContainsString($base . ', ' . $other, $error);
+    }
+
+    public function testTypeConflictsAcrossArgumentsStopBeforeWritingXmlPhpOrSql(): void
+    {
+        $base = self::FIXTURES . '/conflict/10-vendor/user.xml';
+        $override = self::FIXTURES . '/conflict/20-app/user-conflict.xml';
+        $out = $this->dir . '/out';
+        $args = ['--in', $base, '--in', $override];
+        foreach ([
+            [['xml:merge', ...$args, '--strict', '--out', $out], 2],
+            [['codegen', ...$args, '--out', $out], 1],
+            [['diagnostics', ...$args, '--no-sql'], 1],
+            [['schema', 'plan', '--db', 'pg', '--from-mapping', self::WEATHER,
+                '--to-mapping', $base, '--to-mapping', $override, '--out', $out], 2],
+        ] as [$command, $exit]) {
+            $message = $this->runCli($command, $exit);
+            self::assertStringContainsString('getUser', $message);
+            self::assertStringContainsString('user.xml', $message);
+            self::assertStringContainsString('user-conflict.xml', $message);
+            self::assertFileDoesNotExist($out);
+        }
+    }
+
+    /** @param list<string> $args */
+    private function runCli(array $args, int $expectedExit = 0): string
+    {
+        $app = new ArchetypeApplication();
+        $app->setAutoExit(false);
+        $app->setCatchExceptions(false);
+        $output = new BufferedOutput();
+        $exit = $app->run(new ArgvInput(['archetype', ...$args]), $output);
+        $text = $output->fetch();
+        self::assertSame($expectedExit, $exit, $text);
+        return $text;
+    }
+
+    /** @dataProvider hybridInputs */
+    public function testHybridInterfaceAddsAttributesAfterXmlOverrides(bool $separateInputs): void
     {
         $input = $this->dir . '/input';
         mkdir($input . '/hybrid', 0700, true);
         copy(__DIR__ . '/../Support/Interfaces/HybridOrderRepository.php', $input . '/HybridOrderRepository.php');
         copy(self::FIXTURES . '/../hybrid/hybrid-order-mapper.xml', $input . '/hybrid/hybrid-order-mapper.xml');
-        file_put_contents($input . '/override.xml', <<<'XML'
+        $override = $separateInputs ? $this->dir . '/a-override.xml' : $input . '/override.xml';
+        file_put_contents($override, <<<'XML'
 <mapper namespace="App\HybridOrder">
   <select id="search" resultMap="OrderMap">
     SELECT * FROM orders WHERE status = #{status} ORDER BY id DESC
   </select>
 </mapper>
 XML);
-        $result = (new CodegenTool())->execute(new CodegenOptions($input, $this->dir . '/php'));
+        $paths = $separateInputs ? [$input, $override] : [$input];
+        $result = (new CodegenTool())->execute(new CodegenOptions($paths, $this->dir . '/php'));
         self::assertSame(6, $result->totalFiles);
         $sql = file_get_contents($result->outDir . '/App/HybridOrder/HybridOrderDataAccess.php');
         self::assertStringContainsString('ORDER BY id DESC', $sql);
         self::assertStringContainsString('SELECT COUNT(*) FROM orders', $sql);
         self::assertStringContainsString('INSERT INTO orders', $sql);
+    }
+
+    public static function hybridInputs(): iterable
+    {
+        yield 'one directory' => [false];
+        yield 'override outside the interface directory' => [true];
     }
 }

@@ -26,7 +26,7 @@ final class XmlToolInputPathSafetyTest extends TestCase
             $this->expectException(ToolException::class);
             $this->expectExceptionMessage('XML file escapes input root via symlink');
             $tool->execute(new CodegenOptions(
-                inPath: $root,
+                inputPaths: [$root],
                 outDir: $base . '/out',
                 dryRun: true
             ));
@@ -44,7 +44,7 @@ final class XmlToolInputPathSafetyTest extends TestCase
             $this->expectException(ToolException::class);
             $this->expectExceptionMessage('XML file escapes input root via symlink');
             $tool->execute(new DiagnosticsOptions(
-                inPath: $root,
+                inputPaths: [$root],
                 noSql: true
             ));
         } finally {
@@ -61,7 +61,7 @@ final class XmlToolInputPathSafetyTest extends TestCase
             $this->expectException(ToolException::class);
             $this->expectExceptionMessage('XML file escapes input root via symlink');
             $tool->execute(new XmlMergeOptions(
-                inPath: $root,
+                inputPaths: [$root],
                 strict: false
             ));
         } finally {
@@ -83,7 +83,7 @@ final class XmlToolInputPathSafetyTest extends TestCase
 
             $tool = new DiagnosticsTool(dirname(__DIR__, 2));
             $result = $tool->execute(new DiagnosticsOptions(
-                inPath: $link,
+                inputPaths: [$link],
                 noSql: true
             ));
 
@@ -100,7 +100,7 @@ final class XmlToolInputPathSafetyTest extends TestCase
         try {
             $this->expectException(ToolException::class);
             $this->expectExceptionMessage('XML file escapes input root via symlink');
-            (new SchemaTool())->execute(new SchemaOptions('diff', fromMapping: $root, toMapping: $root));
+            (new SchemaTool())->execute(new SchemaOptions('diff', fromMapping: [$root], toMapping: [$root]));
         } finally {
             $this->rmrf($base);
         }
@@ -116,7 +116,7 @@ final class XmlToolInputPathSafetyTest extends TestCase
             symlink(realpath(__DIR__ . '/../fixtures/xml/hybrid'), $root . '/hybrid');
             $this->expectException(ToolException::class);
             $this->expectExceptionMessage('XML file escapes input root via symlink');
-            (new CodegenTool())->execute(new CodegenOptions($root, dryRun: true));
+            (new CodegenTool())->execute(new CodegenOptions([$root], dryRun: true));
         } finally {
             $this->rmrf($base);
         }
@@ -132,10 +132,10 @@ final class XmlToolInputPathSafetyTest extends TestCase
             file_put_contents($base, '<mapper namespace="Weather"><sql id="scope">1 = 1</sql></mapper>');
             file_put_contents($override, '<mapper namespace="Weather"><sql id="scope">temperature &gt; 0</sql></mapper>');
             symlink($base, $root . '/30.xml');
-            $merge = (new XmlMergeTool())->execute(new XmlMergeOptions($root, strict: true));
+            $merge = (new XmlMergeTool())->execute(new XmlMergeOptions([$root], strict: true));
             self::assertSame([realpath($base), realpath($override)], $merge->files);
             self::assertSame(realpath($override), array_column($merge->origins, 'sourceFile', 'id')['scope']);
-            $diagnostics = (new DiagnosticsTool())->execute(new DiagnosticsOptions($root, noSql: true));
+            $diagnostics = (new DiagnosticsTool())->execute(new DiagnosticsOptions([$root], noSql: true));
             self::assertSame($merge->files, $diagnostics->files);
             self::assertSame(1, $diagnostics->parsedCount);
         } finally {

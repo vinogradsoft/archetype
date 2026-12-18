@@ -9,72 +9,84 @@ use Archetype\XmlMerge\XmlMergeService;
 /** @internal Canonical input paths for the mapping commands. */
 final class MappingInput
 {
-    /** @var array<string, true> */
-    private array $xmlFiles = [];
-    /** @var list<string> */
+    /** @var array<string, array<string, true>> XML paths grouped by input in argument order. */
+    private array $xmlByInput = [];
+    /** @var array<string, string> PHP file => root for its relative XML references. */
     public readonly array $phpFiles;
-    private readonly string $root;
 
+    /** @param array<mixed> $paths Unvalidated command or tool arguments. */
     public function __construct(
-        private readonly string $path,
+        array $paths,
         private readonly int $errorCode = ToolException::EXIT_INVALID_INPUT,
         bool $includePhp = false,
     ) {
-        $real = realpath($path);
-        if ($real === false || (!is_dir($real) && !is_file($real))) {
-            throw new ToolException("Input path not found: {$path}", $errorCode);
+        if ($paths === [] || !array_is_list($paths)) {
+            throw new ToolException('Expected a non-empty list of mapping paths', $errorCode);
         }
-        if (is_file($real)) {
-            $this->root = dirname($real);
-            $this->phpFiles = [];
-            if (!$includePhp || strtolower(pathinfo($path, PATHINFO_EXTENSION)) === 'xml') {
-                $this->xmlFiles[$real] = true;
+        foreach ($paths as $index => $path) {
+            if (!is_string($path) || $path === '' || str_contains($path, "\0")) {
+                throw new ToolException('Invalid mapping path at position ' . ($index + 1), $errorCode);
             }
-            return;
+            $real = realpath($path);
+            if ($real === false || (!is_dir($real) && !is_file($real))) {
+                throw new ToolException("Input path not found: {$path}", $errorCode);
+            }
+            unset($this->xmlByInput[$real]);
+            $this->xmlByInput[$real] = [];
         }
 
-        $this->root = $real;
         $phpFiles = [];
-        $entries = new \RecursiveIteratorIterator(
-            new \RecursiveDirectoryIterator($real, \FilesystemIterator::SKIP_DOTS),
-        );
-        foreach ($entries as $entry) {
-            if (!$entry->isFile()) {
+        foreach (array_keys($this->xmlByInput) as $root) {
+            if (is_file($root)) {
+                $this->xmlByInput[$root][$root] = true;
                 continue;
             }
-            $extension = strtolower($entry->getExtension());
-            if ($extension === 'xml') {
-                $this->addXml($entry->getPathname());
-            } elseif ($includePhp && $extension === 'php') {
-                $file = $entry->getRealPath();
-                if ($file !== false && $this->contains($file)) {
-                    $phpFiles[$file] = true;
+            $entries = new \RecursiveIteratorIterator(
+                new \RecursiveDirectoryIterator($root, \FilesystemIterator::SKIP_DOTS),
+            );
+            foreach ($entries as $entry) {
+                if (!$entry->isFile()) {
+                    continue;
+                }
+                $extension = strtolower($entry->getExtension());
+                if ($extension === 'xml') {
+                    $this->addXml($root, $entry->getPathname());
+                } elseif ($includePhp && $extension === 'php') {
+                    $file = $entry->getRealPath();
+                    if ($file !== false && self::contains($root, $file)) {
+                        $phpFiles[$file] = $root;
+                    }
                 }
             }
         }
         ksort($phpFiles, SORT_STRING);
-        $this->phpFiles = array_keys($phpFiles);
+        $this->phpFiles = $phpFiles;
     }
 
-    public function addHybridXml(string $relativePath, string $interface): string
+    public function addHybridXml(string $root, string $relativePath, string $interface): string
     {
-        return $this->addXml($this->root . DIRECTORY_SEPARATOR . $relativePath, $interface);
+        return $this->addXml($root, $root . DIRECTORY_SEPARATOR . $relativePath, $interface);
     }
 
     public function hasXml(): bool
     {
-        return $this->xmlFiles !== [];
+        return array_any($this->xmlByInput, static fn(array $files): bool => $files !== []);
     }
 
     public function merge(bool $failOnConflict = true): XmlMergeResult
     {
-        if (!$this->hasXml()) {
-            throw new ToolException("No XML files found in mapping directory: {$this->path}", $this->errorCode);
+        $ordered = [];
+        foreach ($this->xmlByInput as $files) {
+            ksort($files, SORT_STRING);
+            foreach ($files as $file => $_) {
+                $ordered[] = $file;
+            }
         }
-        $files = array_keys($this->xmlFiles);
-        sort($files, SORT_STRING);
+        if ($ordered === []) {
+            throw new ToolException('No XML files found in mapping inputs: ' . implode(', ', array_keys($this->xmlByInput)), $this->errorCode);
+        }
         try {
-            return (new XmlMergeService())->mergeFiles($files, $failOnConflict);
+            return (new XmlMergeService())->mergeFiles($ordered, $failOnConflict);
         } catch (\RuntimeException $error) {
             throw new ToolException($error->getMessage(), $this->errorCode);
         }
@@ -89,7 +101,7 @@ final class MappingInput
         return $source . ': ' . $error->getMessage();
     }
 
-    private function addXml(string $path, ?string $interface = null): string
+    private function addXml(string $root, string $path, ?string $interface = null): string
     {
         $file = realpath($path);
         if ($file === false || !is_file($file)) {
@@ -98,15 +110,15 @@ final class MappingInput
                 : "Hybrid XML file not found: {$path} (referenced by {$interface})";
             throw new ToolException($message, $this->errorCode);
         }
-        if (!$this->contains($file)) {
+        if (!self::contains($root, $file)) {
             throw new ToolException("XML file escapes input root via symlink: {$path}", $this->errorCode);
         }
-        $this->xmlFiles[$file] = true;
+        $this->xmlByInput[$root][$file] = true;
         return $file;
     }
 
-    private function contains(string $file): bool
+    private static function contains(string $root, string $file): bool
     {
-        return str_starts_with($file, rtrim($this->root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR);
+        return str_starts_with($file, rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR);
     }
 }

@@ -6,6 +6,7 @@ namespace Archetype\Tool;
 final class DiagnosticsResult
 {
     /**
+     * @param list<string> $inputPaths
      * @param list<string> $files
      * @param list<string> $parseErrors
      * @param list<string> $sqlWarnings
@@ -15,7 +16,7 @@ final class DiagnosticsResult
      * @param array<string,mixed> $runtimeMetrics
      */
     public function __construct(
-        public readonly string $inputPath,
+        public readonly array $inputPaths,
         public readonly array $files,
         public readonly ?string $profile,
         public readonly ?string $fetchProfile,
@@ -54,7 +55,7 @@ final class DiagnosticsResult
     {
         return [
             'input' => [
-                'path' => $this->inputPath,
+                'paths' => $this->inputPaths,
                 'files' => $this->files,
                 'count' => count($this->files),
             ],

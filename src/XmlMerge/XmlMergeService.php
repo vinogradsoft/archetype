@@ -18,7 +18,7 @@ final class XmlMergeService
     ];
 
     /**
-     * @param list<string> $files
+     * @param list<string> $files Canonical paths in merge order. A repeated path keeps its last position.
      */
     public function mergeFiles(array $files, bool $failOnConflict = true): XmlMergeResult
     {
@@ -37,8 +37,8 @@ final class XmlMergeService
         /** @var list<XmlMergeConflict> $conflicts */
         $conflicts = [];
 
-        foreach ($files as $file) {
-            $xml = $this->readValidatedXmlFile($file, $fileSignatures[$file], $maxBytes);
+        foreach ($fileSignatures as $file => $signature) {
+            $xml = $this->readValidatedXmlFile($file, $signature, $maxBytes);
             try {
                 $root = MapperXmlDocument::root($xml, preserveCdata: true);
             } catch (MapperParseException $error) {
@@ -105,6 +105,13 @@ final class XmlMergeService
     {
         $signatures = [];
         foreach ($files as $file) {
+            if (isset($signatures[$file])) {
+                // Move the original signature so overlapping inputs cannot apply the same XML twice.
+                $signature = $signatures[$file];
+                unset($signatures[$file]);
+                $signatures[$file] = $signature;
+                continue;
+            }
             $identity = $this->fileIdentity($file, 'validation', $maxBytes);
             $hash = @hash_file('sha256', $file);
             if ($hash === false) {
