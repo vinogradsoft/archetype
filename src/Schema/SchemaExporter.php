@@ -13,6 +13,14 @@ use Archetype\Database\PdoClient;
  */
 final class SchemaExporter
 {
+    private const array PG_FK_ACTIONS = [
+        'a' => 'NO ACTION',
+        'r' => 'RESTRICT',
+        'c' => 'CASCADE',
+        'n' => 'SET NULL',
+        'd' => 'SET DEFAULT',
+    ];
+
     /** @return Snapshot */
     public function export(PdoClient $client, ?string $schema = null): array
     {
@@ -68,7 +76,10 @@ final class SchemaExporter
               'join pg_catalog.pg_attribute a on a.attrelid = t.oid and a.attnum = c.ordinal_position ' .
               'where c.table_schema = :schema and c.table_name = :table order by c.ordinal_position'
             : 'select column_name as column_name, column_type as column_type, ' .
-              'is_nullable as is_nullable, column_default as column_default from information_schema.columns ' .
+              'is_nullable as is_nullable, ' .
+              // MariaDB quotes string defaults. Its unquoted NULL represents SQL NULL.
+              "case when version() like '%MariaDB%' and column_default = 'NULL' then null " .
+              'else column_default end as column_default from information_schema.columns ' .
               'where table_schema = :schema and table_name = :table order by ordinal_position';
 
         $columns = [];
@@ -100,19 +111,25 @@ final class SchemaExporter
     private function pgForeignKeys(PdoClient $client, string $schema, string $table): array
     {
         $rows = $client->select(
-            'select kcu.constraint_name, kcu.column_name, ccu.table_name as foreign_table_name, ' .
-            'ccu.column_name as foreign_column_name, rc.update_rule, rc.delete_rule ' .
-            'from information_schema.table_constraints tc ' .
-            'join information_schema.key_column_usage kcu on tc.constraint_name = kcu.constraint_name ' .
-            'and tc.table_schema = kcu.table_schema and tc.table_name = kcu.table_name ' .
-            'join information_schema.referential_constraints rc on tc.constraint_name = rc.constraint_name ' .
-            'and tc.constraint_schema = rc.constraint_schema ' .
-            'join information_schema.constraint_column_usage ccu on rc.unique_constraint_name = ccu.constraint_name ' .
-            'and rc.unique_constraint_schema = ccu.constraint_schema ' .
-            'where tc.constraint_type = :type and tc.table_schema = :schema and tc.table_name = :table ' .
-            'order by kcu.ordinal_position',
-            ['type' => 'FOREIGN KEY', 'schema' => $schema, 'table' => $table]
+            // Pair columns by their position in the constraint, including references to unique indexes.
+            'select fk.conname as constraint_name, col.attname as column_name, ' .
+            'parent.relname as foreign_table_name, ref.attname as foreign_column_name, ' .
+            'fk.confupdtype as update_rule, fk.confdeltype as delete_rule ' .
+            'from pg_catalog.pg_constraint fk ' .
+            'join pg_catalog.pg_class child on child.oid = fk.conrelid ' .
+            'join pg_catalog.pg_namespace ns on ns.oid = child.relnamespace ' .
+            'join pg_catalog.pg_class parent on parent.oid = fk.confrelid ' .
+            'cross join lateral unnest(fk.conkey, fk.confkey) with ordinality as k(local_num, ref_num, pos) ' .
+            'join pg_catalog.pg_attribute col on col.attrelid = child.oid and col.attnum = k.local_num ' .
+            'join pg_catalog.pg_attribute ref on ref.attrelid = parent.oid and ref.attnum = k.ref_num ' .
+            "where fk.contype = 'f' and ns.nspname = :schema and child.relname = :table " .
+            'order by fk.conname, k.pos',
+            ['schema' => $schema, 'table' => $table]
         );
+        foreach ($rows as $i => $row) {
+            $rows[$i]['update_rule'] = self::PG_FK_ACTIONS[$row['update_rule']];
+            $rows[$i]['delete_rule'] = self::PG_FK_ACTIONS[$row['delete_rule']];
+        }
         return $this->groupForeignKeys($rows);
     }
 
@@ -125,9 +142,9 @@ final class SchemaExporter
             'rc.update_rule as update_rule, rc.delete_rule as delete_rule ' .
             'from information_schema.key_column_usage kcu ' .
             'join information_schema.referential_constraints rc on kcu.constraint_name = rc.constraint_name ' .
-            'and kcu.constraint_schema = rc.constraint_schema ' .
+            'and kcu.constraint_schema = rc.constraint_schema and kcu.table_name = rc.table_name ' .
             'where kcu.table_schema = :schema and kcu.table_name = :table and kcu.referenced_table_name is not null ' .
-            'order by kcu.ordinal_position',
+            'order by kcu.constraint_name, kcu.ordinal_position',
             ['schema' => $schema, 'table' => $table]
         );
         return $this->groupForeignKeys($rows);

@@ -181,6 +181,42 @@ XML;
     }
 
     /** @dataProvider databaseDrivers */
+    public function testCompositeForeignKeysKeepColumnPairsForPrimaryAndUniqueIndexes(string $db, string $driver): void
+    {
+        $client = $this->client($db);
+        $table = 'arc_composite_' . bin2hex(random_bytes(6));
+        $client->update("CREATE TABLE {$table} (
+            tenant_id integer NOT NULL, id integer NOT NULL, code integer NOT NULL,
+            parent_id integer NULL, parent_tenant integer NULL, next_code integer NULL,
+            label varchar(20) DEFAULT 'NULL',
+            PRIMARY KEY (tenant_id, id)
+        )");
+        try {
+            $client->update("CREATE UNIQUE INDEX {$table}_code ON {$table} (code, tenant_id)");
+            $client->update("ALTER TABLE {$table} ADD CONSTRAINT {$table}_parent
+                FOREIGN KEY (parent_tenant, parent_id) REFERENCES {$table} (tenant_id, id) ON DELETE SET NULL");
+            $client->update("ALTER TABLE {$table} ADD CONSTRAINT {$table}_next
+                FOREIGN KEY (next_code, tenant_id) REFERENCES {$table} (code, tenant_id) ON UPDATE CASCADE");
+
+            $snapshot = (new SchemaExporter())->export($client);
+            $definition = $snapshot['tables'][$table];
+            self::assertSame($driver, $snapshot['driver']);
+            self::assertNull($definition['columns']['parent_id']['default']);
+            self::assertStringContainsString('NULL', $definition['columns']['label']['default']);
+            $parent = $definition['foreignKeys'][$table . '_parent'];
+            self::assertSame(['parent_tenant', 'parent_id'], $parent['columns']);
+            self::assertSame(['tenant_id', 'id'], $parent['refColumns']);
+            self::assertSame('SET NULL', $parent['onDelete']);
+            $next = $definition['foreignKeys'][$table . '_next'];
+            self::assertSame(['next_code', 'tenant_id'], $next['columns']);
+            self::assertSame(['code', 'tenant_id'], $next['refColumns']);
+            self::assertSame('CASCADE', $next['onUpdate']);
+        } finally {
+            $client->update("DROP TABLE IF EXISTS {$table}");
+        }
+    }
+
+    /** @dataProvider databaseDrivers */
     public function testSchemaApply(string $db, string $driver): void
     {
         $client = $this->client($db);
