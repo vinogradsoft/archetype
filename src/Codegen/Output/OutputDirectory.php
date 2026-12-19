@@ -55,12 +55,20 @@ final readonly class OutputDirectory
         return file_exists($path) || is_link($path);
     }
 
-    public static function hash(string $path): string
+    public static function checkFile(string $path): void
     {
         $stat = @lstat($path);
         if ($stat === false || $stat['nlink'] !== 1 || is_link($path) || !is_file($path)) {
             throw new OutputException("Expected a regular, unlinked output file: {$path}");
         }
+        if (!is_readable($path)) {
+            throw new OutputException("Cannot read output file: {$path}", io: true);
+        }
+    }
+
+    public static function hash(string $path): string
+    {
+        self::checkFile($path);
         $hash = @hash_file('sha256', $path);
         if ($hash === false) {
             throw new OutputException("Cannot read output file: {$path}", io: true);

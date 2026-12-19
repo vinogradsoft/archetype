@@ -21,31 +21,27 @@ final readonly class GenerationPlan
     }
 
     /** @param array<string,string> $files */
-    public static function prepare(OutputDirectory $directory, array $files): self
+    public static function prepare(OutputDirectory $directory, array $files, bool $preview = false): self
     {
-        $managed = $directory->managed;
-        if (!$managed && OutputDirectory::exists($directory->manifest)) {
+        if (!$directory->managed && OutputDirectory::exists($directory->manifest)) {
             throw new OutputException("Use --managed with the complete set of inputs for {$directory->root}");
         }
         $directory->checkDestinations($files);
-        $previous = $managed ? GenerationManifest::verify($directory) : [];
-        $changes = $managed ? [] : null;
-        $paths = $writes = $backups = $hashes = [];
+        if (!$directory->managed) {
+            return self::additive($directory, $files, $preview);
+        }
+
+        $previous = GenerationManifest::verify($directory);
+        $paths = $changes = $writes = $backups = $hashes = [];
         foreach ($files as $relative => $contents) {
             $path = $directory->path($relative);
             $paths[] = $path;
             $old = $previous[$relative] ?? null;
             if ($old === null && OutputDirectory::exists($path)) {
-                if ($managed) {
-                    throw new OutputException("Unexpected managed path: {$path}");
-                }
-                $old = OutputDirectory::hash($path);
+                throw new OutputException("Unexpected managed path: {$path}");
             }
-            $hash = hash('sha256', $contents);
-            if ($managed) {
-                $hashes[$relative] = $hash;
-                $changes[$path] = $old === null ? 'create' : ($hash === $old ? 'keep' : 'update');
-            }
+            $hash = $hashes[$relative] = hash('sha256', $contents);
+            $changes[$path] = $old === null ? 'create' : ($hash === $old ? 'keep' : 'update');
             if ($hash !== $old) {
                 $writes[$path] = $contents;
                 if ($old !== null) {
@@ -53,20 +49,41 @@ final readonly class GenerationPlan
                 }
             }
         }
-        if ($changes !== null) {
-            foreach (array_diff_key($previous, $hashes) as $relative => $hash) {
-                $path = $directory->path($relative);
-                $backups[$path] = $hash;
-                $changes[$path] = 'remove';
+        foreach (array_diff_key($previous, $hashes) as $relative => $hash) {
+            $path = $directory->path($relative);
+            $backups[$path] = $hash;
+            $changes[$path] = 'remove';
+        }
+        ksort($changes, SORT_STRING);
+        if ($writes !== [] || $backups !== []) {
+            if ($previous !== []) {
+                $backups[$directory->manifest] = hash('sha256', GenerationManifest::encode($previous));
             }
-            ksort($changes, SORT_STRING);
-            if ($writes !== [] || $backups !== []) {
-                if ($previous !== []) {
-                    $backups[$directory->manifest] = hash('sha256', GenerationManifest::encode($previous));
-                }
-                $writes[$directory->manifest] = GenerationManifest::encode($hashes);
-            }
+            $writes[$directory->manifest] = GenerationManifest::encode($hashes);
         }
         return new self($paths, $changes, $writes, $backups);
+    }
+
+    /** @param array<string,string> $files */
+    private static function additive(OutputDirectory $directory, array $files, bool $preview): self
+    {
+        $paths = $writes = $backups = [];
+        foreach ($files as $relative => $contents) {
+            $path = $directory->path($relative);
+            $paths[] = $path;
+            if (OutputDirectory::exists($path)) {
+                OutputDirectory::checkFile($path);
+                // A plain preview only lists paths. For writes, compare at most one generated file's
+                // size plus a byte, so an unrelated large file cannot exhaust the compiler's memory.
+                if ($preview || @file_get_contents($path, false, null, 0, strlen($contents) + 1) === $contents) {
+                    continue;
+                }
+                $backups[$path] = OutputDirectory::hash($path);
+            }
+            if (!$preview) {
+                $writes[$path] = $contents;
+            }
+        }
+        return new self($paths, null, $writes, $backups);
     }
 }

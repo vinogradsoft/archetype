@@ -21,7 +21,7 @@ final class GenerationPublisher
             throw new OutputException('Managed codegen requires non-empty inputs and generated files');
         }
         if ($dryRun || $files === []) {
-            return GenerationPlan::prepare($directory, $files);
+            return GenerationPlan::prepare($directory, $files, preview: true);
         }
 
         $stage = $directory->stage;

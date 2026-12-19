@@ -87,6 +87,23 @@ final class CodegenPublicationTest extends TestCase
         self::assertSame('handwritten', file_get_contents($this->out . '/Manual.php'));
     }
 
+    public function testAdditiveWritesCompareTheWholeFileAndPreserveUnchangedFiles(): void
+    {
+        $generator = new StubGenerator();
+        $files = ['First.php' => 'keep', 'Second.php' => 'replace', 'Empty.php' => ''];
+        $paths = $generator->writeFiles($files, $this->out);
+        foreach ($paths as $path) {
+            touch($path, 946684800);
+        }
+        file_put_contents($paths[1], 'replace' . str_repeat('x', 10000));
+        self::assertSame($paths, $generator->writeFiles($files, $this->out, dryRun: true));
+        self::assertSame(10007, filesize($paths[1]));
+        self::assertSame($paths, $generator->writeFiles($files, $this->out));
+        self::assertSame('replace', file_get_contents($paths[1]));
+        self::assertSame(946684800, filemtime($paths[0]));
+        self::assertSame(946684800, filemtime($paths[2]));
+    }
+
     public function testLateFailureRestoresBothReplacedAndNewFiles(): void
     {
         file_put_contents($this->root . '/First.php', 'old');
