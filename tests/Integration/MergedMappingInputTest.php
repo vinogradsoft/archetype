@@ -6,6 +6,8 @@ namespace Test\Integration;
 use Archetype\Cli\ArchetypeApplication;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
+use Archetype\Mapper\MapperRegistry;
+use Archetype\Mapper\UnitOfWork;
 use Archetype\Tool\CodegenOptions;
 use Archetype\Tool\CodegenTool;
 use Archetype\Tool\DiagnosticsOptions;
@@ -19,8 +21,10 @@ use PHPUnit\Framework\TestCase;
 use Symfony\Component\Console\Input\ArgvInput;
 use Symfony\Component\Console\Output\BufferedOutput;
 use Symfony\Component\Console\Tester\CommandTester;
+use Test\Generated\HybridWeather\HybridWeatherRegistry;
 use Test\Generated\Weather\WeatherRegistry;
 use Test\Support\SqliteAccess;
+use Test\Support\WeatherStation;
 
 final class MergedMappingInputTest extends TestCase
 {
@@ -421,6 +425,75 @@ XML);
         $text = $output->fetch();
         self::assertSame($expectedExit, $exit, $text);
         return $text;
+    }
+
+    private function hybridWeatherInput(): string
+    {
+        $input = $this->dir . '/weather';
+        mkdir($input);
+        copy(__DIR__ . '/../Support/Interfaces/HybridWeatherRepository.php', $input . '/HybridWeatherRepository.php');
+        copy(self::FIXTURES . '/../hybrid/weather/weather.xml', $input . '/weather.xml');
+        return $input;
+    }
+
+    public function testXmlResultMapCanWriteThroughAnAttributedMethod(): void
+    {
+        $options = new CodegenOptions([$this->hybridWeatherInput()], $this->dir . '/php');
+        $result = (new CodegenTool())->execute($options);
+        foreach ($result->generatedPaths as $path) {
+            require_once $path;
+        }
+
+        $db = new PdoClient(new SqliteAccess([]));
+        $db->update('CREATE TABLE stations (id INTEGER PRIMARY KEY, temperature INTEGER)');
+        $db->insert('INSERT INTO stations VALUES (1, 12)');
+        $queries = [];
+        $db->setLogger(static function (string $kind) use (&$queries): void {
+            $queries[] = $kind;
+        });
+        $clients = new ClientRegistry();
+        $clients->register('default', static fn() => $db);
+        $mappers = new MapperRegistry([WeatherStation::class => HybridWeatherRegistry::create($clients)]);
+        $mapper = $mappers->getMapper(WeatherStation::class);
+        $work = new UnitOfWork($mappers, $db->getTransactionManager());
+
+        $station = $mapper->readStation(1);
+        self::assertSame(12, $station->temperature);
+        self::assertSame($station, $mapper->readStation(1));
+        self::assertSame(['select'], $queries, 'The XML primaryKey lookup must survive the attribute merge.');
+        $station->temperature = 15;
+        $work->flush();
+        $work->clearManagedState();
+        self::assertSame(15, $mapper->readStation(1)->temperature);
+        self::assertSame(['select', 'update', 'select'], $queries);
+    }
+
+    public static function invalidHybridLinks(): iterable
+    {
+        yield 'unknown' => ['update="missing"', "references unknown statement 'missing'"];
+        yield 'wrong operation' => ['insert="changeTemperature"', 'must reference <insert>'];
+        yield 'duplicate' => ['update="changeTemperature"', 'already defined in XML'];
+    }
+
+    /** @dataProvider invalidHybridLinks */
+    public function testHybridErrorsAreReportedBeforeWritingFiles(string $link, string $reason): void
+    {
+        $input = $this->hybridWeatherInput();
+        $file = $input . '/weather.xml';
+        $xml = str_replace('update="changeTemperature"', $link, file_get_contents($file));
+        if ($link === 'update="changeTemperature"') {
+            $xml = str_replace('</mapper>', '<update id="changeTemperature">UPDATE stations SET temperature = 0</update></mapper>', $xml);
+        }
+        file_put_contents($file, $xml);
+        $out = $this->dir . '/php';
+        try {
+            (new CodegenTool())->execute(new CodegenOptions([$input], $out));
+            self::fail('Expected a mapping error');
+        } catch (ToolException $e) {
+            self::assertStringContainsString($reason, $e->getMessage());
+            self::assertStringContainsString($file, $e->getMessage());
+        }
+        self::assertDirectoryDoesNotExist($out);
     }
 
     /** @dataProvider hybridInputs */

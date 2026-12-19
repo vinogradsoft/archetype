@@ -58,6 +58,17 @@ final class AttributeParser
         string $interfaceFqcn,
         string $defaultClient = 'default',
     ): void {
+        $draft = new MapperDraft($mapper);
+        $this->collectInto($draft, $interfaceFqcn, $defaultClient);
+        $draft->validate();
+    }
+
+    public function collectInto(
+        MapperDraft $draft,
+        string $interfaceFqcn,
+        string $defaultClient = 'default',
+    ): void {
+        $mapper = $draft->mapper;
         $interface = $mapper->getInterface();
         if ($interface === null || $interface->name !== $interfaceFqcn) {
             $interface = (new InterfaceSignatureReader())->read($interfaceFqcn);
@@ -67,7 +78,6 @@ final class AttributeParser
         $ref = new \ReflectionClass($interfaceFqcn);
 
         $parser = new MapperXmlParser();
-        $lookups = [];
         foreach ($ref->getMethods() as $method) {
             $name = $method->getName();
             $node = $this->statementNode($method, $defaultClient, $interface->methods[$name]->returnType);
@@ -79,11 +89,9 @@ final class AttributeParser
             }
             $statement = $parser->parseStatement($node, $mapper);
             if ($node->hasAttribute('lookup')) {
-                $lookups[] = [$statement, $node->getAttribute('lookup')];
+                $draft->addLookup($statement, $node->getAttribute('lookup'));
             }
         }
-
-        (new MapperValidator())->validate($mapper, $lookups);
     }
 
     private function statementNode(\ReflectionMethod $method, string $defaultClient, SignatureTypeIr $return): ?\DOMElement

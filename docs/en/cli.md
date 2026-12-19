@@ -49,7 +49,7 @@ Use a new directory separate from all input trees for the first export. Rerun th
 
 Changing a `select` to an `update` is a conflict even across profiles. With `--strict`, a conflict leaves the previous XML in place and returns exit code 2. Add `--report-out var/merge-report.json` to keep the conflict details, including an empty `merged.writtenFiles` list. Always wait for a successful exit before using the export.
 
-For a hybrid mapper, the path in `#[Mapper(xml: ...)]` is relative to the `--in` directory where the generator found the PHP interface. Later inputs can override its XML. The generator merges the XML first and then adds the statements declared in PHP. The XML export alone contains no PHP attributes.
+For a hybrid mapper, the path in `#[Mapper(xml: ...)]` is relative to the `--in` directory where the generator found the PHP interface. Later inputs can override its XML. The generator merges the XML first and then adds the statements declared in PHP. A result map can therefore set `update="changeTemperature"` when `changeTemperature()` carries `#[Update]` in the interface. Declare each statement once. The XML export alone contains no PHP attributes.
 
 Try the [package, module and application example](../../tests/fixtures/xml/merge/weather) from a source checkout. The package defines the table, the module filters out nonpositive temperatures and the application sorts the list. The second command should report an empty `changes` array.
 

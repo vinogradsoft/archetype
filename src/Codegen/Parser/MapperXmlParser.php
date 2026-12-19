@@ -3,8 +3,6 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Parser;
 
-use Archetype\Codegen\Generator\GeneratorContext;
-use Archetype\Codegen\Generator\L2CollectionCachePlanner;
 use Archetype\Codegen\Ir\FieldMapIr;
 use Archetype\Codegen\Ir\EmbeddableMapIr;
 use Archetype\Codegen\Ir\EmbeddableRefIr;
@@ -29,6 +27,7 @@ use Archetype\Codegen\Ir\WriteFieldIr;
 use Archetype\Codegen\Ir\WriteMapIr;
 use Archetype\Codegen\Ir\Sql\SqlNode;
 use Archetype\Codegen\Runtime\SqlHelper;
+use Archetype\Schema\Ir\MapperSchemaIr;
 use DOMElement;
 
 final class MapperXmlParser
@@ -39,7 +38,7 @@ final class MapperXmlParser
     private array $sqlFragments = [];
     private ?string $fetchProfile = null;
     private ?ResultMapParser $resultMapParser = null;
-    private ?\Archetype\Schema\Ir\MapperSchemaIr $lastSchemaIr = null;
+    private ?MapperSchemaIr $lastSchemaIr = null;
     private ?SqlNodeBuilder $sqlNodeBuilder = null;
 
     public function parseFile(
@@ -62,6 +61,20 @@ final class MapperXmlParser
         ?string $fetchProfile = null
     ): MapperIr
     {
+        $draft = $this->parseDraft($xml, $interfaceFqcn, $interfaceOverride, $profile, $fetchProfile);
+        $mapper = $draft->validate();
+        $this->lastSchemaIr = $draft->schema;
+        return $mapper;
+    }
+
+    public function parseDraft(
+        string $xml,
+        ?string $interfaceFqcn = null,
+        bool $interfaceOverride = false,
+        ?string $profile = null,
+        ?string $fetchProfile = null,
+    ): MapperDraft {
+        $this->lastSchemaIr = null;
         $root = MapperXmlDocument::root($xml);
         $this->fetchProfile = $fetchProfile;
         $this->resultMapParser = null;
@@ -248,18 +261,16 @@ final class MapperXmlParser
             throw new MapperParseException("Unsupported tag: <{$tag}>");
         }
 
-        (new MapperValidator())->validate($mapper, $lookups);
-
-        $this->lastSchemaIr = $this->resultMapParser !== null
-            ? $this->resultMapParser->getCollectedSchema()
-            : new \Archetype\Schema\Ir\MapperSchemaIr();
-
-        return $mapper;
+        return new MapperDraft(
+            $mapper,
+            $lookups,
+            $this->resultMapParser?->getCollectedSchema() ?? new MapperSchemaIr(),
+        );
     }
 
-    public function getLastSchemaIr(): \Archetype\Schema\Ir\MapperSchemaIr
+    public function getLastSchemaIr(): MapperSchemaIr
     {
-        return $this->lastSchemaIr ?? new \Archetype\Schema\Ir\MapperSchemaIr();
+        return $this->lastSchemaIr ?? new MapperSchemaIr();
     }
 
     private function getResultMapParser(): ResultMapParser

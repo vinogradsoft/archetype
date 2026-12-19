@@ -108,7 +108,7 @@ final class CodegenTool
             foreach ($bindings as $key => $hybrid) {
                 $interface = $hybrid ?? $options->interface;
                 try {
-                    $mapper = $parser->parseString(
+                    $draft = $parser->parseDraft(
                         $merged->mergedXml[$key],
                         $interface,
                         $interface !== null,
@@ -116,8 +116,9 @@ final class CodegenTool
                         $options->fetchProfile,
                     );
                     if ($hybrid !== null) {
-                        $attrParser->parseInto($mapper, $hybrid, $interfaces[$hybrid]->client);
+                        $attrParser->collectInto($draft, $hybrid, $interfaces[$hybrid]->client);
                     }
+                    $mapper = $draft->validate();
                 } catch (\RuntimeException $error) {
                     $this->fail(MappingInput::parseError($merged, $key, $error));
                 }

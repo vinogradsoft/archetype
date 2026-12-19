@@ -1,0 +1,9 @@
+<mapper namespace="Test\Generated\HybridWeather">
+  <resultMap id="StationMap" type="Test\Support\WeatherStation" update="changeTemperature">
+    <id property="id" column="id"/>
+    <result property="temperature" column="temperature"/>
+  </resultMap>
+  <select id="readStation" resultMap="StationMap" lookup="primaryKey">
+    SELECT id, temperature FROM stations WHERE id = #{id}
+  </select>
+</mapper>
