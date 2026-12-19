@@ -174,8 +174,8 @@ final class SqlHelper
     }
 
     /**
-     * Parse portable comments before collecting mapper parameters. Only the SQL
-     * emitter can specialize the remaining operators for the selected provider.
+     * Parse portable comments before collecting mapper parameters. The planner
+     * then specializes ambiguous operators for each supported comment style.
      * @param 'portable'|'standard'|'mysql' $dialect
      */
     public static function stripLineComments(string $sql, string $dialect = 'portable'): string
@@ -278,7 +278,7 @@ final class SqlHelper
     public static function normalizeSql(string $sql): string
     {
         // An optional branch can leave just a comment, e.g. an omitted foreach item.
-        if ((str_contains($sql, '/*') || str_contains($sql, '--')) && trim(self::codeMask($sql)) === '') {
+        if ((str_contains($sql, '/*') || str_contains($sql, '--')) && trim(SqlBoundaries::codeMask($sql)) === '') {
             return '';
         }
         // Isolated ASCII spaces need no rewriting, even inside quotes.
@@ -287,7 +287,7 @@ final class SqlHelper
         }
         // Leave dialect-specific line boundaries to the server. A collapsed newline can
         // turn a predicate into part of a PostgreSQL --comment or a MySQL # comment.
-        if ((str_contains($sql, "\n") || str_contains($sql, "\r")) && self::mayContainLineComment($sql)) {
+        if ((str_contains($sql, "\n") || str_contains($sql, "\r")) && SqlBoundaries::mayContainLineComment($sql)) {
             return trim($sql);
         }
 
@@ -295,49 +295,6 @@ final class SqlHelper
             preg_replace('/\s+/', ' ', $part)
                 ?? throw new \RuntimeException('Cannot normalize SQL whitespace: ' . preg_last_error_msg())
         ));
-    }
-
-    private static function mayContainLineComment(string $sql): bool
-    {
-        return str_contains($sql, '--') || (str_contains($sql, '#') && preg_match('/#(?![{>-])/', $sql) === 1);
-    }
-
-    /** Expose SQL boundaries without interpreting punctuation inside quotes or comments. */
-    private static function codeMask(string $sql): string
-    {
-        $code = '';
-        $start = 0;
-        foreach (SqlLexer::scan($sql, 'spans') as $offset => $span) {
-            // Preserve byte offsets. MySQL and MariaDB can execute versioned comments.
-            $comment = $span[0] === '-' || ($span[0] === '/' && $span !== SqlLexer::PROJECTION && $span !== SqlLexer::GROUP_BY
-                && !str_starts_with($span, '/*!') && !str_starts_with($span, '/*M!'));
-            $code .= substr($sql, $start, $offset - $start) . str_repeat($comment ? ' ' : 'x', strlen($span));
-            $start = $offset + strlen($span);
-        }
-        return $code . substr($sql, $start);
-    }
-
-    /** Keep trailing comments in the same statement as the clause being added. */
-    private static function statementBody(string $sql): string
-    {
-        if (!str_contains($sql, ';')) {
-            return rtrim($sql);
-        }
-        $code = self::codeMask($sql);
-        $end = strpos($code, ';');
-        if ($end !== false && trim(substr($code, $end), " \t\n\r\v\f;") !== '') {
-            throw new \RuntimeException('SQL clause composition requires a single statement');
-        }
-        while ($end !== false) {
-            $sql[$end] = ' ';
-            $end = strpos($code, ';', $end + 1);
-        }
-        return rtrim($sql);
-    }
-
-    private static function beforeClause(string $head, string $separator = ' '): string
-    {
-        return self::statementBody($head) . (self::mayContainLineComment($head) ? "\n" : $separator);
     }
 
     /** @internal Both lock clauses are compiled from the validated mapping. */
@@ -358,7 +315,13 @@ final class SqlHelper
             }
         }
         $scope->assertLock($context);
-        $sql = self::statementBody($sql);
+        return self::appendLockClause($sql, $lock, $context);
+    }
+
+    /** @internal Compose the final SQL without acquiring a lock or inspecting transaction state. */
+    public static function appendLockClause(string $sql, string $lock, string $context): string
+    {
+        $sql = SqlBoundaries::statementBody($sql);
         if ($sql === '') {
             throw new \RuntimeException("Empty SQL for {$context}");
         }
@@ -374,13 +337,13 @@ final class SqlHelper
             return $sql;
         }
 
-        $positions = self::clausePositions($sql);
+        $positions = SqlBoundaries::clausePositions($sql);
         if ($positions['setOperator'] !== null) {
             throw new \RuntimeException(
                 'Cannot append WHERE clause to top-level UNION/INTERSECT/EXCEPT query; apply filter in each branch'
             );
         }
-        $cut = self::firstTopLevelPos([
+        $cut = SqlBoundaries::firstTopLevelPos([
             $positions['group'], $positions['having'], $positions['window'], $positions['order'],
             $positions['limit'],
             $positions['offset'], $positions['fetch'], $positions['lock'], $positions['returning'],
@@ -393,8 +356,8 @@ final class SqlHelper
             $head = self::groupDisjunction($head, $where + 5);
             $clause = self::groupDisjunction($clause);
         }
-        return self::beforeClause($head) . ($hasWhere ? 'AND ' : 'WHERE ')
-            . ($tail === '' ? $clause : self::beforeClause($clause) . ltrim($tail));
+        return SqlBoundaries::beforeClause($head) . ($hasWhere ? 'AND ' : 'WHERE ')
+            . ($tail === '' ? $clause : SqlBoundaries::beforeClause($clause) . ltrim($tail));
     }
 
     /**
@@ -407,11 +370,11 @@ final class SqlHelper
         $sql = '';
         foreach ($conditions as $condition) {
             if ($sql !== '') {
-                $sql = self::beforeClause($sql) . 'AND ';
+                $sql = SqlBoundaries::beforeClause($sql) . 'AND ';
             }
             $sql .= $group ? self::groupDisjunction($condition) : $condition;
         }
-        return self::beforeClause($sql, '');
+        return SqlBoundaries::beforeClause($sql, '');
     }
 
     /** AND binds more tightly than OR and MySQL XOR on either side of a new filter. */
@@ -424,7 +387,7 @@ final class SqlHelper
         foreach (SqlLexer::scan($predicate, 'tokens') as $word) {
             if ($word === 'OR' || $word === 'XOR' || $word === '||') {
                 $prefix = $start === 0 ? '' : substr($sql, 0, $start) . ' ';
-                return $prefix . '(' . self::beforeClause(ltrim($predicate), '') . ')';
+                return $prefix . '(' . SqlBoundaries::beforeClause(ltrim($predicate), '') . ')';
             }
         }
 
@@ -437,7 +400,7 @@ final class SqlHelper
         if (preg_match('/\b(?:ORDER|OFFSET|FETCH|LIMIT|UNION|INTERSECT|EXCEPT)\b/i', $sql) !== 1) {
             return;
         }
-        $positions = self::clausePositions($sql);
+        $positions = SqlBoundaries::clausePositions($sql);
         if ($positions['order'] !== null) {
             throw new \RuntimeException('Keyset pagination defines its own ORDER BY');
         }
@@ -451,34 +414,34 @@ final class SqlHelper
 
     public static function hasTopLevelSetOperator(string $sql): bool
     {
-        return self::clausePositions($sql)['setOperator'] !== null;
+        return SqlBoundaries::clausePositions($sql)['setOperator'] !== null;
     }
 
     public static function hasTopLevelRowLock(string $sql): bool
     {
-        return self::clausePositions($sql)['lock'] !== null;
+        return SqlBoundaries::clausePositions($sql)['lock'] !== null;
     }
 
     /** @param 'portable'|'standard'|'mysql' $dialect */
     public static function hasTopLevelReturning(string $sql, string $dialect = 'portable'): bool
     {
-        return stripos($sql, 'returning') !== false && self::clausePositions($sql, $dialect)['returning'] !== null;
+        return stripos($sql, 'returning') !== false && SqlBoundaries::clausePositions($sql, $dialect)['returning'] !== null;
     }
 
     public static function hasTopLevelConflict(string $sql): bool
     {
-        return self::clausePositions($sql)['conflict'] !== null;
+        return SqlBoundaries::clausePositions($sql)['conflict'] !== null;
     }
 
     /** @internal Insert an already compiled clause before an optional RETURNING and terminator. */
     public static function appendConflictClause(string $sql, string $clause): string
     {
-        $positions = self::clausePositions($sql);
+        $positions = SqlBoundaries::clausePositions($sql);
         if ($positions['conflict'] !== null) {
             throw new \RuntimeException('upsert is not allowed when SQL already contains conflict clause');
         }
         $end = str_ends_with(rtrim($sql), ';') ? ';' : '';
-        $body = self::statementBody($sql);
+        $body = SqlBoundaries::statementBody($sql);
         $cut = $positions['returning'];
         if ($cut === null) {
             return $body . ' ' . $clause . $end;
@@ -492,13 +455,13 @@ final class SqlHelper
         if (stripos($sql, 'conflict') === false || stripos($sql, 'update') === false) {
             return false;
         }
-        $positions = self::clausePositions($sql, 'standard');
+        $positions = SqlBoundaries::clausePositions($sql, 'standard');
         return $positions['conflict'] !== null && $positions['set'] !== null && $positions['set'] > $positions['conflict'];
     }
 
     public static function appendReturningClause(string $sql, string $columns): string
     {
-        return self::beforeClause($sql) . 'RETURNING ' . $columns;
+        return SqlBoundaries::beforeClause($sql) . 'RETURNING ' . $columns;
     }
 
     /**
@@ -525,8 +488,8 @@ final class SqlHelper
             return $sql;
         }
 
-        $positions = self::clausePositions($sql);
-        $cut = self::firstTopLevelPos([
+        $positions = SqlBoundaries::clausePositions($sql);
+        $cut = SqlBoundaries::firstTopLevelPos([
             $positions['limit'],
             $positions['offset'],
             $positions['fetch'],
@@ -538,7 +501,7 @@ final class SqlHelper
         $head = $cut === null ? $sql : substr($sql, 0, $cut);
         $tail = $cut === null ? '' : substr($sql, $cut);
 
-        $prefix = $hasOrderBy ? self::beforeClause($head, '') . ', ' : self::beforeClause($head) . 'ORDER BY ';
+        $prefix = $hasOrderBy ? SqlBoundaries::beforeClause($head, '') . ', ' : SqlBoundaries::beforeClause($head) . 'ORDER BY ';
         $tail = $tail === '' ? '' : ' ' . ltrim($tail);
 
         return $prefix . implode(', ', $normalized) . $tail;
@@ -552,12 +515,12 @@ final class SqlHelper
         }
         $limit = max(0, $limit);
 
-        $positions = self::clausePositions($sql);
+        $positions = SqlBoundaries::clausePositions($sql);
         if ($positions['limit'] !== null || $positions['fetch'] !== null) {
             return $sql;
         }
 
-        $cut = self::firstTopLevelPos([
+        $cut = SqlBoundaries::firstTopLevelPos([
             $positions['offset'],
             $positions['lock'],
             $positions['returning'],
@@ -566,7 +529,7 @@ final class SqlHelper
         $tail = $cut === null ? '' : substr($sql, $cut);
         $tail = $tail === '' ? '' : ' ' . ltrim($tail);
 
-        return self::beforeClause($head) . 'LIMIT ' . $limit . $tail;
+        return SqlBoundaries::beforeClause($head) . 'LIMIT ' . $limit . $tail;
     }
 
     public static function appendOffsetClause(string $sql, int $offset): string
@@ -577,12 +540,12 @@ final class SqlHelper
         }
         $offset = max(0, $offset);
 
-        $positions = self::clausePositions($sql);
+        $positions = SqlBoundaries::clausePositions($sql);
         if ($positions['offset'] !== null) {
             return $sql;
         }
 
-        $cut = self::firstTopLevelPos([
+        $cut = SqlBoundaries::firstTopLevelPos([
             $positions['fetch'],
             $positions['lock'],
             $positions['returning'],
@@ -592,7 +555,7 @@ final class SqlHelper
         $tail = $tail === '' ? '' : ' ' . ltrim($tail);
 
         $limit = $positions['limit'] === null && $positions['fetch'] === null ? 'LIMIT ' . PHP_INT_MAX . ' ' : '';
-        return self::beforeClause($head) . $limit . 'OFFSET ' . $offset . $tail;
+        return SqlBoundaries::beforeClause($head) . $limit . 'OFFSET ' . $offset . $tail;
     }
 
     public static function appendSetAssignment(string $sql, string $assignment): string
@@ -603,18 +566,18 @@ final class SqlHelper
             return $sql;
         }
 
-        $positions = self::clausePositions($sql);
+        $positions = SqlBoundaries::clausePositions($sql);
         if ($positions['set'] === null) {
             return $sql;
         }
-        $cut = self::firstTopLevelPos([
+        $cut = SqlBoundaries::firstTopLevelPos([
             $positions['from'], $positions['where'], $positions['group'], $positions['having'],
             $positions['order'], $positions['limit'], $positions['offset'], $positions['fetch'],
             $positions['lock'], $positions['returning'],
         ]);
         $head = $cut === null ? $sql : substr($sql, 0, $cut);
         $tail = $cut === null ? '' : ' ' . substr($sql, $cut);
-        $head = self::beforeClause($head, '');
+        $head = SqlBoundaries::beforeClause($head, '');
         return $head . (str_ends_with($head, ',') ? ' ' : ', ') . $assignment . $tail;
     }
 
@@ -687,25 +650,9 @@ final class SqlHelper
         return $out . substr($sql, $start);
     }
 
-    /** @return array{string, string, string} Leading trivia, expression, trailing trivia. */
-    private static function fragmentEdges(string $sql): array
-    {
-        $sql = trim($sql);
-        if (!str_contains($sql, '/*') && !str_contains($sql, '--')) {
-            return ['', $sql, ''];
-        }
-        $code = self::codeMask($sql);
-        $end = strlen(rtrim($code));
-        if ($end === 0) {
-            return ['', '', ''];
-        }
-        $start = strlen($code) - strlen(ltrim($code));
-        return [substr($sql, 0, $start), substr($sql, $start, $end - $start), substr($sql, $end)];
-    }
-
     public static function applyWhere(string $sql): string
     {
-        [$head, $sql, $tail] = self::fragmentEdges($sql);
+        [$head, $sql, $tail] = SqlBoundaries::fragmentEdges($sql);
         while (preg_match('/^(?:AND|OR)(?![\w$])\s*/i', $sql, $match) === 1) {
             $sql = substr($sql, strlen($match[0]));
         }
@@ -714,7 +661,7 @@ final class SqlHelper
 
     public static function applySet(string $sql): string
     {
-        [$head, $sql, $tail] = self::fragmentEdges($sql);
+        [$head, $sql, $tail] = SqlBoundaries::fragmentEdges($sql);
         $sql = trim($sql, ", \t\r\n\v\f");
         return $sql === '' ? '' : 'SET ' . $head . $sql . $tail;
     }
@@ -730,7 +677,7 @@ final class SqlHelper
         array $prefixOverrides,
         array $suffixOverrides
     ): string {
-        [$head, $sql, $tail] = self::fragmentEdges($sql);
+        [$head, $sql, $tail] = SqlBoundaries::fragmentEdges($sql);
         if ($sql === '') {
             return '';
         }
@@ -816,7 +763,7 @@ final class SqlHelper
             $keys[$name] = $target;
             $bind[$target] = $value;
         }
-        return self::beforeClause(self::replaceParamKeys($sql, $keys), '');
+        return SqlBoundaries::beforeClause(self::replaceParamKeys($sql, $keys), '');
     }
 
     /**
@@ -1137,98 +1084,5 @@ final class SqlHelper
     private static function isNumberStart(string $ch): bool
     {
         return ($ch >= '0' && $ch <= '9') || $ch === '+' || $ch === '-';
-    }
-
-    /**
-     * @param 'portable'|'standard'|'mysql' $dialect
-     * @return array{set:?int,from:?int,where:?int,group:?int,having:?int,window:?int,order:?int,limit:?int,offset:?int,
-     *     fetch:?int,lock:?int,returning:?int,conflict:?int,setOperator:?int}
-     */
-    private static function clausePositions(string $sql, string $dialect = 'portable'): array
-    {
-        $positions = [
-            'set' => null, 'from' => null, 'where' => null, 'group' => null, 'having' => null,
-            'window' => null, 'order' => null,
-            'limit' => null, 'offset' => null, 'fetch' => null, 'lock' => null,
-            'returning' => null, 'conflict' => null, 'setOperator' => null,
-        ];
-        $pending = null;
-        $start = 0;
-        $update = false;
-        $distinct = false;
-        $projection = false;
-        $window = $windowName = $windowAs = null;
-        foreach (SqlLexer::scan($sql, 'tokens', $dialect) as $offset => $word) {
-            // Static tenant filters and dynamic policies can run before projection expansion.
-            if ($word === SqlLexer::PROJECTION) {
-                $projection = true;
-            } elseif ($word === SqlLexer::GROUP_BY && $projection) {
-                $positions['group'] ??= $offset;
-            }
-            // Only WINDOW name AS (...) starts a clause. SQLite also allows a column called window.
-            if ($word === '(' && $windowAs !== null) {
-                $positions['window'] ??= $windowAs;
-            }
-            $windowAs = $word === 'AS' ? $windowName : null;
-            $windowName = $window;
-            $window = $word === 'WINDOW' ? $offset : null;
-
-            if ($pending !== null) {
-                $phrase = $pending . ' ' . $word;
-                if (in_array($phrase, ['FOR NO', 'FOR NO KEY', 'FOR KEY', 'LOCK IN', 'LOCK IN SHARE', 'ON DUPLICATE'], true)) {
-                    $pending = $phrase;
-                    continue;
-                }
-                $pending = null;
-                $key = match ($phrase) {
-                    'GROUP BY' => 'group',
-                    'ORDER BY' => 'order',
-                    'ON CONFLICT', 'ON DUPLICATE KEY' => 'conflict',
-                    'FETCH FIRST', 'FETCH NEXT' => 'fetch',
-                    'FOR UPDATE', 'FOR SHARE', 'FOR NO KEY UPDATE', 'FOR KEY SHARE', 'LOCK IN SHARE MODE' => 'lock',
-                    default => null,
-                };
-                if ($key !== null) {
-                    $positions[$key] ??= $start;
-                    continue;
-                }
-            }
-            if ($word === 'UPDATE') {
-                $update = true;
-            } elseif ($update && $word === 'SET') {
-                $positions['set'] ??= $offset;
-            } elseif ($positions['set'] !== null && $word === 'FROM' && !$distinct) {
-                $positions['from'] ??= $offset;
-            } elseif (in_array($word, ['ORDER', 'GROUP', 'FETCH', 'FOR', 'LOCK', 'ON'], true)) {
-                $pending = $word;
-                $start = $offset;
-            } elseif (in_array($word, ['UNION', 'INTERSECT', 'EXCEPT'], true)) {
-                $positions['setOperator'] ??= $offset;
-            } elseif ($word === ',' && $positions['limit'] !== null && $positions['returning'] === null && $positions['lock'] === null) {
-                // MySQL and SQLite LIMIT offset, count specifies both bounds.
-                $positions['offset'] ??= $offset;
-            } elseif (in_array($word, ['WHERE', 'HAVING', 'LIMIT', 'OFFSET', 'RETURNING'], true)) {
-                $positions[strtolower($word)] ??= $offset;
-            }
-            $distinct = $word === 'DISTINCT';
-        }
-        return $positions;
-    }
-
-    /**
-     * @param array<int, ?int> $positions
-     */
-    private static function firstTopLevelPos(array $positions): ?int
-    {
-        $cut = null;
-        foreach ($positions as $pos) {
-            if ($pos === null) {
-                continue;
-            }
-            if ($cut === null || $pos < $cut) {
-                $cut = $pos;
-            }
-        }
-        return $cut;
     }
 }

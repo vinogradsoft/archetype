@@ -3,6 +3,8 @@ declare(strict_types=1);
 
 namespace Test\Unit;
 
+use Archetype\Codegen\Analysis\SqlAlternatives;
+use Archetype\Codegen\Analysis\SqlTree;
 use Archetype\Codegen\Ir\Sql\SqlChooseNode;
 use Archetype\Codegen\Ir\Sql\SqlForeachNode;
 use Archetype\Codegen\Ir\Sql\SqlIfNode;
@@ -144,6 +146,23 @@ final class SqlNodeBuilderStaticRenderTest extends TestCase
                 self::assertStringContainsString('Unsupported SQL node', $error->getMessage());
             }
         }
+        $this->expectException(\LogicException::class);
+        $this->expectExceptionMessage('Unsupported SQL node');
+        iterator_to_array(SqlTree::textNodes($nodes), false);
+    }
+
+    public function testAnalysisStopsBeforeExpandingMoreThan32Alternatives(): void
+    {
+        $nodes = [];
+        $parser = new TestExpressionParser();
+        foreach (range(1, 6) as $i) {
+            $nodes[] = new SqlIfNode($parser->parse('flag' . $i), [new SqlTextNode(" AND x = {$i}", [])]);
+        }
+
+        self::assertCount(32, SqlAlternatives::expand(array_slice($nodes, 0, 5)));
+        self::assertNull(SqlAlternatives::expand($nodes));
+        self::assertCount(6, iterator_to_array(SqlTree::textNodes($nodes), false));
+        self::assertStringContainsString('x = 6', (new SqlNodeBuilder([]))->sqlForValidation($nodes));
     }
 
     public function testEmptyNodesReturnEmptyString(): void

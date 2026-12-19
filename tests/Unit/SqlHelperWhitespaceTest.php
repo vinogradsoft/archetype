@@ -60,6 +60,7 @@ final class SqlHelperWhitespaceTest extends TestCase
 
     public function testArithmeticWithTwoMinusSignsSurvivesMapping(): void
     {
+        self::assertSame("SELECT #{id}  \n", SqlHelper::stripLineComments("SELECT #{id} # note\n", 'mysql'));
         $sql = 'SELECT 5--2 AS difference FROM users WHERE id = #{id}';
         self::assertSame($sql, SqlHelper::stripLineComments($sql));
         self::assertSame($sql . "\nAND enabled = 1", SqlHelper::appendWhereClause($sql, 'enabled = 1'));

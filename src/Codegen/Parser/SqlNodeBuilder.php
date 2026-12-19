@@ -48,68 +48,114 @@ final class SqlNodeBuilder
         bool $allowDynamic = true,
     ): array
     {
+        $outer = in_array($node->tagName, ['select', 'insert', 'update', 'delete', 'selectKey'], true);
+        // The common case needs neither include expansion nor a source map.
+        $only = $node->firstChild;
+        $trimEdges = $outer || in_array($node->tagName, ['where', 'set', 'trim', 'foreach'], true);
+        if ($only instanceof \DOMText && $only->nextSibling === null) {
+            $text = $only->data;
+            if ($text === '' || ($trimEdges && trim($text) === '')) {
+                return [];
+            }
+            return [SqlTextProcessor::parse($text, bounded: !$outer)];
+        }
+
         $nodes = [];
-        // Only independently normalized SQL blocks discard outer whitespace. Includes and
-        // conditions can contribute a leading or trailing separator to their parent.
-        $trimEdges = in_array($node->tagName, [
-            'select', 'insert', 'update', 'delete', 'selectKey', 'where', 'set', 'trim', 'foreach',
-        ], true);
-        foreach ($node->childNodes as $child) {
-            $type = $child->nodeType;
-            if ($type === XML_ELEMENT_NODE) {
-                /** @var DOMElement $child */
-                if (in_array($child->nodeName, $ignoreTags, true)) {
-                    continue;
+        $text = '';
+        $sources = [];
+        $origin = null;
+        foreach ($this->expand($node, $stack, $ignoreTags) as [$child, $path]) {
+            $fragment = $path === [] ? null : $path[array_key_last($path)];
+            if ($child instanceof \DOMText) {
+                // XML comments, CDATA and includes are transparent to the SQL lexer.
+                if ($fragment !== $origin) {
+                    $sources[strlen($text)] = $origin = $fragment;
                 }
-                if ($child->nodeName === 'include') {
-                    $nodes = array_merge($nodes, $this->buildIncludeNodes($child, $stack, $allowDynamic));
-                    continue;
-                }
+                $text .= $child->data;
+                continue;
+            }
+            if ($text !== '' && !($trimEdges && $nodes === [] && trim($text) === '')) {
+                $nodes[] = SqlTextProcessor::parse($text, $sources, beforeDynamicTag: true);
+            }
+            $text = '';
+            $sources = [];
+            $origin = null;
+            try {
                 if (!$allowDynamic) {
                     throw new MapperParseException("Nested tag is not allowed inside <{$node->nodeName}>");
                 }
                 $nodes[] = match ($child->nodeName) {
-                    'if' => $this->parseIfNode($child, $stack),
-                    'choose' => $this->parseChooseNode($child, $stack),
-                    'where' => $this->parseWhereNode($child, $stack),
-                    'set' => $this->parseSetNode($child, $stack),
-                    'trim' => $this->parseTrimNode($child, $stack),
-                    'foreach' => $this->parseForeachNode($child, $stack),
+                    'if' => $this->parseIfNode($child, $path),
+                    'choose' => $this->parseChooseNode($child, $path),
+                    'where' => $this->parseWhereNode($child, $path),
+                    'set' => $this->parseSetNode($child, $path),
+                    'trim' => $this->parseTrimNode($child, $path),
+                    'foreach' => $this->parseForeachNode($child, $path),
                     'bind' => $this->parseBindNode($child),
                     default => throw new MapperParseException("Nested tag is not allowed inside <{$node->nodeName}>"),
                 };
-                continue;
+            } catch (MapperParseException $error) {
+                throw $fragment === null ? $error : $error->inFragment($fragment);
             }
-            if ($type === XML_TEXT_NODE || $type === XML_CDATA_SECTION_NODE) {
-                $text = $child->nodeValue ?? '';
-                if ($text === '' || ($trimEdges && ($nodes === [] || $child->nextSibling === null) && trim($text) === '')) {
-                    continue;
-                }
-                $nodes[] = SqlTextProcessor::parse($text);
-            }
+        }
+        if ($text !== '' && !($trimEdges && trim($text) === '')) {
+            $nodes[] = SqlTextProcessor::parse($text, $sources, bounded: !$outer || $nodes !== []);
         }
         return $nodes;
     }
 
     /**
+     * Expand just this level. Branches get their own buffer and inherit the include stack.
      * @param list<string> $stack
-     * @return SqlNode[]
+     * @param string[] $ignoreTags
+     * @return \Generator<int, array{\DOMText|DOMElement, list<string>}>
      */
-    private function buildIncludeNodes(DOMElement $node, array $stack, bool $allowDynamic): array
+    private function expand(DOMElement $node, array $stack, array $ignoreTags = []): \Generator
     {
-        $this->assertAllowedAttributes($node, ['refid']);
-        $refid = $this->requireAttribute($node, 'refid');
-
-        if (!isset($this->sqlFragments[$refid])) {
-            throw new MapperParseException("Unknown <sql> fragment id: {$refid}");
+        foreach ($node->childNodes as $child) {
+            if ($child instanceof \DOMText) {
+                yield [$child, $stack];
+                continue;
+            }
+            if (!$child instanceof DOMElement || in_array($child->nodeName, $ignoreTags, true)) {
+                continue;
+            }
+            if ($child->nodeName !== 'include') {
+                yield [$child, $stack];
+                continue;
+            }
+            $this->assertAllowedAttributes($child, ['refid']);
+            $this->assertEmptyTag($child);
+            $refid = $this->requireAttribute($child, 'refid');
+            if (!isset($this->sqlFragments[$refid])) {
+                throw new MapperParseException("Unknown <sql> fragment id: {$refid}");
+            }
+            if (in_array($refid, $stack, true)) {
+                $path = implode(' -> ', [...$stack, $refid]);
+                throw new MapperParseException("Circular <include> reference: {$path}");
+            }
+            try {
+                yield from $this->expand($this->sqlFragments[$refid], [...$stack, $refid]);
+            } catch (MapperParseException $error) {
+                throw $error->inFragment($refid);
+            }
         }
+    }
 
-        if (in_array($refid, $stack, true)) {
-            $path = implode(' -> ', [...$stack, $refid]);
-            throw new MapperParseException("Circular <include> reference: {$path}");
+    private function isFormatting(\DOMNode $child): bool
+    {
+        return $child->nodeType === XML_COMMENT_NODE
+            || (($child->nodeType === XML_TEXT_NODE || $child->nodeType === XML_CDATA_SECTION_NODE)
+                && trim($child->nodeValue ?? '', " \t\r\n") === '');
+    }
+
+    private function assertEmptyTag(DOMElement $node): void
+    {
+        foreach ($node->childNodes as $child) {
+            if (!$this->isFormatting($child)) {
+                throw new MapperParseException("<{$node->nodeName}> must be empty except for whitespace and XML comments");
+            }
         }
-
-        return $this->buildSqlNodes($this->sqlFragments[$refid], [...$stack, $refid], [], $allowDynamic);
     }
 
     /** @param list<string> $stack */
@@ -130,11 +176,17 @@ final class SqlNodeBuilder
         $otherwise = null;
 
         foreach ($node->childNodes as $child) {
-            if ($child->nodeType !== XML_ELEMENT_NODE) {
+            if ($this->isFormatting($child)) {
                 continue;
+            }
+            if ($child->nodeType !== XML_ELEMENT_NODE) {
+                throw new MapperParseException('SQL text in <choose> must be inside <when> or <otherwise>');
             }
             /** @var DOMElement $child */
             if ($child->nodeName === 'when') {
+                if ($otherwise !== null) {
+                    throw new MapperParseException('Unexpected <when> after <otherwise> in <choose>');
+                }
                 $this->assertAllowedAttributes($child, ['test']);
                 $test = $this->requireAttribute($child, 'test');
                 $expr = $this->parseTestExpr($test);
@@ -273,6 +325,7 @@ final class SqlNodeBuilder
     private function parseBindNode(DOMElement $node): SqlBindNode
     {
         $this->assertAllowedAttributes($node, ['name', 'value']);
+        $this->assertEmptyTag($node);
         $name = $this->requireAttribute($node, 'name');
         if (!$this->isValidIdentifier($name)) {
             throw new MapperParseException("Invalid bind name: {$name}");

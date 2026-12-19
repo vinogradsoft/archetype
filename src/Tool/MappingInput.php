@@ -97,7 +97,9 @@ final class MappingInput
     public static function parseError(XmlMergeResult $merged, string|int $key, \Throwable $error): string
     {
         if ($error instanceof MapperParseException && $error->statementId !== null) {
-            $source = $merged->sourceOf((string) $key, 'statement', $error->statementId, $error->statementProfile);
+            $source = $error->fragmentId !== null
+                ? $merged->sourceOf((string) $key, 'sql', $error->fragmentId)
+                : $merged->sourceOf((string) $key, 'statement', $error->statementId, $error->statementProfile);
             if ($source !== null) {
                 return $source . ': ' . $error->description;
             }

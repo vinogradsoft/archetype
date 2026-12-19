@@ -12,6 +12,7 @@ final class MapperParseException extends \RuntimeException
         public readonly ?string $statementId = null,
         public readonly ?string $statementProfile = null,
         ?int $xmlLine = null,
+        public readonly ?string $fragmentId = null,
     ) {
         $this->description = $message;
         parent::__construct($message . ($xmlLine > 0 ? " (XML line {$xmlLine})" : ''), $code, $previous);
@@ -19,4 +20,11 @@ final class MapperParseException extends \RuntimeException
 
     /** The line in merged XML may differ from the location in the source file. */
     public readonly string $description;
+
+    public function inFragment(string $id): self
+    {
+        return $this->fragmentId !== null ? $this : new self(
+            $this->description . " in <sql id=\"{$id}\">", previous: $this, fragmentId: $id,
+        );
+    }
 }

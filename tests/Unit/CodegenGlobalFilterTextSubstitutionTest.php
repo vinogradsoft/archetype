@@ -9,6 +9,29 @@ use PHPUnit\Framework\TestCase;
 
 final class CodegenGlobalFilterTextSubstitutionTest extends TestCase
 {
+    /** @dataProvider invalidMultilineFilters */
+    public function testQuotesInCommentsCannotHideInvalidFilters(string $comment, string $expression, string $error): void
+    {
+        $this->expectException(MapperParseException::class);
+        $this->expectExceptionMessage($error);
+        (new MapperXmlParser())->parseString(<<<XML
+<mapper namespace="App\Filters">
+  <select id="find" resultType="array" globalFilter="id = #{id} {$comment} don't&#10; {$expression} {$comment} don't">
+    SELECT 1
+  </select>
+</mapper>
+XML);
+    }
+
+    /** @return iterable<string, array{string, string, string}> */
+    public static function invalidMultilineFilters(): iterable
+    {
+        yield 'PostgreSQL text' => ['--note', 'OR value = ${input}', 'does not support text substitution'];
+        yield 'MySQL colon' => ['#', 'OR value = :input', "uses ':param'"];
+        yield 'PostgreSQL separator' => ['--note', ';', "must not contain ';'"];
+        yield 'MySQL lock' => ['#', 'FOR UPDATE', 'must not contain a row lock'];
+    }
+
     public function testMapperGlobalFilterRejectsTextSubstitution(): void
     {
         $parser = new MapperXmlParser();

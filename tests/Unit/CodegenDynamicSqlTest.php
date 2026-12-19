@@ -15,6 +15,41 @@ use PHPUnit\Framework\TestCase;
 
 final class CodegenDynamicSqlTest extends TestCase
 {
+    /** @return iterable<string, array{string, string}> */
+    public static function invalidControlTags(): iterable
+    {
+        $when = '<when test="flag"> AND 2 = 2</when>';
+        yield 'loose condition' => ["<choose>AND 1 = 0{$when}</choose>", 'SQL text in <choose>'];
+        yield 'loose CDATA' => ["<choose>{$when}<![CDATA[AND 1 = 0]]></choose>", 'SQL text in <choose>'];
+        yield 'invalid child' => ['<choose><if test="flag"/></choose>', 'Unsupported tag in <choose>'];
+        yield 'misplaced otherwise' => ["<choose>{$when}<otherwise/>{$when}</choose>", '<when> after <otherwise>'];
+        foreach (['bind' => 'name="n" value="1"', 'include' => 'refid="scope"'] as $tag => $attributes) {
+            foreach (['text' => 'AND 1 = 0', 'CDATA' => '<![CDATA[ AND 1 = 0 ]]>', 'tag' => '<if test="flag"/>'] as $kind => $sql) {
+                yield "{$tag} with {$kind}" => ["<{$tag} {$attributes}>{$sql}</{$tag}>", "<{$tag}> must be empty"];
+            }
+        }
+    }
+
+    /** @dataProvider invalidControlTags */
+    public function testControlTagsDoNotDiscardSql(string $body, string $reason): void
+    {
+        $xml = <<<XML
+<mapper namespace="App\Probe">
+  <sql id="scope"> AND 2 = 2</sql>
+  <select id="find" resultType="array">SELECT 1 AS n WHERE 1 = 1 {$body}</select>
+</mapper>
+XML;
+        try {
+            (new MapperXmlParser())->parseString($xml);
+            self::fail('Invalid SQL structure was accepted');
+        } catch (MapperParseException $error) {
+            self::assertSame('find', $error->statementId);
+            self::assertStringContainsString('id="find"', $error->getMessage());
+            self::assertStringContainsString($reason, $error->getMessage());
+            self::assertStringContainsString('XML line 3', $error->getMessage());
+        }
+    }
+
     public function testDynamicSqlIsParsed(): void
     {
         $parser = new MapperXmlParser();

@@ -1,0 +1,160 @@
+<?php
+declare(strict_types=1);
+
+namespace Archetype\Codegen\Runtime;
+
+/** @internal Byte offsets and boundaries of SQL code, excluding quoted text and comments. */
+final class SqlBoundaries
+{
+    public static function mayContainLineComment(string $sql): bool
+    {
+        return str_contains($sql, '--') || (str_contains($sql, '#') && preg_match('/#(?![{>-])/', $sql) === 1);
+    }
+
+    /** Expose SQL boundaries without interpreting punctuation inside quotes or comments. */
+    public static function codeMask(string $sql): string
+    {
+        $code = '';
+        $start = 0;
+        foreach (SqlLexer::scan($sql, 'spans') as $offset => $span) {
+            // Preserve byte offsets. MySQL and MariaDB can execute versioned comments.
+            $comment = $span[0] === '-' || ($span[0] === '/' && $span !== SqlLexer::PROJECTION && $span !== SqlLexer::GROUP_BY
+                && !str_starts_with($span, '/*!') && !str_starts_with($span, '/*M!'));
+            $code .= substr($sql, $start, $offset - $start) . str_repeat($comment ? ' ' : 'x', strlen($span));
+            $start = $offset + strlen($span);
+        }
+        return $code . substr($sql, $start);
+    }
+
+    /** Keep trailing comments in the same statement as the clause being added. */
+    public static function statementBody(string $sql): string
+    {
+        if (!str_contains($sql, ';')) {
+            return rtrim($sql);
+        }
+        $code = self::codeMask($sql);
+        $end = strpos($code, ';');
+        if ($end !== false && trim(substr($code, $end), " \t\n\r\v\f;") !== '') {
+            throw new \RuntimeException('SQL clause composition requires a single statement');
+        }
+        while ($end !== false) {
+            $sql[$end] = ' ';
+            $end = strpos($code, ';', $end + 1);
+        }
+        return rtrim($sql);
+    }
+
+    public static function beforeClause(string $head, string $separator = ' '): string
+    {
+        return self::statementBody($head) . (self::mayContainLineComment($head) ? "\n" : $separator);
+    }
+
+    /** @return array{string, string, string} Leading trivia, expression, trailing trivia. */
+    public static function fragmentEdges(string $sql): array
+    {
+        $sql = trim($sql);
+        if (!str_contains($sql, '/*') && !str_contains($sql, '--')) {
+            return ['', $sql, ''];
+        }
+        $code = self::codeMask($sql);
+        $end = strlen(rtrim($code));
+        if ($end === 0) {
+            return ['', '', ''];
+        }
+        $start = strlen($code) - strlen(ltrim($code));
+        return [substr($sql, 0, $start), substr($sql, $start, $end - $start), substr($sql, $end)];
+    }
+
+    /**
+     * @param 'portable'|'standard'|'mysql' $dialect
+     * @return array{set:?int,from:?int,where:?int,group:?int,having:?int,window:?int,order:?int,limit:?int,offset:?int,
+     *     fetch:?int,lock:?int,returning:?int,conflict:?int,setOperator:?int}
+     */
+    public static function clausePositions(string $sql, string $dialect = 'portable'): array
+    {
+        $positions = [
+            'set' => null, 'from' => null, 'where' => null, 'group' => null, 'having' => null,
+            'window' => null, 'order' => null,
+            'limit' => null, 'offset' => null, 'fetch' => null, 'lock' => null,
+            'returning' => null, 'conflict' => null, 'setOperator' => null,
+        ];
+        $pending = null;
+        $start = 0;
+        $update = false;
+        $distinct = false;
+        $projection = false;
+        $window = $windowName = $windowAs = null;
+        foreach (SqlLexer::scan($sql, 'tokens', $dialect) as $offset => $word) {
+            // Static tenant filters and dynamic policies can run before projection expansion.
+            if ($word === SqlLexer::PROJECTION) {
+                $projection = true;
+            } elseif ($word === SqlLexer::GROUP_BY && $projection) {
+                $positions['group'] ??= $offset;
+            }
+            // Only WINDOW name AS (...) starts a clause. SQLite also allows a column called window.
+            if ($word === '(' && $windowAs !== null) {
+                $positions['window'] ??= $windowAs;
+            }
+            $windowAs = $word === 'AS' ? $windowName : null;
+            $windowName = $window;
+            $window = $word === 'WINDOW' ? $offset : null;
+
+            if ($pending !== null) {
+                $phrase = $pending . ' ' . $word;
+                if (in_array($phrase, ['FOR NO', 'FOR NO KEY', 'FOR KEY', 'LOCK IN', 'LOCK IN SHARE', 'ON DUPLICATE'], true)) {
+                    $pending = $phrase;
+                    continue;
+                }
+                $pending = null;
+                $key = match ($phrase) {
+                    'GROUP BY' => 'group',
+                    'ORDER BY' => 'order',
+                    'ON CONFLICT', 'ON DUPLICATE KEY' => 'conflict',
+                    'FETCH FIRST', 'FETCH NEXT' => 'fetch',
+                    'FOR UPDATE', 'FOR SHARE', 'FOR NO KEY UPDATE', 'FOR KEY SHARE', 'LOCK IN SHARE MODE' => 'lock',
+                    default => null,
+                };
+                if ($key !== null) {
+                    $positions[$key] ??= $start;
+                    continue;
+                }
+            }
+            if ($word === 'UPDATE') {
+                $update = true;
+            } elseif ($update && $word === 'SET') {
+                $positions['set'] ??= $offset;
+            } elseif ($positions['set'] !== null && $word === 'FROM' && !$distinct) {
+                $positions['from'] ??= $offset;
+            } elseif (in_array($word, ['ORDER', 'GROUP', 'FETCH', 'FOR', 'LOCK', 'ON'], true)) {
+                $pending = $word;
+                $start = $offset;
+            } elseif (in_array($word, ['UNION', 'INTERSECT', 'EXCEPT'], true)) {
+                $positions['setOperator'] ??= $offset;
+            } elseif ($word === ',' && $positions['limit'] !== null && $positions['returning'] === null && $positions['lock'] === null) {
+                // MySQL and SQLite LIMIT offset, count specifies both bounds.
+                $positions['offset'] ??= $offset;
+            } elseif (in_array($word, ['WHERE', 'HAVING', 'LIMIT', 'OFFSET', 'RETURNING'], true)) {
+                $positions[strtolower($word)] ??= $offset;
+            }
+            $distinct = $word === 'DISTINCT';
+        }
+        return $positions;
+    }
+
+    /**
+     * @param array<int, ?int> $positions
+     */
+    public static function firstTopLevelPos(array $positions): ?int
+    {
+        $cut = null;
+        foreach ($positions as $pos) {
+            if ($pos === null) {
+                continue;
+            }
+            if ($cut === null || $pos < $cut) {
+                $cut = $pos;
+            }
+        }
+        return $cut;
+    }
+}

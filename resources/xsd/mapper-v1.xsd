@@ -26,8 +26,6 @@
       <xs:element ref="bind"/>
       <xs:element ref="if"/>
       <xs:element ref="choose"/>
-      <xs:element ref="when"/>
-      <xs:element ref="otherwise"/>
       <xs:element ref="where"/>
       <xs:element ref="set"/>
       <xs:element ref="trim"/>
@@ -382,18 +380,30 @@
     </xs:complexType>
   </xs:element>
 
+  <xs:simpleType name="whitespaceOnly">
+    <xs:restriction base="xs:token">
+      <xs:length value="0"/>
+    </xs:restriction>
+  </xs:simpleType>
+
   <xs:element name="include">
     <xs:complexType>
-      <xs:attribute name="refid" type="identifierType" use="required"/>
-      <xs:anyAttribute processContents="lax"/>
+      <xs:simpleContent>
+        <xs:extension base="whitespaceOnly">
+          <xs:attribute name="refid" type="identifierType" use="required"/>
+        </xs:extension>
+      </xs:simpleContent>
     </xs:complexType>
   </xs:element>
 
   <xs:element name="bind">
     <xs:complexType>
-      <xs:attribute name="name" type="identifierType" use="required"/>
-      <xs:attribute name="value" type="xs:string" use="required"/>
-      <xs:anyAttribute processContents="lax"/>
+      <xs:simpleContent>
+        <xs:extension base="whitespaceOnly">
+          <xs:attribute name="name" type="identifierType" use="required"/>
+          <xs:attribute name="value" type="xs:string" use="required"/>
+        </xs:extension>
+      </xs:simpleContent>
     </xs:complexType>
   </xs:element>
 
@@ -407,7 +417,14 @@
     </xs:complexType>
   </xs:element>
 
-  <xs:element name="choose" type="LooseNodeType"/>
+  <xs:element name="choose">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element ref="when" maxOccurs="unbounded"/>
+        <xs:element ref="otherwise" minOccurs="0"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
 
   <xs:element name="when">
     <xs:complexType mixed="true">

@@ -199,7 +199,19 @@ final class SelectOptionsParser
 
     public static function globalFilter(string $clause, string $context): string
     {
+        if (SqlTextProcessor::hasDialectSensitiveSpans($clause)) {
+            foreach (['standard', 'mysql'] as $dialect) {
+                self::validateFilter(trim(SqlHelper::stripLineComments($clause, $dialect)), $context);
+            }
+            return trim($clause);
+        }
         $trimmed = trim(SqlHelper::stripLineComments($clause));
+        self::validateFilter($trimmed, $context);
+        return $trimmed;
+    }
+
+    private static function validateFilter(string $trimmed, string $context): void
+    {
         if ($trimmed === '') {
             throw new MapperParseException("globalFilter must not be empty in {$context}");
         }
@@ -220,7 +232,6 @@ final class SelectOptionsParser
         if (SqlHelper::hasTopLevelRowLock($trimmed)) {
             throw new MapperParseException("globalFilter must not contain a row lock in {$context}");
         }
-        return $trimmed;
     }
 
     private function assertNoTopLevelSetOperatorWithAppendedWherePolicies(

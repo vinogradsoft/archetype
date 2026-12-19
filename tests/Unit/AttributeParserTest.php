@@ -233,6 +233,20 @@ final class AttributeParserTest extends TestCase
         $this->assertNotNull($stmt);
         $this->assertSame('default', $stmt->getClient());
     }
+
+    public function testInvalidControlTagIdentifiesTheMethod(): void
+    {
+        $this->expectException(MapperParseException::class);
+        $this->expectExceptionMessage(InvalidAttributeChoose::class . '::find() SQL text in <choose>');
+        $this->parser->parse(InvalidAttributeChoose::class);
+    }
+}
+
+#[Mapper(namespace: 'App\InvalidChoose')]
+interface InvalidAttributeChoose
+{
+    #[Select('SELECT 1 <choose>WHERE 1 = 0<when test="flag">WHERE 1 = 1</when></choose>')]
+    public function find(bool $flag): array;
 }
 
 #[Mapper(namespace: 'App\Comparison')]

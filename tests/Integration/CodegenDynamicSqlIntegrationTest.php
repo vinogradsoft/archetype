@@ -16,6 +16,15 @@ final class CodegenDynamicSqlIntegrationTest extends TestCase
     {
         $ir = (new MapperXmlParser())->parseString(<<<'XML'
 <mapper namespace="Test\Generated\Inputs" interface="Test\Integration\NamedInputQueries">
+  <sql id="predicate">AND 1 = 0</sql>
+  <select id="find" resultType="array">
+    <bind name="active" value="flag"> <!-- flag --> </bind>
+    SELECT 1 AS n WHERE 1 = 1
+    <choose>
+      <!-- hide the row when active -->
+      <when test="active"> <include refid="predicate"> <!-- predicate --> </include></when>
+    </choose>
+  </select>
   <select id="fixed" resultType="array">
     SELECT #{sql} AS a, #{client} AS b, #{__arg1} AS c
   </select>
@@ -47,6 +56,13 @@ XML);
     {
         $rows = $this->queries()->fixed(client: 'business', sql: 'label', __arg1: 'bound');
         self::assertSame([['a' => 'label', 'b' => 'business', 'c' => 'bound']], $rows);
+    }
+
+    public function testChooseWithoutOtherwiseCanExcludeRows(): void
+    {
+        $queries = $this->queries();
+        self::assertSame([['n' => 1]], $queries->find(false));
+        self::assertSame([], $queries->find(true));
     }
 
     public function testDynamicBindAndTestUseOriginalArguments(): void
@@ -103,6 +119,7 @@ XML);
 
 interface NamedInputQueries
 {
+    public function find(bool $flag): array;
     public function fixed(string $sql, string $client, string $__arg1): array;
     public function dynamic(string $bind, string $parts, ?string $sql): array;
     public function loop(array $items1, string $v, string $k): array;

@@ -48,6 +48,7 @@ final class MapperXmlParser
             }
             throw new MapperParseException(
                 $path . ': ' . $error->getMessage(), 0, $error, $error->statementId, $error->statementProfile,
+                fragmentId: $error->fragmentId,
             );
         }
     }
@@ -539,7 +540,8 @@ final class MapperXmlParser
                 $message .= " in {$label}";
             }
             throw new MapperParseException(
-                $message, 0, $error, $id, $this->readOptionalAttribute($node, 'profile'), $node->getLineNo(),
+                $message, 0, $error, $id, $this->readOptionalAttribute($node, 'profile'),
+                $error->fragmentId === null ? $node->getLineNo() : null, $error->fragmentId,
             );
         }
         $mapper->addStatement($statement);

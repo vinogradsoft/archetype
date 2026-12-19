@@ -11,20 +11,22 @@ final class SqlLexer
     public const string GROUP_BY = '/*groupBy*/';
     public const string IDENTIFIER_START = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_';
     public const string IDENTIFIER_CHARS = self::IDENTIFIER_START . '0123456789';
+    /** Candidate name. The parser also validates each path component and the path depth. */
+    public const string PLACEHOLDER_NAME = '[a-zA-Z_][a-zA-Z0-9_.]*';
 
     /**
-     * @param 'parameters'|'paths'|'comments'|'tokens'|'columns'|'spans'|'dml' $mode
+     * @param 'parameters'|'paths'|'comments'|'tokens'|'columns'|'spans'|'fragments'|'dml' $mode
      * @param 'portable'|'standard'|'mysql' $dialect
      * @return \Generator<int, string> Byte offset => name, comment, top-level token or protected span.
      */
     public static function scan(string $sql, string $mode, string $dialect = 'portable'): \Generator
     {
         $len = strlen($sql);
-        // Runtime helpers preserve unfinished fragments. DML analysis needs to distinguish a missing closer.
-        $incomplete = $mode === 'dml' ? $len : $len - 1;
+        // Runtime helpers preserve unfinished fragments. Compiler checks need to detect a missing closer.
+        $incomplete = $mode === 'dml' || $mode === 'fragments' ? $len : $len - 1;
         $depth = 0;
         $skip = match ($mode) {
-            'spans', 'comments' => "'\"`/$-#",
+            'spans', 'comments', 'fragments' => "'\"`/$-#",
             'parameters', 'paths' => "'\"`/$-#:",
             default => null,
         };
@@ -53,9 +55,11 @@ final class SqlLexer
             // PostgreSQL uses # for XOR. MySQL parses --2 as arithmetic.
             $dashComment = $ch === '-' && ($sql[$i + 1] ?? '') === '-'
                 && ($dialect === 'standard' || !isset($sql[$i + 2]) || ctype_space($sql[$i + 2]));
-            if ($dashComment || ($ch === '#' && $dialect === 'mysql')) {
+            // While reading mapper spans a raw #{name} starts a parameter, never a comment.
+            if ($dashComment || ($ch === '#' && $dialect === 'mysql'
+                && (($sql[$i + 1] ?? '') !== '{' || !in_array($mode, ['fragments', 'spans', 'comments'], true)))) {
                 $size = strcspn($sql, "\r\n", $i);
-                if ($mode === 'comments' || $mode === 'spans') {
+                if ($mode === 'comments' || $mode === 'spans' || $mode === 'fragments') {
                     yield $i => substr($sql, $i, $size);
                 }
                 $i += $size - 1;
@@ -94,7 +98,9 @@ final class SqlLexer
                 $i = $end === false ? $incomplete : $end + $size - 1;
             }
             if ($i !== $start) {
-                if ($mode === 'spans') {
+                if ($mode === 'fragments' && $i >= $len) {
+                    yield $start => self::AMBIGUOUS;
+                } elseif ($mode === 'spans' || $mode === 'fragments') {
                     yield $start => substr($sql, $start, $i - $start + 1);
                 } elseif ($mode === 'dml') {
                     if ($i >= $len) {

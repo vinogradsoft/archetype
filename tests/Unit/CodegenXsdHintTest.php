@@ -8,6 +8,24 @@ use PHPUnit\Framework\TestCase;
 
 final class CodegenXsdHintTest extends TestCase
 {
+    public function testControlTagGrammar(): void
+    {
+        $schema = $this->rootPath('resources/xsd/mapper-v1.xsd');
+        $bodies = ['formatted' => ['<choose> <!-- ok --><when test="flag"/><otherwise/></choose>
+            <bind name="n" value="1"> <!-- ok --> </bind><include refid="scope"> <!-- ok --> </include>']];
+        $previous = libxml_use_internal_errors(true);
+        try {
+            foreach ($bodies + iterator_to_array(CodegenDynamicSqlTest::invalidControlTags()) as $case => [$body]) {
+                $doc = new \DOMDocument();
+                self::assertTrue($doc->loadXML('<mapper namespace="Probe"><select id="find">' . $body . '</select></mapper>'));
+                self::assertSame($case === 'formatted', $doc->schemaValidate($schema), $case);
+            }
+        } finally {
+            libxml_clear_errors();
+            libxml_use_internal_errors($previous);
+        }
+    }
+
     public function testExampleResolvesTheDistributedSchema(): void
     {
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-user-xsd.xml');
