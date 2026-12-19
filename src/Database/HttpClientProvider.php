@@ -8,7 +8,7 @@ final class HttpClientProvider implements ClientProviderInterface
     #[\Override]
     public function key(): string
     {
-        return 'http';
+        return HttpClientFactory::KEY;
     }
 
     /**

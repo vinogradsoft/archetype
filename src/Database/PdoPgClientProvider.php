@@ -8,7 +8,7 @@ final class PdoPgClientProvider implements ClientProviderInterface
     #[\Override]
     public function key(): string
     {
-        return 'pdo_pg';
+        return PdoClientFactory::PGSQL;
     }
 
     /**

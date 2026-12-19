@@ -8,7 +8,7 @@ final class PdoMyClientProvider implements ClientProviderInterface
     #[\Override]
     public function key(): string
     {
-        return 'pdo_my';
+        return PdoClientFactory::MYSQL;
     }
 
     /**

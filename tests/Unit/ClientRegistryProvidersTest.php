@@ -233,6 +233,50 @@ final class ClientRegistryProvidersTest extends TestCase
         self::assertInstanceOf(DummyClient::class, $registry->get('dummy_client'));
     }
 
+    /** @dataProvider builtInProviderKeys */
+    public function testProviderRegistrationIsLazyAndCanBeReplaced(string $key): void
+    {
+        $registry = new ClientRegistry();
+        $registry->registerUsingProvider($key, 'db', ['logger' => 42]);
+        self::assertTrue($registry->has('db'));
+        try {
+            $registry->get('db');
+            self::fail('Expected invalid provider settings on first resolution.');
+        } catch (\RuntimeException $error) {
+            self::assertStringContainsString("'db'", $error->getMessage());
+        }
+
+        $provider = new class($key) implements ClientProviderInterface {
+            public int $calls = 0;
+            public function __construct(private string $key) {}
+            public function key(): string { return ' ' . strtoupper($this->key) . ' '; }
+            public function register(ClientRegistry $registry, string $name, array $params): void
+            {
+                $this->calls++;
+                $registry->register($name, static fn() => $params['instance']);
+            }
+        };
+        $registry->registerProvider($provider);
+        $one = new DummyClient();
+        $registry->registerUsingProvider($key, 'db', ['instance' => $one]);
+        $registry->registerReadWrite('app', 'db');
+        $router = $registry->get('app');
+        self::assertSame($one, $registry->get('db'));
+
+        $two = new DummyClient();
+        $registry->registerUsingProvider($key, 'db', ['instance' => $two]);
+        self::assertSame($two, $registry->get('db'));
+        self::assertNotSame($router, $registry->get('app'));
+        self::assertSame(2, $provider->calls);
+    }
+
+    public static function builtInProviderKeys(): iterable
+    {
+        yield ['pdo_pg'];
+        yield ['pdo_my'];
+        yield ['http'];
+    }
+
     public function testCustomProviderCanExposeCapabilities(): void
     {
         $registry = new ClientRegistry();

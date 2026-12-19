@@ -5,12 +5,12 @@ namespace {{namespace}};
 
 use Archetype\Cache\L2CacheFactory;
 use Archetype\Cache\L2CacheLogger;
-use Archetype\Database\ClientRegistry;
+use Archetype\Database\ClientRegistryInterface;
 
 final class {{class}}
 {
     public static function create(
-        ClientRegistry $clientRegistry,
+        ClientRegistryInterface $clientRegistry,
         ?L2CacheFactory $l2CacheFactory = null,
         ?L2CacheLogger $l2CacheLogger = null,
     ): {{mapperShort}}
