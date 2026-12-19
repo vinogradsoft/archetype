@@ -783,13 +783,8 @@ final class SqlHelper
 
         $out = '';
         $start = 0;
-        foreach (SqlLexer::scan($sql, 'parameters') as $offset => $name) {
+        foreach (SqlLexer::scan($sql, 'paths') as $offset => $name) {
             $end = $offset + 1 + strlen($name);
-            if (($sql[$end] ?? '') === '.' && isset($sql[$end + 1]) && str_contains(SqlLexer::IDENTIFIER_START, $sql[$end + 1])) {
-                $property = $end + 1;
-                $end = $property + strspn($sql, SqlLexer::IDENTIFIER_CHARS, $property);
-                $name .= '.' . substr($sql, $property, $end - $property);
-            }
             if (isset($map[$name])) {
                 $out .= substr($sql, $start, $offset - $start) . ':' . $map[$name];
                 $start = $end;

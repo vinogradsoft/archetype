@@ -56,6 +56,7 @@
 
 ### Fixed
 
+- A SQL keyword inside a bound property path, such as `#{scope.union}`, no longer triggers the set-operator check on a filtered SELECT.
 - `diagnostics` and `codegen` now reject a missing statement for an interface method in the selected profile before rendering PHP. To validate hybrid inputs, run `codegen --dry-run` on the interface directory.
 - XML result maps and relations can reference statements declared by PHP attributes. Hybrid generation resolves references and primary key lookups after merging the selected XML variants and attributed methods.
 - Regenerate mappers that cache collections. Quoted assignments and comments in an UPDATE no longer hide a change of owner. Supply a separate previous key in the outer WHERE on every branch or a lookup by ID for moves that now fail generation. Field guards check which columns each conditional assignment can change.

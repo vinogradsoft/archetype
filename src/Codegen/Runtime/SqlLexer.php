@@ -13,7 +13,7 @@ final class SqlLexer
     public const string IDENTIFIER_CHARS = self::IDENTIFIER_START . '0123456789';
 
     /**
-     * @param 'parameters'|'comments'|'tokens'|'columns'|'spans'|'dml' $mode
+     * @param 'parameters'|'paths'|'comments'|'tokens'|'columns'|'spans'|'dml' $mode
      * @param 'portable'|'standard'|'mysql' $dialect
      * @return \Generator<int, string> Byte offset => name, comment, top-level token or protected span.
      */
@@ -25,7 +25,7 @@ final class SqlLexer
         $depth = 0;
         $skip = match ($mode) {
             'spans', 'comments' => "'\"`/$-#",
-            'parameters' => "'\"`/$-#:",
+            'parameters', 'paths' => "'\"`/$-#:",
             default => null,
         };
         for ($i = 0; $i < $len; $i++) {
@@ -34,6 +34,19 @@ final class SqlLexer
                 if ($i === $len) {
                     break;
                 }
+            } elseif ($sql[$i] === ' ') {
+                continue;
+            } elseif (str_contains(self::IDENTIFIER_START, $sql[$i])) {
+                // Consume a whole word before checking punctuation. Only DML needs nested names.
+                $start = $i;
+                $i += strspn($sql, self::IDENTIFIER_CHARS, $i + 1);
+                if ($mode === 'dml' || ($depth === 0 && ($start === 0 || $sql[$start - 1] !== ':'))) {
+                    yield $start => strtoupper(substr($sql, $start, $i - $start + 1));
+                } elseif ($mode === 'tokens' && $depth === 0 && ($start === 1 || $sql[$start - 2] !== ':')) {
+                    // Before binding, the property of :scope.union is not a SQL keyword.
+                    $i = self::pathEnd($sql, $i + 1) - 1;
+                }
+                continue;
             }
             $ch = $sql[$i];
 
@@ -124,12 +137,6 @@ final class SqlLexer
                 } elseif ($depth === 0 && $ch === '|' && ($sql[$i + 1] ?? '') === '|') {
                     yield $i => '||';
                     $i++;
-                } elseif ($depth === 0 && str_contains(self::IDENTIFIER_START, $ch)) {
-                    $start = $i;
-                    $i += strspn($sql, self::IDENTIFIER_CHARS, $i + 1);
-                    if ($start === 0 || $sql[$start - 1] !== ':') {
-                        yield $start => strtoupper(substr($sql, $start, $i - $start + 1));
-                    }
                 }
                 continue;
             }
@@ -141,30 +148,34 @@ final class SqlLexer
                 if (ctype_space($ch)) {
                     continue;
                 }
-                if (str_contains(self::IDENTIFIER_START, $ch)) {
-                    $i += strspn($sql, self::IDENTIFIER_CHARS, $i + 1);
-                    yield $start => strtoupper(substr($sql, $start, $i - $start + 1));
-                } elseif ($ch === ':' && preg_match('/\G:[a-zA-Z_]\w*(?:\.[a-zA-Z_]\w*)*/', $sql, $match, 0, $i)) {
-                    yield $start => $match[0];
-                    $i += strlen($match[0]) - 1;
-                } else {
-                    yield $start => $ch;
-                }
-                continue;
             }
             if (
                 $ch === ':'
-                && $mode === 'parameters'
+                && ($mode === 'parameters' || $mode === 'paths' || $mode === 'dml')
                 && $i + 1 < $len
                 && str_contains(self::IDENTIFIER_START, $sql[$i + 1])
                 && ($i === 0 || $sql[$i - 1] !== ':')
             ) {
                 $j = $i + 2 + strspn($sql, self::IDENTIFIER_CHARS, $i + 2);
-                $name = substr($sql, $i + 1, $j - $i - 1);
-                yield $i => $name;
+                if ($mode !== 'parameters') {
+                    $j = self::pathEnd($sql, $j);
+                }
+                $nameStart = $mode === 'dml' ? $i : $i + 1;
+                yield $i => substr($sql, $nameStart, $j - $nameStart);
                 $i = $j - 1;
+            } elseif ($mode === 'dml') {
+                yield $start => $ch;
             }
         }
+    }
+
+    /** End of a mapper placeholder before assignment of a PDO-compatible name. */
+    private static function pathEnd(string $sql, int $end): int
+    {
+        if (($sql[$end] ?? '') === '.' && isset($sql[$end + 1]) && str_contains(self::IDENTIFIER_START, $sql[$end + 1])) {
+            return $end + 1 + strspn($sql, self::IDENTIFIER_CHARS, $end + 1);
+        }
+        return $end;
     }
 
     /** Normalize a single token from the portable DML subset, including a quoted identifier. */

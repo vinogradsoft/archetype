@@ -73,6 +73,22 @@ SQL);
         );
     }
 
+    public function testKeywordInAPropertyPathDoesNotIntroduceASetOperator(): void
+    {
+        $mapping = (new MappingCompiler())->compileXml(<<<'XML'
+            <mapper namespace="Test\Generated\Filtered" globalFilter="active = 1">
+              <select id="stations" resultType="array">
+                SELECT id FROM stations WHERE org_id = #{scope.union}
+              </select>
+            </mapper>
+            XML);
+        $files = (new StubGenerator())->generate($mapping);
+        self::assertStringContainsString(
+            'WHERE org_id = :scope__union AND active = 1',
+            $files['Test/Generated/Filtered/FilteredDataAccess.php'],
+        );
+    }
+
     public function testDynamicAndSubstitutedDisjunctionsAreGroupedBeforeAllPolicies(): void
     {
         $this->checkQuery($this->access->dynamic(false, 1), [5, 3], self::COLD . self::VISIBLE);
