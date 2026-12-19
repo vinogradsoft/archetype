@@ -13,25 +13,19 @@ use Archetype\Codegen\Ir\Sql\SqlTextNode;
 use Archetype\Codegen\Ir\Sql\SqlTrimNode;
 use Archetype\Codegen\Ir\Sql\SqlWhereNode;
 use Archetype\Codegen\Ir\StatementIr;
+use Archetype\Codegen\Runtime\SqlLexer;
 
 final class StatementPatternSql
 {
     public static function extractWhereClause(StatementIr $statement): ?string
     {
-        if (preg_match('/\bwhere\b(.*)$/is', self::render($statement), $matches) !== 1) {
-            return null;
+        $sql = self::render($statement);
+        foreach (SqlLexer::scan($sql, 'tokens') as $offset => $keyword) {
+            if ($keyword === 'WHERE') {
+                return substr($sql, $offset + 5);
+            }
         }
-
-        return $matches[1];
-    }
-
-    public static function extractSetClause(StatementIr $statement): ?string
-    {
-        if (preg_match('/\bset\b(.*?)(\bwhere\b|$)/is', self::render($statement), $matches) !== 1) {
-            return null;
-        }
-
-        return $matches[1];
+        return null;
     }
 
     public static function render(StatementIr $statement): string

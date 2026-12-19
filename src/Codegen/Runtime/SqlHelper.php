@@ -11,10 +11,6 @@ use Archetype\Query\BindableQuery;
 
 final class SqlHelper
 {
-    private const string PROJECTION = '/*projection*/';
-    private const string GROUP_BY = '/*groupBy*/';
-    private const string IDENTIFIER_START = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_';
-    private const string IDENTIFIER_CHARS = self::IDENTIFIER_START . '0123456789';
     private const int MAX_IDENTIFIER_TEXT_PARAM_LENGTH = 8192;
     private const int MAX_IDENTIFIER_EXPR_DEPTH = 32;
 
@@ -151,7 +147,7 @@ final class SqlHelper
     {
         $names = [];
         $repeated = [];
-        foreach (self::scanSql($sql, 'parameters', 'mysql') as $offset => $name) {
+        foreach (SqlLexer::scan($sql, 'parameters', 'mysql') as $offset => $name) {
             if (isset($names[$name])) {
                 $repeated[$offset] = $name;
             } else {
@@ -189,7 +185,7 @@ final class SqlHelper
         }
         $out = '';
         $start = 0;
-        foreach (self::scanSql($sql, 'comments', $dialect) as $offset => $comment) {
+        foreach (SqlLexer::scan($sql, 'comments', $dialect) as $offset => $comment) {
             $out .= substr($sql, $start, $offset - $start) . ' ';
             $start = $offset + strlen($comment);
         }
@@ -208,7 +204,7 @@ final class SqlHelper
         }
         $out = '';
         $pos = 0;
-        foreach (self::scanSql($sql, 'spans') as $offset => $span) {
+        foreach (SqlLexer::scan($sql, 'spans') as $offset => $span) {
             if ($pos < $offset) {
                 $out .= $transform(substr($sql, $pos, $offset - $pos));
             }
@@ -218,126 +214,11 @@ final class SqlHelper
         return $pos === strlen($sql) ? $out : $out . $transform(substr($sql, $pos));
     }
 
-    /**
-     * @param 'parameters'|'comments'|'tokens'|'columns'|'spans' $mode
-     * @param 'portable'|'standard'|'mysql' $dialect
-     * @return \Generator<int, string> Byte offset => name, comment, top-level token or protected span.
-     */
-    private static function scanSql(string $sql, string $mode, string $dialect = 'portable'): \Generator
-    {
-        $len = strlen($sql);
-        $depth = 0;
-        $skip = match ($mode) {
-            'spans', 'comments' => "'\"`/$-#",
-            'parameters' => "'\"`/$-#:",
-            default => null,
-        };
-        for ($i = 0; $i < $len; $i++) {
-            if ($skip !== null) {
-                $i += strcspn($sql, $skip, $i);
-                if ($i === $len) {
-                    break;
-                }
-            }
-            $ch = $sql[$i];
-
-            // PostgreSQL uses # for XOR. MySQL parses --2 as arithmetic.
-            $dashComment = $ch === '-' && ($sql[$i + 1] ?? '') === '-'
-                && ($dialect === 'standard' || !isset($sql[$i + 2]) || ctype_space($sql[$i + 2]));
-            if ($dashComment || ($ch === '#' && $dialect === 'mysql')) {
-                $size = strcspn($sql, "\r\n", $i);
-                if ($mode === 'comments' || $mode === 'spans') {
-                    yield $i => substr($sql, $i, $size);
-                }
-                $i += $size - 1;
-                continue;
-            }
-
-            $start = $i;
-            if ($ch === '/' && ($sql[$i + 1] ?? '') === '*') {
-                $end = strpos($sql, '*/', $i + 2);
-                $i = $end === false ? $len - 1 : $end + 1;
-            } elseif ($mode === 'columns' && $ch === '[') {
-                $end = strpos($sql, ']', $i + 1);
-                $i = $end === false ? $len - 1 : $end;
-            } elseif ($ch === "'" || $ch === '"' || $ch === '`') {
-                // Backticks escape only by doubling. Other quotes also accept a backslash.
-                $stops = $ch === '`' ? $ch : $ch . '\\';
-                $i++;
-                while ($i < $len) {
-                    $i += strcspn($sql, $stops, $i);
-                    if ($i === $len) {
-                        break;
-                    }
-                    if ($sql[$i] === $ch && ($sql[$i + 1] ?? '') !== $ch) {
-                        break;
-                    }
-                    $i += 2;
-                }
-            } elseif ($ch === '$' && ($delimiter = self::readDollarQuoteDelimiter($sql, $i)) !== null) {
-                $size = strlen($delimiter);
-                $end = strpos($sql, $delimiter, $i + $size);
-                $i = $end === false ? $len - 1 : $end + $size - 1;
-            }
-            if ($i !== $start) {
-                if ($mode === 'spans') {
-                    yield $start => substr($sql, $start, $i - $start + 1);
-                } elseif ($mode === 'tokens' && $depth === 0 && $ch === '/') {
-                    $marker = substr($sql, $start, $i - $start + 1);
-                    if ($marker === self::PROJECTION || $marker === self::GROUP_BY) {
-                        yield $start => $marker;
-                    }
-                } elseif ($mode === 'tokens' && $depth === 0 && ($ch === '"' || $ch === '`')) {
-                    yield $start => '"'; // A quoted name occupies one token but never forms a keyword.
-                } elseif ($mode === 'columns' && $ch !== '/' && $depth === 0) {
-                    yield $start => strtoupper(substr($sql, $start + 1, $i - $start - 1));
-                }
-                continue;
-            }
-
-            if ($mode === 'tokens' || $mode === 'columns') {
-                if ($ch === '(') {
-                    if ($depth++ === 0) {
-                        yield $i => '(';
-                    }
-                } elseif ($ch === ')') {
-                    if ($depth > 0 && --$depth === 0) {
-                        yield $i => ')';
-                    }
-                } elseif ($depth === 0 && $ch === ',' && $mode === 'tokens') {
-                    yield $i => ',';
-                } elseif ($depth === 0 && $ch === '|' && ($sql[$i + 1] ?? '') === '|') {
-                    yield $i => '||';
-                    $i++;
-                } elseif ($depth === 0 && str_contains(self::IDENTIFIER_START, $ch)) {
-                    $start = $i;
-                    $i += strspn($sql, self::IDENTIFIER_CHARS, $i + 1);
-                    if ($start === 0 || $sql[$start - 1] !== ':') {
-                        yield $start => strtoupper(substr($sql, $start, $i - $start + 1));
-                    }
-                }
-                continue;
-            }
-            if (
-                $ch === ':'
-                && $mode === 'parameters'
-                && $i + 1 < $len
-                && str_contains(self::IDENTIFIER_START, $sql[$i + 1])
-                && ($i === 0 || $sql[$i - 1] !== ':')
-            ) {
-                $j = $i + 2 + strspn($sql, self::IDENTIFIER_CHARS, $i + 2);
-                $name = substr($sql, $i + 1, $j - $i - 1);
-                yield $i => $name;
-                $i = $j - 1;
-            }
-        }
-    }
-
     /** @return \Generator<int, string> Only complete, unquoted marker comments. */
     private static function projectionMarkers(string $sql): \Generator
     {
-        foreach (self::scanSql($sql, 'spans') as $offset => $span) {
-            if ($span === self::PROJECTION || $span === self::GROUP_BY) {
+        foreach (SqlLexer::scan($sql, 'spans') as $offset => $span) {
+            if ($span === SqlLexer::PROJECTION || $span === SqlLexer::GROUP_BY) {
                 yield $offset => $span;
             }
         }
@@ -347,7 +228,7 @@ final class SqlHelper
     public static function hasProjection(string $sql): bool
     {
         foreach (self::projectionMarkers($sql) as $marker) {
-            if ($marker === self::PROJECTION) {
+            if ($marker === SqlLexer::PROJECTION) {
                 return true;
             }
         }
@@ -373,7 +254,7 @@ final class SqlHelper
             if ($offset > 0 && !ctype_space($sql[$offset - 1])) {
                 $result .= ' ';
             }
-            if ($marker === self::PROJECTION) {
+            if ($marker === SqlLexer::PROJECTION) {
                 $projected = true;
                 $result .= $columns;
             } else {
@@ -426,9 +307,9 @@ final class SqlHelper
     {
         $code = '';
         $start = 0;
-        foreach (self::scanSql($sql, 'spans') as $offset => $span) {
+        foreach (SqlLexer::scan($sql, 'spans') as $offset => $span) {
             // Preserve byte offsets. MySQL and MariaDB can execute versioned comments.
-            $comment = $span[0] === '-' || ($span[0] === '/' && $span !== self::PROJECTION && $span !== self::GROUP_BY
+            $comment = $span[0] === '-' || ($span[0] === '/' && $span !== SqlLexer::PROJECTION && $span !== SqlLexer::GROUP_BY
                 && !str_starts_with($span, '/*!') && !str_starts_with($span, '/*M!'));
             $code .= substr($sql, $start, $offset - $start) . str_repeat($comment ? ' ' : 'x', strlen($span));
             $start = $offset + strlen($span);
@@ -540,7 +421,7 @@ final class SqlHelper
             return $sql;
         }
         $predicate = substr($sql, $start);
-        foreach (self::scanSql($predicate, 'tokens') as $word) {
+        foreach (SqlLexer::scan($predicate, 'tokens') as $word) {
             if ($word === 'OR' || $word === 'XOR' || $word === '||') {
                 $prefix = $start === 0 ? '' : substr($sql, 0, $start) . ' ';
                 return $prefix . '(' . self::beforeClause(ltrim($predicate), '') . ')';
@@ -742,7 +623,7 @@ final class SqlHelper
         $inValues = false;
         $out = '';
         $start = 0;
-        foreach (self::scanSql($sql, 'tokens') as $offset => $token) {
+        foreach (SqlLexer::scan($sql, 'tokens') as $offset => $token) {
             if (!$insert) {
                 $insert = $token === 'INSERT';
                 continue;
@@ -766,7 +647,7 @@ final class SqlHelper
                     // SQLite silently keeps the first value when a column occurs twice.
                     $columns = substr($sql, $columnsStart, $columnsEnd - $columnsStart);
                     $reserved = array_change_key_case($values, CASE_UPPER);
-                    foreach (self::scanSql($columns, 'columns') as $name) {
+                    foreach (SqlLexer::scan($columns, 'columns') as $name) {
                         if (isset($reserved[$name])) {
                             throw new \RuntimeException("INSERT already specifies policy column '" . strtolower($name) . "'");
                         }
@@ -886,11 +767,11 @@ final class SqlHelper
 
         $out = '';
         $start = 0;
-        foreach (self::scanSql($sql, 'parameters') as $offset => $name) {
+        foreach (SqlLexer::scan($sql, 'parameters') as $offset => $name) {
             $end = $offset + 1 + strlen($name);
-            if (($sql[$end] ?? '') === '.' && isset($sql[$end + 1]) && str_contains(self::IDENTIFIER_START, $sql[$end + 1])) {
+            if (($sql[$end] ?? '') === '.' && isset($sql[$end + 1]) && str_contains(SqlLexer::IDENTIFIER_START, $sql[$end + 1])) {
                 $property = $end + 1;
-                $end = $property + strspn($sql, self::IDENTIFIER_CHARS, $property);
+                $end = $property + strspn($sql, SqlLexer::IDENTIFIER_CHARS, $property);
                 $name .= '.' . substr($sql, $property, $end - $property);
             }
             if (isset($map[$name])) {
@@ -1118,10 +999,10 @@ final class SqlHelper
 
     private static function parseIdentifier(string $value, int &$pos, int $len): void
     {
-        if ($pos >= $len || !str_contains(self::IDENTIFIER_START, $value[$pos])) {
+        if ($pos >= $len || !str_contains(SqlLexer::IDENTIFIER_START, $value[$pos])) {
             throw self::invalidIdentifierListException($value);
         }
-        $pos += strspn($value, self::IDENTIFIER_CHARS, $pos);
+        $pos += strspn($value, SqlLexer::IDENTIFIER_CHARS, $pos);
     }
 
     private static function parseNumberLiteral(string $value, int &$pos, int $len): void
@@ -1235,7 +1116,7 @@ final class SqlHelper
             return false;
         }
         $next = $pos + $kwLen;
-        if ($next < $len && str_contains(self::IDENTIFIER_CHARS, $value[$next])) {
+        if ($next < $len && str_contains(SqlLexer::IDENTIFIER_CHARS, $value[$next])) {
             return false;
         }
         $pos = $next;
@@ -1266,11 +1147,11 @@ final class SqlHelper
         $distinct = false;
         $projection = false;
         $window = $windowName = $windowAs = null;
-        foreach (self::scanSql($sql, 'tokens', $dialect) as $offset => $word) {
+        foreach (SqlLexer::scan($sql, 'tokens', $dialect) as $offset => $word) {
             // Static tenant filters and dynamic policies can run before projection expansion.
-            if ($word === self::PROJECTION) {
+            if ($word === SqlLexer::PROJECTION) {
                 $projection = true;
-            } elseif ($word === self::GROUP_BY && $projection) {
+            } elseif ($word === SqlLexer::GROUP_BY && $projection) {
                 $positions['group'] ??= $offset;
             }
             // Only WINDOW name AS (...) starts a clause. SQLite also allows a column called window.
@@ -1338,24 +1219,5 @@ final class SqlHelper
             }
         }
         return $cut;
-    }
-
-    private static function readDollarQuoteDelimiter(string $sql, int $offset): ?string
-    {
-        if (($sql[$offset] ?? '') !== '$') {
-            return null;
-        }
-
-        $end = strpos($sql, '$', $offset + 1);
-        if ($end === false) {
-            return null;
-        }
-
-        $tag = substr($sql, $offset + 1, $end - ($offset + 1));
-        if ($tag === '' || preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/', $tag) === 1) {
-            return substr($sql, $offset, ($end - $offset) + 1);
-        }
-
-        return null;
     }
 }

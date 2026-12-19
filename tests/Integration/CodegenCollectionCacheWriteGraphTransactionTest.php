@@ -24,6 +24,9 @@ use Archetype\Codegen\Post\ExampleOwnerDynamicGuardedCache\ExampleOwnerDynamicGu
 use Archetype\Codegen\Post\ExampleOwnerDynamicGuardedCache\Post as GuardedPost;
 use Archetype\Codegen\Post\ExampleOwnerDynamicWhereCache\ExampleOwnerDynamicWhereCacheRegistry;
 use Archetype\Codegen\Post\ExampleOwnerDynamicWhereCache\Post as WherePost;
+use Archetype\Codegen\Post\ExampleQuotedCache\ExampleQuotedCacheRegistry;
+use Archetype\Codegen\Post\ExampleWriteMapAliasWhereCache\Comment as QuotedComment;
+use Archetype\Codegen\Post\ExampleWriteMapAliasWhereCache\Post as QuotedPost;
 use Archetype\Codegen\Relations\ExampleLinkCache\ExampleLinkCacheRegistry;
 use Archetype\Codegen\Relations\ExampleLinkCache\User;
 use Archetype\Codegen\Relations\ExampleOrphanRemovalByOwnerCache\ExampleOrphanRemovalByOwnerCacheRegistry;
@@ -31,7 +34,10 @@ use Archetype\Codegen\Relations\ExampleOrphanRemovalByOwnerCache\User as Project
 use Archetype\Codegen\Runtime\MapperHelper;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
+use Archetype\Mapper\FlushOptions;
+use Archetype\Mapper\MapperRegistry;
 use Archetype\Mapper\SharedSnapshotMap;
+use Archetype\Mapper\UnitOfWork;
 use PHPUnit\Framework\TestCase;
 use Test\Support\SqliteAccess;
 
@@ -50,6 +56,7 @@ final class CodegenCollectionCacheWriteGraphTransactionTest extends TestCase
         $root = dirname(__DIR__, 2);
         foreach ([
             'post-select-collection-cache',
+            'post-select-collection-cache-quoted',
             'post-select-collection-cache-dynamic-lookup',
             'post-select-collection-cache-dynamic-fields-guarded',
             'post-select-collection-cache-embeddable-key',
@@ -126,6 +133,54 @@ final class CodegenCollectionCacheWriteGraphTransactionTest extends TestCase
         self::assertSame(1, $this->logger->regionSummary('posts.comments.graph-fields-guarded')['evictions']);
         self::assertSame('changed', $this->db->select('SELECT title FROM posts WHERE id = 1')[0]['title']);
         self::assertSame('edited', $this->db->select('SELECT body FROM comments WHERE id = 10')[0]['body']);
+    }
+
+    /** @dataProvider writes */
+    public function testQuotedPhysicalKeyMoveWithSharedEntityAndCollectionCache(bool $graph): void
+    {
+        $this->seedPosts();
+        $this->db->delete('DELETE FROM comments WHERE id != 10');
+        $lists = function (?ArrayL2CacheFactory $cache): array {
+            $reader = ExampleQuotedCacheRegistry::create($this->clients, $cache);
+            return array_map(
+                static fn(QuotedPost $post): array => array_column($post->comments, 'id'),
+                $reader->findPostsByUser(7)
+            );
+        };
+        $original = [[10], [], []];
+        self::assertSame($original, $lists($this->cache));
+
+        $tx = $this->db->getTransactionManager();
+        $relation = QuotedPost::class . '::comments';
+        foreach ([false, true] as $commit) {
+            // No snapshot in the writer. Only the WHERE parameter identifies the previous owner.
+            $writer = ExampleQuotedCacheRegistry::create($this->clients, $this->cache);
+            $comment = new QuotedComment();
+            $comment->id = 10;
+            $comment->oldPostId = 1;
+            $comment->postId = 2;
+            $comment->body = 'moved';
+            $tx->beginTransaction();
+            if ($graph) {
+                $work = new UnitOfWork(new MapperRegistry([QuotedComment::class => $writer]), $tx);
+                $work->persist($comment);
+                $work->flush(FlushOptions::joinExisting());
+            } else {
+                $writer->updateComment($comment);
+            }
+            self::assertSame(2, $this->db->select('SELECT post_id FROM comments WHERE id = 10')[0]['post_id']);
+            if ($commit) {
+                $tx->commit();
+            } else {
+                $tx->rollBack();
+            }
+            foreach ([1, 2, 3] as $postId) {
+                self::assertSame(!$commit || $postId === 3, $writer->containsCollection($relation, ['postId' => $postId]));
+            }
+            $expected = $commit ? [[], [10], []] : $original;
+            self::assertSame($expected, $lists($this->cache));
+            self::assertSame($expected, $lists(null));
+        }
     }
 
     public static function keyChanges(): iterable

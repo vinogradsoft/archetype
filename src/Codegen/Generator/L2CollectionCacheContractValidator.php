@@ -55,7 +55,7 @@ final class L2CollectionCacheContractValidator
 
                 if ($statement->getKind() === StatementIr::KIND_INSERT) {
                     if (!$currentSupported) {
-                        $this->failCollectionCacheMutation($relationId, 'owner insert key recovery');
+                        $this->failCollectionCacheMutation($statement, $relationId, 'owner insert key recovery');
                     }
                     continue;
                 }
@@ -92,7 +92,7 @@ final class L2CollectionCacheContractValidator
                             )
                         )
                     ) {
-                        $this->failCollectionCacheMutation($relationId, 'owner update without deterministic current key');
+                        $this->failCollectionCacheMutation($statement, $relationId, 'owner update without deterministic current key');
                     }
                     continue;
                 }
@@ -110,7 +110,7 @@ final class L2CollectionCacheContractValidator
                     )
                     && !$this->canResolveStatementLookupOldArgs($mapper, $statement, $ownerMap, $ownerLookup)
                 ) {
-                    $this->failCollectionCacheMutation($relationId, 'owner CRUD fallback');
+                    $this->failCollectionCacheMutation($statement, $relationId, 'owner CRUD fallback');
                 }
             }
         }
@@ -174,7 +174,7 @@ final class L2CollectionCacheContractValidator
                 }
 
                 if (!$supported) {
-                    $this->failCollectionCacheMutation($relationId, "relation mutation '{$mutationType}' key recovery");
+                    $this->failCollectionCacheMutation($statement, $relationId, "relation mutation '{$mutationType}' key recovery");
                 }
             }
         }
@@ -210,6 +210,7 @@ final class L2CollectionCacheContractValidator
                 || ($stableCurrentKey && ($currentSupported || $lookupSupported));
             if (!$supported) {
                 $this->failCollectionCacheMutation(
+                    $statement,
                     $relationId,
                     "relation mutation '{$mutationType}' key recovery"
                 );
@@ -221,7 +222,7 @@ final class L2CollectionCacheContractValidator
             return;
         }
 
-        $this->failCollectionCacheMutation($relationId, "relation mutation '{$mutationType}' key recovery");
+        $this->failCollectionCacheMutation($statement, $relationId, "relation mutation '{$mutationType}' key recovery");
     }
 
     private function assertTargetCrudContracts(MapperIr $mapper, CollectionCachePlan $cache): void
@@ -251,7 +252,7 @@ final class L2CollectionCacheContractValidator
 
                 if ($statement->getKind() === StatementIr::KIND_INSERT) {
                     if (!$currentSupported) {
-                        $this->failCollectionCacheMutation($relationId, 'target insert key recovery');
+                        $this->failCollectionCacheMutation($statement, $relationId, 'target insert key recovery');
                     }
                     continue;
                 }
@@ -273,7 +274,7 @@ final class L2CollectionCacheContractValidator
 
                 if ($statement->getKind() === StatementIr::KIND_UPDATE) {
                     if (!$currentSupported) {
-                        $this->failCollectionCacheMutation($relationId, 'target update without deterministic current key');
+                        $this->failCollectionCacheMutation($statement, $relationId, 'target update without deterministic current key');
                     }
 
                     if (
@@ -288,7 +289,7 @@ final class L2CollectionCacheContractValidator
                             $targetProperties
                         )
                     ) {
-                        $this->failCollectionCacheMutation($relationId, 'target update without deterministic current key');
+                        $this->failCollectionCacheMutation($statement, $relationId, 'target update without deterministic current key');
                     }
                     continue;
                 }
@@ -299,7 +300,7 @@ final class L2CollectionCacheContractValidator
                     && !$whereOldSupported
                     && !$lookupOldSupported
                 ) {
-                    $this->failCollectionCacheMutation($relationId, 'target CRUD fallback');
+                    $this->failCollectionCacheMutation($statement, $relationId, 'target CRUD fallback');
                 }
             }
         }
@@ -933,10 +934,10 @@ final class L2CollectionCacheContractValidator
         return $statement;
     }
 
-    private function failCollectionCacheMutation(string $relationId, string $context): never
+    private function failCollectionCacheMutation(StatementIr $statement, string $relationId, string $context): never
     {
         throw new \RuntimeException(
-            "Cached collection relation '{$relationId}' requires deterministic collection-key invalidation for {$context}."
+            "Cached collection relation '{$relationId}' requires deterministic collection-key invalidation for {$context}. Statement '{$statement->getId()}'."
         );
     }
 }

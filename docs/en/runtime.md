@@ -267,6 +267,8 @@ Moving a comment from post 42 to post 43 invalidates both lists. Include `postId
 
 For an incomplete snapshot, the generator looks for a separate previous key in the `WHERE` clause, such as `post_id = #{comment.oldPostId}`. If the clause cannot supply the entire key, a lookup by ID can supply it before the write. Without a reliable source, generation rejects an unconditional move. A dynamic `<set>` can still allow a text edit while rejecting an unsafe move before SQL runs. A snapshot with an explicit null owner allows attachment. A snapshot of the text alone cannot establish who owned the comment.
 
+Quoted columns and comments count just like plain assignments. For example, both `SET "post_id" = #{comment.postId}` and `SET post_id /* fk */ = #{comment.postId}` can move the comment. If generation now rejects an update, supply the previous key separately in `WHERE` or configure a lookup by ID. Regenerate mappers that cache collections. If older code moved items, evict the affected lists after all workers have switched.
+
 Partial updates use only the selected fields to change the key. If the database holds `(tenantId: 7, postId: 42)` and the mask selects only `postId`, moving the comment to post 43 invalidates `(7, 42)` and `(7, 43)` even if the object has an unsaved change to `tenantId`.
 
 A direct update that changes the key discards the stale snapshot. A subsequent move needs a fresh read, an explicit previous key or a lookup. When a direct delete lacks a current key and both sources are available, deleting the owner uses the `WHERE` value and deleting a member uses the lookup.

@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Generator;
 
+use Archetype\Codegen\Analysis\StatementAnalyzer;
 use Archetype\Codegen\Ir\StatementIr;
 
 final class CollectionKeyMutationDetector
@@ -18,8 +19,8 @@ final class CollectionKeyMutationDetector
         ?array $properties = null,
         array $writeMapColumns = []
     ): bool {
-        $setClause = StatementPatternSql::extractSetClause($statement);
-        if ($setClause === null) {
+        $assigned = StatementAnalyzer::assignedColumns($statement->getSql());
+        if ($assigned === null) {
             return true;
         }
 
@@ -29,8 +30,7 @@ final class CollectionKeyMutationDetector
         }
 
         foreach ($candidates as $candidate) {
-            $pattern = '/\b' . preg_quote($candidate, '/') . '\b\s*=/i';
-            if (preg_match($pattern, $setClause) === 1) {
+            if (isset($assigned[strtoupper($candidate)])) {
                 return true;
             }
         }

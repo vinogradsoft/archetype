@@ -53,6 +53,7 @@
 
 ### Fixed
 
+- Regenerate mappers that cache collections. Quoted assignments and comments in an UPDATE no longer hide a change of owner. Supply a separate previous key in WHERE or a lookup by ID for moves that now fail generation.
 - Schema migrations now create secondary indexes and foreign keys on new tables. Both directions handle tables that reference each other and rebuild affected foreign keys when replacing a supporting key. Export the current schema and rebuild pending plans before applying them.
 - PostgreSQL exports preserve composite foreign key column pairs and references to unique indexes. MariaDB exports distinguish SQL `NULL` from the string `'NULL'`.
 - Collection invalidations for graph writes wait for the outer commit and respect savepoint rollback. Partial writes resolve keys before SQL, including composite keys with unsaved fields. A deferred callback no longer needs the field mask.

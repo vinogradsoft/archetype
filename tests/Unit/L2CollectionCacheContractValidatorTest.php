@@ -6,6 +6,7 @@ namespace Test\Unit;
 use Archetype\Codegen\Generator\GeneratorContext;
 use Archetype\Codegen\Generator\L2CollectionCacheContractValidator;
 use Archetype\Codegen\Generator\L2CollectionCachePlanner;
+use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\Parser\MapperXmlParser;
 use PHPUnit\Framework\TestCase;
 
@@ -50,6 +51,54 @@ final class L2CollectionCacheContractValidatorTest extends TestCase
         );
 
         $this->validateFixture('unrecoverable-reparent');
+    }
+
+    public static function ownerAssignments(): iterable
+    {
+        yield 'plain' => ['post_id'];
+        yield 'quoted' => ['"post_id"'];
+        yield 'quoted alias' => ['c."post_id"'];
+        yield 'backticks' => ['`post_id`'];
+        yield 'brackets' => ['[post_id]'];
+        yield 'comment before equals' => ['post_id /* fk */'];
+        yield 'misleading keyword' => ['/* where */ post_id'];
+        yield 'subquery' => ['body = (SELECT body FROM comments WHERE id = 1), post_id'];
+        yield 'quoted case' => ['"POST_ID"'];
+        yield 'dollar string' => ['body = $tag$where$tag$, post_id'];
+    }
+
+    /** @dataProvider ownerAssignments */
+    public function testRejectsEquivalentMovesWithoutAPreviousOwner(string $left): void
+    {
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessageMatches('/Post::comments.*updateComment/');
+        $this->generateUpdate("{$left} = #{post_id}");
+    }
+
+    public static function unchangedOwners(): iterable
+    {
+        yield 'literal' => ["body = 'post_id = 7'"];
+        yield 'comment' => ['body = #{body} /* post_id = 7 */'];
+        yield 'nested predicate' => ['body = (SELECT body FROM comments WHERE post_id = 7)'];
+        yield 'expression' => ["body = CASE WHEN post_id = 7 THEN 'a' ELSE 'b' END"];
+    }
+
+    /** @dataProvider unchangedOwners */
+    public function testReadsOfKeyAreNotAssignments(string $assignments): void
+    {
+        $this->generateUpdate($assignments);
+        $this->addToAssertionCount(1);
+    }
+
+    private function generateUpdate(string $assignments): void
+    {
+        $source = file_get_contents(dirname(__DIR__) . '/fixtures/xml/codegen/codegen-post-select-collection-cache-write-map-physical-mutation.xml');
+        $xml = str_replace(
+            ['body = #{body}, post_id = #{post_id}', 'cacheUsage="read_only"', 'id="CommentMap"'],
+            [$assignments, 'cacheUsage="read_write"', 'id="CommentMap" cacheUsage="read_write" cacheRegion="comments.quoted"'],
+            $source
+        );
+        (new StubGenerator())->generate((new MapperXmlParser())->parseString($xml));
     }
 
     private function validateFixture(string $fixture): void
