@@ -6,7 +6,7 @@ The [SQLite tutorial](getting-started.md#read-update-and-verify) reads a station
 
 ## Connect a generated mapper
 
-The generated `Registry::create()` and `DataAccess` constructor accept `ClientRegistryInterface`. You can supply a registry with `get()`, `has()` and `names()`. The built-in `ClientRegistry` resolves clients lazily and reuses them. Existing `ClientProviderInterface` implementations still receive the concrete registry when registering a client.
+The generated `Registry::create()` and `DataAccess` constructor accept `ClientRegistryInterface`. You can supply a registry with `get()`, `has()` and `names()`. The built-in `ClientRegistry` resolves clients lazily and reuses them. You can [register a client factory](#register-a-client-factory) to create connections from application settings.
 
 In `run.php`, two registries answer different questions. `ClientRegistry` knows which connection to use. `MapperRegistry` knows which mapper handles a `Station`.
 
@@ -290,6 +290,44 @@ For flat, uncached batch selects, `stream="true"` lets the mapper consume rows a
 SQL and cache loggers are diagnostic observers. Their exceptions cannot turn a completed write into a failure or hide the database exception. Monitor the log sink separately.
 
 Leave the caller's transaction and savepoints open in a PDO query logger. If a logger changes the current scope, the client raises `LogicException` before returning a successful result or completing a fully consumed cursor. A logger may open and close its own savepoint. If the SQL itself fails, the original database exception takes precedence.
+
+## Register a client factory
+
+For one connection, pass a factory with no arguments to `register()`. To reuse a factory across several configurations, give it a key with `ClientFactoryProvider`. The following example uses `sqlite` as the provider key and `reports` as the client name. Save it in the [tutorial directory](getting-started.md) and run `php provider.php`. It prints `42`.
+
+### `provider.php`
+
+```php
+<?php
+declare(strict_types=1);
+
+use Archetype\Database\AbstractPdoDatabaseAccess;
+use Archetype\Database\ClientFactoryProvider;
+use Archetype\Database\ClientRegistry;
+use Archetype\Database\PdoClient;
+
+require __DIR__ . '/vendor/autoload.php';
+
+$openSqlite = static function (string $name, array $params): PdoClient {
+    $config = ['connection_name' => $name, 'path' => $params['path']];
+    return new PdoClient(new class($config) extends AbstractPdoDatabaseAccess {
+        public function getDsn(): string
+        {
+            return 'sqlite:' . $this->params['path'];
+        }
+    });
+};
+
+$clients = new ClientRegistry();
+$clients->registerProvider(new ClientFactoryProvider('sqlite', $openSqlite));
+$clients->registerUsingProvider('sqlite', 'reports', ['path' => ':memory:']);
+$clients->get('reports')->update('CREATE TABLE totals AS SELECT 42 AS amount');
+echo $clients->get('reports')->select('SELECT amount FROM totals')[0]['amount'], PHP_EOL;
+```
+
+`registerUsingProvider()` installs the factory. The first `get('reports')` calls it with the client name and parameters. The second call reuses the connection, so it can read the in-memory table. Replacing a provider affects future registrations in that registry. Register the same client name again to replace an existing connection.
+
+A provider that installs several factories can implement `ClientProviderInterface` and declare `register(ClientRegistrarInterface $registry, string $name, array $params): void`. That interface only exposes `register()`. The built-in providers accept `BuiltInClientRegistrarInterface` for PostgreSQL, MySQL and HTTP registration. Implementations that declare `ClientRegistry $registry` still receive the concrete registry and can use `registerReadWrite()`.
 
 ## Implement a custom mapper or transaction executor
 

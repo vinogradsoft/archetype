@@ -107,4 +107,6 @@ composer dump-autoload --no-dev --classmap-authoritative --strict-psr
 vendor/bin/archetype list --raw > /dev/null
 php run-attributes.php > actual.txt
 diff -u expected-attributes.txt actual.txt
-echo 'Distribution, SQLite guides, CRUD, transactions, PHP attributes and hybrid mappings verified.'
+php provider.php > actual.txt
+printf '42\n' | diff -u - actual.txt
+echo 'Distribution, SQLite guides, CRUD, transactions, PHP attributes, hybrid mappings and client providers verified.'

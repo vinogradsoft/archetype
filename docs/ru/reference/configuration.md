@@ -4,7 +4,7 @@
 
 ## ClientRegistry
 
-Сгенерированные `Registry::create()` и конструктор `DataAccess` принимают `ClientRegistryInterface`. Можно передать собственный реестр с методами `get()`, `has()` и `names()`. Встроенный `ClientRegistry` при первом обращении поручает создание подключения `PdoClientFactory` или `HttpClientFactory` и сохраняет клиент для следующих вызовов. Для регистрации собственного провайдера через `ClientProviderInterface::register()` по-прежнему нужен `ClientRegistry`.
+Сгенерированные `Registry::create()` и конструктор `DataAccess` принимают `ClientRegistryInterface`. Можно передать собственный реестр с методами `get()`, `has()` и `names()`. Встроенный `ClientRegistry` при первом обращении поручает создание подключения `PdoClientFactory`, `HttpClientFactory` или [вашей фабрике](#собственный-провайдер) и сохраняет клиент для следующих вызовов.
 
 ```php
 use Archetype\Database\ClientRegistry;
@@ -63,9 +63,9 @@ echo $rows[0]['connected'], PHP_EOL;
 | `registerPdoPg($name, $params)`, `registerPdoMy($name, $params)` | Настроить подключение PDO |
 | `registerHttp($name, $httpCfg)` | Направить SQL на HTTP-шлюз |
 | `registerReadWrite($name, $primaryName, $replicaName, $stickySeconds)` | Распределять чтения и записи между двумя подключениями |
-| `registerProvider($provider)` | Подключить реализацию `ClientProviderInterface` |
-| `registerUsingProvider($providerKey, $name, $params)` | Создать регистрацию с помощью указанного поставщика |
-| `providerNames()` | Получить ключи доступных поставщиков |
+| `registerProvider($provider)` | Подключить провайдера по ключу из `key()` |
+| `registerUsingProvider($providerKey, $name, $params)` | Передать провайдеру имя и настройки клиента |
+| `providerNames()` | Получить ключи доступных провайдеров |
 | `get($name)`, `has($name)`, `names()` | Получить клиент, проверить регистрацию или узнать все имена |
 | `withTransaction($clientNames, $fn)` | Выполнить функцию в транзакциях выбранных клиентов |
 
@@ -82,6 +82,46 @@ $clients->register('default', static fn() => $db);
 Если повторно зарегистрировать клиент, реестр сбросит его экземпляр и зависимые от него клиенты, включая пару для чтения и записи. Следующий `get()` соберёт их заново. Уже выданные ссылки останутся прежними. Пока создаётся зависимый клиент или на затронутом соединении открыта транзакция, замена запрещена.
 
 Повторная регистрация подходит для замены подключения к тому же источнику. При переходе к другой базе или другой компании создайте новые реестры клиентов и мапперов. Отделите и пространство ключей кэша. В долгоживущем процессе освободите ссылки на прежние мапперы и репозитории. Избегайте замыканий, которые удерживают сам реестр внутри его фабрик и обработчиков журнала.
+
+## Собственный провайдер
+
+Для одного подключения достаточно `register()`. Если несколько подключений создаются одинаково, зарегистрируйте `ClientFactoryProvider` один раз. Например, по ключу `sqlite` можно создавать клиентов для разных файлов. Здесь мы используем SQLite в памяти, чтобы проверить повторное обращение к тому же подключению.
+
+В каталоге [учебного приложения](../tutorials/getting-started.md) создайте файл `provider.php` и запустите `php provider.php`. Скрипт выведет `42`.
+
+### `provider.php`
+
+```php
+<?php
+declare(strict_types=1);
+
+use Archetype\Database\AbstractPdoDatabaseAccess;
+use Archetype\Database\ClientFactoryProvider;
+use Archetype\Database\ClientRegistry;
+use Archetype\Database\PdoClient;
+
+require __DIR__ . '/vendor/autoload.php';
+
+$openSqlite = static function (string $name, array $params): PdoClient {
+    $config = ['connection_name' => $name, 'path' => $params['path']];
+    return new PdoClient(new class($config) extends AbstractPdoDatabaseAccess {
+        public function getDsn(): string
+        {
+            return 'sqlite:' . $this->params['path'];
+        }
+    });
+};
+
+$clients = new ClientRegistry();
+$clients->registerProvider(new ClientFactoryProvider('sqlite', $openSqlite));
+$clients->registerUsingProvider('sqlite', 'reports', ['path' => ':memory:']);
+$clients->get('reports')->update('CREATE TABLE totals AS SELECT 42 AS amount');
+echo $clients->get('reports')->select('SELECT amount FROM totals')[0]['amount'], PHP_EOL;
+```
+
+`registerUsingProvider()` сохраняет фабрику для имени `reports`. При первом `get('reports')` фабрика получает имя и массив настроек. Второй вызов возвращает того же клиента и видит таблицу `totals`. Замена провайдера по ключу влияет только на последующие регистрации в этом реестре. Чтобы сменить уже настроенное подключение, повторно вызовите `registerUsingProvider()` с тем же именем.
+
+Если один провайдер регистрирует несколько клиентов, можно реализовать `ClientProviderInterface`. Когда для этого хватает `register()`, объявите в реализации `register(ClientRegistrarInterface $registry, string $name, array $params): void`. Встроенные провайдеры принимают `BuiltInClientRegistrarInterface` с методами регистрации PostgreSQL, MySQL и HTTP. Существующие реализации с параметром `ClientRegistry $registry` продолжают получать сам реестр и могут вызывать `registerReadWrite()`.
 
 ## Чтение с реплики
 

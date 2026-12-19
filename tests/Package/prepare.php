@@ -69,7 +69,10 @@ mkdir('src/Stats', 0700);
 file_put_contents('src/Stats/Readings.php', $interface);
 file_put_contents('run-with-stats.php', $run . $query);
 
-$transaction = codeBlocks($root . '/docs/en/runtime.md', 'php')[0];
+$runtime = $root . '/docs/en/runtime.md';
+copyExamples($runtime, ['provider.php']);
+copyExamples($root . '/docs/ru/reference/configuration.md', ['provider.php']);
+$transaction = codeBlocks($runtime, 'php')[0];
 $write = '$station->temperature = 15;' . "\n" . '$work->flush();' . "\n";
 $transactional = str_replace($write, $transaction, $run, $replacements);
 if ($replacements !== 1) {
