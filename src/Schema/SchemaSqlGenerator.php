@@ -43,9 +43,10 @@ final class SchemaSqlGenerator
         if ($schema === null || $schema === '') {
             $schema = ($to['schema'] ?? '') !== '' ? $to['schema'] : ($from['schema'] ?? '');
         }
-        $statements = $this->generateStatements($driver, $from, $to);
-        $rollback = $this->generateStatements($driver, $to, $from);
-        $manual = $this->buildManualZones($driver, $from, $to);
+        $changes = TableChanges::between($driver, $from['tables'], $to['tables']);
+        $statements = $this->generateStatements($driver, $changes);
+        $rollback = $this->generateStatements($driver, array_map(static fn(TableChanges $table) => $table->reversed(), $changes));
+        $manual = $this->buildManualZones($changes);
         $rollbackPolicy = $this->buildRollbackPolicy($statements, $rollback, $manual);
         $risk = $this->classifySqlRisk($statements, $rollback);
         $idempotency = $this->analyzeIdempotency($statements);
@@ -83,39 +84,32 @@ final class SchemaSqlGenerator
     }
 
     /**
-     * @param Snapshot $from
-     * @param Snapshot $to
+     * @param array<string, TableChanges> $changes
      * @return list<string>
      */
-    private function generateStatements(string $driver, array $from, array $to): array
+    private function generateStatements(string $driver, array $changes): array
     {
-        $fromTables = $from['tables'];
-        $toTables = $to['tables'];
-
-        $changes = TableKeyChanges::between($driver, $fromTables, $toTables);
         $dropForeignKeys = $dropTables = $dropIndexes = [];
         $createTables = $alterTables = $createIndexes = $addForeignKeys = [];
 
-        foreach ($changes as $table => $keys) {
-            $before = $fromTables[$table] ?? null;
-            $after = $toTables[$table] ?? null;
-            if ($after === null) {
+        foreach ($changes as $table => $change) {
+            if ($change->to === null) {
                 $dropTables[] = $this->dropTableSql($driver, $table);
-            } elseif ($before === null) {
-                $createTables[] = $this->createTableSql($driver, $table, $after);
+            } elseif ($change->from === null) {
+                $createTables[] = $this->createTableSql($driver, $table, $change->to);
             } else {
-                $this->alterTableSql($driver, $table, $before, $after, $alterTables);
+                $this->alterTableSql($driver, $table, $change, $alterTables);
             }
 
-            foreach ($keys->indexes as $name => [$old, $new]) {
-                if ($old !== null && $after !== null) {
+            foreach ($change->indexes as $name => [$old, $new]) {
+                if ($old !== null && $change->to !== null) {
                     $dropIndexes[] = $this->dropIndexSql($driver, $table, $name);
                 }
                 if ($new !== null) {
                     $createIndexes[] = $this->createIndexSql($driver, $table, $name, $new);
                 }
             }
-            foreach ($keys->foreignKeyOperations($changes) as $name => [$old, $new]) {
+            foreach ($change->foreignKeyOperations($changes) as $name => [$old, $new]) {
                 if ($old !== null) {
                     $dropForeignKeys[] = $this->dropFkSql($driver, $table, $name);
                 }
@@ -153,29 +147,18 @@ final class SchemaSqlGenerator
         return 'DROP TABLE IF EXISTS ' . $this->quoteIdent($driver, $table);
     }
 
-    /**
-     * @param TableDefinition $fromTable
-     * @param TableDefinition $toTable
-     * @param list<string> $statements
-     */
-    private function alterTableSql(string $driver, string $table, array $fromTable, array $toTable, array &$statements): void
+    /** @param list<string> $statements */
+    private function alterTableSql(string $driver, string $table, TableChanges $change, array &$statements): void
     {
-        $fromCols = $fromTable['columns'];
-        $toCols = $toTable['columns'];
-        $fromNames = array_keys($fromCols);
-        $toNames = array_keys($toCols);
-        sort($fromNames);
-        sort($toNames);
-
         // Add any replacement columns first. MySQL drops the primary key
         // implicitly if its last column disappears before the switch.
-        foreach (array_diff($toNames, $fromNames) as $name) {
-            $statements[] = 'ALTER TABLE ' . $this->quoteIdent($driver, $table) . ' ADD COLUMN ' . $this->columnDefinition($driver, $name, $toCols[$name]);
+        foreach ($change->addedColumns as $name) {
+            $statements[] = 'ALTER TABLE ' . $this->quoteIdent($driver, $table) . ' ADD COLUMN ' . $this->columnDefinition($driver, $name, $change->to['columns'][$name]);
         }
 
-        $this->diffPrimaryKeySql($driver, $table, $fromTable, $toTable, $statements);
+        $this->diffPrimaryKeySql($driver, $table, $change, $statements);
 
-        foreach (array_diff($fromNames, $toNames) as $name) {
+        foreach ($change->droppedColumns as $name) {
             if ($driver === 'pgsql') {
                 $statements[] = 'ALTER TABLE ' . $this->quoteIdent($driver, $table) . ' DROP COLUMN IF EXISTS ' . $this->quoteIdent($driver, $name);
             } else {
@@ -183,14 +166,8 @@ final class SchemaSqlGenerator
             }
         }
 
-        foreach (array_intersect($fromNames, $toNames) as $name) {
-            $from = $fromCols[$name];
-            $to = $toCols[$name];
-            $changes = SchemaDiffer::changedColumnFields($driver, $from, $to);
-            if ($changes === []) {
-                continue;
-            }
-
+        foreach ($change->alteredColumns as $name => $changes) {
+            $to = $change->to['columns'][$name];
             if ($driver === 'mysql') {
                 $statements[] = 'ALTER TABLE ' . $this->quoteIdent($driver, $table)
                     . ' MODIFY COLUMN ' . $this->columnDefinition($driver, $name, $to);
@@ -225,15 +202,11 @@ final class SchemaSqlGenerator
         }
     }
 
-    /**
-     * @param TableDefinition $fromTable
-     * @param TableDefinition $toTable
-     * @param list<string> $statements
-     */
-    private function diffPrimaryKeySql(string $driver, string $table, array $fromTable, array $toTable, array &$statements): void
+    /** @param list<string> $statements */
+    private function diffPrimaryKeySql(string $driver, string $table, TableChanges $change, array &$statements): void
     {
-        $from = $fromTable['primaryKey'] ?? [];
-        $to = $toTable['primaryKey'] ?? [];
+        $from = $change->from['primaryKey'] ?? [];
+        $to = $change->to['primaryKey'] ?? [];
         if ($from === $to) {
             return;
         }
@@ -530,65 +503,47 @@ final class SchemaSqlGenerator
     }
 
     /**
-     * @param Snapshot $from
-     * @param Snapshot $to
+     * @param array<string, TableChanges> $changes
      * @return list<array<string,mixed>>
      */
-    private function buildManualZones(string $driver, array $from, array $to): array
+    private function buildManualZones(array $changes): array
     {
-        $details = (new SchemaDiffer())->diff($from, $to, $driver)['details'];
         $manual = [];
-
         $hasAddTable = false;
         $hasDropTable = false;
-        $addedColumnsByTable = [];
-        $droppedColumnsByTable = [];
-
-        foreach ($details as $detail) {
-            $op = (string)($detail['op'] ?? '');
-            if ($op === 'add_table') {
+        foreach ($changes as $table => $change) {
+            if ($change->from === null) {
                 $hasAddTable = true;
-                continue;
             }
-            if ($op === 'drop_table') {
+            if ($change->to === null) {
                 $hasDropTable = true;
                 $manual[] = [
                     'type' => 'destructive_drop_table',
                     'message' => 'Dropping table is destructive; verify data retention/backup plan.',
-                    'table' => (string)($detail['table'] ?? ''),
+                    'table' => $table,
                 ];
-                continue;
             }
-            if ($op === 'add_column') {
-                $table = (string)($detail['table'] ?? '');
-                $column = (string)($detail['column'] ?? '');
-                $addedColumnsByTable[$table][] = $column;
-                continue;
-            }
-            if ($op === 'drop_column') {
-                $table = (string)($detail['table'] ?? '');
-                $column = (string)($detail['column'] ?? '');
-                $droppedColumnsByTable[$table][] = $column;
+        }
+
+        foreach ($changes as $table => $change) {
+            foreach ($change->droppedColumns as $column) {
                 $manual[] = [
                     'type' => 'destructive_drop_column',
                     'message' => 'Dropping column is destructive; verify data migration or archival.',
                     'table' => $table,
                     'column' => $column,
                 ];
-                continue;
             }
-            if ($op === 'alter_column') {
-                $table = (string)($detail['table'] ?? '');
-                $column = (string)($detail['column'] ?? '');
-                $field = (string)($detail['field'] ?? '');
-                if ($field === 'type') {
+            foreach ($change->alteredColumns as $column => $fields) {
+                if (isset($fields['type'])) {
                     $manual[] = [
                         'type' => 'data_migration_required',
                         'message' => "Type change for {$table}.{$column} may require explicit data migration.",
                         'table' => $table,
                         'column' => $column,
                     ];
-                } elseif ($field === 'nullable' && ($detail['from'] ?? null) === true && ($detail['to'] ?? null) === false) {
+                }
+                if (isset($fields['nullable']) && !$change->to['columns'][$column]['nullable']) {
                     $manual[] = [
                         'type' => 'backfill_required',
                         'message' => "NULL -> NOT NULL for {$table}.{$column} requires backfill before apply.",
@@ -606,15 +561,14 @@ final class SchemaSqlGenerator
             ];
         }
 
-        foreach ($addedColumnsByTable as $table => $addedColumns) {
-            $droppedColumns = $droppedColumnsByTable[$table] ?? [];
-            if ($droppedColumns !== []) {
+        foreach ($changes as $table => $change) {
+            if ($change->addedColumns !== [] && $change->droppedColumns !== []) {
                 $manual[] = [
                     'type' => 'rename_column_candidate',
                     'message' => "Detected add+drop columns in {$table}; possible column rename requires manual migration.",
                     'table' => $table,
-                    'added' => array_values(array_unique($addedColumns)),
-                    'dropped' => array_values(array_unique($droppedColumns)),
+                    'added' => $change->addedColumns,
+                    'dropped' => $change->droppedColumns,
                 ];
             }
         }

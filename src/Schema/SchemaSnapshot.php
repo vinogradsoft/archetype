@@ -64,9 +64,14 @@ final class SchemaSnapshot
                     throw new InvalidArgumentException("Expected the same number of columns and refColumns at {$path}.");
                 }
                 self::requireColumns($tables[$parent], $key['refColumns'], $path . '.refColumns');
-                $key['onUpdate'] = self::foreignKeyAction($key['onUpdate'] ?? null, 'ON UPDATE', $path);
-                $key['onDelete'] = self::foreignKeyAction($key['onDelete'] ?? null, 'ON DELETE', $path);
-                $tables[$name]['foreignKeys'][$id] = $key;
+                foreach (['onUpdate' => 'ON UPDATE', 'onDelete' => 'ON DELETE'] as $field => $context) {
+                    if (isset($key[$field])) {
+                        $action = self::foreignKeyAction($key[$field], $context, $path);
+                        if ($action !== $key[$field]) {
+                            $tables[$name]['foreignKeys'][$id][$field] = $action;
+                        }
+                    }
+                }
             }
         }
         return $tables;
@@ -93,9 +98,9 @@ final class SchemaSnapshot
         }
     }
 
-    private static function foreignKeyAction(?string $value, string $context, string $path): ?string
+    private static function foreignKeyAction(string $value, string $context, string $path): ?string
     {
-        $action = strtoupper((string)preg_replace('/ +/', ' ', trim($value ?? '', ' ')));
+        $action = strtoupper((string)preg_replace('/ +/', ' ', trim($value, ' ')));
         if ($action === '') {
             return null;
         }
