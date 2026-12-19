@@ -43,7 +43,7 @@ final class CodegenContractSnapshotTest extends TestCase
             'soft-delete-data-access' => [
                 'tests/fixtures/xml/codegen/codegen-soft-delete-policy.xml',
                 'Archetype/Codegen/Policy/ExampleSoftDelete/ExampleSoftDeleteDataAccess.php',
-                'd7e4c6a21e0628a73b08f1788407c68a51a47e78b294e3afd8b166c63b90446b',
+                '98d809e01120a215a6b916cc8d94a66ad5021da5eeed9cc6ba698888dd6dabf3',
             ],
             'result-cache-data-access' => [
                 'tests/fixtures/xml/codegen/codegen-user-cache.xml',

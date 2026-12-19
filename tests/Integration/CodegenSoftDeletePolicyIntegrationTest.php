@@ -39,12 +39,12 @@ final class CodegenSoftDeletePolicyIntegrationTest extends TestCase
         $this->assertStringContainsString('if ($withDeleted !== true)', $findUsersForScope);
 
         $findUsersNoSoftDelete = $this->extractMethodBlock($dataAccessCode, 'findUsersNoSoftDelete');
-        $this->assertStringNotContainsString("appendWhereClause(\$sql, 'deleted_at IS NULL')", $findUsersNoSoftDelete);
-        $this->assertStringContainsString("appendWhereClause(\$sql, 'tenant_id = 42')", $findUsersNoSoftDelete);
+        $this->assertStringNotContainsString('appendWhereClause', $findUsersNoSoftDelete);
+        $this->assertStringContainsString('FROM users WHERE tenant_id = 42 ORDER BY id', $findUsersNoSoftDelete);
 
         $findUsersNoGlobalFilter = $this->extractMethodBlock($dataAccessCode, 'findUsersNoGlobalFilter');
-        $this->assertStringContainsString("appendWhereClause(\$sql, 'deleted_at IS NULL')", $findUsersNoGlobalFilter);
-        $this->assertStringNotContainsString("appendWhereClause(\$sql, 'tenant_id = 42')", $findUsersNoGlobalFilter);
+        $this->assertStringNotContainsString('appendWhereClause', $findUsersNoGlobalFilter);
+        $this->assertStringContainsString('FROM users WHERE deleted_at IS NULL ORDER BY id', $findUsersNoGlobalFilter);
     }
 
     private function extractMethodBlock(string $code, string $method): string

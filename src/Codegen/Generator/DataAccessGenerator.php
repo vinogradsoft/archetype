@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Archetype\Codegen\Generator;
 
 use Archetype\Codegen\Generator\Planner\RelationPlanner;
+use Archetype\Codegen\Generator\Planner\SelectFilterPlanner;
 use Archetype\Codegen\Generator\Renderer\BindPlanBuilder;
 use Archetype\Codegen\Generator\Renderer\PropertyAccessRenderer;
 use Archetype\Codegen\Generator\Renderer\SqlNodeRenderer;
@@ -472,30 +473,23 @@ PHP;
      */
     private function renderSelectPolicyLines(StatementIr $statement, ParamContext $context, array $replacements): array
     {
+        if (SelectFilterPlanner::canPrecompute($statement)) {
+            return [];
+        }
+
         $lines = [];
-        foreach ($statement->getGlobalFilters() as $clause) {
-            if ($replacements !== []) {
-                $clause = \Archetype\Codegen\Runtime\SqlHelper::replaceParamKeys($clause, $replacements);
-            }
+        foreach (SelectFilterPlanner::unconditionalClauses($statement, $replacements) as $clause) {
             $clauseExpr = var_export($clause, true);
             $lines[] = "\$sql = \\Archetype\\Codegen\\Runtime\\SqlHelper::appendWhereClause(\$sql, {$clauseExpr});";
         }
-
         $softDeleteColumn = $statement->getSoftDeleteColumn();
-        if ($softDeleteColumn === null) {
-            return $lines;
-        }
-
-        $clauseExpr = var_export($softDeleteColumn . ' IS NULL', true);
         $withDeletedParam = $statement->getWithDeletedParam();
-        if ($withDeletedParam !== null) {
+        if ($softDeleteColumn !== null && $withDeletedParam !== null) {
+            $clauseExpr = var_export($softDeleteColumn . ' IS NULL', true);
             $lines[] = "if ({$context->variable($withDeletedParam)} !== true) {";
             $lines[] = "    \$sql = \\Archetype\\Codegen\\Runtime\\SqlHelper::appendWhereClause(\$sql, {$clauseExpr});";
             $lines[] = "}";
-            return $lines;
         }
-
-        $lines[] = "\$sql = \\Archetype\\Codegen\\Runtime\\SqlHelper::appendWhereClause(\$sql, {$clauseExpr});";
         return $lines;
     }
 
@@ -519,14 +513,16 @@ PHP;
         }
         $tenantColumn = $statement->getTenantColumn();
         $tenantParam = $statement->getTenantParam();
-        if ($tenantColumn === null || $tenantParam === null) {
-            return $sql;
+        if ($tenantColumn !== null && $tenantParam !== null) {
+            $key = $replacements[$tenantParam] ?? $tenantParam;
+            $sql = \Archetype\Codegen\Runtime\SqlHelper::appendWhereClause($sql, $tenantColumn . ' = :' . $key);
         }
-        $key = $replacements[$tenantParam] ?? $tenantParam;
-        return \Archetype\Codegen\Runtime\SqlHelper::appendWhereClause(
-            $sql,
-            $tenantColumn . ' = :' . $key
-        );
+        if (SelectFilterPlanner::canPrecompute($statement)) {
+            foreach (SelectFilterPlanner::unconditionalClauses($statement, $replacements) as $clause) {
+                $sql = \Archetype\Codegen\Runtime\SqlHelper::appendWhereClause($sql, $clause);
+            }
+        }
+        return $sql;
     }
 
     /**

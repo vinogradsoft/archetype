@@ -10,6 +10,7 @@
 
 ### Changed
 
+- Regenerate data access classes to include fixed `globalFilter` and soft-delete predicates in static SELECTs. Argument values are still bound at execution time. Queries with dynamic SQL, text substitution, `withDeletedParam` or `policyScopeParam` keep their existing evaluation order.
 - Regenerate inserts that use `upsert` with trailing comments or explicit SQL `RETURNING`. Both dialects accept an omitted or empty `upsertUpdate`. The XML schema accepts the supported dialect names. As documented, an UPSERT directive requires static SQL. Move any `${...}` substitution to a separate statement or write the conflict clause explicitly.
 - For compiler integrations, pass `SelectOptionsIr` or `InsertOptionsIr` to `StatementIr` using the `select` or `insert` argument. These replace the individual setters for SELECT and INSERT options. Getters are unchanged. `MappingCompiler` seals the complete mapping. Use a new draft for another profile.
 - Include the referenced tables and columns in schema snapshots. Invalid keys stop plan generation before the output file changes. Structural diffs identify foreign keys by constraint name and report changes to their targets and actions.

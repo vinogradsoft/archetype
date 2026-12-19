@@ -25,6 +25,12 @@ The repository preserves parameter references, defaults and variadic arguments. 
 
 Use bound values for data. Keep identifiers such as table names in the SQL. For a sort order selected by a user, translate each supported choice to a fixed SQL fragment. See [dynamic SQL](../ru/reference/dynamic-sql-reference.md) for conditional clauses and lists.
 
+## Filter rows for each organisation
+
+Suppose the stations table also has `org_id`, `active` and `deleted_at` columns. Set `tenantColumn="org_id"`, `tenantParam="orgId"`, `globalFilter="active = 1"` and `softDeleteColumn="deleted_at"` on the mapper. Pass the organisation ID to each scoped method.
+
+For a static select, code generation adds `org_id = :orgId AND active = 1 AND deleted_at IS NULL` before the outer sort and limit. Each call binds its own `orgId`. If a select uses dynamic nodes, text substitution, `withDeletedParam` or `policyScopeParam`, the generated method applies the global and soft-delete filters at execution time.
+
 ## Choose the shape of the result
 
 What should happen if the station doesn't exist? A lookup by a code supplied in a form might reasonably find nothing. A missing station in an import that expects every code to exist might instead signal an error. Express that choice in the return type.

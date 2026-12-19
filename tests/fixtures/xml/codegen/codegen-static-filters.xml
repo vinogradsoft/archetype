@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Test\Generated\StationFilters"
+        tenantColumn="org_id" tenantParam="orgId"
+        globalFilter="active = 1" softDeleteColumn="deleted_at">
+  <select id="extremes" resultType="array">
+    SELECT id FROM stations WHERE temperature &lt; 0 OR temperature >= 15 ORDER BY id DESC LIMIT 2
+  </select>
+  <select id="byRange" resultType="array" globalFilter="id &lt;= #{scope.id}">
+    SELECT id FROM stations WHERE id >= #{scope__id} ORDER BY id DESC LIMIT 2
+  </select>
+  <select id="dynamic" resultType="array">
+    SELECT id FROM stations WHERE temperature &lt; 0
+    <if test="includeWarm"> OR temperature >= 15</if>
+    ORDER BY id DESC LIMIT 2
+  </select>
+  <select id="fragment" resultType="array" textSubstitution="raw">
+    SELECT id FROM stations WHERE ${condition} ORDER BY id DESC LIMIT 2
+  </select>
+  <select id="history" resultType="array" withDeletedParam="withDeleted">
+    SELECT id FROM stations WHERE temperature &lt; 0 OR temperature >= 15 ORDER BY id DESC LIMIT 2
+  </select>
+  <select id="restricted" resultType="array" policyScopeParam="scope">
+    SELECT id FROM stations WHERE temperature &lt; 0 OR temperature >= 15 ORDER BY id DESC LIMIT 2
+  </select>
+</mapper>

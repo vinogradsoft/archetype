@@ -32,11 +32,13 @@ final class GeneratedDependenciesTest extends TestCase
             $result = (new CodegenTool())->execute(new CodegenOptions([
                 $xml . 'e2e',
                 $xml . 'codegen/codegen-bulk-upsert.xml',
+                $xml . 'codegen/codegen-static-filters.xml',
                 $xml . 'codegen/codegen-post-select-collection-cache-lazy.xml',
                 $xml . 'codegen/codegen-post-select-collection-cache-quoted.xml',
             ], $out));
             $files = array_map('basename', $result->generatedPaths);
             self::assertContains('CommentsLazy.php', $files);
+            self::assertContains('StationFiltersDataAccess.php', $files);
             self::assertContains('ExampleQuotedCacheRepository.php', $files);
             self::assertContains('ExampleQuotedCacheDataAccess.php', $files);
             $helpers = glob($root . '/src/Codegen/Runtime/*.php');
