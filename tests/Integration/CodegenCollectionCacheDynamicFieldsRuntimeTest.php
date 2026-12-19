@@ -7,7 +7,7 @@ require_once __DIR__ . '/Support/L2CacheFailureDoubles.php';
 
 use Archetype\Cache\RegionsConfiguration;
 use Archetype\Codegen\Generator\StubGenerator;
-use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\MappingCompiler;
 use Archetype\Database\Client;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\NoopTransactionExecutor;
@@ -150,7 +150,7 @@ final class CodegenCollectionCacheDynamicFieldsRuntimeTest extends TestCase
             return;
         }
 
-        $parser = new MapperXmlParser();
+        $compiler = new MappingCompiler();
         $generator = new StubGenerator();
         $outDir = self::rootPath('var/generated');
         $files = [];
@@ -159,8 +159,8 @@ final class CodegenCollectionCacheDynamicFieldsRuntimeTest extends TestCase
             'tests/fixtures/xml/codegen/codegen-post-select-collection-cache-dynamic-fields.xml',
             'tests/fixtures/xml/codegen/codegen-post-select-collection-cache-graph-fields.xml',
         ] as $relativePath) {
-            $mapper = $parser->parseFile(self::rootPath($relativePath));
-            foreach ($generator->write($mapper, $outDir) as $file) {
+            $mapping = $compiler->compileFile(self::rootPath($relativePath));
+            foreach ($generator->write($mapping, $outDir) as $file) {
                 $files[$file] = true;
             }
         }

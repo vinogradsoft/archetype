@@ -4,9 +4,10 @@ declare(strict_types=1);
 namespace Archetype\Codegen\Generator\Renderer;
 
 use Archetype\Codegen\Generator\GeneratorContext;
+use Archetype\Codegen\Generator\Planner\MapperReadPlan;
 use Archetype\Codegen\Generator\Planner\RelationNode;
 use Archetype\Codegen\Generator\Planner\RelationPlan;
-use Archetype\Codegen\Generator\Planner\MapperReadPlan;
+use Archetype\Codegen\Generator\Planner\RelationQuery;
 use Archetype\Codegen\Generator\Planner\RelationSelect;
 use Archetype\Codegen\Ir\RelationMapIr;
 use Archetype\Codegen\Ir\StatementIr;
@@ -237,11 +238,12 @@ PHP;
     ): array {
         $pad = str_repeat(' ', $indent);
         $lines = [];
-        foreach ($node->selectRelations as $relation) {
-            $id = $relation->id;
+        foreach ($node->selectRelations as $path) {
+            $relation = $path->query;
+            $id = $path->id;
             $values = $arguments = $nulls = [];
             foreach ($relation->columns as $name => $column) {
-                $source = var_export($relation->prefix . $column, true);
+                $source = var_export($path->prefix . $column, true);
                 $value = '$__relVal' . $id . '_' . count($values);
                 $lines[] = "{$pad}if (!array_key_exists({$source}, {$rowVar})) {";
                 $lines[] = "{$pad}    throw new \\RuntimeException('Missing column: ' . {$source});";
@@ -254,7 +256,7 @@ PHP;
             $params = '[' . implode(', ', $arguments) . ']';
             $empty = $relation->kind === RelationMapIr::KIND_COLLECTION ? '[]' : 'null';
             $lines[] = "{$pad}if (" . implode(' || ', $nulls) . ") {";
-            array_push($lines, ...$this->renderSelectionAssignment($relation, $objVar, $empty, $indent + 4, false));
+            array_push($lines, ...$this->renderSelectionAssignment($path, $objVar, $empty, $indent + 4, false));
             $lines[] = "{$pad}} else {";
             foreach ($values as $name => $value) {
                 $type = $relation->argumentTypes[$name] ?? null;
@@ -273,8 +275,8 @@ PHP;
 
             $key = '$__relKey' . $id;
             $value = '$__relValue' . $id;
-            if ($relation->lazy) {
-                $class = '\\' . ltrim($this->context->lazyClassName($node->resultMap->getType(), $relation->property), '\\');
+            if ($path->lazy !== null) {
+                $class = '\\' . $path->lazy->proxyClass;
                 $lines[] = "{$pad}    {$value} = {$class}::__lazyCreate();";
                 $lines[] = "{$pad}    {$value}->__lazyInit(\$this, {$params}, {$objVar});";
                 array_push($lines, ...$this->renderAssignment(
@@ -304,7 +306,7 @@ PHP;
                 $lines[] = "{$pad}    }";
                 $lines[] = "{$pad}    {$value} = {$cache}[{$key}];";
                 array_push($lines, ...$this->renderSelectionAssignment(
-                    $relation, $objVar, $value, $indent + 4, secondaryClient: $plan->secondaryClient($relation),
+                    $path, $objVar, $value, $indent + 4, secondaryClient: $plan->secondaryClient($relation),
                 ));
             }
             $lines[] = "{$pad}}";
@@ -321,24 +323,25 @@ PHP;
 
     /** @return string[] */
     private function renderSelectionAssignment(
-        RelationSelect $relation,
+        RelationSelect $path,
         string $owner,
         string $value,
         int $indent,
         bool $withBackref = true,
         ?string $secondaryClient = null,
     ): array {
+        $relation = $path->query;
         $pad = str_repeat(' ', $indent);
         $lines = [];
         $source = null;
         if ($secondaryClient !== null) {
-            $source = '$__sourceTx' . $relation->id;
+            $source = '$__sourceTx' . $path->id;
             $client = var_export($secondaryClient, true);
             $lines[] = "{$pad}{$source} ??= \$this->dataAccess->transactionExecutor({$client});";
         }
         $collection = $relation->kind === RelationMapIr::KIND_COLLECTION;
         if ($withBackref && $relation->backref !== null) {
-            $item = $collection ? '$__relItem' . $relation->id : $value;
+            $item = $collection ? '$__relItem' . $path->id : $value;
             $lines[] = $collection
                 ? "{$pad}foreach ({$value} as {$item}) {"
                 : "{$pad}if ({$value} !== null) {";
@@ -404,15 +407,16 @@ PHP;
     {
         $lines = [];
         $pad = str_repeat(' ', $indent);
-        foreach ($parentPlan->selects as $relation) {
+        foreach ($parentPlan->selects as $path) {
+            $relation = $path->query;
             $statement = $relation->batchSelect;
             if ($statement === null) {
                 continue;
             }
             $method = $statement->getId();
             $plan = $this->reads->select($statement)->relations;
-            $keys = '$__relKeys' . $relation->id;
-            $objects = '$__relObjects' . $relation->id;
+            $keys = '$__relKeys' . $path->id;
+            $objects = '$__relObjects' . $path->id;
             $lines[] = "{$pad}if ({$keys} !== []) {";
             $lines[] = "{$pad}    \$__groups = [];";
             $row = null;
@@ -474,7 +478,7 @@ PHP;
             }
             $lines[] = "{$pad}        foreach (\$__parents as \$__parent) {";
             array_push($lines, ...$this->renderSelectionAssignment(
-                $relation, '$__parent', '$__value', $indent + 12, secondaryClient: $parentPlan->secondaryClient($relation),
+                $path, '$__parent', '$__value', $indent + 12, secondaryClient: $parentPlan->secondaryClient($relation),
             ));
             $lines[] = "{$pad}        }";
             $lines[] = "{$pad}    }";
@@ -485,7 +489,7 @@ PHP;
 
     /** @return string[] */
     private function renderBatchCacheHits(
-        RelationSelect $relation,
+        RelationQuery $relation,
         ?string $row,
         string $literal,
         string $keys,
@@ -518,7 +522,7 @@ PHP;
     }
 
     /** @return string[] */
-    private function renderBatchGrouping(RelationSelect $relation, string $method, ?string $hydrate, string $pad): array
+    private function renderBatchGrouping(RelationQuery $relation, string $method, ?string $hydrate, string $pad): array
     {
         // A managed entity may already have a pending foreign-key edit. SQL owns membership.
         $parts = [];
@@ -610,19 +614,20 @@ PHP;
     {
         $pad = str_repeat(' ', $indent);
         $lines = [];
-        foreach ($selectRelations as $relation) {
-            if ($relation->lazy) {
+        foreach ($selectRelations as $path) {
+            $relation = $path->query;
+            if ($path->lazy !== null) {
                 continue;
             }
             if ($relation->batchSelect !== null) {
-                $objectsVar = '$__relObjects' . $relation->id;
-                $keysVar = '$__relKeys' . $relation->id;
+                $objectsVar = '$__relObjects' . $path->id;
+                $keysVar = '$__relKeys' . $path->id;
                 $lines[] = "{$pad}{$objectsVar} = [];";
                 $lines[] = "{$pad}{$keysVar} = [];";
                 continue;
             }
 
-            $cacheVar = '$__relCache' . $relation->id;
+            $cacheVar = '$__relCache' . $path->id;
             $lines[] = "{$pad}{$cacheVar} = [];";
         }
 

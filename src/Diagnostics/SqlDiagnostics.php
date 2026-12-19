@@ -5,15 +5,13 @@ namespace Archetype\Diagnostics;
 
 use Archetype\Codegen\CompiledMapping;
 use Archetype\Codegen\Dialect\SqlTarget;
-use Archetype\Codegen\Generator\Planner\SqlPlanner;
-use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Database\ClientRegistryInterface;
 use Archetype\Database\PdoClient;
 
 final class SqlDiagnostics
 {
     /**
-     * @param array<MapperIr|CompiledMapping> $mappers
+     * @param array<CompiledMapping> $mappers
      * @return array{errors: string[], warnings: string[], stopped?: bool}
      */
     public static function validate(array $mappers, ClientRegistryInterface $registry, bool $strict = false): array
@@ -22,12 +20,12 @@ final class SqlDiagnostics
         $warnings = [];
 
         foreach ($mappers as $input) {
-            $mapper = $input instanceof CompiledMapping ? $input->mapper : $input;
-            $target = $input instanceof CompiledMapping ? $input->dialect : null;
+            $mapper = $input->mapper;
+            $target = $input->dialect;
             foreach ($mapper->getStatements() as $statement) {
                 $label = "[{$mapper->getNamespace()}] {$statement->getKind()} {$statement->getId()}: ";
                 try {
-                    $plan = $input instanceof CompiledMapping ? $input->sql[$statement->getId()] : SqlPlanner::plan($statement);
+                    $plan = $input->sql[$statement->getId()];
                     $skip = StatementSql::runtimeShape($statement);
                     if ($skip !== null) {
                         $warnings[] = $label . $skip . ' skipped';

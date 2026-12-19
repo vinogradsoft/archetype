@@ -4,11 +4,13 @@ declare(strict_types=1);
 namespace Test\Unit;
 
 use Archetype\Codegen\Analysis\StatementAnalyzer;
+use Archetype\Codegen\Generator\CollectionKeyResolver;
 use Archetype\Codegen\Generator\Planner\CollectionCacheMutationPlanner;
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\ResultMapIr;
 use Archetype\Codegen\Ir\StatementIr;
+use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\Parser\MapperXmlParser;
 use PHPUnit\Framework\TestCase;
 
@@ -53,7 +55,7 @@ final class StatementAnalyzerTest extends TestCase
             </where>
             XML);
         self::assertSame(['ID' => ['id']], (new StatementAnalyzer())->analyze($statement)->predicates);
-        self::assertNull((new CollectionCacheMutationPlanner())->planCrudWhereOldRecovery(
+        self::assertNull((new CollectionCacheMutationPlanner(new CollectionKeyResolver([])))->planCrudWhereOldRecovery(
             new MapperIr('App\Example'), $statement, new ResultMapIr('Comment', 'App\Comment'),
             ['post', 'tenant'], ['post' => 'post_id', 'tenant' => 'tenant_id'],
             ['post' => 'postId', 'tenant' => 'tenantId'],
@@ -173,11 +175,11 @@ final class StatementAnalyzerTest extends TestCase
     public function testUnknownShapeDoesNotBlockMappingsWithoutCachedRelations(): void
     {
         $sql = 'UPDATE comments SET (post_id, body) = (#{post}, #{body}) WHERE id = #{id}';
-        $mapper = (new MapperXmlParser())->parseString(
+        $mapping = (new MappingCompiler())->compileXml(
             '<mapper namespace="App\Example"><update id="write">' . $sql . '</update></mapper>',
         );
-        $analysis = (new StatementAnalyzer())->analyze($mapper->getStatement('write'));
+        $analysis = (new StatementAnalyzer())->analyze($mapping->mapper->getStatement('write'));
         self::assertNull($analysis->writesAny(['post_id']));
-        self::assertNotEmpty((new StubGenerator())->generate($mapper));
+        self::assertNotEmpty((new StubGenerator())->generate($mapping));
     }
 }

@@ -31,7 +31,7 @@ final class SelectFilterPlanner
             if ($filter === '') {
                 throw new \RuntimeException("Empty globalFilter for '{$statement->getId()}' with {$dialect->value} comments");
             }
-            $clauses[] = SqlHelper::replaceParamKeys($filter, $replacements);
+            $clauses[] = SqlHelper::replaceParamKeys($filter, $replacements, $dialect->lexerMode());
         }
         $column = $statement->getSoftDeleteColumn();
         if ($column !== null && $statement->getWithDeletedParam() === null) {

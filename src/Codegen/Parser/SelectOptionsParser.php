@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Parser;
 
+use Archetype\Codegen\Dialect\SqlDialect;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\SelectOptionsIr;
 use Archetype\Codegen\Runtime\SqlHelper;
@@ -18,6 +19,8 @@ final class SelectOptionsParser
         'cacheTtl', 'cacheRegion', 'cacheMode', 'criteria', 'projection', 'pagination',
         'softDelete', 'withDeletedParam', 'policyScopeParam', 'globalFilter', 'applyGlobalFilter',
     ];
+
+    public function __construct(private readonly ?SqlDialect $dialect = null) {}
 
     public function parse(
         DOMElement $node,
@@ -55,7 +58,7 @@ final class SelectOptionsParser
         if ($resultCacheTtl !== null && $lockMode !== null) {
             throw new MapperParseException("cacheTtl is not allowed with lock select in <select id=\"{$id}\">");
         }
-        if ($lockMode !== null && SqlHelper::hasTopLevelRowLock($rawSql)) {
+        if ($lockMode !== null && SqlHelper::hasTopLevelRowLock($rawSql, $this->dialect?->lexerMode() ?? 'portable')) {
             throw new MapperParseException("SQL already contains a row lock in <select id=\"{$id}\">. Specify the lock only once.");
         }
         if ($resultCacheRegion !== null && $resultCacheTtl === null) {
@@ -151,14 +154,14 @@ final class SelectOptionsParser
     {
         $statementGlobalFilter = $this->readOptionalNonEmptyAttribute($node, 'globalFilter');
         if ($statementGlobalFilter !== null) {
-            $statementGlobalFilter = self::globalFilter($statementGlobalFilter, "<select id=\"{$id}\">");
+            $statementGlobalFilter = self::globalFilter($statementGlobalFilter, "<select id=\"{$id}\">", $this->dialect);
         }
         $applyGlobalFilter = $this->readOptionalBoolAttribute($node, 'applyGlobalFilter') ?? true;
         $filters = $params = [];
         foreach ([$applyGlobalFilter ? $mapper->getGlobalFilter() : null, $statementGlobalFilter] as $clause) {
             if ($clause !== null) {
-                $filter = SqlTextProcessor::parse($clause);
-                $filters[] = SqlHelper::normalizeSql($filter->getSql());
+                $filter = SqlTextProcessor::parse($clause, dialect: $this->dialect);
+                $filters[] = SqlHelper::normalizeSql($filter->getSql(), $this->dialect?->lexerMode() ?? 'portable');
                 array_push($params, ...$filter->getParams());
             }
         }
@@ -197,11 +200,12 @@ final class SelectOptionsParser
         };
     }
 
-    public static function globalFilter(string $clause, string $context): string
+    public static function globalFilter(string $clause, string $context, ?SqlDialect $syntax = null): string
     {
         if (SqlTextProcessor::hasDialectSensitiveSpans($clause)) {
-            foreach (['standard', 'mysql'] as $dialect) {
-                self::validateFilter(trim(SqlHelper::stripLineComments($clause, $dialect)), $context);
+            $modes = $syntax === null ? ['standard', 'mysql'] : [$syntax->lexerMode()];
+            foreach ($modes as $dialect) {
+                self::validateFilter(trim(SqlHelper::stripLineComments($clause, $dialect)), $context, $dialect);
             }
             return trim($clause);
         }
@@ -210,7 +214,8 @@ final class SelectOptionsParser
         return $trimmed;
     }
 
-    private static function validateFilter(string $trimmed, string $context): void
+    /** @param 'portable'|'standard'|'mysql' $dialect */
+    private static function validateFilter(string $trimmed, string $context, string $dialect = 'portable'): void
     {
         if ($trimmed === '') {
             throw new MapperParseException("globalFilter must not be empty in {$context}");
@@ -228,8 +233,8 @@ final class SelectOptionsParser
                 );
             }
             return $part;
-        });
-        if (SqlHelper::hasTopLevelRowLock($trimmed)) {
+        }, $dialect);
+        if (SqlHelper::hasTopLevelRowLock($trimmed, $dialect)) {
             throw new MapperParseException("globalFilter must not contain a row lock in {$context}");
         }
     }
@@ -245,7 +250,7 @@ final class SelectOptionsParser
         if (!$hasTenantScope && !$hasSoftDelete && !$hasPolicyScope && !$hasGlobalFilter) {
             return;
         }
-        if (!SqlHelper::hasTopLevelSetOperator($sql)) {
+        if (!SqlHelper::hasTopLevelSetOperator($sql, $this->dialect?->lexerMode() ?? 'portable')) {
             return;
         }
 

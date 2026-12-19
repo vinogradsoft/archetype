@@ -28,6 +28,17 @@ use Test\Generated\Weather\WeatherRegistry;
 use Test\Support\SqliteAccess;
 use Test\Support\WeatherStation;
 
+interface WeatherReadContract
+{
+    public function read(WeatherStation $station): int;
+}
+
+interface LazyReportContract
+{
+    public function read(): array;
+    public function children(int $id): array;
+}
+
 interface InheritedCountRepository extends \Countable
 {
     public function read(): int;
@@ -354,7 +365,7 @@ XML;
   <select id="read" profile="pg" resultType="int" resultMap="Station">SELECT 2</select>
 </mapper>
 XML);
-        $message = $pg . ': resultType cannot be combined with resultMap in <select id="read">';
+        $message = $pg . ':2: resultType cannot be combined with resultMap in <select id="read">';
         $diagnostics = (new DiagnosticsTool())->execute(new DiagnosticsOptions([$base, $pg], profile: 'pg', noSql: true));
         self::assertSame(['[parse] ' . $message], $diagnostics->parseErrors);
         try {
@@ -363,6 +374,33 @@ XML);
         } catch (ToolException $error) {
             self::assertSame($message, $error->getMessage());
         }
+    }
+
+    public function testInvalidInputIdentifiesTheOriginalProfileAndLineAcrossAllCommands(): void
+    {
+        $base = $this->dir . '/base.xml';
+        $pg = $this->dir . '/pg.xml';
+        $out = $this->dir . '/out';
+        file_put_contents($base, <<<'XML'
+<mapper namespace="Weather" interface="Test\Integration\WeatherReadContract">
+  <select id="read" resultType="int">SELECT #{station.id}</select>
+</mapper>
+XML);
+        file_put_contents($pg, <<<'XML'
+<mapper namespace="Weather">
+
+  <select id="read" profile="pg" resultType="int">SELECT #{station.typo}</select>
+</mapper>
+XML);
+        $args = ['--in', $base, '--in', $pg, '--profile', 'pg'];
+        $report = json_decode($this->runCli(['diagnostics', ...$args, '--strict', '--no-sql', '--json'], 2), true, flags: JSON_THROW_ON_ERROR);
+        $error = substr($report['parse']['errors'][0], strlen('[parse] '));
+        foreach ([$pg . ':3:', "'read'", "profile 'pg'", WeatherStation::class, 'station.typo'] as $label) {
+            self::assertStringContainsString($label, $error);
+        }
+        self::assertStringContainsString($error, $this->runCli(['codegen', ...$args, '--dry-run', '--out', $out], 1));
+        self::assertStringContainsString($error, $this->runCli(['explain', ...$args, '--statement', 'read'], 1));
+        self::assertDirectoryDoesNotExist($out);
     }
 
     public function testCompletedPlansCanBeReusedAcrossGenerateAndWrite(): void
@@ -728,5 +766,33 @@ XML);
     {
         yield 'one directory' => [false];
         yield 'override outside the interface directory' => [true];
+    }
+
+    public function testLazyTargetFailureIsTheSameForAllCompileCommands(): void
+    {
+        $file = $this->dir . '/lazy.xml';
+        file_put_contents($file, <<<'XML'
+<mapper namespace="Test\Generated\LazyReport" interface="Test\Integration\LazyReportContract">
+  <resultMap id="ParentMap" type="Test\Generated\ParentObject">
+    <id column="id" property="id"/>
+    <collection property="children" select="children" column="id" collectionClass="ArrayIterator" lazy="true"/>
+  </resultMap>
+  <resultMap id="ChildMap" type="Test\Generated\ChildObject">
+    <id column="id" property="id"/>
+  </resultMap>
+  <select id="read" resultMap="ParentMap">SELECT 1 AS id</select>
+  <select id="children" resultMap="ChildMap">SELECT #{id} AS id</select>
+</mapper>
+XML);
+        $out = $this->dir . '/generated';
+        $args = ['--in', $file];
+        $report = json_decode($this->runCli(['diagnostics', ...$args, '--strict', '--no-sql', '--json'], 2), true, flags: JSON_THROW_ON_ERROR);
+        $error = substr($report['parse']['errors'][0], strlen('[parse] '));
+        foreach ([$file . ':10:', 'ParentMap.children', 'ArrayIterator', 'clear()'] as $label) {
+            self::assertStringContainsString($label, $error);
+        }
+        self::assertStringContainsString($error, $this->runCli(['codegen', ...$args, '--dry-run', '--out', $out], 1));
+        self::assertStringContainsString($error, $this->runCli(['explain', ...$args, '--statement', 'read'], 1));
+        self::assertDirectoryDoesNotExist($out);
     }
 }

@@ -3,15 +3,16 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Parser;
 
-use Archetype\Codegen\Ir\CriteriaIr;
+use Archetype\Codegen\Dialect\SqlTarget;
 use Archetype\Codegen\Ir\CriteriaFieldIr;
+use Archetype\Codegen\Ir\CriteriaIr;
 use Archetype\Codegen\Ir\CriteriaSortIr;
-use Archetype\Codegen\Ir\ProjectionIr;
-use Archetype\Codegen\Ir\ProjectionFieldIr;
-use Archetype\Codegen\Ir\ProjectionAggregateIr;
-use Archetype\Codegen\Ir\PaginationIr;
-use Archetype\Codegen\Ir\PaginationFieldIr;
 use Archetype\Codegen\Ir\MapperIr;
+use Archetype\Codegen\Ir\PaginationFieldIr;
+use Archetype\Codegen\Ir\PaginationIr;
+use Archetype\Codegen\Ir\ProjectionAggregateIr;
+use Archetype\Codegen\Ir\ProjectionFieldIr;
+use Archetype\Codegen\Ir\ProjectionIr;
 use Archetype\Codegen\Ir\StatementIr;
 use Archetype\Codegen\Ir\WriteEmbeddableIr;
 use Archetype\Codegen\Ir\WriteFieldIr;
@@ -24,12 +25,9 @@ final class MapperXmlParser
 {
     use MapperParserHelpers;
 
-    /** @var array<string, DOMElement> */
-    private array $sqlFragments = [];
     private ?string $fetchProfile = null;
     private ?ResultMapParser $resultMapParser = null;
     private ?MapperSchemaIr $lastSchemaIr = null;
-    private ?StatementBuilder $statements = null;
 
     public function parseFile(
         string $path,
@@ -46,10 +44,7 @@ final class MapperXmlParser
             if ($error->statementId === null) {
                 throw $error;
             }
-            throw new MapperParseException(
-                $path . ': ' . $error->getMessage(), 0, $error, $error->statementId, $error->statementProfile,
-                fragmentId: $error->fragmentId,
-            );
+            throw $error->inFile($path);
         }
     }
 
@@ -73,12 +68,12 @@ final class MapperXmlParser
         bool $interfaceOverride = false,
         ?string $profile = null,
         ?string $fetchProfile = null,
+        ?SqlTarget $dialect = null,
     ): MapperDraft {
         $this->lastSchemaIr = null;
         $root = MapperXmlDocument::root($xml);
         $this->fetchProfile = $fetchProfile;
         $this->resultMapParser = null;
-        $this->statements = null;
 
         $this->assertAllowedAttributes($root, [
             'namespace',
@@ -143,7 +138,7 @@ final class MapperXmlParser
             $this->assertPolicyColumn($softDeleteColumn, 'mapper');
         }
         if ($globalFilter !== null) {
-            $globalFilter = SelectOptionsParser::globalFilter($globalFilter, 'mapper');
+            $globalFilter = SelectOptionsParser::globalFilter($globalFilter, 'mapper', $dialect?->syntax());
         }
         if ($tenantColumn !== null) {
             $this->assertPolicyColumn($tenantColumn, 'mapper', 'tenantColumn');
@@ -210,9 +205,9 @@ final class MapperXmlParser
         $mapper->setAuditUpdatedByColumn($auditUpdatedByColumn);
         $mapper->setAuditActorParam($auditActorParam);
 
-        $this->sqlFragments = [];
-        $this->collectSqlFragments($root);
+        $statements = new StatementBuilder(new SqlNodeBuilder($this->collectSqlFragments($root), $dialect?->syntax()));
         $lookups = [];
+        $lines = [];
 
         foreach ($root->childNodes as $node) {
             if ($node->nodeType !== XML_ELEMENT_NODE) {
@@ -252,7 +247,8 @@ final class MapperXmlParser
                 continue;
             }
             if (in_array($tag, [StatementIr::KIND_SELECT, StatementIr::KIND_INSERT, StatementIr::KIND_UPDATE, StatementIr::KIND_DELETE], true)) {
-                $statement = $this->parseStatement($node, $mapper);
+                $statement = $this->parseStatement($node, $mapper, $statements);
+                $lines[$statement->getId()][$statement->getProfile() ?? ''] = $node->getLineNo();
                 if ($node->hasAttribute('lookup')) {
                     $lookups[] = [$statement, $this->requireAttribute($node, 'lookup')];
                 }
@@ -265,6 +261,8 @@ final class MapperXmlParser
             $mapper,
             $lookups,
             $this->resultMapParser?->getCollectedSchema() ?? new MapperSchemaIr(),
+            $lines,
+            $dialect,
         );
     }
 
@@ -526,12 +524,10 @@ final class MapperXmlParser
         $mapper->addWriteMap($map);
     }
 
-    /** @internal Shared normalization for XML and attribute statements. */
-    public function parseStatement(DOMElement $node, MapperIr $mapper): StatementIr
+    private function parseStatement(DOMElement $node, MapperIr $mapper, StatementBuilder $statements): StatementIr
     {
         try {
-            $this->statements ??= new StatementBuilder(new SqlNodeBuilder($this->sqlFragments));
-            $statement = $this->statements->build($node, $mapper);
+            $statement = $statements->build($node, $mapper);
         } catch (MapperParseException $error) {
             $id = $node->getAttribute('id') ?: '?';
             $message = $error->getMessage();
@@ -630,8 +626,10 @@ final class MapperXmlParser
         }
     }
 
-    private function collectSqlFragments(DOMElement $root): void
+    /** @return array<string, DOMElement> */
+    private function collectSqlFragments(DOMElement $root): array
     {
+        $fragments = [];
         foreach ($root->childNodes as $node) {
             if ($node->nodeType !== XML_ELEMENT_NODE) {
                 continue;
@@ -642,10 +640,11 @@ final class MapperXmlParser
             }
             $this->assertAllowedAttributes($node, ['id']);
             $id = $this->requireAttribute($node, 'id');
-            if (isset($this->sqlFragments[$id])) {
+            if (isset($fragments[$id])) {
                 throw new MapperParseException("Duplicate <sql> id: {$id}");
             }
-            $this->sqlFragments[$id] = $node;
+            $fragments[$id] = $node;
         }
+        return $fragments;
     }
 }

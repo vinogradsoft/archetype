@@ -3,257 +3,106 @@ declare(strict_types=1);
 
 namespace Test\Integration;
 
-require_once __DIR__ . '/Support/L2CacheFailureDoubles.php';
-
+use Archetype\Cache\ArrayL2CacheFactory;
 use Archetype\Cache\RegionsConfiguration;
 use Archetype\Codegen\Generator\StubGenerator;
-use Archetype\Codegen\Parser\MapperXmlParser;
-use Archetype\Database\Client;
+use Archetype\Codegen\MappingCompiler;
+use Archetype\Codegen\Post\ExampleWriteMapObjectWhereCache\Comment;
+use Archetype\Codegen\Post\ExampleWriteMapObjectWhereCache\ExampleWriteMapObjectWhereCacheRegistry as Registry;
+use Archetype\Codegen\Post\ExampleWriteMapObjectWhereCache\MoveRegistry;
+use Archetype\Codegen\Post\ExampleWriteMapObjectWhereCache\Post;
 use Archetype\Database\ClientRegistry;
-use Archetype\Database\NoopTransactionExecutor;
-use Archetype\Database\TransactionExecutor;
+use Archetype\Database\PdoClient;
 use PHPUnit\Framework\TestCase;
-use Test\Integration\Support\L2FailureFactory;
-use Test\Integration\Support\L2FailureRegion;
-use Test\Integration\Support\L2FailureTimestampRegion;
+use Test\Support\SqliteAccess;
 
+/** @requires extension pdo_sqlite */
 final class CodegenCollectionCacheWriteMapObjectWhereRuntimeTest extends TestCase
 {
-    private const COLLECTION_REGION = 'posts.comments.write-map-object-where';
-    private const RELATION_ID = 'Archetype\\Codegen\\Post\\ExampleWriteMapObjectWhereCache\\Post::comments';
-
-    private static bool $generated = false;
-
     public static function setUpBeforeClass(): void
     {
-        self::ensureGenerated();
-    }
-
-    public function testDetachedWriteMapUpdateUsesObjectPrefixedWhereOldKey(): void
-    {
-        $client = new WriteMapObjectWhereCollectionCacheTestClient(new NoopTransactionExecutor('default'));
-        $client->seed();
-
-        $collectionRegion = new L2FailureRegion(self::COLLECTION_REGION);
-
-        $this->createMapper($client, $collectionRegion)->findPostsByUser(7);
-        $oldKey = self::collectionKey(['postId' => 1]);
-        self::assertArrayHasKey($oldKey, $collectionRegion->items());
-
-        $newKey = self::collectionKey(['postId' => 2]);
-        $otherKey = self::collectionKey(['postId' => 3]);
-        $collectionRegion->put($newKey, ['meta' => ['relation' => self::RELATION_ID]], 0);
-        $collectionRegion->put($otherKey, ['meta' => ['relation' => self::RELATION_ID]], 0);
-
-        $mapper = $this->createMapper($client, $collectionRegion);
-        $comment = new \Archetype\Codegen\Post\ExampleWriteMapObjectWhereCache\Comment();
-        $comment->id = 10;
-        $comment->postId = 2;
-        $comment->oldPostId = 1;
-        $comment->body = 'B';
-
-        $mapper->updateComment($comment);
-
-        self::assertSame(1, $client->updateCount());
-        self::assertArrayNotHasKey($oldKey, $collectionRegion->items());
-        self::assertArrayNotHasKey($newKey, $collectionRegion->items());
-        self::assertArrayHasKey($otherKey, $collectionRegion->items());
-        self::assertSame(0, $collectionRegion->evictAllCalls);
-    }
-
-    public function testWriteGraphUpdateUsesObjectPrefixedWhereOldKey(): void
-    {
-        $client = new WriteMapObjectWhereCollectionCacheTestClient(new NoopTransactionExecutor('default'));
-        $client->seed();
-
-        $collectionRegion = new L2FailureRegion(self::COLLECTION_REGION);
-
-        $this->createMapper($client, $collectionRegion)->findPostsByUser(7);
-        $oldKey = self::collectionKey(['postId' => 1]);
-        self::assertArrayHasKey($oldKey, $collectionRegion->items());
-
-        $newKey = self::collectionKey(['postId' => 2]);
-        $otherKey = self::collectionKey(['postId' => 3]);
-        $collectionRegion->put($newKey, ['meta' => ['relation' => self::RELATION_ID]], 0);
-        $collectionRegion->put($otherKey, ['meta' => ['relation' => self::RELATION_ID]], 0);
-
-        $mapper = $this->createMapper($client, $collectionRegion);
-        $comment = new \Archetype\Codegen\Post\ExampleWriteMapObjectWhereCache\Comment();
-        $comment->id = 10;
-        $comment->postId = 2;
-        $comment->oldPostId = 1;
-        $comment->body = 'B';
-
-        $mapper->updateGraph($comment);
-
-        self::assertSame(1, $client->updateCount());
-        self::assertArrayNotHasKey($oldKey, $collectionRegion->items());
-        self::assertArrayNotHasKey($newKey, $collectionRegion->items());
-        self::assertArrayHasKey($otherKey, $collectionRegion->items());
-        self::assertSame(0, $collectionRegion->evictAllCalls);
-    }
-
-    private function createMapper(
-        WriteMapObjectWhereCollectionCacheTestClient $client,
-        L2FailureRegion $collectionRegion
-    ): object {
-        $registry = new ClientRegistry();
-        $registry->register('default', static fn(): Client => $client);
-
-        return \Archetype\Codegen\Post\ExampleWriteMapObjectWhereCache\ExampleWriteMapObjectWhereCacheRegistry::create(
-            $registry,
-            new L2FailureFactory(
-                new RegionsConfiguration(0, [
-                    self::COLLECTION_REGION => 0,
-                ]),
-                [],
-                [self::COLLECTION_REGION => $collectionRegion],
-                [],
-                new L2FailureTimestampRegion('timestamps')
-            )
-        );
-    }
-
-    private static function collectionKey(array $params): string
-    {
-        return md5(self::RELATION_ID . "\0" . serialize($params));
-    }
-
-    private static function ensureGenerated(): void
-    {
-        if (self::$generated) {
-            return;
-        }
-
-        $parser = new MapperXmlParser();
-        $generator = new StubGenerator();
-        $outDir = self::rootPath('var/generated');
-        $files = [];
-
-        $mapper = $parser->parseFile(
-            self::rootPath('tests/fixtures/xml/codegen/codegen-post-select-collection-cache-write-map-object-where.xml')
-        );
-        foreach ($generator->write($mapper, $outDir) as $file) {
-            $files[$file] = true;
-        }
-
-        foreach (array_keys($files) as $file) {
-            require_once $file;
-        }
-
-        self::$generated = true;
-    }
-
-    private static function rootPath(string $relative): string
-    {
         $root = dirname(__DIR__, 2);
-        return rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $relative;
-    }
-}
-
-final class WriteMapObjectWhereCollectionCacheTestClient implements Client
-{
-    use \Test\Support\StreamsSelectedRows;
-
-    /** @var array<int, list<array<string, mixed>>> */
-    private array $postsByUserId = [];
-
-    /** @var array<int, list<array<string, mixed>>> */
-    private array $commentsByPostId = [];
-
-    private int $updateCount = 0;
-
-    public function __construct(
-        private readonly TransactionExecutor $transaction
-    ) {
-    }
-
-    public function seed(): void
-    {
-        $this->postsByUserId = [
-            7 => [[
-                'post_owner_ref' => 1,
-                'post_title' => 'Post 1',
-            ]],
-        ];
-        $this->commentsByPostId = [
-            1 => [[
-                'id' => 10,
-                'post_owner_ref' => 1,
-                'body' => 'A',
-            ]],
-        ];
-        $this->updateCount = 0;
-    }
-
-    public function updateCount(): int
-    {
-        return $this->updateCount;
-    }
-
-    #[\Override]
-    public function select(string $query, ?array $bindValues = null): array
-    {
-        if (str_contains($query, 'FROM posts p') && str_contains($query, 'WHERE p.user_id =')) {
-            $userId = $this->extractFirstScalar($bindValues);
-            if (!is_int($userId) && !is_string($userId)) {
-                return [];
+        $xml = file_get_contents($root . '/tests/fixtures/xml/codegen/codegen-post-select-collection-cache-write-map-object-where.xml');
+        // A collection of IDs can serve a hit only when its target rows are also available.
+        $withTargets = str_replace(
+            ['<mapper ', 'cacheUsage="read_only"', 'id="CommentMap"'],
+            ['<mapper classPrefix="Move" ', 'cacheUsage="read_write"', 'id="CommentMap" cacheUsage="read_write" cacheRegion="move.comments"'],
+            $xml
+        );
+        foreach ([$xml, $withTargets] as $source) {
+            $mapping = (new MappingCompiler())->compileXml($source);
+            foreach ((new StubGenerator())->write($mapping, $root . '/var/generated') as $file) {
+                require_once $file;
             }
-
-            return $this->postsByUserId[(int) $userId] ?? [];
         }
+    }
 
-        if (str_contains($query, 'FROM comments') && str_contains($query, 'WHERE post_id =')) {
-            $postId = $this->extractFirstScalar($bindValues);
-            if (!is_int($postId) && !is_string($postId)) {
-                return [];
+    public static function moves(): iterable
+    {
+        foreach (['direct', 'graph'] as $method) {
+            foreach (['immediate', 'commit', 'rollback'] as $mode) {
+                yield $method . ' ' . $mode => [$method, $mode];
             }
+        }
+    }
 
-            return $this->commentsByPostId[(int) $postId] ?? [];
+    /** @dataProvider moves */
+    public function testWhereAliasSuppliesBothTheSqlAndThePreviousCollectionKey(string $method, string $mode): void
+    {
+        $db = new PdoClient(new SqliteAccess([]));
+        $db->update('CREATE TABLE posts (id INTEGER PRIMARY KEY, user_id INTEGER, title TEXT)');
+        $db->update('CREATE TABLE comments (id INTEGER PRIMARY KEY, post_id INTEGER, body TEXT)');
+        $db->insert("INSERT INTO posts VALUES (1, 7, 'One'), (2, 7, 'Two'), (3, 7, 'Three')");
+        $db->insert("INSERT INTO comments VALUES (10, 1, 'A'), (20, 2, 'B'), (30, 3, 'C')");
+        $clients = new ClientRegistry();
+        $clients->register('default', static fn() => $db);
+        $cache = new ArrayL2CacheFactory(new RegionsConfiguration());
+        $registry = $mode === 'immediate' ? Registry::class : MoveRegistry::class;
+        $read = static function () use ($clients, $cache, $registry): array {
+            $posts = $registry::create($clients, $cache)->findPostsByUser(7);
+            return array_map(static fn(Post $post) => array_column($post->comments, 'id'), $posts);
+        };
+        $original = [[10], [20], [30]];
+        self::assertSame($original, $read());
+
+        $writer = $registry::create($clients, $cache);
+        $region = $cache->getCollectionRegion('posts.comments.write-map-object-where');
+        // containsCollection() deliberately bypasses cache reads in an open transaction.
+        $contains = static fn(int $id) => $region->get(md5(Post::class . "::comments\0" . serialize(['postId' => $id]))) !== null;
+        self::assertSame([true, true, true], array_map($contains, [1, 2, 3]));
+        $calls = [];
+        $db->setLogger(static function (string $kind, string $sql, ?array $params) use (&$calls): void {
+            $calls[] = [$sql, $params];
+        });
+        $comment = new Comment();
+        $comment->id = 10;
+        $comment->oldPostId = 1;
+        $comment->postId = 2;
+        $comment->body = 'moved';
+        $tx = $db->getTransactionManager();
+        if ($mode !== 'immediate') {
+            $tx->beginTransaction();
+        }
+        if ($method === 'graph') {
+            $writer->updateGraph($comment);
+        } else {
+            self::assertSame(1, $writer->updateComment($comment));
+        }
+        self::assertCount(1, $calls);
+        self::assertStringContainsString('AND post_id = :comment__old_post_id', $calls[0][0]);
+        self::assertSame([
+            'comment__body' => 'moved', 'comment__post_id' => 2, 'comment__id' => 10, 'comment__old_post_id' => 1,
+        ], $calls[0][1]);
+        if ($mode !== 'immediate') {
+            self::assertSame([true, true, true], array_map($contains, [1, 2, 3]));
+            self::assertTrue($mode === 'commit' ? $tx->commit() : $tx->rollBack());
         }
 
-        return [];
-    }
-
-    #[\Override]
-    public function insert(string $query, ?array $bindValues = null): array
-    {
-        return ['lastInsertId' => '1', 'rowCount' => 1, 'rows' => []];
-    }
-
-    #[\Override]
-    public function update(string $query, ?array $bindValues = null): array
-    {
-        if (str_contains($query, 'UPDATE comments')) {
-            $this->updateCount++;
-        }
-
-        return ['rowCount' => 1];
-    }
-
-    #[\Override]
-    public function delete(string $query, ?array $bindValues = null): array
-    {
-        return ['rowCount' => 0];
-    }
-
-    #[\Override]
-    public function getTransactionManager(): TransactionExecutor
-    {
-        return $this->transaction;
-    }
-
-    private function extractFirstScalar(?array $bindValues): mixed
-    {
-        if ($bindValues === null || $bindValues === []) {
-            return null;
-        }
-
-        $first = reset($bindValues);
-        if (is_array($first)) {
-            return $first['value'] ?? null;
-        }
-
-        return $first;
+        $rolledBack = $mode === 'rollback';
+        self::assertSame([$rolledBack, $rolledBack, true], array_map($contains, [1, 2, 3]));
+        $calls = [];
+        self::assertSame($rolledBack ? $original : [[], [10, 20], [30]], $read());
+        self::assertCount($mode === 'immediate' ? 4 : ($rolledBack ? 1 : 3), $calls);
+        self::assertSame($rolledBack ? 1 : 2, $db->select('SELECT post_id FROM comments WHERE id = 10')[0]['post_id']);
     }
 }

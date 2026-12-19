@@ -11,6 +11,7 @@ final class XmlMergeOrigin
         public readonly ?string $id,
         public readonly string $sourceFile,
         public readonly ?string $profile = null,
+        public readonly ?int $line = null,
     ) {
     }
 

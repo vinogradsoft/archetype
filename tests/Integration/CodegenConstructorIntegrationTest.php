@@ -4,7 +4,7 @@ declare(strict_types=1);
 namespace Test\Integration;
 
 use Archetype\Codegen\Generator\StubGenerator;
-use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\MappingCompiler;
 use PHPUnit\Framework\TestCase;
 
 final readonly class LabelPair
@@ -26,7 +26,7 @@ final class CodegenConstructorIntegrationTest extends TestCase
 {
     public function testDistinctPropertiesKeepTheirValuesInConstructorsAndEmbeddables(): void
     {
-        $ir = (new MapperXmlParser())->parseString(<<<'XML'
+        $mapping = (new MappingCompiler())->compileXml(<<<'XML'
             <mapper namespace="Test\Integration" classPrefix="Label" interface="Test\Integration\LabelRepository" constructor="auto">
               <embeddableMap id="Pair" type="Test\Integration\LabelPair">
                 <result property="displayName" column="primary_name"/>
@@ -40,7 +40,7 @@ final class CodegenConstructorIntegrationTest extends TestCase
               <select id="labels" resultMap="Record">SELECT * FROM records</select>
             </mapper>
             XML);
-        foreach ((new StubGenerator())->write($ir, $this->rootPath('var/generated')) as $file) {
+        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
             require_once $file;
         }
         $record = (new LabelObjectConstructor())->buildForLabelRecord([
@@ -52,13 +52,13 @@ final class CodegenConstructorIntegrationTest extends TestCase
 
     public function testConstructorAutoBuildsWithNew(): void
     {
-        $parser = new MapperXmlParser();
+        $compiler = new MappingCompiler();
         $generator = new StubGenerator();
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-user-constructor.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
-        $files = $generator->generate($mapper);
+        $mapping = $compiler->compileFile($path);
+        $files = $generator->generate($mapping);
 
         $objectConstructorPath = 'Archetype/Codegen/User/ExampleConstructor/ExampleConstructorObjectConstructor.php';
         $this->assertArrayHasKey($objectConstructorPath, $files);

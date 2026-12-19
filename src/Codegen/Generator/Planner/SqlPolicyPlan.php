@@ -35,10 +35,10 @@ final readonly class SqlPolicyPlan
         $policy = self::writeAndTenant($statement, $keys);
         $filters = SelectFilterPlanner::unconditionalClauses($statement, $keys, $dialect);
         if ($static) {
-            $sql = $policy->apply($sql);
+            $sql = $policy->apply($sql, $dialect);
             if (SelectFilterPlanner::canPrecompute($statement)) {
                 foreach ($filters as $filter) {
-                    $sql = SqlHelper::appendWhereClause($sql, $filter);
+                    $sql = SqlHelper::appendWhereClause($sql, $filter, $dialect->lexerMode());
                 }
                 $filters = [];
             }
@@ -51,7 +51,7 @@ final readonly class SqlPolicyPlan
         // Group fixed predicates now. Locate WHERE and the trailing clauses only
         // once after a dynamic SELECT body or a text substitution becomes known.
         $conditions = [...$policy->conditions, ...$filters];
-        $predicate = count($conditions) === 1 ? $conditions[0] : SqlHelper::joinConditions($conditions);
+        $predicate = count($conditions) === 1 ? $conditions[0] : SqlHelper::joinConditions($conditions, $dialect->lexerMode());
         return [$sql, new self(conditions: [$predicate]), []];
     }
 
@@ -70,16 +70,16 @@ final readonly class SqlPolicyPlan
         );
     }
 
-    private function apply(string $sql): string
+    private function apply(string $sql, SqlDialect $dialect): string
     {
         if ($this->insert !== []) {
-            return SqlHelper::applyInsertPolicy($sql, $this->insert);
+            return SqlHelper::applyInsertPolicy($sql, $this->insert, $dialect->lexerMode());
         }
         foreach ($this->assignments as $assignment) {
-            $sql = SqlHelper::appendSetAssignment($sql, $assignment);
+            $sql = SqlHelper::appendSetAssignment($sql, $assignment, $dialect->lexerMode());
         }
         foreach ($this->conditions as $condition) {
-            $sql = SqlHelper::appendWhereClause($sql, $condition);
+            $sql = SqlHelper::appendWhereClause($sql, $condition, $dialect->lexerMode());
         }
         return $sql;
     }

@@ -4,21 +4,21 @@ declare(strict_types=1);
 namespace Test\Unit;
 
 use Archetype\Codegen\Generator\StubGenerator;
-use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\MappingCompiler;
 use PHPUnit\Framework\TestCase;
 
 final class CodegenCriteriaSafetyTest extends TestCase
 {
     public function testCriteriaUsesBindValuesAndAllowlistedOperators(): void
     {
-        $parser = new MapperXmlParser();
+        $compiler = new MappingCompiler();
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-criteria.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
+        $mapping = $compiler->compileFile($path);
 
         $generator = new StubGenerator();
-        $files = $generator->generate($mapper);
+        $files = $generator->generate($mapping);
 
         $criteriaPath = 'Archetype/Codegen/Criteria/ExampleCriteria/UserCriteria.php';
         $this->assertArrayHasKey($criteriaPath, $files);
@@ -32,8 +32,8 @@ final class CodegenCriteriaSafetyTest extends TestCase
         // LIMIT/OFFSET are int-only in generated API (strict_types=1).
         $this->assertStringContainsString('public function limit(int $limit): self', $code);
         $this->assertStringContainsString('public function offset(int $offset): self', $code);
-        $this->assertStringContainsString('\\Archetype\\Codegen\\Runtime\\SqlHelper::appendLimitClause($sql, $this->limit)', $code);
-        $this->assertStringContainsString('\\Archetype\\Codegen\\Runtime\\SqlHelper::appendOffsetClause($sql, $this->offset)', $code);
+        $this->assertStringContainsString('\\Archetype\\Codegen\\Runtime\\SqlHelper::appendLimitClause($sql, $this->limit, $dialect)', $code);
+        $this->assertStringContainsString('\\Archetype\\Codegen\\Runtime\\SqlHelper::appendOffsetClause($sql, $this->offset, $dialect)', $code);
 
         // IN list expands to placeholders and bind values; empty IN is safe (returns no rows).
         $this->assertStringContainsString("\$clauses[] = '1=0';", $code);
@@ -43,7 +43,7 @@ final class CodegenCriteriaSafetyTest extends TestCase
 
         // SQL clause stitching uses top-level aware helper methods.
         $this->assertStringContainsString('\\Archetype\\Codegen\\Runtime\\SqlHelper::appendWhereClause(', $code);
-        $this->assertStringContainsString('\\Archetype\\Codegen\\Runtime\\SqlHelper::appendOrderByClauses($sql, $this->orders)', $code);
+        $this->assertStringContainsString('\\Archetype\\Codegen\\Runtime\\SqlHelper::appendOrderByClauses($sql, $this->orders, $dialect)', $code);
 
         // LIKE uses bind placeholders (no string concat of user input into SQL).
         $this->assertStringContainsString("'like' => 'LIKE'", $code);

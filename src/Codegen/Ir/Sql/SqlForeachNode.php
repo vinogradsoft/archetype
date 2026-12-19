@@ -20,7 +20,8 @@ final class SqlForeachNode implements SqlNode
         private readonly ?string $separator,
         private readonly string $emptyMode,
         private readonly ?SqlTextNode $emptySql,
-        array $children
+        array $children,
+        public readonly int $scope = 0,
     ) {
         $this->children = $children;
     }

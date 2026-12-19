@@ -12,9 +12,23 @@ final readonly class MapperReadPlan
     /** @var array<string, StatementReadPlan> */
     public array $statements;
 
-    public function __construct(MapperIr $mapper)
+    /** @var array<string, LazyRelationPlan> Indexed by owner map and property, even when the owner has no root select. */
+    public array $lazy;
+
+    /**
+     * @param array<string, RelationQuery> $queries
+     * @param array<string, ParameterBindingPlan> $bindings
+     */
+    public function __construct(MapperIr $mapper, array $queries, array $bindings)
     {
-        $relations = new RelationPlanner($mapper);
+        $lazy = [];
+        foreach ($queries as $key => $query) {
+            if ($query->relation->isLazy()) {
+                $lazy[$key] = LazyRelationPlanner::plan($query);
+            }
+        }
+        $this->lazy = $lazy;
+        $relations = new RelationPlanner($mapper, $queries, $lazy);
         $secondary = $mapper->relationRowSelects();
         $plans = [];
         foreach ($mapper->getStatements() as $statement) {
@@ -31,7 +45,7 @@ final readonly class MapperReadPlan
                 in_array($statement->getReturnType(), ['array', 'iterable'], true),
                 $shareRows, $mapper->tracksIdentity($statement), $statement->getLockMode() !== null,
                 $shareRows ? [] : $statement->getPrimaryKeyBindings(),
-                self::modifiers($mapper, $statement), $mapper->getCriteriaPage($statement) !== null,
+                $bindings[$id]->modifiers, $mapper->getCriteriaPage($statement) !== null,
             );
         }
         $this->statements = $plans;
@@ -41,20 +55,5 @@ final readonly class MapperReadPlan
     {
         return $this->statements[$statement->getId()]
             ?? throw new \LogicException("Missing read plan for '{$statement->getId()}'");
-    }
-
-    /** @return array{criteria?:string, projection?:string, pagination?:string} */
-    private static function modifiers(MapperIr $mapper, StatementIr $statement): array
-    {
-        $names = [];
-        foreach ($statement->queryModifiers() as $kind => $id) {
-            $signature = $statement->getMethodSignature();
-            if ($signature === null) {
-                throw new StatementPlanException($statement, ucfirst($kind) . " requires interface method for {$statement->getId()}");
-            }
-            $names[$kind] = $signature->firstParameterOfClass($mapper->getNamespace() . '\\' . $id)
-                ?? throw new StatementPlanException($statement, ucfirst($kind) . " param not found for {$statement->getId()}");
-        }
-        return $names;
     }
 }

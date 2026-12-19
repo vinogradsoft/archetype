@@ -4,8 +4,10 @@ declare(strict_types=1);
 namespace Archetype\Codegen;
 
 use Archetype\Codegen\Dialect\SqlTarget;
+use Archetype\Codegen\Generator\Planner\MapperCachePlan;
 use Archetype\Codegen\Generator\Planner\MapperReadPlan;
 use Archetype\Codegen\Generator\Planner\MapperWritePlan;
+use Archetype\Codegen\Generator\Planner\ParameterBindingPlan;
 use Archetype\Codegen\Generator\Planner\SqlPlan;
 use Archetype\Codegen\Generator\Planner\SqlPlanner;
 use Archetype\Codegen\Generator\Planner\WriteGraphPlan;
@@ -17,10 +19,13 @@ use Archetype\Codegen\Parser\MapperValidator;
 final readonly class CompiledMapping
 {
     public WriteGraphPlan $writeGraph;
+    public MapperCachePlan $cache;
     public MapperWritePlan $writes;
     public MapperReadPlan $reads;
     /** @var array<string, SqlPlan> */
     public array $sql;
+    /** @var array<string, ParameterBindingPlan> */
+    public array $bindings;
 
     /**
      * @internal Use MappingCompiler for XML and attribute inputs.
@@ -31,9 +36,10 @@ final readonly class CompiledMapping
         array $lookups,
         public ?SqlTarget $dialect = null,
     ) {
-        $this->writeGraph = (new MapperValidator())->validate($mapper, $lookups, complete: true);
+        [$this->writeGraph, $this->bindings, $queries] = (new MapperValidator($dialect?->syntax()))->validate($mapper, $lookups, complete: true);
         $this->sql = SqlPlanner::forMapper($mapper, $dialect);
-        $this->writes = new MapperWritePlan($mapper, $this->writeGraph);
-        $this->reads = new MapperReadPlan($mapper);
+        $this->cache = new MapperCachePlan($mapper);
+        $this->writes = new MapperWritePlan($mapper, $this->writeGraph, $this->bindings, $this->cache->collections);
+        $this->reads = new MapperReadPlan($mapper, $queries, $this->bindings);
     }
 }

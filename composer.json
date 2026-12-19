@@ -21,6 +21,7 @@
     "ext-curl": "*",
     "ext-dom": "*",
     "ext-pdo": "*",
+    "ext-tokenizer": "*",
     "psr/event-dispatcher": "^1.0",
     "symfony/console": "^6.4 || ^7.0"
   },

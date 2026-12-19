@@ -33,6 +33,7 @@ final class SqlHelperWhitespaceTest extends TestCase
         yield 'backslash in strings' => [
             " SELECT   'a\\'  b', \t \"c\\\"  d\",  'e\\\\'   AS  x",
             "SELECT 'a\\'  b', \"c\\\"  d\", 'e\\\\' AS x",
+            'mysql',
         ];
         yield 'backslash before closing backtick' => ["`a\\`  AS   b", "`a\\` AS b"];
         yield 'adjacent delimiters' => ["'one'\"two   three\"`four   five`  x", "'one'\"two   three\"`four   five` x"];
@@ -41,9 +42,9 @@ final class SqlHelperWhitespaceTest extends TestCase
     }
 
     /** @dataProvider fragments */
-    public function testNormalizeSql(string $source, string $expected): void
+    public function testNormalizeSql(string $source, string $expected, string $dialect = 'portable'): void
     {
-        self::assertSame($expected, SqlHelper::normalizeSql($source));
+        self::assertSame($expected, SqlHelper::normalizeSql($source, $dialect));
     }
 
     public function testLongLiteralKeepsItsBytes(): void

@@ -4,20 +4,20 @@ declare(strict_types=1);
 namespace Test\Integration;
 
 use Archetype\Codegen\Generator\StubGenerator;
-use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\MappingCompiler;
 use PHPUnit\Framework\TestCase;
 
 final class CodegenV1DomainIntegrationTest extends TestCase
 {
     public function testUserDomainGeneratesLazyClassesAndCrossDb(): void
     {
-        $parser = new MapperXmlParser();
+        $compiler = new MappingCompiler();
         $generator = new StubGenerator();
         $path = $this->rootPath('tests/fixtures/xml/domain/user.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
-        $files = $generator->generate($mapper);
+        $mapping = $compiler->compileFile($path);
+        $files = $generator->generate($mapping);
 
         $mapperPath = 'Archetype/V1/User/UserMapper.php';
         $this->assertArrayHasKey($mapperPath, $files);
@@ -53,13 +53,13 @@ final class CodegenV1DomainIntegrationTest extends TestCase
 
     public function testPostDomainUsesCollectionClass(): void
     {
-        $parser = new MapperXmlParser();
+        $compiler = new MappingCompiler();
         $generator = new StubGenerator();
         $path = $this->rootPath('tests/fixtures/xml/domain/post.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
-        $files = $generator->generate($mapper);
+        $mapping = $compiler->compileFile($path);
+        $files = $generator->generate($mapping);
 
         $mapperPath = 'Archetype/V1/Post/PostMapper.php';
         $this->assertArrayHasKey($mapperPath, $files);
@@ -74,13 +74,13 @@ final class CodegenV1DomainIntegrationTest extends TestCase
 
     public function testCommentDomainGeneratesMapper(): void
     {
-        $parser = new MapperXmlParser();
+        $compiler = new MappingCompiler();
         $generator = new StubGenerator();
         $path = $this->rootPath('tests/fixtures/xml/domain/comment.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
-        $files = $generator->generate($mapper);
+        $mapping = $compiler->compileFile($path);
+        $files = $generator->generate($mapping);
 
         $mapperPath = 'Archetype/V1/Comment/CommentMapper.php';
         $this->assertArrayHasKey($mapperPath, $files);

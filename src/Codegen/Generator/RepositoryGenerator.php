@@ -10,7 +10,7 @@ final class RepositoryGenerator
 {
     public function __construct(
         private readonly GeneratorContext $context,
-        private readonly TemplateRenderer $templates
+        private readonly PhpClassWriter $classes
     ) {}
 
     public function render(MapperIr $mapper, string $repositoryClass, string $mapperClass): string
@@ -33,13 +33,14 @@ final class RepositoryGenerator
         }
         $body = $bodyWriter->toString();
 
-        return $this->templates->render('repository.php.tpl', [
-            'namespace' => $namespace,
-            'class' => $class,
-            'interfaceFqcn' => $interfaceFqcn,
-            'mapperShort' => $mapperShort,
-            'body' => $body,
-        ]);
+        $body = <<<PHP
+    public function __construct(
+        private readonly {$mapperShort} \$mapper
+    ) {}
+
+{$body}
+PHP;
+        return $this->classes->render($namespace, $class, $body, interfaces: [$interfaceFqcn]);
     }
 
     private function renderRepositoryMethod(MapperIr $mapper, StatementIr $statement): string

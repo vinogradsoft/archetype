@@ -3,6 +3,8 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Ir;
 
+use Archetype\Codegen\Ir\Sql\InputSource;
+
 /**
  * @phpstan-import-type LockMode from SelectOptionsIr
  * @phpstan-import-type LockWait from SelectOptionsIr
@@ -50,6 +52,8 @@ final class StatementIr
     private ?string $bulkParam = null;
     /** @var array<\Archetype\Codegen\Ir\Sql\SqlNode>|null */
     private ?array $sqlNodes = null;
+    /** @var array<int, array<string, InputSource>> Foreach scope => referenced local paths. */
+    private array $localInputs = [];
     /** @var string[] */
     private array $testParams = [];
     /** @var array<string, array<string, ?string>> */
@@ -137,6 +141,12 @@ final class StatementIr
         return $ids;
     }
 
+    public function hasRuntimeSelectOptions(): bool
+    {
+        return $this->getWithDeletedParam() !== null || $this->getPolicyScopeParam() !== null
+            || $this->getLockMode() !== null || $this->queryModifiers() !== [];
+    }
+
     public function addParam(ParamIr $param): void
     {
         $this->assertMutable();
@@ -171,11 +181,19 @@ final class StatementIr
 
     /**
      * @param array<\Archetype\Codegen\Ir\Sql\SqlNode> $nodes
+     * @param array<int, array<string, InputSource>> $localInputs
      */
-    public function setSqlNodes(array $nodes): void
+    public function setSqlNodes(array $nodes, array $localInputs = []): void
     {
         $this->assertMutable();
         $this->sqlNodes = $nodes;
+        $this->localInputs = $localInputs;
+    }
+
+    /** @return array<int, array<string, InputSource>> */
+    public function getLocalInputs(): array
+    {
+        return $this->localInputs;
     }
 
     /**

@@ -9,7 +9,8 @@ use Archetype\Codegen\Ir\PaginationIr;
 final class PaginationGenerator
 {
     public function __construct(
-        private readonly GeneratorContext $context
+        private readonly GeneratorContext $context,
+        private readonly PhpClassWriter $classes,
     ) {}
 
     /**
@@ -49,20 +50,13 @@ final class PaginationGenerator
             ? "    /** @var array<string, mixed> */\n    private array \$cursor = [];\n"
             : "    private ?int \$offset = null;\n";
 
-        return <<<PHP
-<?php
-declare(strict_types=1);
-
-namespace {$namespace};
-
-final class {$class}
-{
+        $body = <<<PHP
     private ?int \$limit = null;
 {$props}
 
 {$body}
-}
 PHP;
+        return $this->classes->render($namespace, $class, $body);
     }
 
     private function renderPageMethod(PaginationIr $pagination): string
@@ -122,14 +116,14 @@ PHP;
      * @param array<string, mixed>|null \$bind
      * @return array{sql:string, bind:array}
      */
-    public function apply(string \$sql, ?array \$bind = null): array
+    public function apply(string \$sql, ?array \$bind = null, string \$dialect = 'portable'): array
     {
         \$bind = \$bind ?? [];
         if (\$this->limit !== null) {
-            \$sql = \\Archetype\\Codegen\\Runtime\\SqlHelper::appendLimitClause(\$sql, \$this->limit);
+            \$sql = \\Archetype\\Codegen\\Runtime\\SqlHelper::appendLimitClause(\$sql, \$this->limit, \$dialect);
         }
         if (\$this->offset !== null) {
-            \$sql = \\Archetype\\Codegen\\Runtime\\SqlHelper::appendOffsetClause(\$sql, \$this->offset);
+            \$sql = \\Archetype\\Codegen\\Runtime\\SqlHelper::appendOffsetClause(\$sql, \$this->offset, \$dialect);
         }
         return ['sql' => \$sql, 'bind' => \$bind];
     }
@@ -172,10 +166,10 @@ PHP;
      * @param array<string, mixed>|null \$bind
      * @return array{sql:string, bind:array}
      */
-    public function apply(string \$sql, ?array \$bind = null): array
+    public function apply(string \$sql, ?array \$bind = null, string \$dialect = 'portable'): array
     {
         \$bind = \$bind ?? [];
-        \\Archetype\\Codegen\\Runtime\\SqlHelper::assertKeysetSource(\$sql);
+        \\Archetype\\Codegen\\Runtime\\SqlHelper::assertKeysetSource(\$sql, \$dialect);
         if (\$this->cursor !== []) {
             \$required = {$fieldNamesExport};
             foreach (\$required as \$name) {
@@ -185,12 +179,12 @@ PHP;
             }
             \$orParts = [];
 {$clausesBlock}
-            \$sql = \\Archetype\\Codegen\\Runtime\\SqlHelper::appendWhereClause(\$sql, implode(' OR ', \$orParts));
+            \$sql = \\Archetype\\Codegen\\Runtime\\SqlHelper::appendWhereClause(\$sql, implode(' OR ', \$orParts), \$dialect);
         }
 
-        \$sql = \\Archetype\\Codegen\\Runtime\\SqlHelper::appendOrderByClauses(\$sql, {$orderBlock});
+        \$sql = \\Archetype\\Codegen\\Runtime\\SqlHelper::appendOrderByClauses(\$sql, {$orderBlock}, \$dialect);
         if (\$this->limit !== null) {
-            \$sql = \\Archetype\\Codegen\\Runtime\\SqlHelper::appendLimitClause(\$sql, \$this->limit);
+            \$sql = \\Archetype\\Codegen\\Runtime\\SqlHelper::appendLimitClause(\$sql, \$this->limit, \$dialect);
         }
 
         return ['sql' => \$sql, 'bind' => \$bind];

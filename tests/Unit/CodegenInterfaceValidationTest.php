@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Test\Unit;
 
 use Archetype\Codegen\Generator\GeneratorContext;
+use Archetype\Codegen\Generator\PhpMethodSignature;
 use Archetype\Codegen\Ir\ParamIr;
 use Archetype\Codegen\Parser\AttributeParser;
 use Archetype\Codegen\Parser\MapperParseException;
@@ -109,7 +110,7 @@ final class CodegenInterfaceValidationTest extends TestCase
     public function testInheritedMethodRetainsDeclaringScopeForDefaultConstants(): void
     {
         $method = new \ReflectionMethod(SignatureProxy::class, 'entry');
-        [$signature, $arguments] = (new GeneratorContext())->renderReflectionParameters($method);
+        [$signature, $arguments] = PhpMethodSignature::parameters($method);
         self::assertSame('$start, $end, $max, $mode', $arguments);
         self::assertSame(
             'int $start = \Test\Unit\SignatureBase::START, int $end = \Test\Unit\SignatureCollection::END, '
@@ -123,7 +124,7 @@ final class CodegenInterfaceValidationTest extends TestCase
         $method = new \ReflectionMethod(SignatureCollection::class, 'forward');
         self::assertSame(
             ['int &$count, string ...$names', '$count, ...$names'],
-            (new GeneratorContext())->renderReflectionParameters($method),
+            PhpMethodSignature::parameters($method),
         );
     }
 
@@ -158,7 +159,7 @@ final class CodegenInterfaceValidationTest extends TestCase
         $method = new \ReflectionMethod(SignatureCollection::class, $name);
         $this->expectException(\RuntimeException::class);
         $this->expectExceptionMessage($reason);
-        (new GeneratorContext())->renderReflectionParameters($method);
+        PhpMethodSignature::parameters($method);
     }
 
     public function testInvalidInterfaceAttributeFailsFast(): void

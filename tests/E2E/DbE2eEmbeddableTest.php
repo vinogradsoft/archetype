@@ -6,7 +6,7 @@ namespace Test\E2E;
 use Archetype\Codegen\Embeddable\ExampleEmbeddable\Money;
 use Archetype\Codegen\Generator\GeneratorContext;
 use Archetype\Codegen\Generator\StubGenerator;
-use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\Runtime\MapperHelper;
 use Archetype\Database\ClientRegistry;
 use PHPUnit\Framework\TestCase;
@@ -137,20 +137,20 @@ final class DbE2eEmbeddableTest extends TestCase
             return;
         }
 
-        $parser = new MapperXmlParser();
+        $compiler = new MappingCompiler();
         $generator = new StubGenerator();
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-embeddable.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
-        $written = $generator->write($mapper, $this->rootPath('var/generated'));
+        $mapping = $compiler->compileFile($path);
+        $written = $generator->write($mapping, $this->rootPath('var/generated'));
         foreach ($written as $file) {
             require_once $file;
         }
 
         $context = new GeneratorContext();
-        $baseName = $mapper->getClassPrefix() ?? $context->baseNameFromNamespace($mapper->getNamespace());
-        self::$registryClass = $mapper->getNamespace() . '\\' . $baseName . 'Registry';
+        $baseName = $mapping->mapper->getClassPrefix() ?? $context->baseNameFromNamespace($mapping->mapper->getNamespace());
+        self::$registryClass = $mapping->mapper->getNamespace() . '\\' . $baseName . 'Registry';
         self::$generated = true;
     }
 

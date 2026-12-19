@@ -7,7 +7,7 @@ use Archetype\Cache\ArrayL2CacheFactory;
 use Archetype\Cache\RegionsConfiguration;
 use Archetype\Cache\StatisticsCacheLogger;
 use Archetype\Codegen\Generator\StubGenerator;
-use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\MappingCompiler;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
 use PHPUnit\Framework\TestCase;
@@ -19,7 +19,7 @@ final class CodegenCollectionCachePartialKeyTest extends TestCase
 {
     public static function setUpBeforeClass(): void
     {
-        $ir = (new MapperXmlParser())->parseString(<<<'XML'
+        $mapping = (new MappingCompiler())->compileXml(<<<'XML'
 <mapper namespace="Test\Generated\PartialKey" interface="Test\Integration\PartialKeyRepository">
   <resultMap id="Post" type="Test\Integration\PartialKeyPost">
     <id property="tenantId" column="tenant_id"/>
@@ -47,7 +47,7 @@ final class CodegenCollectionCachePartialKeyTest extends TestCase
   </update>
 </mapper>
 XML);
-        foreach ((new StubGenerator())->write($ir, dirname(__DIR__, 2) . '/var/generated') as $file) {
+        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
             require_once $file;
         }
     }

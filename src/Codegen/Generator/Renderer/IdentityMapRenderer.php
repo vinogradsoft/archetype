@@ -118,8 +118,8 @@ final class IdentityMapRenderer
             if ($resultMap->getIdColumns() === []) {
                 continue;
             }
-            $methods[] = $this->renderAttach($mapper, $resultMap);
-            $methods[] = $this->renderMerge($mapper, $resultMap);
+            $methods[] = $this->renderIdentityMethod($mapper, $resultMap, 'attach');
+            $methods[] = $this->renderIdentityMethod($mapper, $resultMap, 'merge');
         }
         return $methods;
     }
@@ -133,8 +133,8 @@ final class IdentityMapRenderer
             return [];
         }
         return [
-            $this->renderInterfaceAttach($mapper),
-            $this->renderInterfaceMerge($mapper),
+            $this->renderDispatch($mapper, 'attach'),
+            $this->renderDispatch($mapper, 'merge'),
         ];
     }
 
@@ -205,101 +205,67 @@ PHP;
 PHP;
     }
 
-    private function renderAttach(MapperIr $mapper, ResultMapIr $resultMap): string
+    /** @param 'attach'|'merge' $operation */
+    private function renderIdentityMethod(MapperIr $mapper, ResultMapIr $resultMap, string $operation): string
     {
         $entityType = '\\' . ltrim($resultMap->getType(), '\\');
-        $method = $this->context->attachMethodName($resultMap);
+        $method = $this->context->identityMethodName($resultMap, $operation);
+        $returnType = $operation === 'merge' ? $entityType : 'void';
         $typeLiteral = $this->context->identityTypeLiteral($resultMap);
         $lines = $this->context->renderIdentityKeyLines($mapper, $resultMap, '$entity');
-        $lines[] = "if (\$__key === null) {";
-        $lines[] = "    throw new \\RuntimeException('Cannot attach entity without id key.');";
-        $lines[] = "}";
+        $lines[] = 'if ($__key === null) {';
+        $lines[] = "    throw new \\RuntimeException('Cannot {$operation} entity without id key.');";
+        $lines[] = '}';
         $lines[] = "\$__existing = \$this->identityStore->managedForWrite({$typeLiteral}, \$__key, \$entity);";
-        $lines[] = "if (\$__existing !== null) {";
-        $lines[] = "    if (\$__existing !== \$entity) {";
-        $lines[] = "        throw new \\RuntimeException('Identity map already has a different instance.');";
-        $lines[] = "    }";
-        $lines[] = "    return;";
-        $lines[] = "}";
+        $lines[] = 'if ($__existing !== null) {';
+        if ($operation === 'merge') {
+            $lines[] = '    return $__existing;';
+        } else {
+            $lines[] = '    if ($__existing !== $entity) {';
+            $lines[] = "        throw new \\RuntimeException('Identity map already has a different instance.');";
+            $lines[] = '    }';
+            $lines[] = '    return;';
+        }
+        $lines[] = '}';
         array_push($lines, ...$this->renderRegistration($resultMap, '$this', '$entity', '$__key', 0, null));
+        if ($operation === 'merge') {
+            $lines[] = 'return $entity;';
+        }
 
-        $body = CodeWriter::fromLines($lines);
+        $body = CodeWriter::fromLines($lines, baseIndent: 8);
         return <<<PHP
-    public function {$method}({$entityType} \$entity): void
+    public function {$method}({$entityType} \$entity): {$returnType}
     {
 {$body}
     }
 PHP;
     }
 
-    private function renderMerge(MapperIr $mapper, ResultMapIr $resultMap): string
+    /** @param 'attach'|'merge' $operation */
+    private function renderDispatch(MapperIr $mapper, string $operation): string
     {
-        $entityType = '\\' . ltrim($resultMap->getType(), '\\');
-        $method = $this->context->mergeMethodName($resultMap);
-        $typeLiteral = $this->context->identityTypeLiteral($resultMap);
-        $lines = $this->context->renderIdentityKeyLines($mapper, $resultMap, '$entity');
-        $lines[] = "if (\$__key === null) {";
-        $lines[] = "    throw new \\RuntimeException('Cannot merge entity without id key.');";
-        $lines[] = "}";
-        $lines[] = "\$__existing = \$this->identityStore->managedForWrite({$typeLiteral}, \$__key, \$entity);";
-        $lines[] = "if (\$__existing !== null) {";
-        $lines[] = "    return \$__existing;";
-        $lines[] = "}";
-        array_push($lines, ...$this->renderRegistration($resultMap, '$this', '$entity', '$__key', 0, null));
-        $lines[] = "return \$entity;";
-
-        $body = CodeWriter::fromLines($lines);
-        return <<<PHP
-    public function {$method}({$entityType} \$entity): {$entityType}
-    {
-{$body}
-    }
-PHP;
-    }
-
-    private function renderInterfaceAttach(MapperIr $mapper): string
-    {
+        $returnType = $operation === 'merge' ? 'object' : 'void';
         $lines = [];
         foreach ($mapper->getResultMaps() as $resultMap) {
             if ($resultMap->getIdColumns() === []) {
                 continue;
             }
             $entityType = '\\' . ltrim($resultMap->getType(), '\\');
-            $method = $this->context->attachMethodName($resultMap);
+            $method = $this->context->identityMethodName($resultMap, $operation);
             $lines[] = "if (\$entity::class === {$entityType}::class) {";
-            $lines[] = "    \$this->{$method}(\$entity);";
-            $lines[] = "    return;";
-            $lines[] = "}";
-        }
-        $lines[] = "throw new \\RuntimeException('Unsupported entity for attach: ' . \$entity::class);";
-
-        $body = CodeWriter::fromLines($lines);
-        return <<<PHP
-    public function attach(object \$entity): void
-    {
-{$body}
-    }
-PHP;
-    }
-
-    private function renderInterfaceMerge(MapperIr $mapper): string
-    {
-        $lines = [];
-        foreach ($mapper->getResultMaps() as $resultMap) {
-            if ($resultMap->getIdColumns() === []) {
-                continue;
+            if ($operation === 'merge') {
+                $lines[] = "    return \$this->{$method}(\$entity);";
+            } else {
+                $lines[] = "    \$this->{$method}(\$entity);";
+                $lines[] = '    return;';
             }
-            $entityType = '\\' . ltrim($resultMap->getType(), '\\');
-            $method = $this->context->mergeMethodName($resultMap);
-            $lines[] = "if (\$entity::class === {$entityType}::class) {";
-            $lines[] = "    return \$this->{$method}(\$entity);";
-            $lines[] = "}";
+            $lines[] = '}';
         }
-        $lines[] = "throw new \\RuntimeException('Unsupported entity for merge: ' . \$entity::class);";
+        $lines[] = "throw new \\RuntimeException('Unsupported entity for {$operation}: ' . \$entity::class);";
 
-        $body = CodeWriter::fromLines($lines);
+        $body = CodeWriter::fromLines($lines, baseIndent: 8);
         return <<<PHP
-    public function merge(object \$entity): object
+    public function {$operation}(object \$entity): {$returnType}
     {
 {$body}
     }

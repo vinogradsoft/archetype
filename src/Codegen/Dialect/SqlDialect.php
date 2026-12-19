@@ -4,7 +4,6 @@ declare(strict_types=1);
 namespace Archetype\Codegen\Dialect;
 
 use Archetype\Codegen\Ir\StatementIr;
-use Archetype\Codegen\Runtime\SqlHelper;
 use Archetype\Codegen\Runtime\SqlLexer;
 
 /** @internal SQL syntax shared across providers. Profiles and connection features are independent. */
@@ -15,22 +14,57 @@ enum SqlDialect: string
     case MariaDb = 'mariadb';
 
     /** @return 'standard'|'mysql' */
-    public function commentStyle(): string
+    public function lexerMode(): string
     {
         return $this === self::Standard ? 'standard' : 'mysql';
     }
 
     public function specializeSql(string $sql): string
     {
-        $sql = SqlHelper::stripLineComments($sql, $this->commentStyle());
-        if (!str_contains($sql, '#{')) {
+        if (!str_contains($sql, '--') && !str_contains($sql, '#') && !str_contains($sql, '$')) {
             return $sql;
         }
-        // A validated placeholder can still be literal text in the other dialect.
-        return SqlHelper::mapSqlCode($sql, static fn(string $code): string =>
-            preg_replace('/#\{(' . SqlLexer::PLACEHOLDER_NAME . ')\}/', ':$1', $code)
-                ?? throw new \RuntimeException('Cannot specialize SQL placeholders: ' . preg_last_error_msg())
-        );
+        $out = '';
+        $start = 0;
+        foreach (SqlLexer::scan($sql, 'spans', $this->lexerMode()) as $offset => $span) {
+            if ($offset > $start) {
+                $out .= self::bindCode(substr($sql, $start, $offset - $start));
+            }
+            $out .= match ($span[0]) {
+                '-', '#' => ' ',
+                '$' => $this === self::Standard ? self::dollarLiteral($span) : $span,
+                default => $span,
+            };
+            $start = $offset + strlen($span);
+        }
+        return $out . self::bindCode(substr($sql, $start));
+    }
+
+    private static function bindCode(string $code): string
+    {
+        if (!str_contains($code, '#{')) {
+            return $code;
+        }
+        return preg_replace('/#\{(' . SqlLexer::PLACEHOLDER_NAME . ')\}/', ':$1', $code)
+            ?? throw new \RuntimeException('Cannot specialize SQL placeholders: ' . preg_last_error_msg());
+    }
+
+    /**
+     * PDO_PGSQL can skip the closing dollar tag after comment syntax or a
+     * nested tag, losing every subsequent bind. Keep the bytes in an escape
+     * string in those cases. Only rewrite complete tokens from the SQL lexer.
+     */
+    private static function dollarLiteral(string $span): string
+    {
+        $size = strpos($span, '$', 1) + 1;
+        if (strlen($span) < 2 * $size || !str_ends_with($span, substr($span, 0, $size))) {
+            return $span;
+        }
+        $body = substr($span, $size, -$size);
+        if (!str_contains($body, '--') && !str_contains($body, '/*') && !str_contains($body, '$')) {
+            return $span;
+        }
+        return "E'" . strtr($body, ["\\" => "\\\\", "'" => "''"]) . "'";
     }
 
     public function lockClause(StatementIr $statement): ?string

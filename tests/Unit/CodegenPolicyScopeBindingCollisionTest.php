@@ -4,21 +4,21 @@ declare(strict_types=1);
 namespace Test\Unit;
 
 use Archetype\Codegen\Generator\StubGenerator;
-use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\MappingCompiler;
 use PHPUnit\Framework\TestCase;
 
 final class CodegenPolicyScopeBindingCollisionTest extends TestCase
 {
     public function testGeneratedCodeDetectsPolicyBindingKeyCollisions(): void
     {
-        $parser = new MapperXmlParser();
+        $compiler = new MappingCompiler();
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-policy-scope-keyset.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
+        $mapping = $compiler->compileFile($path);
 
         $generator = new StubGenerator();
-        $files = $generator->generate($mapper);
+        $files = $generator->generate($mapping);
 
         $guardFound = false;
         foreach ($files as $code) {

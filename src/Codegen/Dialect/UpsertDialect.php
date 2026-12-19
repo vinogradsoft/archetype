@@ -23,7 +23,7 @@ abstract readonly class UpsertDialect
     {
         // The dialect is already known. Remove its line comments before checking clause boundaries.
         $sql = $this->syntax->specializeSql($sql);
-        return SqlHelper::appendConflictClause($sql, $this->clause($conflict, $updates));
+        return SqlHelper::appendConflictClause($sql, $this->clause($conflict, $updates), $this->syntax->lexerMode());
     }
 
     /**

@@ -7,7 +7,7 @@ use Archetype\Cache\ArrayL2CacheFactory;
 use Archetype\Cache\RegionsConfiguration;
 use Archetype\Cache\StatisticsCacheLogger;
 use Archetype\Codegen\Generator\StubGenerator;
-use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\Post\ExampleDynamicFieldsGuardedCache\ExampleDynamicFieldsGuardedCacheRegistry;
 use Archetype\Codegen\Post\ExampleDynamicLookupCache\ExampleDynamicLookupCacheRegistry;
 use Archetype\Codegen\Post\ExampleDynamicLookupCache\Post as LookupPost;
@@ -66,8 +66,8 @@ final class CodegenCollectionCacheWriteGraphTransactionTest extends TestCase
             'relation-link-collection-cache',
             'relation-orphan-removal-by-owner-collection-cache',
         ] as $fixture) {
-            $ir = (new MapperXmlParser())->parseFile($root . "/tests/fixtures/xml/codegen/codegen-{$fixture}.xml");
-            foreach ((new StubGenerator())->write($ir, $root . '/var/generated') as $file) {
+            $mapping = (new MappingCompiler())->compileFile($root . "/tests/fixtures/xml/codegen/codegen-{$fixture}.xml");
+            foreach ((new StubGenerator())->write($mapping, $root . '/var/generated') as $file) {
                 require_once $file;
             }
         }
@@ -547,7 +547,7 @@ final class CodegenCollectionCacheWriteGraphTransactionTest extends TestCase
 
     public function testGraphInsertSchedulesTheGeneratedKeyAfterAssignment(): void
     {
-        $ir = (new MapperXmlParser())->parseString(<<<'XML'
+        $mapping = (new MappingCompiler())->compileXml(<<<'XML'
 <mapper namespace="Test\Generated\CollectionInsert" interface="Test\Integration\CollectionInsertWriter">
   <resultMap id="Comment" type="Archetype\Codegen\Post\ExampleNestedCache\Comment">
     <id property="id" column="id"/>
@@ -562,7 +562,7 @@ final class CodegenCollectionCacheWriteGraphTransactionTest extends TestCase
   <insert id="insertPost">INSERT INTO posts (title) VALUES (#{post.title})</insert>
 </mapper>
 XML);
-        foreach ((new StubGenerator())->write($ir, dirname(__DIR__, 2) . '/var/generated') as $file) {
+        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
             require_once $file;
         }
         $this->seedPosts();

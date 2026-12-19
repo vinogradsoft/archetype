@@ -161,11 +161,13 @@ final class MappingCompilerTest extends TestCase
         $combined = $compiler->compileXml(file_get_contents(self::XML . 'e2e/e2e-pessimistic-lock.xml'));
         $page = $combined->reads->statements['pageForShare'];
         self::assertSame(['criteria' => 'criteria', 'pagination' => 'page'], $page->modifiers);
+        self::assertSame($combined->bindings['pageForShare']->modifiers, $page->modifiers);
         self::assertTrue($page->pageWithCriteria);
 
         $projection = $compiler->compileXml(file_get_contents(self::XML . 'codegen/codegen-projection.xml'));
         $stats = $projection->reads->statements['findUserStats'];
         self::assertSame(['projection' => 'projection'], $stats->modifiers);
+        self::assertSame($projection->bindings['findUserStats']->modifiers, $stats->modifiers);
         self::assertFalse($stats->pageWithCriteria);
     }
 
@@ -193,7 +195,7 @@ XML);
         $detail = $compiler->compileXml($xml, fetchProfile: 'detail')->reads->statements['getUser'];
         $default = $compiler->compileXml($xml)->reads->statements['getUser'];
         self::assertNull($default->relations);
-        self::assertSame('getProfileByUserId', $detail->relations->selects[0]->select->getId());
+        self::assertSame('getProfileByUserId', $detail->relations->selects[0]->query->select->getId());
         self::assertFalse($detail->cursor);
         self::assertFalse($detail->rowTransaction);
         $joined = $compiler->compileXml(file_get_contents(self::XML . 'codegen/codegen-post-nested.xml'));
@@ -203,20 +205,26 @@ XML);
         self::assertStringNotContainsString('$relIndex', serialize($read));
     }
 
-    public function testGenerationOfAnOpenMapperReplansAfterProfileChanges(): void
+    public function testOneDraftPerProfileAndRepeatableGeneration(): void
     {
-        $mapper = (new MapperXmlParser())->parseString(<<<'XML'
+        $xml = <<<'XML'
 <mapper namespace="Test\Switching">
   <select id="read" resultType="array">SELECT 1</select>
   <select id="read" resultType="array" profile="pg">SELECT 2</select>
 </mapper>
-XML);
+XML;
+        $parser = new MapperXmlParser();
         $generator = new StubGenerator();
-        $initial = $generator->generate($mapper);
-        $mapper->setProfile('pg');
-        self::assertStringContainsString('SELECT 2', implode('', $generator->generate($mapper)));
-        $mapper->setProfile(null);
-        self::assertSame($initial, $generator->generate($mapper));
+        $first = $parser->parseDraft($xml)->compile();
+        $initial = $generator->generate($first);
+        self::assertStringContainsString('SELECT 1', implode('', $initial));
+
+        $draft = $parser->parseDraft($xml);
+        $draft->mapper->setProfile('pg');
+        $pg = $draft->compile();
+        self::assertStringContainsString('SELECT 2', implode('', $generator->generate($pg)));
+        self::assertSame($initial, $generator->generate($parser->parseDraft($xml)->compile()));
+        self::assertSame($initial, $generator->generate($first));
     }
 
     public function testConflictingOptionsIncludeStatementAndLocation(): void

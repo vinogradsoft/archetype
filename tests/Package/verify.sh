@@ -96,6 +96,13 @@ diff -u expected.txt actual.txt
 php crud.php > actual.txt
 diff -u expected-crud.txt actual.txt
 
+php vendor/bin/archetype codegen --in posts.xml --out var/generated --dialect sqlite
+printf '12\n15\n11,12\n21\n' > expected-posts.txt
+for language in en ru; do
+    php "run-with-posts-$language.php" > actual.txt
+    diff -u expected-posts.txt actual.txt
+done
+
 php vendor/bin/archetype codegen --in src/Stats --out var/generated
 printf '15\n' >> expected.txt
 php run-with-stats.php > actual.txt

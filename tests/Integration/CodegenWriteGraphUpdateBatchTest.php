@@ -4,7 +4,7 @@ declare(strict_types=1);
 namespace Test\Integration;
 
 use Archetype\Codegen\Generator\StubGenerator;
-use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\Relations\ExampleUpdateBatch\ExampleUpdateBatchRegistry;
 use Archetype\Codegen\Relations\ExampleUpdateBatch\Project;
 use Archetype\Codegen\Relations\ExampleUpdateBatch\User;
@@ -18,13 +18,13 @@ final class CodegenWriteGraphUpdateBatchTest extends TestCase
 {
     public function testUpdateBatchIsCalledForOwnedCollections(): void
     {
-        $parser = new MapperXmlParser();
+        $compiler = new MappingCompiler();
         $generator = new StubGenerator();
         $path = $this->rootPath('tests/fixtures/xml/write-graph/write-graph-update-batch.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
-        $files = $generator->generate($mapper);
+        $mapping = $compiler->compileFile($path);
+        $files = $generator->generate($mapping);
 
         $mapperPath = 'Archetype/Codegen/Relations/ExampleUpdateBatch/ExampleUpdateBatchMapper.php';
         $this->assertArrayHasKey($mapperPath, $files);
@@ -47,8 +47,8 @@ final class CodegenWriteGraphUpdateBatchTest extends TestCase
     /** @requires extension pdo_sqlite */
     public function testUnsupportedFieldUpdateCannotWriteOwnedChildrenFirst(): void
     {
-        $ir = (new MapperXmlParser())->parseFile($this->rootPath('tests/fixtures/xml/write-graph/write-graph-update-batch.xml'));
-        foreach ((new StubGenerator())->write($ir, $this->rootPath('var/generated')) as $file) {
+        $mapping = (new MappingCompiler())->compileFile($this->rootPath('tests/fixtures/xml/write-graph/write-graph-update-batch.xml'));
+        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
             require_once $file;
         }
         $db = new PdoClient(new SqliteAccess([]));

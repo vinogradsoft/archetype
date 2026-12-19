@@ -4,7 +4,7 @@ declare(strict_types=1);
 namespace Test\Integration;
 
 use Archetype\Codegen\Generator\StubGenerator;
-use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\MappingCompiler;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
 use Archetype\Tool\ToolException;
@@ -49,13 +49,13 @@ XML);
                 unlink($input);
             }
         }
-        $mapper = (new MapperXmlParser())->parseString($xml);
-        foreach ((new StubGenerator())->write($mapper, dirname(__DIR__, 2) . '/var/generated') as $file) {
+        $mapping = (new MappingCompiler())->compileXml($xml);
+        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
             require_once $file;
         }
         $clients = new ClientRegistry();
         $clients->register('default', static fn() => new PdoClient(new SqliteAccess([])));
-        $registry = $mapper->getNamespace() . '\\Space' . $mode . 'Registry';
+        $registry = $mapping->mapper->getNamespace() . '\\Space' . $mode . 'Registry';
         $queries = $registry::create($clients);
         $expected = [['spaced' => 'A  B', 'tight' => 'AB']];
         self::assertSame($expected, $queries->words(null, null));
@@ -70,8 +70,8 @@ XML);
         self::assertIsArray($files);
         self::assertCount(2, $files);
         $merge = (new XmlMergeService())->mergeFiles(array_map('realpath', $files));
-        $mapper = (new MapperXmlParser())->parseString($merge->mergedXml['Archetype\Codegen\User\ExampleUser']);
-        $output = (new StubGenerator())->generate($mapper);
+        $mapping = (new MappingCompiler())->compileXml($merge->mergedXml['Archetype\Codegen\User\ExampleUser']);
+        $output = (new StubGenerator())->generate($mapping);
 
         $path = 'Archetype/Codegen/User/ExampleUser/ExampleUserDataAccess.php';
         self::assertArrayHasKey($path, $output);

@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Test\Integration;
 
 use Archetype\Codegen\Generator\StubGenerator;
+use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\Parser\MapperParseException;
 use Archetype\Codegen\Parser\MapperXmlParser;
 use Archetype\Database\Client;
@@ -48,7 +49,7 @@ final class CodegenJoinedAssociationTest extends TestCase
 {
     public static function setUpBeforeClass(): void
     {
-        $ir = (new MapperXmlParser())->parseString(<<<'XML'
+        $mapping = (new MappingCompiler())->compileXml(<<<'XML'
             <mapper namespace="Test\Integration" classPrefix="Shipment" interface="Test\Integration\ShipmentRepository">
               <embeddableMap id="Address" type="Test\Integration\PostalAddress" nullIfAll="true">
                 <result property="zip" column="zip"/>
@@ -72,7 +73,7 @@ final class CodegenJoinedAssociationTest extends TestCase
               </select>
             </mapper>
             XML);
-        foreach ((new StubGenerator())->write($ir, dirname(__DIR__, 2) . '/var/generated') as $file) {
+        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
             require_once $file;
         }
     }

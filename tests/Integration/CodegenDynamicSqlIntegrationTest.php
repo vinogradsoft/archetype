@@ -4,7 +4,7 @@ declare(strict_types=1);
 namespace Test\Integration;
 
 use Archetype\Codegen\Generator\StubGenerator;
-use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\MappingCompiler;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
 use PHPUnit\Framework\TestCase;
@@ -14,7 +14,7 @@ final class CodegenDynamicSqlIntegrationTest extends TestCase
 {
     private function queries(): NamedInputQueries
     {
-        $ir = (new MapperXmlParser())->parseString(<<<'XML'
+        $mapping = (new MappingCompiler())->compileXml(<<<'XML'
 <mapper namespace="Test\Generated\Inputs" interface="Test\Integration\NamedInputQueries">
   <sql id="predicate">AND 1 = 0</sql>
   <select id="find" resultType="array">
@@ -44,7 +44,7 @@ final class CodegenDynamicSqlIntegrationTest extends TestCase
   </select>
 </mapper>
 XML);
-        foreach ((new StubGenerator())->write($ir, $this->rootPath('var/generated')) as $file) {
+        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
             require_once $file;
         }
         $clients = new ClientRegistry();
@@ -91,13 +91,13 @@ XML);
 
     public function testDynamicSqlGeneratesRuntimeHelpers(): void
     {
-        $parser = new MapperXmlParser();
+        $compiler = new MappingCompiler();
         $generator = new StubGenerator();
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-user-dynamic.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
-        $files = $generator->generate($mapper);
+        $mapping = $compiler->compileFile($path);
+        $files = $generator->generate($mapping);
 
         $dataAccessPath = 'Archetype/Codegen/User/ExampleUser/ExampleUserDataAccess.php';
         $this->assertArrayHasKey($dataAccessPath, $files);

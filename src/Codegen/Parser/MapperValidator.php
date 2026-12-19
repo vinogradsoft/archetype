@@ -3,6 +3,9 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Parser;
 
+use Archetype\Codegen\Dialect\SqlDialect;
+use Archetype\Codegen\Generator\Planner\ParameterBindingPlan;
+use Archetype\Codegen\Generator\Planner\RelationQuery;
 use Archetype\Codegen\Generator\Planner\WriteGraphPlan;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\RelationMapIr;
@@ -12,8 +15,13 @@ use Archetype\Codegen\Ir\WriteMapIr;
 
 final class MapperValidator
 {
-    /** @param list<array{StatementIr,string}> $lookups */
-    public function validate(MapperIr $mapper, array $lookups = [], bool $complete = false): WriteGraphPlan
+    public function __construct(private readonly ?SqlDialect $dialect = null) {}
+
+    /**
+     * @param list<array{StatementIr,string}> $lookups
+     * @return array{WriteGraphPlan, array<string, ParameterBindingPlan>, array<string, RelationQuery>}
+     */
+    public function validate(MapperIr $mapper, array $lookups = [], bool $complete = false): array
     {
         $this->validateDiscriminators($mapper);
         $parser = new PrimaryKeyLookupParser();
@@ -28,22 +36,22 @@ final class MapperValidator
         $graph = new WriteGraphPlan($mapper);
         (new NameCollisionValidator())->validate($mapper, $graph);
         $this->validateMapper($mapper);
-        InterfaceParamValidator::validate($mapper);
+        $bindings = InterfaceParamValidator::validate($mapper, $complete);
+        $queries = (new RelationStatementValidator())->validate($mapper);
         (new ReturnTypeValidator())->validate($mapper);
-        (new RelationStatementValidator())->validate($mapper);
         $parser->validateScope($mapper);
         if ($complete) {
             $mapper->repositoryStatements();
             $mapper->seal();
         }
-        return $graph;
+        return [$graph, $bindings, $queries];
     }
 
     private function validateMapper(MapperIr $mapper): void
     {
         $policies = new MapperPolicyValidator();
         $policies->validateConfiguration($mapper);
-        $selects = new SelectContractValidator();
+        $selects = new SelectContractValidator($this->dialect);
         $selects->validateDefinitions($mapper);
 
         foreach ($mapper->getWriteMaps() as $writeMap) {
@@ -93,41 +101,6 @@ final class MapperValidator
                 $this->validateCachedCollectionRelation($mapper, $resultMap, $relation);
                 $resultMapId = $relation->getResultMapId();
                 if ($resultMapId === null) {
-                    if ($relation->isLazy()) {
-                        $selectId = $relation->getSelectId();
-                        if ($selectId === null) {
-                            throw new MapperParseException(
-                                "lazy relation '{$relation->getProperty()}' requires select"
-                            );
-                        }
-                        $statement = $mapper->getStatement($selectId);
-                        if ($statement === null) {
-                            throw new MapperParseException("Unknown select statement: {$selectId}");
-                        }
-                        if ($statement->getKind() !== StatementIr::KIND_SELECT) {
-                            throw new MapperParseException("lazy relation '{$relation->getProperty()}' requires select statement");
-                        }
-                        $selectResultMapId = $statement->getResultMapId();
-                        if ($selectResultMapId === null) {
-                            throw new MapperParseException(
-                                "lazy relation '{$relation->getProperty()}' requires select with resultMap"
-                            );
-                        }
-                        $target = $mapper->getResultMap($selectResultMapId);
-                        if ($target === null) {
-                            throw new MapperParseException("Unknown resultMap id: {$selectResultMapId}");
-                        }
-                        if ($relation->getKind() === RelationMapIr::KIND_ASSOCIATION && $target->hasDiscriminator()) {
-                            throw new MapperParseException(
-                                "lazy association '{$relation->getProperty()}' requires a target without a discriminator"
-                            );
-                        }
-                        if ($target->hasRelations()) {
-                            throw new MapperParseException(
-                                "lazy relation '{$relation->getProperty()}' requires target resultMap '{$selectResultMapId}' without relations"
-                            );
-                        }
-                    }
                     continue;
                 }
                 $target = $mapper->getResultMap($resultMapId);

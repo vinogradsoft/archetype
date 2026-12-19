@@ -4,24 +4,28 @@ declare(strict_types=1);
 namespace Archetype\Codegen\Parser;
 
 use Archetype\Codegen\Analysis\SqlAlternatives;
+use Archetype\Codegen\Dialect\SqlDialect;
+use Archetype\Codegen\Ir\Sql\InputSource;
 use Archetype\Codegen\Ir\Sql\SqlBindNode;
 use Archetype\Codegen\Ir\Sql\SqlChooseNode;
+use Archetype\Codegen\Ir\Sql\SqlExpression;
 use Archetype\Codegen\Ir\Sql\SqlForeachNode;
 use Archetype\Codegen\Ir\Sql\SqlIfNode;
 use Archetype\Codegen\Ir\Sql\SqlNode;
 use Archetype\Codegen\Ir\Sql\SqlSetNode;
-use Archetype\Codegen\Ir\Sql\SqlTestExpr;
 use Archetype\Codegen\Ir\Sql\SqlTextNode;
 use Archetype\Codegen\Ir\Sql\SqlTrimNode;
 use Archetype\Codegen\Ir\Sql\SqlWhenNode;
 use Archetype\Codegen\Ir\Sql\SqlWhereNode;
 use Archetype\Codegen\Runtime\SqlHelper;
+use Archetype\Codegen\Runtime\SqlLexer;
 use DOMElement;
 
 /**
  * @phpstan-type SqlInputs array{
  *     params: array<string, true>, textParams: array<string, true>,
  *     testParams: array<string, true>, foreachCollections: array<string, array<string, ?string>>,
+ *     localInputs: array<int, array<string, InputSource>>,
  *     bindNames: array<string, true>, bindParams: array<string, true>, hasText: bool
  * }
  */
@@ -29,12 +33,20 @@ final class SqlNodeBuilder
 {
     use MapperParserHelpers;
 
+    private int $nextScope = 0;
+
     /**
      * @param array<string, DOMElement> $sqlFragments
      */
     public function __construct(
         private readonly array $sqlFragments,
+        public readonly ?SqlDialect $dialect = null,
     ) {}
+
+    public function forDialect(SqlDialect $dialect): self
+    {
+        return $this->dialect === $dialect ? $this : new self($this->sqlFragments, $dialect);
+    }
 
     /**
      * @param string[] $ignoreTags
@@ -57,7 +69,7 @@ final class SqlNodeBuilder
             if ($text === '' || ($trimEdges && trim($text) === '')) {
                 return [];
             }
-            return [SqlTextProcessor::parse($text, bounded: !$outer)];
+            return [SqlTextProcessor::parse($text, bounded: !$outer, dialect: $this->dialect)];
         }
 
         $nodes = [];
@@ -75,7 +87,7 @@ final class SqlNodeBuilder
                 continue;
             }
             if ($text !== '' && !($trimEdges && $nodes === [] && trim($text) === '')) {
-                $nodes[] = SqlTextProcessor::parse($text, $sources, beforeDynamicTag: true);
+                $nodes[] = SqlTextProcessor::parse($text, $sources, beforeDynamicTag: true, dialect: $this->dialect);
             }
             $text = '';
             $sources = [];
@@ -99,7 +111,7 @@ final class SqlNodeBuilder
             }
         }
         if ($text !== '' && !($trimEdges && trim($text) === '')) {
-            $nodes[] = SqlTextProcessor::parse($text, $sources, bounded: !$outer || $nodes !== []);
+            $nodes[] = SqlTextProcessor::parse($text, $sources, bounded: !$outer || $nodes !== [], dialect: $this->dialect);
         }
         return $nodes;
     }
@@ -290,13 +302,10 @@ final class SqlNodeBuilder
             throw new MapperParseException('foreach item and index must have distinct names');
         }
 
-        $open = $this->readOptionalAttribute($node, 'open');
-        $close = $this->readOptionalAttribute($node, 'close');
-        $separator = null;
-        if ($node->hasAttribute('separator')) {
-            $rawSeparator = $node->getAttribute('separator');
-            $separator = $rawSeparator !== '' ? $rawSeparator : null;
-        }
+        // These are literal SQL fragments. A boundary space can separate two keywords.
+        $open = $this->sqlAttribute($node, 'open');
+        $close = $this->sqlAttribute($node, 'close');
+        $separator = $this->sqlAttribute($node, 'separator');
         $this->assertNoPlaceholderSyntaxInStaticSqlAttribute($open, '<foreach>', 'open');
         $this->assertNoPlaceholderSyntaxInStaticSqlAttribute($close, '<foreach>', 'close');
         $this->assertNoPlaceholderSyntaxInStaticSqlAttribute($separator, '<foreach>', 'separator');
@@ -309,7 +318,7 @@ final class SqlNodeBuilder
                 $emptyMode = $lower;
             } else {
                 $emptyMode = 'sql';
-                $emptySql = SqlTextProcessor::parse($empty);
+                $emptySql = SqlTextProcessor::parse($empty, dialect: $this->dialect);
                 if ($this->isForeachEmptyBindOnly() && $emptySql->getTextParams() !== []) {
                     throw new MapperParseException(
                         "Placeholder '\${...}' is not allowed in <foreach empty=\"...\"> when ARCHETYPE_MAPPER_FOREACH_EMPTY_BIND_ONLY=1; use '#{...}'"
@@ -319,7 +328,13 @@ final class SqlNodeBuilder
         }
 
         $children = $this->buildSqlNodes($node, $stack);
-        return new SqlForeachNode($collection, $item, $index, $open, $close, $separator, $emptyMode, $emptySql, $children);
+        return new SqlForeachNode($collection, $item, $index, $open, $close, $separator, $emptyMode, $emptySql, $children, ++$this->nextScope);
+    }
+
+    private function sqlAttribute(DOMElement $node, string $name): ?string
+    {
+        $value = $node->getAttribute($name);
+        return $value === '' ? null : $value;
     }
 
     private function parseBindNode(DOMElement $node): SqlBindNode
@@ -337,7 +352,7 @@ final class SqlNodeBuilder
         return new SqlBindNode($name, $expr);
     }
 
-    private function parseTestExpr(string $test): SqlTestExpr
+    private function parseTestExpr(string $test): SqlExpression
     {
         $parser = new TestExpressionParser();
         return $parser->parse($test);
@@ -388,14 +403,14 @@ final class SqlNodeBuilder
      * @return array{
      *     params: list<string>, textParams: list<string>, testParams: list<string>,
      *     foreachCollections: array<string, array<string, ?string>>, bindNames: list<string>, bindParams: list<string>,
-     *     hasText: bool
+     *     localInputs: array<int, array<string, InputSource>>, hasText: bool
      * }
      */
     public function collectSqlNodeParams(array $nodes): array
     {
         $inputs = [
             'params' => [], 'textParams' => [], 'testParams' => [], 'foreachCollections' => [],
-            'bindNames' => [], 'bindParams' => [], 'hasText' => false,
+            'localInputs' => [], 'bindNames' => [], 'bindParams' => [], 'hasText' => false,
         ];
         $this->collectScope($nodes, $inputs, []);
 
@@ -417,6 +432,7 @@ final class SqlNodeBuilder
             'textParams' => array_keys($inputs['textParams']),
             'testParams' => array_keys($inputs['testParams']),
             'foreachCollections' => $inputs['foreachCollections'],
+            'localInputs' => $inputs['localInputs'],
             'bindNames' => array_keys($inputs['bindNames']),
             'bindParams' => array_keys($inputs['bindParams']),
             'hasText' => $inputs['hasText'],
@@ -426,16 +442,16 @@ final class SqlNodeBuilder
     /**
      * @param SqlNode[] $nodes
      * @param SqlInputs $inputs
-     * @param array<string, 'bind'|'index'|array{collection:?string}> $locals
+     * @param array<string, 'bind'|'loopBind'|'index'|array{collection:?string}> $locals
      */
-    private function collectScope(array $nodes, array &$inputs, array $locals): void
+    private function collectScope(array $nodes, array &$inputs, array $locals, int $scope = 0): void
     {
         foreach ($nodes as $node) {
             if ($node instanceof SqlTextNode) {
-                $this->collectReferences($node->getParams(), $locals, $inputs['params'], $inputs['foreachCollections']);
+                $this->collectReferences($node->getParams(), $locals, $scope, $inputs, 'params');
                 if ($node->getTextParams() !== []) {
                     $inputs['hasText'] = true;
-                    $this->collectReferences($node->getTextParams(), $locals, $inputs['textParams']);
+                    $this->collectReferences($node->getTextParams(), $locals, $scope, $inputs, 'textParams');
                 }
             } elseif ($node instanceof SqlBindNode) {
                 $name = $node->getName();
@@ -445,16 +461,16 @@ final class SqlNodeBuilder
                 if (isset($locals[$name])) {
                     throw new MapperParseException("Bind '{$name}' collides with a foreach variable");
                 }
-                $this->collectReferences($node->getExpr()->getParams(), $locals, $inputs['bindParams']);
+                $this->collectReferences($node->getExpr()->getParams(), $locals, $scope, $inputs, 'bindParams');
                 $inputs['bindNames'][$name] = true;
-                $locals[$name] = 'bind';
+                $locals[$name] = $scope === 0 ? 'bind' : 'loopBind';
             } elseif ($node instanceof SqlChooseNode) {
                 foreach ($node->getWhens() as $when) {
-                    $this->collectReferences($when->getTest()->getParams(), $locals, $inputs['testParams']);
-                    $this->collectScope($when->getChildren(), $inputs, $locals);
+                    $this->collectReferences($when->getTest()->getParams(), $locals, $scope, $inputs, 'testParams');
+                    $this->collectScope($when->getChildren(), $inputs, $locals, $scope);
                 }
                 if ($node->getOtherwise() !== null) {
-                    $this->collectScope($node->getOtherwise(), $inputs, $locals);
+                    $this->collectScope($node->getOtherwise(), $inputs, $locals, $scope);
                 }
             } elseif ($node instanceof SqlForeachNode) {
                 $collection = $node->getCollection();
@@ -462,9 +478,11 @@ final class SqlNodeBuilder
                     $inputs['foreachCollections'][$collection] ??= [];
                 } elseif (!is_array($locals[$collection])) {
                     throw new MapperParseException("Only a foreach item can be a local collection: {$collection}");
+                } else {
+                    $inputs['localInputs'][$scope][$collection] = InputSource::Item;
                 }
                 if ($node->getEmptySql() !== null) {
-                    $this->collectScope([$node->getEmptySql()], $inputs, $locals);
+                    $this->collectScope([$node->getEmptySql()], $inputs, $locals, $scope);
                 }
                 $inner = $locals;
                 // Only items taken directly from a method argument describe that argument's element shape.
@@ -472,13 +490,13 @@ final class SqlNodeBuilder
                 if ($node->getIndex() !== null) {
                     $inner[$node->getIndex()] = 'index';
                 }
-                $this->collectScope($node->getChildren(), $inputs, $inner);
+                $this->collectScope($node->getChildren(), $inputs, $inner, $node->scope);
             } elseif ($node instanceof SqlIfNode || $node instanceof SqlWhereNode
                 || $node instanceof SqlSetNode || $node instanceof SqlTrimNode) {
                 if ($node instanceof SqlIfNode) {
-                    $this->collectReferences($node->getTest()->getParams(), $locals, $inputs['testParams']);
+                    $this->collectReferences($node->getTest()->getParams(), $locals, $scope, $inputs, 'testParams');
                 }
-                $this->collectScope($node->getChildren(), $inputs, $locals);
+                $this->collectScope($node->getChildren(), $inputs, $locals, $scope);
             } else {
                 throw new MapperParseException('Unsupported SQL node ' . $node::class);
             }
@@ -487,21 +505,35 @@ final class SqlNodeBuilder
 
     /**
      * @param string[] $names
-     * @param array<string, 'bind'|'index'|array{collection:?string}> $locals
-     * @param array<string, true> $inputs
-     * @param array<string, array<string, ?string>> $bindings
+     * @param array<string, 'bind'|'loopBind'|'index'|array{collection:?string}> $locals
+     * @param SqlInputs $inputs
+     * @param 'params'|'textParams'|'testParams'|'bindParams' $kind
      */
-    private function collectReferences(array $names, array $locals, array &$inputs, array &$bindings = []): void
-    {
+    private function collectReferences(
+        array $names,
+        array $locals,
+        int $scope,
+        array &$inputs,
+        string $kind,
+    ): void {
         foreach ($names as $name) {
             $parts = explode('.', $name, 2);
             $root = $parts[0];
             if (!isset($locals[$root])) {
-                $inputs[$name] = true;
-            } elseif (is_array($locals[$root])) {
+                $inputs[$kind][$name] = true;
+                continue;
+            }
+            if ($locals[$root] !== 'bind') {
+                $inputs['localInputs'][$scope][$name] = match ($locals[$root]) {
+                    'loopBind' => InputSource::Bind,
+                    'index' => InputSource::Index,
+                    default => InputSource::Item,
+                };
+            }
+            if (is_array($locals[$root])) {
                 $collection = $locals[$root]['collection'];
-                if ($collection !== null && isset($bindings[$collection])) {
-                    $bindings[$collection][$name] = $parts[1] ?? null;
+                if ($collection !== null && $kind === 'params') {
+                    $inputs['foreachCollections'][$collection][$name] = $parts[1] ?? null;
                 }
             } elseif ($name !== $root) {
                 throw new MapperParseException("Property paths are only allowed for foreach item: {$name}");
@@ -564,6 +596,10 @@ final class SqlNodeBuilder
                 throw new MapperParseException('Unsupported SQL node ' . $node::class);
             }
         }
-        return $forValidation ? $sql : SqlHelper::normalizeSql($sql);
+        if ($forValidation) {
+            return $sql;
+        }
+        // Until specialization, whitespace within a literal in either variant is significant.
+        return SqlLexer::hasBackslashQuotes($sql) ? trim($sql) : SqlHelper::normalizeSql($sql);
     }
 }

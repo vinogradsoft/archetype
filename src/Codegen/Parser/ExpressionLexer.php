@@ -1,0 +1,129 @@
+<?php
+declare(strict_types=1);
+
+namespace Archetype\Codegen\Parser;
+
+use Archetype\Codegen\Ir\Sql\SqlExpression;
+
+/** @internal One-token lookahead. Bind allows signed numbers and uses a dot for concatenation. */
+final class ExpressionLexer
+{
+    private int $cursor = 0;
+    public private(set) int $offset;
+    public private(set) string $token;
+    private string $name = '';
+    private ?SqlExpression $literal = null;
+
+    public function __construct(private readonly string $input, private readonly bool $bind)
+    {
+        $this->advance();
+    }
+
+    public function advance(): void
+    {
+        $this->cursor += strspn($this->input, " \t\r\n\v\f", $this->cursor);
+        $this->offset = $this->cursor;
+        $this->literal = null;
+        $ch = $this->input[$this->cursor] ?? '';
+        if ($ch === '') {
+            $this->token = 'end';
+        } elseif ($ch === "'") {
+            $this->token = 'literal';
+            $this->literal = SqlExpression::literal($this->offset, $this->stringLiteral());
+        } elseif (ctype_digit($ch) || ($this->bind && $ch === '-')) {
+            $this->token = 'literal';
+            $this->literal = DecimalLiteral::read($this->input, $this->cursor, $this->bind);
+        } elseif (ctype_alpha($ch) || $ch === '_') {
+            $this->identifier();
+        } elseif ($ch === '(' || $ch === ')' || ($this->bind && ($ch === '+' || $ch === '.'))) {
+            $this->token = $ch;
+            ++$this->cursor;
+        } elseif (!$this->bind && str_contains('!=<>', $ch)) {
+            ++$this->cursor;
+            if (($this->input[$this->cursor] ?? '') === '=') {
+                $ch .= '=';
+                ++$this->cursor;
+            }
+            if ($ch === '=') {
+                throw $this->error('Invalid "="');
+            }
+            $this->token = $ch;
+        } else {
+            throw $this->error("Unexpected character '{$ch}'");
+        }
+    }
+
+    public function takeLiteral(): SqlExpression
+    {
+        $node = $this->literal ?? throw $this->error('Expected a literal');
+        $this->advance();
+        return $node;
+    }
+
+    public function takeName(): string
+    {
+        $name = $this->name;
+        $this->expect('name');
+        return $name;
+    }
+
+    public function expect(string $token): void
+    {
+        if ($this->token !== $token) {
+            throw $this->error('Unexpected token');
+        }
+        $this->advance();
+    }
+
+    public function error(string $message): MapperParseException
+    {
+        $kind = $this->bind ? 'bind' : 'test';
+        return new MapperParseException("{$message} in {$kind} expression '{$this->input}' at offset {$this->offset}");
+    }
+
+    private function stringLiteral(): string
+    {
+        ++$this->cursor;
+        $value = '';
+        while (($end = strpos($this->input, "'", $this->cursor)) !== false) {
+            $value .= substr($this->input, $this->cursor, $end - $this->cursor);
+            $this->cursor = $end + 1;
+            if (($this->input[$this->cursor] ?? '') !== "'") {
+                return $value;
+            }
+            $value .= "'";
+            ++$this->cursor;
+        }
+        throw $this->error('Unterminated string');
+    }
+
+    private function identifier(): void
+    {
+        do {
+            ++$this->cursor;
+            $ch = $this->input[$this->cursor] ?? '';
+            if ($ch === '.') {
+                $next = $this->input[$this->cursor + 1] ?? '';
+                if (ctype_alpha($next) || $next === '_') {
+                    ++$this->cursor;
+                    $ch = $next;
+                }
+            }
+        } while (ctype_alnum($ch) || $ch === '_');
+
+        $name = substr($this->input, $this->offset, $this->cursor - $this->offset);
+        $word = strtolower($name);
+        if (!$this->bind && ($word === 'and' || $word === 'or')) {
+            $this->token = $word;
+        } elseif (in_array($word, ['null', 'true', 'false'], true)) {
+            $this->token = 'literal';
+            $this->literal = SqlExpression::literal($this->offset, $word === 'null' ? null : $word === 'true');
+        } else {
+            if (str_contains($name, '.')) {
+                SqlTextProcessor::validatePropertyPath($name, $this->bind ? 'bind' : 'test expression');
+            }
+            $this->token = 'name';
+            $this->name = $name;
+        }
+    }
+}

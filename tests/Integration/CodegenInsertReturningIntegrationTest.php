@@ -4,7 +4,7 @@ declare(strict_types=1);
 namespace Test\Integration;
 
 use Archetype\Codegen\Generator\StubGenerator;
-use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\MappingCompiler;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
 use PHPUnit\Framework\TestCase;
@@ -14,7 +14,7 @@ final class CodegenInsertReturningIntegrationTest extends TestCase
 {
     public function testReturningWorksAfterDynamicValuesAndUpsertWithTerminators(): void
     {
-        $ir = (new MapperXmlParser())->parseString(<<<'XML'
+        $mapping = (new MappingCompiler())->compileXml(<<<'XML'
 <mapper namespace="Test\Generated\ReturnTags" interface="Test\Integration\ReturnTagMethods">
   <insert id="add" returning="id">
     INSERT INTO tags (id, label) VALUES (#{id},
@@ -26,7 +26,7 @@ final class CodegenInsertReturningIntegrationTest extends TestCase
   </insert>
 </mapper>
 XML);
-        foreach ((new StubGenerator())->write($ir, $this->rootPath('var/generated')) as $file) {
+        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
             require_once $file;
         }
         $clients = new ClientRegistry();
@@ -42,13 +42,13 @@ XML);
 
     public function testInsertReturningUsesRowsInGeneratedMapper(): void
     {
-        $parser = new MapperXmlParser();
+        $compiler = new MappingCompiler();
         $generator = new StubGenerator();
         $path = $this->rootPath('tests/fixtures/xml/insert/insert-returning.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
-        $files = $generator->generate($mapper);
+        $mapping = $compiler->compileFile($path);
+        $files = $generator->generate($mapping);
 
         $mapperPath = 'Archetype/Codegen/User/ExampleUserKey/ExampleUserKeyMapper.php';
         $dataAccessPath = 'Archetype/Codegen/User/ExampleUserKey/ExampleUserKeyDataAccess.php';

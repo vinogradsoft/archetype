@@ -303,6 +303,6 @@ final class XmlMergeService
         }
         $nodes[$key] = $imported;
         $index[$groupKey] = ['type' => $meta['type'], 'nodes' => $nodes];
-        $origins[$key] = new XmlMergeOrigin($mapperKey, $meta['kind'], $meta['id'], $sourceFile, $profile);
+        $origins[$key] = new XmlMergeOrigin($mapperKey, $meta['kind'], $meta['id'], $sourceFile, $profile, $incomingChild->getLineNo());
     }
 }

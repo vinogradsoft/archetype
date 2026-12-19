@@ -35,6 +35,100 @@ Archetype joins adjacent text, CDATA and static includes before finding paramete
 
 Use `-- ` followed by comment text for portability. In `SELECT 5 --2 + #{p}`, PostgreSQL and SQLite see a comment and return 5 with no binding. MySQL and MariaDB evaluate the arithmetic expression and return 17 when `p` is 10. The method signature covers both variants. The client receives only the bindings used by its SQL.
 
+## Pass an object to a query
+
+Use the [SQLite tutorial](getting-started.md) project. Save each type under `src/Blog` so Composer can load it during generation. Place `posts.xml` in the project root.
+
+### `src/Blog/User.php`
+
+```php
+<?php
+declare(strict_types=1);
+
+namespace App\Blog;
+
+final class User
+{
+    public function __construct(public int $id) {}
+}
+```
+
+### `src/Blog/Post.php`
+
+```php
+<?php
+declare(strict_types=1);
+
+namespace App\Blog;
+
+final class Post
+{
+    public int $id;
+    public int $userId;
+}
+```
+
+### `src/Blog/Posts.php`
+
+```php
+<?php
+declare(strict_types=1);
+
+namespace App\Blog;
+
+interface Posts
+{
+    /** @return list<Post> */
+    public function getPostsByUser(User $user): array;
+}
+```
+
+### `posts.xml`
+
+```xml
+<mapper namespace="App\Blog" interface="App\Blog\Posts">
+  <resultMap id="PostMap" type="App\Blog\Post">
+    <id property="id" column="id"/>
+    <result property="userId" column="user_id"/>
+  </resultMap>
+  <select id="getPostsByUser" resultMap="PostMap">
+    SELECT id, user_id FROM blog_posts WHERE user_id = #{user.id} ORDER BY id
+  </select>
+</mapper>
+```
+
+### Run the query
+
+Generate the classes from the project root.
+
+```sh
+php vendor/bin/archetype codegen --in posts.xml --out var/generated --dialect sqlite
+```
+
+Append this block to the tutorial’s `run.php`. Running `php run.php` should print `11,12` and `21` after the temperatures.
+
+```php
+$db->update('CREATE TABLE blog_posts (id INTEGER PRIMARY KEY, user_id INTEGER)');
+$db->insert('INSERT INTO blog_posts VALUES (11, 1), (12, 1), (21, 2)');
+$posts = \App\Blog\BlogRegistry::create($clients);
+$user = new \App\Blog\User(1);
+echo implode(',', array_column($posts->getPostsByUser($user), 'id')), PHP_EOL;
+$user->id = 2;
+echo implode(',', array_column($posts->getPostsByUser($user), 'id')), PHP_EOL;
+```
+
+For `$mapper->getPostsByUser($user)` the generated method uses `WHERE user_id = :user__id` and reads the current `$user->id` on every call. With a public zero-required-argument `getId()`, automatic access calls that getter directly. An explicit `propertyMap` can select another access method or add a conversion. The compiler reports a missing property on a known class. Dynamic objects use the runtime property helper.
+
+An exact parameter name wins. Without `$id`, `#{id}` can refer to a property on the only object argument. With two objects use `#{user.id}` explicitly. The same rules apply inside `test` and `bind`. Paths allow one member. `#{userId}` and `#{user.profile.id}` are not aliases for `#{user.id}`.
+
+A declared `?User $user` may be `null`. Binding `#{user.id}` then passes SQL `NULL`. For dynamic objects a missing member raises an error, while a member whose value is `null` is valid. A typed array field mask still treats an absent key in `<if test="fields.email">` as false. An explicit `readAccess="getter" getter="customerNumber"` calls `customerNumber()` even when the object implements it through `__call`.
+
+With more than one object, name the generated-key recipient explicitly. In `add(User $user, User $source)` the insert can bind `#{source.id}` while `<selectKey keyProperty="user.id" …>` assigns the new ID to `$user`. The compiler reports an unused `$source` if it never appears in the mapping.
+
+For a nested collection, `<collection property="posts" column="id" select="getPostsByUserId"/>` passes the scalar column value. Give its select a method such as `getPostsByUserId(int $userId)` with `#{userId}`. Share SQL fragments using `<sql>` and `<include>` if both methods are needed.
+
+Run `php vendor/bin/archetype explain --in posts.xml --statement getPostsByUser --json` to inspect the accessor in `inputs` and the driver parameter in `variants`.
+
 ## Filter rows for each organisation
 
 Suppose the stations table also has `org_id`, `active` and `deleted_at` columns. Set `tenantColumn="org_id"`, `tenantParam="orgId"`, `globalFilter="active = 1"` and `softDeleteColumn="deleted_at"` on the mapper. Pass the organisation ID to each scoped method.
@@ -42,6 +136,10 @@ Suppose the stations table also has `org_id`, `active` and `deleted_at` columns.
 For a static select, code generation adds `org_id = :orgId AND active = 1 AND deleted_at IS NULL` before the outer sort and limit. Each call binds its own `orgId`. A name such as `#{scope.union}` refers to the argument's property even when the property name matches a SQL keyword. If a select uses dynamic nodes, text substitution, `withDeletedParam` or `policyScopeParam`, the generated method applies the global and soft-delete filters at execution time.
 
 For a dynamic select, the compiler combines fixed conditions and puts parentheses around alternatives joined by `OR`. Once the method has assembled the SQL, it inserts the combined predicate in one pass. It evaluates any optional scope separately for each call.
+
+### Conditions and local values
+
+Both `test` and `bind` use decimal literals. Use `0`, `10` or `0.25`. Quote an identifier such as `'010'` to keep its leading zeros. The compiler rejects `08`, `010`, an out-of-range integer or a trailing decimal point. In `bind`, `1 . 2` concatenates two values while `1.2` is one number. Double a single quote inside a string literal. A quoted `'user.id'` is text. Within `foreach`, local names shadow the outer scope and expire when the loop ends.
 
 ## Choose the shape of the result
 
@@ -120,6 +218,10 @@ A [discriminator](../ru/reference/inheritance-mapping.md) chooses a concrete cla
 
 Each case must use the base map's ID properties and columns in the same order. When accessing mapped fields by reflection, the mapper uses the closest declaration, including a private field inherited from a parent.
 
+### Lazy collections
+
+A lazy collection uses a separate select and a `collectionClass`. Choose an extensible, concrete, non-readonly class that can be constructed without arguments. Use `ArrayObject`, a subclass, or an instance method `public clear()` with no required arguments to reset a loaded collection. Public methods intercepted by the proxy must be overridable. Full compilation checks these requirements before emitting PHP. The proxy, loader and write methods use one plan. Inspect `proxy`, `loader` and `reload` with [`explain`](cli.md).
+
 ## Map a database-generated key
 
 When inserting a graph with `idStrategy="generated"`, leave the ID unset. The first insert must return a scalar key or populate the same result map through `returning="*"` and `assignToParam`. The graph needs that key to save related rows. It rejects an insert that returns no key.
@@ -136,13 +238,29 @@ Use `returning="id"` with `pg` to retrieve the affected key. A skipped row needs
 
 ## Integrate with the compiler
 
-`MappingCompiler` collects XML and PHP attributes in a draft, checks the selected methods and their bindings, then seals the mapping and its nested objects. Compile a separate mapping for each profile. Pass the entire `CompiledMapping` returned by `compileXml()` or `compileAttributes()` to `StubGenerator::generate()` for in-memory output or `StubGenerator::write()` to write files. Repeated generation reuses its plans. Passing a mutable `MapperIr` rebuilds them. The low-level `parseString()`, `parseFile()` and `parseInto()` methods still support partial composition.
+`MappingCompiler` collects XML and PHP attributes in a draft, checks the selected methods and their inputs, then seals the mapping. `compileFile()`, `compileXml()` and `compileAttributes()` all return `CompiledMapping`. For partial composition, add definitions to a `MapperDraft` and finish with `$draft->compile()`. Start a new draft for a different profile or target. `StubGenerator` requires a compiled mapping and reuses its plans.
+
+```php
+use Archetype\Codegen\Dialect\SqlTarget;
+use Archetype\Codegen\Generator\StubGenerator;
+use Archetype\Codegen\MappingCompiler;
+
+$compiler = new MappingCompiler();
+$mapping = $compiler->compileFile(__DIR__ . '/posts.xml', dialect: SqlTarget::PgSql);
+$generator = new StubGenerator();
+$phpByPath = $generator->generate($mapping);
+$written = $generator->write($mapping, __DIR__ . '/var/generated');
+```
+
+Use `generate()` for in-memory output keyed by relative path or `write()` to generate and publish files. Use [`codegen`](cli.md) for merged XML, attributes across multiple inputs and aggregate ordering.
 
 | Field | Contents |
 |---|---|
 | `mapper` | Checked definitions for the selected profiles |
+| `bindings[$id]` | Paths, method parameters, local scopes, property reads and value conversions |
 | `sql[$id]` | SQL variants, binding sources, filters, lock clauses and the optional `selectKey` plan |
 | `reads` | Result maps, criteria, projection and pagination arguments, relation loading, streaming, identity and lookup decisions |
+| `cache` | Regions, row sources for cached IDs and invalidation indexes |
 | `writeGraph` | The helper methods and dependency order used during name validation |
 | `writes` | That same graph, write operations and collection cache updates |
 
@@ -152,7 +270,36 @@ Both sources use `StatementBuilder`. When constructing `StatementIr` directly, p
 
 For a cached collection, `StatementAnalyzer` identifies assigned columns and predicates that hold in every supported branch. `CollectionKeyResolver` maps these facts to PHP properties and database columns. The validator and write planner share the same analysis for each generated mapper. For a read, `SelectFilterPlanner` determines which filters can be applied after assigning parameter names at build time.
 
-`TemplateRenderer` reads each bundled template once per instance. A custom template directory can override [the collection cache fragment](../../src/Codegen/Generator/templates/collection_cache.php.tpl). Existing directories without that fragment use the bundled version.
+### Customize the generated PHP
+
+[`PhpClassWriter`](../../src/Codegen/Generator/PhpClassWriter.php) owns the file and class declaration. [`CollectionCacheRenderer`](../../src/Codegen/Generator/Renderer/CollectionCacheRenderer.php) emits the collection methods for a compiled read plan. Configure them on a generator instance. For example, given the `$mapping` above, add a header to mappers and a comment before the collection cache methods.
+
+```php
+use Archetype\Codegen\Generator\GeneratorContext;
+use Archetype\Codegen\Generator\PhpClassWriter;
+use Archetype\Codegen\Generator\Planner\CollectionCacheReadPlan;
+use Archetype\Codegen\Generator\Renderer\CollectionCacheRenderer;
+use Archetype\Codegen\Generator\StubGenerator;
+
+$classes = new class extends PhpClassWriter {
+    protected function header(string $namespace, string $name): string
+    {
+        $base = parent::header($namespace, $name);
+        return str_ends_with($name, 'Mapper') ? $base . "\n// Generated mapper" : $base;
+    }
+};
+$collections = new class extends CollectionCacheRenderer {
+    public function render(CollectionCacheReadPlan $plan, GeneratorContext $context): string
+    {
+        return "    // Collection cache\n" . parent::render($plan, $context);
+    }
+};
+
+$generator = new StubGenerator(classes: $classes, collections: $collections);
+$files = $generator->generate($mapping);
+```
+
+`Archetype\Tool\CodegenTool` accepts the same `classes` and `collections` arguments. This replaces file-based template overrides. `AggregateOrderPlan` combines all compiled inputs before the shared writer renders `AggregateOrder`. During a preview or publication the publisher parses every generated PHP file with `PhpToken::tokenize(..., TOKEN_PARSE)`. An invalid custom fragment leaves the previous files and managed manifest intact.
 
 ## Check a change
 

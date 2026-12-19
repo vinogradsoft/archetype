@@ -4,21 +4,22 @@ declare(strict_types=1);
 namespace Test\Unit;
 
 use Archetype\Codegen\Generator\AggregateOrderGenerator;
-use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\Generator\GeneratorContext;
+use Archetype\Codegen\Generator\PhpClassWriter;
+use Archetype\Codegen\Generator\Planner\AggregateOrderPlan;
+use Archetype\Codegen\MappingCompiler;
 use PHPUnit\Framework\TestCase;
 
 final class CodegenAggregateOrderTest extends TestCase
 {
     public function testAggregateOrderForCrossDbExample(): void
     {
-        $parser = new MapperXmlParser();
         $path = $this->rootPath('tests/fixtures/xml/examples/cross-db-http.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
-
-        $generator = new AggregateOrderGenerator();
-        $order = $generator->generate([$mapper]);
+        $mapping = (new MappingCompiler())->compileFile($path);
+        $plan = new AggregateOrderPlan([$mapping]);
+        $order = $plan->priorities;
 
         $user = 'Archetype\\Examples\\CrossDbHttp\\User';
         $invoice = 'Archetype\\Examples\\CrossDbHttp\\Invoice';
@@ -29,6 +30,21 @@ final class CodegenAggregateOrderTest extends TestCase
         $this->assertArrayHasKey($profile, $order);
         $this->assertGreaterThan($order[$invoice], $order[$user]);
         $this->assertGreaterThan($order[$profile], $order[$user]);
+
+        $writer = new class extends PhpClassWriter {
+            protected function header(string $namespace, string $name): string
+            {
+                return parent::header($namespace, $name) . "\n// {$namespace}\\{$name}";
+            }
+        };
+        $generator = new AggregateOrderGenerator(new GeneratorContext(), $writer);
+        $files = $generator->render($plan);
+        self::assertCount(1, $files);
+        $source = reset($files);
+        self::assertStringContainsString("// {$plan->className}\n", $source);
+        self::assertStringEndsWith("\n}\n", $source);
+        token_get_all($source, TOKEN_PARSE);
+        self::assertSame([], $generator->render(new AggregateOrderPlan([])));
     }
 
     private function rootPath(string $relative): string

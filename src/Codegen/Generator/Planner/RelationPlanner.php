@@ -17,19 +17,21 @@ final class RelationPlanner
     /** @var array<string, RelationPlan> */
     private array $plans = [];
 
+    /**
+     * @param array<string, RelationQuery> $queries
+     * @param array<string, LazyRelationPlan> $lazy
+     */
     public function __construct(
         private readonly MapperIr $mapper,
+        private readonly array $queries,
+        private readonly array $lazy,
     ) {
         // Secondary loaders can consume the DataAccess rows directly, including by offset.
         $secondary = [];
-        foreach ($mapper->getResultMaps() as $map) {
-            foreach (array_merge($map->getAssociations(), $map->getCollections()) as $relation) {
-                if ($relation->getSelectId() !== null) {
-                    $secondary[$relation->getSelectId()] = true;
-                }
-                if ($relation->getSelectBatchId() !== null) {
-                    $secondary[$relation->getSelectBatchId()] = true;
-                }
+        foreach ($queries as $query) {
+            $secondary[$query->select->getId()] = true;
+            if ($query->batchSelect !== null) {
+                $secondary[$query->batchSelect->getId()] = true;
             }
         }
 
@@ -114,7 +116,7 @@ final class RelationPlanner
         $property = $relation?->getProperty();
         $collectionClass = $relation?->getCollectionClass();
         $backref = $relation?->getBackref();
-        $assignAccess = $this->resolveAssignAccess($mapper, $resultMap);
+        $assignAccess = RelationQuery::assignAccess($mapper, $resultMap);
 
         $currentId = $resultMap->getId();
         if (in_array($currentId, $path, true)) {
@@ -126,43 +128,10 @@ final class RelationPlanner
         $selectRelations = [];
         $children = [];
         foreach (array_merge($resultMap->getAssociations(), $resultMap->getCollections()) as $childRelation) {
-            $selectId = $childRelation->getSelectId();
-            if ($selectId !== null) {
-                $statement = $mapper->getStatement($selectId)
-                    ?? throw new \LogicException("Missing relation select '{$selectId}'");
-                $batch = null;
-                if ($childRelation->isSelectBatch()) {
-                    $batchId = $childRelation->getSelectBatchId() ?? $selectId;
-                    $batch = $mapper->getStatement($batchId) ?? throw new \LogicException("Missing batch select '{$batchId}'");
-                }
-                $columns = $childRelation->selectColumns($statement);
-                $argumentTypes = [];
-                foreach ($statement->getMethodSignature()->parameters ?? [] as $name => $type) {
-                    if ($type->name === 'int' || $type->name === 'string') {
-                        $argumentTypes[$name] = $type->name;
-                    }
-                }
-                $parentAssignAccess = $assignAccess;
-                $backrefAssignAccess = null;
-                if ($childRelation->getBackref() !== null) {
-                    $backrefAssignAccess = $this->resolveSelectTargetAssignAccess($mapper, $batch ?? $statement);
-                }
+            if ($childRelation->getSelectId() !== null) {
+                $key = RelationQuery::key($resultMap, $childRelation);
                 $selectRelations[] = new RelationSelect(
-                    ++$this->selectRelationIndex,
-                    $childRelation->getKind(),
-                    $childRelation->getProperty(),
-                    $parentAssignAccess,
-                    $statement,
-                    $batch,
-                    $prefix,
-                    $childRelation->getCollectionClass(),
-                    $childRelation->getBackref(),
-                    $backrefAssignAccess,
-                    $childRelation->isLazy(),
-                    $columns,
-                    $argumentTypes,
-                    $childRelation->getBatchChunk(),
-                    $childRelation->hasCache() ? $childRelation->relationId($resultMap->getType()) : null,
+                    ++$this->selectRelationIndex, $prefix, $this->queries[$key], $this->lazy[$key] ?? null,
                 );
                 continue;
             }
@@ -192,21 +161,5 @@ final class RelationPlanner
             $selectRelations,
             $children,
         );
-    }
-
-    private function resolveAssignAccess(MapperIr $mapper, ResultMapIr $resultMap): ?string
-    {
-        $assign = $resultMap->getAssignAccess() ?? $mapper->getAssignAccess();
-        if ($assign === 'mixed') {
-            return null;
-        }
-        return $assign;
-    }
-
-    private function resolveSelectTargetAssignAccess(MapperIr $mapper, StatementIr $statement): ?string
-    {
-        $id = $statement->getResultMapId();
-        $target = $id !== null ? $mapper->getResultMap($id) : null;
-        return $target === null ? $mapper->getAssignAccess() : $this->resolveAssignAccess($mapper, $target);
     }
 }

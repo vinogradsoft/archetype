@@ -3,157 +3,56 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Generator;
 
-use Archetype\Codegen\Ir\MapperIr;
-use Archetype\Codegen\Ir\RelationMapIr;
+use Archetype\Codegen\Generator\Planner\LazyCollectionReset;
+use Archetype\Codegen\Generator\Planner\LazyRelationPlan;
 
 final class LazyClassGenerator
 {
     public function __construct(
         private readonly GeneratorContext $context,
-        private readonly TemplateRenderer $templates
+        private readonly PhpClassWriter $classes
     ) {}
 
     /**
+     * @param array<string, LazyRelationPlan> $plans
      * @return array<string, string> path => contents
      */
-    public function render(MapperIr $mapper, string $mapperClass): array
+    public function render(array $plans, string $mapperClass): array
     {
-        $lazyRelations = $this->collectLazyRelations($mapper);
-        if ($lazyRelations === []) {
-            return [];
-        }
-
-        $mapperFqcn = '\\' . ltrim($mapperClass, '\\');
         $files = [];
-        foreach ($lazyRelations as $lazyClass => $relation) {
-            $namespace = $this->context->namespaceOf($lazyClass);
-            $class = $this->context->classNameOf($lazyClass);
-            $code = $this->renderLazyClass(
-                $namespace,
-                $class,
-                $relation['base'],
-                $mapperFqcn,
-                $relation['loader'],
-                $relation['kind'] === RelationMapIr::KIND_COLLECTION,
-            );
-            $files[$this->context->psr0Path($lazyClass)] = $code;
+        foreach ($plans as $plan) {
+            $files[$this->context->psr0Path($plan->proxyClass)] = $this->renderLazyClass($plan, $mapperClass);
         }
-
         return $files;
     }
 
-    /**
-     * @return array<string, array{kind:string, base:string, loader:string}>
-     */
-    private function collectLazyRelations(MapperIr $mapper): array
+    private function renderLazyClass(LazyRelationPlan $plan, string $mapperClass): string
     {
-        $out = [];
-        foreach ($mapper->getResultMaps() as $resultMap) {
-            foreach (array_merge($resultMap->getAssociations(), $resultMap->getCollections()) as $relation) {
-                if (!$relation->isLazy()) {
-                    continue;
-                }
-                $lazyClass = $this->context->lazyClassName($resultMap->getType(), $relation->getProperty());
-                if (isset($out[$lazyClass])) {
-                    continue;
-                }
-                $base = $this->resolveLazyBaseType($mapper, $relation);
-                $out[$lazyClass] = [
-                    'kind' => $relation->getKind(),
-                    'base' => $base,
-                    'loader' => $this->context->lazyLoaderMethod($relation->getProperty()),
-                ];
-            }
-        }
-        return $out;
-    }
-
-    private function resolveLazyBaseType(MapperIr $mapper, RelationMapIr $relation): string
-    {
-        if ($relation->getKind() === RelationMapIr::KIND_COLLECTION) {
-            $collectionClass = $relation->getCollectionClass();
-            if ($collectionClass === null) {
-                throw new \RuntimeException("lazy collection '{$relation->getProperty()}' missing collectionClass");
-            }
-            return $collectionClass;
-        }
-
-        $selectId = $relation->getSelectId();
-        if ($selectId === null) {
-            throw new \RuntimeException("lazy relation '{$relation->getProperty()}' requires select");
-        }
-        $statement = $mapper->getStatement($selectId);
-        if ($statement === null) {
-            throw new \RuntimeException("Unknown select statement: {$selectId}");
-        }
-        $resultMapId = $statement->getResultMapId();
-        if ($resultMapId === null) {
-            throw new \RuntimeException("Lazy relation '{$relation->getProperty()}' requires select with resultMap");
-        }
-        $target = $mapper->getResultMap($resultMapId);
-        if ($target === null) {
-            throw new \RuntimeException("Unknown resultMap id: {$resultMapId}");
-        }
-        return $target->getType();
-    }
-
-    private function renderLazyClass(
-        string $namespace,
-        string $class,
-        string $baseClass,
-        string $mapperFqcn,
-        string $loaderMethod,
-        bool $collection,
-    ): string {
-        if (!class_exists($baseClass)) {
-            throw new \RuntimeException("Lazy target class not found: {$baseClass}");
-        }
-        $ref = new \ReflectionClass($baseClass);
-        if ($ref->isFinal() || $ref->isAbstract() || $ref->isReadOnly()) {
-            throw new \RuntimeException("Lazy target must be an extensible, concrete, non-readonly class: {$baseClass}");
-        }
-        if ($collection && (!$ref->isInstantiable() || $ref->getConstructor()?->getNumberOfRequiredParameters() > 0)) {
-            throw new \RuntimeException("Lazy collection must be constructible without arguments: {$baseClass}");
-        }
-        foreach (['__lazyCreate', '__lazyInit', '__lazyLoad'] as $name) {
-            if ($ref->hasMethod($name)) {
-                throw new \RuntimeException("Lazy target declares reserved method {$baseClass}::{$name}()");
-            }
-        }
-        $state = ['__lazyLoader', '__lazyParams', '__lazyParent', $collection ? '__lazyStarted' : '__lazyRef'];
-        foreach ($state as $name) {
-            if ($ref->hasProperty($name)) {
-                throw new \RuntimeException("Lazy target declares reserved property {$baseClass}::\${$name}");
-            }
-        }
+        $reset = match ($plan->reset) {
+            LazyCollectionReset::ExchangeArray => 'parent::exchangeArray([]);',
+            LazyCollectionReset::Clear => 'parent::clear();',
+            null => null,
+        };
         $writer = new CodeWriter();
-        $reset = $collection ? $this->collectionReset($ref) : null;
-        $writer->addBlock($this->renderLazyCoreMethods($mapperFqcn, $loaderMethod, $reset));
-        foreach ($ref->getMethods(\ReflectionMethod::IS_PUBLIC) as $method) {
-            if ($method->isStatic() || str_starts_with($method->getName(), '__')) {
-                continue;
-            }
-            if ($method->isFinal()) {
-                throw new \RuntimeException("Cannot intercept final lazy method {$baseClass}::{$method->name}()");
-            }
+        $writer->addBlock($this->renderLazyCoreMethods('\\' . ltrim($mapperClass, '\\'), $plan->loaderMethod, $reset));
+        foreach ($plan->methods as $method) {
             $writer->addBlock($this->renderLazyMethod($method), 2);
         }
 
-        return $this->templates->render('lazy.php.tpl', [
-            'namespace' => $namespace,
-            'class' => $class,
-            'baseClass' => '\\' . ltrim($baseClass, '\\'),
-            'body' => $writer->toString(),
-        ]);
+        $namespace = $this->context->namespaceOf($plan->proxyClass);
+        $class = $this->context->classNameOf($plan->proxyClass);
+        $body = $writer->toString();
+        return $this->classes->render($namespace, $class, $body, parent: '\\' . ltrim($plan->baseClass, '\\'));
     }
 
-    private function renderLazyMethod(\ReflectionMethod $method): string
+    private function renderLazyMethod(PhpMethodSignature $method): string
     {
-        $name = $method->getName();
-        [$signature, $args] = $this->context->renderReflectionParameters($method);
-        $returnDecl = $this->context->renderReflectionReturnDecl($method);
-        $byRef = $method->returnsReference() ? '&' : '';
-        $return = in_array($returnDecl, [': void', ': never'], true) ? '' : 'return ';
+        $name = $method->name;
+        $signature = $method->parameters;
+        $args = $method->arguments;
+        $returnDecl = $method->returnDeclaration;
+        $byRef = $method->byReference ? '&' : '';
+        $return = $method->returnsValue ? 'return ' : '';
 
         return <<<PHP
     public function {$byRef}{$name}({$signature}){$returnDecl}
@@ -162,19 +61,6 @@ final class LazyClassGenerator
         {$return}parent::{$name}({$args});
     }
 PHP;
-    }
-
-    /** @param \ReflectionClass<object> $class */
-    private function collectionReset(\ReflectionClass $class): string
-    {
-        if (is_a($class->getName(), \ArrayObject::class, true)) {
-            return 'parent::exchangeArray([]);';
-        }
-        $clear = $class->hasMethod('clear') ? $class->getMethod('clear') : null;
-        if ($clear === null || !$clear->isPublic() || $clear->isStatic() || $clear->getNumberOfRequiredParameters() !== 0) {
-            throw new \RuntimeException("Lazy collection {$class->getName()} must extend ArrayObject or provide public clear() for reloads");
-        }
-        return 'parent::clear();';
     }
 
     private function renderLazyCoreMethods(

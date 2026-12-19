@@ -52,6 +52,14 @@ final class SqlLexer
             }
             $ch = $sql[$i];
 
+            // Clause validation can run before the dialect-specific replacement of
+            // #{user.id}. Neither the marker nor a member named "union" is SQL.
+            if (($ch === '#' || $ch === '$') && ($sql[$i + 1] ?? '') === '{' && $mode === 'tokens'
+                && preg_match('/\G[#$]\{' . self::PLACEHOLDER_NAME . '\}/', $sql, $match, offset: $i) === 1) {
+                $i += strlen($match[0]) - 1;
+                continue;
+            }
+
             // PostgreSQL uses # for XOR. MySQL parses --2 as arithmetic.
             $dashComment = $ch === '-' && ($sql[$i + 1] ?? '') === '-'
                 && ($dialect === 'standard' || !isset($sql[$i + 2]) || ctype_space($sql[$i + 2]));
@@ -74,8 +82,12 @@ final class SqlLexer
                 $end = strpos($sql, ']', $i + 1);
                 $i = $end === false ? $incomplete : $end;
             } elseif ($ch === "'" || $ch === '"' || $ch === '`') {
-                // Backticks escape only by doubling. Other quotes also accept a backslash.
-                $stops = $ch === '`' ? $ch : $ch . '\\';
+                // Standard strings and quoted identifiers use doubling. PostgreSQL
+                // escape strings and MySQL (unless NO_BACKSLASH_ESCAPES) also use \.
+                $escape = $dialect === 'mysql' || $mode === 'dml'
+                    || ($ch === "'" && $i > 0 && ($sql[$i - 1] === 'E' || $sql[$i - 1] === 'e')
+                        && ($i === 1 || !str_contains(self::IDENTIFIER_CHARS . '$', $sql[$i - 2])));
+                $stops = $escape && $ch !== '`' ? $ch . '\\' : $ch;
                 $i++;
                 while ($i < $len) {
                     $i += strcspn($sql, $stops, $i);
@@ -175,6 +187,11 @@ final class SqlLexer
         }
     }
 
+    public static function hasBackslashQuotes(string $sql): bool
+    {
+        return str_contains($sql, "\\'") || str_contains($sql, '\\"');
+    }
+
     /** End of a mapper placeholder before assignment of a PDO-compatible name. */
     private static function pathEnd(string $sql, int $end): int
     {
@@ -199,7 +216,8 @@ final class SqlLexer
 
     private static function readDollarQuoteDelimiter(string $sql, int $offset): ?string
     {
-        if (($sql[$offset] ?? '') !== '$') {
+        // A dollar tag attached to a PostgreSQL identifier is part of its name.
+        if ($offset > 0 && (str_contains(self::IDENTIFIER_CHARS . '$', $sql[$offset - 1]) || ord($sql[$offset - 1]) > 127)) {
             return null;
         }
 

@@ -3,6 +3,8 @@ declare(strict_types=1);
 
 namespace Test\Integration;
 
+use Archetype\Codegen\CompiledMapping;
+use Archetype\Codegen\Generator\StubGenerator;
 use PHPUnit\Framework\TestCase;
 use Test\Support\PhpTypeGraph;
 
@@ -45,6 +47,14 @@ final class CompilerArchitectureTest extends TestCase
             ...$graph->cycles('Archetype\\Codegen\\'),
             ...$graph->cycles('Archetype\\Database\\', self::PROVIDER_COMPATIBILITY),
         ]);
+    }
+
+    public function testFullGenerationRequiresACompiledMapping(): void
+    {
+        foreach (['generate', 'write'] as $method) {
+            $input = (new \ReflectionMethod(StubGenerator::class, $method))->getParameters()[0];
+            self::assertSame(CompiledMapping::class, (string)$input->getType());
+        }
     }
 
     public function testCycleReportsOrderedTypesAndLocationsAndIgnoresSelfReferences(): void
@@ -169,6 +179,13 @@ PHP);
     private function forbidden(string $owner, string $target): ?string
     {
         $codegen = 'archetype\\codegen\\';
+        if (in_array($owner, [
+            $codegen . 'generator\\stubgenerator',
+            $codegen . 'generator\\dataaccessgenerator',
+            'archetype\\diagnostics\\sqldiagnostics',
+        ], true) && (str_ends_with($target, 'planner') || $target === $codegen . 'parser\\mapperdraft')) {
+            return 'Generation or diagnostics repeats compilation';
+        }
         // ClientProviderInterface::register(ClientRegistry ...) is a public compatibility boundary.
         $database = 'archetype\\database\\';
         if (str_starts_with($owner, $database)

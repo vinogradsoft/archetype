@@ -21,6 +21,14 @@ final class MapperParseException extends \RuntimeException
     /** The line in merged XML may differ from the location in the source file. */
     public readonly string $description;
 
+    public function inFile(string $path): self
+    {
+        return new self(
+            $path . ': ' . $this->getMessage(), previous: $this, statementId: $this->statementId,
+            statementProfile: $this->statementProfile, fragmentId: $this->fragmentId,
+        );
+    }
+
     public function inFragment(string $id): self
     {
         return $this->fragmentId !== null ? $this : new self(

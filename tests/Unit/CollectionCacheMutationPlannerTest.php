@@ -3,6 +3,8 @@ declare(strict_types=1);
 
 namespace Test\Unit;
 
+use Archetype\Codegen\Dialect\SqlDialect;
+use Archetype\Codegen\Generator\CollectionKeyResolver;
 use Archetype\Codegen\Generator\Planner\BatchEmissionPath;
 use Archetype\Codegen\Generator\Planner\BatchEmissionPlan;
 use Archetype\Codegen\Generator\Planner\CollectionCacheMutationPlanner;
@@ -13,7 +15,9 @@ use Archetype\Codegen\Generator\Planner\CrudResolutionAvailability;
 use Archetype\Codegen\Generator\Planner\CrudSide;
 use Archetype\Codegen\Generator\Planner\CurrentKeyMode;
 use Archetype\Codegen\Generator\Planner\KeySourceKind;
+use Archetype\Codegen\Generator\Planner\ParameterBindingPlanner;
 use Archetype\Codegen\Generator\Planner\RelationMutationEmissionPath;
+use Archetype\Codegen\Generator\Planner\SqlParameterNames;
 use Archetype\Codegen\Generator\Planner\StatementKeyPlanner;
 use Archetype\Codegen\Generator\Planner\WriteGraphEmissionPath;
 use Archetype\Codegen\Generator\Planner\WriteGraphEvictionPlan;
@@ -23,9 +27,9 @@ use Archetype\Codegen\Ir\MethodSignatureIr;
 use Archetype\Codegen\Ir\ParamIr;
 use Archetype\Codegen\Ir\ResultMapIr;
 use Archetype\Codegen\Ir\SignatureTypeIr;
+use Archetype\Codegen\Ir\Sql\SqlExpression;
 use Archetype\Codegen\Ir\Sql\SqlIfNode;
 use Archetype\Codegen\Ir\Sql\SqlSetNode;
-use Archetype\Codegen\Ir\Sql\SqlTestExpr;
 use Archetype\Codegen\Ir\Sql\SqlTextNode;
 use Archetype\Codegen\Ir\StatementIr;
 use Archetype\Codegen\Ir\WriteFieldIr;
@@ -34,9 +38,21 @@ use PHPUnit\Framework\TestCase;
 
 final class CollectionCacheMutationPlannerTest extends TestCase
 {
-    private function buildPlanner(): CollectionCacheMutationPlanner
+    private function buildPlanner(?MapperIr $mapper = null): CollectionCacheMutationPlanner
     {
-        return new CollectionCacheMutationPlanner();
+        $plans = [];
+        foreach ($mapper?->getStatements() ?? [] as $statement) {
+            $binding = new ParameterBindingPlanner($mapper, $statement);
+            // These unit fixtures construct statements from SQL directly, without the XML parser.
+            $signature = $statement->getMethodSignature();
+            foreach (SqlParameterNames::paths($statement->getSql(), SqlDialect::Standard) as $path => $_) {
+                if ($signature === null || isset($signature->parameters[explode('.', $path)[0]])) {
+                    $binding->reference($path, 'SQL placeholder');
+                }
+            }
+            $plans[$statement->getId()] = $binding->plan();
+        }
+        return new CollectionCacheMutationPlanner(new CollectionKeyResolver($plans));
     }
 
     private function makeMinimalMapper(): MapperIr
@@ -64,7 +80,7 @@ final class CollectionCacheMutationPlannerTest extends TestCase
         $statement->setSqlNodes([
             new SqlTextNode('UPDATE items ', []),
             new SqlSetNode([new SqlIfNode(
-                new SqlTestExpr('', ['fields.user_id'], true),
+                SqlExpression::path(0, 'fields.user_id'),
                 [new SqlTextNode('user_id = :user_id,', ['user_id'])],
             )]),
             new SqlTextNode(' WHERE id = :id', ['id']),
@@ -475,7 +491,7 @@ final class CollectionCacheMutationPlannerTest extends TestCase
         $mapper = $this->makeMinimalMapper();
         $map = $this->makeResultMap(type: '\App\Test\Entity');
         $cache = $this->graphCache($map, null, false, composite: true);
-        $plans = $this->buildPlanner()->planWriteGraphEmission($mapper, $map, $cache, StatementIr::KIND_DELETE);
+        $plans = $this->buildPlanner($mapper)->planWriteGraphEmission($mapper, $map, $cache, StatementIr::KIND_DELETE);
 
         self::assertSame([CrudSide::OWNER, CrudSide::TARGET], array_column($plans, 'side'));
         self::assertSame(['tenant', 'user_id'], array_keys($plans[0]->currentProperties));
@@ -494,7 +510,7 @@ final class CollectionCacheMutationPlannerTest extends TestCase
         $this->expectExceptionMessage(
             "Cached collection {$side->value} type '{$map->getType()}' requires deterministic write-graph key eviction context."
         );
-        $this->buildPlanner()->planWriteGraphEmission($mapper, $map, $cache, StatementIr::KIND_UPDATE);
+        $this->buildPlanner($mapper)->planWriteGraphEmission($mapper, $map, $cache, StatementIr::KIND_UPDATE);
     }
 
     public function testGraphInsertOnlyRevisitsTheSideThatReceivesTheGeneratedKey(): void
@@ -504,7 +520,7 @@ final class CollectionCacheMutationPlannerTest extends TestCase
         $map->addField(new FieldMapIr('id', 'userId', 'user_id'));
         $mapper->addStatement($this->makeStatement(StatementIr::KIND_INSERT, 'add', 'INSERT INTO users DEFAULT VALUES'));
         $cache = $this->graphCache($map, null, false);
-        $plans = $this->buildPlanner()->planWriteGraphEmission($mapper, $map, $cache, StatementIr::KIND_INSERT);
+        $plans = $this->buildPlanner($mapper)->planWriteGraphEmission($mapper, $map, $cache, StatementIr::KIND_INSERT);
         self::assertCount(1, $plans);
         self::assertSame(CrudSide::OWNER, $plans[0]->side);
         self::assertSame(WriteGraphEmissionPath::NO_SNAPSHOT_EVICT_CURRENT, $plans[0]->path);
@@ -529,9 +545,10 @@ final class CollectionCacheMutationPlannerTest extends TestCase
             new SignatureTypeIr('int', false, true),
         ));
         $statement->setWriteMapId('item');
+        $statement->setWriteParam('entity');
         $mapper->addStatement($statement);
         $cache = $this->graphCache($map, $side, true);
-        [$plan] = $this->buildPlanner()->planWriteGraphEmission($mapper, $map, $cache, StatementIr::KIND_UPDATE);
+        [$plan] = $this->buildPlanner($mapper)->planWriteGraphEmission($mapper, $map, $cache, StatementIr::KIND_UPDATE);
         self::assertSame(WriteGraphEmissionPath::SNAPSHOT_MISS_WHERE_DUAL, $plan->path);
         self::assertSame(['user_id' => 'oldId'], $plan->whereProperties);
     }
@@ -565,7 +582,7 @@ final class CollectionCacheMutationPlannerTest extends TestCase
         $map = $this->makeResultMap(updateId: implode(',', $ids));
         $mapper->addResultMap($map);
         $cache = $this->graphCache($map, $side, $lookup, $composite);
-        return $this->buildPlanner()->planWriteGraphEmission($mapper, $map, $cache, StatementIr::KIND_UPDATE)[0];
+        return $this->buildPlanner($mapper)->planWriteGraphEmission($mapper, $map, $cache, StatementIr::KIND_UPDATE)[0];
     }
 
     /** @dataProvider graphSides */
@@ -1026,15 +1043,15 @@ final class CollectionCacheMutationPlannerTest extends TestCase
         $resultMap = $this->makeResultMap(updateId: 'updateTest');
         $mapper->addResultMap($resultMap);
 
-        $planner = $this->buildPlanner();
+        $planner = $this->buildPlanner($mapper);
         $plan = $planner->planCrudWhereOldRecovery(
             $mapper, $stmt, $resultMap,
             ['user_id'], ['user_id' => 'user_id'], ['user_id' => 'userId'],
         );
 
         $this->assertNotNull($plan);
-        $this->assertArrayHasKey('user_id', $plan->paramTokens);
-        $this->assertSame('oldUserId', $plan->paramTokens['user_id'][0]['token']);
+        $this->assertArrayHasKey('user_id', $plan->inputs);
+        $this->assertSame('oldUserId', $plan->inputs['user_id']->path);
     }
 
     public function testCrudWhereOldRecoveryCurrentPropertyExcluded(): void
@@ -1051,7 +1068,7 @@ final class CollectionCacheMutationPlannerTest extends TestCase
         $resultMap = $this->makeResultMap(updateId: 'updateTest');
         $mapper->addResultMap($resultMap);
 
-        $planner = $this->buildPlanner();
+        $planner = $this->buildPlanner($mapper);
         $plan = $planner->planCrudWhereOldRecovery(
             $mapper, $stmt, $resultMap,
             ['user_id'], ['user_id' => 'user_id'], ['user_id' => 'userId'],
@@ -1073,7 +1090,7 @@ final class CollectionCacheMutationPlannerTest extends TestCase
         $resultMap = $this->makeResultMap(updateId: 'updateTest');
         $mapper->addResultMap($resultMap);
 
-        $planner = $this->buildPlanner();
+        $planner = $this->buildPlanner($mapper);
         $plan = $planner->planCrudWhereOldRecovery(
             $mapper, $stmt, $resultMap,
             ['user_id'], ['user_id' => 'user_id'], ['user_id' => 'userId'],

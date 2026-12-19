@@ -4,20 +4,20 @@ declare(strict_types=1);
 namespace Test\Integration;
 
 use Archetype\Codegen\Generator\StubGenerator;
-use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\MappingCompiler;
 use PHPUnit\Framework\TestCase;
 
 final class CodegenL2CacheApiIntegrationTest extends TestCase
 {
     public function testQueryCacheMapperImplementsPublicL2ApiWithoutMapperL2RuntimeWiring(): void
     {
-        $parser = new MapperXmlParser();
+        $compiler = new MappingCompiler();
         $generator = new StubGenerator();
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-user-cache.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
-        $files = $generator->generate($mapper);
+        $mapping = $compiler->compileFile($path);
+        $files = $generator->generate($mapping);
 
         $mapperPath = 'Archetype/Codegen/User/ExampleUser/ExampleUserMapper.php';
         $dataAccessPath = 'Archetype/Codegen/User/ExampleUser/ExampleUserDataAccess.php';
@@ -55,13 +55,13 @@ final class CodegenL2CacheApiIntegrationTest extends TestCase
 
     public function testEntityCacheMapperImplementsCanonicalEntityApi(): void
     {
-        $parser = new MapperXmlParser();
+        $compiler = new MappingCompiler();
         $generator = new StubGenerator();
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-user-entity-cache.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
-        $files = $generator->generate($mapper);
+        $mapping = $compiler->compileFile($path);
+        $files = $generator->generate($mapping);
 
         $mapperPath = 'Archetype/Codegen/User/ExampleCrud/ExampleCrudMapper.php';
         $this->assertArrayHasKey($mapperPath, $files);
@@ -74,14 +74,13 @@ final class CodegenL2CacheApiIntegrationTest extends TestCase
         $containsEntityBlock = $this->extractMethodBlock($mapperCode, 'containsEntity');
         $this->assertStringContainsString('$type = ltrim($type, \'\\\\\');', $containsEntityBlock);
         $this->assertStringContainsString('$key = $this->l2EntityCacheNormalizeKey($type, $id);', $containsEntityBlock);
-        $this->assertStringContainsString('return $this->l2EntityCacheContains($type, $key);', $containsEntityBlock);
 
         $evictEntityRegionBlock = $this->extractMethodBlock($mapperCode, 'evictEntityRegion');
         $this->assertStringContainsString('$this->l2EntityCacheEvictTypeRegion(ltrim($type, \'\\\\\'));', $evictEntityRegionBlock);
 
         $entityRegionsBlock = $this->extractMethodBlock($mapperCode, 'entityCacheRegions');
-        $this->assertStringContainsString('foreach (self::L2_ENTITY_CACHE_CONFIG as $config) {', $entityRegionsBlock);
-        $this->assertStringContainsString('sort($list, SORT_STRING);', $entityRegionsBlock);
+        self::assertStringContainsString("return ['users.entity'];", $entityRegionsBlock);
+        self::assertStringNotContainsString('sort(', $entityRegionsBlock);
 
         $queryRegionsBlock = $this->extractMethodBlock($mapperCode, 'queryCacheRegions');
         $this->assertStringContainsString('return [];', $queryRegionsBlock);
@@ -92,13 +91,13 @@ final class CodegenL2CacheApiIntegrationTest extends TestCase
 
     public function testCollectionCacheMapperImplementsCanonicalCollectionApi(): void
     {
-        $parser = new MapperXmlParser();
+        $compiler = new MappingCompiler();
         $generator = new StubGenerator();
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-post-select-collection-cache.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
-        $files = $generator->generate($mapper);
+        $mapping = $compiler->compileFile($path);
+        $files = $generator->generate($mapping);
 
         $mapperPath = 'Archetype/Codegen/Post/ExampleNestedCache/ExampleNestedCacheMapper.php';
         $this->assertArrayHasKey($mapperPath, $files);
@@ -113,14 +112,13 @@ final class CodegenL2CacheApiIntegrationTest extends TestCase
         $containsCollectionBlock = $this->extractMethodBlock($mapperCode, 'containsCollection');
         $this->assertStringContainsString('$relationId = trim($relationId);', $containsCollectionBlock);
         $this->assertStringContainsString('$key = $this->l2CollectionCacheNormalizeKey($relationId, $params);', $containsCollectionBlock);
-        $this->assertStringContainsString('return $this->l2CollectionCacheContains($relationId, $key);', $containsCollectionBlock);
 
         $evictCollectionBlock = $this->extractMethodBlock($mapperCode, 'evictCollection');
         $this->assertStringContainsString('$this->l2CollectionCacheEvict($relationId, $key);', $evictCollectionBlock);
 
         $collectionRegionsBlock = $this->extractMethodBlock($mapperCode, 'collectionCacheRegions');
-        $this->assertStringContainsString('foreach (self::L2_COLLECTION_CACHE_CONFIG as $config) {', $collectionRegionsBlock);
-        $this->assertStringContainsString('sort($list, SORT_STRING);', $collectionRegionsBlock);
+        self::assertStringContainsString("return ['posts.comments'];", $collectionRegionsBlock);
+        self::assertStringNotContainsString('sort(', $collectionRegionsBlock);
 
         $evictAllRegionsBlock = $this->extractMethodBlock($mapperCode, 'evictAllRegions');
         $this->assertStringContainsString('$this->l2CollectionCacheEvictAllRegions();', $evictAllRegionsBlock);

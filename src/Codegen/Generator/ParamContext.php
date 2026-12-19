@@ -3,33 +3,25 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Generator;
 
-use Archetype\Codegen\Ir\EmbeddableMapIr;
-use Archetype\Codegen\Ir\MethodSignatureIr;
+use Archetype\Codegen\Generator\Planner\ParameterBindingPlan;
+use Archetype\Codegen\Ir\StatementIr;
 
-final class ParamContext
+/** @internal PHP variable names for a statement, including names that overlap generated temporaries. */
+final readonly class ParamContext
 {
     /** @var array<string, string> */
-    private readonly array $aliases;
+    private array $aliases;
+    /** @var array<string, true> */
+    private array $arguments;
 
-    /**
-     * @param array<string, bool> $paramNameSet
-     * @param array<string, ?string> $mapIdByParam
-     * @param array<string, bool> $bindNameSet
-     * @param array<string, array<string, array{property:string, write:string, embeddable?:EmbeddableMapIr}>> $writeColumnsByParam
-     * @param array<string, string> $paramKeyMap
-     */
+    /** @param array<string, string> $paramKeyMap */
     public function __construct(
-        public readonly array $paramNameSet,
-        public readonly ?MethodSignatureIr $signature,
-        public readonly ?string $singleObjectParam,
-        public readonly array $mapIdByParam,
-        public readonly array $bindNameSet,
-        public readonly array $writeColumnsByParam,
-        public readonly array $paramKeyMap = []
+        StatementIr $statement,
+        public ParameterBindingPlan $bindings,
+        public array $paramKeyMap,
     ) {
-        // Keep the public signature intact, including named arguments. Only
-        // inputs that overlap SQL renderer temporaries need a local copy.
-        $declared = $paramNameSet + $bindNameSet;
+        $this->arguments = array_fill_keys($statement->getParamOrder(), true);
+        $declared = $this->arguments + array_fill_keys($statement->getBindNames(), true);
         $aliases = [];
         $index = 0;
         foreach ($declared as $name => $_) {
@@ -55,16 +47,10 @@ final class ParamContext
     {
         $lines = [];
         foreach ($this->aliases as $name => $alias) {
-            if (isset($this->paramNameSet[$name])) {
+            if (isset($this->arguments[$name])) {
                 $lines[] = $alias . ' = $' . $name . ';';
             }
         }
         return $lines;
-    }
-
-    public function isArrayParam(string $name): bool
-    {
-        $type = $this->signature->parameters[$name] ?? null;
-        return $type !== null && $type->builtin && $type->name === 'array';
     }
 }

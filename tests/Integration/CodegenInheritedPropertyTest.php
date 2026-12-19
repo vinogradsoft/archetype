@@ -4,7 +4,7 @@ declare(strict_types=1);
 namespace Test\Integration;
 
 use Archetype\Codegen\Generator\StubGenerator;
-use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\Runtime\MapperHelper;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
@@ -215,8 +215,8 @@ final class CodegenInheritedPropertyTest extends TestCase
 
     private function generate(string $xml): void
     {
-        $ir = (new MapperXmlParser())->parseString($xml);
-        foreach ((new StubGenerator())->write($ir, dirname(__DIR__, 2) . '/var/generated') as $file) {
+        $mapping = (new MappingCompiler())->compileXml($xml);
+        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
             require_once $file;
         }
     }

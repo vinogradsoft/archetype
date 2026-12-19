@@ -4,6 +4,7 @@
 
 ### Added
 
+- `explain --json` shows how a statement such as `getPostsByUser(User $user)` resolves `#{user.id}`. See [object parameters](docs/en/mapping.md#pass-an-object-to-a-query) for a complete example.
 - Register a lazy `ClientFactoryProvider` with a callable that takes the client name and settings. Custom providers can accept `ClientRegistrarInterface` and built-in providers accept `BuiltInClientRegistrarInterface`. Existing providers that accept `ClientRegistry` continue to work.
 - Run `explain --in <path> --statement <id> [--json]` to inspect the compiled SQL, binding sources, policies, relation loading and cache decisions without generating PHP or opening a database connection.
 - Pass `--dialect pg|mysql|mariadb|sqlite` to `codegen` and `diagnostics` to specialize SQL and validate directives for one database. Mixed connections retain automatic selection by default. Compiler callers can pass `dialect: SqlTarget::PgSql` to `compileXml()` or `compileAttributes()`.
@@ -14,6 +15,9 @@
 
 ### Changed
 
+- Pass the result of `MappingCompiler::compileFile()`, `compileXml()` or `compileAttributes()` to `StubGenerator` and SQL diagnostics. Finish partial mappings with `MapperDraft::compile()`. The generator now takes a `PhpClassWriter` and a `CollectionCacheRenderer` for [output customization](docs/en/mapping.md#integrate-with-the-compiler). File templates and `TemplateRenderer` have been removed.
+- Rebuild all generated files together. Registries, mappers and data access constructors now accept cache dependencies only where needed. Generated query modifiers accept an optional SQL dialect. Publication and preview check the generated PHP syntax using `ext-tokenizer`.
+- Compilation reports unknown properties on known classes, unusable explicit getters, unused objects alongside a `selectKey` recipient, invalid lazy relations and malformed numeric literals. Quote leading-zero strings such as `'010'`. In automatic mode, choose `--dialect` or bind the value if a backslash leaves a string open under either quoting convention.
 - `codegen` and `explain` find all attributed interfaces in a PHP file, including declarations on the same line as `#[Mapper]`. Managed builds stop on invalid PHP or an attributed interface that the autoloader cannot load.
 - Code generation checks destinations before writing, skips unchanged files and restores prior files on failed replacement. Use a regular output directory and avoid links in generated paths.
 - Regenerate all mapper classes together. Generated registries and data access constructors accept `ClientRegistryInterface`. Existing `ClientRegistry` instances and custom providers continue to work.
@@ -67,6 +71,9 @@
 
 ### Fixed
 
+- SQL, `test`, `bind`, `foreach` and collection invalidation now use the same parameter resolution rules. A mapped getter and a property converter are applied when needed. A quoted string inside an expression cannot be mistaken for an argument.
+- The compiler distinguishes ordinary strings, PostgreSQL escape and dollar-quoted strings, and MySQL backslash escapes before collecting parameters. Optional filters, projections, pagination and locks follow the same quoting rules.
+- A failed cache lookup can recover on the next request. Evicting all regions attempts each shared region once even if the backend reports an error.
 - Keep SQL literals and comments intact across XML comments, CDATA and static includes. Select the SQL and its bindings together when `--` or `#` has different meanings across databases. Avoid reading properties used only inside a discarded comment.
 - SQL diagnostics prepares the same static SQL as generated methods, including flattened property names, fixed filters and lock clauses. It checks static `selectKey` queries separately and reports skipped runtime-dependent queries.
 - A SQL keyword inside a bound property path, such as `#{scope.union}`, no longer triggers the set-operator check on a filtered SELECT.

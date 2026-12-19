@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Test\Integration;
 
 use Archetype\Codegen\Generator\StubGenerator;
+use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\Parser\MapperParseException;
 use Archetype\Codegen\Parser\MapperXmlParser;
 use Archetype\Database\ClientRegistry;
@@ -17,7 +18,7 @@ final class CodegenProjectionIntegrationTest extends TestCase
 {
     public static function setUpBeforeClass(): void
     {
-        $map = (new MapperXmlParser())->parseString(<<<'XML'
+        $map = (new MappingCompiler())->compileXml(<<<'XML'
 <mapper namespace="Test\Generated\Totals" interface="Test\Integration\SaleQueries"
         tenantColumn="owner_id" tenantParam="owner" globalFilter="active = 1">
   <projection id="SaleProjection">
@@ -156,13 +157,13 @@ XML);
 
     public function testProjectionClassAndSelectWiringAreGenerated(): void
     {
-        $parser = new MapperXmlParser();
+        $compiler = new MappingCompiler();
         $generator = new StubGenerator();
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-projection.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
-        $files = $generator->generate($mapper);
+        $mapping = $compiler->compileFile($path);
+        $files = $generator->generate($mapping);
 
         $projectionPath = 'Archetype/Codegen/Projection/ExampleProjection/UserStatsProjection.php';
         $this->assertArrayHasKey($projectionPath, $files);

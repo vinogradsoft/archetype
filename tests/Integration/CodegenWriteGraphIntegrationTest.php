@@ -4,20 +4,20 @@ declare(strict_types=1);
 namespace Test\Integration;
 
 use Archetype\Codegen\Generator\StubGenerator;
-use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\MappingCompiler;
 use PHPUnit\Framework\TestCase;
 
 final class CodegenWriteGraphIntegrationTest extends TestCase
 {
     public function testWriteGraphMethodsAreGenerated(): void
     {
-        $parser = new MapperXmlParser();
+        $compiler = new MappingCompiler();
         $generator = new StubGenerator();
         $path = $this->rootPath('tests/fixtures/xml/resultmap/resultmap-crud-links.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
-        $files = $generator->generate($mapper);
+        $mapping = $compiler->compileFile($path);
+        $files = $generator->generate($mapping);
 
         $mapperPath = 'Archetype/Codegen/User/ExampleCrud/ExampleCrudMapper.php';
         $this->assertArrayHasKey($mapperPath, $files);

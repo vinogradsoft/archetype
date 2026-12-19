@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Test\Integration;
 
 use Archetype\Codegen\Generator\StubGenerator;
+use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\Parser\MapperParseException;
 use Archetype\Codegen\Parser\MapperXmlParser;
 use Archetype\Codegen\Runtime\MapperHelper;
@@ -76,11 +77,11 @@ final class CodegenPessimisticLockTest extends TestCase
     public static function setUpBeforeClass(): void
     {
         $root = dirname(__DIR__, 2);
-        $mapper = (new MapperXmlParser())->parseFile($root . '/tests/fixtures/xml/examples/pessimistic-lock.xml');
-        foreach ((new StubGenerator())->write($mapper, $root . '/var/generated') as $file) {
+        $mapping = (new MappingCompiler())->compileFile($root . '/tests/fixtures/xml/examples/pessimistic-lock.xml');
+        foreach ((new StubGenerator())->write($mapping, $root . '/var/generated') as $file) {
             require_once $file;
         }
-        $mapping = (new MapperXmlParser())->parseString(<<<'XML'
+        $mapping = (new MappingCompiler())->compileXml(<<<'XML'
             <mapper namespace="Test\Integration" classPrefix="LockScope" interface="Test\Integration\LockScopeRepository">
               <resultMap id="Document" type="Test\Integration\ScopedDocument">
                 <id property="id" column="id" writeAccess="setter"/>
@@ -439,7 +440,7 @@ XML);
 
     public function testInitializedNullableReadonlyFieldIsCheckedBeforeMutableFields(): void
     {
-        $ir = (new MapperXmlParser())->parseString(<<<'XML'
+        $mapping = (new MappingCompiler())->compileXml(<<<'XML'
 <mapper namespace="Test\Integration" classPrefix="LockedDocument" interface="Test\Integration\LockedDocumentRepository">
   <resultMap id="Document" type="Test\Integration\LockedDocument">
     <id property="id" column="id" cast="int"/>
@@ -451,7 +452,7 @@ XML);
   </select>
 </mapper>
 XML);
-        foreach ((new StubGenerator())->write($ir, dirname(__DIR__, 2) . '/var/generated') as $file) {
+        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
             require_once $file;
         }
         $row = ['id' => 1, 'title' => 'first', 'tag' => null];
@@ -476,12 +477,12 @@ XML);
     public function testChangedDiscriminatorCannotCorruptManagedInstance(): void
     {
         $xml = file_get_contents(dirname(__DIR__, 2) . '/tests/fixtures/xml/codegen/codegen-sti.xml');
-        $ir = (new MapperXmlParser())->parseString(str_replace(
+        $mapping = (new MappingCompiler())->compileXml(str_replace(
             ['<mapper ', '<select id="getAnimal"'],
             ['<mapper classPrefix="LockedAnimal" ', '<select lock="update" id="getAnimal"'],
             $xml
         ));
-        foreach ((new StubGenerator())->write($ir, dirname(__DIR__, 2) . '/var/generated') as $file) {
+        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
             require_once $file;
         }
         $dog = ['id' => 1, 'type' => 'dog', 'name' => 'Rex', 'barks' => true, 'lives' => null];

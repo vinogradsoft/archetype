@@ -6,6 +6,8 @@ namespace Archetype\Diagnostics;
 use Archetype\Codegen\CompiledMapping;
 use Archetype\Codegen\Generator\Planner\CrudEvictionPlan;
 use Archetype\Codegen\Generator\Planner\GraphWriteStep;
+use Archetype\Codegen\Generator\Planner\ParameterBinding;
+use Archetype\Codegen\Generator\Planner\ParameterBindingPlan;
 use Archetype\Codegen\Generator\Planner\RelationNode;
 use Archetype\Codegen\Generator\Planner\StatementReadPlan;
 use Archetype\Codegen\Ir\StatementIr;
@@ -28,6 +30,7 @@ final class StatementExplanation
             'dialect' => $mapping->dialect->value ?? 'auto',
             'profile' => $statement->getProfile(),
             'parameters' => $statement->getParamOrder(),
+            'inputs' => self::inputs($mapping->bindings[$id]),
             'returnType' => $statement->getReturnType(),
             'textSubstitution' => $statement->getTextSubstitution(),
             'variants' => StatementSql::variants($plan, $mapping->dialect, $id, StatementSql::runtimeShape($statement)),
@@ -66,6 +69,40 @@ final class StatementExplanation
             ]);
         }
         return $report;
+    }
+
+    /** @return list<array<string, mixed>> */
+    private static function inputs(ParameterBindingPlan $plan): array
+    {
+        $result = [];
+        foreach ([0 => $plan->inputs] + $plan->locals as $scope => $inputs) {
+            foreach ($inputs as $binding) {
+                $result[] = self::input($binding, $scope);
+            }
+        }
+        return $result;
+    }
+
+    /** @return array<string, mixed> */
+    private static function input(ParameterBinding $binding, int $scope): array
+    {
+        $read = $binding->read;
+        return self::present([
+            'path' => $binding->path,
+            'source' => $binding->source->value,
+            'scope' => $scope === 0 ? null : $scope,
+            'root' => $binding->root,
+            'type' => $binding->type?->name,
+            'nullable' => $binding->type?->allowsNull,
+            'property' => $binding->property(),
+            'access' => $read?->kind->value,
+            'method' => $read?->method,
+            'propertyMap' => $read?->mapId,
+            'converter' => $read?->field?->getConverter(),
+            'cast' => $read?->field?->getCast(),
+            'embeddedAccess' => $binding->embedded?->kind->value,
+            'embeddedMethod' => $binding->embedded?->method,
+        ]);
     }
 
     /** @return array<string,mixed> */
@@ -107,11 +144,15 @@ final class StatementExplanation
             ];
             array_push($relations, ...self::relations($child, $property . '.'));
         }
-        foreach ($node->selectRelations as $relation) {
+        foreach ($node->selectRelations as $source) {
+            $relation = $source->query;
             $relations[] = self::present([
                 'path' => $path . $relation->property,
                 'kind' => $relation->kind,
-                'load' => $relation->lazy ? 'lazy' : ($relation->batchSelect === null ? 'select' : 'batch'),
+                'load' => $source->lazy !== null ? 'lazy' : ($relation->batchSelect === null ? 'select' : 'batch'),
+                'proxy' => $source->lazy?->proxyClass,
+                'loader' => $source->lazy?->loaderMethod,
+                'reload' => $source->lazy?->reset?->name,
                 'select' => $relation->select->getId(),
                 'batchSelect' => $relation->batchSelect?->getId(),
                 'batchChunk' => $relation->batchChunk,

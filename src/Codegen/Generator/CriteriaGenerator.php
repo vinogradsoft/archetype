@@ -9,7 +9,8 @@ use Archetype\Codegen\Ir\MapperIr;
 final class CriteriaGenerator
 {
     public function __construct(
-        private readonly GeneratorContext $context
+        private readonly GeneratorContext $context,
+        private readonly PhpClassWriter $classes,
     ) {}
 
     /**
@@ -77,22 +78,15 @@ PHP;
         }
         $body = $bodyWriter->toString();
 
-        return <<<PHP
-<?php
-declare(strict_types=1);
-
-namespace {$namespace};
-
-final class {$class}
-{
+        $body = <<<PHP
     /** @var array<int, array{column:string, op:string, values:array}> */
     private array \$conditions = [];
     /** @var list<string> */
     private array \$orders = [];{$bounds}
 
 {$body}
-}
 PHP;
+        return $this->classes->render($namespace, $class, $body);
     }
 
     private function renderFieldMethod(string $fieldName, string $column, string $op): string
@@ -198,17 +192,17 @@ PHP;
                     $pagination->offset($this->offset);
                 }
             }
-            return $pagination->apply($sql, $bind);
+            return $pagination->apply($sql, $bind, $dialect);
         }
 PHP;
         }
         $bounds = $canPage ? <<<PHP
 
         if (\$this->limit !== null) {
-            \$sql = \\Archetype\\Codegen\\Runtime\\SqlHelper::appendLimitClause(\$sql, \$this->limit);
+            \$sql = \\Archetype\\Codegen\\Runtime\\SqlHelper::appendLimitClause(\$sql, \$this->limit, \$dialect);
         }
         if (\$this->offset !== null) {
-            \$sql = \\Archetype\\Codegen\\Runtime\\SqlHelper::appendOffsetClause(\$sql, \$this->offset);
+            \$sql = \\Archetype\\Codegen\\Runtime\\SqlHelper::appendOffsetClause(\$sql, \$this->offset, \$dialect);
         }
 PHP : '';
 
@@ -217,7 +211,7 @@ PHP : '';
      * @param array<string, mixed>|null \$bind
      * @return array{sql:string, bind:array}
      */
-    public function apply(string \$sql, ?array \$bind = null{$argument}): array
+    public function apply(string \$sql, ?array \$bind = null{$argument}, string \$dialect = 'portable'): array
     {
         \$bind = \$bind ?? [];
         \$clauses = [];
@@ -275,10 +269,10 @@ PHP : '';
         }
 
         if (\$clauses !== []) {
-            \$sql = \\Archetype\\Codegen\\Runtime\\SqlHelper::appendWhereClause(\$sql, implode(' AND ', \$clauses));
+            \$sql = \\Archetype\\Codegen\\Runtime\\SqlHelper::appendWhereClause(\$sql, implode(' AND ', \$clauses), \$dialect);
         }
         if (\$this->orders !== []) {
-            \$sql = \\Archetype\\Codegen\\Runtime\\SqlHelper::appendOrderByClauses(\$sql, \$this->orders);
+            \$sql = \\Archetype\\Codegen\\Runtime\\SqlHelper::appendOrderByClauses(\$sql, \$this->orders, \$dialect);
         }{$combined}{$bounds}
 
         return ['sql' => \$sql, 'bind' => \$bind];

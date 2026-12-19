@@ -11,14 +11,17 @@ final class SqlBoundaries
         return str_contains($sql, '--') || (str_contains($sql, '#') && preg_match('/#(?![{>-])/', $sql) === 1);
     }
 
-    /** Expose SQL boundaries without interpreting punctuation inside quotes or comments. */
-    public static function codeMask(string $sql): string
+    /**
+     * Expose SQL boundaries without interpreting punctuation inside quotes or comments.
+     * @param 'portable'|'standard'|'mysql' $dialect
+     */
+    public static function codeMask(string $sql, string $dialect = 'portable'): string
     {
         $code = '';
         $start = 0;
-        foreach (SqlLexer::scan($sql, 'spans') as $offset => $span) {
+        foreach (SqlLexer::scan($sql, 'spans', $dialect) as $offset => $span) {
             // Preserve byte offsets. MySQL and MariaDB can execute versioned comments.
-            $comment = $span[0] === '-' || ($span[0] === '/' && $span !== SqlLexer::PROJECTION && $span !== SqlLexer::GROUP_BY
+            $comment = $span[0] === '#' || $span[0] === '-' || ($span[0] === '/' && $span !== SqlLexer::PROJECTION && $span !== SqlLexer::GROUP_BY
                 && !str_starts_with($span, '/*!') && !str_starts_with($span, '/*M!'));
             $code .= substr($sql, $start, $offset - $start) . str_repeat($comment ? ' ' : 'x', strlen($span));
             $start = $offset + strlen($span);
@@ -26,13 +29,16 @@ final class SqlBoundaries
         return $code . substr($sql, $start);
     }
 
-    /** Keep trailing comments in the same statement as the clause being added. */
-    public static function statementBody(string $sql): string
+    /**
+     * Keep trailing comments in the same statement as the clause being added.
+     * @param 'portable'|'standard'|'mysql' $dialect
+     */
+    public static function statementBody(string $sql, string $dialect = 'portable'): string
     {
         if (!str_contains($sql, ';')) {
             return rtrim($sql);
         }
-        $code = self::codeMask($sql);
+        $code = self::codeMask($sql, $dialect);
         $end = strpos($code, ';');
         if ($end !== false && trim(substr($code, $end), " \t\n\r\v\f;") !== '') {
             throw new \RuntimeException('SQL clause composition requires a single statement');
@@ -44,19 +50,23 @@ final class SqlBoundaries
         return rtrim($sql);
     }
 
-    public static function beforeClause(string $head, string $separator = ' '): string
+    /** @param 'portable'|'standard'|'mysql' $dialect */
+    public static function beforeClause(string $head, string $separator = ' ', string $dialect = 'portable'): string
     {
-        return self::statementBody($head) . (self::mayContainLineComment($head) ? "\n" : $separator);
+        return self::statementBody($head, $dialect) . (self::mayContainLineComment($head) ? "\n" : $separator);
     }
 
-    /** @return array{string, string, string} Leading trivia, expression, trailing trivia. */
-    public static function fragmentEdges(string $sql): array
+    /**
+     * @return array{string, string, string} Leading trivia, expression, trailing trivia.
+     * @param 'portable'|'standard'|'mysql' $dialect
+     */
+    public static function fragmentEdges(string $sql, string $dialect = 'portable'): array
     {
         $sql = trim($sql);
         if (!str_contains($sql, '/*') && !str_contains($sql, '--')) {
             return ['', $sql, ''];
         }
-        $code = self::codeMask($sql);
+        $code = self::codeMask($sql, $dialect);
         $end = strlen(rtrim($code));
         if ($end === 0) {
             return ['', '', ''];

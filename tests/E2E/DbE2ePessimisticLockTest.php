@@ -6,7 +6,6 @@ namespace Test\E2E;
 use Archetype\Codegen\Dialect\SqlTarget;
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
-use Archetype\Codegen\Parser\MapperXmlParser;
 use Archetype\Database\ClientRegistry;
 use Archetype\E2E\PessimisticLock\PessimisticLockMapper;
 use Archetype\E2E\PessimisticLock\PessimisticLockRegistry;
@@ -60,8 +59,8 @@ final class DbE2ePessimisticLockTest extends TestCase
     public static function setUpBeforeClass(): void
     {
         $root = dirname(__DIR__, 2);
-        $mapper = (new MapperXmlParser())->parseFile($root . '/tests/fixtures/xml/e2e/e2e-pessimistic-lock.xml');
-        foreach ((new StubGenerator())->write($mapper, $root . '/var/generated') as $file) {
+        $mapping = (new MappingCompiler())->compileFile($root . '/tests/fixtures/xml/e2e/e2e-pessimistic-lock.xml');
+        foreach ((new StubGenerator())->write($mapping, $root . '/var/generated') as $file) {
             require_once $file;
         }
     }
@@ -119,7 +118,7 @@ final class DbE2ePessimisticLockTest extends TestCase
 
     private function reviewMapper(): ReviewMapper
     {
-        $ir = (new MapperXmlParser())->parseString(<<<'XML'
+        $mapping = (new MappingCompiler())->compileXml(<<<'XML'
             <mapper namespace="Test\E2E" classPrefix="Review" interface="Test\E2E\ReviewRepository">
               <propertyMap id="Score" type="Test\E2E\ReviewScore" access="reflection">
                 <property name="value" cast="strict:int"/>
@@ -153,7 +152,7 @@ final class DbE2ePessimisticLockTest extends TestCase
               </update>
             </mapper>
             XML);
-        foreach ((new StubGenerator())->write($ir, dirname(__DIR__, 2) . '/var/generated') as $file) {
+        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
             require_once $file;
         }
         return ReviewRegistry::create($this->first);

@@ -4,20 +4,25 @@ declare(strict_types=1);
 namespace Test\Integration;
 
 use Archetype\Codegen\Generator\StubGenerator;
-use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\MappingCompiler;
+use Archetype\Codegen\Policy\ExampleSecret\ExampleSecretDataAccess;
+use Archetype\Codegen\Policy\ExampleSecret\SecretStringConverter;
+use Archetype\Codegen\Policy\ExampleSecret\User;
+use Archetype\Database\Client;
+use Archetype\Database\ClientRegistry;
 use PHPUnit\Framework\TestCase;
 
 final class CodegenSecretPolicyIntegrationTest extends TestCase
 {
     public function testSecretConverterPolicyIsAppliedToResultEmbeddableAndPropertyMap(): void
     {
-        $parser = new MapperXmlParser();
+        $compiler = new MappingCompiler();
         $generator = new StubGenerator();
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-secret-policy.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
-        $files = $generator->generate($mapper);
+        $mapping = $compiler->compileFile($path);
+        $files = $generator->generate($mapping);
 
         $constructorPath = 'Archetype/Codegen/Policy/ExampleSecret/ExampleSecretObjectConstructor.php';
         $this->assertArrayHasKey($constructorPath, $files);
@@ -28,15 +33,18 @@ final class CodegenSecretPolicyIntegrationTest extends TestCase
         $dataAccessPath = 'Archetype/Codegen/Policy/ExampleSecret/ExampleSecretDataAccess.php';
         $this->assertArrayHasKey($dataAccessPath, $files);
         $dataAccessCode = $files[$dataAccessPath];
-        $this->assertStringContainsString("'UserProps'", $dataAccessCode);
-        $this->assertStringContainsString(
-            "'converter' => 'Archetype\\\\Codegen\\\\Policy\\\\ExampleSecret\\\\SecretStringConverter'",
-            $dataAccessCode
-        );
-        $this->assertStringContainsString(
-            "\\Archetype\\Codegen\\Runtime\\PropertyAccessHelper::readProperty(\$user, 'token', 'UserProps', self::PROPERTY_MAPS, self::PROPERTY_MAP_TYPE_INDEX)",
-            $dataAccessCode
-        );
+        $read = $mapping->bindings['selectByUser']->input('token')->read;
+        self::assertSame('UserProps', $read->mapId);
+        self::assertSame(SecretStringConverter::class, $read->field->getConverter());
+        self::assertStringContainsString('PropertyAccessHelper::convertValue(', $dataAccessCode);
+        foreach ($generator->write($mapping, $this->rootPath('var/generated')) as $file) {
+            require_once $file;
+        }
+        $db = $this->createMock(Client::class);
+        $db->expects(self::once())->method('select')->with(self::anything(), ['token' => ''])->willReturn([]);
+        $clients = new ClientRegistry();
+        $clients->register('default', static fn() => $db);
+        (new ExampleSecretDataAccess($clients))->selectByUser(new User());
     }
 
     private function rootPath(string $relative): string

@@ -4,7 +4,7 @@ declare(strict_types=1);
 namespace Test\Integration;
 
 use Archetype\Codegen\Generator\StubGenerator;
-use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\MappingCompiler;
 use PHPUnit\Framework\TestCase;
 
 final class CodegenContractSnapshotTest extends TestCase
@@ -18,37 +18,37 @@ final class CodegenContractSnapshotTest extends TestCase
             'v1-user-mapper' => [
                 'tests/fixtures/xml/domain/user.xml',
                 'Archetype/V1/User/UserMapper.php',
-                'f2c8a06133a9599ed8e127381170c4c2a9fec7021ff054a48511c16b18a9dacc',
+                '59b510e347fef40a3c8d32b37fb875f7623cdbcd0daa2d0f84c9fb2690d048c3',
             ],
             'v1-user-data-access' => [
                 'tests/fixtures/xml/domain/user.xml',
                 'Archetype/V1/User/UserDataAccess.php',
-                '7bcf1ae620faf6136b894e46cf6a98d89f4cf9c6dd78836826ea1bdc25fc133f',
+                '6b602f87207dea2d4925bd5bc56b0ed8604ebb13a6be879d4bdf31e05e25e73c',
             ],
             'v1-post-mapper' => [
                 'tests/fixtures/xml/domain/post.xml',
                 'Archetype/V1/Post/PostMapper.php',
-                '0a9e851590f5610020646199c50479ead99c6d9cc6052225763babfca55f6ed4',
+                '01235234a32e20b3310208eeca63336163d40a61b87891e6e60b270faa795ac6',
             ],
             'v1-comment-mapper' => [
                 'tests/fixtures/xml/domain/comment.xml',
                 'Archetype/V1/Comment/CommentMapper.php',
-                '240c004701338c81359159721c1e4680756dde1b0b23464ba76c62dffd109200',
+                '0b660d1e065a5fc3f1c28973fed17b6877a87d830b840ddaeffa4a78a746b8cf',
             ],
             'criteria-mapper' => [
                 'tests/fixtures/xml/codegen/codegen-criteria.xml',
                 'Archetype/Codegen/Criteria/ExampleCriteria/ExampleCriteriaMapper.php',
-                '2f94e6401707e3a5292e94ad1fd9ff48da15d68d668e2f9c4329f0f051807dde',
+                '95acd552d8e007e9f7070f379ace0a4c007de2a4200c153685c665cc993db586',
             ],
             'soft-delete-data-access' => [
                 'tests/fixtures/xml/codegen/codegen-soft-delete-policy.xml',
                 'Archetype/Codegen/Policy/ExampleSoftDelete/ExampleSoftDeleteDataAccess.php',
-                '534e80338f023ccebd5a62d4457e7089b2308619fa0f96e6d2f9262c162424e3',
+                'c1bd5efc1347250f43b90f3bdd1d5f672f589438606b3275ccd74ebb9c447760',
             ],
             'result-cache-data-access' => [
                 'tests/fixtures/xml/codegen/codegen-user-cache.xml',
                 'Archetype/Codegen/User/ExampleUser/ExampleUserDataAccess.php',
-                'be00a96e9c4ad7a481ceba6a6ff7b823c3e83d21ba3a8ed27f1305dbd29f03be',
+                '2c58c8487971622d81f43783197b94f5945f0da1a56c4d2c47887c3fd922d993',
             ],
         ];
     }
@@ -61,13 +61,13 @@ final class CodegenContractSnapshotTest extends TestCase
         string $generatedPath,
         string $expectedSha256
     ): void {
-        $parser = new MapperXmlParser();
+        $compiler = new MappingCompiler();
         $generator = new StubGenerator();
         $path = $this->rootPath($xmlPath);
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
-        $files = $generator->generate($mapper);
+        $mapping = $compiler->compileFile($path);
+        $files = $generator->generate($mapping);
         $this->assertArrayHasKey($generatedPath, $files, "Generated file not found: {$generatedPath}");
 
         $actualSha256 = hash('sha256', $files[$generatedPath]);

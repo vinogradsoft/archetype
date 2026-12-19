@@ -5,7 +5,6 @@ namespace Test\Integration;
 
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
-use Archetype\Codegen\Parser\MapperXmlParser;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
 use Archetype\Diagnostics\SqlDiagnostics;
@@ -36,9 +35,7 @@ final class SqlDiagnosticsTest extends TestCase
 </mapper>
 XML;
         $mapping = (new MappingCompiler())->compileXml($xml);
-        foreach ([(new MapperXmlParser())->parseString($xml), $mapping] as $input) {
-            self::assertSame(['errors' => [], 'warnings' => []], SqlDiagnostics::validate([$input], $this->clients));
-        }
+        self::assertSame(['errors' => [], 'warnings' => []], SqlDiagnostics::validate([$mapping], $this->clients));
         self::assertSame([], $this->db->select('SELECT * FROM users'));
         $prepared = $mapping->sql['read']->standard;
         self::assertSame('SELECT :user__id_1 AS one, :user__id AS two', $prepared->sql);

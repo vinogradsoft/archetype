@@ -28,7 +28,7 @@ use Archetype\Codegen\Ir\StatementIr;
 final readonly class L2CollectionCacheContractValidator
 {
     public function __construct(
-        private CollectionCacheMutationPlanner $mutations = new CollectionCacheMutationPlanner(),
+        private CollectionCacheMutationPlanner $mutations,
     ) {}
 
     public function assertStatementContracts(MapperIr $mapper, CollectionCachePlan $cache): DirectWritePlan

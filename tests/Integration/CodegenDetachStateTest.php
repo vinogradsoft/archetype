@@ -4,7 +4,7 @@ declare(strict_types=1);
 namespace Test\Integration\DetachState;
 
 use Archetype\Codegen\Generator\StubGenerator;
-use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\MappingCompiler;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
 use Archetype\Mapper\MapperRegistry;
@@ -52,7 +52,7 @@ final class CodegenDetachStateTest extends TestCase
     {
         $name = ucfirst($detach) . ($lookup ? 'Lookup' : 'Select');
         $mode = $lookup ? ' lookup="primaryKey"' : '';
-        $ir = (new MapperXmlParser())->parseString(<<<XML
+        $mapping = (new MappingCompiler())->compileXml(<<<XML
             <mapper namespace="Test\Integration\DetachState" classPrefix="{$name}" interface="Test\Integration\DetachState\Repository">
               <resultMap id="Member" type="Test\Integration\DetachState\Member" update="save">
                 <id property="id" column="id" cast="int"/>
@@ -71,7 +71,7 @@ final class CodegenDetachStateTest extends TestCase
               <update id="save">UPDATE members SET name = #{member.name} WHERE id = #{member.id}</update>
             </mapper>
             XML);
-        foreach ((new StubGenerator())->write($ir, dirname(__DIR__, 2) . '/var/generated') as $file) {
+        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
             require_once $file;
         }
         $clients = new ClientRegistry();

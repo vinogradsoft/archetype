@@ -7,6 +7,7 @@ use Archetype\Codegen\Generator\CodeWriter;
 use Archetype\Codegen\Generator\GeneratorContext;
 use Archetype\Codegen\Generator\Planner\GraphArgument;
 use Archetype\Codegen\Generator\Planner\GraphWriteStep;
+use Archetype\Codegen\Generator\Planner\MapperReadPlan;
 use Archetype\Codegen\Generator\Planner\MapperWritePlan;
 use Archetype\Codegen\Generator\Planner\SnapshotAction;
 use Archetype\Codegen\Generator\Planner\UpdateFieldPlan;
@@ -26,13 +27,14 @@ final class WriteGraphRenderer
         private readonly GeneratorContext $context,
         private readonly L2CacheSyncRenderer $l2CacheSyncRenderer,
         private readonly MapperWritePlan $plan,
+        private readonly MapperReadPlan $reads,
     ) {}
 
     /** @return list<string> */
     public function render(MapperIr $mapper): array
     {
         $this->state = new WriteStateRenderer($this->context, $this->plan, $this->l2CacheSyncRenderer);
-        $this->relations = new RelationWriteRenderer($this->context, $this->plan, $this->state);
+        $this->relations = new RelationWriteRenderer($this->context, $this->plan, $this->state, $this->reads);
         $graph = $this->plan->graph;
         $writes = $this->plan->operations;
         $methods = [];
@@ -196,7 +198,7 @@ final class WriteGraphRenderer
         );
         array_push($lines, ...$prepare, ...$evict);
 
-        $body = CodeWriter::fromLines($lines);
+        $body = CodeWriter::fromLines($lines, baseIndent: 8);
         return <<<PHP
     public function {$methodName}({$entityType} \$entity): void
     {
@@ -254,7 +256,7 @@ PHP;
         if ($partial) {
             $lines[] = 'return $written;';
         }
-        $body = CodeWriter::fromLines($lines);
+        $body = CodeWriter::fromLines($lines, baseIndent: 8);
         return <<<PHP
     public function {$methodName}({$entityType} \$entity{$params}): {$return}
     {
@@ -326,7 +328,7 @@ PHP;
         }
         $lines = array_merge($lines, $collectionCacheAction);
 
-        $body = CodeWriter::fromLines($lines);
+        $body = CodeWriter::fromLines($lines, baseIndent: 8);
         return <<<PHP
     public function {$methodName}({$entityType} \$entity): void
     {
@@ -402,7 +404,7 @@ PHP;
         $lines = array_merge($lines, $collectionCacheAction);
         $lines[] = 'return $fields;';
 
-        $body = CodeWriter::fromLines($lines);
+        $body = CodeWriter::fromLines($lines, baseIndent: 8);
         return <<<PHP
     public function {$methodName}({$entityType} \$entity, array \$fields): array
     {
@@ -454,7 +456,7 @@ PHP;
             $lines[] = '];';
         }
 
-        $body = CodeWriter::fromLines($lines);
+        $body = CodeWriter::fromLines($lines, baseIndent: 8);
         return <<<PHP
     public function {$methodName}({$entityType} \$entity): array
     {
@@ -511,7 +513,7 @@ PHP;
         );
         $lines = array_merge($lines, $collectionCacheAction);
 
-        $body = CodeWriter::fromLines($lines);
+        $body = CodeWriter::fromLines($lines, baseIndent: 8);
         return <<<PHP
     public function {$methodName}({$entityType} \$entity): void
     {
@@ -620,7 +622,7 @@ PHP;
         }
         $lines[] = "throw new \\RuntimeException('Unsupported entity for insertGraph: ' . \$entity::class);";
 
-        $body = CodeWriter::fromLines($lines);
+        $body = CodeWriter::fromLines($lines, baseIndent: 8);
         return <<<PHP
     public function insertGraph(object \$entity): void
     {
@@ -670,7 +672,7 @@ PHP;
         }
         $lines[] = "throw new \\RuntimeException('Unsupported entity for updateGraph: ' . \$entity::class);";
 
-        $body = CodeWriter::fromLines($lines);
+        $body = CodeWriter::fromLines($lines, baseIndent: 8);
         return <<<PHP
     public function updateGraph(object \$entity, ?array \$fields = null): ?array
     {
@@ -695,7 +697,7 @@ PHP;
         }
         $lines[] = "throw new \\RuntimeException('Unsupported entity for deleteGraph: ' . \$entity::class);";
 
-        $body = CodeWriter::fromLines($lines);
+        $body = CodeWriter::fromLines($lines, baseIndent: 8);
         return <<<PHP
     public function deleteGraph(object \$entity): void
     {
@@ -727,7 +729,7 @@ PHP;
             }
         }
         $lines[] = "throw new \\RuntimeException('Unsupported orphan relation: ' . \$owner::class . '::' . \$relation);";
-        $body = CodeWriter::fromLines($lines);
+        $body = CodeWriter::fromLines($lines, baseIndent: 8);
         return <<<PHP
     public function {$name}(object \$owner, string \$relation{$items}): void
     {
@@ -774,7 +776,7 @@ PHP;
         $lines[] = '}';
         $lines[] = 'return $__fn($entity);';
 
-        $body = CodeWriter::fromLines($lines);
+        $body = CodeWriter::fromLines($lines, baseIndent: 8);
         return <<<PHP
     public function extractId(object \$entity): mixed
     {
@@ -799,7 +801,7 @@ PHP;
         $lines[] = '}';
         $lines[] = 'return $this->{$__method}();';
 
-        $body = CodeWriter::fromLines($lines);
+        $body = CodeWriter::fromLines($lines, baseIndent: 8);
         return <<<PHP
     public function persistMissingIdPolicy(object \$entity): string
     {
@@ -824,7 +826,7 @@ PHP;
         $lines[] = '}';
         $lines[] = 'return $__type;';
 
-        $body = CodeWriter::fromLines($lines);
+        $body = CodeWriter::fromLines($lines, baseIndent: 8);
         return <<<PHP
     public function identityType(object \$entity): string
     {
@@ -849,7 +851,7 @@ PHP;
         $lines[] = '}';
         $lines[] = 'return $this->{$__method}($entity);';
 
-        $body = CodeWriter::fromLines($lines);
+        $body = CodeWriter::fromLines($lines, baseIndent: 8);
         return <<<PHP
     public function snapshotEntity(object \$entity): array
     {
@@ -874,7 +876,7 @@ PHP;
         $lines[] = '];';
         $lines[] = 'return $__map[$entity::class] ?? false;';
 
-        $body = CodeWriter::fromLines($lines);
+        $body = CodeWriter::fromLines($lines, baseIndent: 8);
         return <<<PHP
     public function supportsFieldUpdate(object \$entity): bool
     {
@@ -899,7 +901,7 @@ PHP;
         $lines[] = '];';
         $lines[] = 'return $__map[$entity::class] ?? null;';
 
-        $body = CodeWriter::fromLines($lines);
+        $body = CodeWriter::fromLines($lines, baseIndent: 8);
         return <<<PHP
     public function updateFieldsAllowlist(object \$entity): ?array
     {

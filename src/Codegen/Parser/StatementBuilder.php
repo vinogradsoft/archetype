@@ -8,6 +8,7 @@ use Archetype\Codegen\Ir\InsertOptionsIr;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\ParamIr;
 use Archetype\Codegen\Ir\SelectOptionsIr;
+use Archetype\Codegen\Ir\Sql\InputSource;
 use Archetype\Codegen\Ir\Sql\SqlNode;
 use Archetype\Codegen\Ir\StatementIr;
 use Archetype\Codegen\Runtime\SqlHelper;
@@ -32,7 +33,7 @@ final class StatementBuilder
 
     public function __construct(private readonly SqlNodeBuilder $sql)
     {
-        $this->select = new SelectOptionsParser();
+        $this->select = new SelectOptionsParser($sql->dialect);
         $this->insert = new InsertOptionsParser($sql);
     }
 
@@ -59,9 +60,11 @@ final class StatementBuilder
         [$tenantColumn, $tenantParam] = $this->resolveTenantScope($mapper, $applyTenantScope);
         $resultMapId = $node->hasAttribute('resultMap') ? $this->requireAttribute($node, 'resultMap') : null;
         $selectKey = $this->selectKeyNode($node);
-        $nodes = $this->sql->buildSqlNodes($node, ignoreTags: $selectKey !== null ? ['selectKey'] : []);
-        $staticSql = $this->sql->tryRenderStaticSql($nodes);
-        $rawSql = $staticSql ?? $this->sql->sqlForValidation($nodes);
+        $upsert = $tag === StatementIr::KIND_INSERT ? $this->insert->dialect($node) : null;
+        $builder = $upsert === null ? $this->sql : $this->sql->forDialect($upsert->syntax);
+        $nodes = $builder->buildSqlNodes($node, ignoreTags: $selectKey !== null ? ['selectKey'] : []);
+        $staticSql = $builder->tryRenderStaticSql($nodes);
+        $rawSql = $staticSql ?? $builder->sqlForValidation($nodes);
 
         $select = $tag === StatementIr::KIND_SELECT
             ? $this->select->parse($node, $mapper, $resultMapId, $rawSql, $tenantParam !== null)
@@ -70,7 +73,6 @@ final class StatementBuilder
         if ($bulkParam !== null && !$this->isValidIdentifier($bulkParam)) {
             throw new MapperParseException("Invalid bulkParam name: {$bulkParam}");
         }
-        $upsert = $tag === StatementIr::KIND_INSERT ? $this->insert->dialect($node) : null;
         $insert = $tag === StatementIr::KIND_INSERT
             ? $this->insert->parse(
                 $node, $resultMapId, $rawSql, $selectKey, $bulkParam, $effectiveTextSubstitution, $upsert,
@@ -82,7 +84,7 @@ final class StatementBuilder
         $statement = new StatementIr($tag, $id, $sqlResult['sql'], $client, $resultMapId, $select, $insert);
         $statement->setProfile($profile);
         if ($staticSql === null) {
-            $statement->setSqlNodes($nodes);
+            $statement->setSqlNodes($nodes, $sqlResult['localInputs']);
         }
         $statement->setTestParams($sqlResult['testParams']);
         $statement->setForeachCollections($sqlResult['foreachCollections']);
@@ -267,6 +269,7 @@ final class StatementBuilder
      *   textParams: string[],
      *   testParams: string[],
      *   foreachCollections: array<string, array<string, ?string>>,
+     *   localInputs: array<int, array<string, InputSource>>,
      *   bindNames: string[],
      *   bindParams: string[],
      * }
@@ -321,12 +324,14 @@ final class StatementBuilder
         }
 
         $projectionId = $select?->projectionId;
-        if (!$hasDynamic && $projectionId !== null && !SqlHelper::hasProjection($sql)) {
+        if (!$hasDynamic && $projectionId !== null && !SqlHelper::hasProjection($sql, $this->sql->dialect?->lexerMode() ?? 'portable')) {
             throw new MapperParseException("projection '{$projectionId}' requires /*projection*/ placeholder in SQL for '{$id}'");
         }
 
         if ($insert?->returning !== null && !$hasDynamic) {
-            $sql = SqlHelper::appendReturningClause($sql, $insert->returning);
+            $sql = SqlHelper::appendReturningClause(
+                $sql, $insert->returning, $upsert?->syntax->lexerMode() ?? $this->sql->dialect?->lexerMode() ?? 'portable',
+            );
         }
 
         // Text substitution guard

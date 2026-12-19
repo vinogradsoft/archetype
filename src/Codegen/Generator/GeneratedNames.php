@@ -30,6 +30,14 @@ final class GeneratedNames
         return $override ?? 'set' . self::studly($property);
     }
 
+    public static function lazyClass(string $parentType, string $property): string
+    {
+        $parentType = ltrim($parentType, '\\');
+        $at = strrpos($parentType, '\\');
+        $prefix = $at === false ? '' : substr($parentType, 0, $at + 1);
+        return $prefix . self::studly($property) . 'Lazy';
+    }
+
     public static function lazyLoader(string $property): string
     {
         return 'load' . self::studly($property);

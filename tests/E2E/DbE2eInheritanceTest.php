@@ -5,7 +5,7 @@ namespace Test\E2E;
 
 use Archetype\Codegen\Generator\GeneratorContext;
 use Archetype\Codegen\Generator\StubGenerator;
-use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\Runtime\MapperHelper;
 use Archetype\Database\ClientRegistry;
 use PHPUnit\Framework\TestCase;
@@ -141,20 +141,20 @@ final class DbE2eInheritanceTest extends TestCase
             return self::$registryClassByFixture[$fixturePath];
         }
 
-        $parser = new MapperXmlParser();
+        $compiler = new MappingCompiler();
         $generator = new StubGenerator();
         $path = $this->rootPath($fixturePath);
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
-        $written = $generator->write($mapper, $this->rootPath('var/generated'));
+        $mapping = $compiler->compileFile($path);
+        $written = $generator->write($mapping, $this->rootPath('var/generated'));
         foreach ($written as $file) {
             require_once $file;
         }
 
         $context = new GeneratorContext();
-        $baseName = $mapper->getClassPrefix() ?? $context->baseNameFromNamespace($mapper->getNamespace());
-        $registryClass = $mapper->getNamespace() . '\\' . $baseName . 'Registry';
+        $baseName = $mapping->mapper->getClassPrefix() ?? $context->baseNameFromNamespace($mapping->mapper->getNamespace());
+        $registryClass = $mapping->mapper->getNamespace() . '\\' . $baseName . 'Registry';
         self::$registryClassByFixture[$fixturePath] = $registryClass;
         return $registryClass;
     }

@@ -73,7 +73,7 @@ final class InsertOptionsParser
         }
         if ($insertReturning !== null) {
             $this->assertReturningValue($insertReturning);
-            if (SqlHelper::hasTopLevelReturning($rawSql, $upsert?->syntax->commentStyle() ?? 'portable')) {
+            if (SqlHelper::hasTopLevelReturning($rawSql, $upsert?->syntax->lexerMode() ?? $this->sql->dialect?->lexerMode() ?? 'portable')) {
                 throw new MapperParseException('returning attribute is not allowed when SQL already contains RETURNING');
             }
             if ($insertReturning === '*' && $insertKeyProperty !== null) {

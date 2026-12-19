@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Parser;
 
+use Archetype\Codegen\Dialect\SqlTarget;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\SignatureTypeIr;
 use Archetype\Codegen\Ir\StatementIr;
@@ -30,7 +31,7 @@ final class AttributeParser
         return $this->parseDraft($interfaceFqcn)->validate();
     }
 
-    public function parseDraft(string $interfaceFqcn): MapperDraft
+    public function parseDraft(string $interfaceFqcn, ?SqlTarget $dialect = null): MapperDraft
     {
         $interface = (new InterfaceSignatureReader())->read($interfaceFqcn);
         $ref = new \ReflectionClass($interfaceFqcn);
@@ -46,7 +47,7 @@ final class AttributeParser
 
         $mapper = new MapperIr($mapperAttr->namespace);
         $mapper->setInterface($interface);
-        $draft = new MapperDraft($mapper);
+        $draft = new MapperDraft($mapper, dialect: $dialect);
         $this->collectInto($draft, $interfaceFqcn, $mapperAttr->client);
         return $draft;
     }
@@ -82,10 +83,10 @@ final class AttributeParser
 
         $ref = new \ReflectionClass($interfaceFqcn);
 
-        $builder = new StatementBuilder(new SqlNodeBuilder([]));
+        $builder = new StatementBuilder(new SqlNodeBuilder([], $draft->dialect?->syntax()));
         foreach ($ref->getMethods() as $method) {
             $name = $method->getName();
-            $node = $this->statementNode($method, $defaultClient, $interface->methods[$name]->returnType);
+            $node = $this->statementNode($method, $defaultClient, $interface->methods[$name]->returnType, $draft->dialect);
             if ($node === null) {
                 continue;
             }
@@ -104,8 +105,12 @@ final class AttributeParser
         }
     }
 
-    private function statementNode(\ReflectionMethod $method, string $defaultClient, SignatureTypeIr $return): ?\DOMElement
-    {
+    private function statementNode(
+        \ReflectionMethod $method,
+        string $defaultClient,
+        SignatureTypeIr $return,
+        ?SqlTarget $dialect,
+    ): ?\DOMElement {
         $stmtAttr = null;
         $stmtKind = null;
 
@@ -140,7 +145,7 @@ final class AttributeParser
         }
 
         $doc = new \DOMDocument();
-        if (self::hasDynamicTags($stmtAttr->sql)) {
+        if (self::hasDynamicTags($stmtAttr->sql, $dialect)) {
             $previous = libxml_use_internal_errors(true);
             try {
                 $loaded = $doc->loadXML("<{$stmtKind}>{$stmtAttr->sql}</{$stmtKind}>", LIBXML_NONET | LIBXML_NOCDATA);
@@ -179,7 +184,7 @@ final class AttributeParser
         return $node;
     }
 
-    private static function hasDynamicTags(string $sql): bool
+    private static function hasDynamicTags(string $sql, ?SqlTarget $dialect): bool
     {
         if (!str_contains($sql, '<')) {
             return false;
@@ -188,7 +193,7 @@ final class AttributeParser
         SqlHelper::mapSqlCode($sql, static function (string $part) use (&$found): string {
             $found = $found || preg_match(self::DYNAMIC_TAG_PATTERN, $part) === 1;
             return $part;
-        });
+        }, $dialect?->syntax()->lexerMode() ?? 'portable');
         return $found;
     }
 }

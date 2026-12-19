@@ -4,15 +4,19 @@ declare(strict_types=1);
 namespace Archetype\Codegen\Generator;
 
 use Archetype\Codegen\Analysis\StatementAnalyzer;
+use Archetype\Codegen\Generator\Planner\ParameterBinding;
+use Archetype\Codegen\Generator\Planner\ParameterBindingPlan;
 use Archetype\Codegen\Generator\Planner\WriteMapColumnPlanner;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\ResultMapIr;
+use Archetype\Codegen\Ir\Sql\InputSource;
 use Archetype\Codegen\Ir\StatementIr;
 
 /** @internal Resolve SQL facts through the read and write aliases of one relation. */
 final readonly class CollectionKeyResolver
 {
-    public function __construct(private StatementAnalyzer $analyzer = new StatementAnalyzer()) {}
+    /** @param array<string, ParameterBindingPlan> $bindings */
+    public function __construct(private array $bindings, private StatementAnalyzer $analyzer = new StatementAnalyzer()) {}
 
     /**
      * @param array<string, string> $paramColumns
@@ -87,55 +91,53 @@ final readonly class CollectionKeyResolver
         return $fields;
     }
 
-    /** @return list<string> */
-    public function previousParameters(
+    /** Only one distinct prior value can prove a key, even when SQL uses several aliases for it. */
+    public function previousInput(
         MapperIr $mapper,
         StatementIr $statement,
         ResultMapIr $map,
         string $column,
         ?string $property,
         bool $composite,
-    ): array {
+    ): ?ParameterBinding {
         $analysis = $this->analyzer->analyze($statement);
         if ($analysis->predicates === []) {
-            return [];
+            return null;
         }
         $write = $this->writeColumns($mapper, $statement, $map);
         // The SET target takes precedence over read aliases and placeholder names.
         $columns = array_unique(array_map('strtoupper', $this->candidates($column, $property, $write)));
         $assigned = array_filter($columns, static fn(string $name): bool => isset($analysis->assignments[$name]));
         if (count($assigned) > 1) {
-            return [];
+            return null;
         }
         if ($assigned !== []) {
             $columns = $assigned;
         }
         $previous = null;
-        $tokens = [];
         foreach ($columns as $candidate) {
             foreach ($analysis->predicates[$candidate] ?? [] as $token) {
-                $dot = strpos($token, '.');
-                $root = $dot === false ? '' : substr($token, 0, $dot + 1);
-                $path = substr($token, strlen($root));
-                $field = ResultMapTokenPropertyResolver::normalizeOrOriginal($map, $write, $path);
-                if ($token === $property || $field === $property) {
+                $input = $this->bindings[$statement->getId()]->inputs[$token] ?? null;
+                if ($input === null || $input->source !== InputSource::Argument) {
+                    return null;
+                }
+                if ($property !== null && ($token === $property || $input->property() === $property)) {
                     // The new key is evicted too. This covers an OR on a single column,
                     // but not a mix of old and new components in a composite key.
                     if ($composite) {
-                        return [];
+                        return null;
                     }
                     continue;
                 }
                 // Alternatives may spell the same object property through different write aliases.
-                $key = $root . $field;
-                if ($previous !== null && $previous !== $key) {
-                    return [];
+                if ($previous !== null
+                    && ($previous->root !== $input->root || $previous->property() !== $input->property())) {
+                    return null;
                 }
-                $previous = $key;
-                $tokens[$token] = true;
+                $previous = $input;
             }
         }
-        return array_keys($tokens);
+        return $previous;
     }
 
     /** @return array<string, string> */

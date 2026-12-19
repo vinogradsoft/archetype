@@ -4,7 +4,7 @@ declare(strict_types=1);
 namespace Test\Integration;
 
 use Archetype\Codegen\Generator\StubGenerator;
-use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\MappingCompiler;
 use Archetype\Database\ClientRegistry;
 use PHPUnit\Framework\TestCase;
 
@@ -74,7 +74,7 @@ final class CodegenMappedReadTest extends TestCase
 {
     public function testSnapshotAndIdentityShareTheDeclaredReadContract(): void
     {
-        $ir = (new MapperXmlParser())->parseString(<<<'XML'
+        $mapping = (new MappingCompiler())->compileXml(<<<'XML'
             <mapper namespace="Test\Integration\Generated\ReadPlan" classPrefix="ReadPlan"
                     interface="Test\Integration\MappedReadRepository">
               <embeddableMap id="Point" type="Test\Integration\MappedReadPoint" constructor="auto" readAccess="reflection">
@@ -119,7 +119,7 @@ final class CodegenMappedReadTest extends TestCase
             </mapper>
             XML);
         $generator = new StubGenerator();
-        $files = $generator->generate($ir);
+        $files = $generator->generate($mapping);
         $code = $files['Test/Integration/Generated/ReadPlan/ReadPlanMapper.php'];
         self::assertStringContainsString('($entity->id ?? null)', $code);
         self::assertStringContainsString('($entity->label ?? null)', $code);

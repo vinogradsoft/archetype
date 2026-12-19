@@ -43,13 +43,17 @@ Specify `--out` to keep generated files separate from the input. Without it, the
 
 Use `--dialect pg`, `mysql`, `mariadb` or `sqlite` when every statement in a build uses that database. Pass the same option to `diagnostics` and `codegen`. Rebuild when the target changes. Keep the default `auto` for mixed connections.
 
-`--profile` selects the statement definition. The dialect determines how the compiler handles comments, bindings and locks. For example, PostgreSQL treats the tail of `SELECT 5 --2 + #{p}` as a comment. MySQL evaluates the expression with `:p`. Both builds keep the same PHP signature and emit only the selected branch.
+`--profile` selects the statement definition. The dialect determines how the compiler handles quoting, comments, bindings and locks. For example, PostgreSQL treats the tail of `SELECT 5 --2 + #{p}` as a comment. MySQL evaluates the expression with `:p`. Both builds keep the same PHP signature and emit only the selected branch.
+
+The selected quoting rules also apply when the mapper adds filters, projections, ordering, pagination and row locks. For an `upsert` the insert directive selects the syntax before the compiler reads any placeholders, including those in `<include>` fragments.
+
+In SQLite and ordinary PostgreSQL strings, the backslash before the closing quote in `SELECT 'C:\', #{id}` belongs to the value. PostgreSQL `E'…'` strings and default MySQL and MariaDB strings use backslash escapes. For `NO_BACKSLASH_ESCAPES`, bind such values as parameters. If `auto` sees an unterminated literal under one of the escaping rules, select an explicit target in all three commands or use `#{path}`. For PostgreSQL, the compiler can emit an equivalent `E'…'` literal for a dollar-quoted body so PDO can still recognize the following placeholder.
 
 Use `upsert="pg"` for the generated `ON CONFLICT` form on PostgreSQL and SQLite, and `upsert="mysql"` for MySQL and MariaDB. An incompatible directive, a SQLite row lock or MySQL `returning` fails at compile time. The driver still checks features at runtime. Test your own SQL on the target server. CLI diagnostics uses the matching PostgreSQL or MySQL connection settings when available. For SQLite, run the generated mapper against your application's test database.
 
 ### Removing obsolete classes on rebuild
 
-By default, `codegen` replaces the requested paths, including any manual edits there, and keeps other files. This lets you generate modules one at a time. Both modes check destinations before writing, skip unchanged files and roll back failed replacements.
+By default, `codegen` replaces the requested paths, including any manual edits there, and keeps other files. This lets you generate modules one at a time. Both modes parse the generated PHP and check destinations before writing, skip unchanged files and roll back failed replacements.
 
 To remove obsolete classes when you rename a mapper or disable a module, start with a fresh, dedicated directory outside the inputs. Pass **all active inputs together** on every managed build. For example, to disable an alerts module after the first build, run
 
@@ -78,7 +82,7 @@ php vendor/bin/archetype explain --in mappers --statement readStation --dialect 
 
 Use the same ordered inputs, SQL profile, fetch profile and target as `codegen`. The command compiles the entire input, including attributes and hybrid mappings. If several mappers declare the same ID, add `--namespace 'App\Weather'`. An unknown or ambiguous ID exits with code `2`.
 
-In JSON, `source` identifies the winning XML definition or PHP method. Compare `requestedProfile` with `profile` to spot a fallback. Each entry in `variants` gives the SQL and binding sources. When the final shape depends on the call, `sql` is `null`. Check `runtime` and the template or dynamic nodes. Loop placeholders depend on the actual items. The report also covers policies, identity tracking, relation loading, caches, write order and any separate `selectKey`.
+In JSON, `source` identifies the winning XML definition or PHP method. Compare `requestedProfile` with `profile` to spot a fallback. Check `inputs` for each path, its source, root, declared type and access strategy. A loop-local name also has a `scope`. For `user.id`, a selected getter appears under `method`. Each entry in `variants` gives the SQL and binding sources. When the final shape depends on the call, `sql` is `null`. Check `runtime` and the template or dynamic nodes. Loop placeholders depend on the actual items. The report also covers policies, identity tracking, relation loading, caches, write order and any separate `selectKey`. Lazy relations include the proxy class, loader and collection reset strategy when applicable.
 
 The command writes no classes and opens no database connection. It shows the mapper compiler's decisions. Use `diagnostics` for driver checks and the database's own tools for execution plans.
 

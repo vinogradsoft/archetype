@@ -21,6 +21,30 @@ final class MappedProperty
         return null;
     }
 
+    /** @param \ReflectionClass<object> $class */
+    public static function callableGetter(\ReflectionClass $class, string $name): bool
+    {
+        if (!$class->hasMethod($name)) {
+            return $class->hasMethod('__call');
+        }
+        $method = $class->getMethod($name);
+        return $method->isPublic() && !$method->isStatic() && $method->getNumberOfRequiredParameters() === 0;
+    }
+
+    /** @param \ReflectionClass<object> $class */
+    public static function getter(\ReflectionClass $class, string $property): ?string
+    {
+        $suffix = ucfirst($property);
+        $default = 'get' . $suffix;
+        // A declared isX() takes precedence over a synthetic getX().
+        foreach ([$default, 'is' . $suffix] as $method) {
+            if ($class->hasMethod($method) && self::callableGetter($class, $method)) {
+                return $method;
+            }
+        }
+        return !$class->hasMethod($default) && $class->hasMethod('__call') ? $default : null;
+    }
+
     /** A typed property without a default cannot be restored by assigning null. */
     public static function uninitialize(object $target, \ReflectionProperty $property): void
     {

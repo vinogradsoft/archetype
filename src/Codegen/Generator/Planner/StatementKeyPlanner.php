@@ -3,7 +3,6 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Generator\Planner;
 
-use Archetype\Codegen\Generator\ResultMapTokenPropertyResolver;
 use Archetype\Codegen\Generator\WriteMapPropertyMatcher;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\ResultMapIr;
@@ -102,44 +101,22 @@ final readonly class StatementKeyPlanner
     public function previous(WhereOldKeyPlan $where): ?StatementKeyPlan
     {
         $sources = [];
-        foreach ($where->paramTokens as $name => $tokens) {
-            foreach ($tokens as $tuple) {
-                $source = $this->token($tuple['token']);
-                if ($source !== null) {
-                    $sources[] = ['paramName' => $name] + $source;
-                    continue 2;
-                }
+        foreach ($where->inputs as $name => $input) {
+            $property = $input->property();
+            if ($property === null) {
+                $source = $this->direct($input->root, '');
+            } elseif ($input->type?->className() === ltrim($this->map->getType(), '\\')
+                && ($this->map->findField($property) !== null || str_contains($property, '.'))) {
+                $source = $this->direct($input->root, $property);
+            } else {
+                $source = $this->source(KeySourceKind::WRITE_MAP_OBJECT_READ, $input->root, $property);
             }
-            return null;
+            if ($source === null) {
+                return null;
+            }
+            $sources[] = ['paramName' => $name] + $source;
         }
         return new StatementKeyPlan($sources);
-    }
-
-    /** @return Source|null */
-    private function token(string $token): ?array
-    {
-        if (!in_array($token, $this->statement->getParamNames(), true)) {
-            return null;
-        }
-
-        $signature = $this->statement->getMethodSignature();
-        $parts = explode('.', $token, 2);
-        $root = $parts[0];
-        if (!isset($parts[1])) {
-            if (isset($signature->parameters[$root])) {
-                return $this->direct($root, '');
-            }
-            $property = WriteMapPropertyMatcher::propertyForToken($this->writeColumns, $token);
-            return $property !== null && $this->entity !== null
-                ? $this->source(KeySourceKind::WRITE_MAP_OBJECT_READ, $this->entity, $property) : null;
-        }
-
-        if ($signature?->parameterClass($root) === ltrim($this->map->getType(), '\\')) {
-            $property = ResultMapTokenPropertyResolver::normalizeOrOriginal($this->map, $this->writeColumns, $parts[1]);
-            return $property !== null ? $this->direct($root, $property) : null;
-        }
-        $property = ResultMapTokenPropertyResolver::normalize($this->map, $this->writeColumns, $parts[1]);
-        return $property !== null ? $this->source(KeySourceKind::WRITE_MAP_OBJECT_READ, $root, $property) : null;
     }
 
     /** @return Source|null An empty property only permits a scalar. */

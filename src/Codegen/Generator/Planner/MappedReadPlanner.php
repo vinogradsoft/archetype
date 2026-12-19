@@ -6,6 +6,7 @@ namespace Archetype\Codegen\Generator\Planner;
 use Archetype\Codegen\Ir\EmbeddableMapIr;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\ResultMapIr;
+use Archetype\Mapper\MappedProperty;
 
 /** @internal Plans reads of mapped state for identity, snapshots and writes. */
 final class MappedReadPlanner
@@ -36,10 +37,10 @@ final class MappedReadPlanner
             return false;
         }
         $owner = new \ReflectionClass($type);
-        if (!$owner->hasProperty($property) || $owner->hasMethod('__isset') || $owner->hasMethod('__get')) {
+        if ($owner->hasMethod('__isset') || $owner->hasMethod('__get')) {
             return false;
         }
-        $slot = $owner->getProperty($property);
-        return $slot->isPublic() && !$slot->isStatic() && $slot->getHooks() === [];
+        $slot = MappedProperty::find($owner, $property);
+        return $slot !== null && $slot->isPublic() && !$slot->isStatic() && $slot->getHooks() === [];
     }
 }

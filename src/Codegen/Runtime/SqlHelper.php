@@ -192,19 +192,32 @@ final class SqlHelper
         return $start === 0 ? $sql : $out . substr($sql, $start);
     }
 
+    /** @param 'portable'|'standard'|'mysql' $dialect */
+    private static function plainCode(string $sql, string $dialect): bool
+    {
+        return strpbrk($sql, "'\"`/$-") === false && ($dialect !== 'mysql' || !str_contains($sql, '#'));
+    }
+
     /**
      * Apply a transformation only between quoted literals, identifiers and comments.
      * @internal
+     * @param 'portable'|'standard'|'mysql' $dialect
      * @param callable(string):string $transform
      */
-    public static function mapSqlCode(string $sql, callable $transform): string
+    public static function mapSqlCode(string $sql, callable $transform, string $dialect = 'portable'): string
     {
-        if (strpbrk($sql, "'\"`/$-") === false) {
-            return $transform($sql);
-        }
+        return self::plainCode($sql, $dialect) ? $transform($sql) : self::mapSpans($sql, $transform, $dialect);
+    }
+
+    /**
+     * @param 'portable'|'standard'|'mysql' $dialect
+     * @param callable(string):string $transform
+     */
+    private static function mapSpans(string $sql, callable $transform, string $dialect): string
+    {
         $out = '';
         $pos = 0;
-        foreach (SqlLexer::scan($sql, 'spans') as $offset => $span) {
+        foreach (SqlLexer::scan($sql, 'spans', $dialect) as $offset => $span) {
             if ($pos < $offset) {
                 $out .= $transform(substr($sql, $pos, $offset - $pos));
             }
@@ -214,20 +227,26 @@ final class SqlHelper
         return $pos === strlen($sql) ? $out : $out . $transform(substr($sql, $pos));
     }
 
-    /** @return \Generator<int, string> Only complete, unquoted marker comments. */
-    private static function projectionMarkers(string $sql): \Generator
+    /**
+     * @return \Generator<int, string> Only complete, unquoted marker comments.
+     * @param 'portable'|'standard'|'mysql' $dialect
+     */
+    private static function projectionMarkers(string $sql, string $dialect): \Generator
     {
-        foreach (SqlLexer::scan($sql, 'spans') as $offset => $span) {
+        foreach (SqlLexer::scan($sql, 'spans', $dialect) as $offset => $span) {
             if ($span === SqlLexer::PROJECTION || $span === SqlLexer::GROUP_BY) {
                 yield $offset => $span;
             }
         }
     }
 
-    /** @internal */
-    public static function hasProjection(string $sql): bool
+    /**
+     * @internal
+     * @param 'portable'|'standard'|'mysql' $dialect
+     */
+    public static function hasProjection(string $sql, string $dialect = 'portable'): bool
     {
-        foreach (self::projectionMarkers($sql) as $marker) {
+        foreach (self::projectionMarkers($sql, $dialect) as $marker) {
             if ($marker === SqlLexer::PROJECTION) {
                 return true;
             }
@@ -239,15 +258,16 @@ final class SqlHelper
      * @internal
      * @param list<string> $select
      * @param list<string> $group
+     * @param 'portable'|'standard'|'mysql' $dialect
      */
-    public static function applyProjection(string $sql, array $select, array $group): string
+    public static function applyProjection(string $sql, array $select, array $group, string $dialect = 'portable'): string
     {
         $columns = implode(', ', $select);
         $groupBy = $group === [] ? '' : 'GROUP BY ' . implode(', ', $group);
         $projected = $grouped = false;
         $result = '';
         $start = 0;
-        foreach (self::projectionMarkers($sql) as $offset => $marker) {
+        foreach (self::projectionMarkers($sql, $dialect) as $offset => $marker) {
             $result .= substr($sql, $start, $offset - $start);
             $start = $offset + strlen($marker);
             // A comment can be the only separator between two SQL tokens.
@@ -274,11 +294,14 @@ final class SqlHelper
         return $result . substr($sql, $start);
     }
 
-    /** Collapse SQL whitespace without changing the contents of quoted spans. */
-    public static function normalizeSql(string $sql): string
+    /**
+     * Collapse SQL whitespace without changing the contents of quoted spans.
+     * @param 'portable'|'standard'|'mysql' $dialect
+     */
+    public static function normalizeSql(string $sql, string $dialect = 'portable'): string
     {
         // An optional branch can leave just a comment, e.g. an omitted foreach item.
-        if ((str_contains($sql, '/*') || str_contains($sql, '--')) && trim(SqlBoundaries::codeMask($sql)) === '') {
+        if ((str_contains($sql, '/*') || str_contains($sql, '--')) && trim(SqlBoundaries::codeMask($sql, $dialect)) === '') {
             return '';
         }
         // Isolated ASCII spaces need no rewriting, even inside quotes.
@@ -291,13 +314,21 @@ final class SqlHelper
             return trim($sql);
         }
 
-        return trim(self::mapSqlCode($sql, static fn(string $part): string =>
-            preg_replace('/\s+/', ' ', $part)
-                ?? throw new \RuntimeException('Cannot normalize SQL whitespace: ' . preg_last_error_msg())
-        ));
+        return trim(self::plainCode($sql, $dialect)
+            ? self::collapseSpaces($sql)
+            : self::mapSpans($sql, self::collapseSpaces(...), $dialect));
     }
 
-    /** @internal Both lock clauses are compiled from the validated mapping. */
+    private static function collapseSpaces(string $part): string
+    {
+        return preg_replace('/\s+/', ' ', $part)
+            ?? throw new \RuntimeException('Cannot normalize SQL whitespace: ' . preg_last_error_msg());
+    }
+
+    /**
+     * @internal Both lock clauses are compiled from the validated mapping.
+     * @param 'portable'|'standard'|'mysql' $dialect
+     */
     public static function appendLock(
         Client $client,
         TransactionScope $scope,
@@ -305,6 +336,7 @@ final class SqlHelper
         string $context,
         string $lock,
         ?string $shareMode = null,
+        string $dialect = 'portable',
     ): string {
         if ($client instanceof ProviderCapabilitiesProvider) {
             $capabilities = $client->providerCapabilities();
@@ -315,13 +347,16 @@ final class SqlHelper
             }
         }
         $scope->assertLock($context);
-        return self::appendLockClause($sql, $lock, $context);
+        return self::appendLockClause($sql, $lock, $context, $dialect);
     }
 
-    /** @internal Compose the final SQL without acquiring a lock or inspecting transaction state. */
-    public static function appendLockClause(string $sql, string $lock, string $context): string
+    /**
+     * @internal Compose the final SQL without acquiring a lock or inspecting transaction state.
+     * @param 'portable'|'standard'|'mysql' $dialect
+     */
+    public static function appendLockClause(string $sql, string $lock, string $context, string $dialect = 'portable'): string
     {
-        $sql = SqlBoundaries::statementBody($sql);
+        $sql = SqlBoundaries::statementBody($sql, $dialect);
         if ($sql === '') {
             throw new \RuntimeException("Empty SQL for {$context}");
         }
@@ -329,7 +364,8 @@ final class SqlHelper
         return $sql . "\n" . $lock;
     }
 
-    public static function appendWhereClause(string $sql, string $clause): string
+    /** @param 'portable'|'standard'|'mysql' $dialect */
+    public static function appendWhereClause(string $sql, string $clause, string $dialect = 'portable'): string
     {
         $sql = trim($sql);
         $clause = trim($clause);
@@ -337,7 +373,7 @@ final class SqlHelper
             return $sql;
         }
 
-        $positions = SqlBoundaries::clausePositions($sql);
+        $positions = SqlBoundaries::clausePositions($sql, $dialect);
         if ($positions['setOperator'] !== null) {
             throw new \RuntimeException(
                 'Cannot append WHERE clause to top-level UNION/INTERSECT/EXCEPT query; apply filter in each branch'
@@ -353,54 +389,61 @@ final class SqlHelper
         $where = $positions['where'];
         $hasWhere = $where !== null && ($cut === null || $where < $cut);
         if ($hasWhere) {
-            $head = self::groupDisjunction($head, $where + 5);
-            $clause = self::groupDisjunction($clause);
+            $head = self::groupDisjunction($head, $where + 5, $dialect);
+            $clause = self::groupDisjunction($clause, 0, $dialect);
         }
-        return SqlBoundaries::beforeClause($head) . ($hasWhere ? 'AND ' : 'WHERE ')
-            . ($tail === '' ? $clause : SqlBoundaries::beforeClause($clause) . ltrim($tail));
+        return SqlBoundaries::beforeClause($head, ' ', $dialect) . ($hasWhere ? 'AND ' : 'WHERE ')
+            . ($tail === '' ? $clause : SqlBoundaries::beforeClause($clause, ' ', $dialect) . ltrim($tail));
     }
 
     /**
      * @internal
      * @param string[] $conditions
+     * @param 'portable'|'standard'|'mysql' $dialect
      */
-    public static function joinConditions(array $conditions): string
+    public static function joinConditions(array $conditions, string $dialect = 'portable'): string
     {
         $group = count($conditions) > 1;
         $sql = '';
         foreach ($conditions as $condition) {
             if ($sql !== '') {
-                $sql = SqlBoundaries::beforeClause($sql) . 'AND ';
+                $sql = SqlBoundaries::beforeClause($sql, ' ', $dialect) . 'AND ';
             }
-            $sql .= $group ? self::groupDisjunction($condition) : $condition;
+            $sql .= $group ? self::groupDisjunction($condition, 0, $dialect) : $condition;
         }
-        return SqlBoundaries::beforeClause($sql, '');
+        return SqlBoundaries::beforeClause($sql, '', $dialect);
     }
 
-    /** AND binds more tightly than OR and MySQL XOR on either side of a new filter. */
-    private static function groupDisjunction(string $sql, int $start = 0): string
+    /**
+     * AND binds more tightly than OR and MySQL XOR on either side of a new filter.
+     * @param 'portable'|'standard'|'mysql' $dialect
+     */
+    private static function groupDisjunction(string $sql, int $start = 0, string $dialect = 'portable'): string
     {
         if (preg_match('/\bX?OR\b|\|\|/i', $sql, offset: $start) !== 1) {
             return $sql;
         }
         $predicate = substr($sql, $start);
-        foreach (SqlLexer::scan($predicate, 'tokens') as $word) {
+        foreach (SqlLexer::scan($predicate, 'tokens', $dialect) as $word) {
             if ($word === 'OR' || $word === 'XOR' || $word === '||') {
                 $prefix = $start === 0 ? '' : substr($sql, 0, $start) . ' ';
-                return $prefix . '(' . SqlBoundaries::beforeClause(ltrim($predicate), '') . ')';
+                return $prefix . '(' . SqlBoundaries::beforeClause(ltrim($predicate), '', $dialect) . ')';
             }
         }
 
         return $sql;
     }
 
-    /** @internal The keyset predicate and the outer sort must describe the same sequence. */
-    public static function assertKeysetSource(string $sql): void
+    /**
+     * @internal The keyset predicate and the outer sort must describe the same sequence.
+     * @param 'portable'|'standard'|'mysql' $dialect
+     */
+    public static function assertKeysetSource(string $sql, string $dialect = 'portable'): void
     {
         if (preg_match('/\b(?:ORDER|OFFSET|FETCH|LIMIT|UNION|INTERSECT|EXCEPT)\b/i', $sql) !== 1) {
             return;
         }
-        $positions = SqlBoundaries::clausePositions($sql);
+        $positions = SqlBoundaries::clausePositions($sql, $dialect);
         if ($positions['order'] !== null) {
             throw new \RuntimeException('Keyset pagination defines its own ORDER BY');
         }
@@ -412,14 +455,16 @@ final class SqlHelper
         }
     }
 
-    public static function hasTopLevelSetOperator(string $sql): bool
+    /** @param 'portable'|'standard'|'mysql' $dialect */
+    public static function hasTopLevelSetOperator(string $sql, string $dialect = 'portable'): bool
     {
-        return SqlBoundaries::clausePositions($sql)['setOperator'] !== null;
+        return SqlBoundaries::clausePositions($sql, $dialect)['setOperator'] !== null;
     }
 
-    public static function hasTopLevelRowLock(string $sql): bool
+    /** @param 'portable'|'standard'|'mysql' $dialect */
+    public static function hasTopLevelRowLock(string $sql, string $dialect = 'portable'): bool
     {
-        return SqlBoundaries::clausePositions($sql)['lock'] !== null;
+        return SqlBoundaries::clausePositions($sql, $dialect)['lock'] !== null;
     }
 
     /** @param 'portable'|'standard'|'mysql' $dialect */
@@ -433,15 +478,18 @@ final class SqlHelper
         return SqlBoundaries::clausePositions($sql)['conflict'] !== null;
     }
 
-    /** @internal Insert an already compiled clause before an optional RETURNING and terminator. */
-    public static function appendConflictClause(string $sql, string $clause): string
+    /**
+     * @internal Insert an already compiled clause before an optional RETURNING and terminator.
+     * @param 'portable'|'standard'|'mysql' $dialect
+     */
+    public static function appendConflictClause(string $sql, string $clause, string $dialect = 'portable'): string
     {
-        $positions = SqlBoundaries::clausePositions($sql);
+        $positions = SqlBoundaries::clausePositions($sql, $dialect);
         if ($positions['conflict'] !== null) {
             throw new \RuntimeException('upsert is not allowed when SQL already contains conflict clause');
         }
         $end = str_ends_with(rtrim($sql), ';') ? ';' : '';
-        $body = SqlBoundaries::statementBody($sql);
+        $body = SqlBoundaries::statementBody($sql, $dialect);
         $cut = $positions['returning'];
         if ($cut === null) {
             return $body . ' ' . $clause . $end;
@@ -459,15 +507,17 @@ final class SqlHelper
         return $positions['conflict'] !== null && $positions['set'] !== null && $positions['set'] > $positions['conflict'];
     }
 
-    public static function appendReturningClause(string $sql, string $columns): string
+    /** @param 'portable'|'standard'|'mysql' $dialect */
+    public static function appendReturningClause(string $sql, string $columns, string $dialect = 'portable'): string
     {
-        return SqlBoundaries::beforeClause($sql) . 'RETURNING ' . $columns;
+        return SqlBoundaries::beforeClause($sql, ' ', $dialect) . 'RETURNING ' . $columns;
     }
 
     /**
      * @param array<int, string|\Stringable> $orders
+     * @param 'portable'|'standard'|'mysql' $dialect
      */
-    public static function appendOrderByClauses(string $sql, array $orders): string
+    public static function appendOrderByClauses(string $sql, array $orders, string $dialect = 'portable'): string
     {
         $sql = trim($sql);
         if ($sql === '' || $orders === []) {
@@ -488,7 +538,7 @@ final class SqlHelper
             return $sql;
         }
 
-        $positions = SqlBoundaries::clausePositions($sql);
+        $positions = SqlBoundaries::clausePositions($sql, $dialect);
         $cut = SqlBoundaries::firstTopLevelPos([
             $positions['limit'],
             $positions['offset'],
@@ -501,13 +551,14 @@ final class SqlHelper
         $head = $cut === null ? $sql : substr($sql, 0, $cut);
         $tail = $cut === null ? '' : substr($sql, $cut);
 
-        $prefix = $hasOrderBy ? SqlBoundaries::beforeClause($head, '') . ', ' : SqlBoundaries::beforeClause($head) . 'ORDER BY ';
+        $prefix = $hasOrderBy ? SqlBoundaries::beforeClause($head, '', $dialect) . ', ' : SqlBoundaries::beforeClause($head, ' ', $dialect) . 'ORDER BY ';
         $tail = $tail === '' ? '' : ' ' . ltrim($tail);
 
         return $prefix . implode(', ', $normalized) . $tail;
     }
 
-    public static function appendLimitClause(string $sql, int $limit): string
+    /** @param 'portable'|'standard'|'mysql' $dialect */
+    public static function appendLimitClause(string $sql, int $limit, string $dialect = 'portable'): string
     {
         $sql = trim($sql);
         if ($sql === '') {
@@ -515,7 +566,7 @@ final class SqlHelper
         }
         $limit = max(0, $limit);
 
-        $positions = SqlBoundaries::clausePositions($sql);
+        $positions = SqlBoundaries::clausePositions($sql, $dialect);
         if ($positions['limit'] !== null || $positions['fetch'] !== null) {
             return $sql;
         }
@@ -529,10 +580,11 @@ final class SqlHelper
         $tail = $cut === null ? '' : substr($sql, $cut);
         $tail = $tail === '' ? '' : ' ' . ltrim($tail);
 
-        return SqlBoundaries::beforeClause($head) . 'LIMIT ' . $limit . $tail;
+        return SqlBoundaries::beforeClause($head, ' ', $dialect) . 'LIMIT ' . $limit . $tail;
     }
 
-    public static function appendOffsetClause(string $sql, int $offset): string
+    /** @param 'portable'|'standard'|'mysql' $dialect */
+    public static function appendOffsetClause(string $sql, int $offset, string $dialect = 'portable'): string
     {
         $sql = trim($sql);
         if ($sql === '') {
@@ -540,7 +592,7 @@ final class SqlHelper
         }
         $offset = max(0, $offset);
 
-        $positions = SqlBoundaries::clausePositions($sql);
+        $positions = SqlBoundaries::clausePositions($sql, $dialect);
         if ($positions['offset'] !== null) {
             return $sql;
         }
@@ -555,10 +607,11 @@ final class SqlHelper
         $tail = $tail === '' ? '' : ' ' . ltrim($tail);
 
         $limit = $positions['limit'] === null && $positions['fetch'] === null ? 'LIMIT ' . PHP_INT_MAX . ' ' : '';
-        return SqlBoundaries::beforeClause($head) . $limit . 'OFFSET ' . $offset . $tail;
+        return SqlBoundaries::beforeClause($head, ' ', $dialect) . $limit . 'OFFSET ' . $offset . $tail;
     }
 
-    public static function appendSetAssignment(string $sql, string $assignment): string
+    /** @param 'portable'|'standard'|'mysql' $dialect */
+    public static function appendSetAssignment(string $sql, string $assignment, string $dialect = 'portable'): string
     {
         $sql = trim($sql);
         $assignment = trim($assignment);
@@ -566,7 +619,7 @@ final class SqlHelper
             return $sql;
         }
 
-        $positions = SqlBoundaries::clausePositions($sql);
+        $positions = SqlBoundaries::clausePositions($sql, $dialect);
         if ($positions['set'] === null) {
             return $sql;
         }
@@ -577,15 +630,16 @@ final class SqlHelper
         ]);
         $head = $cut === null ? $sql : substr($sql, 0, $cut);
         $tail = $cut === null ? '' : ' ' . substr($sql, $cut);
-        $head = SqlBoundaries::beforeClause($head, '');
+        $head = SqlBoundaries::beforeClause($head, '', $dialect);
         return $head . (str_ends_with($head, ',') ? ' ' : ', ') . $assignment . $tail;
     }
 
     /**
      * @internal
      * @param array<string, string> $values Policy column => SQL expression
+     * @param 'portable'|'standard'|'mysql' $dialect
      */
-    public static function applyInsertPolicy(string $sql, array $values): string
+    public static function applyInsertPolicy(string $sql, array $values, string $dialect = 'portable'): string
     {
         $sql = trim($sql);
         if ($values === []) {
@@ -602,7 +656,7 @@ final class SqlHelper
         $inValues = false;
         $out = '';
         $start = 0;
-        foreach (SqlLexer::scan($sql, 'tokens') as $offset => $token) {
+        foreach (SqlLexer::scan($sql, 'tokens', $dialect) as $offset => $token) {
             if (!$insert) {
                 $insert = $token === 'INSERT';
                 continue;
@@ -626,7 +680,7 @@ final class SqlHelper
                     // SQLite silently keeps the first value when a column occurs twice.
                     $columns = substr($sql, $columnsStart, $columnsEnd - $columnsStart);
                     $reserved = array_change_key_case($values, CASE_UPPER);
-                    foreach (SqlLexer::scan($columns, 'columns') as $name) {
+                    foreach (SqlLexer::scan($columns, 'columns', $dialect) as $name) {
                         if (isset($reserved[$name])) {
                             throw new \RuntimeException("INSERT already specifies policy column '" . strtolower($name) . "'");
                         }
@@ -650,18 +704,20 @@ final class SqlHelper
         return $out . substr($sql, $start);
     }
 
-    public static function applyWhere(string $sql): string
+    /** @param 'portable'|'standard'|'mysql' $dialect */
+    public static function applyWhere(string $sql, string $dialect = 'portable'): string
     {
-        [$head, $sql, $tail] = SqlBoundaries::fragmentEdges($sql);
+        [$head, $sql, $tail] = SqlBoundaries::fragmentEdges($sql, $dialect);
         while (preg_match('/^(?:AND|OR)(?![\w$])\s*/i', $sql, $match) === 1) {
             $sql = substr($sql, strlen($match[0]));
         }
         return $sql === '' ? '' : 'WHERE ' . $head . $sql . $tail;
     }
 
-    public static function applySet(string $sql): string
+    /** @param 'portable'|'standard'|'mysql' $dialect */
+    public static function applySet(string $sql, string $dialect = 'portable'): string
     {
-        [$head, $sql, $tail] = SqlBoundaries::fragmentEdges($sql);
+        [$head, $sql, $tail] = SqlBoundaries::fragmentEdges($sql, $dialect);
         $sql = trim($sql, ", \t\r\n\v\f");
         return $sql === '' ? '' : 'SET ' . $head . $sql . $tail;
     }
@@ -669,15 +725,17 @@ final class SqlHelper
     /**
      * @param string[] $prefixOverrides
      * @param string[] $suffixOverrides
+     * @param 'portable'|'standard'|'mysql' $dialect
      */
     public static function applyTrim(
         string $sql,
         ?string $prefix,
         ?string $suffix,
         array $prefixOverrides,
-        array $suffixOverrides
+        array $suffixOverrides,
+        string $dialect = 'portable',
     ): string {
-        [$head, $sql, $tail] = SqlBoundaries::fragmentEdges($sql);
+        [$head, $sql, $tail] = SqlBoundaries::fragmentEdges($sql, $dialect);
         if ($sql === '') {
             return '';
         }
@@ -721,8 +779,9 @@ final class SqlHelper
 
     /**
      * @param array<string, string> $map
+     * @param 'portable'|'standard'|'mysql' $dialect
      */
-    public static function replaceParamKeys(string $sql, array $map): string
+    public static function replaceParamKeys(string $sql, array $map, string $dialect = 'portable'): string
     {
         if ($sql === '' || $map === []) {
             return $sql;
@@ -730,7 +789,7 @@ final class SqlHelper
 
         $out = '';
         $start = 0;
-        foreach (SqlLexer::scan($sql, 'paths') as $offset => $name) {
+        foreach (SqlLexer::scan($sql, 'paths', $dialect) as $offset => $name) {
             $end = $offset + 1 + strlen($name);
             if (isset($map[$name])) {
                 $out .= substr($sql, $start, $offset - $start) . ':' . $map[$name];
@@ -769,6 +828,7 @@ final class SqlHelper
     /**
      * @param array<string, mixed> $params
      * @param array<string, mixed>|null $bind
+     * @param 'portable'|'standard'|'mysql' $dialect
      */
     public static function replaceTextParams(
         string $sql,
@@ -776,6 +836,7 @@ final class SqlHelper
         string $mode,
         ?array &$bind = null,
         string $site = '0',
+        string $dialect = 'portable',
     ): string {
         if ($params === []) {
             return $sql;
@@ -787,7 +848,7 @@ final class SqlHelper
         foreach ($params as $name => $value) {
             $replacements['${' . $name . '}'] = self::formatTextParam($value, $mode, $site, $index, $nested);
         }
-        $sql = self::mapSqlCode($sql, static fn(string $part): string => strtr($part, $replacements));
+        $sql = self::mapSqlCode($sql, static fn(string $part): string => strtr($part, $replacements), $dialect);
         if ($nested !== []) {
             if ($bind === null) {
                 throw new \InvalidArgumentException('A bind array is required for a parameterized subquery');

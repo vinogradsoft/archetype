@@ -6,6 +6,7 @@ namespace Test\Integration\GraphInheritance;
 use Archetype\Cache\ArrayL2CacheFactory;
 use Archetype\Cache\RegionsConfiguration;
 use Archetype\Codegen\Generator\StubGenerator;
+use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\Parser\MapperParseException;
 use Archetype\Codegen\Parser\MapperXmlParser;
 use Archetype\Database\ClientRegistry;
@@ -128,8 +129,8 @@ final class CodegenWriteGraphInheritanceTest extends TestCase
 
     public static function setUpBeforeClass(): void
     {
-        $ir = (new MapperXmlParser())->parseString(self::XML);
-        foreach ((new StubGenerator())->write($ir, dirname(__DIR__, 2) . '/var/generated') as $file) {
+        $mapping = (new MappingCompiler())->compileXml(self::XML);
+        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
             require_once $file;
         }
     }
@@ -253,10 +254,10 @@ final class CodegenWriteGraphInheritanceTest extends TestCase
 
     public function testReadWriteCacheRefreshesThroughTheRootLookup(): void
     {
-        $ir = (new MapperXmlParser())->parseString(str_replace(
+        $mapping = (new MappingCompiler())->compileXml(str_replace(
             ['classPrefix="Assets"', 'nonstrict_read_write'], ['classPrefix="Refresh"', 'read_write'], self::XML
         ));
-        foreach ((new StubGenerator())->write($ir, dirname(__DIR__, 2) . '/var/generated') as $file) {
+        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
             require_once $file;
         }
         $mapper = RefreshRegistry::create($this->clients, $this->cache);
@@ -280,9 +281,9 @@ final class CodegenWriteGraphInheritanceTest extends TestCase
     public function testOwnedCollectionCannotWriteAnUndeclaredVariantThroughTheBaseMap(): void
     {
         $xml = preg_replace('~<discriminator .*?</discriminator>~s', '', self::XML);
-        $ir = (new MapperXmlParser())->parseString(str_replace('classPrefix="Assets"', 'classPrefix="Plain"', $xml));
-        self::assertFalse($ir->getResultMap('Asset')->hasDiscriminator());
-        foreach ((new StubGenerator())->write($ir, dirname(__DIR__, 2) . '/var/generated') as $file) {
+        $mapping = (new MappingCompiler())->compileXml(str_replace('classPrefix="Assets"', 'classPrefix="Plain"', $xml));
+        self::assertFalse($mapping->mapper->getResultMap('Asset')->hasDiscriminator());
+        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
             require_once $file;
         }
         $preview = new Preview();
@@ -320,8 +321,8 @@ final class CodegenWriteGraphInheritanceTest extends TestCase
             ['classPrefix="BatchAssets"', ''],
             self::batchXml()
         );
-        $ir = (new MapperXmlParser())->parseString($xml);
-        foreach ((new StubGenerator())->write($ir, dirname(__DIR__, 2) . '/var/generated') as $file) {
+        $mapping = (new MappingCompiler())->compileXml($xml);
+        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
             require_once $file;
         }
         $preview = new Preview();

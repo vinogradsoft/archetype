@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Test\Integration;
 
 use Archetype\Codegen\Generator\StubGenerator;
+use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\Parser\MapperParseException;
 use Archetype\Codegen\Parser\MapperXmlParser;
 use Archetype\Database\ClientRegistry;
@@ -20,7 +21,7 @@ final class CodegenInsertKeyPropertyIntegrationTest extends TestCase
 
     private function writes(): KeyWrites
     {
-        $ir = (new MapperXmlParser())->parseString(<<<'XML'
+        $mapping = (new MappingCompiler())->compileXml(<<<'XML'
 <mapper namespace="Test\Generated\Keys" interface="Test\Integration\KeyWrites">
   <resultMap id="TagMap" type="Test\Integration\KeyTag">
     <id property="id" column="id" cast="int"/>
@@ -50,7 +51,7 @@ final class CodegenInsertKeyPropertyIntegrationTest extends TestCase
   </insert>
 </mapper>
 XML);
-        foreach ((new StubGenerator())->write($ir, $this->rootPath('var/generated')) as $file) {
+        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
             require_once $file;
         }
         $clients = new ClientRegistry();
@@ -63,7 +64,7 @@ XML);
     /** @requires extension pdo_sqlite */
     public function testGraphSnapshotIncludesValuesHydratedByReturning(): void
     {
-        $ir = (new MapperXmlParser())->parseString(<<<'XML'
+        $mapping = (new MappingCompiler())->compileXml(<<<'XML'
 <mapper namespace="Test\Generated\HydratedTags" interface="Test\Integration\ReturningTagWrite">
   <resultMap id="TagMap" type="Test\Integration\KeyTag" insert="saveRow" idStrategy="generated">
     <id property="id" column="id" cast="int"/>
@@ -74,7 +75,7 @@ XML);
   </insert>
 </mapper>
 XML);
-        foreach ((new StubGenerator())->write($ir, $this->rootPath('var/generated')) as $file) {
+        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
             require_once $file;
         }
         $db = new PdoClient(new SqliteAccess([]));
@@ -159,12 +160,12 @@ XML);
 
     public function testSetterBackedKeyRollsBackThroughItsAccessors(): void
     {
-        $ir = (new MapperXmlParser())->parseString(<<<'XML'
+        $mapping = (new MappingCompiler())->compileXml(<<<'XML'
 <mapper namespace="Test\Generated\SetterKeys" interface="Test\Integration\SetterWriter" assign="setter">
   <insert id="save" keyProperty="tag.id">INSERT INTO tags DEFAULT VALUES</insert>
 </mapper>
 XML);
-        foreach ((new StubGenerator())->write($ir, $this->rootPath('var/generated')) as $file) {
+        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
             require_once $file;
         }
         $clients = new ClientRegistry();
@@ -183,7 +184,7 @@ XML);
     /** @requires extension pdo_sqlite */
     public function testExplicitKeyAccessorsRestoreANonNullIdOnRollback(): void
     {
-        $ir = (new MapperXmlParser())->parseString(<<<'XML'
+        $mapping = (new MappingCompiler())->compileXml(<<<'XML'
 <mapper namespace="Test\Generated\AliasedKeys" interface="Test\Integration\SetterWriter" assign="setter">
   <resultMap id="TagMap" type="Test\Integration\SetterTag">
     <id column="id" property="stored_id" readAccess="getter" getter="getId" writeAccess="setter" setter="setId"/>
@@ -191,7 +192,7 @@ XML);
   <insert id="save" keyProperty="tag.stored_id">INSERT INTO tags DEFAULT VALUES</insert>
 </mapper>
 XML);
-        foreach ((new StubGenerator())->write($ir, $this->rootPath('var/generated')) as $file) {
+        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
             require_once $file;
         }
         $clients = new ClientRegistry();
@@ -234,14 +235,14 @@ XML);
 
     public function testADeclaredSetterMustActuallyBeCallable(): void
     {
-        $ir = (new MapperXmlParser())->parseString(<<<'XML'
+        $mapping = (new MappingCompiler())->compileXml(<<<'XML'
 <mapper namespace="Test\Generated\InvalidSetter" interface="Test\Integration\MissingSetterWriter" assign="setter">
   <insert id="save" keyProperty="tag.id">INSERT INTO tags DEFAULT VALUES</insert>
 </mapper>
 XML);
         $this->expectException(\RuntimeException::class);
         $this->expectExceptionMessage('setId');
-        (new StubGenerator())->generate($ir);
+        (new StubGenerator())->generate($mapping);
     }
 
     public static function invalidProperties(): iterable
@@ -253,14 +254,14 @@ XML);
     /** @dataProvider invalidProperties */
     public function testRejectsNonReversibleKeyPropertiesDuringGeneration(string $property): void
     {
-        $ir = (new MapperXmlParser())->parseString(<<<XML
+        $mapping = (new MappingCompiler())->compileXml(<<<XML
 <mapper namespace="Test\Generated\InvalidKey" interface="Test\Integration\InvalidKeyWriter">
   <insert id="save" keyProperty="tag.{$property}">INSERT INTO tags DEFAULT VALUES</insert>
 </mapper>
 XML);
         $this->expectException(\RuntimeException::class);
         $this->expectExceptionMessage("InvalidKeyTag::{$property} must be a mutable instance property");
-        (new StubGenerator())->generate($ir);
+        (new StubGenerator())->generate($mapping);
     }
 
     public function testReturnedRowHydratesTheOriginalArgument(): void
@@ -299,13 +300,13 @@ XML);
 
     public function testInsertKeyPropertyUsesLastInsertIdInGeneratedMapper(): void
     {
-        $parser = new MapperXmlParser();
+        $compiler = new MappingCompiler();
         $generator = new StubGenerator();
         $path = $this->rootPath('tests/fixtures/xml/insert/insert-keyproperty-lastinsert.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
-        $files = $generator->generate($mapper);
+        $mapping = $compiler->compileFile($path);
+        $files = $generator->generate($mapping);
 
         $mapperPath = 'Archetype/Codegen/User/ExampleUserKey/ExampleUserKeyMapper.php';
         $dataAccessPath = 'Archetype/Codegen/User/ExampleUserKey/ExampleUserKeyDataAccess.php';

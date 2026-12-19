@@ -3,11 +3,15 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Generator;
 
+use Archetype\Codegen\Generator\Planner\MapperCachePlan;
+use Archetype\Codegen\Generator\Renderer\CacheDependencies;
+use Archetype\Database\ClientRegistryInterface;
+
 final class RegistryGenerator
 {
     public function __construct(
         private readonly GeneratorContext $context,
-        private readonly TemplateRenderer $templates
+        private readonly PhpClassWriter $classes
     ) {}
 
     public function render(
@@ -15,7 +19,7 @@ final class RegistryGenerator
         string $dataAccessClass,
         string $objectConstructorClass,
         string $mapperClass,
-        bool $mapperNeedsL2 = false
+        MapperCachePlan $cache,
     ): string {
         $namespace = $this->context->namespaceOf($registryClass);
         $class = $this->context->classNameOf($registryClass);
@@ -23,13 +27,19 @@ final class RegistryGenerator
         $objectConstructorShort = $this->context->classNameOf($objectConstructorClass);
         $mapperShort = $this->context->classNameOf($mapperClass);
 
-        return $this->templates->render('registry.php.tpl', [
-            'namespace' => $namespace,
-            'class' => $class,
-            'dataAccessShort' => $dataAccessShort,
-            'objectConstructorShort' => $objectConstructorShort,
-            'mapperShort' => $mapperShort,
-            'mapperCtorArgPass' => $mapperNeedsL2 ? ', $l2CacheFactory, $l2CacheLogger' : '',
-        ]);
+        $cacheParameters = CacheDependencies::parameters($cache->enabled(), promote: false);
+        $dataAccessArgs = CacheDependencies::arguments($cache->needsQueryCache());
+        $mapperArgs = CacheDependencies::arguments($cache->needsMapperCache());
+        $body = <<<PHP
+    public static function create(
+        ClientRegistryInterface \$clientRegistry{$cacheParameters},
+    ): {$mapperShort}
+    {
+        \$dataAccess = new {$dataAccessShort}(\$clientRegistry{$dataAccessArgs});
+        \$objectConstructor = new {$objectConstructorShort}();
+        return new {$mapperShort}(\$dataAccess, \$objectConstructor{$mapperArgs});
+    }
+PHP;
+        return $this->classes->render($namespace, $class, $body, imports: [ClientRegistryInterface::class]);
     }
 }

@@ -4,7 +4,7 @@ declare(strict_types=1);
 namespace Test\Integration;
 
 use Archetype\Codegen\Generator\StubGenerator;
-use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\Post\ExampleNested\Comment;
 use Archetype\Codegen\Post\ExampleNested\ExampleNestedRegistry;
 use Archetype\Codegen\Post\ExampleNested\JoinedAnonymousRegistry;
@@ -31,12 +31,12 @@ final class CodegenAssociationCollectionIntegrationTest extends TestCase
     public function testPessimisticLockRefreshesManagedJoinAndPrefixedChildren(): void
     {
         $xml = file_get_contents($this->rootPath('tests/fixtures/xml/codegen/codegen-post-nested.xml'));
-        $ir = (new MapperXmlParser())->parseString(str_replace(
+        $mapping = (new MappingCompiler())->compileXml(str_replace(
             ['<mapper ', '<select ', 'LEFT JOIN'],
             ['<mapper classPrefix="JoinedLocked" ', '<select lock="update" ', 'JOIN'],
             $xml
         ));
-        foreach ((new StubGenerator())->write($ir, $this->rootPath('var/generated')) as $file) {
+        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
             require_once $file;
         }
         $tx = $this->createStub(TransactionExecutor::class);
@@ -80,8 +80,8 @@ final class CodegenAssociationCollectionIntegrationTest extends TestCase
 
     public function testJoinedObjectsShareIdentityWithoutSharingCollectionMembership(): void
     {
-        $ir = (new MapperXmlParser())->parseFile($this->rootPath('tests/fixtures/xml/codegen/codegen-post-nested.xml'));
-        foreach ((new StubGenerator())->write($ir, $this->rootPath('var/generated')) as $file) {
+        $mapping = (new MappingCompiler())->compileFile($this->rootPath('tests/fixtures/xml/codegen/codegen-post-nested.xml'));
+        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
             require_once $file;
         }
         $first = ['post_id' => 1, 'post_title' => 'First', 'user_id' => 7, 'user_username' => 'Alice',
@@ -132,7 +132,7 @@ final class CodegenAssociationCollectionIntegrationTest extends TestCase
 
     public function testNestedJoinUsesCompleteKeyAndReusesAnAlreadyManagedObject(): void
     {
-        $ir = (new MapperXmlParser())->parseString(<<<'XML'
+        $mapping = (new MappingCompiler())->compileXml(<<<'XML'
 <mapper namespace="Archetype\Codegen\Post\ExampleNested" classPrefix="JoinedComposite"
         interface="Archetype\Codegen\Post\ExampleNested\PostRepository">
   <resultMap id="User" type="Archetype\Codegen\Post\ExampleNested\User">
@@ -157,7 +157,7 @@ final class CodegenAssociationCollectionIntegrationTest extends TestCase
   </select>
 </mapper>
 XML);
-        foreach ((new StubGenerator())->write($ir, $this->rootPath('var/generated')) as $file) {
+        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
             require_once $file;
         }
         $base = ['id' => 1, 'comment_user_id' => 7, 'comment_user_username' => 'Database'];
@@ -190,8 +190,8 @@ XML);
 
     public function testFailedCursorDoesNotPublishAPartialGraphOrDiscardManagedState(): void
     {
-        $ir = (new MapperXmlParser())->parseFile($this->rootPath('tests/fixtures/xml/codegen/codegen-post-nested.xml'));
-        foreach ((new StubGenerator())->write($ir, $this->rootPath('var/generated')) as $file) {
+        $mapping = (new MappingCompiler())->compileFile($this->rootPath('tests/fixtures/xml/codegen/codegen-post-nested.xml'));
+        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
             require_once $file;
         }
         $client = $this->createMock(Client::class);
@@ -222,7 +222,7 @@ XML);
 
     public function testDynamicJoinRespectsProviderAndSharesNewObjectsAcrossPaths(): void
     {
-        $ir = (new MapperXmlParser())->parseString(<<<'XML'
+        $mapping = (new MappingCompiler())->compileXml(<<<'XML'
 <mapper namespace="Archetype\Codegen\Post\ExampleNested" classPrefix="JoinedDynamic"
         interface="Archetype\Codegen\Post\ExampleNested\PostRepository">
   <resultMap id="User" type="Archetype\Codegen\Post\ExampleNested\User">
@@ -245,7 +245,7 @@ XML);
   </select>
 </mapper>
 XML);
-        foreach ((new StubGenerator())->write($ir, $this->rootPath('var/generated')) as $file) {
+        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
             require_once $file;
         }
         foreach ([true, false] as $stream) {
@@ -271,7 +271,7 @@ XML);
 
     public function testKeylessAssociationStillRequiresAValueAndBelongsToItsParent(): void
     {
-        $ir = (new MapperXmlParser())->parseString(<<<'XML'
+        $mapping = (new MappingCompiler())->compileXml(<<<'XML'
 <mapper namespace="Archetype\Codegen\Post\ExampleNested" classPrefix="JoinedAnonymous"
         interface="Archetype\Codegen\Post\ExampleNested\PostRepository">
   <resultMap id="User" type="Archetype\Codegen\Post\ExampleNested\User">
@@ -287,7 +287,7 @@ XML);
   </select>
 </mapper>
 XML);
-        foreach ((new StubGenerator())->write($ir, $this->rootPath('var/generated')) as $file) {
+        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
             require_once $file;
         }
         $row = ['user_username' => 'Same'];
@@ -310,12 +310,12 @@ XML);
 
     public function testCacheAndNestedSelectsKeepBufferedAccess(): void
     {
-        $parser = new MapperXmlParser();
+        $compiler = new MappingCompiler();
         $generator = new StubGenerator();
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-post-nested');
         $xml = file_get_contents($path . '.xml');
         $cached = str_replace('id="findPostsByUser"', 'id="findPostsByUser" cacheTtl="30"', $xml);
-        $secondary = $parser->parseString(<<<'XML'
+        $secondary = $compiler->compileXml(<<<'XML'
 <mapper namespace="Archetype\Codegen\Post\ExampleNested"
         interface="Archetype\Codegen\Post\ExampleNested\PostCollectionRepository">
   <resultMap id="User" type="Archetype\Codegen\Post\ExampleNested\User">
@@ -334,12 +334,12 @@ XML);
 </mapper>
 XML);
         foreach ([
-            $parser->parseString($cached),
-            $parser->parseFile($path . '-select.xml'),
-            $parser->parseFile($path . '-select-batch.xml'),
+            $compiler->compileXml($cached),
+            $compiler->compileFile($path . '-select.xml'),
+            $compiler->compileFile($path . '-select-batch.xml'),
             $secondary,
-        ] as $ir) {
-            $files = $generator->generate($ir);
+        ] as $mapping) {
+            $files = $generator->generate($mapping);
             $access = $files['Archetype/Codegen/Post/ExampleNested/ExampleNestedDataAccess.php'];
             self::assertStringContainsString('function findPostsByUser(int $userId): array', $access);
             self::assertStringNotContainsString('selectStream(', $access);
@@ -348,13 +348,13 @@ XML);
 
     public function testAssociationAndCollectionGenerateGroupingCode(): void
     {
-        $parser = new MapperXmlParser();
+        $compiler = new MappingCompiler();
         $generator = new StubGenerator();
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-post-nested.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
-        $files = $generator->generate($mapper);
+        $mapping = $compiler->compileFile($path);
+        $files = $generator->generate($mapping);
 
         $mapperPath = 'Archetype/Codegen/Post/ExampleNested/ExampleNestedMapper.php';
         $this->assertArrayHasKey($mapperPath, $files);

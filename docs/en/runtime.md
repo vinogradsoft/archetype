@@ -251,6 +251,8 @@ apply the intended edits to the fresh instance.
 
 The identity map answers “which PHP object represents this key?” A query cache answers “can I reuse the rows from an earlier query?” Keeping those questions separate helps explain what you see inside a transaction.
 
+With caching disabled, the generated `Registry::create($clients)` takes just the client registry. When any L2 region is configured you may pass the cache factory and logger as additional arguments. Only a query cache adds these dependencies to `DataAccess`. The mapper receives them for entities or collections.
+
 A query with `cacheTtl` caches rows by client name, region, SQL and bound values. Without a factory, the cache belongs to a single generated `DataAccess` instance. Use a shared factory to reuse entries between mappers. Assign separate cache namespaces to deployments that use the same client names for different databases.
 
 Bindings and result rows containing streams or objects bypass caching. An entity cache hit must match the requested ID and the row metadata. A collection stores ordered IDs. A hit does not renew the lifetime of its target entities. If a target disappears, the mapper rebuilds the list.

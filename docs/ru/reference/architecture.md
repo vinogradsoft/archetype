@@ -11,15 +11,15 @@ XML или PHP-атрибуты
         ↓
 MapperDraft (сбор запросов и отложенных ссылок)
         ↓
-MapperValidator (ссылки, сигнатуры, граф записи)
+MapperValidator (ссылки, сигнатуры, привязки, граф записи)
         ↓
-Планирование SQL, чтения и записи для выбранного профиля
+Планирование SQL, чтения, записи и кэша для выбранного профиля
         ↓
 CompiledMapping ───→ Диагностика статического SQL и explain
         ↓
 StubGenerator (генерация PHP-классов)
         ↓
-GeneratedFiles → GenerationPlan → GenerationPublisher (запись на диск)
+GeneratedFiles → проверка PHP → GenerationPlan → публикация
         ↓
 Вызов методов из приложения
 ```
@@ -46,19 +46,35 @@ GeneratedFiles → GenerationPlan → GenerationPublisher (запись на д�
 
 ### Планирование и генерация
 
-`MappingCompiler::compileXml()` и `compileAttributes()` возвращают `CompiledMapping`. Передавайте его целиком в `StubGenerator::generate()` для получения PHP в памяти или в `StubGenerator::write()` для записи файлов. Повторные вызовы используют те же планы. При передаче изменяемого `MapperIr` генератор строит планы заново.
+Методы `MappingCompiler::compileFile()`, `compileXml()` и `compileAttributes()` возвращают `CompiledMapping`. `StubGenerator` принимает только такой результат. Для частичной сборки дополняйте `MapperDraft` и завершите её вызовом `$draft->compile()`. Если нужен другой профиль или диалект, создайте отдельный черновик. Уже скомпилированная карта останется прежней.
+
+```php
+use Archetype\Codegen\Dialect\SqlTarget;
+use Archetype\Codegen\Generator\StubGenerator;
+use Archetype\Codegen\MappingCompiler;
+
+$compiler = new MappingCompiler();
+$mapping = $compiler->compileFile(__DIR__ . '/posts.xml', dialect: SqlTarget::PgSql);
+$generator = new StubGenerator();
+$phpByPath = $generator->generate($mapping);
+$written = $generator->write($mapping, __DIR__ . '/var/generated');
+```
+
+`generate()` возвращает массив «относительный путь → PHP». `write()` использует те же планы, генерирует файлы и записывает их. Если нужен только один из этих результатов, достаточно соответствующего вызова. Для нескольких файлов с общим порядком вставки и слиянием XML используйте [`codegen`](cli-reference.md).
 
 | Поле `CompiledMapping` | Что уже вычислено |
 |---|---|
 | `mapper` | Проверенные карты и запросы выбранных профилей SQL и загрузки связей |
+| `bindings[$id]` | Исходные пути, аргументы и локальные переменные, доступ к свойствам и преобразования |
 | `sql[$id]` | Имена параметров, варианты SQL с их привязками, фильтры, блокировка и отдельный план `selectKey` |
 | `reads` | Карта результата, аргументы критериев, проекции и пагинации, загрузка связей, поток, переиспользование объектов и поиск по ключу |
+| `cache` | Регионы запросов, сущностей и коллекций, источники строк для ID и индексы инвалидации |
 | `writeGraph` | Порядок записи зависимых объектов и вспомогательные методы, проверенные на конфликты имён |
 | `writes` | Тот же граф, операции по картам и правила обновления кэша при прямой записи и записи графа |
 
 Например, в `SELECT 5 --2 + #{p}` PostgreSQL видит комментарий, а MySQL выполняет вычитание отрицательного числа. `SqlPlanner` связывает текст и набор значений в `SqlVariant`. По умолчанию сгенерированный метод выбирает вариант по сведениям клиента. В первом случае он не читает `p` и не передаёт лишнюю привязку. [Диагностика](diagnostics.md) берёт статический SQL из того же плана. Если варианты совпали, в методе нет проверки диалекта.
 
-Когда СУБД известна, передайте [`--dialect`](cli-reference.md#выбор-субд-при-сборке) или `dialect: SqlTarget::PgSql` в `MappingCompiler::compileXml()` или `compileAttributes()`. `SqlTarget` проверяет совместимость директив и выбирает правила `SqlDialect`. Планировщик строит один вариант, в том числе для `selectKey` и динамических узлов. Вызов сохраняет проверки доступности операций у клиента и состояния транзакции.
+Когда СУБД известна, передайте [`--dialect`](cli-reference.md#выбор-субд-при-сборке) или `dialect: SqlTarget::PgSql` в `compileFile()`, `compileXml()` или `compileAttributes()`. `SqlTarget` проверяет совместимость директив и выбирает правила `SqlDialect`. Планировщик строит один вариант, в том числе для `selectKey` и динамических узлов. Вызов сохраняет проверки доступности операций у клиента и состояния транзакции.
 
 Если динамический `SELECT` ограничен организацией, общим фильтром и признаком удаления, `SqlPolicyPlan` объединяет постоянные условия при сборке. Ветви с `OR` получают скобки. При вызове метода достаточно один раз найти место для этого условия перед сортировкой и ограничением числа строк. Значения параметров и дополнительные условия от `policyScopeParam` по-прежнему зависят от конкретного вызова.
 
@@ -78,11 +94,44 @@ GeneratedFiles → GenerationPlan → GenerationPublisher (запись на д�
 | Изменить запись связей | `RelationWritePlanner` ставит чтение и проверку замещающих коллекций перед первым `unlinkByOwner`. `RelationWriteRenderer` выводит операции, `WriteStateRenderer` обновляет снимки и кэш | Чтение коллекций, проверка ключей и запись в запланированном порядке |
 | Изменить правило имени геттера или сеттера | `GeneratedNames` используют проверка коллизий, генератор и планировщик ключа вставки | Вызов выбранного метода |
 
-Генераторы строят PHP-код по этим решениям. Шаблоны библиотеки лежат в [каталоге генератора](../../../src/Codegen/Generator/templates). `TemplateRenderer` читает каждый встроенный шаблон один раз за время жизни экземпляра. В своём каталоге можно переопределить [фрагмент кэша коллекций](../../../src/Codegen/Generator/templates/collection_cache.php.tpl). Если файла нет, используется встроенный фрагмент. [XML-схема](../../../resources/xsd/mapper-v1.xsd) нужна для проверки структуры файла в редакторе.
+### Настройка вывода PHP
+
+[`PhpClassWriter`](../../../src/Codegen/Generator/PhpClassWriter.php) оформляет файл и объявление класса. Рендереры методов получают планы. Например, [`CollectionCacheRenderer`](../../../src/Codegen/Generator/Renderer/CollectionCacheRenderer.php) знает порядок ID и способ восстановить строки, а `CacheRegionRenderer` выводит общие операции над регионами. Проверки блокировок и события при обращении к хранилищу выполняет `RegionPersister`.
+
+Заголовок только для мапперов и комментарий перед кодом кэша коллекций можно задать при создании генератора. В примере `$mapping` получен через `compileFile()`.
+
+```php
+use Archetype\Codegen\Generator\GeneratorContext;
+use Archetype\Codegen\Generator\PhpClassWriter;
+use Archetype\Codegen\Generator\Planner\CollectionCacheReadPlan;
+use Archetype\Codegen\Generator\Renderer\CollectionCacheRenderer;
+use Archetype\Codegen\Generator\StubGenerator;
+
+$classes = new class extends PhpClassWriter {
+    protected function header(string $namespace, string $name): string
+    {
+        $base = parent::header($namespace, $name);
+        return str_ends_with($name, 'Mapper') ? $base . "\n// Generated mapper" : $base;
+    }
+};
+$collections = new class extends CollectionCacheRenderer {
+    public function render(CollectionCacheReadPlan $plan, GeneratorContext $context): string
+    {
+        return "    // Collection cache\n" . parent::render($plan, $context);
+    }
+};
+
+$generator = new StubGenerator(classes: $classes, collections: $collections);
+$files = $generator->generate($mapping);
+```
+
+Те же именованные аргументы `classes` и `collections` принимает `Archetype\Tool\CodegenTool`. Настройки действуют в пределах экземпляра. Каталоги шаблонов больше не используются. Для общего класса `AggregateOrder` порядок вычисляется по всему набору входов.
+
+`MapperCachePlan` определяет состав конструкторов. Без L2 вызов `Registry::create($clients)` принимает один аргумент. При включённом кэше можно передать фабрику и журнал. Кэш запросов получает `DataAccess`, кэш сущностей и коллекций получает маппер.
 
 Повторяйте [`codegen`](cli-reference.md) при изменении маппинга, атрибутов и сигнатур PHP. Укажите каталог вывода в `--out` и [подключите его через Composer](installation.md#автозагрузка-сгенерированных-классов). Исправляйте исходный контракт или генератор.
 
-`GeneratedFiles` проверяет коллизии между классами всех мапперов. `GenerationPlan` сравнивает полученные файлы с каталогом на диске. Для [`--managed`](cli-reference.md#повторная-сборка-с-удалением-устаревших-классов) `GenerationManifest` подтверждает состав предыдущей сборки. Предпросмотр заканчивается на этом шаге. `GenerationPublisher` готовит временные файлы и резервные копии, затем публикует изменения. Эти операции выполняются при сборке. В приложении достаточно готовых PHP-классов.
+`GeneratedFiles` проверяет коллизии между классами всех мапперов. Перед записью и при `--dry-run` `GenerationPublisher` разбирает каждый PHP-файл через `PhpToken::tokenize(..., TOKEN_PARSE)`. Синтаксическая ошибка в собственном рендерере оставляет опубликованные файлы и манифест без изменений. `GenerationPlan` сравнивает полученные файлы с каталогом на диске. Для [`--managed`](cli-reference.md#повторная-сборка-с-удалением-устаревших-классов) `GenerationManifest` подтверждает состав предыдущей сборки. Предпросмотр заканчивается на этом шаге. `GenerationPublisher` готовит временные файлы и резервные копии, затем публикует изменения. Эти операции выполняются при сборке. В приложении достаточно готовых PHP-классов.
 
 ## Что получает приложение
 

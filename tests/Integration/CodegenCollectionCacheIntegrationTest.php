@@ -4,20 +4,20 @@ declare(strict_types=1);
 namespace Test\Integration;
 
 use Archetype\Codegen\Generator\StubGenerator;
-use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\MappingCompiler;
 use PHPUnit\Framework\TestCase;
 
 final class CodegenCollectionCacheIntegrationTest extends TestCase
 {
     public function testReadOnlySelectCollectionGeneratesL2ReadThrough(): void
     {
-        $parser = new MapperXmlParser();
+        $compiler = new MappingCompiler();
         $generator = new StubGenerator();
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-post-select-collection-cache.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
-        $files = $generator->generate($mapper);
+        $mapping = $compiler->compileFile($path);
+        $files = $generator->generate($mapping);
 
         $mapperPath = 'Archetype/Codegen/Post/ExampleNestedCache/ExampleNestedCacheMapper.php';
         $registryPath = 'Archetype/Codegen/Post/ExampleNestedCache/ExampleNestedCacheRegistry.php';
@@ -35,11 +35,13 @@ final class CodegenCollectionCacheIntegrationTest extends TestCase
         $this->assertStringContainsString("'Archetype\\\\Codegen\\\\Post\\\\ExampleNestedCache\\\\Post::comments' => [", $mapperCode);
         $this->assertStringContainsString("'usage' => 'read_only'", $mapperCode);
         $this->assertStringContainsString("'region' => 'posts.comments'", $mapperCode);
-        $this->assertStringContainsString('private const L2_COLLECTION_CACHE_OWNER_RELATIONS = [', $mapperCode);
-        $this->assertStringContainsString('private const L2_COLLECTION_CACHE_TARGET_RELATIONS = [', $mapperCode);
-        $this->assertStringContainsString('private function l2CollectionCacheEvict(string $relationId, ?string $key): void', $mapperCode);
-        $this->assertStringContainsString("'Archetype\\\\Codegen\\\\Post\\\\ExampleNestedCache\\\\Comment' => [", $mapperCode);
-        $this->assertStringContainsString("'Archetype\\\\Codegen\\\\Post\\\\ExampleNestedCache\\\\Post' => [", $mapperCode);
+        foreach (['L2_COLLECTION_CACHE_OWNER_RELATIONS', 'L2_COLLECTION_CACHE_TARGET_RELATIONS',
+            'l2CollectionCacheOwnerRelationIds', 'l2CollectionCacheTargetRelationIds'] as $unused) {
+            self::assertStringNotContainsString($unused, $mapperCode);
+        }
+        self::assertTrue($mapping->cache->collections->affectsType(\Archetype\Codegen\Post\ExampleNestedCache\Post::class));
+        self::assertTrue($mapping->cache->collections->affectsType(\Archetype\Codegen\Post\ExampleNestedCache\Comment::class));
+        self::assertStringContainsString('private function l2CollectionCacheEvict(string $relationId, ?string $key): void', $mapperCode);
         $this->assertStringContainsString(
             'public function transactionExecutor(string $client): \\Archetype\\Database\\TransactionExecutor',
             $dataAccessCode
@@ -140,13 +142,13 @@ final class CodegenCollectionCacheIntegrationTest extends TestCase
 
     public function testLazyReadOnlySelectCollectionUsesL2ReadThrough(): void
     {
-        $parser = new MapperXmlParser();
+        $compiler = new MappingCompiler();
         $generator = new StubGenerator();
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-post-select-collection-cache-lazy.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
-        $files = $generator->generate($mapper);
+        $mapping = $compiler->compileFile($path);
+        $files = $generator->generate($mapping);
 
         $mapperPath = 'Archetype/Codegen/Post/ExampleLazyCollectionCache/ExampleLazyCollectionCacheMapper.php';
         $this->assertArrayHasKey($mapperPath, $files);
@@ -164,13 +166,13 @@ final class CodegenCollectionCacheIntegrationTest extends TestCase
 
     public function testReadWriteSelectCollectionAlsoGeneratesL2ReadThrough(): void
     {
-        $parser = new MapperXmlParser();
+        $compiler = new MappingCompiler();
         $generator = new StubGenerator();
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-post-select-collection-cache-readwrite.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
-        $files = $generator->generate($mapper);
+        $mapping = $compiler->compileFile($path);
+        $files = $generator->generate($mapping);
 
         $mapperPath = 'Archetype/Codegen/Post/ExampleNestedCache/ExampleNestedCacheMapper.php';
         $this->assertArrayHasKey($mapperPath, $files);
@@ -191,13 +193,13 @@ final class CodegenCollectionCacheIntegrationTest extends TestCase
 
     public function testNestedTargetSelectRelationsGenerateCachedHydrationPath(): void
     {
-        $parser = new MapperXmlParser();
+        $compiler = new MappingCompiler();
         $generator = new StubGenerator();
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-post-select-collection-cache-target-select.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
-        $files = $generator->generate($mapper);
+        $mapping = $compiler->compileFile($path);
+        $files = $generator->generate($mapping);
 
         $mapperPath = 'Archetype/Codegen/Post/ExampleTargetSelectCollectionCache/ExampleTargetSelectCollectionCacheMapper.php';
         $this->assertArrayHasKey($mapperPath, $files);
@@ -214,13 +216,13 @@ final class CodegenCollectionCacheIntegrationTest extends TestCase
 
     public function testDirectTargetCrudUsesWriteMapWhenTargetResultMapHasNoOwnerKey(): void
     {
-        $parser = new MapperXmlParser();
+        $compiler = new MappingCompiler();
         $generator = new StubGenerator();
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-post-select-collection-cache-write-map.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
-        $files = $generator->generate($mapper);
+        $mapping = $compiler->compileFile($path);
+        $files = $generator->generate($mapping);
 
         $mapperPath = 'Archetype/Codegen/Post/ExampleWriteMapCache/ExampleWriteMapCacheMapper.php';
         $this->assertArrayHasKey($mapperPath, $files);
@@ -270,13 +272,13 @@ final class CodegenCollectionCacheIntegrationTest extends TestCase
 
     public function testDynamicTargetUpdateFieldsUsesLookupWhenOwnerKeyMayMutate(): void
     {
-        $parser = new MapperXmlParser();
+        $compiler = new MappingCompiler();
         $generator = new StubGenerator();
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-post-select-collection-cache-dynamic-fields.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
-        $files = $generator->generate($mapper);
+        $mapping = $compiler->compileFile($path);
+        $files = $generator->generate($mapping);
 
         $mapperPath = 'Archetype/Codegen/Post/ExampleDynamicFieldsCache/ExampleDynamicFieldsCacheMapper.php';
         $this->assertArrayHasKey($mapperPath, $files);
@@ -301,13 +303,13 @@ final class CodegenCollectionCacheIntegrationTest extends TestCase
 
     public function testDynamicTargetUpdateFieldsWithoutOldKeySourceGeneratesRuntimeGuard(): void
     {
-        $parser = new MapperXmlParser();
+        $compiler = new MappingCompiler();
         $generator = new StubGenerator();
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-post-select-collection-cache-dynamic-fields-guarded.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
-        $files = $generator->generate($mapper);
+        $mapping = $compiler->compileFile($path);
+        $files = $generator->generate($mapping);
 
         $mapperPath = 'Archetype/Codegen/Post/ExampleDynamicFieldsGuardedCache/ExampleDynamicFieldsGuardedCacheMapper.php';
         $this->assertArrayHasKey($mapperPath, $files);
@@ -328,13 +330,13 @@ final class CodegenCollectionCacheIntegrationTest extends TestCase
 
     public function testWriteGraphTargetUpdateFieldsUsesLookupWhenOwnerKeyMayMutate(): void
     {
-        $parser = new MapperXmlParser();
+        $compiler = new MappingCompiler();
         $generator = new StubGenerator();
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-post-select-collection-cache-graph-fields.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
-        $files = $generator->generate($mapper);
+        $mapping = $compiler->compileFile($path);
+        $files = $generator->generate($mapping);
 
         $mapperPath = 'Archetype/Codegen/Post/ExampleGraphFieldsCache/ExampleGraphFieldsCacheMapper.php';
         $this->assertArrayHasKey($mapperPath, $files);
@@ -359,13 +361,13 @@ final class CodegenCollectionCacheIntegrationTest extends TestCase
 
     public function testOwnerDynamicUpdateFieldsUsesLookupWhenCollectionKeyMayMutate(): void
     {
-        $parser = new MapperXmlParser();
+        $compiler = new MappingCompiler();
         $generator = new StubGenerator();
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-post-select-collection-cache-owner-dynamic-lookup.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
-        $files = $generator->generate($mapper);
+        $mapping = $compiler->compileFile($path);
+        $files = $generator->generate($mapping);
 
         $mapperPath = 'Archetype/Codegen/Post/ExampleOwnerDynamicLookupCache/ExampleOwnerDynamicLookupCacheMapper.php';
         $this->assertArrayHasKey($mapperPath, $files);
@@ -398,13 +400,13 @@ final class CodegenCollectionCacheIntegrationTest extends TestCase
 
     public function testOwnerDynamicUpdateFieldsWithoutOldKeySourceGeneratesRuntimeGuard(): void
     {
-        $parser = new MapperXmlParser();
+        $compiler = new MappingCompiler();
         $generator = new StubGenerator();
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-post-select-collection-cache-owner-dynamic-guarded.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
-        $files = $generator->generate($mapper);
+        $mapping = $compiler->compileFile($path);
+        $files = $generator->generate($mapping);
 
         $mapperPath = 'Archetype/Codegen/Post/ExampleOwnerDynamicGuardedCache/ExampleOwnerDynamicGuardedCacheMapper.php';
         $this->assertArrayHasKey($mapperPath, $files);
@@ -428,13 +430,13 @@ final class CodegenCollectionCacheIntegrationTest extends TestCase
 
     public function testOwnerDynamicUpdateUsesWhereOldKeyWhenLookupIsUnavailable(): void
     {
-        $parser = new MapperXmlParser();
+        $compiler = new MappingCompiler();
         $generator = new StubGenerator();
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-post-select-collection-cache-owner-dynamic-where.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
-        $files = $generator->generate($mapper);
+        $mapping = $compiler->compileFile($path);
+        $files = $generator->generate($mapping);
 
         $mapperPath = 'Archetype/Codegen/Post/ExampleOwnerDynamicWhereCache/ExampleOwnerDynamicWhereCacheMapper.php';
         $this->assertArrayHasKey($mapperPath, $files);
@@ -459,13 +461,13 @@ final class CodegenCollectionCacheIntegrationTest extends TestCase
 
     public function testOwnerCurrentKeyCanComeFromWriteMapWhenResultMapOmitsRelationProperty(): void
     {
-        $parser = new MapperXmlParser();
+        $compiler = new MappingCompiler();
         $generator = new StubGenerator();
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-post-select-collection-cache-owner-write-map.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
-        $files = $generator->generate($mapper);
+        $mapping = $compiler->compileFile($path);
+        $files = $generator->generate($mapping);
 
         $mapperPath = 'Archetype/Codegen/Post/ExampleOwnerWriteMapCache/ExampleOwnerWriteMapCacheMapper.php';
         $this->assertArrayHasKey($mapperPath, $files);
@@ -488,13 +490,13 @@ final class CodegenCollectionCacheIntegrationTest extends TestCase
 
     public function testWriteGraphTargetUpdateFieldsWithoutOldKeySourceGeneratesRuntimeGuard(): void
     {
-        $parser = new MapperXmlParser();
+        $compiler = new MappingCompiler();
         $generator = new StubGenerator();
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-post-select-collection-cache-graph-fields-guarded.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
-        $files = $generator->generate($mapper);
+        $mapping = $compiler->compileFile($path);
+        $files = $generator->generate($mapping);
 
         $mapperPath = 'Archetype/Codegen/Post/ExampleGraphFieldsGuardedCache/ExampleGraphFieldsGuardedCacheMapper.php';
         $this->assertArrayHasKey($mapperPath, $files);
@@ -518,13 +520,13 @@ final class CodegenCollectionCacheIntegrationTest extends TestCase
 
     public function testDynamicTargetUpdateUsesLookupFallbackWhenSnapshotAndWhereOldKeyAreUnavailable(): void
     {
-        $parser = new MapperXmlParser();
+        $compiler = new MappingCompiler();
         $generator = new StubGenerator();
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-post-select-collection-cache-dynamic-lookup.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
-        $files = $generator->generate($mapper);
+        $mapping = $compiler->compileFile($path);
+        $files = $generator->generate($mapping);
 
         $mapperPath = 'Archetype/Codegen/Post/ExampleDynamicLookupCache/ExampleDynamicLookupCacheMapper.php';
         $this->assertArrayHasKey($mapperPath, $files);
@@ -560,13 +562,13 @@ final class CodegenCollectionCacheIntegrationTest extends TestCase
 
     public function testDynamicLookupReadsOldKeyFromPhysicalLookupColumnAcrossAliasMismatch(): void
     {
-        $parser = new MapperXmlParser();
+        $compiler = new MappingCompiler();
         $generator = new StubGenerator();
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-post-select-collection-cache-dynamic-lookup-alias.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
-        $files = $generator->generate($mapper);
+        $mapping = $compiler->compileFile($path);
+        $files = $generator->generate($mapping);
 
         $mapperPath = 'Archetype/Codegen/Post/ExampleDynamicLookupAliasCache/ExampleDynamicLookupAliasCacheMapper.php';
         $this->assertArrayHasKey($mapperPath, $files);
@@ -591,13 +593,13 @@ final class CodegenCollectionCacheIntegrationTest extends TestCase
 
     public function testDirectTargetReparentUsesWhereParamAsOldCollectionKeyWithoutSnapshot(): void
     {
-        $parser = new MapperXmlParser();
+        $compiler = new MappingCompiler();
         $generator = new StubGenerator();
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-post-select-collection-cache-reparent-param.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
-        $files = $generator->generate($mapper);
+        $mapping = $compiler->compileFile($path);
+        $files = $generator->generate($mapping);
 
         $mapperPath = 'Archetype/Codegen/Post/ExampleReparentParamCache/ExampleReparentParamCacheMapper.php';
         $this->assertArrayHasKey($mapperPath, $files);
@@ -625,13 +627,13 @@ final class CodegenCollectionCacheIntegrationTest extends TestCase
 
     public function testEmbeddableTargetOwnerKeyUsesSnapshotColumnKeys(): void
     {
-        $parser = new MapperXmlParser();
+        $compiler = new MappingCompiler();
         $generator = new StubGenerator();
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-post-select-collection-cache-embeddable-key.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
-        $files = $generator->generate($mapper);
+        $mapping = $compiler->compileFile($path);
+        $files = $generator->generate($mapping);
 
         $mapperPath = 'Archetype/Codegen/Post/ExampleEmbeddableKeyCache/ExampleEmbeddableKeyCacheMapper.php';
         $this->assertArrayHasKey($mapperPath, $files);
@@ -660,13 +662,13 @@ final class CodegenCollectionCacheIntegrationTest extends TestCase
 
     public function testWriteMapWhereOldKeyIsRecoveredFromObjectBackedWriteMap(): void
     {
-        $parser = new MapperXmlParser();
+        $compiler = new MappingCompiler();
         $generator = new StubGenerator();
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-post-select-collection-cache-reparent-write-map-where.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
-        $files = $generator->generate($mapper);
+        $mapping = $compiler->compileFile($path);
+        $files = $generator->generate($mapping);
 
         $mapperPath = 'Archetype/Codegen/Post/ExampleReparentWriteMapWhereCache/ExampleReparentWriteMapWhereCacheMapper.php';
         $this->assertArrayHasKey($mapperPath, $files);
@@ -691,13 +693,13 @@ final class CodegenCollectionCacheIntegrationTest extends TestCase
 
     public function testWriteMapWhereOldKeyIsRecoveredAcrossAliasToPhysicalColumnMismatch(): void
     {
-        $parser = new MapperXmlParser();
+        $compiler = new MappingCompiler();
         $generator = new StubGenerator();
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-post-select-collection-cache-write-map-alias-where.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
-        $files = $generator->generate($mapper);
+        $mapping = $compiler->compileFile($path);
+        $files = $generator->generate($mapping);
 
         $mapperPath = 'Archetype/Codegen/Post/ExampleWriteMapAliasWhereCache/ExampleWriteMapAliasWhereCacheMapper.php';
         $this->assertArrayHasKey($mapperPath, $files);
@@ -722,49 +724,41 @@ final class CodegenCollectionCacheIntegrationTest extends TestCase
         $this->assertStringNotContainsString('l2CollectionCacheEvictRelationRegion(', $updateSelfBlock);
     }
 
-    public function testStaticWriteMapPhysicalKeyMutationAcrossAliasMismatchFailsCodegen(): void
+    public function testStaticWriteMapPhysicalKeyMutationAcrossAliasMismatchFailsDuringCompilation(): void
     {
-        $parser = new MapperXmlParser();
-        $generator = new StubGenerator();
+        $compiler = new MappingCompiler();
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-post-select-collection-cache-write-map-physical-mutation.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
-
         $this->expectException(\RuntimeException::class);
         $this->expectExceptionMessage(
             "Cached collection relation 'Archetype\\Codegen\\Post\\ExampleWriteMapPhysicalMutationCache\\Post::comments' requires deterministic collection-key invalidation for target update without deterministic old-key source."
         );
-
-        $generator->generate($mapper);
+        $compiler->compileFile($path);
     }
 
-    public function testUnrecoverableTargetReparentWithoutOldKeySourceFailsCodegen(): void
+    public function testUnrecoverableTargetReparentWithoutOldKeySourceFailsDuringCompilation(): void
     {
-        $parser = new MapperXmlParser();
-        $generator = new StubGenerator();
+        $compiler = new MappingCompiler();
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-post-select-collection-cache-unrecoverable-reparent.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
-
         $this->expectException(\RuntimeException::class);
         $this->expectExceptionMessage(
             "Cached collection relation 'Archetype\\Codegen\\Post\\ExampleUnrecoverableReparentCache\\Post::comments' requires deterministic collection-key invalidation for target update without deterministic old-key source."
         );
-
-        $generator->generate($mapper);
+        $compiler->compileFile($path);
     }
 
     public function testWriteMapObjectWhereOldKeyUsesCanonicalPropertyForSnakeCaseObjectTokens(): void
     {
-        $parser = new MapperXmlParser();
+        $compiler = new MappingCompiler();
         $generator = new StubGenerator();
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-post-select-collection-cache-write-map-object-where.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
-        $files = $generator->generate($mapper);
+        $mapping = $compiler->compileFile($path);
+        $files = $generator->generate($mapping);
 
         $mapperPath = 'Archetype/Codegen/Post/ExampleWriteMapObjectWhereCache/ExampleWriteMapObjectWhereCacheMapper.php';
         $this->assertArrayHasKey($mapperPath, $files);
@@ -793,13 +787,13 @@ final class CodegenCollectionCacheIntegrationTest extends TestCase
 
     public function testTargetCurrentKeyCanComeFromWriteMapWhenResultMapOmitsRelationProperty(): void
     {
-        $parser = new MapperXmlParser();
+        $compiler = new MappingCompiler();
         $generator = new StubGenerator();
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-post-select-collection-cache-target-write-map.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
-        $files = $generator->generate($mapper);
+        $mapping = $compiler->compileFile($path);
+        $files = $generator->generate($mapping);
 
         $mapperPath = 'Archetype/Codegen/Post/ExampleTargetWriteMapCache/ExampleTargetWriteMapCacheMapper.php';
         $this->assertArrayHasKey($mapperPath, $files);
@@ -822,13 +816,13 @@ final class CodegenCollectionCacheIntegrationTest extends TestCase
 
     public function testDirectLinkStatementsEvictCollectionKeyForOwner(): void
     {
-        $parser = new MapperXmlParser();
+        $compiler = new MappingCompiler();
         $generator = new StubGenerator();
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-relation-link-collection-cache.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
-        $files = $generator->generate($mapper);
+        $mapping = $compiler->compileFile($path);
+        $files = $generator->generate($mapping);
 
         $mapperPath = 'Archetype/Codegen/Relations/ExampleLinkCache/ExampleLinkCacheMapper.php';
         $this->assertArrayHasKey($mapperPath, $files);
@@ -854,13 +848,13 @@ final class CodegenCollectionCacheIntegrationTest extends TestCase
 
     public function testDirectOrphanRemovalByOwnerEvictsCollectionKeyFromOwnerScalar(): void
     {
-        $parser = new MapperXmlParser();
+        $compiler = new MappingCompiler();
         $generator = new StubGenerator();
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-relation-orphan-removal-by-owner-collection-cache.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
-        $files = $generator->generate($mapper);
+        $mapping = $compiler->compileFile($path);
+        $files = $generator->generate($mapping);
 
         $mapperPath = 'Archetype/Codegen/Relations/ExampleOrphanRemovalByOwnerCache/ExampleOrphanRemovalByOwnerCacheMapper.php';
         $this->assertArrayHasKey($mapperPath, $files);
@@ -878,13 +872,13 @@ final class CodegenCollectionCacheIntegrationTest extends TestCase
 
     public function testDirectDetachStatementsEvictCollectionKeyForOwner(): void
     {
-        $parser = new MapperXmlParser();
+        $compiler = new MappingCompiler();
         $generator = new StubGenerator();
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-relation-detach-collection-cache.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
-        $files = $generator->generate($mapper);
+        $mapping = $compiler->compileFile($path);
+        $files = $generator->generate($mapping);
 
         $mapperPath = 'Archetype/Codegen/Relations/ExampleDetachCache/ExampleDetachCacheMapper.php';
         $this->assertArrayHasKey($mapperPath, $files);
@@ -910,13 +904,13 @@ final class CodegenCollectionCacheIntegrationTest extends TestCase
 
     public function testDirectDetachStatementUsesTargetLookupWhenOnlyChildIdIsAvailable(): void
     {
-        $parser = new MapperXmlParser();
+        $compiler = new MappingCompiler();
         $generator = new StubGenerator();
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-relation-detach-collection-cache-lookup.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
-        $files = $generator->generate($mapper);
+        $mapping = $compiler->compileFile($path);
+        $files = $generator->generate($mapping);
 
         $mapperPath = 'Archetype/Codegen/Relations/ExampleDetachLookupCache/ExampleDetachLookupCacheMapper.php';
         $this->assertArrayHasKey($mapperPath, $files);
@@ -935,13 +929,13 @@ final class CodegenCollectionCacheIntegrationTest extends TestCase
 
     public function testDirectDetachBatchStatementUsesTargetLookupPerItem(): void
     {
-        $parser = new MapperXmlParser();
+        $compiler = new MappingCompiler();
         $generator = new StubGenerator();
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-relation-detach-collection-cache-lookup.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
-        $files = $generator->generate($mapper);
+        $mapping = $compiler->compileFile($path);
+        $files = $generator->generate($mapping);
 
         $mapperPath = 'Archetype/Codegen/Relations/ExampleDetachLookupCache/ExampleDetachLookupCacheMapper.php';
         $this->assertArrayHasKey($mapperPath, $files);
@@ -964,13 +958,13 @@ final class CodegenCollectionCacheIntegrationTest extends TestCase
 
     public function testDirectDeleteBatchStatementUsesTargetLookupPerItem(): void
     {
-        $parser = new MapperXmlParser();
+        $compiler = new MappingCompiler();
         $generator = new StubGenerator();
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-relation-delete-batch-collection-cache.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
-        $files = $generator->generate($mapper);
+        $mapping = $compiler->compileFile($path);
+        $files = $generator->generate($mapping);
 
         $mapperPath = 'Archetype/Codegen/Relations/ExampleDeleteBatchCache/ExampleDeleteBatchCacheMapper.php';
         $this->assertArrayHasKey($mapperPath, $files);
@@ -993,13 +987,13 @@ final class CodegenCollectionCacheIntegrationTest extends TestCase
 
     public function testDirectUpdateBatchStatementUsesDualKeyInvalidationForReparent(): void
     {
-        $parser = new MapperXmlParser();
+        $compiler = new MappingCompiler();
         $generator = new StubGenerator();
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-relation-update-batch-collection-cache.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
-        $files = $generator->generate($mapper);
+        $mapping = $compiler->compileFile($path);
+        $files = $generator->generate($mapping);
 
         $mapperPath = 'Archetype/Codegen/Relations/ExampleUpdateBatchCache/ExampleUpdateBatchCacheMapper.php';
         $this->assertArrayHasKey($mapperPath, $files);
@@ -1025,13 +1019,13 @@ final class CodegenCollectionCacheIntegrationTest extends TestCase
 
     public function testDirectInsertBatchStatementUsesCurrentItemOwnerKey(): void
     {
-        $parser = new MapperXmlParser();
+        $compiler = new MappingCompiler();
         $generator = new StubGenerator();
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-relation-insert-batch-collection-cache.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
-        $files = $generator->generate($mapper);
+        $mapping = $compiler->compileFile($path);
+        $files = $generator->generate($mapping);
 
         $mapperPath = 'Archetype/Codegen/Relations/ExampleInsertBatchCache/ExampleInsertBatchCacheMapper.php';
         $this->assertArrayHasKey($mapperPath, $files);
@@ -1051,13 +1045,13 @@ final class CodegenCollectionCacheIntegrationTest extends TestCase
 
     public function testIdsOnlyCollectionEntryGeneratesTargetLookupRecoveryPlan(): void
     {
-        $parser = new MapperXmlParser();
+        $compiler = new MappingCompiler();
         $generator = new StubGenerator();
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-post-select-collection-cache-target-entity.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
-        $files = $generator->generate($mapper);
+        $mapping = $compiler->compileFile($path);
+        $files = $generator->generate($mapping);
 
         $mapperPath = 'Archetype/Codegen/Post/ExampleTargetEntityCollectionCache/ExampleTargetEntityCollectionCacheMapper.php';
         $this->assertArrayHasKey($mapperPath, $files);
@@ -1067,9 +1061,9 @@ final class CodegenCollectionCacheIntegrationTest extends TestCase
         $this->assertStringContainsString('private function l2CollectionCacheHydrateRows(string $relationId, array $ids): ?array', $mapperCode);
         $this->assertStringContainsString('private function l2CollectionCacheLoadTargetRow(string $relationId, array $id): ?array', $mapperCode);
         $this->assertStringContainsString("'targetType' => 'Archetype\\\\Codegen\\\\Post\\\\ExampleTargetEntityCollectionCache\\\\Comment'", $mapperCode);
-        $this->assertStringContainsString("'statementId' => 'getCommentById'", $mapperCode);
-        $this->assertStringContainsString("'paramColumns' => [", $mapperCode);
-        $this->assertStringContainsString("'id' => 'id'", $mapperCode);
+        self::assertStringContainsString("\$this->dataAccess->getCommentById(\$id['id'])", $mapperCode);
+        self::assertStringNotContainsString("'targetLookup' =>", $mapperCode);
+        self::assertStringNotContainsString('$this->dataAccess->{$statementId}', $mapperCode);
 
         $findPostsBlock = $this->extractMethodBlock($mapperCode, 'findPostsByUser');
         $this->assertStringContainsString('$this->l2CollectionCacheLoadRows(', $findPostsBlock);
@@ -1078,13 +1072,13 @@ final class CodegenCollectionCacheIntegrationTest extends TestCase
 
     public function testBatchCollectionReadThroughGeneratesPerOwnerCacheSplit(): void
     {
-        $parser = new MapperXmlParser();
+        $compiler = new MappingCompiler();
         $generator = new StubGenerator();
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-post-select-collection-cache-batch.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
-        $files = $generator->generate($mapper);
+        $mapping = $compiler->compileFile($path);
+        $files = $generator->generate($mapping);
 
         $mapperPath = 'Archetype/Codegen/Post/ExampleBatchCollectionCache/ExampleBatchCollectionCacheMapper.php';
         $this->assertArrayHasKey($mapperPath, $files);

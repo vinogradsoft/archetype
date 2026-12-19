@@ -55,18 +55,6 @@ final class GeneratorContext
         return GeneratedNames::studly($value);
     }
 
-    public function lazyClassName(string $parentType, string $property): string
-    {
-        $namespace = $this->namespaceOf($parentType);
-        $class = $this->studly($property) . 'Lazy';
-        return $namespace !== '' ? $namespace . '\\' . $class : $class;
-    }
-
-    public function lazyLoaderMethod(string $property): string
-    {
-        return GeneratedNames::lazyLoader($property);
-    }
-
     public function getterName(string $property, ?string $override = null): string
     {
         return GeneratedNames::getter($property, $override);
@@ -116,7 +104,7 @@ final class GeneratorContext
             // Only declared methods have immutable syntax. SQL-only arguments come from the current statement.
             $method = $statement->getId();
             return $this->interfaceParameters[$interface][$method] ??=
-                $this->renderReflectionParameters(new \ReflectionMethod($interface, $method));
+                PhpMethodSignature::parameters(new \ReflectionMethod($interface, $method));
         }
 
         $parameters = [];
@@ -124,18 +112,6 @@ final class GeneratorContext
         foreach ($statement->getParamOrder() as $name) {
             $parameters[] = 'mixed $' . $name;
             $arguments[] = '$' . $name;
-        }
-        return [implode(', ', $parameters), implode(', ', $arguments)];
-    }
-
-    /** @return array{string, string} */
-    public function renderReflectionParameters(\ReflectionMethod $method): array
-    {
-        $parameters = [];
-        $arguments = [];
-        foreach ($method->getParameters() as $parameter) {
-            $parameters[] = $this->renderReflectionParam($parameter);
-            $arguments[] = ($parameter->isVariadic() ? '...$' : '$') . $parameter->getName();
         }
         return [implode(', ', $parameters), implode(', ', $arguments)];
     }
@@ -215,21 +191,15 @@ final class GeneratorContext
         return GeneratedNames::orphanRemoval($resultMap->getType(), $property, byOwner: true);
     }
 
-    public function attachMethodName(ResultMapIr $resultMap): string
+    /** @param 'attach'|'merge' $operation */
+    public function identityMethodName(ResultMapIr $resultMap, string $operation): string
     {
-        $short = $this->classShortName($resultMap->getType());
-        return 'attach' . $short;
+        return $operation . $this->classShortName($resultMap->getType());
     }
 
     public function relationHydrator(string $id): string
     {
         return 'hydrate' . ucfirst($id) . 'Result';
-    }
-
-    public function mergeMethodName(ResultMapIr $resultMap): string
-    {
-        $short = $this->classShortName($resultMap->getType());
-        return 'merge' . $short;
     }
 
     public function snapshotMethodName(ResultMapIr $resultMap): string
@@ -268,6 +238,13 @@ final class GeneratorContext
         // A final CR would otherwise be swallowed together with the closing LF.
         $end = str_ends_with($sql, "\r") ? "\r\n" : "\n";
         return "<<<'{$label}'\n{$sql}{$end}{$label}";
+    }
+
+    /** @param string[] $values */
+    public function renderStringList(array $values): string
+    {
+        $items = array_map(static fn(string $value): string => var_export($value, true), $values);
+        return '[' . implode(', ', $items) . ']';
     }
 
     /** @param array<array-key, mixed> $value */
@@ -461,110 +438,5 @@ final class GeneratorContext
         $nullable = $statement->returnAllowsNull() && $type !== 'mixed' && $type !== 'null';
         $qualifier = $statement->getMethodSignature()?->returnType->className() === null ? '' : '\\';
         return ': ' . ($nullable ? '?' : '') . $qualifier . $type;
-    }
-
-    public function renderReflectionReturnDecl(\ReflectionMethod $method): string
-    {
-        $type = $method->getReturnType() ?? $method->getTentativeReturnType();
-        if ($type === null) {
-            return '';
-        }
-        return ': ' . $this->formatReflectionType($type, $method->getDeclaringClass());
-    }
-
-    private function renderReflectionParam(\ReflectionParameter $param): string
-    {
-        $parts = [];
-        $type = $param->getType();
-        if ($type !== null) {
-            $parts[] = $this->formatReflectionType($type, $param->getDeclaringClass());
-        }
-        $byRef = $param->isPassedByReference() ? '&' : '';
-        $variadic = $param->isVariadic() ? '...' : '';
-        $code = implode(' ', $parts);
-        if ($code !== '') {
-            $code .= ' ';
-        }
-        $code .= $byRef . $variadic . '$' . $param->getName();
-
-        if (!$param->isVariadic() && $param->isDefaultValueAvailable()) {
-            $code .= ' = ' . $this->formatDefaultValue($param);
-        }
-
-        return $code;
-    }
-
-    private function formatDefaultValue(\ReflectionParameter $param): string
-    {
-        $scope = $param->getDeclaringClass();
-        $constant = $param->getDefaultValueConstantName();
-        if ($constant !== null) {
-            if (str_contains($constant, '::')) {
-                [$class, $member] = explode('::', $constant, 2);
-                $class = $this->resolveClassName($class, $scope);
-                $ref = new \ReflectionClassConstant($class, $member);
-                if ($ref->isPrivate()) {
-                    throw new \RuntimeException("Cannot reference private default constant {$class}::{$member} in generated code");
-                }
-                return '\\' . $class . '::' . $member;
-            }
-            if (defined($constant)) {
-                return '\\' . $constant;
-            }
-        }
-
-        $value = $param->getDefaultValue();
-        if ($constant !== null) {
-            // PHP resolved the default from the global namespace, e.g. PHP_INT_MAX.
-            return '\\' . $this->classShortName($constant);
-        }
-        $this->validateDefaultValue($value, $param);
-        return var_export($value, true);
-    }
-
-    private function validateDefaultValue(mixed $value, \ReflectionParameter $param): void
-    {
-        if (is_array($value)) {
-            foreach ($value as $item) {
-                $this->validateDefaultValue($item, $param);
-            }
-        } elseif (is_object($value) && !$value instanceof \UnitEnum) {
-            $owner = $param->getDeclaringClass()?->getName() ?? '';
-            $method = $param->getDeclaringFunction()->getName();
-            throw new \RuntimeException("Unsupported object default for {$owner}::{$method}(\${$param->getName()})");
-        }
-    }
-
-    /** @param \ReflectionClass<object>|null $scope */
-    private function resolveClassName(string $name, ?\ReflectionClass $scope): string
-    {
-        if ($scope !== null && strtolower($name) === 'self') {
-            return $scope->getName();
-        }
-        if ($scope !== null && strtolower($name) === 'parent' && ($parent = $scope->getParentClass())) {
-            return $parent->getName();
-        }
-        return ltrim($name, '\\');
-    }
-
-    /** @param \ReflectionClass<object>|null $scope */
-    private function formatReflectionType(\ReflectionType $type, ?\ReflectionClass $scope): string
-    {
-        if ($type instanceof \ReflectionNamedType) {
-            $name = $this->resolveClassName($type->getName(), $scope);
-            $base = $type->isBuiltin() || $name === 'static' ? $name : '\\' . $name;
-            return $type->allowsNull() && $name !== 'mixed' && $name !== 'null' ? '?' . $base : $base;
-        }
-
-        if ($type instanceof \ReflectionUnionType || $type instanceof \ReflectionIntersectionType) {
-            $parts = [];
-            foreach ($type->getTypes() as $member) {
-                $part = $this->formatReflectionType($member, $scope);
-                $parts[] = $member instanceof \ReflectionIntersectionType ? "({$part})" : $part;
-            }
-            return implode($type instanceof \ReflectionUnionType ? '|' : '&', $parts);
-        }
-
-        throw new \RuntimeException('Unsupported reflection type');
     }
 }

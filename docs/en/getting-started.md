@@ -2,7 +2,7 @@
 
 [Documentation](index.md) · [Русский](../ru/tutorials/getting-started.md)
 
-Read the temperature at a weather station, change it and verify the stored value. The example creates a table in memory on each run. You need PHP 8.4+, Composer 2.2+, DOM, cURL and PDO SQLite. No database server or environment file is involved.
+Read the temperature at a weather station, change it and verify the stored value. The example creates a table in memory on each run. You need PHP 8.4+, Composer 2.2+, DOM, cURL, Tokenizer and PDO SQLite. No database server or environment file is involved.
 
 To run the finished application, clone [archetype-examples](https://github.com/vinogradsoft/archetype-examples) and run `composer install` followed by `composer demo` there. The steps below build the same application from scratch.
 

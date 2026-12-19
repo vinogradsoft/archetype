@@ -10,7 +10,7 @@ use Archetype\Cache\Region;
 use Archetype\Cache\RegionsConfiguration;
 use Archetype\Cache\TimestampRegion;
 use Archetype\Codegen\Generator\StubGenerator;
-use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\Runtime\MapperHelper;
 use Archetype\Database\Client;
 use Archetype\Database\ClientRegistry;
@@ -149,7 +149,7 @@ final class CodegenEntityCacheFailureModeTest extends TestCase
             return;
         }
 
-        $parser = new MapperXmlParser();
+        $compiler = new MappingCompiler();
         $generator = new StubGenerator();
         $outDir = self::rootPath('var/generated');
         $files = [];
@@ -162,8 +162,8 @@ final class CodegenEntityCacheFailureModeTest extends TestCase
             if (!is_file($path)) {
                 throw new \RuntimeException("Fixture not found: {$relative}");
             }
-            $mapper = $parser->parseFile($path);
-            foreach ($generator->write($mapper, $outDir) as $file) {
+            $mapping = $compiler->compileFile($path);
+            foreach ($generator->write($mapping, $outDir) as $file) {
                 $files[$file] = true;
             }
         }

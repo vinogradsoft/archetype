@@ -25,7 +25,7 @@ final class PropertyAccessHelper
     ): mixed {
         if (is_array($value)) {
             if (!array_key_exists($prop, $value)) {
-                return null;
+                throw new \RuntimeException("Key '{$prop}' not found on array");
             }
             return $value[$prop];
         }
@@ -64,6 +64,11 @@ final class PropertyAccessHelper
         return $value;
     }
 
+    public static function readDeclared(object $obj, string $prop): mixed
+    {
+        return self::readPropertyWithAccess($obj, $prop, 'reflection', null);
+    }
+
     private static function readPropertyWithAccess(object $obj, string $prop, string $access, ?string $method): mixed
     {
         $plan = self::resolveAccessPlan($obj, $prop, $access, $method);
@@ -79,7 +84,7 @@ final class PropertyAccessHelper
         }
         if ($kind === 'dynamic') {
             // Only the lookup strategy is shared. Each instance has its own fields.
-            if (!property_exists($obj, $prop)) {
+            if (!property_exists($obj, $prop) && !method_exists($obj, '__get')) {
                 throw new \RuntimeException("Property '{$prop}' not found on " . $obj::class);
             }
             return $obj->{$prop};
@@ -98,19 +103,20 @@ final class PropertyAccessHelper
         if ($plan !== null) {
             return $plan;
         }
+        $type = new \ReflectionClass($class);
         $plan = ['kind' => 'missing'];
         if ($access === 'method') {
-            if ($method !== null && is_callable([$obj, $method])) {
+            if ($method !== null && MappedProperty::callableGetter($type, $method)) {
                 $plan = ['kind' => 'method', 'name' => $method];
             }
         } elseif ($access === 'getter' || $access === 'auto') {
-            $getter = self::resolveGetter($obj, $prop);
+            $getter = MappedProperty::getter($type, $prop);
             if ($getter !== null) {
                 $plan = ['kind' => 'method', 'name' => $getter];
             }
         }
         if ($plan['kind'] === 'missing' && in_array($access, ['property', 'reflection', 'auto'], true)) {
-            $slot = MappedProperty::find(new \ReflectionClass($class), $prop);
+            $slot = MappedProperty::find($type, $prop);
             $plan = match (true) {
                 $slot === null => ['kind' => 'dynamic'],
                 $slot->isStatic() => ['kind' => 'missing'],
@@ -123,21 +129,7 @@ final class PropertyAccessHelper
         return $plan;
     }
 
-    private static function resolveGetter(object $obj, string $prop): ?string
-    {
-        $suffix = ucfirst($prop);
-        $getter = 'get' . $suffix;
-        if (is_callable([$obj, $getter])) {
-            return $getter;
-        }
-        $is = 'is' . $suffix;
-        if (is_callable([$obj, $is])) {
-            return $is;
-        }
-        return null;
-    }
-
-    private static function convertValue(string $class, mixed $value): mixed
+    public static function convertValue(string $class, mixed $value): mixed
     {
         $converter = self::$converterCache[$class] ?? null;
         if ($converter === null) {

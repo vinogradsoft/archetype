@@ -7,6 +7,7 @@ use Archetype\Codegen\Generator\L2CollectionCachePlanner;
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\ResultMapIr;
+use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\Parser\MapperXmlParser;
 use PHPUnit\Framework\TestCase;
 
@@ -62,19 +63,17 @@ final class CollectionCachePlanTest extends TestCase
         self::assertFalse($plan->affectsType('App\Test\Item'));
     }
 
-    public function testGeneratingTheSameMapperAgainUsesItsCurrentRelations(): void
+    public function testDraftCompositionBeforeCompilationIncludesTheAddedRelation(): void
     {
-        $parser = new MapperXmlParser();
-        $full = $parser->parseFile(self::FIXTURE);
+        $compiler = new MappingCompiler();
+        $full = $compiler->compileFile(self::FIXTURE);
         $withoutCollection = preg_replace('~<collection\b[^>]*/>~', '', file_get_contents(self::FIXTURE));
-        $mapper = $parser->parseString($withoutCollection);
+        $initial = $compiler->compileXml($withoutCollection);
+        $draft = (new MapperXmlParser())->parseDraft($withoutCollection);
+        $draft->mapper->getResultMap('PostMap')->addCollection($full->mapper->getResultMap('PostMap')->getCollections()[0]);
         $generator = new StubGenerator();
-        $before = $generator->generate($mapper);
-
-        $mapper->getResultMap('PostMap')->addCollection($full->getResultMap('PostMap')->getCollections()[0]);
-        $after = $generator->generate($mapper);
-
-        self::assertNotSame($before, $after);
-        self::assertSame((new StubGenerator())->generate($full), $after);
+        $after = $generator->generate($draft->compile());
+        self::assertNotSame($generator->generate($initial), $after);
+        self::assertSame($generator->generate($full), $after);
     }
 }

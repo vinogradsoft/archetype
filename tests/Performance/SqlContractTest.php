@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Test\Performance;
 
 use Archetype\Codegen\Generator\StubGenerator;
+use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\Parser\MapperXmlParser;
 use Archetype\Codegen\Runtime\MapperHelper;
 use Archetype\Database\Client;
@@ -427,7 +428,7 @@ final class SqlContractTest extends TestCase
 
     public function testUpdateChainCombinesOnlyExecutedStatementsWithoutAPriorSnapshot(): void
     {
-        $ir = (new MapperXmlParser())->parseString(<<<'XML'
+        $mapping = (new MappingCompiler())->compileXml(<<<'XML'
             <mapper namespace="Test\Performance\Generated\Split" interface="Test\Performance\SplitUpdateRepository">
               <resultMap id="User" type="Archetype\E2E\User\User" update="updateName,updateEmail">
                 <id property="id" column="id"/>
@@ -442,7 +443,7 @@ final class SqlContractTest extends TestCase
               </update>
             </mapper>
             XML);
-        foreach ((new StubGenerator())->write($ir, dirname(__DIR__, 2) . '/var/generated') as $file) {
+        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
             require_once $file;
         }
         $this->client->update('CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)');
@@ -476,7 +477,7 @@ final class SqlContractTest extends TestCase
 
     public function testVersionUndoUsesMappedSetterAndStatementClient(): void
     {
-        $ir = (new MapperXmlParser())->parseString(<<<'XML'
+        $mapping = (new MappingCompiler())->compileXml(<<<'XML'
             <mapper namespace="Test\Performance\Generated\Revision" interface="Test\Performance\RevisionRepository">
               <resultMap id="Record" type="Test\Performance\RevisionedRecord" update="advance">
                 <id property="id" column="id"/>
@@ -488,7 +489,7 @@ final class SqlContractTest extends TestCase
               </update>
             </mapper>
             XML);
-        foreach ((new StubGenerator())->write($ir, dirname(__DIR__, 2) . '/var/generated') as $file) {
+        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
             require_once $file;
         }
         $this->client->update('CREATE TABLE records (id INTEGER PRIMARY KEY, rev INTEGER)');
@@ -690,12 +691,13 @@ final class SqlContractTest extends TestCase
     private function mapper(string $fixture): object
     {
         $root = dirname(__DIR__, 2);
-        $ir = (new MapperXmlParser())->parseFile($root . '/tests/fixtures/xml/' . $fixture . '.xml');
-        $ir->setClassPrefix('SqlContract');
-        foreach ((new StubGenerator())->write($ir, $root . '/var/generated') as $file) {
+        $draft = (new MapperXmlParser())->parseDraft(file_get_contents($root . '/tests/fixtures/xml/' . $fixture . '.xml'));
+        $draft->mapper->setClassPrefix('SqlContract');
+        $mapping = $draft->compile();
+        foreach ((new StubGenerator())->write($mapping, $root . '/var/generated') as $file) {
             require_once $file;
         }
-        $registry = $ir->getNamespace() . '\\SqlContractRegistry';
+        $registry = $mapping->mapper->getNamespace() . '\\SqlContractRegistry';
         return $registry::create($this->clients);
     }
 }

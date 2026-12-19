@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Generator\Planner;
 
+use Archetype\Codegen\Dialect\SqlDialect;
 use Archetype\Codegen\Ir\StatementIr;
 use Archetype\Codegen\Runtime\SqlHelper;
 use Archetype\Codegen\Runtime\SqlLexer;
@@ -88,10 +89,10 @@ final class SqlParameterNames
     }
 
     /** @return array<string, true> */
-    public static function paths(string $sql): array
+    public static function paths(string $sql, SqlDialect $dialect): array
     {
         $active = [];
-        foreach (SqlLexer::scan($sql, 'paths') as $name) {
+        foreach (SqlLexer::scan($sql, 'paths', $dialect->lexerMode()) as $name) {
             $active[$name] = true;
         }
         return $active;
@@ -101,7 +102,7 @@ final class SqlParameterNames
      * @param string[] $inputs
      * @return string[]
      */
-    public static function textInputs(string $sql, array $inputs): array
+    public static function textInputs(string $sql, array $inputs, SqlDialect $dialect): array
     {
         if ($inputs === []) {
             return [];
@@ -113,7 +114,7 @@ final class SqlParameterNames
             }
             $active += array_fill_keys($matches[1], true);
             return $code;
-        });
+        }, $dialect->lexerMode());
         return array_values(array_filter($inputs, static fn(string $name): bool => isset($active[$name])));
     }
 }

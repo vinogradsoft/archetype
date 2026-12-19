@@ -27,6 +27,15 @@ interface AnnotatedTarget
     public function read(int $n): array;
 }
 
+#[Mapper(namespace: 'Test\Generated\AttributeQuotes')]
+interface AttributeQuotes
+{
+    #[Select(<<<'SQL'
+SELECT 'C:\' AS path <if test="include">, #{id} AS n</if>
+SQL, resultType: 'array')]
+    public function quoted(bool $include, int $id): array;
+}
+
 interface LocalTagWrites
 {
     public function save(int $id, string $title): array;
@@ -165,5 +174,97 @@ XML;
         $this->expectException(ToolException::class);
         $this->expectExceptionMessage("Invalid --dialect 'myslq'");
         (new CodegenTool())->execute(new CodegenOptions([__DIR__], dryRun: true, dialect: 'myslq'));
+    }
+
+    public function testOnlyRealParametersAreCollectedForTheSelectedSyntax(): void
+    {
+        $standard = <<<'SQL'
+SELECT 'C:\' AS path, 'hi '' #{hidden}' AS s, #{user.id}, #{user.id}
+SQL;
+        $pg = <<<'SQL'
+SELECT E'it\'s #{hidden}', 'C:\' AS path, $tag$'#{hidden}'$tag$ AS s, #{user.id}, #{user.id}
+SQL;
+        $mysql = <<<'SQL'
+SELECT 'it\'s #{hidden}   still' AS path, 'hi '' #{hidden}' AS s, #{user.id}, #{user.id} # #{ignored}
+SQL;
+        $compiler = new MappingCompiler();
+        foreach (SqlTarget::cases() as $target) {
+            $sql = match ($target) {
+                SqlTarget::Sqlite => $standard,
+                SqlTarget::PgSql => $pg,
+                default => $mysql,
+            };
+            $mapping = $compiler->compileXml('<mapper namespace="Test\Quote">'
+                . '<select id="read" resultType="array">' . $sql . '</select></mapper>', dialect: $target);
+            $plan = $mapping->sql['read'];
+            self::assertNull($plan->mysql);
+            self::assertSame(['user.id' => 'user__id'], $plan->keys);
+            self::assertSame(['user__id' => 'user.id'], $plan->standard->bindings);
+            self::assertSame(str_replace(['#{user.id}', ' # #{ignored}'], [':user__id', ''], $sql), trim($plan->standard->sql));
+        }
+    }
+
+    public function testAmbiguousBackslashWithoutTargetRequiresAnExplicitChoice(): void
+    {
+        $xml = <<<'XML'
+<mapper namespace="Test\Quote">
+  <select id="read" resultType="array">SELECT 'C:\' AS path, #{id}</select>
+</mapper>
+XML;
+        $this->expectException(MapperParseException::class);
+        $this->expectExceptionMessage('--dialect');
+        (new MappingCompiler())->compileXml($xml);
+    }
+
+    public function testMysqlCannotSilentlyDropAnInputBehindAnUnclosedString(): void
+    {
+        $xml = <<<'XML'
+<mapper namespace="Test\Quote">
+  <select id="read" resultType="array">SELECT 'C:\' AS path, #{id}</select>
+</mapper>
+XML;
+        $this->expectException(MapperParseException::class);
+        $this->expectExceptionMessage('Unclosed SQL quote');
+        (new MappingCompiler())->compileXml($xml, dialect: SqlTarget::MySql);
+    }
+
+    public function testAttributeDynamicTagAfterAClosingBackslashUsesTheSelectedTarget(): void
+    {
+        $compiler = new MappingCompiler();
+        $mapping = $compiler->compileAttributes(AttributeQuotes::class, SqlTarget::Sqlite);
+        $hybrid = $compiler->compileXml(
+            '<mapper namespace="Test\Generated\AttributeQuotes"/>',
+            interface: AttributeQuotes::class,
+            hybrid: new Mapper('Test\Generated\AttributeQuotes'),
+            dialect: SqlTarget::Sqlite,
+        );
+        self::assertEquals($mapping->sql, $hybrid->sql);
+        self::assertNotNull($mapping->sql['quoted']->standard->nodes);
+        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
+            require_once $file;
+        }
+        $clients = new ClientRegistry();
+        $clients->register('default', static fn() => new PdoClient(new SqliteAccess([])));
+        $mapper = \Test\Generated\AttributeQuotes\AttributeQuotesRegistry::create($clients);
+        self::assertSame(['path' => 'C:\\'], $mapper->quoted(false, 7)[0]);
+        self::assertSame(7, (int)$mapper->quoted(true, 7)[0]['n']);
+    }
+
+    public static function rawPlaceholdersBeforeClauses(): iterable
+    {
+        yield 'lock' => ['lock="update"', 'FOR UPDATE', 'already contains a row lock'];
+        yield 'filter' => ['globalFilter="visible = 1"', 'UNION SELECT 2', 'UNION'];
+    }
+
+    /** @dataProvider rawPlaceholdersBeforeClauses */
+    public function testMysqlValidationSeesClausesAfterAPlaceholder(string $option, string $tail, string $error): void
+    {
+        $this->expectException(MapperParseException::class);
+        $this->expectExceptionMessage($error);
+        (new MappingCompiler())->compileXml(<<<XML
+<mapper namespace="Test\Sql">
+  <select id="read" resultType="array" {$option}>SELECT 'it\\'s fine', #{id} FROM items {$tail}</select>
+</mapper>
+XML, dialect: SqlTarget::MySql);
     }
 }

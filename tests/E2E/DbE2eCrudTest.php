@@ -6,6 +6,7 @@ namespace Test\E2E;
 use Archetype\Cache\ArrayL2CacheFactory;
 use Archetype\Cache\RegionsConfiguration;
 use Archetype\Cache\StatisticsCacheLogger;
+use Archetype\Codegen\Dialect\SqlTarget;
 use Archetype\Codegen\Generator\GeneratorContext;
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
@@ -200,14 +201,15 @@ final class DbE2eCrudTest extends TestCase
         $client = $clients->get('default');
         $client->update("CREATE TEMPORARY TABLE users (id {$idType} PRIMARY KEY, email VARCHAR(80) UNIQUE)");
         $xml = file_get_contents($this->rootPath('tests/fixtures/xml/write-graph/write-graph-generated-id.xml'));
-        $ir = (new MapperXmlParser())->parseString(str_replace(
+        $draft = (new MapperXmlParser())->parseDraft(str_replace(
             '<insert id="insertUser">', '<insert id="insertUser"' . $attributes . '>', $xml
         ));
-        $ir->setClassPrefix($prefix . 'UserKeys');
-        foreach ((new StubGenerator())->write($ir, $this->rootPath('var/generated')) as $file) {
+        $draft->mapper->setClassPrefix($prefix . 'UserKeys');
+        $mapping = $draft->compile();
+        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
             require_once $file;
         }
-        $class = $ir->getNamespace() . '\\' . $prefix . 'UserKeysRegistry';
+        $class = $mapping->mapper->getNamespace() . '\\' . $prefix . 'UserKeysRegistry';
         $registry = new MapperRegistry([GeneratedUser::class => $class::create($clients)]);
         $tx = $client->getTransactionManager();
         $work = new UnitOfWork($registry, $tx);
@@ -240,13 +242,13 @@ final class DbE2eCrudTest extends TestCase
         $client = $registry->get('primary');
         $client->update('CREATE TEMP TABLE generated_keys (id SERIAL PRIMARY KEY, label TEXT)');
         $client->update('CREATE TEMP TABLE manual_keys (id INTEGER PRIMARY KEY)');
-        $ir = (new MapperXmlParser())->parseString(<<<'XML'
+        $mapping = (new MappingCompiler())->compileXml(<<<'XML'
 <mapper namespace="Test\Generated\PgKeys" interface="Test\E2E\PgKeyWriter">
   <insert id="implicit">INSERT INTO generated_keys (label) VALUES (#{label})</insert>
   <insert id="explicit" returning="id">INSERT INTO generated_keys (label) VALUES (#{label})</insert>
 </mapper>
 XML);
-        foreach ((new StubGenerator())->write($ir, $this->rootPath('var/generated')) as $file) {
+        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
             require_once $file;
         }
         $mapper = \Test\Generated\PgKeys\PgKeysRegistry::create($registry);
@@ -540,8 +542,8 @@ XML);
 XML;
         $clients->get('default')->update('CREATE TEMPORARY TABLE assets (id INT PRIMARY KEY, name TEXT, content BYTEA)');
         $clients->get('default')->insert("INSERT INTO assets VALUES (1, 'a', decode('610062', 'hex'))");
-        $ir = (new MapperXmlParser())->parseString($xml);
-        foreach ((new StubGenerator())->write($ir, dirname(__DIR__, 2) . '/var/generated') as $file) {
+        $mapping = (new MappingCompiler())->compileXml($xml);
+        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
             require_once $file;
         }
         $cache = new ArrayL2CacheFactory(new RegionsConfiguration());
@@ -727,6 +729,53 @@ XML;
     }
 
     /** @dataProvider batchDrivers */
+    public function testQuotedInputAndRepeatedNameReachTheActualDriver(string $driver): void
+    {
+        $clients = new ClientRegistry();
+        if ($driver === 'pgsql') {
+            $clients->registerPdoPg('default', $this->pgParams() ?? self::markTestSkipped('PostgreSQL connection required'));
+            $target = SqlTarget::PgSql;
+            $sql = <<<'SQL'
+SELECT 'C:\' AS path, E'it\'s #{fake}' AS label, $tag$#{inside} -- '$tag$ AS marker,
+    CAST(#{user.id} AS INTEGER) + CAST(#{user.id} AS INTEGER) AS total
+SQL;
+        } else {
+            $clients->registerPdoMy('default', $this->mysqlParams() ?? self::markTestSkipped('MySQL connection required'));
+            $target = $clients->get('default')->providerCapabilities()->usesLockInShareMode ? SqlTarget::MariaDb : SqlTarget::MySql;
+            $sql = <<<'SQL'
+SELECT 'C:\\' AS path, 'it\'s #{fake}' AS label, '#{inside} -- ''' AS marker,
+    #{user.id} + #{user.id} AS total # #{unused}
+SQL;
+        }
+        $name = 'Quoted' . $target->name;
+        $mapping = (new MappingCompiler())->compileXml(<<<XML
+<mapper namespace="Test\\Generated\\{$name}">
+  <select id="read" resultType="array">{$sql}</select>
+  <select id="portable" resultType="array">
+    SELECT 'it''s #{fake}' AS label, CAST(#{value} AS CHAR(3)) AS path
+  </select>
+</mapper>
+XML, dialect: $target);
+        self::assertSame(['user__id' => 'user.id'], $mapping->sql['read']->standard->bindings);
+        self::assertSame(['errors' => [], 'warnings' => []], SqlDiagnostics::validate([$mapping], $clients, true));
+        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $path) {
+            require_once $path;
+        }
+        $type = "Test\\Generated\\{$name}\\{$name}DataAccess";
+        $access = new $type($clients);
+        $row = $access->read((object)['id' => 7])[0];
+        self::assertSame('C:\\', $row['path']);
+        self::assertSame("it's #{fake}", $row['label']);
+        self::assertSame("#{inside} -- '", $row['marker']);
+        self::assertSame(14, (int)$row['total']);
+        if ($driver === 'mysql') {
+            // Only this test's connection is affected. Use a bound path in a non-default SQL mode.
+            $clients->get('default')->update("SET SESSION sql_mode = 'NO_BACKSLASH_ESCAPES'");
+        }
+        self::assertSame(['label' => "it's #{fake}", 'path' => 'C:\\'], $access->portable('C:\\')[0]);
+    }
+
+    /** @dataProvider batchDrivers */
     public function testQuoteInDialectCommentEndsAtNewline(string $driver): void
     {
         $clients = new ClientRegistry();
@@ -863,12 +912,13 @@ XML);
         $client = $registry->get('default');
         $client->update('CREATE TEMPORARY TABLE users (id INTEGER PRIMARY KEY, name VARCHAR(50), version INTEGER)');
         $client->insert("INSERT INTO users VALUES (1, 'One', 2), (2, 'Changed', 3)");
-        $ir = (new MapperXmlParser())->parseFile($this->rootPath('tests/fixtures/xml/examples/optimistic-lock-fields.xml'));
-        $ir->setClassPrefix('VersionCheck');
-        foreach ((new StubGenerator())->write($ir, $this->rootPath('var/generated')) as $file) {
+        $draft = (new MapperXmlParser())->parseDraft(file_get_contents($this->rootPath('tests/fixtures/xml/examples/optimistic-lock-fields.xml')));
+        $draft->mapper->setClassPrefix('VersionCheck');
+        $mapping = $draft->compile();
+        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
             require_once $file;
         }
-        $registryClass = $ir->getNamespace() . '\\VersionCheckRegistry';
+        $registryClass = $mapping->mapper->getNamespace() . '\\VersionCheckRegistry';
         $mappers = new MapperRegistry([VersionedUser::class => $registryClass::create($registry)]);
         $work = new UnitOfWork($mappers, $client->getTransactionManager());
         $first = new VersionedUser();
@@ -999,8 +1049,8 @@ XML);
   <update id="renameMy" client="my">UPDATE cache_probe SET label = #{label} WHERE id = 1</update>
 </mapper>
 XML;
-        $ir = (new MapperXmlParser())->parseString($xml);
-        foreach ((new StubGenerator())->write($ir, dirname(__DIR__, 2) . '/var/generated') as $file) {
+        $mapping = (new MappingCompiler())->compileXml($xml);
+        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
             require_once $file;
         }
         $cache = new ArrayL2CacheFactory(new RegionsConfiguration());
@@ -1221,20 +1271,20 @@ XML;
             return;
         }
 
-        $parser = new MapperXmlParser();
+        $compiler = new MappingCompiler();
         $generator = new StubGenerator();
         $path = $this->rootPath('tests/fixtures/xml/e2e/e2e-user.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
-        $written = $generator->write($mapper, $this->rootPath('var/generated'));
+        $mapping = $compiler->compileFile($path);
+        $written = $generator->write($mapping, $this->rootPath('var/generated'));
         foreach ($written as $file) {
             require_once $file;
         }
 
         $context = new GeneratorContext();
-        $baseName = $mapper->getClassPrefix() ?? $context->baseNameFromNamespace($mapper->getNamespace());
-        self::$registryClass = $mapper->getNamespace() . '\\' . $baseName . 'Registry';
+        $baseName = $mapping->mapper->getClassPrefix() ?? $context->baseNameFromNamespace($mapping->mapper->getNamespace());
+        self::$registryClass = $mapping->mapper->getNamespace() . '\\' . $baseName . 'Registry';
         self::$generated = true;
     }
 

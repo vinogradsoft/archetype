@@ -4,20 +4,20 @@ declare(strict_types=1);
 namespace Test\Integration;
 
 use Archetype\Codegen\Generator\StubGenerator;
-use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\MappingCompiler;
 use PHPUnit\Framework\TestCase;
 
 final class CodegenPolicyScopeIntegrationTest extends TestCase
 {
     public function testPolicyScopeAndKeysetAreAppliedInGeneratedDataAccess(): void
     {
-        $parser = new MapperXmlParser();
+        $compiler = new MappingCompiler();
         $generator = new StubGenerator();
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-policy-scope-keyset.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
-        $files = $generator->generate($mapper);
+        $mapping = $compiler->compileFile($path);
+        $files = $generator->generate($mapping);
 
         $dataAccessPath = 'Archetype/Codegen/Policy/ExamplePolicyScope/ExamplePolicyScopeDataAccess.php';
         $this->assertArrayHasKey($dataAccessPath, $files);

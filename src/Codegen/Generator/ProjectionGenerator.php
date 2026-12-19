@@ -9,7 +9,8 @@ use Archetype\Codegen\Ir\ProjectionIr;
 final class ProjectionGenerator
 {
     public function __construct(
-        private readonly GeneratorContext $context
+        private readonly GeneratorContext $context,
+        private readonly PhpClassWriter $classes,
     ) {}
 
     /**
@@ -48,14 +49,7 @@ final class ProjectionGenerator
         $groupList = $this->context->renderArrayLiteral($groupable, 4);
         $methods = $body->toString();
 
-        return <<<PHP
-<?php
-declare(strict_types=1);
-
-namespace {$namespace};
-
-final class {$class}
-{
+        $body = <<<PHP
     private const array COLUMNS = {$columnList};
     private const array GROUPABLE = {$groupList};
 
@@ -65,7 +59,7 @@ final class {$class}
     private array \$groups = [];
 {$methods}
 
-    public function apply(string \$sql): string
+    public function apply(string \$sql, string \$dialect = 'portable'): string
     {
         if (\$this->selected === []) {
             throw new \\RuntimeException('Projection requires at least one field or aggregate');
@@ -83,10 +77,10 @@ final class {$class}
                 throw new \\RuntimeException('Projection field must be grouped: ' . array_key_first(\$missing));
             }
         }
-        return \\Archetype\\Codegen\\Runtime\\SqlHelper::applyProjection(\$sql, array_values(\$select), array_values(\$group));
+        return \\Archetype\\Codegen\\Runtime\\SqlHelper::applyProjection(\$sql, array_values(\$select), array_values(\$group), \$dialect);
     }
-}
 PHP;
+        return $this->classes->render($namespace, $class, $body);
     }
 
     private function renderChoice(string $prefix, string $property, string $name): string

@@ -4,7 +4,7 @@ declare(strict_types=1);
 namespace Test\Integration;
 
 use Archetype\Codegen\Generator\StubGenerator;
-use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\Runtime\MapperHelper;
 use Archetype\Codegen\User\ExampleGeneratedId\ExampleGeneratedIdRegistry;
 use Archetype\Codegen\User\ExampleGeneratedId\User;
@@ -25,8 +25,8 @@ final class CodegenWriteGraphGeneratedIdTest extends TestCase
 
     protected function setUp(): void
     {
-        $ir = (new MapperXmlParser())->parseFile($this->rootPath('tests/fixtures/xml/write-graph/write-graph-generated-id.xml'));
-        foreach ((new StubGenerator())->write($ir, $this->rootPath('var/generated')) as $file) {
+        $mapping = (new MappingCompiler())->compileFile($this->rootPath('tests/fixtures/xml/write-graph/write-graph-generated-id.xml'));
+        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
             require_once $file;
         }
         $clients = new ClientRegistry();
@@ -152,7 +152,7 @@ final class CodegenWriteGraphGeneratedIdTest extends TestCase
 
     public function testSkippedGraphInsertCannotCompleteWithoutAnId(): void
     {
-        $ir = (new MapperXmlParser())->parseString(<<<'XML'
+        $mapping = (new MappingCompiler())->compileXml(<<<'XML'
 <mapper namespace="Test\Generated\OptionalKey" interface="Test\Integration\OptionalKeyWriter">
   <resultMap id="UserMap" type="Archetype\Codegen\User\ExampleGeneratedId\User" idStrategy="generated" insert="tryInsert">
     <id property="id" column="id"/>
@@ -161,7 +161,7 @@ final class CodegenWriteGraphGeneratedIdTest extends TestCase
   <insert id="tryInsert">INSERT INTO users (email) VALUES (#{user.email}) ON CONFLICT DO NOTHING</insert>
 </mapper>
 XML);
-        foreach ((new StubGenerator())->write($ir, $this->rootPath('var/generated')) as $file) {
+        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
             require_once $file;
         }
         $clients = new ClientRegistry();
@@ -176,13 +176,13 @@ XML);
 
     public function testGeneratedIdAssignsInsertResult(): void
     {
-        $parser = new MapperXmlParser();
+        $compiler = new MappingCompiler();
         $generator = new StubGenerator();
         $path = $this->rootPath('tests/fixtures/xml/write-graph/write-graph-generated-id.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
-        $files = $generator->generate($mapper);
+        $mapping = $compiler->compileFile($path);
+        $files = $generator->generate($mapping);
 
         $mapperPath = 'Archetype/Codegen/User/ExampleGeneratedId/ExampleGeneratedIdMapper.php';
         $this->assertArrayHasKey($mapperPath, $files);

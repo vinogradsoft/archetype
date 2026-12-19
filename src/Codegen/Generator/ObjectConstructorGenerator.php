@@ -3,8 +3,8 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Generator;
 
-use Archetype\Codegen\Ir\FieldMapIr;
 use Archetype\Codegen\Ir\EmbeddableMapIr;
+use Archetype\Codegen\Ir\FieldMapIr;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\ResultMapIr;
 use Archetype\Mapper\MappedProperty;
@@ -14,7 +14,7 @@ final class ObjectConstructorGenerator
 
     public function __construct(
         private readonly GeneratorContext $context,
-        private readonly TemplateRenderer $templates
+        private readonly PhpClassWriter $classes
     )
     {
     }
@@ -87,11 +87,7 @@ final class ObjectConstructorGenerator
         }
         $body = $bodyWriter->toString();
 
-        return $this->templates->render('object_constructor.php.tpl', [
-            'namespace' => $namespace,
-            'class' => $class,
-            'body' => $body,
-        ]);
+        return $this->classes->render($namespace, $class, $body);
     }
 
     private function renderObjectConstructorMethod(
@@ -135,7 +131,7 @@ PHP;
         } else {
             $lines[] = "throw new \\RuntimeException('Unknown discriminator value for {$methodName}: ' . (string)\$__disc);";
         }
-        $body = CodeWriter::fromLines($lines);
+        $body = CodeWriter::fromLines($lines, baseIndent: 8);
         return <<<PHP
     public function {$methodName}(array \$row, string \$prefix = ''): {$type}
     {
@@ -169,7 +165,7 @@ PHP;
         } else {
             $lines[] = "throw new \\RuntimeException('Unknown discriminator value for {$methodName}: ' . (string)\$__disc);";
         }
-        $body = CodeWriter::fromLines($lines);
+        $body = CodeWriter::fromLines($lines, baseIndent: 8);
         return <<<PHP
     public function {$methodName}({$type} \$obj, array \$row, string \$prefix = ''): void
     {

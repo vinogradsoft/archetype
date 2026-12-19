@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Test\Unit;
 
 use Archetype\Codegen\Generator\StubGenerator;
+use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\Parser\MapperParseException;
 use Archetype\Codegen\Parser\MapperXmlParser;
 use PHPUnit\Framework\TestCase;
@@ -12,16 +13,16 @@ final class CodegenMapperNameTest extends TestCase
 {
     public function testMapperNameOverridesBaseName(): void
     {
-        $parser = new MapperXmlParser();
+        $compiler = new MappingCompiler();
         $path = $this->rootPath('tests/fixtures/xml/mapper/mapper-name.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
+        $mapping = $compiler->compileFile($path);
 
-        $this->assertSame('User', $mapper->getClassPrefix());
+        $this->assertSame('User', $mapping->mapper->getClassPrefix());
 
         $generator = new StubGenerator();
-        $files = $generator->generate($mapper);
+        $files = $generator->generate($mapping);
 
         $this->assertArrayHasKey('App/V1/UserDataAccess.php', $files);
         $this->assertArrayHasKey('App/V1/UserObjectConstructor.php', $files);

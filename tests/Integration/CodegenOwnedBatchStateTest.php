@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Test\Integration\OwnedBatch;
 
 use Archetype\Codegen\Generator\StubGenerator;
+use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\Parser\MapperParseException;
 use Archetype\Codegen\Parser\MapperXmlParser;
 use Archetype\Database\ClientRegistry;
@@ -91,13 +92,13 @@ final class CodegenOwnedBatchStateTest extends TestCase
 
     private function generate(string $xml): object
     {
-        $ir = (new MapperXmlParser())->parseString($xml);
-        foreach ((new StubGenerator())->write($ir, dirname(__DIR__, 2) . '/var/generated') as $file) {
+        $mapping = (new MappingCompiler())->compileXml($xml);
+        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
             require_once $file;
         }
         $clients = new ClientRegistry();
         $clients->register('default', fn() => $this->db);
-        $class = __NAMESPACE__ . '\\' . $ir->getClassPrefix() . 'Registry';
+        $class = __NAMESPACE__ . '\\' . $mapping->mapper->getClassPrefix() . 'Registry';
         $mapper = $class::create($clients);
         $this->registry = new MapperRegistry([Team::class => $mapper, Member::class => $mapper]);
         return $this->registry->getMapper(Member::class);

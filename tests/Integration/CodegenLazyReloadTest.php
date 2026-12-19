@@ -3,11 +3,14 @@ declare(strict_types=1);
 
 namespace Test\Integration;
 
+use Archetype\Codegen\Generator\Planner\LazyCollectionReset;
 use Archetype\Codegen\Generator\StubGenerator;
+use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\Parser\MapperParseException;
 use Archetype\Codegen\Parser\MapperXmlParser;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
+use Archetype\Diagnostics\StatementExplanation;
 use PHPUnit\Framework\TestCase;
 use Test\Support\SqliteAccess;
 
@@ -36,6 +39,28 @@ final class SpecialShelfItem extends ShelfItem {}
 class ConflictingShelfItems extends \ArrayObject
 {
     protected bool $__lazyStarted = false;
+}
+
+class RequiredShelfItems extends \ArrayObject
+{
+    public function __construct(int $required) {}
+}
+
+class FinalShelfMethod extends \ArrayObject
+{
+    final public function total(): int { return 0; }
+}
+
+class ReservedShelfMethod extends \ArrayObject
+{
+    public function __lazyInit(): void {}
+}
+
+class UnusableDefault extends \ArrayObject
+{
+    private const int DEFAULT_LIMIT = 42;
+
+    public function range(int $limit = self::DEFAULT_LIMIT): array { return []; }
 }
 
 class ShelfItems
@@ -119,8 +144,8 @@ final class CodegenLazyReloadTest extends TestCase
 
     public static function setUpBeforeClass(): void
     {
-        $ir = (new MapperXmlParser())->parseString(self::XML);
-        foreach ((new StubGenerator())->write($ir, dirname(__DIR__, 2) . '/var/generated') as $file) {
+        $mapping = (new MappingCompiler())->compileXml(self::XML);
+        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
             require_once $file;
         }
     }
@@ -158,6 +183,12 @@ final class CodegenLazyReloadTest extends TestCase
     {
         [$db, $shelf] = $this->shelf();
         $items = $shelf->items;
+        $queries = 0;
+        $db->setLogger(static function (string $kind) use (&$queries): void {
+            if ($kind === 'select') {
+                ++$queries;
+            }
+        });
         $tx = $db->getTransactionManager();
         $tx->beginTransaction();
         $db->insert("INSERT INTO items VALUES (2, 7, 'new')");
@@ -171,9 +202,13 @@ final class CodegenLazyReloadTest extends TestCase
         self::assertSame(['1: saved', '2: new'], $items->labels());
         self::assertInstanceOf(SpecialShelfItem::class, $items->at(1));
         self::assertSame(1, $items->clears);
+        self::assertSame(['1: saved', '2: new'], $items->labels());
+        self::assertSame(2, $queries, 'One interrupted load and one successful retry');
         $tx->rollBack();
         self::assertSame(['1: saved'], $items->labels());
         self::assertSame(2, $items->clears);
+        self::assertSame(['1: saved'], $items->labels());
+        self::assertSame(3, $queries, 'Only the rollback triggers another SELECT');
     }
 
     public function testInterruptedTransactionCannotLeaveALoadedProxyWithRolledBackItems(): void
@@ -209,18 +244,55 @@ final class CodegenLazyReloadTest extends TestCase
     public function testLazyStateCannotShadowAPropertyOfTheParent(): void
     {
         $xml = str_replace(ShelfItems::class, ConflictingShelfItems::class, self::XML);
-        $ir = (new MapperXmlParser())->parseString($xml);
-        $this->expectException(\RuntimeException::class);
+        $this->expectException(MapperParseException::class);
         $this->expectExceptionMessage('reserved property ' . ConflictingShelfItems::class . '::$__lazyStarted');
-        (new StubGenerator())->generate($ir);
+        (new MappingCompiler())->compileXml($xml);
     }
 
-    public function testLazyCollectionWithoutAResetOperationFailsAtGeneration(): void
+    public function testLazyCollectionWithoutAResetOperationFailsDuringCompilation(): void
     {
         $xml = str_replace(ShelfItems::class, \ArrayIterator::class, self::XML);
-        $ir = (new MapperXmlParser())->parseString($xml);
-        $this->expectException(\RuntimeException::class);
+        $this->expectException(MapperParseException::class);
         $this->expectExceptionMessage('must extend ArrayObject or provide public clear()');
-        (new StubGenerator())->generate($ir);
+        (new MappingCompiler())->compileXml($xml);
+    }
+
+    public static function invalidProxies(): iterable
+    {
+        yield 'constructor' => [RequiredShelfItems::class, 'constructible without arguments'];
+        yield 'class' => [SpecialShelfItem::class, 'extensible'];
+        yield 'final method' => [FinalShelfMethod::class, 'Cannot intercept final'];
+        yield 'reserved method' => [ReservedShelfMethod::class, 'reserved method'];
+        yield 'private default' => [UnusableDefault::class, 'private default constant'];
+    }
+
+    /** @dataProvider invalidProxies */
+    public function testOnlyACompleteBuildChecksTheProxyClass(string $type, string $message): void
+    {
+        $draft = (new MapperXmlParser())->parseDraft(str_replace(ShelfItems::class, $type, self::XML));
+        self::assertSame($draft->mapper, $draft->validate());
+        $this->expectException(MapperParseException::class);
+        $this->expectExceptionMessage($message);
+        $draft->compile();
+    }
+
+    public function testTheProxyAndTheLoaderShareOneSerializableRelationPlan(): void
+    {
+        $mapping = (new MappingCompiler())->compileXml(self::XML);
+        $plan = $mapping->reads->lazy['Shelf.items'];
+        $access = $mapping->reads->statements['shelf']->relations->selects[1];
+        self::assertSame($plan, $access->lazy);
+        self::assertSame($plan->query, $access->query);
+        self::assertSame(['shelfId' => 'id'], $access->query->columns);
+        self::assertSame(['shelfId' => 'int'], $access->query->argumentTypes);
+        self::assertSame(LazyCollectionReset::Clear, $plan->reset);
+        self::assertSame('Item', $plan->target->getId());
+        self::assertSame(ShelfItems::class, $plan->baseClass);
+        self::assertSame($this->shelf()[1]->items::class, $plan->proxyClass);
+        $report = StatementExplanation::describe($mapping, $mapping->mapper->getStatement('shelf'));
+        self::assertSame($plan->proxyClass, $report['read']['relations'][1]['proxy']);
+        self::assertSame('loadItems', $report['read']['relations'][1]['loader']);
+        $generator = new StubGenerator();
+        self::assertSame($generator->generate($mapping), $generator->generate(unserialize(serialize($mapping))));
     }
 }

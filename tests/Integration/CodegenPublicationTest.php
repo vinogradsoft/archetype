@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Test\Integration;
 
+use Archetype\Codegen\Generator\PhpClassWriter;
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Tool\CodegenOptions;
 use Archetype\Tool\CodegenTool;
@@ -396,5 +397,55 @@ PHP;
         }
         ksort($files, SORT_STRING);
         return $files;
+    }
+
+    public function testPhpSyntaxIsCheckedBeforeAdditivePublicationAndPreview(): void
+    {
+        foreach ([true, false] as $preview) {
+            try {
+                (new StubGenerator())->writeFiles([
+                    'Good.php' => "<?php\nclass Good {}",
+                    'Nested/Bad.php' => "<?php\nclass Bad { public function broken( }",
+                ], $this->out, dryRun: $preview);
+                self::fail('Malformed PHP reached publication');
+            } catch (\RuntimeException $e) {
+                self::assertStringContainsString('Nested/Bad.php:2', $e->getMessage());
+            }
+            self::assertDirectoryDoesNotExist($this->out);
+        }
+    }
+
+    public function testInvalidCustomOutputPreservesTheWholeManagedGeneration(): void
+    {
+        $normal = new CodegenTool();
+        $normal->execute(new CodegenOptions([$this->weather, $this->alerts], $this->out, managed: true));
+        $before = $this->snapshot($this->out);
+        $writer = new class extends PhpClassWriter {
+            public function render(
+                string $namespace,
+                string $name,
+                string $body,
+                ?string $parent = null,
+                array $interfaces = [],
+                array $imports = [],
+            ): string {
+                if ($name === 'WeatherMapper') {
+                    $body .= "\n    public function broken( {";
+                }
+                return parent::render($namespace, $name, $body, $parent, $interfaces, $imports);
+            }
+        };
+        $custom = new CodegenTool(classes: $writer);
+        foreach ([true, false] as $preview) {
+            try {
+                $custom->execute(new CodegenOptions([$this->weather], $this->out, dryRun: $preview, managed: true));
+                self::fail('Invalid class should stop the entire generation');
+            } catch (ToolException $error) {
+                self::assertStringContainsString('App/Weather/WeatherMapper.php:', $error->getMessage());
+            }
+            self::assertSame($before, $this->snapshot($this->out));
+        }
+        $normal->execute(new CodegenOptions([$this->weather, $this->alerts], $this->out, managed: true));
+        self::assertSame($before, $this->snapshot($this->out));
     }
 }

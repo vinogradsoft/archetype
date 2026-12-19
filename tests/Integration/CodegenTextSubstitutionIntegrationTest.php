@@ -4,7 +4,7 @@ declare(strict_types=1);
 namespace Test\Integration;
 
 use Archetype\Codegen\Generator\StubGenerator;
-use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\MappingCompiler;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
 use Archetype\Query\BindableQuery;
@@ -17,7 +17,7 @@ final class CodegenTextSubstitutionIntegrationTest extends TestCase
 {
     public function testNestedQueriesHaveIndependentBindings(): void
     {
-        $mapper = (new MapperXmlParser())->parseString(<<<'XML'
+        $mapping = (new MappingCompiler())->compileXml(<<<'XML'
 <mapper namespace="Test\Generated\NestedQueries" textSubstitution="raw">
   <select id="fixed" resultType="array">
     SELECT CAST((${left}) AS INT) AS a, CAST((${right}) AS INT) AS b, CAST(#{__qb0} AS INT) AS c
@@ -28,7 +28,7 @@ final class CodegenTextSubstitutionIntegrationTest extends TestCase
   </select>
 </mapper>
 XML);
-        foreach ((new StubGenerator())->write($mapper, $this->rootPath('var/generated')) as $file) {
+        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
             require_once $file;
         }
         $clients = new ClientRegistry();
@@ -46,12 +46,12 @@ XML);
 
     public function testTypedSubqueryIsAcceptedInTextPosition(): void
     {
-        $mapper = (new MapperXmlParser())->parseString(<<<'XML'
+        $mapping = (new MappingCompiler())->compileXml(<<<'XML'
 <mapper namespace="Test\Generated\Subquery" interface="Test\Integration\SubqueryMethods" textSubstitution="raw">
   <select id="one" resultType="array">SELECT CAST((${query}) AS INT) AS answer</select>
 </mapper>
 XML);
-        foreach ((new StubGenerator())->write($mapper, $this->rootPath('var/generated')) as $file) {
+        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
             require_once $file;
         }
         $clients = new ClientRegistry();
@@ -62,13 +62,13 @@ XML);
 
     public function testTextSubstitutionGeneratesReplaceCall(): void
     {
-        $parser = new MapperXmlParser();
+        $compiler = new MappingCompiler();
         $generator = new StubGenerator();
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-user-textsub.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
-        $files = $generator->generate($mapper);
+        $mapping = $compiler->compileFile($path);
+        $files = $generator->generate($mapping);
 
         $dataAccessPath = 'Archetype/Codegen/User/ExampleTextSub/ExampleTextSubDataAccess.php';
         $this->assertArrayHasKey($dataAccessPath, $files);

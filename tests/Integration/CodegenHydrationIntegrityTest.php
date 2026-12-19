@@ -4,7 +4,7 @@ declare(strict_types=1);
 namespace Test\Integration;
 
 use Archetype\Codegen\Generator\StubGenerator;
-use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\MappingCompiler;
 use Archetype\Database\Client;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoTransactionExecutor;
@@ -56,7 +56,7 @@ final class CodegenHydrationIntegrityTest extends TestCase
 
     public static function setUpBeforeClass(): void
     {
-        $ir = (new MapperXmlParser())->parseString(<<<'XML'
+        $mapping = (new MappingCompiler())->compileXml(<<<'XML'
             <mapper namespace="Test\Integration" classPrefix="Inspection" interface="Test\Integration\InspectionRepository">
               <resultMap id="Inspection" type="Test\Integration\Inspection" update="save">
                 <id property="id" column="id" cast="strict:int"/>
@@ -74,7 +74,7 @@ final class CodegenHydrationIntegrityTest extends TestCase
               </update>
             </mapper>
             XML);
-        foreach ((new StubGenerator())->write($ir, dirname(__DIR__, 2) . '/var/generated') as $file) {
+        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
             require_once $file;
         }
     }

@@ -5,10 +5,7 @@ namespace Archetype\Codegen\Generator\Renderer;
 
 use Archetype\Codegen\Generator\CodeWriter;
 use Archetype\Codegen\Generator\GeneratorContext;
-use Archetype\Codegen\Ir\MapperIr;
-use Archetype\Codegen\Ir\RelationMapIr;
-use Archetype\Codegen\Ir\ResultMapIr;
-use Archetype\Codegen\Ir\StatementIr;
+use Archetype\Codegen\Generator\Planner\LazyRelationPlan;
 
 final class LazyLoaderRenderer
 {
@@ -19,69 +16,34 @@ final class LazyLoaderRenderer
     ) {}
 
     /**
-     * @return string[]
+     * @param array<string, LazyRelationPlan> $plans
+     * @return list<string>
      */
-    public function render(MapperIr $mapper): array
+    public function render(array $plans): array
     {
         $methods = [];
-        $seen = [];
-        foreach ($mapper->getResultMaps() as $resultMap) {
-            foreach (array_merge($resultMap->getAssociations(), $resultMap->getCollections()) as $relation) {
-                if (!$relation->isLazy()) {
-                    continue;
-                }
-                $method = $this->renderLazyLoader($mapper, $resultMap, $relation);
-                $methodName = $relation->getProperty();
-                $loaderMethod = $this->context->lazyLoaderMethod($methodName);
-                if (isset($seen[$loaderMethod])) {
-                    throw new \RuntimeException("Duplicate lazy loader method: {$loaderMethod}");
-                }
-                $seen[$loaderMethod] = true;
-                $methods[] = $method;
-            }
+        foreach ($plans as $plan) {
+            $methods[] = $this->renderLazyLoader($plan);
         }
-
         return $methods;
     }
 
-    private function renderLazyLoader(
-        MapperIr $mapper,
-        ResultMapIr $parentMap,
-        RelationMapIr $relation
-    ): string {
-        $selectId = $relation->getSelectId();
-        if ($selectId === null) {
-            throw new \RuntimeException('lazy relation requires select');
-        }
-        $statement = $mapper->getStatement($selectId);
-        if ($statement === null) {
-            throw new \RuntimeException("Unknown select statement: {$selectId}");
-        }
-        if ($statement->getKind() !== StatementIr::KIND_SELECT) {
-            throw new \RuntimeException("Lazy relation '{$relation->getProperty()}' requires select statement");
-        }
-        $resultMapId = $statement->getResultMapId();
-        if ($resultMapId === null) {
-            throw new \RuntimeException("Lazy relation '{$relation->getProperty()}' requires select with resultMap");
-        }
-        $targetMap = $mapper->getResultMap($resultMapId);
-        if ($targetMap === null) {
-            throw new \RuntimeException("Unknown resultMap id: {$resultMapId}");
-        }
-
-        $loaderMethod = $this->context->lazyLoaderMethod($relation->getProperty());
-        $lazyClass = $this->context->lazyClassName($parentMap->getType(), $relation->getProperty());
-        $lazyClassExpr = '\\' . ltrim($lazyClass, '\\');
+    private function renderLazyLoader(LazyRelationPlan $plan): string
+    {
+        $query = $plan->query;
+        $statement = $query->select;
+        $loaderMethod = $plan->loaderMethod;
+        $lazyClassExpr = '\\' . $plan->proxyClass;
         $methodName = $statement->getId();
-        $hydrator = $this->context->hydrateMethodName($targetMap);
-        $backref = $relation->getBackref();
-        $backrefAssignAccess = $targetMap->getAssignAccess() ?? $mapper->getAssignAccess();
+        $hydrator = $this->context->hydrateMethodName($plan->target);
+        $backref = $query->backref;
+        $backrefAssignAccess = $query->backrefAssignAccess;
         $lines = $this->identityMapRenderer->renderReadTransaction($statement);
         $lines[] = '$__scope = ' . $this->identityMapRenderer->readScope('$__readTx') . ';';
-        if ($relation->getKind() === RelationMapIr::KIND_COLLECTION) {
-            if ($relation->hasCache()) {
+        if ($plan->reset !== null) {
+            if ($query->cacheId !== null) {
                 array_push($lines, ...$this->relations->renderCachedCollectionSelectLoad(
-                    $relation->relationId($parentMap->getType()),
+                    $query->cacheId,
                     $statement, '...$params', '$params', '$items', 0,
                 ));
             } else {

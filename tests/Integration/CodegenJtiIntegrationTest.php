@@ -6,7 +6,7 @@ namespace Test\Integration;
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\Jti\ExampleJti\Dog;
 use Archetype\Codegen\Jti\ExampleJti\ExampleJtiRegistry;
-use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\Runtime\MapperHelper;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
@@ -32,8 +32,8 @@ final class CodegenJtiIntegrationTest extends TestCase
      */
     public function testJoinedWriteRejectsMixedInputsBeforeTheSecondStatement(string $action, string $property): void
     {
-        $ir = (new MapperXmlParser())->parseFile($this->rootPath('tests/fixtures/xml/codegen/codegen-jti.xml'));
-        foreach ((new StubGenerator())->write($ir, $this->rootPath('var/generated')) as $file) {
+        $mapping = (new MappingCompiler())->compileFile($this->rootPath('tests/fixtures/xml/codegen/codegen-jti.xml'));
+        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
             require_once $file;
         }
         $db = new PdoClient(new SqliteAccess([]));
@@ -76,13 +76,13 @@ final class CodegenJtiIntegrationTest extends TestCase
 
     public function testJoinedTableCrudCallsAreOrdered(): void
     {
-        $parser = new MapperXmlParser();
+        $compiler = new MappingCompiler();
         $generator = new StubGenerator();
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-jti.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
-        $files = $generator->generate($mapper);
+        $mapping = $compiler->compileFile($path);
+        $files = $generator->generate($mapping);
 
         $mapperPath = 'Archetype/Codegen/Jti/ExampleJti/ExampleJtiMapper.php';
         $this->assertArrayHasKey($mapperPath, $files);

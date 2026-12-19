@@ -202,19 +202,20 @@ final class CodegenFieldSetTest extends TestCase
         string $attributes = ''
     ): array {
         $prefix = 'Fields' . substr(hash('sha256', $interface . $attributes . $update), 0, 12);
-        $ir = (new MapperXmlParser())->parseString(
+        $draft = (new MapperXmlParser())->parseDraft(
             '<mapper namespace="Test\Integration\Generated" interface="' . $interface . '" ' . $attributes . '>'
             . '<update id="updateItem">' . $update . '</update></mapper>'
         );
-        $ir->setClassPrefix($prefix);
+        $draft->mapper->setClassPrefix($prefix);
+        $mapping = $draft->compile();
         $generator = new StubGenerator();
-        $files = $generator->generate($ir);
+        $files = $generator->generate($mapping);
         $path = "Test/Integration/Generated/{$prefix}DataAccess.php";
         [$file] = $generator->writeFiles([$path => $files[$path]], dirname(__DIR__, 2) . '/var/generated');
         require_once $file;
         $registry = new ClientRegistry();
         $registry->register('default', static fn() => $client);
-        $class = $ir->getNamespace() . '\\' . $prefix . 'DataAccess';
+        $class = $mapping->mapper->getNamespace() . '\\' . $prefix . 'DataAccess';
         return [new $class($registry), $files[$path]];
     }
 }

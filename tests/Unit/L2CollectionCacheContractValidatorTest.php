@@ -3,10 +3,8 @@ declare(strict_types=1);
 
 namespace Test\Unit;
 
-use Archetype\Codegen\Generator\L2CollectionCacheContractValidator;
-use Archetype\Codegen\Generator\L2CollectionCachePlanner;
 use Archetype\Codegen\Generator\StubGenerator;
-use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\MappingCompiler;
 use PHPUnit\Framework\TestCase;
 
 final class L2CollectionCacheContractValidatorTest extends TestCase
@@ -111,21 +109,18 @@ final class L2CollectionCacheContractValidatorTest extends TestCase
     {
         $source = file_get_contents(dirname(__DIR__) . '/fixtures/xml/codegen/codegen-post-select-collection-cache-write-map-alias-where.xml');
         $xml = str_replace('AND post_id = #{old_post_id}', $predicate, $source);
-        $mapper = (new MapperXmlParser())->parseString($xml);
-        $cache = (new L2CollectionCachePlanner())->plan($mapper);
         $this->expectException(\RuntimeException::class);
         $this->expectExceptionMessage('Post::comments');
-        (new L2CollectionCacheContractValidator())->assertStatementContracts($mapper, $cache);
+        (new MappingCompiler())->compileXml($xml);
     }
 
     public function testFieldNameAloneCannotGuardAnAssignmentToTheOwner(): void
     {
         $source = file_get_contents(dirname(__DIR__) . '/fixtures/xml/codegen/codegen-post-select-collection-cache-dynamic-fields-guarded.xml');
         $xml = str_replace('body = #{comment.body}', 'body = #{comment.body}, "post_id" = #{comment.postId}', $source);
-        $mapper = (new MapperXmlParser())->parseString($xml);
         $this->expectException(\RuntimeException::class);
         $this->expectExceptionMessageMatches('/Post::comments.*updateComment/');
-        (new StubGenerator())->generate($mapper);
+        (new MappingCompiler())->compileXml($xml);
     }
 
     private function generateUpdate(string $assignments): void
@@ -136,15 +131,13 @@ final class L2CollectionCacheContractValidatorTest extends TestCase
             [$assignments, 'cacheUsage="read_write"', 'id="CommentMap" cacheUsage="read_write" cacheRegion="comments.quoted"'],
             $source
         );
-        (new StubGenerator())->generate((new MapperXmlParser())->parseString($xml));
+        (new StubGenerator())->generate((new MappingCompiler())->compileXml($xml));
     }
 
     private function validateFixture(string $fixture): void
     {
-        $mapper = (new MapperXmlParser())->parseFile(
+        (new MappingCompiler())->compileFile(
             dirname(__DIR__) . "/fixtures/xml/codegen/codegen-post-select-collection-cache-{$fixture}.xml"
         );
-        $plan = (new L2CollectionCachePlanner())->plan($mapper);
-        (new L2CollectionCacheContractValidator())->assertStatementContracts($mapper, $plan);
     }
 }

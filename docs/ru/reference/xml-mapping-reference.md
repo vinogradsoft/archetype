@@ -421,6 +421,8 @@
 | `keyProperty` | Свойство для записи ключа |
 | `keyFromParam` | Взять из параметра (тело пустое) |
 
+Если метод принимает два объекта, укажите получателя как `keyProperty="user.id"`. В `add(User $user, User $source)` можно передать в `INSERT` значение `#{source.id}` и записать только что полученный ключ в `$user`. Если второй аргумент нигде не используется, компилятор сообщит его имя.
+
 ## update
 
 Выражение в `SET` увеличивает версию в базе. Сравнение в `WHERE` защищает от перезаписи более свежих данных. [Проверка числа строк и обновление версии в объекте](optimistic-locking.md) выполняются при записи через `UnitOfWork`. При прямом вызове метода проверяйте его результат самостоятельно.
@@ -479,11 +481,107 @@
 | `#{prop}` | Сокращение при одном объектном аргументе, если имя свойства не занято параметром метода |
 | `${name}` | Текстовая подстановка по правилам [`textSubstitution`](dynamic-sql-reference.md) |
 
+### Объект как параметр SQL
+
+Метод может принять `User` целиком. В XML укажите имя аргумента и одно свойство. Для запуска в [проекте из первого урока](../tutorials/getting-started.md) сохраните классы и интерфейс отдельно в `src/Blog`, а `posts.xml` поместите в корень проекта.
+
+#### `src/Blog/User.php`
+
+```php
+<?php
+declare(strict_types=1);
+
+namespace App\Blog;
+
+final class User
+{
+    public function __construct(public int $id) {}
+}
+```
+
+#### `src/Blog/Post.php`
+
+```php
+<?php
+declare(strict_types=1);
+
+namespace App\Blog;
+
+final class Post
+{
+    public int $id;
+    public int $userId;
+}
+```
+
+#### `src/Blog/Posts.php`
+
+```php
+<?php
+declare(strict_types=1);
+
+namespace App\Blog;
+
+interface Posts
+{
+    /** @return list<Post> */
+    public function getPostsByUser(User $user): array;
+}
+```
+
+#### `posts.xml`
+
+```xml
+<mapper namespace="App\Blog" interface="App\Blog\Posts">
+  <resultMap id="PostMap" type="App\Blog\Post">
+    <id property="id" column="id"/>
+    <result property="userId" column="user_id"/>
+  </resultMap>
+  <select id="getPostsByUser" resultMap="PostMap">
+    SELECT id, user_id FROM blog_posts WHERE user_id = #{user.id} ORDER BY id
+  </select>
+</mapper>
+```
+
+#### Проверка на SQLite
+
+Выполните в корне проекта команду генерации.
+
+```sh
+php vendor/bin/archetype codegen --in posts.xml --out var/generated --dialect sqlite
+```
+
+Добавьте этот блок в конец `run.php` из первого урока. После запуска `php run.php` под значениями температуры появятся строки `11,12` и `21`.
+
+```php
+$db->update('CREATE TABLE blog_posts (id INTEGER PRIMARY KEY, user_id INTEGER)');
+$db->insert('INSERT INTO blog_posts VALUES (11, 1), (12, 1), (21, 2)');
+$posts = \App\Blog\BlogRegistry::create($clients);
+$user = new \App\Blog\User(1);
+echo implode(',', array_column($posts->getPostsByUser($user), 'id')), PHP_EOL;
+$user->id = 2;
+echo implode(',', array_column($posts->getPostsByUser($user), 'id')), PHP_EOL;
+```
+
+В сгенерированном `BlogDataAccess` условие станет `WHERE user_id = :user__id`. При каждом вызове в параметры попадёт текущее значение `$user->id`. Для открытого `getId()` без обязательных аргументов автоматический режим выберет вызов геттера. Явные правила `propertyMap` задают способ доступа и преобразования.
+
+`#{id}` сначала ищет аргумент `$id`. Если его нет, сокращение допустимо при единственном объектном аргументе. Для двух объектов укажите путь явно. В `test` и `bind` действуют те же правила. `#{userId}` не означает `#{user.id}`. Цепочки вроде `#{user.profile.id}` не поддерживаются.
+
+Для известного класса опечатка `#{user.typo}` останавливает сборку. Для `object`, `stdClass` и динамических свойств чтение зависит от фактического объекта. При `?User $user` значение `null` передаётся в SQL как `NULL`. Если нужно пропустить предикат, оберните его в `<if test="user != null">`.
+
+При динамическом чтении отсутствующее свойство вызывает ошибку. Существующее свойство со значением `null` даёт SQL `NULL`. Для типизированной маски `array $fields` в `<if test="fields.email">` отсутствие ключа по-прежнему пропускает ветку. Если указали `getter="customerNumber"` при `readAccess="getter"`, будет вызван именно `customerNumber()`, в том числе через `__call`.
+
+**Загрузка коллекции из строки.** В `<collection property="posts" column="id" select="getPostsByUserId"/>` аргумент берётся из колонки родительской строки. Для такой связи объявите метод `getPostsByUserId(int $userId)` с `#{userId}`. Прямой вызов с `User` и загрузка связи принимают разные входы. Общий SQL можно вынести в `<sql>` и подключить через `<include>`.
+
+Для проверки выполните `php vendor/bin/archetype explain --in posts.xml --statement getPostsByUser --json`. Поле `inputs` показывает путь и способ чтения, `variants` — имя параметра драйвера.
+
 ### Нормализация SQL
 
 Парсер объединяет соседний текст, CDATA и статические `include` до поиска параметров. XML-комментарии не прерывают SQL-литерал. Например, `SELECT 'a<!-- пояснение -->#{p}'` возвращает строку `a#{p}` и не требует аргумента `p`. Это же правило действует для `${p}`. Не разрывайте кавычки и блочные комментарии динамическими тегами. Завершайте строчный комментарий переводом строки перед динамическим тегом.
 
 При нормализации сохраняются пробелы внутри литералов и значимые переводы строк. У PostgreSQL `#` может быть оператором, у MySQL и MariaDB он начинает комментарий. Для переносимого строчного комментария используйте `-- ` с пробелом. Параметр, встречающийся только в комментарии выбранного диалекта, не передаётся драйверу. Сигнатура метода общая для обоих вариантов.
+
+Выбранные [правила кавычек](cli-reference.md) действуют при разборе и при добавлении фильтров, проекции, сортировки, пагинации и блокировки. Например, при `--dialect mysql` текст `'it\'s ORDER BY x'` останется строкой целиком. Для `upsert` правила задаёт диалект в самом `<insert>`, включая SQL из `<include>`.
 
 ### Что проверить перед генерацией
 

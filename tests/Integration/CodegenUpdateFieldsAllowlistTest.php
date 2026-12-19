@@ -5,7 +5,7 @@ namespace Test\Integration;
 
 use Archetype\Codegen\Allowlist\ExampleAllowlist\User;
 use Archetype\Codegen\Generator\StubGenerator;
-use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\MappingCompiler;
 use Archetype\Database\Client;
 use Archetype\Database\ClientRegistry;
 use PHPUnit\Framework\TestCase;
@@ -30,8 +30,8 @@ final class CodegenUpdateFieldsAllowlistTest extends TestCase
 
     public function testReadOnlyFieldsStayOutOfTheWriteMask(): void
     {
-        $ir = (new MapperXmlParser())->parseString(self::MASKED_UPDATE);
-        foreach ((new StubGenerator())->write($ir, $this->rootPath('var/generated')) as $file) {
+        $mapping = (new MappingCompiler())->compileXml(self::MASKED_UPDATE);
+        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
             require_once $file;
         }
         $client = $this->createMock(Client::class);
@@ -51,51 +51,48 @@ final class CodegenUpdateFieldsAllowlistTest extends TestCase
         self::assertSame(['name' => true], $mapper->updateGraph($user, ['name' => true, 'status' => true]));
     }
 
-    public function testUnreachableAssignmentsFailAtGeneration(): void
+    public function testUnreachableAssignmentsFailDuringCompilation(): void
     {
-        $ir = (new MapperXmlParser())->parseString(str_replace(
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage("Unknown SET key 'fields.sttaus' for update 'updateUser' in resultMap 'UserMap'");
+        (new MappingCompiler())->compileXml(str_replace(
             '</set>',
             '<if test="fields.sttaus">, status = #{user.status}</if></set>',
             self::MASKED_UPDATE
         ));
-        $this->expectException(\RuntimeException::class);
-        $this->expectExceptionMessage("Unknown SET key 'fields.sttaus' for update 'updateUser' in resultMap 'UserMap'");
-        (new StubGenerator())->generate($ir);
     }
 
-    public function testMissingOptimisticVersionFailsAtGeneration(): void
+    public function testMissingOptimisticVersionFailsDuringCompilation(): void
     {
-        $ir = (new MapperXmlParser())->parseString(str_replace(
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage("Missing SET key 'fields.status' for optimistic update 'updateUser'");
+        (new MappingCompiler())->compileXml(str_replace(
             '<update id="updateUser">',
             '<update id="updateUser" optimisticLock="true" versionProperty="status">',
             self::MASKED_UPDATE
         ));
-        $this->expectException(\RuntimeException::class);
-        $this->expectExceptionMessage("Missing SET key 'fields.status' for optimistic update 'updateUser'");
-        (new StubGenerator())->generate($ir);
     }
 
     public function testAConditionalGuardCannotSilentlySkipARequestedGraphField(): void
     {
-        $ir = (new MapperXmlParser())->parseString(str_replace(
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage("Cannot determine written fields for update 'updateUser' in resultMap 'UserMap'");
+        (new MappingCompiler())->compileXml(str_replace(
             'fields.name',
             'fields.name and user.id == 2',
             self::MASKED_UPDATE
         ));
-        $this->expectException(\RuntimeException::class);
-        $this->expectExceptionMessage("Cannot determine written fields for update 'updateUser' in resultMap 'UserMap'");
-        (new StubGenerator())->generate($ir);
     }
 
     public function testAllowlistUsesWriteMapUpdateFields(): void
     {
-        $parser = new MapperXmlParser();
+        $compiler = new MappingCompiler();
         $generator = new StubGenerator();
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-update-allowlist.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
-        $files = $generator->generate($mapper);
+        $mapping = $compiler->compileFile($path);
+        $files = $generator->generate($mapping);
 
         $mapperPath = 'Archetype/Codegen/Allowlist/ExampleAllowlist/ExampleAllowlistMapper.php';
         $this->assertArrayHasKey($mapperPath, $files);

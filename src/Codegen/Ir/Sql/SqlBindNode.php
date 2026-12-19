@@ -7,7 +7,7 @@ final class SqlBindNode implements SqlNode
 {
     public function __construct(
         private readonly string $name,
-        private readonly SqlBindExpr $expr
+        private readonly SqlExpression $expr
     ) {}
 
     public function getName(): string
@@ -15,7 +15,7 @@ final class SqlBindNode implements SqlNode
         return $this->name;
     }
 
-    public function getExpr(): SqlBindExpr
+    public function getExpr(): SqlExpression
     {
         return $this->expr;
     }

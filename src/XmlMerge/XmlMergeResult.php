@@ -30,6 +30,11 @@ final readonly class XmlMergeResult
         ?string $id = null,
         ?string $profile = null,
     ): ?string {
-        return $this->origins[XmlMergeOrigin::key($mapperKey, $kind, $id, $profile)]->sourceFile ?? null;
+        return $this->origin($mapperKey, $kind, $id, $profile)?->sourceFile;
+    }
+
+    public function origin(string $mapperKey, string $kind, ?string $id, ?string $profile = null): ?XmlMergeOrigin
+    {
+        return $this->origins[XmlMergeOrigin::key($mapperKey, $kind, $id, $profile)] ?? null;
     }
 }

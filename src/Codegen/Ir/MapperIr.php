@@ -15,6 +15,8 @@ final class MapperIr
 
     /** @var array<string, PropertyMapIr> */
     private array $propertyMaps = [];
+    /** @var array<string, string> First declared property map for each PHP type. */
+    private array $defaultPropertyMapIds = [];
 
     /** @var array<string, WriteMapIr> */
     private array $writeMaps = [];
@@ -417,6 +419,13 @@ final class MapperIr
             throw new \RuntimeException("Duplicate propertyMap id: {$id}");
         }
         $this->propertyMaps[$id] = $map;
+        $this->defaultPropertyMapIds[ltrim($map->getType(), '\\')] ??= $id;
+    }
+
+    /** @return array<string, string> */
+    public function defaultPropertyMapIds(): array
+    {
+        return $this->defaultPropertyMapIds;
     }
 
     public function getPropertyMap(string $id): ?PropertyMapIr

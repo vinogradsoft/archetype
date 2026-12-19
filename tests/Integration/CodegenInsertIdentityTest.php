@@ -4,7 +4,7 @@ declare(strict_types=1);
 namespace Test\Integration\InsertIdentity;
 
 use Archetype\Codegen\Generator\StubGenerator;
-use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\MappingCompiler;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
 use Archetype\Mapper\MapperRegistry;
@@ -77,13 +77,13 @@ final class CodegenInsertIdentityTest extends TestCase
 
     private function generate(string $xml): object
     {
-        $ir = (new MapperXmlParser())->parseString($xml);
-        foreach ((new StubGenerator())->write($ir, dirname(__DIR__, 2) . '/var/generated') as $file) {
+        $mapping = (new MappingCompiler())->compileXml($xml);
+        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
             require_once $file;
         }
         $clients = new ClientRegistry();
         $clients->register('default', fn() => $this->db);
-        $class = __NAMESPACE__ . '\\' . $ir->getClassPrefix() . 'Registry';
+        $class = __NAMESPACE__ . '\\' . $mapping->mapper->getClassPrefix() . 'Registry';
         $this->registry = new MapperRegistry([Entry::class => $class::create($clients)]);
         return $this->registry->getMapper(Entry::class);
     }

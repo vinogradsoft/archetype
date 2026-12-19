@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Test\Integration\CollectionPaging;
 
 use Archetype\Codegen\Generator\StubGenerator;
+use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\Parser\MapperParseException;
 use Archetype\Codegen\Parser\MapperXmlParser;
 use Archetype\Database\ClientRegistry;
@@ -316,8 +317,8 @@ XML);
 
     private function generate(string $xml): void
     {
-        $mapper = (new MapperXmlParser())->parseString($xml);
-        foreach ((new StubGenerator())->write($mapper, dirname(__DIR__, 2) . '/var/generated') as $file) {
+        $mapping = (new MappingCompiler())->compileXml($xml);
+        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
             require_once $file;
         }
     }

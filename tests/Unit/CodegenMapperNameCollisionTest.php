@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Test\Unit;
 
 use Archetype\Codegen\Generator\StubGenerator;
+use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\Parser\MapperParseException;
 use Archetype\Codegen\Parser\MapperXmlParser;
 use PHPUnit\Framework\TestCase;
@@ -49,10 +50,10 @@ final class CodegenMapperNameCollisionTest extends TestCase
     {
         $this->expectException(\RuntimeException::class);
         $this->expectExceptionMessage('Generation collision');
-        $mapper = (new MapperXmlParser())->parseString(<<<XML
+        $mapping = (new MappingCompiler())->compileXml(<<<XML
 <mapper namespace="Example\Conflict" classPrefix="Posts">$definitions</mapper>
 XML);
-        (new StubGenerator())->generate($mapper);
+        (new StubGenerator())->generate($mapping);
     }
 
     public static function mappedNames(): iterable
@@ -65,28 +66,28 @@ XML);
     public function testGeneratedFilesCannotReplaceDeclaredMappingTypes(string $page, string $expected): void
     {
         $xml = str_replace('</mapper>', '<pagination id="' . $page . '"/></mapper>', self::XML);
-        $mapper = (new MapperXmlParser())->parseString($xml);
+        $mapping = (new MappingCompiler())->compileXml($xml);
         $this->expectException(\RuntimeException::class);
         $this->expectExceptionMessage('mapped type Test\Unit\\' . $expected);
-        (new StubGenerator())->generate($mapper);
+        (new StubGenerator())->generate($mapping);
     }
 
     public function testAMappedGlobalTypeBeginningWithAnUnderscoreIsNotAnOutputPath(): void
     {
-        $mapper = (new MapperXmlParser())->parseString(<<<'XML'
+        $mapping = (new MappingCompiler())->compileXml(<<<'XML'
 <mapper namespace="Example\Read">
   <resultMap id="Record" type="_ExternalRecord"><id property="id" column="id"/></resultMap>
 </mapper>
 XML);
-        $files = (new StubGenerator())->generate($mapper);
+        $files = (new StubGenerator())->generate($mapping);
         self::assertArrayHasKey('Example/Read/ReadMapper.php', $files);
     }
 
     public function testConventionalRepositorySuffixIgnoresCaseOfInterfaceName(): void
     {
         $xml = str_replace('classPrefix="Labels"', 'classPrefix="label"', self::XML);
-        $mapper = (new MapperXmlParser())->parseString($xml);
-        $files = (new StubGenerator())->generate($mapper);
+        $mapping = (new MappingCompiler())->compileXml($xml);
+        $files = (new StubGenerator())->generate($mapping);
         self::assertArrayHasKey('Test/Unit/labelRepositoryImpl.php', $files);
         self::assertArrayNotHasKey('Test/Unit/labelRepository.php', $files);
     }
@@ -113,9 +114,9 @@ XML);
 
     public function testTwoMappersSameNamespaceDoNotCollide(): void
     {
-        $parser = new MapperXmlParser();
-        $mapperUser = $parser->parseFile($this->rootPath('tests/fixtures/xml/mapper/mapper-name-same-namespace-user.xml'));
-        $mapperPost = $parser->parseFile($this->rootPath('tests/fixtures/xml/mapper/mapper-name-same-namespace-post.xml'));
+        $compiler = new MappingCompiler();
+        $mapperUser = $compiler->compileFile($this->rootPath('tests/fixtures/xml/mapper/mapper-name-same-namespace-user.xml'));
+        $mapperPost = $compiler->compileFile($this->rootPath('tests/fixtures/xml/mapper/mapper-name-same-namespace-post.xml'));
 
         $generator = new StubGenerator();
         $filesUser = $generator->generate($mapperUser);
@@ -143,8 +144,8 @@ XML);
 
     public function testStatementNameIsAvailableWhenNoPrivateExecutionMethodIsGenerated(): void
     {
-        $mapper = (new MapperXmlParser())->parseString(self::XML);
-        $code = (new StubGenerator())->generate($mapper)['Test/Unit/LabelsMapper.php'];
+        $mapping = (new MappingCompiler())->compileXml(self::XML);
+        $code = (new StubGenerator())->generate($mapping)['Test/Unit/LabelsMapper.php'];
         self::assertStringContainsString('public function executeSaveDml(', $code);
         self::assertSame(1, substr_count($code, 'function executeSaveDml('));
     }

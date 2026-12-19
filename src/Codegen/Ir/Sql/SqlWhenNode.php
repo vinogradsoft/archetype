@@ -9,11 +9,11 @@ final class SqlWhenNode
      * @param SqlNode[] $children
      */
     public function __construct(
-        private readonly SqlTestExpr $test,
+        private readonly SqlExpression $test,
         private readonly array $children
     ) {}
 
-    public function getTest(): SqlTestExpr
+    public function getTest(): SqlExpression
     {
         return $this->test;
     }

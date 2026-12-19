@@ -4,7 +4,7 @@ declare(strict_types=1);
 namespace Test\Integration\OrphanDispatch;
 
 use Archetype\Codegen\Generator\StubGenerator;
-use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\MappingCompiler;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
 use Archetype\Mapper\MapperRegistry;
@@ -91,13 +91,13 @@ final class CodegenOrphanDispatchTest extends TestCase
 
     private function work(string $xml = self::XML): UnitOfWork
     {
-        $ir = (new MapperXmlParser())->parseString($xml);
-        foreach ((new StubGenerator())->write($ir, dirname(__DIR__, 2) . '/var/generated') as $file) {
+        $mapping = (new MappingCompiler())->compileXml($xml);
+        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
             require_once $file;
         }
         $clients = new ClientRegistry();
         $clients->register('default', fn() => $this->db);
-        $factory = __NAMESPACE__ . '\\' . $ir->getClassPrefix() . 'Registry';
+        $factory = __NAMESPACE__ . '\\' . $mapping->mapper->getClassPrefix() . 'Registry';
         $mapper = $factory::create($clients);
         return new UnitOfWork(new MapperRegistry([Playlist::class => $mapper, Album::class => $mapper]), $this->db->getTransactionManager());
     }

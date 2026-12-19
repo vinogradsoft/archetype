@@ -5,9 +5,10 @@ namespace Test\Unit;
 
 use Archetype\Codegen\Generator\Planner\EntityCacheRefreshPlanner;
 use Archetype\Codegen\Generator\StubGenerator;
-use Archetype\Codegen\Parser\AttributeParser;
+use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\Parser\MapperParseException;
 use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Mapping\Mapper;
 use Archetype\Mapping\ResultMap;
 use Archetype\Mapping\Select;
 use PHPUnit\Framework\TestCase;
@@ -32,13 +33,13 @@ XML;
 
     public function testKeyFollowsIdOrderAndRefreshFollowsMethodSignature(): void
     {
-        $mapper = (new MapperXmlParser())->parseString(self::XML, LookupRepository::class);
-        self::assertSame([], $mapper->getStatement('query')->getPrimaryKeyBindings());
-        self::assertSame(['group' => 'groupId', 'value' => 'code'], $mapper->getStatement('find')->getPrimaryKeyBindings());
-        $plan = (new EntityCacheRefreshPlanner())->plan($mapper, $mapper->getResultMap('Pair'));
+        $mapping = (new MappingCompiler())->compileXml(self::XML, LookupRepository::class);
+        self::assertSame([], $mapping->mapper->getStatement('query')->getPrimaryKeyBindings());
+        self::assertSame(['group' => 'groupId', 'value' => 'code'], $mapping->mapper->getStatement('find')->getPrimaryKeyBindings());
+        $plan = (new EntityCacheRefreshPlanner())->plan($mapping->mapper, $mapping->mapper->getResultMap('Pair'));
         self::assertSame('find', $plan->statementId);
         self::assertSame(['code', 'groupId'], array_column($plan->paramPropertyMap, 'property'));
-        $code = (new StubGenerator())->generate($mapper)['App/Lookup/LookupMapper.php'];
+        $code = (new StubGenerator())->generate($mapping)['App/Lookup/LookupMapper.php'];
         self::assertStringContainsString('IdentityKey::encode([$group, $value])', $code);
         self::assertSame(1, substr_count($code, '$__lookupKey = '));
     }
@@ -46,22 +47,23 @@ XML;
     public function testUnmarkedSqlCannotRefreshOrShortCircuit(): void
     {
         $xml = str_replace(' lookup="primaryKey"', '', self::XML);
-        $mapper = (new MapperXmlParser())->parseString($xml, LookupRepository::class);
-        $plan = (new EntityCacheRefreshPlanner())->plan($mapper, $mapper->getResultMap('Pair'));
+        $mapping = (new MappingCompiler())->compileXml($xml, LookupRepository::class);
+        $plan = (new EntityCacheRefreshPlanner())->plan($mapping->mapper, $mapping->mapper->getResultMap('Pair'));
         self::assertNull($plan);
-        $code = (new StubGenerator())->generate($mapper)['App/Lookup/LookupMapper.php'];
+        $code = (new StubGenerator())->generate($mapping)['App/Lookup/LookupMapper.php'];
         self::assertStringNotContainsString('$__lookupKey', $code);
     }
 
     public function testHybridSelectUsesSameLookupContract(): void
     {
         $xml = strstr(self::XML, '<select', true) . '</mapper>';
-        $mapper = (new MapperXmlParser())->parseString($xml, AttributeLookupRepository::class);
-        $interface = $mapper->getInterface();
-        (new AttributeParser())->parseInto($mapper, AttributeLookupRepository::class);
-        $stmt = $mapper->getStatement('byKey');
+        $mapping = (new MappingCompiler())->compileXml(
+            $xml, AttributeLookupRepository::class, hybrid: new Mapper('App\Lookup'),
+        );
+        $interface = $mapping->mapper->getInterface();
+        $stmt = $mapping->mapper->getStatement('byKey');
         self::assertSame($interface->methods['byKey'], $stmt->getMethodSignature());
-        $sql = (new StubGenerator())->generate($mapper)['App/Lookup/LookupDataAccess.php'];
+        $sql = (new StubGenerator())->generate($mapping)['App/Lookup/LookupDataAccess.php'];
         self::assertStringContainsString('WHERE group_id = :group AND code = :value', $sql);
         self::assertSame(['group' => 'groupId', 'value' => 'code'], $stmt->getPrimaryKeyBindings());
     }

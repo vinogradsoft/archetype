@@ -7,7 +7,7 @@ use Archetype\Cache\ArrayL2CacheFactory;
 use Archetype\Cache\L2CacheLogger;
 use Archetype\Cache\RegionsConfiguration;
 use Archetype\Codegen\Generator\StubGenerator;
-use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\Post\ExampleBatchCollectionCache\ExampleBatchCollectionCacheRegistry;
 use Archetype\Codegen\Post\ExampleLazyCollectionCache\ExampleLazyCollectionCacheRegistry;
 use Archetype\Codegen\Post\ExampleTargetEntityCollectionCache\ExampleTargetEntityCollectionCacheRegistry;
@@ -23,10 +23,10 @@ final class CodegenCollectionCacheTransactionTest extends TestCase
     {
         $root = dirname(__DIR__, 2);
         foreach (['target-entity', 'batch', 'lazy'] as $suffix) {
-            $ir = (new MapperXmlParser())->parseFile(
+            $mapping = (new MappingCompiler())->compileFile(
                 $root . "/tests/fixtures/xml/codegen/codegen-post-select-collection-cache-{$suffix}.xml",
             );
-            foreach ((new StubGenerator())->write($ir, $root . '/var/generated') as $file) {
+            foreach ((new StubGenerator())->write($mapping, $root . '/var/generated') as $file) {
                 require_once $file;
             }
         }

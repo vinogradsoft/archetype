@@ -17,6 +17,18 @@ final class GenerationPublisher
     ): GenerationPlan {
         $directory = new OutputDirectory($baseDir, $managedInputs);
         $files = $output->all();
+        // Validate once per output set, before creating a directory or touching an
+        // existing manifest. This also covers custom writers and plain previews.
+        foreach ($files as $path => $php) {
+            if (!str_ends_with(strtolower($path), '.php')) {
+                continue;
+            }
+            try {
+                \PhpToken::tokenize($php, TOKEN_PARSE);
+            } catch (\CompileError $error) {
+                throw new OutputException("Invalid generated PHP in {$path}:{$error->getLine()}: " . $error->getMessage());
+            }
+        }
         if ($managedInputs !== null && ($files === [] || $managedInputs === [])) {
             throw new OutputException('Managed codegen requires non-empty inputs and generated files');
         }

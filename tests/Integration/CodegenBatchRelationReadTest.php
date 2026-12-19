@@ -6,7 +6,7 @@ namespace Test\Integration;
 use Archetype\Cache\ArrayL2CacheFactory;
 use Archetype\Cache\RegionsConfiguration;
 use Archetype\Codegen\Generator\StubGenerator;
-use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\MappingCompiler;
 use Archetype\Database\Client;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
@@ -96,8 +96,8 @@ XML;
             $remote = str_replace("<select id=\"{$id}\"", "<select id=\"{$id}\" client=\"owners\"", $remote);
         }
         foreach ([$xml, $remote] as $mapping) {
-            $ir = (new MapperXmlParser())->parseString($mapping);
-            foreach ((new StubGenerator())->write($ir, dirname(__DIR__, 2) . '/var/generated') as $file) {
+            $mapping = (new MappingCompiler())->compileXml($mapping);
+            foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
                 require_once $file;
             }
         }

@@ -10,14 +10,15 @@ use Archetype\Cache\Region;
 use Archetype\Cache\RegionsConfiguration;
 use Archetype\Cache\TimestampRegion;
 use Archetype\Codegen\Generator\StubGenerator;
+use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\Parser\MapperXmlParser;
 use Archetype\Codegen\Runtime\MapperHelper;
+use Archetype\Codegen\User\ExampleCrudRw\User;
 use Archetype\Database\AbstractDbTransactionExecutor;
 use Archetype\Database\Client;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\NoopTransactionExecutor;
 use Archetype\Database\TransactionExecutor;
-use Archetype\Codegen\User\ExampleCrudRw\User;
 use Archetype\Mapper\FlushOptions;
 use Archetype\Mapper\MapperRegistry;
 use Archetype\Mapper\UnitOfWork;
@@ -420,7 +421,7 @@ final class CodegenEntityCacheTransactionSemanticsTest extends TestCase
             return;
         }
 
-        $parser = new MapperXmlParser();
+        $compiler = new MappingCompiler();
         $generator = new StubGenerator();
         $outDir = self::rootPath('var/generated');
         $files = [];
@@ -433,16 +434,17 @@ final class CodegenEntityCacheTransactionSemanticsTest extends TestCase
             if (!is_file($path)) {
                 throw new \RuntimeException("Fixture not found: {$relative}");
             }
-            $mapper = $parser->parseFile($path);
-            foreach ($generator->write($mapper, $outDir) as $file) {
+            $mapping = $compiler->compileFile($path);
+            foreach ($generator->write($mapping, $outDir) as $file) {
                 $files[$file] = true;
             }
         }
 
         $xml = file_get_contents(self::rootPath('tests/fixtures/xml/codegen/codegen-user-entity-cache-readwrite.xml'));
-        $mapper = $parser->parseString(preg_replace('/\s+cache(Usage|Region)="[^"]+"/', '', $xml));
-        $mapper->setClassPrefix('IdentityOnly');
-        foreach ($generator->write($mapper, $outDir) as $file) {
+        $draft = (new MapperXmlParser())->parseDraft(preg_replace('/\s+cache(Usage|Region)="[^"]+"/', '', $xml));
+        $draft->mapper->setClassPrefix('IdentityOnly');
+        $mapping = $draft->compile();
+        foreach ($generator->write($mapping, $outDir) as $file) {
             $files[$file] = true;
         }
 

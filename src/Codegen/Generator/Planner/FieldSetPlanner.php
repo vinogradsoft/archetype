@@ -4,7 +4,6 @@ declare(strict_types=1);
 namespace Archetype\Codegen\Generator\Planner;
 
 use Archetype\Codegen\Analysis\FieldAssignments;
-use Archetype\Codegen\Generator\ParamContext;
 use Archetype\Codegen\Ir\Sql\SqlSetNode;
 use Archetype\Codegen\Ir\Sql\SqlTextNode;
 use Archetype\Codegen\Ir\Sql\SqlWhereNode;
@@ -23,9 +22,9 @@ final class FieldSetPlanner
      *
      * @return non-empty-list<FieldPart>|null
      */
-    public static function parts(SqlSetNode $set, ParamContext $context): ?array
+    public static function parts(SqlSetNode $set, ParameterBindingPlan $bindings): ?array
     {
-        if (!isset($context->paramNameSet['fields']) || !$context->isArrayParam('fields')) {
+        if (($bindings->inputs['fields']->type->name ?? null) !== 'array') {
             return null;
         }
 
@@ -62,7 +61,7 @@ final class FieldSetPlanner
      * @param \Archetype\Codegen\Ir\Sql\SqlNode[]|null $nodes
      * @return FieldUpdate|null
      */
-    public static function update(StatementIr $statement, ParamContext $context, ?array $nodes = null): ?array
+    public static function update(StatementIr $statement, ParameterBindingPlan $bindings, ?array $nodes = null): ?array
     {
         if ($statement->getKind() !== StatementIr::KIND_UPDATE || $statement->getTextSubstitution() !== null) {
             return null;
@@ -81,7 +80,7 @@ final class FieldSetPlanner
             || ltrim($tail->getSql()) === $tail->getSql()) {
             return null;
         }
-        $parts = self::parts($set, $context);
+        $parts = self::parts($set, $bindings);
         if ($parts === null) {
             return null;
         }

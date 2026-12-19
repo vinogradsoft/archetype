@@ -110,10 +110,10 @@ XML);
         self::assertSame(['enabled = :enabled'], $variant['deferred']['conditions']);
         self::assertSame(['key' => 'enabled', 'source' => 'enabled'], $variant['bindings'][0]);
         $nodes = array_column($variant['nodes'], null, 'kind');
-        self::assertSame('trim($name)', $nodes['bind']['expression']);
+        self::assertSame('trim(name)', $nodes['bind']['expression']);
         $choice = $nodes['where']['children'][0];
         self::assertSame('choose', $choice['kind']);
-        self::assertStringContainsString('$name != null', $choice['when'][0]['test']);
+        self::assertStringContainsString('name != null', $choice['when'][0]['test']);
         self::assertSame(['label'], $choice['when'][0]['children'][0]['inputs']);
         $loop = array_column($choice['otherwise'], null, 'kind')['foreach'];
         self::assertSame('ids', $loop['collection']);
@@ -122,7 +122,7 @@ XML);
         self::assertSame(['item'], $loop['children'][0]['inputs']);
         $text = $this->runCommand(['--in' => [$input], '--statement' => 'find']);
         self::assertStringContainsString('foreach', $text);
-        self::assertStringContainsString('trim($name)', $text);
+        self::assertStringContainsString('trim(name)', $text);
     }
 
     public function testSelectKeyAndIdentifierSubstitutionHaveSeparateShapes(): void

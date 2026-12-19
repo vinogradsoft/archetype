@@ -19,10 +19,10 @@ final class StatementSql
         }
         $sql = $variant->sql;
         foreach ($variant->filters as $filter) {
-            $sql = SqlHelper::appendWhereClause($sql, $filter);
+            $sql = SqlHelper::appendWhereClause($sql, $filter, $variant->lexerMode());
         }
         $lock = $mariaDb && $plan->shareMode !== null ? $plan->shareMode : $plan->lock;
-        return $lock === null ? $sql : SqlHelper::appendLockClause($sql, $lock, 'select ' . $id);
+        return $lock === null ? $sql : SqlHelper::appendLockClause($sql, $lock, 'select ' . $id, $variant->lexerMode());
     }
 
     public static function runtimeShape(StatementIr $statement): ?string

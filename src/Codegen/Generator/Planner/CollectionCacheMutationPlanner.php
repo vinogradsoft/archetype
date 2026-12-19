@@ -5,8 +5,6 @@ namespace Archetype\Codegen\Generator\Planner;
 
 use Archetype\Codegen\Generator\CollectionKeyColumnCandidates;
 use Archetype\Codegen\Generator\CollectionKeyResolver;
-use Archetype\Codegen\Generator\ResultMapTokenPropertyResolver;
-use Archetype\Codegen\Generator\WriteMapPropertyMatcher;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\ResultMapIr;
 use Archetype\Codegen\Ir\StatementIr;
@@ -25,7 +23,7 @@ use Archetype\Codegen\Ir\WriteMapIr;
 final class CollectionCacheMutationPlanner
 {
     public function __construct(
-        private readonly CollectionKeyResolver $keys = new CollectionKeyResolver(),
+        private readonly CollectionKeyResolver $keys,
     ) {}
 
     /**
@@ -288,8 +286,7 @@ final class CollectionCacheMutationPlanner
         array $paramColumns,
         ?array $properties,
     ): ?WhereOldKeyPlan {
-        $paramTokens = [];
-        $statementId = $statement->getId();
+        $inputs = [];
 
         foreach ($paramOrder as $paramName) {
             $column = $paramColumns[$paramName] ?? null;
@@ -298,22 +295,16 @@ final class CollectionCacheMutationPlanner
             }
             $property = is_array($properties) ? ($properties[$paramName] ?? null) : null;
 
-            $tuples = [];
-            $tokens = $this->keys->previousParameters(
+            $input = $this->keys->previousInput(
                 $mapper, $statement, $resultMap, $column, $property, count($paramOrder) > 1,
             );
-            foreach ($tokens as $token) {
-                $tuples[] = ['statementId' => $statementId, 'token' => $token];
-            }
-
-            if ($tuples === []) {
+            if ($input === null) {
                 return null;
             }
-
-            $paramTokens[$paramName] = $tuples;
+            $inputs[$paramName] = $input;
         }
 
-        return new WhereOldKeyPlan($paramTokens);
+        return new WhereOldKeyPlan($inputs);
     }
 
     /**
@@ -468,49 +459,21 @@ final class CollectionCacheMutationPlanner
                 if ($entity === null) {
                     continue;
                 }
-                $tokens = $this->keys->previousParameters($mapper, $statement, $map, $column, $property, count($key) > 1);
-                foreach ($tokens as $token) {
-                    $candidate = $this->graphWhereProperty($mapper, $statement, $map, $entity, $token);
-                    if ($candidate === null || $candidate === $property) {
-                        continue;
-                    }
-                    if (isset($previous[$name]) && $previous[$name] !== $candidate) {
-                        return null;
-                    }
-                    $previous[$name] = $candidate;
+                $input = $this->keys->previousInput($mapper, $statement, $map, $column, $property, count($key) > 1);
+                if ($input === null || $input->root !== $entity || $input->read === null) {
+                    continue;
                 }
+                $candidate = $input->property();
+                if (isset($previous[$name]) && $previous[$name] !== $candidate) {
+                    return null;
+                }
+                $previous[$name] = $candidate;
             }
             if (!isset($previous[$name])) {
                 return null;
             }
         }
         return $previous;
-    }
-
-    private function graphWhereProperty(
-        MapperIr $mapper,
-        StatementIr $statement,
-        ResultMapIr $map,
-        string $entity,
-        string $token,
-    ): ?string {
-        $root = SqlParameterNames::root($token);
-        if ($root === $token) {
-            if ($map->findField($token) !== null) {
-                return $token;
-            }
-            return WriteMapPropertyMatcher::propertyForToken(
-                $this->writeMapColumnsForResultMap($mapper, $statement, $map), $token,
-            );
-        }
-        if ($root !== $entity) {
-            return null;
-        }
-        return ResultMapTokenPropertyResolver::normalizeOrOriginal(
-            $map,
-            WriteMapColumnPlanner::properties($mapper, $this->resolveWriteMap($mapper, $statement)),
-            substr($token, strlen($root) + 1),
-        );
     }
 
     /**

@@ -3,8 +3,10 @@ declare(strict_types=1);
 
 namespace Archetype\Diagnostics;
 
+use Archetype\Codegen\Ir\Sql\ExpressionKind;
 use Archetype\Codegen\Ir\Sql\SqlBindNode;
 use Archetype\Codegen\Ir\Sql\SqlChooseNode;
+use Archetype\Codegen\Ir\Sql\SqlExpression;
 use Archetype\Codegen\Ir\Sql\SqlForeachNode;
 use Archetype\Codegen\Ir\Sql\SqlIfNode;
 use Archetype\Codegen\Ir\Sql\SqlNode;
@@ -40,11 +42,11 @@ final class SqlNodeExplanation
             ],
             $node instanceof SqlBindNode => [
                 'kind' => 'bind', 'name' => $node->getName(),
-                'expression' => $node->getExpr()->getPhp(), 'inputs' => $node->getExpr()->getParams(),
+                'expression' => self::expression($node->getExpr()), 'inputs' => $node->getExpr()->getParams(),
             ],
             $node instanceof SqlIfNode, $node instanceof SqlWhenNode => [
                 'kind' => $node instanceof SqlIfNode ? 'if' : 'when',
-                'test' => $node->getTest()->getPhp(), 'inputs' => $node->getTest()->getParams(),
+                'test' => self::expression($node->getTest()), 'inputs' => $node->getTest()->getParams(),
                 'children' => self::describe($node->getChildren()),
             ],
             $node instanceof SqlChooseNode => [
@@ -69,6 +71,25 @@ final class SqlNodeExplanation
                 'children' => self::describe($node->getChildren()),
             ],
             default => throw new \LogicException('Unsupported SQL node ' . $node::class),
+        };
+    }
+
+    private static function expression(SqlExpression $expr): string
+    {
+        $args = array_map(self::expression(...), $expr->operands);
+        return match ($expr->kind) {
+            ExpressionKind::Path => (string)$expr->path,
+            ExpressionKind::Literal => match (true) {
+                is_string($expr->literal) => "'" . str_replace("'", "''", $expr->literal) . "'",
+                $expr->literal === null => 'null',
+                is_bool($expr->literal) => $expr->literal ? 'true' : 'false',
+                default => $expr->decimal ?? (string)$expr->literal,
+            },
+            ExpressionKind::Trim, ExpressionKind::Upper => "{$expr->kind->value}({$args[0]})",
+            ExpressionKind::Not => '!' . $args[0],
+            ExpressionKind::Group => "({$args[0]})",
+            ExpressionKind::Concat => implode(' . ', $args),
+            default => implode(' ' . $expr->kind->value . ' ', $args),
         };
     }
 }

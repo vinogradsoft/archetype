@@ -11,6 +11,7 @@ use Archetype\Codegen\Ir\SelectKeyIr;
 use Archetype\Codegen\Ir\Sql\SqlNode;
 use Archetype\Codegen\Ir\StatementIr;
 use Archetype\Codegen\Runtime\SqlHelper;
+use Archetype\Codegen\Runtime\SqlLexer;
 
 /** @internal Plan only selected profiles. No PHP variable or property access expressions here. */
 final class SqlPlanner
@@ -72,7 +73,8 @@ final class SqlPlanner
 
     private static function mayVary(string $sql): bool
     {
-        return str_contains($sql, '--') || str_contains($sql, '#');
+        return str_contains($sql, '--') || str_contains($sql, '#') || SqlLexer::hasBackslashQuotes($sql)
+            || (str_contains($sql, '$') && preg_match('/\$(?:[a-zA-Z_]\w*)?\$/', $sql) === 1);
     }
 
     /**
@@ -97,10 +99,10 @@ final class SqlPlanner
             $textParams = [];
         } elseif ($specialize) {
             $sql = $dialect->specializeSql($sql);
-            $textParams = SqlParameterNames::textInputs($sql, $textParams);
+            $textParams = SqlParameterNames::textInputs($sql, $textParams, $dialect);
         }
         if ($replacements !== []) {
-            $sql = SqlHelper::replaceParamKeys($sql, $replacements);
+            $sql = SqlHelper::replaceParamKeys($sql, $replacements, $dialect->lexerMode());
         }
         if ($nodes !== null) {
             // Dynamic inputs are bound by their text nodes. Only policy inputs are unconditional.
@@ -132,19 +134,50 @@ final class SqlPlanner
         }
         if ($specialize && $bindings !== []) {
             // Implicit policy inputs can be the only surviving use of a parameter.
-            $active = SqlParameterNames::paths($sql);
+            $active = SqlParameterNames::paths($sql, $dialect);
             if ($deferred !== null) {
                 foreach ([$deferred->insert, $deferred->assignments, $deferred->conditions] as $clauses) {
                     foreach ($clauses as $clause) {
-                        $active += SqlParameterNames::paths($clause);
+                        $active += SqlParameterNames::paths($clause, $dialect);
                     }
                 }
             }
             foreach ($filters as $filter) {
-                $active += SqlParameterNames::paths($filter);
+                $active += SqlParameterNames::paths($filter, $dialect);
             }
             $bindings = array_intersect_key($bindings, $active);
         }
-        return new SqlVariant($sql, $bindings, $textParams, $nodes, $deferred, $filters);
+        $mysqlEscapes = $specialize && $dialect->lexerMode() === 'mysql'
+            && ($nodes !== null || $textParams !== [] || $deferred !== null || $filters !== []
+                || $statement?->hasRuntimeSelectOptions())
+            && self::requiresMysqlEscapes($sql, $nodes, $deferred, $filters);
+        return new SqlVariant($sql, $bindings, $textParams, $nodes, $deferred, $filters, $mysqlEscapes);
+    }
+
+    /**
+     * Only ask generated helpers to use MySQL rules for fragments containing an escaped quote.
+     * @param SqlNode[]|null $nodes
+     * @param list<string> $filters
+     */
+    private static function requiresMysqlEscapes(
+        string $sql,
+        ?array $nodes,
+        ?SqlPolicyPlan $deferred,
+        array $filters,
+    ): bool {
+        if ($deferred !== null && array_any($deferred->conditions, SqlLexer::hasBackslashQuotes(...))) {
+            return true;
+        }
+        if (SqlLexer::hasBackslashQuotes($sql) || array_any($filters, SqlLexer::hasBackslashQuotes(...))) {
+            return true;
+        }
+        if ($nodes !== null) {
+            foreach (SqlTree::textNodes($nodes) as $node) {
+                if (SqlLexer::hasBackslashQuotes($node->getSql())) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 }

@@ -14,6 +14,7 @@ use Archetype\Codegen\Ir\Sql\SqlTextNode;
 use Archetype\Codegen\Ir\Sql\SqlTrimNode;
 use Archetype\Codegen\Ir\Sql\SqlWhenNode;
 use Archetype\Codegen\Ir\Sql\SqlWhereNode;
+use Archetype\Codegen\Runtime\SqlLexer;
 
 /** @internal Specialize dynamic SQL without enumerating combinations of conditions. */
 final class SqlFragmentPlanner
@@ -63,7 +64,7 @@ final class SqlFragmentPlanner
                     $node->getCollection(), $node->getItem(), $node->getIndex(),
                     $node->getOpen(), $node->getClose(), $node->getSeparator(), $node->getEmptyMode(),
                     $empty === null ? null : $this->text($empty, $locals),
-                    $this->specialize($node->getChildren(), $inner),
+                    $this->specialize($node->getChildren(), $inner), $node->scope,
                 );
             } elseif ($node instanceof SqlWhereNode || $node instanceof SqlSetNode || $node instanceof SqlTrimNode) {
                 $children = $this->specialize($node->getChildren(), $locals);
@@ -85,10 +86,10 @@ final class SqlFragmentPlanner
     private function text(SqlTextNode $node, array $locals): SqlTextNode
     {
         $sql = $this->dialect->specializeSql($node->getSql());
-        if ($sql !== $node->getSql()) {
-            $active = SqlParameterNames::paths($sql);
+        if ($sql !== $node->getSql() || SqlLexer::hasBackslashQuotes($sql)) {
+            $active = SqlParameterNames::paths($sql, $this->dialect);
             $params = array_values(array_filter($node->getParams(), static fn(string $name): bool => isset($active[$name])));
-            $node = new SqlTextNode($sql, $params, SqlParameterNames::textInputs($sql, $node->getTextParams()));
+            $node = new SqlTextNode($sql, $params, SqlParameterNames::textInputs($sql, $node->getTextParams(), $this->dialect));
         }
         $this->requireNames($node->getParams(), $locals);
         $this->requireNames($node->getTextParams(), $locals);

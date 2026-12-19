@@ -22,5 +22,12 @@ final readonly class SqlVariant
         public ?array $nodes = null,
         public ?SqlPolicyPlan $deferred = null,
         public array $filters = [],
+        public bool $mysqlEscapes = false,
     ) {}
+
+    /** @return 'mysql'|'portable' */
+    public function lexerMode(): string
+    {
+        return $this->mysqlEscapes ? 'mysql' : 'portable';
+    }
 }

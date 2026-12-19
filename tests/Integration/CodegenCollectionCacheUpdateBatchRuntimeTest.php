@@ -7,7 +7,7 @@ require_once __DIR__ . '/Support/L2CacheFailureDoubles.php';
 
 use Archetype\Cache\RegionsConfiguration;
 use Archetype\Codegen\Generator\StubGenerator;
-use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\MappingCompiler;
 use Archetype\Database\Client;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\NoopTransactionExecutor;
@@ -94,15 +94,15 @@ final class CodegenCollectionCacheUpdateBatchRuntimeTest extends TestCase
             return;
         }
 
-        $parser = new MapperXmlParser();
+        $compiler = new MappingCompiler();
         $generator = new StubGenerator();
         $outDir = self::rootPath('var/generated');
         $files = [];
 
-        $mapper = $parser->parseFile(
+        $mapping = $compiler->compileFile(
             self::rootPath('tests/fixtures/xml/codegen/codegen-relation-update-batch-collection-cache.xml')
         );
-        foreach ($generator->write($mapper, $outDir) as $file) {
+        foreach ($generator->write($mapping, $outDir) as $file) {
             $files[$file] = true;
         }
 

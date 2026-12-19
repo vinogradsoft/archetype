@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Test\Unit;
 
 use Archetype\Codegen\Generator\StubGenerator;
+use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\Parser\MapperParseException;
 use Archetype\Codegen\Parser\MapperXmlParser;
 use PHPUnit\Framework\TestCase;
@@ -12,18 +13,18 @@ final class CodegenSelectResultTypeTest extends TestCase
 {
     public function testSelectResultTypeGeneratesScalarMapping(): void
     {
-        $parser = new MapperXmlParser();
+        $compiler = new MappingCompiler();
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-user-scalar.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
+        $mapping = $compiler->compileFile($path);
 
-        $statement = $mapper->getStatement('countUsers');
+        $statement = $mapping->mapper->getStatement('countUsers');
         $this->assertNotNull($statement);
         $this->assertSame('int', $statement->getSelectResultType());
 
         $generator = new StubGenerator();
-        $files = $generator->generate($mapper);
+        $files = $generator->generate($mapping);
         $mapperPath = 'Archetype/Codegen/User/ExampleUser/ExampleUserMapper.php';
 
         $this->assertArrayHasKey($mapperPath, $files);
@@ -37,18 +38,18 @@ final class CodegenSelectResultTypeTest extends TestCase
 
     public function testSelectResultTypeArrayReturnsRawRows(): void
     {
-        $parser = new MapperXmlParser();
+        $compiler = new MappingCompiler();
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-user-raw.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
+        $mapping = $compiler->compileFile($path);
 
-        $statement = $mapper->getStatement('listUsers');
+        $statement = $mapping->mapper->getStatement('listUsers');
         $this->assertNotNull($statement);
         $this->assertSame('array', $statement->getSelectResultType());
 
         $generator = new StubGenerator();
-        $files = $generator->generate($mapper);
+        $files = $generator->generate($mapping);
         $mapperPath = 'Archetype/Codegen/User/ExampleUser/ExampleUserMapper.php';
 
         $this->assertArrayHasKey($mapperPath, $files);

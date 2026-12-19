@@ -19,6 +19,14 @@ use Test\Support\SqliteAccess;
 
 interface VariantClient extends Client, ProviderCapabilitiesProvider {}
 
+interface MysqlOptionsRepository
+{
+    public function search(
+        \Test\Generated\MysqlOptions\Fields $fields,
+        \Test\Generated\MysqlOptions\Page $page,
+    ): array;
+}
+
 final class CodegenSqlVariantTest extends TestCase
 {
     private const string XML = <<<'XML'
@@ -171,8 +179,13 @@ XML;
 
     private function recording(bool $mysql): VariantsDataAccess
     {
+        return $this->access($this->recordingClient($mysql));
+    }
+
+    private function recordingClient(bool $mysql, bool $expectSingleChoice = false): VariantClient
+    {
         $client = $this->createMock(VariantClient::class);
-        $client->method('providerCapabilities')->willReturn(
+        $client->expects($expectSingleChoice ? self::once() : self::any())->method('providerCapabilities')->willReturn(
             new ProviderCapabilities(true, true, true, true, true, true, true, usesMySqlComments: $mysql)
         );
         foreach (['select', 'update'] as $method) {
@@ -181,7 +194,7 @@ XML;
                 return ['rowCount' => 1];
             });
         }
-        return $this->access($client);
+        return $client;
     }
 
     public function testSQLiteIgnoresCommentedPlaceholdersAndNeverReadsTheirProperties(): void
@@ -311,5 +324,124 @@ XML;
     {
         yield 'standard' => [false];
         yield 'mysql' => [true];
+    }
+
+    /** @dataProvider providers */
+    public function testBackslashSelectsTheSqlAndItsBindingsTogether(bool $mysql): void
+    {
+        $mapping = (new MappingCompiler())->compileXml(<<<'XML'
+<mapper namespace="Test\Generated\AmbiguousSlash">
+  <select id="backslash" resultType="array">SELECT 'a\' --2 + ' + #{p}</select>
+</mapper>
+XML);
+        self::assertSame(['p' => 'p'], $mapping->sql['backslash']->keys);
+        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
+            require_once $file;
+        }
+        $clients = new ClientRegistry();
+        $clients->register('default', fn() => $this->recordingClient($mysql));
+        (new \Test\Generated\AmbiguousSlash\AmbiguousSlashDataAccess($clients))->backslash(7);
+        self::assertSame([$mysql ? ["SELECT 'a\\' --2 + ' + :p", ['p' => 7]] : ["SELECT 'a\\'", null]], $this->calls);
+    }
+
+    public function testMysqlDynamicInputsAndDeferredFiltersRespectEscapedQuotes(): void
+    {
+        $mapping = (new MappingCompiler())->compileXml(<<<'XML'
+<mapper namespace="Test\Generated\MysqlEscaped">
+  <select id="read" resultType="array" textSubstitution="identifier" globalFilter="tenant = #{user.id}">
+    SELECT <foreach collection="items" item="entry" separator=",">
+      'it\'s  #{fake} -- x' AS label, #{entry.id} AS value
+    </foreach>
+    FROM sample WHERE name = 'isn\'t  this' AND ${col} = #{user.id} ORDER BY id
+  </select>
+  <select id="plain" resultType="array" textSubstitution="identifier">
+    SELECT 'it\'s  ${fake}' AS label, ${col} AS value
+  </select>
+</mapper>
+XML, dialect: SqlTarget::MySql);
+        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
+            require_once $file;
+        }
+        $clients = new ClientRegistry();
+        $clients->register('default', fn() => $this->recordingClient(true));
+        $access = new \Test\Generated\MysqlEscaped\MysqlEscapedDataAccess($clients);
+        $access->read(items: [['id' => 31]], user: ['id' => 9], col: 'id');
+        $access->plain(col: 'name');
+        [$sql, $bindings] = $this->calls[0];
+        self::assertSame([31, 9], array_values($bindings));
+        self::assertStringContainsString("'it\\'s  #{fake} -- x' AS label, :" . array_key_first($bindings), $sql);
+        self::assertStringContainsString("name = 'isn\\'t  this' AND id = :user__id", $sql);
+        self::assertMatchesRegularExpression('/AND tenant = :user__id\s+ORDER BY id$/', $sql);
+        self::assertSame('SELECT \'it\\\'s  ${fake}\' AS label, name AS value', $this->calls[1][0]);
+    }
+
+    public function testMysqlOptionalFiltersSeeTheSameLiteralsAsTheSqlPlanner(): void
+    {
+        $mapping = (new MappingCompiler())->compileXml(<<<'XML'
+<mapper namespace="Test\Generated\MysqlSoftDelete" softDeleteColumn="deleted_at">
+  <select id="search" resultType="array" withDeletedParam="all">
+    SELECT 'it\'s ORDER BY x' AS label, id FROM sample WHERE id = #{id} ORDER BY id
+  </select>
+</mapper>
+XML, dialect: SqlTarget::MySql);
+        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
+            require_once $file;
+        }
+        $clients = new ClientRegistry();
+        $clients->register('default', fn() => $this->recordingClient(true));
+        $access = new \Test\Generated\MysqlSoftDelete\MysqlSoftDeleteDataAccess($clients);
+        $access->search(id: 3, all: false);
+        self::assertSame(["SELECT 'it\\'s ORDER BY x' AS label, id FROM sample WHERE id = :id AND deleted_at IS NULL ORDER BY id", ['id' => 3]], $this->calls[0]);
+    }
+
+    public function testMysqlProjectionAndKeysetIgnoreMarkersAndOrderInsideTheSameLiteral(): void
+    {
+        $mapping = (new MappingCompiler())->compileXml(<<<'XML'
+<mapper namespace="Test\Generated\MysqlOptions" interface="Test\Integration\MysqlOptionsRepository">
+  <projection id="Fields"><field name="id" column="id"/></projection>
+  <pagination id="Page" mode="keyset"><field name="id" column="id" dir="asc"/></pagination>
+  <select id="search" resultType="array" projection="Fields" pagination="Page">
+    SELECT 'it\'s ORDER BY x /*projection*/' AS label, /*projection*/ FROM sample
+  </select>
+</mapper>
+XML, dialect: SqlTarget::MySql);
+        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
+            require_once $file;
+        }
+        $clients = new ClientRegistry();
+        $clients->register('default', fn() => $this->recordingClient(true));
+        $access = new \Test\Generated\MysqlOptions\MysqlOptionsDataAccess($clients);
+        $access->search(
+            (new \Test\Generated\MysqlOptions\Fields())->selectId(),
+            (new \Test\Generated\MysqlOptions\Page())->afterId(9)->limit(3),
+        );
+        [$sql, $bind] = $this->calls[0];
+        self::assertStringStartsWith("SELECT 'it\\'s ORDER BY x /*projection*/' AS label, id AS \"id\" FROM sample WHERE ", $sql);
+        self::assertStringEndsWith(' ORDER BY id ASC LIMIT 3', $sql);
+        self::assertSame([9], array_values($bind));
+    }
+
+    /** @dataProvider providers */
+    public function testAutomaticSelectChoosesQuotingOnceForSqlAndSoftDelete(bool $mysql): void
+    {
+        $mapping = (new MappingCompiler())->compileXml(<<<'XML'
+<mapper namespace="Test\Generated\AutomaticOptions" softDeleteColumn="deleted">
+  <select id="search" resultType="array" withDeletedParam="all">
+    SELECT 'a\' AS label, id FROM sample --2 ORDER BY x' AS label, id FROM sample WHERE id = #{p}
+  </select>
+</mapper>
+XML);
+        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
+            require_once $file;
+        }
+        $clients = new ClientRegistry();
+        $client = $this->recordingClient($mysql, expectSingleChoice: true);
+        $clients->register('default', static fn() => $client);
+        (new \Test\Generated\AutomaticOptions\AutomaticOptionsDataAccess($clients))->search(p: 3, all: false);
+        self::assertSame($mysql
+            ? ["SELECT 'a\\' AS label, id FROM sample --2 ORDER BY x' AS label, id FROM sample WHERE id = :p\nAND deleted IS NULL", ['p' => 3]]
+            : ["SELECT 'a\\' AS label, id FROM sample WHERE deleted IS NULL", null],
+            $this->calls[0],
+        );
     }
 }

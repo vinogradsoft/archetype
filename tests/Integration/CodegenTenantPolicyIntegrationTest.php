@@ -4,13 +4,14 @@ declare(strict_types=1);
 namespace Test\Integration;
 
 use Archetype\Codegen\Generator\StubGenerator;
-use Archetype\Codegen\Parser\AttributeParser;
+use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\Parser\MapperParseException;
 use Archetype\Codegen\Parser\MapperXmlParser;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
 use Archetype\Mapping\Delete;
 use Archetype\Mapping\Insert;
+use Archetype\Mapping\Mapper;
 use Archetype\Mapping\Select;
 use Archetype\Mapping\Update;
 use PHPUnit\Framework\TestCase;
@@ -20,7 +21,7 @@ final class CodegenTenantPolicyIntegrationTest extends TestCase
 {
     private function textPolicy(ClientRegistry $clients): object
     {
-        $ir = (new MapperXmlParser())->parseString(<<<'XML'
+        $mapping = (new MappingCompiler())->compileXml(<<<'XML'
 <mapper namespace="Test\Generated\TextPolicy" tenantColumn="tenant_id" tenantParam="owner">
   <select id="byCondition" textSubstitution="raw" resultType="array">
     SELECT id FROM posts WHERE ${condition} ORDER BY id
@@ -35,7 +36,7 @@ final class CodegenTenantPolicyIntegrationTest extends TestCase
   </insert>
 </mapper>
 XML);
-        foreach ((new StubGenerator())->write($ir, $this->rootPath('var/generated')) as $file) {
+        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
             require_once $file;
         }
         $clients->register('default', fn() => new PdoClient(new SqliteAccess([])));
@@ -78,17 +79,17 @@ XML);
     {
         $this->expectException(\RuntimeException::class);
         $this->expectExceptionMessage('created_at');
-        $ir = (new MapperXmlParser())->parseString(<<<'XML'
+        $mapping = (new MappingCompiler())->compileXml(<<<'XML'
 <mapper namespace="Test\DuplicateColumn" auditCreatedAtColumn="created_at">
   <insert id="add">INSERT INTO posts (id, "created_at") VALUES (#{id}, NULL)</insert>
 </mapper>
 XML);
-        (new StubGenerator())->generate($ir);
+        (new StubGenerator())->generate($mapping);
     }
 
     public function testPolicyParametersCannotOverwriteObjectFields(): void
     {
-        $ir = (new MapperXmlParser())->parseString(<<<'XML'
+        $mapping = (new MappingCompiler())->compileXml(<<<'XML'
 <mapper namespace="Test\Generated\PolicyKeys" tenantColumn="tenant_id" tenantParam="post__id"
         auditCreatedByColumn="author_id" auditActorParam="post__author">
   <insert id="add">INSERT INTO posts (id, label) VALUES (#{post.id}, #{post.author})</insert>
@@ -101,7 +102,7 @@ XML);
   </select>
 </mapper>
 XML);
-        foreach ((new StubGenerator())->write($ir, $this->rootPath('var/generated')) as $file) {
+        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
             require_once $file;
         }
         $clients = new ClientRegistry();
@@ -123,13 +124,12 @@ XML);
 
     public function testHybridStatementsInheritTheXmlPolicies(): void
     {
-        $ir = (new MapperXmlParser())->parseString(<<<'XML'
+        $mapping = (new MappingCompiler())->compileXml(<<<'XML'
 <mapper namespace="Test\Generated\HybridPolicy" tenantColumn="posts.tenant_id" tenantParam="tenantId"
         globalFilter="kind = #{kind}" softDeleteColumn="deleted_at"
         auditCreatedByColumn="posts.created_by" auditUpdatedByColumn="posts.updated_by" auditActorParam="actor"/>
-XML);
-        (new AttributeParser())->parseInto($ir, HybridPolicyMethods::class);
-        foreach ((new StubGenerator())->write($ir, $this->rootPath('var/generated')) as $file) {
+XML, HybridPolicyMethods::class, hybrid: new Mapper('Test\Generated\HybridPolicy'));
+        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
             require_once $file;
         }
         $clients = new ClientRegistry();
@@ -153,14 +153,14 @@ XML);
 
     public function testPoliciesProvideArgumentsWhenThereIsNoInterface(): void
     {
-        $ir = (new MapperXmlParser())->parseString(<<<'XML'
+        $mapping = (new MappingCompiler())->compileXml(<<<'XML'
 <mapper namespace="Test\Generated\ImplicitPolicy" tenantColumn="tenant_id" tenantParam="tenantId"
         softDeleteColumn="deleted_at" auditCreatedByColumn="created_by" auditActorParam="actor">
   <insert id="add">INSERT INTO posts (id) VALUES (#{id})</insert>
   <select id="find" resultType="array" withDeletedParam="includeDeleted">SELECT id FROM posts ORDER BY id</select>
 </mapper>
 XML);
-        foreach ((new StubGenerator())->write($ir, $this->rootPath('var/generated')) as $file) {
+        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
             require_once $file;
         }
         $clients = new ClientRegistry();
@@ -190,13 +190,13 @@ XML);
 
     public function testTenantPolicyIsGeneratedForCrudAndCanBeDisabledPerStatement(): void
     {
-        $parser = new MapperXmlParser();
+        $compiler = new MappingCompiler();
         $generator = new StubGenerator();
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-tenant-policy.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
-        $files = $generator->generate($mapper);
+        $mapping = $compiler->compileFile($path);
+        $files = $generator->generate($mapping);
 
         $dataAccessPath = 'Archetype/Codegen/Policy/ExampleTenant/ExampleTenantDataAccess.php';
         $this->assertArrayHasKey($dataAccessPath, $files);

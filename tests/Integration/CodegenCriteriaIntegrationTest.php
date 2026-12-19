@@ -5,15 +5,15 @@ namespace Test\Integration;
 
 use Archetype\Codegen\Criteria\ExampleCriteria\UserCriteria;
 use Archetype\Codegen\Generator\StubGenerator;
-use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\MappingCompiler;
 use PHPUnit\Framework\TestCase;
 
 final class CodegenCriteriaIntegrationTest extends TestCase
 {
     private function criteria(): UserCriteria
     {
-        $ir = (new MapperXmlParser())->parseFile($this->rootPath('tests/fixtures/xml/codegen/codegen-criteria.xml'));
-        foreach ((new StubGenerator())->write($ir, $this->rootPath('var/generated')) as $file) {
+        $mapping = (new MappingCompiler())->compileFile($this->rootPath('tests/fixtures/xml/codegen/codegen-criteria.xml'));
+        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
             require_once $file;
         }
         return new UserCriteria();
@@ -51,13 +51,13 @@ final class CodegenCriteriaIntegrationTest extends TestCase
 
     public function testCriteriaClassAndSelectWiringAreGenerated(): void
     {
-        $parser = new MapperXmlParser();
+        $compiler = new MappingCompiler();
         $generator = new StubGenerator();
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-criteria.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
-        $files = $generator->generate($mapper);
+        $mapping = $compiler->compileFile($path);
+        $files = $generator->generate($mapping);
 
         $criteriaPath = 'Archetype/Codegen/Criteria/ExampleCriteria/UserCriteria.php';
         $this->assertArrayHasKey($criteriaPath, $files);

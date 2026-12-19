@@ -3,19 +3,18 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Generator;
 
-use Archetype\Codegen\Generator\Planner\CollectionCachePlan;
-use Archetype\Codegen\Generator\Planner\MapperWritePlan;
-use Archetype\Codegen\Generator\Planner\MapperReadPlan;
+use Archetype\Codegen\CompiledMapping;
+use Archetype\Codegen\Generator\Renderer\CacheApiRenderer;
+use Archetype\Codegen\Generator\Renderer\CacheDependencies;
+use Archetype\Codegen\Generator\Renderer\CacheRegionRenderer;
+use Archetype\Codegen\Generator\Renderer\CollectionCacheRenderer;
+use Archetype\Codegen\Generator\Renderer\EntityCacheRenderer;
 use Archetype\Codegen\Generator\Renderer\IdentityMapRenderer;
 use Archetype\Codegen\Generator\Renderer\LazyLoaderRenderer;
 use Archetype\Codegen\Generator\Renderer\MapperMethodRenderer;
 use Archetype\Codegen\Generator\Renderer\RelationCodeRenderer;
 use Archetype\Codegen\Generator\Renderer\WriteGraphRenderer;
-use Archetype\Codegen\Ir\MapperIr;
 
-/**
- * @phpstan-import-type RelationConfig from CollectionCachePlan
- */
 final class MapperGenerator
 {
     private RelationCodeRenderer $relationRenderer;
@@ -26,51 +25,46 @@ final class MapperGenerator
 
     public function __construct(
         private readonly GeneratorContext $context,
-        private readonly TemplateRenderer $templates,
-        private readonly MapperReadPlan $reads,
-        private readonly MapperWritePlan $writes,
+        private readonly PhpClassWriter $classes,
+        private readonly CollectionCacheRenderer $collections,
+        private readonly CompiledMapping $mapping,
     ) {
+        $reads = $mapping->reads;
+        $writes = $mapping->writes;
         $this->identityMapRenderer = new IdentityMapRenderer($this->context);
-        $this->relationRenderer = new RelationCodeRenderer($this->context, $this->reads, $this->identityMapRenderer);
+        $this->relationRenderer = new RelationCodeRenderer($this->context, $reads, $this->identityMapRenderer);
         $l2CacheSyncRenderer = new \Archetype\Codegen\Generator\Renderer\L2CacheSyncRenderer();
         $this->methodRenderer = new MapperMethodRenderer(
             $this->context, $this->relationRenderer, $writes->direct,
             $l2CacheSyncRenderer, $this->identityMapRenderer,
         );
         $this->lazyLoaderRenderer = new LazyLoaderRenderer($this->context, $this->relationRenderer, $this->identityMapRenderer);
-        $this->writeGraphRenderer = new WriteGraphRenderer($this->context, $l2CacheSyncRenderer, $writes);
+        $this->writeGraphRenderer = new WriteGraphRenderer($this->context, $l2CacheSyncRenderer, $writes, $reads);
     }
 
     public function render(
-        MapperIr $mapper,
         string $mapperClass,
         string $dataAccessClass,
         string $objectConstructorClass,
     ): string {
+        $mapper = $this->mapping->mapper;
+        $cache = $this->mapping->cache;
         $namespace = $this->context->namespaceOf($mapperClass);
         $class = $this->context->classNameOf($mapperClass);
         $dataAccessShort = $this->context->classNameOf($dataAccessClass);
         $objectConstructorShort = $this->context->classNameOf($objectConstructorClass);
-        $entityCacheConfig = $this->buildEntityCacheConfig($mapper);
-        $collectionCacheConfig = $this->buildCollectionCacheRuntimeConfig($this->writes->collections->relations);
-        $usesQueryCache = $mapper->queryCacheRegions() !== [];
-        $usesEntityCache = $entityCacheConfig !== [];
-        $usesCollectionCache = $collectionCacheConfig !== [];
-        $usesL2 = $usesEntityCache || $usesCollectionCache;
-        $usesL2CacheApi = $usesQueryCache || $usesEntityCache || $usesCollectionCache;
-
-        $graph = $this->writes->graph;
+        $graph = $this->mapping->writes->graph;
         $methods = [];
         foreach ($mapper->getStatements() as $statement) {
             $methods[] = $this->methodRenderer->render(
                 $statement,
                 $mapper,
-                $this->reads->statements[$statement->getId()] ?? null,
+                $this->mapping->reads->statements[$statement->getId()] ?? null,
                 $objectConstructorShort,
                 $graph,
             );
         }
-        $lazyMethods = $this->lazyLoaderRenderer->render($mapper);
+        $lazyMethods = $this->lazyLoaderRenderer->render($this->mapping->reads->lazy);
         foreach ($lazyMethods as $method) {
             $methods[] = $method;
         }
@@ -101,737 +95,50 @@ final class MapperGenerator
         if ($graph->enabled) {
             $interfaces[] = '\\Archetype\\Mapper\\WriteGraphMapper';
         }
-        if ($usesL2CacheApi) {
+        if ($cache->enabled()) {
             $interfaces[] = '\\Archetype\\Cache\\L2CacheApi';
         }
-        $implements = ' implements ' . implode(', ', $interfaces);
-        $mapperCtorL2Args = '';
+        $cacheParameters = CacheDependencies::parameters($cache->needsMapperCache(), promote: true);
         $mapperL2Properties = '';
         $l2Support = '';
-        if ($usesL2) {
-            $mapperCtorL2Args = ",\n        private readonly ?\\Archetype\\Cache\\L2CacheFactory \$l2CacheFactory = null,"
-                . "\n        private readonly ?\\Archetype\\Cache\\L2CacheLogger \$l2CacheLogger = null";
-        }
-        if ($usesEntityCache) {
-            $mapperL2Properties .= "\n\n    /** @var array<string, \\Archetype\\Cache\\RegionPersister|null> */\n"
-                . "    private array \$l2EntityPersisters = [];";
-            $l2Support .= "\n\n" . $this->renderEntityCacheSupport($entityCacheConfig);
-        }
-        if ($usesCollectionCache) {
-            $mapperL2Properties .= "\n\n    /** @var array<string, \\Archetype\\Cache\\RegionPersister|null> */\n"
-                . "    private array \$l2CollectionPersisters = [];";
-            $l2Support .= "\n\n" . $this->renderCollectionCacheSupport(
-                $collectionCacheConfig,
-                $this->writes->collections->ownerIdsByType,
-                $this->writes->collections->targetIdsByType,
-                array_intersect(array_column($collectionCacheConfig, 'targetType'), array_keys($entityCacheConfig)) !== [],
+        if ($cache->entities !== []) {
+            $mapperL2Properties .= "\n\n" . CacheRegionRenderer::Entity->property();
+            $l2Support .= "\n\n" . (new EntityCacheRenderer())->render(
+                $this->context->renderArrayLiteral($cache->entities, 4),
             );
         }
-        if ($usesL2CacheApi) {
-            $l2Support .= "\n\n" . $this->renderL2CacheApiSupport(
-                $usesQueryCache,
-                $usesEntityCache,
-                $usesCollectionCache
-            );
+        if ($cache->collectionRegions !== []) {
+            $mapperL2Properties .= "\n\n" . CacheRegionRenderer::Collection->property();
+            $l2Support .= "\n\n" . $this->collections->render($cache->collectionReads, $this->context);
+        }
+        if ($cache->enabled()) {
+            $l2Support .= "\n\n" . (new CacheApiRenderer($this->context))->render($cache);
         }
 
-        return $this->templates->render('mapper.php.tpl', [
-            'namespace' => $namespace,
-            'class' => $class,
-            'implements' => $implements,
-            'dataAccessShort' => $dataAccessShort,
-            'objectConstructorShort' => $objectConstructorShort,
-            'mapperCtorL2Args' => $mapperCtorL2Args,
-            'mapperL2Properties' => $mapperL2Properties,
-            'l2Support' => $l2Support,
-            'body' => $body,
-        ]);
+        $body = <<<PHP
+    private \\Archetype\\Mapper\\SharedIdentityMap \$identityStore;
+    private \\Archetype\\Mapper\\SharedSnapshotMap \$snapshotStore;{$mapperL2Properties}
+
+    public function __construct(
+        private readonly {$dataAccessShort} \$dataAccess,
+        private readonly {$objectConstructorShort} \$objectConstructor{$cacheParameters}
+    ) {
+        \$this->identityStore = new \\Archetype\\Mapper\\SharedIdentityMap();
+        \$this->snapshotStore = new \\Archetype\\Mapper\\SharedSnapshotMap();
     }
 
-    /**
-     * @return array<string, array{
-     *   usage:string,
-     *   region:string,
-     *   idColumns:string[],
-     *   discriminatorColumn:?string,
-     *   versionColumn:?string
-     * }>
-     */
-    private function buildEntityCacheConfig(MapperIr $mapper): array
+    public function setIdentityMap(\\Archetype\\Mapper\\SharedIdentityMap \$identityMap): void
     {
-        $config = [];
-        foreach ($mapper->getResultMaps() as $resultMap) {
-            if (!$resultMap->hasCache()) {
-                continue;
-            }
-            if ($resultMap->getIdColumns() === []) {
-                continue;
-            }
-            $type = ltrim($resultMap->getIdentityType(), '\\');
-            $usage = $resultMap->getCacheUsage();
-            $region = $resultMap->getCacheRegion();
-            if ($usage === null || $region === null) {
-                continue;
-            }
-            $idColumns = $resultMap->getIdColumns();
-            $discriminatorColumn = $resultMap->getDiscriminatorColumn();
-            if ($discriminatorColumn === null) {
-                $rootId = $resultMap->getDiscriminatorRootId();
-                if ($rootId !== null) {
-                    $rootMap = $mapper->getResultMap($rootId);
-                    $discriminatorColumn = $rootMap?->getDiscriminatorColumn();
-                }
-            }
-            $versionColumn = $this->resolveResultMapVersionColumn($mapper, $resultMap);
-
-            $next = [
-                'usage' => $usage,
-                'region' => $region,
-                'idColumns' => $idColumns,
-                'discriminatorColumn' => $discriminatorColumn,
-                'versionColumn' => $versionColumn,
-            ];
-            $existing = $config[$type] ?? null;
-            if ($existing !== null) {
-                if ($existing['usage'] !== $next['usage'] || $existing['region'] !== $next['region']) {
-                    throw new \RuntimeException(
-                        "Conflicting entity cache config for identity type '{$type}'."
-                    );
-                }
-                if ($existing['idColumns'] !== $next['idColumns']) {
-                    throw new \RuntimeException(
-                        "Conflicting entity cache id columns for identity type '{$type}'."
-                    );
-                }
-                if (
-                    $existing['discriminatorColumn'] !== null
-                    && $next['discriminatorColumn'] !== null
-                    && $existing['discriminatorColumn'] !== $next['discriminatorColumn']
-                ) {
-                    throw new \RuntimeException(
-                        "Conflicting entity cache discriminator columns for identity type '{$type}'."
-                    );
-                }
-                if (
-                    $existing['versionColumn'] !== null
-                    && $next['versionColumn'] !== null
-                    && $existing['versionColumn'] !== $next['versionColumn']
-                ) {
-                    throw new \RuntimeException(
-                        "Conflicting entity cache version columns for identity type '{$type}'."
-                    );
-                }
-
-                $config[$type] = [
-                    'usage' => $existing['usage'],
-                    'region' => $existing['region'],
-                    'idColumns' => $existing['idColumns'],
-                    'discriminatorColumn' => $existing['discriminatorColumn'] ?? $next['discriminatorColumn'],
-                    'versionColumn' => $existing['versionColumn'] ?? $next['versionColumn'],
-                ];
-                continue;
-            }
-
-            $config[$type] = $next;
-        }
-        return $config;
+        \$this->identityStore = \$identityMap;
     }
 
-    /**
-     * @param array<string,RelationConfig> $plan
-     * @return array<string, array{
-     *   usage:string,
-     *   region:string,
-     *   client:string,
-     *   idColumns:string[],
-     *   targetType:string,
-     *   paramOrder:string[],
-     *   targetLookup:?array{
-     *     statementId:string,
-     *     paramOrder:string[],
-     *     paramColumns:array<string, string>
-     *   }
-     * }>
-     */
-    private function buildCollectionCacheRuntimeConfig(array $plan): array
+    public function setSnapshotMap(\\Archetype\\Mapper\\SharedSnapshotMap \$snapshotMap): void
     {
-        $config = [];
-        foreach ($plan as $relationId => $entry) {
-            $config[$relationId] = [
-                'usage' => $entry['usage'],
-                'region' => $entry['region'],
-                'client' => $entry['client'],
-                'idColumns' => $entry['idColumns'],
-                'targetType' => $entry['targetType'],
-                'paramOrder' => $entry['paramOrder'],
-                'targetLookup' => $entry['targetLookup'],
-            ];
-        }
+        \$this->snapshotStore = \$snapshotMap;
+    }{$l2Support}
 
-        return $config;
-    }
-
-    private function resolveResultMapVersionColumn(MapperIr $mapper, \Archetype\Codegen\Ir\ResultMapIr $resultMap): ?string
-    {
-        $versionProperty = null;
-        foreach ($resultMap->getUpdateIds() as $statementId) {
-            $statement = $mapper->getStatement($statementId);
-            if ($statement === null || !$statement->isOptimisticLock()) {
-                continue;
-            }
-            $candidate = $statement->getVersionProperty();
-            if ($candidate === null) {
-                continue;
-            }
-            if ($versionProperty !== null && $versionProperty !== $candidate) {
-                throw new \RuntimeException(
-                    "Conflicting optimistic lock versionProperty for resultMap '{$resultMap->getId()}'."
-                );
-            }
-            $versionProperty = $candidate;
-        }
-        if ($versionProperty === null) {
-            return null;
-        }
-
-        foreach ($resultMap->getFields() as $field) {
-            if ($field->getProperty() === $versionProperty) {
-                return $field->getColumn();
-            }
-        }
-
-        return null;
-    }
-
-    /**
-     * @param array<string, array{
-     *   usage:string,
-     *   region:string,
-     *   idColumns:string[],
-     *   discriminatorColumn:?string,
-     *   versionColumn:?string
-     * }> $config
-     */
-    private function renderEntityCacheSupport(array $config): string
-    {
-        $configLiteral = $this->context->renderArrayLiteral($config, 4);
-        return <<<PHP
-    /** @var array<string, array{
-     *   usage:string,
-     *   region:string,
-     *   idColumns:string[],
-     *   discriminatorColumn:?string,
-     *   versionColumn:?string
-     * }>
-     */
-    private const L2_ENTITY_CACHE_CONFIG = {$configLiteral};
-
-    /**
-     * @return array{
-     *   usage:string,
-     *   region:string,
-     *   idColumns:string[],
-     *   discriminatorColumn:?string,
-     *   versionColumn:?string
-     * }|null
-     */
-    private function l2EntityCacheEntryConfig(string \$type): ?array
-    {
-        \$config = self::L2_ENTITY_CACHE_CONFIG[\$type] ?? null;
-        return is_array(\$config) ? \$config : null;
-    }
-
-    private function l2EntityCachePersister(string \$type): ?\\Archetype\\Cache\\RegionPersister
-    {
-        if (\$this->l2CacheFactory === null) {
-            return null;
-        }
-        if (self::L2_ENTITY_CACHE_CONFIG === []) {
-            return null;
-        }
-        if (array_key_exists(\$type, \$this->l2EntityPersisters)) {
-            return \$this->l2EntityPersisters[\$type];
-        }
-
-        \$config = \$this->l2EntityCacheEntryConfig(\$type);
-        if (\$config === null) {
-            \$this->l2EntityPersisters[\$type] = null;
-            return null;
-        }
-
-        \$persister = new \\Archetype\\Cache\\RegionPersister(
-            \$this->l2CacheFactory->getEntityRegion(\$config['region']),
-            \$config['usage'],
-            \$this->l2CacheLogger,
-        );
-        \$this->l2EntityPersisters[\$type] = \$persister;
-        return \$persister;
-    }
-
-    /**
-     * @param array<string, mixed> \$row
-     * @return array{row:array<string, mixed>, meta:array<string, mixed>}
-     */
-    private function l2EntityCacheBuildEntry(string \$type, string \$key, array \$row): array
-    {
-        \$config = self::L2_ENTITY_CACHE_CONFIG[\$type];
-        \$id = [];
-        foreach (\$config['idColumns'] as \$column) {
-            \$id[\$column] = \$row[\$column] ?? null;
-        }
-
-        return [
-            'row' => \$row,
-            'meta' => [
-                'type' => \$type,
-                'key' => \$key,
-                'id' => \$id,
-                'disc' => \$config['discriminatorColumn'] === null ? null : (\$row[\$config['discriminatorColumn']] ?? null),
-                'ver' => \$config['versionColumn'] === null ? null : (\$row[\$config['versionColumn']] ?? null),
-            ],
-        ];
-    }
-
-    private function l2EntityCacheReadEntryRow(string \$type, string \$key, mixed \$entry): ?array
-    {
-        if (!is_array(\$entry)) {
-            return null;
-        }
-        \$row = \$entry['row'] ?? null;
-        \$meta = \$entry['meta'] ?? null;
-        if (!is_array(\$row) || !is_array(\$meta) || (\$meta['type'] ?? null) !== \$type || (\$meta['key'] ?? null) !== \$key) {
-            return null;
-        }
-
-        \$config = self::L2_ENTITY_CACHE_CONFIG[\$type];
-        \$id = \$meta['id'] ?? null;
-        if (!is_array(\$id) || count(\$id) !== count(\$config['idColumns'])) {
-            return null;
-        }
-        foreach (\$config['idColumns'] as \$column) {
-            if (!is_scalar(\$row[\$column] ?? null) || (\$id[\$column] ?? null) !== \$row[\$column]) {
-                return null;
-            }
-        }
-        if (\\Archetype\\Codegen\\Runtime\\MapperHelper::buildKey(\$row, \$config['idColumns'], '') !== \$key) {
-            return null;
-        }
-
-        \$disc = \$config['discriminatorColumn'];
-        \$version = \$config['versionColumn'];
-        if (\$disc !== null && (!array_key_exists(\$disc, \$row) || !array_key_exists('disc', \$meta) || \$meta['disc'] !== \$row[\$disc])) {
-            return null;
-        }
-        if (\$version !== null && (!array_key_exists(\$version, \$row) || !array_key_exists('ver', \$meta) || \$meta['ver'] !== \$row[\$version])) {
-            return null;
-        }
-        return \$row;
-    }
-
-    private function l2EntityCacheLoadRow(string \$type, string \$key): ?array
-    {
-        \$persister = \$this->l2EntityCachePersister(\$type);
-        if (\$persister === null) {
-            return null;
-        }
-
-        try {
-            \$entry = \$persister->load(\$key);
-        } catch (\\Throwable) {
-            return null;
-        }
-        \$row = \$this->l2EntityCacheReadEntryRow(\$type, \$key, \$entry);
-        if (\$row !== null) {
-            return \$row;
-        }
-        if (is_array(\$entry)) {
-            try {
-                \$persister->evict(\$key);
-            } catch (\\Throwable) {
-                // Cache backend failure must not break read path.
-            }
-        }
-        return null;
-    }
-
-    private function l2EntityCacheStoreRow(string \$type, string \$key, array \$row): void
-    {
-        \$persister = \$this->l2EntityCachePersister(\$type);
-        if (\$persister === null) {
-            return;
-        }
-
-        \$lifetime = 0;
-        try {
-            \$lifetime = \$this->l2CacheFactory?->getRegionsConfiguration()->getLifetime(\$persister->getRegionName()) ?? 0;
-        } catch (\\Throwable) {
-            \$lifetime = 0;
-        }
-        try {
-            \$persister->store(\$key, \$this->l2EntityCacheBuildEntry(\$type, \$key, \$row), \$lifetime);
-        } catch (\\Throwable) {
-            // Cache backend failure must not break read/write path.
-        }
-    }
-
-    private function l2EntityCacheEvict(string \$type, ?string \$key): void
-    {
-        if (\$key === null) {
-            return;
-        }
-
-        \$persister = \$this->l2EntityCachePersister(\$type);
-        if (\$persister === null) {
-            return;
-        }
-
-        try {
-            \$persister->evict(\$key);
-        } catch (\\Throwable) {
-            // Cache backend failure must not break write path.
-        }
-    }
+{$body}
 PHP;
-    }
-
-    /**
-     * @param array<string, array{
-     *   usage:string,
-     *   region:string,
-     *   client:string,
-     *   idColumns:string[],
-     *   paramOrder:string[]
-     * }> $config
-     * @param array<string, string[]> $ownerRelations
-     * @param array<string, string[]> $targetRelations
-     */
-    private function renderCollectionCacheSupport(
-        array $config,
-        array $ownerRelations,
-        array $targetRelations,
-        bool $hasCachedTargets,
-    ): string
-    {
-        $configLiteral = $this->context->renderArrayLiteral($config, 4);
-        $ownerRelationsLiteral = $this->context->renderArrayLiteral($ownerRelations, 4);
-        $targetRelationsLiteral = $this->context->renderArrayLiteral($targetRelations, 4);
-        $readTarget = $storeTarget = '';
-        if ($hasCachedTargets) {
-            $readTarget = <<<'PHP'
-            $row = $this->l2EntityCacheLoadRow($config['targetType'], $targetKey);
-            if ($row !== null) {
-                $rows[] = $row;
-                continue;
-            }
-
-PHP;
-            $storeTarget = <<<'PHP'
-            $this->l2EntityCacheStoreRow($config['targetType'], $targetKey, $row);
-
-PHP;
-        }
-        return $this->templates->renderFragment('collection_cache.php.tpl', [
-            'configLiteral' => $configLiteral,
-            'ownerRelationsLiteral' => $ownerRelationsLiteral,
-            'targetRelationsLiteral' => $targetRelationsLiteral,
-            'readTarget' => $readTarget,
-            'storeTarget' => $storeTarget,
-        ]);
-    }
-
-    private function renderL2CacheApiSupport(
-        bool $usesQueryCache,
-        bool $usesEntityCache,
-        bool $usesCollectionCache
-    ): string {
-        $parts = [];
-
-        if ($usesEntityCache) {
-            $parts[] = <<<'PHP'
-    private function l2EntityCacheNormalizeKey(string $type, array|int|string $id): ?string
-    {
-        $config = $this->l2EntityCacheEntryConfig($type);
-        if ($config === null) {
-            return null;
-        }
-
-        $idColumns = is_array($config['idColumns'] ?? null) ? $config['idColumns'] : [];
-        if (!is_array($id)) {
-            return count($idColumns) === 1 ? \Archetype\Mapper\IdentityKey::encode($id) : null;
-        }
-
-        return \Archetype\Codegen\Runtime\MapperHelper::buildKey($id, $idColumns, '');
-    }
-
-    private function l2EntityCacheContains(string $type, ?string $key): bool
-    {
-        if ($key === null) {
-            return false;
-        }
-
-        return $this->l2EntityCacheLoadRow($type, $key) !== null;
-    }
-
-    private function l2EntityCacheEvictTypeRegion(string $type): void
-    {
-        $persister = $this->l2EntityCachePersister($type);
-        if ($persister === null) {
-            return;
-        }
-
-        try {
-            $persister->evictRegion();
-        } catch (\Throwable) {
-            // Cache backend failure must not break manual eviction path.
-        }
-    }
-
-    private function l2EntityCacheEvictAllRegions(): void
-    {
-        $evictedRegions = [];
-        foreach (array_keys(self::L2_ENTITY_CACHE_CONFIG) as $type) {
-            if (!is_string($type) || $type === '') {
-                continue;
-            }
-
-            $persister = $this->l2EntityCachePersister($type);
-            if ($persister === null) {
-                continue;
-            }
-
-            $region = $persister->getRegionName();
-            if ($region === '' || isset($evictedRegions[$region])) {
-                continue;
-            }
-            $evictedRegions[$region] = true;
-
-            try {
-                $persister->evictRegion();
-            } catch (\Throwable) {
-                // Cache backend failure must not break manual eviction path.
-            }
-        }
-    }
-PHP;
-        }
-
-        if ($usesCollectionCache) {
-            $parts[] = <<<'PHP'
-    private function l2CollectionCacheNormalizeKey(string $relationId, array $params): ?string
-    {
-        $config = $this->l2CollectionCacheEntryConfig($relationId);
-        if ($config === null) {
-            return null;
-        }
-        $ordered = [];
-        foreach ($config['paramOrder'] as $param) {
-            if (!isset($params[$param])) {
-                return null;
-            }
-            $ordered[$param] = $params[$param];
-        }
-        return $this->l2CollectionCacheKey($relationId, $ordered);
-    }
-
-    private function l2CollectionCacheContains(string $relationId, ?string $key): bool
-    {
-        if ($key === null || $key === '') {
-            return false;
-        }
-
-        return $this->l2CollectionCacheLoadRows($relationId, $key) !== null;
-    }
-
-    private function l2CollectionCacheEvictAllRegions(): void
-    {
-        $this->l2CollectionCacheEvictRegions(array_keys(self::L2_COLLECTION_CACHE_CONFIG));
-    }
-PHP;
-        }
-
-        if ($usesQueryCache) {
-            $queryCacheRegionsMethod = <<<'PHP'
-    /**
-     * @return list<string>
-     */
-    public function queryCacheRegions(): array
-    {
-        return $this->dataAccess->queryCache()->regions;
-    }
-
-    /**
-     * @param list<string>|null $regions
-     */
-    public function evictQueryRegions(?array $regions = null): void
-    {
-        $this->dataAccess->queryCache()->invalidate(regions: $regions);
-    }
-PHP;
-        } else {
-            $queryCacheRegionsMethod = <<<'PHP'
-    /**
-     * @return list<string>
-     */
-    public function queryCacheRegions(): array
-    {
-        return [];
-    }
-
-    /**
-     * @param list<string>|null $regions
-     */
-    public function evictQueryRegions(?array $regions = null): void
-    {
-    }
-PHP;
-        }
-        $parts[] = $queryCacheRegionsMethod;
-
-        if ($usesEntityCache) {
-            $parts[] = <<<'PHP'
-    public function containsEntity(string $type, array|int|string $id): bool
-    {
-        $type = ltrim($type, '\\');
-        $key = $this->l2EntityCacheNormalizeKey($type, $id);
-        return $this->l2EntityCacheContains($type, $key);
-    }
-
-    public function evictEntity(string $type, array|int|string $id): void
-    {
-        $type = ltrim($type, '\\');
-        $key = $this->l2EntityCacheNormalizeKey($type, $id);
-        $this->l2EntityCacheEvict($type, $key);
-    }
-
-    public function evictEntityRegion(string $type): void
-    {
-        $this->l2EntityCacheEvictTypeRegion(ltrim($type, '\\'));
-    }
-
-    /**
-     * @return list<string>
-     */
-    public function entityCacheRegions(): array
-    {
-        $regions = [];
-        foreach (self::L2_ENTITY_CACHE_CONFIG as $config) {
-            $region = $config['region'] ?? null;
-            if (is_string($region) && $region !== '') {
-                $regions[$region] = true;
-            }
-        }
-
-        $list = array_keys($regions);
-        sort($list, SORT_STRING);
-        return $list;
-    }
-PHP;
-        } else {
-            $parts[] = <<<'PHP'
-    public function containsEntity(string $type, array|int|string $id): bool
-    {
-        return false;
-    }
-
-    public function evictEntity(string $type, array|int|string $id): void
-    {
-    }
-
-    public function evictEntityRegion(string $type): void
-    {
-    }
-
-    /**
-     * @return list<string>
-     */
-    public function entityCacheRegions(): array
-    {
-        return [];
-    }
-PHP;
-        }
-
-        if ($usesCollectionCache) {
-            $parts[] = <<<'PHP'
-    public function containsCollection(string $relationId, array $params): bool
-    {
-        $relationId = trim($relationId);
-        $key = $this->l2CollectionCacheNormalizeKey($relationId, $params);
-        return $this->l2CollectionCacheContains($relationId, $key);
-    }
-
-    public function evictCollection(string $relationId, array $params): void
-    {
-        $relationId = trim($relationId);
-        $key = $this->l2CollectionCacheNormalizeKey($relationId, $params);
-        $this->l2CollectionCacheEvict($relationId, $key);
-    }
-
-    public function evictCollectionRegion(string $relationId): void
-    {
-        $this->l2CollectionCacheEvictRelationRegion(trim($relationId));
-    }
-
-    /**
-     * @return list<string>
-     */
-    public function collectionCacheRegions(): array
-    {
-        $regions = [];
-        foreach (self::L2_COLLECTION_CACHE_CONFIG as $config) {
-            $region = $config['region'] ?? null;
-            if (is_string($region) && $region !== '') {
-                $regions[$region] = true;
-            }
-        }
-
-        $list = array_keys($regions);
-        sort($list, SORT_STRING);
-        return $list;
-    }
-PHP;
-        } else {
-            $parts[] = <<<'PHP'
-    public function containsCollection(string $relationId, array $params): bool
-    {
-        return false;
-    }
-
-    public function evictCollection(string $relationId, array $params): void
-    {
-    }
-
-    public function evictCollectionRegion(string $relationId): void
-    {
-    }
-
-    /**
-     * @return list<string>
-     */
-    public function collectionCacheRegions(): array
-    {
-        return [];
-    }
-PHP;
-        }
-
-        $evictAllLines = [];
-        if ($usesQueryCache) {
-            $evictAllLines[] = '        $this->evictQueryRegions();';
-        }
-        if ($usesEntityCache) {
-            $evictAllLines[] = '        $this->l2EntityCacheEvictAllRegions();';
-        }
-        if ($usesCollectionCache) {
-            $evictAllLines[] = '        $this->l2CollectionCacheEvictAllRegions();';
-        }
-        if ($evictAllLines === []) {
-            $evictAllLines[] = '        return;';
-        }
-        $parts[] = "    public function evictAllRegions(): void\n    {\n"
-            . implode("\n", $evictAllLines)
-            . "\n    }";
-
-        return implode("\n\n", $parts);
+        return $this->classes->render($namespace, $class, $body, interfaces: $interfaces);
     }
 }

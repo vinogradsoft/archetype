@@ -134,4 +134,26 @@ XML);
 </mapper>
 XML);
     }
+
+    public function testDirectiveChoosesEscapingBeforeParameterCollection(): void
+    {
+        $compiled = (new MappingCompiler())->compileXml(<<<'XML'
+<mapper namespace="Example">
+  <sql id="values">VALUES ('it\'s #{ignored}', #{id})</sql>
+  <insert id="store" upsert="mysql" upsertConflict="id">
+    INSERT INTO tags (label, id) <include refid="values"/>
+  </insert>
+  <insert id="path" upsert="pg" upsertConflict="id">
+    INSERT INTO tags (label, id) VALUES ('C:\', #{id})
+  </insert>
+</mapper>
+XML);
+        foreach (['store', 'path'] as $id) {
+            self::assertSame(['id' => 'id'], $compiled->sql[$id]->standard->bindings);
+            self::assertSame(['id'], $compiled->mapper->getStatement($id)->getParamOrder());
+            self::assertNull($compiled->sql[$id]->mysql);
+        }
+        self::assertStringContainsString("'it\\'s #{ignored}', :id) ON DUPLICATE", $compiled->sql['store']->standard->sql);
+        self::assertStringContainsString("'C:\\', :id) ON CONFLICT", $compiled->sql['path']->standard->sql);
+    }
 }

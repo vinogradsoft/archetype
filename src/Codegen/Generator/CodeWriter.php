@@ -15,9 +15,9 @@ final class CodeWriter
     ) {}
 
     /** @param string[] $lines */
-    public static function fromLines(array $lines): string
+    public static function fromLines(array $lines, int $baseIndent = 0): string
     {
-        $writer = new self();
+        $writer = new self(baseIndent: $baseIndent);
         $writer->addLines($lines);
         return $writer->toString();
     }

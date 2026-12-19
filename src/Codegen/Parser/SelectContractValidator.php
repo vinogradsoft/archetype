@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Parser;
 
+use Archetype\Codegen\Dialect\SqlDialect;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\PaginationIr;
 use Archetype\Codegen\Ir\StatementIr;
@@ -11,6 +12,8 @@ use Archetype\Codegen\Runtime\SqlHelper;
 /** @internal Match SELECT modifiers, result types and loading modes to the complete mapper. */
 final class SelectContractValidator
 {
+    public function __construct(private readonly ?SqlDialect $dialect = null) {}
+
     public function validateDefinitions(MapperIr $mapper): void
     {
         foreach ($mapper->getCriteriaList() as $criteria) {
@@ -99,7 +102,7 @@ final class SelectContractValidator
             }
             if ($pagination->getMode() === PaginationIr::MODE_KEYSET && !$statement->isDynamic()) {
                 try {
-                    SqlHelper::assertKeysetSource($statement->getSql());
+                    SqlHelper::assertKeysetSource($statement->getSql(), $this->dialect?->lexerMode() ?? 'portable');
                 } catch (\RuntimeException $e) {
                     throw new MapperParseException("Select '{$statement->getId()}': " . $e->getMessage(), 0, $e);
                 }

@@ -4,7 +4,7 @@ declare(strict_types=1);
 namespace Test\Integration\LinkReplacement;
 
 use Archetype\Codegen\Generator\StubGenerator;
-use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\MappingCompiler;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
 use Archetype\Mapper\MapperRegistry;
@@ -64,7 +64,7 @@ final class CodegenLinkReplacementTest extends TestCase
 
     public static function setUpBeforeClass(): void
     {
-        $ir = (new MapperXmlParser())->parseString(<<<'XML'
+        $mapping = (new MappingCompiler())->compileXml(<<<'XML'
             <mapper namespace="Test\Integration\LinkReplacement" classPrefix="Folder" interface="Test\Integration\LinkReplacement\Repository">
               <resultMap id="Tag" type="Test\Integration\LinkReplacement\Tag">
                 <id property="id" column="id"/>
@@ -88,7 +88,7 @@ final class CodegenLinkReplacementTest extends TestCase
               <insert id="link">INSERT INTO links (folder_id, tag_id) VALUES (#{folder.id}, #{tag.id})</insert>
             </mapper>
             XML);
-        foreach ((new StubGenerator())->write($ir, dirname(__DIR__, 2) . '/var/generated') as $file) {
+        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
             require_once $file;
         }
     }
@@ -117,7 +117,7 @@ final class CodegenLinkReplacementTest extends TestCase
 
     public function testSingleLazyLinkLoadsItsKeyBeforeUnlinking(): void
     {
-        $ir = (new MapperXmlParser())->parseString(<<<'XML'
+        $mapping = (new MappingCompiler())->compileXml(<<<'XML'
             <mapper namespace="Test\Integration\LinkReplacement" classPrefix="SingleLink"
                     interface="Test\Integration\LinkReplacement\SingleLinkRepository">
               <resultMap id="Tag" type="Test\Integration\LinkReplacement\Tag">
@@ -134,7 +134,7 @@ final class CodegenLinkReplacementTest extends TestCase
               <insert id="link">INSERT INTO links VALUES (#{folder.id}, #{tag.id})</insert>
             </mapper>
             XML);
-        foreach ((new StubGenerator())->write($ir, dirname(__DIR__, 2) . '/var/generated') as $file) {
+        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
             require_once $file;
         }
         $clients = new ClientRegistry();

@@ -6,7 +6,9 @@ namespace Archetype\Codegen\Generator\Renderer;
 use Archetype\Codegen\Generator\CodeWriter;
 use Archetype\Codegen\Generator\GeneratorContext;
 use Archetype\Codegen\Generator\Planner\LinkAction;
+use Archetype\Codegen\Generator\Planner\MapperReadPlan;
 use Archetype\Codegen\Generator\Planner\MapperWritePlan;
+use Archetype\Codegen\Generator\Planner\RelationQuery;
 use Archetype\Codegen\Generator\Planner\RelationWriteStep;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\RelationMapIr;
@@ -22,6 +24,7 @@ final readonly class RelationWriteRenderer
         private GeneratorContext $context,
         private MapperWritePlan $plan,
         private WriteStateRenderer $state,
+        private MapperReadPlan $reads,
     ) {}
 
     private function batchChunkSize(RelationMapIr $relation): int
@@ -168,7 +171,7 @@ final readonly class RelationWriteRenderer
             $lines[] = "}";
         }
 
-        $body = CodeWriter::fromLines($lines);
+        $body = CodeWriter::fromLines($lines, baseIndent: 8);
         return <<<PHP
     public function {$methodName}(iterable \$items): void
     {
@@ -197,7 +200,7 @@ PHP;
             $lines[] = '$__tx = ' . $this->state->transactionExpr($client) . ';';
             array_push($lines, ...$this->state->renderIdentityEviction($target, $client, null));
         }
-        $body = CodeWriter::fromLines($lines);
+        $body = CodeWriter::fromLines($lines, baseIndent: 8);
         return <<<PHP
     public function {$methodName}({$ownerType} \$owner): void
     {
@@ -273,7 +276,7 @@ PHP;
         $lines = [];
         $branch = 'if';
         if ($relation->isLazy() && $relation->getKind() === RelationMapIr::KIND_ASSOCIATION) {
-            $proxy = '\\' . $this->context->lazyClassName($owner->getType(), $relation->getProperty());
+            $proxy = '\\' . $this->reads->lazy[RelationQuery::key($owner, $relation)]->proxyClass;
             $lines[] = "{$pad}if ({$child} instanceof {$proxy}) {";
             $lines[] = "{$pad}    {$child}->__lazyLoad();";
             $branch = '} elseif';

@@ -15,12 +15,21 @@ if (file_exists($appDir) || !mkdir($appDir, 0700) || !chdir($appDir)) {
 /** @return list<string> */
 function codeBlocks(string $guide, string $language, ?string $file = null): array
 {
-    $heading = $file === null ? '' : '^### `' . preg_quote($file, '~') . '`\n\n';
+    $heading = $file === null ? '' : '^#{3,4} `' . preg_quote($file, '~') . '`\n\n';
     $pattern = '~' . $heading . '^```' . $language . '\n(.*?)^```$~ms';
     if (!preg_match_all($pattern, file_get_contents($guide), $matches)) {
         throw new RuntimeException("Missing $language example $file in $guide");
     }
     return $matches[1];
+}
+
+function phpSnippet(string $guide, string $marker): string
+{
+    $blocks = array_filter(codeBlocks($guide, 'php'), static fn(string $php): bool => str_contains($php, $marker));
+    if (count($blocks) !== 1) {
+        throw new RuntimeException("Expected exactly one PHP example containing {$marker} in {$guide}");
+    }
+    return reset($blocks);
 }
 
 /** @param list<string> $files */
@@ -64,15 +73,19 @@ copyExamples($attributes, [
 file_put_contents('expected-attributes.txt', codeBlocks($attributes, 'text')[0]);
 
 $run = file_get_contents('run.php');
-[$interface, $query] = codeBlocks($root . '/docs/en/mapping.md', 'php');
-mkdir('src/Stats', 0700);
-file_put_contents('src/Stats/Readings.php', $interface);
-file_put_contents('run-with-stats.php', $run . $query);
+$mapping = $root . '/docs/en/mapping.md';
+copyExamples($mapping, ['src/Stats/Readings.php']);
+file_put_contents('run-with-stats.php', $run . phpSnippet($mapping, '\App\Stats\StatsRegistry::create'));
+
+foreach (['en' => $mapping, 'ru' => $root . '/docs/ru/reference/xml-mapping-reference.md'] as $language => $guide) {
+    copyExamples($guide, ['src/Blog/User.php', 'src/Blog/Post.php', 'src/Blog/Posts.php', 'posts.xml']);
+    file_put_contents("run-with-posts-{$language}.php", $run . phpSnippet($guide, '\App\Blog\BlogRegistry::create'));
+}
 
 $runtime = $root . '/docs/en/runtime.md';
 copyExamples($runtime, ['provider.php']);
 copyExamples($root . '/docs/ru/reference/configuration.md', ['provider.php']);
-$transaction = codeBlocks($runtime, 'php')[0];
+$transaction = phpSnippet($runtime, '$work->transactional(static function () use ($station)');
 $write = '$station->temperature = 15;' . "\n" . '$work->flush();' . "\n";
 $transactional = str_replace($write, $transaction, $run, $replacements);
 if ($replacements !== 1) {

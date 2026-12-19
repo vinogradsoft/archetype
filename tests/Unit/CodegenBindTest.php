@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Test\Unit;
 
 use Archetype\Codegen\Generator\StubGenerator;
+use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\Parser\MapperParseException;
 use Archetype\Codegen\Parser\MapperXmlParser;
 use PHPUnit\Framework\TestCase;
@@ -35,12 +36,12 @@ final class CodegenBindTest extends TestCase
 
     public function testBindIsParsedAndMakesDynamic(): void
     {
-        $parser = new MapperXmlParser();
+        $compiler = new MappingCompiler();
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-user-bind.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
-        $statement = $mapper->getStatement('findUsers');
+        $mapping = $compiler->compileFile($path);
+        $statement = $mapping->mapper->getStatement('findUsers');
 
         $this->assertNotNull($statement);
         $this->assertTrue($statement->isDynamic());
@@ -48,7 +49,7 @@ final class CodegenBindTest extends TestCase
         $this->assertSame(['username'], $statement->getBindParams());
 
         $generator = new StubGenerator();
-        $files = $generator->generate($mapper);
+        $files = $generator->generate($mapping);
         $path = 'Archetype/Codegen/User/ExampleUser/ExampleUserDataAccess.php';
 
         $this->assertArrayHasKey($path, $files);
@@ -57,14 +58,14 @@ final class CodegenBindTest extends TestCase
 
     public function testBindFunctionsAndReferenceGenerateCode(): void
     {
-        $parser = new MapperXmlParser();
+        $compiler = new MappingCompiler();
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-user-bind-functions.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
+        $mapping = $compiler->compileFile($path);
 
         $generator = new StubGenerator();
-        $files = $generator->generate($mapper);
+        $files = $generator->generate($mapping);
         $path = 'Archetype/Codegen/User/ExampleUser/ExampleUserDataAccess.php';
 
         $this->assertArrayHasKey($path, $files);
@@ -79,14 +80,14 @@ final class CodegenBindTest extends TestCase
 
     public function testForeachLocalParamRewriteUsesSqlHelperInsteadOfRegex(): void
     {
-        $parser = new MapperXmlParser();
+        $compiler = new MappingCompiler();
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-user-foreach.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
+        $mapping = $compiler->compileFile($path);
 
         $generator = new StubGenerator();
-        $files = $generator->generate($mapper);
+        $files = $generator->generate($mapping);
         $path = 'Archetype/Codegen/User/ExampleUser/ExampleUserDataAccess.php';
 
         $this->assertArrayHasKey($path, $files);

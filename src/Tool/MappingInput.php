@@ -110,10 +110,11 @@ final class MappingInput
     {
         if ($error instanceof MapperParseException && $error->statementId !== null) {
             $source = $error->fragmentId !== null
-                ? $merged->sourceOf((string) $key, 'sql', $error->fragmentId)
-                : $merged->sourceOf((string) $key, 'statement', $error->statementId, $error->statementProfile);
+                ? $merged->origin((string) $key, 'sql', $error->fragmentId)
+                : $merged->origin((string) $key, 'statement', $error->statementId, $error->statementProfile);
             if ($source !== null) {
-                return $source . ': ' . $error->description;
+                $where = $source->sourceFile . ($source->line > 0 ? ':' . $source->line : '');
+                return $where . ': ' . $error->description;
             }
         }
         // PHP converts a numeric namespace to an integer array key before validation.

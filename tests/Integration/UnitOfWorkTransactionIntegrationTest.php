@@ -4,7 +4,7 @@ declare(strict_types=1);
 namespace Test\Integration;
 
 use Archetype\Codegen\Generator\StubGenerator;
-use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\MappingCompiler;
 use Archetype\Database\AfterCommitException;
 use Archetype\Database\AfterRollbackException;
 use Archetype\Database\ClientRegistry;
@@ -33,8 +33,8 @@ final class UnitOfWorkTransactionIntegrationTest extends TestCase
     public static function setUpBeforeClass(): void
     {
         $root = dirname(__DIR__, 2);
-        $ir = (new MapperXmlParser())->parseFile($root . '/tests/fixtures/xml/e2e/e2e-user.xml');
-        foreach ((new StubGenerator())->write($ir, $root . '/var/generated') as $file) {
+        $mapping = (new MappingCompiler())->compileFile($root . '/tests/fixtures/xml/e2e/e2e-user.xml');
+        foreach ((new StubGenerator())->write($mapping, $root . '/var/generated') as $file) {
             require_once $file;
         }
     }

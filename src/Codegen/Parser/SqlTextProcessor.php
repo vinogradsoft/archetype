@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Parser;
 
+use Archetype\Codegen\Dialect\SqlDialect;
 use Archetype\Codegen\Ir\Sql\SqlTextNode;
 use Archetype\Codegen\Runtime\SqlLexer;
 
@@ -20,12 +21,14 @@ final class SqlTextProcessor
         array $sources = [],
         bool $bounded = false,
         bool $beforeDynamicTag = false,
+        ?SqlDialect $dialect = null,
     ): SqlTextNode {
         $bounded = $bounded || $beforeDynamicTag;
         $placeholders = str_contains($sql, '#{') || str_contains($sql, '${');
         // No delimited text or comments. Keep the common path out of the lexer.
         $plain = strpbrk($sql, "'\"`/$-") === false;
-        if (!$placeholders && ($plain || (!$bounded && !str_contains($sql, '--')))) {
+        $escapes = !$plain && SqlLexer::hasBackslashQuotes($sql);
+        if (!$placeholders && !$escapes && ($plain || (!$bounded && !str_contains($sql, '--')))) {
             return new SqlTextNode($sql, []);
         }
 
@@ -33,10 +36,10 @@ final class SqlTextProcessor
         try {
             if ($plain) {
                 $result = $reader->replace($sql, 0);
-            } elseif (self::hasDialectSensitiveSpans($sql)) {
+            } elseif ($escapes || self::hasAmbiguousComments($sql)) {
                 // A quote may belong to a line comment in just one dialect. Keep the
                 // original bytes until the planner knows which placeholders are literals.
-                $reader->collectDialectInputs($sql, $bounded, $beforeDynamicTag);
+                $reader->collectDialectInputs($sql, $bounded, $beforeDynamicTag, $escapes, $dialect);
                 $result = $sql;
             } else {
                 $spans = SqlLexer::scan($sql, $bounded ? 'fragments' : 'spans');
@@ -58,21 +61,43 @@ final class SqlTextProcessor
     /** @internal A quote or block comment can extend beyond a dialect-specific line comment. */
     public static function hasDialectSensitiveSpans(string $sql): bool
     {
+        return SqlLexer::hasBackslashQuotes($sql) || self::hasAmbiguousComments($sql);
+    }
+
+    private static function hasAmbiguousComments(string $sql): bool
+    {
         return strpbrk($sql, "\r\n") !== false && preg_match('/--\S|#(?!\{)/', $sql) === 1
             && strpbrk($sql, "'\"`/$") !== false;
     }
 
     /** Preserve declaration order across both interpretations, even for repeated names. */
-    private function collectDialectInputs(string $sql, bool $bounded, bool $beforeDynamicTag): void
-    {
+    private function collectDialectInputs(
+        string $sql,
+        bool $bounded,
+        bool $beforeDynamicTag,
+        bool $escapes,
+        ?SqlDialect $target,
+    ): void {
         $complete = false;
-        foreach (['standard', 'mysql'] as $dialect) {
-            $spans = SqlLexer::scan($sql, $bounded ? 'fragments' : 'spans', $dialect);
-            if ($bounded) {
+        // Quotes change whether a name exists at all. Never infer input names
+        // from a different string literal when the build already chose its syntax.
+        $modes = $escapes && $target !== null ? [$target->lexerMode()] : ['standard', 'mysql'];
+        foreach ($modes as $dialect) {
+            $spans = SqlLexer::scan($sql, $bounded || $escapes ? 'fragments' : 'spans', $dialect);
+            if ($bounded || $escapes) {
                 $spans = iterator_to_array($spans);
                 $at = array_search(SqlLexer::AMBIGUOUS, $spans, true);
                 if ($at !== false) {
                     $this->offset = $at;
+                    if ($escapes && $target?->lexerMode() === $dialect) {
+                        $where = $bounded ? ' at a dynamic tag boundary' : '';
+                        throw new MapperParseException("Unclosed SQL quote or comment{$where} with {$dialect} escaping");
+                    }
+                    if ($escapes && $target === null) {
+                        throw new MapperParseException(
+                            "Unclosed SQL quote or comment with {$dialect} escaping. Select --dialect or bind the value"
+                        );
+                    }
                     continue;
                 }
             }

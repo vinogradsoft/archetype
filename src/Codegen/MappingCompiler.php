@@ -5,6 +5,8 @@ namespace Archetype\Codegen;
 
 use Archetype\Codegen\Dialect\SqlTarget;
 use Archetype\Codegen\Parser\AttributeParser;
+use Archetype\Codegen\Parser\MapperParseException;
+use Archetype\Codegen\Parser\MapperXmlDocument;
 use Archetype\Codegen\Parser\MapperXmlParser;
 use Archetype\Mapping\Mapper;
 
@@ -16,6 +18,22 @@ final class MappingCompiler
         private readonly AttributeParser $attributes = new AttributeParser(),
     ) {}
 
+    public function compileFile(
+        string $path,
+        ?string $interface = null,
+        ?string $profile = null,
+        ?string $fetchProfile = null,
+        ?Mapper $hybrid = null,
+        ?SqlTarget $dialect = null,
+    ): CompiledMapping {
+        $xml = MapperXmlDocument::readFile($path);
+        try {
+            return $this->compileXml($xml, $interface, $profile, $fetchProfile, $hybrid, $dialect);
+        } catch (MapperParseException $error) {
+            throw $error->inFile($path);
+        }
+    }
+
     public function compileXml(
         string $xml,
         ?string $interface = null,
@@ -24,7 +42,7 @@ final class MappingCompiler
         ?Mapper $hybrid = null,
         ?SqlTarget $dialect = null,
     ): CompiledMapping {
-        $draft = $this->xml->parseDraft($xml, $interface, $interface !== null, $profile, $fetchProfile);
+        $draft = $this->xml->parseDraft($xml, $interface, $interface !== null, $profile, $fetchProfile, $dialect);
         if ($hybrid !== null) {
             $this->attributes->collectInto(
                 $draft,
@@ -32,11 +50,11 @@ final class MappingCompiler
                 $hybrid->client,
             );
         }
-        return $draft->compile($dialect);
+        return $draft->compile();
     }
 
     public function compileAttributes(string $interface, ?SqlTarget $dialect = null): CompiledMapping
     {
-        return $this->attributes->parseDraft($interface)->compile($dialect);
+        return $this->attributes->parseDraft($interface, $dialect)->compile();
     }
 }

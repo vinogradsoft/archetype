@@ -48,7 +48,7 @@ $work->flush();
 
 ## Try it locally
 
-The [weather station example](https://github.com/vinogradsoft/archetype-examples) runs in memory with SQLite. You need PHP 8.4+, Composer 2.2+, DOM, cURL and PDO SQLite. Composer installs Archetype from GitHub.
+The [weather station example](https://github.com/vinogradsoft/archetype-examples) runs in memory with SQLite. You need PHP 8.4+, Composer 2.2+, DOM, cURL, Tokenizer and PDO SQLite. Composer installs Archetype from GitHub.
 
 ```sh
 git clone https://github.com/vinogradsoft/archetype-examples.git

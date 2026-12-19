@@ -4,7 +4,7 @@ declare(strict_types=1);
 namespace Test\E2E;
 
 use Archetype\Codegen\Generator\StubGenerator;
-use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\MappingCompiler;
 use Archetype\Database\ClientRegistry;
 use Archetype\E2E\PolicyScopeKeyset\AuthorKeyset;
 use Archetype\E2E\PolicyScopeKeyset\PolicyScopeKeysetRegistry;
@@ -25,8 +25,8 @@ final class DbE2ePolicyScopeKeysetTest extends TestCase
     public static function setUpBeforeClass(): void
     {
         $root = dirname(__DIR__, 2);
-        $mapper = (new MapperXmlParser())->parseFile($root . '/tests/fixtures/xml/e2e/e2e-policy-scope-keyset.xml');
-        foreach ((new StubGenerator())->write($mapper, $root . '/var/generated') as $file) {
+        $mapping = (new MappingCompiler())->compileFile($root . '/tests/fixtures/xml/e2e/e2e-policy-scope-keyset.xml');
+        foreach ((new StubGenerator())->write($mapping, $root . '/var/generated') as $file) {
             require_once $file;
         }
     }

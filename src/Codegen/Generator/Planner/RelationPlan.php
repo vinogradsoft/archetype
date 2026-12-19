@@ -22,7 +22,7 @@ final readonly class RelationPlan
     ) {}
 
     /** A secondary read can observe a different transaction than its parent. */
-    public function secondaryClient(RelationSelect $relation): ?string
+    public function secondaryClient(RelationQuery $relation): ?string
     {
         $client = ($relation->batchSelect ?? $relation->select)->getClient();
         return $client === $this->rootClient ? null : $client;

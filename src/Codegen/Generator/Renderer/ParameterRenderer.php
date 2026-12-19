@@ -4,11 +4,9 @@ declare(strict_types=1);
 namespace Archetype\Codegen\Generator\Renderer;
 
 use Archetype\Codegen\Generator\ParamContext;
-use Archetype\Codegen\Generator\Planner\WriteMapColumnPlanner;
-use Archetype\Codegen\Ir\MapperIr;
-use Archetype\Codegen\Ir\StatementIr;
-use Archetype\Codegen\Ir\Sql\SqlBindExpr;
-use Archetype\Codegen\Ir\Sql\SqlTestExpr;
+use Archetype\Codegen\Ir\Sql\ExpressionKind;
+use Archetype\Codegen\Ir\Sql\InputSource;
+use Archetype\Codegen\Ir\Sql\SqlExpression;
 
 /**
  * @phpstan-import-type SqlLocals from SqlNodeRenderer
@@ -19,50 +17,11 @@ final class ParameterRenderer
         private readonly PropertyAccessRenderer $propertyAccess
     ) {}
 
-    /** @param array<string, string> $paramKeyMap */
-    public function buildParamContext(MapperIr $mapper, StatementIr $statement, array $paramKeyMap): ParamContext
+    public function renderParamValueExpr(string $path, ParamContext $context): string
     {
-        $signature = $statement->getMethodSignature();
-        $objectParams = $signature?->objectParameters() ?? [];
-        $singleObjectParam = count($objectParams) === 1 ? array_key_first($objectParams) : null;
-        $paramNameSet = array_fill_keys($statement->getParamOrder(), true);
-        $bindNameSet = array_fill_keys($statement->getBindNames(), true);
-
-        $mapIdByParam = [];
-        $writeColumnsByParam = [];
-        $writeMapId = $statement->getWriteMapId();
-        $writeParam = $statement->getWriteParam();
-        if ($writeMapId !== null && $writeParam !== null) {
-            $writeMap = $mapper->getWriteMap($writeMapId);
-            $writeColumnsByParam[$writeParam] = WriteMapColumnPlanner::plan($mapper, $writeMap);
-            if ($writeMap !== null && $writeMap->getPropertyMapId() !== null) {
-                $mapIdByParam[$writeParam] = $writeMap->getPropertyMapId();
-            }
-        }
-        foreach ($objectParams as $name => $type) {
-            if (!array_key_exists($name, $mapIdByParam) && $signature->parameterClass($name) !== null) {
-                $mapIdByParam[$name] = $this->findPropertyMapIdByType($mapper, $type);
-            }
-        }
-
-        return new ParamContext(
-            $paramNameSet,
-            $signature,
-            $singleObjectParam,
-            $mapIdByParam,
-            $bindNameSet,
-            $writeColumnsByParam,
-            $paramKeyMap,
-        );
-    }
-
-    public function renderParamValueExpr(string $placeholder, ParamContext $context): string
-    {
-        [$root, $property] = $this->resolvePlaceholderParts($placeholder, $context);
-        if ($property === null) {
-            return $context->variable($root);
-        }
-        return $this->propertyAccess->renderParamProperty($root, $property, $context);
+        $binding = $context->bindings->input($path);
+        $value = $binding->source === InputSource::BulkItem ? '$__bulkItem' : $context->variable($binding->root);
+        return $this->propertyAccess->render($value, $binding);
     }
 
     /**
@@ -82,53 +41,38 @@ final class ParameterRenderer
     }
 
     /** @param SqlLocals $locals */
-    public function renderBindExpr(SqlBindExpr $expr, ParamContext $context, array $locals): string
+    public function renderLocal(string $path, ParamContext $context, array $locals): ?string
     {
-        return $this->propertyAccess->rewritePropertyExpressions($expr->getPhp(), $expr->getParams(), $context, $locals);
+        $binding = $context->bindings->locals[$locals['scope']][$path] ?? null;
+        if ($binding === null) {
+            return null;
+        }
+        $value = $locals['vars'][$binding->root] ?? throw new \LogicException("Missing variable for '{$path}'");
+        return $this->propertyAccess->render($value, $binding);
     }
 
     /** @param SqlLocals $locals */
-    public function renderTestExpr(SqlTestExpr $expr, ParamContext $context, array $locals): string
+    public function renderExpression(SqlExpression $expr, ParamContext $context, array $locals): string
     {
-        return $this->propertyAccess->rewritePropertyExpressions($expr->getPhp(), $expr->getParams(), $context, $locals);
-    }
-
-    /**
-     * @return array{0:string,1:?string}
-     */
-    private function resolvePlaceholderParts(string $placeholder, ParamContext $context): array
-    {
-        $parts = explode('.', $placeholder, 2);
-        if (count($parts) === 2) {
-            return [$parts[0], $parts[1]];
+        if ($expr->path !== null) {
+            return $this->renderLocal($expr->path, $context, $locals) ?? $this->renderParamValueExpr($expr->path, $context);
         }
-
-        $name = $parts[0];
-        if (isset($context->paramNameSet[$name]) || isset($context->bindNameSet[$name])) {
-            return [$name, null];
+        if ($expr->kind === ExpressionKind::Literal) {
+            return $expr->decimal ?? ($expr->literal === null ? 'null' : var_export($expr->literal, true));
         }
-
-        $short = $context->singleObjectParam;
-        if ($short !== null) {
-            return [$short, $name];
+        $args = [];
+        foreach ($expr->operands as $operand) {
+            $args[] = $this->renderExpression($operand, $context, $locals);
         }
-
-        return [$name, null];
-    }
-
-    private function findPropertyMapIdByType(MapperIr $mapper, string $type): ?string
-    {
-        $needle = $this->normalizeClassName($type);
-        foreach ($mapper->getPropertyMaps() as $map) {
-            if ($this->normalizeClassName($map->getType()) === $needle) {
-                return $map->getId();
-            }
-        }
-        return null;
-    }
-
-    private function normalizeClassName(string $name): string
-    {
-        return ltrim($name, '\\');
+        return match ($expr->kind) {
+            ExpressionKind::Group => "({$args[0]})",
+            ExpressionKind::Not => "(!{$args[0]})",
+            ExpressionKind::Trim => "trim({$args[0]})",
+            ExpressionKind::Upper => "strtoupper({$args[0]})",
+            ExpressionKind::Concat => implode(' . ', $args),
+            ExpressionKind::And => "({$args[0]} && {$args[1]})",
+            ExpressionKind::Or => "({$args[0]} || {$args[1]})",
+            default => "({$args[0]} {$expr->kind->value} {$args[1]})",
+        };
     }
 }

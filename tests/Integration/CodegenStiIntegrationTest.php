@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Test\Integration;
 
 use Archetype\Codegen\Generator\StubGenerator;
+use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\Parser\MapperParseException;
 use Archetype\Codegen\Parser\MapperXmlParser;
 use Archetype\Codegen\Sti\ExampleSti\Cat;
@@ -29,12 +30,12 @@ final class CodegenStiIntegrationTest extends TestCase
     public function testNumericDiscriminatorsKeepLeadingZeroesAcrossDriverTypes(): void
     {
         $xml = file_get_contents($this->rootPath('tests/fixtures/xml/codegen/codegen-sti.xml'));
-        $ir = (new MapperXmlParser())->parseString(str_replace(
+        $mapping = (new MappingCompiler())->compileXml(str_replace(
             ['<mapper ', 'value="dog"', 'value="cat"', 'property="type" column="type"'],
             ['<mapper classPrefix="NumericAnimal" ', 'value="1"', 'value="01"', 'property="type" column="type" cast="string"'],
             $xml
         ));
-        foreach ((new StubGenerator())->write($ir, $this->rootPath('var/generated')) as $file) {
+        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
             if (str_ends_with($file, 'ObjectConstructor.php')) {
                 require_once $file;
             }
@@ -96,8 +97,8 @@ final class CodegenStiIntegrationTest extends TestCase
 
     public function testDefaultBaseAllowsAProtectedConstructorWhenHydratingWithoutIt(): void
     {
-        $ir = (new MapperXmlParser())->parseString($this->baseMapping(ProtectedAnimal::class));
-        foreach ((new StubGenerator())->write($ir, $this->rootPath('var/generated')) as $file) {
+        $mapping = (new MappingCompiler())->compileXml($this->baseMapping(ProtectedAnimal::class));
+        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
             if (str_ends_with($file, 'ObjectConstructor.php')) {
                 require_once $file;
             }
@@ -109,13 +110,13 @@ final class CodegenStiIntegrationTest extends TestCase
 
     public function testDiscriminatorRoutesAndIdentityTypeUsesBase(): void
     {
-        $parser = new MapperXmlParser();
+        $compiler = new MappingCompiler();
         $generator = new StubGenerator();
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-sti.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
-        $files = $generator->generate($mapper);
+        $mapping = $compiler->compileFile($path);
+        $files = $generator->generate($mapping);
 
         $objectConstructorPath = 'Archetype/Codegen/Sti/ExampleSti/ExampleStiObjectConstructor.php';
         $this->assertArrayHasKey($objectConstructorPath, $files);

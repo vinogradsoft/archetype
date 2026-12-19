@@ -4,20 +4,20 @@ declare(strict_types=1);
 namespace Test\Integration;
 
 use Archetype\Codegen\Generator\StubGenerator;
-use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\MappingCompiler;
 use PHPUnit\Framework\TestCase;
 
 final class CodegenHotPathIntegrationTest extends TestCase
 {
     public function testSimpleStatementsGenerateStraightLineCode(): void
     {
-        $parser = new MapperXmlParser();
+        $compiler = new MappingCompiler();
         $generator = new StubGenerator();
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-user.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
-        $files = $generator->generate($mapper);
+        $mapping = $compiler->compileFile($path);
+        $files = $generator->generate($mapping);
 
         $dataAccessPath = 'Archetype/Codegen/User/ExampleUser/ExampleUserDataAccess.php';
         $this->assertArrayHasKey($dataAccessPath, $files);
@@ -38,8 +38,8 @@ final class CodegenHotPathIntegrationTest extends TestCase
     public function testDynamicUpdateCompilesKnownPropertyNamesInEveryTextFragment(): void
     {
         $path = $this->rootPath('tests/fixtures/xml/e2e/e2e-user.xml');
-        $mapper = (new MapperXmlParser())->parseFile($path);
-        $files = (new StubGenerator())->generate($mapper);
+        $mapping = (new MappingCompiler())->compileFile($path);
+        $files = (new StubGenerator())->generate($mapping);
         $block = $this->extractMethodBlock($files['Archetype/E2E/User/UserDataAccess.php'], 'updateUser');
 
         self::assertStringContainsString('WHERE id = :user__id', $block);
@@ -49,13 +49,13 @@ final class CodegenHotPathIntegrationTest extends TestCase
 
     public function testStaticTrimWhereGenerateStraightLineCode(): void
     {
-        $parser = new MapperXmlParser();
+        $compiler = new MappingCompiler();
         $generator = new StubGenerator();
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-trim.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
-        $files = $generator->generate($mapper);
+        $mapping = $compiler->compileFile($path);
+        $files = $generator->generate($mapping);
 
         $dataAccessPath = 'Archetype/Codegen/Trim/ExampleTrim/ExampleTrimDataAccess.php';
         $this->assertArrayHasKey($dataAccessPath, $files);

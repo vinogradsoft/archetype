@@ -8,6 +8,7 @@ use Archetype\Cache\RegionsConfiguration;
 use Archetype\Codegen\Composite\ExampleComposite\ExampleCompositeRegistry;
 use Archetype\Codegen\Composite\ExampleComposite\OrderLine;
 use Archetype\Codegen\Generator\StubGenerator;
+use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\Parser\MapperXmlParser;
 use Archetype\Codegen\Runtime\MapperHelper;
 use Archetype\Database\ClientRegistry;
@@ -27,7 +28,7 @@ final class CodegenCompositeIdIntegrationTest extends TestCase
     /** @requires extension pdo_sqlite */
     public function testLookupLocalsDoNotReplaceSqlArgumentsOnCacheMiss(): void
     {
-        $ir = (new MapperXmlParser())->parseString(<<<'XML'
+        $mapping = (new MappingCompiler())->compileXml(<<<'XML'
             <mapper namespace="Test\Integration\Generated\CompositeLookup" classPrefix="CompositeLookup">
               <resultMap id="Line" type="Archetype\Codegen\Composite\ExampleComposite\OrderLine" cacheUsage="nonstrict_read_write">
                 <id property="orderId" column="order_id"/>
@@ -39,7 +40,7 @@ final class CodegenCompositeIdIntegrationTest extends TestCase
               </select>
             </mapper>
             XML, CompositeLookupRepository::class);
-        foreach ((new StubGenerator())->write($ir, $this->rootPath('var/generated')) as $file) {
+        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
             require_once $file;
         }
 
@@ -63,13 +64,13 @@ final class CodegenCompositeIdIntegrationTest extends TestCase
 
     public function testCompositeIdExtractReturnsArray(): void
     {
-        $parser = new MapperXmlParser();
+        $compiler = new MappingCompiler();
         $generator = new StubGenerator();
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-composite-id.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
-        $files = $generator->generate($mapper);
+        $mapping = $compiler->compileFile($path);
+        $files = $generator->generate($mapping);
 
         $mapperPath = 'Archetype/Codegen/Composite/ExampleComposite/ExampleCompositeMapper.php';
         $this->assertArrayHasKey($mapperPath, $files);
@@ -82,9 +83,10 @@ final class CodegenCompositeIdIntegrationTest extends TestCase
     /** @requires extension pdo_sqlite */
     public function testObserverCannotSwitchCompositeKeyBoundariesDuringAWrite(): void
     {
-        $ir = (new MapperXmlParser())->parseFile($this->rootPath('tests/fixtures/xml/codegen/codegen-composite-id.xml'));
-        $ir->setClassPrefix('CompositeGuard');
-        foreach ((new StubGenerator())->write($ir, $this->rootPath('var/generated')) as $file) {
+        $draft = (new MapperXmlParser())->parseDraft(file_get_contents($this->rootPath('tests/fixtures/xml/codegen/codegen-composite-id.xml')));
+        $draft->mapper->setClassPrefix('CompositeGuard');
+        $mapping = $draft->compile();
+        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
             require_once $file;
         }
         $db = new PdoClient(new SqliteAccess([]));
@@ -120,8 +122,8 @@ final class CodegenCompositeIdIntegrationTest extends TestCase
     public function testCompositeBoundariesSurviveHydrationFlushAndCacheEviction(): void
     {
         $xml = $this->rootPath('tests/fixtures/xml/codegen/codegen-composite-id-cache.xml');
-        $ir = (new MapperXmlParser())->parseFile($xml);
-        foreach ((new StubGenerator())->write($ir, $this->rootPath('var/generated')) as $file) {
+        $mapping = (new MappingCompiler())->compileFile($xml);
+        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
             require_once $file;
         }
 

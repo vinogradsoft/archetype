@@ -4,16 +4,16 @@ declare(strict_types=1);
 namespace Test\Unit;
 
 use Archetype\Codegen\Generator\StubGenerator;
+use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\Pagination\ExamplePagination\UserPage;
-use Archetype\Codegen\Parser\MapperXmlParser;
 use PHPUnit\Framework\TestCase;
 
 final class CodegenPaginationSafetyTest extends TestCase
 {
     public function testOverflowDoesNotPartiallyChangeThePage(): void
     {
-        $mapper = (new MapperXmlParser())->parseFile($this->rootPath('tests/fixtures/xml/codegen/codegen-pagination.xml'));
-        foreach ((new StubGenerator())->write($mapper, $this->rootPath('var/generated')) as $file) {
+        $mapping = (new MappingCompiler())->compileFile($this->rootPath('tests/fixtures/xml/codegen/codegen-pagination.xml'));
+        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
             require_once $file;
         }
         $page = (new UserPage())->page(2, 10);
@@ -28,14 +28,14 @@ final class CodegenPaginationSafetyTest extends TestCase
 
     public function testOffsetPaginationUsesIntLimitOffset(): void
     {
-        $parser = new MapperXmlParser();
+        $compiler = new MappingCompiler();
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-pagination.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
+        $mapping = $compiler->compileFile($path);
 
         $generator = new StubGenerator();
-        $files = $generator->generate($mapper);
+        $files = $generator->generate($mapping);
 
         $paginationPath = 'Archetype/Codegen/Pagination/ExamplePagination/UserPage.php';
         $this->assertArrayHasKey($paginationPath, $files);
@@ -44,20 +44,20 @@ final class CodegenPaginationSafetyTest extends TestCase
 
         $this->assertStringContainsString('public function limit(int $limit): self', $code);
         $this->assertStringContainsString('public function offset(int $offset): self', $code);
-        $this->assertStringContainsString('\\Archetype\\Codegen\\Runtime\\SqlHelper::appendLimitClause($sql, $this->limit)', $code);
-        $this->assertStringContainsString('\\Archetype\\Codegen\\Runtime\\SqlHelper::appendOffsetClause($sql, $this->offset)', $code);
+        $this->assertStringContainsString('\\Archetype\\Codegen\\Runtime\\SqlHelper::appendLimitClause($sql, $this->limit, $dialect)', $code);
+        $this->assertStringContainsString('\\Archetype\\Codegen\\Runtime\\SqlHelper::appendOffsetClause($sql, $this->offset, $dialect)', $code);
     }
 
     public function testKeysetPaginationUsesBindValuesForCursor(): void
     {
-        $parser = new MapperXmlParser();
+        $compiler = new MappingCompiler();
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-pagination-keyset.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
+        $mapping = $compiler->compileFile($path);
 
         $generator = new StubGenerator();
-        $files = $generator->generate($mapper);
+        $files = $generator->generate($mapping);
 
         $paginationPath = 'Archetype/Codegen/Pagination/ExampleKeyset/UserKeyset.php';
         $this->assertArrayHasKey($paginationPath, $files);

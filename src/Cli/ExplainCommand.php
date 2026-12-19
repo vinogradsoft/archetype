@@ -86,7 +86,7 @@ final class ExplainCommand extends MappingCommand
         if (isset($report['selectKey'])) {
             unset($report['selectKey']['variants']);
         }
-        foreach (['parameterAliases', 'policies', 'read', 'write', 'selectKey'] as $section) {
+        foreach (['inputs', 'parameterAliases', 'policies', 'read', 'write', 'selectKey'] as $section) {
             $details = self::details($report[$section] ?? []);
             if ($details !== []) {
                 $lines[] = '';
