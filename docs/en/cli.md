@@ -29,6 +29,10 @@ With an interface, both commands check for a statement for every method, includi
 
 For PostgreSQL, MySQL or MariaDB, configure a [test connection](../ru/reference/diagnostics.md#подключение-к-тестовой-базе), omit `--no-sql` and add `--schema` to check column metadata. Check the two `skipped` flags and read any warnings for individual statements. The CLI uses its own connection and cannot see an in-memory SQLite database in another PHP process.
 
+Diagnostics and code generation share a plan for each statement. Even with `--no-sql`, diagnostics reports a cached collection update that cannot identify its previous owner. The error names the statement and relation. With `--strict`, the first error stops the check. Without it, diagnostics continues with the other mappers.
+
+The SQL check prepares static statements without executing them. This includes fixed filters, lock clauses and a separate static `selectKey`. For example, `#{user.id}` and `#{user__id}` become `:user__id_1` and `:user__id` in both the check and the generated method. Look in `sql.warnings` for queries that depend on dynamic SQL, text substitution, criteria, projection, pagination, `withDeletedParam` or `policyScopeParam`. Test those queries with representative arguments against the target database.
+
 ### Where the generator looks for files
 
 Pass an XML file or directory with `--in`. Repeat the option to choose the order. A directory can contain XML mappings and PHP interfaces with `#[Mapper]`. To try attributes, [add a scalar query](mapping.md#declare-a-query-with-php-attributes) in `src/Stats` and scan that directory.

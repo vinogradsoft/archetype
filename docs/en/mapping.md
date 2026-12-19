@@ -17,6 +17,8 @@ The update goes the other way. Its argument is an object called `$station`, so `
 
 With a PHP interface, the parser checks each statement against its method signature. For example, `readStation(string $code)` accepts `#{code}`. Changing the placeholder to `#{station.code}` would require an object parameter named `$station`. The generated method keeps the PHP argument order even if the SQL mentions the parameters in a different order. Without an interface, the parser derives the arguments from the mapping.
 
+Queries with `criteria`, `projection` or `pagination` require an interface. Declare a parameter of the type named by the corresponding ID. For example, a select with `pagination="UserPage"` can use `findUsers(UserPage $page): array`. A missing interface stops compilation before any files are written.
+
 Declare instance methods that return by value. An inherited method follows the same rules. Use a single type such as `string` or a nullable type such as `?Station`. A union like `int|string` or an intersection like `Countable&Iterator` stops the build before it writes PHP files. The error identifies the interface, method and unsupported type.
 
 For a method that reads an object, return the type in the result map. A method cannot return its own declaring interface, whether written as `self` or by name. The return types `static` and `never` are also unsupported.
@@ -25,11 +27,21 @@ The repository preserves parameter references, defaults and variadic arguments. 
 
 Use bound values for data. Keep identifiers such as table names in the SQL. For a sort order selected by a user, translate each supported choice to a fixed SQL fragment. See [dynamic SQL](../ru/reference/dynamic-sql-reference.md) for conditional clauses and lists.
 
+### Keep SQL inside the right element
+
+A `<choose>` needs one or more `<when>` branches and may end with one `<otherwise>`. Put SQL and CDATA inside a branch. Only whitespace and XML comments may appear between branches or inside `<bind>` and `<include>`. Move a condition shared by every branch outside `<choose>`.
+
+Archetype joins adjacent text, CDATA and static includes before finding parameters. In `SELECT 'a<!-- note -->#{p}'`, the result is the literal string `a#{p}`. No argument is needed. Add spaces between SQL words yourself. Keep a quoted span or block comment within one branch and end a line comment with a newline before a dynamic tag.
+
+Use `-- ` followed by comment text for portability. In `SELECT 5 --2 + #{p}`, PostgreSQL and SQLite see a comment and return 5 with no binding. MySQL and MariaDB evaluate the arithmetic expression and return 17 when `p` is 10. The method signature covers both variants. The client receives only the bindings used by its SQL.
+
 ## Filter rows for each organisation
 
 Suppose the stations table also has `org_id`, `active` and `deleted_at` columns. Set `tenantColumn="org_id"`, `tenantParam="orgId"`, `globalFilter="active = 1"` and `softDeleteColumn="deleted_at"` on the mapper. Pass the organisation ID to each scoped method.
 
 For a static select, code generation adds `org_id = :orgId AND active = 1 AND deleted_at IS NULL` before the outer sort and limit. Each call binds its own `orgId`. A name such as `#{scope.union}` refers to the argument's property even when the property name matches a SQL keyword. If a select uses dynamic nodes, text substitution, `withDeletedParam` or `policyScopeParam`, the generated method applies the global and soft-delete filters at execution time.
+
+For a dynamic select, the compiler combines fixed conditions and puts parentheses around alternatives joined by `OR`. Once the method has assembled the SQL, it inserts the combined predicate in one pass. It evaluates any optional scope separately for each call.
 
 ## Choose the shape of the result
 
@@ -124,9 +136,17 @@ Use `returning="id"` with `pg` to retrieve the affected key. A skipped row needs
 
 ## Integrate with the compiler
 
-`MappingCompiler` collects XML and PHP attributes in a draft, checks the selected methods and their bindings, then seals the mapping and its nested objects. Compile a separate mapping for each profile. Pass the entire `CompiledMapping` returned by `compileXml()` or `compileAttributes()` to `StubGenerator::generate()` for in-memory output or `StubGenerator::write()` to write files. Its `mapper` holds the checked mapping. Its `writeGraph` records the same helper methods and dependency order used during name validation. The low-level `parseString()`, `parseFile()` and `parseInto()` methods still support partial composition.
+`MappingCompiler` collects XML and PHP attributes in a draft, checks the selected methods and their bindings, then seals the mapping and its nested objects. Compile a separate mapping for each profile. Pass the entire `CompiledMapping` returned by `compileXml()` or `compileAttributes()` to `StubGenerator::generate()` for in-memory output or `StubGenerator::write()` to write files. Repeated generation reuses its plans. Passing a mutable `MapperIr` rebuilds them. The low-level `parseString()`, `parseFile()` and `parseInto()` methods still support partial composition.
 
-`WriteOperationPlanner` orders calls and assigns arguments, field masks, version checks and snapshot changes. `RelationWritePlanner` determines when a write needs child objects. For direct statements, the L2 contract check returns a `DirectWritePlan` with the sources of the collection keys. A direct update that moves a child removes the obsolete snapshot. A graph write can replace the snapshot or merge just the written fields. Generated code performs these actions without loading the planners.
+| Field | Contents |
+|---|---|
+| `mapper` | Checked definitions for the selected profiles |
+| `sql[$id]` | SQL variants, binding sources, filters, lock clauses and the optional `selectKey` plan |
+| `reads` | Result maps, criteria, projection and pagination arguments, relation loading, streaming, identity and lookup decisions |
+| `writeGraph` | The helper methods and dependency order used during name validation |
+| `writes` | That same graph, write operations and collection cache updates |
+
+`WriteOperationPlanner` orders calls and assigns arguments, field masks, version checks and snapshot changes. `RelationWritePlanner` schedules reads and checks for all replacement collections before the first `unlinkByOwner` call. For direct statements, the L2 contract check returns a `DirectWritePlan` with the sources of the collection keys. A direct update that moves a child removes the obsolete snapshot. A graph write can replace the snapshot or merge just the written fields. Generated code performs these actions without loading the planners.
 
 Both sources use `StatementBuilder`. When constructing `StatementIr` directly, pass the normalized options in `select: new SelectOptionsIr(...)` or `insert: new InsertOptionsIr(...)`. Existing getters read the same values. When an option combination fails, check the reported statement ID and the source file of that variant.
 

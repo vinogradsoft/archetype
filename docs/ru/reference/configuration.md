@@ -4,6 +4,8 @@
 
 ## ClientRegistry
 
+Сгенерированные `Registry::create()` и конструктор `DataAccess` принимают `ClientRegistryInterface`. Можно передать собственный реестр с методами `get()`, `has()` и `names()`. Встроенный `ClientRegistry` при первом обращении поручает создание подключения `PdoClientFactory` или `HttpClientFactory` и сохраняет клиент для следующих вызовов. Для регистрации собственного провайдера через `ClientProviderInterface::register()` по-прежнему нужен `ClientRegistry`.
+
 ```php
 use Archetype\Database\ClientRegistry;
 

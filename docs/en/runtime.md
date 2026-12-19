@@ -6,6 +6,8 @@ The [SQLite tutorial](getting-started.md#read-update-and-verify) reads a station
 
 ## Connect a generated mapper
 
+The generated `Registry::create()` and `DataAccess` constructor accept `ClientRegistryInterface`. You can supply a registry with `get()`, `has()` and `names()`. The built-in `ClientRegistry` resolves clients lazily and reuses them. Existing `ClientProviderInterface` implementations still receive the concrete registry when registering a client.
+
 In `run.php`, two registries answer different questions. `ClientRegistry` knows which connection to use. `MapperRegistry` knows which mapper handles a `Station`.
 
 1. Register the database client with `ClientRegistry`. The default client name is `default`. The tutorial registers an existing `PdoClient` so each query sees the same in-memory database.
@@ -265,13 +267,13 @@ To cache a collection, use `cacheUsage` on a `collection` with a secondary `sele
 
 Moving a comment from post 42 to post 43 invalidates both lists. Include `postId` in the comment's `resultMap` so the mapper can recover the previous owner from a complete snapshot without another query. A property declared only in a `writeMap` may still hold its PHP default after a read.
 
-For an incomplete snapshot, the generator looks for a separate previous key in the `WHERE` clause, such as `post_id = #{comment.oldPostId}`. If the clause cannot supply the entire key, a lookup by ID can supply it before the write. Without a reliable source, generation rejects an unconditional move. A dynamic `<set>` can still allow a text edit while rejecting an unsafe move before SQL runs. A snapshot with an explicit null owner allows attachment. A snapshot of the text alone cannot establish who owned the comment.
+For an incomplete snapshot, the generator looks for a separate previous key in the `WHERE` clause, such as `post_id = #{comment.oldPostId}`. If the clause cannot supply the entire key, a lookup by ID can supply it before the write. Without a reliable source, compilation rejects an unconditional move. The same error appears in `diagnostics --no-sql` and `codegen`. A dynamic `<set>` can still allow a text edit while rejecting an unsafe move before SQL runs. A snapshot with an explicit null owner allows attachment. A snapshot of the text alone cannot establish who owned the comment.
 
 Use a simple equality in the outer `WHERE` for each previous key component. It must hold in every query variant. Two separate `<when>` branches that restrict the post and tenant respectively cannot supply a composite key. Subqueries and local `<foreach>` and `<bind>` variables cannot supply it either. In a query with a joined table, use the target table's alias. Nested block comments and ambiguous string escapes can prevent the compiler from proving that the key is unchanged. Configure a lookup by ID for complex conditions.
 
 Use the same physical column in `WHERE` and `SET`. For a read alias such as `post_id AS post_owner_ref`, check `post_id` when moving a comment. The PHP property and the read alias may name other table columns. Supply every component of a previous composite key together. Use a lookup by ID if an `OR` also allows a mix of old and new components.
 
-Keep each owner assignment under the corresponding field mask. For example, a check on `fields.postId` cannot guard `post_id = #{comment.postId}` inside `<if test="fields.body">`. Without another source for the previous key, generation rejects that update.
+Keep each owner assignment under the corresponding field mask. For example, a check on `fields.postId` cannot guard `post_id = #{comment.postId}` inside `<if test="fields.body">`. Without another source for the previous key, compilation rejects that update.
 
 Quoted columns and comments count just like plain assignments. For example, both `SET "post_id" = #{comment.postId}` and `SET post_id /* fk */ = #{comment.postId}` can move the comment. If generation now rejects an update, supply the previous key separately in `WHERE` or configure a lookup by ID. Regenerate mappers that cache collections. If older code moved items, evict the affected lists after all workers have switched.
 
