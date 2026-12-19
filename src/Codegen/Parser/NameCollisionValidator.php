@@ -15,7 +15,7 @@ final class NameCollisionValidator
         'this', 'GLOBALS', '_SERVER', '_GET', '_POST', '_FILES', '_COOKIE', '_SESSION', '_REQUEST', '_ENV',
     ];
 
-    public function validate(MapperIr $mapper): void
+    public function validate(MapperIr $mapper, WriteGraphPlan $graph): void
     {
         foreach ($mapper->getStatements() as $statement) {
             $variables = $statement->getBindNames();
@@ -29,7 +29,7 @@ final class NameCollisionValidator
             }
         }
         $this->validateGeneratedDataAccessMethodNames($mapper);
-        $this->validateGeneratedMapperMethodNames($mapper);
+        $this->validateGeneratedMapperMethodNames($mapper, $graph);
         $this->validateGeneratedObjectConstructorMethodNames($mapper);
         $this->validateGeneratedOverlayMethodNames($mapper);
     }
@@ -79,7 +79,7 @@ final class NameCollisionValidator
     }
 
 
-    private function validateGeneratedMapperMethodNames(MapperIr $mapper): void
+    private function validateGeneratedMapperMethodNames(MapperIr $mapper, WriteGraphPlan $graph): void
     {
         $seen = [];
 
@@ -98,7 +98,6 @@ final class NameCollisionValidator
             'setSnapshotMap',
             "mapper infrastructure method 'setSnapshotMap'"
         );
-        $graph = new WriteGraphPlan($mapper);
         if ($graph->invalidatesLookups) {
             $this->registerGeneratedMapperMethodName($seen, 'invalidateLookups', "mapper infrastructure method 'invalidateLookups'");
         }

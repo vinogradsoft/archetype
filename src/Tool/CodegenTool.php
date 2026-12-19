@@ -3,11 +3,11 @@ declare(strict_types=1);
 
 namespace Archetype\Tool;
 
+use Archetype\Codegen\CompiledMapping;
 use Archetype\Codegen\Generator\AggregateOrderGenerator;
 use Archetype\Codegen\Generator\GeneratedFiles;
 use Archetype\Codegen\Generator\GeneratorContext;
 use Archetype\Codegen\Generator\StubGenerator;
-use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\MappingCompiler;
 use Archetype\Mapping\Mapper;
 
@@ -37,12 +37,14 @@ final class CodegenTool
 
         $this->requireAutoload($options->autoloadPath, $autoloadPolicy);
 
-        $mappers = $this->parseMappers($options);
+        $compiled = $this->parseMappers($options);
+        $mappers = [];
         $context = new GeneratorContext();
         $generator = new StubGenerator($context);
         $output = new GeneratedFiles();
-        foreach ($mappers as $source => $mapper) {
-            $output->add($source, $generator->generate($mapper));
+        foreach ($compiled as $source => $mapping) {
+            $output->add($source, $generator->generate($mapping));
+            $mappers[$source] = $mapping->mapper;
         }
         $orderMap = (new AggregateOrderGenerator())->generate($mappers);
         if ($orderMap !== []) {
@@ -76,7 +78,7 @@ final class CodegenTool
         );
     }
 
-    /** @return array<string, MapperIr> Mappers keyed by source for generation diagnostics. */
+    /** @return array<string, CompiledMapping> Mappers keyed by source for generation diagnostics. */
     private function parseMappers(CodegenOptions $options): array
     {
         $input = new MappingInput($options->inputPaths, ToolException::EXIT_GENERIC, includePhp: true);
@@ -105,7 +107,7 @@ final class CodegenTool
 
             foreach ($bindings as $key => $hybrid) {
                 try {
-                    $mapper = $compiler->compileXml(
+                    $mapping = $compiler->compileXml(
                         $merged->mergedXml[$key],
                         $hybrid ?? $options->interface,
                         $options->profile,
@@ -116,8 +118,8 @@ final class CodegenTool
                     $this->fail(MappingInput::parseError($merged, $key, $error));
                 }
                 $source = $hybrid !== null ? 'hybrid:' . $hybrid : $merged->sourceOf($key) . ' (' . $key . ')';
-                $seenNamespaces[$mapper->getNamespace()] = $source;
-                $mappers[$source] = $mapper;
+                $seenNamespaces[$mapping->mapper->getNamespace()] = $source;
+                $mappers[$source] = $mapping;
             }
         }
 
@@ -126,16 +128,16 @@ final class CodegenTool
                 continue;
             }
             try {
-                $mapper = $compiler->compileAttributes($fqcn);
+                $mapping = $compiler->compileAttributes($fqcn);
             } catch (\RuntimeException $error) {
                 $this->fail($error->getMessage());
             }
-            $ns = $mapper->getNamespace();
+            $ns = $mapping->mapper->getNamespace();
             if (isset($seenNamespaces[$ns])) {
                 $this->fail("Namespace '{$ns}' already processed from {$seenNamespaces[$ns]}, conflict with attribute interface {$fqcn}");
             }
             $seenNamespaces[$ns] = 'attribute:' . $fqcn;
-            $mappers['attribute:' . $fqcn] = $mapper;
+            $mappers['attribute:' . $fqcn] = $mapping;
         }
         return $mappers;
     }

@@ -42,7 +42,7 @@ final class DiagnosticsTool
                     $options->interface,
                     $options->profile,
                     $options->fetchProfile
-                );
+                )->mapper;
             } catch (\Throwable $e) {
                 $parseErrors[] = '[parse] ' . MappingInput::parseError($merged, $mapperKey, $e);
                 if ($options->strict) {

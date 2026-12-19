@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Parser;
 
+use Archetype\Codegen\CompiledMapping;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\StatementIr;
 use Archetype\Schema\Ir\MapperSchemaIr;
@@ -22,6 +23,12 @@ final class MapperDraft
         $this->lookups[] = [$statement, $lookup];
     }
 
+    public function compile(): CompiledMapping
+    {
+        return new CompiledMapping($this->mapper, $this->lookups);
+    }
+
+    /** Low-level callers can still extend this mapping and validate it again. */
     public function validate(): MapperIr
     {
         (new MapperValidator())->validate($this->mapper, $this->lookups);

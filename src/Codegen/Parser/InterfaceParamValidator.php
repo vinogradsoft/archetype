@@ -25,6 +25,21 @@ final class InterfaceParamValidator
         $this->unused = $signature->parameters;
     }
 
+    /** Only bind available methods here. Report missing methods in normal validation order. */
+    public static function bindSignatures(MapperIr $mapper): void
+    {
+        $interface = $mapper->getInterface();
+        if ($interface === null) {
+            return;
+        }
+        foreach ($mapper->getStatements() as $statement) {
+            $signature = $interface->methods[$statement->getId()] ?? null;
+            if ($signature !== null) {
+                $statement->setMethodSignature($signature);
+            }
+        }
+    }
+
     public static function validate(MapperIr $mapper): void
     {
         $interface = $mapper->getInterface();
@@ -37,7 +52,6 @@ final class InterfaceParamValidator
                 ?? throw new MapperParseException("Method not found in interface {$interface->name}: {$method}");
 
             (new self($interface->name, $statement, $signature))->validateStatement($mapper);
-            $statement->setMethodSignature($signature);
         }
     }
 

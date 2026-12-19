@@ -85,7 +85,7 @@ PHP;
         $found = [];
         foreach ((new NodeFinder())->findInstanceOf($nodes, FullyQualified::class) as $reference) {
             $name = $reference->toString();
-            if (preg_match('~^Archetype\\\\(?:Tool|Codegen\\\\(?:Ir|Parser|Generator|Analysis|MappingCompiler))(?:\\\\|$)~i', $name)) {
+            if (preg_match('~^Archetype\\\\(?:Tool|Codegen\\\\(?:Ir|Parser|Generator|Analysis|MappingCompiler|CompiledMapping))(?:\\\\|$)~i', $name)) {
                 $found[$name] = true;
             }
         }

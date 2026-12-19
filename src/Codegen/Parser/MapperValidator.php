@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Parser;
 
+use Archetype\Codegen\Generator\Planner\WriteGraphPlan;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\PaginationIr;
 use Archetype\Codegen\Ir\RelationMapIr;
@@ -16,7 +17,7 @@ final class MapperValidator
     use MapperParserHelpers;
 
     /** @param list<array{StatementIr,string}> $lookups */
-    public function validate(MapperIr $mapper, array $lookups = []): void
+    public function validate(MapperIr $mapper, array $lookups = [], bool $complete = false): WriteGraphPlan
     {
         $this->validateDiscriminators($mapper);
         $parser = new PrimaryKeyLookupParser();
@@ -25,12 +26,21 @@ final class MapperValidator
                 $parser->parse($mapper, $statement, $lookup);
             }
         }
-        (new NameCollisionValidator())->validate($mapper);
+        InterfaceParamValidator::bindSignatures($mapper);
+
+        // Partial graph methods depend on the linked signature, including the fields argument.
+        $graph = new WriteGraphPlan($mapper);
+        (new NameCollisionValidator())->validate($mapper, $graph);
         $this->validateMapper($mapper);
         InterfaceParamValidator::validate($mapper);
         (new ReturnTypeValidator())->validate($mapper);
         (new RelationStatementValidator())->validate($mapper);
         $parser->validateScope($mapper);
+        if ($complete) {
+            $mapper->repositoryStatements();
+            $mapper->seal();
+        }
+        return $graph;
     }
 
     private function validateMapper(MapperIr $mapper): void

@@ -3,9 +3,7 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen;
 
-use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Parser\AttributeParser;
-use Archetype\Codegen\Parser\MapperDraft;
 use Archetype\Codegen\Parser\MapperXmlParser;
 use Archetype\Mapping\Mapper;
 
@@ -23,7 +21,7 @@ final class MappingCompiler
         ?string $profile = null,
         ?string $fetchProfile = null,
         ?Mapper $hybrid = null,
-    ): MapperIr {
+    ): CompiledMapping {
         $draft = $this->xml->parseDraft($xml, $interface, $interface !== null, $profile, $fetchProfile);
         if ($hybrid !== null) {
             $this->attributes->collectInto(
@@ -32,20 +30,11 @@ final class MappingCompiler
                 $hybrid->client,
             );
         }
-        return $this->finish($draft);
+        return $draft->compile();
     }
 
-    public function compileAttributes(string $interface): MapperIr
+    public function compileAttributes(string $interface): CompiledMapping
     {
-        return $this->finish($this->attributes->parseDraft($interface));
-    }
-
-    private function finish(MapperDraft $draft): MapperIr
-    {
-        $mapper = $draft->validate();
-        // Partial parsing is useful to tools and modules. A repository must implement every method.
-        $mapper->repositoryStatements();
-        $mapper->seal();
-        return $mapper;
+        return $this->attributes->parseDraft($interface)->compile();
     }
 }

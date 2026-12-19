@@ -110,7 +110,7 @@ For a direct insert that can skip a row, declare a nullable key result. To assig
 
 ## Integrate with the compiler
 
-`MappingCompiler` collects XML and PHP attributes in a draft, checks the selected methods and their bindings, then seals the mapping and its nested objects. Compile a separate mapping for each profile. The low-level `parseString()`, `parseFile()` and `parseInto()` methods still support partial composition.
+`MappingCompiler` collects XML and PHP attributes in a draft, checks the selected methods and their bindings, then seals the mapping and its nested objects. Compile a separate mapping for each profile. Pass the entire `CompiledMapping` returned by `compileXml()` or `compileAttributes()` to `StubGenerator::generate()`. Its `mapper` holds the checked mapping. Its `writeGraph` records the same helper methods and dependency order used during name validation. The low-level `parseString()`, `parseFile()` and `parseInto()` methods still support partial composition.
 
 Both sources use `StatementBuilder`. When constructing `StatementIr` directly, pass the normalized options in `select: new SelectOptionsIr(...)` or `insert: new InsertOptionsIr(...)`. Existing getters read the same values. When an option combination fails, check the reported statement ID and the source file of that variant.
 

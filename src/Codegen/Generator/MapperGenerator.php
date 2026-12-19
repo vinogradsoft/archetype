@@ -53,7 +53,8 @@ final class MapperGenerator
         MapperIr $mapper,
         string $mapperClass,
         string $dataAccessClass,
-        string $objectConstructorClass
+        string $objectConstructorClass,
+        WriteGraphPlan $graph,
     ): string {
         $namespace = $this->context->namespaceOf($mapperClass);
         $class = $this->context->classNameOf($mapperClass);
@@ -67,7 +68,6 @@ final class MapperGenerator
         $usesL2 = $usesEntityCache || $usesCollectionCache;
         $usesL2CacheApi = $usesQueryCache || $usesEntityCache || $usesCollectionCache;
 
-        $graph = new WriteGraphPlan($mapper);
         $rowSelects = $mapper->relationRowSelects();
         $methods = [];
         foreach ($mapper->getStatements() as $statement) {

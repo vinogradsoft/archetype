@@ -3,7 +3,9 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Generator;
 
+use Archetype\Codegen\CompiledMapping;
 use Archetype\Codegen\Generator\Planner\RelationPlanner;
+use Archetype\Codegen\Generator\Planner\WriteGraphPlan;
 use Archetype\Codegen\Ir\MapperIr;
 
 final class StubGenerator
@@ -22,8 +24,15 @@ final class StubGenerator
     /**
      * @return array<string, string> path => contents
      */
-    public function generate(MapperIr $mapper): array
+    public function generate(MapperIr|CompiledMapping $mapper): array
     {
+        if ($mapper instanceof CompiledMapping) {
+            $graph = $mapper->writeGraph;
+            $mapper = $mapper->mapper;
+        } else {
+            // A partial mapper can have changed since parsing. Never reuse a stale graph.
+            $graph = new WriteGraphPlan($mapper);
+        }
         $collectionCache = $this->collectionCachePlanner->plan($mapper);
         $keys = new CollectionKeyResolver();
         (new L2CollectionCacheContractValidator($this->context, $keys))->assertStatementContracts($mapper, $collectionCache);
@@ -52,7 +61,7 @@ final class StubGenerator
         $files->add('mapper ' . $mapperClass, [
             $this->context->psr0Path($dataAccessClass) => $dataAccessGenerator->render($mapper, $dataAccessClass),
             $this->context->psr0Path($objectConstructorClass) => $objectConstructorGenerator->render($mapper, $objectConstructorClass),
-            $this->context->psr0Path($mapperClass) => $mapperGenerator->render($mapper, $mapperClass, $dataAccessClass, $objectConstructorClass),
+            $this->context->psr0Path($mapperClass) => $mapperGenerator->render($mapper, $mapperClass, $dataAccessClass, $objectConstructorClass, $graph),
             $this->context->psr0Path($registryClass) => $registryGenerator->render(
                 $registryClass,
                 $dataAccessClass,
