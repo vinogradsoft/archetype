@@ -54,14 +54,18 @@ final class L2CacheSyncRendererTest extends TestCase
         );
 
         $variables = array_map(static fn(string $name): string => '$' . $name, $keys);
-        $captured = $snapshot ? ['$current', '$old'] : $variables;
-        self::assertSame($captured, $captures);
+        $expected = count($keys) === 1 ? ['$__colCacheKey1'] : ['$__colCacheKey1', '$__colCacheOldKey1'];
+        self::assertSame($expected, $captures);
         $prepare = implode("\n", $setup);
         $evict = implode("\n", $action);
         foreach (['$current', '$old', '$where', '$lookup'] as $var) {
             $used = in_array($var, $variables, true);
             self::assertSame($used, str_contains($prepare, $var . ' = 1;'));
-            self::assertSame(in_array($var, $captured, true), str_contains($evict, $var));
+            self::assertStringNotContainsString($var, $evict);
+        }
+        foreach ($captures as $keyVar) {
+            self::assertStringContainsString($keyVar . ' = ', $prepare);
+            self::assertStringContainsString($keyVar, $evict);
         }
         if ($snapshot && isset($variables[2])) {
             self::assertStringContainsString('if ($old === null) {', $prepare);
@@ -69,7 +73,7 @@ final class L2CacheSyncRendererTest extends TestCase
         }
         if ($guarded && $snapshot) {
             self::assertNotNull($changed);
-            self::assertStringContainsString('$old !== $current', $changed);
+            self::assertStringContainsString('$__colCacheOldKey1 !== $__colCacheKey1', $changed);
             self::assertStringContainsString("array_key_exists('parentId', \$fields)", $changed);
         } else {
             self::assertNull($changed);

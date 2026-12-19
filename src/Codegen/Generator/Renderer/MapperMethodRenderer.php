@@ -837,7 +837,6 @@ PHP;
         foreach ($plans as $plan) {
             $counter++;
             $relationId = $plan['relationId'];
-            $relationIdLiteral = var_export($relationId, true);
             $ownerMapId = $plan['ownerMapId'];
             $ownerMap = $mapper->getResultMap($ownerMapId);
             if ($ownerMap === null) {
@@ -931,18 +930,12 @@ PHP;
                 RelationMutationEmissionPath::TARGET_LOOKUP => $lookupResolved,
             };
 
-            [$relationSetup, $argVars] = $resolved;
-            $setup = array_merge($setup, $relationSetup);
-            $captureVars = array_merge($captureVars, array_values($argVars));
-            $action = array_merge(
-                $action,
-                $this->l2CacheSyncRenderer->renderCollectionCacheKeyEvictAction(
-                    $relationIdLiteral,
-                    $paramOrder,
-                    $argVars,
-                    $counter
-                )
+            [$prepare, $evict, $captures] = $this->l2CacheSyncRenderer->renderKeyEviction(
+                $relationId, $paramOrder, $counter, $resolved,
             );
+            array_push($setup, ...$prepare);
+            array_push($action, ...$evict);
+            array_push($captureVars, ...$captures);
         }
 
         return [$setup, $action, $captureVars];

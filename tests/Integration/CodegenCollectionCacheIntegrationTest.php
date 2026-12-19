@@ -70,7 +70,7 @@ final class CodegenCollectionCacheIntegrationTest extends TestCase
         );
         $this->assertStringNotContainsString('l2CollectionCacheEvictRelationRegion(', $updatePostBlock);
         $this->assertStringContainsString(
-            'function () use ($__colCacheArg1_0, $__colCacheOldArg1_0): void {',
+            'function () use ($__colCacheKey1, $__colCacheOldKey1): void {',
             $updatePostBlock
         );
 
@@ -315,7 +315,7 @@ final class CodegenCollectionCacheIntegrationTest extends TestCase
 
         $updateBlock = $this->extractMethodBlock($mapperCode, 'updateComment');
         $this->assertStringContainsString(
-            "if (!is_array(\$__targetSnapshot2001) && !(!array_key_exists('postId', \$fields) && !array_key_exists('post_id', \$fields))) {",
+            "if (!is_array(\$__targetSnapshot2001) && (array_key_exists('postId', \$fields) || array_key_exists('post_id', \$fields))) {",
             $updateBlock
         );
         $this->assertStringContainsString(
@@ -411,7 +411,7 @@ final class CodegenCollectionCacheIntegrationTest extends TestCase
 
         $updateBlock = $this->extractMethodBlock($mapperCode, 'updatePost');
         $this->assertStringContainsString(
-            "if (!is_array(\$__targetSnapshot1501) && !(!array_key_exists('postSlug', \$fields) && !array_key_exists('post_slug', \$fields) && !array_key_exists('slug', \$fields))) {",
+            "if (!is_array(\$__targetSnapshot1501) && (array_key_exists('postSlug', \$fields) || array_key_exists('post_slug', \$fields) || array_key_exists('slug', \$fields))) {",
             $updateBlock
         );
         $this->assertStringContainsString(
@@ -497,7 +497,7 @@ final class CodegenCollectionCacheIntegrationTest extends TestCase
 
         $updateFieldsBlock = $this->extractMethodBlock($mapperCode, 'updateCommentFields');
         $this->assertStringContainsString(
-            "if (!is_array(\$__collectionSnapshot) && !(!array_key_exists('postId', \$fields) && !array_key_exists('post_id', \$fields))) {",
+            "if (!is_array(\$__collectionSnapshot) && (array_key_exists('postId', \$fields) || array_key_exists('post_id', \$fields))) {",
             $updateFieldsBlock
         );
         $this->assertStringContainsString(

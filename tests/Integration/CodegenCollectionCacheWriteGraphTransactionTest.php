@@ -312,6 +312,42 @@ final class CodegenCollectionCacheWriteGraphTransactionTest extends TestCase
         }
     }
 
+    public function testEquivalentKeyRepresentationsKeepTheSnapshotForTheNextMove(): void
+    {
+        $this->seedPosts();
+        $mapper = ExampleGraphFieldsGuardedCacheRegistry::create($this->clients, $this->cache, $this->logger);
+        $comment = $mapper->findPostsByUser(7)[0]->comments[0];
+        self::assertSame(1, $comment->postId);
+        $comment->postId = '1';
+        self::assertSame(1, $mapper->updateComment($comment, ['postId' => true]));
+        self::assertSame(1, $this->logger->summary()['evictions']);
+
+        $comment->postId = 2;
+        self::assertSame(1, $mapper->updateComment($comment, ['postId' => true]));
+        self::assertSame(3, $this->logger->summary()['evictions']);
+    }
+
+    /** @dataProvider writes */
+    public function testRemovingTheOwnerEvictsOnlyThePreviousList(bool $graph): void
+    {
+        $this->seedPosts();
+        $mapper = ExampleNestedCacheRegistry::create($this->clients, $this->cache, $this->logger);
+        $comment = $mapper->findPostsByUser(7)[0]->comments[0];
+        $comment->postId = null;
+        $this->recordSql();
+        if ($graph) {
+            $mapper->updateGraph($comment);
+        } else {
+            self::assertSame(1, $mapper->updateComment($comment));
+        }
+
+        self::assertSame(['update'], $this->sql);
+        self::assertSame(1, $this->logger->summary()['evictions']);
+        self::assertFalse($mapper->containsCollection(Post::class . '::comments', ['postId' => 1]));
+        self::assertTrue($mapper->containsCollection(Post::class . '::comments', ['postId' => 2]));
+        self::assertNull($this->db->select('SELECT post_id FROM comments WHERE id = 10')[0]['post_id']);
+    }
+
     public function testAnUnsavedMoveDoesNotInvalidateTheSnapshotWhenOnlyBodyIsWritten(): void
     {
         $this->seedPosts();
