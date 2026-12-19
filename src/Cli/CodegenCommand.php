@@ -25,6 +25,7 @@ final class CodegenCommand extends ScriptCommand
             ->addOption('autoload-policy', null, InputOption::VALUE_REQUIRED, 'Autoload policy: repo|any', 'repo')
             ->addOption('interface', null, InputOption::VALUE_REQUIRED, 'Override interface FQCN from XML')
             ->addOption('profile', null, InputOption::VALUE_REQUIRED, 'Select SQL profile (compile-time)')
+            ->addOption('dialect', null, InputOption::VALUE_REQUIRED, 'Target database for all inputs: auto|pg|mysql|mariadb|sqlite', 'auto')
             ->addOption('fetch-profile', null, InputOption::VALUE_REQUIRED, 'Select fetch profile for relations (compile-time)')
             ->addOption('list', null, InputOption::VALUE_NONE, 'Print generated file paths')
             ->addOption('dry-run', null, InputOption::VALUE_NONE, 'Do not write files, only simulate generation');
@@ -49,6 +50,7 @@ final class CodegenCommand extends ScriptCommand
             dryRun: (bool)$input->getOption('dry-run'),
             autoloadPolicy: (string)$input->getOption('autoload-policy'),
             managed: (bool)$input->getOption('managed'),
+            dialect: (string)$input->getOption('dialect'),
         );
 
         try {

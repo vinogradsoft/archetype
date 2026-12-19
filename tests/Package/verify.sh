@@ -36,6 +36,8 @@ if [[ -n "$unexpected" ]]; then
 fi
 
 php vendor/bin/archetype diagnostics --in mappers --no-sql --strict --json
+php vendor/bin/archetype diagnostics --in mappers --dialect sqlite --no-sql --strict --json > sqlite.json
+php -r 'if (json_decode(file_get_contents("sqlite.json"), true, flags: JSON_THROW_ON_ERROR)["dialect"] !== "sqlite") exit(1);'
 
 # The installed CLI must keep both inputs and the caller's order.
 php vendor/bin/archetype xml:merge --in mappers/weather.xml --in mappers/user.xml --out var/merged --strict --json > ordered.json
@@ -61,7 +63,7 @@ php vendor/bin/archetype codegen --in mappers/weather.xml --out var/managed --ma
 php vendor/bin/archetype codegen --in mappers/weather.xml --out var/clean --managed
 diff -r var/clean var/managed
 
-php vendor/bin/archetype codegen --in mappers --out var/generated
+php vendor/bin/archetype codegen --in mappers --out var/generated --dialect sqlite
 printf '12\n15\n' > expected.txt
 php run.php > actual.txt
 diff -u expected.txt actual.txt

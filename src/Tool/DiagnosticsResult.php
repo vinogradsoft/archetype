@@ -35,6 +35,7 @@ final class DiagnosticsResult
         public readonly bool $strict,
         public readonly bool $strictStopped,
         public readonly array $runtimeMetrics = [],
+        public readonly ?string $dialect = null,
     ) {
     }
 
@@ -61,6 +62,7 @@ final class DiagnosticsResult
             ],
             'profile' => $this->profile,
             'fetchProfile' => $this->fetchProfile,
+            ...($this->dialect === null ? [] : ['dialect' => $this->dialect]),
             'parse' => [
                 'parsed' => $this->parsedCount,
                 'errors' => $this->parseErrors,

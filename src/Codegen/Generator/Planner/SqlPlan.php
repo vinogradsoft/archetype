@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Generator\Planner;
 
-/** @internal A single method signature covers both SQL comment conventions. */
+/** @internal $standard is the primary or sole variant. A second variant exists only in automatic mode. */
 final readonly class SqlPlan
 {
     /** @param array<string, string> $keys Mapper input path => SQL key. */

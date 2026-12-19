@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Test\Integration;
 
+use Archetype\Codegen\Dialect\SqlTarget;
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
 use Archetype\Database\Client;
@@ -82,6 +83,73 @@ XML;
         foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
             require_once $file;
         }
+    }
+
+    public static function targets(): iterable
+    {
+        foreach (SqlTarget::cases() as $target) {
+            yield $target->value => [$target, in_array($target, [SqlTarget::MySql, SqlTarget::MariaDb], true)];
+        }
+    }
+
+    /** @dataProvider targets */
+    public function testBuildTargetRetainsExactlyTheAutomaticBranchAndAllSignatures(SqlTarget $target, bool $mysql): void
+    {
+        $compiler = new MappingCompiler();
+        $automatic = $compiler->compileXml(self::XML);
+        $fixed = $compiler->compileXml(self::XML, dialect: $target);
+        self::assertSame($target, $fixed->dialect);
+        $expected = $actual = [];
+        foreach ($automatic->sql as $id => $plan) {
+            $expected[$id] = [$plan->keys, $plan->forClient($mysql), null, $plan->selectKey?->forClient($mysql), null];
+            $chosen = $fixed->sql[$id];
+            $actual[$id] = [$chosen->keys, $chosen->standard, $chosen->mysql, $chosen->selectKey?->standard, $chosen->selectKey?->mysql];
+        }
+        self::assertEquals($expected, $actual);
+        $generator = new StubGenerator();
+        $automaticFiles = $generator->generate($automatic);
+        $fixedFiles = $generator->generate($fixed);
+        $file = 'Test/Generated/Variants/VariantsDataAccess.php';
+        self::assertStringContainsString('usesMySqlComments', $automaticFiles[$file]);
+        self::assertStringNotContainsString('usesMySqlComments', $fixedFiles[$file]);
+        self::assertStringContainsString('FEATURE_BULK', $fixedFiles[$file]);
+        preg_match_all('/public function [^\n]+/', $automaticFiles[$file], $before);
+        preg_match_all('/public function [^\n]+/', $fixedFiles[$file], $after);
+        self::assertNotEmpty($before[0]);
+        self::assertSame($before[0], $after[0]);
+        unset($fixedFiles[$file], $automaticFiles[$file]);
+        self::assertSame($automaticFiles, $fixedFiles);
+    }
+
+    /** @dataProvider targets */
+    public function testFixedSqlExecutesWithoutLookingUpTheDialect(SqlTarget $target, bool $mysql): void
+    {
+        $namespace = 'Test\Generated\Known' . $target->name;
+        $xml = str_replace('Test\Generated\Variants', $namespace, self::XML);
+        $mapping = (new MappingCompiler())->compileXml($xml, dialect: $target);
+        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
+            require_once $file;
+        }
+        $client = $this->createMock(VariantClient::class);
+        $client->expects(self::never())->method('providerCapabilities');
+        $client->method('select')->willReturnCallback(function (string $sql, ?array $params = null): array {
+            $this->calls[] = [trim($sql), $params];
+            return [];
+        });
+        $registry = new ClientRegistry();
+        $registry->register('default', static fn() => $client);
+        $class = $namespace . '\Known' . $target->name . 'DataAccess';
+        $access = new $class($registry);
+        $input = (object)($mysql ? ['value' => ' 8 '] : []);
+        $access->dash(7);
+        $access->__selectKeyForInsertRow(7);
+        $access->computed($input);
+        $access->loop(items: [], fallback: $input);
+        $dash = $mysql ? ['SELECT 5 --2 + :p', ['p' => 7]] : ['SELECT 5', null];
+        self::assertSame($dash, $this->calls[0]);
+        self::assertSame($dash, $this->calls[1]);
+        self::assertSame($mysql ? ['clean' => '8'] : null, $this->calls[2][1]);
+        self::assertSame($mysql ? ['fallback__value' => ' 8 '] : null, $this->calls[3][1]);
     }
 
     private function access(Client $client): VariantsDataAccess

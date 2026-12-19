@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen;
 
+use Archetype\Codegen\Dialect\SqlTarget;
 use Archetype\Codegen\Generator\Planner\MapperReadPlan;
 use Archetype\Codegen\Generator\Planner\MapperWritePlan;
 use Archetype\Codegen\Generator\Planner\SqlPlan;
@@ -25,10 +26,13 @@ final readonly class CompiledMapping
      * @internal Use MappingCompiler for XML and attribute inputs.
      * @param list<array{StatementIr, string}> $lookups
      */
-    public function __construct(public MapperIr $mapper, array $lookups)
-    {
+    public function __construct(
+        public MapperIr $mapper,
+        array $lookups,
+        public ?SqlTarget $dialect = null,
+    ) {
         $this->writeGraph = (new MapperValidator())->validate($mapper, $lookups, complete: true);
-        $this->sql = SqlPlanner::forMapper($mapper);
+        $this->sql = SqlPlanner::forMapper($mapper, $dialect);
         $this->writes = new MapperWritePlan($mapper, $this->writeGraph);
         $this->reads = new MapperReadPlan($mapper);
     }

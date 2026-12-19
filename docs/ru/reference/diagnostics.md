@@ -73,7 +73,9 @@ php vendor/bin/archetype diagnostics --in mappers --schema --strict
 | PostgreSQL | `ARCHETYPE_TEST_PG_HOST`, `ARCHETYPE_TEST_PG_DB`, `ARCHETYPE_TEST_PG_USER` | `ARCHETYPE_TEST_PG_PASS`, `ARCHETYPE_TEST_PG_PORT`, `ARCHETYPE_TEST_PG_SSLMODE` |
 | MySQL или MariaDB | `ARCHETYPE_TEST_MYSQL_HOST` или `ARCHETYPE_TEST_MYSQL_SOCKET`, а также `ARCHETYPE_TEST_MYSQL_DB` и `ARCHETYPE_TEST_MYSQL_USER` | `ARCHETYPE_TEST_MYSQL_PASS`, `ARCHETYPE_TEST_MYSQL_PORT`, `ARCHETYPE_TEST_MYSQL_CHARSET` |
 
-Если заданы оба полных набора, команда выберет PostgreSQL. Для проверки на двух движках сделайте два отдельных запуска. У MySQL путь к сокету имеет приоритет над хостом и портом.
+Если заданы оба полных набора, в режиме `auto` команда выберет PostgreSQL. С [`--dialect`](cli-reference.md#выбор-субд-при-сборке) она использует только переменные нужного драйвера. При проверке SQL несовпадение MySQL и MariaDB с выбранным диалектом даст ошибку. У MySQL путь к сокету имеет приоритет над хостом и портом. Для CLI с `--dialect sqlite` доступна проверка компиляции. Запросы к SQLite проверяйте в тесте с подключением приложения.
+
+При явном выборе СУБД JSON содержит поле `dialect`. Даже с `--no-sql` несовместимая директива `upsert`, блокировка строк для SQLite или `returning` для MySQL остановят компиляцию соответствующего маппера. Версия сервера и доступность операций проверяются клиентом при выполнении.
 
 В текстовом отчёте блок `Runtime` показывает настройки и состояние подключённого клиента. Там можно увидеть вместимость и попадания кэша выражений, поддержку `RETURNING`, транзакций, блокировок, потоков и пакетных операций. В JSON эти сведения находятся в `runtime`.
 

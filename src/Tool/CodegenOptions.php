@@ -17,6 +17,7 @@ final class CodegenOptions
         public readonly bool $dryRun = false,
         public readonly string $autoloadPolicy = 'repo',
         public readonly bool $managed = false,
+        public readonly ?string $dialect = null,
     ) {
     }
 }

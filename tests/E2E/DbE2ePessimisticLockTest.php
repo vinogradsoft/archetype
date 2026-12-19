@@ -3,7 +3,9 @@ declare(strict_types=1);
 
 namespace Test\E2E;
 
+use Archetype\Codegen\Dialect\SqlTarget;
 use Archetype\Codegen\Generator\StubGenerator;
+use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\Parser\MapperXmlParser;
 use Archetype\Database\ClientRegistry;
 use Archetype\E2E\PessimisticLock\PessimisticLockMapper;
@@ -16,6 +18,8 @@ use Archetype\Mapper\SharedSnapshotMap;
 use Archetype\Mapper\UnitOfWork;
 use Archetype\Policy\PolicyScopeProvider;
 use Archetype\Policy\SqlPolicyScope;
+use Archetype\Tool\DiagnosticsOptions;
+use Archetype\Tool\DiagnosticsTool;
 use PHPUnit\Framework\TestCase;
 
 abstract class Review
@@ -283,6 +287,47 @@ final class DbE2ePessimisticLockTest extends TestCase
             self::assertSame([], $this->owner->getActive(2));
         });
         self::assertSame('u1', $this->contender->find(1)->name);
+    }
+
+    /** @dataProvider engines */
+    public function testFixedDialectKeepsLockingPaginationAndActiveBindings(string $driver): void
+    {
+        $this->connect($driver);
+        $target = $driver === 'pgsql' ? SqlTarget::PgSql
+            : ($this->first->get('default')->providerCapabilities()->usesLockInShareMode ? SqlTarget::MariaDb : SqlTarget::MySql);
+        $root = dirname(__DIR__, 2);
+        $prefix = 'Fixed' . $target->name;
+        $xml = str_replace(
+            'classPrefix="PessimisticLock"',
+            'classPrefix="' . $prefix . '"',
+            file_get_contents($root . '/tests/fixtures/xml/e2e/e2e-pessimistic-lock.xml')
+        );
+        $mapping = (new MappingCompiler())->compileXml($xml, dialect: $target);
+        self::assertSame($target === SqlTarget::MariaDb ? 'LOCK IN SHARE MODE' : 'FOR SHARE', $mapping->sql['share']->lock);
+        self::assertNull($mapping->sql['share']->shareMode);
+        foreach ((new StubGenerator())->write($mapping, $root . '/var/generated') as $file) {
+            require_once $file;
+        }
+        $registry = 'Archetype\\E2E\\PessimisticLock\\' . $prefix . 'Registry';
+        $mapper = $registry::create($this->first);
+        $this->first->withTransaction(['default'], function () use ($driver, $mapper): void {
+            $scope = $this->createStub(PolicyScopeProvider::class);
+            $scope->method('providePolicyScope')->willReturn(new SqlPolicyScope('status = :s', ['s' => 'active']));
+            $rows = $mapper->pageForShare($scope, (new UserCriteria())->orderByIdAsc(), (new UserPage())->page(1, 1));
+            self::assertSame([1], array_column($rows, 'id'));
+            $this->assertConflict($driver, fn() => $this->contender->getNowait(1));
+            $values = $driver === 'pgsql' ? $mapper->getPostgresExpression(1) : $mapper->getMysqlExpression(1);
+            self::assertSame(3, (int)$values[0]['num']);
+        });
+        $this->assertReleased();
+
+        $path = $root . '/var/fixed-' . $target->value . '.xml';
+        file_put_contents($path, '<mapper namespace="Test\Fixed"><select id="read" resultType="array" lock="share">'
+            . 'SELECT id FROM archetype_e2e_lock_users WHERE id = #{id}</select></mapper>');
+        $report = (new DiagnosticsTool())->execute(new DiagnosticsOptions([$path], strict: true, dialect: $target->value));
+        self::assertFalse($report->sqlSkipped);
+        self::assertSame([], $report->parseErrors);
+        self::assertSame([], $report->sqlErrors);
     }
 
     /** @dataProvider engines */

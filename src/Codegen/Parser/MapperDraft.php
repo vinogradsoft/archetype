@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Archetype\Codegen\Parser;
 
 use Archetype\Codegen\CompiledMapping;
+use Archetype\Codegen\Dialect\SqlTarget;
 use Archetype\Codegen\Generator\Planner\StatementPlanException;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\StatementIr;
@@ -24,10 +25,10 @@ final class MapperDraft
         $this->lookups[] = [$statement, $lookup];
     }
 
-    public function compile(): CompiledMapping
+    public function compile(?SqlTarget $dialect = null): CompiledMapping
     {
         try {
-            return new CompiledMapping($this->mapper, $this->lookups);
+            return new CompiledMapping($this->mapper, $this->lookups, $dialect);
         } catch (StatementPlanException $error) {
             throw new MapperParseException(
                 $error->getMessage(), previous: $error,

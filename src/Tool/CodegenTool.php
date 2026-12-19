@@ -99,6 +99,7 @@ final class CodegenTool
     /** @return array<string, CompiledMapping> Mappers keyed by source for generation diagnostics. */
     private function parseMappers(CodegenOptions $options): array
     {
+        $dialect = MappingInput::dialect($options->dialect);
         $input = new MappingInput($options->inputPaths, ToolException::EXIT_GENERIC, includePhp: true);
         [$interfaces, $hybridFiles] = $this->collectPhpInterfaces($input);
         if (!$input->hasXml() && $interfaces === []) {
@@ -131,6 +132,7 @@ final class CodegenTool
                         $options->profile,
                         $options->fetchProfile,
                         $hybrid !== null ? $interfaces[$hybrid] : null,
+                        $dialect,
                     );
                 } catch (\RuntimeException $error) {
                     $this->fail(MappingInput::parseError($merged, $key, $error));
@@ -146,7 +148,7 @@ final class CodegenTool
                 continue;
             }
             try {
-                $mapping = $compiler->compileAttributes($fqcn);
+                $mapping = $compiler->compileAttributes($fqcn, $dialect);
             } catch (\RuntimeException $error) {
                 $this->fail($error->getMessage());
             }

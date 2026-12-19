@@ -5,6 +5,7 @@ namespace Archetype\Codegen\Generator\Planner;
 
 use Archetype\Codegen\Analysis\SqlTree;
 use Archetype\Codegen\Dialect\SqlDialect;
+use Archetype\Codegen\Dialect\SqlTarget;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\SelectKeyIr;
 use Archetype\Codegen\Ir\Sql\SqlNode;
@@ -15,12 +16,12 @@ use Archetype\Codegen\Runtime\SqlHelper;
 final class SqlPlanner
 {
     /** @return array<string, SqlPlan> */
-    public static function forMapper(MapperIr $mapper): array
+    public static function forMapper(MapperIr $mapper, ?SqlTarget $target = null): array
     {
         $plans = [];
         foreach ($mapper->getStatements() as $statement) {
             try {
-                $plans[$statement->getId()] = self::plan($statement);
+                $plans[$statement->getId()] = self::plan($statement, $target);
             } catch (\RuntimeException $error) {
                 throw new StatementPlanException($statement, $error->getMessage() . " in '{$statement->getId()}'", $error);
             }
@@ -28,7 +29,7 @@ final class SqlPlanner
         return $plans;
     }
 
-    public static function plan(StatementIr|SelectKeyIr $query): SqlPlan
+    public static function plan(StatementIr|SelectKeyIr $query, ?SqlTarget $target = null): SqlPlan
     {
         $statement = $query instanceof StatementIr ? $query : null;
         $params = $query instanceof SelectKeyIr ? $query->getParams() : SqlParameterNames::sources($query);
@@ -36,18 +37,24 @@ final class SqlPlanner
         $keys = SqlParameterNames::allocate($locals === [] ? $params : [...$params, ...$locals]);
         $replacements = $keys === [] ? [] : SqlParameterNames::replacements($params, $keys);
         $key = $statement?->getSelectKey();
-        $selectKey = $key !== null && $key->getSql() !== '' && $key->getKeyFromParam() === null ? self::plan($key) : null;
+        $selectKey = $key !== null && $key->getSql() !== '' && $key->getKeyFromParam() === null
+            ? self::plan($key, $target) : null;
 
-        $dialect = $statement?->getUpsertDialect();
+        $upsert = $statement?->getUpsertDialect();
         $filters = $statement?->getGlobalFilters() ?? [];
-        $ambiguous = $dialect === null && (self::mayVary($query->getSql())
+        $ambiguous = $upsert === null && (self::mayVary($query->getSql())
             || ($filters !== [] && array_any($filters, self::mayVary(...)))
             || ($statement?->isDynamic() && self::dynamicMayVary($statement->getSqlNodes() ?? [])));
-        $base = $dialect === 'mysql' ? SqlDialect::MySql : SqlDialect::Standard;
-        $variant = self::variant($query, $params, $keys, $replacements, $base, $ambiguous || $dialect !== null);
-        $mysql = $ambiguous ? self::variant($query, $params, $keys, $replacements, SqlDialect::MySql, true) : null;
-        $lock = $statement !== null ? SqlDialect::Standard->lockClause($statement) : null;
-        $share = $statement?->getLockMode() === StatementIr::LOCK_SHARE
+        $base = $target?->syntax() ?? ($upsert === 'mysql' ? SqlDialect::MySql : SqlDialect::Standard);
+        $variant = self::variant($query, $params, $keys, $replacements, $base, $ambiguous || $upsert !== null);
+        if ($target !== null && $statement !== null) {
+            $static = $variant->nodes === null && $variant->textParams === [];
+            $target->assertCompatible($statement, $static ? $variant->sql : null);
+        }
+        $mysql = $target === null && $ambiguous
+            ? self::variant($query, $params, $keys, $replacements, SqlDialect::MySql, true) : null;
+        $lock = $statement !== null ? $base->lockClause($statement) : null;
+        $share = $target === null && $statement?->getLockMode() === StatementIr::LOCK_SHARE
             ? SqlDialect::MariaDb->lockClause($statement) : null;
         return new SqlPlan($keys, $variant, $mysql == $variant ? null : $mysql, $selectKey, $lock, $share);
     }

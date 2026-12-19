@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen;
 
+use Archetype\Codegen\Dialect\SqlTarget;
 use Archetype\Codegen\Parser\AttributeParser;
 use Archetype\Codegen\Parser\MapperXmlParser;
 use Archetype\Mapping\Mapper;
@@ -21,6 +22,7 @@ final class MappingCompiler
         ?string $profile = null,
         ?string $fetchProfile = null,
         ?Mapper $hybrid = null,
+        ?SqlTarget $dialect = null,
     ): CompiledMapping {
         $draft = $this->xml->parseDraft($xml, $interface, $interface !== null, $profile, $fetchProfile);
         if ($hybrid !== null) {
@@ -30,11 +32,11 @@ final class MappingCompiler
                 $hybrid->client,
             );
         }
-        return $draft->compile();
+        return $draft->compile($dialect);
     }
 
-    public function compileAttributes(string $interface): CompiledMapping
+    public function compileAttributes(string $interface, ?SqlTarget $dialect = null): CompiledMapping
     {
-        return $this->attributes->parseDraft($interface)->compile();
+        return $this->attributes->parseDraft($interface)->compile($dialect);
     }
 }

@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Archetype\Diagnostics;
 
 use Archetype\Codegen\CompiledMapping;
+use Archetype\Codegen\Dialect\SqlTarget;
 use Archetype\Codegen\Generator\Planner\SqlPlan;
 use Archetype\Codegen\Generator\Planner\SqlPlanner;
 use Archetype\Codegen\Ir\MapperIr;
@@ -25,6 +26,7 @@ final class SqlDiagnostics
 
         foreach ($mappers as $input) {
             $mapper = $input instanceof CompiledMapping ? $input->mapper : $input;
+            $target = $input instanceof CompiledMapping ? $input->dialect : null;
             foreach ($mapper->getStatements() as $statement) {
                 $label = "[{$mapper->getNamespace()}] {$statement->getKind()} {$statement->getId()}: ";
                 try {
@@ -32,7 +34,7 @@ final class SqlDiagnostics
                     $skip = self::runtimeShape($statement);
                     if ($skip !== null) {
                         $warnings[] = $label . $skip . ' skipped';
-                        if ($plan->selectKey === null) {
+                        if ($plan->selectKey === null && $target === null) {
                             continue;
                         }
                     }
@@ -45,6 +47,15 @@ final class SqlDiagnostics
                     if (!$client instanceof PdoClient) {
                         $warnings[] = $label . "client '{$name}' is not PDO; skipped";
                         continue;
+                    }
+                    if ($target !== null) {
+                        $driver = $client->driverName() ?? 'unknown';
+                        $actual = $driver === 'mysql' && $client->providerCapabilities()->usesLockInShareMode
+                            ? SqlTarget::MariaDb : SqlTarget::fromName($driver);
+                        if ($actual !== $target) {
+                            $found = $actual->value ?? $driver;
+                            throw new \RuntimeException("Expected dialect '{$target->value}' for client '{$name}', found '{$found}'");
+                        }
                     }
                 } catch (\Throwable $error) {
                     $errors[] = $label . $error->getMessage();

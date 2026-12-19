@@ -39,6 +39,14 @@ Pass an XML file or directory with `--in`. Repeat the option to choose the order
 
 Specify `--out` to keep generated files separate from the input. Without it, the default is `src/` under the Composer project root. When a mapping defines named profiles, select the SQL profile with `--profile` and the relation profile with `--fetch-profile`.
 
+### Targeting one database
+
+Use `--dialect pg`, `mysql`, `mariadb` or `sqlite` when every statement in a build uses that database. Pass the same option to `diagnostics` and `codegen`. Rebuild when the target changes. Keep the default `auto` for mixed connections.
+
+`--profile` selects the statement definition. The dialect determines how the compiler handles comments, bindings and locks. For example, PostgreSQL treats the tail of `SELECT 5 --2 + #{p}` as a comment. MySQL evaluates the expression with `:p`. Both builds keep the same PHP signature and emit only the selected branch.
+
+Use `upsert="pg"` for the generated `ON CONFLICT` form on PostgreSQL and SQLite, and `upsert="mysql"` for MySQL and MariaDB. An incompatible directive, a SQLite row lock or MySQL `returning` fails at compile time. The driver still checks features at runtime. Test your own SQL on the target server. CLI diagnostics uses the matching PostgreSQL or MySQL connection settings when available. For SQLite, run the generated mapper against your application's test database.
+
 ### Removing obsolete classes on rebuild
 
 By default, `codegen` replaces the requested paths, including any manual edits there, and keeps other files. This lets you generate modules one at a time. Both modes check destinations before writing, skip unchanged files and roll back failed replacements.

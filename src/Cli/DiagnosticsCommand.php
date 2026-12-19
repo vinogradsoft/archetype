@@ -23,6 +23,7 @@ final class DiagnosticsCommand extends ScriptCommand
             ->addOption('autoload-policy', null, InputOption::VALUE_REQUIRED, 'Autoload policy: repo|any', 'repo')
             ->addOption('interface', null, InputOption::VALUE_REQUIRED, 'Override interface FQCN from XML')
             ->addOption('profile', null, InputOption::VALUE_REQUIRED, 'Select SQL profile (compile-time)')
+            ->addOption('dialect', null, InputOption::VALUE_REQUIRED, 'Target database for all inputs: auto|pg|mysql|mariadb|sqlite', 'auto')
             ->addOption('fetch-profile', null, InputOption::VALUE_REQUIRED, 'Select fetch profile for relations (compile-time)')
             ->addOption('no-sql', null, InputOption::VALUE_NONE, 'Skip SQL validation step')
             ->addOption('schema', null, InputOption::VALUE_NONE, 'Validate schema using DB metadata (best-effort)')
@@ -49,6 +50,7 @@ final class DiagnosticsCommand extends ScriptCommand
             schema: (bool)$input->getOption('schema'),
             strict: (bool)$input->getOption('strict'),
             autoloadPolicy: (string)$input->getOption('autoload-policy'),
+            dialect: (string)$input->getOption('dialect'),
         );
         $json = (bool)$input->getOption('json');
         $list = (bool)$input->getOption('list');

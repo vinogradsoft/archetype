@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Archetype\Tool;
 
+use Archetype\Codegen\Dialect\SqlTarget;
 use Archetype\Codegen\MappingCompiler;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\ProviderCapabilities;
@@ -25,6 +26,7 @@ final class DiagnosticsTool
     public function execute(DiagnosticsOptions $options): DiagnosticsResult
     {
         $this->validateOptions($options);
+        $dialect = MappingInput::dialect($options->dialect);
         $autoloadPolicy = $this->normalizeAutoloadPolicy($options->autoloadPolicy);
         $this->requireAutoload($options->autoloadPath, $autoloadPolicy);
 
@@ -41,7 +43,8 @@ final class DiagnosticsTool
                     $xml,
                     $options->interface,
                     $options->profile,
-                    $options->fetchProfile
+                    $options->fetchProfile,
+                    dialect: $dialect,
                 );
             } catch (\Throwable $e) {
                 $parseErrors[] = '[parse] ' . MappingInput::parseError($merged, $mapperKey, $e);
@@ -59,7 +62,7 @@ final class DiagnosticsTool
             $sqlSkipReason = $schemaSkipReason = 'strict-parse';
         } elseif (!$options->noSql || $options->schema) {
             $registry = new ClientRegistry();
-            if (!$this->registerDiagDb($registry)) {
+            if (!$this->registerDiagDb($registry, $dialect)) {
                 $registry = null;
                 $sqlSkipReason = 'no-db';
                 $schemaSkipReason ??= 'no-db';
@@ -93,6 +96,7 @@ final class DiagnosticsTool
             strict: $options->strict,
             strictStopped: $strictStopped || !empty($sql['stopped']) || !empty($schema['stopped']),
             runtimeMetrics: $registry === null ? [] : $this->collectRuntimeMetrics($registry),
+            dialect: $dialect?->value,
         );
     }
 
@@ -109,12 +113,12 @@ final class DiagnosticsTool
         }
     }
 
-    private function registerDiagDb(ClientRegistry $registry): bool
+    private function registerDiagDb(ClientRegistry $registry, ?SqlTarget $dialect): bool
     {
         $pgHost = getenv('ARCHETYPE_TEST_PG_HOST');
         $pgDb = getenv('ARCHETYPE_TEST_PG_DB');
         $pgUser = getenv('ARCHETYPE_TEST_PG_USER');
-        if ($pgHost && $pgDb && $pgUser) {
+        if (($dialect === null || $dialect === SqlTarget::PgSql) && $pgHost && $pgDb && $pgUser) {
             $params = [
                 'host' => $pgHost,
                 'dbname' => $pgDb,
@@ -138,7 +142,9 @@ final class DiagnosticsTool
         $mySocket = getenv('ARCHETYPE_TEST_MYSQL_SOCKET');
         $myDb = getenv('ARCHETYPE_TEST_MYSQL_DB');
         $myUser = getenv('ARCHETYPE_TEST_MYSQL_USER');
-        if (($myHost || $mySocket) && $myDb && $myUser) {
+        if (($dialect === null || $dialect === SqlTarget::MySql || $dialect === SqlTarget::MariaDb)
+            && ($myHost || $mySocket) && $myDb && $myUser
+        ) {
             $params = [
                 'dbname' => $myDb,
                 'username' => $myUser,

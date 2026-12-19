@@ -16,6 +16,7 @@ final class DiagnosticsOptions
         public readonly bool $schema = false,
         public readonly bool $strict = false,
         public readonly string $autoloadPolicy = 'repo',
+        public readonly ?string $dialect = null,
     ) {
     }
 }

@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Archetype\Tool;
 
+use Archetype\Codegen\Dialect\SqlTarget;
 use Archetype\Codegen\Parser\MapperParseException;
 use Archetype\XmlMerge\XmlMergeResult;
 use Archetype\XmlMerge\XmlMergeService;
@@ -62,6 +63,17 @@ final class MappingInput
         }
         ksort($phpFiles, SORT_STRING);
         $this->phpFiles = $phpFiles;
+    }
+
+    public static function dialect(?string $raw): ?SqlTarget
+    {
+        if ($raw === null || strtolower(trim($raw)) === 'auto') {
+            return null;
+        }
+        return SqlTarget::fromName($raw) ?? throw new ToolException(
+            "Invalid --dialect '{$raw}', expected auto|pg|mysql|mariadb|sqlite",
+            ToolException::EXIT_INVALID_INPUT
+        );
     }
 
     public function addHybridXml(string $root, string $relativePath, string $interface): string

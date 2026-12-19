@@ -4,6 +4,7 @@
 
 ### Added
 
+- Pass `--dialect pg|mysql|mariadb|sqlite` to `codegen` and `diagnostics` to specialize SQL and validate directives for one database. Mixed connections retain automatic selection by default. Compiler callers can pass `dialect: SqlTarget::PgSql` to `compileXml()` or `compileAttributes()`.
 - Use `codegen --managed --out <directory>` with all active inputs to remove obsolete classes. Start with an empty directory and retain `.archetype-codegen.json`. Preview changes with `--list --dry-run`. Additive generation remains the default.
 - Repeat `--in` in `xml:merge`, `diagnostics` and `codegen` to apply XML files and directories in the order supplied. For `schema diff` and `schema plan`, repeat `--from-mapping` and `--to-mapping` independently. Each directory is sorted by resolved path. Repeated files apply once at their last position.
 - A runnable SQLite tutorial in English and Russian. A package test installs the distribution and runs the documented application.
