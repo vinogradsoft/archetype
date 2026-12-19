@@ -37,6 +37,12 @@ final class MergedMappingInputTest extends TestCase
     private const string WEATHER = self::FIXTURES . '/weather';
     private string $dir;
 
+    private static function sourcesById(array $origins): array
+    {
+        $definitions = array_filter($origins, static fn(array $entry): bool => $entry['id'] !== null);
+        return array_column($definitions, 'sourceFile', 'id');
+    }
+
     protected function setUp(): void
     {
         $this->dir = sys_get_temp_dir() . '/archetype-merged-' . bin2hex(random_bytes(8));
@@ -65,7 +71,7 @@ final class MergedMappingInputTest extends TestCase
         $merge = (new XmlMergeTool())->execute(new XmlMergeOptions([self::WEATHER], $export, strict: true));
         self::assertSame(['Test\Generated\Weather'], $merge->mapperKeys);
         self::assertCount(1, $merge->writtenFiles);
-        $origins = array_column($merge->origins, 'sourceFile', 'id');
+        $origins = self::sourcesById($merge->origins);
         $package = realpath(self::WEATHER . '/10-package/stations.xml');
         $module = realpath(self::WEATHER . '/20-module/stations.xml');
         $app = realpath(self::WEATHER . '/30-app/stations.xml');
@@ -365,7 +371,7 @@ XML);
         $merge = json_decode($this->runCli(['xml:merge', '--out', $export, '--strict', '--json', ...$args]), true, flags: JSON_THROW_ON_ERROR);
         self::assertSame([$package, $changes], $merge['input']['paths']);
         self::assertSame([$package, $changes . '/10-filter.xml', $changes . '/20-order.xml'], $merge['input']['files']);
-        $sources = array_column($merge['origins'], 'sourceFile', 'id');
+        $sources = self::sourcesById($merge['origins']);
         self::assertSame($package, $sources['countAll']);
         self::assertSame($changes . '/10-filter.xml', $sources['scope']);
         self::assertSame($changes . '/20-order.xml', $sources['stations']);

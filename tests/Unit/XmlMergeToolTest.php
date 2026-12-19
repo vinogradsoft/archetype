@@ -261,7 +261,8 @@ final class XmlMergeToolTest extends TestCase
         symlink($a, $alias);
         $merge = $this->tool->execute(new XmlMergeOptions([$a, $this->input, $alias], $this->out));
         self::assertSame([$b, $a], $merge->files);
-        self::assertSame($a, array_column($merge->origins, 'sourceFile', 'id')['filter']);
+        $origin = array_find($merge->origins, static fn(array $entry): bool => $entry['id'] === 'filter');
+        self::assertSame($a, $origin['sourceFile']);
         self::assertStringContainsString('x = 1', file_get_contents($merge->writtenFiles[0]));
     }
 

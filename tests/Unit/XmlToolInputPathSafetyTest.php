@@ -134,7 +134,8 @@ final class XmlToolInputPathSafetyTest extends TestCase
             symlink($base, $root . '/30.xml');
             $merge = (new XmlMergeTool())->execute(new XmlMergeOptions([$root], strict: true));
             self::assertSame([realpath($base), realpath($override)], $merge->files);
-            self::assertSame(realpath($override), array_column($merge->origins, 'sourceFile', 'id')['scope']);
+            $origin = array_find($merge->origins, static fn(array $entry): bool => $entry['id'] === 'scope');
+            self::assertSame(realpath($override), $origin['sourceFile']);
             $diagnostics = (new DiagnosticsTool())->execute(new DiagnosticsOptions([$root], noSql: true));
             self::assertSame($merge->files, $diagnostics->files);
             self::assertSame(1, $diagnostics->parsedCount);
