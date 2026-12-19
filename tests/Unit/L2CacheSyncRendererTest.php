@@ -64,6 +64,7 @@ final class L2CacheSyncRendererTest extends TestCase
         }
         self::assertSame($snapshot, str_contains($evict, '!is_array($snapshot)'));
         self::assertSame($guarded, str_contains($prepare, "array_key_exists('parentId', \$fields)"));
-        self::assertSame($guarded, str_contains($evict, "array_key_exists('parentId', \$fields)"));
+        self::assertStringNotContainsString('$fields', $evict);
+        self::assertStringNotContainsString('throw new', $evict);
     }
 }

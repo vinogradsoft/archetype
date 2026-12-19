@@ -50,30 +50,63 @@ final class CollectionCacheMutationPlanner
         ResultMapIr $map,
         CollectionCachePlan $cache,
         string $mutationKind,
-        bool $hasEntity = true,
     ): array {
         if (!$cache->affectsType($map->getType())) {
             return [];
         }
 
         $type = ltrim($map->getType(), '\\');
-        $snapshot = $mutationKind === StatementIr::KIND_UPDATE && $map->getUpdateIds() !== [];
+        $snapshot = $mutationKind === StatementIr::KIND_UPDATE;
+        if ($snapshot && $map->getUpdateIds() === []) {
+            // Relation statements and child writes schedule their own evictions.
+            return [];
+        }
+        $assigned = $mutationKind === StatementIr::KIND_INSERT ? $this->assignedInsertProperties($mapper, $map) : null;
+        if ($assigned === []) {
+            return [];
+        }
         $plans = [];
         foreach (CrudSide::cases() as $side) {
             $ids = $side === CrudSide::OWNER
                 ? ($cache->ownerIdsByType[$type] ?? [])
                 : ($cache->targetIdsByType[$type] ?? []);
-            if ($ids !== [] && (!$hasEntity || ($snapshot && $map->getIdProperties() === []))) {
+            if ($ids !== [] && $snapshot && $map->getIdProperties() === []) {
                 throw new \RuntimeException(
                     "Cached collection {$side->value} type '{$type}' requires deterministic write-graph key eviction context."
                 );
             }
 
             foreach ($ids as $id) {
-                $plans[] = $this->planGraphRelation($mapper, $map, $cache->relations[$id], $side, $mutationKind, $snapshot);
+                $config = $cache->relations[$id];
+                if ($assigned !== null && array_intersect($assigned, $this->keyProperties($config, $side) ?? []) === []) {
+                    continue;
+                }
+                $plans[] = $this->planGraphRelation($mapper, $map, $config, $side, $mutationKind, $snapshot);
             }
         }
         return $plans;
+    }
+
+    /**
+     * Insert statements already evict keys bound before SQL. Only keys assigned by
+     * the insert need a second read from the entity, once the database has replied.
+     *
+     * @return string[]|null Properties assigned by the insert, or null for a returned row.
+     */
+    private function assignedInsertProperties(MapperIr $mapper, ResultMapIr $map): ?array
+    {
+        $assigned = $map->getIdStrategy() === ResultMapIr::ID_STRATEGY_GENERATED ? $map->getIdProperties() : [];
+        foreach ($map->getInsertIds() as $id) {
+            $statement = $mapper->getStatement($id) ?? throw new \LogicException("Unknown insert '{$id}'");
+            if ($statement->getAssignToParam() !== null) {
+                return null;
+            }
+            $property = $statement->getSelectKey()?->getKeyProperty();
+            if ($property !== null) {
+                $assigned[] = $property;
+            }
+        }
+        return $assigned;
     }
 
     /** @param RelationConfig $config */

@@ -149,9 +149,17 @@ final class L2CacheSyncRenderer
                 static fn(string $name): string => '!array_key_exists(' . var_export($name, true) . ', ' . $fieldsVar . ')',
                 $guardFields,
             ));
-            $setup = $this->renderDynamicFieldsMutationGuardSetup($guard, $relationId, $snapshot);
-            $action = $this->renderGuardedCurrentKeyAction($guard, $relationId, $paramOrder, $current, $counter, $indent);
-        } elseif ($current !== null && $recovered !== null) {
+            // The field mask belongs to the write. A deferred callback needs only the captured keys.
+            $missing = $snapshot === null ? '' : "!is_array({$snapshot}) && ";
+            $message = "Cached collection relation '{$relationId}' requires deterministic old-key source when dynamic fields mutate collection key.";
+            $setup = [
+                "if ({$missing}!({$guard})) {",
+                '    throw new \RuntimeException(' . var_export($message, true) . ');',
+                '}',
+            ];
+        }
+
+        if ($current !== null && $recovered !== null) {
             $action = $this->renderCollectionCacheDualKeyEvictAction(
                 $literal, $paramOrder, $current, $recovered, $counter, $indent,
             );
@@ -171,58 +179,6 @@ final class L2CacheSyncRenderer
         }
 
         return [$setup, $action];
-    }
-
-    /** @return string[] */
-    private function renderDynamicFieldsMutationGuardSetup(
-        ?string $stableExpr,
-        string $relationId,
-        ?string $snapshotVar = null,
-    ): array {
-        if ($stableExpr === null || $stableExpr === 'true') {
-            return [];
-        }
-
-        $missing = $snapshotVar !== null ? "!is_array({$snapshotVar}) && " : '';
-        return [
-            "if ({$missing}!({$stableExpr})) {",
-            '    ' . $this->guardFailure($relationId),
-            '}',
-        ];
-    }
-
-    /**
-     * @param string[] $paramOrder
-     * @param array<string, string> $argVars
-     * @return string[]
-     */
-    private function renderGuardedCurrentKeyAction(
-        string $stableExpr,
-        string $relationId,
-        array $paramOrder,
-        array $argVars,
-        int $counter,
-        int $indent = 0,
-    ): array {
-        $literal = var_export($relationId, true);
-        if ($stableExpr === 'true') {
-            return $this->renderCollectionCacheKeyEvictAction($literal, $paramOrder, $argVars, $counter, $indent);
-        }
-
-        $pad = str_repeat(' ', $indent);
-        return [
-            "{$pad}if ({$stableExpr}) {",
-            ...$this->renderCollectionCacheKeyEvictAction($literal, $paramOrder, $argVars, $counter, $indent + 4),
-            "{$pad}} else {",
-            $pad . '    ' . $this->guardFailure($relationId),
-            "{$pad}}",
-        ];
-    }
-
-    private function guardFailure(string $relationId): string
-    {
-        $message = "Cached collection relation '{$relationId}' requires deterministic old-key source when dynamic fields mutate collection key.";
-        return 'throw new \RuntimeException(' . var_export($message, true) . ');';
     }
 
     /**

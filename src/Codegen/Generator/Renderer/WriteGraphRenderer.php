@@ -429,16 +429,13 @@ final class WriteGraphRenderer
             $lines,
             $this->renderLinkInsertRelations($mapper, $resultMap, $entityVar)
         );
-        $lines = array_merge(
-            $lines,
-            $this->renderCollectionCacheSyncAfterWrite(
-                $mapper,
-                $resultMap,
-                null,
-                StatementIr::KIND_INSERT,
-                $entityVar,
-            )
+        $evictions = $this->mutationPlanner->planWriteGraphEmission(
+            $mapper, $resultMap, $this->collectionCache, StatementIr::KIND_INSERT,
         );
+        [$prepare, $evict] = $this->renderCollectionEvictions(
+            $mapper, $resultMap, $evictions, $entityVar, $cacheSyncClient,
+        );
+        array_push($lines, ...$prepare, ...$evict);
 
         $body = CodeWriter::fromLines($lines);
         return <<<PHP
@@ -497,11 +494,6 @@ PHP;
             array_push($lines, ...$this->renderWriteKeyCheck($mapper, $map));
         }
         array_push($lines, ...$replace);
-        if ($plan->statements === []) {
-            array_push($lines, ...$this->renderCollectionCacheSyncAfterWrite(
-                $mapper, $map, null, StatementIr::KIND_UPDATE, '$entity'
-            ));
-        }
         if ($partial) {
             $lines[] = 'return $written;';
         }
@@ -768,22 +760,24 @@ PHP;
                 $lines = array_merge($lines, $beforeDelete, $this->renderWriteKeyCheck($mapper, $resultMap));
             }
         }
-        [$collectionCacheSetup, $collectionCacheAction] = $this->renderCollectionEvictions(
-            $mapper, $resultMap,
-            $this->mutationPlanner->planWriteGraphEmission($mapper, $resultMap, $this->collectionCache, StatementIr::KIND_DELETE),
-            $entityVar, null,
-        );
-        $lines = array_merge($lines, $collectionCacheSetup);
         $deleteStatements = [];
         foreach ($deleteIds as $deleteId) {
-            $statement = $this->requireStatement($mapper, $deleteId, StatementIr::KIND_DELETE);
-            $deleteStatements[] = $statement;
+            $deleteStatements[] = $this->requireStatement($mapper, $deleteId, StatementIr::KIND_DELETE);
+        }
+        $client = $this->resolveWriteClient($deleteStatements);
+        $evictions = $this->mutationPlanner->planWriteGraphEmission(
+            $mapper, $resultMap, $this->collectionCache, StatementIr::KIND_DELETE,
+        );
+        [$collectionCacheSetup, $collectionCacheAction] = $this->renderCollectionEvictions(
+            $mapper, $resultMap, $evictions, $entityVar, $client,
+        );
+        $lines = array_merge($lines, $collectionCacheSetup);
+        foreach ($deleteStatements as $statement) {
             array_push($lines, ...$this->renderStatementCall($mapper, $statement, $resultMap, $entityVar));
             array_push($lines, ...$this->renderWriteKeyCheck($mapper, $resultMap));
         }
         if ($identityKeyLines !== []) {
             $lines[] = "if (\$__key !== null) {";
-            $client = $this->resolveWriteClient($deleteStatements);
             $lines[] = '    $__tx = ' . $this->transactionExpr($client) . ';';
             foreach ($this->renderIdentityEviction($resultMap, $client) as $line) {
                 $lines[] = '    ' . $line;
@@ -835,7 +829,6 @@ PHP;
             ));
             $lines[] = "}";
         }
-        $lines = array_merge($lines, $this->renderCollectionCacheSyncAfterWrite($mapper, $ownerMap, null, StatementIr::KIND_DELETE));
 
         $body = CodeWriter::fromLines($lines);
         return <<<PHP
@@ -866,7 +859,6 @@ PHP;
             $lines[] = '$__tx = ' . $this->transactionExpr($client) . ';';
             array_push($lines, ...$this->renderIdentityEviction($target, $client, null));
         }
-        $lines = array_merge($lines, $this->renderCollectionCacheSyncAfterWrite($mapper, $ownerMap, $statement->getClient(), StatementIr::KIND_DELETE, $ownerVar));
         $body = CodeWriter::fromLines($lines);
         return <<<PHP
     public function {$methodName}({$ownerType} \$owner): void
@@ -1833,24 +1825,6 @@ PHP;
         }
 
         return $this->l2CacheSyncRenderer->renderSyncAction($setup, $action, $captureVars, $writeClient);
-    }
-
-    /** @return string[] */
-    private function renderCollectionCacheSyncAfterWrite(
-        MapperIr $mapper,
-        ResultMapIr $map,
-        ?string $writeClient,
-        string $mutationKind,
-        ?string $entityVar = null,
-    ): array {
-        $plans = $this->mutationPlanner->planWriteGraphEmission(
-            $mapper, $map, $this->collectionCache, $mutationKind, hasEntity: $entityVar !== null,
-        );
-        if ($entityVar === null) {
-            return [];
-        }
-        [$setup, $action] = $this->renderCollectionEvictions($mapper, $map, $plans, $entityVar, $writeClient);
-        return array_merge($setup, $action);
     }
 
     /**

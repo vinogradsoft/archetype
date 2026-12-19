@@ -431,13 +431,11 @@ final class CollectionCacheMutationPlannerTest extends TestCase
         $cache = $this->graphCache($map, $side, true);
 
         foreach ([StatementIr::KIND_INSERT, StatementIr::KIND_UPDATE] as $kind) {
-            [$plan] = $planner->planWriteGraphEmission($mapper, $map, $cache, $kind);
-            self::assertSame(WriteGraphEmissionPath::NO_SNAPSHOT_EVICT_CURRENT, $plan->path);
-            self::assertSame($property, $plan->key['user_id']['property']);
-            self::assertNull($plan->lookup);
+            self::assertSame([], $planner->planWriteGraphEmission($mapper, $map, $cache, $kind));
         }
 
         [$delete] = $planner->planWriteGraphEmission($mapper, $map, $cache, StatementIr::KIND_DELETE);
+        self::assertSame($property, $delete->key['user_id']['property']);
         if ($side === CrudSide::TARGET) {
             self::assertSame(WriteGraphEmissionPath::NO_SNAPSHOT_DELETE_LOOKUP_DUAL, $delete->path);
             self::assertSame('findById', $delete->lookup->statementId);
@@ -462,16 +460,29 @@ final class CollectionCacheMutationPlannerTest extends TestCase
     }
 
     /** @dataProvider graphSides */
-    public function testGraphRequiresAnEntityToReadEachKey(CrudSide $side): void
+    public function testGraphRequiresIdentityToReadTheSnapshot(CrudSide $side): void
     {
         $mapper = $this->makeMinimalMapper();
-        $map = $this->makeResultMap();
+        $map = new ResultMapIr('Test', 'App\Test\Entity', updateId: 'write');
         $cache = $this->graphCache($map, $side, false);
         $this->expectException(\RuntimeException::class);
         $this->expectExceptionMessage(
             "Cached collection {$side->value} type '{$map->getType()}' requires deterministic write-graph key eviction context."
         );
-        $this->buildPlanner()->planWriteGraphEmission($mapper, $map, $cache, StatementIr::KIND_DELETE, hasEntity: false);
+        $this->buildPlanner()->planWriteGraphEmission($mapper, $map, $cache, StatementIr::KIND_UPDATE);
+    }
+
+    public function testGraphInsertOnlyRevisitsTheSideThatReceivesTheGeneratedKey(): void
+    {
+        $mapper = $this->makeMinimalMapper();
+        $map = new ResultMapIr('Test', 'App\Test\Entity', idStrategy: ResultMapIr::ID_STRATEGY_GENERATED, insertId: 'add');
+        $map->addField(new FieldMapIr('id', 'userId', 'user_id'));
+        $mapper->addStatement($this->makeStatement(StatementIr::KIND_INSERT, 'add', 'INSERT INTO users DEFAULT VALUES'));
+        $cache = $this->graphCache($map, null, false);
+        $plans = $this->buildPlanner()->planWriteGraphEmission($mapper, $map, $cache, StatementIr::KIND_INSERT);
+        self::assertCount(1, $plans);
+        self::assertSame(CrudSide::OWNER, $plans[0]->side);
+        self::assertSame(WriteGraphEmissionPath::NO_SNAPSHOT_EVICT_CURRENT, $plans[0]->path);
     }
 
     /** @dataProvider graphSides */
