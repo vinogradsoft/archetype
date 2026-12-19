@@ -292,8 +292,7 @@ XML);
   </insert>
 </mapper>
 XML);
-        $generator = new StubGenerator();
-        foreach ($generator->writeFiles($generator->generate($compiled), $this->rootPath('var/generated')) as $file) {
+        foreach ((new StubGenerator())->write($compiled, $this->rootPath('var/generated')) as $file) {
             require_once $file;
         }
         $mapper = \Test\Generated\Notes\NotesRegistry::create($clients);

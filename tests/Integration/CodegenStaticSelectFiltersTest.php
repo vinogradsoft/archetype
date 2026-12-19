@@ -30,10 +30,12 @@ final class CodegenStaticSelectFiltersTest extends TestCase
     protected function setUp(): void
     {
         $xml = file_get_contents(__DIR__ . '/../fixtures/xml/codegen/codegen-static-filters.xml');
-        $generator = new StubGenerator();
-        $files = $generator->generate((new MappingCompiler())->compileXml($xml));
-        $this->source = $files['Test/Generated/StationFilters/StationFiltersDataAccess.php'];
-        $generator->writeFiles($files, dirname(__DIR__, 2) . '/var/generated');
+        $out = dirname(__DIR__, 2) . '/var/generated';
+        $mapping = (new MappingCompiler())->compileXml($xml);
+        $files = (new StubGenerator())->write($mapping, $out);
+        $file = $out . '/Test/Generated/StationFilters/StationFiltersDataAccess.php';
+        self::assertContains($file, $files);
+        $this->source = file_get_contents($file);
 
         $client = new PdoClient(new SqliteAccess([]));
         $client->update('CREATE TABLE stations (id INTEGER PRIMARY KEY, org_id INT, temperature INT, active INT, deleted_at TEXT)');

@@ -88,7 +88,7 @@ final class StubGenerator
     /**
      * @return string[] written file paths
      */
-    public function write(MapperIr $mapper, string $baseDir): array
+    public function write(MapperIr|CompiledMapping $mapper, string $baseDir): array
     {
         $files = $this->generate($mapper);
         return $this->writeFiles($files, $baseDir);
