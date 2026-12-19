@@ -3,8 +3,8 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Generator\Planner;
 
+use Archetype\Codegen\Analysis\FieldAssignments;
 use Archetype\Codegen\Generator\ParamContext;
-use Archetype\Codegen\Ir\Sql\SqlIfNode;
 use Archetype\Codegen\Ir\Sql\SqlSetNode;
 use Archetype\Codegen\Ir\Sql\SqlTextNode;
 use Archetype\Codegen\Ir\Sql\SqlWhereNode;
@@ -13,7 +13,7 @@ use Archetype\Codegen\Runtime\SqlHelper;
 
 /**
  * @internal
- * @phpstan-type FieldPart array{field: string, sql: string, params: string[]}
+ * @phpstan-import-type FieldPart from FieldAssignments
  * @phpstan-type FieldUpdate array{head: SqlTextNode, parts: non-empty-list<FieldPart>, separator: string, tail: SqlTextNode}
  */
 final class FieldSetPlanner
@@ -29,7 +29,7 @@ final class FieldSetPlanner
             return null;
         }
 
-        return self::assignments($set);
+        return FieldAssignments::parts($set);
     }
 
     /** @return array<string, true>|null Fixed field keys of a single, unconditional SET. */
@@ -46,52 +46,13 @@ final class FieldSetPlanner
             if (!$node instanceof SqlSetNode || $keys !== null) {
                 return null;
             }
-            $parts = self::assignments($node);
+            $parts = FieldAssignments::parts($node);
             if ($parts === null) {
                 return null;
             }
             $keys = array_fill_keys(array_column($parts, 'field'), true);
         }
         return $keys;
-    }
-
-    /** @return non-empty-list<FieldPart>|null */
-    private static function assignments(SqlSetNode $set): ?array
-    {
-        $parts = [];
-        foreach ($set->getChildren() as $child) {
-            if ($child instanceof SqlTextNode && trim($child->getSql()) === '') {
-                continue;
-            }
-            if (!$child instanceof SqlIfNode) {
-                return null;
-            }
-            $param = $child->getTest()->getDirectParam();
-            if ($param === null || !str_starts_with($param, 'fields.')) {
-                return null;
-            }
-            $field = substr($param, 7);
-            if (str_contains($field, '.')) {
-                return null;
-            }
-
-            $sql = '';
-            $params = [];
-            foreach ($child->getChildren() as $node) {
-                if (!$node instanceof SqlTextNode || $node->getTextParams() !== []) {
-                    return null;
-                }
-                $sql .= $node->getSql();
-                array_push($params, ...$node->getParams());
-            }
-            $parts[] = ['field' => $field, 'sql' => $sql, 'params' => array_values(array_unique($params))];
-        }
-        foreach ($parts as $part) {
-            if (SqlHelper::applySet($part['sql']) === '') {
-                throw new \RuntimeException("Empty SET assignment for fields.{$part['field']}");
-            }
-        }
-        return $parts !== [] ? $parts : null;
     }
 
     /**

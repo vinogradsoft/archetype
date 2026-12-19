@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Parser;
 
+use Archetype\Codegen\Analysis\SqlAlternatives;
 use Archetype\Codegen\Ir\Sql\SqlBindNode;
 use Archetype\Codegen\Ir\Sql\SqlChooseNode;
 use Archetype\Codegen\Ir\Sql\SqlForeachNode;
@@ -463,34 +464,12 @@ final class SqlNodeBuilder
                 $parts[] = $node->getSql();
                 continue;
             }
-            if ($node instanceof SqlWhereNode) {
+            if ($node instanceof SqlWhereNode || $node instanceof SqlSetNode || $node instanceof SqlTrimNode) {
                 $inner = $this->tryRenderStaticSql($node->getChildren());
                 if ($inner === null) {
                     return null;
                 }
-                $parts[] = SqlHelper::applyWhere($inner);
-                continue;
-            }
-            if ($node instanceof SqlSetNode) {
-                $inner = $this->tryRenderStaticSql($node->getChildren());
-                if ($inner === null) {
-                    return null;
-                }
-                $parts[] = SqlHelper::applySet($inner);
-                continue;
-            }
-            if ($node instanceof SqlTrimNode) {
-                $inner = $this->tryRenderStaticSql($node->getChildren());
-                if ($inner === null) {
-                    return null;
-                }
-                $parts[] = SqlHelper::applyTrim(
-                    $inner,
-                    $node->getPrefix(),
-                    $node->getSuffix(),
-                    $node->getPrefixOverrides(),
-                    $node->getSuffixOverrides()
-                );
+                $parts[] = SqlAlternatives::wrap($node, $inner);
                 continue;
             }
             return null;
@@ -519,13 +498,7 @@ final class SqlNodeBuilder
                 $sql .= ' ' . $node->getOpen() . $this->sqlForValidation($node->getChildren())
                     . $node->getClose() . ' ' . $node->getEmptySql()?->getSql() . ' ';
             } elseif ($node instanceof SqlTrimNode) {
-                $sql .= ' ' . SqlHelper::applyTrim(
-                    $this->sqlForValidation($node->getChildren()),
-                    $node->getPrefix(),
-                    $node->getSuffix(),
-                    $node->getPrefixOverrides(),
-                    $node->getSuffixOverrides(),
-                ) . ' ';
+                $sql .= ' ' . SqlAlternatives::wrap($node, $this->sqlForValidation($node->getChildren())) . ' ';
             } elseif ($node instanceof SqlIfNode || $node instanceof SqlWhereNode || $node instanceof SqlSetNode) {
                 $sql .= ' ' . $this->sqlForValidation($node->getChildren()) . ' ';
             }

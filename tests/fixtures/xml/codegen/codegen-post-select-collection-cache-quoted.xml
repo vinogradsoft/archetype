@@ -55,6 +55,6 @@
   <update id="updateComment" writeMap="CommentWrite">
     UPDATE comments
     SET body = #{body}, /* where */ "post_id" /* foreign key */ = #{post_id}
-    WHERE id = #{id} AND post_id = #{old_post_id}
+    WHERE id = #{id} AND (comments."post_id" /* old */ = #{old_post_id})
   </update>
 </mapper>

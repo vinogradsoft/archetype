@@ -78,7 +78,7 @@ final class SqlLexer
                 } elseif ($mode === 'dml' && $ch !== '/') {
                     // Keep quoted identifiers distinct from keywords. A literal occupies one operand.
                     yield $start => $ch === "'" || $ch === '$' ? '?' : substr($sql, $start, $i - $start + 1);
-                } elseif ($mode === 'dml' && ($sql[$start + 2] ?? '') === '!') {
+                } elseif ($mode === 'dml' && (($sql[$start + 2] ?? '') === '!' || substr($sql, $start + 2, 2) === 'M!')) {
                     yield $start => '#'; // Provider-specific executable comment.
                 } elseif ($mode === 'tokens' && $depth === 0 && $ch === '/') {
                     $marker = substr($sql, $start, $i - $start + 1);
@@ -117,13 +117,17 @@ final class SqlLexer
                 continue;
             }
             if ($mode === 'dml') {
+                if ($ch === '-' && ($sql[$i + 1] ?? '') === '-') {
+                    yield $i => '#'; // Ambiguous line comment across providers.
+                    continue;
+                }
                 if (ctype_space($ch)) {
                     continue;
                 }
                 if (str_contains(self::IDENTIFIER_START, $ch)) {
                     $i += strspn($sql, self::IDENTIFIER_CHARS, $i + 1);
                     yield $start => strtoupper(substr($sql, $start, $i - $start + 1));
-                } elseif ($ch === ':' && preg_match('/\G:[a-zA-Z_]\w*(?:\.[a-zA-Z_]\w*)?/', $sql, $match, 0, $i)) {
+                } elseif ($ch === ':' && preg_match('/\G:[a-zA-Z_]\w*(?:\.[a-zA-Z_]\w*)*/', $sql, $match, 0, $i)) {
                     yield $start => $match[0];
                     $i += strlen($match[0]) - 1;
                 } else {
@@ -144,6 +148,19 @@ final class SqlLexer
                 $i = $j - 1;
             }
         }
+    }
+
+    /** Normalize a single token from the portable DML subset, including a quoted identifier. */
+    public static function identifier(string $token): ?string
+    {
+        if ($token === '') {
+            return null;
+        }
+        $quote = $token[0];
+        if ($quote === '"' || $quote === '`' || $quote === '[') {
+            $token = strtoupper(substr($token, 1, -1));
+        }
+        return preg_match('/^[A-Z_][A-Z0-9_]*$/D', $token) ? $token : null;
     }
 
     private static function readDollarQuoteDelimiter(string $sql, int $offset): ?string

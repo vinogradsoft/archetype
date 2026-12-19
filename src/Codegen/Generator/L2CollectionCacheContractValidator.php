@@ -17,7 +17,10 @@ use Archetype\Codegen\Ir\WriteMapIr;
  */
 final class L2CollectionCacheContractValidator
 {
-    public function __construct(private readonly GeneratorContext $context) {}
+    public function __construct(
+        private readonly GeneratorContext $context,
+        private readonly CollectionKeyResolver $keys = new CollectionKeyResolver(),
+    ) {}
 
     public function assertStatementContracts(MapperIr $mapper, CollectionCachePlan $cache): void
     {
@@ -82,14 +85,9 @@ final class L2CollectionCacheContractValidator
                             !$whereOldSupported
                             &&
                             !$lookupOldSupported
-                            && !$this->ownerStatementCurrentKeyStable(
-                                $mapper,
-                                $statement,
-                                $ownerMap,
-                                $paramOrder,
-                                $paramColumns,
-                                $ownerProperties
-                            )
+                            && $this->keys->updateKeyFields(
+                                $mapper, $ownerMap, [$statement], $paramOrder, $paramColumns, $ownerProperties,
+                            ) === null
                         )
                     ) {
                         $this->failCollectionCacheMutation($statement, $relationId, 'owner update without deterministic current key');
@@ -198,7 +196,7 @@ final class L2CollectionCacheContractValidator
             $targetMapId = $plan['targetMapId'];
             $targetMap = $mapper->getResultMap($targetMapId);
             $stableCurrentKey = $targetMap instanceof ResultMapIr
-                ? $this->batchUpdateCurrentKeyStable(
+                ? !$this->keys->mutates(
                     $mapper,
                     $statement,
                     $targetMap,
@@ -280,14 +278,9 @@ final class L2CollectionCacheContractValidator
                     if (
                         !$whereOldSupported
                         && !$lookupOldSupported
-                        && !$this->targetStatementCurrentKeyStable(
-                            $mapper,
-                            $statement,
-                            $targetMap,
-                            $paramOrder,
-                            $paramColumns,
-                            $targetProperties
-                        )
+                        && $this->keys->updateKeyFields(
+                            $mapper, $targetMap, [$statement], $paramOrder, $paramColumns, $targetProperties,
+                        ) === null
                     ) {
                         $this->failCollectionCacheMutation($statement, $relationId, 'target update without deterministic current key');
                     }
@@ -442,10 +435,7 @@ final class L2CollectionCacheContractValidator
             $property = is_array($properties) ? ($properties[$paramName] ?? null) : null;
 
             $resolved = false;
-            foreach ($this->findWhereParamTokens($mapper, $statement, $resultMap, $column, is_string($property) ? $property : null) as $token) {
-                if (is_string($property) && $property !== '' && $this->isCurrentPropertyWhereToken($token, $property)) {
-                    continue;
-                }
+            foreach ($this->keys->previousParameters($mapper, $statement, $resultMap, $column, is_string($property) ? $property : null) as $token) {
                 if ($this->canResolveStatementParamToken($mapper, $statement, $resultMap, $token)) {
                     $resolved = true;
                     break;
@@ -535,97 +525,6 @@ final class L2CollectionCacheContractValidator
         $lookupParamColumns = $targetLookup['paramColumns'];
 
         return $lookupParamOrder !== [] && count($lookupParamOrder) === count($lookupParamColumns);
-    }
-
-    /**
-     * @param string[] $paramOrder
-     * @param array<string,string> $paramColumns
-     * @param ?array<string,string> $ownerProperties
-     */
-    private function ownerStatementCurrentKeyStable(
-        MapperIr $mapper,
-        StatementIr $statement,
-        ResultMapIr $resultMap,
-        array $paramOrder,
-        array $paramColumns,
-        ?array $ownerProperties
-    ): bool {
-        if ($statement->getKind() !== StatementIr::KIND_UPDATE || $paramOrder === [] || !is_array($ownerProperties)) {
-            return false;
-        }
-
-        if (!$statement->isDynamic()) {
-            return !$this->statementMutatesCollectionKey(
-                $mapper,
-                $statement,
-                $resultMap,
-                $paramColumns,
-                $ownerProperties
-            );
-        }
-
-        return $this->statementHasParam($statement, 'fields')
-            && $this->hasCollectionFieldsGuard($paramOrder, $paramColumns, $ownerProperties);
-    }
-
-    /**
-     * @param string[] $paramOrder
-     * @param array<string,string> $paramColumns
-     * @param ?array<string,string> $targetProperties
-     */
-    private function targetStatementCurrentKeyStable(
-        MapperIr $mapper,
-        StatementIr $statement,
-        ResultMapIr $resultMap,
-        array $paramOrder,
-        array $paramColumns,
-        ?array $targetProperties
-    ): bool {
-        if ($statement->getKind() !== StatementIr::KIND_UPDATE || $paramOrder === []) {
-            return false;
-        }
-
-        if (!$statement->isDynamic()) {
-            return !$this->statementMutatesCollectionKey(
-                $mapper,
-                $statement,
-                $resultMap,
-                $paramColumns,
-                $targetProperties
-            );
-        }
-
-        return $this->statementHasParam($statement, 'fields')
-            && $this->hasCollectionFieldsGuard($paramOrder, $paramColumns);
-    }
-
-    /**
-     * @param array<string,string> $paramColumns
-     * @param ?array<string,string> $targetProperties
-     */
-    private function batchUpdateCurrentKeyStable(
-        MapperIr $mapper,
-        StatementIr $statement,
-        ResultMapIr $resultMap,
-        array $paramColumns,
-        ?array $targetProperties
-    ): bool
-    {
-        if ($statement->getKind() !== StatementIr::KIND_UPDATE) {
-            return false;
-        }
-
-        if (!$statement->isDynamic()) {
-            return !$this->statementMutatesCollectionKey(
-                $mapper,
-                $statement,
-                $resultMap,
-                $paramColumns,
-                $targetProperties
-            );
-        }
-
-        return $this->statementHasParam($statement, 'fields');
     }
 
     /**
@@ -775,153 +674,6 @@ final class L2CollectionCacheContractValidator
     private function statementHasParam(StatementIr $statement, string $name): bool
     {
         return in_array($name, $statement->getParamOrder(), true);
-    }
-
-    /**
-     * @param string[] $paramOrder
-     * @param array<string,string> $paramColumns
-     * @param ?array<string,string> $ownerProperties
-     */
-    private function hasCollectionFieldsGuard(
-        array $paramOrder,
-        array $paramColumns,
-        ?array $ownerProperties = null
-    ): bool {
-        if ($paramOrder === []) {
-            return false;
-        }
-
-        foreach ($paramOrder as $name) {
-            if (($paramColumns[$name] ?? '') === '') {
-                return false;
-            }
-            if ($ownerProperties !== null && ($ownerProperties[$name] ?? '') === '') {
-                return false;
-            }
-        }
-
-        return true;
-    }
-
-    /**
-     * @param array<string,string> $paramColumns
-     * @param ?array<string,string> $properties
-     */
-    private function statementMutatesCollectionKey(
-        MapperIr $mapper,
-        StatementIr $statement,
-        ResultMapIr $resultMap,
-        array $paramColumns,
-        ?array $properties = null
-    ): bool
-    {
-        return CollectionKeyMutationDetector::statementMutates(
-            $statement,
-            $paramColumns,
-            $properties,
-            $this->writeMapColumnsForResultMap($mapper, $statement, $resultMap)
-        );
-    }
-
-    /**
-     * @return array<string, mixed>
-     */
-    private function writeMapColumnsForResultMap(MapperIr $mapper, StatementIr $statement, ResultMapIr $resultMap): array
-    {
-        $writeMap = $this->resolveWriteMap($mapper, $statement);
-        if ($writeMap === null || $this->normalizeClassName($writeMap->getType()) !== ltrim($resultMap->getType(), '\\')) {
-            return [];
-        }
-
-        return WriteMapColumnPlanner::properties($mapper, $writeMap);
-    }
-
-    /**
-     * @return string[]
-     */
-    private function findWhereParamTokens(
-        MapperIr $mapper,
-        StatementIr $statement,
-        ResultMapIr $resultMap,
-        string $column,
-        ?string $property = null
-    ): array
-    {
-        $where = StatementPatternSql::extractWhereClause($statement);
-        if ($where === null) {
-            return [];
-        }
-
-        $result = [];
-        foreach ($this->whereTokenCandidates($mapper, $statement, $resultMap, $column, $property) as $candidate) {
-            $pattern = '/\b' . preg_quote($candidate, '/') . '\b\s*=\s*(?:#\{([^}]+)\}|:([A-Za-z_][A-Za-z0-9_.]*))/i';
-            if (preg_match_all($pattern, $where, $tokens, \PREG_SET_ORDER) < 1) {
-                continue;
-            }
-
-            foreach ($tokens as $match) {
-                $token = $match[1] !== '' ? $match[1] : ($match[2] ?? '');
-                if ($token === '' || isset($result[$token])) {
-                    continue;
-                }
-                $result[$token] = true;
-            }
-        }
-
-        return array_keys($result);
-    }
-
-    /**
-     * @return string[]
-     */
-    private function whereTokenCandidates(
-        MapperIr $mapper,
-        StatementIr $statement,
-        ResultMapIr $resultMap,
-        string $column,
-        ?string $property = null
-    ): array
-    {
-        $candidates = [];
-        foreach ([$column, $property] as $candidate) {
-            if (!is_string($candidate) || $candidate === '') {
-                continue;
-            }
-            $candidates[$candidate] = true;
-            if (str_contains($candidate, '.')) {
-                $tail = substr($candidate, strrpos($candidate, '.') + 1);
-                if ($tail !== '') {
-                    $candidates[$tail] = true;
-                }
-            }
-        }
-
-        if (is_string($property) && $property !== '') {
-            $writeMap = $this->resolveWriteMap($mapper, $statement);
-            if ($writeMap !== null && $this->normalizeClassName($writeMap->getType()) === ltrim($resultMap->getType(), '\\')) {
-                foreach (WriteMapPropertyMatcher::columnsForProperty(WriteMapColumnPlanner::properties($mapper, $writeMap), $property) as $candidate) {
-                    if ($candidate !== '') {
-                        $candidates[$candidate] = true;
-                    }
-                }
-            }
-        }
-
-        return array_keys($candidates);
-    }
-
-    private function isCurrentPropertyWhereToken(string $token, string $property): bool
-    {
-        if ($token === $property) {
-            return true;
-        }
-
-        $root = $this->context->rootParamName($token);
-        if ($root === $token) {
-            return false;
-        }
-
-        return substr($token, strlen($root) + 1) === $property;
     }
 
     private function requireStatement(MapperIr $mapper, string $statementId): StatementIr

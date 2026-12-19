@@ -90,6 +90,41 @@ final class L2CollectionCacheContractValidatorTest extends TestCase
         $this->addToAssertionCount(1);
     }
 
+    public static function unprovenOldKeys(): iterable
+    {
+        yield 'optional' => ['<if test="comment.oldPostId != null"> AND post_id = #{old_post_id}</if>'];
+        yield 'conditional' => ['<choose><when test="comment.oldPostId != null"> AND post_id = #{old_post_id}</when><otherwise> AND id > 0</otherwise></choose>'];
+        yield 'scope' => ['AND EXISTS (SELECT 1 FROM history WHERE post_id = #{old_post_id})'];
+        yield 'other alias' => ['AND other.post_id = #{old_post_id}'];
+        yield 'other token in comment' => ['AND id != #{old_post_id} /* post_id = :old_post_id */'];
+        yield 'current alias' => ['AND post_id = #{post_id}'];
+        yield 'transformation' => ['AND post_id = #{old_post_id} + 1'];
+        yield 'disjunction' => ['OR post_id = #{old_post_id}'];
+    }
+
+    /** @dataProvider unprovenOldKeys */
+    public function testUnsupportedPredicatesCannotJustifyAnUnconditionalMove(string $predicate): void
+    {
+        $source = file_get_contents(dirname(__DIR__) . '/fixtures/xml/codegen/codegen-post-select-collection-cache-write-map-alias-where.xml');
+        $xml = str_replace('AND post_id = #{old_post_id}', $predicate, $source);
+        $mapper = (new MapperXmlParser())->parseString($xml);
+        $context = new GeneratorContext();
+        $cache = (new L2CollectionCachePlanner($context))->plan($mapper);
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('Post::comments');
+        (new L2CollectionCacheContractValidator($context))->assertStatementContracts($mapper, $cache);
+    }
+
+    public function testFieldNameAloneCannotGuardAnAssignmentToTheOwner(): void
+    {
+        $source = file_get_contents(dirname(__DIR__) . '/fixtures/xml/codegen/codegen-post-select-collection-cache-dynamic-fields-guarded.xml');
+        $xml = str_replace('body = #{comment.body}', 'body = #{comment.body}, "post_id" = #{comment.postId}', $source);
+        $mapper = (new MapperXmlParser())->parseString($xml);
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessageMatches('/Post::comments.*updateComment/');
+        (new StubGenerator())->generate($mapper);
+    }
+
     private function generateUpdate(string $assignments): void
     {
         $source = file_get_contents(dirname(__DIR__) . '/fixtures/xml/codegen/codegen-post-select-collection-cache-write-map-physical-mutation.xml');

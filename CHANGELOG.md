@@ -55,7 +55,7 @@
 
 - `diagnostics` and `codegen` now reject a missing statement for an interface method in the selected profile before rendering PHP. To validate hybrid inputs, run `codegen --dry-run` on the interface directory.
 - XML result maps and relations can reference statements declared by PHP attributes. Hybrid generation resolves references and primary key lookups after merging the selected XML variants and attributed methods.
-- Regenerate mappers that cache collections. Quoted assignments and comments in an UPDATE no longer hide a change of owner. Supply a separate previous key in WHERE or a lookup by ID for moves that now fail generation.
+- Regenerate mappers that cache collections. Quoted assignments and comments in an UPDATE no longer hide a change of owner. Supply a separate previous key in the outer WHERE on every branch or a lookup by ID for moves that now fail generation. Field guards check which columns each conditional assignment can change.
 - Schema migrations now create secondary indexes and foreign keys on new tables. Both directions handle tables that reference each other and rebuild affected foreign keys when replacing a supporting key. Export the current schema and rebuild pending plans before applying them.
 - PostgreSQL exports preserve composite foreign key column pairs and references to unique indexes. MariaDB exports distinguish SQL `NULL` from the string `'NULL'`.
 - Collection invalidations for graph writes wait for the outer commit and respect savepoint rollback. Partial writes resolve keys before SQL, including composite keys with unsaved fields. A deferred callback no longer needs the field mask.

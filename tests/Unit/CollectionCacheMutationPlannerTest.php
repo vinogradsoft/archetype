@@ -22,6 +22,10 @@ use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\MethodSignatureIr;
 use Archetype\Codegen\Ir\SignatureTypeIr;
 use Archetype\Codegen\Ir\ResultMapIr;
+use Archetype\Codegen\Ir\Sql\SqlIfNode;
+use Archetype\Codegen\Ir\Sql\SqlSetNode;
+use Archetype\Codegen\Ir\Sql\SqlTestExpr;
+use Archetype\Codegen\Ir\Sql\SqlTextNode;
 use Archetype\Codegen\Ir\StatementIr;
 use Archetype\Codegen\Ir\ParamIr;
 use Archetype\Codegen\Ir\WriteFieldIr;
@@ -53,6 +57,18 @@ final class CollectionCacheMutationPlannerTest extends TestCase
     private function makeStatement(string $kind, string $id, string $sql): StatementIr
     {
         return new StatementIr($kind, $id, $sql, 'default');
+    }
+
+    private function maskedKeyUpdate(StatementIr $statement): void
+    {
+        $statement->setSqlNodes([
+            new SqlTextNode('UPDATE items ', []),
+            new SqlSetNode([new SqlIfNode(
+                new SqlTestExpr('', ['fields.user_id'], true),
+                [new SqlTextNode('user_id = :user_id,', ['user_id'])],
+            )]),
+            new SqlTextNode(' WHERE id = :id', ['id']),
+        ]);
     }
 
     private function makeConfig(string $relationId = 'testRelation'): array
@@ -100,7 +116,7 @@ final class CollectionCacheMutationPlannerTest extends TestCase
             $statement->addParam(new ParamIr('fields', 3));
         }
         if ($dynamic) {
-            $statement->setSqlNodes([]);
+            $this->maskedKeyUpdate($statement);
         }
         $mapper->addStatement($statement);
 
@@ -527,7 +543,7 @@ final class CollectionCacheMutationPlannerTest extends TestCase
             $statement = $this->makeStatement(StatementIr::KIND_UPDATE, $id, $sql);
             $parameters = ['entity' => new SignatureTypeIr('App\Test\Entity', false, false)];
             if ($dynamic) {
-                $statement->setSqlNodes([]);
+                $this->maskedKeyUpdate($statement);
                 if ($fields) {
                     $parameters['fields'] = new SignatureTypeIr('array', false, true);
                 }

@@ -31,10 +31,11 @@ final class MapperGenerator
         private readonly TemplateRenderer $templates,
         private readonly RelationPlanner $relations,
         private readonly CollectionCachePlan $collectionCache,
+        CollectionKeyResolver $keys = new CollectionKeyResolver(),
     ) {
         $this->identityMapRenderer = new IdentityMapRenderer($this->context);
         $this->relationRenderer = new RelationCodeRenderer($this->context, $this->relations, $this->identityMapRenderer);
-        $mutationPlanner = new CollectionCacheMutationPlanner($this->context);
+        $mutationPlanner = new CollectionCacheMutationPlanner($this->context, $keys);
         $l2CacheSyncRenderer = new \Archetype\Codegen\Generator\Renderer\L2CacheSyncRenderer();
         $this->methodRenderer = new MapperMethodRenderer(
             $this->context, $this->relationRenderer, $mutationPlanner,

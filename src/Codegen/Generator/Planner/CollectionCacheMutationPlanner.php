@@ -4,10 +4,9 @@ declare(strict_types=1);
 namespace Archetype\Codegen\Generator\Planner;
 
 use Archetype\Codegen\Generator\CollectionKeyColumnCandidates;
-use Archetype\Codegen\Generator\CollectionKeyMutationDetector;
+use Archetype\Codegen\Generator\CollectionKeyResolver;
 use Archetype\Codegen\Generator\GeneratorContext;
 use Archetype\Codegen\Generator\ResultMapTokenPropertyResolver;
-use Archetype\Codegen\Generator\StatementPatternSql;
 use Archetype\Codegen\Generator\WriteMapPropertyMatcher;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\MethodSignatureIr;
@@ -27,7 +26,10 @@ use Archetype\Codegen\Ir\WriteMapIr;
  */
 final class CollectionCacheMutationPlanner
 {
-    public function __construct(private readonly GeneratorContext $context) {}
+    public function __construct(
+        private readonly GeneratorContext $context,
+        private readonly CollectionKeyResolver $keys = new CollectionKeyResolver(),
+    ) {}
 
     /**
      * @param KeyConfig $config
@@ -148,7 +150,7 @@ final class CollectionCacheMutationPlanner
         $snapshotFields = null;
         if ($updates !== []) {
             $snapshotFields = CollectionKeyColumnCandidates::forSnapshot($mapper, $map, $order, $columns, $properties);
-            $maskFields = $this->updateKeyFields($mapper, $map, $updates, $order, $columns, $properties);
+            $maskFields = $this->keys->updateKeyFields($mapper, $map, $updates, $order, $columns, $properties);
             $where = $this->writeGraphWhereProperties($mapper, $map, $updates, $key, $columns);
             if ($where !== null) {
                 return new WriteGraphEvictionPlan(
@@ -237,14 +239,10 @@ final class CollectionCacheMutationPlanner
         ResultMapIr $resultMap,
         array $config,
     ): bool {
-        if ($statement->isDynamic()) {
-            return false;
-        }
-
         $paramColumns = is_array($config['paramColumns'] ?? null) ? $config['paramColumns'] : [];
         $targetProperties = $config['targetProperties'] ?? null;
 
-        return !$this->statementMutatesCollectionKey(
+        return !$this->keys->mutates(
             $mapper, $statement, $resultMap, $paramColumns,
             is_array($targetProperties) ? $targetProperties : null,
         );
@@ -515,10 +513,7 @@ final class CollectionCacheMutationPlanner
             $property = is_array($properties) ? ($properties[$paramName] ?? null) : null;
 
             $tuples = [];
-            foreach ($this->findWhereParamTokens($mapper, $statement, $resultMap, $column, is_string($property) ? $property : null) as $token) {
-                if (is_string($property) && $property !== '' && $this->isCurrentPropertyWhereToken($token, $property)) {
-                    continue;
-                }
+            foreach ($this->keys->previousParameters($mapper, $statement, $resultMap, $column, is_string($property) ? $property : null) as $token) {
                 $tuples[] = ['statementId' => $statementId, 'token' => $token];
             }
 
@@ -684,7 +679,7 @@ final class CollectionCacheMutationPlanner
                 if ($entity === null) {
                     continue;
                 }
-                foreach ($this->findWhereParamTokens($mapper, $statement, $map, $column, $property) as $token) {
+                foreach ($this->keys->previousParameters($mapper, $statement, $map, $column, $property) as $token) {
                     $candidate = $this->graphWhereProperty($mapper, $statement, $map, $entity, $token);
                     if ($candidate === null || $candidate === $property) {
                         continue;
@@ -728,20 +723,6 @@ final class CollectionCacheMutationPlanner
         );
     }
 
-    private function isCurrentPropertyWhereToken(string $token, string $property): bool
-    {
-        if ($token === $property) {
-            return true;
-        }
-
-        $root = $this->context->rootParamName($token);
-        if ($root === $token) {
-            return false;
-        }
-
-        return substr($token, strlen($root) + 1) === $property;
-    }
-
     /**
      * @return array<string, mixed>
      */
@@ -767,54 +748,6 @@ final class CollectionCacheMutationPlanner
         );
     }
 
-    /**
-     * @param list<StatementIr> $statements
-     * @param string[] $order
-     * @param array<string, string> $columns
-     * @param array<string, string> $properties
-     * @return array<string, list<string>>|null Mask names per component, [] for a stable key, null for an unmasked change.
-     */
-    private function updateKeyFields(
-        MapperIr $mapper,
-        ResultMapIr $map,
-        array $statements,
-        array $order,
-        array $columns,
-        array $properties,
-    ): ?array {
-        $dynamic = false;
-        $writeProperties = [];
-        foreach ($statements as $statement) {
-            if ($statement->getKind() !== StatementIr::KIND_UPDATE) {
-                continue;
-            }
-            if (!$statement->isDynamic()) {
-                if ($this->statementMutatesCollectionKey($mapper, $statement, $map, $columns, $properties)) {
-                    return null;
-                }
-                continue;
-            }
-            if (!in_array('fields', $statement->getParamOrder(), true)) {
-                return null;
-            }
-            $dynamic = true;
-            foreach ($this->writeMapColumnsForResultMap($mapper, $statement, $map) as $column => $field) {
-                $writeProperties[$column][] = $field['property'];
-            }
-        }
-        if (!$dynamic) {
-            return [];
-        }
-
-        $fields = [];
-        foreach ($order as $name) {
-            $column = $columns[$name] ?? '';
-            $aliases = [$name, $column, ...($writeProperties[$column] ?? []), $properties[$name] ?? ''];
-            $fields[$name] = array_values(array_unique(array_diff($aliases, [''])));
-        }
-        return $fields;
-    }
-
     /** @param KeyConfig $config */
     public function planCrudEmission(
         MapperIr $mapper,
@@ -828,7 +761,7 @@ final class CollectionCacheMutationPlanner
         $paramColumns = $config['paramColumns'];
         $properties = $this->keyProperties($config, $side) ?? [];
 
-        $maskFields = $this->updateKeyFields($mapper, $resultMap, [$statement], $paramOrder, $paramColumns, $properties);
+        $maskFields = $this->keys->updateKeyFields($mapper, $resultMap, [$statement], $paramOrder, $paramColumns, $properties);
         $currentKeyMode = match ($maskFields) {
             null => CurrentKeyMode::UNAVAILABLE,
             [] => CurrentKeyMode::STABLE,
@@ -907,96 +840,6 @@ final class CollectionCacheMutationPlanner
         throw new \RuntimeException(
             "Cached collection relation '{$relationId}' requires deterministic invalidation metadata for {$context}."
         );
-    }
-
-    /**
-     * @param array<string,string> $paramColumns
-     * @param ?array<string,string> $properties
-     */
-    private function statementMutatesCollectionKey(
-        MapperIr $mapper,
-        StatementIr $statement,
-        ResultMapIr $resultMap,
-        array $paramColumns,
-        ?array $properties = null,
-    ): bool {
-        return CollectionKeyMutationDetector::statementMutates(
-            $statement,
-            $paramColumns,
-            $properties,
-            $this->writeMapColumnsForResultMap($mapper, $statement, $resultMap),
-        );
-    }
-
-    /**
-     * @return string[]
-     */
-    private function findWhereParamTokens(
-        MapperIr $mapper,
-        StatementIr $statement,
-        ResultMapIr $resultMap,
-        string $column,
-        ?string $property = null,
-    ): array {
-        $where = StatementPatternSql::extractWhereClause($statement);
-        if ($where === null) {
-            return [];
-        }
-
-        $tokens = [];
-        foreach ($this->whereTokenCandidates($mapper, $statement, $resultMap, $column, $property) as $candidate) {
-            $pattern = '/\b' . preg_quote($candidate, '/') . '\b\s*=\s*(?:#\{([^}]+)\}|:([A-Za-z_][A-Za-z0-9_.]*))/i';
-            if (preg_match_all($pattern, $where, $matches, \PREG_SET_ORDER) < 1) {
-                continue;
-            }
-            foreach ($matches as $match) {
-                $token = $match[1] !== '' ? $match[1] : ($match[2] ?? '');
-                if ($token === '' || isset($tokens[$token])) {
-                    continue;
-                }
-                $tokens[$token] = true;
-            }
-        }
-
-        return array_keys($tokens);
-    }
-
-    /**
-     * @return string[]
-     */
-    private function whereTokenCandidates(
-        MapperIr $mapper,
-        StatementIr $statement,
-        ResultMapIr $resultMap,
-        string $column,
-        ?string $property = null,
-    ): array {
-        $candidates = [];
-        foreach ([$column, $property] as $candidate) {
-            if (!is_string($candidate) || $candidate === '') {
-                continue;
-            }
-            $candidates[$candidate] = true;
-            if (str_contains($candidate, '.')) {
-                $tail = substr($candidate, strrpos($candidate, '.') + 1);
-                if ($tail !== '') {
-                    $candidates[$tail] = true;
-                }
-            }
-        }
-
-        if (is_string($property) && $property !== '') {
-            $writeMap = $this->resolveWriteMap($mapper, $statement);
-            if ($writeMap !== null && ltrim($writeMap->getType(), '\\') === ltrim($resultMap->getType(), '\\')) {
-                foreach (WriteMapPropertyMatcher::columnsForProperty(WriteMapColumnPlanner::plan($mapper, $writeMap), $property) as $candidate) {
-                    if ($candidate !== '') {
-                        $candidates[$candidate] = true;
-                    }
-                }
-            }
-        }
-
-        return array_keys($candidates);
     }
 
     /**
