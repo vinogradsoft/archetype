@@ -4,6 +4,7 @@
 
 ### Added
 
+- Run `explain --in <path> --statement <id> [--json]` to inspect the compiled SQL, binding sources, policies, relation loading and cache decisions without generating PHP or opening a database connection.
 - Pass `--dialect pg|mysql|mariadb|sqlite` to `codegen` and `diagnostics` to specialize SQL and validate directives for one database. Mixed connections retain automatic selection by default. Compiler callers can pass `dialect: SqlTarget::PgSql` to `compileXml()` or `compileAttributes()`.
 - Use `codegen --managed --out <directory>` with all active inputs to remove obsolete classes. Start with an empty directory and retain `.archetype-codegen.json`. Preview changes with `--list --dry-run`. Additive generation remains the default.
 - Repeat `--in` in `xml:merge`, `diagnostics` and `codegen` to apply XML files and directories in the order supplied. For `schema diff` and `schema plan`, repeat `--from-mapping` and `--to-mapping` independently. Each directory is sorted by resolved path. Repeated files apply once at their last position.

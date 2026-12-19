@@ -78,8 +78,11 @@ To see what the generator would produce, run the following from **this repositor
 
 ```sh
 composer install
+php bin/archetype explain --in tests/fixtures/xml/e2e --statement pageForShare --dialect mariadb
 php bin/archetype codegen --in tests/fixtures/xml/e2e --out var/generated --dry-run --list
 ```
+
+[`explain`](docs/en/cli.md#explain-a-mapper-statement) shows how a statement binds parameters, builds SQL and reads or writes objects. To remove obsolete classes on rebuild, use [`codegen --managed`](docs/en/cli.md#removing-obsolete-classes-on-rebuild) with a dedicated directory and the complete set of inputs.
 
 Archetype is under active development. Check the [changelog](CHANGELOG.md) before upgrading. Feedback is especially helpful when it includes the mapping, the SQL you expected and what happened instead. See [Contributing](CONTRIBUTING.md) for test instructions and [Security](SECURITY.md) for private reports.
 

@@ -63,6 +63,21 @@ The preview shows `create`, `update`, `keep` and `remove` without writing anythi
 
 Readers can see intermediate states across files. For live applications, build a separate release and switch after success. If `.archetype-codegen.tmp` remains after an interruption, check for another writer. Preserve the directory for inspection, including the original paths under `old/`, and rebuild in a fresh location.
 
+## Explain a mapper statement
+
+Inspect the selected source, bindings and object mapping before generating PHP. In the SQLite example, `readStation` binds the method argument `code` to `:code` and reads a `Station` using `StationMap`.
+
+```sh
+php vendor/bin/archetype explain --in mappers --statement readStation
+php vendor/bin/archetype explain --in mappers --statement readStation --dialect sqlite --json
+```
+
+Use the same ordered inputs, SQL profile, fetch profile and target as `codegen`. The command compiles the entire input, including attributes and hybrid mappings. If several mappers declare the same ID, add `--namespace 'App\Weather'`. An unknown or ambiguous ID exits with code `2`.
+
+In JSON, `source` identifies the winning XML definition or PHP method. Compare `requestedProfile` with `profile` to spot a fallback. Each entry in `variants` gives the SQL and binding sources. When the final shape depends on the call, `sql` is `null`. Check `runtime` and the template or dynamic nodes. Loop placeholders depend on the actual items. The report also covers policies, identity tracking, relation loading, caches, write order and any separate `selectKey`.
+
+The command writes no classes and opens no database connection. It shows the mapper compiler's decisions. Use `diagnostics` for driver checks and the database's own tools for execution plans.
+
 ## Inspect an XML merge
 
 `codegen` and `diagnostics` merge XML in memory. To inspect the merged XML and trace a query back to its source, pass the same inputs to `xml:merge` and export to a separate directory.

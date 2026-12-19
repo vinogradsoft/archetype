@@ -12,6 +12,7 @@ php vendor/bin/archetype codegen --in mappers --out var/generated --dry-run --li
 | Что вы хотите сделать | Команда |
 | --- | --- |
 | Получить PHP-классы по XML и атрибутам | `codegen` |
+| Узнать, какой SQL и способ загрузки выбрал компилятор | [`explain`](#explain) |
 | [Проверить маппинг, SQL и схему](diagnostics.md) | `diagnostics` |
 | [Посмотреть и очистить регионы кэша](l2-cache-ops.md) | `l2-cache` |
 | [Объединить несколько XML-файлов](xml-merge.md) | `xml:merge` |
@@ -85,6 +86,28 @@ php vendor/bin/archetype codegen --in mappers --dialect pg --out var/generated
 | `--fetch-profile <name>` | | Профиль загрузки связей для генерации |
 | `--list` | | Печатать пути файлов |
 | `--dry-run` | | Не записывать файлы |
+
+## explain
+
+Чтобы увидеть план одного метода до записи PHP, передайте `--statement` с его ID. В примере из [первого урока](../tutorials/getting-started.md) запрос `readStation` связывает аргумент `code` с `:code` и создаёт объект `Station` по карте `StationMap`.
+
+```bash
+php vendor/bin/archetype explain --in mappers --statement readStation
+php vendor/bin/archetype explain --in mappers --statement readStation --dialect sqlite --json
+```
+
+Укажите те же `--in` в том же порядке, что у `codegen`. Доступны также `--profile`, `--fetch-profile`, `--dialect`, `--interface`, `--autoload` и `--autoload-policy`. Команда компилирует весь набор, учитывая XML, атрибуты и их сочетание. Если ID встречается несколько раз, добавьте `--namespace 'App\Weather'`. Неизвестный или неоднозначный ID даёт код выхода `2`.
+
+| Поле JSON | Что проверить |
+|---|---|
+| `source`, `requestedProfile`, `profile` | Откуда взят запрос, какой SQL-профиль запросили и какой выбран. `profile: null` означает определение по умолчанию |
+| `client`, `dialect`, `parameters` | Подключение, целевая СУБД и порядок аргументов метода |
+| `variants` | Готовый `sql` и привязки `key` → `source`. В `auto` общий вариант называется `default`. При различиях появляются `standard`, `mysql` или отдельная блокировка `mariadb` |
+| `runtime` внутри варианта | Почему `sql` равен `null`. Изучите `template` либо дерево `nodes` с условиями, `bind`, ветвями и циклами. `inputs` хранит исходные пути. Имена для элементов `foreach` появятся во время вызова |
+| `policies`, `read` | Фильтры, карта результата, Identity Map, аргументы пагинации, стратегия загрузки связей и кэш |
+| `write`, `selectKey` | Получение ключа, оптимистическая блокировка, порядок операций в графе и сброс кэша. Для отдельного запроса ключа будут свои варианты SQL |
+
+`explain` работает без подключения к СУБД и без записи классов. Он показывает решения компилятора Archetype. План выполнения СУБД, стоимость запроса и фактические значения аргументов ему неизвестны. Для проверки статического SQL у драйвера используйте [`diagnostics`](diagnostics.md).
 
 ## diagnostics — проверка мапперов
 

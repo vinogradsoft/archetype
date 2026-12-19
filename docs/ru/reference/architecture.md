@@ -15,7 +15,7 @@ MapperValidator (ссылки, сигнатуры, граф записи)
         ↓
 Планирование SQL, чтения и записи для выбранного профиля
         ↓
-CompiledMapping ───→ Диагностика статического SQL
+CompiledMapping ───→ Диагностика статического SQL и explain
         ↓
 StubGenerator (генерация PHP-классов)
         ↓
@@ -23,6 +23,8 @@ GeneratedFiles → GenerationPlan → GenerationPublisher (запись на д�
         ↓
 Вызов методов из приложения
 ```
+
+Для разбора одного метода запустите [`explain`](cli-reference.md#explain). Он использует тот же `MappingLoader`, что и генератор. `LoadedMappings` хранит происхождение выбранного запроса отдельно от `CompiledMapping`. За итоговый статический SQL для `explain` и `diagnostics` отвечает `StatementSql`.
 
 ### Как проверяются зависимости
 

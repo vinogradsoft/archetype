@@ -38,6 +38,14 @@ fi
 php vendor/bin/archetype diagnostics --in mappers --no-sql --strict --json
 php vendor/bin/archetype diagnostics --in mappers --dialect sqlite --no-sql --strict --json > sqlite.json
 php -r 'if (json_decode(file_get_contents("sqlite.json"), true, flags: JSON_THROW_ON_ERROR)["dialect"] !== "sqlite") exit(1);'
+php vendor/bin/archetype explain --in mappers --statement readStation --dialect sqlite --json > statement.json
+php -r '
+    $plan = json_decode(file_get_contents("statement.json"), true, flags: JSON_THROW_ON_ERROR);
+    if ($plan["read"]["resultMap"] !== "StationMap" || $plan["variants"]["sqlite"]["bindings"] !== [["key" => "code", "source" => "code"]]) {
+        throw new RuntimeException("Unexpected readStation plan.");
+    }
+'
+test ! -d var/generated
 
 # The installed CLI must keep both inputs and the caller's order.
 php vendor/bin/archetype xml:merge --in mappers/weather.xml --in mappers/user.xml --out var/merged --strict --json > ordered.json

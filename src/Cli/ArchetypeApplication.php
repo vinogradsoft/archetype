@@ -13,6 +13,7 @@ final class ArchetypeApplication extends Application
         parent::__construct('Archetype CLI', InstalledVersions::getPrettyVersion('vinogradsoft/archetype') ?? 'dev');
         $this->addCommands([
             new CodegenCommand(),
+            new ExplainCommand(),
             new DiagnosticsCommand(),
             new XmlMergeCommand(),
             new SchemaCommand(),
