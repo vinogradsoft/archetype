@@ -17,7 +17,7 @@ final class StubGenerator
     public function __construct(?GeneratorContext $context = null, ?TemplateRenderer $templates = null)
     {
         $this->context = $context ?? new GeneratorContext();
-        $this->templates = $templates ?? new TemplateRenderer(__DIR__ . '/templates');
+        $this->templates = $templates ?? new TemplateRenderer();
         $this->collectionCachePlanner = new L2CollectionCachePlanner($this->context);
     }
 

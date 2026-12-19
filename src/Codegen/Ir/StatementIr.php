@@ -61,6 +61,9 @@ final class StatementIr
     private ?string $textSubstitution = null;
     private ?string $profile = null;
 
+    /** Its key receiver can be resolved once the method signature is known. */
+    public private(set) ?InsertOptionsIr $insert;
+
     public function __construct(
         private readonly string $kind,
         private readonly string $id,
@@ -68,11 +71,12 @@ final class StatementIr
         private readonly string $client = 'default',
         private readonly ?string $resultMapId = null,
         public readonly ?SelectOptionsIr $select = null,
-        public private(set) ?InsertOptionsIr $insert = null,
+        ?InsertOptionsIr $insert = null,
     ) {
         if (($select !== null && $kind !== self::KIND_SELECT) || ($insert !== null && $kind !== self::KIND_INSERT)) {
             throw new \InvalidArgumentException("Statement options do not match {$kind} '{$id}'");
         }
+        $this->insert = $insert;
     }
 
     public function getKind(): string

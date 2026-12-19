@@ -130,6 +130,10 @@ Use `returning="id"` with `pg` to retrieve the affected key. A skipped row needs
 
 Both sources use `StatementBuilder`. When constructing `StatementIr` directly, pass the normalized options in `select: new SelectOptionsIr(...)` or `insert: new InsertOptionsIr(...)`. Existing getters read the same values. When an option combination fails, check the reported statement ID and the source file of that variant.
 
+For a cached collection, `StatementAnalyzer` identifies assigned columns and predicates that hold in every supported branch. `CollectionKeyResolver` maps these facts to PHP properties and database columns. The validator and write planner share the same analysis for each generated mapper. For a read, `SelectFilterPlanner` determines which filters can be applied after assigning parameter names at build time.
+
+`TemplateRenderer` reads each bundled template once per instance. A custom template directory can override [the collection cache fragment](../../src/Codegen/Generator/templates/collection_cache.php.tpl). Existing directories without that fragment use the bundled version.
+
 ## Check a change
 
 Use the [XML schema](../../resources/xsd/mapper-v1.xsd) for editor completion. After changing a statement, a column alias or a PHP signature, [check the mapping and regenerate](cli.md). Deploy the generated classes with the application. If the database schema also changes, review and apply the migration separately.
