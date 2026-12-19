@@ -6,25 +6,18 @@ namespace Archetype\Cli;
 use Archetype\Tool\DiagnosticsOptions;
 use Archetype\Tool\DiagnosticsTool;
 use Archetype\Tool\ToolException;
-use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Input\InputOption;
 use Symfony\Component\Console\Output\OutputInterface;
 
-final class DiagnosticsCommand extends ScriptCommand
+final class DiagnosticsCommand extends MappingCommand
 {
     protected function configure(): void
     {
+        $this->addMappingOptions(xmlOnly: true);
         $this
             ->setName('diagnostics')
             ->setDescription('Validate XML mappings and SQL')
-            ->addOption('in', null, InputOption::VALUE_REQUIRED | InputOption::VALUE_IS_ARRAY, 'XML file or directory with XML mappings. Repeat in merge order.')
-            ->addOption('autoload', null, InputOption::VALUE_REQUIRED, 'Path to composer autoload.php')
-            ->addOption('autoload-policy', null, InputOption::VALUE_REQUIRED, 'Autoload policy: repo|any', 'repo')
-            ->addOption('interface', null, InputOption::VALUE_REQUIRED, 'Override interface FQCN from XML')
-            ->addOption('profile', null, InputOption::VALUE_REQUIRED, 'Select SQL profile (compile-time)')
-            ->addOption('dialect', null, InputOption::VALUE_REQUIRED, 'Target database for all inputs: auto|pg|mysql|mariadb|sqlite', 'auto')
-            ->addOption('fetch-profile', null, InputOption::VALUE_REQUIRED, 'Select fetch profile for relations (compile-time)')
             ->addOption('no-sql', null, InputOption::VALUE_NONE, 'Skip SQL validation step')
             ->addOption('schema', null, InputOption::VALUE_NONE, 'Validate schema using DB metadata (best-effort)')
             ->addOption('list', null, InputOption::VALUE_NONE, 'Print input XML files')
@@ -34,28 +27,16 @@ final class DiagnosticsCommand extends ScriptCommand
 
     protected function execute(InputInterface $input, OutputInterface $output): int
     {
-        $paths = (array)$input->getOption('in');
-        if ($paths === []) {
-            $this->writeError($output, 'Missing required option --in');
-            return Command::FAILURE;
-        }
-
-        $options = new DiagnosticsOptions(
-            inputPaths: $paths,
-            autoloadPath: $this->optionOrNull($input, 'autoload'),
-            interface: $this->optionOrNull($input, 'interface'),
-            profile: $this->optionOrNull($input, 'profile'),
-            fetchProfile: $this->optionOrNull($input, 'fetch-profile'),
-            noSql: (bool)$input->getOption('no-sql'),
-            schema: (bool)$input->getOption('schema'),
-            strict: (bool)$input->getOption('strict'),
-            autoloadPolicy: (string)$input->getOption('autoload-policy'),
-            dialect: (string)$input->getOption('dialect'),
-        );
         $json = (bool)$input->getOption('json');
         $list = (bool)$input->getOption('list');
 
         try {
+            $options = new DiagnosticsOptions(
+                ...$this->mappingArguments($input),
+                noSql: (bool)$input->getOption('no-sql'),
+                schema: (bool)$input->getOption('schema'),
+                strict: (bool)$input->getOption('strict'),
+            );
             $result = (new DiagnosticsTool($this->repoRoot()))->execute($options);
         } catch (ToolException $e) {
             $this->writeError($output, $e->getMessage());

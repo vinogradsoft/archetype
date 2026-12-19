@@ -11,49 +11,30 @@ use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Input\InputOption;
 use Symfony\Component\Console\Output\OutputInterface;
 
-final class CodegenCommand extends ScriptCommand
+final class CodegenCommand extends MappingCommand
 {
     protected function configure(): void
     {
+        $this->addMappingOptions();
         $this
             ->setName('codegen')
             ->setDescription('Generate mappers from XML and PHP attributes')
-            ->addOption('in', null, InputOption::VALUE_REQUIRED | InputOption::VALUE_IS_ARRAY, 'XML file or directory with mappings or PHP mapper interfaces. Repeat in merge order.')
             ->addOption('out', null, InputOption::VALUE_REQUIRED, 'Output directory for generated files (default: src)')
             ->addOption('managed', null, InputOption::VALUE_NONE, 'Synchronize a dedicated --out directory with the complete set of inputs')
-            ->addOption('autoload', null, InputOption::VALUE_REQUIRED, 'Path to composer autoload.php')
-            ->addOption('autoload-policy', null, InputOption::VALUE_REQUIRED, 'Autoload policy: repo|any', 'repo')
-            ->addOption('interface', null, InputOption::VALUE_REQUIRED, 'Override interface FQCN from XML')
-            ->addOption('profile', null, InputOption::VALUE_REQUIRED, 'Select SQL profile (compile-time)')
-            ->addOption('dialect', null, InputOption::VALUE_REQUIRED, 'Target database for all inputs: auto|pg|mysql|mariadb|sqlite', 'auto')
-            ->addOption('fetch-profile', null, InputOption::VALUE_REQUIRED, 'Select fetch profile for relations (compile-time)')
             ->addOption('list', null, InputOption::VALUE_NONE, 'Print generated file paths')
             ->addOption('dry-run', null, InputOption::VALUE_NONE, 'Do not write files, only simulate generation');
     }
 
     protected function execute(InputInterface $input, OutputInterface $output): int
     {
-        $paths = (array)$input->getOption('in');
-        if ($paths === []) {
-            $this->writeError($output, 'Missing required option --in');
-            return Command::FAILURE;
-        }
-
-        $options = new CodegenOptions(
-            inputPaths: $paths,
-            outDir: $this->optionOrNull($input, 'out'),
-            autoloadPath: $this->optionOrNull($input, 'autoload'),
-            interface: $this->optionOrNull($input, 'interface'),
-            profile: $this->optionOrNull($input, 'profile'),
-            fetchProfile: $this->optionOrNull($input, 'fetch-profile'),
-            list: (bool)$input->getOption('list'),
-            dryRun: (bool)$input->getOption('dry-run'),
-            autoloadPolicy: (string)$input->getOption('autoload-policy'),
-            managed: (bool)$input->getOption('managed'),
-            dialect: (string)$input->getOption('dialect'),
-        );
-
         try {
+            $options = new CodegenOptions(
+                ...$this->mappingArguments($input),
+                outDir: $this->optionOrNull($input, 'out'),
+                list: (bool)$input->getOption('list'),
+                dryRun: (bool)$input->getOption('dry-run'),
+                managed: (bool)$input->getOption('managed'),
+            );
             $result = (new CodegenTool($this->repoRoot()))->execute($options);
         } catch (ToolException $e) {
             $this->writeError($output, $e->getMessage());

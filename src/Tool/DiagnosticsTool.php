@@ -25,12 +25,8 @@ final class DiagnosticsTool
 
     public function execute(DiagnosticsOptions $options): DiagnosticsResult
     {
-        $this->validateOptions($options);
         $dialect = MappingInput::dialect($options->dialect);
-        $autoloadPolicy = $this->normalizeAutoloadPolicy($options->autoloadPolicy);
-        $this->requireAutoload($options->autoloadPath, $autoloadPolicy);
-
-        $merged = (new MappingInput($options->inputPaths, ToolException::EXIT_GENERIC))->merge();
+        $merged = (new MappingLoader($this->repoRoot))->open($options)->merge();
         $files = array_keys($merged->mapperKeyByFile);
 
         $compiler = new MappingCompiler();
@@ -100,19 +96,6 @@ final class DiagnosticsTool
         );
     }
 
-    private function validateOptions(DiagnosticsOptions $options): void
-    {
-        if ($options->interface !== null && $options->interface === '') {
-            $this->fail('interface must not be empty');
-        }
-        if ($options->profile !== null && $options->profile === '') {
-            $this->fail('profile must not be empty');
-        }
-        if ($options->fetchProfile !== null && $options->fetchProfile === '') {
-            $this->fail('fetchProfile must not be empty');
-        }
-    }
-
     private function registerDiagDb(ClientRegistry $registry, ?SqlTarget $dialect): bool
     {
         $pgHost = getenv('ARCHETYPE_TEST_PG_HOST');
@@ -169,50 +152,6 @@ final class DiagnosticsTool
         }
 
         return false;
-    }
-
-    private function fail(string $message, int $code = 1): never
-    {
-        throw new ToolException($message, $code);
-    }
-
-    private function requireAutoload(?string $autoloadPath, string $autoloadPolicy): void
-    {
-        $path = $autoloadPath ?: ($this->repoRoot . DIRECTORY_SEPARATOR . 'vendor' . DIRECTORY_SEPARATOR . 'autoload.php');
-        if (!is_file($path)) {
-            return;
-        }
-
-        $real = realpath($path);
-        if ($real === false || !is_file($real)) {
-            $this->fail('Failed to resolve autoload file: ' . $path);
-        }
-        if ($autoloadPolicy === 'repo' && !$this->isPathInsideRepoRoot($real)) {
-            $this->fail("Autoload file escapes repository root under policy 'repo': " . $path);
-        }
-
-        require_once $real;
-    }
-
-    private function normalizeAutoloadPolicy(string $raw): string
-    {
-        $policy = strtolower(trim($raw));
-        if ($policy === 'repo' || $policy === 'any') {
-            return $policy;
-        }
-        $this->fail("Invalid --autoload-policy, expected repo|any (got '{$raw}')");
-    }
-
-    private function isPathInsideRepoRoot(string $path): bool
-    {
-        $root = realpath($this->repoRoot);
-        if ($root === false || !is_dir($root)) {
-            $this->fail('Repository root could not be resolved: ' . $this->repoRoot);
-        }
-        $root = rtrim($root, DIRECTORY_SEPARATOR);
-        $prefix = $root . DIRECTORY_SEPARATOR;
-
-        return $path === $root || str_starts_with($path, $prefix);
     }
 
     /**

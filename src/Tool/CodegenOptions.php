@@ -3,21 +3,22 @@ declare(strict_types=1);
 
 namespace Archetype\Tool;
 
-final class CodegenOptions
+final readonly class CodegenOptions extends MappingOptions
 {
     /** @param list<string> $inputPaths */
     public function __construct(
-        public readonly array $inputPaths,
-        public readonly ?string $outDir = null,
-        public readonly ?string $autoloadPath = null,
-        public readonly ?string $interface = null,
-        public readonly ?string $profile = null,
-        public readonly ?string $fetchProfile = null,
-        public readonly bool $list = false,
-        public readonly bool $dryRun = false,
-        public readonly string $autoloadPolicy = 'repo',
-        public readonly bool $managed = false,
-        public readonly ?string $dialect = null,
+        array $inputPaths,
+        public ?string $outDir = null,
+        ?string $autoloadPath = null,
+        ?string $interface = null,
+        ?string $profile = null,
+        ?string $fetchProfile = null,
+        public bool $list = false,
+        public bool $dryRun = false,
+        string $autoloadPolicy = 'repo',
+        public bool $managed = false,
+        ?string $dialect = null,
     ) {
+        parent::__construct($inputPaths, $autoloadPath, $interface, $profile, $fetchProfile, $autoloadPolicy, $dialect);
     }
 }
