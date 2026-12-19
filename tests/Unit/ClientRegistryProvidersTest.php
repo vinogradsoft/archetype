@@ -7,6 +7,7 @@ use Archetype\Database\BuiltInClientRegistrarInterface;
 use Archetype\Database\Client;
 use Archetype\Database\ClientProviderInterface;
 use Archetype\Database\ClientRegistrarInterface;
+use Archetype\Database\ClientRegistrationInterface;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\HttpClientProvider;
 use Archetype\Database\HttpTransportInterface;
@@ -289,7 +290,7 @@ final class ClientRegistryProvidersTest extends TestCase
         }
     }
 
-    public function testExistingProviderAndRegistryOverridesKeepTheirConcreteSignatures(): void
+    public function testClusterProviderRegistersThePairAndTheRouterThroughTheContract(): void
     {
         $registry = new class extends ClientRegistry {
             public int $registrations = 0;
@@ -308,7 +309,7 @@ final class ClientRegistryProvidersTest extends TestCase
             public function key(): string { return ' Cluster '; }
 
             #[\Override]
-            public function register(ClientRegistry $registry, string $name, array $params): void
+            public function register(ClientRegistrationInterface $registry, string $name, array $params): void
             {
                 $this->owner = \WeakReference::create($registry);
                 $registry->register($name . '.primary', static fn() => $params['primary']);
@@ -344,7 +345,7 @@ final class ClientRegistryProvidersTest extends TestCase
             public int $calls = 0;
             public function __construct(private string $key) {}
             public function key(): string { return ' ' . strtoupper($this->key) . ' '; }
-            public function register(ClientRegistry $registry, string $name, array $params): void
+            public function register(ClientRegistrarInterface $registry, string $name, array $params): void
             {
                 $this->calls++;
                 $registry->register($name, static fn() => $params['instance']);

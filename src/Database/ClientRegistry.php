@@ -3,9 +3,9 @@ declare(strict_types=1);
 
 namespace Archetype\Database;
 
-class ClientRegistry implements ClientRegistryInterface, ClientRegistrarInterface, BuiltInClientRegistrarInterface
+class ClientRegistry implements ClientRegistryInterface, ClientRegistrationInterface
 {
-    /** @var array<string, \Closure(self, string, array<string, mixed>):void> */
+    /** @var array<string, ClientProviderInterface> */
     private array $providers = [];
 
     /** @var array<string, \Closure(self): mixed> Factory results are checked before caching. */
@@ -78,8 +78,7 @@ class ClientRegistry implements ClientRegistryInterface, ClientRegistrarInterfac
         if ($key === '') {
             throw new \RuntimeException('Provider key must not be empty.');
         }
-        // Older providers register aliases or multiple clients and need the concrete registry.
-        $this->providers[$key] = $provider->register(...);
+        $this->providers[$key] = $provider;
     }
 
     public function hasProvider(string $key): bool
@@ -108,7 +107,7 @@ class ClientRegistry implements ClientRegistryInterface, ClientRegistrarInterfac
         if ($provider === null) {
             throw new \RuntimeException("Client provider '{$providerKey}' is not registered.");
         }
-        $provider($this, $name, $params);
+        $provider->register($this, $name, $params);
     }
 
     /**
@@ -116,6 +115,7 @@ class ClientRegistry implements ClientRegistryInterface, ClientRegistrarInterfac
      *
      * $registry->registerReadWrite('default', 'default_primary', 'default_replica', 1.5);
      */
+    #[\Override]
     public function registerReadWrite(
         string $name,
         string $primaryName,
@@ -298,24 +298,14 @@ class ClientRegistry implements ClientRegistryInterface, ClientRegistrarInterfac
 
     private function registerDefaultProviders(): void
     {
-        // Share stateless callbacks. Overriding a key copies the array for that registry only.
-        static $defaults = [
-            PdoClientFactory::PGSQL => static function (
-                BuiltInClientRegistrarInterface $registry, string $name, array $params
-            ): void {
-                $registry->registerPdoPg($name, $params);
-            },
-            PdoClientFactory::MYSQL => static function (
-                BuiltInClientRegistrarInterface $registry, string $name, array $params
-            ): void {
-                $registry->registerPdoMy($name, $params);
-            },
-            HttpClientFactory::KEY => static function (
-                BuiltInClientRegistrarInterface $registry, string $name, array $params
-            ): void {
-                $registry->registerHttp($name, $params);
-            },
-        ];
+        // Stateless providers are shared. Replacing one key only changes this registry.
+        static $defaults = null;
+        if ($defaults === null) {
+            $defaults = [];
+            foreach ([new PdoPgClientProvider(), new PdoMyClientProvider(), new HttpClientProvider()] as $provider) {
+                $defaults[$provider->key()] = $provider;
+            }
+        }
         $this->providers = $defaults;
     }
 
