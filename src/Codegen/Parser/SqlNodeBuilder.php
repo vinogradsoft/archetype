@@ -8,6 +8,7 @@ use Archetype\Codegen\Ir\Sql\SqlBindNode;
 use Archetype\Codegen\Ir\Sql\SqlChooseNode;
 use Archetype\Codegen\Ir\Sql\SqlForeachNode;
 use Archetype\Codegen\Ir\Sql\SqlIfNode;
+use Archetype\Codegen\Ir\Sql\SqlNode;
 use Archetype\Codegen\Ir\Sql\SqlSetNode;
 use Archetype\Codegen\Ir\Sql\SqlTestExpr;
 use Archetype\Codegen\Ir\Sql\SqlTextNode;
@@ -38,7 +39,7 @@ final class SqlNodeBuilder
     /**
      * @param string[] $ignoreTags
      * @param list<string> $stack
-     * @return array<\Archetype\Codegen\Ir\Sql\SqlNode>
+     * @return SqlNode[]
      */
     public function buildSqlNodes(
         DOMElement $node,
@@ -92,7 +93,7 @@ final class SqlNodeBuilder
 
     /**
      * @param list<string> $stack
-     * @return array<\Archetype\Codegen\Ir\Sql\SqlNode>
+     * @return SqlNode[]
      */
     private function buildIncludeNodes(DOMElement $node, array $stack, bool $allowDynamic): array
     {
@@ -330,7 +331,7 @@ final class SqlNodeBuilder
     }
 
     /**
-     * @param array<\Archetype\Codegen\Ir\Sql\SqlNode> $nodes
+     * @param SqlNode[] $nodes
      * @return array{
      *     params: list<string>, textParams: list<string>, testParams: list<string>,
      *     foreachCollections: array<string, array<string, ?string>>, bindNames: list<string>, bindParams: list<string>,
@@ -370,7 +371,7 @@ final class SqlNodeBuilder
     }
 
     /**
-     * @param array<\Archetype\Codegen\Ir\Sql\SqlNode> $nodes
+     * @param SqlNode[] $nodes
      * @param SqlInputs $inputs
      * @param array<string, 'bind'|'index'|array{collection:?string}> $locals
      */
@@ -425,6 +426,8 @@ final class SqlNodeBuilder
                     $this->collectReferences($node->getTest()->getParams(), $locals, $inputs['testParams']);
                 }
                 $this->collectScope($node->getChildren(), $inputs, $locals);
+            } else {
+                throw new MapperParseException('Unsupported SQL node ' . $node::class);
             }
         }
     }
@@ -454,41 +457,46 @@ final class SqlNodeBuilder
     }
 
     /**
-     * @param array<\Archetype\Codegen\Ir\Sql\SqlNode> $nodes
+     * @param SqlNode[] $nodes
      */
     public function tryRenderStaticSql(array $nodes): ?string
     {
-        $parts = [];
-        foreach ($nodes as $node) {
-            if ($node instanceof SqlTextNode) {
-                $parts[] = $node->getSql();
-                continue;
-            }
-            if ($node instanceof SqlWhereNode || $node instanceof SqlSetNode || $node instanceof SqlTrimNode) {
-                $inner = $this->tryRenderStaticSql($node->getChildren());
-                if ($inner === null) {
-                    return null;
-                }
-                $parts[] = SqlAlternatives::wrap($node, $inner);
-                continue;
-            }
-            return null;
-        }
-        return SqlHelper::normalizeSql(implode('', $parts));
+        return $this->renderText($nodes, forValidation: false);
     }
 
     /**
-     * Inspect all branches of a dynamic statement, keeping subqueries inside their parentheses.
-     * This text is only used for statement-level checks. Never execute it.
-     *
-     * @param array<\Archetype\Codegen\Ir\Sql\SqlNode> $nodes
+     * Inspect all branches for statement-level checks, preserving subquery boundaries.
+     * Never execute this text or infer collection keys from it.
+     * @param SqlNode[] $nodes
      */
     public function sqlForValidation(array $nodes): string
+    {
+        return $this->renderText($nodes, forValidation: true);
+    }
+
+    /**
+     * Static SQL stops at the first dynamic node. Validation visits every alternative
+     * and keeps its contents separate, without inventing WHERE or SET keywords.
+     * @param SqlNode[] $nodes
+     * @return ($forValidation is true ? string : string|null)
+     */
+    private function renderText(array $nodes, bool $forValidation): ?string
     {
         $sql = '';
         foreach ($nodes as $node) {
             if ($node instanceof SqlTextNode) {
                 $sql .= $node->getSql();
+            } elseif ($node instanceof SqlWhereNode || $node instanceof SqlSetNode || $node instanceof SqlTrimNode) {
+                $inner = $this->renderText($node->getChildren(), $forValidation);
+                if ($inner === null) {
+                    return null;
+                }
+                if (!$forValidation || $node instanceof SqlTrimNode) {
+                    $inner = SqlAlternatives::wrap($node, $inner);
+                }
+                $sql .= $forValidation ? ' ' . $inner . ' ' : $inner;
+            } elseif (!$forValidation) {
+                return null;
             } elseif ($node instanceof SqlChooseNode) {
                 foreach ($node->getWhens() as $when) {
                     $sql .= ' ' . $this->sqlForValidation($when->getChildren());
@@ -497,12 +505,12 @@ final class SqlNodeBuilder
             } elseif ($node instanceof SqlForeachNode) {
                 $sql .= ' ' . $node->getOpen() . $this->sqlForValidation($node->getChildren())
                     . $node->getClose() . ' ' . $node->getEmptySql()?->getSql() . ' ';
-            } elseif ($node instanceof SqlTrimNode) {
-                $sql .= ' ' . SqlAlternatives::wrap($node, $this->sqlForValidation($node->getChildren())) . ' ';
-            } elseif ($node instanceof SqlIfNode || $node instanceof SqlWhereNode || $node instanceof SqlSetNode) {
+            } elseif ($node instanceof SqlIfNode) {
                 $sql .= ' ' . $this->sqlForValidation($node->getChildren()) . ' ';
+            } elseif (!$node instanceof SqlBindNode) {
+                throw new MapperParseException('Unsupported SQL node ' . $node::class);
             }
         }
-        return $sql;
+        return $forValidation ? $sql : SqlHelper::normalizeSql($sql);
     }
 }
