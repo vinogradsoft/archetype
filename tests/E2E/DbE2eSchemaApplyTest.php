@@ -361,10 +361,16 @@ XML;
 
             $client->delete("DELETE FROM {$member} WHERE id = 11");
             self::assertCount(1, $client->select("SELECT id FROM {$group} WHERE lead_id IS NULL"));
-            foreach ($create['rollback'] as $statement) {
-                $client->update($statement);
+            $drop = $generator->generate($target, $empty);
+            self::assertSame($create['rollback'], $drop['statements']);
+            self::assertSame($driver === 'pgsql', $drop['idempotent']);
+            $runs = $drop['idempotent'] ? 2 : 1;
+            for ($run = 0; $run < $runs; ++$run) {
+                foreach ($drop['statements'] as $statement) {
+                    $client->update($statement);
+                }
+                self::assertSame([], array_intersect_key($exporter->export($client)['tables'], $target['tables']));
             }
-            self::assertSame([], array_intersect_key($exporter->export($client)['tables'], $target['tables']));
         } finally {
             $remaining = $exporter->export($client)['tables'];
             if (isset($remaining[$group]['foreignKeys'][$lead])) {

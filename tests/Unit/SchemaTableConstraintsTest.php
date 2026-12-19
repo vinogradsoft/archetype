@@ -27,7 +27,7 @@ final class SchemaTableConstraintsTest extends TestCase
     }
 
     /** @dataProvider drivers */
-    public function testNewTableIncludesItsIndexesAndForeignKeys(string $driver, string $quote): void
+    public function testNewTableIncludesItsIndexesAndForeignKeys(string $driver, string $quote, string $drop): void
     {
         $from = ['driver' => $driver, 'tables' => ['stations' => self::STATIONS]];
         $to = $from;
@@ -47,6 +47,14 @@ final class SchemaTableConstraintsTest extends TestCase
         self::assertCount(2, $sql['idempotencyWarnings']);
         self::assertSame('manual', $sql['risk']['down']['overall']);
         self::assertSame([], $generator->generate($to, $to)['statements']);
+
+        $both = $generator->generate(['tables' => []], $to);
+        $guard = $driver === 'pgsql' ? 'IF EXISTS ' : '';
+        self::assertSame(str_replace('"', $quote, [
+            'ALTER TABLE ' . $guard . '"notes" ' . $drop . ' "fk_notes_station"',
+            'DROP TABLE IF EXISTS "notes"',
+            'DROP TABLE IF EXISTS "stations"',
+        ]), $both['rollback']);
     }
 
     /** @dataProvider drivers */

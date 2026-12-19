@@ -111,7 +111,7 @@ final class SchemaSqlGenerator
             }
             foreach ($change->foreignKeyOperations($changes) as $name => [$old, $new]) {
                 if ($old !== null) {
-                    $dropForeignKeys[] = $this->dropFkSql($driver, $table, $name);
+                    $dropForeignKeys[] = $this->dropFkSql($driver, $table, $name, $change->to === null);
                 }
                 if ($new !== null) {
                     $addForeignKeys[] = $this->addFkSql($driver, $table, $name, $new);
@@ -226,10 +226,11 @@ final class SchemaSqlGenerator
         }
     }
 
-    private function dropFkSql(string $driver, string $table, string $name): string
+    private function dropFkSql(string $driver, string $table, string $name, bool $droppingTable): string
     {
+        $guard = $driver === 'pgsql' && $droppingTable ? 'IF EXISTS ' : '';
         $drop = $driver === 'mysql' ? ' DROP FOREIGN KEY ' : ' DROP CONSTRAINT IF EXISTS ';
-        return 'ALTER TABLE ' . $this->quoteIdent($driver, $table) . $drop . $this->quoteIdent($driver, $name);
+        return 'ALTER TABLE ' . $guard . $this->quoteIdent($driver, $table) . $drop . $this->quoteIdent($driver, $name);
     }
 
     /** @param ForeignKeyDefinition $fk */
