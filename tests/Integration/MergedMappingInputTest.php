@@ -768,6 +768,51 @@ XML);
         yield 'override outside the interface directory' => [true];
     }
 
+    public static function nestedErrors(): iterable
+    {
+        yield 'criteria' => ['<criteria id="Filters" resultMap="User"><field name="id" column="id" ops="eq">',
+            '</field></criteria>', '<field> must be empty'];
+        yield 'unused fragment' => ['<sql id="scope"><bind name="n" value="1">',
+            '</bind></sql>', '<bind> must be empty'];
+        yield 'statement' => ['<select id="bad" resultType="array">SELECT 1 <bind name="n" value="1">',
+            '</bind></select>', '<bind> must be empty'];
+    }
+
+    /** @dataProvider nestedErrors */
+    public function testMergedErrorsPreserveTheOriginalFileAndChildLine(string $open, string $close, string $error): void
+    {
+        $file = $this->dir . '/module.xml';
+        $other = $this->dir . '/app.xml';
+        file_put_contents($file, <<<XML
+<mapper namespace="Test\Source">
+  <!-- original line before merging -->
+  {$open}
+    <typo/>
+  {$close}
+</mapper>
+XML);
+        file_put_contents($other, '<mapper namespace="Test\Source"><select id="read" resultType="array">SELECT 1</select></mapper>');
+        $diag = (new DiagnosticsTool())->execute(new DiagnosticsOptions([$file, $other], noSql: true, strict: true));
+        self::assertCount(1, $diag->parseErrors);
+        self::assertStringContainsString($file . ':4: ' . $error, $diag->parseErrors[0]);
+    }
+
+    public function testMissingConstructorArgumentIsReportedBeforeAnyRendering(): void
+    {
+        $file = $this->dir . '/users.xml';
+        $out = $this->dir . '/generated';
+        $xml = file_get_contents(__DIR__ . '/../fixtures/xml/codegen/codegen-user-constructor.xml');
+        file_put_contents($file, str_replace('<result property="name" column="name"/>', '', $xml));
+        $args = ['--in', $file];
+        $report = json_decode($this->runCli(['diagnostics', ...$args, '--strict', '--no-sql', '--json'], 2), true, flags: JSON_THROW_ON_ERROR);
+        $error = substr($report['parse']['errors'][0], strlen('[parse] '));
+        self::assertStringContainsString("Constructor param 'name' not found in resultMap 'UserMap'", $error);
+        self::assertStringContainsString($file . ':3:', $error);
+        self::assertStringContainsString($error, $this->runCli(['codegen', ...$args, '--dry-run', '--out', $out], 1));
+        self::assertStringContainsString($error, $this->runCli(['explain', ...$args, '--statement', 'selectUsers'], 1));
+        self::assertDirectoryDoesNotExist($out);
+    }
+
     public function testLazyTargetFailureIsTheSameForAllCompileCommands(): void
     {
         $file = $this->dir . '/lazy.xml';

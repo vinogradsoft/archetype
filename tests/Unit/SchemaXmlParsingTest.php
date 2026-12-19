@@ -3,6 +3,8 @@ declare(strict_types=1);
 
 namespace Test\Unit;
 
+use Archetype\Codegen\MappingCompiler;
+use Archetype\Codegen\Parser\MapperXmlDocument;
 use Archetype\Codegen\Parser\MapperXmlParser;
 use PHPUnit\Framework\TestCase;
 
@@ -16,8 +18,9 @@ final class SchemaXmlParsingTest extends TestCase
     public function testParsesBasicSchemaMapper(): void
     {
         $parser = new MapperXmlParser();
-        $parser->parseFile(self::fixturesDir() . '/schema-basic.xml');
-        $schema = $parser->getLastSchemaIr();
+        $draft = $parser->parseDraft(MapperXmlDocument::readFile(self::fixturesDir() . '/schema-basic.xml'));
+        (new MappingCompiler())->validateDraft($draft);
+        $schema = $draft->schema;
 
         self::assertFalse($schema->isEmpty());
         self::assertCount(1, $schema->getTables());
@@ -70,9 +73,9 @@ final class SchemaXmlParsingTest extends TestCase
     /** @dataProvider invalidIndexes */
     public function testInvalidIndexesFailBeforeGeneration(string $index, string $message): void
     {
-        $this->expectException(\Archetype\Codegen\Parser\MapperParseException::class);
+        $this->expectException(\Archetype\Codegen\MappingException::class);
         $this->expectExceptionMessage($message);
-        (new MapperXmlParser())->parseString(<<<XML
+        (new MappingCompiler())->validateXml(<<<XML
 <mapper namespace="App\Notes">
     <resultMap id="Note" type="App\Notes\Note" table="notes">
         <id property="id" column="id" dbType="integer"/>
@@ -96,9 +99,9 @@ XML);
 
     public function testIndexCannotBeIgnoredByATablelessMap(): void
     {
-        $this->expectException(\Archetype\Codegen\Parser\MapperParseException::class);
+        $this->expectException(\Archetype\Codegen\MappingException::class);
         $this->expectExceptionMessage('requires a table');
-        (new MapperXmlParser())->parseString(<<<'XML'
+        (new MappingCompiler())->validateXml(<<<'XML'
 <mapper namespace="App\Notes">
     <resultMap id="Note" type="App\Notes\Note">
         <id property="id" column="id"/>
@@ -111,7 +114,7 @@ XML);
     public function testIndexMayPrecedeItsColumn(): void
     {
         $parser = new MapperXmlParser();
-        $parser->parseString(<<<'XML'
+        $draft = $parser->parseDraft(<<<'XML'
 <mapper namespace="App\Notes">
     <resultMap id="Note" type="App\Notes\Note" table="notes">
         <index columns="station_id"/>
@@ -120,14 +123,16 @@ XML);
     </resultMap>
 </mapper>
 XML);
-        self::assertSame(['station_id'], $parser->getLastSchemaIr()->getTables()[0]->getIndexes()['idx_notes_station_id']->getColumns());
+        (new MappingCompiler())->validateDraft($draft);
+        self::assertSame(['station_id'], $draft->schema->getTables()[0]->getIndexes()['idx_notes_station_id']->getColumns());
     }
 
     public function testParsesMultiTableMapper(): void
     {
         $parser = new MapperXmlParser();
-        $parser->parseFile(self::fixturesDir() . '/schema-multi-table.xml');
-        $schema = $parser->getLastSchemaIr();
+        $draft = $parser->parseDraft(MapperXmlDocument::readFile(self::fixturesDir() . '/schema-multi-table.xml'));
+        (new MappingCompiler())->validateDraft($draft);
+        $schema = $draft->schema;
 
         self::assertCount(2, $schema->getTables());
         self::assertSame('posts', $schema->getTables()[0]->getName());
@@ -146,8 +151,9 @@ XML);
     public function testMapperWithoutSchemaMetadataYieldsEmptyRoot(): void
     {
         $parser = new MapperXmlParser();
-        $parser->parseFile(self::fixturesDir() . '/schema-no-metadata.xml');
-        $schema = $parser->getLastSchemaIr();
+        $draft = $parser->parseDraft(MapperXmlDocument::readFile(self::fixturesDir() . '/schema-no-metadata.xml'));
+        (new MappingCompiler())->validateDraft($draft);
+        $schema = $draft->schema;
 
         self::assertTrue($schema->isEmpty());
         self::assertSame([], $schema->getTables());
@@ -166,9 +172,9 @@ XML);
 XML;
 
         $parser = new MapperXmlParser();
-        $this->expectException(\Archetype\Codegen\Parser\MapperParseException::class);
+        $this->expectException(\Archetype\Codegen\MappingException::class);
         $this->expectExceptionMessage('requires dbType');
-        $parser->parseString($xml);
+        (new MappingCompiler())->validateXml($xml);
     }
 
     public function testMissingNullableOnResultFieldThrowsParseError(): void
@@ -184,9 +190,9 @@ XML;
 XML;
 
         $parser = new MapperXmlParser();
-        $this->expectException(\Archetype\Codegen\Parser\MapperParseException::class);
+        $this->expectException(\Archetype\Codegen\MappingException::class);
         $this->expectExceptionMessage('requires nullable');
-        $parser->parseString($xml);
+        (new MappingCompiler())->validateXml($xml);
     }
 
     public function testIdFieldGetsImplicitNullableFalse(): void
@@ -201,8 +207,9 @@ XML;
 XML;
 
         $parser = new MapperXmlParser();
-        $parser->parseString($xml);
-        $schema = $parser->getLastSchemaIr();
+        $draft = $parser->parseDraft($xml);
+        (new MappingCompiler())->validateDraft($draft);
+        $schema = $draft->schema;
 
         self::assertCount(1, $schema->getTables());
         $col = $schema->getTables()[0]->getColumns()[0];
@@ -223,15 +230,16 @@ XML;
 XML;
 
         $parser = new MapperXmlParser();
-        $this->expectException(\Archetype\Codegen\Parser\MapperParseException::class);
+        $this->expectException(\Archetype\Codegen\MappingException::class);
         $this->expectExceptionMessage("Invalid nullable value");
-        $parser->parseString($xml);
+        (new MappingCompiler())->validateXml($xml);
     }
 
     public function testSchemaDoesNotPolluteOrmIr(): void
     {
         $parser = new MapperXmlParser();
-        $mapper = $parser->parseFile(self::fixturesDir() . '/schema-basic.xml');
+        $draft = $parser->parseDraft(MapperXmlDocument::readFile(self::fixturesDir() . '/schema-basic.xml'));
+        $mapper = (new MappingCompiler())->validateDraft($draft);
 
         // ORM IR should parse normally — resultMap exists
         self::assertNotNull($mapper->getResultMap('UserMap'));
@@ -240,15 +248,17 @@ XML;
         self::assertSame('id', $field->getColumn());
 
         // Schema IR should be separate
-        $schema = $parser->getLastSchemaIr();
+        $schema = $draft->schema;
         self::assertCount(1, $schema->getTables());
     }
 
-    public function testFreshParserReturnsEmptySchema(): void
+    public function testSchemaLivesOnItsDraftWhenParserIsReused(): void
     {
         $parser = new MapperXmlParser();
-        $schema = $parser->getLastSchemaIr();
+        $first = $parser->parseDraft(MapperXmlDocument::readFile(self::fixturesDir() . '/schema-basic.xml'));
+        $second = $parser->parseDraft('<mapper namespace="Other"/>');
 
-        self::assertTrue($schema->isEmpty());
+        self::assertTrue($second->schema->isEmpty());
+        self::assertCount(1, $first->schema->getTables());
     }
 }

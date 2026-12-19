@@ -7,31 +7,21 @@ use Archetype\Codegen\Ir\EmbeddableMapIr;
 use Archetype\Codegen\Ir\EmbeddableRefIr;
 use Archetype\Codegen\Ir\FieldMapIr;
 use Archetype\Codegen\Ir\MapperIr;
-use Archetype\Codegen\Ir\PropertyMapFieldIr;
-use Archetype\Codegen\Ir\PropertyMapIr;
 use Archetype\Codegen\Ir\RelationMapIr;
 use Archetype\Codegen\Ir\ResultMapIr;
+use Archetype\Codegen\MappingException;
 use Archetype\Schema\Ir\MapperSchemaIr;
 use DOMElement;
 
-final class ResultMapParser
+final readonly class ResultMapParser
 {
     use MapperParserHelpers;
 
-    private MapperSchemaIr $collectedSchema;
-    private readonly RelationMapParser $relations;
-
     public function __construct(
-        ?string $fetchProfile = null,
-    ) {
-        $this->collectedSchema = new MapperSchemaIr();
-        $this->relations = new RelationMapParser($fetchProfile);
-    }
-
-    public function getCollectedSchema(): MapperSchemaIr
-    {
-        return $this->collectedSchema;
-    }
+        private MapperSchemaIr $schema,
+        private RelationMapParser $relations,
+        private FieldMappingParser $fields,
+    ) {}
 
     public function parseResultMap(DOMElement $node, MapperIr $mapper): void
     {
@@ -53,7 +43,7 @@ final class ResultMapParser
         ]);
         $id = $this->requireAttribute($node, 'id');
         if (!$this->isValidIdentifier($id)) {
-            throw new MapperParseException("Invalid resultMap id: {$id}");
+            throw new MappingException("Invalid resultMap id: {$id}");
         }
         $type = $this->requireAttribute($node, 'type');
         $this->assertValidPhpClassName($type, "resultMap '{$id}'", 'resultMap type');
@@ -87,17 +77,17 @@ final class ResultMapParser
         $this->assertPersistMissingId($persistMissingId, "resultMap '{$id}'");
         if ($persistMissingId !== ResultMapIr::PERSIST_MISSING_ID_ERROR
             && $idStrategy !== ResultMapIr::ID_STRATEGY_GENERATED) {
-            throw new MapperParseException(
+            throw new MappingException(
                 "persistMissingId is only allowed with idStrategy=\"generated\" in resultMap '{$id}'"
             );
         }
         if ($persistMissingId === ResultMapIr::PERSIST_MISSING_ID_INSERT && $insertId === null) {
-            throw new MapperParseException(
+            throw new MappingException(
                 "persistMissingId=\"insert\" requires insert statement in resultMap '{$id}'"
             );
         }
         if ($cacheRegion !== null && $cacheUsage === null) {
-            throw new MapperParseException("cacheRegion requires cacheUsage in resultMap '{$id}'");
+            throw new MappingException("cacheRegion requires cacheUsage in resultMap '{$id}'");
         }
         if ($cacheUsage !== null && $cacheRegion === null) {
             $cacheRegion = $type;
@@ -120,135 +110,29 @@ final class ResultMapParser
         $constructorArgs = null;
         $discriminator = null;
 
-        foreach ($node->childNodes as $child) {
-            if ($child->nodeType !== XML_ELEMENT_NODE) {
-                continue;
-            }
-            /** @var DOMElement $child */
+        foreach (MapperXmlDocument::elements($node) as $child) {
             $tag = $child->nodeName;
             if ($tag === 'constructor') {
                 if ($constructorArgs !== null) {
-                    throw new MapperParseException("Duplicate <constructor> in resultMap '{$id}'");
+                    throw new MappingException("Duplicate <constructor> in resultMap '{$id}'");
                 }
-                $this->assertAllowedAttributes($child, []);
-                $constructorArgs = [];
-                $seenArgs = [];
-                foreach ($child->childNodes as $argNode) {
-                    if ($argNode->nodeType !== XML_ELEMENT_NODE) {
-                        continue;
-                    }
-                    /** @var DOMElement $argNode */
-                    if ($argNode->nodeName !== 'arg') {
-                        throw new MapperParseException("Unsupported tag in constructor: <{$argNode->nodeName}>");
-                    }
-                    $this->assertAllowedAttributes($argNode, ['property']);
-                    $property = $this->requireAttribute($argNode, 'property');
-                    if (!$this->isValidIdentifier($property) || $this->isNestedProperty($property)) {
-                        throw new MapperParseException("Invalid constructor property '{$property}' in resultMap '{$id}'");
-                    }
-                    if (isset($seenArgs[$property])) {
-                        throw new MapperParseException("Duplicate constructor property '{$property}' in resultMap '{$id}'");
-                    }
-                    $seenArgs[$property] = true;
-                    $constructorArgs[] = $property;
-                }
+                $constructorArgs = $this->constructorArguments($child, "resultMap '{$id}'");
                 continue;
             }
             if ($tag === 'discriminator') {
                 if ($discriminator !== null) {
-                    throw new MapperParseException("Duplicate <discriminator> in resultMap '{$id}'");
+                    throw new MappingException("Duplicate <discriminator> in resultMap '{$id}'");
                 }
                 $discriminator = $this->parseDiscriminator($child, $id);
                 continue;
             }
             if ($tag === FieldMapIr::KIND_ID || $tag === FieldMapIr::KIND_RESULT) {
-                $this->assertAllowedAttributes($child, [
-                    'property',
-                    'column',
-                    'converter',
-                    'cast',
-                    'secret',
-                    'readAccess',
-                    'writeAccess',
-                    'assign',
-                    'getter',
-                    'setter',
-                    'dbType',
-                    'nullable',
-                    'default',
-                    'generated',
-                ]);
-                $property = $this->requireAttribute($child, 'property');
-                $column = $this->requireAttribute($child, 'column');
-                $converter = $this->readOptionalNonEmptyAttribute($child, 'converter');
-                $cast = $this->readOptionalNonEmptyAttribute($child, 'cast');
-                $secret = $this->readOptionalBoolAttribute($child, 'secret') ?? false;
-                $converter = $this->resolveSecretConverter(
-                    $mapper,
-                    $converter,
-                    $secret,
-                    "resultMap field '{$property}'"
-                );
-                if ($converter !== null) {
-                    $this->assertValidPhpClassName($converter, "resultMap '{$id}' field '{$property}'", 'converter');
-                }
-                $fieldReadAccess = $this->readOptionalNonEmptyAttribute($child, 'readAccess');
-                $fieldWriteAccess = $this->readOptionalNonEmptyAttribute($child, 'writeAccess');
-                $fieldAssignAccess = $this->readOptionalNonEmptyAttribute($child, 'assign');
-                if ($fieldAssignAccess !== null && $fieldWriteAccess !== null && $fieldAssignAccess !== $fieldWriteAccess) {
-                    throw new MapperParseException("Field '{$property}' has conflicting assign/writeAccess");
-                }
-                $fieldWriteAccess ??= $fieldAssignAccess;
-                $getter = $this->readOptionalNonEmptyAttribute($child, 'getter');
-                $setter = $this->readOptionalNonEmptyAttribute($child, 'setter');
-                if ($getter !== null && !$this->isValidIdentifier($getter)) {
-                    throw new MapperParseException("Invalid getter '{$getter}' in resultMap '{$id}' field '{$property}'");
-                }
-                if ($setter !== null && !$this->isValidIdentifier($setter)) {
-                    throw new MapperParseException("Invalid setter '{$setter}' in resultMap '{$id}' field '{$property}'");
-                }
-                if ($fieldReadAccess !== null) {
-                    $this->assertReadAccess($fieldReadAccess, "field '{$property}'");
-                }
-                if ($fieldWriteAccess !== null) {
-                    $this->assertWriteAccess($fieldWriteAccess, "field '{$property}'");
-                }
-                if ($getter !== null && $fieldReadAccess !== 'getter') {
-                    throw new MapperParseException("field getter is only allowed with readAccess=\"getter\"");
-                }
-                if ($setter !== null && $fieldWriteAccess !== 'setter') {
-                    throw new MapperParseException("field setter is only allowed with writeAccess=\"setter\"");
-                }
-                if ($converter !== null && $cast !== null) {
-                    throw new MapperParseException('resultMap field cannot define both converter and cast');
-                }
-                if ($cast !== null && !$this->isSupportedResultMapCast($cast)) {
-                    throw new MapperParseException("Unsupported cast '{$cast}' in resultMap");
-                }
-
-                if ($this->isNestedProperty($property)) {
-                    throw new MapperParseException("Nested property paths are not allowed: {$property}");
-                }
-                if (!$this->isValidIdentifier($property)) {
-                    throw new MapperParseException("Invalid field property '{$property}' in resultMap '{$id}'");
-                }
-
-                $map->addField(new FieldMapIr(
-                    $tag,
-                    $property,
-                    $column,
-                    $converter,
-                    $cast,
-                    $fieldReadAccess,
-                    $fieldWriteAccess,
-                    $getter,
-                    $setter
-                ));
+                $map->addField($this->fields->parseField($child, $mapper, $id));
                 continue;
             }
 
             if ($tag === RelationMapIr::KIND_ASSOCIATION || $tag === RelationMapIr::KIND_COLLECTION) {
-                $relation = $this->parseRelation($child, $tag, $map);
+                $relation = $this->relations->parse($child, $tag, $map);
                 if ($relation === null) {
                     continue;
                 }
@@ -261,10 +145,10 @@ final class ResultMapParser
             }
 
             if ($tag === 'embeddable') {
-                $this->assertAllowedAttributes($child, ['property', 'map', 'columnPrefix']);
+                $this->assertLeaf($child, ['property', 'map', 'columnPrefix']);
                 $property = $this->requireAttribute($child, 'property');
                 if (!$this->isValidIdentifier($property) || $this->isNestedProperty($property)) {
-                    throw new MapperParseException("Invalid embeddable property '{$property}' in resultMap '{$id}'");
+                    throw new MappingException("Invalid embeddable property '{$property}' in resultMap '{$id}'");
                 }
                 $mapId = $this->requireAttribute($child, 'map');
                 $columnPrefix = $this->readOptionalAttribute($child, 'columnPrefix');
@@ -274,12 +158,12 @@ final class ResultMapParser
 
             if ($tag === 'index') {
                 if (!$node->hasAttribute('table')) {
-                    throw new MapperParseException("Index in resultMap '{$id}' requires a table");
+                    throw new MappingException("Index in resultMap '{$id}' requires a table");
                 }
                 continue;
             }
 
-            throw new MapperParseException("Unsupported tag in resultMap: <{$tag}>");
+            throw new MappingException("Unsupported tag in resultMap: <{$tag}>");
         }
 
         $constructorArgs ??= [];
@@ -289,20 +173,20 @@ final class ResultMapParser
         }
         $effectiveConstructorMode = $constructorMode ?? $mapper->getConstructorMode();
         if ($constructorArgs !== [] && $effectiveConstructorMode !== 'explicit') {
-            throw new MapperParseException("resultMap '{$id}' constructor args require constructor=\"explicit\"");
+            throw new MappingException("resultMap '{$id}' constructor args require constructor=\"explicit\"");
         }
         if ($effectiveConstructorMode === 'explicit' && $constructorArgs === []) {
-            throw new MapperParseException("resultMap '{$id}' constructor=\"explicit\" requires <constructor>");
+            throw new MappingException("resultMap '{$id}' constructor=\"explicit\" requires <constructor>");
         }
         foreach ($constructorArgs as $property) {
             if ($map->findField($property) === null && $map->findEmbeddable($property) === null) {
-                throw new MapperParseException("Constructor property '{$property}' not found in resultMap '{$id}' fields");
+                throw new MappingException("Constructor property '{$property}' not found in resultMap '{$id}' fields");
             }
         }
         if ($idStrategy === ResultMapIr::ID_STRATEGY_GENERATED) {
             $idColumns = $map->getIdColumns();
             if (count($idColumns) !== 1) {
-                throw new MapperParseException(
+                throw new MappingException(
                     "resultMap '{$id}' idStrategy=\"generated\" requires exactly one <id>"
                 );
             }
@@ -313,7 +197,7 @@ final class ResultMapParser
         if ($node->hasAttribute('table')) {
             $table = (new TableSchemaParser())->parse($node, $id);
             if ($table !== null) {
-                $this->collectedSchema->addTable($table);
+                $this->schema->addTable($table);
             }
         }
     }
@@ -331,7 +215,7 @@ final class ResultMapParser
         ]);
         $id = $this->requireAttribute($node, 'id');
         if (!$this->isValidIdentifier($id)) {
-            throw new MapperParseException("Invalid embeddableMap id: {$id}");
+            throw new MappingException("Invalid embeddableMap id: {$id}");
         }
         $type = $this->requireAttribute($node, 'type');
         $this->assertValidPhpClassName($type, "embeddableMap '{$id}'", 'embeddableMap type');
@@ -350,7 +234,7 @@ final class ResultMapParser
             $this->assertConstructorMode($constructorMode, "embeddableMap '{$id}'");
         }
         if ($nullIfAll && $nullIfAny) {
-            throw new MapperParseException("embeddableMap '{$id}' cannot set both nullIfAll and nullIfAny");
+            throw new MappingException("embeddableMap '{$id}' cannot set both nullIfAll and nullIfAny");
         }
 
         $map = new EmbeddableMapIr(
@@ -364,139 +248,35 @@ final class ResultMapParser
         );
 
         $constructorArgs = null;
-        foreach ($node->childNodes as $child) {
-            if ($child->nodeType !== XML_ELEMENT_NODE) {
-                continue;
-            }
-            /** @var DOMElement $child */
+        foreach (MapperXmlDocument::elements($node) as $child) {
             $tag = $child->nodeName;
             if ($tag === 'constructor') {
                 if ($constructorArgs !== null) {
-                    throw new MapperParseException("Duplicate <constructor> in embeddableMap '{$id}'");
+                    throw new MappingException("Duplicate <constructor> in embeddableMap '{$id}'");
                 }
-                $this->assertAllowedAttributes($child, []);
-                $constructorArgs = [];
-                $seenArgs = [];
-                foreach ($child->childNodes as $argNode) {
-                    if ($argNode->nodeType !== XML_ELEMENT_NODE) {
-                        continue;
-                    }
-                    /** @var DOMElement $argNode */
-                    if ($argNode->nodeName !== 'arg') {
-                        throw new MapperParseException("Unsupported tag in constructor: <{$argNode->nodeName}>");
-                    }
-                    $this->assertAllowedAttributes($argNode, ['property']);
-                    $property = $this->requireAttribute($argNode, 'property');
-                    if (!$this->isValidIdentifier($property) || $this->isNestedProperty($property)) {
-                        throw new MapperParseException("Invalid constructor property '{$property}' in embeddableMap '{$id}'");
-                    }
-                    if (isset($seenArgs[$property])) {
-                        throw new MapperParseException("Duplicate constructor property '{$property}' in embeddableMap '{$id}'");
-                    }
-                    $seenArgs[$property] = true;
-                    $constructorArgs[] = $property;
-                }
+                $constructorArgs = $this->constructorArguments($child, "embeddableMap '{$id}'");
                 continue;
             }
             if ($tag === FieldMapIr::KIND_RESULT) {
-                $this->assertAllowedAttributes($child, [
-                    'property',
-                    'column',
-                    'converter',
-                    'cast',
-                    'secret',
-                    'readAccess',
-                    'writeAccess',
-                    'assign',
-                    'getter',
-                    'setter',
-                    'required',
-                ]);
-                $property = $this->requireAttribute($child, 'property');
-                $column = $this->requireAttribute($child, 'column');
-                $converter = $this->readOptionalNonEmptyAttribute($child, 'converter');
-                $cast = $this->readOptionalNonEmptyAttribute($child, 'cast');
-                $secret = $this->readOptionalBoolAttribute($child, 'secret') ?? false;
-                $converter = $this->resolveSecretConverter(
-                    $mapper,
-                    $converter,
-                    $secret,
-                    "embeddableMap field '{$property}'"
-                );
-                if ($converter !== null) {
-                    $this->assertValidPhpClassName($converter, "embeddableMap '{$id}' field '{$property}'", 'converter');
-                }
-                $fieldReadAccess = $this->readOptionalNonEmptyAttribute($child, 'readAccess');
-                $fieldWriteAccess = $this->readOptionalNonEmptyAttribute($child, 'writeAccess');
-                $fieldAssignAccess = $this->readOptionalNonEmptyAttribute($child, 'assign');
-                if ($fieldAssignAccess !== null && $fieldWriteAccess !== null && $fieldAssignAccess !== $fieldWriteAccess) {
-                    throw new MapperParseException("Field '{$property}' has conflicting assign/writeAccess");
-                }
-                $fieldWriteAccess ??= $fieldAssignAccess;
-                $getter = $this->readOptionalNonEmptyAttribute($child, 'getter');
-                $setter = $this->readOptionalNonEmptyAttribute($child, 'setter');
-                $required = $this->readOptionalBoolAttribute($child, 'required') ?? false;
-                if ($getter !== null && !$this->isValidIdentifier($getter)) {
-                    throw new MapperParseException("Invalid getter '{$getter}' in embeddableMap '{$id}' field '{$property}'");
-                }
-                if ($setter !== null && !$this->isValidIdentifier($setter)) {
-                    throw new MapperParseException("Invalid setter '{$setter}' in embeddableMap '{$id}' field '{$property}'");
-                }
-                if ($fieldReadAccess !== null) {
-                    $this->assertReadAccess($fieldReadAccess, "field '{$property}'");
-                }
-                if ($fieldWriteAccess !== null) {
-                    $this->assertWriteAccess($fieldWriteAccess, "field '{$property}'");
-                }
-                if ($getter !== null && $fieldReadAccess !== 'getter') {
-                    throw new MapperParseException("field getter is only allowed with readAccess=\"getter\"");
-                }
-                if ($setter !== null && $fieldWriteAccess !== 'setter') {
-                    throw new MapperParseException("field setter is only allowed with writeAccess=\"setter\"");
-                }
-                if ($converter !== null && $cast !== null) {
-                    throw new MapperParseException('embeddableMap field cannot define both converter and cast');
-                }
-                if ($cast !== null && !$this->isSupportedResultMapCast($cast)) {
-                    throw new MapperParseException("Unsupported cast '{$cast}' in embeddableMap");
-                }
-                if ($this->isNestedProperty($property)) {
-                    throw new MapperParseException("Nested property paths are not allowed: {$property}");
-                }
-                if (!$this->isValidIdentifier($property)) {
-                    throw new MapperParseException("Invalid field property '{$property}' in embeddableMap '{$id}'");
-                }
-
-                $map->addField(new FieldMapIr(
-                    $tag,
-                    $property,
-                    $column,
-                    $converter,
-                    $cast,
-                    $fieldReadAccess,
-                    $fieldWriteAccess,
-                    $getter,
-                    $setter,
-                    $required
-                ));
+                $map->addField($this->fields->parseField($child, $mapper, $id, embedded: true));
                 continue;
             }
 
-            throw new MapperParseException("Unsupported tag in embeddableMap: <{$tag}>");
+            throw new MappingException("Unsupported tag in embeddableMap: <{$tag}>");
         }
 
         $constructorArgs ??= [];
         $map->setConstructorArgs($constructorArgs);
         $effectiveConstructorMode = $constructorMode ?? $mapper->getConstructorMode();
         if ($constructorArgs !== [] && $effectiveConstructorMode !== 'explicit') {
-            throw new MapperParseException("embeddableMap '{$id}' constructor args require constructor=\"explicit\"");
+            throw new MappingException("embeddableMap '{$id}' constructor args require constructor=\"explicit\"");
         }
         if ($effectiveConstructorMode === 'explicit' && $constructorArgs === []) {
-            throw new MapperParseException("embeddableMap '{$id}' constructor=\"explicit\" requires <constructor>");
+            throw new MappingException("embeddableMap '{$id}' constructor=\"explicit\" requires <constructor>");
         }
         foreach ($constructorArgs as $property) {
             if ($map->findField($property) === null) {
-                throw new MapperParseException("Constructor property '{$property}' not found in embeddableMap '{$id}' fields");
+                throw new MappingException("Constructor property '{$property}' not found in embeddableMap '{$id}' fields");
             }
         }
 
@@ -506,12 +286,12 @@ final class ResultMapParser
     /**
      * @return array{column: string, cases: array<array-key, string>, default: string}
      */
-    public function parseDiscriminator(DOMElement $node, string $resultMapId): array
+    private function parseDiscriminator(DOMElement $node, string $resultMapId): array
     {
         $this->assertAllowedAttributes($node, ['column', 'default']);
         $column = $this->requireAttribute($node, 'column');
         if (!$this->isValidIdentifier($column)) {
-            throw new MapperParseException("Invalid discriminator column '{$column}' in resultMap '{$resultMapId}'");
+            throw new MappingException("Invalid discriminator column '{$column}' in resultMap '{$resultMapId}'");
         }
         $default = $this->readOptionalNonEmptyAttribute($node, 'default')
             ?? ResultMapIr::DISCRIMINATOR_DEFAULT_ERROR;
@@ -519,38 +299,34 @@ final class ResultMapParser
             ResultMapIr::DISCRIMINATOR_DEFAULT_ERROR,
             ResultMapIr::DISCRIMINATOR_DEFAULT_BASE,
         ], true)) {
-            throw new MapperParseException(
+            throw new MappingException(
                 "Unsupported discriminator default '{$default}' in resultMap '{$resultMapId}'"
             );
         }
 
         $cases = [];
-        foreach ($node->childNodes as $child) {
-            if ($child->nodeType !== XML_ELEMENT_NODE) {
-                continue;
-            }
-            /** @var DOMElement $child */
+        foreach (MapperXmlDocument::elements($node) as $child) {
             if ($child->nodeName !== 'case') {
-                throw new MapperParseException("Unsupported tag in discriminator: <{$child->nodeName}>");
+                throw new MappingException("Unsupported tag in discriminator: <{$child->nodeName}>");
             }
-            $this->assertAllowedAttributes($child, ['value', 'resultMap']);
+            $this->assertLeaf($child, ['value', 'resultMap']);
             $value = $this->requireAttribute($child, 'value');
             if ($value === '') {
-                throw new MapperParseException("Empty discriminator case value in resultMap '{$resultMapId}'");
+                throw new MappingException("Empty discriminator case value in resultMap '{$resultMapId}'");
             }
             $target = $this->requireAttribute($child, 'resultMap');
             if (!$this->isValidIdentifier($target)) {
-                throw new MapperParseException("Invalid discriminator resultMap '{$target}' in '{$resultMapId}'");
+                throw new MappingException("Invalid discriminator resultMap '{$target}' in '{$resultMapId}'");
             }
             if (isset($cases[$value])) {
-                throw new MapperParseException(
+                throw new MappingException(
                     "Duplicate discriminator case '{$value}' in resultMap '{$resultMapId}'"
                 );
             }
             $cases[$value] = $target;
         }
         if ($cases === []) {
-            throw new MapperParseException("Discriminator requires at least one <case> in resultMap '{$resultMapId}'");
+            throw new MappingException("Discriminator requires at least one <case> in resultMap '{$resultMapId}'");
         }
 
         return [
@@ -560,81 +336,28 @@ final class ResultMapParser
         ];
     }
 
-    public function parsePropertyMap(DOMElement $node, MapperIr $mapper): void
+    /** @return list<string> */
+    private function constructorArguments(DOMElement $node, string $context): array
     {
-        $this->assertAllowedAttributes($node, ['id', 'type', 'access']);
-        $id = $this->requireAttribute($node, 'id');
-        if (!$this->isValidIdentifier($id)) {
-            throw new MapperParseException("Invalid propertyMap id: {$id}");
+        $this->assertAllowedAttributes($node, []);
+        $constructorArgs = [];
+        $seenArgs = [];
+        foreach (MapperXmlDocument::elements($node) as $argNode) {
+            if ($argNode->nodeName !== 'arg') {
+                throw new MappingException("Unsupported tag in constructor: <{$argNode->nodeName}>");
+            }
+            $this->assertLeaf($argNode, ['property']);
+            $property = $this->requireAttribute($argNode, 'property');
+            if (!$this->isValidIdentifier($property) || $this->isNestedProperty($property)) {
+                throw new MappingException("Invalid constructor property '{$property}' in {$context}");
+            }
+            if (isset($seenArgs[$property])) {
+                throw new MappingException("Duplicate constructor property '{$property}' in {$context}");
+            }
+            $seenArgs[$property] = true;
+            $constructorArgs[] = $property;
         }
-        $type = $this->requireAttribute($node, 'type');
-        $this->assertValidPhpClassName($type, "propertyMap '{$id}'", 'propertyMap type');
-        $access = $this->readOptionalNonEmptyAttribute($node, 'access') ?? PropertyMapIr::ACCESS_AUTO;
-        $this->assertPropertyAccess($access, 'propertyMap');
-
-        $map = new PropertyMapIr($id, $type, $access);
-
-        $seen = [];
-        foreach ($node->childNodes as $child) {
-            if ($child->nodeType !== XML_ELEMENT_NODE) {
-                continue;
-            }
-            /** @var DOMElement $child */
-            if ($child->nodeName !== 'property') {
-                throw new MapperParseException("Unsupported tag in propertyMap: <{$child->nodeName}>");
-            }
-            $this->assertAllowedAttributes($child, ['name', 'access', 'method', 'converter', 'cast', 'secret']);
-            $name = $this->requireAttribute($child, 'name');
-            if (!$this->isValidIdentifier($name) || $this->isNestedProperty($name)) {
-                throw new MapperParseException("Invalid property name '{$name}' in <propertyMap>");
-            }
-            if (isset($seen[$name])) {
-                throw new MapperParseException("Duplicate property '{$name}' in <propertyMap>");
-            }
-            $seen[$name] = true;
-
-            $propAccess = $this->readOptionalNonEmptyAttribute($child, 'access');
-            if ($propAccess !== null) {
-                $this->assertPropertyAccess($propAccess, 'property');
-            }
-            $method = $this->readOptionalNonEmptyAttribute($child, 'method');
-            if ($method !== null && !$this->isValidIdentifier($method)) {
-                throw new MapperParseException("Invalid property method '{$method}' for '{$name}' in <propertyMap>");
-            }
-            if ($propAccess === PropertyMapIr::ACCESS_METHOD && $method === null) {
-                throw new MapperParseException("property access=\"method\" requires method in <propertyMap>");
-            }
-            if ($propAccess !== PropertyMapIr::ACCESS_METHOD && $method !== null) {
-                throw new MapperParseException("property method is only allowed with access=\"method\" in <propertyMap>");
-            }
-            $converter = $this->readOptionalNonEmptyAttribute($child, 'converter');
-            $cast = $this->readOptionalNonEmptyAttribute($child, 'cast');
-            $secret = $this->readOptionalBoolAttribute($child, 'secret') ?? false;
-            $converter = $this->resolveSecretConverter(
-                $mapper,
-                $converter,
-                $secret,
-                "property '{$name}' in <propertyMap>"
-            );
-            if ($converter !== null) {
-                $this->assertValidPhpClassName($converter, "property '{$name}' in <propertyMap>", 'converter');
-            }
-            if ($converter !== null && $cast !== null) {
-                throw new MapperParseException("property cannot define both converter and cast in <propertyMap>");
-            }
-            if ($cast !== null && !$this->isSupportedCast($cast)) {
-                throw new MapperParseException("Unsupported cast '{$cast}' in <propertyMap>");
-            }
-
-            $map->addProperty(new PropertyMapFieldIr($name, $propAccess, $method, $converter, $cast));
-        }
-
-        $mapper->addPropertyMap($map);
-    }
-
-    public function parseRelation(DOMElement $node, string $kind, ResultMapIr $ownerMap): ?RelationMapIr
-    {
-        return $this->relations->parse($node, $kind, $ownerMap);
+        return $constructorArgs;
     }
 
     private function assertIdStrategy(string $strategy, string $context): void
@@ -644,7 +367,7 @@ final class ResultMapParser
             ResultMapIr::ID_STRATEGY_GENERATED,
         ];
         if (!in_array($strategy, $allowed, true)) {
-            throw new MapperParseException("Unsupported {$context} idStrategy '{$strategy}'");
+            throw new MappingException("Unsupported {$context} idStrategy '{$strategy}'");
         }
     }
 
@@ -655,124 +378,7 @@ final class ResultMapParser
             ResultMapIr::PERSIST_MISSING_ID_INSERT,
         ];
         if (!in_array($mode, $allowed, true)) {
-            throw new MapperParseException("Unsupported {$context} persistMissingId '{$mode}'");
+            throw new MappingException("Unsupported {$context} persistMissingId '{$mode}'");
         }
-    }
-
-    private function isSupportedResultMapCast(string $cast): bool
-    {
-        return $this->isSupportedCast($cast);
-    }
-
-    private function isSupportedCast(string $cast): bool
-    {
-        if (in_array($cast, ['int', 'float', 'string', 'bool'], true)) {
-            return true;
-        }
-        if ($this->isStrictCast($cast)) {
-            return true;
-        }
-        if ($this->isEnumCast($cast)) {
-            return true;
-        }
-        return $this->isClassCast($cast);
-    }
-
-    private function isClassCast(string $cast): bool
-    {
-        if (!str_starts_with($cast, 'class:')) {
-            return false;
-        }
-        $spec = substr($cast, strlen('class:'));
-        if ($spec === '') {
-            return false;
-        }
-        $parts = explode('::', $spec, 2);
-        $class = $parts[0];
-        if (!$this->isValidClassName($class)) {
-            return false;
-        }
-        $normalized = ltrim($class, '\\');
-        $classParts = explode('\\', $normalized);
-        $short = end($classParts) ?: '';
-        if ($short === '' || $this->isReservedPhpIdentifier($short)) {
-            return false;
-        }
-        if (isset($parts[1])) {
-            $method = $parts[1];
-            return $method !== '' && $this->isValidIdentifier($method);
-        }
-        return true;
-    }
-
-    private function isStrictCast(string $cast): bool
-    {
-        if (!str_starts_with($cast, 'strict:')) {
-            return false;
-        }
-        $type = substr($cast, strlen('strict:'));
-        return in_array($type, ['int', 'float', 'string', 'bool'], true);
-    }
-
-    private function isEnumCast(string $cast): bool
-    {
-        if (!str_starts_with($cast, 'enum:')) {
-            return false;
-        }
-        $spec = substr($cast, strlen('enum:'));
-        if ($spec === '') {
-            return false;
-        }
-        $parts = explode('::', $spec, 2);
-        $class = $parts[0];
-        if (!$this->isValidClassName($class)) {
-            return false;
-        }
-        $normalized = ltrim($class, '\\');
-        $classParts = explode('\\', $normalized);
-        $short = end($classParts) ?: '';
-        if ($short === '' || $this->isReservedPhpIdentifier($short)) {
-            return false;
-        }
-        if (isset($parts[1])) {
-            $method = $parts[1];
-            return $method !== '' && $this->isValidIdentifier($method);
-        }
-        return true;
-    }
-
-    private function assertPropertyAccess(string $access, string $context): void
-    {
-        $allowed = [
-            PropertyMapIr::ACCESS_AUTO,
-            PropertyMapIr::ACCESS_GETTER,
-            PropertyMapIr::ACCESS_PROPERTY,
-            PropertyMapIr::ACCESS_REFLECTION,
-            PropertyMapIr::ACCESS_METHOD,
-        ];
-        if (!in_array($access, $allowed, true)) {
-            throw new MapperParseException("Unsupported {$context} access '{$access}'");
-        }
-    }
-
-    private function resolveSecretConverter(
-        MapperIr $mapper,
-        ?string $converter,
-        bool $secret,
-        string $context
-    ): ?string {
-        if (!$secret) {
-            return $converter;
-        }
-        if ($converter !== null) {
-            return $converter;
-        }
-        $policyConverter = $mapper->getSecretConverter();
-        if ($policyConverter === null) {
-            throw new MapperParseException(
-                "secret=\"true\" requires mapper secretConverter for {$context}"
-            );
-        }
-        return $policyConverter;
     }
 }

@@ -3,15 +3,15 @@ declare(strict_types=1);
 
 namespace Test\Unit;
 
-use Archetype\Codegen\Parser\MapperParseException;
-use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\MappingCompiler;
+use Archetype\Codegen\MappingException;
 use PHPUnit\Framework\TestCase;
 
 final class CodegenXmlDoctypeTest extends TestCase
 {
     public function testParserRejectsDoctype(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
 
         $xml = <<<'XML'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -23,10 +23,10 @@ final class CodegenXmlDoctypeTest extends TestCase
 </mapper>
 XML;
 
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage('DOCTYPE is not allowed');
 
-        $parser->parseString($xml);
+        $parser->validateXml($xml);
     }
 }
 

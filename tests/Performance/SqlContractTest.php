@@ -693,7 +693,7 @@ final class SqlContractTest extends TestCase
         $root = dirname(__DIR__, 2);
         $draft = (new MapperXmlParser())->parseDraft(file_get_contents($root . '/tests/fixtures/xml/' . $fixture . '.xml'));
         $draft->mapper->setClassPrefix('SqlContract');
-        $mapping = $draft->compile();
+        $mapping = (new MappingCompiler())->compileDraft($draft);
         foreach ((new StubGenerator())->write($mapping, $root . '/var/generated') as $file) {
             require_once $file;
         }

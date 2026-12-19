@@ -7,8 +7,7 @@ use Archetype\Cache\ArrayL2CacheFactory;
 use Archetype\Cache\RegionsConfiguration;
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
-use Archetype\Codegen\Parser\MapperParseException;
-use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\MappingException;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
 use Archetype\Mapper\MapperRegistry;
@@ -342,23 +341,23 @@ final class CodegenWriteGraphInheritanceTest extends TestCase
     public function testInsertBatchChecksTheIdStrategyOfEveryDiscriminatorCase(): void
     {
         $xml = str_replace('id="Preview"', 'id="Preview" idStrategy="generated"', self::batchXml());
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage('insertBatch');
-        (new MapperXmlParser())->parseString($xml);
+        (new MappingCompiler())->validateXml($xml);
     }
 
     public function testUnknownDiscriminatorChildReportsAMappingErrorDuringParsing(): void
     {
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage('Missing');
-        (new MapperXmlParser())->parseString(str_replace('resultMap="Preview"', 'resultMap="Missing"', self::XML));
+        (new MappingCompiler())->validateXml(str_replace('resultMap="Preview"', 'resultMap="Missing"', self::XML));
     }
 
     public function testOwnedCycleThroughADiscriminatorCaseIsRejected(): void
     {
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage('Cyclic owned relation');
-        (new MapperXmlParser())->parseString(str_replace(
+        (new MappingCompiler())->validateXml(str_replace(
             '<result property="caption" column="caption"/>',
             '<result property="caption" column="caption"/>
              <association property="gallery" resultMap="Gallery" ownership="owned" columnPrefix="parent_"/>',

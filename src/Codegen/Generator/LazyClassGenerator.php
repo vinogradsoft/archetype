@@ -3,13 +3,14 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Generator;
 
-use Archetype\Codegen\Generator\Planner\LazyCollectionReset;
-use Archetype\Codegen\Generator\Planner\LazyRelationPlan;
+use Archetype\Codegen\Php\GeneratedNames;
+use Archetype\Codegen\Php\PhpMethodSignature;
+use Archetype\Codegen\Planning\LazyCollectionReset;
+use Archetype\Codegen\Planning\LazyRelationPlan;
 
 final class LazyClassGenerator
 {
     public function __construct(
-        private readonly GeneratorContext $context,
         private readonly PhpClassWriter $classes
     ) {}
 
@@ -21,7 +22,7 @@ final class LazyClassGenerator
     {
         $files = [];
         foreach ($plans as $plan) {
-            $files[$this->context->psr0Path($plan->proxyClass)] = $this->renderLazyClass($plan, $mapperClass);
+            $files[GeneratedNames::psr0Path($plan->proxyClass)] = $this->renderLazyClass($plan, $mapperClass);
         }
         return $files;
     }
@@ -39,8 +40,8 @@ final class LazyClassGenerator
             $writer->addBlock($this->renderLazyMethod($method), 2);
         }
 
-        $namespace = $this->context->namespaceOf($plan->proxyClass);
-        $class = $this->context->classNameOf($plan->proxyClass);
+        $namespace = GeneratedNames::namespaceOf($plan->proxyClass);
+        $class = GeneratedNames::shortClass($plan->proxyClass);
         $body = $writer->toString();
         return $this->classes->render($namespace, $class, $body, parent: '\\' . ltrim($plan->baseClass, '\\'));
     }

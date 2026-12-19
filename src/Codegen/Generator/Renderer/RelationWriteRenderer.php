@@ -5,15 +5,16 @@ namespace Archetype\Codegen\Generator\Renderer;
 
 use Archetype\Codegen\Generator\CodeWriter;
 use Archetype\Codegen\Generator\GeneratorContext;
-use Archetype\Codegen\Generator\Planner\LinkAction;
-use Archetype\Codegen\Generator\Planner\MapperReadPlan;
-use Archetype\Codegen\Generator\Planner\MapperWritePlan;
-use Archetype\Codegen\Generator\Planner\RelationQuery;
-use Archetype\Codegen\Generator\Planner\RelationWriteStep;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\RelationMapIr;
 use Archetype\Codegen\Ir\ResultMapIr;
 use Archetype\Codegen\Ir\StatementIr;
+use Archetype\Codegen\Php\GeneratedNames;
+use Archetype\Codegen\Planning\LinkAction;
+use Archetype\Codegen\Planning\MapperReadPlan;
+use Archetype\Codegen\Planning\MapperWritePlan;
+use Archetype\Codegen\Planning\RelationQuery;
+use Archetype\Codegen\Planning\RelationWriteStep;
 
 /** @internal Owned children, orphan removals and link table operations in planned order. */
 final readonly class RelationWriteRenderer
@@ -22,6 +23,7 @@ final readonly class RelationWriteRenderer
 
     public function __construct(
         private GeneratorContext $context,
+        private MappedStateRenderer $access,
         private MapperWritePlan $plan,
         private WriteStateRenderer $state,
         private MapperReadPlan $reads,
@@ -99,7 +101,7 @@ final readonly class RelationWriteRenderer
         $tuple = '$__key';
         if ($save) {
             if ($insert) {
-                $snapshot = $this->context->snapshotMethodName($target);
+                $snapshot = $this->context->methods($target)->snapshot;
                 $prepare[] = "\$__writeSnapshot = \$this->{$snapshot}(\$entity);";
             }
             $tuple .= ', $entity, $__writeSnapshot';
@@ -146,7 +148,7 @@ final readonly class RelationWriteRenderer
         RelationMapIr $relation,
         ?ResultMapIr $targetMap
     ): string {
-        $methodName = $this->context->orphanRemovalMethodName($ownerMap, $relation->getProperty());
+        $methodName = GeneratedNames::orphanRemoval($ownerMap->getType(), $relation->getProperty());
         $deleteBatchId = $relation->getDeleteBatchId();
 
         $lines = [];
@@ -186,7 +188,7 @@ PHP;
         RelationWriteStep $step,
     ): string {
         $relation = $step->relation;
-        $methodName = $this->context->orphanRemovalByOwnerMethodName($ownerMap, $relation->getProperty());
+        $methodName = GeneratedNames::orphanRemoval($ownerMap->getType(), $relation->getProperty(), byOwner: true);
         $ownerType = '\\' . ltrim($ownerMap->getType(), '\\');
         $ownerVar = '$owner';
 
@@ -303,9 +305,9 @@ PHP;
             return $lines;
         }
         $method = match ($kind) {
-            StatementIr::KIND_INSERT => $this->context->insertGraphMethodName($target),
-            StatementIr::KIND_UPDATE => $this->context->updateGraphMethodName($target),
-            StatementIr::KIND_DELETE => $this->context->deleteGraphMethodName($target),
+            StatementIr::KIND_INSERT => $this->context->methods($target)->insertGraph,
+            StatementIr::KIND_UPDATE => $this->context->methods($target)->updateGraph,
+            StatementIr::KIND_DELETE => $this->context->methods($target)->deleteGraph,
             default => throw new \LogicException("Unknown owned write '{$kind}'"),
         };
         $lines[] = "{$pad}\$this->{$method}({$child});";
@@ -420,7 +422,7 @@ PHP;
     {
         $parts = [];
         foreach ($map->getIdProperties() as $id) {
-            $parts[] = $this->context->renderMappedRead($mapper, $map, $child, $id);
+            $parts[] = $this->access->renderMappedRead($map, $child, $id);
         }
         $value = count($parts) === 1 ? $parts[0] : '[' . implode(', ', $parts) . ']';
         return "\\Archetype\\Mapper\\IdentityKey::encode({$value})";

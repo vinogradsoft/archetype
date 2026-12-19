@@ -6,7 +6,7 @@ namespace Archetype\Codegen\Analysis;
 use Archetype\Codegen\Ir\Sql\SqlIfNode;
 use Archetype\Codegen\Ir\Sql\SqlSetNode;
 use Archetype\Codegen\Ir\Sql\SqlTextNode;
-use Archetype\Codegen\Runtime\SqlHelper;
+use Archetype\Codegen\Runtime\SqlFragments;
 
 /**
  * @internal The same direct fields tests drive emitted SQL and collection-key checks.
@@ -46,7 +46,7 @@ final class FieldAssignments
             $parts[] = ['field' => $field, 'sql' => $sql, 'params' => array_values(array_unique($params))];
         }
         foreach ($parts as $part) {
-            if (SqlHelper::applySet($part['sql']) === '') {
+            if (SqlFragments::applySet($part['sql']) === '') {
                 throw new \RuntimeException("Empty SET assignment for fields.{$part['field']}");
             }
         }

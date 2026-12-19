@@ -3,8 +3,8 @@ declare(strict_types=1);
 
 namespace Archetype\Tool;
 
-use Archetype\Codegen\Dialect\SqlTarget;
-use Archetype\Codegen\Parser\MapperParseException;
+use Archetype\Codegen\MappingException;
+use Archetype\Database\SqlDialect;
 use Archetype\XmlMerge\XmlMergeResult;
 use Archetype\XmlMerge\XmlMergeService;
 
@@ -65,12 +65,12 @@ final class MappingInput
         $this->phpFiles = $phpFiles;
     }
 
-    public static function dialect(?string $raw): ?SqlTarget
+    public static function dialect(?string $raw): ?SqlDialect
     {
         if ($raw === null || strtolower(trim($raw)) === 'auto') {
             return null;
         }
-        return SqlTarget::fromName($raw) ?? throw new ToolException(
+        return SqlDialect::fromName($raw) ?? throw new ToolException(
             "Invalid --dialect '{$raw}', expected auto|pg|mysql|mariadb|sqlite",
             ToolException::EXIT_INVALID_INPUT
         );
@@ -108,12 +108,15 @@ final class MappingInput
     /** A validation error may involve several files, even when the last one only adds a fragment. */
     public static function parseError(XmlMergeResult $merged, string|int $key, \Throwable $error): string
     {
-        if ($error instanceof MapperParseException && $error->statementId !== null) {
-            $source = $error->fragmentId !== null
-                ? $merged->origin((string) $key, 'sql', $error->fragmentId)
-                : $merged->origin((string) $key, 'statement', $error->statementId, $error->statementProfile);
+        if ($error instanceof MappingException) {
+            $source = match (true) {
+                $error->fragmentId !== null => $merged->origin((string)$key, 'sql', $error->fragmentId),
+                $error->definitionKind !== null => $merged->origin((string)$key, $error->definitionKind, $error->definitionId),
+                $error->statementId !== null => $merged->origin((string)$key, 'statement', $error->statementId, $error->statementProfile),
+                default => null,
+            };
             if ($source !== null) {
-                $where = $source->sourceFile . ($source->line > 0 ? ':' . $source->line : '');
+                $where = $source->sourceFile . ($source->line > 0 ? ':' . ($source->line + $error->lineOffset) : '');
                 return $where . ': ' . $error->description;
             }
         }

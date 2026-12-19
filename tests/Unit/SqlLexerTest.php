@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Test\Unit;
 
 use Archetype\Codegen\Runtime\SqlLexer;
+use Archetype\Codegen\Runtime\SqlScan;
 use PHPUnit\Framework\TestCase;
 
 final class SqlLexerTest extends TestCase
@@ -13,20 +14,20 @@ final class SqlLexerTest extends TestCase
         $sql = 'SELECT val_2, (SELECT :limit FROM child), :order FROM parent WHERE id = :item.id';
         self::assertSame(
             ['SELECT', 'VAL_2', ',', '(', ')', ',', 'FROM', 'PARENT', 'WHERE', 'ID'],
-            iterator_to_array(SqlLexer::scan($sql, 'tokens'), false),
+            iterator_to_array(SqlLexer::scan($sql, SqlScan::Tokens), false),
         );
         self::assertSame(
             ['SELECT', 'VAL_2', ',', '(', 'SELECT', ':limit', 'FROM', 'CHILD', ')', ',', ':order',
                 'FROM', 'PARENT', 'WHERE', 'ID', '=', ':item.id'],
-            iterator_to_array(SqlLexer::scan($sql, 'dml'), false),
+            iterator_to_array(SqlLexer::scan($sql, SqlScan::Dml), false),
         );
         self::assertSame(
             ['limit', 'order', 'item.id'],
-            iterator_to_array(SqlLexer::scan($sql, 'paths'), false),
+            iterator_to_array(SqlLexer::scan($sql, SqlScan::Paths), false),
         );
         self::assertSame(
             [strpos($sql, ':limit') => 'limit', strpos($sql, ':order') => 'order', strpos($sql, ':item') => 'item'],
-            iterator_to_array(SqlLexer::scan($sql, 'parameters')),
+            iterator_to_array(SqlLexer::scan($sql, SqlScan::Parameters)),
         );
     }
 
@@ -38,11 +39,11 @@ WHERE name = :name
 SQL;
         self::assertSame(
             ['SELECT', ',', ',', '"', ',', 'FIELD1', 'FROM', 'T', 'WHERE', 'NAME'],
-            iterator_to_array(SqlLexer::scan($sql, 'tokens'), false),
+            iterator_to_array(SqlLexer::scan($sql, SqlScan::Tokens), false),
         );
         self::assertSame(
             ["'WHERE'", '$$FROM$$', '"SELECT"', '/* ORDER BY */', '-- WHERE'],
-            iterator_to_array(SqlLexer::scan($sql, 'spans'), false),
+            iterator_to_array(SqlLexer::scan($sql, SqlScan::Spans), false),
         );
     }
 
@@ -51,18 +52,18 @@ SQL;
         $path = <<<'SQL'
 SELECT 'C:\' AS file, :id, "a\" AS label, :id
 SQL;
-        self::assertSame(['id', 'id'], iterator_to_array(SqlLexer::scan($path, 'paths', 'standard'), false));
+        self::assertSame(['id', 'id'], iterator_to_array(SqlLexer::scan($path, SqlScan::Paths, 'standard'), false));
         $escaped = <<<'SQL'
 SELECT E'it\'s :hidden', e'what\'s :hidden', 'it''s :hidden', $body$':hidden'$body$, :real
 SQL;
-        self::assertSame(['real'], iterator_to_array(SqlLexer::scan($escaped, 'paths', 'standard'), false));
+        self::assertSame(['real'], iterator_to_array(SqlLexer::scan($escaped, SqlScan::Paths, 'standard'), false));
         $mysql = <<<'SQL'
 SELECT 'it\'s :hidden', "a\" :hidden", 'a\\', :real
 SQL;
-        self::assertSame(['real'], iterator_to_array(SqlLexer::scan($mysql, 'paths', 'mysql'), false));
+        self::assertSame(['real'], iterator_to_array(SqlLexer::scan($mysql, SqlScan::Paths, 'mysql'), false));
         $identifier = <<<'SQL'
 SELECT some'c:\' AS label, :real
 SQL;
-        self::assertSame(['real'], iterator_to_array(SqlLexer::scan($identifier, 'paths', 'standard'), false));
+        self::assertSame(['real'], iterator_to_array(SqlLexer::scan($identifier, SqlScan::Paths, 'standard'), false));
     }
 }

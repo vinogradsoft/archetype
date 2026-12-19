@@ -3,8 +3,8 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Generator;
 
-use Archetype\Codegen\Generator\Planner\ParameterBindingPlan;
 use Archetype\Codegen\Ir\StatementIr;
+use Archetype\Codegen\Planning\ParameterBindingPlan;
 
 /** @internal PHP variable names for a statement, including names that overlap generated temporaries. */
 final readonly class ParamContext

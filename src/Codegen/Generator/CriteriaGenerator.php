@@ -5,11 +5,11 @@ namespace Archetype\Codegen\Generator;
 
 use Archetype\Codegen\Ir\CriteriaIr;
 use Archetype\Codegen\Ir\MapperIr;
+use Archetype\Codegen\Php\GeneratedNames;
 
 final class CriteriaGenerator
 {
     public function __construct(
-        private readonly GeneratorContext $context,
         private readonly PhpClassWriter $classes,
     ) {}
 
@@ -28,9 +28,9 @@ final class CriteriaGenerator
 
         $files = [];
         foreach ($mapper->getCriteriaList() as $criteria) {
-            $class = $mapper->getNamespace() . '\\' . $criteria->getId();
+            $class = GeneratedNames::queryClass($mapper->getNamespace(), $criteria->getId());
             $canPage = !$mapper->hasJoinedCollection($criteria->getResultMapId());
-            $files[$this->context->psr0Path($class)] = $this->renderCriteria(
+            $files[GeneratedNames::psr0Path($class)] = $this->renderCriteria(
                 $criteria,
                 $class,
                 $canPage,
@@ -42,8 +42,8 @@ final class CriteriaGenerator
 
     private function renderCriteria(CriteriaIr $criteria, string $classFqcn, bool $canPage, string $pageTypes): string
     {
-        $namespace = $this->context->namespaceOf($classFqcn);
-        $class = $this->context->classNameOf($classFqcn);
+        $namespace = GeneratedNames::namespaceOf($classFqcn);
+        $class = GeneratedNames::shortClass($classFqcn);
 
         $methods = [];
         foreach ($criteria->getFields() as $field) {
@@ -91,9 +91,7 @@ PHP;
 
     private function renderFieldMethod(string $fieldName, string $column, string $op): string
     {
-        $methodSuffix = $this->context->studly($fieldName);
-        $opSuffix = $this->context->studly($op);
-        $methodName = "where{$methodSuffix}{$opSuffix}";
+        $methodName = GeneratedNames::criteria($fieldName, $op);
         $columnExpr = var_export($column, true);
 
         if ($op === 'isNull' || $op === 'isNotNull') {
@@ -137,9 +135,7 @@ PHP;
 
     private function renderSortMethod(string $name, string $column, string $dir): string
     {
-        $methodSuffix = $this->context->studly($name);
-        $dirSuffix = $dir === 'ASC' ? 'Asc' : 'Desc';
-        $methodName = "orderBy{$methodSuffix}{$dirSuffix}";
+        $methodName = GeneratedNames::sort($name, $dir);
         $order = var_export($column . ' ' . $dir, true);
 
         return <<<PHP
@@ -199,10 +195,10 @@ PHP;
         $bounds = $canPage ? <<<PHP
 
         if (\$this->limit !== null) {
-            \$sql = \\Archetype\\Codegen\\Runtime\\SqlHelper::appendLimitClause(\$sql, \$this->limit, \$dialect);
+            \$sql = \\Archetype\\Codegen\\Runtime\\SqlClauses::appendLimitClause(\$sql, \$this->limit, \$dialect);
         }
         if (\$this->offset !== null) {
-            \$sql = \\Archetype\\Codegen\\Runtime\\SqlHelper::appendOffsetClause(\$sql, \$this->offset, \$dialect);
+            \$sql = \\Archetype\\Codegen\\Runtime\\SqlClauses::appendOffsetClause(\$sql, \$this->offset, \$dialect);
         }
 PHP : '';
 
@@ -237,7 +233,7 @@ PHP : '';
                 }
                 \$placeholders = [];
                 foreach (\$values as \$value) {
-                    \$param = \\Archetype\\Codegen\\Runtime\\SqlHelper::availableParamName('__crit' . ++\$counter, \$bind);
+                    \$param = \\Archetype\\Codegen\\Runtime\\SqlParameters::availableParamName('__crit' . ++\$counter, \$bind);
                     \$bind[\$param] = \$value;
                     \$placeholders[] = ':' . \$param;
                 }
@@ -245,15 +241,15 @@ PHP : '';
                 continue;
             }
             if (\$op === 'between') {
-                \$fromParam = \\Archetype\\Codegen\\Runtime\\SqlHelper::availableParamName('__crit' . ++\$counter, \$bind);
+                \$fromParam = \\Archetype\\Codegen\\Runtime\\SqlParameters::availableParamName('__crit' . ++\$counter, \$bind);
                 \$bind[\$fromParam] = \$values[0] ?? null;
-                \$toParam = \\Archetype\\Codegen\\Runtime\\SqlHelper::availableParamName('__crit' . ++\$counter, \$bind);
+                \$toParam = \\Archetype\\Codegen\\Runtime\\SqlParameters::availableParamName('__crit' . ++\$counter, \$bind);
                 \$bind[\$toParam] = \$values[1] ?? null;
                 \$clauses[] = "{\$column} BETWEEN :{\$fromParam} AND :{\$toParam}";
                 continue;
             }
 
-            \$param = \\Archetype\\Codegen\\Runtime\\SqlHelper::availableParamName('__crit' . ++\$counter, \$bind);
+            \$param = \\Archetype\\Codegen\\Runtime\\SqlParameters::availableParamName('__crit' . ++\$counter, \$bind);
             \$bind[\$param] = \$values[0] ?? null;
             \$operator = match (\$op) {
                 'eq' => '=',
@@ -269,10 +265,10 @@ PHP : '';
         }
 
         if (\$clauses !== []) {
-            \$sql = \\Archetype\\Codegen\\Runtime\\SqlHelper::appendWhereClause(\$sql, implode(' AND ', \$clauses), \$dialect);
+            \$sql = \\Archetype\\Codegen\\Runtime\\SqlClauses::appendWhereClause(\$sql, implode(' AND ', \$clauses), \$dialect);
         }
         if (\$this->orders !== []) {
-            \$sql = \\Archetype\\Codegen\\Runtime\\SqlHelper::appendOrderByClauses(\$sql, \$this->orders, \$dialect);
+            \$sql = \\Archetype\\Codegen\\Runtime\\SqlClauses::appendOrderByClauses(\$sql, \$this->orders, \$dialect);
         }{$combined}{$bounds}
 
         return ['sql' => \$sql, 'bind' => \$bind];

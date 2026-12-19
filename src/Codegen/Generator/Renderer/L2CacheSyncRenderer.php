@@ -3,8 +3,8 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Generator\Renderer;
 
-use Archetype\Codegen\Generator\Planner\CrudEmissionPlan;
-use Archetype\Codegen\Generator\Planner\LookupOldKeyPlan;
+use Archetype\Codegen\Planning\CrudEmissionPlan;
+use Archetype\Codegen\Planning\LookupOldKeyPlan;
 
 /**
  * @internal

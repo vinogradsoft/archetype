@@ -3,15 +3,15 @@ declare(strict_types=1);
 
 namespace Test\Unit;
 
-use Archetype\Codegen\Parser\MapperParseException;
-use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\MappingCompiler;
+use Archetype\Codegen\MappingException;
 use PHPUnit\Framework\TestCase;
 
 final class CodegenTopLevelSetOperatorPolicyGuardTest extends TestCase
 {
     public function testTopLevelUnionWithGlobalFilterIsRejectedAtParseTime(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
 
         $xml = <<<'XML'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -24,15 +24,15 @@ final class CodegenTopLevelSetOperatorPolicyGuardTest extends TestCase
 </mapper>
 XML;
 
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage('Top-level UNION/INTERSECT/EXCEPT is not supported');
 
-        $parser->parseString($xml);
+        $parser->validateXml($xml);
     }
 
     public function testTopLevelUnionWithPolicyScopeParamIsRejectedAtParseTime(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
 
         $xml = <<<'XML'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -45,15 +45,15 @@ XML;
 </mapper>
 XML;
 
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage('Top-level UNION/INTERSECT/EXCEPT is not supported');
 
-        $parser->parseString($xml);
+        $parser->validateXml($xml);
     }
 
     public function testTopLevelUnionWithSoftDeleteIsRejectedAtParseTime(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
 
         $xml = <<<'XML'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -66,15 +66,15 @@ XML;
 </mapper>
 XML;
 
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage('Top-level UNION/INTERSECT/EXCEPT is not supported');
 
-        $parser->parseString($xml);
+        $parser->validateXml($xml);
     }
 
     public function testTopLevelUnionWithTenantScopeIsRejectedAtParseTime(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
 
         $xml = <<<'XML'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -87,15 +87,15 @@ XML;
 </mapper>
 XML;
 
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage('Top-level UNION/INTERSECT/EXCEPT is not supported');
 
-        $parser->parseString($xml);
+        $parser->validateXml($xml);
     }
 
     public function testTopLevelUnionWithoutAppendedPoliciesRemainsAllowed(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
 
         $xml = <<<'XML'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -108,14 +108,14 @@ XML;
 </mapper>
 XML;
 
-        $mapper = $parser->parseString($xml);
+        $mapper = $parser->validateXml($xml);
 
         $this->assertNotNull($mapper->getStatement('find'));
     }
 
     public function testTopLevelUnionWithMapperGlobalFilterButApplyGlobalFilterFalseRemainsAllowed(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
 
         $xml = <<<'XML'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -128,7 +128,7 @@ XML;
 </mapper>
 XML;
 
-        $mapper = $parser->parseString($xml);
+        $mapper = $parser->validateXml($xml);
 
         $this->assertNotNull($mapper->getStatement('find'));
     }

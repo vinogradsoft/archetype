@@ -3,7 +3,9 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Parser;
 
+use Archetype\Codegen\Analysis\PropertyPath;
 use Archetype\Codegen\Ir\Sql\SqlExpression;
+use Archetype\Codegen\MappingException;
 
 /** @internal One-token lookahead. Bind allows signed numbers and uses a dot for concatenation. */
 final class ExpressionLexer
@@ -75,10 +77,10 @@ final class ExpressionLexer
         $this->advance();
     }
 
-    public function error(string $message): MapperParseException
+    public function error(string $message): MappingException
     {
         $kind = $this->bind ? 'bind' : 'test';
-        return new MapperParseException("{$message} in {$kind} expression '{$this->input}' at offset {$this->offset}");
+        return new MappingException("{$message} in {$kind} expression '{$this->input}' at offset {$this->offset}");
     }
 
     private function stringLiteral(): string
@@ -120,7 +122,7 @@ final class ExpressionLexer
             $this->literal = SqlExpression::literal($this->offset, $word === 'null' ? null : $word === 'true');
         } else {
             if (str_contains($name, '.')) {
-                SqlTextProcessor::validatePropertyPath($name, $this->bind ? 'bind' : 'test expression');
+                PropertyPath::split($name, $this->bind ? 'bind' : 'test expression');
             }
             $this->token = 'name';
             $this->name = $name;

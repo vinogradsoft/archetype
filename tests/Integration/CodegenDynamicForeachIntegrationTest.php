@@ -5,8 +5,7 @@ namespace Test\Integration;
 
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
-use Archetype\Codegen\Parser\MapperParseException;
-use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\MappingException;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
 use PHPUnit\Framework\TestCase;
@@ -160,9 +159,9 @@ XML);
 
     public function testKeyAndValueMustHaveDistinctLocalNames(): void
     {
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage('distinct');
-        (new MapperXmlParser())->parseString(<<<'XML'
+        (new MappingCompiler())->validateXml(<<<'XML'
 <mapper namespace="Test\Iteration">
   <select id="find" resultType="array">SELECT <foreach collection="ids" item="id" index="id">#{id}</foreach></select>
 </mapper>
@@ -185,7 +184,7 @@ XML);
         $code = $files[$dataAccessPath];
         $this->assertStringContainsString('applyTrim', $code);
         $this->assertStringContainsString('foreach', $code);
-        $this->assertStringContainsString('SqlHelper::replaceParamKeys', $code);
+        $this->assertStringContainsString('SqlParameters::replaceParamKeys', $code);
         $this->assertStringContainsString("__foreach_local_", $code);
         $this->assertStringContainsString("Dynamic foreach bind key collision", $code);
     }

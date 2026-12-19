@@ -5,10 +5,14 @@ namespace Archetype\Codegen\Ir;
 
 final readonly class MethodSignatureIr
 {
-    /** @param array<string, SignatureTypeIr> $parameters In declaration order. */
+    /**
+     * @param array<string, SignatureTypeIr> $parameters In declaration order.
+     * @param array{string, string} $syntax Parameter declaration and forwarding arguments.
+     */
     public function __construct(
         public array $parameters,
         public SignatureTypeIr $returnType,
+        public array $syntax,
     ) {}
 
     public function parameterClass(string $name): ?string

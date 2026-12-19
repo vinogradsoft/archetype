@@ -5,7 +5,7 @@ namespace Test\Integration\BlogParams;
 
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
-use Archetype\Codegen\Parser\MapperParseException;
+use Archetype\Codegen\MappingException;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
 use Archetype\Diagnostics\StatementExplanation;
@@ -254,7 +254,7 @@ XML, self::XML);
         try {
             (new MappingCompiler())->compileXml($xml);
             self::fail('An unknown property must not silently bind SQL NULL');
-        } catch (MapperParseException $error) {
+        } catch (MappingException $error) {
             self::assertStringContainsString($path, $error->getMessage());
             self::assertStringContainsString(User::class, $error->getMessage());
             self::assertStringContainsString('getPostsByUser', $error->getMessage());
@@ -263,7 +263,7 @@ XML, self::XML);
 
     public function testAmbiguousImplicitProperty(): void
     {
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage("Ambiguous property 'id'");
         (new MappingCompiler())->compileXml(str_replace('#{other.id}', '#{id}', self::XML));
     }
@@ -308,7 +308,7 @@ XML, self::XML);
     {
         $map = '<propertyMap id="Props" type="' . $class . '">'
             . '<property name="id" access="method" method="' . $method . '"/></propertyMap>';
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage($class . '::' . $method);
         if ($class === UserWithOverload::class) {
             (new MappingCompiler())->compileXml(str_replace('</mapper>', $map . '</mapper>', self::XML));
@@ -371,7 +371,7 @@ XML;
 </resultMap>
 </mapper>
 XML, self::XML);
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage("Relation select 'getPostsByUser' parameter 'user' must accept a scalar column");
         (new MappingCompiler())->compileXml($xml);
     }
@@ -410,7 +410,7 @@ XML;
         self::assertSame(36, $source->id);
         self::assertSame(['source__id' => 36], $this->queries[0][1]);
 
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage('Interface parameters not used in SQL for add: source');
         (new MappingCompiler())->compileXml(str_replace('#{source.id}', '1', $xml));
     }

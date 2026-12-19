@@ -3,24 +3,24 @@ declare(strict_types=1);
 
 namespace Test\Unit;
 
-use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\MappingCompiler;
 use PHPUnit\Framework\TestCase;
 
 final class CodegenStatementProfileTest extends TestCase
 {
     public function testProfileSelectsStatement(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $path = $this->rootPath('tests/fixtures/xml/profile/profile-select.xml');
 
         $this->assertFileExists($path);
 
-        $pgMapper = $parser->parseFile($path, null, false, 'pg');
+        $pgMapper = $parser->validateFile($path, null, false, 'pg');
         $pgStatement = $pgMapper->getStatement('getUser');
         $this->assertNotNull($pgStatement);
         $this->assertStringContainsString('users_pg', $pgStatement->getSql());
 
-        $defaultMapper = $parser->parseFile($path);
+        $defaultMapper = $parser->validateFile($path);
         $defaultStatement = $defaultMapper->getStatement('getUser');
         $this->assertNotNull($defaultStatement);
         $this->assertStringContainsString('users', $defaultStatement->getSql());

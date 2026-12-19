@@ -3,24 +3,6 @@ declare(strict_types=1);
 
 namespace Test\Unit;
 
-use Archetype\Codegen\Dialect\SqlDialect;
-use Archetype\Codegen\Generator\CollectionKeyResolver;
-use Archetype\Codegen\Generator\Planner\BatchEmissionPath;
-use Archetype\Codegen\Generator\Planner\BatchEmissionPlan;
-use Archetype\Codegen\Generator\Planner\CollectionCacheMutationPlanner;
-use Archetype\Codegen\Generator\Planner\CollectionCachePlan;
-use Archetype\Codegen\Generator\Planner\CrudEmissionPath;
-use Archetype\Codegen\Generator\Planner\CrudEmissionPlan;
-use Archetype\Codegen\Generator\Planner\CrudResolutionAvailability;
-use Archetype\Codegen\Generator\Planner\CrudSide;
-use Archetype\Codegen\Generator\Planner\CurrentKeyMode;
-use Archetype\Codegen\Generator\Planner\KeySourceKind;
-use Archetype\Codegen\Generator\Planner\ParameterBindingPlanner;
-use Archetype\Codegen\Generator\Planner\RelationMutationEmissionPath;
-use Archetype\Codegen\Generator\Planner\SqlParameterNames;
-use Archetype\Codegen\Generator\Planner\StatementKeyPlanner;
-use Archetype\Codegen\Generator\Planner\WriteGraphEmissionPath;
-use Archetype\Codegen\Generator\Planner\WriteGraphEvictionPlan;
 use Archetype\Codegen\Ir\FieldMapIr;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\MethodSignatureIr;
@@ -34,6 +16,24 @@ use Archetype\Codegen\Ir\Sql\SqlTextNode;
 use Archetype\Codegen\Ir\StatementIr;
 use Archetype\Codegen\Ir\WriteFieldIr;
 use Archetype\Codegen\Ir\WriteMapIr;
+use Archetype\Codegen\Planning\BatchEmissionPath;
+use Archetype\Codegen\Planning\BatchEmissionPlan;
+use Archetype\Codegen\Planning\CollectionCacheMutationPlanner;
+use Archetype\Codegen\Planning\CollectionCachePlan;
+use Archetype\Codegen\Planning\CollectionKeyResolver;
+use Archetype\Codegen\Planning\CrudEmissionPath;
+use Archetype\Codegen\Planning\CrudEmissionPlan;
+use Archetype\Codegen\Planning\CrudResolutionAvailability;
+use Archetype\Codegen\Planning\CrudSide;
+use Archetype\Codegen\Planning\CurrentKeyMode;
+use Archetype\Codegen\Planning\KeySourceKind;
+use Archetype\Codegen\Planning\ParameterBindingPlanner;
+use Archetype\Codegen\Planning\RelationMutationEmissionPath;
+use Archetype\Codegen\Planning\SqlParameterNames;
+use Archetype\Codegen\Planning\StatementKeyPlanner;
+use Archetype\Codegen\Planning\WriteGraphEmissionPath;
+use Archetype\Codegen\Planning\WriteGraphEvictionPlan;
+use Archetype\Database\SqlDialect;
 use PHPUnit\Framework\TestCase;
 
 final class CollectionCacheMutationPlannerTest extends TestCase
@@ -45,7 +45,7 @@ final class CollectionCacheMutationPlannerTest extends TestCase
             $binding = new ParameterBindingPlanner($mapper, $statement);
             // These unit fixtures construct statements from SQL directly, without the XML parser.
             $signature = $statement->getMethodSignature();
-            foreach (SqlParameterNames::paths($statement->getSql(), SqlDialect::Standard) as $path => $_) {
+            foreach (SqlParameterNames::paths($statement->getSql(), SqlDialect::PgSql) as $path => $_) {
                 if ($signature === null || isset($signature->parameters[explode('.', $path)[0]])) {
                     $binding->reference($path, 'SQL placeholder');
                 }
@@ -543,6 +543,7 @@ final class CollectionCacheMutationPlannerTest extends TestCase
         $statement->setMethodSignature(new MethodSignatureIr(
             ['entity' => new SignatureTypeIr($map->getType(), false, false)],
             new SignatureTypeIr('int', false, true),
+            ['object $entity', '$entity'],
         ));
         $statement->setWriteMapId('item');
         $statement->setWriteParam('entity');
@@ -575,7 +576,7 @@ final class CollectionCacheMutationPlannerTest extends TestCase
                     $parameters['fields'] = new SignatureTypeIr('array', false, true);
                 }
             }
-            $statement->setMethodSignature(new MethodSignatureIr($parameters, new SignatureTypeIr('int', false, true)));
+            $statement->setMethodSignature(new MethodSignatureIr($parameters, new SignatureTypeIr('int', false, true), ['', '']));
             $mapper->addStatement($statement);
         }
 

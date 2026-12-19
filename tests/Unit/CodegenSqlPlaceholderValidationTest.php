@@ -3,8 +3,8 @@ declare(strict_types=1);
 
 namespace Test\Unit;
 
-use Archetype\Codegen\Parser\MapperParseException;
-use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\MappingCompiler;
+use Archetype\Codegen\MappingException;
 use PHPUnit\Framework\TestCase;
 
 final class CodegenSqlPlaceholderValidationTest extends TestCase
@@ -12,9 +12,9 @@ final class CodegenSqlPlaceholderValidationTest extends TestCase
     /** @dataProvider malformedPlaceholders */
     public function testMalformedPlaceholderIsRejectedDuringParsing(string $placeholder): void
     {
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage('placeholder');
-        (new MapperXmlParser())->parseString('<mapper namespace="Test\Broken" textSubstitution="identifier">'
+        (new MappingCompiler())->validateXml('<mapper namespace="Test\Broken" textSubstitution="identifier">'
             . '<select id="find" resultType="array">SELECT ' . $placeholder . ' FROM posts</select></mapper>');
     }
 
@@ -32,9 +32,9 @@ final class CodegenSqlPlaceholderValidationTest extends TestCase
     /** @dataProvider reservedNames */
     public function testInvalidPhpVariablesCannotReachGeneratedMethods(string $input, string $name): void
     {
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage($name);
-        (new MapperXmlParser())->parseString('<mapper namespace="Test\Broken">'
+        (new MappingCompiler())->validateXml('<mapper namespace="Test\Broken">'
             . '<select id="find" resultType="array">' . $input . '</select></mapper>');
     }
 
@@ -49,7 +49,7 @@ final class CodegenSqlPlaceholderValidationTest extends TestCase
 
     public function testOnlySqlCodeContributesParameters(): void
     {
-        $mapper = (new MapperXmlParser())->parseString(<<<'XML'
+        $mapper = (new MappingCompiler())->validateXml(<<<'XML'
 <mapper namespace="Test\Literals">
   <select id="find" resultType="array">
     SELECT '#{name}' AS a, '${ignored}' AS b, "col#{x}" AS c, $tag$#{a.b.c}$tag$ AS d,
@@ -67,7 +67,7 @@ SQL, $statement->getSql());
 
     public function testFilterLiteralsAreNotParametersOrStatementSeparators(): void
     {
-        $mapper = (new MapperXmlParser())->parseString(<<<'XML'
+        $mapper = (new MappingCompiler())->validateXml(<<<'XML'
 <mapper namespace="Test\Filters" globalFilter="tag = ':abc; #{literal} ${literal}' AND id = #{id}">
   <select id="find" resultType="array">SELECT id FROM posts</select>
 </mapper>
@@ -79,14 +79,14 @@ XML);
 
     public function testNestedSqlPlaceholderIsRejectedEvenWithoutInterface(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-sql-placeholder-invalid-nested-param.xml');
 
         $this->assertFileExists($path);
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage('Property path is too deep');
 
-        $parser->parseFile($path);
+        $parser->validateFile($path);
     }
 
     private function rootPath(string $relative): string

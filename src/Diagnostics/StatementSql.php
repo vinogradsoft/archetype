@@ -3,26 +3,26 @@ declare(strict_types=1);
 
 namespace Archetype\Diagnostics;
 
-use Archetype\Codegen\Dialect\SqlTarget;
-use Archetype\Codegen\Generator\Planner\SqlPlan;
 use Archetype\Codegen\Ir\StatementIr;
-use Archetype\Codegen\Runtime\SqlHelper;
+use Archetype\Codegen\Planning\SqlPlan;
+use Archetype\Codegen\Runtime\SqlClauses;
+use Archetype\Database\SqlDialect;
 
 /** @internal Diagnostics and explain use exactly the same SQL when the final shape is known. */
 final class StatementSql
 {
-    public static function staticSql(SqlPlan $plan, string $id, bool $mysql, bool $mariaDb): ?string
+    public static function staticSql(SqlPlan $plan, string $id, ?SqlDialect $dialect): ?string
     {
-        $variant = $plan->forClient($mysql);
+        $variant = $plan->forDialect($dialect);
         if ($variant->nodes !== null || $variant->textParams !== []) {
             return null;
         }
         $sql = $variant->sql;
         foreach ($variant->filters as $filter) {
-            $sql = SqlHelper::appendWhereClause($sql, $filter, $variant->lexerMode());
+            $sql = SqlClauses::appendWhereClause($sql, $filter, $variant->lexerMode);
         }
-        $lock = $mariaDb && $plan->shareMode !== null ? $plan->shareMode : $plan->lock;
-        return $lock === null ? $sql : SqlHelper::appendLockClause($sql, $lock, 'select ' . $id, $variant->lexerMode());
+        $lock = $plan->lockFor($dialect);
+        return $lock === null ? $sql : SqlClauses::appendLockClause($sql, $lock, 'select ' . $id, $variant->lexerMode);
     }
 
     public static function runtimeShape(StatementIr $statement): ?string
@@ -39,29 +39,32 @@ final class StatementSql
     }
 
     /** @return array<string,array<string,mixed>> */
-    public static function variants(SqlPlan $plan, ?SqlTarget $target, string $id, ?string $runtimeShape): array
+    public static function variants(SqlPlan $plan, ?SqlDialect $target, string $id, ?string $runtimeShape): array
     {
-        $primary = $target->value ?? ($plan->mysql !== null ? 'standard' : 'default');
-        $choices = [$primary => [false, false]];
-        if ($plan->mysql !== null) {
-            $choices['mysql'] = [true, false];
-        }
-        if ($plan->shareMode !== null) {
-            $choices['mariadb'] = [true, true];
+        $primary = $target->value ?? ($plan->alternatives === [] ? 'default' : 'standard');
+        $choices = [$primary => $target];
+        foreach (SqlDialect::cases() as $dialect) {
+            $mode = $dialect->lexerMode();
+            if (isset($plan->alternatives[$mode])) {
+                $choices[$mode] ??= $dialect;
+            }
+            if (isset($plan->lockOverrides[$dialect->value])) {
+                $choices[$dialect->value] = $dialect;
+            }
         }
 
         $variants = [];
-        foreach ($choices as $name => [$mysql, $mariaDb]) {
-            $variant = $plan->forClient($mysql);
+        foreach ($choices as $name => $dialect) {
+            $variant = $plan->forDialect($dialect);
             $reason = $runtimeShape ?? ($variant->textParams === [] ? null : 'text substitution');
             $bindings = [];
             foreach ($variant->bindings as $key => $source) {
                 $bindings[] = ['key' => $key, 'source' => $source];
             }
             $result = [
-                'sql' => $reason === null ? self::staticSql($plan, $id, $mysql, $mariaDb) : null,
+                'sql' => $reason === null ? self::staticSql($plan, $id, $dialect) : null,
                 'bindings' => $bindings,
-                'lock' => $mariaDb ? $plan->shareMode : $plan->lock,
+                'lock' => $plan->lockFor($dialect),
             ];
             if ($reason !== null) {
                 $result['runtime'] = $reason;

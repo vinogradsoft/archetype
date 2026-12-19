@@ -5,8 +5,7 @@ namespace Test\Unit;
 
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
-use Archetype\Codegen\Parser\MapperParseException;
-use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\MappingException;
 use PHPUnit\Framework\TestCase;
 
 final class CodegenMapperNameTest extends TestCase
@@ -32,17 +31,17 @@ final class CodegenMapperNameTest extends TestCase
 
     public function testMapperNameConflictFails(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $path = $this->rootPath('tests/fixtures/xml/mapper/mapper-name-conflict.xml');
 
         $this->assertFileExists($path);
-        $this->expectException(MapperParseException::class);
-        $parser->parseFile($path);
+        $this->expectException(MappingException::class);
+        $parser->validateFile($path);
     }
 
     public function testInvalidMapperNamespaceFails(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $xml = <<<'XML'
 <mapper namespace="..\..\tmp\pwn">
   <resultMap id="UserMap" type="stdClass">
@@ -51,14 +50,14 @@ final class CodegenMapperNameTest extends TestCase
 </mapper>
 XML;
 
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage("Invalid namespace");
-        $parser->parseString($xml);
+        $parser->validateXml($xml);
     }
 
     public function testInvalidMapperNamespaceWithSemicolonInjectionFails(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $xml = <<<'XML'
 <mapper namespace="App\Safe;echo 123;">
   <resultMap id="UserMap" type="stdClass">
@@ -67,9 +66,9 @@ XML;
 </mapper>
 XML;
 
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage("Invalid namespace");
-        $parser->parseString($xml);
+        $parser->validateXml($xml);
     }
 
     public function testStubGeneratorRejectsUnsafeRelativeOutputPath(): void

@@ -5,8 +5,7 @@ namespace Test\Integration\OwnedBatch;
 
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
-use Archetype\Codegen\Parser\MapperParseException;
-use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\MappingException;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
 use Archetype\Mapper\MapperRegistry;
@@ -282,9 +281,9 @@ final class CodegenOwnedBatchStateTest extends TestCase
 
     public function testGeneratedIdsCannotBeDistributedByASingleInsertBatch(): void
     {
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage('insertBatch');
-        (new MapperXmlParser())->parseString(str_replace(
+        (new MappingCompiler())->validateXml(str_replace(
             'update="saveMember"', 'idStrategy="generated" update="saveMember"', self::XML
         ));
     }

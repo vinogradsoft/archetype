@@ -3,34 +3,34 @@ declare(strict_types=1);
 
 namespace Test\Unit;
 
-use Archetype\Codegen\Parser\MapperParseException;
-use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\MappingCompiler;
+use Archetype\Codegen\MappingException;
 use PHPUnit\Framework\TestCase;
 
 final class CodegenSoftDeletePolicyTest extends TestCase
 {
     public function testWithDeletedParamMustBeBool(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-soft-delete-policy-invalid-param.xml');
 
         $this->assertFileExists($path);
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage("withDeletedParam 'withDeleted' must be bool");
 
-        $parser->parseFile($path);
+        $parser->validateFile($path);
     }
 
     public function testGlobalFilterRejectsNestedPlaceholder(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-soft-delete-policy-invalid-nested-param.xml');
 
         $this->assertFileExists($path);
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage('Property path is too deep');
 
-        $parser->parseFile($path);
+        $parser->validateFile($path);
     }
 
     private function rootPath(string $relative): string

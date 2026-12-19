@@ -85,7 +85,7 @@ final class CodegenCompositeIdIntegrationTest extends TestCase
     {
         $draft = (new MapperXmlParser())->parseDraft(file_get_contents($this->rootPath('tests/fixtures/xml/codegen/codegen-composite-id.xml')));
         $draft->mapper->setClassPrefix('CompositeGuard');
-        $mapping = $draft->compile();
+        $mapping = (new MappingCompiler())->compileDraft($draft);
         foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
             require_once $file;
         }

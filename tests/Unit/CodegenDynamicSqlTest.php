@@ -3,14 +3,14 @@ declare(strict_types=1);
 
 namespace Test\Unit;
 
-use Archetype\Codegen\Parser\MapperParseException;
-use Archetype\Codegen\Parser\MapperXmlParser;
 use Archetype\Codegen\Ir\Sql\SqlChooseNode;
 use Archetype\Codegen\Ir\Sql\SqlForeachNode;
 use Archetype\Codegen\Ir\Sql\SqlIfNode;
 use Archetype\Codegen\Ir\Sql\SqlSetNode;
 use Archetype\Codegen\Ir\Sql\SqlTrimNode;
 use Archetype\Codegen\Ir\Sql\SqlWhereNode;
+use Archetype\Codegen\MappingCompiler;
+use Archetype\Codegen\MappingException;
 use PHPUnit\Framework\TestCase;
 
 final class CodegenDynamicSqlTest extends TestCase
@@ -40,9 +40,9 @@ final class CodegenDynamicSqlTest extends TestCase
 </mapper>
 XML;
         try {
-            (new MapperXmlParser())->parseString($xml);
+            (new MappingCompiler())->validateXml($xml);
             self::fail('Invalid SQL structure was accepted');
-        } catch (MapperParseException $error) {
+        } catch (MappingException $error) {
             self::assertSame('find', $error->statementId);
             self::assertStringContainsString('id="find"', $error->getMessage());
             self::assertStringContainsString($reason, $error->getMessage());
@@ -52,11 +52,11 @@ XML;
 
     public function testDynamicSqlIsParsed(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-user-dynamic.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
+        $mapper = $parser->validateFile($path);
 
         $findUsers = $mapper->getStatement('findUsers');
         $this->assertNotNull($findUsers);
@@ -80,51 +80,51 @@ XML;
 
     public function testChooseWithoutWhenIsRejected(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $path = $this->rootPath('tests/fixtures/xml/dynamic/dynamic-choose-missing-when.xml');
 
         $this->assertFileExists($path);
-        $this->expectException(MapperParseException::class);
-        $parser->parseFile($path);
+        $this->expectException(MappingException::class);
+        $parser->validateFile($path);
     }
 
     public function testChooseDuplicateOtherwiseIsRejected(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $path = $this->rootPath('tests/fixtures/xml/dynamic/dynamic-choose-duplicate-otherwise.xml');
 
         $this->assertFileExists($path);
-        $this->expectException(MapperParseException::class);
-        $parser->parseFile($path);
+        $this->expectException(MappingException::class);
+        $parser->validateFile($path);
     }
 
     public function testInvalidTestExpressionIsRejected(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $path = $this->rootPath('tests/fixtures/xml/dynamic/dynamic-invalid-test-syntax.xml');
 
         $this->assertFileExists($path);
-        $this->expectException(MapperParseException::class);
-        $parser->parseFile($path);
+        $this->expectException(MappingException::class);
+        $parser->validateFile($path);
     }
 
     public function testUnknownTestParamIsRejected(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $path = $this->rootPath('tests/fixtures/xml/dynamic/dynamic-unknown-test-param.xml');
 
         $this->assertFileExists($path);
-        $this->expectException(MapperParseException::class);
-        $parser->parseFile($path);
+        $this->expectException(MappingException::class);
+        $parser->validateFile($path);
     }
 
     public function testForeachAndTrimAreParsed(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-user-foreach.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
+        $mapper = $parser->validateFile($path);
 
         $statement = $mapper->getStatement('findByIds');
         $this->assertNotNull($statement);
@@ -144,41 +144,41 @@ XML;
 
     public function testForeachUnknownCollectionIsRejected(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $path = $this->rootPath('tests/fixtures/xml/dynamic/dynamic-foreach-unknown-collection.xml');
 
         $this->assertFileExists($path);
-        $this->expectException(MapperParseException::class);
-        $parser->parseFile($path);
+        $this->expectException(MappingException::class);
+        $parser->validateFile($path);
     }
 
     public function testForeachInvalidItemIsRejected(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $path = $this->rootPath('tests/fixtures/xml/dynamic/dynamic-foreach-invalid-item.xml');
 
         $this->assertFileExists($path);
-        $this->expectException(MapperParseException::class);
-        $parser->parseFile($path);
+        $this->expectException(MappingException::class);
+        $parser->validateFile($path);
     }
 
     public function testForeachInvalidTypeIsRejected(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $path = $this->rootPath('tests/fixtures/xml/dynamic/dynamic-foreach-invalid-type.xml');
 
         $this->assertFileExists($path);
-        $this->expectException(MapperParseException::class);
-        $parser->parseFile($path);
+        $this->expectException(MappingException::class);
+        $parser->validateFile($path);
     }
 
     public function testForeachKeyValueAliasesAreParsed(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-user-foreach-map.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
+        $mapper = $parser->validateFile($path);
 
         $statement = $mapper->getStatement('findByPairs');
         $this->assertNotNull($statement);
@@ -196,11 +196,11 @@ XML;
 
     public function testForeachEmptyBindIsParsed(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-user-foreach-empty-binds.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
+        $mapper = $parser->validateFile($path);
 
         $statement = $mapper->getStatement('findByIdsOrFallback');
         $this->assertNotNull($statement);
@@ -230,11 +230,11 @@ XML;
 </mapper>
 XML;
 
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
 
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage("Placeholder syntax is not supported in <foreach> attribute 'separator'");
-        $parser->parseString($xml);
+        $parser->validateXml($xml);
     }
 
     public function testTrimPrefixPlaceholderSyntaxIsRejected(): void
@@ -251,11 +251,11 @@ XML;
 </mapper>
 XML;
 
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
 
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage("Placeholder syntax is not supported in <trim> attribute 'prefix'");
-        $parser->parseString($xml);
+        $parser->validateXml($xml);
     }
 
     public function testForeachEmptyTextPlaceholderIsAllowedByDefault(): void
@@ -276,8 +276,8 @@ XML;
 </mapper>
 XML;
 
-            $parser = new MapperXmlParser();
-            $mapper = $parser->parseString($xml);
+            $parser = new MappingCompiler();
+            $mapper = $parser->validateXml($xml);
 
             $statement = $mapper->getStatement('findByIdsOrFallback');
             $this->assertNotNull($statement);
@@ -314,11 +314,11 @@ XML;
 </mapper>
 XML;
 
-            $parser = new MapperXmlParser();
+            $parser = new MappingCompiler();
 
-            $this->expectException(MapperParseException::class);
+            $this->expectException(MappingException::class);
             $this->expectExceptionMessage("ARCHETYPE_MAPPER_FOREACH_EMPTY_BIND_ONLY=1");
-            $parser->parseString($xml);
+            $parser->validateXml($xml);
         } finally {
             if ($prev === false) {
                 putenv('ARCHETYPE_MAPPER_FOREACH_EMPTY_BIND_ONLY');

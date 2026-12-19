@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Test\Integration;
 
 use Archetype\Codegen\Generator\StubGenerator;
+use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\Parser\MapperXmlParser;
 use Archetype\Database\Client;
 use Archetype\Database\ClientRegistry;
@@ -207,7 +208,7 @@ final class CodegenFieldSetTest extends TestCase
             . '<update id="updateItem">' . $update . '</update></mapper>'
         );
         $draft->mapper->setClassPrefix($prefix);
-        $mapping = $draft->compile();
+        $mapping = (new MappingCompiler())->compileDraft($draft);
         $generator = new StubGenerator();
         $files = $generator->generate($mapping);
         $path = "Test/Integration/Generated/{$prefix}DataAccess.php";

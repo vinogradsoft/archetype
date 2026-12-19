@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 namespace Archetype\XmlMerge;
 
-use Archetype\Codegen\Parser\MapperParseException;
+use Archetype\Codegen\MappingException;
 use Archetype\Codegen\Parser\MapperXmlDocument;
 
 /** @phpstan-type ElementIndex array<string, array{type:string, nodes:non-empty-array<string,\DOMElement>}> */
@@ -41,7 +41,8 @@ final class XmlMergeService
             $xml = $this->readValidatedXmlFile($file, $signature, $maxBytes);
             try {
                 $root = MapperXmlDocument::root($xml, preserveCdata: true);
-            } catch (MapperParseException $error) {
+                $children = MapperXmlDocument::elements($root);
+            } catch (MappingException $error) {
                 throw new \RuntimeException("{$file}: " . $error->getMessage(), 0, $error);
             }
 
@@ -64,7 +65,7 @@ final class XmlMergeService
 
             $this->copyRootAttributes($root, $states[$mapperKey]['root']);
             $origins[XmlMergeOrigin::key($mapperKey, 'mapper')] = new XmlMergeOrigin($mapperKey, 'mapper', null, $file);
-            foreach ($this->elementChildren($root) as $incomingChild) {
+            foreach ($children as $incomingChild) {
                 $this->mergeChildNode(
                     $states[$mapperKey]['doc'],
                     $states[$mapperKey]['root'],
@@ -178,20 +179,6 @@ final class XmlMergeService
     }
 
     /**
-     * @return list<\DOMElement>
-     */
-    private function elementChildren(\DOMElement $root): array
-    {
-        $items = [];
-        foreach ($root->childNodes as $node) {
-            if ($node instanceof \DOMElement) {
-                $items[] = $node;
-            }
-        }
-        return $items;
-    }
-
-    /**
      * @return array{kind:string, id:string, type:string, profile?:?string}|null
      */
     private function nodeMeta(\DOMElement $node): ?array
@@ -259,6 +246,15 @@ final class XmlMergeService
         }
 
         if ($meta === null) {
+            // Track locations independently of replacement. Only statement, sql and resultMap
+            // declarations can override one another. The compiler checks other duplicates.
+            $kind = $incomingChild->tagName;
+            $id = $incomingChild->getAttribute('id');
+            if ($id !== '' && in_array($kind, ['embeddableMap', 'propertyMap', 'writeMap', 'criteria', 'projection', 'pagination'], true)) {
+                $origins[XmlMergeOrigin::key($mapperKey, $kind, $id)] = new XmlMergeOrigin(
+                    $mapperKey, $kind, $id, $sourceFile, line: $incomingChild->getLineNo(),
+                );
+            }
             $targetRoot->appendChild($imported);
             return;
         }

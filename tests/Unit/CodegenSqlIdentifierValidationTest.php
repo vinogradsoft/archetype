@@ -3,8 +3,8 @@ declare(strict_types=1);
 
 namespace Test\Unit;
 
-use Archetype\Codegen\Parser\MapperParseException;
-use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\MappingCompiler;
+use Archetype\Codegen\MappingException;
 use PHPUnit\Framework\TestCase;
 
 final class CodegenSqlIdentifierValidationTest extends TestCase
@@ -24,11 +24,11 @@ final class CodegenSqlIdentifierValidationTest extends TestCase
 </mapper>
 XML;
 
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
 
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage("Invalid column 'id; DROP TABLE users;--' in criteria 'UserCriteria' field 'id'");
-        $parser->parseString($xml);
+        $parser->validateXml($xml);
     }
 
     public function testProjectionRejectsUnsafeColumn(): void
@@ -42,11 +42,11 @@ XML;
 </mapper>
 XML;
 
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
 
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage("Invalid column 'email) OR 1=1' in projection 'UserProjection' field 'email'");
-        $parser->parseString($xml);
+        $parser->validateXml($xml);
     }
 
     public function testProjectionAggregateAllowsStar(): void
@@ -60,8 +60,8 @@ XML;
 </mapper>
 XML;
 
-        $parser = new MapperXmlParser();
-        $mapper = $parser->parseString($xml);
+        $parser = new MappingCompiler();
+        $mapper = $parser->validateXml($xml);
 
         $projection = $mapper->getProjection('UserProjection');
         $this->assertNotNull($projection);
@@ -79,11 +79,11 @@ XML;
 </mapper>
 XML;
 
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
 
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage("Invalid column 'id DESC' in pagination 'UserKeyset' field 'id'");
-        $parser->parseString($xml);
+        $parser->validateXml($xml);
     }
 }
 

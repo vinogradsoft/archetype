@@ -6,8 +6,6 @@ namespace Test\E2E;
 use Archetype\Cache\ArrayL2CacheFactory;
 use Archetype\Cache\RegionsConfiguration;
 use Archetype\Cache\StatisticsCacheLogger;
-use Archetype\Codegen\Dialect\SqlTarget;
-use Archetype\Codegen\Generator\GeneratorContext;
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\Parser\MapperXmlParser;
@@ -16,6 +14,7 @@ use Archetype\Codegen\User\ExampleGeneratedId\User as GeneratedUser;
 use Archetype\Codegen\User\ExampleOptimisticFields\User as VersionedUser;
 use Archetype\Database\Client;
 use Archetype\Database\ClientRegistry;
+use Archetype\Database\SqlDialect;
 use Archetype\Diagnostics\SqlDiagnostics;
 use Archetype\E2E\User\User;
 use Archetype\Mapper\MapperRegistry;
@@ -205,7 +204,7 @@ final class DbE2eCrudTest extends TestCase
             '<insert id="insertUser">', '<insert id="insertUser"' . $attributes . '>', $xml
         ));
         $draft->mapper->setClassPrefix($prefix . 'UserKeys');
-        $mapping = $draft->compile();
+        $mapping = (new MappingCompiler())->compileDraft($draft);
         foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
             require_once $file;
         }
@@ -734,14 +733,14 @@ XML;
         $clients = new ClientRegistry();
         if ($driver === 'pgsql') {
             $clients->registerPdoPg('default', $this->pgParams() ?? self::markTestSkipped('PostgreSQL connection required'));
-            $target = SqlTarget::PgSql;
+            $target = SqlDialect::PgSql;
             $sql = <<<'SQL'
 SELECT 'C:\' AS path, E'it\'s #{fake}' AS label, $tag$#{inside} -- '$tag$ AS marker,
     CAST(#{user.id} AS INTEGER) + CAST(#{user.id} AS INTEGER) AS total
 SQL;
         } else {
             $clients->registerPdoMy('default', $this->mysqlParams() ?? self::markTestSkipped('MySQL connection required'));
-            $target = $clients->get('default')->providerCapabilities()->usesLockInShareMode ? SqlTarget::MariaDb : SqlTarget::MySql;
+            $target = $clients->get('default')->providerCapabilities()->dialect === SqlDialect::MariaDb ? SqlDialect::MariaDb : SqlDialect::MySql;
             $sql = <<<'SQL'
 SELECT 'C:\\' AS path, 'it\'s #{fake}' AS label, '#{inside} -- ''' AS marker,
     #{user.id} + #{user.id} AS total # #{unused}
@@ -756,7 +755,7 @@ SQL;
   </select>
 </mapper>
 XML, dialect: $target);
-        self::assertSame(['user__id' => 'user.id'], $mapping->sql['read']->standard->bindings);
+        self::assertSame(['user__id' => 'user.id'], $mapping->sql['read']->primary->bindings);
         self::assertSame(['errors' => [], 'warnings' => []], SqlDiagnostics::validate([$mapping], $clients, true));
         foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $path) {
             require_once $path;
@@ -853,7 +852,7 @@ XML);
         self::assertSame($mysql ? ['SELECT 5 --2 + :p', ['p' => 10]] : ['SELECT 5', null], $calls[1]);
         self::assertSame($mysql ? ['SELECT 5', null] : ['SELECT 5 # 2 + :p', ['p' => 10]], $calls[2]);
         self::assertSame(['SELECT 5', null], $calls[3]);
-        self::assertSame($mapping->sql['insertUser']->standard->sql, $calls[4][0]);
+        self::assertSame($mapping->sql['insertUser']->primary->sql, $calls[4][0]);
         self::assertSame([(array)$user], $client->select('SELECT * FROM users'));
     }
 
@@ -914,7 +913,7 @@ XML);
         $client->insert("INSERT INTO users VALUES (1, 'One', 2), (2, 'Changed', 3)");
         $draft = (new MapperXmlParser())->parseDraft(file_get_contents($this->rootPath('tests/fixtures/xml/examples/optimistic-lock-fields.xml')));
         $draft->mapper->setClassPrefix('VersionCheck');
-        $mapping = $draft->compile();
+        $mapping = (new MappingCompiler())->compileDraft($draft);
         foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
             require_once $file;
         }
@@ -1282,9 +1281,7 @@ XML;
             require_once $file;
         }
 
-        $context = new GeneratorContext();
-        $baseName = $mapping->mapper->getClassPrefix() ?? $context->baseNameFromNamespace($mapping->mapper->getNamespace());
-        self::$registryClass = $mapping->mapper->getNamespace() . '\\' . $baseName . 'Registry';
+        self::$registryClass = $mapping->symbols->registry;
         self::$generated = true;
     }
 

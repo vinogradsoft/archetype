@@ -6,6 +6,12 @@ namespace Archetype\Codegen\Runtime;
 /** @internal Byte offsets and boundaries of SQL code, excluding quoted text and comments. */
 final class SqlBoundaries
 {
+    public const array DISJUNCTIONS = ['OR' => true, 'XOR' => true, '||' => true];
+    private const array CLAUSES = [
+        'WHERE' => 'where', 'HAVING' => 'having', 'LIMIT' => 'limit', 'OFFSET' => 'offset', 'RETURNING' => 'returning',
+        'UNION' => 'setOperator', 'INTERSECT' => 'setOperator', 'EXCEPT' => 'setOperator',
+    ];
+
     public static function mayContainLineComment(string $sql): bool
     {
         return str_contains($sql, '--') || (str_contains($sql, '#') && preg_match('/#(?![{>-])/', $sql) === 1);
@@ -13,13 +19,13 @@ final class SqlBoundaries
 
     /**
      * Expose SQL boundaries without interpreting punctuation inside quotes or comments.
-     * @param 'portable'|'standard'|'mysql' $dialect
+     * @param 'portable'|'standard'|'mysql'|'sqlite' $dialect
      */
     public static function codeMask(string $sql, string $dialect = 'portable'): string
     {
         $code = '';
         $start = 0;
-        foreach (SqlLexer::scan($sql, 'spans', $dialect) as $offset => $span) {
+        foreach (SqlLexer::scan($sql, SqlScan::Spans, $dialect) as $offset => $span) {
             // Preserve byte offsets. MySQL and MariaDB can execute versioned comments.
             $comment = $span[0] === '#' || $span[0] === '-' || ($span[0] === '/' && $span !== SqlLexer::PROJECTION && $span !== SqlLexer::GROUP_BY
                 && !str_starts_with($span, '/*!') && !str_starts_with($span, '/*M!'));
@@ -31,7 +37,7 @@ final class SqlBoundaries
 
     /**
      * Keep trailing comments in the same statement as the clause being added.
-     * @param 'portable'|'standard'|'mysql' $dialect
+     * @param 'portable'|'standard'|'mysql'|'sqlite' $dialect
      */
     public static function statementBody(string $sql, string $dialect = 'portable'): string
     {
@@ -50,7 +56,7 @@ final class SqlBoundaries
         return rtrim($sql);
     }
 
-    /** @param 'portable'|'standard'|'mysql' $dialect */
+    /** @param 'portable'|'standard'|'mysql'|'sqlite' $dialect */
     public static function beforeClause(string $head, string $separator = ' ', string $dialect = 'portable'): string
     {
         return self::statementBody($head, $dialect) . (self::mayContainLineComment($head) ? "\n" : $separator);
@@ -58,7 +64,7 @@ final class SqlBoundaries
 
     /**
      * @return array{string, string, string} Leading trivia, expression, trailing trivia.
-     * @param 'portable'|'standard'|'mysql' $dialect
+     * @param 'portable'|'standard'|'mysql'|'sqlite' $dialect
      */
     public static function fragmentEdges(string $sql, string $dialect = 'portable'): array
     {
@@ -76,9 +82,9 @@ final class SqlBoundaries
     }
 
     /**
-     * @param 'portable'|'standard'|'mysql' $dialect
+     * @param 'portable'|'standard'|'mysql'|'sqlite' $dialect
      * @return array{set:?int,from:?int,where:?int,group:?int,having:?int,window:?int,order:?int,limit:?int,offset:?int,
-     *     fetch:?int,lock:?int,returning:?int,conflict:?int,setOperator:?int}
+     *     fetch:?int,lock:?int,returning:?int,conflict:?int,setOperator:?int,whereDisjunction:?int}
      */
     public static function clausePositions(string $sql, string $dialect = 'portable'): array
     {
@@ -86,7 +92,7 @@ final class SqlBoundaries
             'set' => null, 'from' => null, 'where' => null, 'group' => null, 'having' => null,
             'window' => null, 'order' => null,
             'limit' => null, 'offset' => null, 'fetch' => null, 'lock' => null,
-            'returning' => null, 'conflict' => null, 'setOperator' => null,
+            'returning' => null, 'conflict' => null, 'setOperator' => null, 'whereDisjunction' => null,
         ];
         $pending = null;
         $start = 0;
@@ -94,7 +100,7 @@ final class SqlBoundaries
         $distinct = false;
         $projection = false;
         $window = $windowName = $windowAs = null;
-        foreach (SqlLexer::scan($sql, 'tokens', $dialect) as $offset => $word) {
+        foreach (SqlLexer::scan($sql, SqlScan::Tokens, $dialect) as $offset => $word) {
             // Static tenant filters and dynamic policies can run before projection expansion.
             if ($word === SqlLexer::PROJECTION) {
                 $projection = true;
@@ -138,13 +144,14 @@ final class SqlBoundaries
             } elseif (in_array($word, ['ORDER', 'GROUP', 'FETCH', 'FOR', 'LOCK', 'ON'], true)) {
                 $pending = $word;
                 $start = $offset;
-            } elseif (in_array($word, ['UNION', 'INTERSECT', 'EXCEPT'], true)) {
-                $positions['setOperator'] ??= $offset;
+            } elseif (isset(self::CLAUSES[$word])) {
+                $positions[self::CLAUSES[$word]] ??= $offset;
+            } elseif (isset(self::DISJUNCTIONS[$word]) && $positions['where'] !== null) {
+                // The caller compares this position with the first clause after WHERE.
+                $positions['whereDisjunction'] ??= $offset;
             } elseif ($word === ',' && $positions['limit'] !== null && $positions['returning'] === null && $positions['lock'] === null) {
                 // MySQL and SQLite LIMIT offset, count specifies both bounds.
                 $positions['offset'] ??= $offset;
-            } elseif (in_array($word, ['WHERE', 'HAVING', 'LIMIT', 'OFFSET', 'RETURNING'], true)) {
-                $positions[strtolower($word)] ??= $offset;
             }
             $distinct = $word === 'DISTINCT';
         }

@@ -4,15 +4,15 @@ declare(strict_types=1);
 namespace Test\Unit;
 
 use Archetype\Codegen\Ir\RelationMapIr;
-use Archetype\Codegen\Parser\MapperParseException;
-use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\MappingCompiler;
+use Archetype\Codegen\MappingException;
 use PHPUnit\Framework\TestCase;
 
 final class CodegenRelationCacheConfigTest extends TestCase
 {
     public function testCollectionCacheConfigIsParsedWithExplicitRegion(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $xml = <<<'XML'
 <mapper namespace="App\Safe" interface="Test\Unit\CachedOwnerItems">
   <resultMap id="PostMap" type="App\Entity\Post">
@@ -26,7 +26,7 @@ final class CodegenRelationCacheConfigTest extends TestCase
 </mapper>
 XML;
 
-        $mapper = $parser->parseString($xml);
+        $mapper = $parser->validateXml($xml);
         $postMap = $mapper->getResultMap('PostMap');
 
         $this->assertNotNull($postMap);
@@ -39,7 +39,7 @@ XML;
 
     public function testCollectionCacheRegionDefaultsToOwnerTypeAndProperty(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $xml = <<<'XML'
 <mapper namespace="App\Safe" interface="Test\Unit\CachedOwnerItems">
   <resultMap id="PostMap" type="App\Entity\Post">
@@ -53,7 +53,7 @@ XML;
 </mapper>
 XML;
 
-        $mapper = $parser->parseString($xml);
+        $mapper = $parser->validateXml($xml);
         $postMap = $mapper->getResultMap('PostMap');
 
         $this->assertNotNull($postMap);
@@ -109,14 +109,14 @@ XML;
   {$sql}
 </mapper>
 XML;
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage($reason);
-        (new MapperXmlParser())->parseString($xml);
+        (new MappingCompiler())->validateXml($xml);
     }
 
     public function testRelationCacheRegionRequiresCacheUsage(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $xml = <<<'XML'
 <mapper namespace="App\Safe">
   <resultMap id="PostMap" type="App\Entity\Post">
@@ -129,14 +129,14 @@ XML;
 </mapper>
 XML;
 
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage('cacheRegion requires cacheUsage');
-        $parser->parseString($xml);
+        $parser->validateXml($xml);
     }
 
     public function testRelationCacheUsageMustBeSupported(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $xml = <<<'XML'
 <mapper namespace="App\Safe">
   <resultMap id="PostMap" type="App\Entity\Post">
@@ -149,14 +149,14 @@ XML;
 </mapper>
 XML;
 
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage('Unsupported cacheUsage');
-        $parser->parseString($xml);
+        $parser->validateXml($xml);
     }
 
     public function testCachedCollectionRejectsRowJoinedNestedTargetResultMap(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $xml = <<<'XML'
 <mapper namespace="App\Safe">
   <resultMap id="UserMap" type="App\Entity\User">
@@ -179,17 +179,17 @@ XML;
 </mapper>
 XML;
 
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage(
             "cached collection relation 'PostMap.comments' requires target resultMap 'CommentMap' to use select-based nested relations only"
         );
-        $parser->parseString($xml);
+        $parser->validateXml($xml);
     }
 
     public function testCollectionBatchDeleteAndDetachMayUseResultMapAlongsideSelect(): void
     {
-        $parser = new MapperXmlParser();
-        $deleteMapper = $parser->parseFile(dirname(__DIR__, 2) . '/tests/fixtures/xml/codegen/codegen-relation-delete-batch-collection-cache.xml');
+        $parser = new MappingCompiler();
+        $deleteMapper = $parser->validateFile(dirname(__DIR__, 2) . '/tests/fixtures/xml/codegen/codegen-relation-delete-batch-collection-cache.xml');
         $deleteOwnerMap = $deleteMapper->getResultMap('UserMap');
 
         $this->assertNotNull($deleteOwnerMap);
@@ -199,7 +199,7 @@ XML;
         $this->assertSame('findProjectsByUser', $deleteRelations[0]->getSelectId());
         $this->assertSame('ProjectMap', $deleteRelations[0]->getResultMapId());
 
-        $detachMapper = $parser->parseFile(dirname(__DIR__, 2) . '/tests/fixtures/xml/codegen/codegen-relation-detach-collection-cache-lookup.xml');
+        $detachMapper = $parser->validateFile(dirname(__DIR__, 2) . '/tests/fixtures/xml/codegen/codegen-relation-detach-collection-cache-lookup.xml');
         $detachOwnerMap = $detachMapper->getResultMap('UserMap');
 
         $this->assertNotNull($detachOwnerMap);
@@ -209,7 +209,7 @@ XML;
         $this->assertSame('findProjectsByUser', $detachRelations[0]->getSelectId());
         $this->assertSame('ProjectMap', $detachRelations[0]->getResultMapId());
 
-        $updateMapper = $parser->parseFile(dirname(__DIR__, 2) . '/tests/fixtures/xml/codegen/codegen-relation-update-batch-collection-cache.xml');
+        $updateMapper = $parser->validateFile(dirname(__DIR__, 2) . '/tests/fixtures/xml/codegen/codegen-relation-update-batch-collection-cache.xml');
         $updateOwnerMap = $updateMapper->getResultMap('UserMap');
 
         $this->assertNotNull($updateOwnerMap);
@@ -219,7 +219,7 @@ XML;
         $this->assertSame('findProjectsByUser', $updateRelations[0]->getSelectId());
         $this->assertSame('ProjectMap', $updateRelations[0]->getResultMapId());
 
-        $insertMapper = $parser->parseFile(dirname(__DIR__, 2) . '/tests/fixtures/xml/codegen/codegen-relation-insert-batch-collection-cache.xml');
+        $insertMapper = $parser->validateFile(dirname(__DIR__, 2) . '/tests/fixtures/xml/codegen/codegen-relation-insert-batch-collection-cache.xml');
         $insertOwnerMap = $insertMapper->getResultMap('UserMap');
 
         $this->assertNotNull($insertOwnerMap);

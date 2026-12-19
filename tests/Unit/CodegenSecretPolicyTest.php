@@ -3,22 +3,22 @@ declare(strict_types=1);
 
 namespace Test\Unit;
 
-use Archetype\Codegen\Parser\MapperParseException;
-use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\MappingCompiler;
+use Archetype\Codegen\MappingException;
 use PHPUnit\Framework\TestCase;
 
 final class CodegenSecretPolicyTest extends TestCase
 {
     public function testSecretFieldRequiresMapperSecretConverterWhenFieldConverterIsMissing(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-secret-policy-invalid-no-converter.xml');
 
         $this->assertFileExists($path);
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage('secret="true" requires mapper secretConverter');
 
-        $parser->parseFile($path);
+        $parser->validateFile($path);
     }
 
     private function rootPath(string $relative): string

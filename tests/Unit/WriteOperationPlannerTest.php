@@ -3,17 +3,17 @@ declare(strict_types=1);
 
 namespace Test\Unit;
 
-use Archetype\Codegen\Generator\Planner\BatchEmissionPath;
-use Archetype\Codegen\Generator\Planner\CrudEmissionPath;
-use Archetype\Codegen\Generator\Planner\DirectWritePlan;
-use Archetype\Codegen\Generator\Planner\GraphArgument;
-use Archetype\Codegen\Generator\Planner\KeySourceKind;
-use Archetype\Codegen\Generator\Planner\LinkAction;
-use Archetype\Codegen\Generator\Planner\MapWritePlan;
-use Archetype\Codegen\Generator\Planner\RelationMutationEmissionPath;
-use Archetype\Codegen\Generator\Planner\SnapshotAction;
-use Archetype\Codegen\Generator\Planner\WriteGraphEmissionPath;
 use Archetype\Codegen\MappingCompiler;
+use Archetype\Codegen\Planning\BatchEmissionPath;
+use Archetype\Codegen\Planning\CrudEmissionPath;
+use Archetype\Codegen\Planning\DirectWritePlan;
+use Archetype\Codegen\Planning\GraphArgument;
+use Archetype\Codegen\Planning\KeySourceKind;
+use Archetype\Codegen\Planning\LinkAction;
+use Archetype\Codegen\Planning\MapWritePlan;
+use Archetype\Codegen\Planning\RelationMutationEmissionPath;
+use Archetype\Codegen\Planning\SnapshotAction;
+use Archetype\Codegen\Planning\WriteGraphEmissionPath;
 use PHPUnit\Framework\TestCase;
 
 final class WriteOperationPlannerTest extends TestCase

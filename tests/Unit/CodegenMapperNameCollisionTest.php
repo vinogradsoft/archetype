@@ -5,8 +5,7 @@ namespace Test\Unit;
 
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
-use Archetype\Codegen\Parser\MapperParseException;
-use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\MappingException;
 use PHPUnit\Framework\TestCase;
 
 final class Label
@@ -19,6 +18,12 @@ interface LabelRepository
     public function find(int $id): Label;
     public function save(int $id): void;
     public function executeSaveDml(int $id): void;
+}
+
+interface LabelKeyRepository
+{
+    public function create(Label $target): int;
+    public function transactionExecutor(): array;
 }
 
 final class CodegenMapperNameCollisionTest extends TestCase
@@ -34,6 +39,18 @@ final class CodegenMapperNameCollisionTest extends TestCase
         </mapper>
         XML;
 
+    public function testKeyRecipientEnablesTransactionHelperBeforeCollisionChecks(): void
+    {
+        $this->expectException(MappingException::class);
+        $this->expectExceptionMessage("'transactionExecutor' (data-access infrastructure)");
+        (new MappingCompiler())->compileXml(<<<'XML'
+<mapper namespace="Test\Generated\LabelKeys" interface="Test\Unit\LabelKeyRepository">
+  <insert id="create" keyProperty="target.id">INSERT INTO labels(name) VALUES ('new')</insert>
+  <select id="transactionExecutor" resultType="array">SELECT 1</select>
+</mapper>
+XML);
+    }
+
     public static function conflictingClasses(): iterable
     {
         yield 'same name across emitters' => [
@@ -46,14 +63,13 @@ final class CodegenMapperNameCollisionTest extends TestCase
     }
 
     /** @dataProvider conflictingClasses */
-    public function testConflictingGeneratedClassesFailBeforeOneCanReplaceAnother(string $definitions): void
+    public function testConflictingGeneratedClassesFailDuringCompilation(string $definitions): void
     {
-        $this->expectException(\RuntimeException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage('Generation collision');
-        $mapping = (new MappingCompiler())->compileXml(<<<XML
+        (new MappingCompiler())->compileXml(<<<XML
 <mapper namespace="Example\Conflict" classPrefix="Posts">$definitions</mapper>
 XML);
-        (new StubGenerator())->generate($mapping);
     }
 
     public static function mappedNames(): iterable
@@ -66,10 +82,37 @@ XML);
     public function testGeneratedFilesCannotReplaceDeclaredMappingTypes(string $page, string $expected): void
     {
         $xml = str_replace('</mapper>', '<pagination id="' . $page . '"/></mapper>', self::XML);
-        $mapping = (new MappingCompiler())->compileXml($xml);
-        $this->expectException(\RuntimeException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage('mapped type Test\Unit\\' . $expected);
-        (new StubGenerator())->generate($mapping);
+        (new MappingCompiler())->compileXml($xml);
+    }
+
+    public function testOnlyMethodsActuallyEmittedByEmbeddablesAreReserved(): void
+    {
+        $mapping = (new MappingCompiler())->compileXml(<<<'XML'
+<mapper namespace="Example\Read">
+  <embeddableMap id="Part" type="Example\Address"><result property="city" column="city"/></embeddableMap>
+  <resultMap id="Record" type="Example\EmbeddableAddress"><id property="id" column="id"/></resultMap>
+</mapper>
+XML);
+        $code = (new StubGenerator())->generate($mapping)['Example/Read/ReadObjectConstructor.php'];
+        self::assertSame(1, substr_count($code, 'function refEmbeddableAddress('));
+        self::assertStringContainsString('function buildEmbeddableForAddress(', $code);
+    }
+
+    public function testOnlyActiveCacheHelperNamesAreReserved(): void
+    {
+        $xml = <<<'XML'
+<mapper namespace="Example\Read">
+  <resultMap id="Record" type="Example\Record"><id property="id" column="id"/></resultMap>
+  <select id="L2EntityCacheLoadRow" resultType="int">SELECT 1</select>
+</mapper>
+XML;
+        $compiler = new MappingCompiler();
+        $compiler->compileXml($xml);
+        $this->expectException(MappingException::class);
+        $this->expectExceptionMessage('L2EntityCacheLoadRow');
+        $compiler->compileXml(str_replace('<resultMap ', '<resultMap cacheUsage="read_only" cacheRegion="records" ', $xml));
     }
 
     public function testAMappedGlobalTypeBeginningWithAnUnderscoreIsNotAnOutputPath(): void
@@ -102,9 +145,9 @@ XML);
     /** @dataProvider invalidClassNames */
     public function testQueryDefinitionsMustNameValidPhpClasses(string $definition, string $kind): void
     {
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage("Invalid {$kind} id");
-        (new MapperXmlParser())->parseString(<<<XML
+        (new MappingCompiler())->validateXml(<<<XML
 <mapper namespace="Example\Naming">
   <resultMap id="Label" type="Test\Unit\Label"><id property="id" column="id"/></resultMap>
   $definition
@@ -137,9 +180,9 @@ XML);
             ['property="post_comments"', '<select id="loadPostComments" resultType="int">SELECT 1</select></mapper>'],
             $xml,
         );
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage("lazy loader for relation 'PostMap.post_comments'");
-        (new MapperXmlParser())->parseString($xml);
+        (new MappingCompiler())->validateXml($xml);
     }
 
     public function testStatementNameIsAvailableWhenNoPrivateExecutionMethodIsGenerated(): void
@@ -152,9 +195,9 @@ XML);
 
     public function testStatementCannotShadowAnActualGraphExecutionMethod(): void
     {
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage("statement execution helper for statement 'save'");
-        (new MapperXmlParser())->parseString(str_replace('id="find"', 'id="find" lookup="primaryKey"', self::XML));
+        (new MappingCompiler())->validateXml(str_replace('id="find"', 'id="find" lookup="primaryKey"', self::XML));
     }
 
     private function rootPath(string $relative): string

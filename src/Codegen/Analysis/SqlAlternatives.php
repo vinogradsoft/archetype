@@ -5,16 +5,20 @@ namespace Archetype\Codegen\Analysis;
 
 use Archetype\Codegen\Ir\Sql\SqlBindNode;
 use Archetype\Codegen\Ir\Sql\SqlChooseNode;
+use Archetype\Codegen\Ir\Sql\SqlForeachNode;
 use Archetype\Codegen\Ir\Sql\SqlIfNode;
 use Archetype\Codegen\Ir\Sql\SqlNode;
 use Archetype\Codegen\Ir\Sql\SqlSetNode;
 use Archetype\Codegen\Ir\Sql\SqlTextNode;
 use Archetype\Codegen\Ir\Sql\SqlTrimNode;
 use Archetype\Codegen\Ir\Sql\SqlWhereNode;
-use Archetype\Codegen\Runtime\SqlHelper;
+use Archetype\Codegen\Runtime\SqlFragments;
 
-/** @internal Compile-time analysis only. Never execute these fragments. */
-final class SqlAlternatives
+/**
+ * @internal Compile-time analysis only. Never execute these fragments.
+ * @extends SqlVisitor<list<string>|null>
+ */
+final class SqlAlternatives extends SqlVisitor
 {
     // Bound work on independent conditions. Unknown is safer than dropping an alternative.
     private const int LIMIT = 32;
@@ -25,12 +29,18 @@ final class SqlAlternatives
      */
     public static function expand(array $nodes): ?array
     {
+        return (new self())->combinations($nodes);
+    }
+
+    /**
+     * @param SqlNode[] $nodes
+     * @return list<string>|null
+     */
+    private function combinations(array $nodes): ?array
+    {
         $prefixes = [''];
         foreach ($nodes as $node) {
-            if ($node instanceof SqlBindNode) {
-                continue;
-            }
-            $suffixes = self::fragments($node);
+            $suffixes = $this->visit($node);
             if ($suffixes === null || count($prefixes) * count($suffixes) > self::LIMIT) {
                 return null;
             }
@@ -45,41 +55,53 @@ final class SqlAlternatives
         return $prefixes;
     }
 
-    /** @return list<string>|null */
-    private static function fragments(SqlNode $node): ?array
+    protected function text(SqlTextNode $node): ?array
     {
-        if ($node instanceof SqlTextNode) {
-            return $node->getTextParams() === [] ? [$node->getSql()] : null;
-        }
-        if ($node instanceof SqlIfNode) {
-            $body = self::expand($node->getChildren());
-            return $body === null ? null : ['', ...$body];
-        }
-        if ($node instanceof SqlChooseNode) {
-            $choices = self::expand($node->getOtherwise() ?? []);
-            foreach ($node->getWhens() as $when) {
-                $body = self::expand($when->getChildren());
-                if ($choices === null || $body === null || count($choices) + count($body) > self::LIMIT) {
-                    return null;
-                }
-                array_push($choices, ...$body);
+        return $node->getTextParams() === [] ? [$node->getSql()] : null;
+    }
+
+    protected function bind(SqlBindNode $node): array
+    {
+        return [''];
+    }
+
+    protected function condition(SqlIfNode $node): ?array
+    {
+        $body = $this->combinations($node->getChildren());
+        return $body === null ? null : ['', ...$body];
+    }
+
+    protected function choice(SqlChooseNode $node): ?array
+    {
+        $choices = $this->combinations($node->getOtherwise() ?? []);
+        foreach ($node->getWhens() as $when) {
+            $body = $this->combinations($when->getChildren());
+            if ($choices === null || $body === null || count($choices) + count($body) > self::LIMIT) {
+                return null;
             }
-            return $choices;
+            array_push($choices, ...$body);
         }
-        if ($node instanceof SqlSetNode || $node instanceof SqlWhereNode || $node instanceof SqlTrimNode) {
-            $body = self::expand($node->getChildren());
-            return $body === null ? null : array_map(static fn(string $text): string => self::wrap($node, $text), $body);
-        }
-        // A foreach can have zero, one or many iterations. Its local bindings cannot prove an old key.
+        return $choices;
+    }
+
+    protected function loop(SqlForeachNode $node): null
+    {
+        // Zero or more iterations cannot prove an old key.
         return null;
+    }
+
+    protected function clause(SqlSetNode|SqlWhereNode|SqlTrimNode $node): ?array
+    {
+        $body = $this->combinations($node->getChildren());
+        return $body === null ? null : array_map(static fn(string $text): string => self::wrap($node, $text), $body);
     }
 
     public static function wrap(SqlSetNode|SqlWhereNode|SqlTrimNode $node, string $text): string
     {
         return match (true) {
-            $node instanceof SqlSetNode => SqlHelper::applySet($text),
-            $node instanceof SqlWhereNode => SqlHelper::applyWhere($text),
-            default => SqlHelper::applyTrim(
+            $node instanceof SqlSetNode => SqlFragments::applySet($text),
+            $node instanceof SqlWhereNode => SqlFragments::applyWhere($text),
+            default => SqlFragments::applyTrim(
                 $text, $node->getPrefix(), $node->getSuffix(), $node->getPrefixOverrides(), $node->getSuffixOverrides(),
             ),
         };

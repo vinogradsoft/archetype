@@ -4,7 +4,6 @@ declare(strict_types=1);
 namespace Test\E2E;
 
 use Archetype\Codegen\Embeddable\ExampleEmbeddable\Money;
-use Archetype\Codegen\Generator\GeneratorContext;
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\Runtime\MapperHelper;
@@ -148,9 +147,7 @@ final class DbE2eEmbeddableTest extends TestCase
             require_once $file;
         }
 
-        $context = new GeneratorContext();
-        $baseName = $mapping->mapper->getClassPrefix() ?? $context->baseNameFromNamespace($mapping->mapper->getNamespace());
-        self::$registryClass = $mapping->mapper->getNamespace() . '\\' . $baseName . 'Registry';
+        self::$registryClass = $mapping->symbols->registry;
         self::$generated = true;
     }
 

@@ -4,10 +4,9 @@ declare(strict_types=1);
 namespace Test\Unit;
 
 use Archetype\Codegen\Generator\AggregateOrderGenerator;
-use Archetype\Codegen\Generator\GeneratorContext;
 use Archetype\Codegen\Generator\PhpClassWriter;
-use Archetype\Codegen\Generator\Planner\AggregateOrderPlan;
 use Archetype\Codegen\MappingCompiler;
+use Archetype\Codegen\Planning\AggregateOrderPlan;
 use PHPUnit\Framework\TestCase;
 
 final class CodegenAggregateOrderTest extends TestCase
@@ -18,7 +17,7 @@ final class CodegenAggregateOrderTest extends TestCase
 
         $this->assertFileExists($path);
         $mapping = (new MappingCompiler())->compileFile($path);
-        $plan = new AggregateOrderPlan([$mapping]);
+        $plan = new AggregateOrderPlan([$mapping->mapper]);
         $order = $plan->priorities;
 
         $user = 'Archetype\\Examples\\CrossDbHttp\\User';
@@ -37,7 +36,7 @@ final class CodegenAggregateOrderTest extends TestCase
                 return parent::header($namespace, $name) . "\n// {$namespace}\\{$name}";
             }
         };
-        $generator = new AggregateOrderGenerator(new GeneratorContext(), $writer);
+        $generator = new AggregateOrderGenerator($writer);
         $files = $generator->render($plan);
         self::assertCount(1, $files);
         $source = reset($files);

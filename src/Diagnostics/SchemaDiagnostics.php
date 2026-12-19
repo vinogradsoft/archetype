@@ -6,7 +6,7 @@ namespace Archetype\Diagnostics;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\ResultMapIr;
 use Archetype\Codegen\Ir\StatementIr;
-use Archetype\Codegen\Runtime\SqlHelper;
+use Archetype\Codegen\Runtime\SqlFragments;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
 
@@ -117,7 +117,7 @@ final class SchemaDiagnostics
      */
     private static function parseStatement(string $sql): ?array
     {
-        $normalized = SqlHelper::normalizeSql($sql);
+        $normalized = SqlFragments::normalizeSql($sql);
         if ($normalized === '') {
             return null;
         }

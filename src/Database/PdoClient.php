@@ -3,7 +3,8 @@ declare(strict_types=1);
 
 namespace Archetype\Database;
 
-use Archetype\Codegen\Runtime\SqlHelper;
+use Archetype\Codegen\Runtime\SqlClauses;
+use Archetype\Codegen\Runtime\SqlParameters;
 use PDO;
 use PDOException;
 use PDOStatement;
@@ -182,7 +183,7 @@ final class PdoClient implements Client, StatementCacheStatsProvider, ReturningC
     {
         $start = $this->logger?->start();
         try {
-            $returning = SqlHelper::hasTopLevelReturning($query, $this->getDriverName() === 'mysql' ? 'mysql' : 'standard');
+            $returning = SqlClauses::hasTopLevelReturning($query, SqlDialect::fromName($this->getDriverName() ?? '')?->lexerMode() ?? 'standard');
             if ($returning) {
                 $this->assertReturningSupported();
             }
@@ -365,7 +366,7 @@ final class PdoClient implements Client, StatementCacheStatsProvider, ReturningC
         $bindings = [];
         if ($this->getDriverName() === 'mysql' && substr_count($query, ':') > 1) {
             // Native MySQL prepares need a distinct name for each occurrence.
-            ['sql' => $sql, 'bindings' => $bindings] = SqlHelper::planNamedPlaceholders($query);
+            ['sql' => $sql, 'bindings' => $bindings] = SqlParameters::planNamedPlaceholders($query);
         }
         $stmt = $this->connection->prepare($sql);
         if ($stmt === false) {
@@ -519,7 +520,7 @@ final class PdoClient implements Client, StatementCacheStatsProvider, ReturningC
     private function safeLastInsertId(string $sql): ?string
     {
         // PostgreSQL LASTVAL() is session-wide. SQLite keeps the previous rowid on a conflict update.
-        if (!$this->supportsLastInsertId() || ($this->getDriverName() === 'sqlite' && SqlHelper::hasConflictUpdate($sql))) {
+        if (!$this->supportsLastInsertId() || ($this->getDriverName() === 'sqlite' && SqlClauses::hasConflictUpdate($sql, 'sqlite'))) {
             return null;
         }
         try {
@@ -597,8 +598,8 @@ final class PdoClient implements Client, StatementCacheStatsProvider, ReturningC
             stream: true,
             bulk: true,
             lastInsertId: $this->supportsLastInsertId(),
-            usesLockInShareMode: $driver === 'mysql' && stripos($this->serverVersion() ?? '', 'mariadb') !== false,
-            usesMySqlComments: $driver === 'mysql',
+            dialect: $driver === 'mysql' && stripos($this->serverVersion() ?? '', 'mariadb') !== false
+                ? SqlDialect::MariaDb : SqlDialect::fromName($driver ?? ''),
         );
     }
 

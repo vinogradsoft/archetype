@@ -3,6 +3,8 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Parser;
 
+use Archetype\Codegen\Analysis\SqlInputCollector;
+use Archetype\Codegen\Analysis\SqlTemplate;
 use Archetype\Codegen\Dialect\UpsertDialect;
 use Archetype\Codegen\Ir\InsertOptionsIr;
 use Archetype\Codegen\Ir\MapperIr;
@@ -11,7 +13,8 @@ use Archetype\Codegen\Ir\SelectOptionsIr;
 use Archetype\Codegen\Ir\Sql\InputSource;
 use Archetype\Codegen\Ir\Sql\SqlNode;
 use Archetype\Codegen\Ir\StatementIr;
-use Archetype\Codegen\Runtime\SqlHelper;
+use Archetype\Codegen\MappingException;
+use Archetype\Codegen\Runtime\SqlClauses;
 use DOMElement;
 
 /** @internal Assemble a complete statement before adding it to the draft. */
@@ -40,17 +43,17 @@ final class StatementBuilder
     public function build(DOMElement $node, MapperIr $mapper): StatementIr
     {
         $tag = $node->nodeName;
-        $allowed = self::ATTRIBUTES[$tag] ?? throw new MapperParseException("Unsupported statement: <{$tag}>");
+        $allowed = self::ATTRIBUTES[$tag] ?? throw new MappingException("Unsupported statement: <{$tag}>");
         $this->assertAllowedAttributes($node, $allowed);
         $id = $this->requireAttribute($node, 'id');
         if (!$this->isValidIdentifier($id)) {
-            throw new MapperParseException("Invalid {$tag} id: {$id}");
+            throw new MappingException("Invalid {$tag} id: {$id}");
         }
         $applyTenantScope = $this->readOptionalBoolAttribute($node, 'applyTenantScope') ?? true;
         $client = $node->getAttribute('client') ?: 'default';
         $profile = $this->readOptionalNonEmptyAttribute($node, 'profile');
         if ($profile !== null && !$this->isValidIdentifier($profile)) {
-            throw new MapperParseException("Invalid profile name: {$profile}");
+            throw new MappingException("Invalid profile name: {$profile}");
         }
         $textSubstitution = $this->readOptionalNonEmptyAttribute($node, 'textSubstitution');
         if ($textSubstitution !== null) {
@@ -63,15 +66,15 @@ final class StatementBuilder
         $upsert = $tag === StatementIr::KIND_INSERT ? $this->insert->dialect($node) : null;
         $builder = $upsert === null ? $this->sql : $this->sql->forDialect($upsert->syntax);
         $nodes = $builder->buildSqlNodes($node, ignoreTags: $selectKey !== null ? ['selectKey'] : []);
-        $staticSql = $builder->tryRenderStaticSql($nodes);
-        $rawSql = $staticSql ?? $builder->sqlForValidation($nodes);
+        $staticSql = SqlTemplate::staticSql($nodes);
+        $rawSql = $staticSql ?? SqlTemplate::forValidation($nodes);
 
         $select = $tag === StatementIr::KIND_SELECT
             ? $this->select->parse($node, $mapper, $resultMapId, $rawSql, $tenantParam !== null)
             : null;
         $bulkParam = $this->readOptionalNonEmptyAttribute($node, 'bulkParam');
         if ($bulkParam !== null && !$this->isValidIdentifier($bulkParam)) {
-            throw new MapperParseException("Invalid bulkParam name: {$bulkParam}");
+            throw new MappingException("Invalid bulkParam name: {$bulkParam}");
         }
         $insert = $tag === StatementIr::KIND_INSERT
             ? $this->insert->parse(
@@ -118,13 +121,13 @@ final class StatementBuilder
             /** @var DOMElement $child */
             if ($child->nodeName === 'selectKey') {
                 if ($selectKeyNode !== null) {
-                    throw new MapperParseException('Only one <selectKey> is allowed per <insert>');
+                    throw new MappingException('Only one <selectKey> is allowed per <insert>');
                 }
                 $selectKeyNode = $child;
             }
         }
         if ($selectKeyNode !== null && $tag !== StatementIr::KIND_INSERT) {
-            throw new MapperParseException('<selectKey> is only allowed inside <insert>');
+            throw new MappingException('<selectKey> is only allowed inside <insert>');
         }
 
         return $selectKeyNode;
@@ -139,7 +142,7 @@ final class StatementBuilder
         $rawResultCacheEvictRegions = $this->readOptionalNonEmptyAttribute($node, 'cacheEvictRegions');
 
         if ($writeParam !== null && $writeMapId === null) {
-            throw new MapperParseException('writeParam requires writeMap');
+            throw new MappingException('writeParam requires writeMap');
         }
         $statement->setWriteMapId($writeMapId);
         $statement->setWriteParam($writeParam);
@@ -151,10 +154,10 @@ final class StatementBuilder
             $optimisticLock = $this->readOptionalBoolAttribute($node, 'optimisticLock');
             $versionProperty = $this->readOptionalNonEmptyAttribute($node, 'versionProperty');
             if ($versionProperty !== null && !$this->isValidIdentifier($versionProperty)) {
-                throw new MapperParseException("Invalid versionProperty name: {$versionProperty}");
+                throw new MappingException("Invalid versionProperty name: {$versionProperty}");
             }
             if ($versionProperty !== null && $optimisticLock !== true) {
-                throw new MapperParseException('versionProperty requires optimisticLock="true"');
+                throw new MappingException('versionProperty requires optimisticLock="true"');
             }
             $statement->setOptimisticLock($optimisticLock ?? false);
             $statement->setVersionProperty($versionProperty);
@@ -165,7 +168,7 @@ final class StatementBuilder
     {
         $allowed = ['raw', 'identifier', 'none'];
         if (!in_array($mode, $allowed, true)) {
-            throw new MapperParseException("Unsupported {$context} textSubstitution '{$mode}'");
+            throw new MappingException("Unsupported {$context} textSubstitution '{$mode}'");
         }
     }
 
@@ -173,7 +176,7 @@ final class StatementBuilder
     private function validateCacheEvictRegions(string $tag, string $id, bool $resultCacheEvict, ?string $rawResultCacheEvictRegions): array
     {
         if ($rawResultCacheEvictRegions !== null && !$resultCacheEvict) {
-            throw new MapperParseException(
+            throw new MappingException(
                 "cacheEvictRegions requires cacheEvict=\"true\" in <{$tag} id=\"{$id}\">"
             );
         }
@@ -197,7 +200,7 @@ final class StatementBuilder
         foreach ($items as $item) {
             $name = trim($item);
             if ($name === '') {
-                throw new MapperParseException("Empty region name in {$attribute} for {$context}");
+                throw new MappingException("Empty region name in {$attribute} for {$context}");
             }
             if (isset($seen[$name])) {
                 continue;
@@ -241,7 +244,7 @@ final class StatementBuilder
             $column = str_contains($column, '.') ? explode('.', $column, 2)[1] : $column;
             $key = strtolower($column);
             if (isset($seen[$key])) {
-                throw new MapperParseException("Duplicate policy column '{$column}' in '{$statement->getId()}'");
+                throw new MappingException("Duplicate policy column '{$column}' in '{$statement->getId()}'");
             }
             $seen[$key] = true;
             $values[$column] = $expression;
@@ -286,22 +289,22 @@ final class StatementBuilder
         ?string $effectiveTextSubstitution,
     ): array {
         if ($staticSql === '') {
-            throw new MapperParseException("Empty SQL in <{$tag} id=\"{$id}\">");
+            throw new MappingException("Empty SQL in <{$tag} id=\"{$id}\">");
         }
         $hasDynamic = $staticSql === null;
         $sql = $staticSql ?? '';
 
-        $inputs = $this->sql->collectSqlNodeParams($nodes);
+        $inputs = SqlInputCollector::collect($nodes);
         if ($bulkParam !== null) {
             if ($hasDynamic) {
-                throw new MapperParseException("bulkParam is not supported with dynamic SQL in <{$tag} id=\"{$id}\">");
+                throw new MappingException("bulkParam is not supported with dynamic SQL in <{$tag} id=\"{$id}\">");
             }
             if ($inputs['hasText']) {
-                throw new MapperParseException("bulkParam is not supported with text substitution in <{$tag} id=\"{$id}\">");
+                throw new MappingException("bulkParam is not supported with text substitution in <{$tag} id=\"{$id}\">");
             }
             if (in_array($bulkParam, $inputs['params'], true)
                 || !array_any($inputs['params'], static fn(string $name): bool => str_starts_with($name, $bulkParam . '.'))) {
-                throw new MapperParseException("Bulk statement '{$id}' must reference item fields as #{{$bulkParam}.field}");
+                throw new MappingException("Bulk statement '{$id}' must reference item fields as #{{$bulkParam}.field}");
             }
         }
         $effectiveGlobalFilterParams = $select->globalFilterParams ?? [];
@@ -311,32 +314,32 @@ final class StatementBuilder
 
         if ($upsert !== null && $insert !== null) {
             if ($hasDynamic) {
-                throw new MapperParseException("upsert is not supported with dynamic SQL in <insert id=\"{$id}\">");
+                throw new MappingException("upsert is not supported with dynamic SQL in <insert id=\"{$id}\">");
             }
             if ($inputs['hasText']) {
-                throw new MapperParseException("upsert is not supported with text substitution in <insert id=\"{$id}\">");
+                throw new MappingException("upsert is not supported with text substitution in <insert id=\"{$id}\">");
             }
             try {
                 $sql = $upsert->apply($sql, $insert->upsertConflictColumns, $insert->upsertUpdateColumns);
             } catch (\RuntimeException $error) {
-                throw new MapperParseException($error->getMessage(), 0, $error);
+                throw new MappingException($error->getMessage(), 0, $error);
             }
         }
 
         $projectionId = $select?->projectionId;
-        if (!$hasDynamic && $projectionId !== null && !SqlHelper::hasProjection($sql, $this->sql->dialect?->lexerMode() ?? 'portable')) {
-            throw new MapperParseException("projection '{$projectionId}' requires /*projection*/ placeholder in SQL for '{$id}'");
+        if (!$hasDynamic && $projectionId !== null && !SqlClauses::hasProjection($sql, $this->sql->dialect?->lexerMode() ?? 'portable')) {
+            throw new MappingException("projection '{$projectionId}' requires /*projection*/ placeholder in SQL for '{$id}'");
         }
 
         if ($insert?->returning !== null && !$hasDynamic) {
-            $sql = SqlHelper::appendReturningClause(
+            $sql = SqlClauses::appendReturningClause(
                 $sql, $insert->returning, $upsert?->syntax->lexerMode() ?? $this->sql->dialect?->lexerMode() ?? 'portable',
             );
         }
 
         // Text substitution guard
         if ($inputs['hasText'] && ($effectiveTextSubstitution === null || $effectiveTextSubstitution === 'none')) {
-            throw new MapperParseException("Text substitution requires textSubstitution for <{$tag} id=\"{$id}\">");
+            throw new MappingException("Text substitution requires textSubstitution for <{$tag} id=\"{$id}\">");
         }
 
         unset($inputs['hasText']);

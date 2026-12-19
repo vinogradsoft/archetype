@@ -3,7 +3,9 @@ declare(strict_types=1);
 
 namespace Archetype\Query;
 
-use Archetype\Codegen\Runtime\SqlHelper;
+use Archetype\Codegen\Runtime\SqlClauses;
+use Archetype\Codegen\Runtime\SqlFragments;
+use Archetype\Codegen\Runtime\SqlParameters;
 use Archetype\Database\Client;
 
 final class Query implements BindableQuery
@@ -65,7 +67,7 @@ final class Query implements BindableQuery
         $query = new self();
         $selects = [];
         foreach (array_values($parts) as $i => $part) {
-            $sql = SqlHelper::embedQuery($part, "__qbu{$i}_", $query->bind);
+            $sql = SqlParameters::embedQuery($part, "__qbu{$i}_", $query->bind);
             // Derived tables keep ORDER BY and LIMIT local on all supported drivers.
             $selects[] = "SELECT * FROM ({$sql}) AS __u{$i}";
         }
@@ -168,7 +170,7 @@ final class Query implements BindableQuery
         }
 
         if ($this->wheres !== []) {
-            $sql .= ' WHERE ' . SqlHelper::joinConditions($this->wheres);
+            $sql .= ' WHERE ' . SqlClauses::joinConditions($this->wheres);
         }
 
         if ($this->groupBy !== []) {
@@ -176,7 +178,7 @@ final class Query implements BindableQuery
         }
 
         if ($this->havings !== []) {
-            $sql .= ' HAVING ' . SqlHelper::joinConditions($this->havings);
+            $sql .= ' HAVING ' . SqlClauses::joinConditions($this->havings);
         }
 
         return $sql;
@@ -260,7 +262,7 @@ final class Query implements BindableQuery
             }
             $value = $params[$i++];
             if ($value instanceof BindableQuery) {
-                return SqlHelper::embedQuery($value, '__qbs' . $subqueryIndex++ . '_', $bindings);
+                return SqlParameters::embedQuery($value, '__qbs' . $subqueryIndex++ . '_', $bindings);
             }
             $key = $prefix . $paramIndex++;
             $bindings[$key] = $value;
@@ -268,7 +270,7 @@ final class Query implements BindableQuery
         };
         if (str_contains($sql, '?')) {
             // PDO uses ?? for a literal question mark, e.g. a PostgreSQL JSON operator.
-            $sql = SqlHelper::mapSqlCode($sql, static fn(string $part): string =>
+            $sql = SqlFragments::mapSqlCode($sql, static fn(string $part): string =>
                 preg_replace_callback('/\?\?(*SKIP)(*F)|\?/', $replace, $part)
                     ?? throw new \RuntimeException('Cannot parse query parameters: ' . preg_last_error_msg())
             );

@@ -139,8 +139,7 @@ final class ReadWriteSplitClient implements Client, ReturningCapabilityProvider,
             stream: false,
             bulk: $primary->supports(ProviderCapabilities::FEATURE_BULK),
             lastInsertId: $primary->supports(ProviderCapabilities::FEATURE_LAST_INSERT_ID),
-            usesLockInShareMode: $primary->usesLockInShareMode,
-            usesMySqlComments: $primary->usesMySqlComments,
+            dialect: $primary->dialect,
         );
     }
 

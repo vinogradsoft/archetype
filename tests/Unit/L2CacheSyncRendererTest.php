@@ -3,10 +3,10 @@ declare(strict_types=1);
 
 namespace Test\Unit;
 
-use Archetype\Codegen\Generator\Planner\CrudEmissionPath;
-use Archetype\Codegen\Generator\Planner\CrudEmissionPlan;
-use Archetype\Codegen\Generator\Planner\CurrentKeyMode;
 use Archetype\Codegen\Generator\Renderer\L2CacheSyncRenderer;
+use Archetype\Codegen\Planning\CrudEmissionPath;
+use Archetype\Codegen\Planning\CrudEmissionPlan;
+use Archetype\Codegen\Planning\CurrentKeyMode;
 use PHPUnit\Framework\TestCase;
 
 final class L2CacheSyncRendererTest extends TestCase

@@ -8,9 +8,6 @@ use Archetype\Codegen\Ir\Sql\ExpressionKind;
 use Archetype\Codegen\Ir\Sql\InputSource;
 use Archetype\Codegen\Ir\Sql\SqlExpression;
 
-/**
- * @phpstan-import-type SqlLocals from SqlNodeRenderer
- */
 final class ParameterRenderer
 {
     public function __construct(
@@ -40,29 +37,27 @@ final class ParameterRenderer
         return '[' . implode(', ', $items) . ']';
     }
 
-    /** @param SqlLocals $locals */
-    public function renderLocal(string $path, ParamContext $context, array $locals): ?string
+    public function renderLocal(string $path, ParamContext $context, SqlRenderScope $scope): ?string
     {
-        $binding = $context->bindings->locals[$locals['scope']][$path] ?? null;
+        $binding = $context->bindings->locals[$scope->loop][$path] ?? null;
         if ($binding === null) {
             return null;
         }
-        $value = $locals['vars'][$binding->root] ?? throw new \LogicException("Missing variable for '{$path}'");
+        $value = $scope->variables[$binding->root] ?? throw new \LogicException("Missing variable for '{$path}'");
         return $this->propertyAccess->render($value, $binding);
     }
 
-    /** @param SqlLocals $locals */
-    public function renderExpression(SqlExpression $expr, ParamContext $context, array $locals): string
+    public function renderExpression(SqlExpression $expr, ParamContext $context, SqlRenderScope $scope): string
     {
         if ($expr->path !== null) {
-            return $this->renderLocal($expr->path, $context, $locals) ?? $this->renderParamValueExpr($expr->path, $context);
+            return $this->renderLocal($expr->path, $context, $scope) ?? $this->renderParamValueExpr($expr->path, $context);
         }
         if ($expr->kind === ExpressionKind::Literal) {
             return $expr->decimal ?? ($expr->literal === null ? 'null' : var_export($expr->literal, true));
         }
         $args = [];
         foreach ($expr->operands as $operand) {
-            $args[] = $this->renderExpression($operand, $context, $locals);
+            $args[] = $this->renderExpression($operand, $context, $scope);
         }
         return match ($expr->kind) {
             ExpressionKind::Group => "({$args[0]})",

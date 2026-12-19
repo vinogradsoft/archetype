@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Archetype\Codegen\Parser;
 
 use Archetype\Codegen\Ir\Sql\SqlExpression;
+use Archetype\Codegen\MappingException;
 
 /** @internal Decimal syntax shared by test and bind. Offsets are byte positions in the XML attribute. */
 final class DecimalLiteral
@@ -50,10 +51,10 @@ final class DecimalLiteral
         return SqlExpression::literal($start, $value);
     }
 
-    private static function invalid(string $input, int $start, int $end, bool $bind, string $reason): MapperParseException
+    private static function invalid(string $input, int $start, int $end, bool $bind, string $reason): MappingException
     {
         $literal = substr($input, $start, $end - $start);
         $kind = $bind ? 'bind' : 'test';
-        return new MapperParseException("Invalid number '{$literal}' at offset {$start} in {$kind} expression '{$input}': {$reason}");
+        return new MappingException("Invalid number '{$literal}' at offset {$start} in {$kind} expression '{$input}': {$reason}");
     }
 }

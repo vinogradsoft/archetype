@@ -17,6 +17,9 @@ final class ProviderCapabilities
     public const string FEATURE_STREAM = 'stream';
     public const string FEATURE_BULK = 'bulk';
 
+    /** Derived once per client. Generated statements only read it when SQL variants differ. */
+    public readonly string $lexerMode;
+
     public function __construct(
         private readonly bool $transactions,
         private readonly bool $locks,
@@ -25,9 +28,9 @@ final class ProviderCapabilities
         private readonly bool $stream,
         private readonly bool $bulk,
         private readonly bool $lastInsertId,
-        public readonly bool $usesLockInShareMode = false,
-        public readonly bool $usesMySqlComments = false,
+        public readonly ?SqlDialect $dialect = null,
     ) {
+        $this->lexerMode = $dialect?->lexerMode() ?? 'portable';
     }
 
     public static function allEnabled(): self

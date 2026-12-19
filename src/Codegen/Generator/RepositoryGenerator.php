@@ -5,6 +5,7 @@ namespace Archetype\Codegen\Generator;
 
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\StatementIr;
+use Archetype\Codegen\Php\GeneratedNames;
 
 final class RepositoryGenerator
 {
@@ -20,9 +21,9 @@ final class RepositoryGenerator
             throw new \RuntimeException('Repository generation requires interface');
         }
 
-        $namespace = $this->context->namespaceOf($repositoryClass);
-        $class = $this->context->classNameOf($repositoryClass);
-        $mapperShort = $this->context->classNameOf($mapperClass);
+        $namespace = GeneratedNames::namespaceOf($repositoryClass);
+        $class = GeneratedNames::shortClass($repositoryClass);
+        $mapperShort = GeneratedNames::shortClass($mapperClass);
         $interfaceFqcn = '\\' . ltrim($interface->name, '\\');
 
         $bodyWriter = new CodeWriter();
@@ -46,7 +47,7 @@ PHP;
     private function renderRepositoryMethod(MapperIr $mapper, StatementIr $statement): string
     {
         $methodName = $statement->getId();
-        [$signature, $args] = $this->context->renderStatementParameters($mapper, $statement);
+        [$signature, $args] = GeneratorContext::renderStatementParameters($statement);
         $returnDecl = $statement->getReturnType() === null ? '' : $this->context->renderReturnDecl($statement);
 
         if ($statement->getReturnType() === 'void') {

@@ -12,7 +12,8 @@ use Archetype\Codegen\Ir\StatementIr;
 final class IdentityMapRenderer
 {
     public function __construct(
-        private readonly GeneratorContext $context
+        private readonly GeneratorContext $context,
+        private readonly MappedStateRenderer $access,
     ) {}
 
     /** @return list<string> Resolve the statement's connection once for the whole result. */
@@ -50,7 +51,7 @@ final class IdentityMapRenderer
     ): array {
         $pad = str_repeat(' ', $indent);
         $type = $this->context->identityTypeLiteral($map);
-        $snapshot = $this->context->snapshotMethodName($map);
+        $snapshot = $this->context->methods($map)->snapshot;
         // A mapped getter can throw. Never publish a new identity before its snapshot exists.
         $value = "{$mapper}->{$snapshot}({$entity})";
         $checks = [];
@@ -76,8 +77,8 @@ final class IdentityMapRenderer
         string $prefix = "''",
     ): array {
         $type = $this->context->identityTypeLiteral($map);
-        $snapshot = $this->context->snapshotMethodName($map);
-        $hydrate = $this->context->hydrateMethodName($map);
+        $snapshot = $this->context->methods($map)->snapshot;
+        $hydrate = $this->context->methods($map)->hydrate;
         return [
             "\$__beforeRefresh = {$mapper}->{$snapshot}({$entity});",
             "if ({$mapper}->snapshotStore->get({$type}, {$key}) !== \$__beforeRefresh) {",
@@ -105,12 +106,12 @@ final class IdentityMapRenderer
     }
 
     /**
+     * @param array<string, ResultMapIr> $targets
      * @return string[]
      */
-    public function render(MapperIr $mapper): array
+    public function render(MapperIr $mapper, array $targets): array
     {
         $methods = [];
-        $targets = $mapper->lookupWriteTargets();
         if ($targets !== []) {
             $methods[] = $this->renderLookupInvalidation($targets);
         }
@@ -129,36 +130,13 @@ final class IdentityMapRenderer
      */
     public function renderInterfaceMethods(MapperIr $mapper): array
     {
-        if (!$this->shouldImplementInterface($mapper)) {
+        if (!$this->context->symbols->attachMerge) {
             return [];
         }
         return [
             $this->renderDispatch($mapper, 'attach'),
             $this->renderDispatch($mapper, 'merge'),
         ];
-    }
-
-    public function shouldImplementInterface(MapperIr $mapper): bool
-    {
-        if ($this->hasStatementName($mapper, 'attach') || $this->hasStatementName($mapper, 'merge')) {
-            return false;
-        }
-        foreach ($mapper->getResultMaps() as $resultMap) {
-            if ($resultMap->getIdColumns() !== []) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private function hasStatementName(MapperIr $mapper, string $name): bool
-    {
-        foreach ($mapper->getStatements() as $statement) {
-            if ($statement->getId() === $name) {
-                return true;
-            }
-        }
-        return false;
     }
 
     /** @param array<string,ResultMapIr> $targets */
@@ -209,10 +187,10 @@ PHP;
     private function renderIdentityMethod(MapperIr $mapper, ResultMapIr $resultMap, string $operation): string
     {
         $entityType = '\\' . ltrim($resultMap->getType(), '\\');
-        $method = $this->context->identityMethodName($resultMap, $operation);
+        $method = $this->context->methods($resultMap)->{$operation};
         $returnType = $operation === 'merge' ? $entityType : 'void';
         $typeLiteral = $this->context->identityTypeLiteral($resultMap);
-        $lines = $this->context->renderIdentityKeyLines($mapper, $resultMap, '$entity');
+        $lines = $this->access->renderIdentityKeyLines($resultMap, '$entity');
         $lines[] = 'if ($__key === null) {';
         $lines[] = "    throw new \\RuntimeException('Cannot {$operation} entity without id key.');";
         $lines[] = '}';
@@ -251,7 +229,7 @@ PHP;
                 continue;
             }
             $entityType = '\\' . ltrim($resultMap->getType(), '\\');
-            $method = $this->context->identityMethodName($resultMap, $operation);
+            $method = $this->context->methods($resultMap)->{$operation};
             $lines[] = "if (\$entity::class === {$entityType}::class) {";
             if ($operation === 'merge') {
                 $lines[] = "    return \$this->{$method}(\$entity);";

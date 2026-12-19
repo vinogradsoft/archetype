@@ -3,7 +3,6 @@ declare(strict_types=1);
 
 namespace Test\E2E;
 
-use Archetype\Codegen\Generator\GeneratorContext;
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\Runtime\MapperHelper;
@@ -152,9 +151,7 @@ final class DbE2eInheritanceTest extends TestCase
             require_once $file;
         }
 
-        $context = new GeneratorContext();
-        $baseName = $mapping->mapper->getClassPrefix() ?? $context->baseNameFromNamespace($mapping->mapper->getNamespace());
-        $registryClass = $mapping->mapper->getNamespace() . '\\' . $baseName . 'Registry';
+        $registryClass = $mapping->symbols->registry;
         self::$registryClassByFixture[$fixturePath] = $registryClass;
         return $registryClass;
     }

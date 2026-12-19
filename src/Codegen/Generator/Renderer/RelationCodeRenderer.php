@@ -4,13 +4,15 @@ declare(strict_types=1);
 namespace Archetype\Codegen\Generator\Renderer;
 
 use Archetype\Codegen\Generator\GeneratorContext;
-use Archetype\Codegen\Generator\Planner\MapperReadPlan;
-use Archetype\Codegen\Generator\Planner\RelationNode;
-use Archetype\Codegen\Generator\Planner\RelationPlan;
-use Archetype\Codegen\Generator\Planner\RelationQuery;
-use Archetype\Codegen\Generator\Planner\RelationSelect;
+use Archetype\Codegen\Generator\PhpLiteral;
 use Archetype\Codegen\Ir\RelationMapIr;
 use Archetype\Codegen\Ir\StatementIr;
+use Archetype\Codegen\Php\GeneratedNames;
+use Archetype\Codegen\Planning\MapperReadPlan;
+use Archetype\Codegen\Planning\RelationNode;
+use Archetype\Codegen\Planning\RelationPlan;
+use Archetype\Codegen\Planning\RelationQuery;
+use Archetype\Codegen\Planning\RelationSelect;
 
 final class RelationCodeRenderer
 {
@@ -144,7 +146,7 @@ PHP;
     ): array {
         $pad = str_repeat(' ', $indent);
         $prefix = var_export($node->prefix, true);
-        $builder = $this->context->buildMethodName($node->resultMap);
+        $builder = $this->context->methods($node->resultMap)->build;
         $build = "{$object} = \$this->objectConstructor->{$builder}({$row}, {$prefix});";
         // A rollback detaches newly built objects. Preserve their graph just like their scalar fields.
         $created = [$build];
@@ -208,7 +210,7 @@ PHP;
             $lines = ["{$pad}{$key} = {$expr};", "{$pad}if ({$key} !== null) {"];
         } else {
             $key = $parentKeyVar;
-            $columns = $this->context->renderStringArray($node->columns);
+            $columns = PhpLiteral::renderStringList($node->columns);
             $prefix = var_export($node->prefix, true);
             $lines = ["{$pad}if (\\Archetype\\Codegen\\Runtime\\MapperHelper::rowHasAnyValue({$rowVar}, {$columns}, {$prefix})) {"];
         }
@@ -387,7 +389,7 @@ PHP;
     /** @return list<string> */
     public function renderHydrateRows(StatementIr $statement, string $source, string $result, int $indent): array
     {
-        $hydrate = $this->context->relationHydrator($statement->getId());
+        $hydrate = GeneratedNames::relationHydrator($statement->getId());
         $pad = str_repeat(' ', $indent);
         if ($this->reads->select($statement)->relations !== null) {
             return ["{$pad}{$result} = array_values(\$this->{$hydrate}({$source}));"];
@@ -428,7 +430,7 @@ PHP;
                     array_push($lines, ...$this->identityMapRenderer->renderReadTransaction($statement, '$__batchTx', $indent + 4));
                     $args .= ', $__batchTx';
                 }
-                $row = '$this->' . $this->context->relationHydrator($method) . "({$args})";
+                $row = '$this->' . GeneratedNames::relationHydrator($method) . "({$args})";
             }
             $cache = $relation->cacheId;
             if ($cache !== null) {
@@ -446,7 +448,7 @@ PHP;
                 $lines[] = "{$pad}    }";
             } else {
                 // Nested relations use one index across all chunks and hits to coalesce joined rows.
-                $hydrate = $this->context->relationHydrator($method);
+                $hydrate = GeneratedNames::relationHydrator($method);
                 $lines[] = "{$pad}            \$__batchRows[] = \$__row;";
                 $lines[] = "{$pad}        }";
                 $lines[] = "{$pad}    }";
@@ -647,7 +649,7 @@ PHP;
         $pad = str_repeat(' ', $indent);
         $propExpr = var_export($property, true);
         $assignment = $assignAccess === 'setter'
-            ? "{$objVar}->{$this->context->setterName($property)}({$valueExpr});"
+            ? $objVar . '->' . GeneratedNames::setter($property) . "({$valueExpr});"
             : "\\Archetype\\Codegen\\Runtime\\MapperHelper::assignKey({$objVar}, {$propExpr}, {$valueExpr});";
         $transactions = ['$__readTx' => '$__readTx !== null'];
         if (!$lazyLoad) {

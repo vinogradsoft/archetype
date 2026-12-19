@@ -5,11 +5,11 @@ namespace Archetype\Codegen\Generator;
 
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\PaginationIr;
+use Archetype\Codegen\Php\GeneratedNames;
 
 final class PaginationGenerator
 {
     public function __construct(
-        private readonly GeneratorContext $context,
         private readonly PhpClassWriter $classes,
     ) {}
 
@@ -20,16 +20,16 @@ final class PaginationGenerator
     {
         $files = [];
         foreach ($mapper->getPaginationList() as $pagination) {
-            $class = $mapper->getNamespace() . '\\' . $pagination->getId();
-            $files[$this->context->psr0Path($class)] = $this->renderPagination($pagination, $class);
+            $class = GeneratedNames::queryClass($mapper->getNamespace(), $pagination->getId());
+            $files[GeneratedNames::psr0Path($class)] = $this->renderPagination($pagination, $class);
         }
         return $files;
     }
 
     private function renderPagination(PaginationIr $pagination, string $classFqcn): string
     {
-        $namespace = $this->context->namespaceOf($classFqcn);
-        $class = $this->context->classNameOf($classFqcn);
+        $namespace = GeneratedNames::namespaceOf($classFqcn);
+        $class = GeneratedNames::shortClass($classFqcn);
 
         $bodyWriter = new CodeWriter();
         $bodyWriter->addBlock($this->renderPageMethod($pagination), 0);
@@ -120,10 +120,10 @@ PHP;
     {
         \$bind = \$bind ?? [];
         if (\$this->limit !== null) {
-            \$sql = \\Archetype\\Codegen\\Runtime\\SqlHelper::appendLimitClause(\$sql, \$this->limit, \$dialect);
+            \$sql = \\Archetype\\Codegen\\Runtime\\SqlClauses::appendLimitClause(\$sql, \$this->limit, \$dialect);
         }
         if (\$this->offset !== null) {
-            \$sql = \\Archetype\\Codegen\\Runtime\\SqlHelper::appendOffsetClause(\$sql, \$this->offset, \$dialect);
+            \$sql = \\Archetype\\Codegen\\Runtime\\SqlClauses::appendOffsetClause(\$sql, \$this->offset, \$dialect);
         }
         return ['sql' => \$sql, 'bind' => \$bind];
     }
@@ -132,7 +132,7 @@ PHP;
 
         $fields = $pagination->getFields();
         $fieldNames = array_map(static fn($field): string => $field->getName(), $fields);
-        $fieldNamesExport = $this->context->renderArrayLiteral($fieldNames, 8);
+        $fieldNamesExport = PhpLiteral::renderArrayLiteral($fieldNames, 8);
 
         $counter = 0;
         $clauses = [];
@@ -145,7 +145,7 @@ PHP;
                 $operator = $j < $i ? '=' : ($field->getDir() === 'ASC' ? '>' : '<');
                 $comparison = var_export($field->getColumn() . ' ' . $operator . ' :', true);
                 $param = '__page' . $counter++;
-                $parts[] = "\$param = \\Archetype\\Codegen\\Runtime\\SqlHelper::availableParamName('{$param}', \$bind);";
+                $parts[] = "\$param = \\Archetype\\Codegen\\Runtime\\SqlParameters::availableParamName('{$param}', \$bind);";
                 $parts[] = "\$bind[\$param] = \$this->cursor[{$nameKey}];";
                 $parts[] = "\$andParts[] = {$comparison} . \$param;";
             }
@@ -159,7 +159,7 @@ PHP;
         $clausesBlock = implode("\n", $clauses);
 
         $orders = array_map(static fn($field): string => $field->getColumn() . ' ' . $field->getDir(), $fields);
-        $orderBlock = $this->context->renderArrayLiteral($orders, 8);
+        $orderBlock = PhpLiteral::renderArrayLiteral($orders, 8);
 
         return <<<PHP
     /**
@@ -169,7 +169,7 @@ PHP;
     public function apply(string \$sql, ?array \$bind = null, string \$dialect = 'portable'): array
     {
         \$bind = \$bind ?? [];
-        \\Archetype\\Codegen\\Runtime\\SqlHelper::assertKeysetSource(\$sql, \$dialect);
+        \\Archetype\\Codegen\\Runtime\\SqlClauses::assertKeysetSource(\$sql, \$dialect);
         if (\$this->cursor !== []) {
             \$required = {$fieldNamesExport};
             foreach (\$required as \$name) {
@@ -179,12 +179,12 @@ PHP;
             }
             \$orParts = [];
 {$clausesBlock}
-            \$sql = \\Archetype\\Codegen\\Runtime\\SqlHelper::appendWhereClause(\$sql, implode(' OR ', \$orParts), \$dialect);
+            \$sql = \\Archetype\\Codegen\\Runtime\\SqlClauses::appendWhereClause(\$sql, implode(' OR ', \$orParts), \$dialect);
         }
 
-        \$sql = \\Archetype\\Codegen\\Runtime\\SqlHelper::appendOrderByClauses(\$sql, {$orderBlock}, \$dialect);
+        \$sql = \\Archetype\\Codegen\\Runtime\\SqlClauses::appendOrderByClauses(\$sql, {$orderBlock}, \$dialect);
         if (\$this->limit !== null) {
-            \$sql = \\Archetype\\Codegen\\Runtime\\SqlHelper::appendLimitClause(\$sql, \$this->limit, \$dialect);
+            \$sql = \\Archetype\\Codegen\\Runtime\\SqlClauses::appendLimitClause(\$sql, \$this->limit, \$dialect);
         }
 
         return ['sql' => \$sql, 'bind' => \$bind];
@@ -195,7 +195,7 @@ PHP;
     private function renderAfterMethod(PaginationIr $pagination): string
     {
         $allowed = array_map(static fn($field): string => $field->getName(), $pagination->getFields());
-        $allowedExpr = $this->context->renderArrayLiteral($allowed, 8);
+        $allowedExpr = PhpLiteral::renderArrayLiteral($allowed, 8);
 
         return <<<PHP
     /**
@@ -220,8 +220,7 @@ PHP;
 
     private function renderAfterFieldMethod(string $name): string
     {
-        $suffix = $this->context->studly($name);
-        $methodName = "after{$suffix}";
+        $methodName = GeneratedNames::cursor($name);
         $key = var_export($name, true);
 
         return <<<PHP

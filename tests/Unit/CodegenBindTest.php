@@ -5,8 +5,7 @@ namespace Test\Unit;
 
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
-use Archetype\Codegen\Parser\MapperParseException;
-use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\MappingException;
 use PHPUnit\Framework\TestCase;
 
 final class CodegenBindTest extends TestCase
@@ -14,9 +13,9 @@ final class CodegenBindTest extends TestCase
     /** @dataProvider invalidScopes */
     public function testLocalNamesAreCheckedWithoutAnInterface(string $sql, string $expected): void
     {
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage($expected);
-        (new MapperXmlParser())->parseString(
+        (new MappingCompiler())->validateXml(
             '<mapper namespace="Test\Scopes" tenantParam="tenantId" tenantColumn="tenant_id">'
             . '<select id="find" resultType="array">SELECT id FROM posts ' . $sql . '</select></mapper>'
         );
@@ -78,7 +77,7 @@ final class CodegenBindTest extends TestCase
         $this->assertTrue($posBase < $posPattern);
     }
 
-    public function testForeachLocalParamRewriteUsesSqlHelperInsteadOfRegex(): void
+    public function testForeachLocalParamRewriteUsesSqlParameters(): void
     {
         $compiler = new MappingCompiler();
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-user-foreach.xml');
@@ -94,7 +93,7 @@ final class CodegenBindTest extends TestCase
         $code = $files[$path];
 
         $this->assertMatchesRegularExpression(
-            '/SqlHelper::replaceParamKeys\\(\\$sql\\d+, \\[\'id\' => \\$key\\d+\\]\\);/',
+            '/SqlParameters::replaceParamKeys\\(\\$sql\\d+, \\[\'id\' => \\$key\\d+\\]\\);/',
             $code
         );
         $this->assertMatchesRegularExpression("/'__foreach_local_[0-9]+_' \\. \\\$__i[0-9]+;/", $code);
@@ -105,52 +104,52 @@ final class CodegenBindTest extends TestCase
 
     public function testBindInvalidNameFails(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $path = $this->rootPath('tests/fixtures/xml/bind/bind-invalid-name.xml');
 
         $this->assertFileExists($path);
-        $this->expectException(MapperParseException::class);
-        $parser->parseFile($path);
+        $this->expectException(MappingException::class);
+        $parser->validateFile($path);
     }
 
     public function testBindUnknownParamFails(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $path = $this->rootPath('tests/fixtures/xml/bind/bind-unknown-param.xml');
 
         $this->assertFileExists($path);
-        $this->expectException(MapperParseException::class);
-        $parser->parseFile($path);
+        $this->expectException(MappingException::class);
+        $parser->validateFile($path);
     }
 
     public function testBindNameCollisionFails(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $path = $this->rootPath('tests/fixtures/xml/bind/bind-name-collision.xml');
 
         $this->assertFileExists($path);
-        $this->expectException(MapperParseException::class);
-        $parser->parseFile($path);
+        $this->expectException(MappingException::class);
+        $parser->validateFile($path);
     }
 
     public function testBindForwardReferenceFails(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $path = $this->rootPath('tests/fixtures/xml/bind/bind-forward-reference.xml');
 
         $this->assertFileExists($path);
-        $this->expectException(MapperParseException::class);
-        $parser->parseFile($path);
+        $this->expectException(MappingException::class);
+        $parser->validateFile($path);
     }
 
     public function testBindDuplicateFails(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $path = $this->rootPath('tests/fixtures/xml/bind/bind-duplicate.xml');
 
         $this->assertFileExists($path);
-        $this->expectException(MapperParseException::class);
-        $parser->parseFile($path);
+        $this->expectException(MappingException::class);
+        $parser->validateFile($path);
     }
 
     private function rootPath(string $relative): string

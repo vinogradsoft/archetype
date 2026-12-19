@@ -61,7 +61,8 @@ SQL);
         foreach (['dynamic', 'fragment'] as $method) {
             $code = $this->methodCode($method);
             self::assertSame(1, substr_count($code, 'appendWhereClause('));
-            self::assertStringContainsString("appendWhereClause(\$sql, 'org_id = :orgId AND active = 1 AND deleted_at IS NULL')", $code);
+            $dialect = $method === 'fragment' ? ', $__syntax' : '';
+            self::assertStringContainsString("appendWhereClause(\$sql, 'org_id = :orgId AND active = 1 AND deleted_at IS NULL'{$dialect})", $code);
         }
         foreach (['history', 'restricted'] as $method) {
             self::assertStringContainsString("appendWhereClause(\$sql, 'active = 1')", $this->methodCode($method));
@@ -77,7 +78,7 @@ SQL);
   </select>
 </mapper>
 XML);
-        $variant = $mapping->sql['filtered']->standard;
+        $variant = $mapping->sql['filtered']->primary;
         self::assertSame(['(active = 1 OR active = 2) AND (id = :one OR id = :two)'], $variant->deferred->conditions);
         self::assertSame(['one' => 'one', 'two' => 'two'], $variant->bindings);
         self::assertSame([], $variant->filters);

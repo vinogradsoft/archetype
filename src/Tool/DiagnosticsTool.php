@@ -3,12 +3,12 @@ declare(strict_types=1);
 
 namespace Archetype\Tool;
 
-use Archetype\Codegen\Dialect\SqlTarget;
 use Archetype\Codegen\MappingCompiler;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\ProviderCapabilities;
 use Archetype\Database\ProviderCapabilitiesProvider;
 use Archetype\Database\ReturningCapabilityProvider;
+use Archetype\Database\SqlDialect;
 use Archetype\Database\StatementCacheStatsProvider;
 use Archetype\Database\TransactionCapabilitiesProvider;
 use Archetype\Diagnostics\SchemaDiagnostics;
@@ -96,12 +96,12 @@ final class DiagnosticsTool
         );
     }
 
-    private function registerDiagDb(ClientRegistry $registry, ?SqlTarget $dialect): bool
+    private function registerDiagDb(ClientRegistry $registry, ?SqlDialect $dialect): bool
     {
         $pgHost = getenv('ARCHETYPE_TEST_PG_HOST');
         $pgDb = getenv('ARCHETYPE_TEST_PG_DB');
         $pgUser = getenv('ARCHETYPE_TEST_PG_USER');
-        if (($dialect === null || $dialect === SqlTarget::PgSql) && $pgHost && $pgDb && $pgUser) {
+        if (($dialect === null || $dialect === SqlDialect::PgSql) && $pgHost && $pgDb && $pgUser) {
             $params = [
                 'host' => $pgHost,
                 'dbname' => $pgDb,
@@ -125,7 +125,7 @@ final class DiagnosticsTool
         $mySocket = getenv('ARCHETYPE_TEST_MYSQL_SOCKET');
         $myDb = getenv('ARCHETYPE_TEST_MYSQL_DB');
         $myUser = getenv('ARCHETYPE_TEST_MYSQL_USER');
-        if (($dialect === null || $dialect === SqlTarget::MySql || $dialect === SqlTarget::MariaDb)
+        if (($dialect === null || $dialect === SqlDialect::MySql || $dialect === SqlDialect::MariaDb)
             && ($myHost || $mySocket) && $myDb && $myUser
         ) {
             $params = [

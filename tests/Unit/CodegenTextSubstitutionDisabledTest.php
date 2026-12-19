@@ -3,8 +3,8 @@ declare(strict_types=1);
 
 namespace Test\Unit;
 
-use Archetype\Codegen\Parser\MapperParseException;
-use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\MappingCompiler;
+use Archetype\Codegen\MappingException;
 use PHPUnit\Framework\TestCase;
 
 final class CodegenTextSubstitutionDisabledTest extends TestCase
@@ -20,9 +20,9 @@ final class CodegenTextSubstitutionDisabledTest extends TestCase
 </mapper>
 XML;
 
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
 
-        $this->expectException(MapperParseException::class);
-        $parser->parseString($xml);
+        $this->expectException(MappingException::class);
+        $parser->validateXml($xml);
     }
 }

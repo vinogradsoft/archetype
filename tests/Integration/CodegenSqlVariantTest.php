@@ -3,15 +3,16 @@ declare(strict_types=1);
 
 namespace Test\Integration;
 
-use Archetype\Codegen\Dialect\SqlTarget;
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
+use Archetype\Codegen\MappingException;
 use Archetype\Database\Client;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\ClientRegistryInterface;
 use Archetype\Database\PdoClient;
 use Archetype\Database\ProviderCapabilities;
 use Archetype\Database\ProviderCapabilitiesProvider;
+use Archetype\Database\SqlDialect;
 use PHPUnit\Framework\TestCase;
 use Test\Generated\Variants\VariantsDataAccess;
 use Test\Generated\Variants\VariantsRegistry;
@@ -44,7 +45,7 @@ final class CodegenSqlVariantTest extends TestCase
     + #{p} AS total # don't</if></select>
   <select id="multiline" resultType="array">SELECT #{a} --2 + 'one
     + #{input.value} --2 + ' + #{b}</select>
-  <select id="dashDynamic" resultType="array">SELECT 5 --note /*
+  <select id="dashDynamic" resultType="array">SELECT 5 --2 /* valid in both branches */
     <if test="flag"> + #{p}</if></select>
   <select id="repeatValue" resultType="array">SELECT #{p} --2 + #{p}</select>
   <select id="property" resultType="array">SELECT 5 --2 + #{input.value}</select>
@@ -95,13 +96,27 @@ XML;
 
     public static function targets(): iterable
     {
-        foreach (SqlTarget::cases() as $target) {
-            yield $target->value => [$target, in_array($target, [SqlTarget::MySql, SqlTarget::MariaDb], true)];
+        foreach (SqlDialect::cases() as $target) {
+            yield $target->value => [$target, in_array($target, [SqlDialect::MySql, SqlDialect::MariaDb], true)];
         }
     }
 
+    public function testUnknownDialectUsesThePrimaryQueryAndLock(): void
+    {
+        $mapping = (new MappingCompiler())->compileXml(<<<'XML'
+<mapper namespace="Test\Generated\UnknownDialect">
+  <select id="read" resultType="array" lock="share">SELECT 5 --2 + #{p}</select>
+</mapper>
+XML);
+        $plan = $mapping->sql['read'];
+        self::assertNotSame($plan->primary, $plan->forDialect(SqlDialect::MySql));
+        self::assertSame($plan->primary, $plan->forDialect(null));
+        self::assertSame('FOR SHARE', $plan->lockFor(null));
+        self::assertSame('LOCK IN SHARE MODE', $plan->lockFor(SqlDialect::MariaDb));
+    }
+
     /** @dataProvider targets */
-    public function testBuildTargetRetainsExactlyTheAutomaticBranchAndAllSignatures(SqlTarget $target, bool $mysql): void
+    public function testBuildTargetRetainsExactlyTheAutomaticBranchAndAllSignatures(SqlDialect $target, bool $mysql): void
     {
         $compiler = new MappingCompiler();
         $automatic = $compiler->compileXml(self::XML);
@@ -109,17 +124,17 @@ XML;
         self::assertSame($target, $fixed->dialect);
         $expected = $actual = [];
         foreach ($automatic->sql as $id => $plan) {
-            $expected[$id] = [$plan->keys, $plan->forClient($mysql), null, $plan->selectKey?->forClient($mysql), null];
+            $expected[$id] = [$plan->keys, $plan->forDialect($target), [], $plan->selectKey?->forDialect($target), $plan->selectKey === null ? null : []];
             $chosen = $fixed->sql[$id];
-            $actual[$id] = [$chosen->keys, $chosen->standard, $chosen->mysql, $chosen->selectKey?->standard, $chosen->selectKey?->mysql];
+            $actual[$id] = [$chosen->keys, $chosen->primary, $chosen->alternatives, $chosen->selectKey?->primary, $chosen->selectKey?->alternatives];
         }
         self::assertEquals($expected, $actual);
         $generator = new StubGenerator();
         $automaticFiles = $generator->generate($automatic);
         $fixedFiles = $generator->generate($fixed);
         $file = 'Test/Generated/Variants/VariantsDataAccess.php';
-        self::assertStringContainsString('usesMySqlComments', $automaticFiles[$file]);
-        self::assertStringNotContainsString('usesMySqlComments', $fixedFiles[$file]);
+        self::assertStringContainsString('->lexerMode', $automaticFiles[$file]);
+        self::assertStringNotContainsString('->lexerMode', $fixedFiles[$file]);
         self::assertStringContainsString('FEATURE_BULK', $fixedFiles[$file]);
         preg_match_all('/public function [^\n]+/', $automaticFiles[$file], $before);
         preg_match_all('/public function [^\n]+/', $fixedFiles[$file], $after);
@@ -130,7 +145,7 @@ XML;
     }
 
     /** @dataProvider targets */
-    public function testFixedSqlExecutesWithoutLookingUpTheDialect(SqlTarget $target, bool $mysql): void
+    public function testFixedSqlExecutesWithoutLookingUpTheDialect(SqlDialect $target, bool $mysql): void
     {
         $namespace = 'Test\Generated\Known' . $target->name;
         $xml = str_replace('Test\Generated\Variants', $namespace, self::XML);
@@ -167,6 +182,43 @@ XML;
         return new VariantsDataAccess($clients);
     }
 
+    /** @dataProvider targets */
+    public function testStaticAndDynamicStatementsDispatchAllLexicalModesOnce(SqlDialect $target, bool $mysql): void
+    {
+        $namespace = 'Test\Generated\Variants' . $target->name;
+        $mapping = (new MappingCompiler())->compileXml(<<<XML
+<mapper namespace="{$namespace}">
+  <select id="read" resultType="array">SELECT [#{value}] --2 + #{extra}</select>
+  <select id="dynamic" resultType="array">SELECT [#{value}] <if test="flag">+ 1 </if>--2 + #{extra}</select>
+</mapper>
+XML);
+        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
+            require_once $file;
+        }
+        $client = $this->createMock(VariantClient::class);
+        $client->expects(self::exactly(2))->method('providerCapabilities')->willReturn(
+            new ProviderCapabilities(true, true, true, true, true, true, true, dialect: $target)
+        );
+        $client->expects(self::exactly(2))->method('select')->willReturnCallback(function (string $sql, ?array $params) {
+            $this->calls[] = [trim($sql), $params];
+            return [];
+        });
+        $registry = new ClientRegistry();
+        $registry->register('default', static fn() => $client);
+        $class = $mapping->symbols->dataAccess;
+        $access = new $class($registry);
+        $access->read(value: 2, extra: 3);
+        $access->dynamic(flag: true, value: 2, extra: 3);
+        $sql = $target === SqlDialect::Sqlite ? 'SELECT [#{value}]' : 'SELECT [:value]';
+        $suffix = $mysql ? ' --2 + :extra' : '';
+        $params = match (true) {
+            $mysql => ['value' => 2, 'extra' => 3],
+            $target === SqlDialect::Sqlite => null,
+            default => ['value' => 2],
+        };
+        self::assertSame([[$sql . $suffix, $params], [$sql . ' + 1' . $suffix, $params]], $this->calls);
+    }
+
     public function testGeneratedRegistryAndAccessRequireOnlyClientLookup(): void
     {
         $client = new PdoClient(new SqliteAccess([]));
@@ -186,7 +238,7 @@ XML;
     {
         $client = $this->createMock(VariantClient::class);
         $client->expects($expectSingleChoice ? self::once() : self::any())->method('providerCapabilities')->willReturn(
-            new ProviderCapabilities(true, true, true, true, true, true, true, usesMySqlComments: $mysql)
+            new ProviderCapabilities(true, true, true, true, true, true, true, dialect: $mysql ? SqlDialect::MySql : SqlDialect::PgSql)
         );
         foreach (['select', 'update'] as $method) {
             $client->method($method)->willReturnCallback(function (string $sql, ?array $params = null): array {
@@ -205,6 +257,22 @@ XML;
             self::assertSame(5, array_values($rows[0])[0]);
         }
         self::assertSame(10, (int)array_values($access->repeatValue(10)[0])[0]);
+    }
+
+    public function testAnUnfinishedCommentCannotCrossATagForTheSelectedDialect(): void
+    {
+        $xml = <<<'XML'
+<mapper namespace="Test\Generated\Comment">
+  <select id="dash" resultType="array">SELECT 5 --note /*
+    <if test="flag"> + #{p}</if></select>
+</mapper>
+XML;
+        $compiler = new MappingCompiler();
+        $mapping = $compiler->compileXml($xml, dialect: SqlDialect::Sqlite);
+        self::assertSame(['p', 'flag'], $mapping->mapper->getStatement('dash')->getParamOrder());
+        $this->expectException(MappingException::class);
+        $this->expectExceptionMessage('dynamic tag boundary');
+        $compiler->compileXml($xml, dialect: SqlDialect::MySql);
     }
 
     public function testDialectCommentsCannotHideBindingsOnTheNextLine(): void
@@ -358,7 +426,7 @@ XML);
     SELECT 'it\'s  ${fake}' AS label, ${col} AS value
   </select>
 </mapper>
-XML, dialect: SqlTarget::MySql);
+XML, dialect: SqlDialect::MySql);
         foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
             require_once $file;
         }
@@ -383,7 +451,7 @@ XML, dialect: SqlTarget::MySql);
     SELECT 'it\'s ORDER BY x' AS label, id FROM sample WHERE id = #{id} ORDER BY id
   </select>
 </mapper>
-XML, dialect: SqlTarget::MySql);
+XML, dialect: SqlDialect::MySql);
         foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
             require_once $file;
         }
@@ -404,7 +472,7 @@ XML, dialect: SqlTarget::MySql);
     SELECT 'it\'s ORDER BY x /*projection*/' AS label, /*projection*/ FROM sample
   </select>
 </mapper>
-XML, dialect: SqlTarget::MySql);
+XML, dialect: SqlDialect::MySql);
         foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
             require_once $file;
         }

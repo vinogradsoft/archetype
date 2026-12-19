@@ -3,34 +3,34 @@ declare(strict_types=1);
 
 namespace Test\Unit;
 
-use Archetype\Codegen\Parser\MapperParseException;
-use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\MappingCompiler;
+use Archetype\Codegen\MappingException;
 use PHPUnit\Framework\TestCase;
 
 final class CodegenOrphanRemovalByOwnerTest extends TestCase
 {
     public function testOrphanRemovalByOwnerRejectsChildParams(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $path = $this->rootPath('tests/fixtures/xml/ownership/orphan-removal-by-owner-invalid.xml');
 
         $this->assertFileExists($path);
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage('orphanRemovalByOwner statement');
 
-        $parser->parseFile($path);
+        $parser->validateFile($path);
     }
 
     public function testOrphanRemovalByOwnerRejectsUnsupportedScalarParam(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $path = $this->rootPath('tests/fixtures/xml/ownership/orphan-removal-by-owner-unsupported-param.xml');
 
         $this->assertFileExists($path);
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage("unsupported parameter 'tenantId'");
 
-        $parser->parseFile($path);
+        $parser->validateFile($path);
     }
 
     private function rootPath(string $relative): string

@@ -4,10 +4,10 @@ declare(strict_types=1);
 namespace Archetype\Codegen\Generator\Renderer;
 
 use Archetype\Codegen\Generator\CodeWriter;
-use Archetype\Codegen\Generator\GeneratedNames;
 use Archetype\Codegen\Generator\GeneratorContext;
-use Archetype\Codegen\Generator\Planner\StatementReadPlan;
 use Archetype\Codegen\Ir\StatementIr;
+use Archetype\Codegen\Php\GeneratedNames;
+use Archetype\Codegen\Planning\StatementReadPlan;
 
 /** @internal Generate object hydration, identity lookup and transaction-aware cursor handling. */
 final readonly class MappedSelectRenderer
@@ -30,7 +30,7 @@ final readonly class MappedSelectRenderer
         $resultMap = $plan->map ?? throw new \LogicException("Missing result map for '{$methodName}'");
         $relations = $plan->relations;
         $shareRows = $plan->shareRows;
-        $builder = $this->context->buildMethodName($resultMap);
+        $builder = $this->context->methods($resultMap)->build;
         $returnType = $statement->getReturnType();
         $returnAllowsNull = $statement->returnAllowsNull();
         if ($returnType === 'void') {
@@ -61,7 +61,7 @@ PHP;
             $guard = "                \$__scope?->assertCurrent();\n";
         }
         if ($shareRows) {
-            $hydrate = $this->context->relationHydrator($methodName);
+            $hydrate = GeneratedNames::relationHydrator($methodName);
             $txParam = $identityEnabled ? ', ?\\Archetype\\Database\\TransactionExecutor $__readTx' : '';
             if ($plan->stream) {
                 $args = $identityEnabled ? '$row, $__scope?->executor' : '$row';

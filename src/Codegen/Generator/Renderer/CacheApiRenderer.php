@@ -4,14 +4,12 @@ declare(strict_types=1);
 namespace Archetype\Codegen\Generator\Renderer;
 
 use Archetype\Codegen\Generator\CodeWriter;
-use Archetype\Codegen\Generator\GeneratorContext;
-use Archetype\Codegen\Generator\Planner\MapperCachePlan;
+use Archetype\Codegen\Generator\PhpLiteral;
+use Archetype\Codegen\Planning\MapperCachePlan;
 
 /** The L2CacheApi surface is fixed. Disabled operations have no runtime dependencies. */
 final readonly class CacheApiRenderer
 {
-    public function __construct(private GeneratorContext $context) {}
-
     public function render(MapperCachePlan $cache): string
     {
         $parts = [];
@@ -89,7 +87,7 @@ final readonly class CacheApiRenderer
     private function regions(string $method, array $regions): string
     {
         return $this->method($method . '(): array', [
-            'return ' . $this->context->renderStringList($regions) . ';',
+            'return ' . PhpLiteral::renderStringList($regions) . ';',
         ], '@return list<string>');
     }
 

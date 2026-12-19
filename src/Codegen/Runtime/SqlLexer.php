@@ -15,21 +15,17 @@ final class SqlLexer
     public const string PLACEHOLDER_NAME = '[a-zA-Z_][a-zA-Z0-9_.]*';
 
     /**
-     * @param 'parameters'|'paths'|'comments'|'tokens'|'columns'|'spans'|'fragments'|'dml' $mode
-     * @param 'portable'|'standard'|'mysql' $dialect
+     * @param 'portable'|'standard'|'mysql'|'sqlite' $dialect
      * @return \Generator<int, string> Byte offset => name, comment, top-level token or protected span.
      */
-    public static function scan(string $sql, string $mode, string $dialect = 'portable'): \Generator
+    public static function scan(string $sql, SqlScan $mode, string $dialect = 'portable'): \Generator
     {
         $len = strlen($sql);
         // Runtime helpers preserve unfinished fragments. Compiler checks need to detect a missing closer.
-        $incomplete = $mode === 'dml' || $mode === 'fragments' ? $len : $len - 1;
+        $incomplete = $mode === SqlScan::Dml || $mode === SqlScan::Fragments ? $len : $len - 1;
         $depth = 0;
-        $skip = match ($mode) {
-            'spans', 'comments', 'fragments' => "'\"`/$-#",
-            'parameters', 'paths' => "'\"`/$-#:",
-            default => null,
-        };
+        $brackets = $dialect === 'sqlite' || $mode === SqlScan::Dml || $mode === SqlScan::Columns;
+        $skip = $mode->skipCharacters($brackets);
         for ($i = 0; $i < $len; $i++) {
             if ($skip !== null) {
                 $i += strcspn($sql, $skip, $i);
@@ -42,9 +38,9 @@ final class SqlLexer
                 // Consume a whole word before checking punctuation. Only DML needs nested names.
                 $start = $i;
                 $i += strspn($sql, self::IDENTIFIER_CHARS, $i + 1);
-                if ($mode === 'dml' || ($depth === 0 && ($start === 0 || $sql[$start - 1] !== ':'))) {
+                if ($mode === SqlScan::Dml || ($depth === 0 && ($start === 0 || $sql[$start - 1] !== ':'))) {
                     yield $start => strtoupper(substr($sql, $start, $i - $start + 1));
-                } elseif ($mode === 'tokens' && $depth === 0 && ($start === 1 || $sql[$start - 2] !== ':')) {
+                } elseif ($mode === SqlScan::Tokens && $depth === 0 && ($start === 1 || $sql[$start - 2] !== ':')) {
                     // Before binding, the property of :scope.union is not a SQL keyword.
                     $i = self::pathEnd($sql, $i + 1) - 1;
                 }
@@ -54,7 +50,7 @@ final class SqlLexer
 
             // Clause validation can run before the dialect-specific replacement of
             // #{user.id}. Neither the marker nor a member named "union" is SQL.
-            if (($ch === '#' || $ch === '$') && ($sql[$i + 1] ?? '') === '{' && $mode === 'tokens'
+            if (($ch === '#' || $ch === '$') && ($sql[$i + 1] ?? '') === '{' && $mode === SqlScan::Tokens
                 && preg_match('/\G[#$]\{' . self::PLACEHOLDER_NAME . '\}/', $sql, $match, offset: $i) === 1) {
                 $i += strlen($match[0]) - 1;
                 continue;
@@ -62,12 +58,12 @@ final class SqlLexer
 
             // PostgreSQL uses # for XOR. MySQL parses --2 as arithmetic.
             $dashComment = $ch === '-' && ($sql[$i + 1] ?? '') === '-'
-                && ($dialect === 'standard' || !isset($sql[$i + 2]) || ctype_space($sql[$i + 2]));
+                && (($dialect === 'standard' || $dialect === 'sqlite') || !isset($sql[$i + 2]) || ctype_space($sql[$i + 2]));
             // While reading mapper spans a raw #{name} starts a parameter, never a comment.
             if ($dashComment || ($ch === '#' && $dialect === 'mysql'
-                && (($sql[$i + 1] ?? '') !== '{' || !in_array($mode, ['fragments', 'spans', 'comments'], true)))) {
+                && (($sql[$i + 1] ?? '') !== '{' || !in_array($mode, [SqlScan::Fragments, SqlScan::Spans, SqlScan::Comments], true)))) {
                 $size = strcspn($sql, "\r\n", $i);
-                if ($mode === 'comments' || $mode === 'spans' || $mode === 'fragments') {
+                if ($mode === SqlScan::Comments || $mode === SqlScan::Spans || $mode === SqlScan::Fragments) {
                     yield $i => substr($sql, $i, $size);
                 }
                 $i += $size - 1;
@@ -78,14 +74,14 @@ final class SqlLexer
             if ($ch === '/' && ($sql[$i + 1] ?? '') === '*') {
                 $end = strpos($sql, '*/', $i + 2);
                 $i = $end === false ? $incomplete : $end + 1;
-            } elseif ($ch === '[' && ($mode === 'columns' || $mode === 'dml')) {
+            } elseif ($ch === '[' && $brackets) {
                 $end = strpos($sql, ']', $i + 1);
                 $i = $end === false ? $incomplete : $end;
             } elseif ($ch === "'" || $ch === '"' || $ch === '`') {
                 // Standard strings and quoted identifiers use doubling. PostgreSQL
                 // escape strings and MySQL (unless NO_BACKSLASH_ESCAPES) also use \.
-                $escape = $dialect === 'mysql' || $mode === 'dml'
-                    || ($ch === "'" && $i > 0 && ($sql[$i - 1] === 'E' || $sql[$i - 1] === 'e')
+                $escape = $dialect === 'mysql' || $mode === SqlScan::Dml
+                    || ($dialect !== 'sqlite' && $ch === "'" && $i > 0 && ($sql[$i - 1] === 'E' || $sql[$i - 1] === 'e')
                         && ($i === 1 || !str_contains(self::IDENTIFIER_CHARS . '$', $sql[$i - 2])));
                 $stops = $escape && $ch !== '`' ? $ch . '\\' : $ch;
                 $i++;
@@ -97,7 +93,7 @@ final class SqlLexer
                     if ($sql[$i] === $ch && ($sql[$i + 1] ?? '') !== $ch) {
                         break;
                     }
-                    if ($mode === 'dml' && $sql[$i] === '\\' && ($sql[$i + 1] ?? '') === $ch) {
+                    if ($mode === SqlScan::Dml && $sql[$i] === '\\' && ($sql[$i + 1] ?? '') === $ch) {
                         // The connection's string escaping mode determines whether the quote closes.
                         $i = $len;
                         break;
@@ -110,11 +106,11 @@ final class SqlLexer
                 $i = $end === false ? $incomplete : $end + $size - 1;
             }
             if ($i !== $start) {
-                if ($mode === 'fragments' && $i >= $len) {
+                if ($mode === SqlScan::Fragments && $i >= $len) {
                     yield $start => self::AMBIGUOUS;
-                } elseif ($mode === 'spans' || $mode === 'fragments') {
+                } elseif ($mode === SqlScan::Spans || $mode === SqlScan::Fragments) {
                     yield $start => substr($sql, $start, $i - $start + 1);
-                } elseif ($mode === 'dml') {
+                } elseif ($mode === SqlScan::Dml) {
                     if ($i >= $len) {
                         yield $start => self::AMBIGUOUS;
                         return;
@@ -128,20 +124,20 @@ final class SqlLexer
                         yield $start => self::AMBIGUOUS;
                         return;
                     }
-                } elseif ($mode === 'tokens' && $depth === 0 && $ch === '/') {
+                } elseif ($mode === SqlScan::Tokens && $depth === 0 && $ch === '/') {
                     $marker = substr($sql, $start, $i - $start + 1);
                     if ($marker === self::PROJECTION || $marker === self::GROUP_BY) {
                         yield $start => $marker;
                     }
-                } elseif ($mode === 'tokens' && $depth === 0 && ($ch === '"' || $ch === '`')) {
+                } elseif ($mode === SqlScan::Tokens && $depth === 0 && ($ch === '"' || $ch === '`' || $ch === '[')) {
                     yield $start => '"'; // A quoted name occupies one token but never forms a keyword.
-                } elseif ($mode === 'columns' && $ch !== '/' && $depth === 0) {
+                } elseif ($mode === SqlScan::Columns && $ch !== '/' && $depth === 0) {
                     yield $start => strtoupper(substr($sql, $start + 1, $i - $start - 1));
                 }
                 continue;
             }
 
-            if ($mode === 'tokens' || $mode === 'columns') {
+            if ($mode === SqlScan::Tokens || $mode === SqlScan::Columns) {
                 if ($ch === '(') {
                     if ($depth++ === 0) {
                         yield $i => '(';
@@ -150,7 +146,7 @@ final class SqlLexer
                     if ($depth > 0 && --$depth === 0) {
                         yield $i => ')';
                     }
-                } elseif ($depth === 0 && $ch === ',' && $mode === 'tokens') {
+                } elseif ($depth === 0 && $ch === ',' && $mode === SqlScan::Tokens) {
                     yield $i => ',';
                 } elseif ($depth === 0 && $ch === '|' && ($sql[$i + 1] ?? '') === '|') {
                     yield $i => '||';
@@ -158,7 +154,7 @@ final class SqlLexer
                 }
                 continue;
             }
-            if ($mode === 'dml') {
+            if ($mode === SqlScan::Dml) {
                 if ($ch === '#' || $ch === '$' || ($ch === '-' && ($sql[$i + 1] ?? '') === '-')) {
                     yield $i => self::AMBIGUOUS;
                     return;
@@ -169,19 +165,19 @@ final class SqlLexer
             }
             if (
                 $ch === ':'
-                && ($mode === 'parameters' || $mode === 'paths' || $mode === 'dml')
+                && ($mode === SqlScan::Parameters || $mode === SqlScan::Paths || $mode === SqlScan::Dml)
                 && $i + 1 < $len
                 && str_contains(self::IDENTIFIER_START, $sql[$i + 1])
                 && ($i === 0 || $sql[$i - 1] !== ':')
             ) {
                 $j = $i + 2 + strspn($sql, self::IDENTIFIER_CHARS, $i + 2);
-                if ($mode !== 'parameters') {
+                if ($mode !== SqlScan::Parameters) {
                     $j = self::pathEnd($sql, $j);
                 }
-                $nameStart = $mode === 'dml' ? $i : $i + 1;
+                $nameStart = $mode === SqlScan::Dml ? $i : $i + 1;
                 yield $i => substr($sql, $nameStart, $j - $nameStart);
                 $i = $j - 1;
-            } elseif ($mode === 'dml') {
+            } elseif ($mode === SqlScan::Dml) {
                 yield $start => $ch;
             }
         }

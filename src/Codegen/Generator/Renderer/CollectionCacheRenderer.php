@@ -4,15 +4,15 @@ declare(strict_types=1);
 namespace Archetype\Codegen\Generator\Renderer;
 
 use Archetype\Codegen\Generator\CodeWriter;
-use Archetype\Codegen\Generator\GeneratorContext;
-use Archetype\Codegen\Generator\Planner\CollectionCacheReadPlan;
+use Archetype\Codegen\Generator\PhpLiteral;
+use Archetype\Codegen\Planning\CollectionCacheReadPlan;
 
 class CollectionCacheRenderer
 {
-    public function render(CollectionCacheReadPlan $plan, GeneratorContext $context): string
+    public function render(CollectionCacheReadPlan $plan): string
     {
         $parts = [
-            $this->configuration($context->renderArrayLiteral($plan->config, 4)),
+            $this->configuration(PhpLiteral::renderArrayLiteral($plan->config, 4)),
             CacheRegionRenderer::Collection->persister(),
             CacheRegionRenderer::Collection->eviction(),
             $this->entries(),

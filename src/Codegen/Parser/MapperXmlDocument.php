@@ -3,6 +3,8 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Parser;
 
+use Archetype\Codegen\MappingException;
+
 /** @internal XML input rules shared by the merger and the mapping parser. */
 final class MapperXmlDocument
 {
@@ -22,11 +24,11 @@ final class MapperXmlDocument
         $limit = self::maxBytes();
         $size = @filesize($path);
         if ($size !== false && $size > $limit) {
-            throw new MapperParseException("Mapper XML exceeds max size ({$size} bytes > {$limit} bytes): {$path}");
+            throw new MappingException("Mapper XML exceeds max size ({$size} bytes > {$limit} bytes): {$path}");
         }
         $xml = @file_get_contents($path, length: min($limit, PHP_INT_MAX - 1) + 1);
         if ($xml === false) {
-            throw new MapperParseException("Failed to read XML file: {$path}");
+            throw new MappingException("Failed to read XML file: {$path}");
         }
         return $xml;
     }
@@ -36,10 +38,10 @@ final class MapperXmlDocument
         $size = strlen($xml);
         $limit = self::maxBytes();
         if ($size > $limit) {
-            throw new MapperParseException("Mapper XML exceeds max size ({$size} bytes > {$limit} bytes)");
+            throw new MappingException("Mapper XML exceeds max size ({$size} bytes > {$limit} bytes)");
         }
         if ($xml === '') {
-            throw new MapperParseException('Invalid XML: empty document');
+            throw new MappingException('Invalid XML: empty document');
         }
 
         // Whitespace-only nodes can separate SQL fragments, including inside a literal.
@@ -52,19 +54,39 @@ final class MapperXmlDocument
             libxml_clear_errors();
             if (!$doc->loadXML($xml, LIBXML_NONET | ($preserveCdata ? 0 : LIBXML_NOCDATA))) {
                 $message = trim(libxml_get_errors()[0]->message ?? 'Unknown XML parse error');
-                throw new MapperParseException("Invalid XML: {$message}");
+                throw new MappingException("Invalid XML: {$message}");
             }
         } finally {
             libxml_clear_errors();
             libxml_use_internal_errors($previous);
         }
         if ($doc->doctype !== null) {
-            throw new MapperParseException('DOCTYPE is not allowed in mapper XML');
+            throw new MappingException('DOCTYPE is not allowed in mapper XML');
         }
         $root = $doc->documentElement;
         if ($root === null || $root->nodeName !== 'mapper') {
-            throw new MapperParseException('Root element must be <mapper>');
+            throw new MappingException('Root element must be <mapper>');
         }
         return $root;
+    }
+
+    /** @return list<\DOMElement> Elements in a container that cannot contain SQL text. */
+    public static function elements(\DOMElement $parent): array
+    {
+        $elements = [];
+        foreach ($parent->childNodes as $child) {
+            if ($child instanceof \DOMElement) {
+                $elements[] = $child;
+            } elseif (!self::isFormatting($child)) {
+                throw new MappingException("Unexpected content in <{$parent->tagName}>", xmlLine: $child->getLineNo());
+            }
+        }
+        return $elements;
+    }
+
+    public static function isFormatting(\DOMNode $node): bool
+    {
+        return $node instanceof \DOMComment
+            || ($node instanceof \DOMText && trim($node->data, " \t\r\n") === '');
     }
 }

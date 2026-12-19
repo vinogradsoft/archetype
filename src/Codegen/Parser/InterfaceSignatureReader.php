@@ -6,6 +6,8 @@ namespace Archetype\Codegen\Parser;
 use Archetype\Codegen\Ir\InterfaceIr;
 use Archetype\Codegen\Ir\MethodSignatureIr;
 use Archetype\Codegen\Ir\SignatureTypeIr;
+use Archetype\Codegen\MappingException;
+use Archetype\Codegen\Php\PhpMethodSignature;
 
 final class InterfaceSignatureReader
 {
@@ -14,10 +16,10 @@ final class InterfaceSignatureReader
         try {
             $ref = new \ReflectionClass($interface);
         } catch (\ReflectionException) {
-            throw new MapperParseException("Interface not found: {$interface}");
+            throw new MappingException("Interface not found: {$interface}");
         }
         if (!$ref->isInterface()) {
-            throw new MapperParseException("Not an interface: {$interface}");
+            throw new MappingException("Not an interface: {$interface}");
         }
 
         $methods = [];
@@ -25,17 +27,23 @@ final class InterfaceSignatureReader
             $name = $method->getName();
             $target = "{$interface}::{$name}";
             if ($method->isStatic()) {
-                throw new MapperParseException("Static mapper method in {$target}(). Declare an instance method.");
+                throw new MappingException("Static mapper method in {$target}(). Declare an instance method.");
             }
             if ($method->returnsReference()) {
-                throw new MapperParseException("Return by reference in {$target}(). Return the value directly.");
+                throw new MappingException("Return by reference in {$target}(). Return the value directly.");
             }
 
             $parameters = [];
             foreach ($method->getParameters() as $param) {
                 $parameters[$param->getName()] = $this->readType($method, $target, $param);
             }
-            $methods[$name] = new MethodSignatureIr($parameters, $this->readType($method, $target));
+            $return = $this->readType($method, $target);
+            try {
+                $syntax = PhpMethodSignature::parameters($method);
+            } catch (\Throwable $error) {
+                throw new MappingException("Invalid signature for {$target}(): " . $error->getMessage(), previous: $error);
+            }
+            $methods[$name] = new MethodSignatureIr($parameters, $return, $syntax);
         }
 
         return new InterfaceIr($interface, $methods);
@@ -51,9 +59,9 @@ final class InterfaceSignatureReader
         // PHP exposes nullable named types as ReflectionNamedType. Never discard a branch of a compound type.
         if ($type !== null && !$type instanceof \ReflectionNamedType) {
             if ($param !== null) {
-                throw new MapperParseException("Unsupported parameter type '{$type}' in {$target}(\${$param->getName()})");
+                throw new MappingException("Unsupported parameter type '{$type}' in {$target}(\${$param->getName()})");
             }
-            throw new MapperParseException("Unsupported return type '{$type}' in {$target}()");
+            throw new MappingException("Unsupported return type '{$type}' in {$target}()");
         }
 
         // The declaration describes one argument. The method receives all values in an array.
@@ -71,10 +79,10 @@ final class InterfaceSignatureReader
         }
         if ($param === null) {
             if (in_array($name, ['parent', 'static', 'never'], true)) {
-                throw new MapperParseException("Unsupported return type '{$type}' in {$target}()");
+                throw new MappingException("Unsupported return type '{$type}' in {$target}()");
             }
             if (!$type->isBuiltin() && strcasecmp($name, $method->getDeclaringClass()->getName()) === 0) {
-                throw new MapperParseException("Cannot return the declaring interface '{$name}' in {$target}()");
+                throw new MappingException("Cannot return the declaring interface '{$name}' in {$target}()");
             }
         }
         return new SignatureTypeIr($name, $type->allowsNull(), $type->isBuiltin());

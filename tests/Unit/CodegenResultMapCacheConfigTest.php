@@ -4,15 +4,15 @@ declare(strict_types=1);
 namespace Test\Unit;
 
 use Archetype\Codegen\Ir\ResultMapIr;
-use Archetype\Codegen\Parser\MapperParseException;
-use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\MappingCompiler;
+use Archetype\Codegen\MappingException;
 use PHPUnit\Framework\TestCase;
 
 final class CodegenResultMapCacheConfigTest extends TestCase
 {
     public function testResultMapCacheConfigIsParsedWithExplicitRegion(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $xml = <<<'XML'
 <mapper namespace="App\Safe">
   <resultMap id="UserMap" type="App\Entity\User" cacheUsage="READ_ONLY" cacheRegion="users.entity">
@@ -21,7 +21,7 @@ final class CodegenResultMapCacheConfigTest extends TestCase
 </mapper>
 XML;
 
-        $mapper = $parser->parseString($xml);
+        $mapper = $parser->validateXml($xml);
         $map = $mapper->getResultMap('UserMap');
 
         $this->assertNotNull($map);
@@ -32,7 +32,7 @@ XML;
 
     public function testResultMapCacheRegionDefaultsToTypeWhenNotProvided(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $xml = <<<'XML'
 <mapper namespace="App\Safe">
   <resultMap id="UserMap" type="App\Entity\User" cacheUsage="read-write">
@@ -41,7 +41,7 @@ XML;
 </mapper>
 XML;
 
-        $mapper = $parser->parseString($xml);
+        $mapper = $parser->validateXml($xml);
         $map = $mapper->getResultMap('UserMap');
 
         $this->assertNotNull($map);
@@ -51,7 +51,7 @@ XML;
 
     public function testResultMapCacheRegionRequiresCacheUsage(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $xml = <<<'XML'
 <mapper namespace="App\Safe">
   <resultMap id="UserMap" type="App\Entity\User" cacheRegion="users.entity">
@@ -60,14 +60,14 @@ XML;
 </mapper>
 XML;
 
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage('cacheRegion requires cacheUsage');
-        $parser->parseString($xml);
+        $parser->validateXml($xml);
     }
 
     public function testResultMapCacheUsageMustBeSupported(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $xml = <<<'XML'
 <mapper namespace="App\Safe">
   <resultMap id="UserMap" type="App\Entity\User" cacheUsage="strict">
@@ -76,14 +76,14 @@ XML;
 </mapper>
 XML;
 
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage('Unsupported cacheUsage');
-        $parser->parseString($xml);
+        $parser->validateXml($xml);
     }
 
     public function testResultMapCacheUsageRequiresIdField(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $xml = <<<'XML'
 <mapper namespace="App\Safe">
   <resultMap id="UserMap" type="App\Entity\User" cacheUsage="read_only">
@@ -92,8 +92,8 @@ XML;
 </mapper>
 XML;
 
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage('with cacheUsage requires at least one <id>');
-        $parser->parseString($xml);
+        $parser->validateXml($xml);
     }
 }

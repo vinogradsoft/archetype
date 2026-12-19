@@ -4,11 +4,12 @@ declare(strict_types=1);
 namespace Test\Unit;
 
 use Archetype\Codegen\Generator\GeneratorContext;
-use Archetype\Codegen\Generator\PhpMethodSignature;
 use Archetype\Codegen\Ir\ParamIr;
+use Archetype\Codegen\MappingCompiler;
+use Archetype\Codegen\MappingException;
 use Archetype\Codegen\Parser\AttributeParser;
-use Archetype\Codegen\Parser\MapperParseException;
 use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\Php\PhpMethodSignature;
 use Archetype\Mapping\Mapper;
 use Archetype\Mapping\Select;
 use PHPUnit\Framework\TestCase;
@@ -22,19 +23,21 @@ final class CodegenInterfaceValidationTest extends TestCase
         string $reason,
         string $parameter,
     ): void {
-        $xml = new MapperXmlParser();
+        $xml = new MappingCompiler();
         $attributes = new AttributeParser();
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage($reason . ' in ' . $interface . '::read(' . $parameter . ')');
         if ($mode === 'xml') {
-            $xml->parseString(
+            $xml->validateXml(
                 '<mapper namespace="Test\Queries"><select id="read" resultType="int">SELECT #{id}</select></mapper>',
                 $interface,
             );
         } elseif ($mode === 'attributes') {
-            $attributes->parse($interface);
+            $xml->validateAttributes($interface);
         } else {
-            $attributes->parseInto($xml->parseString('<mapper namespace="Test\Queries"/>'), $interface);
+            $draft = (new MapperXmlParser())->parseDraft('<mapper namespace="Test\Queries"/>');
+            $attributes->collectInto($draft, $interface);
+            $xml->validateDraft($draft);
         }
     }
 
@@ -61,14 +64,14 @@ final class CodegenInterfaceValidationTest extends TestCase
 
     public function testClassNameInPlaceOfInterfaceIsReportedAsSuch(): void
     {
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage('Not an interface: ' . \stdClass::class);
-        (new MapperXmlParser())->parseString('<mapper namespace="Test\Queries" interface="stdClass"/>');
+        (new MappingCompiler())->validateXml('<mapper namespace="Test\Queries" interface="stdClass"/>');
     }
 
     public function testInheritedSelfParameterUsesItsDeclaringInterface(): void
     {
-        $mapper = (new MapperXmlParser())->parseString(
+        $mapper = (new MappingCompiler())->validateXml(
             '<mapper namespace="Test\Queries"><select id="read" resultType="int">SELECT #{other.id}</select></mapper>',
             InheritedRelativeInput::class,
         );
@@ -78,9 +81,9 @@ final class CodegenInterfaceValidationTest extends TestCase
 
     public function testVariadicArgumentsCannotBeBoundAsOneScalar(): void
     {
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage("Unsupported parameter type for SQL placeholder 'ids' in " . VariadicRead::class . '::read()');
-        (new MapperXmlParser())->parseString(
+        (new MappingCompiler())->validateXml(
             '<mapper namespace="Test\Queries"><select id="read" resultType="int">SELECT #{ids}</select></mapper>',
             VariadicRead::class,
         );
@@ -88,7 +91,7 @@ final class CodegenInterfaceValidationTest extends TestCase
 
     public function testXmlInterfaceWinsUnlessOverrideWasRequested(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $xml = '<mapper namespace="Test\Demo" interface="Test\Unit\XmlMethods"><select id="all" resultType="array">SELECT 1</select></mapper>';
         $warnings = [];
         set_error_handler(static function (int $severity, string $message) use (&$warnings): bool {
@@ -96,8 +99,8 @@ final class CodegenInterfaceValidationTest extends TestCase
             return true;
         }, E_USER_WARNING);
         try {
-            $default = $parser->parseString($xml, ExplicitMethods::class);
-            $override = $parser->parseString($xml, ExplicitMethods::class, interfaceOverride: true);
+            $default = $parser->validateXml($xml, ExplicitMethods::class);
+            $override = $parser->validateXml($xml, ExplicitMethods::class, interfaceOverride: true);
         } finally {
             restore_error_handler();
         }
@@ -130,20 +133,19 @@ final class CodegenInterfaceValidationTest extends TestCase
 
     public function testSameMethodNameKeepsEachInterfaceAndSqlOnlyArgumentsIndependent(): void
     {
-        $context = new GeneratorContext();
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $xml = '<mapper namespace="Test\Demo"><select id="all" resultType="array">SELECT #{key}</select></mapper>';
-        $first = $parser->parseString($xml, NumericKeys::class);
-        $second = $parser->parseString($xml, TextKeys::class);
-        $plain = $parser->parseString($xml);
+        $first = $parser->validateXml($xml, NumericKeys::class);
+        $second = $parser->validateXml($xml, TextKeys::class);
+        $plain = $parser->validateXml($xml);
         $statement = $plain->getStatement('all');
 
-        self::assertSame(['int $key', '$key'], $context->renderStatementParameters($first, $first->getStatement('all')));
-        self::assertSame(['mixed $key', '$key'], $context->renderStatementParameters($plain, $statement));
-        self::assertSame(['string $key', '$key'], $context->renderStatementParameters($second, $second->getStatement('all')));
-        self::assertSame(['int $key', '$key'], $context->renderStatementParameters($first, $first->getStatement('all')));
+        self::assertSame(['int $key', '$key'], GeneratorContext::renderStatementParameters($first->getStatement('all')));
+        self::assertSame(['mixed $key', '$key'], GeneratorContext::renderStatementParameters($statement));
+        self::assertSame(['string $key', '$key'], GeneratorContext::renderStatementParameters($second->getStatement('all')));
+        self::assertSame(['int $key', '$key'], GeneratorContext::renderStatementParameters($first->getStatement('all')));
         $statement->addParam(new ParamIr('limit', 2));
-        self::assertSame(['mixed $key, mixed $limit', '$key, $limit'], $context->renderStatementParameters($plain, $statement));
+        self::assertSame(['mixed $key, mixed $limit', '$key, $limit'], GeneratorContext::renderStatementParameters($statement));
     }
 
     public static function unsupportedDefaults(): iterable
@@ -164,7 +166,7 @@ final class CodegenInterfaceValidationTest extends TestCase
 
     public function testInvalidInterfaceAttributeFailsFast(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
 
         $xml = <<<'XML'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -172,10 +174,10 @@ final class CodegenInterfaceValidationTest extends TestCase
 </mapper>
 XML;
 
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage('Invalid interface');
 
-        $parser->parseString($xml);
+        $parser->validateXml($xml);
     }
 }
 

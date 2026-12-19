@@ -42,7 +42,7 @@ final class CodegenWriteGraphUpdateBatchNoSelfTest extends TestCase
     {
         $draft = (new MapperXmlParser())->parseDraft(file_get_contents($this->rootPath('tests/fixtures/xml/write-graph/write-graph-update-batch-no-self.xml')));
         $draft->mapper->setClassPrefix('ChildrenOnly');
-        $mapping = $draft->compile();
+        $mapping = (new MappingCompiler())->compileDraft($draft);
         foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
             require_once $file;
         }

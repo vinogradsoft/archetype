@@ -7,8 +7,9 @@ use Archetype\Codegen\Ir\Sql\SqlNode;
 use Archetype\Codegen\Ir\Sql\SqlSetNode;
 use Archetype\Codegen\Ir\Sql\SqlTextNode;
 use Archetype\Codegen\Ir\StatementIr;
-use Archetype\Codegen\Runtime\SqlHelper;
+use Archetype\Codegen\Runtime\SqlFragments;
 use Archetype\Codegen\Runtime\SqlLexer;
+use Archetype\Codegen\Runtime\SqlScan;
 
 /** @internal One analyzer per mapper generation. Statements not used by a cached write cost nothing. */
 final class StatementAnalyzer
@@ -84,7 +85,7 @@ final class StatementAnalyzer
             if (($i !== array_key_last($parts) && !str_ends_with($sql, ',')) || str_contains($sql, '--')) {
                 return null;
             }
-            $result = $this->sql('UPDATE t ' . SqlHelper::applySet($sql), []);
+            $result = $this->sql('UPDATE t ' . SqlFragments::applySet($sql), []);
             if ($result->assignments === null || $result->whereOffset !== null) {
                 return null;
             }
@@ -92,7 +93,7 @@ final class StatementAnalyzer
             $columns += $result->assignments;
             $fields[$part['field']] = ($fields[$part['field']] ?? []) + $result->assignments;
         }
-        $prefix = $head->getSql() . SqlHelper::applySet($body);
+        $prefix = $head->getSql() . SqlFragments::applySet($body);
         $full = $this->sql($prefix . $tail->getSql(), $parameters);
         if ($full->assignments !== $columns || $full->whereOffset === null
             || $full->whereOffset < strlen($prefix)) {
@@ -108,7 +109,7 @@ final class StatementAnalyzer
         $header = $targets = $predicate = [];
         $depth = 0;
         $inSet = $inWhere = $done = false;
-        foreach (SqlLexer::scan($sql, 'dml') as $offset => $token) {
+        foreach (SqlLexer::scan($sql, SqlScan::Dml) as $offset => $token) {
             if ($done || $token === SqlLexer::AMBIGUOUS) {
                 return new StatementAnalysis(null, [], $parameters);
             }

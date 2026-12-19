@@ -3,35 +3,35 @@ declare(strict_types=1);
 
 namespace Test\Unit;
 
-use Archetype\Codegen\Parser\MapperParseException;
-use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\MappingCompiler;
+use Archetype\Codegen\MappingException;
 use PHPUnit\Framework\TestCase;
 
 final class CodegenResultCacheValidationTest extends TestCase
 {
     public function testCacheTtlIsRejectedForStreamSelect(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-user-cache-invalid-stream.xml');
 
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage('cacheTtl is not allowed with stream select');
-        $parser->parseFile($path);
+        $parser->validateFile($path);
     }
 
     public function testCacheTtlIsRejectedForLockedSelect(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-user-cache-invalid-lock.xml');
 
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage('cacheTtl is not allowed with lock select');
-        $parser->parseFile($path);
+        $parser->validateFile($path);
     }
 
     public function testCacheRegionRequiresCacheTtl(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $xml = <<<'XML'
 <mapper namespace="App\Safe">
   <select id="listUsers" resultType="array" cacheRegion="users.region">
@@ -40,14 +40,14 @@ final class CodegenResultCacheValidationTest extends TestCase
 </mapper>
 XML;
 
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage('cacheRegion requires cacheTtl');
-        $parser->parseString($xml);
+        $parser->validateXml($xml);
     }
 
     public function testCacheModeRequiresCacheTtl(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $xml = <<<'XML'
 <mapper namespace="App\Safe">
   <select id="listUsers" resultType="array" cacheMode="refresh">
@@ -56,14 +56,14 @@ XML;
 </mapper>
 XML;
 
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage('cacheMode requires cacheTtl');
-        $parser->parseString($xml);
+        $parser->validateXml($xml);
     }
 
     public function testCacheModeMustBeSupported(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $xml = <<<'XML'
 <mapper namespace="App\Safe">
   <select id="listUsers" resultType="array" cacheTtl="30" cacheMode="aggressive">
@@ -72,14 +72,14 @@ XML;
 </mapper>
 XML;
 
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage('Unsupported cacheMode');
-        $parser->parseString($xml);
+        $parser->validateXml($xml);
     }
 
     public function testCacheModeParsesModePrefixAliases(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $xml = <<<'XML'
 <mapper namespace="App\Safe">
   <select id="listUsers" resultType="array" cacheTtl="30" cacheMode="MODE_GET">
@@ -88,7 +88,7 @@ XML;
 </mapper>
 XML;
 
-        $mapper = $parser->parseString($xml);
+        $mapper = $parser->validateXml($xml);
         $statement = $mapper->getStatement('listUsers');
 
         $this->assertNotNull($statement);
@@ -98,7 +98,7 @@ XML;
 
     public function testCacheEvictRegionsRequireCacheEvictTrue(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $xml = <<<'XML'
 <mapper namespace="App\Safe">
   <update id="renameUser" cacheEvict="false" cacheEvictRegions="users.list">
@@ -107,14 +107,14 @@ XML;
 </mapper>
 XML;
 
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage('cacheEvictRegions requires cacheEvict="true"');
-        $parser->parseString($xml);
+        $parser->validateXml($xml);
     }
 
     public function testCacheEvictRegionsAreParsedForDmlStatements(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $xml = <<<'XML'
 <mapper namespace="App\Safe">
   <select id="listUsers" resultType="array" cacheTtl="30" cacheRegion="users.list">SELECT 1</select>
@@ -125,7 +125,7 @@ XML;
 </mapper>
 XML;
 
-        $mapper = $parser->parseString($xml);
+        $mapper = $parser->validateXml($xml);
         $statement = $mapper->getStatement('renameUser');
 
         $this->assertNotNull($statement);
@@ -135,9 +135,9 @@ XML;
 
     public function testCacheEvictRegionsCannotSilentlyDoNothingWithoutCachedStatements(): void
     {
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage("Unknown cacheEvictRegions region 'missing'");
-        (new MapperXmlParser())->parseString(<<<'XML'
+        (new MappingCompiler())->validateXml(<<<'XML'
 <mapper namespace="App\Safe">
   <update id="rename" cacheEvictRegions="missing">UPDATE users SET username = #{name}</update>
 </mapper>
@@ -146,7 +146,7 @@ XML);
 
     public function testCacheEvictRegionsMustReferenceKnownQueryRegion(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $xml = <<<'XML'
 <mapper namespace="App\Safe">
   <select id="listUsers" resultType="array" cacheTtl="30" cacheRegion="users.list">
@@ -158,9 +158,9 @@ XML);
 </mapper>
 XML;
 
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage("Unknown cacheEvictRegions region 'users.typo'");
-        $parser->parseString($xml);
+        $parser->validateXml($xml);
     }
 
     private function rootPath(string $relative): string

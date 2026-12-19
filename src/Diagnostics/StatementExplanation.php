@@ -4,13 +4,13 @@ declare(strict_types=1);
 namespace Archetype\Diagnostics;
 
 use Archetype\Codegen\CompiledMapping;
-use Archetype\Codegen\Generator\Planner\CrudEvictionPlan;
-use Archetype\Codegen\Generator\Planner\GraphWriteStep;
-use Archetype\Codegen\Generator\Planner\ParameterBinding;
-use Archetype\Codegen\Generator\Planner\ParameterBindingPlan;
-use Archetype\Codegen\Generator\Planner\RelationNode;
-use Archetype\Codegen\Generator\Planner\StatementReadPlan;
 use Archetype\Codegen\Ir\StatementIr;
+use Archetype\Codegen\Planning\CrudEvictionPlan;
+use Archetype\Codegen\Planning\GraphWriteStep;
+use Archetype\Codegen\Planning\ParameterBinding;
+use Archetype\Codegen\Planning\ParameterBindingPlan;
+use Archetype\Codegen\Planning\RelationNode;
+use Archetype\Codegen\Planning\StatementReadPlan;
 
 /** @internal Project one selected plan into plain data without invoking renderers, clients or user methods. */
 final class StatementExplanation
@@ -194,7 +194,7 @@ final class StatementExplanation
                 }
             }
         }
-        $regions = $mapping->mapper->queryCacheRegions();
+        $regions = $mapping->cache->queryRegions;
         return self::present([
             'writeMap' => $statement->getWriteMapId(),
             'writeParam' => $statement->getWriteParam(),

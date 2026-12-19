@@ -3,43 +3,35 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen;
 
-use Archetype\Codegen\Dialect\SqlTarget;
-use Archetype\Codegen\Generator\Planner\MapperCachePlan;
-use Archetype\Codegen\Generator\Planner\MapperReadPlan;
-use Archetype\Codegen\Generator\Planner\MapperWritePlan;
-use Archetype\Codegen\Generator\Planner\ParameterBindingPlan;
-use Archetype\Codegen\Generator\Planner\SqlPlan;
-use Archetype\Codegen\Generator\Planner\SqlPlanner;
-use Archetype\Codegen\Generator\Planner\WriteGraphPlan;
 use Archetype\Codegen\Ir\MapperIr;
-use Archetype\Codegen\Ir\StatementIr;
-use Archetype\Codegen\Parser\MapperValidator;
+use Archetype\Codegen\Php\MapperSymbols;
+use Archetype\Codegen\Planning\MapperCachePlan;
+use Archetype\Codegen\Planning\MapperObjectPlan;
+use Archetype\Codegen\Planning\MapperReadPlan;
+use Archetype\Codegen\Planning\MapperWritePlan;
+use Archetype\Codegen\Planning\ParameterBindingPlan;
+use Archetype\Codegen\Planning\SqlPlan;
+use Archetype\Codegen\Planning\WriteGraphPlan;
+use Archetype\Database\SqlDialect;
 
 /** A sealed mapper and reusable plans for its selected SQL and fetch profiles. */
 final readonly class CompiledMapping
 {
-    public WriteGraphPlan $writeGraph;
-    public MapperCachePlan $cache;
-    public MapperWritePlan $writes;
-    public MapperReadPlan $reads;
-    /** @var array<string, SqlPlan> */
-    public array $sql;
-    /** @var array<string, ParameterBindingPlan> */
-    public array $bindings;
-
     /**
-     * @internal Use MappingCompiler for XML and attribute inputs.
-     * @param list<array{StatementIr, string}> $lookups
+     * @internal Use MappingCompiler to create a consistent set of plans.
+     * @param array<string, ParameterBindingPlan> $bindings
+     * @param array<string, SqlPlan> $sql
      */
     public function __construct(
         public MapperIr $mapper,
-        array $lookups,
-        public ?SqlTarget $dialect = null,
-    ) {
-        [$this->writeGraph, $this->bindings, $queries] = (new MapperValidator($dialect?->syntax()))->validate($mapper, $lookups, complete: true);
-        $this->sql = SqlPlanner::forMapper($mapper, $dialect);
-        $this->cache = new MapperCachePlan($mapper);
-        $this->writes = new MapperWritePlan($mapper, $this->writeGraph, $this->bindings, $this->cache->collections);
-        $this->reads = new MapperReadPlan($mapper, $queries, $this->bindings);
-    }
+        public ?SqlDialect $dialect,
+        public MapperSymbols $symbols,
+        public WriteGraphPlan $writeGraph,
+        public array $bindings,
+        public array $sql,
+        public MapperCachePlan $cache,
+        public MapperWritePlan $writes,
+        public MapperReadPlan $reads,
+        public MapperObjectPlan $objects,
+    ) {}
 }

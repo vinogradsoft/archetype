@@ -4,6 +4,7 @@
          bootstrap="vendor/autoload.php"
          colors="true"
          executionOrder="depends,defects"
+         convertDeprecationsToExceptions="true"
          forceCoversAnnotation="false"
          beStrictAboutCoversAnnotation="true"
          beStrictAboutOutputDuringTests="true"

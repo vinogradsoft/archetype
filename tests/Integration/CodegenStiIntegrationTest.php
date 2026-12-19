@@ -5,8 +5,7 @@ namespace Test\Integration;
 
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
-use Archetype\Codegen\Parser\MapperParseException;
-use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\MappingException;
 use Archetype\Codegen\Sti\ExampleSti\Cat;
 use Archetype\Codegen\Sti\ExampleSti\Dog;
 use PHPUnit\Framework\TestCase;
@@ -64,9 +63,9 @@ final class CodegenStiIntegrationTest extends TestCase
     {
         $xml = file_get_contents($this->rootPath('tests/fixtures/xml/codegen/codegen-sti.xml'));
         [$base, $children] = explode('<resultMap id="DogMap"', $xml, 2);
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage($message);
-        (new MapperXmlParser())->parseString($base . '<resultMap id="DogMap"' . str_replace($from, $to, $children));
+        (new MappingCompiler())->validateXml($base . '<resultMap id="DogMap"' . str_replace($from, $to, $children));
     }
 
     private function baseMapping(string $base): string
@@ -90,9 +89,9 @@ final class CodegenStiIntegrationTest extends TestCase
 
     public function testDefaultBaseRejectsAnAbstractClass(): void
     {
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage('default="base" requires a concrete class');
-        (new MapperXmlParser())->parseString($this->baseMapping(AbstractAnimal::class));
+        (new MappingCompiler())->validateXml($this->baseMapping(AbstractAnimal::class));
     }
 
     public function testDefaultBaseAllowsAProtectedConstructorWhenHydratingWithoutIt(): void

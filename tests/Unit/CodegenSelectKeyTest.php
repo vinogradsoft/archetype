@@ -3,19 +3,19 @@ declare(strict_types=1);
 
 namespace Test\Unit;
 
-use Archetype\Codegen\Parser\MapperParseException;
-use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\MappingCompiler;
+use Archetype\Codegen\MappingException;
 use PHPUnit\Framework\TestCase;
 
 final class CodegenSelectKeyTest extends TestCase
 {
     public function testSelectKeyIsParsed(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-user-selectkey.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
+        $mapper = $parser->validateFile($path);
 
         $statement = $mapper->getStatement('insertUser');
         $this->assertNotNull($statement);
@@ -29,31 +29,31 @@ final class CodegenSelectKeyTest extends TestCase
 
     public function testSelectKeyBeforeIsRejected(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $path = $this->rootPath('tests/fixtures/xml/selectkey/selectkey-before.xml');
 
         $this->assertFileExists($path);
-        $this->expectException(MapperParseException::class);
-        $parser->parseFile($path);
+        $this->expectException(MappingException::class);
+        $parser->validateFile($path);
     }
 
     public function testSelectKeyResultTypeMismatchIsRejected(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $path = $this->rootPath('tests/fixtures/xml/selectkey/selectkey-mismatch.xml');
 
         $this->assertFileExists($path);
-        $this->expectException(MapperParseException::class);
-        $parser->parseFile($path);
+        $this->expectException(MappingException::class);
+        $parser->validateFile($path);
     }
 
     public function testSelectKeyKeyPropertyResolvesObjectParam(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-user-keyproperty.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
+        $mapper = $parser->validateFile($path);
 
         $statement = $mapper->getStatement('insertUser');
         $this->assertNotNull($statement);
@@ -66,11 +66,11 @@ final class CodegenSelectKeyTest extends TestCase
 
     public function testSelectKeyKeyPropertyWithExplicitParam(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-user-keyproperty-param.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
+        $mapper = $parser->validateFile($path);
 
         $statement = $mapper->getStatement('insertUser');
         $this->assertNotNull($statement);
@@ -83,51 +83,51 @@ final class CodegenSelectKeyTest extends TestCase
 
     public function testSelectKeyKeyPropertyIsAmbiguous(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $path = $this->rootPath('tests/fixtures/xml/selectkey/selectkey-keyproperty-ambiguous.xml');
 
         $this->assertFileExists($path);
-        $this->expectException(MapperParseException::class);
-        $parser->parseFile($path);
+        $this->expectException(MappingException::class);
+        $parser->validateFile($path);
     }
 
     public function testSelectKeyKeyPropertyUnknownParamIsRejected(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $path = $this->rootPath('tests/fixtures/xml/selectkey/selectkey-keyproperty-unknown.xml');
 
         $this->assertFileExists($path);
-        $this->expectException(MapperParseException::class);
-        $parser->parseFile($path);
+        $this->expectException(MappingException::class);
+        $parser->validateFile($path);
     }
 
     public function testSelectKeyKeyPropertyObjectParamInPlaceholdersIsRejected(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $path = $this->rootPath('tests/fixtures/xml/selectkey/selectkey-keyproperty-object-placeholder.xml');
 
         $this->assertFileExists($path);
-        $this->expectException(MapperParseException::class);
-        $parser->parseFile($path);
+        $this->expectException(MappingException::class);
+        $parser->validateFile($path);
     }
 
     public function testSelectKeyKeyPropertyNonObjectParamIsRejected(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $path = $this->rootPath('tests/fixtures/xml/selectkey/selectkey-keyproperty-nonobject.xml');
 
         $this->assertFileExists($path);
-        $this->expectException(MapperParseException::class);
-        $parser->parseFile($path);
+        $this->expectException(MappingException::class);
+        $parser->validateFile($path);
     }
 
     public function testSelectKeyKeyFromParamIsParsed(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $path = $this->rootPath('tests/fixtures/xml/selectkey/selectkey-keyfromparam.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
+        $mapper = $parser->validateFile($path);
 
         $statement = $mapper->getStatement('insertUser');
         $this->assertNotNull($statement);
@@ -141,31 +141,31 @@ final class CodegenSelectKeyTest extends TestCase
 
     public function testSelectKeyKeyFromParamWithSqlIsRejected(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $path = $this->rootPath('tests/fixtures/xml/selectkey/selectkey-keyfromparam-nonempty.xml');
 
         $this->assertFileExists($path);
-        $this->expectException(MapperParseException::class);
-        $parser->parseFile($path);
+        $this->expectException(MappingException::class);
+        $parser->validateFile($path);
     }
 
     public function testSelectKeyKeyFromParamObjectIsRejected(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $path = $this->rootPath('tests/fixtures/xml/selectkey/selectkey-keyfromparam-object.xml');
 
         $this->assertFileExists($path);
-        $this->expectException(MapperParseException::class);
-        $parser->parseFile($path);
+        $this->expectException(MappingException::class);
+        $parser->validateFile($path);
     }
 
     public function testInsertKeyFromParamAttributeIsParsed(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $path = $this->rootPath('tests/fixtures/xml/insert/insert-keyfromparam-attr.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
+        $mapper = $parser->validateFile($path);
 
         $statement = $mapper->getStatement('insertUser');
         $this->assertNotNull($statement);
@@ -179,21 +179,21 @@ final class CodegenSelectKeyTest extends TestCase
 
     public function testInsertKeyFromParamWithSelectKeyIsRejected(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $path = $this->rootPath('tests/fixtures/xml/insert/insert-keyfromparam-conflict.xml');
 
         $this->assertFileExists($path);
-        $this->expectException(MapperParseException::class);
-        $parser->parseFile($path);
+        $this->expectException(MappingException::class);
+        $parser->validateFile($path);
     }
 
     public function testInsertKeyPropertyWithoutSelectKeyUsesLastInsertId(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $path = $this->rootPath('tests/fixtures/xml/insert/insert-keyproperty-lastinsert.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
+        $mapper = $parser->validateFile($path);
 
         $statement = $mapper->getStatement('insertUser');
         $this->assertNotNull($statement);
@@ -207,12 +207,12 @@ final class CodegenSelectKeyTest extends TestCase
 
     public function testInsertKeyPropertyWithoutObjectParamIsRejected(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $path = $this->rootPath('tests/fixtures/xml/insert/insert-keyproperty-only.xml');
 
         $this->assertFileExists($path);
-        $this->expectException(MapperParseException::class);
-        $parser->parseFile($path);
+        $this->expectException(MappingException::class);
+        $parser->validateFile($path);
     }
 
     private function rootPath(string $relative): string

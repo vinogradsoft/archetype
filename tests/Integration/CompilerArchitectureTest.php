@@ -11,12 +11,6 @@ use Test\Support\PhpTypeGraph;
 /** @group architecture */
 final class CompilerArchitectureTest extends TestCase
 {
-    // Omit only the registry-to-interface edge required by registerProvider(). Keep the reverse edge to detect
-    // a longer cycle if the registry starts constructing provider implementations.
-    private const array PROVIDER_COMPATIBILITY = [
-        'Archetype\Database\ClientRegistry' => ['Archetype\Database\ClientProviderInterface'],
-    ];
-
     public function testSourceRespectsCompilerBoundaries(): void
     {
         $root = dirname(__DIR__, 2);
@@ -34,9 +28,9 @@ final class CompilerArchitectureTest extends TestCase
         $edges = $graph->edges();
         foreach ([
             'Archetype\Codegen\Ir\MapperIr',
-            'Archetype\Codegen\Generator\Planner\SqlPlanner',
+            'Archetype\Codegen\Planning\SqlPlanner',
             'Archetype\Codegen\Generator\Renderer\SqlNodeRenderer',
-            'Archetype\Codegen\Runtime\SqlHelper',
+            'Archetype\Codegen\Runtime\SqlClauses',
             'Archetype\Database\ClientFactoryProvider',
             'Archetype\Mapper\UnitOfWork',
         ] as $owner) {
@@ -44,9 +38,29 @@ final class CompilerArchitectureTest extends TestCase
         }
         self::assertSame([], [
             ...$this->violations($graph),
-            ...$graph->cycles('Archetype\\Codegen\\'),
-            ...$graph->cycles('Archetype\\Database\\', self::PROVIDER_COMPATIBILITY),
+            ...$graph->cycles('Archetype\\'),
         ]);
+    }
+
+    public function testEveryConcreteSqlNodeHasAVisitorHandler(): void
+    {
+        $visitor = new \ReflectionClass(\Archetype\Codegen\Analysis\SqlVisitor::class);
+        $handlers = [];
+        foreach ($visitor->getMethods(\ReflectionMethod::IS_ABSTRACT) as $method) {
+            $type = $method->getParameters()[0]->getType();
+            foreach ($type instanceof \ReflectionUnionType ? $type->getTypes() : [$type] as $member) {
+                $handlers[] = $member->getName();
+            }
+        }
+        $nodes = [];
+        foreach (glob(dirname(__DIR__, 2) . '/src/Codegen/Ir/Sql/*.php') as $source) {
+            $name = 'Archetype\\Codegen\\Ir\\Sql\\' . basename($source, '.php');
+            if (is_subclass_of($name, \Archetype\Codegen\Ir\Sql\SqlNode::class)) {
+                $nodes[] = $name;
+            }
+        }
+        self::assertNotEmpty($nodes);
+        self::assertEqualsCanonicalizing($nodes, $handlers);
     }
 
     public function testFullGenerationRequiresACompiledMapping(): void
@@ -89,15 +103,24 @@ use Archetype\Codegen\Parser\MapperXmlParser;
 interface Invalid extends MapperXmlParser {}
 namespace Archetype\Codegen\Runtime;
 trait Invalid { public \Archetype\Codegen\Output\GenerationPlan $plan; }
-namespace Archetype\Codegen\Generator\Planner;
+namespace Archetype\Codegen\Planning;
 use Archetype\Codegen\Generator\Renderer as Render;
 class Invalid { use Render\SqlNodeRenderer; }
 namespace Archetype\Database;
 class BadClient { public function call(): void { new \Archetype\Tool\CodegenTool(); } }
+namespace Archetype\Codegen\Generator\Renderer;
+class Leaky {
+    public \ReflectionMethod $reflection;
+    public \Archetype\Codegen\Planning\InsertKeyPlanner $planner;
+}
+namespace Archetype\Codegen\Planning;
+class BackReference { public \Archetype\Codegen\Parser\SqlNodeBuilder $parser; }
+namespace Archetype\Codegen\Parser;
+class EarlyPlanning { public \Archetype\Codegen\Planning\SqlPlan $plan; }
 PHP);
         $errors = $this->violations($graph);
-        self::assertCount(4, $errors);
-        foreach ([4, 6, 9, 11] as $index => $line) {
+        self::assertCount(8, $errors);
+        foreach ([4, 6, 9, 11, 14, 15, 18, 20] as $index => $line) {
             self::assertStringContainsString("bad.php:{$line} ", $errors[$index]);
         }
     }
@@ -122,7 +145,7 @@ PHP);
         self::assertSame(['Archetype\Codegen\Runtime\Example' => []], $graph->edges());
     }
 
-    public function testOnlyTheExistingProviderContractMayDependOnTheConcreteClientRegistry(): void
+    public function testProviderContractsAndImplementationsCannotDependOnTheConcreteClientRegistry(): void
     {
         $graph = new PhpTypeGraph();
         $graph->add('providers.php', <<<'PHP'
@@ -134,31 +157,9 @@ class Narrow { public function register(ClientRegistrarInterface $registrar): vo
 class Coupled { public function register(Registry $registry): void {} }
 PHP);
         self::assertSame([
+            'providers.php:4 Database implementation depends on the concrete registry: Archetype\Database\ClientProviderInterface -> Archetype\Database\ClientRegistry',
             'providers.php:6 Database implementation depends on the concrete registry: Archetype\Database\Coupled -> Archetype\Database\ClientRegistry',
         ], $this->violations($graph));
-    }
-
-    public function testTheCompatibilityExceptionDoesNotHideACycleThroughAProvider(): void
-    {
-        $graph = new PhpTypeGraph();
-        $graph->add('registry.php', <<<'PHP'
-<?php
-namespace Archetype\Database;
-interface ClientProviderInterface { public function register(ClientRegistry $registry): void; }
-class ClientRegistry implements ClientRegistrarInterface {
-    public function registerProvider(ClientProviderInterface $provider): void {}
-    public function defaults(): void { new CustomProvider(); }
-}
-class CustomProvider implements ClientProviderInterface {
-    public function register(ClientRegistrarInterface $registry): void {}
-}
-interface ClientRegistrarInterface {}
-PHP);
-        self::assertSame([], $this->violations($graph));
-        self::assertSame([
-            'Archetype\Database\ClientProviderInterface (registry.php:3) -> Archetype\Database\ClientRegistry (registry.php:6)'
-            . ' -> Archetype\Database\CustomProvider (registry.php:8) -> Archetype\Database\ClientProviderInterface',
-        ], $graph->cycles('Archetype\\Database\\', self::PROVIDER_COMPATIBILITY));
     }
 
     /** @return list<string> */
@@ -179,18 +180,34 @@ PHP);
     private function forbidden(string $owner, string $target): ?string
     {
         $codegen = 'archetype\\codegen\\';
-        if (in_array($owner, [
-            $codegen . 'generator\\stubgenerator',
-            $codegen . 'generator\\dataaccessgenerator',
-            'archetype\\diagnostics\\sqldiagnostics',
-        ], true) && (str_ends_with($target, 'planner') || $target === $codegen . 'parser\\mapperdraft')) {
+        $isGenerator = str_starts_with($owner, $codegen . 'generator\\');
+        $isPlan = str_starts_with($owner, $codegen . 'planning\\');
+        $isParser = str_starts_with($owner, $codegen . 'parser\\');
+        $isValidator = str_starts_with($owner, $codegen . 'validation\\');
+        if (($isGenerator || $owner === $codegen . 'compiledmapping' || str_starts_with($owner, 'archetype\\diagnostics\\'))
+            && (str_ends_with($target, 'planner') || ($isGenerator && str_starts_with($target, 'reflection'))
+                || str_starts_with($target, $codegen . 'parser\\') || str_starts_with($target, $codegen . 'validation\\')
+                || $target === $codegen . 'mappingcompiler')
+        ) {
             return 'Generation or diagnostics repeats compilation';
         }
-        // ClientProviderInterface::register(ClientRegistry ...) is a public compatibility boundary.
+        if (($isParser || $isValidator || $isPlan)
+            && (str_starts_with($target, $codegen . 'generator\\') || str_starts_with($target, $codegen . 'output\\')
+                || $target === $codegen . 'mappingcompiler' || $target === $codegen . 'compiledmapping')
+        ) {
+            return 'Compiler stage depends on rendering, publication or orchestration';
+        }
+        if (($isPlan || $isValidator) && str_starts_with($target, $codegen . 'parser\\')) {
+            return 'Planning or validation depends on parsing';
+        }
+        if (($isParser && str_starts_with($target, $codegen . 'planning\\'))
+            || (($isPlan || $isParser) && str_starts_with($target, $codegen . 'validation\\'))
+        ) {
+            return 'Compiler stage depends on a later stage';
+        }
         $database = 'archetype\\database\\';
         if (str_starts_with($owner, $database)
             && $target === $database . 'clientregistry'
-            && $owner !== $database . 'clientproviderinterface'
         ) {
             return 'Database implementation depends on the concrete registry';
         }
@@ -207,12 +224,6 @@ PHP);
         }
         if (str_starts_with($owner, $codegen) && preg_match('~^archetype\\\\(?:cli|tool)\\\\~', $target)) {
             return 'Compiler depends on its caller';
-        }
-        if (str_starts_with($owner, $codegen . 'generator\\planner\\')
-            && (str_starts_with($target, $codegen . 'output\\')
-                || preg_match('~^archetype\\\\codegen\\\\generator\\\\(?:renderer\\\\|[^\\\\]*(?:generator|renderer)$|codewriter$|generatorcontext$)~', $target))
-        ) {
-            return 'Planner depends on rendering or publication';
         }
         return null;
     }

@@ -3,8 +3,8 @@ declare(strict_types=1);
 
 namespace Test\Unit;
 
-use Archetype\Codegen\Parser\MapperParseException;
-use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\MappingCompiler;
+use Archetype\Codegen\MappingException;
 use PHPUnit\Framework\TestCase;
 
 /** @group security */
@@ -12,7 +12,7 @@ final class CodegenTypeAndIdValidationTest extends TestCase
 {
     public function testStatementIdMustBeIdentifier(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $xml = <<<'XML'
 <mapper namespace="App\Safe">
   <resultMap id="UserMap" type="stdClass">
@@ -24,14 +24,14 @@ final class CodegenTypeAndIdValidationTest extends TestCase
 </mapper>
 XML;
 
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage('Invalid select id');
-        $parser->parseString($xml);
+        $parser->validateXml($xml);
     }
 
     public function testResultMapTypeMustNotBeReserved(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $xml = <<<'XML'
 <mapper namespace="App\Safe">
   <resultMap id="UserMap" type="int">
@@ -40,42 +40,42 @@ XML;
 </mapper>
 XML;
 
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage('Invalid resultMap type');
-        $parser->parseString($xml);
+        $parser->validateXml($xml);
     }
 
     public function testEmbeddableMapTypeMustNotBeReserved(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $xml = <<<'XML'
 <mapper namespace="App\Safe">
   <embeddableMap id="AddrMap" type="class"/>
 </mapper>
 XML;
 
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage('Invalid embeddableMap type');
-        $parser->parseString($xml);
+        $parser->validateXml($xml);
     }
 
     public function testPropertyMapTypeMustNotBeReserved(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $xml = <<<'XML'
 <mapper namespace="App\Safe">
   <propertyMap id="UserAccess" type="callable"/>
 </mapper>
 XML;
 
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage('Invalid propertyMap type');
-        $parser->parseString($xml);
+        $parser->validateXml($xml);
     }
 
     public function testWriteMapTypeMustNotBeReserved(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $xml = <<<'XML'
 <mapper namespace="App\Safe">
   <writeMap id="UserWrite" type="array">
@@ -84,14 +84,14 @@ XML;
 </mapper>
 XML;
 
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage('Invalid writeMap type');
-        $parser->parseString($xml);
+        $parser->validateXml($xml);
     }
 
     public function testStatementIdsMustBeUniqueCaseInsensitivelyForGeneratedMethods(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $xml = <<<'XML'
 <mapper namespace="App\Safe">
   <select id="findUser" resultType="array">
@@ -103,14 +103,14 @@ XML;
 </mapper>
 XML;
 
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage('Generated data-access method name collision');
-        $parser->parseString($xml);
+        $parser->validateXml($xml);
     }
 
     public function testStatementIdMustNotCollideWithGeneratedLazyLoaderMethodCaseInsensitively(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $xml = <<<'XML'
 <mapper namespace="App\Safe">
   <resultMap id="UserMap" type="App\Entity\User">
@@ -128,14 +128,14 @@ XML;
 </mapper>
 XML;
 
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage('Generated mapper method name collision');
-        $parser->parseString($xml);
+        $parser->validateXml($xml);
     }
 
     public function testLazyLoaderMethodsMustBeUniqueCaseInsensitively(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $xml = <<<'XML'
 <mapper namespace="App\Safe">
   <resultMap id="UserMap" type="App\Entity\User">
@@ -159,14 +159,14 @@ XML;
 </mapper>
 XML;
 
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage('Generated mapper method name collision');
-        $parser->parseString($xml);
+        $parser->validateXml($xml);
     }
 
     public function testEmbeddableTypesMustNotCollideForGeneratedObjectConstructorMethods(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $xml = <<<'XML'
 <mapper namespace="App\Safe">
   <embeddableMap id="EmbA" type="App\Entity\User">
@@ -178,14 +178,14 @@ XML;
 </mapper>
 XML;
 
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage('Generated object-constructor method name collision');
-        $parser->parseString($xml);
+        $parser->validateXml($xml);
     }
 
     public function testStatementIdMustNotCollideWithDataAccessInfrastructureConstructor(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $xml = <<<'XML'
 <mapper namespace="App\Safe">
   <select id="__construct" resultType="array">
@@ -194,14 +194,14 @@ XML;
 </mapper>
 XML;
 
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage('Generated data-access method name collision');
-        $parser->parseString($xml);
+        $parser->validateXml($xml);
     }
 
     public function testStatementIdMustNotCollideWithDataAccessResultCacheApiMethods(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $xml = <<<'XML'
 <mapper namespace="App\Safe">
   <select id="getUsersCached" resultType="array" cacheTtl="30">
@@ -213,14 +213,14 @@ XML;
 </mapper>
 XML;
 
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage('Generated data-access method name collision');
-        $parser->parseString($xml);
+        $parser->validateXml($xml);
     }
 
     public function testStatementIdMustNotCollideWithDataAccessL2TransactionExecutorMethod(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $xml = <<<'XML'
 <mapper namespace="App\Safe">
   <resultMap id="UserMap" type="App\Entity\User" cacheUsage="read_only" cacheRegion="users.entity">
@@ -239,9 +239,9 @@ XML;
 </mapper>
 XML;
 
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage('Generated data-access method name collision');
-        $parser->parseString($xml);
+        $parser->validateXml($xml);
     }
 
     public function testVersionedWriteReservesTransactionAccessWithoutCache(): void
@@ -258,14 +258,14 @@ XML;
   <select id="transactionExecutor" resultType="array">SELECT 1</select>
 </mapper>
 XML;
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage('Generated data-access method name collision');
-        (new MapperXmlParser())->parseString($xml);
+        (new MappingCompiler())->validateXml($xml);
     }
 
     public function testStatementIdMustNotCollideWithMapperInfrastructureMethods(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $xml = <<<'XML'
 <mapper namespace="App\Safe">
   <select id="setIdentityMap" resultType="array">
@@ -274,14 +274,14 @@ XML;
 </mapper>
 XML;
 
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage('Generated mapper method name collision');
-        $parser->parseString($xml);
+        $parser->validateXml($xml);
     }
 
     public function testStatementIdMustNotCollideWithMapperL2CacheApiMethods(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $xml = <<<'XML'
 <mapper namespace="App\Safe">
   <select id="getUsersCached" resultType="array" cacheTtl="30">
@@ -293,14 +293,14 @@ XML;
 </mapper>
 XML;
 
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage('Generated mapper method name collision');
-        $parser->parseString($xml);
+        $parser->validateXml($xml);
     }
 
     public function testAttachStatementIdRemainsAllowedWhenIdentityInterfaceMethodIsSuppressed(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $xml = <<<'XML'
 <mapper namespace="App\Safe">
   <resultMap id="UserMap" type="App\Entity\User">
@@ -312,13 +312,13 @@ XML;
 </mapper>
 XML;
 
-        $mapper = $parser->parseString($xml);
+        $mapper = $parser->validateXml($xml);
         $this->assertSame('App\Safe', $mapper->getNamespace());
     }
 
     public function testStatementIdAttachCaseVariantCollidesWithGeneratedIdentityInterfaceMethod(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $xml = <<<'XML'
 <mapper namespace="App\Safe">
   <resultMap id="UserMap" type="App\Entity\User">
@@ -332,14 +332,14 @@ XML;
 </mapper>
 XML;
 
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage('Generated mapper method name collision');
-        $parser->parseString($xml);
+        $parser->validateXml($xml);
     }
 
     public function testCriteriaFieldNamesMustNotCollideForGeneratedMethodsCaseInsensitively(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $xml = <<<'XML'
 <mapper namespace="App\Safe">
   <resultMap id="UserMap" type="App\Entity\User">
@@ -352,14 +352,14 @@ XML;
 </mapper>
 XML;
 
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage('Generated criteria method name collision');
-        $parser->parseString($xml);
+        $parser->validateXml($xml);
     }
 
     public function testProjectionFieldNamesMustNotCollideForGeneratedMethodsCaseInsensitively(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $xml = <<<'XML'
 <mapper namespace="App\Safe">
   <resultMap id="UserMap" type="App\Entity\User">
@@ -372,14 +372,14 @@ XML;
 </mapper>
 XML;
 
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage('Generated projection method name collision');
-        $parser->parseString($xml);
+        $parser->validateXml($xml);
     }
 
     public function testPaginationFieldNamesMustNotCollideForGeneratedMethodsCaseInsensitively(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $xml = <<<'XML'
 <mapper namespace="App\Safe">
   <pagination id="CursorPage" mode="keyset">
@@ -389,8 +389,8 @@ XML;
 </mapper>
 XML;
 
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage('Generated pagination method name collision');
-        $parser->parseString($xml);
+        $parser->validateXml($xml);
     }
 }

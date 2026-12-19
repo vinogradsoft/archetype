@@ -5,9 +5,8 @@ namespace Test\Integration;
 
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
+use Archetype\Codegen\MappingException;
 use Archetype\Codegen\Pagination\ExampleKeyset\UserKeyset;
-use Archetype\Codegen\Parser\MapperParseException;
-use Archetype\Codegen\Parser\MapperXmlParser;
 use Archetype\Database\PdoClient;
 use PHPUnit\Framework\TestCase;
 use Test\Support\SqliteAccess;
@@ -146,9 +145,9 @@ final class CodegenPaginationKeysetIntegrationTest extends TestCase
     /** @dataProvider duplicateFields */
     public function testAmbiguousKeysetIsRejectedByTheXmlParser(string $name, string $column, string $problem): void
     {
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage("pagination 'Page' has duplicate {$problem}");
-        (new MapperXmlParser())->parseString(<<<XML
+        (new MappingCompiler())->validateXml(<<<XML
 <mapper namespace="Test\Ordering">
   <pagination id="Page" mode="keyset">
     <field name="id" column="id"/>
@@ -160,9 +159,9 @@ XML);
 
     public function testRejectConflictingOrderBeforeGeneratingCode(): void
     {
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage('ORDER BY');
-        (new MapperXmlParser())->parseString(<<<'XML'
+        (new MappingCompiler())->validateXml(<<<'XML'
 <mapper namespace="Test\Ordering">
   <pagination id="Page" mode="keyset"><field name="id" column="id" dir="desc"/></pagination>
   <select id="find" resultType="array" pagination="Page">SELECT id FROM posts ORDER BY id ASC</select>

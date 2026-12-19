@@ -3,17 +3,17 @@ declare(strict_types=1);
 
 namespace Test\Unit;
 
-use Archetype\Codegen\Parser\MapperParseException;
-use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\MappingCompiler;
+use Archetype\Codegen\MappingException;
 use PHPUnit\Framework\TestCase;
 
 final class CodegenReturningTest extends TestCase
 {
     public function testUpsertUpdatingAConflictNeedsAnExplicitKeySource(): void
     {
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage('returning');
-        (new MapperXmlParser())->parseString(<<<'XML'
+        (new MappingCompiler())->validateXml(<<<'XML'
 <mapper namespace="Test\Tags" interface="Archetype\Codegen\Bulk\ExampleBulk\Repository">
   <insert id="upsertUserPg" upsert="pg" upsertConflict="email" upsertUpdate="name">
     INSERT INTO users (id, email, name) VALUES (#{id}, #{email}, #{name})
@@ -24,7 +24,7 @@ XML);
 
     public function testInsertClausesAreAttachedBeforeTheStatementTerminator(): void
     {
-        $mapper = (new MapperXmlParser())->parseString(<<<'XML'
+        $mapper = (new MappingCompiler())->validateXml(<<<'XML'
 <mapper namespace="Test\Tags">
   <insert id="put" upsert="pg" upsertConflict="id" returning="id">
     INSERT INTO tags (id, name) VALUES (#{id}, 'tag');
@@ -37,7 +37,7 @@ XML);
 
     public function testInsertRecognizesOnlyActualTrailingClauses(): void
     {
-        $mapper = (new MapperXmlParser())->parseString(<<<'XML'
+        $mapper = (new MappingCompiler())->validateXml(<<<'XML'
 <mapper namespace="Test\Tags">
   <insert id="put" upsert="pg" upsertConflict="id" returning="id">
     INSERT INTO tags (id, name) VALUES (#{id}, 'on conflict') /* RETURNING ignored */
@@ -49,9 +49,9 @@ XML);
 
     public function testUpsertRejectsASecondConflictClauseEvenWithAnInterveningComment(): void
     {
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage('already contains conflict clause');
-        (new MapperXmlParser())->parseString(<<<'XML'
+        (new MappingCompiler())->validateXml(<<<'XML'
 <mapper namespace="Test\Tags">
   <insert id="put" upsert="pg" upsertConflict="id">
     INSERT INTO tags (id) VALUES (#{id}) ON /* existing */ CONFLICT (id) DO NOTHING
@@ -62,11 +62,11 @@ XML);
 
     public function testInsertReturningIsParsed(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $path = $this->rootPath('tests/fixtures/xml/insert/insert-returning.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
+        $mapper = $parser->validateFile($path);
 
         $statement = $mapper->getStatement('insertUser');
         $this->assertNotNull($statement);
@@ -76,21 +76,21 @@ XML);
 
     public function testInsertReturningWithSelectKeyIsRejected(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $path = $this->rootPath('tests/fixtures/xml/insert/insert-returning-selectkey.xml');
 
         $this->assertFileExists($path);
-        $this->expectException(MapperParseException::class);
-        $parser->parseFile($path);
+        $this->expectException(MappingException::class);
+        $parser->validateFile($path);
     }
 
     public function testInsertReturningStarWithResultMapIsParsed(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $path = $this->rootPath('tests/fixtures/xml/insert/insert-returning-object.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
+        $mapper = $parser->validateFile($path);
 
         $statement = $mapper->getStatement('insertUser');
         $this->assertNotNull($statement);
@@ -101,11 +101,11 @@ XML);
 
     public function testInsertReturningStarWithoutResultMapIsRejected(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $path = $this->rootPath('tests/fixtures/xml/insert/insert-returning-star-nomap.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
+        $mapper = $parser->validateFile($path);
 
         $statement = $mapper->getStatement('insertUser');
         $this->assertNotNull($statement);
@@ -116,11 +116,11 @@ XML);
 
     public function testInsertReturningStarIterableWithoutResultMapIsAllowed(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $path = $this->rootPath('tests/fixtures/xml/insert/insert-returning-star-nomap-iterable.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
+        $mapper = $parser->validateFile($path);
 
         $statement = $mapper->getStatement('insertUser');
         $this->assertNotNull($statement);
@@ -131,41 +131,41 @@ XML);
 
     public function testInsertReturningResultMapWithoutStarIsRejected(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $path = $this->rootPath('tests/fixtures/xml/insert/insert-returning-resultmap-nonstar.xml');
 
         $this->assertFileExists($path);
-        $this->expectException(MapperParseException::class);
-        $parser->parseFile($path);
+        $this->expectException(MappingException::class);
+        $parser->validateFile($path);
     }
 
     public function testInsertReturningStarWithKeyPropertyIsRejected(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $path = $this->rootPath('tests/fixtures/xml/insert/insert-returning-star-keyproperty.xml');
 
         $this->assertFileExists($path);
-        $this->expectException(MapperParseException::class);
-        $parser->parseFile($path);
+        $this->expectException(MappingException::class);
+        $parser->validateFile($path);
     }
 
     public function testInsertReturningStarWithInvalidReturnTypeIsRejected(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $path = $this->rootPath('tests/fixtures/xml/insert/insert-returning-star-invalid-type.xml');
 
         $this->assertFileExists($path);
-        $this->expectException(MapperParseException::class);
-        $parser->parseFile($path);
+        $this->expectException(MappingException::class);
+        $parser->validateFile($path);
     }
 
     public function testInsertReturningStarWithResultMapIterableIsParsed(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $path = $this->rootPath('tests/fixtures/xml/insert/insert-returning-object-iterable.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
+        $mapper = $parser->validateFile($path);
 
         $statement = $mapper->getStatement('insertUser');
         $this->assertNotNull($statement);

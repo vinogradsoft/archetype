@@ -11,9 +11,11 @@ use Archetype\Codegen\Generator\Renderer\CollectionCacheRenderer;
 use Archetype\Codegen\Generator\Renderer\EntityCacheRenderer;
 use Archetype\Codegen\Generator\Renderer\IdentityMapRenderer;
 use Archetype\Codegen\Generator\Renderer\LazyLoaderRenderer;
+use Archetype\Codegen\Generator\Renderer\MappedStateRenderer;
 use Archetype\Codegen\Generator\Renderer\MapperMethodRenderer;
 use Archetype\Codegen\Generator\Renderer\RelationCodeRenderer;
 use Archetype\Codegen\Generator\Renderer\WriteGraphRenderer;
+use Archetype\Codegen\Php\GeneratedNames;
 
 final class MapperGenerator
 {
@@ -28,18 +30,19 @@ final class MapperGenerator
         private readonly PhpClassWriter $classes,
         private readonly CollectionCacheRenderer $collections,
         private readonly CompiledMapping $mapping,
+        MappedStateRenderer $access,
     ) {
         $reads = $mapping->reads;
         $writes = $mapping->writes;
-        $this->identityMapRenderer = new IdentityMapRenderer($this->context);
+        $this->identityMapRenderer = new IdentityMapRenderer($this->context, $access);
         $this->relationRenderer = new RelationCodeRenderer($this->context, $reads, $this->identityMapRenderer);
         $l2CacheSyncRenderer = new \Archetype\Codegen\Generator\Renderer\L2CacheSyncRenderer();
         $this->methodRenderer = new MapperMethodRenderer(
-            $this->context, $this->relationRenderer, $writes->direct,
+            $this->context, $access, $this->relationRenderer, $writes,
             $l2CacheSyncRenderer, $this->identityMapRenderer,
         );
         $this->lazyLoaderRenderer = new LazyLoaderRenderer($this->context, $this->relationRenderer, $this->identityMapRenderer);
-        $this->writeGraphRenderer = new WriteGraphRenderer($this->context, $l2CacheSyncRenderer, $writes, $reads);
+        $this->writeGraphRenderer = new WriteGraphRenderer($this->context, $access, $l2CacheSyncRenderer, $writes, $reads);
     }
 
     public function render(
@@ -49,10 +52,10 @@ final class MapperGenerator
     ): string {
         $mapper = $this->mapping->mapper;
         $cache = $this->mapping->cache;
-        $namespace = $this->context->namespaceOf($mapperClass);
-        $class = $this->context->classNameOf($mapperClass);
-        $dataAccessShort = $this->context->classNameOf($dataAccessClass);
-        $objectConstructorShort = $this->context->classNameOf($objectConstructorClass);
+        $namespace = GeneratedNames::namespaceOf($mapperClass);
+        $class = GeneratedNames::shortClass($mapperClass);
+        $dataAccessShort = GeneratedNames::shortClass($dataAccessClass);
+        $objectConstructorShort = GeneratedNames::shortClass($objectConstructorClass);
         $graph = $this->mapping->writes->graph;
         $methods = [];
         foreach ($mapper->getStatements() as $statement) {
@@ -68,7 +71,7 @@ final class MapperGenerator
         foreach ($lazyMethods as $method) {
             $methods[] = $method;
         }
-        $identityMethods = $this->identityMapRenderer->render($mapper);
+        $identityMethods = $this->identityMapRenderer->render($mapper, $graph->lookupWriteTargets);
         foreach ($identityMethods as $method) {
             $methods[] = $method;
         }
@@ -88,31 +91,22 @@ final class MapperGenerator
         }
         $body = $bodyWriter->toString();
 
-        $interfaces = ['\\Archetype\\Mapper\\IdentityMapAware', '\\Archetype\\Mapper\\SnapshotAware'];
-        if ($this->identityMapRenderer->shouldImplementInterface($mapper)) {
-            $interfaces[] = '\\Archetype\\Mapper\\AttachMergeMapper';
-        }
-        if ($graph->enabled) {
-            $interfaces[] = '\\Archetype\\Mapper\\WriteGraphMapper';
-        }
-        if ($cache->enabled()) {
-            $interfaces[] = '\\Archetype\\Cache\\L2CacheApi';
-        }
+        $interfaces = array_map(static fn(string $name): string => '\\' . $name, $this->context->symbols->interfaces);
         $cacheParameters = CacheDependencies::parameters($cache->needsMapperCache(), promote: true);
         $mapperL2Properties = '';
         $l2Support = '';
         if ($cache->entities !== []) {
             $mapperL2Properties .= "\n\n" . CacheRegionRenderer::Entity->property();
             $l2Support .= "\n\n" . (new EntityCacheRenderer())->render(
-                $this->context->renderArrayLiteral($cache->entities, 4),
+                PhpLiteral::renderArrayLiteral($cache->entities, 4),
             );
         }
         if ($cache->collectionRegions !== []) {
             $mapperL2Properties .= "\n\n" . CacheRegionRenderer::Collection->property();
-            $l2Support .= "\n\n" . $this->collections->render($cache->collectionReads, $this->context);
+            $l2Support .= "\n\n" . $this->collections->render($cache->collectionReads);
         }
         if ($cache->enabled()) {
-            $l2Support .= "\n\n" . (new CacheApiRenderer($this->context))->render($cache);
+            $l2Support .= "\n\n" . (new CacheApiRenderer())->render($cache);
         }
 
         $body = <<<PHP

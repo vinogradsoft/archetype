@@ -3,12 +3,12 @@ declare(strict_types=1);
 
 namespace Test\Integration;
 
-use Archetype\Codegen\Dialect\SqlTarget;
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
-use Archetype\Codegen\Parser\MapperParseException;
+use Archetype\Codegen\MappingException;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
+use Archetype\Database\SqlDialect;
 use Archetype\Diagnostics\SqlDiagnostics;
 use Archetype\Diagnostics\StatementExplanation;
 use PHPUnit\Framework\TestCase;
@@ -36,7 +36,7 @@ final class SqlLiteralTest extends TestCase
     /** @dataProvider badLiterals */
     public function testMalformedLiteralRejectedDuringCompilation(string $sql, string $number): void
     {
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage($number);
         (new MappingCompiler())->compileXml(self::xml($sql));
     }
@@ -69,8 +69,8 @@ XML;
         $xml = self::xml(<<<'SQL'
 SELECT 'C:\' AS path, #{id} AS n
 SQL, 'WindowsPath');
-        $mapping = (new MappingCompiler())->compileXml($xml, dialect: SqlTarget::Sqlite);
-        $plan = $mapping->sql['find']->standard;
+        $mapping = (new MappingCompiler())->compileXml($xml, dialect: SqlDialect::Sqlite);
+        $plan = $mapping->sql['find']->primary;
         self::assertSame(['id' => 'id'], $plan->bindings);
         self::assertStringContainsString(':id', $plan->sql);
         $description = StatementExplanation::describe($mapping, $mapping->mapper->getStatement('find'));
@@ -107,7 +107,7 @@ SQL, 'WindowsPath');
   </select>
 </mapper>
 XML;
-        $mapping = (new MappingCompiler())->compileXml($xml, dialect: SqlTarget::Sqlite);
+        $mapping = (new MappingCompiler())->compileXml($xml, dialect: SqlDialect::Sqlite);
         foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
             require_once $file;
         }

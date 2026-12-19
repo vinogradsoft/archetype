@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Archetype\Codegen\Parser;
 
 use Archetype\Codegen\Ir\FieldMapIr;
+use Archetype\Codegen\MappingException;
 use Archetype\Schema\Ir\ColumnSchemaIr;
 use Archetype\Schema\Ir\IndexSchemaIr;
 use Archetype\Schema\Ir\TableSchemaIr;
@@ -25,18 +26,14 @@ final class TableSchemaParser
         $pkColumns = [];
         $indexes = [];
 
-        foreach ($node->childNodes as $child) {
-            if ($child->nodeType !== XML_ELEMENT_NODE) {
-                continue;
-            }
-            /** @var DOMElement $child */
+        foreach (MapperXmlDocument::elements($node) as $child) {
             $tag = $child->nodeName;
 
             if ($tag === FieldMapIr::KIND_ID || $tag === FieldMapIr::KIND_RESULT) {
                 $column = $this->requireAttribute($child, 'column');
                 $dbType = $this->readOptionalNonEmptyAttribute($child, 'dbType');
                 if ($dbType === null) {
-                    throw new MapperParseException(
+                    throw new MappingException(
                         "Field '{$column}' in resultMap '{$resultMapId}' requires dbType when table is declared"
                     );
                 }
@@ -44,7 +41,7 @@ final class TableSchemaParser
 
                 $rawNullable = $this->readOptionalNonEmptyAttribute($child, 'nullable');
                 if ($rawNullable === null && !$isId) {
-                    throw new MapperParseException(
+                    throw new MappingException(
                         "Field '{$column}' in resultMap '{$resultMapId}' requires nullable when table is declared"
                     );
                 }
@@ -69,11 +66,11 @@ final class TableSchemaParser
             }
 
             if ($tag === 'index') {
-                $this->assertAllowedAttributes($child, ['columns', 'unique', 'name']);
+                $this->assertLeaf($child, ['columns', 'unique', 'name']);
                 $rawColumns = $this->requireAttribute($child, 'columns');
                 $indexColumns = array_map('trim', explode(',', $rawColumns));
                 if (in_array('', $indexColumns, true)) {
-                    throw new MapperParseException("Empty index column in resultMap '{$resultMapId}'");
+                    throw new MappingException("Empty index column in resultMap '{$resultMapId}'");
                 }
                 $unique = $this->readOptionalBoolAttribute($child, 'unique') ?? false;
                 $indexName = $this->readOptionalNonEmptyAttribute($child, 'name');
@@ -86,7 +83,7 @@ final class TableSchemaParser
             try {
                 $table->addIndex($index);
             } catch (\RuntimeException $error) {
-                throw new MapperParseException("Invalid index in resultMap '{$resultMapId}'. " . $error->getMessage(), 0, $error);
+                throw new MappingException("Invalid index in resultMap '{$resultMapId}'. " . $error->getMessage(), 0, $error);
             }
         }
 
@@ -105,7 +102,7 @@ final class TableSchemaParser
         if ($value === 'false') {
             return false;
         }
-        throw new MapperParseException(
+        throw new MappingException(
             "Invalid {$attrName} value '{$value}' on column '{$column}' in resultMap '{$resultMapId}', expected 'true' or 'false'"
         );
     }

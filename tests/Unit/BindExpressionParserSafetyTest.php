@@ -4,8 +4,8 @@ declare(strict_types=1);
 namespace Test\Unit;
 
 use Archetype\Codegen\Ir\Sql\ExpressionKind;
+use Archetype\Codegen\MappingException;
 use Archetype\Codegen\Parser\BindExpressionParser;
-use Archetype\Codegen\Parser\MapperParseException;
 use PHPUnit\Framework\TestCase;
 
 final class BindExpressionParserSafetyTest extends TestCase
@@ -27,7 +27,7 @@ final class BindExpressionParserSafetyTest extends TestCase
     {
         $parser = new BindExpressionParser();
 
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage('Unsupported bind function');
 
         $parser->parse("system('id')");
@@ -49,7 +49,7 @@ EXPR);
         foreach ([PHP_INT_MIN, -1, 0, 10, PHP_INT_MAX, 0.25] as $number) {
             self::assertSame($number, $parser->parse((string)$number)->literal);
         }
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage('decimal out of range');
         $parser->parse(str_repeat('9', 400) . '.1');
     }
@@ -64,7 +64,7 @@ EXPR);
     /** @dataProvider malformed */
     public function testMalformedOperandsAreRejected(string $input): void
     {
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         (new BindExpressionParser())->parse($input);
     }
 }

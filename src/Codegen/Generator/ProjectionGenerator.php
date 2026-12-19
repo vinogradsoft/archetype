@@ -5,11 +5,11 @@ namespace Archetype\Codegen\Generator;
 
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\ProjectionIr;
+use Archetype\Codegen\Php\GeneratedNames;
 
 final class ProjectionGenerator
 {
     public function __construct(
-        private readonly GeneratorContext $context,
         private readonly PhpClassWriter $classes,
     ) {}
 
@@ -20,16 +20,16 @@ final class ProjectionGenerator
     {
         $files = [];
         foreach ($mapper->getProjectionList() as $projection) {
-            $class = $mapper->getNamespace() . '\\' . $projection->getId();
-            $files[$this->context->psr0Path($class)] = $this->renderProjection($projection, $class);
+            $class = GeneratedNames::queryClass($mapper->getNamespace(), $projection->getId());
+            $files[GeneratedNames::psr0Path($class)] = $this->renderProjection($projection, $class);
         }
         return $files;
     }
 
     private function renderProjection(ProjectionIr $projection, string $classFqcn): string
     {
-        $namespace = $this->context->namespaceOf($classFqcn);
-        $class = $this->context->classNameOf($classFqcn);
+        $namespace = GeneratedNames::namespaceOf($classFqcn);
+        $class = GeneratedNames::shortClass($classFqcn);
 
         $columns = $groupable = [];
         $body = new CodeWriter();
@@ -45,8 +45,8 @@ final class ProjectionGenerator
             $columns[$name] = strtoupper($aggregate->getFunction()) . '(' . $aggregate->getColumn() . ') AS "' . $name . '"';
             $body->addBlock($this->renderChoice('select', 'selected', $name), 1);
         }
-        $columnList = $this->context->renderArrayLiteral($columns, 4);
-        $groupList = $this->context->renderArrayLiteral($groupable, 4);
+        $columnList = PhpLiteral::renderArrayLiteral($columns, 4);
+        $groupList = PhpLiteral::renderArrayLiteral($groupable, 4);
         $methods = $body->toString();
 
         $body = <<<PHP
@@ -77,7 +77,7 @@ final class ProjectionGenerator
                 throw new \\RuntimeException('Projection field must be grouped: ' . array_key_first(\$missing));
             }
         }
-        return \\Archetype\\Codegen\\Runtime\\SqlHelper::applyProjection(\$sql, array_values(\$select), array_values(\$group), \$dialect);
+        return \\Archetype\\Codegen\\Runtime\\SqlClauses::applyProjection(\$sql, array_values(\$select), array_values(\$group), \$dialect);
     }
 PHP;
         return $this->classes->render($namespace, $class, $body);
@@ -85,7 +85,7 @@ PHP;
 
     private function renderChoice(string $prefix, string $property, string $name): string
     {
-        $method = $prefix . $this->context->studly($name);
+        $method = GeneratedNames::projection($prefix, $name);
         $key = var_export($name, true);
 
         return <<<PHP

@@ -3,19 +3,18 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Parser;
 
+use Archetype\Codegen\Analysis\PhpNames;
 use Archetype\Codegen\Ir\ResultMapIr;
+use Archetype\Codegen\MappingException;
 use DOMElement;
 
 trait MapperParserHelpers
 {
+    use PhpNames;
+
     private function isNestedProperty(string $property): bool
     {
         return str_contains($property, '.') || str_contains($property, '[') || str_contains($property, ']');
-    }
-
-    private function isValidIdentifier(string $value): bool
-    {
-        return (bool)preg_match('/^[a-zA-Z_][a-zA-Z0-9_]*$/', $value);
     }
 
     private function isValidClassName(string $class): bool
@@ -30,23 +29,6 @@ trait MapperParserHelpers
         return true;
     }
 
-    private function isBuiltinType(string $type): bool
-    {
-        return in_array($type, [
-            'int',
-            'float',
-            'string',
-            'bool',
-            'array',
-            'iterable',
-            'mixed',
-            'void',
-            'object',
-            'callable',
-            'null',
-        ], true);
-    }
-
     /**
      * @param string[] $allowed
      */
@@ -57,7 +39,21 @@ trait MapperParserHelpers
             $name = $attr->nodeName;
             if (!isset($set[$name])
                 && !$this->isIgnorableXmlAttribute($name, $attr->prefix ?? '', $attr->namespaceURI ?? '', $attr->localName ?? '')) {
-                throw new MapperParseException("Unsupported attribute '{$name}' in <{$node->nodeName}>");
+                throw new MappingException("Unsupported attribute '{$name}' in <{$node->nodeName}>", xmlLine: $node->getLineNo());
+            }
+        }
+    }
+
+    /** @param list<string> $allowed */
+    private function assertLeaf(DOMElement $node, array $allowed): void
+    {
+        $this->assertAllowedAttributes($node, $allowed);
+        foreach ($node->childNodes as $child) {
+            if (!MapperXmlDocument::isFormatting($child)) {
+                throw new MappingException(
+                    "<{$node->tagName}> must be empty except for whitespace and XML comments",
+                    xmlLine: $child->getLineNo(),
+                );
             }
         }
     }
@@ -82,7 +78,7 @@ trait MapperParserHelpers
     {
         $value = $node->getAttribute($name);
         if ($value === '') {
-            throw new MapperParseException("Missing required attribute '{$name}' in <{$node->nodeName}>");
+            throw new MappingException("Missing required attribute '{$name}' in <{$node->nodeName}>", xmlLine: $node->getLineNo());
         }
         return $value;
     }
@@ -104,7 +100,7 @@ trait MapperParserHelpers
         }
         $value = trim($node->getAttribute($name));
         if ($value === '') {
-            throw new MapperParseException("Attribute '{$name}' is empty in <{$node->nodeName}>");
+            throw new MappingException("Attribute '{$name}' is empty in <{$node->nodeName}>", xmlLine: $node->getLineNo());
         }
         return $value;
     }
@@ -125,7 +121,7 @@ trait MapperParserHelpers
         if ($value === 'false' || $value === '0') {
             return false;
         }
-        throw new MapperParseException("Invalid boolean value for attribute '{$name}' in <{$node->nodeName}>");
+        throw new MappingException("Invalid boolean value for attribute '{$name}' in <{$node->nodeName}>", xmlLine: $node->getLineNo());
     }
 
     private function parsePositiveIntAttribute(DOMElement $node, string $name): ?int
@@ -135,11 +131,11 @@ trait MapperParserHelpers
             return null;
         }
         if (!ctype_digit($raw)) {
-            throw new MapperParseException("Invalid integer value for attribute '{$name}' in <{$node->nodeName}>");
+            throw new MappingException("Invalid integer value for attribute '{$name}' in <{$node->nodeName}>", xmlLine: $node->getLineNo());
         }
         $value = (int)$raw;
         if ($value <= 0) {
-            throw new MapperParseException("Attribute '{$name}' must be a positive integer in <{$node->nodeName}>");
+            throw new MappingException("Attribute '{$name}' must be a positive integer in <{$node->nodeName}>", xmlLine: $node->getLineNo());
         }
         return $value;
     }
@@ -147,13 +143,13 @@ trait MapperParserHelpers
     private function assertValidPhpClassName(string $value, string $context, string $name = 'type'): void
     {
         if (!$this->isValidClassName($value)) {
-            throw new MapperParseException("Invalid {$name} '{$value}' in {$context}");
+            throw new MappingException("Invalid {$name} '{$value}' in {$context}");
         }
         $normalized = ltrim($value, '\\');
         $parts = explode('\\', $normalized);
         $short = end($parts) ?: '';
         if ($short === '' || $this->isReservedPhpIdentifier($short)) {
-            throw new MapperParseException("Invalid {$name} '{$value}' in {$context}");
+            throw new MappingException("Invalid {$name} '{$value}' in {$context}");
         }
     }
 
@@ -186,7 +182,7 @@ trait MapperParserHelpers
     {
         $allowed = ['reflection', 'getter', 'mixed'];
         if (!in_array($access, $allowed, true)) {
-            throw new MapperParseException("Unsupported {$context} readAccess '{$access}'");
+            throw new MappingException("Unsupported {$context} readAccess '{$access}'");
         }
     }
 
@@ -194,7 +190,7 @@ trait MapperParserHelpers
     {
         $allowed = ['reflection', 'setter', 'mixed'];
         if (!in_array($access, $allowed, true)) {
-            throw new MapperParseException("Unsupported {$context} writeAccess '{$access}'");
+            throw new MappingException("Unsupported {$context} writeAccess '{$access}'");
         }
     }
 
@@ -202,7 +198,7 @@ trait MapperParserHelpers
     {
         $allowed = ['reflection', 'setter'];
         if (!in_array($access, $allowed, true)) {
-            throw new MapperParseException("Unsupported {$context} assign '{$access}'");
+            throw new MappingException("Unsupported {$context} assign '{$access}'");
         }
     }
 
@@ -210,13 +206,8 @@ trait MapperParserHelpers
     {
         $allowed = ['auto', 'explicit', 'none'];
         if (!in_array($mode, $allowed, true)) {
-            throw new MapperParseException("Unsupported {$context} constructor '{$mode}'");
+            throw new MappingException("Unsupported {$context} constructor '{$mode}'");
         }
-    }
-
-    private function normalizeClassName(string $name): string
-    {
-        return ltrim($name, '\\');
     }
 
     private function normalizeResultMapCacheUsage(?string $raw, string $context): ?string
@@ -234,7 +225,7 @@ trait MapperParserHelpers
             ResultMapIr::CACHE_USAGE_READ_ONLY,
             ResultMapIr::CACHE_USAGE_NONSTRICT_READ_WRITE,
             ResultMapIr::CACHE_USAGE_READ_WRITE => $normalized,
-            default => throw new MapperParseException(
+            default => throw new MappingException(
                 "Unsupported cacheUsage '{$raw}' in {$context}. Allowed: read_only, nonstrict_read_write, read_write."
             ),
         };

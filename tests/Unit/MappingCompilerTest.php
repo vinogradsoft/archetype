@@ -9,7 +9,7 @@ use Archetype\Codegen\Ir\ParamIr;
 use Archetype\Codegen\Ir\SelectOptionsIr;
 use Archetype\Codegen\Ir\StatementIr;
 use Archetype\Codegen\MappingCompiler;
-use Archetype\Codegen\Parser\MapperParseException;
+use Archetype\Codegen\MappingException;
 use Archetype\Codegen\Parser\MapperXmlParser;
 use PHPUnit\Framework\TestCase;
 use Test\Support\Interfaces\ScalarReturnRepository;
@@ -17,6 +17,21 @@ use Test\Support\Interfaces\ScalarReturnRepository;
 final class MappingCompilerTest extends TestCase
 {
     private const string XML = __DIR__ . '/../fixtures/xml/';
+
+    public function testPartialValidationRetainsTheExplicitKeyRecipientForCompilation(): void
+    {
+        $compiler = new MappingCompiler();
+        $xml = file_get_contents(self::XML . 'codegen/codegen-user-keyproperty-param.xml');
+        $draft = (new MapperXmlParser())->parseDraft($xml);
+        $compiler->validateDraft($draft);
+        $mapping = $compiler->compileDraft($draft);
+        $key = $mapping->mapper->getStatement('insertUser')->getSelectKey();
+        self::assertSame('user', $key->getKeyParam());
+        self::assertSame('id', $key->getKeyProperty());
+        self::assertTrue($mapping->symbols->transactionAccess);
+        $generator = new StubGenerator();
+        self::assertSame($generator->generate($compiler->compileXml($xml)), $generator->generate($mapping));
+    }
 
     public function testCompilerSealsEntireMappingAfterLinking(): void
     {
@@ -116,7 +131,7 @@ final class MappingCompilerTest extends TestCase
 
     public function testResolvingStatementsTracksDraftChangesInDeclarationOrder(): void
     {
-        $mapper = (new MapperXmlParser())->parseString(<<<'XML'
+        $mapper = (new MappingCompiler())->validateXml(<<<'XML'
             <mapper namespace="App\Weather">
               <select id="first" profile="pg" resultType="int">SELECT 1</select>
               <select id="second" resultType="int">SELECT 2</select>
@@ -149,7 +164,7 @@ final class MappingCompilerTest extends TestCase
 
     public function testDirectParserStillSupportsComposition(): void
     {
-        $partial = (new MapperXmlParser())->parseString('<mapper namespace="App\Partial"/>');
+        $partial = (new MappingCompiler())->validateXml('<mapper namespace="App\Partial"/>');
         self::assertFalse($partial->isSealed());
         $partial->setProfile('pg');
         self::assertSame('pg', $partial->getProfile());
@@ -173,7 +188,7 @@ final class MappingCompilerTest extends TestCase
 
     public function testMissingModifierInterfaceIsReportedDuringCompilation(): void
     {
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage('Pagination requires interface method for find');
         (new MappingCompiler())->compileXml(<<<'XML'
 <mapper namespace="App\Paging">
@@ -215,21 +230,21 @@ XML);
 XML;
         $parser = new MapperXmlParser();
         $generator = new StubGenerator();
-        $first = $parser->parseDraft($xml)->compile();
+        $first = (new MappingCompiler())->compileDraft($parser->parseDraft($xml));
         $initial = $generator->generate($first);
         self::assertStringContainsString('SELECT 1', implode('', $initial));
 
         $draft = $parser->parseDraft($xml);
         $draft->mapper->setProfile('pg');
-        $pg = $draft->compile();
+        $pg = (new MappingCompiler())->compileDraft($draft);
         self::assertStringContainsString('SELECT 2', implode('', $generator->generate($pg)));
-        self::assertSame($initial, $generator->generate($parser->parseDraft($xml)->compile()));
+        self::assertSame($initial, $generator->generate((new MappingCompiler())->compileDraft($parser->parseDraft($xml))));
         self::assertSame($initial, $generator->generate($first));
     }
 
     public function testConflictingOptionsIncludeStatementAndLocation(): void
     {
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessageMatches('/resultType cannot be combined with resultMap.*readOne.*line 2/');
         (new MappingCompiler())->compileXml(<<<'XML'
             <mapper namespace="App\Example">

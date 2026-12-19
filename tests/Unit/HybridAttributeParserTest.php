@@ -3,8 +3,11 @@ declare(strict_types=1);
 
 namespace Test\Unit;
 
+use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\StatementIr;
+use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\Parser\AttributeParser;
+use Archetype\Codegen\Parser\MapperXmlDocument;
 use Archetype\Codegen\Parser\MapperXmlParser;
 use PHPUnit\Framework\TestCase;
 use Test\Support\Interfaces\HybridDuplicateRepository;
@@ -14,19 +17,16 @@ final class HybridAttributeParserTest extends TestCase
 {
     private const string XML_PATH = __DIR__ . '/../fixtures/xml/hybrid/hybrid-order-mapper.xml';
 
-    private AttributeParser $attrParser;
-    private MapperXmlParser $xmlParser;
-
-    protected function setUp(): void
+    private function hybrid(string $interface): MapperIr
     {
-        $this->attrParser = new AttributeParser();
-        $this->xmlParser = new MapperXmlParser();
+        $draft = (new MapperXmlParser())->parseDraft(MapperXmlDocument::readFile(self::XML_PATH), $interface, true);
+        (new AttributeParser())->collectInto($draft, $interface);
+        return (new MappingCompiler())->validateDraft($draft);
     }
 
     public function testHybridMergesXmlAndAttributeStatements(): void
     {
-        $mapper = $this->xmlParser->parseFile(self::XML_PATH, HybridOrderRepository::class, true);
-        $this->attrParser->parseInto($mapper, HybridOrderRepository::class);
+        $mapper = $this->hybrid(HybridOrderRepository::class);
 
         // XML-defined statement
         $this->assertNotNull($mapper->getStatement('search'));
@@ -37,8 +37,7 @@ final class HybridAttributeParserTest extends TestCase
 
     public function testHybridXmlStatementPreservesResultMap(): void
     {
-        $mapper = $this->xmlParser->parseFile(self::XML_PATH, HybridOrderRepository::class, true);
-        $this->attrParser->parseInto($mapper, HybridOrderRepository::class);
+        $mapper = $this->hybrid(HybridOrderRepository::class);
 
         $search = $mapper->getStatement('search');
         $this->assertNotNull($search);
@@ -50,8 +49,7 @@ final class HybridAttributeParserTest extends TestCase
 
     public function testHybridAttributeStatementHasCorrectKind(): void
     {
-        $mapper = $this->xmlParser->parseFile(self::XML_PATH, HybridOrderRepository::class, true);
-        $this->attrParser->parseInto($mapper, HybridOrderRepository::class);
+        $mapper = $this->hybrid(HybridOrderRepository::class);
 
         $countAll = $mapper->getStatement('countAll');
         $this->assertNotNull($countAll);
@@ -67,14 +65,12 @@ final class HybridAttributeParserTest extends TestCase
         $this->expectException(\RuntimeException::class);
         $this->expectExceptionMessage("Statement 'search' is already defined in XML");
 
-        $mapper = $this->xmlParser->parseFile(self::XML_PATH, HybridDuplicateRepository::class, true);
-        $this->attrParser->parseInto($mapper, HybridDuplicateRepository::class);
+        $mapper = $this->hybrid(HybridDuplicateRepository::class);
     }
 
     public function testHybridMethodWithoutAttributeSkipped(): void
     {
-        $mapper = $this->xmlParser->parseFile(self::XML_PATH, HybridOrderRepository::class, true);
-        $this->attrParser->parseInto($mapper, HybridOrderRepository::class);
+        $mapper = $this->hybrid(HybridOrderRepository::class);
 
         $statements = $mapper->getStatements();
         // Only 3 statements: search (XML) + countAll + create (attributes)
@@ -83,8 +79,7 @@ final class HybridAttributeParserTest extends TestCase
 
     public function testHybridReturnTypesApplied(): void
     {
-        $mapper = $this->xmlParser->parseFile(self::XML_PATH, HybridOrderRepository::class, true);
-        $this->attrParser->parseInto($mapper, HybridOrderRepository::class);
+        $mapper = $this->hybrid(HybridOrderRepository::class);
 
         $countAll = $mapper->getStatement('countAll');
         $this->assertNotNull($countAll);

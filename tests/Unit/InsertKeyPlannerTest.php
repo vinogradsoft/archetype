@@ -3,11 +3,12 @@ declare(strict_types=1);
 
 namespace Test\Unit;
 
-use Archetype\Codegen\Generator\GeneratedNames;
-use Archetype\Codegen\Generator\Planner\InsertKeyPlanner;
 use Archetype\Codegen\Ir\FieldMapIr;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\ResultMapIr;
+use Archetype\Codegen\Php\GeneratedNames;
+use Archetype\Codegen\Planning\InsertKeyPlan;
+use Archetype\Codegen\Planning\InsertKeyPlanner;
 use PHPUnit\Framework\TestCase;
 
 final class InsertKeyPlannerTest extends TestCase
@@ -30,11 +31,16 @@ final class InsertKeyPlannerTest extends TestCase
             'id', 'external_id', 'id', readAccess: 'getter', writeAccess: 'setter',
             getter: 'getOrderId', setter: 'setOrderId',
         ));
-        $accessors = ['setter' => 'setOrderId', 'rollbackGetter' => 'getOrderId', 'verify' => true];
-        self::assertSame($accessors, InsertKeyPlanner::plan($mapper, $map, InsertKeyTarget::class, 'order_id', false));
-        self::assertSame($accessors, InsertKeyPlanner::plan($mapper, $map, InsertKeyTarget::class, 'external_id', true));
-        self::assertSame(
-            ['setter' => null, 'rollbackGetter' => null, 'verify' => false],
+        self::assertEquals(
+            new InsertKeyPlan('order_id', $map, 'setOrderId', 'getOrderId', true),
+            InsertKeyPlanner::plan($mapper, $map, InsertKeyTarget::class, 'order_id', false),
+        );
+        self::assertEquals(
+            new InsertKeyPlan('external_id', $map, 'setOrderId', 'getOrderId', true),
+            InsertKeyPlanner::plan($mapper, $map, InsertKeyTarget::class, 'external_id', true),
+        );
+        self::assertEquals(
+            new InsertKeyPlan('id', null, null, null, false),
             InsertKeyPlanner::plan($mapper, null, InsertKeyTarget::class, 'id', false),
         );
     }

@@ -3,15 +3,15 @@ declare(strict_types=1);
 
 namespace Test\Unit;
 
-use Archetype\Codegen\Parser\MapperParseException;
-use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\MappingCompiler;
+use Archetype\Codegen\MappingException;
 use PHPUnit\Framework\TestCase;
 
 final class CodegenPropertyAndConverterValidationTest extends TestCase
 {
     public function testInvalidResultMapFieldPropertyFailsFast(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
 
         $xml = <<<'XML'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -22,15 +22,15 @@ final class CodegenPropertyAndConverterValidationTest extends TestCase
 </mapper>
 XML;
 
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage('Invalid field property');
 
-        $parser->parseString($xml);
+        $parser->validateXml($xml);
     }
 
     public function testInvalidGetterFailsFast(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
 
         $xml = <<<'XML'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -41,15 +41,15 @@ XML;
 </mapper>
 XML;
 
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage('Invalid getter');
 
-        $parser->parseString($xml);
+        $parser->validateXml($xml);
     }
 
     public function testInvalidPropertyMapMethodFailsFast(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
 
         $xml = <<<'XML'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -60,15 +60,15 @@ XML;
 </mapper>
 XML;
 
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage('Invalid property method');
 
-        $parser->parseString($xml);
+        $parser->validateXml($xml);
     }
 
     public function testInvalidConverterClassFailsFast(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
 
         $xml = <<<'XML'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -79,10 +79,10 @@ XML;
 </mapper>
 XML;
 
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage('Invalid converter');
 
-        $parser->parseString($xml);
+        $parser->validateXml($xml);
     }
 }
 

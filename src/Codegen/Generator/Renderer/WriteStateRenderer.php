@@ -4,13 +4,13 @@ declare(strict_types=1);
 namespace Archetype\Codegen\Generator\Renderer;
 
 use Archetype\Codegen\Generator\GeneratorContext;
-use Archetype\Codegen\Generator\Planner\CrudSide;
-use Archetype\Codegen\Generator\Planner\LookupOldKeyPlan;
-use Archetype\Codegen\Generator\Planner\MapperWritePlan;
-use Archetype\Codegen\Generator\Planner\WriteGraphEmissionPath;
-use Archetype\Codegen\Generator\Planner\WriteGraphEvictionPlan;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\ResultMapIr;
+use Archetype\Codegen\Planning\CrudSide;
+use Archetype\Codegen\Planning\LookupOldKeyPlan;
+use Archetype\Codegen\Planning\MapperWritePlan;
+use Archetype\Codegen\Planning\WriteGraphEmissionPath;
+use Archetype\Codegen\Planning\WriteGraphEvictionPlan;
 
 /**
  * @internal Shared identity checks, snapshot updates and cache effects for one mapper.
@@ -18,13 +18,16 @@ use Archetype\Codegen\Ir\ResultMapIr;
  */
 final class WriteStateRenderer
 {
-    private int $embeddableCounter = 0;
+    private readonly MappedPathRenderer $paths;
 
     public function __construct(
         private readonly GeneratorContext $context,
+        private readonly MappedStateRenderer $access,
         private readonly MapperWritePlan $plan,
         private readonly L2CacheSyncRenderer $l2CacheSyncRenderer,
-    ) {}
+    ) {
+        $this->paths = new MappedPathRenderer($context, $access);
+    }
 
     /** @return string[] */
     public function renderStoredIdentity(
@@ -71,13 +74,13 @@ final class WriteStateRenderer
     /** @return string[] */
     public function renderWriteIdentity(MapperIr $mapper, ResultMapIr $map, string $entity, bool $forUpdate = false): array
     {
-        $lines = $this->context->renderIdentityKeyLines($mapper, $map, $entity);
+        $lines = $this->access->renderIdentityKeyLines($map, $entity);
         if ($lines !== []) {
             $type = $this->context->identityTypeLiteral($map);
             $target = $forUpdate ? '$__managed = ' : '';
             $lines[] = "{$target}\$this->identityStore->managedForWrite({$type}, \$__key, {$entity});";
             if ($forUpdate) {
-                $snapshot = $this->context->snapshotMethodName($map);
+                $snapshot = $this->context->methods($map)->snapshot;
                 $lines[] = "\$__writeSnapshot = \$this->{$snapshot}({$entity});";
             }
         }
@@ -89,7 +92,7 @@ final class WriteStateRenderer
     {
         $parts = [];
         foreach ($map->getIdProperties() as $property) {
-            $parts[] = $this->context->renderMappedRead($mapper, $map, '$entity', $property);
+            $parts[] = $this->access->renderMappedRead($map, '$entity', $property);
         }
         if ($parts === []) {
             return [];
@@ -112,7 +115,7 @@ final class WriteStateRenderer
         if ($map->getIdProperties() === []) {
             return [];
         }
-        $snapshot = $this->context->snapshotMethodName($map);
+        $snapshot = $this->context->methods($map)->snapshot;
         return [
             "if (\$__writeSnapshot !== \$this->{$snapshot}(\$entity)) {",
             "    throw new \\RuntimeException('Entity fields changed between write statements for ' . \$entity::class);",
@@ -136,22 +139,7 @@ final class WriteStateRenderer
         string $entityVar,
         string $property
     ): string {
-        if (str_contains($property, '.')) {
-            [$root, $child] = explode('.', $property, 2);
-            $embeddable = $resultMap->findEmbeddable($root);
-            if ($embeddable === null) {
-                throw new \RuntimeException("Unknown embeddable '{$root}' in resultMap '{$resultMap->getId()}'");
-            }
-            $embeddableMap = $mapper->getEmbeddableMap($embeddable->getMapId());
-            if ($embeddableMap === null) {
-                throw new \RuntimeException("Unknown embeddableMap '{$embeddable->getMapId()}'");
-            }
-            $rootExpr = $this->context->renderMappedRead($mapper, $resultMap, $entityVar, $root);
-            $tempVar = '$__emb' . $this->embeddableCounter++;
-            $childExpr = $this->context->renderMappedRead($mapper, $embeddableMap, $tempVar, $child);
-            return "(($tempVar = {$rootExpr}) === null ? null : {$childExpr})";
-        }
-        return $this->context->renderMappedRead($mapper, $resultMap, $entityVar, $property);
+        return $this->paths->render($mapper, $resultMap, $entityVar, $property);
     }
 
     /** @return string[] */

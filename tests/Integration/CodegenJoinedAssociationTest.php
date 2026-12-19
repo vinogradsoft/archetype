@@ -5,8 +5,7 @@ namespace Test\Integration;
 
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
-use Archetype\Codegen\Parser\MapperParseException;
-use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\MappingException;
 use Archetype\Database\Client;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
@@ -258,9 +257,9 @@ final class CodegenJoinedAssociationTest extends TestCase
 
     public function testNestedJoinRejectsAnAliasSharedWithAnEmbeddedField(): void
     {
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage("Column collision for 'dest_address_zip'");
-        (new MapperXmlParser())->parseString(<<<'XML'
+        (new MappingCompiler())->validateXml(<<<'XML'
             <mapper namespace="Test\Integration\Collision" interface="Test\Integration\ShipmentRepository">
               <embeddableMap id="Address" type="Test\Integration\PostalAddress">
                 <result property="zip" column="zip"/>

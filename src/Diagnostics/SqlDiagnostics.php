@@ -4,7 +4,6 @@ declare(strict_types=1);
 namespace Archetype\Diagnostics;
 
 use Archetype\Codegen\CompiledMapping;
-use Archetype\Codegen\Dialect\SqlTarget;
 use Archetype\Database\ClientRegistryInterface;
 use Archetype\Database\PdoClient;
 
@@ -45,8 +44,7 @@ final class SqlDiagnostics
                     }
                     if ($target !== null) {
                         $driver = $client->driverName() ?? 'unknown';
-                        $actual = $driver === 'mysql' && $client->providerCapabilities()->usesLockInShareMode
-                            ? SqlTarget::MariaDb : SqlTarget::fromName($driver);
+                        $actual = $client->providerCapabilities()->dialect;
                         if ($actual !== $target) {
                             $found = $actual->value ?? $driver;
                             throw new \RuntimeException("Expected dialect '{$target->value}' for client '{$name}', found '{$found}'");
@@ -65,10 +63,7 @@ final class SqlDiagnostics
                         continue;
                     }
                     try {
-                        $capabilities = $client->providerCapabilities();
-                        $sql = StatementSql::staticSql(
-                            $query, $statement->getId(), $capabilities->usesMySqlComments, $capabilities->usesLockInShareMode
-                        );
+                        $sql = StatementSql::staticSql($query, $statement->getId(), $client->providerCapabilities()->dialect);
                         if ($sql === null) {
                             $warnings[] = $label . $part . 'text substitution skipped';
                             continue;

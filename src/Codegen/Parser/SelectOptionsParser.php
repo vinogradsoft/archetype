@@ -3,10 +3,12 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Parser;
 
-use Archetype\Codegen\Dialect\SqlDialect;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\SelectOptionsIr;
-use Archetype\Codegen\Runtime\SqlHelper;
+use Archetype\Codegen\MappingException;
+use Archetype\Codegen\Runtime\SqlClauses;
+use Archetype\Codegen\Runtime\SqlFragments;
+use Archetype\Database\SqlDialect;
 use DOMElement;
 
 /** @internal */
@@ -47,42 +49,42 @@ final class SelectOptionsParser
         $paginationId = $this->optionalIdentifier($node, 'pagination');
 
         if ($selectResultType !== null && $resultMapId !== null) {
-            throw new MapperParseException('resultType cannot be combined with resultMap');
+            throw new MappingException('resultType cannot be combined with resultMap');
         }
         if ($stream && $selectResultType === 'array') {
-            throw new MapperParseException('stream select is not allowed with resultType="array"');
+            throw new MappingException('stream select is not allowed with resultType="array"');
         }
         if ($resultCacheTtl !== null && $stream) {
-            throw new MapperParseException("cacheTtl is not allowed with stream select in <select id=\"{$id}\">");
+            throw new MappingException("cacheTtl is not allowed with stream select in <select id=\"{$id}\">");
         }
         if ($resultCacheTtl !== null && $lockMode !== null) {
-            throw new MapperParseException("cacheTtl is not allowed with lock select in <select id=\"{$id}\">");
+            throw new MappingException("cacheTtl is not allowed with lock select in <select id=\"{$id}\">");
         }
-        if ($lockMode !== null && SqlHelper::hasTopLevelRowLock($rawSql, $this->dialect?->lexerMode() ?? 'portable')) {
-            throw new MapperParseException("SQL already contains a row lock in <select id=\"{$id}\">. Specify the lock only once.");
+        if ($lockMode !== null && SqlClauses::hasTopLevelRowLock($rawSql, $this->dialect?->lexerMode() ?? 'portable')) {
+            throw new MappingException("SQL already contains a row lock in <select id=\"{$id}\">. Specify the lock only once.");
         }
         if ($resultCacheRegion !== null && $resultCacheTtl === null) {
-            throw new MapperParseException("cacheRegion requires cacheTtl in <select id=\"{$id}\">");
+            throw new MappingException("cacheRegion requires cacheTtl in <select id=\"{$id}\">");
         }
         if ($rawResultCacheMode !== null && $resultCacheTtl === null) {
-            throw new MapperParseException("cacheMode requires cacheTtl in <select id=\"{$id}\">");
+            throw new MappingException("cacheMode requires cacheTtl in <select id=\"{$id}\">");
         }
         if ($resultCacheTtl !== null && $resultCacheRegion === null) {
             $resultCacheRegion = $mapper->getNamespace();
         }
         if ($criteriaId !== null) {
             if ($selectResultType !== null) {
-                throw new MapperParseException('criteria is only allowed with resultMap select');
+                throw new MappingException('criteria is only allowed with resultMap select');
             }
             if ($resultMapId === null) {
-                throw new MapperParseException('criteria requires resultMap for select');
+                throw new MappingException('criteria requires resultMap for select');
             }
         }
 
         $effectiveSoftDeleteColumn = null;
         $mapperSoftDeleteColumn = $mapper->getSoftDeleteColumn();
         if ($softDelete === true && $mapperSoftDeleteColumn === null) {
-            throw new MapperParseException(
+            throw new MappingException(
                 "softDelete=\"true\" requires mapper softDeleteColumn in <select id=\"{$id}\">"
             );
         }
@@ -90,7 +92,7 @@ final class SelectOptionsParser
             $effectiveSoftDeleteColumn = $mapperSoftDeleteColumn;
         }
         if ($withDeletedParam !== null && $effectiveSoftDeleteColumn === null) {
-            throw new MapperParseException(
+            throw new MappingException(
                 "withDeletedParam requires soft delete policy in <select id=\"{$id}\">"
             );
         }
@@ -134,16 +136,16 @@ final class SelectOptionsParser
         if ($lockMode !== null) {
             $lockMode = strtolower($lockMode);
             if ($lockMode !== SelectOptionsIr::LOCK_UPDATE && $lockMode !== SelectOptionsIr::LOCK_SHARE) {
-                throw new MapperParseException("Unsupported lock mode '{$lockMode}' for <select id=\"{$id}\">");
+                throw new MappingException("Unsupported lock mode '{$lockMode}' for <select id=\"{$id}\">");
             }
         }
         if ($lockWait !== null) {
             if ($lockMode === null) {
-                throw new MapperParseException("lockWait requires lock for <select id=\"{$id}\">");
+                throw new MappingException("lockWait requires lock for <select id=\"{$id}\">");
             }
             $lockWait = strtolower(str_replace(['-', ' '], '_', $lockWait));
             if ($lockWait !== SelectOptionsIr::LOCK_WAIT_NOWAIT && $lockWait !== SelectOptionsIr::LOCK_WAIT_SKIP_LOCKED) {
-                throw new MapperParseException("Unsupported lock wait '{$lockWait}' for <select id=\"{$id}\">");
+                throw new MappingException("Unsupported lock wait '{$lockWait}' for <select id=\"{$id}\">");
             }
         }
         return [$lockMode, $lockWait];
@@ -161,7 +163,9 @@ final class SelectOptionsParser
         foreach ([$applyGlobalFilter ? $mapper->getGlobalFilter() : null, $statementGlobalFilter] as $clause) {
             if ($clause !== null) {
                 $filter = SqlTextProcessor::parse($clause, dialect: $this->dialect);
-                $filters[] = SqlHelper::normalizeSql($filter->getSql(), $this->dialect?->lexerMode() ?? 'portable');
+                $filters[] = $this->dialect === null && SqlTextProcessor::hasDialectSensitiveSpans($filter->getSql())
+                    ? trim($filter->getSql())
+                    : SqlFragments::normalizeSql($filter->getSql(), $this->dialect?->lexerMode() ?? 'portable');
                 array_push($params, ...$filter->getParams());
             }
         }
@@ -172,7 +176,7 @@ final class SelectOptionsParser
     {
         $value = $this->readOptionalNonEmptyAttribute($node, $name);
         if ($value !== null && !$this->isValidIdentifier($value)) {
-            throw new MapperParseException("Invalid {$name} name: {$value}");
+            throw new MappingException("Invalid {$name} name: {$value}");
         }
         return $value;
     }
@@ -194,7 +198,7 @@ final class SelectOptionsParser
             SelectOptionsIr::RESULT_CACHE_MODE_GET,
             SelectOptionsIr::RESULT_CACHE_MODE_PUT,
             SelectOptionsIr::RESULT_CACHE_MODE_REFRESH => $normalized,
-            default => throw new MapperParseException(
+            default => throw new MappingException(
                 "Unsupported cacheMode '{$raw}' in {$context}. Allowed: normal, get, put, refresh."
             ),
         };
@@ -205,37 +209,37 @@ final class SelectOptionsParser
         if (SqlTextProcessor::hasDialectSensitiveSpans($clause)) {
             $modes = $syntax === null ? ['standard', 'mysql'] : [$syntax->lexerMode()];
             foreach ($modes as $dialect) {
-                self::validateFilter(trim(SqlHelper::stripLineComments($clause, $dialect)), $context, $dialect);
+                self::validateFilter(trim(SqlFragments::stripLineComments($clause, $dialect)), $context, $dialect);
             }
             return trim($clause);
         }
-        $trimmed = trim(SqlHelper::stripLineComments($clause));
+        $trimmed = trim(SqlFragments::stripLineComments($clause));
         self::validateFilter($trimmed, $context);
         return $trimmed;
     }
 
-    /** @param 'portable'|'standard'|'mysql' $dialect */
+    /** @param 'portable'|'standard'|'mysql'|'sqlite' $dialect */
     private static function validateFilter(string $trimmed, string $context, string $dialect = 'portable'): void
     {
         if ($trimmed === '') {
-            throw new MapperParseException("globalFilter must not be empty in {$context}");
+            throw new MappingException("globalFilter must not be empty in {$context}");
         }
-        SqlHelper::mapSqlCode($trimmed, static function (string $part) use ($context): string {
+        SqlFragments::mapSqlCode($trimmed, static function (string $part) use ($context): string {
             if (str_contains($part, ';')) {
-                throw new MapperParseException("globalFilter must not contain ';' in {$context}");
+                throw new MappingException("globalFilter must not contain ';' in {$context}");
             }
             if (str_contains($part, '${')) {
-                throw new MapperParseException('globalFilter does not support text substitution ${...} in ' . $context);
+                throw new MappingException('globalFilter does not support text substitution ${...} in ' . $context);
             }
             if (preg_match('/(?<!:):([a-zA-Z_][a-zA-Z0-9_]*)\\b/', $part) === 1) {
-                throw new MapperParseException(
+                throw new MappingException(
                     "globalFilter uses ':param' placeholder in {$context}; use '#{param}' so bindings are generated"
                 );
             }
             return $part;
         }, $dialect);
-        if (SqlHelper::hasTopLevelRowLock($trimmed, $dialect)) {
-            throw new MapperParseException("globalFilter must not contain a row lock in {$context}");
+        if (SqlClauses::hasTopLevelRowLock($trimmed, $dialect)) {
+            throw new MappingException("globalFilter must not contain a row lock in {$context}");
         }
     }
 
@@ -250,7 +254,7 @@ final class SelectOptionsParser
         if (!$hasTenantScope && !$hasSoftDelete && !$hasPolicyScope && !$hasGlobalFilter) {
             return;
         }
-        if (!SqlHelper::hasTopLevelSetOperator($sql, $this->dialect?->lexerMode() ?? 'portable')) {
+        if (!SqlClauses::hasTopLevelSetOperator($sql, $this->dialect?->lexerMode() ?? 'portable')) {
             return;
         }
 
@@ -268,7 +272,7 @@ final class SelectOptionsParser
             $features[] = 'globalFilter';
         }
 
-        throw new MapperParseException(
+        throw new MappingException(
             'Top-level UNION/INTERSECT/EXCEPT is not supported with '
             . implode(', ', $features)
             . " in <select id=\"{$statementId}\">; apply filters in each branch"

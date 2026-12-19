@@ -5,8 +5,7 @@ namespace Test\Integration;
 
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
-use Archetype\Codegen\Parser\MapperParseException;
-use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\MappingException;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
 use Archetype\Mapping\Delete;
@@ -178,9 +177,9 @@ XML);
 
     public function testConflictingPolicyTargetsAreRejectedAtParseTime(): void
     {
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage("Duplicate policy column 'tenant_id'");
-        (new MapperXmlParser())->parseString(<<<'XML'
+        (new MappingCompiler())->validateXml(<<<'XML'
 <mapper namespace="Test\Conflict" tenantColumn="tenant_id" tenantParam="owner"
         auditCreatedByColumn="posts.tenant_id" auditActorParam="actor">
   <insert id="create">INSERT INTO posts (id) VALUES (#{id})</insert>

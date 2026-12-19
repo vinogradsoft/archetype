@@ -3,8 +3,8 @@ declare(strict_types=1);
 
 namespace Test\Unit;
 
-use Archetype\Codegen\Parser\MapperParseException;
-use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\MappingCompiler;
+use Archetype\Codegen\MappingException;
 use PHPUnit\Framework\TestCase;
 
 final class CodegenBulkValidationTest extends TestCase
@@ -12,9 +12,9 @@ final class CodegenBulkValidationTest extends TestCase
     /** @dataProvider writes */
     public function testIgnoredChunkSettingIsRejected(string $tag): void
     {
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage("Unsupported attribute 'bulkChunk'");
-        (new MapperXmlParser())->parseString(
+        (new MappingCompiler())->validateXml(
             '<mapper namespace="Test\Rows"><' . $tag . ' id="save" bulkParam="rows" bulkChunk="2">SQL</' . $tag . '></mapper>'
         );
     }
@@ -29,9 +29,9 @@ final class CodegenBulkValidationTest extends TestCase
     /** @dataProvider queriesWithoutItemFields */
     public function testBulkMustActuallyUseItsRows(string $sql): void
     {
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage('rows.');
-        (new MapperXmlParser())->parseString('<mapper namespace="Test\Rows">'
+        (new MappingCompiler())->validateXml('<mapper namespace="Test\Rows">'
             . '<delete id="remove" bulkParam="rows">' . $sql . '</delete></mapper>');
     }
 
@@ -46,9 +46,9 @@ final class CodegenBulkValidationTest extends TestCase
 
     public function testBulkShortNamesCannotSilentlyReadMissingProperties(): void
     {
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage('tenatId');
-        (new MapperXmlParser())->parseString(<<<'XML'
+        (new MappingCompiler())->validateXml(<<<'XML'
 <mapper namespace="Test\Rows" interface="Archetype\Codegen\Bulk\ExampleBulk\Repository">
   <update id="updateUsersBulk" bulkParam="users">
     UPDATE users SET name = #{users.name} WHERE id = #{users.id} AND tenant_id = #{tenatId}
@@ -59,12 +59,12 @@ XML);
 
     public function testBulkPlaceholderMustBeMethodParamOrItemField(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-bulk-invalid-placeholder.xml');
 
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage('must reference method parameter or bulk item field');
-        $parser->parseFile($path);
+        $parser->validateFile($path);
     }
 
     private function rootPath(string $relative): string

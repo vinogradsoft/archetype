@@ -5,8 +5,7 @@ namespace Test\Integration;
 
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
-use Archetype\Codegen\Parser\MapperParseException;
-use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\MappingException;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
 use Archetype\Database\TransactionExecutor;
@@ -212,9 +211,9 @@ XML);
 
     public function testNullableKeyTargetIsRejectedBeforeAnInsert(): void
     {
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage('non-null');
-        (new MapperXmlParser())->parseString(<<<'XML'
+        (new MappingCompiler())->validateXml(<<<'XML'
 <mapper namespace="Test\Generated\NullableKey" interface="Test\Integration\NullableWriter">
   <insert id="save" keyProperty="tag.id">INSERT INTO tags DEFAULT VALUES</insert>
 </mapper>
@@ -223,9 +222,9 @@ XML);
 
     public function testVoidReturningRowStillRequiresTheMappedTargetType(): void
     {
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage('assignToParam');
-        (new MapperXmlParser())->parseString(<<<'XML'
+        (new MappingCompiler())->validateXml(<<<'XML'
 <mapper namespace="Test\Generated\WrongTarget" interface="Test\Integration\WrongTargetWriter">
   <resultMap id="Tag" type="Test\Integration\KeyTag"><id property="id" column="id"/></resultMap>
   <insert id="save" resultMap="Tag" returning="*" assignToParam="tag">INSERT INTO tags DEFAULT VALUES</insert>
@@ -235,14 +234,13 @@ XML);
 
     public function testADeclaredSetterMustActuallyBeCallable(): void
     {
-        $mapping = (new MappingCompiler())->compileXml(<<<'XML'
+        $this->expectException(MappingException::class);
+        $this->expectExceptionMessage('setId');
+        (new MappingCompiler())->compileXml(<<<'XML'
 <mapper namespace="Test\Generated\InvalidSetter" interface="Test\Integration\MissingSetterWriter" assign="setter">
   <insert id="save" keyProperty="tag.id">INSERT INTO tags DEFAULT VALUES</insert>
 </mapper>
 XML);
-        $this->expectException(\RuntimeException::class);
-        $this->expectExceptionMessage('setId');
-        (new StubGenerator())->generate($mapping);
     }
 
     public static function invalidProperties(): iterable
@@ -252,16 +250,15 @@ XML);
     }
 
     /** @dataProvider invalidProperties */
-    public function testRejectsNonReversibleKeyPropertiesDuringGeneration(string $property): void
+    public function testRejectsNonReversibleKeyPropertiesDuringCompilation(string $property): void
     {
-        $mapping = (new MappingCompiler())->compileXml(<<<XML
+        $this->expectException(MappingException::class);
+        $this->expectExceptionMessage("InvalidKeyTag::{$property} must be a mutable instance property");
+        (new MappingCompiler())->compileXml(<<<XML
 <mapper namespace="Test\Generated\InvalidKey" interface="Test\Integration\InvalidKeyWriter">
   <insert id="save" keyProperty="tag.{$property}">INSERT INTO tags DEFAULT VALUES</insert>
 </mapper>
 XML);
-        $this->expectException(\RuntimeException::class);
-        $this->expectExceptionMessage("InvalidKeyTag::{$property} must be a mutable instance property");
-        (new StubGenerator())->generate($mapping);
     }
 
     public function testReturnedRowHydratesTheOriginalArgument(): void

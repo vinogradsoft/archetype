@@ -5,13 +5,12 @@ namespace Archetype\Tool;
 
 use Archetype\Codegen\Generator\AggregateOrderGenerator;
 use Archetype\Codegen\Generator\GeneratedFiles;
-use Archetype\Codegen\Generator\GeneratorContext;
 use Archetype\Codegen\Generator\PhpClassWriter;
-use Archetype\Codegen\Generator\Planner\AggregateOrderPlan;
 use Archetype\Codegen\Generator\Renderer\CollectionCacheRenderer;
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\Output\GenerationPublisher;
 use Archetype\Codegen\Output\OutputException;
+use Archetype\Codegen\Planning\AggregateOrderPlan;
 
 final class CodegenTool
 {
@@ -37,16 +36,15 @@ final class CodegenTool
         $loader = new MappingLoader($this->repoRoot);
         $compiled = $loader->load($options, requireCompleteInputs: $options->managed)->mappings;
         $mappers = [];
-        $context = new GeneratorContext();
-        $generator = new StubGenerator($context, $this->classes, $this->collections);
+        $generator = new StubGenerator($this->classes, $this->collections);
         $output = new GeneratedFiles();
         foreach ($compiled as $source => $mapping) {
             $output->add($source, $generator->generate($mapping));
             $mappers[$source] = $mapping->mapper;
         }
-        $aggregate = new AggregateOrderGenerator($context, $this->classes);
-        $output->add('aggregate order', $aggregate->render(new AggregateOrderPlan($compiled)));
-        $output->checkMappedTypes($context, $mappers);
+        $aggregate = new AggregateOrderGenerator($this->classes);
+        $output->add('aggregate order', $aggregate->render(new AggregateOrderPlan($mappers)));
+        $output->checkMappedTypes($mappers);
         try {
             $plan = GenerationPublisher::publish(
                 $output,

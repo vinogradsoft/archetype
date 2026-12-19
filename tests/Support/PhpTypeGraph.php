@@ -5,8 +5,8 @@ namespace Test\Support;
 
 use PhpParser\Node;
 use PhpParser\NodeTraverser;
-use PhpParser\NodeVisitor\NameResolver;
 use PhpParser\NodeVisitorAbstract;
+use PhpParser\NodeVisitor\NameResolver;
 use PhpParser\Parser;
 use PhpParser\ParserFactory;
 
@@ -19,6 +19,8 @@ final class PhpTypeGraph extends NodeVisitorAbstract
     private array $owners = [];
     /** @var array<string,array<string,string>> Declaring type => referenced type => first location. */
     private array $edges = [];
+    /** @var array<string,array<string,string>> Class => literal static method => first location. */
+    private array $calls = [];
 
     public function __construct()
     {
@@ -56,8 +58,18 @@ final class PhpTypeGraph extends NodeVisitorAbstract
     {
         if ($node instanceof Node\Stmt\ClassLike && $node->namespacedName !== null) {
             array_pop($this->owners);
+        } elseif ($node instanceof Node\Expr\StaticCall && $node->class instanceof Node\Name\FullyQualified
+            && $node->name instanceof Node\Identifier
+        ) {
+            $this->calls[$node->class->toString()][$node->name->toString()] ??= $this->file . ':' . $node->getStartLine();
         }
         return null;
+    }
+
+    /** @return array<string,array<string,string>> */
+    public function staticCalls(): array
+    {
+        return $this->calls;
     }
 
     /** @return array<string,array<string,string>> */
@@ -67,10 +79,9 @@ final class PhpTypeGraph extends NodeVisitorAbstract
     }
 
     /**
-     * @param array<string,list<string>> $excludedEdges Declaring type => targets to skip during traversal.
      * @return list<string> Cycles entirely inside the given namespace, with one location per edge.
      */
-    public function cycles(string $prefix, array $excludedEdges = []): array
+    public function cycles(string $prefix): array
     {
         $names = [];
         foreach (array_keys($this->edges) as $type) {
@@ -80,11 +91,11 @@ final class PhpTypeGraph extends NodeVisitorAbstract
         }
         ksort($names);
         $active = $done = $path = $cycles = [];
-        $visit = function (string $type) use (&$visit, &$active, &$done, &$path, &$cycles, $names, $excludedEdges): void {
+        $visit = function (string $type) use (&$visit, &$active, &$done, &$path, &$cycles, $names): void {
             $active[$type] = count($path);
             foreach ($this->edges[$type] as $target => $location) {
                 $next = $names[strtolower($target)] ?? null;
-                if ($next === null || isset($done[$next]) || in_array($next, $excludedEdges[$type] ?? [], true)) {
+                if ($next === null || isset($done[$next])) {
                     continue;
                 }
                 $path[] = "{$type} ({$location})";

@@ -1,0 +1,149 @@
+<?php
+declare(strict_types=1);
+
+namespace Archetype\Codegen\Planning;
+
+use Archetype\Codegen\Ir\MapperIr;
+use Archetype\Codegen\Ir\ResultMapIr;
+use Archetype\Codegen\Ir\StatementIr;
+
+/** @internal Resolves graph calls without allocating PHP expressions or variable names. */
+final readonly class WriteOperationPlanner
+{
+    public function __construct(
+        private CollectionCacheMutationPlanner $mutations,
+        private EntityCacheRefreshPlanner $refresh = new EntityCacheRefreshPlanner(),
+    ) {}
+
+    /** @return array<string, MapWritePlan> */
+    public function plan(MapperIr $mapper, WriteGraphPlan $graph, CollectionCachePlan $cache): array
+    {
+        // An owner may be declared before the child whose snapshot mask it needs.
+        $plans = $fields = [];
+        foreach ($mapper->getResultMaps() as $id => $map) {
+            $updates = $this->statements($mapper, $map->getUpdateIds(), StatementIr::KIND_UPDATE);
+            $fields[$id] = UpdateFieldPlanner::plan($mapper, $map, $updates);
+        }
+        $relations = new RelationWritePlanner($mapper, $graph);
+        foreach ($mapper->getResultMaps() as $id => $map) {
+            $inserts = $this->statements($mapper, $map->getInsertIds(), StatementIr::KIND_INSERT);
+            $deletes = $this->statements($mapper, $map->getDeleteIds(), StatementIr::KIND_DELETE);
+            $plans[$id] = new MapWritePlan(
+                $fields[$id],
+                $relations->plan($map, $fields),
+                $this->operation($mapper, $map, $graph, $cache, $inserts),
+                $this->operation($mapper, $map, $graph, $cache, $fields[$id]->statements, $fields[$id]),
+                $this->operation($mapper, $map, $graph, $cache, $deletes),
+                $graph->enabled && $map->getCacheUsage() === ResultMapIr::CACHE_USAGE_READ_WRITE
+                    ? $this->refresh->plan($mapper, $map) : null,
+            );
+        }
+        return $plans;
+    }
+
+    /**
+     * @param string[] $ids
+     * @return list<StatementIr>
+     */
+    private function statements(MapperIr $mapper, array $ids, string $kind): array
+    {
+        $statements = [];
+        foreach ($ids as $id) {
+            $statement = $mapper->getStatement($id) ?? throw new \RuntimeException("Missing statement '{$id}'");
+            if ($statement->getKind() !== $kind) {
+                throw new \RuntimeException("Statement '{$id}' must be <{$kind}>");
+            }
+            $statements[] = $statement;
+        }
+        return $statements;
+    }
+
+    /** @param list<StatementIr> $statements */
+    private function operation(
+        MapperIr $mapper,
+        ResultMapIr $map,
+        WriteGraphPlan $graph,
+        CollectionCachePlan $cache,
+        array $statements,
+        ?UpdateFieldPlan $fields = null,
+    ): ?WriteOperationPlan {
+        if ($statements === []) {
+            return null;
+        }
+        $kind = $statements[0]->getKind();
+        $client = $statements[0]->getClient();
+        $tracksIdentity = $map->getIdProperties() !== [];
+        $steps = [];
+        foreach ($statements as $index => $statement) {
+            if ($client !== $statement->getClient()) {
+                $client = null;
+            }
+            $id = $statement->getId();
+            $mask = $fields->masks[$id] ?? null;
+            $viaMapper = WriteGraphPlan::usesMapper($map, $statement);
+            $steps[] = new GraphWriteStep(
+                $statement, $viaMapper, $viaMapper ? $graph->dmlMethod($id) : $id,
+                $this->arguments($mapper, $map, $statement, $mask !== null),
+                $mask,
+                restrictPartialMask: $mask !== null && $mask != $fields->allowlist,
+                checkSnapshot: $tracksIdentity && $index > 0 && $kind !== StatementIr::KIND_DELETE,
+                checkRowCount: $statement->isOptimisticLock(),
+                versionProperty: $statement->isOptimisticLock() ? $statement->getVersionProperty() : null,
+            );
+        }
+        $evictions = $this->mutations->planWriteGraphEmission($mapper, $map, $cache, $kind);
+        $collectionMask = $evictions !== [] && $fields !== null && $fields->masks !== []
+            ? array_replace([], ...array_values($fields->masks)) : null;
+        $snapshot = match (true) {
+            !$tracksIdentity => SnapshotAction::NONE,
+            $kind === StatementIr::KIND_DELETE => SnapshotAction::REMOVE,
+            default => SnapshotAction::REPLACE,
+        };
+        $partial = $fields !== null && $fields->fullOnlyStatement === null;
+        return new WriteOperationPlan(
+            $steps, $client, $snapshot,
+            $partial ? ($tracksIdentity ? SnapshotAction::MERGE : SnapshotAction::NONE) : null,
+            $evictions, $collectionMask, $partial ? $fields->optimistic?->getVersionProperty() : null,
+            $kind === StatementIr::KIND_INSERT ? InsertKeyPlanner::forGraph($mapper, $map, $statements[0]) : null,
+        );
+    }
+
+    /** @return array<string, GraphArgument|string> */
+    private function arguments(MapperIr $mapper, ResultMapIr $map, StatementIr $statement, bool $masked): array
+    {
+        $signature = $statement->getMethodSignature()
+            ?? throw new \RuntimeException("CRUD graph requires interface method for statement '{$statement->getId()}'");
+        $entityClass = ltrim($map->getType(), '\\');
+        $entityParam = null;
+        foreach ($signature->parameters as $name => $type) {
+            $typeName = $type->className();
+            if ($typeName === null) {
+                continue;
+            }
+            if ($typeName !== $entityClass) {
+                throw new \RuntimeException("Unsupported param type '{$typeName}' in statement '{$statement->getId()}'");
+            }
+            if ($entityParam !== null) {
+                throw new \RuntimeException("Multiple entity params in statement '{$statement->getId()}'");
+            }
+            $entityParam = $name;
+        }
+
+        $id = $statement->getWriteMapId();
+        $write = $id === null ? null : $mapper->getWriteMap($id);
+        $columns = $write !== null && ltrim($write->getType(), '\\') === $entityClass
+            ? WriteMapColumnPlanner::properties($mapper, $write) : [];
+
+        $arguments = [];
+        foreach ($statement->getParamOrder() as $name) {
+            $arguments[$name] = match (true) {
+                $masked && $name === 'fields' => GraphArgument::FIELDS,
+                $name === $entityParam => GraphArgument::ENTITY,
+                $map->findField($name) !== null => $name,
+                isset($columns[$name]) => $columns[$name],
+                default => throw new \RuntimeException("Cannot map param '{$name}' for statement '{$statement->getId()}'"),
+            };
+        }
+        return $arguments;
+    }
+}

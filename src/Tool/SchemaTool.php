@@ -3,9 +3,10 @@ declare(strict_types=1);
 
 namespace Archetype\Tool;
 
+use Archetype\Codegen\MappingCompiler;
+use Archetype\Codegen\Parser\MapperXmlParser;
 use Archetype\Database\Client;
 use Archetype\Database\RetryPolicy;
-use Archetype\Codegen\Parser\MapperXmlParser;
 use Archetype\Schema\MappingSchemaExtractor;
 use Archetype\Schema\SchemaCompatibilityChecker;
 use Archetype\Schema\SchemaDiffer;
@@ -2527,11 +2528,12 @@ WHERE migration_id = :migration_id AND direction = :direction',
     {
         $merged = (new MappingInput($paths))->merge();
         $parser = new MapperXmlParser();
+        $compiler = new MappingCompiler();
         $schemas = [];
         foreach ($merged->mergedXml as $mapperKey => $xml) {
             try {
                 $draft = $parser->parseDraft($xml);
-                $draft->validate();
+                $compiler->validateDraft($draft);
             } catch (\RuntimeException $error) {
                 $this->fail(MappingInput::parseError($merged, $mapperKey, $error), ToolException::EXIT_INVALID_INPUT);
             }

@@ -5,8 +5,7 @@ namespace Test\Integration;
 
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
-use Archetype\Codegen\Parser\MapperParseException;
-use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\MappingException;
 use Archetype\Codegen\Runtime\MapperHelper;
 use Archetype\Codegen\Sti\ExampleSti\Dog;
 use Archetype\Codegen\Sti\ExampleSti\LockedAnimalRegistry;
@@ -18,6 +17,7 @@ use Archetype\Database\PdoClient;
 use Archetype\Database\PdoTransactionExecutor;
 use Archetype\Database\ProviderCapabilities;
 use Archetype\Database\ProviderCapabilitiesProvider;
+use Archetype\Database\SqlDialect;
 use Archetype\Database\TransactionExecutor;
 use PHPUnit\Framework\TestCase;
 use Test\Support\SqliteAccess;
@@ -250,7 +250,7 @@ final class CodegenPessimisticLockTest extends TestCase
         $primary = $this->createMock(LockingClient::class);
         $primary->method('getTransactionManager')->willReturn($tx);
         $primary->method('providerCapabilities')->willReturn(
-            new ProviderCapabilities(true, true, true, false, true, true, true, usesLockInShareMode: $maria)
+            new ProviderCapabilities(true, true, true, false, true, true, true, dialect: $maria ? SqlDialect::MariaDb : SqlDialect::MySql)
         );
         $replica = $this->createMock(Client::class);
         $replica->expects(self::never())->method('select');
@@ -378,9 +378,9 @@ final class CodegenPessimisticLockTest extends TestCase
     public function testCollectionCacheCannotHideLockingSelect(string $file, string $method): void
     {
         $xml = file_get_contents(dirname(__DIR__, 2) . '/tests/fixtures/xml/codegen/' . $file);
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage("cannot use locking select '{$method}'");
-        (new MapperXmlParser())->parseString(str_replace(
+        (new MappingCompiler())->validateXml(str_replace(
             "id=\"{$method}\"", "id=\"{$method}\" lock=\"update\"", $xml
         ));
     }
@@ -407,9 +407,9 @@ final class CodegenPessimisticLockTest extends TestCase
     /** @dataProvider invalidOptions */
     public function testInvalidLockOptionsFailAtParseTime(string $options, string $tail, string $message): void
     {
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage($message);
-        (new MapperXmlParser())->parseString(<<<XML
+        (new MappingCompiler())->validateXml(<<<XML
 <mapper namespace="Tests\InvalidLock">
   <select id="load" resultType="array" {$options}>SELECT id FROM users {$tail}</select>
 </mapper>
@@ -418,7 +418,7 @@ XML);
 
     public function testLiteralAndNestedLockAreNotAnOuterRowLock(): void
     {
-        $ir = (new MapperXmlParser())->parseString(<<<'XML'
+        $ir = (new MappingCompiler())->validateXml(<<<'XML'
 <mapper namespace="Tests\NestedLock">
   <select id="load" resultType="array" lock="update" lockWait="SKIP LOCKED">
     SELECT 'FOR UPDATE', id FROM users WHERE id IN (SELECT id FROM members FOR SHARE)
@@ -431,9 +431,9 @@ XML);
     public function testPrimaryKeyLookupCannotBypassRowLock(): void
     {
         $xml = file_get_contents(dirname(__DIR__, 2) . '/tests/fixtures/xml/e2e/e2e-pessimistic-lock.xml');
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage("lookup on select 'findForUpdate' requires static SQL without locks");
-        (new MapperXmlParser())->parseString(str_replace(
+        (new MappingCompiler())->validateXml(str_replace(
             'id="findForUpdate"', 'id="findForUpdate" lookup="primaryKey"', $xml
         ));
     }

@@ -3,11 +3,10 @@ declare(strict_types=1);
 
 namespace Test\Unit;
 
-use Archetype\Codegen\Generator\Planner\EntityCacheRefreshPlanner;
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
-use Archetype\Codegen\Parser\MapperParseException;
-use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\MappingException;
+use Archetype\Codegen\Planning\EntityCacheRefreshPlanner;
 use Archetype\Mapping\Mapper;
 use Archetype\Mapping\ResultMap;
 use Archetype\Mapping\Select;
@@ -70,17 +69,17 @@ XML;
 
     public function testVariadicParametersCannotSupplyOnePartOfAnEntityKey(): void
     {
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage("lookup on select 'find' requires scalar int or string key parameters");
-        (new MapperXmlParser())->parseString(self::XML, VariadicLookupRepository::class);
+        (new MappingCompiler())->validateXml(self::XML, VariadicLookupRepository::class);
     }
 
     /** @dataProvider unsupportedLookups */
     public function testRejectsUnsafeOptIn(string $from, string $to): void
     {
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage('lookup');
-        (new MapperXmlParser())->parseString(str_replace($from, $to, self::XML), LookupRepository::class);
+        (new MappingCompiler())->validateXml(str_replace($from, $to, self::XML), LookupRepository::class);
     }
 
     public static function unsupportedLookups(): iterable

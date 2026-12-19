@@ -5,8 +5,7 @@ namespace Test\Integration;
 
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
-use Archetype\Codegen\Parser\MapperParseException;
-use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\MappingException;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
 use PHPUnit\Framework\TestCase;
@@ -97,16 +96,16 @@ SQL;
 
     public function testProjectionMustDeclareAtLeastOneChoice(): void
     {
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage("projection 'Fields' requires at least one field or aggregate");
-        (new MapperXmlParser())->parseString('<mapper namespace="Test\EmptyFields"><projection id="Fields"/></mapper>');
+        (new MappingCompiler())->validateXml('<mapper namespace="Test\EmptyFields"><projection id="Fields"/></mapper>');
     }
 
     public function testAliasesAreUniqueAcrossFieldsAndAggregates(): void
     {
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage("Duplicate name 'cost' in projection 'Fields'");
-        (new MapperXmlParser())->parseString(<<<'XML'
+        (new MappingCompiler())->validateXml(<<<'XML'
 <mapper namespace="Test\Aliases">
   <projection id="Fields">
     <sum name="cost" column="amount"/>
@@ -118,9 +117,9 @@ XML);
 
     public function testStaticProjectionRequiresAMarkerOutsideQuotes(): void
     {
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage('requires /*projection*/ placeholder');
-        (new MapperXmlParser())->parseString(<<<'XML'
+        (new MappingCompiler())->validateXml(<<<'XML'
 <mapper namespace="Test\MissingMarker">
   <projection id="Fields"><field name="amount" column="amount"/></projection>
   <select id="rows" projection="Fields" resultType="array">SELECT '/*projection*/' FROM sales</select>
@@ -139,9 +138,9 @@ XML);
     /** @dataProvider invalidStarAggregates */
     public function testOnlyCountCanAggregateAStar(string $function): void
     {
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage('COUNT(*)');
-        (new MapperXmlParser())->parseString(<<<XML
+        (new MappingCompiler())->validateXml(<<<XML
 <mapper namespace="Test\InvalidStar">
   <projection id="Fields"><$function name="total" column="*"/></projection>
 </mapper>

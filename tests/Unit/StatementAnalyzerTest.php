@@ -4,14 +4,13 @@ declare(strict_types=1);
 namespace Test\Unit;
 
 use Archetype\Codegen\Analysis\StatementAnalyzer;
-use Archetype\Codegen\Generator\CollectionKeyResolver;
-use Archetype\Codegen\Generator\Planner\CollectionCacheMutationPlanner;
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\ResultMapIr;
 use Archetype\Codegen\Ir\StatementIr;
 use Archetype\Codegen\MappingCompiler;
-use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\Planning\CollectionCacheMutationPlanner;
+use Archetype\Codegen\Planning\CollectionKeyResolver;
 use PHPUnit\Framework\TestCase;
 
 final class StatementAnalyzerTest extends TestCase
@@ -19,7 +18,7 @@ final class StatementAnalyzerTest extends TestCase
     private function statement(string $body): StatementIr
     {
         $xml = '<mapper namespace="App\Example"><update id="write">' . $body . '</update></mapper>';
-        return (new MapperXmlParser())->parseString($xml)->getStatement('write');
+        return (new MappingCompiler())->validateXml($xml)->getStatement('write');
     }
 
     public function testOuterAssignmentsAndBindingsKeepByteOffsetsAndCase(): void

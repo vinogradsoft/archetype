@@ -3,12 +3,12 @@ declare(strict_types=1);
 
 namespace Test\Integration;
 
-use Archetype\Codegen\Dialect\SqlTarget;
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
-use Archetype\Codegen\Parser\MapperParseException;
+use Archetype\Codegen\MappingException;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
+use Archetype\Database\SqlDialect;
 use Archetype\Diagnostics\SqlDiagnostics;
 use Archetype\Mapping\Mapper;
 use Archetype\Mapping\Select;
@@ -47,18 +47,18 @@ final class SqlTargetTest extends TestCase
     {
         $pg = '<insert id="write" upsert="pg" upsertConflict="id">INSERT INTO t(id) VALUES(1)</insert>';
         $my = '<insert id="write" upsert="mysql" upsertConflict="id">INSERT INTO t(id) VALUES(1)</insert>';
-        yield [SqlTarget::PgSql, $my, 'upsert="pg"'];
-        yield [SqlTarget::Sqlite, $my, 'upsert="pg"'];
-        yield [SqlTarget::MySql, $pg, 'upsert="mysql"'];
-        yield [SqlTarget::MariaDb, $pg, 'upsert="mysql"'];
-        yield [SqlTarget::MySql, '<insert id="write" returning="id">INSERT INTO t(id) VALUES(1)</insert>', 'RETURNING'];
-        yield [SqlTarget::MySql, '<insert id="write">INSERT INTO t(id) VALUES(1) RETURNING id</insert>', 'RETURNING'];
-        yield [SqlTarget::Sqlite, '<select id="write" resultType="array" lock="share">SELECT * FROM t</select>', 'row locks'];
-        yield [SqlTarget::Sqlite, '<select id="write" resultType="array">SELECT * FROM t FOR UPDATE</select>', 'row locks'];
+        yield [SqlDialect::PgSql, $my, 'upsert="pg"'];
+        yield [SqlDialect::Sqlite, $my, 'upsert="pg"'];
+        yield [SqlDialect::MySql, $pg, 'upsert="mysql"'];
+        yield [SqlDialect::MariaDb, $pg, 'upsert="mysql"'];
+        yield [SqlDialect::MySql, '<insert id="write" returning="id">INSERT INTO t(id) VALUES(1)</insert>', 'RETURNING'];
+        yield [SqlDialect::MySql, '<insert id="write">INSERT INTO t(id) VALUES(1) RETURNING id</insert>', 'RETURNING'];
+        yield [SqlDialect::Sqlite, '<select id="write" resultType="array" lock="share">SELECT * FROM t</select>', 'row locks'];
+        yield [SqlDialect::Sqlite, '<select id="write" resultType="array">SELECT * FROM t FOR UPDATE</select>', 'row locks'];
     }
 
     /** @dataProvider incompatibleStatements */
-    public function testDialectErrorsKeepStatementIdentity(SqlTarget $dialect, string $body, string $cause): void
+    public function testDialectErrorsKeepStatementIdentity(SqlDialect $dialect, string $body, string $cause): void
     {
         $xml = '<mapper namespace="Test\Example">' . $body . '</mapper>';
         $compiler = new MappingCompiler();
@@ -66,7 +66,7 @@ final class SqlTargetTest extends TestCase
         try {
             $compiler->compileXml($xml, dialect: $dialect);
             self::fail('Expected incompatible statement to fail');
-        } catch (MapperParseException $error) {
+        } catch (MappingException $error) {
             self::assertSame('write', $error->statementId);
             self::assertStringContainsString($dialect->value, $error->getMessage());
             self::assertStringContainsString($cause, $error->getMessage());
@@ -82,12 +82,12 @@ final class SqlTargetTest extends TestCase
 </mapper>
 XML;
         $compiler = new MappingCompiler();
-        $portable = $compiler->compileXml($xml, dialect: SqlTarget::Sqlite);
-        self::assertStringContainsString('ON CONFLICT (id) DO NOTHING RETURNING id', $portable->sql['put']->standard->sql);
-        $archive = $compiler->compileXml($xml, profile: 'archive', dialect: SqlTarget::MariaDb);
-        self::assertStringContainsString('ON DUPLICATE KEY UPDATE', $archive->sql['put']->standard->sql);
+        $portable = $compiler->compileXml($xml, dialect: SqlDialect::Sqlite);
+        self::assertStringContainsString('ON CONFLICT (id) DO NOTHING RETURNING id', $portable->sql['put']->primary->sql);
+        $archive = $compiler->compileXml($xml, profile: 'archive', dialect: SqlDialect::MariaDb);
+        self::assertStringContainsString('ON DUPLICATE KEY UPDATE', $archive->sql['put']->primary->sql);
         $this->expectExceptionMessage('upsert="mysql"');
-        $compiler->compileXml($xml, dialect: SqlTarget::MySql);
+        $compiler->compileXml($xml, dialect: SqlDialect::MySql);
     }
 
     public function testPortableQueryAndQuotedKeywordsAreUnaffected(): void
@@ -101,7 +101,7 @@ XML;
         $generator = new StubGenerator();
         $compiler = new MappingCompiler();
         $expected = $generator->generate($compiler->compileXml($xml));
-        foreach (SqlTarget::cases() as $dialect) {
+        foreach (SqlDialect::cases() as $dialect) {
             self::assertSame($expected, $generator->generate($compiler->compileXml($xml, dialect: $dialect)));
         }
     }
@@ -109,17 +109,17 @@ XML;
     public function testAttributeAndHybridCompilationUseTheSameDialect(): void
     {
         $compiler = new MappingCompiler();
-        $attribute = $compiler->compileAttributes(AnnotatedTarget::class, SqlTarget::PgSql);
-        self::assertSame([], $attribute->sql['read']->standard->bindings);
-        self::assertNull($attribute->sql['read']->mysql);
+        $attribute = $compiler->compileAttributes(AnnotatedTarget::class, SqlDialect::PgSql);
+        self::assertSame([], $attribute->sql['read']->primary->bindings);
+        self::assertSame([], $attribute->sql['read']->alternatives);
         $hybrid = $compiler->compileXml(
             '<mapper namespace="Test\Generated\AnnotatedTarget"/>',
             interface: AnnotatedTarget::class,
             hybrid: new Mapper('Test\Generated\AnnotatedTarget'),
-            dialect: SqlTarget::MySql,
+            dialect: SqlDialect::MySql,
         );
-        self::assertSame(['n' => 'n'], $hybrid->sql['read']->standard->bindings);
-        self::assertNull($hybrid->sql['read']->mysql);
+        self::assertSame(['n' => 'n'], $hybrid->sql['read']->primary->bindings);
+        self::assertSame([], $hybrid->sql['read']->alternatives);
     }
 
     public function testSqliteExecutesTheConflictClauseAndReturnsTheUpdatedRow(): void
@@ -131,7 +131,7 @@ XML;
   </insert>
 </mapper>
 XML;
-        $mapping = (new MappingCompiler())->compileXml($sql, dialect: SqlTarget::Sqlite);
+        $mapping = (new MappingCompiler())->compileXml($sql, dialect: SqlDialect::Sqlite);
         foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
             require_once $file;
         }
@@ -148,9 +148,9 @@ XML;
         $compiler = new MappingCompiler();
         $registry = new ClientRegistry();
         $registry->register('default', static fn() => new PdoClient(new SqliteAccess([])));
-        $matching = $compiler->compileAttributes(AnnotatedTarget::class, SqlTarget::Sqlite);
+        $matching = $compiler->compileAttributes(AnnotatedTarget::class, SqlDialect::Sqlite);
         self::assertSame(['errors' => [], 'warnings' => []], SqlDiagnostics::validate([$matching], $registry));
-        $wrong = $compiler->compileAttributes(AnnotatedTarget::class, SqlTarget::MySql);
+        $wrong = $compiler->compileAttributes(AnnotatedTarget::class, SqlDialect::MySql);
         $errors = SqlDiagnostics::validate([$wrong], $registry, strict: true);
         self::assertTrue($errors['stopped']);
         self::assertStringContainsString("Expected dialect 'mysql' for client 'default', found 'sqlite'", $errors['errors'][0]);
@@ -188,19 +188,19 @@ SQL;
 SELECT 'it\'s #{hidden}   still' AS path, 'hi '' #{hidden}' AS s, #{user.id}, #{user.id} # #{ignored}
 SQL;
         $compiler = new MappingCompiler();
-        foreach (SqlTarget::cases() as $target) {
+        foreach (SqlDialect::cases() as $target) {
             $sql = match ($target) {
-                SqlTarget::Sqlite => $standard,
-                SqlTarget::PgSql => $pg,
+                SqlDialect::Sqlite => $standard,
+                SqlDialect::PgSql => $pg,
                 default => $mysql,
             };
             $mapping = $compiler->compileXml('<mapper namespace="Test\Quote">'
                 . '<select id="read" resultType="array">' . $sql . '</select></mapper>', dialect: $target);
             $plan = $mapping->sql['read'];
-            self::assertNull($plan->mysql);
+            self::assertSame([], $plan->alternatives);
             self::assertSame(['user.id' => 'user__id'], $plan->keys);
-            self::assertSame(['user__id' => 'user.id'], $plan->standard->bindings);
-            self::assertSame(str_replace(['#{user.id}', ' # #{ignored}'], [':user__id', ''], $sql), trim($plan->standard->sql));
+            self::assertSame(['user__id' => 'user.id'], $plan->primary->bindings);
+            self::assertSame(str_replace(['#{user.id}', ' # #{ignored}'], [':user__id', ''], $sql), trim($plan->primary->sql));
         }
     }
 
@@ -211,7 +211,7 @@ SQL;
   <select id="read" resultType="array">SELECT 'C:\' AS path, #{id}</select>
 </mapper>
 XML;
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage('--dialect');
         (new MappingCompiler())->compileXml($xml);
     }
@@ -223,23 +223,23 @@ XML;
   <select id="read" resultType="array">SELECT 'C:\' AS path, #{id}</select>
 </mapper>
 XML;
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage('Unclosed SQL quote');
-        (new MappingCompiler())->compileXml($xml, dialect: SqlTarget::MySql);
+        (new MappingCompiler())->compileXml($xml, dialect: SqlDialect::MySql);
     }
 
     public function testAttributeDynamicTagAfterAClosingBackslashUsesTheSelectedTarget(): void
     {
         $compiler = new MappingCompiler();
-        $mapping = $compiler->compileAttributes(AttributeQuotes::class, SqlTarget::Sqlite);
+        $mapping = $compiler->compileAttributes(AttributeQuotes::class, SqlDialect::Sqlite);
         $hybrid = $compiler->compileXml(
             '<mapper namespace="Test\Generated\AttributeQuotes"/>',
             interface: AttributeQuotes::class,
             hybrid: new Mapper('Test\Generated\AttributeQuotes'),
-            dialect: SqlTarget::Sqlite,
+            dialect: SqlDialect::Sqlite,
         );
         self::assertEquals($mapping->sql, $hybrid->sql);
-        self::assertNotNull($mapping->sql['quoted']->standard->nodes);
+        self::assertNotNull($mapping->sql['quoted']->primary->nodes);
         foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
             require_once $file;
         }
@@ -259,12 +259,12 @@ XML;
     /** @dataProvider rawPlaceholdersBeforeClauses */
     public function testMysqlValidationSeesClausesAfterAPlaceholder(string $option, string $tail, string $error): void
     {
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage($error);
         (new MappingCompiler())->compileXml(<<<XML
 <mapper namespace="Test\Sql">
   <select id="read" resultType="array" {$option}>SELECT 'it\\'s fine', #{id} FROM items {$tail}</select>
 </mapper>
-XML, dialect: SqlTarget::MySql);
+XML, dialect: SqlDialect::MySql);
     }
 }

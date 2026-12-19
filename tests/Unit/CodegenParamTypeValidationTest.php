@@ -3,15 +3,15 @@ declare(strict_types=1);
 
 namespace Test\Unit;
 
-use Archetype\Codegen\Parser\MapperParseException;
-use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\MappingCompiler;
+use Archetype\Codegen\MappingException;
 use PHPUnit\Framework\TestCase;
 
 final class CodegenParamTypeValidationTest extends TestCase
 {
     public function testInterfaceOrderAndParameterKindsSurviveValidation(): void
     {
-        $mapper = (new MapperXmlParser())->parseString(<<<'XML'
+        $mapper = (new MappingCompiler())->validateXml(<<<'XML'
             <mapper namespace="Test\Validation">
               <select id="compare" resultType="array">
                 SELECT #{right.id}, #{value}, #{options.id}, #{left.id}, #{count}
@@ -39,8 +39,8 @@ final class CodegenParamTypeValidationTest extends TestCase
               <select id="raw" resultType="array">SELECT #{second}, #{first}, #{second}</select>
             </mapper>
             XML;
-        $parser = new MapperXmlParser();
-        $inferred = $parser->parseString($xml)->getStatement('raw');
+        $parser = new MappingCompiler();
+        $inferred = $parser->validateXml($xml)->getStatement('raw');
         self::assertNull($inferred->getMethodSignature());
         self::assertSame(['second', 'first'], $inferred->getParamOrder());
         self::assertSame('array', $inferred->getReturnType());
@@ -51,7 +51,7 @@ final class CodegenParamTypeValidationTest extends TestCase
             return true;
         }, E_USER_WARNING);
         try {
-            $declared = $parser->parseString($xml, ParameterValidationMethods::class)->getStatement('raw');
+            $declared = $parser->validateXml($xml, ParameterValidationMethods::class)->getStatement('raw');
         } finally {
             restore_error_handler();
         }
@@ -70,9 +70,9 @@ final class CodegenParamTypeValidationTest extends TestCase
             . '</mapper>';
 
         try {
-            (new MapperXmlParser())->parseString($xml, ParameterValidationMethods::class);
+            (new MappingCompiler())->validateXml($xml, ParameterValidationMethods::class);
             self::fail('A malformed method contract passed validation.');
-        } catch (MapperParseException $error) {
+        } catch (MappingException $error) {
             self::assertSame($message, $error->getMessage());
         }
     }
@@ -108,21 +108,21 @@ final class CodegenParamTypeValidationTest extends TestCase
 
     public function testRejectsUnionParamType(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $path = $this->rootPath('tests/fixtures/xml/params/invalid-union.xml');
 
         $this->assertFileExists($path);
-        $this->expectException(MapperParseException::class);
-        $parser->parseFile($path);
+        $this->expectException(MappingException::class);
+        $parser->validateFile($path);
     }
 
     public function testAllowsNullableParamType(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $path = $this->rootPath('tests/fixtures/xml/params/nullable-param.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
+        $mapper = $parser->validateFile($path);
 
         $this->assertSame(
             'Archetype\\Codegen\\User\\ExampleUser\\Nullable\\NullableRepository',

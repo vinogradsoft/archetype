@@ -3,46 +3,46 @@ declare(strict_types=1);
 
 namespace Test\Unit;
 
-use Archetype\Codegen\Parser\MapperParseException;
-use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\MappingCompiler;
+use Archetype\Codegen\MappingException;
 use PHPUnit\Framework\TestCase;
 
 final class CodegenAuditPolicyTest extends TestCase
 {
     public function testAuditActorParamMustExistInInterface(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-audit-policy-invalid-param.xml');
 
         $this->assertFileExists($path);
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage("Unknown parameter 'actorId' for auditActorParam");
 
-        $parser->parseFile($path);
+        $parser->validateFile($path);
     }
 
     public function testAuditActorParamMustBeScalar(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-audit-policy-invalid-type.xml');
 
         $this->assertFileExists($path);
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage("auditActorParam 'actorId' must be scalar");
 
-        $parser->parseFile($path);
+        $parser->validateFile($path);
     }
 
     public function testAuditByColumnsRequireActorParamConfig(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-audit-policy-invalid-config.xml');
 
         $this->assertFileExists($path);
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage('auditActorParam is required');
 
-        $parser->parseFile($path);
+        $parser->validateFile($path);
     }
 
     private function rootPath(string $relative): string

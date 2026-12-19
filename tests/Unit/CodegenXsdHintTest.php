@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 namespace Test\Unit;
 
-use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\MappingCompiler;
 use PHPUnit\Framework\TestCase;
 
 final class CodegenXsdHintTest extends TestCase
@@ -42,11 +42,11 @@ final class CodegenXsdHintTest extends TestCase
 
     public function testParserAcceptsNoNamespaceSchemaLocationHint(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-user-xsd.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
+        $mapper = $parser->validateFile($path);
 
         $this->assertSame('Archetype\\Codegen\\User\\ExampleUser', $mapper->getNamespace());
         $this->assertNotNull($mapper->getStatement('getUser'));

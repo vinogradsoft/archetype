@@ -4,7 +4,7 @@ declare(strict_types=1);
 namespace Test\Unit;
 
 use Archetype\Codegen\Ir\Sql\ExpressionKind;
-use Archetype\Codegen\Parser\MapperParseException;
+use Archetype\Codegen\MappingException;
 use Archetype\Codegen\Parser\TestExpressionParser;
 use PHPUnit\Framework\TestCase;
 
@@ -38,7 +38,7 @@ final class TestExpressionParserSafetyTest extends TestCase
     {
         $parser = new TestExpressionParser();
 
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage('Unexpected token');
 
         $parser->parse('phpinfo()');
@@ -48,7 +48,7 @@ final class TestExpressionParserSafetyTest extends TestCase
     {
         $parser = new TestExpressionParser();
 
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage('Unexpected character');
 
         $parser->parse("a == b; system('id')");
@@ -66,14 +66,14 @@ final class TestExpressionParserSafetyTest extends TestCase
 
     public function testMalformedNumberPointsAtTheStartOfTheToken(): void
     {
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage("'1.2.3' at offset 5 in test expression 'n == 1.2.3'");
         (new TestExpressionParser())->parse('n == 1.2.3');
     }
 
     public function testUnboundNestedReferenceIsRejectedEvenWithoutAnInterface(): void
     {
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage('user.profile.id');
         (new TestExpressionParser())->parse('user.profile.id != null');
     }

@@ -4,10 +4,11 @@ declare(strict_types=1);
 namespace Archetype\Codegen\Generator\Renderer;
 
 use Archetype\Codegen\Generator\GeneratorContext;
-use Archetype\Codegen\Generator\Planner\ParameterBinding;
-use Archetype\Codegen\Generator\Planner\PropertyRead;
-use Archetype\Codegen\Generator\Planner\PropertyReadKind;
+use Archetype\Codegen\Generator\PhpLiteral;
 use Archetype\Codegen\Ir\MapperIr;
+use Archetype\Codegen\Planning\ParameterBinding;
+use Archetype\Codegen\Planning\PropertyRead;
+use Archetype\Codegen\Planning\PropertyReadKind;
 
 final class PropertyAccessRenderer
 {
@@ -89,8 +90,8 @@ final class PropertyAccessRenderer
             ];
         }
 
-        $mapsExpr = $this->context->renderArrayLiteral($maps, 4);
-        $typeIndexExpr = $this->context->renderArrayLiteral($mapper->defaultPropertyMapIds(), 4);
+        $mapsExpr = PhpLiteral::renderArrayLiteral($maps, 4);
+        $typeIndexExpr = PhpLiteral::renderArrayLiteral($mapper->defaultPropertyMapIds(), 4);
 
         return <<<PHP
     private const PROPERTY_MAPS = {$mapsExpr};

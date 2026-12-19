@@ -4,8 +4,7 @@ declare(strict_types=1);
 namespace Test\Unit;
 
 use Archetype\Codegen\MappingCompiler;
-use Archetype\Codegen\Parser\MapperParseException;
-use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\MappingException;
 use PHPUnit\Framework\TestCase;
 
 final class UpsertDialectTest extends TestCase
@@ -65,7 +64,7 @@ XML;
     /** @dataProvider comments */
     public function testTrailingCommentsCannotDisableTheGeneratedClause(string $dialect, string $comment, string $clause): void
     {
-        $mapper = (new MapperXmlParser())->parseString(<<<XML
+        $mapper = (new MappingCompiler())->validateXml(<<<XML
 <mapper namespace="Example">
   <insert id="put" upsert="{$dialect}" upsertConflict="id">
     INSERT INTO tags (id) VALUES (1); {$comment}
@@ -90,17 +89,17 @@ XML);
 XML);
         foreach (['writePg', 'writeMy'] as $id) {
             $plan = $compiled->sql[$id];
-            self::assertNull($plan->mysql);
-            self::assertSame(['id' => 'id'], $plan->standard->bindings);
-            self::assertStringNotContainsString('hidden', $plan->standard->sql);
+            self::assertSame([], $plan->alternatives);
+            self::assertSame(['id' => 'id'], $plan->primary->bindings);
+            self::assertStringNotContainsString('hidden', $plan->primary->sql);
         }
-        self::assertStringEndsWith('DO NOTHING RETURNING id', $compiled->sql['writePg']->standard->sql);
-        self::assertStringEndsWith('ON DUPLICATE KEY UPDATE id = id', $compiled->sql['writeMy']->standard->sql);
+        self::assertStringEndsWith('DO NOTHING RETURNING id', $compiled->sql['writePg']->primary->sql);
+        self::assertStringEndsWith('ON DUPLICATE KEY UPDATE id = id', $compiled->sql['writeMy']->primary->sql);
     }
 
     public function testExplicitReturningFollowsTheGeneratedConflictClause(): void
     {
-        $mapper = (new MapperXmlParser())->parseString(<<<'XML'
+        $mapper = (new MappingCompiler())->validateXml(<<<'XML'
 <mapper namespace="Example">
   <insert id="put" upsert="pg" upsertConflict="id">
     INSERT INTO tags (id) VALUES (1) RETURNING id;
@@ -126,9 +125,9 @@ XML);
     /** @dataProvider invalidDirectives */
     public function testInvalidDirectiveFailsDuringCompilation(string $options, string $tail, string $reason): void
     {
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage($reason);
-        (new MapperXmlParser())->parseString(<<<XML
+        (new MappingCompiler())->validateXml(<<<XML
 <mapper namespace="Example">
   <insert id="put" {$options}>INSERT INTO tags (id) VALUES (#{id}) {$tail}</insert>
 </mapper>
@@ -149,11 +148,11 @@ XML);
 </mapper>
 XML);
         foreach (['store', 'path'] as $id) {
-            self::assertSame(['id' => 'id'], $compiled->sql[$id]->standard->bindings);
+            self::assertSame(['id' => 'id'], $compiled->sql[$id]->primary->bindings);
             self::assertSame(['id'], $compiled->mapper->getStatement($id)->getParamOrder());
-            self::assertNull($compiled->sql[$id]->mysql);
+            self::assertSame([], $compiled->sql[$id]->alternatives);
         }
-        self::assertStringContainsString("'it\\'s #{ignored}', :id) ON DUPLICATE", $compiled->sql['store']->standard->sql);
-        self::assertStringContainsString("'C:\\', :id) ON CONFLICT", $compiled->sql['path']->standard->sql);
+        self::assertStringContainsString("'it\\'s #{ignored}', :id) ON DUPLICATE", $compiled->sql['store']->primary->sql);
+        self::assertStringContainsString("'C:\\', :id) ON CONFLICT", $compiled->sql['path']->primary->sql);
     }
 }

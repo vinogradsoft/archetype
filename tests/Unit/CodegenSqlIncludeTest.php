@@ -4,8 +4,7 @@ declare(strict_types=1);
 namespace Test\Unit;
 
 use Archetype\Codegen\MappingCompiler;
-use Archetype\Codegen\Parser\MapperParseException;
-use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\MappingException;
 use PHPUnit\Framework\TestCase;
 
 final class CodegenSqlIncludeTest extends TestCase
@@ -57,9 +56,9 @@ XML;
     /** @dataProvider ambiguousBranches */
     public function testDynamicBranchCannotSplitAQuotedSpan(string $expr): void
     {
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage('Unclosed SQL quote or comment');
-        (new MapperXmlParser())->parseString('<mapper namespace="Test\Split">'
+        (new MappingCompiler())->validateXml('<mapper namespace="Test\Split">'
             . '<select id="find" resultType="array">SELECT ' . $expr . '</select></mapper>');
     }
 
@@ -74,18 +73,18 @@ XML;
   </select>
 </mapper>
 XML;
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage('in <sql id="bad"> in <select id="find">');
-        (new MapperXmlParser())->parseString($xml);
+        (new MappingCompiler())->validateXml($xml);
     }
 
     public function testSqlIncludeIsExpanded(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-user-include.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
+        $mapper = $parser->validateFile($path);
 
         $statement = $mapper->getStatement('getUser');
         $this->assertNotNull($statement);
@@ -99,31 +98,31 @@ XML;
 
     public function testSqlIncludeUnknownRefidFails(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $path = $this->rootPath('tests/fixtures/xml/include/include-missing.xml');
 
         $this->assertFileExists($path);
-        $this->expectException(\Archetype\Codegen\Parser\MapperParseException::class);
-        $parser->parseFile($path);
+        $this->expectException(\Archetype\Codegen\MappingException::class);
+        $parser->validateFile($path);
     }
 
     public function testSqlIncludeCycleFails(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $path = $this->rootPath('tests/fixtures/xml/include/include-cycle.xml');
 
         $this->assertFileExists($path);
-        $this->expectException(\Archetype\Codegen\Parser\MapperParseException::class);
-        $parser->parseFile($path);
+        $this->expectException(\Archetype\Codegen\MappingException::class);
+        $parser->validateFile($path);
     }
 
     public function testNestedSqlIncludeIsExpanded(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $path = $this->rootPath('tests/fixtures/xml/include/include-nested.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
+        $mapper = $parser->validateFile($path);
 
         $statement = $mapper->getStatement('getUser');
         $this->assertNotNull($statement);
@@ -135,11 +134,11 @@ XML;
 
     public function testSqlWhitespaceIsNormalized(): void
     {
-        $parser = new MapperXmlParser();
+        $parser = new MappingCompiler();
         $path = $this->rootPath('tests/fixtures/xml/sql/sql-formatting.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->parseFile($path);
+        $mapper = $parser->validateFile($path);
 
         $statement = $mapper->getStatement('getUser');
         $this->assertNotNull($statement);

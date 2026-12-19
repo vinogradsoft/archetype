@@ -3,14 +3,14 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Generator;
 
-use Archetype\Codegen\Generator\Planner\MapperCachePlan;
 use Archetype\Codegen\Generator\Renderer\CacheDependencies;
+use Archetype\Codegen\Php\GeneratedNames;
+use Archetype\Codegen\Planning\MapperCachePlan;
 use Archetype\Database\ClientRegistryInterface;
 
 final class RegistryGenerator
 {
     public function __construct(
-        private readonly GeneratorContext $context,
         private readonly PhpClassWriter $classes
     ) {}
 
@@ -21,11 +21,11 @@ final class RegistryGenerator
         string $mapperClass,
         MapperCachePlan $cache,
     ): string {
-        $namespace = $this->context->namespaceOf($registryClass);
-        $class = $this->context->classNameOf($registryClass);
-        $dataAccessShort = $this->context->classNameOf($dataAccessClass);
-        $objectConstructorShort = $this->context->classNameOf($objectConstructorClass);
-        $mapperShort = $this->context->classNameOf($mapperClass);
+        $namespace = GeneratedNames::namespaceOf($registryClass);
+        $class = GeneratedNames::shortClass($registryClass);
+        $dataAccessShort = GeneratedNames::shortClass($dataAccessClass);
+        $objectConstructorShort = GeneratedNames::shortClass($objectConstructorClass);
+        $mapperShort = GeneratedNames::shortClass($mapperClass);
 
         $cacheParameters = CacheDependencies::parameters($cache->enabled(), promote: false);
         $dataAccessArgs = CacheDependencies::arguments($cache->needsQueryCache());

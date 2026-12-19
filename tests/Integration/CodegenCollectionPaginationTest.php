@@ -5,8 +5,7 @@ namespace Test\Integration\CollectionPaging;
 
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
-use Archetype\Codegen\Parser\MapperParseException;
-use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\MappingException;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
 use PHPUnit\Framework\TestCase;
@@ -48,9 +47,9 @@ XML;
     public function testAutomaticPagingCannotSplitJoinedCollections(string $page, string $map): void
     {
         $maps = self::MAPS;
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage("Select 'owners' cannot paginate a joined collection");
-        (new MapperXmlParser())->parseString(<<<XML
+        (new MappingCompiler())->validateXml(<<<XML
 <mapper namespace="Test\Generated\CollectionPaging" interface="Test\Integration\CollectionPaging\PageMethods">
   $maps
   <resultMap id="Container" type="Test\Integration\CollectionPaging\Container">
@@ -139,9 +138,9 @@ XML;
     /** @dataProvider invalidCompositeBindings */
     public function testCompositeBatchRequiresBindingsToNamedParts(string $item, string $invalid): void
     {
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage("Relation batch select 'batch' cannot bind '{$invalid}'");
-        (new MapperXmlParser())->parseString($this->compositeBatch($item));
+        (new MappingCompiler())->validateXml($this->compositeBatch($item));
     }
 
     private function scalarBatch(string $item = '#{region}'): string
@@ -166,9 +165,9 @@ XML;
 
     public function testScalarBatchCannotReadPropertiesFromAnInteger(): void
     {
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage("Relation batch select 'byRegion' cannot bind 'region.id'");
-        (new MapperXmlParser())->parseString($this->scalarBatch('#{region.id}'));
+        (new MappingCompiler())->validateXml($this->scalarBatch('#{region.id}'));
     }
 
     public function testOneNamedBatchColumnStillProvidesScalarKeys(): void
@@ -250,16 +249,16 @@ XML;
 
     public function testMissingImplicitTenantArgumentFailsInTheParser(): void
     {
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage("Relation select 'items' must have exactly one parameter");
-        (new MapperXmlParser())->parseString($this->scopedMapping('code'));
+        (new MappingCompiler())->validateXml($this->scopedMapping('code'));
     }
 
     public function testBatchMethodMustAcceptOnlyTheKeyListIncludingImplicitParameters(): void
     {
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage("Relation batch select 'byKeys' must use only parameter 'keys'");
-        (new MapperXmlParser())->parseString($this->scopedMapping('{code=code,region=region}', true));
+        (new MappingCompiler())->validateXml($this->scopedMapping('{code=code,region=region}', true));
     }
 
     public function testColumnCannotSupplyAnObjectToASecondarySelect(): void
@@ -269,9 +268,9 @@ XML;
             'column="{owner=code,region=region}" select="items"',
             self::MAPS
         );
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage("Relation select 'items' parameter 'owner' must accept a scalar column");
-        (new MapperXmlParser())->parseString(<<<XML
+        (new MappingCompiler())->validateXml(<<<XML
 <mapper namespace="Test\Generated\ScalarKey" interface="Test\Integration\CollectionPaging\ObjectKeyMethods">
   $maps
   <select id="all" resultMap="Owner">SELECT region, code FROM owners</select>
@@ -289,9 +288,9 @@ XML);
             'column="region" select="byRegion"',
             self::MAPS
         );
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage("Relation select 'byRegion' parameter 'regions' must accept a scalar column");
-        (new MapperXmlParser())->parseString(<<<XML
+        (new MappingCompiler())->validateXml(<<<XML
 <mapper namespace="Test\Generated\ScalarKey" interface="Test\Integration\CollectionPaging\NamedMethods">
   $maps
   <select id="all" resultMap="Owner">SELECT region, code FROM owners</select>

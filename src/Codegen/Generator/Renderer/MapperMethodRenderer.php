@@ -4,39 +4,25 @@ declare(strict_types=1);
 namespace Archetype\Codegen\Generator\Renderer;
 
 use Archetype\Codegen\Generator\CodeWriter;
-use Archetype\Codegen\Generator\GeneratedNames;
 use Archetype\Codegen\Generator\GeneratorContext;
-use Archetype\Codegen\Generator\Planner\BatchEmissionPath;
-use Archetype\Codegen\Generator\Planner\BatchEvictionPlan;
-use Archetype\Codegen\Generator\Planner\CrudSide;
-use Archetype\Codegen\Generator\Planner\CurrentKeyPlan;
-use Archetype\Codegen\Generator\Planner\DirectWritePlan;
-use Archetype\Codegen\Generator\Planner\KeySourceKind;
-use Archetype\Codegen\Generator\Planner\LookupOldKeyPlan;
-use Archetype\Codegen\Generator\Planner\RelationMutationEmissionPath;
-use Archetype\Codegen\Generator\Planner\StatementReadPlan;
-use Archetype\Codegen\Generator\Planner\SnapshotAction;
-use Archetype\Codegen\Generator\Planner\StatementKeyPlan;
-use Archetype\Codegen\Generator\Planner\WriteGraphPlan;
-use Archetype\Codegen\Ir\EmbeddableMapIr;
 use Archetype\Codegen\Ir\MapperIr;
-use Archetype\Codegen\Ir\ResultMapIr;
 use Archetype\Codegen\Ir\StatementIr;
+use Archetype\Codegen\Php\GeneratedNames;
+use Archetype\Codegen\Planning\MapperWritePlan;
+use Archetype\Codegen\Planning\StatementReadPlan;
+use Archetype\Codegen\Planning\WriteGraphPlan;
 
-/**
- * @phpstan-import-type ResolvedKey from L2CacheSyncRenderer
- */
-final class MapperMethodRenderer
+final readonly class MapperMethodRenderer
 {
-    private int $embeddableCounter = 0;
-    private readonly ScalarSelectRenderer $scalars;
-    private readonly MappedSelectRenderer $objects;
+    private ScalarSelectRenderer $scalars;
+    private MappedSelectRenderer $objects;
 
     public function __construct(
-        private readonly GeneratorContext $context,
+        private GeneratorContext $context,
+        private MappedStateRenderer $access,
         RelationCodeRenderer $relationRenderer,
-        private readonly DirectWritePlan $writes,
-        private readonly L2CacheSyncRenderer $l2CacheSyncRenderer,
+        private MapperWritePlan $writes,
+        private L2CacheSyncRenderer $l2CacheSyncRenderer,
         IdentityMapRenderer $identityMapRenderer,
     ) {
         $this->scalars = new ScalarSelectRenderer($context);
@@ -50,9 +36,8 @@ final class MapperMethodRenderer
         string $objectConstructorShort,
         WriteGraphPlan $graph,
     ): string {
-        $this->embeddableCounter = 0;
         $methodName = $statement->getId();
-        [$signature, $args] = $this->context->renderStatementParameters($mapper, $statement);
+        [$signature, $args] = GeneratorContext::renderStatementParameters($statement);
 
         $returnDecl = $this->context->renderReturnDecl($statement);
         if ($statement->getKind() === StatementIr::KIND_SELECT) {
@@ -114,7 +99,10 @@ PHP;
         $type = $statement->getReturnType() ?? 'mixed';
         $result = GeneratedNames::localVariable($statement, 'result');
         $returning = $statement->getReturning();
-        [$before, $after] = $this->renderCollectionCacheSyncMutationParts($statement, $mapper);
+        $evictions = new CollectionMutationRenderer(
+            $this->context, $this->access, $this->writes->direct, $this->l2CacheSyncRenderer,
+        );
+        [$before, $after] = $evictions->render($statement, $mapper);
         $writer = new CodeWriter(baseIndent: 8);
         $parameter = $statement->getSelectKey()?->getKeyFromParam();
         $provided = $parameter === null ? null : $this->renderScalarKey($writer, $statement, '$' . $parameter);
@@ -165,7 +153,7 @@ PHP;
                 return;
             }
             $items = GeneratedNames::localVariable($statement, 'items');
-            $builder = $this->context->buildMethodName($map);
+            $builder = $this->context->methods($map)->build;
             $writer->line("{$items} = [];");
             $writer->line("foreach ({$rows} as {$row}) {");
             $writer->line("    {$items}[] = \$this->objectConstructor->{$builder}({$row});");
@@ -184,14 +172,12 @@ PHP;
         if ($map === null) {
             $writer->line("return {$row};");
         } elseif ($target === null) {
-            $builder = $this->context->buildMethodName($map);
+            $builder = $this->context->methods($map)->build;
             $writer->line("return \$this->objectConstructor->{$builder}({$row});");
         } else {
-            $hydrator = $this->context->hydrateMethodName($map);
-            foreach ($map->getIdProperties() as $property) {
-                $writer->addLines($this->context->renderKeyAssignment(
-                    $mapper, $statement, $map->getType(), '$' . $target, $property, null, $map
-                ));
+            $hydrator = $this->context->methods($map)->hydrate;
+            foreach ($this->writes->keys[$statement->getId()] ?? [] as $assignment) {
+                $writer->addLines($this->access->renderKeyAssignment($statement, $assignment, '$' . $target, null));
             }
             $writer->line("\$this->objectConstructor->{$hydrator}(\${$target}, {$row});");
             $writer->line($type === 'void' ? 'return;' : "return \${$target};");
@@ -219,7 +205,7 @@ PHP;
             $writer->line('}');
             if ($provided === null) {
                 $row = GeneratedNames::localVariable($statement, 'row');
-                $query = $this->context->selectKeyMethodName($statement->getId());
+                $query = GeneratedNames::selectKey($statement->getId());
                 $writer->line("{$row} = \$this->dataAccess->{$query}({$args})[0] ?? null;");
                 $value = $this->renderScalarKey($writer, $statement, "{$row} === null ? null : reset({$row})");
             }
@@ -227,11 +213,10 @@ PHP;
             $value = $this->renderScalarKey($writer, $statement, "{$result}['lastInsertId']");
         }
         $target = $key?->getKeyParam();
-        $property = $key?->getKeyProperty();
-        if ($target !== null && $property !== null) {
-            $writer->addLines($this->context->renderKeyAssignment(
-                $mapper, $statement, $key->getKeyParamType(), '$' . $target, $property, $value
-            ));
+        if ($target !== null) {
+            foreach ($this->writes->keys[$statement->getId()] ?? [] as $assignment) {
+                $writer->addLines($this->access->renderKeyAssignment($statement, $assignment, '$' . $target, $value));
+            }
         }
         $writer->line("return {$value};");
     }
@@ -262,502 +247,5 @@ PHP;
         $writer->line("    throw new \\UnexpectedValueException('Conversion changes identity for {$statement->getId()}');");
         $writer->line('}');
         return $cast;
-    }
-
-    /**
-     * @return array{0:string[],1:string[]}
-     */
-    private function renderCollectionCacheSyncMutationParts(StatementIr $statement, MapperIr $mapper): array
-    {
-        [$ownerSetup, $ownerAction, $ownerCaptureVars, $ownerChanges] = $this->renderCrudCollectionCacheActions(
-            $statement,
-            $mapper,
-            CrudSide::OWNER,
-        );
-        [$relationSetup, $relationAction, $relationCaptureVars] = $this->renderRelationMutationCollectionCacheActions(
-            $statement,
-            $mapper
-        );
-        [$targetSetup, $targetAction, $targetCaptureVars, $targetChanges] = $this->renderCrudCollectionCacheActions(
-            $statement,
-            $mapper,
-            CrudSide::TARGET,
-        );
-
-        $setup = array_merge($ownerSetup, $relationSetup, $targetSetup);
-        $action = array_merge($ownerAction, $relationAction, $targetAction);
-        $captureVars = array_merge($ownerCaptureVars, $relationCaptureVars, $targetCaptureVars);
-
-        if ($action === []) {
-            return [[], []];
-        }
-
-        $immediate = [...$ownerChanges, ...$targetChanges];
-        $captures = array_values(array_unique($captureVars));
-
-        return [
-            $setup,
-            $this->l2CacheSyncRenderer->renderSyncAction($immediate, $action, $captures, $statement->getClient()),
-        ];
-    }
-
-    /**
-     * @return array{string[], string[], string[], string[]} Before SQL, after commit, captures and local snapshot changes.
-     */
-    private function renderCrudCollectionCacheActions(StatementIr $statement, MapperIr $mapper, CrudSide $side): array
-    {
-        $owner = $side === CrudSide::OWNER;
-        $plans = $owner
-            ? ($this->writes->owners[$statement->getId()] ?? [])
-            : ($this->writes->targets[$statement->getId()] ?? []);
-        $setup = $action = $captureVars = $changes = [];
-        $prefix = $owner ? '$__colCacheOwner' : '$__colCacheTarget';
-        $counter = $owner ? 1500 : 2000;
-        foreach ($plans as $plan) {
-            $counter++;
-            $map = $plan->map;
-            $current = $plan->current === null ? null : $this->renderKeyArguments(
-                $plan->current, $mapper, $map, $prefix . 'Arg', $counter,
-            );
-            $old = null;
-            $key = '$__targetKey' . $counter;
-            $snapshot = '$__targetSnapshot' . $counter;
-            $type = $this->context->identityTypeLiteral($map);
-            if ($plan->identity !== null) {
-                [$parts, $values] = $this->renderKeyArguments($plan->identity, $mapper, $map, '$__targetKeyPart', $counter);
-                array_push($setup, ...$parts);
-                $setup[] = "{$key} = " . $this->context->renderKeyExpr(array_values($values)) . ';';
-                if ($plan->snapshotFields !== null) {
-                    $old = $this->l2CacheSyncRenderer->renderSnapshotKey(
-                        $plan->snapshotFields, $snapshot, $prefix . 'OldArg', $counter,
-                    );
-                    $read = "{$snapshot} = {$key} !== null ? \$this->snapshotStore->get({$type}, {$key}) : null;";
-                    array_unshift($old[0], $read);
-                }
-            }
-
-            $where = $lookup = null;
-            if ($plan->recovery !== null) {
-                if ($plan->lookup !== null) {
-                    $lookup = $this->renderKeyArguments(
-                        $plan->recovery, $mapper, $map, $prefix . 'LookupOldArg', $counter, $plan->lookup,
-                    );
-                } else {
-                    $where = $this->renderKeyArguments($plan->recovery, $mapper, $map, $prefix . 'WhereArg', $counter);
-                }
-            }
-
-            [$prepare, $evict, $captures, $changed] = $this->l2CacheSyncRenderer->renderCrudEviction(
-                $plan->emission, $plan->relationId, $plan->order, $counter, $current, $old, $where, $lookup,
-            );
-            array_push($setup, ...$prepare);
-            array_push($action, ...$evict);
-            array_push($captureVars, ...$captures);
-
-            if ($plan->snapshot === SnapshotAction::NONE) {
-                continue;
-            }
-            $remove = "\$this->snapshotStore->remove({$type}, {$key}, \$__cacheTx);";
-            if ($plan->snapshot === SnapshotAction::REMOVE) {
-                $changes[] = $remove;
-            } elseif ($plan->snapshot === SnapshotAction::REMOVE_IF_KEY_CHANGED) {
-                $changes[] = "if ({$snapshot} !== null && {$changed}) {";
-                $changes[] = '    ' . $remove;
-                $changes[] = '}';
-            }
-        }
-
-        return [$setup, $action, $captureVars, $changes];
-    }
-
-    /**
-     * @return array{0:string[],1:string[],2:string[]}
-     */
-    private function renderRelationMutationCollectionCacheActions(StatementIr $statement, MapperIr $mapper): array
-    {
-        $plans = $this->writes->relations[$statement->getId()] ?? [];
-        $setup = $action = $captureVars = [];
-        $normalizedBatchParams = [];
-        foreach ($plans as $index => $plan) {
-            $counter = $index + 1;
-            if ($plan instanceof BatchEvictionPlan) {
-                if (!isset($normalizedBatchParams[$plan->batchParam])) {
-                    array_push($setup, ...$this->renderIterableParamSnapshotSetup($plan->batchParam, $counter));
-                    $normalizedBatchParams[$plan->batchParam] = true;
-                }
-                [$prepare, $evict, $captures] = $this->renderBatchRelationMutationCollectionCacheAction(
-                    $mapper, $plan, $counter,
-                );
-            } else {
-                $prefix = match ($plan->path) {
-                    RelationMutationEmissionPath::OWNER_CURRENT => '$__colCacheArg',
-                    RelationMutationEmissionPath::TARGET_CURRENT => '$__colCacheTargetArg',
-                    RelationMutationEmissionPath::TARGET_LOOKUP => '$__colCacheTargetLookupOldArg',
-                };
-                $resolved = $this->renderKeyArguments(
-                    $plan->arguments, $mapper, $plan->map, $prefix, $counter, $plan->lookup,
-                );
-                [$prepare, $evict, $captures] = $this->l2CacheSyncRenderer->renderKeyEviction(
-                    $plan->relationId, $plan->order, $counter, $resolved,
-                );
-            }
-            array_push($setup, ...$prepare);
-            array_push($action, ...$evict);
-            array_push($captureVars, ...$captures);
-        }
-
-        return [$setup, $action, $captureVars];
-    }
-
-    /**
-     * @return array{0:string[],1:string[],2:string[]}
-     */
-    private function renderBatchRelationMutationCollectionCacheAction(
-        MapperIr $mapper,
-        BatchEvictionPlan $batchPlan,
-        int $counter
-    ): array {
-        $relationId = $batchPlan->relationId;
-        $relationIdLiteral = var_export($relationId, true);
-        $targetMap = $batchPlan->map;
-        $paramOrder = $batchPlan->order;
-        $mutationType = $batchPlan->mutationType;
-        $batchParamVar = '$' . $batchPlan->batchParam;
-        $itemVar = '$__colCacheBatchItem' . $counter;
-        $fallbackVar = '$__colCacheBatchFallback' . $counter;
-        $itemHasNullVar = '$__colCacheBatchHasNull' . $counter;
-        $keysVar = '$__colCacheBatchKeys' . $counter;
-        $oldKeysVar = '$__colCacheBatchOldKeys' . $counter;
-        $resolvedKeyVar = '$__colCacheBatchResolvedKey' . $counter;
-        $resolvedOldKeyVar = '$__colCacheBatchResolvedOldKey' . $counter;
-        $currentResolved = $batchPlan->current === null ? null : $this->renderBatchCurrentKey(
-            $batchPlan->current, $mapper, $targetMap, $itemVar, '$__colCacheBatchTargetArg', $counter,
-        );
-        $lookupResolved = $batchPlan->lookup === null ? null : $this->renderBatchLookupKey(
-            $batchPlan->lookup, $mapper, $targetMap, $itemVar, '$__colCacheBatchTargetLookupArg', $counter,
-        );
-
-        $setup = [];
-        $setup[] = "{$fallbackVar} = false;";
-        $setup[] = "{$keysVar} = [];";
-        if ($batchPlan->path === BatchEmissionPath::UPDATE_DUAL) {
-            $setup[] = "{$oldKeysVar} = [];";
-        }
-        $setup[] = "foreach ({$batchParamVar} as {$itemVar}) {";
-
-        // Emit based on planner's strategy — runtime null guards stay here
-        match ($batchPlan->path) {
-            BatchEmissionPath::UPDATE_DUAL => (function () use (
-                &$setup, $currentResolved, $lookupResolved,
-                $relationId, $mutationType, $paramOrder,
-                $itemHasNullVar, $fallbackVar, $keysVar, $oldKeysVar,
-                $resolvedKeyVar, $resolvedOldKeyVar, $relationIdLiteral, $counter,
-            ): void {
-                [$currentItemSetup, $currentArgVars] = $currentResolved;
-                [$lookupItemSetup, $lookupArgVars] = $lookupResolved;
-                foreach ($currentItemSetup as $line) {
-                    $setup[] = '    ' . $line;
-                }
-                foreach ($lookupItemSetup as $line) {
-                    $setup[] = '    ' . $line;
-                }
-                $setup[] = "    {$itemHasNullVar} = false;";
-                foreach ($paramOrder as $paramName) {
-                    $currentArgVar = $currentArgVars[$paramName] ?? null;
-                    $lookupArgVar = $lookupArgVars[$paramName] ?? null;
-                    if (!is_string($currentArgVar) || $currentArgVar === '' || !is_string($lookupArgVar) || $lookupArgVar === '') {
-                        throw new \RuntimeException(
-                            "Cached collection relation '{$relationId}' batch mutation '{$mutationType}' requires deterministic old/new key args."
-                        );
-                    }
-                    $setup[] = "    if ({$currentArgVar} === null || {$lookupArgVar} === null) {";
-                    $setup[] = "        {$itemHasNullVar} = true;";
-                    $setup[] = '    }';
-                }
-                $setup[] = "    if ({$itemHasNullVar}) {";
-                $setup[] = "        {$fallbackVar} = true;";
-                $setup[] = '        break;';
-                $setup[] = '    }';
-                foreach ($this->renderBatchCollectionCacheKeySetCaptureSetup(
-                    $relationIdLiteral, $keysVar, $resolvedKeyVar,
-                    $paramOrder, $currentArgVars, $counter, 4,
-                ) as $line) {
-                    $setup[] = $line;
-                }
-                foreach ($this->renderBatchCollectionCacheKeySetCaptureSetup(
-                    $relationIdLiteral, $oldKeysVar, $resolvedOldKeyVar,
-                    $paramOrder, $lookupArgVars, $counter + 10000, 4,
-                ) as $line) {
-                    $setup[] = $line;
-                }
-            })(),
-
-            BatchEmissionPath::UPDATE_STABLE_CURRENT, BatchEmissionPath::SINGLE_CURRENT => $this->emitBatchSingleKeySetLoop(
-                $setup, $currentResolved, $relationId, $mutationType,
-                $paramOrder, $itemHasNullVar, $fallbackVar, $keysVar,
-                $resolvedKeyVar, $relationIdLiteral, $counter, 'current-key',
-            ),
-
-            BatchEmissionPath::UPDATE_STABLE_LOOKUP, BatchEmissionPath::SINGLE_LOOKUP => $this->emitBatchSingleKeySetLoop(
-                $setup, $lookupResolved, $relationId, $mutationType,
-                $paramOrder, $itemHasNullVar, $fallbackVar, $keysVar,
-                $resolvedKeyVar, $relationIdLiteral, $counter, 'lookup-key',
-            ),
-        };
-        $setup[] = '}';
-
-        $action = [];
-        $action[] = "if ({$fallbackVar}) {";
-        $action[] = "    throw new \\RuntimeException('Cached collection relation {$relationId} batch mutation {$mutationType} requires non-null deterministic key values.');";
-        $action[] = '} else {';
-        $action[] = "    foreach (array_keys({$keysVar}) as {$resolvedKeyVar}) {";
-        $action[] = "        \$this->l2CollectionCacheEvict({$relationIdLiteral}, {$resolvedKeyVar});";
-        $action[] = '    }';
-        if ($batchPlan->path === BatchEmissionPath::UPDATE_DUAL) {
-            $action[] = "    foreach (array_keys({$oldKeysVar}) as {$resolvedOldKeyVar}) {";
-            $action[] = "        if (!isset({$keysVar}[{$resolvedOldKeyVar}])) {";
-            $action[] = "            \$this->l2CollectionCacheEvict({$relationIdLiteral}, {$resolvedOldKeyVar});";
-            $action[] = '        }';
-            $action[] = '    }';
-        }
-        $action[] = '}';
-
-        $captureVars = [$fallbackVar, $keysVar];
-        if ($batchPlan->path === BatchEmissionPath::UPDATE_DUAL) {
-            $captureVars[] = $oldKeysVar;
-        }
-
-        return [$setup, $action, $captureVars];
-    }
-
-    /**
-     * @param string[] $paramOrder
-     * @param string[] $setup
-     * @param array{string[],array<string,string>}|null $resolved
-     */
-    private function emitBatchSingleKeySetLoop(
-        array &$setup,
-        ?array $resolved,
-        string $relationId,
-        string $mutationType,
-        array $paramOrder,
-        string $itemHasNullVar,
-        string $fallbackVar,
-        string $keysVar,
-        string $resolvedKeyVar,
-        string $relationIdLiteral,
-        int $counter,
-        string $argKindLabel,
-    ): void {
-        [$itemSetup, $argVars] = $resolved;
-        foreach ($itemSetup as $line) {
-            $setup[] = '    ' . $line;
-        }
-        $setup[] = "    {$itemHasNullVar} = false;";
-        foreach ($paramOrder as $paramName) {
-            $argVar = $argVars[$paramName] ?? null;
-            if (!is_string($argVar) || $argVar === '') {
-                throw new \RuntimeException(
-                    "Cached collection relation '{$relationId}' batch mutation '{$mutationType}' requires deterministic {$argKindLabel} args."
-                );
-            }
-            $setup[] = "    if ({$argVar} === null) {";
-            $setup[] = "        {$itemHasNullVar} = true;";
-            $setup[] = '    }';
-        }
-        $setup[] = "    if ({$itemHasNullVar}) {";
-        $setup[] = "        {$fallbackVar} = true;";
-        $setup[] = '        break;';
-        $setup[] = '    }';
-        foreach ($this->renderBatchCollectionCacheKeySetCaptureSetup(
-            $relationIdLiteral, $keysVar, $resolvedKeyVar,
-            $paramOrder, $argVars, $counter, 4,
-        ) as $line) {
-            $setup[] = $line;
-        }
-    }
-
-    /**
-     * @return string[]
-     */
-    private function renderIterableParamSnapshotSetup(string $paramName, int $counter): array
-    {
-        $paramVar = '$' . $paramName;
-        $snapshotVar = '$__colCacheBatchItems' . $counter;
-        $sourceVar = '$__colCacheBatchSource' . $counter;
-
-        return [
-            "{$snapshotVar} = [];",
-            "if (is_iterable({$paramVar})) {",
-            "    foreach ({$paramVar} as {$sourceVar}) {",
-            "        {$snapshotVar}[] = {$sourceVar};",
-            '    }',
-            '}',
-            "{$paramVar} = {$snapshotVar};",
-        ];
-    }
-
-    /**
-     * @param string[] $paramOrder
-     * @param array<string, string> $argVars
-     * @return string[]
-     */
-    private function renderBatchCollectionCacheKeySetCaptureSetup(
-        string $relationIdLiteral,
-        string $keysVar,
-        string $keyVar,
-        array $paramOrder,
-        array $argVars,
-        int $counter,
-        int $indent = 0
-    ): array {
-        $pad = str_repeat(' ', $indent);
-        $paramsVar = '$__colCacheParams' . $counter;
-        $lines = [];
-        $lines[] = "{$pad}{$paramsVar} = [];";
-        foreach ($paramOrder as $paramName) {
-            $argVar = $argVars[$paramName];
-            $paramNameLiteral = var_export($paramName, true);
-            $lines[] = "{$pad}{$paramsVar}[{$paramNameLiteral}] = {$argVar};";
-        }
-        $lines[] = "{$pad}{$keyVar} = \$this->l2CollectionCacheKey({$relationIdLiteral}, {$paramsVar});";
-        $lines[] = "{$pad}if ({$keyVar} !== null) {";
-        $lines[] = "{$pad}    {$keysVar}[{$keyVar}] = true;";
-        $lines[] = "{$pad}}";
-
-        return $lines;
-    }
-
-    /** @return ResolvedKey */
-    private function renderBatchLookupKey(
-        LookupOldKeyPlan $plan,
-        MapperIr $mapper,
-        ResultMapIr $resultMap,
-        string $objectVar,
-        string $varPrefix,
-        int $counter,
-    ): array {
-        $expressions = [];
-        foreach ($plan->lookupArgs as $arg) {
-            $expr = $this->renderResultMapObjectReadExpr($mapper, $resultMap, $objectVar, $arg['property'], typeKnown: false);
-            $expressions[] = "is_object({$objectVar}) ? ({$expr}) : null";
-        }
-
-        return $this->l2CacheSyncRenderer->renderLookupKey($plan, $expressions, $varPrefix, $counter);
-    }
-
-    /** @return ResolvedKey */
-    private function renderKeyArguments(
-        StatementKeyPlan $plan,
-        MapperIr $mapper,
-        ResultMapIr $resultMap,
-        string $varPrefix,
-        int $counter,
-        ?LookupOldKeyPlan $lookup = null,
-    ): array {
-        $expressions = [];
-        foreach ($plan->paramSources as $source) {
-            $param = '$' . $source['sourceParam'];
-            $expressions[] = match ($source['sourceKind']) {
-                KeySourceKind::SCALAR_PARAM => $param,
-                KeySourceKind::RESULT_MAP_OBJECT_READ => $this->renderResultMapObjectReadExpr(
-                    $mapper, $resultMap, $param, $source['property'],
-                ),
-                KeySourceKind::WRITE_MAP_OBJECT_READ => $this->renderWriteMapObjectReadExpr($param, $source['property']),
-            };
-        }
-        if ($lookup !== null) {
-            return $this->l2CacheSyncRenderer->renderLookupKey($lookup, $expressions, $varPrefix, $counter);
-        }
-
-        $setup = $argVars = [];
-        foreach ($expressions as $index => $expr) {
-            $argVar = $varPrefix . $counter . '_' . $index;
-            $setup[] = "{$argVar} = {$expr};";
-            $argVars[$plan->paramSources[$index]['paramName']] = $argVar;
-        }
-        return [$setup, $argVars];
-    }
-
-    /** @return ResolvedKey */
-    private function renderBatchCurrentKey(
-        CurrentKeyPlan $plan,
-        MapperIr $mapper,
-        ResultMapIr $resultMap,
-        string $objectVar,
-        string $varPrefix,
-        int $counter,
-    ): array {
-        $setup = [];
-        $argVars = [];
-
-        foreach (array_keys($plan->paramProperties) as $idx => $paramName) {
-            $property = $plan->paramProperties[$paramName];
-
-            $expr = $this->renderResultMapObjectReadExpr($mapper, $resultMap, $objectVar, $property, typeKnown: false);
-
-            $argVar = $varPrefix . $counter . '_' . $idx;
-            $setup[] = "{$argVar} = is_object({$objectVar}) ? ({$expr}) : null;";
-            $argVars[$paramName] = $argVar;
-        }
-
-        return [$setup, $argVars];
-    }
-
-    private function renderResultMapObjectReadExpr(
-        MapperIr $mapper,
-        ResultMapIr $resultMap,
-        string $objectVar,
-        string $property,
-        bool $typeKnown = true
-    ): string {
-        if (str_contains($property, '.')) {
-            [$root, $child] = explode('.', $property, 2);
-            $embeddable = $resultMap->findEmbeddable($root)
-                ?? throw new \LogicException("Missing planned embeddable '{$root}'");
-            $embeddableMap = $mapper->getEmbeddableMap($embeddable->getMapId())
-                ?? throw new \LogicException("Missing planned embeddable map '{$embeddable->getMapId()}'");
-
-            $rootExpr = $this->context->renderMappedRead($mapper, $resultMap, $objectVar, $root, $typeKnown);
-            $tempVar = '$__emb' . $this->embeddableCounter++;
-            $childExpr = $this->renderEmbeddableObjectReadExpr($mapper, $embeddableMap, $tempVar, $child, $typeKnown);
-
-            return "(($tempVar = {$rootExpr}) === null ? null : {$childExpr})";
-        }
-
-        return $this->context->renderMappedRead($mapper, $resultMap, $objectVar, $property, $typeKnown);
-    }
-
-    private function renderEmbeddableObjectReadExpr(
-        MapperIr $mapper,
-        EmbeddableMapIr $embeddableMap,
-        string $objectVar,
-        string $property,
-        bool $typeKnown
-    ): string {
-        if (str_contains($property, '.')) {
-            [$root, $child] = explode('.', $property, 2);
-            $tempVar = '$__emb' . $this->embeddableCounter++;
-            $rootExpr = $this->renderEmbeddableObjectReadExpr($mapper, $embeddableMap, $objectVar, $root, $typeKnown);
-            $childExpr = $this->renderEmbeddableObjectReadExpr($mapper, $embeddableMap, $tempVar, $child, $typeKnown);
-
-            return "(($tempVar = {$rootExpr}) === null ? null : {$childExpr})";
-        }
-
-        return $this->context->renderMappedRead($mapper, $embeddableMap, $objectVar, $property, $typeKnown);
-    }
-
-    private function renderWriteMapObjectReadExpr(string $objectVar, string $property): string
-    {
-        if (str_contains($property, '.')) {
-            [$root, $child] = explode('.', $property, 2);
-            $rootExpr = $this->renderWriteMapObjectReadExpr($objectVar, $root);
-            $tempVar = '$__emb' . $this->embeddableCounter++;
-            $childExpr = $this->renderWriteMapObjectReadExpr($tempVar, $child);
-
-            return "(($tempVar = {$rootExpr}) === null ? null : {$childExpr})";
-        }
-
-        return $this->context->renderReflectionReadExpr($objectVar, $property);
     }
 }

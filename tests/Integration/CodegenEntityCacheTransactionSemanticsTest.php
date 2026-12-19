@@ -443,7 +443,7 @@ final class CodegenEntityCacheTransactionSemanticsTest extends TestCase
         $xml = file_get_contents(self::rootPath('tests/fixtures/xml/codegen/codegen-user-entity-cache-readwrite.xml'));
         $draft = (new MapperXmlParser())->parseDraft(preg_replace('/\s+cache(Usage|Region)="[^"]+"/', '', $xml));
         $draft->mapper->setClassPrefix('IdentityOnly');
-        $mapping = $draft->compile();
+        $mapping = (new MappingCompiler())->compileDraft($draft);
         foreach ($generator->write($mapping, $outDir) as $file) {
             $files[$file] = true;
         }

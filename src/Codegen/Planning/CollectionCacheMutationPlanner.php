@@ -1,0 +1,611 @@
+<?php
+declare(strict_types=1);
+
+namespace Archetype\Codegen\Planning;
+
+use Archetype\Codegen\Ir\MapperIr;
+use Archetype\Codegen\Ir\ResultMapIr;
+use Archetype\Codegen\Ir\StatementIr;
+use Archetype\Codegen\Ir\WriteMapIr;
+
+/**
+ * @phpstan-import-type RelationConfig from CollectionCachePlan
+ * @phpstan-type KeyConfig array{
+ *     relationId:string, paramOrder:string[], paramColumns:array<string,string>,
+ *     ownerProperties?:?array<string,string>, targetProperties?:?array<string,string>
+ * }
+ * @phpstan-type BatchConfig array{
+ *     relationId:string, paramColumns?:array<string,string>, targetProperties?:?array<string,string>
+ * }
+ */
+final class CollectionCacheMutationPlanner
+{
+    public function __construct(
+        private readonly CollectionKeyResolver $keys,
+    ) {}
+
+    /**
+     * @param KeyConfig $config
+     * @return array<string, string>|null
+     */
+    private function keyProperties(array $config, CrudSide $side): ?array
+    {
+        return $side === CrudSide::OWNER
+            ? ($config['ownerProperties'] ?? null)
+            : ($config['targetProperties'] ?? null);
+    }
+
+    /**
+     * Plan once per map and operation. Full and partial updates share the same old-key source.
+     *
+     * @return list<WriteGraphEvictionPlan>
+     */
+    public function planWriteGraphEmission(
+        MapperIr $mapper,
+        ResultMapIr $map,
+        CollectionCachePlan $cache,
+        string $mutationKind,
+    ): array {
+        if (!$cache->affectsType($map->getType())) {
+            return [];
+        }
+
+        $type = ltrim($map->getType(), '\\');
+        $updates = [];
+        if ($mutationKind === StatementIr::KIND_UPDATE) {
+            if ($map->getUpdateIds() === []) {
+                // Relation statements and child writes schedule their own evictions.
+                return [];
+            }
+            if ($map->getIdProperties() === []) {
+                $side = isset($cache->ownerIdsByType[$type]) ? CrudSide::OWNER : CrudSide::TARGET;
+                throw new \RuntimeException(
+                    "Cached collection {$side->value} type '{$type}' requires deterministic write-graph key eviction context."
+                );
+            }
+            foreach ($map->getUpdateIds() as $updateId) {
+                $updates[] = $mapper->getStatement($updateId) ?? throw new \LogicException("Unknown update '{$updateId}'");
+            }
+        }
+        $assigned = $mutationKind === StatementIr::KIND_INSERT ? $this->assignedInsertProperties($mapper, $map) : null;
+        if ($assigned === []) {
+            return [];
+        }
+        $plans = [];
+        foreach (CrudSide::cases() as $side) {
+            $ids = $side === CrudSide::OWNER
+                ? ($cache->ownerIdsByType[$type] ?? [])
+                : ($cache->targetIdsByType[$type] ?? []);
+            foreach ($ids as $id) {
+                $config = $cache->relations[$id];
+                if ($assigned !== null && array_intersect($assigned, $this->keyProperties($config, $side) ?? []) === []) {
+                    continue;
+                }
+                $plans[] = $this->planGraphRelation($mapper, $map, $config, $side, $mutationKind, $updates);
+            }
+        }
+        return $plans;
+    }
+
+    /**
+     * Insert statements already evict keys bound before SQL. Only keys assigned by
+     * the insert need a second read from the entity, once the database has replied.
+     *
+     * @return string[]|null Properties assigned by the insert, or null for a returned row.
+     */
+    private function assignedInsertProperties(MapperIr $mapper, ResultMapIr $map): ?array
+    {
+        $assigned = $map->getIdStrategy() === ResultMapIr::ID_STRATEGY_GENERATED ? $map->getIdProperties() : [];
+        foreach ($map->getInsertIds() as $id) {
+            $statement = $mapper->getStatement($id) ?? throw new \LogicException("Unknown insert '{$id}'");
+            if ($statement->getAssignToParam() !== null) {
+                return null;
+            }
+            $property = $statement->getSelectKey()?->getKeyProperty();
+            if ($property !== null) {
+                $assigned[] = $property;
+            }
+        }
+        return $assigned;
+    }
+
+    /**
+     * @param RelationConfig $config
+     * @param list<StatementIr> $updates
+     */
+    private function planGraphRelation(
+        MapperIr $mapper,
+        ResultMapIr $map,
+        array $config,
+        CrudSide $side,
+        string $mutationKind,
+        array $updates,
+    ): WriteGraphEvictionPlan {
+        $id = $config['relationId'];
+        $order = $config['paramOrder'];
+        $columns = $config['paramColumns'];
+        $properties = $this->keyProperties($config, $side);
+        if ($order === [] || $properties === null || count($columns) !== count($order)) {
+            $this->failWriteGraphMutation($id, "write-graph {$side->value} relation config");
+        }
+
+        $key = [];
+        foreach ($order as $name) {
+            $property = $properties[$name] ?? '';
+            $column = $columns[$name] ?? '';
+            if ($property === '' || $column === '') {
+                $this->failWriteGraphMutation($id, "write-graph {$side->value} key materialization");
+            }
+            $key[$name] = $property;
+        }
+
+        $maskFields = [];
+        $snapshotFields = null;
+        if ($updates !== []) {
+            $snapshotFields = CollectionKeyColumnCandidates::forSnapshot($mapper, $map, $order, $columns, $properties);
+            $maskFields = $this->keys->updateKeyFields($mapper, $map, $updates, $order, $columns, $properties);
+            $where = $this->writeGraphWhereProperties($mapper, $map, $updates, $key, $columns);
+            if ($where !== null) {
+                return new WriteGraphEvictionPlan(
+                    $id, $side, WriteGraphEmissionPath::SNAPSHOT_MISS_WHERE_DUAL, $key, $snapshotFields,
+                    whereProperties: $where, maskFields: $maskFields ?? [],
+                );
+            }
+        }
+
+        if ($updates !== [] || ($side === CrudSide::TARGET && $mutationKind === StatementIr::KIND_DELETE)) {
+            $lookup = $this->planLookupOldRecovery(
+                $mapper, null, $map, $order, $columns, $properties,
+                $side === CrudSide::OWNER ? $config['ownerLookup'] : $config['targetLookup'],
+            );
+            if ($lookup !== null) {
+                $path = $updates !== []
+                    ? WriteGraphEmissionPath::SNAPSHOT_MISS_LOOKUP_DUAL
+                    : WriteGraphEmissionPath::NO_SNAPSHOT_DELETE_LOOKUP_DUAL;
+                return new WriteGraphEvictionPlan(
+                    $id, $side, $path, $key, $snapshotFields, lookup: $lookup, maskFields: $maskFields ?? [],
+                );
+            }
+        }
+
+        if ($updates === []) {
+            return new WriteGraphEvictionPlan($id, $side, WriteGraphEmissionPath::NO_SNAPSHOT_EVICT_CURRENT, $key);
+        }
+
+        if ($maskFields === null) {
+            $this->failWriteGraphMutation($id, "{$side->value} write-graph {$mutationKind} without deterministic old-key source");
+        }
+
+        return new WriteGraphEvictionPlan(
+            $id, $side, WriteGraphEmissionPath::SNAPSHOT_MISS_GUARDED, $key, $snapshotFields, maskFields: $maskFields,
+        );
+    }
+
+    /** @param BatchConfig $config */
+    public function planBatchEmission(
+        MapperIr $mapper,
+        StatementIr $statement,
+        ResultMapIr $resultMap,
+        array $config,
+        bool $currentResolved,
+        bool $lookupResolved,
+        string $mutationType,
+    ): BatchEmissionPlan {
+        $relationId = $config['relationId'];
+
+        if ($mutationType !== 'update_batch') {
+            // Non-update: current wins over lookup; both null → fail
+            if ($currentResolved) {
+                return new BatchEmissionPlan(BatchEmissionPath::SINGLE_CURRENT);
+            }
+            if ($lookupResolved) {
+                return new BatchEmissionPlan(BatchEmissionPath::SINGLE_LOOKUP);
+            }
+            throw new \RuntimeException(
+                "Cached collection relation '{$relationId}' batch mutation '{$mutationType}' is missing deterministic key recovery. Statement '{$statement->getId()}'."
+            );
+        }
+
+        // update_batch: check key stability for single-source paths
+        $stableKey = $this->resolveBatchKeyStability($mapper, $statement, $resultMap, $config);
+
+        // Exact branch priority: dual > stable-current > stable-lookup > fail
+        if ($currentResolved && $lookupResolved) {
+            return new BatchEmissionPlan(BatchEmissionPath::UPDATE_DUAL);
+        }
+        if ($stableKey && $currentResolved) {
+            return new BatchEmissionPlan(BatchEmissionPath::UPDATE_STABLE_CURRENT);
+        }
+        if ($stableKey && $lookupResolved) {
+            return new BatchEmissionPlan(BatchEmissionPath::UPDATE_STABLE_LOOKUP);
+        }
+
+        throw new \RuntimeException(
+            "Cached collection relation '{$relationId}' batch mutation '{$mutationType}' cannot prove deterministic invalidation. Statement '{$statement->getId()}'."
+        );
+    }
+
+    /** @param BatchConfig $config */
+    private function resolveBatchKeyStability(
+        MapperIr $mapper,
+        StatementIr $statement,
+        ResultMapIr $resultMap,
+        array $config,
+    ): bool {
+        $paramColumns = is_array($config['paramColumns'] ?? null) ? $config['paramColumns'] : [];
+        $targetProperties = $config['targetProperties'] ?? null;
+
+        return !$this->keys->mutates(
+            $mapper, $statement, $resultMap, $paramColumns,
+            is_array($targetProperties) ? $targetProperties : null,
+        );
+    }
+
+    /** Choose the first available source for a single-item relation write. */
+    public function planRelationMutationEmission(
+        bool $ownerCurrentResolved,
+        bool $targetCurrentResolved,
+        bool $targetLookupResolved,
+        string $mutationType,
+        string $relationId,
+        ?string $statementId = null,
+    ): RelationMutationEmissionPath {
+        if ($ownerCurrentResolved) {
+            return RelationMutationEmissionPath::OWNER_CURRENT;
+        }
+        if ($targetCurrentResolved) {
+            return RelationMutationEmissionPath::TARGET_CURRENT;
+        }
+        if ($targetLookupResolved) {
+            return RelationMutationEmissionPath::TARGET_LOOKUP;
+        }
+
+        $source = $statementId === null ? '' : " Statement '{$statementId}'.";
+        throw new \RuntimeException(
+            "Cached collection relation '{$relationId}' requires deterministic collection-key invalidation for relation mutation '{$mutationType}' key recovery.{$source}"
+        );
+    }
+
+    /**
+     * Plan CRUD WHERE old-key recovery for a single statement.
+     *
+     * Discovers and filters WHERE tokens per param. Returns null if any
+     * param has zero usable tokens after filtering.
+     *
+     * @param string[] $paramOrder
+     * @param array<string, string> $paramColumns
+     * @param array<string, string>|null $properties
+     */
+    public function planCrudWhereOldRecovery(
+        MapperIr $mapper,
+        StatementIr $statement,
+        ResultMapIr $resultMap,
+        array $paramOrder,
+        array $paramColumns,
+        ?array $properties,
+    ): ?WhereOldKeyPlan {
+        $inputs = [];
+
+        foreach ($paramOrder as $paramName) {
+            $column = $paramColumns[$paramName] ?? null;
+            if (!is_string($column) || $column === '') {
+                return null;
+            }
+            $property = is_array($properties) ? ($properties[$paramName] ?? null) : null;
+
+            $input = $this->keys->previousInput(
+                $mapper, $statement, $resultMap, $column, $property, count($paramOrder) > 1,
+            );
+            if ($input === null) {
+                return null;
+            }
+            $inputs[$paramName] = $input;
+        }
+
+        return new WhereOldKeyPlan($inputs);
+    }
+
+    /**
+     * Plan batch current-key discovery: validate param→property mapping.
+     *
+     * Parity-minimal validation:
+     * - properties[param] must exist and be non-empty
+     * - nested properties (has '.') require embeddable root + embeddableMap
+     *
+     * @param string[] $paramOrder
+     * @param array<string, string>|null $properties
+     */
+    public function planCurrentKey(
+        MapperIr $mapper,
+        ResultMapIr $resultMap,
+        array $paramOrder,
+        ?array $properties,
+    ): ?CurrentKeyPlan {
+        if (!is_array($properties)) {
+            return null;
+        }
+
+        $paramProperties = [];
+        foreach ($paramOrder as $paramName) {
+            $property = $properties[$paramName] ?? null;
+            if (!is_string($property) || $property === '') {
+                return null;
+            }
+
+            if (str_contains($property, '.')) {
+                [$root] = explode('.', $property, 2);
+                $embeddable = $resultMap->findEmbeddable($root);
+                if ($embeddable === null) {
+                    return null;
+                }
+                $embeddableMap = $mapper->getEmbeddableMap($embeddable->getMapId());
+                if ($embeddableMap === null) {
+                    return null;
+                }
+            }
+
+            $paramProperties[$paramName] = $property;
+        }
+
+        return new CurrentKeyPlan($paramProperties);
+    }
+
+    /**
+     * A graph write has no single statement. Collect its candidate columns from all its write maps.
+     *
+     * @param string[] $paramOrder
+     * @param array<string, string> $paramColumns
+     * @param array<string, string>|null $properties
+     * @param array{statementId?: string, paramOrder?: string[], paramColumns?: array<string, string>}|null $lookupConfig
+     */
+    public function planLookupOldRecovery(
+        MapperIr $mapper,
+        ?StatementIr $statement,
+        ResultMapIr $resultMap,
+        array $paramOrder,
+        array $paramColumns,
+        ?array $properties,
+        ?array $lookupConfig,
+    ): ?LookupOldKeyPlan {
+        if ($lookupConfig === null) {
+            return null;
+        }
+
+        $lookupStatementId = is_string($lookupConfig['statementId'] ?? null) ? $lookupConfig['statementId'] : '';
+        $lookupParamOrder = is_array($lookupConfig['paramOrder'] ?? null) ? $lookupConfig['paramOrder'] : [];
+        $lookupParamColumns = is_array($lookupConfig['paramColumns'] ?? null) ? $lookupConfig['paramColumns'] : [];
+        if ($lookupStatementId === '' || $lookupParamOrder === [] || $lookupParamColumns === []) {
+            return null;
+        }
+
+        $idColumns = $resultMap->getIdColumns();
+        $idProperties = $resultMap->getIdProperties();
+        if ($idColumns === [] || count($idColumns) !== count($idProperties)) {
+            return null;
+        }
+
+        $columnToProperty = [];
+        foreach ($idColumns as $idx => $column) {
+            $property = $idProperties[$idx] ?? null;
+            if (!is_string($property) || $property === '') {
+                return null;
+            }
+            $columnToProperty[$column] = $property;
+        }
+
+        $lookupArgs = [];
+        foreach ($lookupParamOrder as $lookupParamName) {
+            $idColumn = $lookupParamColumns[$lookupParamName] ?? null;
+            if (!is_string($idColumn) || $idColumn === '') {
+                return null;
+            }
+
+            $entityProperty = $columnToProperty[$idColumn] ?? null;
+            if ($entityProperty === null) {
+                return null;
+            }
+
+            $lookupArgs[] = ['paramName' => $lookupParamName, 'property' => $entityProperty];
+        }
+
+        $writeMapColumns = $statement === null
+            ? $this->resolveWriteGraphWriteMapColumns($mapper, $resultMap)
+            : $this->writeMapColumnsForResultMap($mapper, $statement, $resultMap);
+
+        $rowCandidates = [];
+        foreach ($paramOrder as $paramName) {
+            $column = $paramColumns[$paramName] ?? null;
+            if (!is_string($column) || $column === '') {
+                return null;
+            }
+
+            $property = is_array($properties) ? ($properties[$paramName] ?? null) : null;
+
+            $candidates = CollectionKeyColumnCandidates::forProperty(
+                $mapper, $resultMap, $column,
+                is_string($property) ? $property : null,
+                $writeMapColumns,
+            );
+
+            $rowCandidates[$paramName] = $candidates;
+        }
+
+        return new LookupOldKeyPlan($lookupStatementId, $lookupArgs, $rowCandidates);
+    }
+
+    /**
+     * Each component must identify one previous property across the entire update chain.
+     * Resolve aliases before comparing candidates, independently of PHP temporary names.
+     *
+     * @param list<StatementIr> $updates
+     * @param array<string, string> $key
+     * @param array<string, string> $columns
+     * @return array<string, string>|null
+     */
+    private function writeGraphWhereProperties(
+        MapperIr $mapper,
+        ResultMapIr $map,
+        array $updates,
+        array $key,
+        array $columns,
+    ): ?array {
+        $previous = [];
+        foreach ($key as $name => $property) {
+            $column = $columns[$name];
+            foreach ($updates as $statement) {
+                $entity = $statement->getMethodSignature()?->firstParameterOfClass($map->getType());
+                if ($entity === null) {
+                    continue;
+                }
+                $input = $this->keys->previousInput($mapper, $statement, $map, $column, $property, count($key) > 1);
+                if ($input === null || $input->root !== $entity || $input->read === null) {
+                    continue;
+                }
+                $candidate = $input->property();
+                if (isset($previous[$name]) && $previous[$name] !== $candidate) {
+                    return null;
+                }
+                $previous[$name] = $candidate;
+            }
+            if (!isset($previous[$name])) {
+                return null;
+            }
+        }
+        return $previous;
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function resolveWriteGraphWriteMapColumns(MapperIr $mapper, ResultMapIr $resultMap): array
+    {
+        $columns = [];
+        foreach (array_merge($resultMap->getUpdateIds(), $resultMap->getDeleteIds()) as $statementId) {
+            $statement = $mapper->getStatement($statementId);
+            if ($statement === null) {
+                continue;
+            }
+            foreach ($this->writeMapColumnsForResultMap($mapper, $statement, $resultMap) as $col => $entry) {
+                $columns[$col] = $entry;
+            }
+        }
+        return $columns;
+    }
+
+    private function failWriteGraphMutation(string $relationId, string $context): never
+    {
+        throw new \RuntimeException(
+            "Cached collection relation '{$relationId}' requires deterministic collection-key invalidation for {$context}."
+        );
+    }
+
+    /** @param KeyConfig $config */
+    public function planCrudEmission(
+        MapperIr $mapper,
+        StatementIr $statement,
+        ResultMapIr $resultMap,
+        array $config,
+        CrudResolutionAvailability $availability,
+        CrudSide $side,
+    ): CrudEmissionPlan {
+        $paramOrder = $config['paramOrder'];
+        $paramColumns = $config['paramColumns'];
+        $properties = $this->keyProperties($config, $side) ?? [];
+
+        $maskFields = $this->keys->updateKeyFields($mapper, $resultMap, [$statement], $paramOrder, $paramColumns, $properties);
+        $currentKeyMode = match ($maskFields) {
+            null => CurrentKeyMode::UNAVAILABLE,
+            [] => CurrentKeyMode::STABLE,
+            default => CurrentKeyMode::GUARDED,
+        };
+        $path = $this->resolveCrudEmissionPath(
+            $availability, $statement, $side, $currentKeyMode, $config['relationId'],
+        );
+
+        return new CrudEmissionPlan($path, $currentKeyMode, $maskFields ?? []);
+    }
+
+    private function resolveCrudEmissionPath(
+        CrudResolutionAvailability $keys,
+        StatementIr $statement,
+        CrudSide $side,
+        CurrentKeyMode $currentKeyMode,
+        string $relationId,
+    ): CrudEmissionPath {
+        $mutationKind = $statement->getKind();
+        $snapshot = $keys->snapshotOldResolved;
+        if ($mutationKind === StatementIr::KIND_INSERT) {
+            if (!$keys->currentResolved) {
+                $this->failCrudMutation($statement, $relationId, "{$side->value} insert key recovery");
+            }
+            return CrudEmissionPath::INSERT_CURRENT;
+        }
+
+        if ($mutationKind === StatementIr::KIND_UPDATE) {
+            if (!$keys->currentResolved) {
+                $this->failCrudMutation($statement, $relationId, "{$side->value} update without deterministic current key");
+            }
+            if ($keys->whereOldResolved) {
+                return $snapshot ? CrudEmissionPath::UPDATE_SNAPSHOT_DUAL_FALLBACK_WHERE : CrudEmissionPath::UPDATE_WHERE_DUAL;
+            }
+            if ($keys->lookupOldResolved) {
+                return $snapshot ? CrudEmissionPath::UPDATE_SNAPSHOT_DUAL_FALLBACK_LOOKUP : CrudEmissionPath::UPDATE_LOOKUP_DUAL;
+            }
+            if ($currentKeyMode === CurrentKeyMode::UNAVAILABLE) {
+                $this->failCrudMutation($statement, $relationId, "{$side->value} update without deterministic old-key source");
+            }
+            return $snapshot ? CrudEmissionPath::UPDATE_SNAPSHOT_DUAL_FALLBACK_GUARDED : CrudEmissionPath::UPDATE_GUARDED_CURRENT;
+        }
+
+        if ($mutationKind === StatementIr::KIND_DELETE) {
+            if ($keys->currentResolved) {
+                if ($keys->whereOldResolved) {
+                    return $snapshot ? CrudEmissionPath::DELETE_SNAPSHOT_DUAL_FALLBACK_WHERE : CrudEmissionPath::DELETE_WHERE_DUAL;
+                }
+                if ($keys->lookupOldResolved) {
+                    return $snapshot ? CrudEmissionPath::DELETE_SNAPSHOT_DUAL_FALLBACK_LOOKUP : CrudEmissionPath::DELETE_LOOKUP_DUAL;
+                }
+                return $snapshot ? CrudEmissionPath::DELETE_SNAPSHOT_DUAL_FALLBACK_CURRENT : CrudEmissionPath::DELETE_CURRENT_ONLY;
+            }
+
+            // Without a current key the target lookup takes precedence over the WHERE clause.
+            if ($keys->whereOldResolved && ($side === CrudSide::OWNER || !$keys->lookupOldResolved)) {
+                return CrudEmissionPath::DELETE_WHERE_ONLY;
+            }
+            if ($keys->lookupOldResolved) {
+                return CrudEmissionPath::DELETE_LOOKUP_ONLY;
+            }
+        }
+
+        $this->failCrudMutation($statement, $relationId, "{$side->value} CRUD fallback");
+    }
+
+    private function failCrudMutation(StatementIr $statement, string $relationId, string $context): never
+    {
+        throw new StatementPlanException(
+            $statement,
+            "Cached collection relation '{$relationId}' requires deterministic collection-key invalidation for {$context}. Statement '{$statement->getId()}'."
+        );
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function writeMapColumnsForResultMap(MapperIr $mapper, StatementIr $statement, ResultMapIr $resultMap): array
+    {
+        $writeMap = $this->resolveWriteMap($mapper, $statement);
+        if ($writeMap === null || ltrim($writeMap->getType(), '\\') !== ltrim($resultMap->getType(), '\\')) {
+            return [];
+        }
+        return WriteMapColumnPlanner::plan($mapper, $writeMap);
+    }
+
+    private function resolveWriteMap(MapperIr $mapper, StatementIr $statement): ?WriteMapIr
+    {
+        $writeMapId = $statement->getWriteMapId();
+        if ($writeMapId === null) {
+            return null;
+        }
+        return $mapper->getWriteMap($writeMapId);
+    }
+}

@@ -5,7 +5,7 @@ namespace Archetype\Codegen\Generator\Renderer;
 
 use Archetype\Codegen\Generator\CodeWriter;
 use Archetype\Codegen\Generator\GeneratorContext;
-use Archetype\Codegen\Generator\Planner\LazyRelationPlan;
+use Archetype\Codegen\Planning\LazyRelationPlan;
 
 final class LazyLoaderRenderer
 {
@@ -35,7 +35,7 @@ final class LazyLoaderRenderer
         $loaderMethod = $plan->loaderMethod;
         $lazyClassExpr = '\\' . $plan->proxyClass;
         $methodName = $statement->getId();
-        $hydrator = $this->context->hydrateMethodName($plan->target);
+        $hydrator = $this->context->methods($plan->target)->hydrate;
         $backref = $query->backref;
         $backrefAssignAccess = $query->backrefAssignAccess;
         $lines = $this->identityMapRenderer->renderReadTransaction($statement);

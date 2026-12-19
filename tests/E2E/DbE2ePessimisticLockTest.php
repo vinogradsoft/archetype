@@ -3,10 +3,10 @@ declare(strict_types=1);
 
 namespace Test\E2E;
 
-use Archetype\Codegen\Dialect\SqlTarget;
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
 use Archetype\Database\ClientRegistry;
+use Archetype\Database\SqlDialect;
 use Archetype\E2E\PessimisticLock\PessimisticLockMapper;
 use Archetype\E2E\PessimisticLock\PessimisticLockRegistry;
 use Archetype\E2E\PessimisticLock\User;
@@ -292,8 +292,8 @@ final class DbE2ePessimisticLockTest extends TestCase
     public function testFixedDialectKeepsLockingPaginationAndActiveBindings(string $driver): void
     {
         $this->connect($driver);
-        $target = $driver === 'pgsql' ? SqlTarget::PgSql
-            : ($this->first->get('default')->providerCapabilities()->usesLockInShareMode ? SqlTarget::MariaDb : SqlTarget::MySql);
+        $target = $driver === 'pgsql' ? SqlDialect::PgSql
+            : ($this->first->get('default')->providerCapabilities()->dialect === SqlDialect::MariaDb ? SqlDialect::MariaDb : SqlDialect::MySql);
         $root = dirname(__DIR__, 2);
         $prefix = 'Fixed' . $target->name;
         $xml = str_replace(
@@ -302,8 +302,8 @@ final class DbE2ePessimisticLockTest extends TestCase
             file_get_contents($root . '/tests/fixtures/xml/e2e/e2e-pessimistic-lock.xml')
         );
         $mapping = (new MappingCompiler())->compileXml($xml, dialect: $target);
-        self::assertSame($target === SqlTarget::MariaDb ? 'LOCK IN SHARE MODE' : 'FOR SHARE', $mapping->sql['share']->lock);
-        self::assertNull($mapping->sql['share']->shareMode);
+        self::assertSame($target === SqlDialect::MariaDb ? 'LOCK IN SHARE MODE' : 'FOR SHARE', $mapping->sql['share']->lock);
+        self::assertSame([], $mapping->sql['share']->lockOverrides);
         foreach ((new StubGenerator())->write($mapping, $root . '/var/generated') as $file) {
             require_once $file;
         }

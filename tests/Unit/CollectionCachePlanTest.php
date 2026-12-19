@@ -3,12 +3,12 @@ declare(strict_types=1);
 
 namespace Test\Unit;
 
-use Archetype\Codegen\Generator\L2CollectionCachePlanner;
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\ResultMapIr;
 use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\Planning\L2CollectionCachePlanner;
 use PHPUnit\Framework\TestCase;
 
 final class CollectionCachePlanTest extends TestCase
@@ -17,7 +17,7 @@ final class CollectionCachePlanTest extends TestCase
 
     public function testCrudAndTypeIndexesUseTheSameRelationForBothSides(): void
     {
-        $mapper = (new MapperXmlParser())->parseFile(self::FIXTURE);
+        $mapper = (new MappingCompiler())->validateFile(self::FIXTURE);
         $plan = (new L2CollectionCachePlanner())->plan($mapper);
         $post = $mapper->getResultMap('PostMap')->getType();
         $comment = $mapper->getResultMap('CommentMap')->getType();
@@ -34,7 +34,7 @@ final class CollectionCachePlanTest extends TestCase
 
     public function testSharedTypeKeepsBindingsForEveryMapWithoutDuplicatingCacheKeys(): void
     {
-        $mapper = (new MapperXmlParser())->parseFile(self::FIXTURE);
+        $mapper = (new MappingCompiler())->validateFile(self::FIXTURE);
         $post = $mapper->getResultMap('PostMap');
         $alias = new ResultMapIr('OtherPost', '\\' . $post->getType(), deleteId: 'deletePost');
         foreach ($post->getFields() as $field) {
@@ -72,7 +72,7 @@ final class CollectionCachePlanTest extends TestCase
         $draft = (new MapperXmlParser())->parseDraft($withoutCollection);
         $draft->mapper->getResultMap('PostMap')->addCollection($full->mapper->getResultMap('PostMap')->getCollections()[0]);
         $generator = new StubGenerator();
-        $after = $generator->generate($draft->compile());
+        $after = $generator->generate((new MappingCompiler())->compileDraft($draft));
         self::assertNotSame($generator->generate($initial), $after);
         self::assertSame($generator->generate($full), $after);
     }

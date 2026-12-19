@@ -3,11 +3,11 @@ declare(strict_types=1);
 
 namespace Test\Integration;
 
-use Archetype\Codegen\Generator\Planner\LazyCollectionReset;
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
-use Archetype\Codegen\Parser\MapperParseException;
+use Archetype\Codegen\MappingException;
 use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\Planning\LazyCollectionReset;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
 use Archetype\Diagnostics\StatementExplanation;
@@ -236,15 +236,15 @@ final class CodegenLazyReloadTest extends TestCase
     public function testAnAssociationProxyCannotChangeClassBasedOnADiscriminator(): void
     {
         $xml = str_replace('resultMap="Featured"', 'resultMap="Item"', self::XML);
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage("lazy association 'featured' requires a target without a discriminator");
-        (new MapperXmlParser())->parseString($xml);
+        (new MappingCompiler())->validateXml($xml);
     }
 
     public function testLazyStateCannotShadowAPropertyOfTheParent(): void
     {
         $xml = str_replace(ShelfItems::class, ConflictingShelfItems::class, self::XML);
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage('reserved property ' . ConflictingShelfItems::class . '::$__lazyStarted');
         (new MappingCompiler())->compileXml($xml);
     }
@@ -252,7 +252,7 @@ final class CodegenLazyReloadTest extends TestCase
     public function testLazyCollectionWithoutAResetOperationFailsDuringCompilation(): void
     {
         $xml = str_replace(ShelfItems::class, \ArrayIterator::class, self::XML);
-        $this->expectException(MapperParseException::class);
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage('must extend ArrayObject or provide public clear()');
         (new MappingCompiler())->compileXml($xml);
     }
@@ -270,10 +270,10 @@ final class CodegenLazyReloadTest extends TestCase
     public function testOnlyACompleteBuildChecksTheProxyClass(string $type, string $message): void
     {
         $draft = (new MapperXmlParser())->parseDraft(str_replace(ShelfItems::class, $type, self::XML));
-        self::assertSame($draft->mapper, $draft->validate());
-        $this->expectException(MapperParseException::class);
+        self::assertSame($draft->mapper, (new MappingCompiler())->validateDraft($draft));
+        $this->expectException(MappingException::class);
         $this->expectExceptionMessage($message);
-        $draft->compile();
+        (new MappingCompiler())->compileDraft($draft);
     }
 
     public function testTheProxyAndTheLoaderShareOneSerializableRelationPlan(): void

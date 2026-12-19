@@ -3,12 +3,11 @@ declare(strict_types=1);
 
 namespace Test\Unit;
 
-use Archetype\Codegen\Generator\GeneratorContext;
 use Archetype\Codegen\Generator\PhpClassWriter;
-use Archetype\Codegen\Generator\Planner\CollectionCacheReadPlan;
 use Archetype\Codegen\Generator\Renderer\CollectionCacheRenderer;
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
+use Archetype\Codegen\Planning\CollectionCacheReadPlan;
 use PHPUnit\Framework\TestCase;
 
 final class PhpRenderingTest extends TestCase
@@ -27,9 +26,9 @@ final class PhpRenderingTest extends TestCase
             }
         };
         $collections = new class extends CollectionCacheRenderer {
-            public function render(CollectionCacheReadPlan $plan, GeneratorContext $context): string
+            public function render(CollectionCacheReadPlan $plan): string
             {
-                return "    // custom cache\n" . parent::render($plan, $context);
+                return "    // custom cache\n" . parent::render($plan);
             }
         };
         $generator = new StubGenerator(classes: $classes, collections: $collections);

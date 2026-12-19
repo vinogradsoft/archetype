@@ -3,108 +3,26 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Generator;
 
-use Archetype\Codegen\Generator\Planner\InsertKeyPlanner;
-use Archetype\Codegen\Generator\Planner\MappedReadPlanner;
-use Archetype\Codegen\Ir\EmbeddableMapIr;
-use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\ResultMapIr;
 use Archetype\Codegen\Ir\StatementIr;
+use Archetype\Codegen\Php\MapperSymbols;
+use Archetype\Codegen\Php\ResultMapMethods;
 
-final class GeneratorContext
+final readonly class GeneratorContext
 {
-    /** @var array<string, array<string, array{string, string}>> PHP declarations and call arguments by interface and method. */
-    private array $interfaceParameters = [];
+    public function __construct(public MapperSymbols $symbols) {}
 
-    public function baseNameFromNamespace(string $namespace): string
+    public function methods(ResultMapIr $map): ResultMapMethods
     {
-        $namespace = trim($namespace, '\\');
-        if ($namespace === '') {
-            throw new \RuntimeException('Empty namespace');
-        }
-        $parts = explode('\\', $namespace);
-        return end($parts) ?: '';
-    }
-
-    public function classShortName(string $fqcn): string
-    {
-        return GeneratedNames::shortClass($fqcn);
-    }
-
-    public function namespaceOf(string $fqcn): string
-    {
-        $fqcn = ltrim($fqcn, '\\');
-        $pos = strrpos($fqcn, '\\');
-        if ($pos === false) {
-            return '';
-        }
-        return substr($fqcn, 0, $pos);
-    }
-
-    public function classNameOf(string $fqcn): string
-    {
-        $fqcn = ltrim($fqcn, '\\');
-        $pos = strrpos($fqcn, '\\');
-        if ($pos === false) {
-            return $fqcn;
-        }
-        return substr($fqcn, $pos + 1);
-    }
-
-    public function studly(string $value): string
-    {
-        return GeneratedNames::studly($value);
-    }
-
-    public function getterName(string $property, ?string $override = null): string
-    {
-        return GeneratedNames::getter($property, $override);
-    }
-
-    public function setterName(string $property, ?string $override = null): string
-    {
-        return GeneratedNames::setter($property, $override);
-    }
-
-    public function selectKeyMethodName(string $statementId): string
-    {
-        return GeneratedNames::selectKey($statementId);
-    }
-
-    public function psr0Path(string $fqcn): string
-    {
-        $fqcn = ltrim($fqcn, '\\');
-        $parts = explode('\\', $fqcn);
-        $class = array_pop($parts);
-        $classPath = str_replace('_', '/', $class);
-        $nsPath = $parts ? implode('/', $parts) : '';
-        $path = $nsPath !== '' ? $nsPath . '/' . $classPath : $classPath;
-        return $path . '.php';
-    }
-
-    public function repositoryClassName(MapperIr $mapper, string $baseName): ?string
-    {
-        $interface = $mapper->getInterface();
-        if ($interface === null) {
-            return null;
-        }
-        $interfaceShort = $this->classNameOf($interface->name);
-        $repoShort = $baseName . 'Repository';
-        if (strcasecmp($interfaceShort, $repoShort) === 0) {
-            $repoShort .= 'Impl';
-        }
-        $namespace = $mapper->getNamespace();
-        return $namespace . '\\' . $repoShort;
+        return $this->symbols->methods($map);
     }
 
     /** @return array{string, string} Parameter declarations and corresponding call arguments. */
-    public function renderStatementParameters(MapperIr $mapper, StatementIr $statement): array
+    public static function renderStatementParameters(StatementIr $statement): array
     {
-        $interface = $mapper->getInterface()?->name;
-        if ($interface !== null) {
-            // Only declared methods have immutable syntax. SQL-only arguments come from the current statement.
-            $method = $statement->getId();
-            return $this->interfaceParameters[$interface][$method] ??=
-                PhpMethodSignature::parameters(new \ReflectionMethod($interface, $method));
+        $signature = $statement->getMethodSignature();
+        if ($signature !== null) {
+            return $signature->syntax;
         }
 
         $parameters = [];
@@ -121,99 +39,6 @@ final class GeneratorContext
         return var_export(ltrim($resultMap->getIdentityType(), '\\'), true);
     }
 
-    public function buildMethodName(ResultMapIr $resultMap): string
-    {
-        $short = $this->classShortName($resultMap->getType());
-        return 'buildFor' . $short;
-    }
-
-    public function hydrateMethodName(ResultMapIr $resultMap): string
-    {
-        $short = $this->classShortName($resultMap->getType());
-        return 'hydrateFor' . $short;
-    }
-
-    public function insertGraphMethodName(ResultMapIr $resultMap): string
-    {
-        $short = $this->classShortName($resultMap->getType());
-        return 'insert' . $short . 'Graph';
-    }
-
-    public function updateSelfMethodName(ResultMapIr $resultMap): string
-    {
-        $short = $this->classShortName($resultMap->getType());
-        return 'update' . $short . 'Self';
-    }
-
-    public function updateGraphMethodName(ResultMapIr $resultMap): string
-    {
-        $short = $this->classShortName($resultMap->getType());
-        return 'update' . $short . 'Graph';
-    }
-
-    public function updateGraphFieldsMethodName(ResultMapIr $resultMap): string
-    {
-        $short = $this->classShortName($resultMap->getType());
-        return 'update' . $short . 'GraphFields';
-    }
-
-    public function updateFieldsMethodName(ResultMapIr $resultMap): string
-    {
-        $short = $this->classShortName($resultMap->getType());
-        return 'update' . $short . 'Fields';
-    }
-
-    public function supportsUpdateFieldsMethodName(ResultMapIr $resultMap): string
-    {
-        $short = $this->classShortName($resultMap->getType());
-        return 'supportsUpdate' . $short . 'Fields';
-    }
-
-    public function updateFieldsAllowlistMethodName(ResultMapIr $resultMap): string
-    {
-        $short = $this->classShortName($resultMap->getType());
-        return 'update' . $short . 'FieldsAllowlist';
-    }
-
-    public function deleteGraphMethodName(ResultMapIr $resultMap): string
-    {
-        $short = $this->classShortName($resultMap->getType());
-        return 'delete' . $short . 'Graph';
-    }
-
-    public function orphanRemovalMethodName(ResultMapIr $resultMap, string $property): string
-    {
-        return GeneratedNames::orphanRemoval($resultMap->getType(), $property);
-    }
-
-    public function orphanRemovalByOwnerMethodName(ResultMapIr $resultMap, string $property): string
-    {
-        return GeneratedNames::orphanRemoval($resultMap->getType(), $property, byOwner: true);
-    }
-
-    /** @param 'attach'|'merge' $operation */
-    public function identityMethodName(ResultMapIr $resultMap, string $operation): string
-    {
-        return $operation . $this->classShortName($resultMap->getType());
-    }
-
-    public function relationHydrator(string $id): string
-    {
-        return 'hydrate' . ucfirst($id) . 'Result';
-    }
-
-    public function snapshotMethodName(ResultMapIr $resultMap): string
-    {
-        $short = $this->classShortName($resultMap->getType());
-        return 'snapshot' . $short;
-    }
-
-    public function persistMissingIdMethodName(ResultMapIr $resultMap): string
-    {
-        $short = $this->classShortName($resultMap->getType());
-        return 'persist' . $short . 'MissingId';
-    }
-
     /**
      * @param string[] $lines
      */
@@ -223,134 +48,10 @@ final class GeneratorContext
         return implode("\n", array_map(static fn(string $line): string => $pad . $line, $lines));
     }
 
-    public function renderSqlNowdoc(string $sql): string
-    {
-        // PHP also accepts indented labels and labels followed by punctuation.
-        // Keep the delimiter out of the body without duplicating the PHP lexer.
-        $label = 'SQL';
-        if (str_contains($sql, $label)) {
-            $label .= '_' . strtoupper(substr(sha1($sql), 0, 12));
-            while (str_contains($sql, $label)) {
-                $label .= '_';
-            }
-        }
-
-        // A final CR would otherwise be swallowed together with the closing LF.
-        $end = str_ends_with($sql, "\r") ? "\r\n" : "\n";
-        return "<<<'{$label}'\n{$sql}{$end}{$label}";
-    }
-
-    /** @param string[] $values */
-    public function renderStringList(array $values): string
-    {
-        $items = array_map(static fn(string $value): string => var_export($value, true), $values);
-        return '[' . implode(', ', $items) . ']';
-    }
-
-    /** @param array<array-key, mixed> $value */
-    public function renderArrayLiteral(array $value, int $indent): string
-    {
-        return $this->exportArrayLiteral($value, $indent);
-    }
-
-    /** @param array<array-key, mixed> $value */
-    private function exportArrayLiteral(array $value, int $indent): string
-    {
-        if ($value === []) {
-            return '[]';
-        }
-        $pad = str_repeat(' ', $indent);
-        $innerPad = str_repeat(' ', $indent + 4);
-        $lines = ['['];
-        foreach ($value as $key => $val) {
-            $keyExpr = is_int($key) ? (string)$key : var_export((string)$key, true);
-            if (is_array($val)) {
-                $valExpr = $this->exportArrayLiteral($val, $indent + 4);
-            } else {
-                $valExpr = var_export($val, true);
-            }
-            $lines[] = $innerPad . $keyExpr . ' => ' . $valExpr . ',';
-        }
-        $lines[] = $pad . ']';
-        return implode("\n", $lines);
-    }
-
-    /**
-     * @param string[] $values
-     */
-    public function renderStringArray(array $values): string
-    {
-        $items = array_map(
-            static fn(string $value): string => var_export($value, true),
-            $values
-        );
-        return '[' . implode(', ', $items) . ']';
-    }
-
-    public function renderMappedRead(
-        MapperIr $mapper,
-        ResultMapIr|EmbeddableMapIr $map,
-        string $object,
-        string $property,
-        bool $typeKnown = true
-    ): string {
-        $plan = MappedReadPlanner::plan($mapper, $map, $property, $typeKnown);
-        return match ($plan['access']) {
-            'getter' => $object . '->' . $this->getterName($property, $plan['getter']) . '()',
-            'property' => "({$object}->{$property} ?? null)",
-            'reflection' => $this->renderReflectionReadExpr($object, $property),
-        };
-    }
-
     public function renderReflectionReadExpr(string $object, string $property): string
     {
         return '\\Archetype\\Codegen\\Runtime\\MapperHelper::readKey('
             . $object . ', ' . var_export($property, true) . ')';
-    }
-
-    /**
-     * A returned row assigns its own fields during hydration. Scalar inserts
-     * also need the assignment itself, using the mapper's key access policy.
-     *
-     * @return list<string>
-     */
-    public function renderKeyAssignment(
-        MapperIr $mapper,
-        StatementIr $statement,
-        ?string $type,
-        string $object,
-        string $property,
-        ?string $value,
-        ?ResultMapIr $map = null
-    ): array {
-        if ($type === null) {
-            throw new \RuntimeException("Missing key target type for {$statement->getId()}");
-        }
-        $map ??= $mapper->findResultMapByType($type);
-        $plan = InsertKeyPlanner::plan($mapper, $map, $type, $property, $value === null);
-        $setter = $plan['setter'];
-        $client = var_export($statement->getClient(), true);
-        $name = var_export($property, true);
-        $helper = '\\Archetype\\Codegen\\Runtime\\MapperHelper';
-        $args = "\$this->dataAccess->transactionExecutor({$client}), {$object}, {$name}";
-        if ($plan['rollbackGetter'] !== null) {
-            $args .= ', ' . var_export($plan['rollbackGetter'], true) . ', ' . var_export($setter, true);
-        }
-        $lines = ["{$helper}::trackKey({$args});"];
-        if ($value !== null) {
-            $lines[] = $setter !== null
-                ? "{$object}->{$setter}({$value});"
-                : "{$helper}::assignKey({$object}, {$name}, {$value});";
-            if ($plan['verify']) {
-                $actual = match (true) {
-                    $plan['rollbackGetter'] !== null => "{$object}->{$plan['rollbackGetter']}()",
-                    $map !== null => $this->renderMappedRead($mapper, $map, $object, $property),
-                    default => $this->renderReflectionReadExpr($object, $property),
-                };
-                array_push($lines, ...$this->renderIdentityCheck($value, $actual, $property));
-            }
-        }
-        return $lines;
     }
 
     /** @return list<string> */
@@ -365,22 +66,6 @@ final class GeneratorContext
             "    throw new \\UnexpectedValueException('{$action} changes identity for {$property}');",
             '}',
         ];
-    }
-
-    /** @return list<string> */
-    public function renderIdentityKeyLines(MapperIr $mapper, ResultMapIr $map, string $entity): array
-    {
-        $lines = [];
-        $parts = [];
-        foreach ($map->getIdProperties() as $index => $property) {
-            $var = '$__keyPart' . $index;
-            $lines[] = $var . ' = ' . $this->renderMappedRead($mapper, $map, $entity, $property) . ';';
-            $parts[] = $var;
-        }
-        if ($parts !== []) {
-            $lines[] = '$__key = ' . $this->renderKeyExpr($parts) . ';';
-        }
-        return $lines;
     }
 
     /**
