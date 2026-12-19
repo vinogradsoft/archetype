@@ -5,11 +5,10 @@ namespace Archetype\Codegen\Ir;
 
 final class RelationMapIr
 {
+    use CacheUsage;
+
     public const string KIND_ASSOCIATION = 'association';
     public const string KIND_COLLECTION = 'collection';
-    public const string CACHE_USAGE_READ_ONLY = ResultMapIr::CACHE_USAGE_READ_ONLY;
-    public const string CACHE_USAGE_NONSTRICT_READ_WRITE = ResultMapIr::CACHE_USAGE_NONSTRICT_READ_WRITE;
-    public const string CACHE_USAGE_READ_WRITE = ResultMapIr::CACHE_USAGE_READ_WRITE;
     public const string OWNERSHIP_OWNED = 'owned';
     public const string OWNERSHIP_REFERENCE = 'reference';
     public const string OWNERSHIP_LINK = 'link';

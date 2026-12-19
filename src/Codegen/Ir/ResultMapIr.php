@@ -5,6 +5,7 @@ namespace Archetype\Codegen\Ir;
 
 final class ResultMapIr
 {
+    use CacheUsage;
     use SealableIr;
 
     public const string ID_STRATEGY_ASSIGNED = 'assigned';
@@ -13,9 +14,6 @@ final class ResultMapIr
     public const string PERSIST_MISSING_ID_INSERT = 'insert';
     public const string DISCRIMINATOR_DEFAULT_ERROR = 'error';
     public const string DISCRIMINATOR_DEFAULT_BASE = 'base';
-    public const string CACHE_USAGE_READ_ONLY = 'read_only';
-    public const string CACHE_USAGE_NONSTRICT_READ_WRITE = 'nonstrict_read_write';
-    public const string CACHE_USAGE_READ_WRITE = 'read_write';
 
     /** @var FieldMapIr[] */
     private array $fields = [];
