@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Parser;
 
+use Archetype\Codegen\Generator\GeneratedNames;
 use Archetype\Codegen\Generator\Planner\WriteGraphPlan;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\PaginationIr;
@@ -68,7 +69,7 @@ final class NameCollisionValidator
 
             $selectKey = $statement->getSelectKey();
             if ($selectKey !== null && $selectKey->getKeyFromParam() === null && $selectKey->getSql() !== '') {
-                $selectKeyMethod = '__selectKeyFor' . ucfirst($statementId);
+                $selectKeyMethod = GeneratedNames::selectKey($statementId);
                 $this->registerGeneratedDataAccessMethodName(
                     $seen,
                     $selectKeyMethod,
@@ -188,7 +189,7 @@ final class NameCollisionValidator
                 if (!$relation->isLazy()) {
                     continue;
                 }
-                $loaderMethod = 'load' . $this->studlyIdentifier($relation->getProperty());
+                $loaderMethod = GeneratedNames::lazyLoader($relation->getProperty());
                 $this->registerGeneratedMapperMethodName(
                     $seen,
                     $loaderMethod,
@@ -203,7 +204,7 @@ final class NameCollisionValidator
                 continue;
             }
             $hasIdentityMethods = true;
-            $short = $this->shortClassName($resultMap->getType());
+            $short = GeneratedNames::shortClass($resultMap->getType());
             $this->registerGeneratedMapperMethodName(
                 $seen,
                 'attach' . $short,
@@ -232,7 +233,7 @@ final class NameCollisionValidator
         }
 
         foreach ($mapper->getResultMaps() as $resultMap) {
-            $short = $this->shortClassName($resultMap->getType());
+            $short = GeneratedNames::shortClass($resultMap->getType());
             $insertIds = $resultMap->getInsertIds();
             $updateIds = $resultMap->getUpdateIds();
             $deleteIds = $resultMap->getDeleteIds();
@@ -300,14 +301,14 @@ final class NameCollisionValidator
             foreach ($graph->orphanOwners[$id] ?? [] as $relation) {
                 $this->registerGeneratedMapperMethodName(
                     $seen,
-                    'delete' . $short . $this->studlyIdentifier($relation->getProperty()) . 'OrphansByOwner',
+                    GeneratedNames::orphanRemoval($resultMap->getType(), $relation->getProperty(), byOwner: true),
                     "write-graph orphanRemovalByOwner method for relation '{$id}.{$relation->getProperty()}'"
                 );
             }
             foreach ($graph->orphanItems[$id] ?? [] as $relation) {
                 $this->registerGeneratedMapperMethodName(
                     $seen,
-                    'delete' . $short . $this->studlyIdentifier($relation->getProperty()) . 'Orphans',
+                    GeneratedNames::orphanRemoval($resultMap->getType(), $relation->getProperty()),
                     "write-graph orphanRemoval method for relation '{$id}.{$relation->getProperty()}'"
                 );
             }
@@ -377,7 +378,7 @@ final class NameCollisionValidator
         $seen = [];
 
         foreach ($mapper->getEmbeddableMaps() as $embeddableMap) {
-            $short = $this->shortClassName($embeddableMap->getType());
+            $short = GeneratedNames::shortClass($embeddableMap->getType());
             $this->registerGeneratedObjectConstructorMethodName(
                 $seen,
                 'buildEmbeddableFor' . $short,
@@ -396,7 +397,7 @@ final class NameCollisionValidator
         }
 
         foreach ($mapper->getResultMaps() as $resultMap) {
-            $short = $this->shortClassName($resultMap->getType());
+            $short = GeneratedNames::shortClass($resultMap->getType());
             $this->registerGeneratedObjectConstructorMethodName(
                 $seen,
                 'buildFor' . $short,
@@ -461,9 +462,9 @@ final class NameCollisionValidator
 
             foreach ($criteria->getFields() as $field) {
                 $fieldName = $field->getName();
-                $fieldStudly = $this->studlyIdentifier($fieldName);
+                $fieldStudly = GeneratedNames::studly($fieldName);
                 foreach ($field->getOps() as $op) {
-                    $opStudly = $this->studlyIdentifier($op);
+                    $opStudly = GeneratedNames::studly($op);
                     $method = 'where' . $fieldStudly . $opStudly;
                     $this->registerGeneratedMethodName(
                         $seen,
@@ -476,7 +477,7 @@ final class NameCollisionValidator
 
             foreach ($criteria->getSorts() as $sort) {
                 $sortName = $sort->getName();
-                $sortStudly = $this->studlyIdentifier($sortName);
+                $sortStudly = GeneratedNames::studly($sortName);
                 $this->registerGeneratedMethodName(
                     $seen,
                     'orderBy' . $sortStudly . 'Asc',
@@ -509,7 +510,7 @@ final class NameCollisionValidator
 
             foreach ($projection->getFields() as $field) {
                 $fieldName = $field->getName();
-                $fieldStudly = $this->studlyIdentifier($fieldName);
+                $fieldStudly = GeneratedNames::studly($fieldName);
                 $this->registerGeneratedMethodName(
                     $seen,
                     'select' . $fieldStudly,
@@ -526,7 +527,7 @@ final class NameCollisionValidator
 
             foreach ($projection->getAggregates() as $aggregate) {
                 $aggregateName = $aggregate->getName();
-                $aggregateStudly = $this->studlyIdentifier($aggregateName);
+                $aggregateStudly = GeneratedNames::studly($aggregateName);
                 $this->registerGeneratedMethodName(
                     $seen,
                     'select' . $aggregateStudly,
@@ -578,7 +579,7 @@ final class NameCollisionValidator
                 );
                 foreach ($pagination->getFields() as $field) {
                     $fieldName = $field->getName();
-                    $fieldStudly = $this->studlyIdentifier($fieldName);
+                    $fieldStudly = GeneratedNames::studly($fieldName);
                     $this->registerGeneratedMethodName(
                         $seen,
                         'after' . $fieldStudly,
@@ -637,22 +638,6 @@ final class NameCollisionValidator
         }
 
         $seen[$normalized] = ['name' => $name, 'origin' => $origin];
-    }
-
-
-    private function studlyIdentifier(string $value): string
-    {
-        $value = str_replace(['-', '_'], ' ', $value);
-        $value = ucwords($value);
-        return str_replace(' ', '', $value);
-    }
-
-
-    private function shortClassName(string $fqcn): string
-    {
-        $fqcn = trim($fqcn, '\\');
-        $parts = explode('\\', $fqcn);
-        return end($parts) ?: '';
     }
 
 

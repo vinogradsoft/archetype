@@ -55,6 +55,15 @@ final class GeneratedDependenciesTest extends TestCase
         }
     }
 
+    public function testKeyAssignmentPlanningHasNoDependencyOnTheGeneratorContext(): void
+    {
+        $dir = dirname(__DIR__, 2) . '/src/Codegen/Generator/';
+        foreach (['Planner/InsertKeyPlanner.php', 'GeneratedNames.php'] as $source) {
+            $references = $this->compilerReferences(file_get_contents($dir . $source));
+            self::assertNotContains('Archetype\Codegen\Generator\GeneratorContext', $references, $source);
+        }
+    }
+
     public function testGuardResolvesAliasesAndQualifiedNamesButIgnoresSqlAndComments(): void
     {
         $source = <<<'PHP'

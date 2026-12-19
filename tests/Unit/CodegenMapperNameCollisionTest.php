@@ -128,6 +128,19 @@ XML);
         $this->assertArrayHasKey('Archetype/Codegen/Post/ExampleMulti/PostMapper.php', $filesPost);
     }
 
+    public function testUnderscoredLazyPropertyAndItsGeneratedLoaderCollide(): void
+    {
+        $xml = file_get_contents($this->rootPath('tests/fixtures/xml/codegen/codegen-post-select-collection-cache-lazy.xml'));
+        $xml = str_replace(
+            ['property="comments"', '</mapper>'],
+            ['property="post_comments"', '<select id="loadPostComments" resultType="int">SELECT 1</select></mapper>'],
+            $xml,
+        );
+        $this->expectException(MapperParseException::class);
+        $this->expectExceptionMessage("lazy loader for relation 'PostMap.post_comments'");
+        (new MapperXmlParser())->parseString($xml);
+    }
+
     public function testStatementNameIsAvailableWhenNoPrivateExecutionMethodIsGenerated(): void
     {
         $mapper = (new MapperXmlParser())->parseString(self::XML);

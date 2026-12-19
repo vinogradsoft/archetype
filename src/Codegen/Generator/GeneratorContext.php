@@ -27,9 +27,7 @@ final class GeneratorContext
 
     public function classShortName(string $fqcn): string
     {
-        $fqcn = trim($fqcn, '\\');
-        $parts = explode('\\', $fqcn);
-        return end($parts) ?: '';
+        return GeneratedNames::shortClass($fqcn);
     }
 
     public function namespaceOf(string $fqcn): string
@@ -54,9 +52,7 @@ final class GeneratorContext
 
     public function studly(string $value): string
     {
-        $value = str_replace(['-', '_'], ' ', $value);
-        $value = ucwords($value);
-        return str_replace(' ', '', $value);
+        return GeneratedNames::studly($value);
     }
 
     public function lazyClassName(string $parentType, string $property): string
@@ -68,22 +64,22 @@ final class GeneratorContext
 
     public function lazyLoaderMethod(string $property): string
     {
-        return 'load' . $this->studly($property);
+        return GeneratedNames::lazyLoader($property);
     }
 
     public function getterName(string $property, ?string $override = null): string
     {
-        return $override ?? 'get' . $this->studly($property);
+        return GeneratedNames::getter($property, $override);
     }
 
     public function setterName(string $property, ?string $override = null): string
     {
-        return $override ?? 'set' . $this->studly($property);
+        return GeneratedNames::setter($property, $override);
     }
 
     public function selectKeyMethodName(string $statementId): string
     {
-        return '__selectKeyFor' . ucfirst($statementId);
+        return GeneratedNames::selectKey($statementId);
     }
 
     public function psr0Path(string $fqcn): string
@@ -234,14 +230,12 @@ final class GeneratorContext
 
     public function orphanRemovalMethodName(ResultMapIr $resultMap, string $property): string
     {
-        $short = $this->classShortName($resultMap->getType());
-        return 'delete' . $short . $this->studly($property) . 'Orphans';
+        return GeneratedNames::orphanRemoval($resultMap->getType(), $property);
     }
 
     public function orphanRemovalByOwnerMethodName(ResultMapIr $resultMap, string $property): string
     {
-        $short = $this->classShortName($resultMap->getType());
-        return 'delete' . $short . $this->studly($property) . 'OrphansByOwner';
+        return GeneratedNames::orphanRemoval($resultMap->getType(), $property, byOwner: true);
     }
 
     public function attachMethodName(ResultMapIr $resultMap): string
@@ -379,7 +373,7 @@ final class GeneratorContext
             throw new \RuntimeException("Missing key target type for {$statement->getId()}");
         }
         $map ??= $mapper->findResultMapByType($type);
-        $plan = InsertKeyPlanner::plan($this, $mapper, $map, $type, $property, $value === null);
+        $plan = InsertKeyPlanner::plan($mapper, $map, $type, $property, $value === null);
         $setter = $plan['setter'];
         $client = var_export($statement->getClient(), true);
         $name = var_export($property, true);

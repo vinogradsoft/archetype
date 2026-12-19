@@ -180,6 +180,35 @@ XML);
         self::assertNull($tag->getId());
     }
 
+    /** @requires extension pdo_sqlite */
+    public function testExplicitKeyAccessorsRestoreANonNullIdOnRollback(): void
+    {
+        $ir = (new MapperXmlParser())->parseString(<<<'XML'
+<mapper namespace="Test\Generated\AliasedKeys" interface="Test\Integration\SetterWriter" assign="setter">
+  <resultMap id="TagMap" type="Test\Integration\SetterTag">
+    <id column="id" property="stored_id" readAccess="getter" getter="getId" writeAccess="setter" setter="setId"/>
+  </resultMap>
+  <insert id="save" keyProperty="tag.stored_id">INSERT INTO tags DEFAULT VALUES</insert>
+</mapper>
+XML);
+        foreach ((new StubGenerator())->write($ir, $this->rootPath('var/generated')) as $file) {
+            require_once $file;
+        }
+        $clients = new ClientRegistry();
+        $clients->register('default', fn() => new PdoClient(new SqliteAccess([])));
+        $db = $clients->get('default');
+        $db->update('CREATE TABLE tags (id INTEGER PRIMARY KEY)');
+        $writer = \Test\Generated\AliasedKeys\AliasedKeysRegistry::create($clients);
+        $tag = new SetterTag();
+        $tag->setId(42);
+        $tx = $db->getTransactionManager();
+        $tx->beginTransaction();
+        self::assertSame(1, $writer->save($tag));
+        self::assertSame(1, $tag->getId());
+        $tx->rollBack();
+        self::assertSame(42, $tag->getId());
+    }
+
     public function testNullableKeyTargetIsRejectedBeforeAnInsert(): void
     {
         $this->expectException(MapperParseException::class);

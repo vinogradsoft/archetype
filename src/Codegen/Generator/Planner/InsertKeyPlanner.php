@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Generator\Planner;
 
-use Archetype\Codegen\Generator\GeneratorContext;
+use Archetype\Codegen\Generator\GeneratedNames;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\ResultMapIr;
 use Archetype\Mapper\MappedProperty;
@@ -13,7 +13,6 @@ final class InsertKeyPlanner
 {
     /** @return array{setter: ?string, rollbackGetter: ?string, verify: bool} */
     public static function plan(
-        GeneratorContext $context,
         MapperIr $mapper,
         ?ResultMapIr $map,
         string $type,
@@ -27,7 +26,7 @@ final class InsertKeyPlanner
         $owner = new \ReflectionClass($type);
         $setter = null;
         if ($access === 'setter') {
-            $setter = $context->setterName($property, $field?->getSetter());
+            $setter = GeneratedNames::setter($property, $field?->getSetter());
             self::requireAccessor($owner, $setter, 1);
         }
         $slot = MappedProperty::find($owner, $property);
@@ -50,7 +49,7 @@ final class InsertKeyPlanner
         if ($setter === null) {
             throw new \RuntimeException("Missing reversible insert key property {$type}::{$property}");
         }
-        $getter = $context->getterName($property, $field?->getGetter());
+        $getter = GeneratedNames::getter($property, $field?->getGetter());
         self::requireAccessor($owner, $getter, 0);
         $read = $owner->getMethod($getter)->getReturnType();
         $write = $owner->getMethod($setter)->getParameters()[0]->getType();
