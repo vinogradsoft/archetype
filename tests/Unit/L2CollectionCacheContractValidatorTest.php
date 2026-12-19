@@ -65,6 +65,7 @@ final class L2CollectionCacheContractValidatorTest extends TestCase
         yield 'subquery' => ['body = (SELECT body FROM comments WHERE id = 1), post_id'];
         yield 'quoted case' => ['"POST_ID"'];
         yield 'dollar string' => ['body = $tag$where$tag$, post_id'];
+        yield 'nested block comment' => ['body = #{body} /* outer /* inner */ WHERE tag */ , post_id'];
     }
 
     /** @dataProvider ownerAssignments */
@@ -100,6 +101,7 @@ final class L2CollectionCacheContractValidatorTest extends TestCase
         yield 'current alias' => ['AND post_id = #{post_id}'];
         yield 'transformation' => ['AND post_id = #{old_post_id} + 1'];
         yield 'disjunction' => ['OR post_id = #{old_post_id}'];
+        yield 'computed boolean' => ['AND (post_id = #{old_post_id} AND id > 0) = (0)'];
     }
 
     /** @dataProvider unprovenOldKeys */

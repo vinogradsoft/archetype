@@ -31,12 +31,17 @@ final class WhereBindings
             return [];
         }
         $depth = 0;
+        $wrapped = $tokens[0] === '(';
+        $last = array_key_last($tokens);
         $or = $and = [];
         foreach ($tokens as $i => $token) {
             if ($token === '(') {
                 $depth++;
             } elseif ($token === ')') {
-                $depth--;
+                // "(a AND b) = (0)" has two groups, not one outer pair.
+                if (--$depth === 0 && $i !== $last) {
+                    $wrapped = false;
+                }
             } elseif ($depth === 0 && $token === 'OR') {
                 $or[] = $i;
             } elseif ($depth === 0 && $token === 'AND') {
@@ -64,7 +69,7 @@ final class WhereBindings
             return $result;
         }
 
-        if ($tokens[0] === '(' && end($tokens) === ')') {
+        if ($wrapped && $tokens[$last] === ')') {
             return self::expression(array_slice($tokens, 1, -1), $target, $level + 1);
         }
         if (count($tokens) === 5 && $tokens[1] === '.' && $target !== null

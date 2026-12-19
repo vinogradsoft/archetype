@@ -6,6 +6,7 @@ namespace Archetype\Codegen\Runtime;
 /** @internal Shared lexical rules for generated SQL helpers and compile-time analysis. */
 final class SqlLexer
 {
+    public const string AMBIGUOUS = "\0";
     public const string PROJECTION = '/*projection*/';
     public const string GROUP_BY = '/*groupBy*/';
     public const string IDENTIFIER_START = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_';
@@ -19,6 +20,8 @@ final class SqlLexer
     public static function scan(string $sql, string $mode, string $dialect = 'portable'): \Generator
     {
         $len = strlen($sql);
+        // Runtime helpers preserve unfinished fragments. DML analysis needs to distinguish a missing closer.
+        $incomplete = $mode === 'dml' ? $len : $len - 1;
         $depth = 0;
         $skip = match ($mode) {
             'spans', 'comments' => "'\"`/$-#",
@@ -49,10 +52,10 @@ final class SqlLexer
             $start = $i;
             if ($ch === '/' && ($sql[$i + 1] ?? '') === '*') {
                 $end = strpos($sql, '*/', $i + 2);
-                $i = $end === false ? $len - 1 : $end + 1;
+                $i = $end === false ? $incomplete : $end + 1;
             } elseif ($ch === '[' && ($mode === 'columns' || $mode === 'dml')) {
                 $end = strpos($sql, ']', $i + 1);
-                $i = $end === false ? $len - 1 : $end;
+                $i = $end === false ? $incomplete : $end;
             } elseif ($ch === "'" || $ch === '"' || $ch === '`') {
                 // Backticks escape only by doubling. Other quotes also accept a backslash.
                 $stops = $ch === '`' ? $ch : $ch . '\\';
@@ -65,21 +68,35 @@ final class SqlLexer
                     if ($sql[$i] === $ch && ($sql[$i + 1] ?? '') !== $ch) {
                         break;
                     }
+                    if ($mode === 'dml' && $sql[$i] === '\\' && ($sql[$i + 1] ?? '') === $ch) {
+                        // The connection's string escaping mode determines whether the quote closes.
+                        $i = $len;
+                        break;
+                    }
                     $i += 2;
                 }
             } elseif ($ch === '$' && ($delimiter = self::readDollarQuoteDelimiter($sql, $i)) !== null) {
                 $size = strlen($delimiter);
                 $end = strpos($sql, $delimiter, $i + $size);
-                $i = $end === false ? $len - 1 : $end + $size - 1;
+                $i = $end === false ? $incomplete : $end + $size - 1;
             }
             if ($i !== $start) {
                 if ($mode === 'spans') {
                     yield $start => substr($sql, $start, $i - $start + 1);
-                } elseif ($mode === 'dml' && $ch !== '/') {
-                    // Keep quoted identifiers distinct from keywords. A literal occupies one operand.
-                    yield $start => $ch === "'" || $ch === '$' ? '?' : substr($sql, $start, $i - $start + 1);
-                } elseif ($mode === 'dml' && (($sql[$start + 2] ?? '') === '!' || substr($sql, $start + 2, 2) === 'M!')) {
-                    yield $start => '#'; // Provider-specific executable comment.
+                } elseif ($mode === 'dml') {
+                    if ($i >= $len) {
+                        yield $start => self::AMBIGUOUS;
+                        return;
+                    }
+                    if ($ch !== '/') {
+                        // Preserve quoted identifiers. A literal occupies one operand.
+                        yield $start => $ch === "'" || $ch === '$' ? '?' : substr($sql, $start, $i - $start + 1);
+                    } elseif ($sql[$start + 2] === '!' || substr($sql, $start + 2, 2) === 'M!'
+                        || str_contains(substr($sql, $start + 2, $i - $start - 3), '/*')) {
+                        // Executable and nested comments have different meanings across providers.
+                        yield $start => self::AMBIGUOUS;
+                        return;
+                    }
                 } elseif ($mode === 'tokens' && $depth === 0 && $ch === '/') {
                     $marker = substr($sql, $start, $i - $start + 1);
                     if ($marker === self::PROJECTION || $marker === self::GROUP_BY) {
@@ -117,9 +134,9 @@ final class SqlLexer
                 continue;
             }
             if ($mode === 'dml') {
-                if ($ch === '-' && ($sql[$i + 1] ?? '') === '-') {
-                    yield $i => '#'; // Ambiguous line comment across providers.
-                    continue;
+                if ($ch === '#' || $ch === '$' || ($ch === '-' && ($sql[$i + 1] ?? '') === '-')) {
+                    yield $i => self::AMBIGUOUS;
+                    return;
                 }
                 if (ctype_space($ch)) {
                     continue;

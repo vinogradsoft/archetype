@@ -123,6 +123,13 @@ final class StatementAnalyzerTest extends TestCase
         yield ['UPDATE comments SET body = :body; UPDATE comments SET post_id = 7'];
         yield ['UPDATE comments SET body = (SELECT MAX(id) FROM comments'];
         yield ['UPDATE comments SET body = '];
+        yield ["UPDATE comments SET body = 'dir\\', post_id = :current WHERE id = :id"];
+        yield ['UPDATE comments SET body = 1 /* outer /* inner */ WHERE tag */ , post_id = :current WHERE id = :id'];
+        yield ['UPDATE comments SET body = 1 /* unfinished'];
+        yield ['UPDATE comments SET body = $x$ unfinished'];
+        yield ["UPDATE comments SET body = 'unfinished"];
+        yield ['UPDATE comments SET body = "unfinished'];
+        yield ['UPDATE comments SET body = [unfinished'];
     }
 
     /** @dataProvider unknownWrites */
@@ -131,6 +138,37 @@ final class StatementAnalyzerTest extends TestCase
         $analysis = (new StatementAnalyzer())->analyze(new StatementIr('update', 'write', $sql));
         self::assertNull($analysis->writesAny(['post_id']));
         self::assertSame([], $analysis->predicates);
+    }
+
+    public function testEqualityInsideAComputedBooleanDoesNotProveTheOldKey(): void
+    {
+        $statement = $this->statement(
+            'UPDATE comments SET post_id = #{current} WHERE ((id = #{id})) AND (post_id = #{old} AND active = 1) = (0)',
+        );
+        self::assertSame(['ID' => ['id']], (new StatementAnalyzer())->analyze($statement)->predicates);
+    }
+
+    public function testQualifiedTargetAfterACteStillUsesTheOuterUpdate(): void
+    {
+        $statement = $this->statement(<<<'SQL'
+            WITH ids AS (SELECT id FROM history WHERE post_id = #{other})
+            UPDATE app.comments c SET post_id = #{current} WHERE c.post_id = #{old} AND id IN (SELECT id FROM ids)
+            SQL);
+        $analysis = (new StatementAnalyzer())->analyze($statement);
+        self::assertSame(['POST_ID' => ['old']], $analysis->predicates);
+        self::assertTrue($analysis->writesAny(['post_id']));
+    }
+
+    public function testDeleteUsingKeepsTheTargetAliasSeparateFromTheSourceAlias(): void
+    {
+        $statement = new StatementIr('delete', 'remove', <<<'SQL'
+            DELETE FROM app.comments AS c USING history AS h
+            WHERE h.post_id = :unrelated AND c.post_id = :old AND c.id = :id RETURNING c.id
+            SQL);
+        self::assertSame(
+            ['POST_ID' => ['old'], 'ID' => ['id']],
+            (new StatementAnalyzer())->analyze($statement)->predicates,
+        );
     }
 
     public function testUnknownShapeDoesNotBlockMappingsWithoutCachedRelations(): void

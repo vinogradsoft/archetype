@@ -109,7 +109,7 @@ final class StatementAnalyzer
         $depth = 0;
         $inSet = $inWhere = $done = false;
         foreach (SqlLexer::scan($sql, 'dml') as $offset => $token) {
-            if ($done || $token === '#' || $token === '$') {
+            if ($done || $token === SqlLexer::AMBIGUOUS) {
                 return new StatementAnalysis(null, [], $parameters);
             }
             if ($depth === 0) {
@@ -147,7 +147,7 @@ final class StatementAnalyzer
                 if ($depth === 0 || ($depth === 1 && $token === '(')) {
                     $targets[] = $token;
                 }
-            } elseif ($set === null && $depth === 0) {
+            } elseif ($set === null && $where === null && $depth === 0) {
                 $header[] = $token;
             }
         }
@@ -156,9 +156,46 @@ final class StatementAnalyzer
         }
         return new StatementAnalysis(
             $this->assignments($targets),
-            WhereBindings::resolve($predicate, SqlLexer::identifier(end($header) ?: '')),
+            WhereBindings::resolve($predicate, $this->targetAlias($header)),
             $parameters, $set, $where,
         );
+    }
+
+    /** @param list<string> $header Tokens before SET or the DELETE predicate. */
+    private function targetAlias(array $header): ?string
+    {
+        // A joined table or a USING source cannot establish the previous owner.
+        $start = 0;
+        if (($header[0] ?? '') === 'WITH') {
+            // Subquery tokens are omitted from the header.
+            $start = array_find_key($header, static fn(string $token): bool => $token === 'UPDATE' || $token === 'DELETE') ?? 0;
+        }
+        $index = match ($header[$start] ?? '') {
+            'UPDATE' => $start + 1,
+            'DELETE' => ($header[$start + 1] ?? '') === 'FROM' ? $start + 2 : null,
+            default => null,
+        };
+        if ($index === null) {
+            return null;
+        }
+        if (($header[$index] ?? '') === 'ONLY') {
+            $index++;
+        }
+        while (($header[$index + 1] ?? '') === '.') {
+            $index += 2;
+        }
+        $name = SqlLexer::identifier($header[$index] ?? '');
+        $next = $header[++$index] ?? null;
+        if ($next === null || $next === 'USING') {
+            return $name;
+        }
+        if ($next === 'AS') {
+            $index++;
+        }
+        if (isset($header[$index + 1]) && $header[$index + 1] !== 'USING') {
+            return null;
+        }
+        return SqlLexer::identifier($header[$index] ?? '');
     }
 
     /**

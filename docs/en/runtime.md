@@ -267,7 +267,7 @@ Moving a comment from post 42 to post 43 invalidates both lists. Include `postId
 
 For an incomplete snapshot, the generator looks for a separate previous key in the `WHERE` clause, such as `post_id = #{comment.oldPostId}`. If the clause cannot supply the entire key, a lookup by ID can supply it before the write. Without a reliable source, generation rejects an unconditional move. A dynamic `<set>` can still allow a text edit while rejecting an unsafe move before SQL runs. A snapshot with an explicit null owner allows attachment. A snapshot of the text alone cannot establish who owned the comment.
 
-Use a simple equality in the outer `WHERE` for each previous key component. It must hold in every query variant. Two separate `<when>` branches that restrict the post and tenant respectively cannot supply a composite key. Subqueries and local `<foreach>` and `<bind>` variables cannot supply it either. Configure a lookup by ID for complex conditions.
+Use a simple equality in the outer `WHERE` for each previous key component. It must hold in every query variant. Two separate `<when>` branches that restrict the post and tenant respectively cannot supply a composite key. Subqueries and local `<foreach>` and `<bind>` variables cannot supply it either. In a query with a joined table, use the target table's alias. Nested block comments and ambiguous string escapes can prevent the compiler from proving that the key is unchanged. Configure a lookup by ID for complex conditions.
 
 Keep each owner assignment under the corresponding field mask. For example, a check on `fields.postId` cannot guard `post_id = #{comment.postId}` inside `<if test="fields.body">`. Without another source for the previous key, generation rejects that update.
 
