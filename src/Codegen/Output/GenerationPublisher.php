@@ -138,6 +138,11 @@ final class GenerationPublisher
             self::ensureDirectory(dirname($dir), $created);
         }
         if (!@mkdir($dir, 0775)) {
+            // Two first builds may both observe an absent root. Only its creator owns cleanup.
+            clearstatcache(true, $dir);
+            if (!is_link($dir) && is_dir($dir)) {
+                return;
+            }
             throw new OutputException("Cannot create output directory: {$dir}", io: true);
         }
         $created[] = $dir;

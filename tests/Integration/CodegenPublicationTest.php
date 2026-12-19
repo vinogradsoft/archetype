@@ -104,6 +104,61 @@ final class CodegenPublicationTest extends TestCase
         self::assertSame(946684800, filemtime($paths[2]));
     }
 
+    public function testConcurrentFirstBuildsLeaveOneCompletePublication(): void
+    {
+        $worker = <<<'PHP'
+require $argv[1];
+$tool = new \Archetype\Tool\CodegenTool();
+fwrite(STDOUT, "ready\n");
+if (fgets(STDIN) === false) {
+    exit(1);
+}
+try {
+    $tool->execute(new \Archetype\Tool\CodegenOptions([$argv[2]], $argv[3], managed: true));
+} catch (\Archetype\Tool\ToolException $error) {
+    fwrite(STDERR, $error->getMessage());
+    exit($error->exitCode());
+}
+PHP;
+        $autoload = dirname(__DIR__, 2) . '/vendor/autoload.php';
+        $jobs = $expected = $completed = [];
+        foreach ([$this->weather, $this->alerts, $this->root . '/in'] as $index => $input) {
+            $clean = $this->root . '/clean-' . $index;
+            (new CodegenTool())->execute(new CodegenOptions([$input], $clean, managed: true));
+            $expected[] = $this->snapshot($clean);
+            $proc = proc_open(
+                [PHP_BINARY, '-r', $worker, $autoload, $input, $this->out],
+                [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
+                $pipes
+            );
+            self::assertIsResource($proc);
+            self::assertSame("ready\n", fgets($pipes[1]));
+            $jobs[] = [$proc, $pipes];
+        }
+        foreach ($jobs as [, $pipes]) {
+            fwrite($pipes[0], "go\n");
+            fclose($pipes[0]);
+        }
+        $results = [];
+        foreach ($jobs as [$proc, $pipes]) {
+            $message = stream_get_contents($pipes[1]) . stream_get_contents($pipes[2]);
+            fclose($pipes[1]);
+            fclose($pipes[2]);
+            $results[] = [proc_close($proc), $message];
+        }
+        foreach ($results as $index => [$status, $message]) {
+            // Sequential completions are also valid when the scheduler runs one process at a time.
+            self::assertContains($status, [0, ToolException::EXIT_IO], $message);
+            if ($status === 0) {
+                self::assertSame('', $message);
+                $completed[] = $expected[$index];
+            } else {
+                self::assertStringContainsString('.archetype-codegen.tmp', $message);
+            }
+        }
+        self::assertContains($this->snapshot($this->out), $completed);
+    }
+
     public function testLateFailureRestoresBothReplacedAndNewFiles(): void
     {
         file_put_contents($this->root . '/First.php', 'old');
