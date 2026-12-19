@@ -61,6 +61,8 @@ php vendor/bin/archetype codegen --in mappers --managed --out var/compiled
 
 The preview shows `create`, `update`, `keep` and `remove` without writing anything. Point Composer at the directory you deploy. Keep `.archetype-codegen.json` with the PHP files. A modified, missing, linked or unexpected file stops the build. Review the difference or build in a fresh directory. Additive writes into managed output are blocked.
 
+For inputs containing PHP, make sure all PHP files parse and Composer can load each interface with attributes. A managed build checks this even during a dry run, so a missing autoload entry cannot silently remove generated classes.
+
 Readers can see intermediate states across files. For live applications, build a separate release and switch after success. If `.archetype-codegen.tmp` remains after an interruption, check for another writer. Preserve the directory for inspection, including the original paths under `old/`, and rebuild in a fresh location.
 
 ## Explain a mapper statement

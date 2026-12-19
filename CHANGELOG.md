@@ -13,6 +13,7 @@
 
 ### Changed
 
+- `codegen` and `explain` find all attributed interfaces in a PHP file, including declarations on the same line as `#[Mapper]`. Managed builds stop on invalid PHP or an attributed interface that the autoloader cannot load.
 - Code generation checks destinations before writing, skips unchanged files and restores prior files on failed replacement. Use a regular output directory and avoid links in generated paths.
 - Regenerate all mapper classes together. Generated registries and data access constructors accept `ClientRegistryInterface`. Existing `ClientRegistry` instances and custom providers continue to work.
 - A SELECT using `criteria`, `projection` or `pagination` without a mapper interface now fails at compilation. Declare the corresponding typed parameter on the interface method.

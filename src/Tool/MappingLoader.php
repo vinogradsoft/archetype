@@ -27,11 +27,11 @@ final readonly class MappingLoader
         return new MappingInput($options->inputPaths, ToolException::EXIT_GENERIC, $includePhp);
     }
 
-    public function load(MappingOptions $options): LoadedMappings
+    public function load(MappingOptions $options, bool $requireCompleteInputs = false): LoadedMappings
     {
         $dialect = MappingInput::dialect($options->dialect);
         $input = $this->open($options, includePhp: true);
-        [$interfaces, $hybridFiles] = $this->collectPhpInterfaces($input);
+        [$interfaces, $hybridFiles] = $this->collectPhpInterfaces($input, $requireCompleteInputs);
         if (!$input->hasXml() && $interfaces === []) {
             $this->fail('No XML files or PHP mapper interfaces found');
         }
@@ -95,17 +95,22 @@ final readonly class MappingLoader
     }
 
     /** @return array{array<string, Mapper>, array<string, string>} */
-    private function collectPhpInterfaces(MappingInput $input): array
+    private function collectPhpInterfaces(MappingInput $input, bool $requireCompleteInputs): array
     {
         $interfaces = [];
         $hybridFiles = [];
         foreach ($input->phpFiles as $phpFile => $root) {
-            $fqcn = $this->extractFqcnFromFile($phpFile);
-            if ($fqcn === null || !interface_exists($fqcn)) {
-                continue;
-            }
-            $attributes = (new \ReflectionClass($fqcn))->getAttributes(Mapper::class);
-            if ($attributes !== []) {
+            foreach (MapperInterfaceScanner::candidates($phpFile, $requireCompleteInputs) as $fqcn) {
+                if (!interface_exists($fqcn)) {
+                    if ($requireCompleteInputs) {
+                        $this->fail("Cannot autoload attributed interface {$fqcn} in {$phpFile}", ToolException::EXIT_INVALID_INPUT);
+                    }
+                    continue;
+                }
+                $attributes = (new \ReflectionClass($fqcn))->getAttributes(Mapper::class);
+                if ($attributes === []) {
+                    continue;
+                }
                 $mapper = $attributes[0]->newInstance();
                 $interfaces[$fqcn] = $mapper;
                 if ($mapper->xml !== null) {
@@ -114,31 +119,6 @@ final readonly class MappingLoader
             }
         }
         return [$interfaces, $hybridFiles];
-    }
-
-    private function extractFqcnFromFile(string $filePath): ?string
-    {
-        $content = file_get_contents($filePath);
-        if ($content === false) {
-            return null;
-        }
-
-        $namespace = null;
-        $interface = null;
-
-        if (preg_match('/^\s*namespace\s+([a-zA-Z_\\\\][a-zA-Z0-9_\\\\]*)\s*;/m', $content, $m)) {
-            $namespace = $m[1];
-        }
-
-        if (preg_match('/^\s*interface\s+([a-zA-Z_][a-zA-Z0-9_]*)/m', $content, $m)) {
-            $interface = $m[1];
-        }
-
-        if ($interface === null) {
-            return null;
-        }
-
-        return $namespace !== null ? $namespace . '\\' . $interface : $interface;
     }
 
     private function fail(string $message, int $code = 1): never

@@ -87,6 +87,53 @@ final class CodegenPublicationTest extends TestCase
         self::assertSame('handwritten', file_get_contents($this->out . '/Manual.php'));
     }
 
+    public function testFormattingAnAttributedInterfaceCannotRemoveManagedClasses(): void
+    {
+        $file = $this->root . '/in/ScalarReturnRepository.php';
+        $source = file_get_contents(__DIR__ . '/../Support/Interfaces/ScalarReturnRepository.php');
+        file_put_contents($file, $source);
+        $tool = new CodegenTool();
+        $options = new CodegenOptions([$this->root . '/in'], $this->out, managed: true);
+        self::assertSame(13, $tool->execute($options)->totalFiles);
+        $before = $this->snapshot($this->out);
+
+        file_put_contents($file, str_replace("]\ninterface ", '] interface /* mapper */ ', $source));
+        $preview = $tool->execute(new CodegenOptions($options->inputPaths, $this->out, dryRun: true, managed: true));
+        self::assertSame(['keep' => 13], array_count_values($preview->changes));
+        self::assertSame($preview->changes, $tool->execute($options)->changes);
+        self::assertSame($before, $this->snapshot($this->out));
+    }
+
+    public function testManagedBuildStopsBeforeRemovalOnBrokenPhpInputOrMissingAutoload(): void
+    {
+        $file = $this->root . '/in/Stats.php';
+        $source = file_get_contents(__DIR__ . '/../Support/Interfaces/ScalarReturnRepository.php');
+        file_put_contents($file, $source);
+        file_put_contents($this->root . '/in/Other.php', '<?php namespace Unmapped; interface Plain {}');
+        $tool = new CodegenTool();
+        $inputs = [$this->root . '/in'];
+        self::assertSame(13, $tool->execute(new CodegenOptions($inputs, $this->out, managed: true))->totalFiles);
+        $before = $this->snapshot($this->out);
+        foreach ([
+            'Invalid PHP' => '<?php /* incomplete edit',
+            'Cannot autoload' => str_replace('Test\Support\Interfaces;', 'Unmapped;', $source),
+        ] as $reason => $changed) {
+            file_put_contents($file, $changed);
+            foreach ([true, false] as $dryRun) {
+                try {
+                    $tool->execute(new CodegenOptions($inputs, $this->out, dryRun: $dryRun, managed: true));
+                    self::fail('Incomplete mapping discovery should block removal');
+                } catch (ToolException $failure) {
+                    self::assertSame(ToolException::EXIT_INVALID_INPUT, $failure->exitCode());
+                    self::assertStringContainsString($reason, $failure->getMessage());
+                    self::assertStringContainsString($file, $failure->getMessage());
+                }
+                self::assertSame($before, $this->snapshot($this->out));
+            }
+        }
+        self::assertSame(8, $tool->execute(new CodegenOptions($inputs, $this->root . '/other', dryRun: true))->totalFiles);
+    }
+
     public function testAdditiveWritesCompareTheWholeFileAndPreserveUnchangedFiles(): void
     {
         $generator = new StubGenerator();

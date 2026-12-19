@@ -71,6 +71,20 @@ php vendor/bin/archetype codegen --in mappers/weather.xml --out var/managed --ma
 php vendor/bin/archetype codegen --in mappers/weather.xml --out var/clean --managed
 diff -r var/clean var/managed
 
+# A change in PHP formatting must preserve attributed classes in a mixed build.
+php vendor/bin/archetype codegen --in mappers --in src/Stats --out var/mixed --managed
+php -r '
+    $file = "src/Stats/Readings.php";
+    $source = str_replace("]\ninterface ", "] interface ", file_get_contents($file), $changes);
+    if ($changes !== 1) exit(1);
+    file_put_contents($file, $source);
+'
+php vendor/bin/archetype codegen --in mappers --in src/Stats --out var/mixed --managed --dry-run --list > mixed.txt
+grep -q '^keep var/mixed/App/Stats/StatsMapper.php' mixed.txt
+if grep -Eq '^(remove|update|create) ' mixed.txt; then exit 1; fi
+php vendor/bin/archetype explain --in mappers --in src/Stats --statement temperature --json > mixed.json
+php -r 'if (json_decode(file_get_contents("mixed.json"), true, flags: JSON_THROW_ON_ERROR)["source"]["type"] !== "attribute") exit(1);'
+
 php vendor/bin/archetype codegen --in mappers --out var/generated --dialect sqlite
 printf '12\n15\n' > expected.txt
 php run.php > actual.txt

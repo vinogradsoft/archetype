@@ -186,6 +186,36 @@ XML);
         self::assertNotEmpty($read['read']['primaryKeyLookup']);
     }
 
+    public function testDiscoveryReadsAllInterfaceDeclarationsAndSkipsCommentsAndStrings(): void
+    {
+        $file = $this->input . '/Reports.php';
+        file_put_contents($file, <<<'PHP'
+<?php
+namespace Test\Support\Interfaces {
+    /*
+    interface ResultMapWithoutSelectRepository {}
+    */
+    $example = 'interface ResultMapOnNonSelectRepository {}';
+}
+namespace Test\ExampleReports {
+    use Archetype\Mapping\{Mapper, Select};
+    #[Mapper(namespace: 'App\First')] interface First {
+        #[Select(sql: 'SELECT 1')] public function first(): int;
+    }
+    #[Mapper(namespace: 'App\Second')] interface Second {
+        #[Select(sql: 'SELECT 2')] public function second(): int;
+    }
+}
+PHP);
+        require_once $file;
+        $first = $this->report([$this->input], 'first');
+        self::assertSame('App\First', $first['mapper']);
+        self::assertSame('SELECT 1', $first['variants']['default']['sql']);
+        $second = $this->report([$this->input], 'second');
+        self::assertSame('App\Second', $second['mapper']);
+        self::assertSame($file, $second['source']['file']);
+    }
+
     public function testErrorsIdentifyMissingAndAmbiguousStatementsAndAllowQualification(): void
     {
         $input = self::FIXTURES . 'e2e';

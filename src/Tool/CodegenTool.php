@@ -28,7 +28,8 @@ final class CodegenTool
             ? $options->outDir
             : $this->repoRoot . DIRECTORY_SEPARATOR . 'src';
 
-        $compiled = (new MappingLoader($this->repoRoot))->load($options)->mappings;
+        $loader = new MappingLoader($this->repoRoot);
+        $compiled = $loader->load($options, requireCompleteInputs: $options->managed)->mappings;
         $mappers = [];
         $context = new GeneratorContext();
         $generator = new StubGenerator($context);

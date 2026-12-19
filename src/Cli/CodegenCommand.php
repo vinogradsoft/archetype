@@ -28,13 +28,13 @@ final class CodegenCommand extends MappingCommand
     protected function execute(InputInterface $input, OutputInterface $output): int
     {
         try {
-            $options = new CodegenOptions(
-                ...$this->mappingArguments($input),
-                outDir: $this->optionOrNull($input, 'out'),
-                list: (bool)$input->getOption('list'),
-                dryRun: (bool)$input->getOption('dry-run'),
-                managed: (bool)$input->getOption('managed'),
-            );
+            $arguments = $this->mappingArguments($input) + [
+                'outDir' => $this->optionOrNull($input, 'out'),
+                'list' => (bool)$input->getOption('list'),
+                'dryRun' => (bool)$input->getOption('dry-run'),
+                'managed' => (bool)$input->getOption('managed'),
+            ];
+            $options = new CodegenOptions(...$arguments);
             $result = (new CodegenTool($this->repoRoot()))->execute($options);
         } catch (ToolException $e) {
             $this->writeError($output, $e->getMessage());
