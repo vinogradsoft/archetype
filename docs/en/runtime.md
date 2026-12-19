@@ -263,7 +263,15 @@ Writes invalidate query regions after the outer commit. Rolling back a savepoint
 
 To cache a collection, use `cacheUsage` on a `collection` with a secondary `select`. The single and batch selects must use the same result map and cannot stream or lock rows. See the [L2 reference](../ru/reference/l2-cache.md) for configuration.
 
-Moving a comment from one post to another makes both lists of comments stale. Each generation builds one plan for the cached collections. Archetype uses it to check how to recover the affected keys and to emit invalidation code for both individual statements and graph writes.
+Moving a comment from post 42 to post 43 invalidates both lists. Include `postId` in the comment's `resultMap` so the mapper can recover the previous owner from a complete snapshot without another query. A property declared only in a `writeMap` may still hold its PHP default after a read.
+
+For an incomplete snapshot, the generator looks for a separate previous key in the `WHERE` clause, such as `post_id = #{comment.oldPostId}`. If the clause cannot supply the entire key, a lookup by ID can supply it before the write. Without a reliable source, generation rejects an unconditional move. A dynamic `<set>` can still allow a text edit while rejecting an unsafe move before SQL runs. A snapshot with an explicit null owner allows attachment. A snapshot of the text alone cannot establish who owned the comment.
+
+Partial updates use only the selected fields to change the key. If the database holds `(tenantId: 7, postId: 42)` and the mask selects only `postId`, moving the comment to post 43 invalidates `(7, 42)` and `(7, 43)` even if the object has an unsaved change to `tenantId`.
+
+A direct update that changes the key discards the stale snapshot. A subsequent move needs a fresh read, an explicit previous key or a lookup. When a direct delete lacks a current key and both sources are available, deleting the owner uses the `WHERE` value and deleting a member uses the lookup.
+
+On one client with transaction hooks, collection invalidations run after the outer commit. Rolling back a savepoint restores the previous snapshot and cancels invalidations scheduled in that scope. In autocommit mode, invalidation follows the write immediately. A direct update or delete that affects zero rows leaves the lists cached.
 
 For flat, uncached batch selects, `stream="true"` lets the mapper consume rows as they arrive. The resulting objects still occupy memory. `batchChunk` limits parent keys per query. Nested mappings combine rows across chunks before assembling the graph.
 

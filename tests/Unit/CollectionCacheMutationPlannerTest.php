@@ -68,12 +68,11 @@ final class CollectionCacheMutationPlannerTest extends TestCase
 
     private function availability(
         bool $current = false,
-        bool $snapshot = false,
         bool $snapshotOld = false,
         bool $whereOld = false,
         bool $lookupOld = false,
     ): CrudResolutionAvailability {
-        return new CrudResolutionAvailability($current, $snapshot, $snapshotOld, $whereOld, $lookupOld);
+        return new CrudResolutionAvailability($current, $snapshotOld, $whereOld, $lookupOld);
     }
 
     private function planCrudEmission(
@@ -135,7 +134,7 @@ final class CollectionCacheMutationPlannerTest extends TestCase
     {
         $plan = $this->planCrudEmission(
             StatementIr::KIND_UPDATE,
-            $this->availability(current: true, snapshot: true, snapshotOld: true, whereOld: true),
+            $this->availability(current: true, snapshotOld: true, whereOld: true),
         );
         $this->assertSame(CrudEmissionPath::UPDATE_SNAPSHOT_DUAL_FALLBACK_WHERE, $plan->path);
     }
@@ -144,7 +143,7 @@ final class CollectionCacheMutationPlannerTest extends TestCase
     {
         $plan = $this->planCrudEmission(
             StatementIr::KIND_UPDATE,
-            $this->availability(current: true, snapshot: true, snapshotOld: true, lookupOld: true),
+            $this->availability(current: true, snapshotOld: true, lookupOld: true),
         );
         $this->assertSame(CrudEmissionPath::UPDATE_SNAPSHOT_DUAL_FALLBACK_LOOKUP, $plan->path);
     }
@@ -154,13 +153,13 @@ final class CollectionCacheMutationPlannerTest extends TestCase
         // Dynamic statement with 'fields' param → GUARDED → fallback guarded
         $plan = $this->planCrudEmission(
             StatementIr::KIND_UPDATE,
-            $this->availability(current: true, snapshot: true, snapshotOld: true),
+            $this->availability(current: true, snapshotOld: true),
             dynamic: true,
             withFieldsParam: true,
         );
         $this->assertSame(CrudEmissionPath::UPDATE_SNAPSHOT_DUAL_FALLBACK_GUARDED, $plan->path);
         $this->assertSame(CurrentKeyMode::GUARDED, $plan->currentKeyMode);
-        $this->assertNotNull($plan->guardFields);
+        $this->assertNotEmpty($plan->maskFields);
     }
 
     public function testUpdateWhereDual(): void
@@ -211,7 +210,7 @@ final class CollectionCacheMutationPlannerTest extends TestCase
     {
         $plan = $this->planCrudEmission(
             StatementIr::KIND_DELETE,
-            $this->availability(current: true, snapshot: true, snapshotOld: true, whereOld: true),
+            $this->availability(current: true, snapshotOld: true, whereOld: true),
         );
         $this->assertSame(CrudEmissionPath::DELETE_SNAPSHOT_DUAL_FALLBACK_WHERE, $plan->path);
     }
@@ -220,7 +219,7 @@ final class CollectionCacheMutationPlannerTest extends TestCase
     {
         $plan = $this->planCrudEmission(
             StatementIr::KIND_DELETE,
-            $this->availability(current: true, snapshot: true, snapshotOld: true, lookupOld: true),
+            $this->availability(current: true, snapshotOld: true, lookupOld: true),
         );
         $this->assertSame(CrudEmissionPath::DELETE_SNAPSHOT_DUAL_FALLBACK_LOOKUP, $plan->path);
     }
@@ -229,7 +228,7 @@ final class CollectionCacheMutationPlannerTest extends TestCase
     {
         $plan = $this->planCrudEmission(
             StatementIr::KIND_DELETE,
-            $this->availability(current: true, snapshot: true, snapshotOld: true),
+            $this->availability(current: true, snapshotOld: true),
         );
         $this->assertSame(CrudEmissionPath::DELETE_SNAPSHOT_DUAL_FALLBACK_CURRENT, $plan->path);
     }
@@ -334,32 +333,32 @@ final class CollectionCacheMutationPlannerTest extends TestCase
             sql: 'UPDATE test SET name = :name WHERE id = :id',
         );
         $this->assertSame(CurrentKeyMode::STABLE, $plan->currentKeyMode);
-        $this->assertNull($plan->guardFields);
+        $this->assertSame([], $plan->maskFields);
     }
 
     public function testDynamicUpdateWithFieldsProducesGuarded(): void
     {
         $plan = $this->planCrudEmission(
             StatementIr::KIND_UPDATE,
-            $this->availability(current: true, snapshot: true, snapshotOld: true),
+            $this->availability(current: true, snapshotOld: true),
             dynamic: true,
             withFieldsParam: true,
         );
         $this->assertSame(CurrentKeyMode::GUARDED, $plan->currentKeyMode);
-        $this->assertSame(['user_id', 'userId'], $plan->guardFields);
+        $this->assertSame(['user_id' => ['user_id', 'userId']], $plan->maskFields);
     }
 
     public function testTargetUpdateGuardUsesOnlyTheTargetPropertyFromTheSharedRelation(): void
     {
         $plan = $this->planCrudEmission(
             StatementIr::KIND_UPDATE,
-            $this->availability(current: true, snapshot: true, snapshotOld: true),
+            $this->availability(current: true, snapshotOld: true),
             CrudSide::TARGET,
             dynamic: true,
             withFieldsParam: true,
         );
         self::assertSame(CurrentKeyMode::GUARDED, $plan->currentKeyMode);
-        self::assertSame(['user_id', 'authorId'], $plan->guardFields);
+        self::assertSame(['user_id' => ['user_id', 'authorId']], $plan->maskFields);
     }
 
     public function testDynamicUpdateWithoutFieldsProducesUnavailable(): void
@@ -435,7 +434,7 @@ final class CollectionCacheMutationPlannerTest extends TestCase
         }
 
         [$delete] = $planner->planWriteGraphEmission($mapper, $map, $cache, StatementIr::KIND_DELETE);
-        self::assertSame($property, $delete->key['user_id']['property']);
+        self::assertSame($property, $delete->currentProperties['user_id']);
         if ($side === CrudSide::TARGET) {
             self::assertSame(WriteGraphEmissionPath::NO_SNAPSHOT_DELETE_LOOKUP_DUAL, $delete->path);
             self::assertSame('findById', $delete->lookup->statementId);
@@ -453,9 +452,9 @@ final class CollectionCacheMutationPlannerTest extends TestCase
         $plans = $this->buildPlanner()->planWriteGraphEmission($mapper, $map, $cache, StatementIr::KIND_DELETE);
 
         self::assertSame([CrudSide::OWNER, CrudSide::TARGET], array_column($plans, 'side'));
-        self::assertSame(['tenant', 'user_id'], array_keys($plans[0]->key));
-        self::assertSame(['tenantId', 'userId'], array_column($plans[0]->key, 'property'));
-        self::assertSame(['tenantId', 'authorId'], array_column($plans[1]->key, 'property'));
+        self::assertSame(['tenant', 'user_id'], array_keys($plans[0]->currentProperties));
+        self::assertSame(['tenantId', 'userId'], array_values($plans[0]->currentProperties));
+        self::assertSame(['tenantId', 'authorId'], array_values($plans[1]->currentProperties));
         self::assertSame(WriteGraphEmissionPath::NO_SNAPSHOT_EVICT_CURRENT, $plans[1]->path);
     }
 
@@ -581,11 +580,14 @@ final class CollectionCacheMutationPlannerTest extends TestCase
         $queries = ['UPDATE items SET name = :entity.name WHERE id = :entity.id'];
         $stable = $this->graphUpdate($side, $queries);
         self::assertSame(WriteGraphEmissionPath::SNAPSHOT_MISS_GUARDED, $stable->path);
-        self::assertSame([], $stable->guardFields);
+        self::assertSame([], $stable->maskFields);
 
         $guarded = $this->graphUpdate($side, $queries, composite: true, dynamic: true);
         self::assertSame(WriteGraphEmissionPath::SNAPSHOT_MISS_GUARDED, $guarded->path);
-        self::assertSame(['tenant', 'tenant_id', 'tenantId', 'user_id', $property], $guarded->guardFields);
+        self::assertSame([
+            'tenant' => ['tenant', 'tenant_id', 'tenantId'],
+            'user_id' => ['user_id', $property],
+        ], $guarded->maskFields);
     }
 
     /** @dataProvider graphSides */

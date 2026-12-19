@@ -11,6 +11,7 @@ use Archetype\Codegen\Generator\Planner\LookupOldKeyPlan;
 /**
  * @internal
  * @phpstan-type ResolvedKey array{0:string[], 1:array<string, string>}
+ * @phpstan-type SnapshotKey array{0:string[], 1:array<string, string>, known:string}
  */
 final class L2CacheSyncRenderer
 {
@@ -56,7 +57,7 @@ final class L2CacheSyncRenderer
     /**
      * @param string[] $paramOrder
      * @param ResolvedKey|null $current
-     * @param ResolvedKey|null $old
+     * @param SnapshotKey|null $old
      * @param ResolvedKey|null $where
      * @param ResolvedKey|null $lookup
      * @return array{string[], string[], string[], ?string} Preparation, eviction, captures and snapshot change condition.
@@ -68,58 +69,44 @@ final class L2CacheSyncRenderer
         int $counter,
         ?array $current,
         ?array $old,
-        ?string $snapshotVar,
         ?array $where,
         ?array $lookup,
     ): array {
-        [$previous, $recovery, $guard] = match ($plan->path) {
+        [$previous, $recovery] = match ($plan->path) {
             CrudEmissionPath::INSERT_CURRENT,
-            CrudEmissionPath::DELETE_CURRENT_ONLY => [null, null, []],
+            CrudEmissionPath::UPDATE_GUARDED_CURRENT,
+            CrudEmissionPath::DELETE_CURRENT_ONLY => [null, null],
 
             CrudEmissionPath::UPDATE_WHERE_DUAL,
             CrudEmissionPath::DELETE_WHERE_DUAL,
-            CrudEmissionPath::DELETE_WHERE_ONLY => [null, $where, []],
+            CrudEmissionPath::DELETE_WHERE_ONLY => [null, $where],
 
             CrudEmissionPath::UPDATE_LOOKUP_DUAL,
             CrudEmissionPath::DELETE_LOOKUP_DUAL,
-            CrudEmissionPath::DELETE_LOOKUP_ONLY => [null, $lookup, []],
+            CrudEmissionPath::DELETE_LOOKUP_ONLY => [null, $lookup],
 
             CrudEmissionPath::UPDATE_SNAPSHOT_DUAL_FALLBACK_WHERE,
-            CrudEmissionPath::DELETE_SNAPSHOT_DUAL_FALLBACK_WHERE => [$old, $where, []],
+            CrudEmissionPath::DELETE_SNAPSHOT_DUAL_FALLBACK_WHERE => [$old, $where],
 
             CrudEmissionPath::UPDATE_SNAPSHOT_DUAL_FALLBACK_LOOKUP,
-            CrudEmissionPath::DELETE_SNAPSHOT_DUAL_FALLBACK_LOOKUP => [$old, $lookup, []],
+            CrudEmissionPath::DELETE_SNAPSHOT_DUAL_FALLBACK_LOOKUP => [$old, $lookup],
 
-            CrudEmissionPath::DELETE_SNAPSHOT_DUAL_FALLBACK_CURRENT => [$old, null, []],
-            CrudEmissionPath::UPDATE_SNAPSHOT_DUAL_FALLBACK_GUARDED => [$old, null, $this->guardFields($plan)],
-            CrudEmissionPath::UPDATE_GUARDED_CURRENT => [null, null, $this->guardFields($plan)],
+            CrudEmissionPath::UPDATE_SNAPSHOT_DUAL_FALLBACK_GUARDED,
+            CrudEmissionPath::DELETE_SNAPSHOT_DUAL_FALLBACK_CURRENT => [$old, null],
         };
 
         [$setup, $action, $captures] = $this->renderKeyEviction(
             $relationId, $paramOrder, $counter, $current, $previous, $recovery,
-            $guard, '$fields', $previous === null ? null : $snapshotVar,
+            $plan->maskFields, '$fields',
         );
 
         $changed = null;
         if ($previous !== null && $current !== null && $plan->currentKeyMode !== CurrentKeyMode::STABLE) {
             [$currentKey, $oldKey] = $captures;
-            $changed = "{$snapshotVar} !== null && {$oldKey} !== {$currentKey}";
-            if ($plan->currentKeyMode === CurrentKeyMode::GUARDED) {
-                $changed .= ' && (' . $this->maskIncludesKey($this->guardFields($plan), '$fields') . ')';
-            }
+            $changed = "{$oldKey} !== {$currentKey}";
         }
 
         return [$setup, $action, $captures, $changed];
-    }
-
-    /** @return string[] */
-    private function guardFields(CrudEmissionPlan $plan): array
-    {
-        return match ($plan->currentKeyMode) {
-            CurrentKeyMode::STABLE => [],
-            CurrentKeyMode::GUARDED => $plan->guardFields ?? throw new \LogicException('Missing collection key guard fields.'),
-            CurrentKeyMode::UNAVAILABLE => throw new \LogicException('A guarded write requires a recoverable collection key.'),
-        };
     }
 
     /** @param string[] $fields */
@@ -134,9 +121,9 @@ final class L2CacheSyncRenderer
     /**
      * @param string[] $paramOrder
      * @param ResolvedKey|null $current
-     * @param ResolvedKey|null $previous
+     * @param SnapshotKey|null $previous
      * @param ResolvedKey|null $recovery
-     * @param string[] $guardFields
+     * @param array<string, list<string>> $maskFields
      * @return array{string[], string[], string[]} Preparation before SQL, eviction and captured values.
      */
     public function renderKeyEviction(
@@ -146,9 +133,8 @@ final class L2CacheSyncRenderer
         ?array $current,
         ?array $previous = null,
         ?array $recovery = null,
-        array $guardFields = [],
+        array $maskFields = [],
         ?string $fieldsVar = null,
-        ?string $snapshotVar = null,
     ): array {
         $setup = array_merge($current[0] ?? [], $previous[0] ?? []);
         $old = $previous[1] ?? null;
@@ -170,16 +156,33 @@ final class L2CacheSyncRenderer
             }
         }
 
-        if ($guardFields !== []) {
+        if ($maskFields !== []) {
             if ($fieldsVar === null) {
                 throw new \LogicException("Missing field mask for {$relationId}.");
             }
-            $guard = $this->maskIncludesKey($guardFields, $fieldsVar);
-            $absent = $snapshotVar === null ? '' : "!is_array({$snapshotVar}) && ";
-            $message = "Cached collection relation '{$relationId}' requires deterministic old-key source when dynamic fields mutate collection key.";
-            $setup[] = "if ({$absent}({$guard})) {";
-            $setup[] = '    throw new \RuntimeException(' . var_export($message, true) . ');';
-            $setup[] = '}';
+            $known = null;
+            if ($recovery === null) {
+                if ($previous !== null) {
+                    $known = '$__colCacheKnown' . $counter;
+                    $setup[] = "{$known} = {$previous['known']};";
+                }
+                $guard = $this->maskIncludesKey(array_unique(array_merge(...array_values($maskFields))), $fieldsVar);
+                $absent = $known === null ? '' : "!{$known} && ";
+                $message = "Cached collection relation '{$relationId}' requires deterministic old-key source when dynamic fields mutate collection key.";
+                $setup[] = "if ({$absent}({$guard})) {";
+                $setup[] = '    throw new \RuntimeException(' . var_export($message, true) . ');';
+                $setup[] = '}';
+            }
+            // An unselected field can have an unsaved value on the PHP object.
+            if ($old !== null && $current !== null) {
+                $available = $known === null ? '' : "{$known} && ";
+                foreach ($maskFields as $name => $fields) {
+                    $selected = $this->maskIncludesKey($fields, $fieldsVar);
+                    $setup[] = "if ({$available}!({$selected})) {";
+                    $setup[] = "    {$current[1][$name]} = {$old[$name]};";
+                    $setup[] = '}';
+                }
+            }
         }
 
         // Resolve the same normalized keys for the local snapshot and the deferred callback.
@@ -248,15 +251,31 @@ final class L2CacheSyncRenderer
         return [$setup, $key];
     }
 
-    public function renderSnapshotReadExpr(string $property, string $column, string $snapshotVar): string
+    /**
+     * @param array<string, list<string>> $components
+     * @return SnapshotKey
+     */
+    public function renderSnapshotKey(array $components, string $snapshot, string $prefix, int $counter): array
     {
-        $candidates = $property !== $column && !str_contains($property, '.') ? [$property, $column] : [$column];
-        $expr = 'null';
-        foreach (array_reverse($candidates) as $candidate) {
-            $key = var_export($candidate, true);
-            $expr = "(is_array({$snapshotVar}) && array_key_exists({$key}, {$snapshotVar}) ? {$snapshotVar}[{$key}] : {$expr})";
+        $setup = $args = [];
+        $known = ["is_array({$snapshot})"];
+        foreach ($components as $name => $candidates) {
+            $expr = 'null';
+            $exists = [];
+            foreach (array_reverse($candidates) as $candidate) {
+                $field = var_export($candidate, true);
+                $check = "array_key_exists({$field}, {$snapshot})";
+                $exists[] = $check;
+                $expr = "(is_array({$snapshot}) && {$check} ? {$snapshot}[{$field}] : {$expr})";
+            }
+            $arg = $prefix . $counter . '_' . count($args);
+            $setup[] = "{$arg} = {$expr};";
+            $args[$name] = $arg;
+            $known[] = '(' . implode(' || ', $exists) . ')';
         }
-        return $expr;
+
+        // A missing field gives no evidence about ownership. An explicit null means no owner.
+        return [$setup, $args, 'known' => implode(' && ', $known)];
     }
 
     /** @param string[] $values */

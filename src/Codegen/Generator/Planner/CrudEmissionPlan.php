@@ -6,11 +6,11 @@ namespace Archetype\Codegen\Generator\Planner;
 final class CrudEmissionPlan
 {
     /**
-     * @param string[]|null $guardFields
+     * @param array<string, list<string>> $maskFields Field mask names for each collection key component.
      */
     public function __construct(
         public readonly CrudEmissionPath $path,
         public readonly CurrentKeyMode $currentKeyMode,
-        public readonly ?array $guardFields = null,
+        public readonly array $maskFields = [],
     ) {}
 }

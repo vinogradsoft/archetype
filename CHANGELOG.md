@@ -10,6 +10,8 @@
 
 ### Changed
 
+- Regenerate mappers that cache collections. To move a member, map the foreign key in the read result, bind the previous key separately in `WHERE` or provide a lookup by ID. A property declared only in a write map cannot establish the previous owner.
+- For compiler integrations, call `CollectionCacheMutationPlanner::planWriteGraphEmission($mapper, $map, $cache, $mutationKind)` once per operation. It returns a list of relation plans and rejects unsupported writes during generation. The statement validator now exposes `assertStatementContracts()`.
 - For compiler integrations, `MapperIr::getInterface()` now returns `?InterfaceIr`. Read the name with `$mapper->getInterface()?->name`. Its `methods` map contains the checked signatures. Parameters and return types share `SignatureTypeIr`, with `name`, `allowsNull` and `builtin`.
 - Pass a list to `CodegenOptions`, `DiagnosticsOptions` and `XmlMergeOptions`, for example `inputPaths: [$path]` instead of `inPath: $path`. Merge and diagnostics results use `inputPaths` and JSON reports use `input.paths` in place of `input.path`. The `fromMapping` and `toMapping` fields in `SchemaOptions` and `migration.source` are lists, empty for snapshot or database inputs.
 - Start `xml:merge --out` in a fresh directory outside the input tree. Keep `.archetype-xml-merge.json` alongside the XML. Rebuilds verify the previous export before replacing or removing files. An older untracked export or manually edited XML stops the command. A conflict with `--strict` preserves the last XML export and still writes the requested JSON report.
@@ -49,6 +51,8 @@
 
 ### Fixed
 
+- Collection invalidations for graph writes wait for the outer commit and respect savepoint rollback. Partial writes resolve keys before SQL, including composite keys with unsaved fields. A deferred callback no longer needs the field mask.
+- Successive moves through the same mapper invalidate the correct lists. Direct updates discard stale snapshots when the collection key changes. A direct update or delete that affects zero rows leaves the collection cache untouched.
 - Code generation rejects static mapper methods, returns by reference and unsupported compound types before writing files. Diagnostics name the interface and method. Nullable types, inherited methods, default arguments and parameters passed by reference remain supported.
 - Inherited parameter types resolve `self` in the declaring interface across PHP versions. A query cannot return that interface via `self` or by name. Internal methods such as `Countable::count()` retain their tentative return types.
 - A variadic parameter such as `int ...$ids` supplies an array to `<foreach collection="ids">`. Binding the whole array to one scalar placeholder now fails during parsing.

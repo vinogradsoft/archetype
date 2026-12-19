@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Archetype\Codegen\Generator\Renderer;
 
 use Archetype\Codegen\Generator\CodeWriter;
+use Archetype\Codegen\Generator\CollectionKeyColumnCandidates;
 use Archetype\Codegen\Generator\GeneratorContext;
 use Archetype\Codegen\Generator\Planner\CollectionCachePlan;
 use Archetype\Codegen\Generator\Planner\CurrentKeyPlan;
@@ -745,23 +746,24 @@ PHP;
                 $currentPlan, $mapper, $map, $prefix . 'Arg', $counter,
             );
 
-            $identity = $statement->getKind() === StatementIr::KIND_INSERT
+            $snapshotFields = $statement->getKind() === StatementIr::KIND_INSERT || $properties === null
                 ? null
-                : $this->resolveResultMapIdentity($mapper, $statement, $map, $counter);
+                : CollectionKeyColumnCandidates::forSnapshot($mapper, $map, $paramOrder, $columns, $properties);
+            $identity = $snapshotFields !== null || $statement->getKind() === StatementIr::KIND_DELETE
+                ? $this->resolveResultMapIdentity($mapper, $statement, $map, $counter)
+                : null;
             $snapshotVar = $old = null;
-            $type = $this->context->identityTypeLiteral($map);
             if ($identity !== null) {
                 [$keySetup, $key] = $identity;
+                $type = $this->context->identityTypeLiteral($map);
                 array_push($setup, ...$keySetup);
-                if ($properties !== null) {
+                if ($snapshotFields !== null) {
                     $snapshotVar = '$__targetSnapshot' . $counter;
-                    $old = $this->resolveCollectionCacheSnapshotArgVars(
-                        $paramOrder, $properties, $columns, $snapshotVar, $prefix . 'OldArg', $counter,
+                    $old = $this->l2CacheSyncRenderer->renderSnapshotKey(
+                        $snapshotFields, $snapshotVar, $prefix . 'OldArg', $counter,
                     );
-                    if ($old !== null) {
-                        $read = "{$snapshotVar} = {$key} !== null ? \$this->snapshotStore->get({$type}, {$key}) : null;";
-                        array_unshift($old[0], $read);
-                    }
+                    $read = "{$snapshotVar} = {$key} !== null ? \$this->snapshotStore->get({$type}, {$key}) : null;";
+                    array_unshift($old[0], $read);
                 }
             }
 
@@ -788,14 +790,13 @@ PHP;
 
             $availability = new CrudResolutionAvailability(
                 currentResolved: $current !== null,
-                snapshotResolved: $snapshotVar !== null,
                 snapshotOldResolved: $old !== null,
                 whereOldResolved: $where !== null,
                 lookupOldResolved: $lookup !== null,
             );
             $plan = $this->mutationPlanner->planCrudEmission($mapper, $statement, $map, $config, $availability, $side);
             [$prepare, $evict, $captures, $changed] = $this->l2CacheSyncRenderer->renderCrudEviction(
-                $plan, $relationId, $paramOrder, $counter, $current, $old, $snapshotVar, $where, $lookup,
+                $plan, $relationId, $paramOrder, $counter, $current, $old, $where, $lookup,
             );
             $setup = array_merge($setup, $prepare);
             $action = array_merge($action, $evict);
@@ -809,7 +810,7 @@ PHP;
             if ($statement->getKind() === StatementIr::KIND_DELETE) {
                 $changes[] = $remove;
             } elseif ($changed !== null) {
-                $changes[] = "if ({$changed}) {";
+                $changes[] = "if ({$snapshotVar} !== null && {$changed}) {";
                 $changes[] = '    ' . $remove;
                 $changes[] = '}';
             }
@@ -1624,43 +1625,6 @@ PHP;
         $setup[] = "{$keyVar} = {$keyExpr};";
 
         return [$setup, $keyVar];
-    }
-
-    /**
-     * @param string[] $paramOrder
-     * @param array<string, string> $properties
-     * @param array<string,string> $paramColumns
-     * @return ResolvedKey|null
-     */
-    private function resolveCollectionCacheSnapshotArgVars(
-        array $paramOrder,
-        array $properties,
-        array $paramColumns,
-        string $snapshotVar,
-        string $varPrefix,
-        int $counter
-    ): ?array {
-        $setup = [];
-        $argVars = [];
-
-        foreach ($paramOrder as $idx => $paramName) {
-            $property = $properties[$paramName] ?? null;
-            if (!is_string($property) || $property === '') {
-                return null;
-            }
-
-            $column = $paramColumns[$paramName] ?? null;
-            if (!is_string($column) || $column === '') {
-                return null;
-            }
-
-            $snapshotExpr = $this->l2CacheSyncRenderer->renderSnapshotReadExpr($property, $column, $snapshotVar);
-            $argVar = $varPrefix . $counter . '_' . $idx;
-            $setup[] = "{$argVar} = {$snapshotExpr};";
-            $argVars[$paramName] = $argVar;
-        }
-
-        return [$setup, $argVars];
     }
 
     private function renderWriteMapObjectReadExpr(string $objectVar, string $property): ?string

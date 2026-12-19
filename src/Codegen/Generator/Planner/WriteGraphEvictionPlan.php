@@ -7,17 +7,19 @@ namespace Archetype\Codegen\Generator\Planner;
 final readonly class WriteGraphEvictionPlan
 {
     /**
-     * @param array<string, array{property:string, column:string}> $key In collection parameter order.
+     * @param array<string, string> $currentProperties In collection parameter order.
+     * @param array<string, list<string>>|null $snapshotFields Names that identify a previously read component.
      * @param array<string, string> $whereProperties Previous key properties by parameter.
-     * @param string[] $guardFields Fields that would change a key without a recoverable previous value.
+     * @param array<string, list<string>> $maskFields Field mask names for each collection key component.
      */
     public function __construct(
         public string $relationId,
         public CrudSide $side,
         public WriteGraphEmissionPath $path,
-        public array $key,
+        public array $currentProperties,
+        public ?array $snapshotFields = null,
         public array $whereProperties = [],
         public ?LookupOldKeyPlan $lookup = null,
-        public array $guardFields = [],
+        public array $maskFields = [],
     ) {}
 }

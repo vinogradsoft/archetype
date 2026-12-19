@@ -553,7 +553,6 @@ PHP;
         $methodName = $this->context->updateSelfMethodName($resultMap);
         $entityType = '\\' . ltrim($resultMap->getType(), '\\');
         $entityVar = '$entity';
-        $identityTypeLiteral = $this->context->identityTypeLiteral($resultMap);
         $cacheIdentityKeyLines = $this->renderWriteIdentity($mapper, $resultMap, $entityVar, forUpdate: true);
         $statements = $plan->statements;
         $cacheSyncClient = $this->resolveWriteClient($statements);
@@ -564,15 +563,9 @@ PHP;
             $fields = array_replace([], ...array_values($plan->masks));
             $lines[] = $collectionFieldsVar . ' = ' . $this->renderFieldMask($fields) . ';';
         }
-        if ($cacheIdentityKeyLines !== []) {
-            $lines = array_merge($lines, $cacheIdentityKeyLines);
-            if ($evictions !== []) {
-                $lines[] = "\$__collectionSnapshot = \$this->snapshotStore->get({$identityTypeLiteral}, \$__key);";
-            }
-        }
+        array_push($lines, ...$cacheIdentityKeyLines);
         [$collectionCacheSetup, $collectionCacheAction] = $this->renderCollectionEvictions(
-            $mapper, $resultMap, $evictions, $entityVar, $cacheSyncClient, '$__collectionSnapshot',
-            $collectionFieldsVar,
+            $mapper, $resultMap, $evictions, $entityVar, $cacheSyncClient, $collectionFieldsVar,
         );
         $lines = array_merge($lines, $collectionCacheSetup);
 
@@ -612,7 +605,6 @@ PHP;
         $methodName = $this->context->updateFieldsMethodName($resultMap);
         $entityType = '\\' . ltrim($resultMap->getType(), '\\');
         $entityVar = '$entity';
-        $identityTypeLiteral = $this->context->identityTypeLiteral($resultMap);
         $cacheIdentityKeyLines = $this->renderWriteIdentity($mapper, $resultMap, $entityVar, forUpdate: true);
         $statements = $plan->statements;
         $cacheSyncClient = $this->resolveWriteClient($statements);
@@ -637,12 +629,7 @@ PHP;
             '    return [];',
             '}',
         ];
-        if ($cacheIdentityKeyLines !== []) {
-            $lines = array_merge($lines, $cacheIdentityKeyLines);
-            if ($evictions !== []) {
-                $lines[] = "\$__collectionSnapshot = \$this->snapshotStore->get({$identityTypeLiteral}, \$__key);";
-            }
-        }
+        array_push($lines, ...$cacheIdentityKeyLines);
         if ($versionProperty !== null) {
             $propExpr = var_export($versionProperty, true);
             $lines[] = "if (!array_key_exists({$propExpr}, \$fields)) {";
@@ -650,8 +637,7 @@ PHP;
             $lines[] = "}";
         }
         [$collectionCacheSetup, $collectionCacheAction] = $this->renderCollectionEvictions(
-            $mapper, $resultMap, $evictions, $entityVar, $cacheSyncClient, '$__collectionSnapshot',
-            '$fields',
+            $mapper, $resultMap, $evictions, $entityVar, $cacheSyncClient, '$fields',
         );
         $lines = array_merge($lines, $collectionCacheSetup);
 
@@ -1826,7 +1812,6 @@ PHP;
         array $plans,
         string $entityVar,
         ?string $writeClient,
-        ?string $snapshotVar = null,
         ?string $fieldsVar = null,
     ): array {
         if ($plans === []) {
@@ -1834,6 +1819,10 @@ PHP;
         }
 
         $setup = $action = $captures = [];
+        if (array_any($plans, static fn(WriteGraphEvictionPlan $plan): bool => $plan->snapshotFields !== null)) {
+            $type = $this->context->identityTypeLiteral($map);
+            $setup[] = "\$__collectionSnapshot = \$this->snapshotStore->get({$type}, \$__key);";
+        }
         $counter = 0;
         foreach ($plans as $plan) {
             $owner = $plan->side === CrudSide::OWNER;
@@ -1842,7 +1831,7 @@ PHP;
                 $counter = max(1000, $counter);
             }
             $counter++;
-            $order = array_keys($plan->key);
+            $order = array_keys($plan->currentProperties);
             $recovery = match ($plan->path) {
                 WriteGraphEmissionPath::NO_SNAPSHOT_EVICT_CURRENT,
                 WriteGraphEmissionPath::SNAPSHOT_MISS_GUARDED => null,
@@ -1856,24 +1845,18 @@ PHP;
             };
 
             $prefix = $owner ? '$__colCache' : '$__colCacheTarget';
-            $currentSetup = $oldSetup = $current = $previous = [];
+            $currentSetup = $current = [];
             foreach ($order as $idx => $name) {
-                ['property' => $property, 'column' => $column] = $plan->key[$name];
                 $arg = $prefix . 'Arg' . $counter . '_' . $idx;
-                $currentSetup[] = "{$arg} = " . $this->renderReadExpr($mapper, $map, $entityVar, $property) . ';';
+                $currentSetup[] = "{$arg} = " . $this->renderReadExpr($mapper, $map, $entityVar, $plan->currentProperties[$name]) . ';';
                 $current[$name] = $arg;
-                if ($snapshotVar !== null) {
-                    $old = $prefix . 'OldArg' . $counter . '_' . $idx;
-                    $expr = $this->l2CacheSyncRenderer->renderSnapshotReadExpr($property, $column, $snapshotVar);
-                    $oldSetup[] = "{$old} = {$expr};";
-                    $previous[$name] = $old;
-                }
             }
-
+            $previous = $plan->snapshotFields === null ? null : $this->l2CacheSyncRenderer->renderSnapshotKey(
+                $plan->snapshotFields, '$__collectionSnapshot', $prefix . 'OldArg', $counter,
+            );
             [$prepare, $evict, $vars] = $this->l2CacheSyncRenderer->renderKeyEviction(
                 $plan->relationId, $order, $counter, [$currentSetup, $current],
-                $snapshotVar === null ? null : [$oldSetup, $previous],
-                $recovery, $plan->guardFields, $fieldsVar, $snapshotVar,
+                $previous, $recovery, $plan->maskFields, $fieldsVar,
             );
             array_push($setup, ...$prepare);
             array_push($captures, ...$vars);
@@ -1893,7 +1876,7 @@ PHP;
     ): array {
         $prefix = $plan->side === CrudSide::OWNER ? '$__colCacheOwnerWhereArg' : '$__colCacheTargetWhereArg';
         $setup = $args = [];
-        foreach (array_keys($plan->key) as $idx => $name) {
+        foreach (array_keys($plan->currentProperties) as $idx => $name) {
             $arg = $prefix . $counter . '_' . $idx;
             $setup[] = "{$arg} = " . $this->renderReadExpr($mapper, $map, $entityVar, $plan->whereProperties[$name]) . ';';
             $args[$name] = $arg;

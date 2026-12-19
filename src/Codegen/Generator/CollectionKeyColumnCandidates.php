@@ -42,6 +42,32 @@ final class CollectionKeyColumnCandidates
     }
 
     /**
+     * @param string[] $order
+     * @param array<string, string> $columns
+     * @param array<string, string> $properties
+     * @return array<string, list<string>>|null Snapshot names per parameter, in lookup order.
+     */
+    public static function forSnapshot(
+        MapperIr $mapper,
+        ResultMapIr $map,
+        array $order,
+        array $columns,
+        array $properties,
+    ): ?array {
+        $fields = [];
+        foreach ($order as $name) {
+            $property = $properties[$name] ?? '';
+            $column = $columns[$name] ?? '';
+            // A write-only property can still hold its PHP default after hydration.
+            if ($property === '' || $column === '' || self::resultMapColumnsForProperty($mapper, $map, $property) === []) {
+                return null;
+            }
+            $fields[$name] = $property !== $column && !str_contains($property, '.') ? [$property, $column] : [$column];
+        }
+        return $fields;
+    }
+
+    /**
      * @return string[]
      */
     private static function resultMapColumnsForProperty(MapperIr $mapper, ResultMapIr $resultMap, string $property): array

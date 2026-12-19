@@ -56,10 +56,21 @@ final class CollectionCacheMutationPlanner
         }
 
         $type = ltrim($map->getType(), '\\');
-        $snapshot = $mutationKind === StatementIr::KIND_UPDATE;
-        if ($snapshot && $map->getUpdateIds() === []) {
-            // Relation statements and child writes schedule their own evictions.
-            return [];
+        $updates = [];
+        if ($mutationKind === StatementIr::KIND_UPDATE) {
+            if ($map->getUpdateIds() === []) {
+                // Relation statements and child writes schedule their own evictions.
+                return [];
+            }
+            if ($map->getIdProperties() === []) {
+                $side = isset($cache->ownerIdsByType[$type]) ? CrudSide::OWNER : CrudSide::TARGET;
+                throw new \RuntimeException(
+                    "Cached collection {$side->value} type '{$type}' requires deterministic write-graph key eviction context."
+                );
+            }
+            foreach ($map->getUpdateIds() as $updateId) {
+                $updates[] = $mapper->getStatement($updateId) ?? throw new \LogicException("Unknown update '{$updateId}'");
+            }
         }
         $assigned = $mutationKind === StatementIr::KIND_INSERT ? $this->assignedInsertProperties($mapper, $map) : null;
         if ($assigned === []) {
@@ -70,18 +81,12 @@ final class CollectionCacheMutationPlanner
             $ids = $side === CrudSide::OWNER
                 ? ($cache->ownerIdsByType[$type] ?? [])
                 : ($cache->targetIdsByType[$type] ?? []);
-            if ($ids !== [] && $snapshot && $map->getIdProperties() === []) {
-                throw new \RuntimeException(
-                    "Cached collection {$side->value} type '{$type}' requires deterministic write-graph key eviction context."
-                );
-            }
-
             foreach ($ids as $id) {
                 $config = $cache->relations[$id];
                 if ($assigned !== null && array_intersect($assigned, $this->keyProperties($config, $side) ?? []) === []) {
                     continue;
                 }
-                $plans[] = $this->planGraphRelation($mapper, $map, $config, $side, $mutationKind, $snapshot);
+                $plans[] = $this->planGraphRelation($mapper, $map, $config, $side, $mutationKind, $updates);
             }
         }
         return $plans;
@@ -109,14 +114,17 @@ final class CollectionCacheMutationPlanner
         return $assigned;
     }
 
-    /** @param RelationConfig $config */
+    /**
+     * @param RelationConfig $config
+     * @param list<StatementIr> $updates
+     */
     private function planGraphRelation(
         MapperIr $mapper,
         ResultMapIr $map,
         array $config,
         CrudSide $side,
         string $mutationKind,
-        bool $snapshot,
+        array $updates,
     ): WriteGraphEvictionPlan {
         $id = $config['relationId'];
         $order = $config['paramOrder'];
@@ -133,42 +141,48 @@ final class CollectionCacheMutationPlanner
             if ($property === '' || $column === '') {
                 $this->failWriteGraphMutation($id, "write-graph {$side->value} key materialization");
             }
-            $key[$name] = ['property' => $property, 'column' => $column];
+            $key[$name] = $property;
         }
 
-        if ($snapshot) {
-            $where = $this->writeGraphWhereProperties($mapper, $map, $key);
+        $maskFields = [];
+        $snapshotFields = null;
+        if ($updates !== []) {
+            $snapshotFields = CollectionKeyColumnCandidates::forSnapshot($mapper, $map, $order, $columns, $properties);
+            $maskFields = $this->updateKeyFields($mapper, $map, $updates, $order, $columns, $properties);
+            $where = $this->writeGraphWhereProperties($mapper, $map, $updates, $key, $columns);
             if ($where !== null) {
                 return new WriteGraphEvictionPlan(
-                    $id, $side, WriteGraphEmissionPath::SNAPSHOT_MISS_WHERE_DUAL, $key, whereProperties: $where,
+                    $id, $side, WriteGraphEmissionPath::SNAPSHOT_MISS_WHERE_DUAL, $key, $snapshotFields,
+                    whereProperties: $where, maskFields: $maskFields ?? [],
                 );
             }
         }
 
-        if ($snapshot || ($side === CrudSide::TARGET && $mutationKind === StatementIr::KIND_DELETE)) {
+        if ($updates !== [] || ($side === CrudSide::TARGET && $mutationKind === StatementIr::KIND_DELETE)) {
             $lookup = $this->planLookupOldRecovery(
                 $mapper, null, $map, $order, $columns, $properties,
                 $side === CrudSide::OWNER ? $config['ownerLookup'] : $config['targetLookup'],
             );
             if ($lookup !== null) {
-                $path = $snapshot
+                $path = $updates !== []
                     ? WriteGraphEmissionPath::SNAPSHOT_MISS_LOOKUP_DUAL
                     : WriteGraphEmissionPath::NO_SNAPSHOT_DELETE_LOOKUP_DUAL;
-                return new WriteGraphEvictionPlan($id, $side, $path, $key, lookup: $lookup);
+                return new WriteGraphEvictionPlan(
+                    $id, $side, $path, $key, $snapshotFields, lookup: $lookup, maskFields: $maskFields ?? [],
+                );
             }
         }
 
-        if (!$snapshot) {
+        if ($updates === []) {
             return new WriteGraphEvictionPlan($id, $side, WriteGraphEmissionPath::NO_SNAPSHOT_EVICT_CURRENT, $key);
         }
 
-        $guard = $this->writeGraphGuardFields($mapper, $map, $order, $columns, $properties);
-        if ($guard === null) {
+        if ($maskFields === null) {
             $this->failWriteGraphMutation($id, "{$side->value} write-graph {$mutationKind} without deterministic old-key source");
         }
 
         return new WriteGraphEvictionPlan(
-            $id, $side, WriteGraphEmissionPath::SNAPSHOT_MISS_GUARDED, $key, guardFields: $guard,
+            $id, $side, WriteGraphEmissionPath::SNAPSHOT_MISS_GUARDED, $key, $snapshotFields, maskFields: $maskFields,
         );
     }
 
@@ -650,18 +664,22 @@ final class CollectionCacheMutationPlanner
      * Each component must identify one previous property across the entire update chain.
      * Resolve aliases before comparing candidates, independently of PHP temporary names.
      *
-     * @param array<string, array{property:string, column:string}> $key
+     * @param list<StatementIr> $updates
+     * @param array<string, string> $key
+     * @param array<string, string> $columns
      * @return array<string, string>|null
      */
-    private function writeGraphWhereProperties(MapperIr $mapper, ResultMapIr $map, array $key): ?array
-    {
+    private function writeGraphWhereProperties(
+        MapperIr $mapper,
+        ResultMapIr $map,
+        array $updates,
+        array $key,
+        array $columns,
+    ): ?array {
         $previous = [];
-        foreach ($key as $name => ['column' => $column, 'property' => $property]) {
-            foreach ($map->getUpdateIds() as $updateId) {
-                $statement = $mapper->getStatement($updateId);
-                if ($statement === null || $statement->getKind() !== StatementIr::KIND_UPDATE) {
-                    continue;
-                }
+        foreach ($key as $name => $property) {
+            $column = $columns[$name];
+            foreach ($updates as $statement) {
                 $entity = $statement->getMethodSignature()?->firstParameterOfClass($map->getType());
                 if ($entity === null) {
                     continue;
@@ -750,39 +768,52 @@ final class CollectionCacheMutationPlanner
     }
 
     /**
+     * @param list<StatementIr> $statements
      * @param string[] $order
-     * @param array<string,string> $columns
-     * @param array<string,string> $properties
-     * @return string[]|null Empty for a stable key, null if an update can change the key without a field mask.
+     * @param array<string, string> $columns
+     * @param array<string, string> $properties
+     * @return array<string, list<string>>|null Mask names per component, [] for a stable key, null for an unmasked change.
      */
-    private function writeGraphGuardFields(
+    private function updateKeyFields(
         MapperIr $mapper,
         ResultMapIr $map,
+        array $statements,
         array $order,
         array $columns,
         array $properties,
     ): ?array {
         $dynamic = false;
-        foreach ($map->getUpdateIds() as $id) {
-            $statement = $mapper->getStatement($id);
-            if ($statement === null || $statement->getKind() !== StatementIr::KIND_UPDATE) {
+        $writeProperties = [];
+        foreach ($statements as $statement) {
+            if ($statement->getKind() !== StatementIr::KIND_UPDATE) {
                 continue;
             }
-            if ($statement->isDynamic()) {
-                if (!in_array('fields', $statement->getParamOrder(), true)) {
+            if (!$statement->isDynamic()) {
+                if ($this->statementMutatesCollectionKey($mapper, $statement, $map, $columns, $properties)) {
                     return null;
                 }
-                $dynamic = true;
-            } elseif ($this->statementMutatesCollectionKey($mapper, $statement, $map, $columns, $properties)) {
+                continue;
+            }
+            if (!in_array('fields', $statement->getParamOrder(), true)) {
                 return null;
             }
+            $dynamic = true;
+            foreach ($this->writeMapColumnsForResultMap($mapper, $statement, $map) as $column => $field) {
+                $writeProperties[$column][] = $field['property'];
+            }
         }
-        return $dynamic ? $this->computeGuardFieldNames($order, $columns, $properties) : [];
-    }
+        if (!$dynamic) {
+            return [];
+        }
 
-    // -------------------------------------------------------------------------
-    // CRUD emission planning
-    // -------------------------------------------------------------------------
+        $fields = [];
+        foreach ($order as $name) {
+            $column = $columns[$name] ?? '';
+            $aliases = [$name, $column, ...($writeProperties[$column] ?? []), $properties[$name] ?? ''];
+            $fields[$name] = array_values(array_unique(array_diff($aliases, [''])));
+        }
+        return $fields;
+    }
 
     /** @param KeyConfig $config */
     public function planCrudEmission(
@@ -797,108 +828,17 @@ final class CollectionCacheMutationPlanner
         $paramColumns = $config['paramColumns'];
         $properties = $this->keyProperties($config, $side) ?? [];
 
-        [$mutatesKey, $guardFields] = $this->resolveCrudKeyStability(
-            $mapper, $statement, $resultMap,
-            $paramOrder, $paramColumns, $properties, $side,
-        );
-
-        $currentKeyMode = match (true) {
-            !$mutatesKey && $guardFields === null => CurrentKeyMode::STABLE,
-            $guardFields !== null => CurrentKeyMode::GUARDED,
-            default => CurrentKeyMode::UNAVAILABLE,
+        $maskFields = $this->updateKeyFields($mapper, $resultMap, [$statement], $paramOrder, $paramColumns, $properties);
+        $currentKeyMode = match ($maskFields) {
+            null => CurrentKeyMode::UNAVAILABLE,
+            [] => CurrentKeyMode::STABLE,
+            default => CurrentKeyMode::GUARDED,
         };
-
         $path = $this->resolveCrudEmissionPath(
             $availability, $statement->getKind(), $side, $currentKeyMode, $config['relationId'],
         );
 
-        return new CrudEmissionPlan($path, $currentKeyMode, $guardFields);
-    }
-
-    /**
-     * @param string[] $paramOrder
-     * @param array<string,string> $paramColumns
-     * @param array<string,string> $properties
-     * @return array{0: bool, 1: string[]|null} [mutatesKey, guardFields]
-     */
-    private function resolveCrudKeyStability(
-        MapperIr $mapper,
-        StatementIr $statement,
-        ResultMapIr $resultMap,
-        array $paramOrder,
-        array $paramColumns,
-        array $properties,
-        CrudSide $side,
-    ): array {
-        if ($statement->getKind() !== StatementIr::KIND_UPDATE) {
-            return [false, null];
-        }
-
-        if (!$statement->isDynamic()) {
-            $mutates = $this->statementMutatesCollectionKey(
-                $mapper, $statement, $resultMap, $paramColumns, $properties,
-            );
-            return [$mutates, null];
-        }
-
-        // Dynamic statement — for CRUD the 'fields' param is always available in scope
-        if (!in_array('fields', $statement->getParamOrder(), true)) {
-            return [true, null];
-        }
-
-        $guardFields = $side === CrudSide::TARGET
-            ? $this->computeTargetGuardFieldNames($mapper, $statement, $resultMap, $paramOrder, $paramColumns, $properties)
-            : $this->computeGuardFieldNames($paramOrder, $paramColumns, $properties);
-
-        if ($guardFields === []) {
-            return [true, null];
-        }
-
-        return [false, $guardFields];
-    }
-
-    /**
-     * Target-specific guard field names including write-map property names.
-     *
-     * @param string[] $paramOrder
-     * @param array<string,string> $paramColumns
-     * @param ?array<string,string> $properties
-     * @return string[]
-     */
-    private function computeTargetGuardFieldNames(
-        MapperIr $mapper,
-        StatementIr $statement,
-        ResultMapIr $resultMap,
-        array $paramOrder,
-        array $paramColumns,
-        ?array $properties,
-    ): array {
-        $writeMap = $this->resolveWriteMap($mapper, $statement);
-        $writeMapColumns = [];
-        if ($writeMap !== null && ltrim($writeMap->getType(), '\\') === ltrim($resultMap->getType(), '\\')) {
-            $writeMapColumns = WriteMapColumnPlanner::plan($mapper, $writeMap);
-        }
-
-        $names = [];
-        foreach ($paramOrder as $paramName) {
-            $names[$paramName] = true;
-
-            $column = $paramColumns[$paramName] ?? null;
-            if (is_string($column) && $column !== '') {
-                $names[$column] = true;
-                $writeProperty = $writeMapColumns[$column]['property'] ?? null;
-                if (is_string($writeProperty) && $writeProperty !== '') {
-                    $names[$writeProperty] = true;
-                }
-            }
-
-            $property = is_array($properties) ? ($properties[$paramName] ?? null) : null;
-            if (is_string($property) && $property !== '') {
-                $names[$property] = true;
-            }
-        }
-
-        return array_keys($names);
+        return new CrudEmissionPlan($path, $currentKeyMode, $maskFields ?? []);
     }
 
     private function resolveCrudEmissionPath(
@@ -908,7 +848,7 @@ final class CollectionCacheMutationPlanner
         CurrentKeyMode $currentKeyMode,
         string $relationId,
     ): CrudEmissionPath {
-        $snapshot = $keys->snapshotResolved && $keys->snapshotOldResolved;
+        $snapshot = $keys->snapshotOldResolved;
         if ($mutationKind === StatementIr::KIND_INSERT) {
             if (!$keys->currentResolved) {
                 $this->failCrudMutation($relationId, "{$side->value} insert key recovery");
@@ -968,33 +908,6 @@ final class CollectionCacheMutationPlanner
             "Cached collection relation '{$relationId}' requires deterministic invalidation metadata for {$context}."
         );
     }
-
-    /**
-     * @param string[] $paramOrder
-     * @param array<string,string> $paramColumns
-     * @param array<string,string> $properties
-     * @return string[]
-     */
-    private function computeGuardFieldNames(array $paramOrder, array $paramColumns, array $properties): array
-    {
-        $names = [];
-        foreach ($paramOrder as $paramName) {
-            $names[$paramName] = true;
-            $column = $paramColumns[$paramName] ?? null;
-            if (is_string($column) && $column !== '') {
-                $names[$column] = true;
-            }
-            $property = $properties[$paramName] ?? null;
-            if (is_string($property) && $property !== '') {
-                $names[$property] = true;
-            }
-        }
-        return array_keys($names);
-    }
-
-    // -------------------------------------------------------------------------
-    // Decision helpers (moved from renderers)
-    // -------------------------------------------------------------------------
 
     /**
      * @param array<string,string> $paramColumns

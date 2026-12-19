@@ -8,6 +8,7 @@ use Archetype\Cache\RegionsConfiguration;
 use Archetype\Cache\StatisticsCacheLogger;
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\Post\ExampleDynamicFieldsGuardedCache\ExampleDynamicFieldsGuardedCacheRegistry;
 use Archetype\Codegen\Post\ExampleDynamicLookupCache\ExampleDynamicLookupCacheRegistry;
 use Archetype\Codegen\Post\ExampleDynamicLookupCache\Post as LookupPost;
 use Archetype\Codegen\Post\ExampleEmbeddableKeyCache\Comment as CompositeComment;
@@ -50,6 +51,7 @@ final class CodegenCollectionCacheWriteGraphTransactionTest extends TestCase
         foreach ([
             'post-select-collection-cache',
             'post-select-collection-cache-dynamic-lookup',
+            'post-select-collection-cache-dynamic-fields-guarded',
             'post-select-collection-cache-embeddable-key',
             'post-select-collection-cache-graph-fields-guarded',
             'post-select-collection-cache-owner-dynamic-guarded',
@@ -310,6 +312,81 @@ final class CodegenCollectionCacheWriteGraphTransactionTest extends TestCase
         foreach (['a', 'b'] as $slug) {
             self::assertTrue($mapper->containsCollection(WherePost::class . '::comments', ['postSlug' => $slug]));
         }
+    }
+
+    /** @dataProvider writes */
+    public function testBodyOnlySnapshotCannotAuthorizeAMoveWithoutAnOldKeySource(bool $graph): void
+    {
+        $this->seedPosts();
+        $mapper = ExampleGraphFieldsGuardedCacheRegistry::create($this->clients, $this->cache, $this->logger);
+        $snapshots = new SharedSnapshotMap();
+        $mapper->setSnapshotMap($snapshots);
+        $comment = new GuardedComment();
+        $comment->id = 10;
+        $comment->postId = 1;
+        $comment->body = 'edited';
+        $mapper->updateGraph($comment, ['body' => true]);
+        self::assertSame(['body' => 'edited'], $snapshots->get(GuardedComment::class, '10'));
+        $this->assertMoveRejectedBeforeSql($mapper, $comment, $graph);
+    }
+
+    /** @dataProvider writes */
+    public function testWriteOnlyDefaultDoesNotStandInForThePreviousOwner(bool $graph): void
+    {
+        $this->seedPosts();
+        $mapper = ExampleDynamicFieldsGuardedCacheRegistry::create($this->clients, $this->cache, $this->logger);
+        $comment = $mapper->findPostsByUser(7)[0]->comments[0];
+        self::assertNull($comment->postId);
+        $this->assertMoveRejectedBeforeSql($mapper, $comment, $graph);
+    }
+
+    private function assertMoveRejectedBeforeSql(object $mapper, object $comment, bool $graph): void
+    {
+        $comment->postId = 2;
+        $this->recordSql();
+        $failure = null;
+        try {
+            if ($graph) {
+                $mapper->updateGraph($comment, ['postId' => true]);
+            } else {
+                $mapper->updateComment($comment, ['postId' => true]);
+            }
+        } catch (\RuntimeException $error) {
+            $failure = $error;
+        }
+        self::assertSame([], $this->sql);
+        self::assertNotNull($failure);
+        self::assertStringContainsString('requires deterministic old-key source', $failure->getMessage());
+        self::assertSame(1, $this->db->select('SELECT post_id FROM comments WHERE id = 10')[0]['post_id']);
+    }
+
+    /** @dataProvider writes */
+    public function testExplicitlyNullOwnerInSnapshotAllowsAttachment(bool $graph): void
+    {
+        $this->seedPosts();
+        $this->db->update('UPDATE comments SET post_id = NULL WHERE id = 10');
+        $mapper = ExampleGraphFieldsGuardedCacheRegistry::create($this->clients, $this->cache, $this->logger);
+        $snapshots = new SharedSnapshotMap();
+        $snapshots->put(GuardedComment::class, '10', ['postId' => null, 'body' => 'first']);
+        $mapper->setSnapshotMap($snapshots);
+        $comment = new GuardedComment();
+        $comment->id = 10;
+        $comment->postId = 2;
+        $comment->body = 'edited';
+        if ($graph) {
+            $mapper->updateGraph($comment, ['body' => true]);
+        } else {
+            $mapper->updateComment($comment, ['body' => true]);
+        }
+        self::assertSame(0, $this->logger->summary()['evictions']);
+
+        if ($graph) {
+            $mapper->updateGraph($comment, ['postId' => true]);
+        } else {
+            $mapper->updateComment($comment, ['postId' => true]);
+        }
+        self::assertSame(1, $this->logger->summary()['evictions']);
+        self::assertSame(2, $this->db->select('SELECT post_id FROM comments WHERE id = 10')[0]['post_id']);
     }
 
     public function testEquivalentKeyRepresentationsKeepTheSnapshotForTheNextMove(): void
