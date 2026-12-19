@@ -301,7 +301,10 @@ final class CollectionCacheMutationPlanner
             $property = is_array($properties) ? ($properties[$paramName] ?? null) : null;
 
             $tuples = [];
-            foreach ($this->keys->previousParameters($mapper, $statement, $resultMap, $column, is_string($property) ? $property : null) as $token) {
+            $tokens = $this->keys->previousParameters(
+                $mapper, $statement, $resultMap, $column, $property, count($paramOrder) > 1,
+            );
+            foreach ($tokens as $token) {
                 $tuples[] = ['statementId' => $statementId, 'token' => $token];
             }
 
@@ -467,7 +470,8 @@ final class CollectionCacheMutationPlanner
                 if ($entity === null) {
                     continue;
                 }
-                foreach ($this->keys->previousParameters($mapper, $statement, $map, $column, $property) as $token) {
+                $tokens = $this->keys->previousParameters($mapper, $statement, $map, $column, $property, count($key) > 1);
+                foreach ($tokens as $token) {
                     $candidate = $this->graphWhereProperty($mapper, $statement, $map, $entity, $token);
                     if ($candidate === null || $candidate === $property) {
                         continue;
@@ -589,7 +593,7 @@ final class CollectionCacheMutationPlanner
                 return $snapshot ? CrudEmissionPath::UPDATE_SNAPSHOT_DUAL_FALLBACK_LOOKUP : CrudEmissionPath::UPDATE_LOOKUP_DUAL;
             }
             if ($currentKeyMode === CurrentKeyMode::UNAVAILABLE) {
-                $this->failCrudMutation($statement, $relationId, "{$side->value} update without deterministic current key");
+                $this->failCrudMutation($statement, $relationId, "{$side->value} update without deterministic old-key source");
             }
             return $snapshot ? CrudEmissionPath::UPDATE_SNAPSHOT_DUAL_FALLBACK_GUARDED : CrudEmissionPath::UPDATE_GUARDED_CURRENT;
         }

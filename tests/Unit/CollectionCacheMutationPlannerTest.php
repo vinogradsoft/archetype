@@ -208,11 +208,21 @@ final class CollectionCacheMutationPlannerTest extends TestCase
         $this->assertSame(CurrentKeyMode::STABLE, $plan->currentKeyMode);
     }
 
-    public function testUpdateFail(): void
+    public function testUpdateWithoutCurrentKeyRequiresACurrentSource(): void
+    {
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('update without deterministic current key');
+        $this->planCrudEmission(
+            StatementIr::KIND_UPDATE,
+            $this->availability(current: false, whereOld: true),
+        );
+    }
+
+    public function testUpdateWithoutOldKeyOrGuardRequiresAnOldSource(): void
     {
         // Dynamic statement without 'fields' → UNAVAILABLE, no old-key recovery
         $this->expectException(\RuntimeException::class);
-        $this->expectExceptionMessage('update without deterministic current key');
+        $this->expectExceptionMessage('update without deterministic old-key source');
         $this->planCrudEmission(
             StatementIr::KIND_UPDATE,
             $this->availability(current: true),
@@ -578,6 +588,7 @@ final class CollectionCacheMutationPlannerTest extends TestCase
             ['UPDATE items SET name = :entity.name WHERE user_id = :entity.oldId'],
             ["UPDATE items SET name = :entity.name WHERE user_id = :entity.{$property} AND tenant_id = :entity.oldTenant"],
             ['UPDATE items SET name = :entity.name WHERE user_id = :other.userId AND tenant_id = :entity.oldTenant'],
+            ["UPDATE items SET user_id = :entity.{$property} WHERE (user_id = :entity.{$property} OR user_id = :entity.oldId) AND tenant_id = :entity.oldTenant"],
             [
                 'UPDATE items SET name = :entity.name WHERE user_id = :entity.oldId AND tenant_id = :entity.oldTenant',
                 'UPDATE extra SET name = :entity.name WHERE user_id = :entity.otherId',

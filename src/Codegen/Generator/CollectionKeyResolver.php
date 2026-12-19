@@ -94,18 +94,36 @@ final readonly class CollectionKeyResolver
         ResultMapIr $map,
         string $column,
         ?string $property,
+        bool $composite,
     ): array {
-        $predicates = $this->analyzer->analyze($statement)->predicates;
+        $analysis = $this->analyzer->analyze($statement);
+        if ($analysis->predicates === []) {
+            return [];
+        }
         $write = $this->writeColumns($mapper, $statement, $map);
+        // The SET target takes precedence over read aliases and placeholder names.
+        $columns = array_unique(array_map('strtoupper', $this->candidates($column, $property, $write)));
+        $assigned = array_filter($columns, static fn(string $name): bool => isset($analysis->assignments[$name]));
+        if (count($assigned) > 1) {
+            return [];
+        }
+        if ($assigned !== []) {
+            $columns = $assigned;
+        }
         $previous = null;
         $tokens = [];
-        foreach ($this->candidates($column, $property, $write) as $candidate) {
-            foreach ($predicates[strtoupper($candidate)] ?? [] as $token) {
+        foreach ($columns as $candidate) {
+            foreach ($analysis->predicates[$candidate] ?? [] as $token) {
                 $dot = strpos($token, '.');
                 $root = $dot === false ? '' : substr($token, 0, $dot + 1);
                 $path = substr($token, strlen($root));
                 $field = ResultMapTokenPropertyResolver::normalizeOrOriginal($map, $write, $path);
                 if ($token === $property || $field === $property) {
+                    // The new key is evicted too. This covers an OR on a single column,
+                    // but not a mix of old and new components in a composite key.
+                    if ($composite) {
+                        return [];
+                    }
                     continue;
                 }
                 // Alternatives may spell the same object property through different write aliases.

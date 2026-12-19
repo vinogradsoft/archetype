@@ -269,6 +269,8 @@ For an incomplete snapshot, the generator looks for a separate previous key in t
 
 Use a simple equality in the outer `WHERE` for each previous key component. It must hold in every query variant. Two separate `<when>` branches that restrict the post and tenant respectively cannot supply a composite key. Subqueries and local `<foreach>` and `<bind>` variables cannot supply it either. In a query with a joined table, use the target table's alias. Nested block comments and ambiguous string escapes can prevent the compiler from proving that the key is unchanged. Configure a lookup by ID for complex conditions.
 
+Use the same physical column in `WHERE` and `SET`. For a read alias such as `post_id AS post_owner_ref`, check `post_id` when moving a comment. The PHP property and the read alias may name other table columns. Supply every component of a previous composite key together. Use a lookup by ID if an `OR` also allows a mix of old and new components.
+
 Keep each owner assignment under the corresponding field mask. For example, a check on `fields.postId` cannot guard `post_id = #{comment.postId}` inside `<if test="fields.body">`. Without another source for the previous key, generation rejects that update.
 
 Quoted columns and comments count just like plain assignments. For example, both `SET "post_id" = #{comment.postId}` and `SET post_id /* fk */ = #{comment.postId}` can move the comment. If generation now rejects an update, supply the previous key separately in `WHERE` or configure a lookup by ID. Regenerate mappers that cache collections. If older code moved items, evict the affected lists after all workers have switched.

@@ -37,7 +37,7 @@ final class L2CollectionCacheContractValidatorTest extends TestCase
     {
         $this->expectException(\RuntimeException::class);
         $this->expectExceptionMessage(
-            "Cached collection relation 'Archetype\\Codegen\\Post\\ExampleWriteMapPhysicalMutationCache\\Post::comments' requires deterministic collection-key invalidation for target update without deterministic current key."
+            "Cached collection relation 'Archetype\\Codegen\\Post\\ExampleWriteMapPhysicalMutationCache\\Post::comments' requires deterministic collection-key invalidation for target update without deterministic old-key source."
         );
 
         $this->validateFixture('write-map-physical-mutation');
@@ -47,7 +47,7 @@ final class L2CollectionCacheContractValidatorTest extends TestCase
     {
         $this->expectException(\RuntimeException::class);
         $this->expectExceptionMessage(
-            "Cached collection relation 'Archetype\\Codegen\\Post\\ExampleUnrecoverableReparentCache\\Post::comments' requires deterministic collection-key invalidation for target update without deterministic current key."
+            "Cached collection relation 'Archetype\\Codegen\\Post\\ExampleUnrecoverableReparentCache\\Post::comments' requires deterministic collection-key invalidation for target update without deterministic old-key source."
         );
 
         $this->validateFixture('unrecoverable-reparent');
@@ -96,6 +96,9 @@ final class L2CollectionCacheContractValidatorTest extends TestCase
         yield 'optional' => ['<if test="comment.oldPostId != null"> AND post_id = #{old_post_id}</if>'];
         yield 'conditional' => ['<choose><when test="comment.oldPostId != null"> AND post_id = #{old_post_id}</when><otherwise> AND id > 0</otherwise></choose>'];
         yield 'scope' => ['AND EXISTS (SELECT 1 FROM history WHERE post_id = #{old_post_id})'];
+        yield 'read alias is not the written column' => ['AND post_owner_ref = #{old_post_id}'];
+        yield 'property name is not the written column' => ['AND postId = #{old_post_id}'];
+        yield 'alternatives disagree on old value' => ['AND (post_id = #{old_post_id} OR post_id = #{id})'];
         yield 'other alias' => ['AND other.post_id = #{old_post_id}'];
         yield 'other token in comment' => ['AND id != #{old_post_id} /* post_id = :old_post_id */'];
         yield 'current alias' => ['AND post_id = #{post_id}'];
