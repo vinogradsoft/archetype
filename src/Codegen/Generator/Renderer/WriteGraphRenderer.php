@@ -8,18 +8,14 @@ use Archetype\Codegen\Generator\GeneratorContext;
 use Archetype\Codegen\Generator\Planner\CollectionCachePlan;
 use Archetype\Codegen\Generator\Planner\CollectionCacheMutationPlanner;
 use Archetype\Codegen\Generator\Planner\CrudSide;
-use Archetype\Codegen\Generator\Planner\CurrentKeyMode;
 use Archetype\Codegen\Generator\Planner\OwnedBatchPlanner;
 use Archetype\Codegen\Generator\Planner\WriteGraphPlan;
 use Archetype\Codegen\Generator\Planner\WriteGraphEmissionPath;
 use Archetype\Codegen\Generator\Planner\WriteGraphEvictionPlan;
 use Archetype\Codegen\Generator\Planner\LookupOldKeyPlan;
-use Archetype\Codegen\Generator\Planner\WhereOldKeyPlan;
 use Archetype\Codegen\Generator\Planner\UpdateFieldPlan;
 use Archetype\Codegen\Generator\Planner\UpdateFieldPlanner;
 use Archetype\Codegen\Generator\Planner\WriteMapColumnPlanner;
-use Archetype\Codegen\Generator\ResultMapTokenPropertyResolver;
-use Archetype\Codegen\Generator\WriteMapPropertyMatcher;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\RelationMapIr;
 use Archetype\Codegen\Ir\ResultMapIr;
@@ -71,8 +67,11 @@ final class WriteGraphRenderer
                 $methods[] = $this->renderUpdateGraph($mapper, $resultMap, $plans, $owned, partial: true);
             }
             if ($plan->statements !== []) {
-                $methods[] = $this->renderUpdateSelf($mapper, $resultMap, $plan);
-                $methods[] = $this->renderUpdateFields($mapper, $resultMap, $plan);
+                $evictions = $this->mutationPlanner->planWriteGraphEmission(
+                    $mapper, $resultMap, $this->collectionCache, StatementIr::KIND_UPDATE,
+                );
+                $methods[] = $this->renderUpdateSelf($mapper, $resultMap, $plan, $evictions);
+                $methods[] = $this->renderUpdateFields($mapper, $resultMap, $plan, $evictions);
                 $methods[] = $this->renderSupportsUpdateFields($resultMap, $plan);
                 $methods[] = $this->renderUpdateFieldsAllowlist($resultMap, $plan);
             }
@@ -438,7 +437,6 @@ final class WriteGraphRenderer
                 null,
                 StatementIr::KIND_INSERT,
                 $entityVar,
-                true,
             )
         );
 
@@ -501,7 +499,7 @@ PHP;
         array_push($lines, ...$replace);
         if ($plan->statements === []) {
             array_push($lines, ...$this->renderCollectionCacheSyncAfterWrite(
-                $mapper, $map, null, StatementIr::KIND_UPDATE, '$entity', true
+                $mapper, $map, null, StatementIr::KIND_UPDATE, '$entity'
             ));
         }
         if ($partial) {
@@ -552,39 +550,35 @@ PHP;
         return '[' . implode(', ', $items) . ']';
     }
 
-    private function renderUpdateSelf(MapperIr $mapper, ResultMapIr $resultMap, UpdateFieldPlan $plan): string
-    {
+    /** @param list<WriteGraphEvictionPlan> $evictions */
+    private function renderUpdateSelf(
+        MapperIr $mapper,
+        ResultMapIr $resultMap,
+        UpdateFieldPlan $plan,
+        array $evictions,
+    ): string {
         $methodName = $this->context->updateSelfMethodName($resultMap);
         $entityType = '\\' . ltrim($resultMap->getType(), '\\');
         $entityVar = '$entity';
-        $usesCollectionCache = $this->collectionCache->affectsType($resultMap->getType());
         $identityTypeLiteral = $this->context->identityTypeLiteral($resultMap);
         $cacheIdentityKeyLines = $this->renderWriteIdentity($mapper, $resultMap, $entityVar, forUpdate: true);
-        $usesCollectionCacheKeyEviction = $cacheIdentityKeyLines !== []
-            && $usesCollectionCache;
         $statements = $plan->statements;
         $cacheSyncClient = $this->resolveWriteClient($statements);
         $lines = [];
         $collectionFieldsVar = null;
-        if ($plan->masks !== [] && $usesCollectionCache) {
+        if ($plan->masks !== [] && $evictions !== []) {
             $collectionFieldsVar = '$__collectionFields';
             $fields = array_replace([], ...array_values($plan->masks));
             $lines[] = $collectionFieldsVar . ' = ' . $this->renderFieldMask($fields) . ';';
         }
         if ($cacheIdentityKeyLines !== []) {
             $lines = array_merge($lines, $cacheIdentityKeyLines);
-            if ($usesCollectionCacheKeyEviction) {
+            if ($evictions !== []) {
                 $lines[] = "\$__collectionSnapshot = \$this->snapshotStore->get({$identityTypeLiteral}, \$__key);";
             }
         }
-        [$collectionCacheSetup, $collectionCacheAction] = $this->renderCollectionCacheSyncAfterWriteParts(
-            $mapper,
-            $resultMap,
-            $cacheSyncClient,
-            StatementIr::KIND_UPDATE,
-            $entityVar,
-            $usesCollectionCacheKeyEviction,
-            $usesCollectionCacheKeyEviction ? '$__collectionSnapshot' : null,
+        [$collectionCacheSetup, $collectionCacheAction] = $this->renderCollectionEvictions(
+            $mapper, $resultMap, $evictions, $entityVar, $cacheSyncClient, '$__collectionSnapshot',
             $collectionFieldsVar,
         );
         $lines = array_merge($lines, $collectionCacheSetup);
@@ -615,16 +609,18 @@ PHP;
 PHP;
     }
 
-    private function renderUpdateFields(MapperIr $mapper, ResultMapIr $resultMap, UpdateFieldPlan $plan): string
-    {
+    /** @param list<WriteGraphEvictionPlan> $evictions */
+    private function renderUpdateFields(
+        MapperIr $mapper,
+        ResultMapIr $resultMap,
+        UpdateFieldPlan $plan,
+        array $evictions,
+    ): string {
         $methodName = $this->context->updateFieldsMethodName($resultMap);
         $entityType = '\\' . ltrim($resultMap->getType(), '\\');
         $entityVar = '$entity';
-        $usesCollectionCache = $this->collectionCache->affectsType($resultMap->getType());
         $identityTypeLiteral = $this->context->identityTypeLiteral($resultMap);
         $cacheIdentityKeyLines = $this->renderWriteIdentity($mapper, $resultMap, $entityVar, forUpdate: true);
-        $usesCollectionCacheKeyEviction = $cacheIdentityKeyLines !== []
-            && $usesCollectionCache;
         $statements = $plan->statements;
         $cacheSyncClient = $this->resolveWriteClient($statements);
 
@@ -650,7 +646,7 @@ PHP;
         ];
         if ($cacheIdentityKeyLines !== []) {
             $lines = array_merge($lines, $cacheIdentityKeyLines);
-            if ($usesCollectionCacheKeyEviction) {
+            if ($evictions !== []) {
                 $lines[] = "\$__collectionSnapshot = \$this->snapshotStore->get({$identityTypeLiteral}, \$__key);";
             }
         }
@@ -660,14 +656,8 @@ PHP;
             $lines[] = "    \$fields[{$propExpr}] = true;";
             $lines[] = "}";
         }
-        [$collectionCacheSetup, $collectionCacheAction] = $this->renderCollectionCacheSyncAfterWriteParts(
-            $mapper,
-            $resultMap,
-            $cacheSyncClient,
-            StatementIr::KIND_UPDATE,
-            $entityVar,
-            $usesCollectionCacheKeyEviction,
-            $usesCollectionCacheKeyEviction ? '$__collectionSnapshot' : null,
+        [$collectionCacheSetup, $collectionCacheAction] = $this->renderCollectionEvictions(
+            $mapper, $resultMap, $evictions, $entityVar, $cacheSyncClient, '$__collectionSnapshot',
             '$fields',
         );
         $lines = array_merge($lines, $collectionCacheSetup);
@@ -778,13 +768,10 @@ PHP;
                 $lines = array_merge($lines, $beforeDelete, $this->renderWriteKeyCheck($mapper, $resultMap));
             }
         }
-        [$collectionCacheSetup, $collectionCacheAction] = $this->renderCollectionCacheSyncAfterWriteParts(
-            $mapper,
-            $resultMap,
-            null,
-            StatementIr::KIND_DELETE,
-            $entityVar,
-            true,
+        [$collectionCacheSetup, $collectionCacheAction] = $this->renderCollectionEvictions(
+            $mapper, $resultMap,
+            $this->mutationPlanner->planWriteGraphEmission($mapper, $resultMap, $this->collectionCache, StatementIr::KIND_DELETE),
+            $entityVar, null,
         );
         $lines = array_merge($lines, $collectionCacheSetup);
         $deleteStatements = [];
@@ -879,7 +866,7 @@ PHP;
             $lines[] = '$__tx = ' . $this->transactionExpr($client) . ';';
             array_push($lines, ...$this->renderIdentityEviction($target, $client, null));
         }
-        $lines = array_merge($lines, $this->renderCollectionCacheSyncAfterWrite($mapper, $ownerMap, $statement->getClient(), StatementIr::KIND_DELETE, $ownerVar, true));
+        $lines = array_merge($lines, $this->renderCollectionCacheSyncAfterWrite($mapper, $ownerMap, $statement->getClient(), StatementIr::KIND_DELETE, $ownerVar));
         $body = CodeWriter::fromLines($lines);
         return <<<PHP
     public function {$methodName}({$ownerType} \$owner): void
@@ -1752,19 +1739,9 @@ PHP;
         return $this->context->renderMappedRead($mapper, $resultMap, $entityVar, $property);
     }
 
-    private function renderSnapshotReadExpr(string $property, string $column, string $snapshotVar): ?string
+    private function renderSnapshotReadExpr(string $property, string $column, string $snapshotVar): string
     {
-        $candidates = [];
-        if ($property !== '' && !str_contains($property, '.')) {
-            $candidates[] = $property;
-        }
-        if ($column !== '' && !in_array($column, $candidates, true)) {
-            $candidates[] = $column;
-        }
-        if ($candidates === []) {
-            return null;
-        }
-
+        $candidates = $property !== $column && !str_contains($property, '.') ? [$property, $column] : [$column];
         $expr = 'null';
         for ($idx = count($candidates) - 1; $idx >= 0; $idx--) {
             $keyExpr = var_export($candidates[$idx], true);
@@ -1858,546 +1835,120 @@ PHP;
         return $this->l2CacheSyncRenderer->renderSyncAction($setup, $action, $captureVars, $writeClient);
     }
 
-    /**
-     * @return string[]
-     */
+    /** @return string[] */
     private function renderCollectionCacheSyncAfterWrite(
         MapperIr $mapper,
-        ResultMapIr $resultMap,
+        ResultMapIr $map,
         ?string $writeClient,
         string $mutationKind,
         ?string $entityVar = null,
-        bool $useKeyEviction = false,
-        ?string $entitySnapshotVar = null,
-        ?string $fieldsVar = null,
     ): array {
-        [$setup, $action] = $this->renderCollectionCacheSyncAfterWriteParts(
-            $mapper,
-            $resultMap,
-            $writeClient,
-            $mutationKind,
-            $entityVar,
-            $useKeyEviction,
-            $entitySnapshotVar,
-            $fieldsVar,
+        $plans = $this->mutationPlanner->planWriteGraphEmission(
+            $mapper, $map, $this->collectionCache, $mutationKind, hasEntity: $entityVar !== null,
         );
-
+        if ($entityVar === null) {
+            return [];
+        }
+        [$setup, $action] = $this->renderCollectionEvictions($mapper, $map, $plans, $entityVar, $writeClient);
         return array_merge($setup, $action);
     }
 
     /**
-     * @return array{0:string[],1:string[]}
+     * @param list<WriteGraphEvictionPlan> $plans
+     * @return array{string[], string[]}
      */
-    private function renderCollectionCacheSyncAfterWriteParts(
+    private function renderCollectionEvictions(
         MapperIr $mapper,
-        ResultMapIr $resultMap,
+        ResultMapIr $map,
+        array $plans,
+        string $entityVar,
         ?string $writeClient,
-        string $mutationKind,
-        ?string $entityVar = null,
-        bool $useKeyEviction = false,
-        ?string $entitySnapshotVar = null,
+        ?string $snapshotVar = null,
         ?string $fieldsVar = null,
     ): array {
-        $normalizedType = ltrim($resultMap->getType(), '\\');
-
-        $setup = [];
-        $action = [];
-        $captureVars = [];
-
-        if (isset($this->collectionCache->ownerIdsByType[$normalizedType])) {
-            if ($entityVar !== null && $useKeyEviction) {
-                [$ownerSetup, $ownerAction, $ownerCaptureVars] = $this->renderCollectionCacheOwnerEvictionActions(
-                    $mapper,
-                    $resultMap,
-                    $entityVar,
-                    $mutationKind,
-                    $entitySnapshotVar,
-                    $fieldsVar,
-                );
-                $setup = array_merge($setup, $ownerSetup);
-                $action = array_merge($action, $ownerAction);
-                $captureVars = array_merge($captureVars, $ownerCaptureVars);
-            } else {
-                throw new \RuntimeException(
-                    "Cached collection owner type '{$normalizedType}' requires deterministic write-graph key eviction context."
-                );
-            }
-        }
-
-        if (isset($this->collectionCache->targetIdsByType[$normalizedType])) {
-            if ($entityVar !== null && $useKeyEviction) {
-                [$targetSetup, $targetAction, $targetCaptureVars] = $this->renderCollectionCacheTargetEvictionActions(
-                    $mapper,
-                    $resultMap,
-                    $entityVar,
-                    $mutationKind,
-                    $entitySnapshotVar,
-                    $fieldsVar,
-                );
-                $setup = array_merge($setup, $targetSetup);
-                $action = array_merge($action, $targetAction);
-                $captureVars = array_merge($captureVars, $targetCaptureVars);
-            } else {
-                throw new \RuntimeException(
-                    "Cached collection target type '{$normalizedType}' requires deterministic write-graph key eviction context."
-                );
-            }
-        }
-
-        if ($action === []) {
+        if ($plans === []) {
             return [[], []];
         }
 
-        $captureVars = array_values(array_unique($captureVars));
-        return [
-            $setup,
-            $this->l2CacheSyncRenderer->renderSyncAction([], $action, $captureVars, $writeClient),
-        ];
-    }
-
-    /**
-     * @return array{0:string[],1:string[],2:string[]}
-     */
-    private function renderCollectionCacheOwnerEvictionActions(
-        MapperIr $mapper,
-        ResultMapIr $resultMap,
-        string $entityVar,
-        string $mutationKind,
-        ?string $ownerSnapshotVar = null,
-        ?string $fieldsVar = null,
-    ): array {
-        $normalizedType = ltrim($resultMap->getType(), '\\');
-        $setup = [];
-        $action = [];
-        $captureVars = [];
+        $setup = $action = [];
+        $captures = $snapshotVar === null ? [] : [$snapshotVar];
         $counter = 0;
-
-        if ($ownerSnapshotVar !== null) {
-            $captureVars[] = $ownerSnapshotVar;
-        }
-
-        foreach ($this->collectionCache->ownerIdsByType[$normalizedType] as $relationId) {
-            $config = $this->collectionCache->relations[$relationId];
+        foreach ($plans as $plan) {
+            $owner = $plan->side === CrudSide::OWNER;
+            if (!$owner) {
+                // Lookup temporaries share a namespace across both sides of a self-relation.
+                $counter = max(1000, $counter);
+            }
             $counter++;
-            $relationIdLiteral = var_export($relationId, true);
-            $paramOrder = $config['paramOrder'];
-            $paramColumns = $config['paramColumns'];
-            $ownerProperties = $config['ownerProperties'];
-            $ownerLookup = $config['ownerLookup'];
-            if ($paramOrder === [] || !is_array($ownerProperties) || count($paramColumns) !== count($paramOrder)) {
-                $this->failCollectionCacheMutation($relationId, 'write-graph owner relation config');
-            }
-
-            // Planner discovers WHERE tokens; renderer resolves to expressions
-            $whereOldKeyPlan = $ownerSnapshotVar !== null
-                ? $this->mutationPlanner->planWriteGraphWhereOldRecovery($mapper, $resultMap, $paramOrder, $paramColumns, $ownerProperties)
-                : null;
-            $whereOldResolved = $whereOldKeyPlan !== null
-                ? $this->resolveWriteGraphWhereOldArgVars(
-                    $whereOldKeyPlan, $mapper, $resultMap, $entityVar,
-                    $paramOrder, $counter, '$__colCacheOwnerWhereArg',
-                )
-                : null;
-            $lookupOldKeyPlan = $ownerSnapshotVar !== null
-                ? $this->mutationPlanner->planLookupOldRecovery($mapper, null, $resultMap, $paramOrder, $paramColumns, $ownerProperties, $ownerLookup)
-                : null;
-            $lookupOldResolved = $lookupOldKeyPlan !== null
-                ? $this->resolveWriteGraphLookupOldArgVars($lookupOldKeyPlan, $mapper, $resultMap, $entityVar, $paramOrder, $counter)
-                : null;
-
-            // Planner decides the emission path
-            $plan = $this->mutationPlanner->planWriteGraphEmission(
-                $mapper, $resultMap, $config,
-                $ownerSnapshotVar !== null,
-                $whereOldResolved !== null,
-                $lookupOldResolved !== null,
-                CrudSide::OWNER,
-                $mutationKind,
-                $fieldsVar,
-            );
-            $currentKeyStableExpr = $this->buildStableExprFromPlan($plan, $fieldsVar);
-
-            // Materialize current arg vars
-            $argVars = [];
-            $oldArgVars = [];
-            $invalid = false;
-            foreach ($paramOrder as $idx => $paramName) {
-                $property = $ownerProperties[$paramName] ?? null;
-                if (!is_string($property) || $property === '') {
-                    $invalid = true;
-                    break;
-                }
-
-                $argVar = '$__colCacheArg' . $counter . '_' . $idx;
-                $setup[] = "{$argVar} = " . $this->renderReadExpr($mapper, $resultMap, $entityVar, $property) . ';';
-                $captureVars[] = $argVar;
-                $argVars[$paramName] = $argVar;
-
-                if ($ownerSnapshotVar !== null) {
-                    $column = $paramColumns[$paramName] ?? null;
-                    if (!is_string($column) || $column === '') {
-                        $invalid = true;
-                        break;
-                    }
-                    $snapshotExpr = $this->renderSnapshotReadExpr($property, $column, $ownerSnapshotVar);
-                    if ($snapshotExpr === null) {
-                        $invalid = true;
-                        break;
-                    }
-                    $oldArgVar = '$__colCacheOldArg' . $counter . '_' . $idx;
-                    $setup[] = "{$oldArgVar} = {$snapshotExpr};";
-                    $captureVars[] = $oldArgVar;
-                    $oldArgVars[$paramName] = $oldArgVar;
-                }
-            }
-
-            if ($invalid) {
-                $this->failCollectionCacheMutation($relationId, 'write-graph owner key materialization');
-            }
-
-            // Emit based on planner's decision
-            match ($plan->path) {
-                WriteGraphEmissionPath::NO_SNAPSHOT_EVICT_CURRENT => (function () use (
-                    &$setup, &$action, $currentKeyStableExpr, $relationId, $relationIdLiteral, $paramOrder, $argVars, $counter,
-                ): void {
-                    $setup = array_merge($setup, $this->l2CacheSyncRenderer->renderDynamicFieldsMutationGuardSetup($currentKeyStableExpr, $relationId));
-                    $action = array_merge(
-                        $action,
-                        $this->l2CacheSyncRenderer->renderCollectionCacheKeyEvictAction(
-                            $relationIdLiteral, $paramOrder, $argVars, $counter,
-                        ),
-                    );
-                })(),
-
-                WriteGraphEmissionPath::SNAPSHOT_MISS_WHERE_DUAL => (function () use (
-                    &$setup, &$action, &$captureVars, $whereOldResolved,
-                    $ownerSnapshotVar, $relationIdLiteral, $paramOrder, $argVars, $oldArgVars, $counter,
-                ): void {
-                    [$whereOldSetup, $whereOldArgVars, $whereOldCaptureVars] = $whereOldResolved;
-                    $setup = array_merge($setup, $whereOldSetup);
-                    $captureVars = array_merge($captureVars, $whereOldCaptureVars);
-                    $action[] = "if (!is_array({$ownerSnapshotVar})) {";
-                    foreach ($this->l2CacheSyncRenderer->renderCollectionCacheDualKeyEvictAction(
-                        $relationIdLiteral, $paramOrder, $argVars, $whereOldArgVars, $counter, 4,
-                    ) as $line) {
-                        $action[] = $line;
-                    }
-                    $action[] = '} else {';
-                    foreach ($this->l2CacheSyncRenderer->renderCollectionCacheDualKeyEvictAction(
-                        $relationIdLiteral, $paramOrder, $argVars, $oldArgVars, $counter, 4,
-                    ) as $line) {
-                        $action[] = $line;
-                    }
-                    $action[] = '}';
-                })(),
-
-                WriteGraphEmissionPath::SNAPSHOT_MISS_LOOKUP_DUAL => (function () use (
-                    &$setup, &$action, &$captureVars, $lookupOldResolved,
-                    $ownerSnapshotVar, $relationIdLiteral, $paramOrder, $argVars, $oldArgVars, $counter,
-                ): void {
-                    [$lookupOldSetup, $lookupOldArgVars, $lookupOldCaptureVars] = $lookupOldResolved;
-                    $setup = array_merge($setup, $lookupOldSetup);
-                    $captureVars = array_merge($captureVars, $lookupOldCaptureVars);
-                    $action[] = "if (!is_array({$ownerSnapshotVar})) {";
-                    foreach ($this->l2CacheSyncRenderer->renderCollectionCacheDualKeyEvictAction(
-                        $relationIdLiteral, $paramOrder, $argVars, $lookupOldArgVars, $counter, 4,
-                    ) as $line) {
-                        $action[] = $line;
-                    }
-                    $action[] = '} else {';
-                    foreach ($this->l2CacheSyncRenderer->renderCollectionCacheDualKeyEvictAction(
-                        $relationIdLiteral, $paramOrder, $argVars, $oldArgVars, $counter, 4,
-                    ) as $line) {
-                        $action[] = $line;
-                    }
-                    $action[] = '}';
-                })(),
-
-                WriteGraphEmissionPath::SNAPSHOT_MISS_GUARDED => (function () use (
-                    &$setup, &$action, $currentKeyStableExpr, $relationId,
-                    $ownerSnapshotVar, $relationIdLiteral, $paramOrder, $argVars, $oldArgVars, $counter,
-                ): void {
-                    $setup = array_merge(
-                        $setup,
-                        $this->l2CacheSyncRenderer->renderDynamicFieldsMutationGuardSetup($currentKeyStableExpr, $relationId, $ownerSnapshotVar),
-                    );
-                    $action[] = "if (!is_array({$ownerSnapshotVar})) {";
-                    foreach ($this->l2CacheSyncRenderer->renderGuardedCurrentKeyAction(
-                        $currentKeyStableExpr, $relationId, $paramOrder, $argVars, $counter, 4,
-                    ) as $line) {
-                        $action[] = $line;
-                    }
-                    $action[] = '} else {';
-                    foreach ($this->l2CacheSyncRenderer->renderCollectionCacheDualKeyEvictAction(
-                        $relationIdLiteral, $paramOrder, $argVars, $oldArgVars, $counter, 4,
-                    ) as $line) {
-                        $action[] = $line;
-                    }
-                    $action[] = '}';
-                })(),
-
-                WriteGraphEmissionPath::FAIL => $this->failCollectionCacheMutation(
-                    $relationId, 'write-graph owner eviction',
+            $order = array_keys($plan->key);
+            [$prepare, $recovered, $extraCaptures] = match ($plan->path) {
+                WriteGraphEmissionPath::NO_SNAPSHOT_EVICT_CURRENT,
+                WriteGraphEmissionPath::SNAPSHOT_MISS_GUARDED => [[], null, []],
+                WriteGraphEmissionPath::SNAPSHOT_MISS_WHERE_DUAL => $this->renderWhereKey(
+                    $plan, $mapper, $map, $entityVar, $counter,
                 ),
-
-                default => $this->failCollectionCacheMutation(
-                    $relationId, 'write-graph owner unexpected path ' . $plan->path->value,
+                WriteGraphEmissionPath::SNAPSHOT_MISS_LOOKUP_DUAL,
+                WriteGraphEmissionPath::NO_SNAPSHOT_DELETE_LOOKUP_DUAL => $this->renderLookupKey(
+                    $plan->lookup, $mapper, $map, $entityVar, $order, $counter,
                 ),
             };
+
+            $prefix = $owner ? '$__colCache' : '$__colCacheTarget';
+            $current = $previous = [];
+            foreach ($order as $idx => $name) {
+                ['property' => $property, 'column' => $column] = $plan->key[$name];
+                $arg = $prefix . 'Arg' . $counter . '_' . $idx;
+                $setup[] = "{$arg} = " . $this->renderReadExpr($mapper, $map, $entityVar, $property) . ';';
+                $captures[] = $current[$name] = $arg;
+                if ($snapshotVar !== null) {
+                    $old = $prefix . 'OldArg' . $counter . '_' . $idx;
+                    $setup[] = "{$old} = " . $this->renderSnapshotReadExpr($property, $column, $snapshotVar) . ';';
+                    $captures[] = $previous[$name] = $old;
+                }
+            }
+
+            [$guard, $evict] = $this->l2CacheSyncRenderer->renderKeyEviction(
+                $plan->relationId, $order, $counter, $current, $previous, $snapshotVar,
+                $recovered, $plan->guardFields, $fieldsVar,
+            );
+            array_push($setup, ...$prepare, ...$guard);
+            array_push($captures, ...$extraCaptures);
+            array_push($action, ...$evict);
         }
 
-        return [$setup, $action, $captureVars];
+        return [$setup, $this->l2CacheSyncRenderer->renderSyncAction([], $action, $captures, $writeClient)];
     }
 
-
-    /**
-     * @return array{0:string[],1:string[],2:string[]}
-     */
-    private function renderCollectionCacheTargetEvictionActions(
+    /** @return array{string[], array<string, string>, string[]} */
+    private function renderWhereKey(
+        WriteGraphEvictionPlan $plan,
         MapperIr $mapper,
-        ResultMapIr $resultMap,
+        ResultMapIr $map,
         string $entityVar,
-        string $mutationKind,
-        ?string $entitySnapshotVar = null,
-        ?string $fieldsVar = null,
+        int $counter,
     ): array {
-        $normalizedType = ltrim($resultMap->getType(), '\\');
-        $setup = [];
-        $action = [];
-        $captureVars = [];
-        $counter = 1000;
-
-        if ($entitySnapshotVar !== null) {
-            $captureVars[] = $entitySnapshotVar;
+        $prefix = $plan->side === CrudSide::OWNER ? '$__colCacheOwnerWhereArg' : '$__colCacheTargetWhereArg';
+        $setup = $args = [];
+        foreach (array_keys($plan->key) as $idx => $name) {
+            $arg = $prefix . $counter . '_' . $idx;
+            $setup[] = "{$arg} = " . $this->renderReadExpr($mapper, $map, $entityVar, $plan->whereProperties[$name]) . ';';
+            $args[$name] = $arg;
         }
-
-        foreach ($this->collectionCache->targetIdsByType[$normalizedType] as $relationId) {
-            $config = $this->collectionCache->relations[$relationId];
-            $counter++;
-            $relationIdLiteral = var_export($relationId, true);
-            $paramOrder = $config['paramOrder'];
-            $paramColumns = $config['paramColumns'];
-            $targetProperties = $config['targetProperties'];
-            $targetLookup = $config['targetLookup'];
-            if ($paramOrder === [] || !is_array($targetProperties) || count($paramColumns) !== count($paramOrder)) {
-                $this->failCollectionCacheMutation($relationId, 'write-graph target relation config');
-            }
-
-            // Planner discovers WHERE tokens; renderer resolves to expressions
-            $whereOldResolved = null;
-            $lookupOldResolved = null;
-            $lookupOldKeyPlan = $this->mutationPlanner->planLookupOldRecovery(
-                $mapper, null, $resultMap, $paramOrder, $paramColumns, $targetProperties, $targetLookup,
-            );
-            if ($entitySnapshotVar !== null) {
-                $whereOldKeyPlan = $this->mutationPlanner->planWriteGraphWhereOldRecovery($mapper, $resultMap, $paramOrder, $paramColumns, $targetProperties);
-                $whereOldResolved = $whereOldKeyPlan !== null
-                    ? $this->resolveWriteGraphWhereOldArgVars(
-                        $whereOldKeyPlan, $mapper, $resultMap, $entityVar,
-                        $paramOrder, $counter, '$__colCacheTargetWhereArg',
-                    )
-                    : null;
-                $lookupOldResolved = $lookupOldKeyPlan !== null
-                    ? $this->resolveWriteGraphLookupOldArgVars($lookupOldKeyPlan, $mapper, $resultMap, $entityVar, $paramOrder, $counter)
-                    : null;
-            } elseif ($mutationKind === StatementIr::KIND_DELETE) {
-                $lookupOldResolved = $lookupOldKeyPlan !== null
-                    ? $this->resolveWriteGraphLookupOldArgVars($lookupOldKeyPlan, $mapper, $resultMap, $entityVar, $paramOrder, $counter)
-                    : null;
-            }
-
-            // Planner decides the emission path
-            $plan = $this->mutationPlanner->planWriteGraphEmission(
-                $mapper, $resultMap, $config,
-                $entitySnapshotVar !== null,
-                $whereOldResolved !== null,
-                $lookupOldResolved !== null,
-                CrudSide::TARGET,
-                $mutationKind,
-                $fieldsVar,
-            );
-            $currentKeyStableExpr = $this->buildStableExprFromPlan($plan, $fieldsVar);
-
-            // Materialize current arg vars
-            $argVars = [];
-            $oldArgVars = [];
-            $invalid = false;
-            foreach ($paramOrder as $idx => $paramName) {
-                $property = $targetProperties[$paramName] ?? null;
-                if (!is_string($property) || $property === '') {
-                    $invalid = true;
-                    break;
-                }
-
-                $argVar = '$__colCacheTargetArg' . $counter . '_' . $idx;
-                $setup[] = "{$argVar} = " . $this->renderReadExpr($mapper, $resultMap, $entityVar, $property) . ';';
-                $captureVars[] = $argVar;
-                $argVars[$paramName] = $argVar;
-
-                if ($entitySnapshotVar !== null) {
-                    $column = $paramColumns[$paramName] ?? null;
-                    if (!is_string($column) || $column === '') {
-                        $invalid = true;
-                        break;
-                    }
-                    $snapshotExpr = $this->renderSnapshotReadExpr($property, $column, $entitySnapshotVar);
-                    if ($snapshotExpr === null) {
-                        $invalid = true;
-                        break;
-                    }
-                    $oldArgVar = '$__colCacheTargetOldArg' . $counter . '_' . $idx;
-                    $setup[] = "{$oldArgVar} = {$snapshotExpr};";
-                    $captureVars[] = $oldArgVar;
-                    $oldArgVars[$paramName] = $oldArgVar;
-                }
-            }
-
-            if ($invalid) {
-                $this->failCollectionCacheMutation($relationId, 'write-graph target key materialization');
-            }
-
-            // Emit based on planner's decision
-            match ($plan->path) {
-                WriteGraphEmissionPath::NO_SNAPSHOT_DELETE_LOOKUP_DUAL => (function () use (
-                    &$setup, &$action, &$captureVars, $lookupOldResolved,
-                    $relationIdLiteral, $paramOrder, $argVars, $counter,
-                ): void {
-                    [$lookupOldSetup, $lookupOldArgVars, $lookupOldCaptureVars] = $lookupOldResolved;
-                    $setup = array_merge($setup, $lookupOldSetup);
-                    $captureVars = array_merge($captureVars, $lookupOldCaptureVars);
-                    $action = array_merge(
-                        $action,
-                        $this->l2CacheSyncRenderer->renderCollectionCacheDualKeyEvictAction(
-                            $relationIdLiteral, $paramOrder, $argVars, $lookupOldArgVars, $counter,
-                        ),
-                    );
-                })(),
-
-                WriteGraphEmissionPath::NO_SNAPSHOT_EVICT_CURRENT => (function () use (
-                    &$setup, &$action, $currentKeyStableExpr, $relationId, $relationIdLiteral, $paramOrder, $argVars, $counter,
-                ): void {
-                    $setup = array_merge($setup, $this->l2CacheSyncRenderer->renderDynamicFieldsMutationGuardSetup($currentKeyStableExpr, $relationId));
-                    $action = array_merge(
-                        $action,
-                        $this->l2CacheSyncRenderer->renderCollectionCacheKeyEvictAction(
-                            $relationIdLiteral, $paramOrder, $argVars, $counter,
-                        ),
-                    );
-                })(),
-
-                WriteGraphEmissionPath::SNAPSHOT_MISS_WHERE_DUAL => (function () use (
-                    &$setup, &$action, &$captureVars, $whereOldResolved,
-                    $entitySnapshotVar, $relationIdLiteral, $paramOrder, $argVars, $oldArgVars, $counter,
-                ): void {
-                    [$whereOldSetup, $whereOldArgVars, $whereOldCaptureVars] = $whereOldResolved;
-                    $setup = array_merge($setup, $whereOldSetup);
-                    $captureVars = array_merge($captureVars, $whereOldCaptureVars);
-                    $action[] = "if (!is_array({$entitySnapshotVar})) {";
-                    foreach ($this->l2CacheSyncRenderer->renderCollectionCacheDualKeyEvictAction(
-                        $relationIdLiteral, $paramOrder, $argVars, $whereOldArgVars, $counter, 4,
-                    ) as $line) {
-                        $action[] = $line;
-                    }
-                    $action[] = '} else {';
-                    foreach ($this->l2CacheSyncRenderer->renderCollectionCacheDualKeyEvictAction(
-                        $relationIdLiteral, $paramOrder, $argVars, $oldArgVars, $counter, 4,
-                    ) as $line) {
-                        $action[] = $line;
-                    }
-                    $action[] = '}';
-                })(),
-
-                WriteGraphEmissionPath::SNAPSHOT_MISS_LOOKUP_DUAL => (function () use (
-                    &$setup, &$action, &$captureVars, $lookupOldResolved,
-                    $entitySnapshotVar, $relationIdLiteral, $paramOrder, $argVars, $oldArgVars, $counter,
-                ): void {
-                    [$lookupOldSetup, $lookupOldArgVars, $lookupOldCaptureVars] = $lookupOldResolved;
-                    $setup = array_merge($setup, $lookupOldSetup);
-                    $captureVars = array_merge($captureVars, $lookupOldCaptureVars);
-                    $action[] = "if (!is_array({$entitySnapshotVar})) {";
-                    foreach ($this->l2CacheSyncRenderer->renderCollectionCacheDualKeyEvictAction(
-                        $relationIdLiteral, $paramOrder, $argVars, $lookupOldArgVars, $counter, 4,
-                    ) as $line) {
-                        $action[] = $line;
-                    }
-                    $action[] = '} else {';
-                    foreach ($this->l2CacheSyncRenderer->renderCollectionCacheDualKeyEvictAction(
-                        $relationIdLiteral, $paramOrder, $argVars, $oldArgVars, $counter, 4,
-                    ) as $line) {
-                        $action[] = $line;
-                    }
-                    $action[] = '}';
-                })(),
-
-                WriteGraphEmissionPath::SNAPSHOT_MISS_GUARDED => (function () use (
-                    &$setup, &$action, $currentKeyStableExpr, $relationId,
-                    $entitySnapshotVar, $relationIdLiteral, $paramOrder, $argVars, $oldArgVars, $counter,
-                ): void {
-                    $setup = array_merge(
-                        $setup,
-                        $this->l2CacheSyncRenderer->renderDynamicFieldsMutationGuardSetup($currentKeyStableExpr, $relationId, $entitySnapshotVar),
-                    );
-                    $action[] = "if (!is_array({$entitySnapshotVar})) {";
-                    foreach ($this->l2CacheSyncRenderer->renderGuardedCurrentKeyAction(
-                        $currentKeyStableExpr, $relationId, $paramOrder, $argVars, $counter, 4,
-                    ) as $line) {
-                        $action[] = $line;
-                    }
-                    $action[] = '} else {';
-                    foreach ($this->l2CacheSyncRenderer->renderCollectionCacheDualKeyEvictAction(
-                        $relationIdLiteral, $paramOrder, $argVars, $oldArgVars, $counter, 4,
-                    ) as $line) {
-                        $action[] = $line;
-                    }
-                    $action[] = '}';
-                })(),
-
-                WriteGraphEmissionPath::FAIL => $this->failCollectionCacheMutation(
-                    $relationId, 'write-graph target eviction',
-                ),
-            };
-        }
-
-        return [$setup, $action, $captureVars];
-    }
-
-    private function buildStableExprFromPlan(WriteGraphEvictionPlan $plan, ?string $fieldsVar): ?string
-    {
-        return match ($plan->currentKeyMode) {
-            CurrentKeyMode::STABLE => 'true',
-            CurrentKeyMode::UNAVAILABLE => null,
-            CurrentKeyMode::GUARDED => (function () use ($plan, $fieldsVar): string {
-                if ($plan->guardFields === null || $plan->guardFields === [] || $fieldsVar === null) {
-                    throw new \RuntimeException(
-                        'GUARDED currentKeyMode requires non-empty guardFields and fieldsVar — planner/renderer wiring error.'
-                    );
-                }
-                return implode(' && ', array_map(
-                    static fn(string $name): string => '!array_key_exists(' . var_export($name, true) . ', ' . $fieldsVar . ')',
-                    $plan->guardFields,
-                ));
-            })(),
-        };
+        return [$setup, $args, array_values($args)];
     }
 
     /**
-     * Materialize lookup old-key arg vars from a planner-validated plan.
-     *
-     * The planner owns lookup discovery semantics (config validation,
-     * id-column mapping, row-candidate selection). This method only
-     * emits PHP code from the plan.
-     *
      * @param string[] $paramOrder
-     * @return array{0:string[],1:array<string, string>,2:string[]}|null
+     * @return array{string[], array<string, string>, string[]}
      */
-    private function resolveWriteGraphLookupOldArgVars(
+    private function renderLookupKey(
         LookupOldKeyPlan $plan,
         MapperIr $mapper,
         ResultMapIr $resultMap,
         string $entityVar,
         array $paramOrder,
         int $counter,
-    ): ?array {
+    ): array {
         $setup = [];
         $captureVars = [];
         $lookupArgVars = [];
@@ -2426,11 +1977,7 @@ PHP;
 
         $argVars = [];
         foreach ($paramOrder as $idx => $paramName) {
-            $candidates = $plan->rowCandidates[$paramName] ?? null;
-            if ($candidates === null || $candidates === []) {
-                return null;
-            }
-
+            $candidates = $plan->rowCandidates[$paramName];
             $argVar = '$__colCacheTargetLookupOldArg' . $counter . '_' . $idx;
             $setup[] = "{$argVar} = " . $this->renderLookupRowValueExpr($lookupRowVar, $candidates) . ';';
             $captureVars[] = $argVar;
@@ -2452,123 +1999,6 @@ PHP;
         }
 
         return $expr;
-    }
-
-    /**
-     * Resolve planner-selected WHERE tokens to PHP expressions and build arg vars.
-     *
-     * The planner owns token discovery and filtering. This method only
-     * resolves tokens to expressions and checks expr-level ambiguity
-     * (count !== 1 unique exprs → null).
-     *
-     * @param string[] $paramOrder
-     * @return array{0:string[],1:array<string, string>,2:string[]}|null
-     */
-    private function resolveWriteGraphWhereOldArgVars(
-        WhereOldKeyPlan $plan,
-        MapperIr $mapper,
-        ResultMapIr $resultMap,
-        string $entityVar,
-        array $paramOrder,
-        int $counter,
-        string $varPrefix = '$__colCacheTargetWhereArg',
-    ): ?array {
-        $setup = [];
-        $argVars = [];
-        $captureVars = [];
-
-        foreach ($paramOrder as $idx => $paramName) {
-            $tuples = $plan->paramTokens[$paramName] ?? [];
-            if ($tuples === []) {
-                return null;
-            }
-
-            $exprs = [];
-            foreach ($tuples as $tuple) {
-                $statement = $mapper->getStatement($tuple['statementId']);
-                if ($statement === null) {
-                    continue;
-                }
-                $expr = $this->resolveEntityWhereTokenExpr($mapper, $statement, $resultMap, $entityVar, $tuple['token']);
-                if ($expr !== null) {
-                    $exprs[$expr] = true;
-                }
-            }
-
-            if ($exprs === [] || count($exprs) !== 1) {
-                return null;
-            }
-
-            $expr = array_key_first($exprs);
-            $argVar = $varPrefix . $counter . '_' . $idx;
-            $setup[] = "{$argVar} = {$expr};";
-            $captureVars[] = $argVar;
-            $argVars[$paramName] = $argVar;
-        }
-
-        return [$setup, $argVars, $captureVars];
-    }
-
-
-    private function resolveEntityWhereTokenExpr(
-        MapperIr $mapper,
-        StatementIr $statement,
-        ResultMapIr $resultMap,
-        string $entityVar,
-        string $token
-    ): ?string {
-        $entityClass = $this->normalizeClassName($resultMap->getType());
-        $entityParam = $statement->getMethodSignature()?->firstParameterOfClass($entityClass);
-        if ($entityParam === null) {
-            return null;
-        }
-
-        $root = $this->context->rootParamName($token);
-        if ($root === $token) {
-            if ($resultMap->findField($token) !== null) {
-                return $this->renderReadExpr($mapper, $resultMap, $entityVar, $token);
-            }
-
-            $writeMap = $this->resolveWriteMap($mapper, $statement);
-            if ($writeMap === null || $this->normalizeClassName($writeMap->getType()) !== $entityClass) {
-                return null;
-            }
-
-            $writeMapColumns = WriteMapColumnPlanner::properties($mapper, $writeMap);
-            $property = WriteMapPropertyMatcher::propertyForToken($writeMapColumns, $token);
-            if (!is_string($property) || $property === '') {
-                return null;
-            }
-
-            return $this->renderReadExpr($mapper, $resultMap, $entityVar, $property);
-        }
-
-        if ($root !== $entityParam) {
-            return null;
-        }
-
-        $property = substr($token, strlen($root) + 1);
-        if ($property === '') {
-            return null;
-        }
-
-        $property = ResultMapTokenPropertyResolver::normalizeOrOriginal(
-            $resultMap,
-            WriteMapColumnPlanner::properties($mapper, $this->resolveWriteMap($mapper, $statement)),
-            $property
-        );
-        if ($property === null) {
-            return null;
-        }
-
-        return $this->renderReadExpr($mapper, $resultMap, $entityVar, $property);
-    }
-
-    private function failCollectionCacheMutation(string $relationId, string $context): never
-    {
-        throw new \RuntimeException(
-            "Cached collection relation '{$relationId}' requires deterministic collection-key invalidation for {$context}."
-        );
     }
 
     /**

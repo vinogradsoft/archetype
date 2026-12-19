@@ -59,6 +59,6 @@ final class L2CollectionCacheContractValidatorTest extends TestCase
         );
         $context = new GeneratorContext();
         $plan = (new L2CollectionCachePlanner($context))->plan($mapper);
-        (new L2CollectionCacheContractValidator($context))->assertDeterministicMutationContracts($mapper, $plan);
+        (new L2CollectionCacheContractValidator($context))->assertStatementContracts($mapper, $plan);
     }
 }

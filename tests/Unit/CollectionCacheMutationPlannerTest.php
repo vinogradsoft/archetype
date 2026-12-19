@@ -7,6 +7,7 @@ use Archetype\Codegen\Generator\GeneratorContext;
 use Archetype\Codegen\Generator\Planner\BatchEmissionPath;
 use Archetype\Codegen\Generator\Planner\BatchEmissionPlan;
 use Archetype\Codegen\Generator\Planner\CollectionCacheMutationPlanner;
+use Archetype\Codegen\Generator\Planner\CollectionCachePlan;
 use Archetype\Codegen\Generator\Planner\RelationMutationEmissionPath;
 use Archetype\Codegen\Generator\Planner\CrudCurrentKeySourceKind;
 use Archetype\Codegen\Generator\Planner\CrudEmissionPath;
@@ -18,9 +19,13 @@ use Archetype\Codegen\Generator\Planner\WriteGraphEmissionPath;
 use Archetype\Codegen\Generator\Planner\WriteGraphEvictionPlan;
 use Archetype\Codegen\Ir\FieldMapIr;
 use Archetype\Codegen\Ir\MapperIr;
+use Archetype\Codegen\Ir\MethodSignatureIr;
+use Archetype\Codegen\Ir\SignatureTypeIr;
 use Archetype\Codegen\Ir\ResultMapIr;
 use Archetype\Codegen\Ir\StatementIr;
 use Archetype\Codegen\Ir\ParamIr;
+use Archetype\Codegen\Ir\WriteFieldIr;
+use Archetype\Codegen\Ir\WriteMapIr;
 use PHPUnit\Framework\TestCase;
 
 final class CollectionCacheMutationPlannerTest extends TestCase
@@ -391,364 +396,203 @@ final class CollectionCacheMutationPlannerTest extends TestCase
     // Write-graph emission path tests
     // -------------------------------------------------------------------------
 
-    private function makeWriteGraphConfig(
-        string $relationId = 'testRelation',
-        CrudSide $side = CrudSide::OWNER,
-    ): array {
-        $config = [
-            'relationId' => $relationId,
-            'paramOrder' => ['user_id'],
-            'paramColumns' => ['user_id' => 'user_id'],
-        ];
-        if ($side === CrudSide::OWNER) {
-            $config['ownerProperties'] = ['user_id' => 'userId'];
-        } else {
-            $config['targetProperties'] = ['user_id' => 'userId'];
+    private function graphCache(ResultMapIr $map, ?CrudSide $side, bool $lookup, bool $composite = false): CollectionCachePlan
+    {
+        $config = $this->makeConfig();
+        if ($composite) {
+            array_unshift($config['paramOrder'], 'tenant');
+            $config['paramColumns']['tenant'] = 'tenant_id';
+            $config['ownerProperties']['tenant'] = $config['targetProperties']['tenant'] = 'tenantId';
         }
-        return $config;
+        $config['ownerLookup'] = $config['targetLookup'] = $lookup ? [
+            'statementId' => 'findById', 'paramOrder' => ['id'], 'paramColumns' => ['id' => 'id'],
+        ] : null;
+        $ids = [ltrim($map->getType(), '\\') => ['testRelation']];
+        return new CollectionCachePlan(
+            ['testRelation' => $config],
+            $side === CrudSide::TARGET ? [] : $ids,
+            $side === CrudSide::OWNER ? [] : $ids,
+            [], [], [],
+        );
     }
 
-    private function planWriteGraphEmission(
-        string $mutationKind,
-        bool $snapshotAvailable = false,
-        bool $whereOldResolved = false,
-        bool $lookupOldResolved = false,
-        CrudSide $side = CrudSide::OWNER,
-        ?string $fieldsVar = null,
-        bool $addDynamicUpdate = false,
-        bool $withFieldsParam = false,
-        bool $addStaticMutatingUpdate = false,
+    public static function graphSides(): iterable
+    {
+        yield 'owner' => [CrudSide::OWNER, 'userId'];
+        yield 'target' => [CrudSide::TARGET, 'authorId'];
+    }
+
+    /** @dataProvider graphSides */
+    public function testGraphWithoutSnapshotOnlyLooksUpDeletedTargets(CrudSide $side, string $property): void
+    {
+        $mapper = $this->makeMinimalMapper();
+        $map = $this->makeResultMap();
+        $planner = $this->buildPlanner();
+        $cache = $this->graphCache($map, $side, true);
+
+        foreach ([StatementIr::KIND_INSERT, StatementIr::KIND_UPDATE] as $kind) {
+            [$plan] = $planner->planWriteGraphEmission($mapper, $map, $cache, $kind);
+            self::assertSame(WriteGraphEmissionPath::NO_SNAPSHOT_EVICT_CURRENT, $plan->path);
+            self::assertSame($property, $plan->key['user_id']['property']);
+            self::assertNull($plan->lookup);
+        }
+
+        [$delete] = $planner->planWriteGraphEmission($mapper, $map, $cache, StatementIr::KIND_DELETE);
+        if ($side === CrudSide::TARGET) {
+            self::assertSame(WriteGraphEmissionPath::NO_SNAPSHOT_DELETE_LOOKUP_DUAL, $delete->path);
+            self::assertSame('findById', $delete->lookup->statementId);
+        } else {
+            self::assertSame(WriteGraphEmissionPath::NO_SNAPSHOT_EVICT_CURRENT, $delete->path);
+            self::assertNull($delete->lookup);
+        }
+    }
+
+    public function testSelfRelationPlansOwnerAndTargetSeparatelyInParameterOrder(): void
+    {
+        $mapper = $this->makeMinimalMapper();
+        $map = $this->makeResultMap(type: '\App\Test\Entity');
+        $cache = $this->graphCache($map, null, false, composite: true);
+        $plans = $this->buildPlanner()->planWriteGraphEmission($mapper, $map, $cache, StatementIr::KIND_DELETE);
+
+        self::assertSame([CrudSide::OWNER, CrudSide::TARGET], array_column($plans, 'side'));
+        self::assertSame(['tenant', 'user_id'], array_keys($plans[0]->key));
+        self::assertSame(['tenantId', 'userId'], array_column($plans[0]->key, 'property'));
+        self::assertSame(['tenantId', 'authorId'], array_column($plans[1]->key, 'property'));
+        self::assertSame(WriteGraphEmissionPath::NO_SNAPSHOT_EVICT_CURRENT, $plans[1]->path);
+    }
+
+    /** @dataProvider graphSides */
+    public function testGraphRequiresAnEntityToReadEachKey(CrudSide $side): void
+    {
+        $mapper = $this->makeMinimalMapper();
+        $map = $this->makeResultMap();
+        $cache = $this->graphCache($map, $side, false);
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage(
+            "Cached collection {$side->value} type '{$map->getType()}' requires deterministic write-graph key eviction context."
+        );
+        $this->buildPlanner()->planWriteGraphEmission($mapper, $map, $cache, StatementIr::KIND_DELETE, hasEntity: false);
+    }
+
+    /** @dataProvider graphSides */
+    public function testGraphResolvesWriteMapAliasesBeforeComparingOldKeys(CrudSide $side, string $property): void
+    {
+        $mapper = $this->makeMinimalMapper();
+        $map = $this->makeResultMap(updateId: 'write');
+        $write = new WriteMapIr('item', $map->getType(), null);
+        $write->addField(new WriteFieldIr($property, 'current_id', WriteFieldIr::WRITE_BOTH));
+        $write->addField(new WriteFieldIr('oldId', 'old_id', WriteFieldIr::WRITE_NEVER));
+        $mapper->addWriteMap($write);
+        $statement = $this->makeStatement(
+            StatementIr::KIND_UPDATE, 'write',
+            'UPDATE items SET user_id = :entity.current_id '
+            . 'WHERE user_id = :entity.current_id OR user_id = :entity.old_id OR user_id = :entity.oldId',
+        );
+        $statement->setMethodSignature(new MethodSignatureIr(
+            ['entity' => new SignatureTypeIr($map->getType(), false, false)],
+            new SignatureTypeIr('int', false, true),
+        ));
+        $statement->setWriteMapId('item');
+        $mapper->addStatement($statement);
+        $cache = $this->graphCache($map, $side, true);
+        [$plan] = $this->buildPlanner()->planWriteGraphEmission($mapper, $map, $cache, StatementIr::KIND_UPDATE);
+        self::assertSame(WriteGraphEmissionPath::SNAPSHOT_MISS_WHERE_DUAL, $plan->path);
+        self::assertSame(['user_id' => 'oldId'], $plan->whereProperties);
+    }
+
+    /** @param list<string> $queries */
+    private function graphUpdate(
+        CrudSide $side,
+        array $queries,
+        bool $lookup = false,
+        bool $composite = false,
+        bool $dynamic = false,
+        bool $fields = true,
     ): WriteGraphEvictionPlan {
         $mapper = $this->makeMinimalMapper();
-        $updateIds = [];
-
-        if ($addDynamicUpdate) {
-            $stmt = $this->makeStatement(StatementIr::KIND_UPDATE, 'updateTest', 'UPDATE test SET name = :name WHERE id = :id');
-            $stmt->addParam(new ParamIr('name', 1));
-            $stmt->addParam(new ParamIr('id', 2));
-            if ($withFieldsParam) {
-                $stmt->addParam(new ParamIr('fields', 3));
+        $ids = [];
+        foreach ($queries as $index => $sql) {
+            $id = 'update' . $index;
+            $ids[] = $id;
+            $statement = $this->makeStatement(StatementIr::KIND_UPDATE, $id, $sql);
+            $parameters = ['entity' => new SignatureTypeIr('App\Test\Entity', false, false)];
+            if ($dynamic) {
+                $statement->setSqlNodes([]);
+                if ($fields) {
+                    $parameters['fields'] = new SignatureTypeIr('array', false, true);
+                }
             }
-            $stmt->setSqlNodes([]);
-            $mapper->addStatement($stmt);
-            $updateIds[] = 'updateTest';
+            $statement->setMethodSignature(new MethodSignatureIr($parameters, new SignatureTypeIr('int', false, true)));
+            $mapper->addStatement($statement);
         }
 
-        if ($addStaticMutatingUpdate) {
-            $stmt = $this->makeStatement(
-                StatementIr::KIND_UPDATE,
-                'updateMutating',
-                'UPDATE test SET user_id = :user_id WHERE id = :id',
-            );
-            $stmt->addParam(new ParamIr('user_id', 1));
-            $stmt->addParam(new ParamIr('id', 2));
-            $mapper->addStatement($stmt);
-            $updateIds[] = 'updateMutating';
+        $map = $this->makeResultMap(updateId: implode(',', $ids));
+        $mapper->addResultMap($map);
+        $cache = $this->graphCache($map, $side, $lookup, $composite);
+        return $this->buildPlanner()->planWriteGraphEmission($mapper, $map, $cache, StatementIr::KIND_UPDATE)[0];
+    }
+
+    /** @dataProvider graphSides */
+    public function testGraphPrefersCompleteWhereKeyToLookup(CrudSide $side, string $property): void
+    {
+        $plan = $this->graphUpdate($side, [
+            "UPDATE items SET user_id = :entity.{$property} WHERE user_id = :entity.oldId",
+            'UPDATE extra SET name = :entity.name WHERE user_id = :entity.oldId AND tenant_id = :entity.oldTenant',
+        ], lookup: true, composite: true);
+        self::assertSame(WriteGraphEmissionPath::SNAPSHOT_MISS_WHERE_DUAL, $plan->path);
+        self::assertSame(['tenant' => 'oldTenant', 'user_id' => 'oldId'], $plan->whereProperties);
+        self::assertNull($plan->lookup);
+    }
+
+    /** @dataProvider graphSides */
+    public function testGraphUsesLookupForAmbiguousIncompleteOrCurrentWhereKey(CrudSide $side, string $property): void
+    {
+        foreach ([
+            ['UPDATE items SET name = :entity.name WHERE user_id = :entity.oldId'],
+            ["UPDATE items SET name = :entity.name WHERE user_id = :entity.{$property} AND tenant_id = :entity.oldTenant"],
+            ['UPDATE items SET name = :entity.name WHERE user_id = :other.userId AND tenant_id = :entity.oldTenant'],
+            [
+                'UPDATE items SET name = :entity.name WHERE user_id = :entity.oldId AND tenant_id = :entity.oldTenant',
+                'UPDATE extra SET name = :entity.name WHERE user_id = :entity.otherId',
+            ],
+        ] as $sql) {
+            $plan = $this->graphUpdate($side, $sql, lookup: true, composite: true);
+            self::assertSame(WriteGraphEmissionPath::SNAPSHOT_MISS_LOOKUP_DUAL, $plan->path);
+            self::assertSame('findById', $plan->lookup->statementId);
+            self::assertSame(['tenant', 'user_id'], array_keys($plan->lookup->rowCandidates));
+            self::assertSame([], $plan->whereProperties);
         }
-
-        $resultMap = $this->makeResultMap(updateId: $updateIds !== [] ? implode(',', $updateIds) : null);
-        $mapper->addResultMap($resultMap);
-
-        $planner = $this->buildPlanner();
-        $config = $this->makeWriteGraphConfig(side: $side);
-
-        return $planner->planWriteGraphEmission(
-            $mapper, $resultMap, $config,
-            $snapshotAvailable, $whereOldResolved, $lookupOldResolved,
-            $side, $mutationKind, $fieldsVar,
-        );
     }
 
-    public function testWriteGraphNoSnapshotEvictCurrent(): void
+    /** @dataProvider graphSides */
+    public function testGraphNeedsAFieldGuardOnlyForDynamicUpdates(CrudSide $side, string $property): void
     {
-        $plan = $this->planWriteGraphEmission(StatementIr::KIND_UPDATE);
-        $this->assertSame(WriteGraphEmissionPath::NO_SNAPSHOT_EVICT_CURRENT, $plan->path);
+        $queries = ['UPDATE items SET name = :entity.name WHERE id = :entity.id'];
+        $stable = $this->graphUpdate($side, $queries);
+        self::assertSame(WriteGraphEmissionPath::SNAPSHOT_MISS_GUARDED, $stable->path);
+        self::assertSame([], $stable->guardFields);
+
+        $guarded = $this->graphUpdate($side, $queries, composite: true, dynamic: true);
+        self::assertSame(WriteGraphEmissionPath::SNAPSHOT_MISS_GUARDED, $guarded->path);
+        self::assertSame(['tenant', 'tenant_id', 'tenantId', 'user_id', $property], $guarded->guardFields);
     }
 
-    public function testWriteGraphNoSnapshotDeleteLookupDual(): void
+    /** @dataProvider graphSides */
+    public function testGraphRejectsUnrecoverableKeyChangesDuringPlanning(CrudSide $side, string $property): void
     {
-        $plan = $this->planWriteGraphEmission(
-            StatementIr::KIND_DELETE,
-            snapshotAvailable: false,
-            lookupOldResolved: true,
-            side: CrudSide::TARGET,
-        );
-        $this->assertSame(WriteGraphEmissionPath::NO_SNAPSHOT_DELETE_LOOKUP_DUAL, $plan->path);
-    }
-
-    public function testWriteGraphNoSnapshotDeleteOwnerNotDual(): void
-    {
-        // Owner side DELETE with lookup does NOT get the dual path
-        $plan = $this->planWriteGraphEmission(
-            StatementIr::KIND_DELETE,
-            snapshotAvailable: false,
-            lookupOldResolved: true,
-            side: CrudSide::OWNER,
-        );
-        $this->assertSame(WriteGraphEmissionPath::NO_SNAPSHOT_EVICT_CURRENT, $plan->path);
-    }
-
-    public function testWriteGraphSnapshotMissWhereDual(): void
-    {
-        $plan = $this->planWriteGraphEmission(
-            StatementIr::KIND_UPDATE,
-            snapshotAvailable: true,
-            whereOldResolved: true,
-        );
-        $this->assertSame(WriteGraphEmissionPath::SNAPSHOT_MISS_WHERE_DUAL, $plan->path);
-    }
-
-    public function testWriteGraphSnapshotMissLookupDual(): void
-    {
-        $plan = $this->planWriteGraphEmission(
-            StatementIr::KIND_UPDATE,
-            snapshotAvailable: true,
-            lookupOldResolved: true,
-        );
-        $this->assertSame(WriteGraphEmissionPath::SNAPSHOT_MISS_LOOKUP_DUAL, $plan->path);
-    }
-
-    public function testWriteGraphSnapshotMissWherePrecedesLookup(): void
-    {
-        $plan = $this->planWriteGraphEmission(
-            StatementIr::KIND_UPDATE,
-            snapshotAvailable: true,
-            whereOldResolved: true,
-            lookupOldResolved: true,
-        );
-        $this->assertSame(WriteGraphEmissionPath::SNAPSHOT_MISS_WHERE_DUAL, $plan->path);
-    }
-
-    public function testWriteGraphSnapshotMissGuarded(): void
-    {
-        // No WHERE/lookup, key is stable (non-mutating static update)
-        $mapper = $this->makeMinimalMapper();
-        $stmt = $this->makeStatement(StatementIr::KIND_UPDATE, 'updateTest', 'UPDATE test SET name = :name WHERE id = :id');
-        $stmt->addParam(new ParamIr('name', 1));
-        $stmt->addParam(new ParamIr('id', 2));
-        $mapper->addStatement($stmt);
-        $resultMap = $this->makeResultMap(updateId: 'updateTest');
-        $mapper->addResultMap($resultMap);
-
-        $planner = $this->buildPlanner();
-        $config = $this->makeWriteGraphConfig();
-
-        $plan = $planner->planWriteGraphEmission(
-            $mapper, $resultMap, $config,
-            true, false, false,
-            CrudSide::OWNER, StatementIr::KIND_UPDATE, null,
-        );
-        $this->assertSame(WriteGraphEmissionPath::SNAPSHOT_MISS_GUARDED, $plan->path);
-        $this->assertSame(CurrentKeyMode::STABLE, $plan->currentKeyMode);
-    }
-
-    public function testWriteGraphSnapshotMissGuardedDynamic(): void
-    {
-        $plan = $this->planWriteGraphEmission(
-            StatementIr::KIND_UPDATE,
-            snapshotAvailable: true,
-            fieldsVar: '$fields',
-            addDynamicUpdate: true,
-            withFieldsParam: true,
-        );
-        $this->assertSame(WriteGraphEmissionPath::SNAPSHOT_MISS_GUARDED, $plan->path);
-        $this->assertSame(CurrentKeyMode::GUARDED, $plan->currentKeyMode);
-        $this->assertNotEmpty($plan->guardFields);
-    }
-
-    public function testWriteGraphSnapshotFailNoRecovery(): void
-    {
-        // Snapshot available, no WHERE/lookup, key unstable (static mutating update)
-        $this->expectException(\RuntimeException::class);
-        $this->planWriteGraphEmission(
-            StatementIr::KIND_UPDATE,
-            snapshotAvailable: true,
-            addStaticMutatingUpdate: true,
-        );
-    }
-
-    public function testWriteGraphKeyModeStableForNonMutating(): void
-    {
-        // Static UPDATE that doesn't mutate the key → STABLE
-        $mapper = $this->makeMinimalMapper();
-        $stmt = $this->makeStatement(StatementIr::KIND_UPDATE, 'updateTest', 'UPDATE test SET name = :name WHERE id = :id');
-        $stmt->addParam(new ParamIr('name', 1));
-        $stmt->addParam(new ParamIr('id', 2));
-        $mapper->addStatement($stmt);
-        $resultMap = $this->makeResultMap(updateId: 'updateTest');
-        $mapper->addResultMap($resultMap);
-
-        $planner = $this->buildPlanner();
-        $config = $this->makeWriteGraphConfig();
-
-        $plan = $planner->planWriteGraphEmission(
-            $mapper, $resultMap, $config,
-            false, false, false,
-            CrudSide::OWNER, StatementIr::KIND_UPDATE, null,
-        );
-        $this->assertSame(CurrentKeyMode::STABLE, $plan->currentKeyMode);
-    }
-
-    public function testWriteGraphKeyModeUnavailableForEmptyUpdateIds(): void
-    {
-        // No update statements → UNAVAILABLE (matches renderer parity)
-        $plan = $this->planWriteGraphEmission(StatementIr::KIND_INSERT);
-        $this->assertSame(CurrentKeyMode::UNAVAILABLE, $plan->currentKeyMode);
-    }
-
-    public function testWriteGraphKeyModeUnavailableForStaticMutation(): void
-    {
-        // Static UPDATE that mutates the key → UNAVAILABLE (fail-fast)
-        $plan = $this->planWriteGraphEmission(
-            StatementIr::KIND_UPDATE,
-            addStaticMutatingUpdate: true,
-        );
-        $this->assertSame(CurrentKeyMode::UNAVAILABLE, $plan->currentKeyMode);
-    }
-
-    // -------------------------------------------------------------------------
-    // Write-graph WHERE old-key recovery tests
-    // -------------------------------------------------------------------------
-
-    public function testWhereOldRecoveryWithSingleDeterministicToken(): void
-    {
-        $mapper = $this->makeMinimalMapper();
-        $stmt = $this->makeStatement(
-            StatementIr::KIND_UPDATE,
-            'updateTest',
-            'UPDATE test SET name = :name WHERE user_id = :oldUserId',
-        );
-        $stmt->addParam(new ParamIr('name', 1));
-        $stmt->addParam(new ParamIr('oldUserId', 2));
-        $mapper->addStatement($stmt);
-        $resultMap = $this->makeResultMap(updateId: 'updateTest');
-        $mapper->addResultMap($resultMap);
-
-        $planner = $this->buildPlanner();
-        $plan = $planner->planWriteGraphWhereOldRecovery(
-            $mapper, $resultMap,
-            ['user_id'],
-            ['user_id' => 'user_id'],
-            ['user_id' => 'userId'],
-        );
-
-        $this->assertNotNull($plan);
-        $this->assertArrayHasKey('user_id', $plan->paramTokens);
-        $this->assertNotEmpty($plan->paramTokens['user_id']);
-        $this->assertSame('oldUserId', $plan->paramTokens['user_id'][0]['token']);
-        $this->assertSame('updateTest', $plan->paramTokens['user_id'][0]['statementId']);
-    }
-
-    public function testWhereOldRecoveryCurrentPropertyTokenExcluded(): void
-    {
-        // WHERE clause contains token matching the current property → must be filtered out
-        $mapper = $this->makeMinimalMapper();
-        $stmt = $this->makeStatement(
-            StatementIr::KIND_UPDATE,
-            'updateTest',
-            'UPDATE test SET name = :name WHERE user_id = :userId',
-        );
-        $stmt->addParam(new ParamIr('name', 1));
-        $stmt->addParam(new ParamIr('userId', 2));
-        $mapper->addStatement($stmt);
-        $resultMap = $this->makeResultMap(updateId: 'updateTest');
-        $mapper->addResultMap($resultMap);
-
-        $planner = $this->buildPlanner();
-        $plan = $planner->planWriteGraphWhereOldRecovery(
-            $mapper, $resultMap,
-            ['user_id'],
-            ['user_id' => 'user_id'],
-            ['user_id' => 'userId'],
-        );
-
-        // 'userId' is the current-property token → filtered out, no usable tokens left
-        $this->assertNull($plan);
-    }
-
-    public function testWhereOldRecoveryNoTokensReturnsNull(): void
-    {
-        // UPDATE without WHERE clause → no tokens
-        $mapper = $this->makeMinimalMapper();
-        $stmt = $this->makeStatement(
-            StatementIr::KIND_UPDATE,
-            'updateTest',
-            'UPDATE test SET name = :name',
-        );
-        $stmt->addParam(new ParamIr('name', 1));
-        $mapper->addStatement($stmt);
-        $resultMap = $this->makeResultMap(updateId: 'updateTest');
-        $mapper->addResultMap($resultMap);
-
-        $planner = $this->buildPlanner();
-        $plan = $planner->planWriteGraphWhereOldRecovery(
-            $mapper, $resultMap,
-            ['user_id'],
-            ['user_id' => 'user_id'],
-            ['user_id' => 'userId'],
-        );
-
-        $this->assertNull($plan);
-    }
-
-    public function testWhereOldRecoveryEmptyUpdateIdsReturnsNull(): void
-    {
-        $mapper = $this->makeMinimalMapper();
-        $resultMap = $this->makeResultMap(); // no updateId
-        $mapper->addResultMap($resultMap);
-
-        $planner = $this->buildPlanner();
-        $plan = $planner->planWriteGraphWhereOldRecovery(
-            $mapper, $resultMap,
-            ['user_id'],
-            ['user_id' => 'user_id'],
-            ['user_id' => 'userId'],
-        );
-
-        $this->assertNull($plan);
-    }
-
-    public function testWhereOldRecoveryPreservesDiscoveryOrder(): void
-    {
-        // Two update statements, tokens found in traversal order
-        $mapper = $this->makeMinimalMapper();
-        $stmt1 = $this->makeStatement(
-            StatementIr::KIND_UPDATE,
-            'update1',
-            'UPDATE test SET name = :name WHERE user_id = :oldId1',
-        );
-        $stmt1->addParam(new ParamIr('name', 1));
-        $stmt1->addParam(new ParamIr('oldId1', 2));
-        $mapper->addStatement($stmt1);
-
-        $stmt2 = $this->makeStatement(
-            StatementIr::KIND_UPDATE,
-            'update2',
-            'UPDATE test SET title = :title WHERE user_id = :oldId2',
-        );
-        $stmt2->addParam(new ParamIr('title', 1));
-        $stmt2->addParam(new ParamIr('oldId2', 2));
-        $mapper->addStatement($stmt2);
-
-        $resultMap = $this->makeResultMap(updateId: 'update1,update2');
-        $mapper->addResultMap($resultMap);
-
-        $planner = $this->buildPlanner();
-        $plan = $planner->planWriteGraphWhereOldRecovery(
-            $mapper, $resultMap,
-            ['user_id'],
-            ['user_id' => 'user_id'],
-            ['user_id' => 'userId'],
-        );
-
-        $this->assertNotNull($plan);
-        $tuples = $plan->paramTokens['user_id'];
-        $this->assertCount(2, $tuples);
-        // Order preserved: update1 first, update2 second
-        $this->assertSame('update1', $tuples[0]['statementId']);
-        $this->assertSame('oldId1', $tuples[0]['token']);
-        $this->assertSame('update2', $tuples[1]['statementId']);
-        $this->assertSame('oldId2', $tuples[1]['token']);
+        foreach ([true, false] as $dynamic) {
+            try {
+                $this->graphUpdate($side, [
+                    "UPDATE items SET user_id = :entity.{$property} WHERE user_id = :entity.{$property}",
+                ], dynamic: $dynamic, fields: false);
+                self::fail('An update without a deterministic old key was accepted.');
+            } catch (\RuntimeException $error) {
+                self::assertSame(
+                    "Cached collection relation 'testRelation' requires deterministic collection-key invalidation for {$side->value} write-graph update without deterministic old-key source.",
+                    $error->getMessage(),
+                );
+            }
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -880,8 +724,7 @@ final class CollectionCacheMutationPlannerTest extends TestCase
         $mapper->addStatement($stmt);
 
         $planner = $this->buildPlanner();
-        $config = $this->makeWriteGraphConfig();
-        $config['mutationType'] = $mutationType;
+        $config = $this->makeConfig();
 
         return $planner->planBatchEmission(
             $mapper, $stmt, $resultMap, $config,

@@ -5,7 +5,7 @@ namespace Archetype\Codegen\Generator\Planner;
 
 enum WriteGraphEmissionPath: string
 {
-    /** No snapshot available — single key eviction with optional guard. */
+    /** No snapshot available — evict the current key. */
     case NO_SNAPSHOT_EVICT_CURRENT = 'no_snapshot_evict_current';
 
     /** No snapshot, DELETE, target side, lookup available — dual key from lookup. */
@@ -19,7 +19,4 @@ enum WriteGraphEmissionPath: string
 
     /** Snapshot available, miss fallback: guarded current key eviction. */
     case SNAPSHOT_MISS_GUARDED = 'snapshot_miss_guarded';
-
-    /** Cannot resolve — codegen error. */
-    case FAIL = 'fail';
 }

@@ -76,25 +76,25 @@ final class L2CacheSyncRenderer
     ): array {
         [$recovery, $snapshot, $guard] = match ($plan->path) {
             CrudEmissionPath::INSERT_CURRENT,
-            CrudEmissionPath::DELETE_CURRENT_ONLY => [null, null, null],
+            CrudEmissionPath::DELETE_CURRENT_ONLY => [null, null, []],
 
             CrudEmissionPath::UPDATE_WHERE_DUAL,
             CrudEmissionPath::DELETE_WHERE_DUAL,
-            CrudEmissionPath::DELETE_WHERE_ONLY => [$where, null, null],
+            CrudEmissionPath::DELETE_WHERE_ONLY => [$where, null, []],
 
             CrudEmissionPath::UPDATE_LOOKUP_DUAL,
             CrudEmissionPath::DELETE_LOOKUP_DUAL,
-            CrudEmissionPath::DELETE_LOOKUP_ONLY => [$lookup, null, null],
+            CrudEmissionPath::DELETE_LOOKUP_ONLY => [$lookup, null, []],
 
             CrudEmissionPath::UPDATE_SNAPSHOT_DUAL_FALLBACK_WHERE,
-            CrudEmissionPath::DELETE_SNAPSHOT_DUAL_FALLBACK_WHERE => [$where, $snapshotVar, null],
+            CrudEmissionPath::DELETE_SNAPSHOT_DUAL_FALLBACK_WHERE => [$where, $snapshotVar, []],
 
             CrudEmissionPath::UPDATE_SNAPSHOT_DUAL_FALLBACK_LOOKUP,
-            CrudEmissionPath::DELETE_SNAPSHOT_DUAL_FALLBACK_LOOKUP => [$lookup, $snapshotVar, null],
+            CrudEmissionPath::DELETE_SNAPSHOT_DUAL_FALLBACK_LOOKUP => [$lookup, $snapshotVar, []],
 
-            CrudEmissionPath::DELETE_SNAPSHOT_DUAL_FALLBACK_CURRENT => [null, $snapshotVar, null],
-            CrudEmissionPath::UPDATE_SNAPSHOT_DUAL_FALLBACK_GUARDED => [null, $snapshotVar, $this->guardExpr($plan)],
-            CrudEmissionPath::UPDATE_GUARDED_CURRENT => [null, null, $this->guardExpr($plan)],
+            CrudEmissionPath::DELETE_SNAPSHOT_DUAL_FALLBACK_CURRENT => [null, $snapshotVar, []],
+            CrudEmissionPath::UPDATE_SNAPSHOT_DUAL_FALLBACK_GUARDED => [null, $snapshotVar, $this->guardFields($plan)],
+            CrudEmissionPath::UPDATE_GUARDED_CURRENT => [null, null, $this->guardFields($plan)],
         };
 
         // Capture arguments before the write. The eviction itself can run after commit.
@@ -102,17 +102,61 @@ final class L2CacheSyncRenderer
         $setup = array_merge($current[0] ?? [], $previous[0] ?? [], $recovery[0] ?? []);
         $captures = array_merge($current[2] ?? [], $previous[2] ?? [], $recovery[2] ?? []);
 
+        [$guardSetup, $action] = $this->renderKeyEviction(
+            $relationId, $paramOrder, $counter, $current[1] ?? null, $previous[1] ?? null,
+            $snapshot, $recovery[1] ?? null, $guard, '$fields',
+        );
+        return [array_merge($setup, $guardSetup), $action, $captures];
+    }
+
+    /** @return string[] */
+    private function guardFields(CrudEmissionPlan $plan): array
+    {
+        return match ($plan->currentKeyMode) {
+            CurrentKeyMode::STABLE => [],
+            CurrentKeyMode::GUARDED => $plan->guardFields ?? throw new \LogicException('Missing collection key guard fields.'),
+            CurrentKeyMode::UNAVAILABLE => throw new \LogicException('A guarded write requires a recoverable collection key.'),
+        };
+    }
+
+    /**
+     * @param string[] $paramOrder
+     * @param array<string, string>|null $current
+     * @param array<string, string>|null $previous
+     * @param array<string, string>|null $recovered
+     * @param string[] $guardFields
+     * @return array{string[], string[]} Validation before SQL and eviction after a successful write.
+     */
+    public function renderKeyEviction(
+        string $relationId,
+        array $paramOrder,
+        int $counter,
+        ?array $current,
+        ?array $previous,
+        ?string $snapshot,
+        ?array $recovered,
+        array $guardFields,
+        ?string $fieldsVar,
+    ): array {
         $literal = var_export($relationId, true);
         $indent = $snapshot === null ? 0 : 4;
-        if ($guard !== null) {
-            $setup = array_merge($setup, $this->renderDynamicFieldsMutationGuardSetup($guard, $relationId, $snapshot));
-            $action = $this->renderGuardedCurrentKeyAction($guard, $relationId, $paramOrder, $current[1], $counter, $indent);
-        } elseif ($current !== null && $recovery !== null) {
+        $setup = [];
+        if ($guardFields !== []) {
+            if ($fieldsVar === null) {
+                throw new \LogicException("Missing field mask for {$relationId}.");
+            }
+            $guard = implode(' && ', array_map(
+                static fn(string $name): string => '!array_key_exists(' . var_export($name, true) . ', ' . $fieldsVar . ')',
+                $guardFields,
+            ));
+            $setup = $this->renderDynamicFieldsMutationGuardSetup($guard, $relationId, $snapshot);
+            $action = $this->renderGuardedCurrentKeyAction($guard, $relationId, $paramOrder, $current, $counter, $indent);
+        } elseif ($current !== null && $recovered !== null) {
             $action = $this->renderCollectionCacheDualKeyEvictAction(
-                $literal, $paramOrder, $current[1], $recovery[1], $counter, $indent,
+                $literal, $paramOrder, $current, $recovered, $counter, $indent,
             );
         } else {
-            $args = $current[1] ?? $recovery[1] ?? throw new \LogicException("Missing eviction key for {$relationId}.");
+            $args = $current ?? $recovered ?? throw new \LogicException("Missing eviction key for {$relationId}.");
             $action = $this->renderCollectionCacheKeyEvictAction($literal, $paramOrder, $args, $counter, $indent);
         }
 
@@ -121,28 +165,16 @@ final class L2CacheSyncRenderer
                 "if (!is_array({$snapshot})) {",
                 ...$action,
                 '} else {',
-                ...$this->renderCollectionCacheDualKeyEvictAction($literal, $paramOrder, $current[1], $old[1], $counter, 4),
+                ...$this->renderCollectionCacheDualKeyEvictAction($literal, $paramOrder, $current, $previous, $counter, 4),
                 '}',
             ];
         }
 
-        return [$setup, $action, $captures];
-    }
-
-    private function guardExpr(CrudEmissionPlan $plan): string
-    {
-        return match ($plan->currentKeyMode) {
-            CurrentKeyMode::STABLE => 'true',
-            CurrentKeyMode::GUARDED => implode(' && ', array_map(
-                static fn(string $name): string => '!array_key_exists(' . var_export($name, true) . ', $fields)',
-                $plan->guardFields ?? throw new \LogicException('Missing collection key guard fields.'),
-            )),
-            CurrentKeyMode::UNAVAILABLE => throw new \LogicException('A guarded write requires a recoverable collection key.'),
-        };
+        return [$setup, $action];
     }
 
     /** @return string[] */
-    public function renderDynamicFieldsMutationGuardSetup(
+    private function renderDynamicFieldsMutationGuardSetup(
         ?string $stableExpr,
         string $relationId,
         ?string $snapshotVar = null,
@@ -164,7 +196,7 @@ final class L2CacheSyncRenderer
      * @param array<string, string> $argVars
      * @return string[]
      */
-    public function renderGuardedCurrentKeyAction(
+    private function renderGuardedCurrentKeyAction(
         string $stableExpr,
         string $relationId,
         array $paramOrder,
@@ -234,7 +266,7 @@ final class L2CacheSyncRenderer
      * @param array<string, string> $oldArgVars
      * @return string[]
      */
-    public function renderCollectionCacheDualKeyEvictAction(
+    private function renderCollectionCacheDualKeyEvictAction(
         string $relationIdLiteral,
         array $paramOrder,
         array $newArgVars,

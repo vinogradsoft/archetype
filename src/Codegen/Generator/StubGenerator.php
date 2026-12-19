@@ -27,7 +27,7 @@ final class StubGenerator
     public function generate(MapperIr $mapper): array
     {
         $collectionCache = $this->collectionCachePlanner->plan($mapper);
-        $this->collectionCacheContractValidator->assertDeterministicMutationContracts($mapper, $collectionCache);
+        $this->collectionCacheContractValidator->assertStatementContracts($mapper, $collectionCache);
 
         $namespace = $mapper->getNamespace();
         $baseName = $mapper->getClassPrefix() ?? $this->context->baseNameFromNamespace($namespace);
