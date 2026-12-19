@@ -5,17 +5,13 @@ namespace Archetype\Codegen\Parser;
 
 use Archetype\Codegen\Generator\Planner\WriteGraphPlan;
 use Archetype\Codegen\Ir\MapperIr;
-use Archetype\Codegen\Ir\PaginationIr;
 use Archetype\Codegen\Ir\RelationMapIr;
 use Archetype\Codegen\Ir\ResultMapIr;
 use Archetype\Codegen\Ir\StatementIr;
 use Archetype\Codegen\Ir\WriteMapIr;
-use Archetype\Codegen\Runtime\SqlHelper;
 
 final class MapperValidator
 {
-    use MapperParserHelpers;
-
     /** @param list<array{StatementIr,string}> $lookups */
     public function validate(MapperIr $mapper, array $lookups = [], bool $complete = false): WriteGraphPlan
     {
@@ -45,63 +41,10 @@ final class MapperValidator
 
     private function validateMapper(MapperIr $mapper): void
     {
-        $tenantColumn = $mapper->getTenantColumn();
-        $tenantParam = $mapper->getTenantParam();
-        if (($tenantColumn !== null) !== ($tenantParam !== null)) {
-            throw new MapperParseException(
-                'tenantColumn and tenantParam must be configured together'
-            );
-        }
-
-        $auditCreatedBy = $mapper->getAuditCreatedByColumn();
-        $auditUpdatedBy = $mapper->getAuditUpdatedByColumn();
-        $auditActorParam = $mapper->getAuditActorParam();
-        if (($auditCreatedBy !== null || $auditUpdatedBy !== null) && $auditActorParam === null) {
-            throw new MapperParseException(
-                'auditActorParam is required when auditCreatedByColumn/auditUpdatedByColumn is configured'
-            );
-        }
-        if ($auditActorParam !== null && $auditCreatedBy === null && $auditUpdatedBy === null) {
-            throw new MapperParseException(
-                'auditActorParam requires auditCreatedByColumn or auditUpdatedByColumn'
-            );
-        }
-
-        foreach ($mapper->getCriteriaList() as $criteria) {
-            $resultMapId = $criteria->getResultMapId();
-            if ($mapper->getResultMap($resultMapId) === null) {
-                throw new MapperParseException("Unknown resultMap id: {$resultMapId}");
-            }
-        }
-
-        foreach ($mapper->getProjectionList() as $projection) {
-            $resultMapId = $projection->getResultMapId();
-            if ($resultMapId !== null && $mapper->getResultMap($resultMapId) === null) {
-                throw new MapperParseException("Unknown resultMap id: {$resultMapId}");
-            }
-            if ($resultMapId !== null) {
-                $resultMap = $mapper->getResultMap($resultMapId);
-                if ($resultMap !== null) {
-                    $columns = array_flip($mapper->resultMapColumns($resultMap));
-                    foreach ($projection->getFields() as $field) {
-                        $alias = $field->getName();
-                        if (!isset($columns[$alias])) {
-                            throw new MapperParseException(
-                                "projection '{$projection->getId()}' field '{$field->getName()}' not mapped in resultMap '{$resultMapId}'"
-                            );
-                        }
-                    }
-                    foreach ($projection->getAggregates() as $agg) {
-                        $alias = $agg->getName();
-                        if (!isset($columns[$alias])) {
-                            throw new MapperParseException(
-                                "projection '{$projection->getId()}' aggregate '{$alias}' not mapped in resultMap '{$resultMapId}'"
-                            );
-                        }
-                    }
-                }
-            }
-        }
+        $policies = new MapperPolicyValidator();
+        $policies->validateConfiguration($mapper);
+        $selects = new SelectContractValidator();
+        $selects->validateDefinitions($mapper);
 
         foreach ($mapper->getWriteMaps() as $writeMap) {
             $propertyMapId = $writeMap->getPropertyMapId();
@@ -117,112 +60,19 @@ final class MapperValidator
             if ($writeMapId !== null && $mapper->getWriteMap($writeMapId) === null) {
                 throw new MapperParseException("Unknown writeMap id: {$writeMapId}");
             }
-            if ($statement->getBindNames() !== []) {
-                $policyParams = [
-                    $statement->getTenantParam(), $statement->getWithDeletedParam(), $statement->getPolicyScopeParam(),
-                    ...$statement->getAuditBindParams(), ...$statement->getGlobalFilterParams(),
-                ];
-                foreach ($policyParams as $param) {
-                    if ($param !== null && in_array(explode('.', $param, 2)[0], $statement->getBindNames(), true)) {
-                        throw new MapperParseException("Bind name collides with policy parameter '{$param}' in {$statement->getId()}");
-                    }
-                }
-            }
-
+            $policies->validateBindings($statement);
+            $selects->validateStatement($mapper, $statement);
             $id = $statement->getResultMapId();
-            $criteriaId = $statement->getCriteriaId();
-            $projectionId = $statement->getProjectionId();
-            $paginationId = $statement->getPaginationId();
-            if ($criteriaId !== null) {
-                $criteria = $mapper->getCriteria($criteriaId);
-                if ($criteria === null) {
-                    throw new MapperParseException("Unknown criteria id: {$criteriaId}");
-                }
-                if ($statement->getKind() !== StatementIr::KIND_SELECT) {
-                    throw new MapperParseException('criteria is only allowed for <select>');
-                }
-                if ($id === null) {
-                    throw new MapperParseException("criteria '{$criteriaId}' requires resultMap");
-                }
-                if ($criteria->getResultMapId() !== $id) {
-                    throw new MapperParseException("criteria '{$criteriaId}' must target resultMap '{$id}'");
-                }
-            }
-            if ($projectionId !== null) {
-                $projection = $mapper->getProjection($projectionId);
-                if ($projection === null) {
-                    throw new MapperParseException("Unknown projection id: {$projectionId}");
-                }
-                if ($statement->getKind() !== StatementIr::KIND_SELECT) {
-                    throw new MapperParseException('projection is only allowed for <select>');
-                }
-                $projectionMapId = $projection->getResultMapId();
-                if ($projectionMapId !== null) {
-                    if ($id === null) {
-                        throw new MapperParseException("projection '{$projectionId}' requires resultMap");
-                    }
-                    if ($projectionMapId !== $id) {
-                        throw new MapperParseException("projection '{$projectionId}' must target resultMap '{$id}'");
-                    }
-                    if ($statement->getSelectResultType() !== null) {
-                        throw new MapperParseException('projection with resultMap cannot be combined with resultType');
-                    }
-                }
-            }
-            if ($paginationId !== null) {
-                $pagination = $mapper->getPagination($paginationId);
-                if ($pagination === null) {
-                    throw new MapperParseException("Unknown pagination id: {$paginationId}");
-                }
-                if ($statement->getKind() !== StatementIr::KIND_SELECT) {
-                    throw new MapperParseException('pagination is only allowed for <select>');
-                }
-                if ($pagination->getMode() === PaginationIr::MODE_KEYSET && !$statement->isDynamic()) {
-                    try {
-                        SqlHelper::assertKeysetSource($statement->getSql());
-                    } catch (\RuntimeException $e) {
-                        throw new MapperParseException("Select '{$statement->getId()}': " . $e->getMessage(), 0, $e);
-                    }
-                }
-            }
-            if ($statement->getKind() === StatementIr::KIND_SELECT) {
-                $resultMap = null;
-                if ($id !== null) {
-                    $resultMap = $mapper->getResultMap($id);
-                    if ($resultMap === null) {
-                        throw new MapperParseException("Unknown resultMap id: {$id}");
-                    }
-                } elseif ($statement->getSelectResultType() === null) {
-                    throw new MapperParseException(
-                        "Select '{$statement->getId()}' requires a resultMap for objects or a resultType for scalar values and rows."
-                    );
-                }
-                if ($resultMap?->hasRelations()) {
-                    if ($paginationId !== null && $mapper->hasJoinedCollection($resultMap->getId())) {
-                        throw new MapperParseException(
-                            "Select '{$statement->getId()}' cannot paginate a joined collection in resultMap '{$resultMap->getId()}'. "
-                            . 'Page the owners and load the collection with a separate select.'
-                        );
-                    }
-                    if ($statement->isStream()) {
-                        throw new MapperParseException(
-                            "stream select does not support relations in resultMap '{$resultMap->getId()}'"
-                        );
-                    }
-                    if ($statement->isReadOnly() || $statement->isNoIdentity()) {
-                        throw new MapperParseException(
-                            "readOnly/noIdentity select does not support relations in resultMap '{$resultMap->getId()}'"
-                        );
-                    }
-                }
-                continue;
-            }
-            if ($id !== null && $mapper->getResultMap($id) === null) {
+            if ($statement->getKind() !== StatementIr::KIND_SELECT && $id !== null && $mapper->getResultMap($id) === null) {
                 throw new MapperParseException("Unknown resultMap id: {$id}");
             }
         }
-        $this->validateResultCacheEvictRegions($mapper);
+        $policies->validateResultCacheEvictRegions($mapper);
+        $this->validateResultMaps($mapper);
+    }
 
+    private function validateResultMaps(MapperIr $mapper): void
+    {
         foreach ($mapper->getResultMaps() as $resultMap) {
             $this->validateResultMapCrudLinks($mapper, $resultMap);
             $idColumns = $resultMap->getIdColumns();
@@ -309,27 +159,6 @@ final class MapperValidator
         $this->validateOwnedRelationGraph($mapper);
         $this->validateRelationGraph($mapper);
         $this->validateRelationColumnCollisions($mapper);
-    }
-
-    private function validateResultCacheEvictRegions(MapperIr $mapper): void
-    {
-        $knownRegions = array_fill_keys($mapper->queryCacheRegions(), true);
-
-        foreach ($mapper->getStatements() as $statement) {
-            if ($statement->getKind() === StatementIr::KIND_SELECT) {
-                continue;
-            }
-            foreach ($statement->getResultCacheEvictRegions() as $region) {
-                if (isset($knownRegions[$region])) {
-                    continue;
-                }
-                $kind = $statement->getKind();
-                $id = $statement->getId();
-                throw new MapperParseException(
-                    "Unknown cacheEvictRegions region '{$region}' in <{$kind} id=\"{$id}\">"
-                );
-            }
-        }
     }
 
     private function isNonConcreteType(string $type): bool

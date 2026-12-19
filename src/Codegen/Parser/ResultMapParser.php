@@ -11,10 +11,7 @@ use Archetype\Codegen\Ir\PropertyMapFieldIr;
 use Archetype\Codegen\Ir\PropertyMapIr;
 use Archetype\Codegen\Ir\RelationMapIr;
 use Archetype\Codegen\Ir\ResultMapIr;
-use Archetype\Schema\Ir\ColumnSchemaIr;
-use Archetype\Schema\Ir\IndexSchemaIr;
 use Archetype\Schema\Ir\MapperSchemaIr;
-use Archetype\Schema\Ir\TableSchemaIr;
 use DOMElement;
 
 final class ResultMapParser
@@ -22,18 +19,19 @@ final class ResultMapParser
     use MapperParserHelpers;
 
     private MapperSchemaIr $collectedSchema;
+    private readonly RelationMapParser $relations;
 
     public function __construct(
-        private readonly ?string $fetchProfile = null,
+        ?string $fetchProfile = null,
     ) {
         $this->collectedSchema = new MapperSchemaIr();
+        $this->relations = new RelationMapParser($fetchProfile);
     }
 
     public function getCollectedSchema(): MapperSchemaIr
     {
         return $this->collectedSchema;
     }
-
 
     public function parseResultMap(DOMElement $node, MapperIr $mapper): void
     {
@@ -312,108 +310,12 @@ final class ResultMapParser
 
         $mapper->addResultMap($map);
 
-        $tableSchema = $this->extractTableSchema($node, $id);
-        if ($tableSchema !== null) {
-            $this->collectedSchema->addTable($tableSchema);
-        }
-    }
-
-
-
-    private function extractTableSchema(DOMElement $node, string $resultMapId): ?TableSchemaIr
-    {
-        $tableName = $this->readOptionalNonEmptyAttribute($node, 'table');
-        if ($tableName === null) {
-            return null;
-        }
-
-        $table = new TableSchemaIr($tableName);
-        $pkColumns = [];
-        $indexes = [];
-
-        foreach ($node->childNodes as $child) {
-            if ($child->nodeType !== XML_ELEMENT_NODE) {
-                continue;
-            }
-            /** @var DOMElement $child */
-            $tag = $child->nodeName;
-
-            if ($tag === FieldMapIr::KIND_ID || $tag === FieldMapIr::KIND_RESULT) {
-                $column = $this->requireAttribute($child, 'column');
-                $dbType = $this->readOptionalNonEmptyAttribute($child, 'dbType');
-                if ($dbType === null) {
-                    throw new MapperParseException(
-                        "Field '{$column}' in resultMap '{$resultMapId}' requires dbType when table is declared"
-                    );
-                }
-                $isId = $tag === FieldMapIr::KIND_ID;
-
-                $rawNullable = $this->readOptionalNonEmptyAttribute($child, 'nullable');
-                if ($rawNullable === null && !$isId) {
-                    throw new MapperParseException(
-                        "Field '{$column}' in resultMap '{$resultMapId}' requires nullable when table is declared"
-                    );
-                }
-                $nullable = $isId && $rawNullable === null ? false : $this->parseBoolAttribute($rawNullable, 'nullable', $column, $resultMapId);
-
-                $default = $this->readOptionalAttribute($child, 'default');
-                $generated = ($this->readOptionalBoolAttribute($child, 'generated') ?? false);
-
-                $table->addColumn(new ColumnSchemaIr(
-                    $column,
-                    $dbType,
-                    $nullable,
-                    $default !== null && $default !== '' ? $default : null,
-                    $generated,
-                    $isId,
-                ));
-
-                if ($isId) {
-                    $pkColumns[] = $column;
-                }
-                continue;
-            }
-
-            if ($tag === 'index') {
-                $this->assertAllowedAttributes($child, ['columns', 'unique', 'name']);
-                $rawColumns = $this->requireAttribute($child, 'columns');
-                $indexColumns = array_map('trim', explode(',', $rawColumns));
-                if (in_array('', $indexColumns, true)) {
-                    throw new MapperParseException("Empty index column in resultMap '{$resultMapId}'");
-                }
-                $unique = $this->readOptionalBoolAttribute($child, 'unique') ?? false;
-                $indexName = $this->readOptionalNonEmptyAttribute($child, 'name');
-                $indexes[] = new IndexSchemaIr($indexColumns, $unique, $indexName);
+        if ($node->hasAttribute('table')) {
+            $table = (new TableSchemaParser())->parse($node, $id);
+            if ($table !== null) {
+                $this->collectedSchema->addTable($table);
             }
         }
-
-        // XML allows an index to precede the fields it names.
-        foreach ($indexes as $index) {
-            try {
-                $table->addIndex($index);
-            } catch (\RuntimeException $error) {
-                throw new MapperParseException("Invalid index in resultMap '{$resultMapId}'. " . $error->getMessage(), 0, $error);
-            }
-        }
-
-        if ($pkColumns !== []) {
-            $table->setPrimaryKey($pkColumns);
-        }
-
-        return $table;
-    }
-
-    private function parseBoolAttribute(string $value, string $attrName, string $column, string $resultMapId): bool
-    {
-        if ($value === 'true') {
-            return true;
-        }
-        if ($value === 'false') {
-            return false;
-        }
-        throw new MapperParseException(
-            "Invalid {$attrName} value '{$value}' on column '{$column}' in resultMap '{$resultMapId}', expected 'true' or 'false'"
-        );
     }
 
     public function parseEmbeddableMap(DOMElement $node, MapperIr $mapper): void
@@ -601,8 +503,6 @@ final class ResultMapParser
         $mapper->addEmbeddableMap($map);
     }
 
-
-
     /**
      * @return array{column: string, cases: array<array-key, string>, default: string}
      */
@@ -659,8 +559,6 @@ final class ResultMapParser
             'default' => $default,
         ];
     }
-
-
 
     public function parsePropertyMap(DOMElement $node, MapperIr $mapper): void
     {
@@ -734,379 +632,10 @@ final class ResultMapParser
         $mapper->addPropertyMap($map);
     }
 
-
-
     public function parseRelation(DOMElement $node, string $kind, ResultMapIr $ownerMap): ?RelationMapIr
     {
-        $this->assertAllowedAttributes($node, [
-            'property',
-            'resultMap',
-            'columnPrefix',
-            'select',
-            'column',
-            'batch',
-            'selectBatchId',
-            'batchParam',
-            'batchChunk',
-            'insertBatch',
-            'insertBatchParam',
-            'deleteBatch',
-            'deleteBatchParam',
-            'updateBatch',
-            'updateBatchParam',
-            'collectionClass',
-            'backref',
-            'lazy',
-            'fetchProfile',
-            'ownership',
-            'deleteMode',
-            'detach',
-            'detachBatch',
-            'detachBatchParam',
-            'link',
-            'unlink',
-            'unlinkByOwner',
-            'orphanRemoval',
-            'orphanRemovalByOwner',
-            'insertOrder',
-            'cacheUsage',
-            'cacheRegion',
-        ]);
-        $property = $this->requireAttribute($node, 'property');
-        $fetchProfileRaw = $this->readOptionalNonEmptyAttribute($node, 'fetchProfile');
-        $fetchProfiles = null;
-        if ($fetchProfileRaw !== null) {
-            $parts = array_filter(array_map('trim', explode(',', $fetchProfileRaw)), static fn(string $part): bool => $part !== '');
-            if ($parts === []) {
-                throw new MapperParseException("Invalid fetchProfile value: {$fetchProfileRaw}");
-            }
-            foreach ($parts as $part) {
-                if (!$this->isValidIdentifier($part)) {
-                    throw new MapperParseException("Invalid fetchProfile value: {$part}");
-                }
-            }
-            $fetchProfiles = array_values(array_unique($parts));
-        }
-        if ($fetchProfiles !== null) {
-            if ($this->fetchProfile === null || !in_array($this->fetchProfile, $fetchProfiles, true)) {
-                return null;
-            }
-        }
-        $rawCacheUsage = $this->readOptionalNonEmptyAttribute($node, 'cacheUsage');
-        $cacheUsage = $this->normalizeResultMapCacheUsage(
-            $rawCacheUsage,
-            "relation '{$ownerMap->getId()}.{$property}'"
-        );
-        $cacheRegion = $this->readOptionalNonEmptyAttribute($node, 'cacheRegion');
-        $resultMap = $this->readOptionalAttribute($node, 'resultMap');
-        $selectId = $this->readOptionalAttribute($node, 'select');
-        $columnPrefix = $this->readOptionalAttribute($node, 'columnPrefix');
-        $column = $this->readOptionalAttribute($node, 'column');
-        $selectBatchId = $this->readOptionalNonEmptyAttribute($node, 'selectBatchId');
-        $batchParam = $this->readOptionalNonEmptyAttribute($node, 'batchParam');
-        $batchChunkRaw = $this->readOptionalNonEmptyAttribute($node, 'batchChunk');
-        $insertBatchId = $this->readOptionalNonEmptyAttribute($node, 'insertBatch');
-        $insertBatchParam = $this->readOptionalNonEmptyAttribute($node, 'insertBatchParam');
-        $deleteBatchId = $this->readOptionalNonEmptyAttribute($node, 'deleteBatch');
-        $deleteBatchParam = $this->readOptionalNonEmptyAttribute($node, 'deleteBatchParam');
-        $updateBatchId = $this->readOptionalNonEmptyAttribute($node, 'updateBatch');
-        $updateBatchParam = $this->readOptionalNonEmptyAttribute($node, 'updateBatchParam');
-        $collectionClass = $this->readOptionalNonEmptyAttribute($node, 'collectionClass');
-        $backref = $this->readOptionalNonEmptyAttribute($node, 'backref');
-        $lazy = $this->readOptionalBoolAttribute($node, 'lazy') ?? false;
-        $ownership = $this->readOptionalNonEmptyAttribute($node, 'ownership')
-            ?? RelationMapIr::OWNERSHIP_REFERENCE;
-        $deleteMode = $this->readOptionalNonEmptyAttribute($node, 'deleteMode')
-            ?? RelationMapIr::DELETE_MODE_CASCADE;
-        $detachId = $this->readOptionalNonEmptyAttribute($node, 'detach');
-        $detachBatchId = $this->readOptionalNonEmptyAttribute($node, 'detachBatch');
-        $detachBatchParam = $this->readOptionalNonEmptyAttribute($node, 'detachBatchParam');
-        $linkId = $this->readOptionalNonEmptyAttribute($node, 'link');
-        $unlinkId = $this->readOptionalNonEmptyAttribute($node, 'unlink');
-        $unlinkByOwnerId = $this->readOptionalNonEmptyAttribute($node, 'unlinkByOwner');
-        $orphanRemoval = $this->readOptionalBoolAttribute($node, 'orphanRemoval') ?? false;
-        $orphanRemovalByOwnerId = $this->readOptionalNonEmptyAttribute($node, 'orphanRemovalByOwner');
-        $insertOrder = $this->readOptionalNonEmptyAttribute($node, 'insertOrder')
-            ?? RelationMapIr::INSERT_ORDER_AFTER;
-        $batchChunk = null;
-        if ($batchChunkRaw !== null) {
-            if (!ctype_digit($batchChunkRaw)) {
-                throw new MapperParseException("Invalid batchChunk value: {$batchChunkRaw}");
-            }
-            $batchChunk = (int)$batchChunkRaw;
-            if ($batchChunk <= 0) {
-                throw new MapperParseException('batchChunk must be a positive integer');
-            }
-        }
-        $hasDeleteMode = $node->hasAttribute('deleteMode');
-        $hasDetach = $node->hasAttribute('detach');
-        $hasDetachBatch = $node->hasAttribute('detachBatch');
-        $hasDetachBatchParam = $node->hasAttribute('detachBatchParam');
-        $hasLink = $node->hasAttribute('link');
-        $hasUnlink = $node->hasAttribute('unlink');
-        $hasUnlinkByOwner = $node->hasAttribute('unlinkByOwner');
-        $hasOrphanRemoval = $node->hasAttribute('orphanRemoval');
-        $hasOrphanRemovalByOwner = $node->hasAttribute('orphanRemovalByOwner');
-        $hasInsertOrder = $node->hasAttribute('insertOrder');
-        $hasInsertBatch = $node->hasAttribute('insertBatch');
-        $hasInsertBatchParam = $node->hasAttribute('insertBatchParam');
-        $hasDeleteBatch = $node->hasAttribute('deleteBatch');
-        $hasDeleteBatchParam = $node->hasAttribute('deleteBatchParam');
-        $hasUpdateBatch = $node->hasAttribute('updateBatch');
-        $hasUpdateBatchParam = $node->hasAttribute('updateBatchParam');
-        $hasBatchChunk = $node->hasAttribute('batchChunk');
-        if ($batchParam !== null && !$this->isValidIdentifier($batchParam)) {
-            throw new MapperParseException("Invalid batchParam name: {$batchParam}");
-        }
-        if ($insertBatchParam !== null && !$this->isValidIdentifier($insertBatchParam)) {
-            throw new MapperParseException("Invalid insertBatchParam name: {$insertBatchParam}");
-        }
-        if ($deleteBatchParam !== null && !$this->isValidIdentifier($deleteBatchParam)) {
-            throw new MapperParseException("Invalid deleteBatchParam name: {$deleteBatchParam}");
-        }
-        if ($updateBatchParam !== null && !$this->isValidIdentifier($updateBatchParam)) {
-            throw new MapperParseException("Invalid updateBatchParam name: {$updateBatchParam}");
-        }
-        if ($detachBatchParam !== null && !$this->isValidIdentifier($detachBatchParam)) {
-            throw new MapperParseException("Invalid detachBatchParam name: {$detachBatchParam}");
-        }
-        if ($hasUnlink && $unlinkId === null) {
-            throw new MapperParseException('unlink requires a statement id');
-        }
-        if ($hasUnlinkByOwner && $unlinkByOwnerId === null) {
-            throw new MapperParseException('unlinkByOwner requires a statement id');
-        }
-        if ($backref !== null && !$this->isValidIdentifier($backref)) {
-            throw new MapperParseException("Invalid backref name: {$backref}");
-        }
-        if ($collectionClass !== null) {
-            $this->assertValidPhpClassName($collectionClass, "relation '{$property}'", 'collectionClass');
-        }
-        $selectParamMap = null;
-        if ($column !== null && $this->looksLikeColumnMap($column)) {
-            $selectParamMap = $this->parseColumnMap($column, $node);
-            $column = null;
-        }
-        $hasBatch = $node->hasAttribute('batch');
-        $selectBatch = $this->readOptionalBoolAttribute($node, 'batch') ?? false;
-
-        if ($this->isNestedProperty($property)) {
-            throw new MapperParseException("Nested property paths are not allowed: {$property}");
-        }
-        if (!$this->isValidIdentifier($property)) {
-            throw new MapperParseException("Invalid relation property '{$property}'");
-        }
-        if ($cacheRegion !== null && $cacheUsage === null) {
-            throw new MapperParseException("cacheRegion requires cacheUsage in relation '{$ownerMap->getId()}.{$property}'");
-        }
-        if ($cacheUsage !== null && $cacheRegion === null) {
-            $cacheRegion = $ownerMap->getType() . '.' . $property;
-        }
-
-        if ($resultMap === null && $selectId === null) {
-            throw new MapperParseException('association/collection requires resultMap or select');
-        }
-        if ($hasBatch && $selectId === null) {
-            throw new MapperParseException('batch is only allowed for association/collection with select');
-        }
-        if ($selectBatchId !== null && $selectId === null) {
-            throw new MapperParseException('selectBatchId is only allowed for association/collection with select');
-        }
-        if ($selectBatchId !== null && !$selectBatch) {
-            throw new MapperParseException('selectBatchId is only allowed when batch="true"');
-        }
-        if ($batchParam !== null && !$selectBatch) {
-            throw new MapperParseException('batchParam is only allowed when batch="true"');
-        }
-        if ($hasInsertBatchParam && $insertBatchId === null) {
-            throw new MapperParseException('insertBatchParam is only allowed when insertBatch is set');
-        }
-        if ($hasDeleteBatchParam && $deleteBatchId === null) {
-            throw new MapperParseException('deleteBatchParam is only allowed when deleteBatch is set');
-        }
-        if ($hasUpdateBatchParam && $updateBatchId === null) {
-            throw new MapperParseException('updateBatchParam is only allowed when updateBatch is set');
-        }
-        if ($hasDetachBatchParam && $detachBatchId === null) {
-            throw new MapperParseException('detachBatchParam is only allowed when detachBatch is set');
-        }
-        if ($selectParamMap !== null && $selectId === null) {
-            throw new MapperParseException('column mapping is only allowed for association/collection with select');
-        }
-        if ($lazy && $selectId === null) {
-            throw new MapperParseException('lazy is only allowed for association/collection with select');
-        }
-        if ($lazy && $selectBatch) {
-            throw new MapperParseException('lazy is not allowed when batch="true"');
-        }
-        if ($collectionClass !== null && $kind !== RelationMapIr::KIND_COLLECTION) {
-            throw new MapperParseException('collectionClass is only allowed for <collection>');
-        }
-        if ($lazy && $kind === RelationMapIr::KIND_COLLECTION && $collectionClass === null) {
-            throw new MapperParseException('lazy collection requires collectionClass');
-        }
-        $this->assertOwnership($ownership, "relation '{$property}'");
-        $batchChunkSelect = $selectBatch;
-        if ($ownership === RelationMapIr::OWNERSHIP_OWNED) {
-            if ($hasDeleteMode) {
-                $this->assertDeleteMode($deleteMode, "relation '{$property}'");
-            }
-            if ($hasDetach && $deleteMode !== RelationMapIr::DELETE_MODE_DETACH) {
-                throw new MapperParseException('detach is only allowed for deleteMode="detach"');
-            }
-            if ($hasDetachBatch && $deleteMode !== RelationMapIr::DELETE_MODE_DETACH) {
-                throw new MapperParseException('detachBatch is only allowed for deleteMode="detach"');
-            }
-            if ($hasDeleteBatch && $deleteMode === RelationMapIr::DELETE_MODE_DETACH) {
-                throw new MapperParseException('deleteBatch is not allowed for deleteMode="detach"');
-            }
-            if ($hasOrphanRemoval && $kind !== RelationMapIr::KIND_COLLECTION) {
-                throw new MapperParseException('orphanRemoval is only allowed for <collection>');
-            }
-            if ($hasOrphanRemovalByOwner && $kind !== RelationMapIr::KIND_COLLECTION) {
-                throw new MapperParseException('orphanRemovalByOwner is only allowed for <collection>');
-            }
-            if ($hasInsertOrder) {
-                $this->assertInsertOrder($insertOrder, "relation '{$property}'");
-            }
-            if ($hasInsertBatch && $kind !== RelationMapIr::KIND_COLLECTION) {
-                throw new MapperParseException('insertBatch is only allowed for <collection>');
-            }
-            if ($hasDeleteBatch && $kind !== RelationMapIr::KIND_COLLECTION) {
-                throw new MapperParseException('deleteBatch is only allowed for <collection>');
-            }
-            if ($hasUpdateBatch && $kind !== RelationMapIr::KIND_COLLECTION) {
-                throw new MapperParseException('updateBatch is only allowed for <collection>');
-            }
-            if ($hasDetachBatch && $kind !== RelationMapIr::KIND_COLLECTION) {
-                throw new MapperParseException('detachBatch is only allowed for <collection>');
-            }
-            if ($hasBatchChunk && $kind !== RelationMapIr::KIND_COLLECTION && !$batchChunkSelect) {
-                throw new MapperParseException('batchChunk is only allowed for <collection>');
-            }
-        } else {
-            if ($hasDeleteMode) {
-                throw new MapperParseException('deleteMode is only allowed for ownership="owned"');
-            }
-            if ($hasDetach) {
-                throw new MapperParseException('detach is only allowed for ownership="owned"');
-            }
-            if ($hasDetachBatch) {
-                throw new MapperParseException('detachBatch is only allowed for ownership="owned" collections');
-            }
-            if ($hasOrphanRemoval) {
-                throw new MapperParseException('orphanRemoval is only allowed for ownership="owned" collections');
-            }
-            if ($hasOrphanRemovalByOwner) {
-                throw new MapperParseException('orphanRemovalByOwner is only allowed for ownership="owned" collections');
-            }
-            if ($hasInsertOrder) {
-                throw new MapperParseException('insertOrder is only allowed for ownership="owned"');
-            }
-            if ($hasInsertBatch) {
-                throw new MapperParseException('insertBatch is only allowed for ownership="owned" collections');
-            }
-            if ($hasDeleteBatch) {
-                throw new MapperParseException('deleteBatch is only allowed for ownership="owned" collections');
-            }
-            if ($hasUpdateBatch) {
-                throw new MapperParseException('updateBatch is only allowed for ownership="owned" collections');
-            }
-            if ($hasBatchChunk && !$batchChunkSelect) {
-                throw new MapperParseException('batchChunk is only allowed for ownership="owned" collections');
-            }
-        }
-        if ($ownership === RelationMapIr::OWNERSHIP_LINK) {
-            if ($linkId === null) {
-                throw new MapperParseException('link is required for ownership="link"');
-            }
-        } else {
-            if ($hasLink) {
-                throw new MapperParseException('link is only allowed for ownership="link"');
-            }
-            if ($hasUnlink) {
-                throw new MapperParseException('unlink is only allowed for ownership="link"');
-            }
-            if ($hasUnlinkByOwner) {
-                throw new MapperParseException('unlinkByOwner is only allowed for ownership="link"');
-            }
-        }
-        if ($hasBatchChunk && !$batchChunkSelect
-            && $insertBatchId === null && $deleteBatchId === null && $updateBatchId === null && $detachBatchId === null
-        ) {
-            throw new MapperParseException('batchChunk is only allowed when a batch operation is configured');
-        }
-        if ($hasOrphanRemovalByOwner && !$orphanRemoval) {
-            throw new MapperParseException('orphanRemovalByOwner requires orphanRemoval="true"');
-        }
-        if ($selectId !== null) {
-            if ($columnPrefix !== null) {
-                throw new MapperParseException('columnPrefix is not allowed for association/collection with select');
-            }
-            if ($column === null && $selectParamMap === null) {
-                throw new MapperParseException('association/collection with select requires column');
-            }
-            if ($column !== null) {
-                if (!$this->isValidIdentifier($column)) {
-                    throw new MapperParseException("Invalid association/collection column: {$column}");
-                }
-            }
-        } elseif ($column !== null) {
-            throw new MapperParseException('column is only allowed for association/collection with select');
-        }
-        if ($selectBatch && $selectParamMap !== null && count($selectParamMap) > 1 && $selectBatchId === null) {
-            throw new MapperParseException('batch with composite column map requires selectBatchId');
-        }
-        if ($updateBatchId !== null && $resultMap === null) {
-            throw new MapperParseException('updateBatch is only allowed for association/collection with resultMap');
-        }
-        if ($insertBatchId !== null && $resultMap === null) {
-            throw new MapperParseException('insertBatch is only allowed for association/collection with resultMap');
-        }
-        if ($deleteBatchId !== null && $resultMap === null) {
-            throw new MapperParseException('deleteBatch is only allowed for association/collection with resultMap');
-        }
-        if ($detachBatchId !== null && $resultMap === null) {
-            throw new MapperParseException('detachBatch is only allowed for association/collection with resultMap');
-        }
-
-        return new RelationMapIr(
-            $kind,
-            $property,
-            $resultMap,
-            $columnPrefix,
-            $selectId,
-            $column,
-            $selectParamMap,
-            $selectBatch,
-            $selectBatchId,
-            $batchParam,
-            $collectionClass,
-            $backref,
-            $lazy,
-            $ownership,
-            $deleteMode,
-            $detachId,
-            $detachBatchId,
-            $detachBatchParam,
-            $linkId,
-            $unlinkId,
-            $unlinkByOwnerId,
-            $orphanRemoval,
-            $orphanRemovalByOwnerId,
-            $insertOrder,
-            $insertBatchId,
-            $insertBatchParam,
-            $deleteBatchId,
-            $deleteBatchParam,
-            $updateBatchId,
-            $updateBatchParam,
-            $batchChunk,
-            $cacheUsage,
-            $cacheRegion
-        );
+        return $this->relations->parse($node, $kind, $ownerMap);
     }
-
 
     private function assertIdStrategy(string $strategy, string $context): void
     {
@@ -1119,8 +648,6 @@ final class ResultMapParser
         }
     }
 
-
-
     private function assertPersistMissingId(string $mode, string $context): void
     {
         $allowed = [
@@ -1132,37 +659,10 @@ final class ResultMapParser
         }
     }
 
-
-
-    private function normalizeResultMapCacheUsage(?string $raw, string $context): ?string
-    {
-        if ($raw === null) {
-            return null;
-        }
-
-        $normalized = strtolower(str_replace(['-', ' '], '_', trim($raw)));
-        if (str_starts_with($normalized, 'cache_')) {
-            $normalized = substr($normalized, 6);
-        }
-
-        return match ($normalized) {
-            ResultMapIr::CACHE_USAGE_READ_ONLY,
-            ResultMapIr::CACHE_USAGE_NONSTRICT_READ_WRITE,
-            ResultMapIr::CACHE_USAGE_READ_WRITE => $normalized,
-            default => throw new MapperParseException(
-                "Unsupported cacheUsage '{$raw}' in {$context}. Allowed: read_only, nonstrict_read_write, read_write."
-            ),
-        };
-    }
-
-
-
     private function isSupportedResultMapCast(string $cast): bool
     {
         return $this->isSupportedCast($cast);
     }
-
-
 
     private function isSupportedCast(string $cast): bool
     {
@@ -1177,7 +677,6 @@ final class ResultMapParser
         }
         return $this->isClassCast($cast);
     }
-
 
     private function isClassCast(string $cast): bool
     {
@@ -1206,8 +705,6 @@ final class ResultMapParser
         return true;
     }
 
-
-
     private function isStrictCast(string $cast): bool
     {
         if (!str_starts_with($cast, 'strict:')) {
@@ -1216,8 +713,6 @@ final class ResultMapParser
         $type = substr($cast, strlen('strict:'));
         return in_array($type, ['int', 'float', 'string', 'bool'], true);
     }
-
-
 
     private function isEnumCast(string $cast): bool
     {
@@ -1246,46 +741,6 @@ final class ResultMapParser
         return true;
     }
 
-
-
-    /**
-     * @return array<string, string>
-     */
-    private function parseColumnMap(string $raw, DOMElement $node): array
-    {
-        $raw = trim($raw);
-        if (!str_starts_with($raw, '{') || !str_ends_with($raw, '}')) {
-            throw new MapperParseException("Invalid column mapping in <{$node->nodeName}>");
-        }
-        $inner = trim(substr($raw, 1, -1));
-        if ($inner === '') {
-            throw new MapperParseException("Column mapping is empty in <{$node->nodeName}>");
-        }
-
-        $map = [];
-        $pairs = explode(',', $inner);
-        foreach ($pairs as $pair) {
-            $pair = trim($pair);
-            if ($pair === '') {
-                throw new MapperParseException("Invalid column mapping in <{$node->nodeName}>");
-            }
-            $parts = array_map('trim', explode('=', $pair));
-            if (count($parts) !== 2) {
-                throw new MapperParseException("Invalid column mapping pair '{$pair}' in <{$node->nodeName}>");
-            }
-            [$param, $column] = $parts;
-            if (!$this->isValidIdentifier($param) || !$this->isValidIdentifier($column)) {
-                throw new MapperParseException("Invalid column mapping pair '{$pair}' in <{$node->nodeName}>");
-            }
-            if (isset($map[$param])) {
-                throw new MapperParseException("Duplicate column mapping param '{$param}' in <{$node->nodeName}>");
-            }
-            $map[$param] = $column;
-        }
-
-        return $map;
-    }
-
     private function assertPropertyAccess(string $access, string $context): void
     {
         $allowed = [
@@ -1299,48 +754,6 @@ final class ResultMapParser
             throw new MapperParseException("Unsupported {$context} access '{$access}'");
         }
     }
-
-
-
-    private function assertOwnership(string $ownership, string $context): void
-    {
-        $allowed = [
-            RelationMapIr::OWNERSHIP_OWNED,
-            RelationMapIr::OWNERSHIP_REFERENCE,
-            RelationMapIr::OWNERSHIP_LINK,
-        ];
-        if (!in_array($ownership, $allowed, true)) {
-            throw new MapperParseException("Unsupported {$context} ownership '{$ownership}'");
-        }
-    }
-
-
-
-    private function assertDeleteMode(string $mode, string $context): void
-    {
-        $allowed = [
-            RelationMapIr::DELETE_MODE_CASCADE,
-            RelationMapIr::DELETE_MODE_DETACH,
-        ];
-        if (!in_array($mode, $allowed, true)) {
-            throw new MapperParseException("Unsupported {$context} deleteMode '{$mode}'");
-        }
-    }
-
-
-
-    private function assertInsertOrder(string $order, string $context): void
-    {
-        $allowed = [
-            RelationMapIr::INSERT_ORDER_AFTER,
-            RelationMapIr::INSERT_ORDER_BEFORE,
-        ];
-        if (!in_array($order, $allowed, true)) {
-            throw new MapperParseException("Unsupported {$context} insertOrder '{$order}'");
-        }
-    }
-
-
 
     private function resolveSecretConverter(
         MapperIr $mapper,
@@ -1361,11 +774,5 @@ final class ResultMapParser
             );
         }
         return $policyConverter;
-    }
-
-    private function looksLikeColumnMap(string $value): bool
-    {
-        $value = trim($value);
-        return str_starts_with($value, '{');
     }
 }

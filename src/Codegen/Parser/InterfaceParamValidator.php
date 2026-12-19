@@ -183,14 +183,7 @@ final class InterfaceParamValidator
 
     private function validateQueryModifiers(MapperIr $mapper): void
     {
-        foreach ([
-            'criteria' => $this->statement->getCriteriaId(),
-            'projection' => $this->statement->getProjectionId(),
-            'pagination' => $this->statement->getPaginationId(),
-        ] as $kind => $id) {
-            if ($id === null) {
-                continue;
-            }
+        foreach ($this->statement->queryModifiers() as $kind => $id) {
             $class = $mapper->getNamespace() . '\\' . $id;
             $name = $this->signature->firstParameterOfClass($class)
                 ?? throw new MapperParseException("{$kind} '{$id}' requires parameter of type '{$class}'");

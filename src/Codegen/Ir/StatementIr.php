@@ -121,6 +121,22 @@ final class StatementIr
         return $this->select?->paginationId;
     }
 
+    /** @return array{criteria?:string, projection?:string, pagination?:string} Generated class names by role. */
+    public function queryModifiers(): array
+    {
+        $ids = [];
+        if ($this->select?->criteriaId !== null) {
+            $ids['criteria'] = $this->select->criteriaId;
+        }
+        if ($this->select?->projectionId !== null) {
+            $ids['projection'] = $this->select->projectionId;
+        }
+        if ($this->select?->paginationId !== null) {
+            $ids['pagination'] = $this->select->paginationId;
+        }
+        return $ids;
+    }
+
     public function addParam(ParamIr $param): void
     {
         $this->assertMutable();

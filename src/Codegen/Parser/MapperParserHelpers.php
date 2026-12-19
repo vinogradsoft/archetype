@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Parser;
 
+use Archetype\Codegen\Ir\ResultMapIr;
 use DOMElement;
 
 trait MapperParserHelpers
@@ -216,5 +217,26 @@ trait MapperParserHelpers
     private function normalizeClassName(string $name): string
     {
         return ltrim($name, '\\');
+    }
+
+    private function normalizeResultMapCacheUsage(?string $raw, string $context): ?string
+    {
+        if ($raw === null) {
+            return null;
+        }
+
+        $normalized = strtolower(str_replace(['-', ' '], '_', trim($raw)));
+        if (str_starts_with($normalized, 'cache_')) {
+            $normalized = substr($normalized, 6);
+        }
+
+        return match ($normalized) {
+            ResultMapIr::CACHE_USAGE_READ_ONLY,
+            ResultMapIr::CACHE_USAGE_NONSTRICT_READ_WRITE,
+            ResultMapIr::CACHE_USAGE_READ_WRITE => $normalized,
+            default => throw new MapperParseException(
+                "Unsupported cacheUsage '{$raw}' in {$context}. Allowed: read_only, nonstrict_read_write, read_write."
+            ),
+        };
     }
 }
