@@ -7,6 +7,7 @@ use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\Ir\InsertOptionsIr;
 use Archetype\Codegen\Ir\ParamIr;
 use Archetype\Codegen\Ir\SelectOptionsIr;
+use Archetype\Codegen\Ir\StatementIr;
 use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\Parser\MapperParseException;
 use Archetype\Codegen\Parser\MapperXmlParser;
@@ -111,6 +112,39 @@ final class MappingCompilerTest extends TestCase
         self::assertSame('projects', $orphan->writeGraph->orphanOwners['UserMap'][0]->getProperty());
         $source = implode("\n", $generator->generate($orphan));
         self::assertSame(1, substr_count($source, 'function deleteUserProjectsOrphansByOwner('));
+    }
+
+    public function testResolvingStatementsTracksDraftChangesInDeclarationOrder(): void
+    {
+        $mapper = (new MapperXmlParser())->parseString(<<<'XML'
+            <mapper namespace="App\Weather">
+              <select id="first" profile="pg" resultType="int">SELECT 1</select>
+              <select id="second" resultType="int">SELECT 2</select>
+            </mapper>
+            XML);
+        self::assertSame(['second'], array_keys($mapper->getStatements()));
+        self::assertNull($mapper->getStatement('first'));
+        $mapper->setProfile('pg');
+        $pg = $mapper->getStatement('first');
+        self::assertSame('SELECT 1', $pg->getSql());
+        self::assertSame(['first', 'second'], array_keys($mapper->getStatements()));
+        $fallback = new StatementIr('select', 'first', 'SELECT 3');
+        $mapper->addStatement($fallback);
+        self::assertSame($pg, $mapper->getStatements()['first']);
+        $mapper->setProfile('mysql');
+        self::assertSame($fallback, $mapper->getStatements()['first']);
+        $mysql = new StatementIr('select', 'first', 'SELECT 4');
+        $mysql->setProfile('mysql');
+        $mapper->addStatement($mysql);
+        self::assertSame($mysql, $mapper->getStatement('first'));
+        self::assertSame($mysql, $mapper->getStatements()['first']);
+        $mapper->setProfile(null);
+        self::assertSame($fallback, $mapper->getStatement('first'));
+        $mapper->seal();
+        self::assertTrue($pg->isSealed());
+        self::assertTrue($mysql->isSealed());
+        self::assertSame($fallback, $mapper->getStatement('first'));
+        self::assertSame(['first', 'second'], array_keys($mapper->getStatements()));
     }
 
     public function testDirectParserStillSupportsComposition(): void

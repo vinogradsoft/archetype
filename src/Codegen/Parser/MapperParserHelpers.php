@@ -53,11 +53,10 @@ trait MapperParserHelpers
     {
         $set = array_fill_keys($allowed, true);
         foreach ($node->attributes ?? [] as $attr) {
-            if ($this->isIgnorableXmlAttribute($attr->nodeName, $attr->prefix ?? '', $attr->namespaceURI ?? '', $attr->localName ?? '')) {
-                continue;
-            }
-            if (!isset($set[$attr->nodeName])) {
-                throw new MapperParseException("Unsupported attribute '{$attr->nodeName}' in <{$node->nodeName}>");
+            $name = $attr->nodeName;
+            if (!isset($set[$name])
+                && !$this->isIgnorableXmlAttribute($name, $attr->prefix ?? '', $attr->namespaceURI ?? '', $attr->localName ?? '')) {
+                throw new MapperParseException("Unsupported attribute '{$name}' in <{$node->nodeName}>");
             }
         }
     }

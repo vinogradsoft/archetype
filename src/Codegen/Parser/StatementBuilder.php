@@ -19,7 +19,13 @@ final class StatementBuilder
     use MapperParserHelpers;
 
     private const array COMMON = ['id', 'client', 'textSubstitution', 'profile', 'applyTenantScope'];
-    private const array WRITE = ['writeMap', 'writeParam', 'bulkParam', 'cacheEvict', 'cacheEvictRegions'];
+    private const array WRITE = [...self::COMMON, 'writeMap', 'writeParam', 'bulkParam', 'cacheEvict', 'cacheEvictRegions'];
+    private const array ATTRIBUTES = [
+        StatementIr::KIND_SELECT => [...self::COMMON, ...SelectOptionsParser::ATTRIBUTES],
+        StatementIr::KIND_INSERT => [...self::WRITE, ...InsertOptionsParser::ATTRIBUTES],
+        StatementIr::KIND_UPDATE => [...self::WRITE, 'optimisticLock', 'versionProperty'],
+        StatementIr::KIND_DELETE => self::WRITE,
+    ];
 
     private readonly SelectOptionsParser $select;
     private readonly InsertOptionsParser $insert;
@@ -33,14 +39,8 @@ final class StatementBuilder
     public function build(DOMElement $node, MapperIr $mapper): StatementIr
     {
         $tag = $node->nodeName;
-        $allowed = match ($tag) {
-            StatementIr::KIND_SELECT => SelectOptionsParser::ATTRIBUTES,
-            StatementIr::KIND_INSERT => [...self::WRITE, ...InsertOptionsParser::ATTRIBUTES],
-            StatementIr::KIND_UPDATE => [...self::WRITE, 'optimisticLock', 'versionProperty'],
-            StatementIr::KIND_DELETE => self::WRITE,
-            default => throw new MapperParseException("Unsupported statement: <{$tag}>"),
-        };
-        $this->assertAllowedAttributes($node, [...self::COMMON, ...$allowed]);
+        $allowed = self::ATTRIBUTES[$tag] ?? throw new MapperParseException("Unsupported statement: <{$tag}>");
+        $this->assertAllowedAttributes($node, $allowed);
         $id = $this->requireAttribute($node, 'id');
         if (!$this->isValidIdentifier($id)) {
             throw new MapperParseException("Invalid {$tag} id: {$id}");

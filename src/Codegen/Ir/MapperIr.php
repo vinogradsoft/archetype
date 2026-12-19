@@ -27,7 +27,10 @@ final class MapperIr
     private array $paginations = [];
 
     /** @var array<string, array<string, StatementIr>> */
-    private array $statements = [];
+    private array $statementVariants = [];
+
+    /** @var array<string, StatementIr>|null Resolved in declaration order for the current profile. */
+    private ?array $activeStatements = null;
 
     private ?InterfaceIr $interface = null;
     private ?string $classPrefix = null;
@@ -55,16 +58,22 @@ final class MapperIr
     /** @internal Freeze every variant, including inactive profiles held by a draft. */
     public function seal(): void
     {
+        if ($this->sealed) {
+            return;
+        }
         foreach ([$this->resultMaps, $this->embeddableMaps, $this->propertyMaps, $this->writeMaps, $this->criteria] as $maps) {
             foreach ($maps as $map) {
                 $map->seal();
             }
         }
-        foreach ($this->statements as $variants) {
+        foreach ($this->statementVariants as $variants) {
             foreach ($variants as $statement) {
                 $statement->seal();
             }
         }
+        // A compiled mapping cannot switch profiles. Keep only its selected statements.
+        $this->getStatements();
+        $this->statementVariants = [];
         $this->sealed = true;
     }
 
@@ -143,6 +152,7 @@ final class MapperIr
     {
         $this->assertMutable();
         $this->profile = $profile;
+        $this->activeStatements = null;
     }
 
     public function getProfile(): ?string
@@ -519,14 +529,15 @@ final class MapperIr
         $this->assertMutable();
         $id = $statement->getId();
         $profileKey = $statement->getProfile() ?? '';
-        if (!isset($this->statements[$id])) {
-            $this->statements[$id] = [];
+        if (!isset($this->statementVariants[$id])) {
+            $this->statementVariants[$id] = [];
         }
-        if (isset($this->statements[$id][$profileKey])) {
+        if (isset($this->statementVariants[$id][$profileKey])) {
             $profileLabel = $statement->getProfile() ?? 'fallback';
             throw new \RuntimeException("Duplicate statement id: {$id} (profile {$profileLabel})");
         }
-        $this->statements[$id][$profileKey] = $statement;
+        $this->statementVariants[$id][$profileKey] = $statement;
+        $this->activeStatements = null;
     }
 
     /** @return array<string, true> Selects whose raw rows are also consumed by relation loaders. */
@@ -643,40 +654,26 @@ final class MapperIr
 
     public function getStatement(string $id): ?StatementIr
     {
-        if (!isset($this->statements[$id])) {
-            return null;
+        if ($this->activeStatements !== null) {
+            return $this->activeStatements[$id] ?? null;
         }
-        return $this->selectStatement($this->statements[$id]);
+        // Drafts check one ID before each addition. Do not resolve the entire mapping here.
+        return $this->statementVariants[$id][$this->profile ?? ''] ?? $this->statementVariants[$id][''] ?? null;
     }
 
     /** @return array<string, StatementIr> */
     public function getStatements(): array
     {
+        if ($this->activeStatements !== null) {
+            return $this->activeStatements;
+        }
         $resolved = [];
-        foreach ($this->statements as $id => $variants) {
-            $statement = $this->selectStatement($variants);
+        foreach ($this->statementVariants as $id => $_) {
+            $statement = $this->getStatement($id);
             if ($statement !== null) {
                 $resolved[$id] = $statement;
             }
         }
-        return $resolved;
-    }
-
-    /**
-     * @param array<string, StatementIr> $variants
-     */
-    private function selectStatement(array $variants): ?StatementIr
-    {
-        $profile = $this->profile;
-        if ($profile !== null) {
-            if (isset($variants[$profile])) {
-                return $variants[$profile];
-            }
-            return $variants[''] ?? null;
-        }
-        if (isset($variants[''])) {
-            return $variants[''];
-        }
-        return null;
+        return $this->activeStatements = $resolved;
     }
 }
