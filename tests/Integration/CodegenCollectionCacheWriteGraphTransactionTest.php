@@ -8,6 +8,12 @@ use Archetype\Cache\RegionsConfiguration;
 use Archetype\Cache\StatisticsCacheLogger;
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\Post\ExampleDynamicLookupCache\ExampleDynamicLookupCacheRegistry;
+use Archetype\Codegen\Post\ExampleDynamicLookupCache\Post as LookupPost;
+use Archetype\Codegen\Post\ExampleEmbeddableKeyCache\Comment as CompositeComment;
+use Archetype\Codegen\Post\ExampleEmbeddableKeyCache\ExampleEmbeddableKeyCacheRegistry;
+use Archetype\Codegen\Post\ExampleEmbeddableKeyCache\OwnerKey;
+use Archetype\Codegen\Post\ExampleEmbeddableKeyCache\Post as CompositePost;
 use Archetype\Codegen\Post\ExampleGraphFieldsGuardedCache\Comment as GuardedComment;
 use Archetype\Codegen\Post\ExampleGraphFieldsGuardedCache\ExampleGraphFieldsGuardedCacheRegistry;
 use Archetype\Codegen\Post\ExampleNestedCache\Comment;
@@ -20,6 +26,7 @@ use Archetype\Codegen\Relations\ExampleLinkCache\User;
 use Archetype\Codegen\Runtime\MapperHelper;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
+use Archetype\Mapper\SharedSnapshotMap;
 use PHPUnit\Framework\TestCase;
 use Test\Support\SqliteAccess;
 
@@ -36,6 +43,8 @@ final class CodegenCollectionCacheWriteGraphTransactionTest extends TestCase
         $root = dirname(__DIR__, 2);
         foreach ([
             'post-select-collection-cache',
+            'post-select-collection-cache-dynamic-lookup',
+            'post-select-collection-cache-embeddable-key',
             'post-select-collection-cache-graph-fields-guarded',
             'post-select-collection-cache-owner-dynamic-guarded',
             'relation-link-collection-cache',
@@ -109,6 +118,78 @@ final class CodegenCollectionCacheWriteGraphTransactionTest extends TestCase
         yield 'delete with lookup' => ['delete', false];
     }
 
+    /** @dataProvider writes */
+    public function testMissingForeignKeyInManagedSnapshotUsesLookupBeforeUpdate(bool $graph): void
+    {
+        $this->seedPosts();
+        $mapper = ExampleDynamicLookupCacheRegistry::create($this->clients, $this->cache, $this->logger);
+        $comment = $mapper->findPostsByUser(7)[0]->comments[0];
+        self::assertNull($mapper->snapshotEntity($comment)['postId']);
+        $comment->postId = 2;
+
+        $sql = [];
+        $this->db->setLogger(static function (string $kind) use (&$sql): void {
+            $sql[] = $kind;
+        });
+        $tx = $this->db->getTransactionManager();
+        $tx->beginTransaction();
+        if ($graph) {
+            $mapper->updateGraph($comment, ['postId' => true]);
+        } else {
+            $mapper->updateComment($comment, ['postId' => true]);
+        }
+        self::assertSame(['select', 'update'], $sql);
+        self::assertSame(0, $this->logger->summary()['evictions']);
+        self::assertTrue($tx->commit());
+        self::assertSame(2, $this->logger->summary()['evictions']);
+        $relation = LookupPost::class . '::comments';
+        self::assertFalse($mapper->containsCollection($relation, ['postId' => 1]));
+        self::assertFalse($mapper->containsCollection($relation, ['postId' => 2]));
+        self::assertTrue($mapper->containsCollection($relation, ['postId' => 3]));
+    }
+
+    /** @dataProvider writes */
+    public function testIncompleteCompositeSnapshotIsReplacedByOneLookupRow(bool $graph): void
+    {
+        $this->seedPosts();
+        $this->db->update('ALTER TABLE posts ADD COLUMN tenant_id INTEGER');
+        $this->db->update('ALTER TABLE comments ADD COLUMN tenant_id INTEGER');
+        $this->db->update('UPDATE posts SET tenant_id = id + 6');
+        $this->db->update('UPDATE comments SET tenant_id = post_id + 6');
+        $mapper = ExampleEmbeddableKeyCacheRegistry::create($this->clients, $this->cache, $this->logger);
+        $mapper->findPostsByUser(7);
+        $relation = CompositePost::class . '::comments';
+        $first = ['tenantId' => 7, 'postId' => 1];
+        $second = ['tenantId' => 8, 'postId' => 2];
+        $third = ['tenantId' => 9, 'postId' => 3];
+        foreach ([$first, $second, $third] as $key) {
+            self::assertTrue($mapper->containsCollection($relation, $key));
+        }
+
+        $snapshots = new SharedSnapshotMap();
+        $snapshots->put(CompositeComment::class, '10', ['tenant_id' => 9]);
+        $mapper->setSnapshotMap($snapshots);
+        $comment = new CompositeComment();
+        MapperHelper::assignKey($comment, 'id', 10);
+        MapperHelper::assignKey($comment, 'ownerKey', new OwnerKey(8, 2));
+        MapperHelper::assignKey($comment, 'body', 'moved');
+
+        $sql = [];
+        $this->db->setLogger(static function (string $kind) use (&$sql): void {
+            $sql[] = $kind;
+        });
+        if ($graph) {
+            $mapper->updateGraph($comment);
+        } else {
+            $mapper->updateComment($comment);
+        }
+        self::assertSame(['select', 'update'], $sql);
+        self::assertSame(2, $this->logger->summary()['evictions']);
+        self::assertFalse($mapper->containsCollection($relation, $first));
+        self::assertFalse($mapper->containsCollection($relation, $second));
+        self::assertTrue($mapper->containsCollection($relation, $third));
+    }
+
     /** @dataProvider keyChanges */
     public function testGraphEvictsOnlyTheCapturedKeysAfterOuterCommit(string $operation, bool $managed): void
     {
@@ -125,6 +206,10 @@ final class CodegenCollectionCacheWriteGraphTransactionTest extends TestCase
         $comment->id = 10;
         $comment->postId = 2;
         $comment->body = 'moved';
+        $sql = [];
+        $this->db->setLogger(static function (string $kind) use (&$sql): void {
+            $sql[] = $kind;
+        });
         $tx = $this->db->getTransactionManager();
         $tx->beginTransaction();
         $tx->beginTransaction();
@@ -133,6 +218,7 @@ final class CodegenCollectionCacheWriteGraphTransactionTest extends TestCase
         } else {
             $writer->updateGraph($comment);
         }
+        self::assertSame($managed ? ['update'] : ['select', $operation], $sql);
         $comment->postId = 3;
         self::assertTrue($tx->commit());
         self::assertSame(0, $this->logger->summary()['evictions']);

@@ -22,6 +22,7 @@ use Archetype\Codegen\Ir\ResultMapIr;
 use Archetype\Codegen\Ir\StatementIr;
 use Archetype\Codegen\Ir\WriteMapIr;
 
+/** @phpstan-import-type ResolvedKey from L2CacheSyncRenderer */
 final class WriteGraphRenderer
 {
     private const int DEFAULT_BATCH_CHUNK = 1000;
@@ -1731,18 +1732,6 @@ PHP;
         return $this->context->renderMappedRead($mapper, $resultMap, $entityVar, $property);
     }
 
-    private function renderSnapshotReadExpr(string $property, string $column, string $snapshotVar): string
-    {
-        $candidates = $property !== $column && !str_contains($property, '.') ? [$property, $column] : [$column];
-        $expr = 'null';
-        for ($idx = count($candidates) - 1; $idx >= 0; $idx--) {
-            $keyExpr = var_export($candidates[$idx], true);
-            $expr = "(is_array({$snapshotVar}) && array_key_exists({$keyExpr}, {$snapshotVar}) ? {$snapshotVar}[{$keyExpr}] : {$expr})";
-        }
-
-        return $expr;
-    }
-
     private function renderAssignLine(
         MapperIr $mapper,
         ResultMapIr $resultMap,
@@ -1844,8 +1833,7 @@ PHP;
             return [[], []];
         }
 
-        $setup = $action = [];
-        $captures = $snapshotVar === null ? [] : [$snapshotVar];
+        $setup = $action = $captures = [];
         $counter = 0;
         foreach ($plans as $plan) {
             $owner = $plan->side === CrudSide::OWNER;
@@ -1855,45 +1843,47 @@ PHP;
             }
             $counter++;
             $order = array_keys($plan->key);
-            [$prepare, $recovered, $extraCaptures] = match ($plan->path) {
+            $recovery = match ($plan->path) {
                 WriteGraphEmissionPath::NO_SNAPSHOT_EVICT_CURRENT,
-                WriteGraphEmissionPath::SNAPSHOT_MISS_GUARDED => [[], null, []],
+                WriteGraphEmissionPath::SNAPSHOT_MISS_GUARDED => null,
                 WriteGraphEmissionPath::SNAPSHOT_MISS_WHERE_DUAL => $this->renderWhereKey(
                     $plan, $mapper, $map, $entityVar, $counter,
                 ),
                 WriteGraphEmissionPath::SNAPSHOT_MISS_LOOKUP_DUAL,
                 WriteGraphEmissionPath::NO_SNAPSHOT_DELETE_LOOKUP_DUAL => $this->renderLookupKey(
-                    $plan->lookup, $mapper, $map, $entityVar, $order, $counter,
+                    $plan->lookup, $mapper, $map, $entityVar, $counter,
                 ),
             };
 
             $prefix = $owner ? '$__colCache' : '$__colCacheTarget';
-            $current = $previous = [];
+            $currentSetup = $oldSetup = $current = $previous = [];
             foreach ($order as $idx => $name) {
                 ['property' => $property, 'column' => $column] = $plan->key[$name];
                 $arg = $prefix . 'Arg' . $counter . '_' . $idx;
-                $setup[] = "{$arg} = " . $this->renderReadExpr($mapper, $map, $entityVar, $property) . ';';
-                $captures[] = $current[$name] = $arg;
+                $currentSetup[] = "{$arg} = " . $this->renderReadExpr($mapper, $map, $entityVar, $property) . ';';
+                $current[$name] = $arg;
                 if ($snapshotVar !== null) {
                     $old = $prefix . 'OldArg' . $counter . '_' . $idx;
-                    $setup[] = "{$old} = " . $this->renderSnapshotReadExpr($property, $column, $snapshotVar) . ';';
-                    $captures[] = $previous[$name] = $old;
+                    $expr = $this->l2CacheSyncRenderer->renderSnapshotReadExpr($property, $column, $snapshotVar);
+                    $oldSetup[] = "{$old} = {$expr};";
+                    $previous[$name] = $old;
                 }
             }
 
-            [$guard, $evict] = $this->l2CacheSyncRenderer->renderKeyEviction(
-                $plan->relationId, $order, $counter, $current, $previous, $snapshotVar,
-                $recovered, $plan->guardFields, $fieldsVar,
+            [$prepare, $evict, $vars] = $this->l2CacheSyncRenderer->renderKeyEviction(
+                $plan->relationId, $order, $counter, [$currentSetup, $current],
+                $snapshotVar === null ? null : [$oldSetup, $previous],
+                $recovery, $plan->guardFields, $fieldsVar, $snapshotVar,
             );
-            array_push($setup, ...$prepare, ...$guard);
-            array_push($captures, ...$extraCaptures);
+            array_push($setup, ...$prepare);
+            array_push($captures, ...$vars);
             array_push($action, ...$evict);
         }
 
         return [$setup, $this->l2CacheSyncRenderer->renderSyncAction([], $action, $captures, $writeClient)];
     }
 
-    /** @return array{string[], array<string, string>, string[]} */
+    /** @return ResolvedKey */
     private function renderWhereKey(
         WriteGraphEvictionPlan $plan,
         MapperIr $mapper,
@@ -1908,71 +1898,23 @@ PHP;
             $setup[] = "{$arg} = " . $this->renderReadExpr($mapper, $map, $entityVar, $plan->whereProperties[$name]) . ';';
             $args[$name] = $arg;
         }
-        return [$setup, $args, array_values($args)];
+        return [$setup, $args];
     }
 
-    /**
-     * @param string[] $paramOrder
-     * @return array{string[], array<string, string>, string[]}
-     */
+    /** @return ResolvedKey */
     private function renderLookupKey(
         LookupOldKeyPlan $plan,
         MapperIr $mapper,
         ResultMapIr $resultMap,
         string $entityVar,
-        array $paramOrder,
         int $counter,
     ): array {
-        $setup = [];
-        $captureVars = [];
-        $lookupArgVars = [];
-
-        foreach ($plan->lookupArgs as $idx => $arg) {
-            $lookupArgVar = '$__targetLookupArg' . $counter . '_' . $idx;
-            $setup[] = "{$lookupArgVar} = " . $this->renderReadExpr($mapper, $resultMap, $entityVar, $arg['property']) . ';';
-            $captureVars[] = $lookupArgVar;
-            $lookupArgVars[] = $lookupArgVar;
+        $expressions = [];
+        foreach ($plan->lookupArgs as $arg) {
+            $expressions[] = $this->renderReadExpr($mapper, $resultMap, $entityVar, $arg['property']);
         }
 
-        $lookupHasNullVar = '$__targetLookupHasNull' . $counter;
-        $lookupRowsVar = '$__targetLookupRows' . $counter;
-        $lookupRowVar = '$__targetLookupRow' . $counter;
-        $setup[] = "{$lookupHasNullVar} = false;";
-        foreach ($lookupArgVars as $lookupArgVar) {
-            $setup[] = "if ({$lookupArgVar} === null) {";
-            $setup[] = "    {$lookupHasNullVar} = true;";
-            $setup[] = '}';
-        }
-        $setup[] = "{$lookupRowVar} = null;";
-        $setup[] = "if (!{$lookupHasNullVar}) {";
-        $setup[] = "    {$lookupRowsVar} = \$this->dataAccess->{$plan->statementId}(" . implode(', ', $lookupArgVars) . ');';
-        $setup[] = "    {$lookupRowVar} = is_array({$lookupRowsVar}) ? ({$lookupRowsVar}[0] ?? null) : null;";
-        $setup[] = '}';
-
-        $argVars = [];
-        foreach ($paramOrder as $idx => $paramName) {
-            $candidates = $plan->rowCandidates[$paramName];
-            $argVar = '$__colCacheTargetLookupOldArg' . $counter . '_' . $idx;
-            $setup[] = "{$argVar} = " . $this->renderLookupRowValueExpr($lookupRowVar, $candidates) . ';';
-            $captureVars[] = $argVar;
-            $argVars[$paramName] = $argVar;
-        }
-
-        return [$setup, $argVars, $captureVars];
-    }
-
-    /**
-     * @param string[] $candidates ordered column candidates (from planner)
-     */
-    private function renderLookupRowValueExpr(string $lookupRowVar, array $candidates): string
-    {
-        $expr = 'null';
-        foreach (array_reverse($candidates) as $candidate) {
-            $candidateLiteral = var_export($candidate, true);
-            $expr = "is_array({$lookupRowVar}) && array_key_exists({$candidateLiteral}, {$lookupRowVar}) ? {$lookupRowVar}[{$candidateLiteral}] : ({$expr})";
-        }
-
-        return $expr;
+        return $this->l2CacheSyncRenderer->renderLookupKey($plan, $expressions, '$__colCacheTargetLookupOldArg', $counter);
     }
 
     /**

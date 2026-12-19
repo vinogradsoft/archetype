@@ -30,6 +30,7 @@ use Archetype\Codegen\Ir\WriteMapIr;
 
 /**
  * @phpstan-import-type RelationMutation from CollectionCachePlan
+ * @phpstan-import-type ResolvedKey from L2CacheSyncRenderer
  */
 final class MapperMethodRenderer
 {
@@ -736,15 +737,18 @@ PHP;
                 $currentPlan, $mapper, $map, $prefix . 'Arg', $counter,
             );
 
-            $snapshot = $this->resolveResultMapSnapshotVar($mapper, $statement, $map, $counter);
+            $snapshot = $statement->getKind() === StatementIr::KIND_INSERT || $properties === null
+                ? null
+                : $this->resolveResultMapSnapshotVar($mapper, $statement, $map, $counter);
             $snapshotVar = $old = null;
-            if ($snapshot !== null && $properties !== null) {
-                [$snapshotSetup, $snapshotVar, $snapshotCaptures] = $snapshot;
-                $setup = array_merge($setup, $snapshotSetup);
-                $captureVars = array_merge($captureVars, $snapshotCaptures);
+            if ($snapshot !== null) {
+                [$snapshotSetup, $snapshotVar] = $snapshot;
                 $old = $this->resolveCollectionCacheSnapshotArgVars(
                     $paramOrder, $properties, $columns, $snapshotVar, $prefix . 'OldArg', $counter,
                 );
+                if ($old !== null) {
+                    $old[0] = [...$snapshotSetup, ...$old[0]];
+                }
             }
 
             $where = $lookup = null;
@@ -763,7 +767,7 @@ PHP;
                 );
                 if ($lookupPlan !== null) {
                     $lookup = $this->resolveLookupOldArgVarsFromPlan(
-                        $lookupPlan, $mapper, $statement, $map, $paramOrder, $prefix . 'LookupOldArg', $counter,
+                        $lookupPlan, $mapper, $statement, $map, $prefix . 'LookupOldArg', $counter,
                     );
                 }
             }
@@ -878,7 +882,7 @@ PHP;
                     );
                     $lookupResolved = $lookupKeyPlan !== null
                         ? $this->resolveLookupOldArgVarsFromPlan(
-                            $lookupKeyPlan, $mapper, $statement, $targetMap, $paramOrder,
+                            $lookupKeyPlan, $mapper, $statement, $targetMap,
                             '$__colCacheTargetLookupOldArg', $counter,
                         )
                         : null;
@@ -900,9 +904,9 @@ PHP;
                 RelationMutationEmissionPath::TARGET_LOOKUP => $lookupResolved,
             };
 
-            [$relationSetup, $argVars, $relationCaptureVars] = $resolved;
+            [$relationSetup, $argVars] = $resolved;
             $setup = array_merge($setup, $relationSetup);
-            $captureVars = array_merge($captureVars, $relationCaptureVars);
+            $captureVars = array_merge($captureVars, array_values($argVars));
             $action = array_merge(
                 $action,
                 $this->l2CacheSyncRenderer->renderCollectionCacheKeyEvictAction(
@@ -968,7 +972,7 @@ PHP;
             );
             $lookupResolved = $lookupKeyPlan !== null
                 ? $this->resolveResultMapLookupOldArgVarsFromObjectVar(
-                    $lookupKeyPlan, $mapper, $targetMap, $itemVar, $paramOrder, '$__colCacheBatchTargetLookupArg', $counter,
+                    $lookupKeyPlan, $mapper, $targetMap, $itemVar, '$__colCacheBatchTargetLookupArg', $counter,
                 )
                 : null;
         }
@@ -1182,77 +1186,25 @@ PHP;
         return $lines;
     }
 
-    /**
-     * Materialize lookup old-key arg vars from a planner-validated plan.
-     *
-     * @param string[] $paramOrder
-     * @return array{0:string[],1:array<string, string>}|null
-     */
+    /** @return ResolvedKey|null */
     private function resolveResultMapLookupOldArgVarsFromObjectVar(
         LookupOldKeyPlan $plan,
         MapperIr $mapper,
         ResultMapIr $resultMap,
         string $objectVar,
-        array $paramOrder,
         string $varPrefix,
-        int $counter
+        int $counter,
     ): ?array {
-        $setup = [];
-        $lookupArgVars = [];
-
-        foreach ($plan->lookupArgs as $idx => $arg) {
+        $expressions = [];
+        foreach ($plan->lookupArgs as $arg) {
             $expr = $this->renderResultMapObjectReadExpr($mapper, $resultMap, $objectVar, $arg['property'], typeKnown: false);
             if ($expr === null) {
                 return null;
             }
-
-            $lookupArgVar = '$__targetLookupArg' . $counter . '_' . $idx;
-            $setup[] = "{$lookupArgVar} = is_object({$objectVar}) ? ({$expr}) : null;";
-            $lookupArgVars[] = $lookupArgVar;
+            $expressions[] = "is_object({$objectVar}) ? ({$expr}) : null";
         }
 
-        $lookupHasNullVar = '$__targetLookupHasNull' . $counter;
-        $lookupRowsVar = '$__targetLookupRows' . $counter;
-        $lookupRowVar = '$__targetLookupRow' . $counter;
-        $setup[] = "{$lookupHasNullVar} = false;";
-        foreach ($lookupArgVars as $lookupArgVar) {
-            $setup[] = "if ({$lookupArgVar} === null) {";
-            $setup[] = "    {$lookupHasNullVar} = true;";
-            $setup[] = '}';
-        }
-        $setup[] = "{$lookupRowVar} = null;";
-        $setup[] = "if (!{$lookupHasNullVar}) {";
-        $setup[] = "    {$lookupRowsVar} = \$this->dataAccess->{$plan->statementId}(" . implode(', ', $lookupArgVars) . ');';
-        $setup[] = "    {$lookupRowVar} = is_array({$lookupRowsVar}) ? ({$lookupRowsVar}[0] ?? null) : null;";
-        $setup[] = '}';
-
-        $argVars = [];
-        foreach ($paramOrder as $idx => $paramName) {
-            $candidates = $plan->rowCandidates[$paramName] ?? null;
-            if ($candidates === null || $candidates === []) {
-                return null;
-            }
-
-            $argVar = $varPrefix . $counter . '_' . $idx;
-            $setup[] = "{$argVar} = " . $this->renderLookupRowValueExprFromCandidates($lookupRowVar, $candidates) . ';';
-            $argVars[$paramName] = $argVar;
-        }
-
-        return [$setup, $argVars];
-    }
-
-    /**
-     * @param string[] $candidates ordered column candidates (from planner)
-     */
-    private function renderLookupRowValueExprFromCandidates(string $lookupRowVar, array $candidates): string
-    {
-        $expr = 'null';
-        foreach (array_reverse($candidates) as $candidate) {
-            $candidateLiteral = var_export($candidate, true);
-            $expr = "is_array({$lookupRowVar}) && array_key_exists({$candidateLiteral}, {$lookupRowVar}) ? {$lookupRowVar}[{$candidateLiteral}] : ({$expr})";
-        }
-
-        return $expr;
+        return $this->l2CacheSyncRenderer->renderLookupKey($plan, $expressions, $varPrefix, $counter);
     }
 
     /**
@@ -1260,7 +1212,7 @@ PHP;
      *
      * Uses statement-param resolution (not object-var reads like batch).
      *
-     * @return array{0:string[],1:array<string, string>,2:string[]}|null
+     * @return ResolvedKey|null
      */
     private function resolveCurrentArgVarsFromPlan(
         CurrentKeyPlan $plan,
@@ -1276,7 +1228,6 @@ PHP;
 
         $setup = [];
         $argVars = [];
-        $captureVars = [];
 
         foreach (array_keys($plan->paramProperties) as $idx => $paramName) {
             $property = $plan->paramProperties[$paramName];
@@ -1291,39 +1242,26 @@ PHP;
 
             $argVar = $varPrefix . $counter . '_' . $idx;
             $setup[] = "{$argVar} = {$expr};";
-            $captureVars[] = $argVar;
             $argVars[$paramName] = $argVar;
         }
 
-        return [$setup, $argVars, $captureVars];
+        return [$setup, $argVars];
     }
 
-    /**
-     * Materialize non-batch relation mutation lookup old-key arg vars from a planner plan.
-     *
-     * Uses statement-param resolution for lookup args and pre-computed candidates for row extraction.
-     *
-     * @param string[] $paramOrder
-     * @return array{0:string[],1:array<string, string>,2:string[]}|null
-     */
+    /** @return ResolvedKey|null */
     private function resolveLookupOldArgVarsFromPlan(
         LookupOldKeyPlan $plan,
         MapperIr $mapper,
         StatementIr $statement,
         ResultMapIr $resultMap,
-        array $paramOrder,
         string $varPrefix,
         int $counter,
     ): ?array {
         $signature = $statement->getMethodSignature();
         $statementParams = $statement->getParamOrder();
         $objectParam = $signature?->firstParameterOfClass($resultMap->getType());
-
-        $setup = [];
-        $captureVars = [];
-        $lookupArgVars = [];
-
-        foreach ($plan->lookupArgs as $idx => $arg) {
+        $expressions = [];
+        foreach ($plan->lookupArgs as $arg) {
             $expr = $this->resolveCollectionCacheResultMapParamExpr(
                 $mapper, $statementParams, $resultMap, $signature, $objectParam,
                 $arg['paramName'], $arg['property'],
@@ -1331,41 +1269,10 @@ PHP;
             if ($expr === null) {
                 return null;
             }
-
-            $lookupArgVar = '$__targetLookupArg' . $counter . '_' . $idx;
-            $setup[] = "{$lookupArgVar} = {$expr};";
-            $lookupArgVars[] = $lookupArgVar;
+            $expressions[] = $expr;
         }
 
-        $lookupHasNullVar = '$__targetLookupHasNull' . $counter;
-        $lookupRowsVar = '$__targetLookupRows' . $counter;
-        $lookupRowVar = '$__targetLookupRow' . $counter;
-        $setup[] = "{$lookupHasNullVar} = false;";
-        foreach ($lookupArgVars as $lookupArgVar) {
-            $setup[] = "if ({$lookupArgVar} === null) {";
-            $setup[] = "    {$lookupHasNullVar} = true;";
-            $setup[] = '}';
-        }
-        $setup[] = "{$lookupRowVar} = null;";
-        $setup[] = "if (!{$lookupHasNullVar}) {";
-        $setup[] = "    {$lookupRowsVar} = \$this->dataAccess->{$plan->statementId}(" . implode(', ', $lookupArgVars) . ');';
-        $setup[] = "    {$lookupRowVar} = is_array({$lookupRowsVar}) ? ({$lookupRowsVar}[0] ?? null) : null;";
-        $setup[] = '}';
-
-        $argVars = [];
-        foreach ($paramOrder as $idx => $paramName) {
-            $candidates = $plan->rowCandidates[$paramName] ?? null;
-            if ($candidates === null || $candidates === []) {
-                return null;
-            }
-
-            $argVar = $varPrefix . $counter . '_' . $idx;
-            $setup[] = "{$argVar} = " . $this->renderLookupRowValueExprFromCandidates($lookupRowVar, $candidates) . ';';
-            $captureVars[] = $argVar;
-            $argVars[$paramName] = $argVar;
-        }
-
-        return [$setup, $argVars, $captureVars];
+        return $this->l2CacheSyncRenderer->renderLookupKey($plan, $expressions, $varPrefix, $counter);
     }
 
     /**
@@ -1373,7 +1280,7 @@ PHP;
      *
      * No try-chain — planner has already selected the exact source kind.
      *
-     * @return array{0:string[],1:array<string, string>,2:string[]}|null
+     * @return ResolvedKey|null
      */
     private function resolveCrudCurrentArgVars(
         CrudCurrentKeyPlan $plan,
@@ -1384,7 +1291,6 @@ PHP;
     ): ?array {
         $setup = [];
         $argVars = [];
-        $captureVars = [];
 
         foreach ($plan->paramSources as $idx => $source) {
             $expr = match ($source['sourceKind']) {
@@ -1403,11 +1309,10 @@ PHP;
 
             $argVar = $varPrefix . $counter . '_' . $idx;
             $setup[] = "{$argVar} = {$expr};";
-            $captureVars[] = $argVar;
             $argVars[$source['paramName']] = $argVar;
         }
 
-        return [$setup, $argVars, $captureVars];
+        return [$setup, $argVars];
     }
 
     /**
@@ -1416,7 +1321,7 @@ PHP;
      * Exactly-first-match semantics: for each param, takes the first
      * token that resolves to a non-null expression and stops.
      *
-     * @return array{0:string[],1:array<string, string>,2:string[]}|null
+     * @return ResolvedKey|null
      */
     private function resolveCrudWhereOldArgVars(
         WhereOldKeyPlan $plan,
@@ -1428,7 +1333,6 @@ PHP;
     ): ?array {
         $setup = [];
         $argVars = [];
-        $captureVars = [];
 
         foreach (array_keys($plan->paramTokens) as $idx => $paramName) {
             $tuples = $plan->paramTokens[$paramName];
@@ -1447,17 +1351,16 @@ PHP;
 
             $argVar = $varPrefix . $counter . '_' . $idx;
             $setup[] = "{$argVar} = {$expr};";
-            $captureVars[] = $argVar;
             $argVars[$paramName] = $argVar;
         }
 
-        return [$setup, $argVars, $captureVars];
+        return [$setup, $argVars];
     }
 
     /**
      * Materialize current-key arg vars from a planner-validated plan.
      *
-     * @return array{0:string[],1:array<string, string>}|null
+     * @return ResolvedKey|null
      */
     private function resolveCollectionCacheResultMapArgVarsFromObjectVar(
         CurrentKeyPlan $plan,
@@ -1640,7 +1543,7 @@ PHP;
     }
 
     /**
-     * @return array{0:string[],1:string,2:string[]}|null
+     * @return array{0:string[],1:string}|null
      */
     private function resolveResultMapSnapshotVar(
         MapperIr $mapper,
@@ -1703,14 +1606,14 @@ PHP;
         $setup[] = "{$keyVar} = {$keyExpr};";
         $setup[] = "{$snapshotVar} = {$keyVar} !== null ? \$this->snapshotStore->get({$typeLiteral}, {$keyVar}) : null;";
 
-        return [$setup, $snapshotVar, [$snapshotVar]];
+        return [$setup, $snapshotVar];
     }
 
     /**
      * @param string[] $paramOrder
      * @param array<string, string> $properties
      * @param array<string,string> $paramColumns
-     * @return array{0:string[],1:array<string, string>,2:string[]}|null
+     * @return ResolvedKey|null
      */
     private function resolveCollectionCacheSnapshotArgVars(
         array $paramOrder,
@@ -1722,7 +1625,6 @@ PHP;
     ): ?array {
         $setup = [];
         $argVars = [];
-        $captureVars = [];
 
         foreach ($paramOrder as $idx => $paramName) {
             $property = $properties[$paramName] ?? null;
@@ -1735,18 +1637,13 @@ PHP;
                 return null;
             }
 
-            $snapshotExpr = $this->renderSnapshotLookupExpr($property, $column, $snapshotVar);
-            if ($snapshotExpr === null) {
-                return null;
-            }
-
+            $snapshotExpr = $this->l2CacheSyncRenderer->renderSnapshotReadExpr($property, $column, $snapshotVar);
             $argVar = $varPrefix . $counter . '_' . $idx;
             $setup[] = "{$argVar} = {$snapshotExpr};";
-            $captureVars[] = $argVar;
             $argVars[$paramName] = $argVar;
         }
 
-        return [$setup, $argVars, $captureVars];
+        return [$setup, $argVars];
     }
 
     private function renderWriteMapObjectReadExpr(string $objectVar, string $property): ?string
@@ -1768,28 +1665,6 @@ PHP;
         }
 
         return $this->context->renderReflectionReadExpr($objectVar, $property);
-    }
-
-    private function renderSnapshotLookupExpr(string $property, string $column, string $snapshotVar): ?string
-    {
-        $candidates = [];
-        if ($property !== '' && !str_contains($property, '.')) {
-            $candidates[] = $property;
-        }
-        if ($column !== '' && !in_array($column, $candidates, true)) {
-            $candidates[] = $column;
-        }
-        if ($candidates === []) {
-            return null;
-        }
-
-        $expr = 'null';
-        for ($idx = count($candidates) - 1; $idx >= 0; $idx--) {
-            $keyExpr = var_export($candidates[$idx], true);
-            $expr = "(is_array({$snapshotVar}) && array_key_exists({$keyExpr}, {$snapshotVar}) ? {$snapshotVar}[{$keyExpr}] : {$expr})";
-        }
-
-        return $expr;
     }
 
     private function normalizeStatementTokenProperty(

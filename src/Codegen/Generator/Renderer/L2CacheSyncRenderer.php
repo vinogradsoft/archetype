@@ -6,10 +6,11 @@ namespace Archetype\Codegen\Generator\Renderer;
 use Archetype\Codegen\Generator\Planner\CrudEmissionPath;
 use Archetype\Codegen\Generator\Planner\CrudEmissionPlan;
 use Archetype\Codegen\Generator\Planner\CurrentKeyMode;
+use Archetype\Codegen\Generator\Planner\LookupOldKeyPlan;
 
 /**
  * @internal
- * @phpstan-type ResolvedKey array{0:string[], 1:array<string, string>, 2:string[]}
+ * @phpstan-type ResolvedKey array{0:string[], 1:array<string, string>}
  */
 final class L2CacheSyncRenderer
 {
@@ -54,8 +55,6 @@ final class L2CacheSyncRenderer
     }
 
     /**
-     * Each resolved key carries its setup lines, argument variables and closure captures.
-     *
      * @param string[] $paramOrder
      * @param ResolvedKey|null $current
      * @param ResolvedKey|null $old
@@ -74,39 +73,33 @@ final class L2CacheSyncRenderer
         ?array $where,
         ?array $lookup,
     ): array {
-        [$recovery, $snapshot, $guard] = match ($plan->path) {
+        [$previous, $recovery, $guard] = match ($plan->path) {
             CrudEmissionPath::INSERT_CURRENT,
             CrudEmissionPath::DELETE_CURRENT_ONLY => [null, null, []],
 
             CrudEmissionPath::UPDATE_WHERE_DUAL,
             CrudEmissionPath::DELETE_WHERE_DUAL,
-            CrudEmissionPath::DELETE_WHERE_ONLY => [$where, null, []],
+            CrudEmissionPath::DELETE_WHERE_ONLY => [null, $where, []],
 
             CrudEmissionPath::UPDATE_LOOKUP_DUAL,
             CrudEmissionPath::DELETE_LOOKUP_DUAL,
-            CrudEmissionPath::DELETE_LOOKUP_ONLY => [$lookup, null, []],
+            CrudEmissionPath::DELETE_LOOKUP_ONLY => [null, $lookup, []],
 
             CrudEmissionPath::UPDATE_SNAPSHOT_DUAL_FALLBACK_WHERE,
-            CrudEmissionPath::DELETE_SNAPSHOT_DUAL_FALLBACK_WHERE => [$where, $snapshotVar, []],
+            CrudEmissionPath::DELETE_SNAPSHOT_DUAL_FALLBACK_WHERE => [$old, $where, []],
 
             CrudEmissionPath::UPDATE_SNAPSHOT_DUAL_FALLBACK_LOOKUP,
-            CrudEmissionPath::DELETE_SNAPSHOT_DUAL_FALLBACK_LOOKUP => [$lookup, $snapshotVar, []],
+            CrudEmissionPath::DELETE_SNAPSHOT_DUAL_FALLBACK_LOOKUP => [$old, $lookup, []],
 
-            CrudEmissionPath::DELETE_SNAPSHOT_DUAL_FALLBACK_CURRENT => [null, $snapshotVar, []],
-            CrudEmissionPath::UPDATE_SNAPSHOT_DUAL_FALLBACK_GUARDED => [null, $snapshotVar, $this->guardFields($plan)],
+            CrudEmissionPath::DELETE_SNAPSHOT_DUAL_FALLBACK_CURRENT => [$old, null, []],
+            CrudEmissionPath::UPDATE_SNAPSHOT_DUAL_FALLBACK_GUARDED => [$old, null, $this->guardFields($plan)],
             CrudEmissionPath::UPDATE_GUARDED_CURRENT => [null, null, $this->guardFields($plan)],
         };
 
-        // Capture arguments before the write. The eviction itself can run after commit.
-        $previous = $plan->path === CrudEmissionPath::INSERT_CURRENT ? null : $old;
-        $setup = array_merge($current[0] ?? [], $previous[0] ?? [], $recovery[0] ?? []);
-        $captures = array_merge($current[2] ?? [], $previous[2] ?? [], $recovery[2] ?? []);
-
-        [$guardSetup, $action] = $this->renderKeyEviction(
-            $relationId, $paramOrder, $counter, $current[1] ?? null, $previous[1] ?? null,
-            $snapshot, $recovery[1] ?? null, $guard, '$fields',
+        return $this->renderKeyEviction(
+            $relationId, $paramOrder, $counter, $current, $previous, $recovery,
+            $guard, '$fields', $previous === null ? null : $snapshotVar,
         );
-        return [array_merge($setup, $guardSetup), $action, $captures];
     }
 
     /** @return string[] */
@@ -121,11 +114,11 @@ final class L2CacheSyncRenderer
 
     /**
      * @param string[] $paramOrder
-     * @param array<string, string>|null $current
-     * @param array<string, string>|null $previous
-     * @param array<string, string>|null $recovered
+     * @param ResolvedKey|null $current
+     * @param ResolvedKey|null $previous
+     * @param ResolvedKey|null $recovery
      * @param string[] $guardFields
-     * @return array{string[], string[]} Validation before SQL and eviction after a successful write.
+     * @return array{string[], string[], string[]} Preparation before SQL, eviction and captured values.
      */
     public function renderKeyEviction(
         string $relationId,
@@ -133,14 +126,31 @@ final class L2CacheSyncRenderer
         int $counter,
         ?array $current,
         ?array $previous,
-        ?string $snapshot,
-        ?array $recovered,
+        ?array $recovery,
         array $guardFields,
         ?string $fieldsVar,
+        ?string $snapshotVar,
     ): array {
-        $literal = var_export($relationId, true);
-        $indent = $snapshot === null ? 0 : 4;
-        $setup = [];
+        $setup = array_merge($current[0] ?? [], $previous[0] ?? []);
+        $old = $previous[1] ?? null;
+        if ($recovery !== null) {
+            if ($old === null) {
+                array_push($setup, ...$recovery[0]);
+                $old = $recovery[1];
+            } else {
+                // Recover the entire tuple from one source. A snapshot may omit the foreign key.
+                $missing = implode(' || ', array_map(static fn(string $arg): string => "{$arg} === null", $old));
+                $setup[] = "if ({$missing}) {";
+                foreach ($recovery[0] as $line) {
+                    $setup[] = '    ' . $line;
+                }
+                foreach ($paramOrder as $name) {
+                    $setup[] = "    {$old[$name]} = {$recovery[1][$name]};";
+                }
+                $setup[] = '}';
+            }
+        }
+
         if ($guardFields !== []) {
             if ($fieldsVar === null) {
                 throw new \LogicException("Missing field mask for {$relationId}.");
@@ -149,36 +159,78 @@ final class L2CacheSyncRenderer
                 static fn(string $name): string => '!array_key_exists(' . var_export($name, true) . ', ' . $fieldsVar . ')',
                 $guardFields,
             ));
-            // The field mask belongs to the write. A deferred callback needs only the captured keys.
-            $missing = $snapshot === null ? '' : "!is_array({$snapshot}) && ";
+            $absent = $snapshotVar === null ? '' : "!is_array({$snapshotVar}) && ";
             $message = "Cached collection relation '{$relationId}' requires deterministic old-key source when dynamic fields mutate collection key.";
-            $setup = [
-                "if ({$missing}!({$guard})) {",
-                '    throw new \RuntimeException(' . var_export($message, true) . ');',
-                '}',
-            ];
+            $setup[] = "if ({$absent}!({$guard})) {";
+            $setup[] = '    throw new \RuntimeException(' . var_export($message, true) . ');';
+            $setup[] = '}';
         }
 
-        if ($current !== null && $recovered !== null) {
-            $action = $this->renderCollectionCacheDualKeyEvictAction(
-                $literal, $paramOrder, $current, $recovered, $counter, $indent,
-            );
-        } else {
-            $args = $current ?? $recovered ?? throw new \LogicException("Missing eviction key for {$relationId}.");
-            $action = $this->renderCollectionCacheKeyEvictAction($literal, $paramOrder, $args, $counter, $indent);
+        // The callback needs only the final key values, even for a deferred commit.
+        $literal = var_export($relationId, true);
+        $args = $current[1] ?? null;
+        if ($args !== null && $old !== null) {
+            $action = $this->renderCollectionCacheDualKeyEvictAction($literal, $paramOrder, $args, $old, $counter);
+            return [$setup, $action, [...array_values($args), ...array_values($old)]];
         }
 
-        if ($snapshot !== null) {
-            $action = [
-                "if (!is_array({$snapshot})) {",
-                ...$action,
-                '} else {',
-                ...$this->renderCollectionCacheDualKeyEvictAction($literal, $paramOrder, $current, $previous, $counter, 4),
-                '}',
-            ];
+        $args ??= $old ?? throw new \LogicException("Missing eviction key for {$relationId}.");
+        $action = $this->renderCollectionCacheKeyEvictAction($literal, $paramOrder, $args, $counter);
+        return [$setup, $action, array_values($args)];
+    }
+
+    /**
+     * @param list<string> $expressions ID expressions in lookup statement order.
+     * @return ResolvedKey
+     */
+    public function renderLookupKey(LookupOldKeyPlan $plan, array $expressions, string $prefix, int $counter): array
+    {
+        $setup = $args = [];
+        foreach ($expressions as $idx => $expression) {
+            $arg = '$__targetLookupArg' . $counter . '_' . $idx;
+            $setup[] = "{$arg} = {$expression};";
+            $args[] = $arg;
         }
 
-        return [$setup, $action];
+        $hasNull = '$__targetLookupHasNull' . $counter;
+        $rows = '$__targetLookupRows' . $counter;
+        $row = '$__targetLookupRow' . $counter;
+        $setup[] = "{$hasNull} = false;";
+        foreach ($args as $arg) {
+            $setup[] = "if ({$arg} === null) {";
+            $setup[] = "    {$hasNull} = true;";
+            $setup[] = '}';
+        }
+        $setup[] = "{$row} = null;";
+        $setup[] = "if (!{$hasNull}) {";
+        $setup[] = "    {$rows} = \$this->dataAccess->{$plan->statementId}(" . implode(', ', $args) . ');';
+        $setup[] = "    {$row} = is_array({$rows}) ? ({$rows}[0] ?? null) : null;";
+        $setup[] = '}';
+
+        $key = [];
+        foreach ($plan->rowCandidates as $name => $candidates) {
+            $value = 'null';
+            foreach (array_reverse($candidates) as $candidate) {
+                $column = var_export($candidate, true);
+                $value = "is_array({$row}) && array_key_exists({$column}, {$row}) ? {$row}[{$column}] : ({$value})";
+            }
+
+            $arg = $prefix . $counter . '_' . count($key);
+            $setup[] = "{$arg} = {$value};";
+            $key[$name] = $arg;
+        }
+        return [$setup, $key];
+    }
+
+    public function renderSnapshotReadExpr(string $property, string $column, string $snapshotVar): string
+    {
+        $candidates = $property !== $column && !str_contains($property, '.') ? [$property, $column] : [$column];
+        $expr = 'null';
+        foreach (array_reverse($candidates) as $candidate) {
+            $key = var_export($candidate, true);
+            $expr = "(is_array({$snapshotVar}) && array_key_exists({$key}, {$snapshotVar}) ? {$snapshotVar}[{$key}] : {$expr})";
+        }
+        return $expr;
     }
 
     /**
@@ -191,27 +243,25 @@ final class L2CacheSyncRenderer
         array $paramOrder,
         array $argVars,
         int $counter,
-        int $indent = 0
     ): array {
-        $pad = str_repeat(' ', $indent);
         $hasNullVar = '$__colCacheHasNull' . $counter;
         $paramsVar = '$__colCacheParams' . $counter;
         $keyVar = '$__colCacheKey' . $counter;
         $lines = [];
-        $lines[] = "{$pad}{$hasNullVar} = false;";
-        $lines[] = "{$pad}{$paramsVar} = [];";
+        $lines[] = "{$hasNullVar} = false;";
+        $lines[] = "{$paramsVar} = [];";
         foreach ($paramOrder as $paramName) {
             $argVar = $argVars[$paramName];
             $paramNameLiteral = var_export($paramName, true);
-            $lines[] = "{$pad}if ({$argVar} === null) {";
-            $lines[] = "{$pad}    {$hasNullVar} = true;";
-            $lines[] = "{$pad}}";
-            $lines[] = "{$pad}{$paramsVar}[{$paramNameLiteral}] = {$argVar};";
+            $lines[] = "if ({$argVar} === null) {";
+            $lines[] = "    {$hasNullVar} = true;";
+            $lines[] = "}";
+            $lines[] = "{$paramsVar}[{$paramNameLiteral}] = {$argVar};";
         }
-        $lines[] = "{$pad}if (!{$hasNullVar}) {";
-        $lines[] = "{$pad}    {$keyVar} = \$this->l2CollectionCacheKey({$relationIdLiteral}, {$paramsVar});";
-        $lines[] = "{$pad}    \$this->l2CollectionCacheEvict({$relationIdLiteral}, {$keyVar});";
-        $lines[] = "{$pad}}";
+        $lines[] = "if (!{$hasNullVar}) {";
+        $lines[] = "    {$keyVar} = \$this->l2CollectionCacheKey({$relationIdLiteral}, {$paramsVar});";
+        $lines[] = "    \$this->l2CollectionCacheEvict({$relationIdLiteral}, {$keyVar});";
+        $lines[] = "}";
 
         return $lines;
     }
@@ -228,9 +278,7 @@ final class L2CacheSyncRenderer
         array $newArgVars,
         array $oldArgVars,
         int $counter,
-        int $indent = 0
     ): array {
-        $pad = str_repeat(' ', $indent);
         $newHasNullVar = '$__colCacheHasNull' . $counter;
         $newParamsVar = '$__colCacheParams' . $counter;
         $newKeyVar = '$__colCacheKey' . $counter;
@@ -239,39 +287,39 @@ final class L2CacheSyncRenderer
         $oldKeyVar = '$__colCacheOldKey' . $counter;
         $lines = [];
 
-        $lines[] = "{$pad}{$newKeyVar} = null;";
-        $lines[] = "{$pad}{$oldKeyVar} = null;";
-        $lines[] = "{$pad}{$newHasNullVar} = false;";
-        $lines[] = "{$pad}{$newParamsVar} = [];";
-        $lines[] = "{$pad}{$oldHasNullVar} = false;";
-        $lines[] = "{$pad}{$oldParamsVar} = [];";
+        $lines[] = "{$newKeyVar} = null;";
+        $lines[] = "{$oldKeyVar} = null;";
+        $lines[] = "{$newHasNullVar} = false;";
+        $lines[] = "{$newParamsVar} = [];";
+        $lines[] = "{$oldHasNullVar} = false;";
+        $lines[] = "{$oldParamsVar} = [];";
 
         foreach ($paramOrder as $paramName) {
             $newArgVar = $newArgVars[$paramName];
             $oldArgVar = $oldArgVars[$paramName];
             $paramNameLiteral = var_export($paramName, true);
 
-            $lines[] = "{$pad}if ({$newArgVar} === null) {";
-            $lines[] = "{$pad}    {$newHasNullVar} = true;";
-            $lines[] = "{$pad}}";
-            $lines[] = "{$pad}{$newParamsVar}[{$paramNameLiteral}] = {$newArgVar};";
+            $lines[] = "if ({$newArgVar} === null) {";
+            $lines[] = "    {$newHasNullVar} = true;";
+            $lines[] = "}";
+            $lines[] = "{$newParamsVar}[{$paramNameLiteral}] = {$newArgVar};";
 
-            $lines[] = "{$pad}if ({$oldArgVar} === null) {";
-            $lines[] = "{$pad}    {$oldHasNullVar} = true;";
-            $lines[] = "{$pad}}";
-            $lines[] = "{$pad}{$oldParamsVar}[{$paramNameLiteral}] = {$oldArgVar};";
+            $lines[] = "if ({$oldArgVar} === null) {";
+            $lines[] = "    {$oldHasNullVar} = true;";
+            $lines[] = "}";
+            $lines[] = "{$oldParamsVar}[{$paramNameLiteral}] = {$oldArgVar};";
         }
 
-        $lines[] = "{$pad}if (!{$newHasNullVar}) {";
-        $lines[] = "{$pad}    {$newKeyVar} = \$this->l2CollectionCacheKey({$relationIdLiteral}, {$newParamsVar});";
-        $lines[] = "{$pad}    \$this->l2CollectionCacheEvict({$relationIdLiteral}, {$newKeyVar});";
-        $lines[] = "{$pad}}";
-        $lines[] = "{$pad}if (!{$oldHasNullVar}) {";
-        $lines[] = "{$pad}    {$oldKeyVar} = \$this->l2CollectionCacheKey({$relationIdLiteral}, {$oldParamsVar});";
-        $lines[] = "{$pad}    if ({$oldKeyVar} !== {$newKeyVar}) {";
-        $lines[] = "{$pad}        \$this->l2CollectionCacheEvict({$relationIdLiteral}, {$oldKeyVar});";
-        $lines[] = "{$pad}    }";
-        $lines[] = "{$pad}}";
+        $lines[] = "if (!{$newHasNullVar}) {";
+        $lines[] = "    {$newKeyVar} = \$this->l2CollectionCacheKey({$relationIdLiteral}, {$newParamsVar});";
+        $lines[] = "    \$this->l2CollectionCacheEvict({$relationIdLiteral}, {$newKeyVar});";
+        $lines[] = "}";
+        $lines[] = "if (!{$oldHasNullVar}) {";
+        $lines[] = "    {$oldKeyVar} = \$this->l2CollectionCacheKey({$relationIdLiteral}, {$oldParamsVar});";
+        $lines[] = "    if ({$oldKeyVar} !== {$newKeyVar}) {";
+        $lines[] = "        \$this->l2CollectionCacheEvict({$relationIdLiteral}, {$oldKeyVar});";
+        $lines[] = "    }";
+        $lines[] = "}";
 
         return $lines;
     }

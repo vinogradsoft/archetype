@@ -42,7 +42,7 @@ final class L2CacheSyncRendererTest extends TestCase
             $guarded ? ['parentId'] : null,
         );
         $snapshot = in_array('old', $keys, true);
-        $key = static fn(string $var): array => [[$var . ' = 1;'], ['parentId' => $var], [$var]];
+        $key = static fn(string $var): array => [[$var . ' = 1;'], ['parentId' => $var]];
         // Both recovery sources are available. Only the one chosen by the planner may run.
         [$setup, $action, $captures] = (new L2CacheSyncRenderer())->renderCrudEviction(
             $plan, 'App\ParentEntity::items', ['parentId'], 1,
@@ -54,15 +54,20 @@ final class L2CacheSyncRendererTest extends TestCase
         );
 
         $variables = array_map(static fn(string $name): string => '$' . $name, $keys);
-        self::assertSame($variables, $captures);
+        $captured = $snapshot ? ['$current', '$old'] : $variables;
+        self::assertSame($captured, $captures);
         $prepare = implode("\n", $setup);
         $evict = implode("\n", $action);
         foreach (['$current', '$old', '$where', '$lookup'] as $var) {
             $used = in_array($var, $variables, true);
             self::assertSame($used, str_contains($prepare, $var . ' = 1;'));
-            self::assertSame($used, str_contains($evict, $var));
+            self::assertSame(in_array($var, $captured, true), str_contains($evict, $var));
         }
-        self::assertSame($snapshot, str_contains($evict, '!is_array($snapshot)'));
+        if ($snapshot && isset($variables[2])) {
+            self::assertStringContainsString('if ($old === null) {', $prepare);
+            self::assertStringContainsString('$old = ' . $variables[2] . ';', $prepare);
+        }
+        self::assertStringNotContainsString('$snapshot', $evict);
         self::assertSame($guarded, str_contains($prepare, "array_key_exists('parentId', \$fields)"));
         self::assertStringNotContainsString('$fields', $evict);
         self::assertStringNotContainsString('throw new', $evict);
