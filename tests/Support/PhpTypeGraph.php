@@ -66,8 +66,11 @@ final class PhpTypeGraph extends NodeVisitorAbstract
         return $this->edges;
     }
 
-    /** @return list<string> Cycles entirely inside the given namespace, with one location per edge. */
-    public function cycles(string $prefix): array
+    /**
+     * @param array<string,list<string>> $excludedEdges Declaring type => targets to skip during traversal.
+     * @return list<string> Cycles entirely inside the given namespace, with one location per edge.
+     */
+    public function cycles(string $prefix, array $excludedEdges = []): array
     {
         $names = [];
         foreach (array_keys($this->edges) as $type) {
@@ -77,11 +80,11 @@ final class PhpTypeGraph extends NodeVisitorAbstract
         }
         ksort($names);
         $active = $done = $path = $cycles = [];
-        $visit = function (string $type) use (&$visit, &$active, &$done, &$path, &$cycles, $names): void {
+        $visit = function (string $type) use (&$visit, &$active, &$done, &$path, &$cycles, $names, $excludedEdges): void {
             $active[$type] = count($path);
             foreach ($this->edges[$type] as $target => $location) {
                 $next = $names[strtolower($target)] ?? null;
-                if ($next === null || isset($done[$next])) {
+                if ($next === null || isset($done[$next]) || in_array($next, $excludedEdges[$type] ?? [], true)) {
                     continue;
                 }
                 $path[] = "{$type} ({$location})";

@@ -3,10 +3,17 @@ declare(strict_types=1);
 
 namespace Test\Unit;
 
+use Archetype\Database\BuiltInClientRegistrarInterface;
 use Archetype\Database\Client;
 use Archetype\Database\ClientProviderInterface;
+use Archetype\Database\ClientRegistrarInterface;
 use Archetype\Database\ClientRegistry;
+use Archetype\Database\HttpClientProvider;
+use Archetype\Database\HttpTransportInterface;
+use Archetype\Database\HttpTransportResponse;
 use Archetype\Database\NoopTransactionExecutor;
+use Archetype\Database\PdoMyClientProvider;
+use Archetype\Database\PdoPgClientProvider;
 use Archetype\Database\ProviderCapabilities;
 use Archetype\Database\ProviderCapabilitiesProvider;
 use Archetype\Database\TransactionExecutor;
@@ -233,6 +240,93 @@ final class ClientRegistryProvidersTest extends TestCase
         self::assertInstanceOf(DummyClient::class, $registry->get('dummy_client'));
     }
 
+    public static function builtInRegistrations(): iterable
+    {
+        yield 'PostgreSQL' => [new PdoPgClientProvider(), 'pdo_pg', 'registerPdoPg'];
+        yield 'MySQL' => [new PdoMyClientProvider(), 'pdo_my', 'registerPdoMy'];
+        yield 'HTTP' => [new HttpClientProvider(), 'http', 'registerHttp'];
+    }
+
+    /** @dataProvider builtInRegistrations */
+    public function testDefaultHandlersAndExplicitProvidersUseTheSameRegistrationMethod(
+        PdoPgClientProvider|PdoMyClientProvider|HttpClientProvider $provider,
+        string $key,
+        string $method
+    ): void {
+        self::assertSame($key, $provider->key());
+        $params = ['value' => 123];
+        $registrar = $this->createMock(BuiltInClientRegistrarInterface::class);
+        $registrar->expects(self::once())->method($method)->with('analytics', $params);
+        $provider->register($registrar, 'analytics', $params);
+
+        $registry = $this->getMockBuilder(ClientRegistry::class)->onlyMethods([$method])->getMock();
+        $registry->expects(self::once())->method($method)->with('analytics', $params);
+        $registry->registerUsingProvider($key, 'analytics', $params);
+    }
+
+    public static function httpRegistrations(): iterable
+    {
+        yield 'shared default callback' => [null];
+        yield 'shared provider instance' => [new HttpClientProvider()];
+    }
+
+    /** @dataProvider httpRegistrations */
+    public function testSharedProviderUsesTheTransportOfTheReceivingRegistry(?HttpClientProvider $provider): void
+    {
+        foreach (['one', 'two'] as $name) {
+            $transport = $this->createMock(HttpTransportInterface::class);
+            $transport->expects(self::once())->method('postJson')
+                ->willReturn(new HttpTransportResponse(200, json_encode(['rows' => [['name' => $name]]], JSON_THROW_ON_ERROR)));
+            $registry = new ClientRegistry($transport, static fn() => ['93.184.216.34']);
+            if ($provider !== null) {
+                $registry->registerProvider($provider);
+            }
+            $registry->registerUsingProvider('http', 'api', ['base_uri' => 'https://api.example.test']);
+            self::assertSame([['name' => $name]], $registry->get('api')->select('SELECT name'));
+            $owner = \WeakReference::create($registry);
+            unset($registry);
+            self::assertNull($owner->get());
+        }
+    }
+
+    public function testExistingProviderAndRegistryOverridesKeepTheirConcreteSignatures(): void
+    {
+        $registry = new class extends ClientRegistry {
+            public int $registrations = 0;
+
+            #[\Override]
+            public function registerProvider(ClientProviderInterface $provider): void
+            {
+                ++$this->registrations;
+                parent::registerProvider($provider);
+            }
+        };
+        $provider = new class implements ClientProviderInterface {
+            public \WeakReference $owner;
+
+            #[\Override]
+            public function key(): string { return ' Cluster '; }
+
+            #[\Override]
+            public function register(ClientRegistry $registry, string $name, array $params): void
+            {
+                $this->owner = \WeakReference::create($registry);
+                $registry->register($name . '.primary', static fn() => $params['primary']);
+                $registry->register($name . '.replica', static fn() => $params['replica']);
+                $registry->registerReadWrite($name, $name . '.primary', $name . '.replica');
+            }
+        };
+        $params = ['primary' => new DummyClient(), 'replica' => new DummyClient()];
+        $registry->registerProvider(provider: $provider);
+        $registry->registerUsingProvider(providerKey: 'CLUSTER', name: 'app', params: $params);
+
+        self::assertSame(1, $registry->registrations);
+        self::assertSame($registry, $provider->owner->get());
+        self::assertSame(['app', 'app.primary', 'app.replica'], $registry->names());
+        self::assertSame($params['replica'], $registry->get('app.replica'));
+        self::assertSame($params['primary']->getTransactionManager(), $registry->get('app')->getTransactionManager());
+    }
+
     /** @dataProvider builtInProviderKeys */
     public function testProviderRegistrationIsLazyAndCanBeReplaced(string $key): void
     {
@@ -303,7 +397,7 @@ final class DummyClientProvider implements ClientProviderInterface
      * @param array<string,mixed> $params
      */
     #[\Override]
-    public function register(ClientRegistry $registry, string $name, array $params): void
+    public function register(ClientRegistrarInterface $registry, string $name, array $params): void
     {
         $registry->register($name, static fn (): Client => new DummyClient());
     }

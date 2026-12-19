@@ -15,7 +15,7 @@ final class PdoPgClientProvider implements ClientProviderInterface
      * @param array<string,mixed> $params
      */
     #[\Override]
-    public function register(ClientRegistry $registry, string $name, array $params): void
+    public function register(BuiltInClientRegistrarInterface $registry, string $name, array $params): void
     {
         $registry->registerPdoPg($name, $params);
     }

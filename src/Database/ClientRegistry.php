@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 namespace Archetype\Database;
 
-class ClientRegistry implements ClientRegistryInterface
+class ClientRegistry implements ClientRegistryInterface, ClientRegistrarInterface, BuiltInClientRegistrarInterface
 {
     /** @var array<string, \Closure(self, string, array<string, mixed>):void> */
     private array $providers = [];
@@ -36,6 +36,7 @@ class ClientRegistry implements ClientRegistryInterface
     }
 
     /** @param callable():Client $factory */
+    #[\Override]
     public function register(string $name, callable $factory): void
     {
         $this->define($name, static fn(self $_) => $factory());
@@ -199,6 +200,7 @@ class ClientRegistry implements ClientRegistryInterface
      *   - 'emulate_prepares' => bool (PDO::ATTR_EMULATE_PREPARES)
      * @param array<string,mixed> $params
      */
+    #[\Override]
     public function registerPdoPg(string $name, array $params): void
     {
         $this->registerPdo($name, $params, PgSqlPdoAccess::class);
@@ -209,6 +211,7 @@ class ClientRegistry implements ClientRegistryInterface
      *   - 'emulate_prepares' => bool (PDO::ATTR_EMULATE_PREPARES)
      * @param array<string,mixed> $params
      */
+    #[\Override]
     public function registerPdoMy(string $name, array $params): void
     {
         $this->registerPdo($name, $params, MySqlPdoAccess::class);
@@ -232,6 +235,7 @@ class ClientRegistry implements ClientRegistryInterface
      *   ]
      * @param array<string,mixed> $httpCfg
      */
+    #[\Override]
     public function registerHttp(string $name, array $httpCfg): void
     {
         $this->define($name, static fn(self $registry): Client => $registry->httpFactory->create($name, $httpCfg));
@@ -294,18 +298,25 @@ class ClientRegistry implements ClientRegistryInterface
 
     private function registerDefaultProviders(): void
     {
-        // Pass the resolving registry explicitly to avoid a cycle through a bound callback.
-        $this->providers = [
-            PdoClientFactory::PGSQL => static function (self $registry, string $name, array $params): void {
+        // Share stateless callbacks. Overriding a key copies the array for that registry only.
+        static $defaults = [
+            PdoClientFactory::PGSQL => static function (
+                BuiltInClientRegistrarInterface $registry, string $name, array $params
+            ): void {
                 $registry->registerPdoPg($name, $params);
             },
-            PdoClientFactory::MYSQL => static function (self $registry, string $name, array $params): void {
+            PdoClientFactory::MYSQL => static function (
+                BuiltInClientRegistrarInterface $registry, string $name, array $params
+            ): void {
                 $registry->registerPdoMy($name, $params);
             },
-            HttpClientFactory::KEY => static function (self $registry, string $name, array $params): void {
+            HttpClientFactory::KEY => static function (
+                BuiltInClientRegistrarInterface $registry, string $name, array $params
+            ): void {
                 $registry->registerHttp($name, $params);
             },
         ];
+        $this->providers = $defaults;
     }
 
     private function normalizeProviderKey(string $key): string

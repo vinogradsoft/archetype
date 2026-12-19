@@ -9,6 +9,12 @@ use Test\Support\PhpTypeGraph;
 /** @group architecture */
 final class CompilerArchitectureTest extends TestCase
 {
+    // Omit only the registry-to-interface edge required by registerProvider(). Keep the reverse edge to detect
+    // a longer cycle if the registry starts constructing provider implementations.
+    private const array PROVIDER_COMPATIBILITY = [
+        'Archetype\Database\ClientRegistry' => ['Archetype\Database\ClientProviderInterface'],
+    ];
+
     public function testSourceRespectsCompilerBoundaries(): void
     {
         $root = dirname(__DIR__, 2);
@@ -29,11 +35,16 @@ final class CompilerArchitectureTest extends TestCase
             'Archetype\Codegen\Generator\Planner\SqlPlanner',
             'Archetype\Codegen\Generator\Renderer\SqlNodeRenderer',
             'Archetype\Codegen\Runtime\SqlHelper',
+            'Archetype\Database\ClientFactoryProvider',
             'Archetype\Mapper\UnitOfWork',
         ] as $owner) {
             self::assertArrayHasKey($owner, $edges);
         }
-        self::assertSame([], [...$this->violations($graph), ...$graph->cycles('Archetype\\Codegen\\')]);
+        self::assertSame([], [
+            ...$this->violations($graph),
+            ...$graph->cycles('Archetype\\Codegen\\'),
+            ...$graph->cycles('Archetype\\Database\\', self::PROVIDER_COMPATIBILITY),
+        ]);
     }
 
     public function testCycleReportsOrderedTypesAndLocationsAndIgnoresSelfReferences(): void
@@ -101,6 +112,45 @@ PHP);
         self::assertSame(['Archetype\Codegen\Runtime\Example' => []], $graph->edges());
     }
 
+    public function testOnlyTheExistingProviderContractMayDependOnTheConcreteClientRegistry(): void
+    {
+        $graph = new PhpTypeGraph();
+        $graph->add('providers.php', <<<'PHP'
+<?php
+namespace Archetype\Database;
+use Archetype\Database\ClientRegistry as Registry;
+interface ClientProviderInterface { public function register(Registry $registry): void; }
+class Narrow { public function register(ClientRegistrarInterface $registrar): void {} }
+class Coupled { public function register(Registry $registry): void {} }
+PHP);
+        self::assertSame([
+            'providers.php:6 Database implementation depends on the concrete registry: Archetype\Database\Coupled -> Archetype\Database\ClientRegistry',
+        ], $this->violations($graph));
+    }
+
+    public function testTheCompatibilityExceptionDoesNotHideACycleThroughAProvider(): void
+    {
+        $graph = new PhpTypeGraph();
+        $graph->add('registry.php', <<<'PHP'
+<?php
+namespace Archetype\Database;
+interface ClientProviderInterface { public function register(ClientRegistry $registry): void; }
+class ClientRegistry implements ClientRegistrarInterface {
+    public function registerProvider(ClientProviderInterface $provider): void {}
+    public function defaults(): void { new CustomProvider(); }
+}
+class CustomProvider implements ClientProviderInterface {
+    public function register(ClientRegistrarInterface $registry): void {}
+}
+interface ClientRegistrarInterface {}
+PHP);
+        self::assertSame([], $this->violations($graph));
+        self::assertSame([
+            'Archetype\Database\ClientProviderInterface (registry.php:3) -> Archetype\Database\ClientRegistry (registry.php:6)'
+            . ' -> Archetype\Database\CustomProvider (registry.php:8) -> Archetype\Database\ClientProviderInterface',
+        ], $graph->cycles('Archetype\\Database\\', self::PROVIDER_COMPATIBILITY));
+    }
+
     /** @return list<string> */
     private function violations(PhpTypeGraph $graph): array
     {
@@ -119,6 +169,14 @@ PHP);
     private function forbidden(string $owner, string $target): ?string
     {
         $codegen = 'archetype\\codegen\\';
+        // ClientProviderInterface::register(ClientRegistry ...) is a public compatibility boundary.
+        $database = 'archetype\\database\\';
+        if (str_starts_with($owner, $database)
+            && $target === $database . 'clientregistry'
+            && $owner !== $database . 'clientproviderinterface'
+        ) {
+            return 'Database implementation depends on the concrete registry';
+        }
         if (str_starts_with($owner, $codegen . 'ir\\') && str_starts_with($target, 'archetype\\')
             && !str_starts_with($target, $codegen . 'ir\\')
         ) {
