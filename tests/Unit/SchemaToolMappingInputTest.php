@@ -93,7 +93,11 @@ XML);
 
             $create = $migration['statements'][$addTables ? 'up' : 'down'];
             $drop = $migration['statements'][$addTables ? 'down' : 'up'];
-            self::assertCount(3, $create);
+            self::assertSame(str_replace('"', $quote, [
+                'CREATE INDEX "idx_comments_post_id" ON "comments" ("post_id")',
+                'CREATE INDEX "idx_users_status_email" ON "users" ("status", "email")',
+                'CREATE UNIQUE INDEX "uidx_users_email" ON "users" ("email")',
+            ]), array_slice($create, 3));
             self::assertCount(3, $drop);
             foreach (['comments', 'posts', 'users'] as $i => $table) {
                 $name = $quote . $table . $quote;
@@ -147,7 +151,7 @@ XML);
             $sql = $tool->execute(new SchemaOptions(...$inputs, action: 'diff', sql: true, db: 'pg'));
             self::assertSame('pgsql', $sql->sqlDiff['driver']);
             self::assertContains('DROP TABLE IF EXISTS "users"', $sql->sqlDiff['rollback']);
-            self::assertCount(3, $sql->sqlDiff['statements']);
+            self::assertCount(6, $sql->sqlDiff['statements']);
         } finally {
             unlink($empty . '/no-meta.xml');
             rmdir($empty);

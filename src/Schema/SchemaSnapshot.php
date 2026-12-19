@@ -38,6 +38,73 @@ final class SchemaSnapshot
         return $drivers;
     }
 
+    /**
+     * Validate key references after all tables are known, regardless of input order.
+     *
+     * @param array<string,TableDefinition> $tables
+     * @return array<string,TableDefinition>
+     */
+    public static function resolveKeys(array $tables): array
+    {
+        foreach ($tables as $name => $table) {
+            if (!empty($table['primaryKey'])) {
+                self::requireColumns($table, $table['primaryKey'], "tables.{$name}.primaryKey");
+            }
+            foreach ($table['indexes'] ?? [] as $id => $index) {
+                self::requireColumns($table, $index['columns'], "tables.{$name}.indexes.{$id}.columns");
+            }
+            foreach ($table['foreignKeys'] ?? [] as $id => $key) {
+                $path = "tables.{$name}.foreignKeys.{$id}";
+                self::requireColumns($table, $key['columns'], $path . '.columns');
+                $parent = $key['refTable'];
+                if (!isset($tables[$parent])) {
+                    throw new InvalidArgumentException("Unknown table '{$parent}' at {$path}.refTable.");
+                }
+                if (count($key['columns']) !== count($key['refColumns'])) {
+                    throw new InvalidArgumentException("Expected the same number of columns and refColumns at {$path}.");
+                }
+                self::requireColumns($tables[$parent], $key['refColumns'], $path . '.refColumns');
+                $key['onUpdate'] = self::foreignKeyAction($key['onUpdate'] ?? null, 'ON UPDATE', $path);
+                $key['onDelete'] = self::foreignKeyAction($key['onDelete'] ?? null, 'ON DELETE', $path);
+                $tables[$name]['foreignKeys'][$id] = $key;
+            }
+        }
+        return $tables;
+    }
+
+    /**
+     * @param TableDefinition $table
+     * @param string[] $columns
+     */
+    private static function requireColumns(array $table, array $columns, string $path): void
+    {
+        if ($columns === []) {
+            throw new InvalidArgumentException("Expected at least one column at {$path}.");
+        }
+        $seen = [];
+        foreach ($columns as $column) {
+            if (!isset($table['columns'][$column])) {
+                throw new InvalidArgumentException("Unknown column '{$column}' at {$path}.");
+            }
+            if (isset($seen[$column])) {
+                throw new InvalidArgumentException("Duplicate column '{$column}' at {$path}.");
+            }
+            $seen[$column] = true;
+        }
+    }
+
+    private static function foreignKeyAction(?string $value, string $context, string $path): ?string
+    {
+        $action = strtoupper((string)preg_replace('/ +/', ' ', trim($value ?? '', ' ')));
+        if ($action === '') {
+            return null;
+        }
+        if (!in_array($action, ['NO ACTION', 'RESTRICT', 'CASCADE', 'SET NULL', 'SET DEFAULT'], true)) {
+            throw new \RuntimeException("Unsafe foreign key {$context} action at {$path}.");
+        }
+        return $action;
+    }
+
     /** @return Snapshot */
     public static function fromJson(string $json): array
     {

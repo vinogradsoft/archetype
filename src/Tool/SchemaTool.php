@@ -481,8 +481,11 @@ final class SchemaTool
             );
         }
 
-        $differ = new SchemaDiffer();
-        $diff = $differ->diff($fromSnapshot, $toSnapshot, $driver);
+        try {
+            $diff = (new SchemaDiffer())->diff($fromSnapshot, $toSnapshot, $driver);
+        } catch (\InvalidArgumentException | \RuntimeException $error) {
+            $this->fail($error->getMessage(), ToolException::EXIT_INVALID_INPUT);
+        }
         $compatibility = (new SchemaCompatibilityChecker())->analyze($diff['details']);
 
         if ($options->compatStrict && $compatibility['breaking'] !== []) {
@@ -2552,11 +2555,8 @@ WHERE migration_id = :migration_id AND direction = :direction',
     {
         try {
             return (new SchemaSqlGenerator())->generate($from, $to, $driver, $schema);
-        } catch (\InvalidArgumentException $error) {
-            $this->fail(
-                $error->getMessage() . ' Specify --db pg|mysql when the inputs omit the driver. All supplied drivers must match.',
-                ToolException::EXIT_INVALID_INPUT
-            );
+        } catch (\InvalidArgumentException | \RuntimeException $error) {
+            $this->fail($error->getMessage(), ToolException::EXIT_INVALID_INPUT);
         }
     }
 

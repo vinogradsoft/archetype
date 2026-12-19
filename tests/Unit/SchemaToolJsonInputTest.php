@@ -108,6 +108,66 @@ final class SchemaToolJsonInputTest extends TestCase
         yield 'invalid foreign key' => ['{"tables":{"items":{"columns":{},"foreignKeys":{"fk":{"columns":["x"]}}}}}', 'fk.refTable'];
     }
 
+    /** @dataProvider invalidKeys */
+    public function testInvalidKeysPreserveThePreviousPlan(array $keys, string $reason): void
+    {
+        $id = ['type' => 'integer', 'nullable' => false];
+        $from = $this->writeSnapshot(['driver' => 'pgsql', 'tables' => []]);
+        $to = $this->writeSnapshot(['tables' => [
+            'notes' => ['columns' => ['id' => $id, 'station_id' => $id]] + $keys,
+            'stations' => ['columns' => ['id' => $id], 'primaryKey' => ['id']],
+        ]]);
+        $out = $this->writeFile('reviewed plan');
+        try {
+            (new SchemaTool())->execute(new SchemaOptions(action: 'plan', from: $from, to: $to, out: $out));
+            self::fail('A malformed key must not produce a migration.');
+        } catch (ToolException $error) {
+            self::assertSame(ToolException::EXIT_INVALID_INPUT, $error->exitCode());
+            self::assertStringContainsString($reason, $error->getMessage());
+            self::assertStringNotContainsString('--db', $error->getMessage());
+            self::assertSame('reviewed plan', file_get_contents($out));
+        }
+    }
+
+    public static function invalidKeys(): iterable
+    {
+        yield 'unknown primary key column' => [['primaryKey' => ['other']], 'notes.primaryKey'];
+        yield 'empty index' => [['indexes' => ['ix' => ['columns' => []]]], 'notes.indexes.ix'];
+        yield 'unknown index column' => [['indexes' => ['ix' => ['columns' => ['other']]]], 'notes.indexes.ix'];
+        yield 'duplicate index column' => [['indexes' => ['ix' => ['columns' => ['id', 'id']]]], 'notes.indexes.ix'];
+        $key = ['columns' => ['station_id'], 'refTable' => 'stations', 'refColumns' => ['id']];
+        foreach ([
+            'empty key' => ['columns' => [], 'refColumns' => []],
+            'different arity' => ['columns' => ['station_id', 'id']],
+            'unknown child column' => ['columns' => ['missing']],
+            'unknown table' => ['refTable' => 'missing'],
+            'unknown parent column' => ['refColumns' => ['missing']],
+            'invalid action' => ['onUpdate' => 'unknown'],
+        ] as $label => $invalid) {
+            yield $label => [['foreignKeys' => ['fk' => $invalid + $key]], 'notes.foreignKeys.fk'];
+        }
+    }
+
+    public function testStrictIdempotencyChecksNewTableIndexesBeforeWritingThePlan(): void
+    {
+        $from = $this->writeSnapshot(['driver' => 'pgsql', 'tables' => []]);
+        $to = $this->writeSnapshot(['tables' => ['notes' => [
+            'columns' => ['station_id' => ['type' => 'integer', 'nullable' => false]],
+            'indexes' => ['ix_notes_station' => ['columns' => ['station_id']]],
+        ]]]);
+        $out = $this->writeFile('reviewed plan');
+        try {
+            (new SchemaTool())->execute(new SchemaOptions(
+                action: 'plan', from: $from, to: $to, out: $out, idempotentStrict: true,
+            ));
+            self::fail('Only the table creation is guarded.');
+        } catch (ToolException $error) {
+            self::assertSame(ToolException::EXIT_IDEMPOTENCY_BLOCK, $error->exitCode());
+            self::assertStringContainsString('ix_notes_station', $error->getMessage());
+            self::assertSame('reviewed plan', file_get_contents($out));
+        }
+    }
+
     public function testSnapshotJsonSizeLimitRejectsLargeInputBeforeDecode(): void
     {
         $this->withEnv('ARCHETYPE_SCHEMA_MAX_JSON_BYTES', '100', function (): void {

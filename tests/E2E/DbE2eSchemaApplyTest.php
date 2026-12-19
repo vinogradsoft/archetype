@@ -5,6 +5,7 @@ namespace Test\E2E;
 
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
+use Archetype\Schema\SchemaDiffer;
 use Archetype\Schema\SchemaExporter;
 use Archetype\Schema\SchemaSqlGenerator;
 use Archetype\Tool\SchemaOptions;
@@ -100,7 +101,9 @@ final class DbE2eSchemaApplyTest extends TestCase
 <mapper namespace="App\Notes">
     <resultMap id="NoteMap" type="App\Notes\Note" table="{$table}">
         <id property="id" column="id" dbType="integer"/>
+        <result property="stationId" column="station_id" dbType="integer" nullable="false"/>
         <result property="body" column="body" dbType="text" nullable="false"/>
+        <index columns="station_id,id"/>
     </resultMap>
 </mapper>
 XML;
@@ -111,15 +114,19 @@ XML;
             ));
             $migration = $result->plan['migration'];
             self::assertSame($driver, $migration['driver']);
-            self::assertCount(1, $migration['statements']['up']);
+            self::assertCount(2, $migration['statements']['up']);
             self::assertCount(1, $migration['statements']['down']);
 
-            $client->update($migration['statements']['up'][0]);
+            foreach ($migration['statements']['up'] as $statement) {
+                $client->update($statement);
+            }
             self::assertCount(1, $client->select($lookup, ['name' => $table]));
-            $client->update("INSERT INTO {$quoted} (id, body) VALUES (1, 'Sensor moved')");
+            $client->update("INSERT INTO {$quoted} (id, station_id, body) VALUES (1, 2, 'Sensor moved')");
             self::assertSame([['body' => 'Sensor moved']], $client->select("SELECT body FROM {$quoted} WHERE id = 1"));
             $exported = (new SchemaExporter())->export($client);
             self::assertArrayHasKey($table, $exported['tables']);
+            $index = 'idx_' . $table . '_station_id_id';
+            self::assertSame(['station_id', 'id'], $exported['tables'][$table]['indexes'][$index]['columns']);
             $exported['tables'] = [$table => $exported['tables'][$table]];
             file_put_contents($snapshot, json_encode($exported, JSON_THROW_ON_ERROR));
             $repeat = (new SchemaTool())->execute(new SchemaOptions(
@@ -133,7 +140,11 @@ XML;
             self::assertSame($migration['statements']['down'], $restore['statements']);
             $client->update($migration['statements']['down'][0]);
             self::assertSame([], $client->select($lookup, ['name' => $table]));
-            $client->update($restore['rollback'][0]);
+            foreach ($restore['rollback'] as $statement) {
+                $client->update($statement);
+            }
+            $restored = (new SchemaExporter())->export($client);
+            self::assertSame($exported['tables'][$table], $restored['tables'][$table]);
             self::assertSame([], $client->select("SELECT id, body FROM {$quoted}"));
         } finally {
             foreach ($paths as $path) {
@@ -213,6 +224,204 @@ XML;
             self::assertSame('CASCADE', $next['onUpdate']);
         } finally {
             $client->update("DROP TABLE IF EXISTS {$table}");
+        }
+    }
+
+    /** @dataProvider databaseDrivers */
+    public function testNewTableEnforcesItsForeignKeyAndRoundTripsThroughThePlan(string $db, string $driver): void
+    {
+        $client = $this->client($db);
+        $suffix = bin2hex(random_bytes(6));
+        $stations = "arc_stations_{$suffix}";
+        $notes = "arc_notes_{$suffix}";
+        $fk = "fk_notes_station_{$suffix}";
+        $index = "ix_notes_station_{$suffix}";
+        $id = ['type' => 'integer', 'nullable' => false];
+        $before = ['driver' => $driver, 'tables' => [
+            $stations => ['columns' => ['id' => $id], 'primaryKey' => ['id']],
+        ]];
+        $after = $before;
+        $after['tables'][$notes] = [
+            'columns' => ['id' => $id, 'station_id' => $id],
+            'primaryKey' => ['id'],
+            'indexes' => [$index => ['columns' => ['station_id']]],
+            'foreignKeys' => [$fk => ['columns' => ['station_id'], 'refTable' => $stations, 'refColumns' => ['id']]],
+        ];
+        $from = $this->writeSnapshot($before);
+        $to = $this->writeSnapshot($after);
+        $tool = new SchemaTool();
+        $client->update("CREATE TABLE {$stations} (id integer NOT NULL PRIMARY KEY)");
+        try {
+            $client->update("INSERT INTO {$stations} (id) VALUES (1)");
+            $plan = $tool->execute(new SchemaOptions(action: 'plan', db: $db, from: $from, to: $to, json: true));
+            $migration = $plan->plan['migration'];
+            self::assertCount(3, $migration['statements']['up']);
+            $apply = $tool->execute(new SchemaOptions(action: 'apply', db: $db, from: $from, to: $to));
+            self::assertTrue($apply->applied);
+            self::assertSame($migration['statements']['up'], $apply->sqlDiff['statements']);
+            self::assertSame(3, $apply->executedStatements);
+            $client->update("INSERT INTO {$notes} (id, station_id) VALUES (10, 1)");
+            try {
+                $client->update("INSERT INTO {$notes} (id, station_id) VALUES (11, 2)");
+                self::fail('A row without a parent must be rejected.');
+            } catch (\PDOException $error) {
+                self::assertSame($driver === 'pgsql' ? '23503' : '23000', $error->getCode());
+            }
+            $export = (new SchemaExporter())->export($client);
+            $export['tables'] = array_intersect_key($export['tables'], $after['tables']);
+            self::assertSame(['station_id'], $export['tables'][$notes]['indexes'][$index]['columns']);
+            self::assertSame($stations, $export['tables'][$notes]['foreignKeys'][$fk]['refTable']);
+            self::assertSame([], (new SchemaDiffer())->diff($export, $after)['changes']);
+            $actual = $this->writeSnapshot($export);
+            $repeat = $tool->execute(new SchemaOptions(action: 'plan', from: $actual, to: $to, json: true));
+            self::assertSame(['up' => [], 'down' => []], $repeat->plan['migration']['statements']);
+
+            $down = $tool->execute(new SchemaOptions(action: 'apply', db: $db, from: $from, to: $to, rollback: true));
+            self::assertTrue($down->applied);
+            self::assertSame($migration['statements']['down'], $down->sqlDiff['rollback']);
+            self::assertArrayNotHasKey($notes, (new SchemaExporter())->export($client)['tables']);
+            self::assertCount(1, $client->select("SELECT id FROM {$stations} WHERE id = 1"));
+        } finally {
+            unlink($from);
+            unlink($to);
+            if (isset($actual)) {
+                unlink($actual);
+            }
+            $client->update("DROP TABLE IF EXISTS {$notes}");
+            $client->update("DROP TABLE IF EXISTS {$stations}");
+            foreach ([$apply ?? null, $down ?? null] as $result) {
+                if ($result?->applied) {
+                    $client->delete('DELETE FROM schema_migrations WHERE migration_id = :id AND direction = :direction', [
+                        'id' => $result->applyInfo['migrationId'],
+                        'direction' => $result->direction,
+                    ]);
+                }
+            }
+        }
+    }
+
+    /** @dataProvider databaseDrivers */
+    public function testMutualReferencesSurviveIndexReplacementAndRollback(string $db, string $driver): void
+    {
+        $client = $this->client($db);
+        $suffix = bin2hex(random_bytes(6));
+        $group = "arc_groups_{$suffix}";
+        $member = "arc_members_{$suffix}";
+        $lead = "fk_lead_{$suffix}";
+        $owner = "fk_owner_{$suffix}";
+        $id = ['type' => 'integer', 'nullable' => false];
+        $empty = ['driver' => $driver, 'tables' => []];
+        $target = ['tables' => [
+            $member => [
+                'columns' => ['id' => $id, 'group_code' => $id],
+                'primaryKey' => ['id'],
+                'indexes' => [$member . '_code' => ['columns' => ['group_code']]],
+                'foreignKeys' => [$owner => ['columns' => ['group_code'], 'refTable' => $group, 'refColumns' => ['code']]],
+            ],
+            $group => [
+                'columns' => ['id' => $id, 'code' => $id, 'lead_id' => ['type' => 'integer', 'nullable' => true]],
+                'primaryKey' => ['id'],
+                'indexes' => [$group . '_code' => ['columns' => ['code'], 'unique' => true]],
+                'foreignKeys' => [$lead => [
+                    'columns' => ['lead_id'], 'refTable' => $member, 'refColumns' => ['id'], 'onDelete' => 'SET NULL',
+                ]],
+            ],
+        ]];
+        $generator = new SchemaSqlGenerator();
+        $exporter = new SchemaExporter();
+        $create = $generator->generate($empty, $target);
+        try {
+            foreach ($create['statements'] as $statement) {
+                $client->update($statement);
+            }
+            $actual = $exporter->export($client);
+            $actual['tables'] = array_intersect_key($actual['tables'], $target['tables']);
+            self::assertSame([], (new SchemaDiffer())->diff($actual, $target)['changes']);
+            self::assertSame([], $generator->generate($actual, $target)['statements']);
+
+            $client->update("INSERT INTO {$group} (id, code) VALUES (1, 42)");
+            $client->update("INSERT INTO {$member} (id, group_code) VALUES (11, 42)");
+            $client->update("UPDATE {$group} SET lead_id = 11 WHERE id = 1");
+            $renamed = $target;
+            foreach ([$group, $member] as $table) {
+                $renamed['tables'][$table]['indexes'] = [
+                    $table . '_by_code' => $target['tables'][$table]['indexes'][$table . '_code'],
+                ];
+            }
+            $replace = $generator->generate($actual, $renamed);
+            foreach (['statements' => $renamed, 'rollback' => $target] as $direction => $expected) {
+                foreach ($replace[$direction] as $statement) {
+                    $client->update($statement);
+                }
+                $current = $exporter->export($client);
+                $current['tables'] = array_intersect_key($current['tables'], $expected['tables']);
+                self::assertSame([], $generator->generate($current, $expected)['statements']);
+                self::assertCount(1, $client->select("SELECT id FROM {$group} WHERE lead_id = 11"));
+            }
+
+            $client->delete("DELETE FROM {$member} WHERE id = 11");
+            self::assertCount(1, $client->select("SELECT id FROM {$group} WHERE lead_id IS NULL"));
+            foreach ($create['rollback'] as $statement) {
+                $client->update($statement);
+            }
+            self::assertSame([], array_intersect_key($exporter->export($client)['tables'], $target['tables']));
+        } finally {
+            $remaining = $exporter->export($client)['tables'];
+            if (isset($remaining[$group]['foreignKeys'][$lead])) {
+                $drop = $driver === 'pgsql' ? 'DROP CONSTRAINT' : 'DROP FOREIGN KEY';
+                $client->update("ALTER TABLE {$group} {$drop} {$lead}");
+            }
+            $client->update("DROP TABLE IF EXISTS {$member}");
+            $client->update("DROP TABLE IF EXISTS {$group}");
+        }
+    }
+
+    /** @dataProvider databaseDrivers */
+    public function testChangingTheReferencedPrimaryKeyBeforeDroppingItsColumn(string $db, string $driver): void
+    {
+        $client = $this->client($db);
+        $suffix = bin2hex(random_bytes(6));
+        $parent = 'arc_parent_' . $suffix;
+        $child = 'arc_child_' . $suffix;
+        $id = ['type' => 'integer', 'nullable' => false];
+        $from = ['driver' => $driver, 'tables' => [
+            $parent => ['columns' => ['id' => $id], 'primaryKey' => ['id']],
+            $child => [
+                'columns' => ['id' => $id, 'parent_id' => $id],
+                'primaryKey' => ['id'],
+                'foreignKeys' => ['fk_parent_' . $suffix => [
+                    'columns' => ['parent_id'], 'refTable' => $parent, 'refColumns' => ['id'],
+                ]],
+            ],
+        ]];
+        $generator = new SchemaSqlGenerator();
+        $initial = $generator->generate(['tables' => []], $from);
+        try {
+            foreach ($initial['statements'] as $statement) {
+                $client->update($statement);
+            }
+            foreach ([true, false] as $keepOldColumn) {
+                $to = $from;
+                $to['tables'][$parent] = ['columns' => ['code' => $id], 'primaryKey' => ['code']];
+                if ($keepOldColumn) {
+                    $to['tables'][$parent]['columns']['id'] = $id;
+                    $to['tables'][$parent]['indexes']['ux_id_' . $suffix] = ['columns' => ['id'], 'unique' => true];
+                } else {
+                    $to['tables'][$child]['foreignKeys']['fk_parent_' . $suffix]['refColumns'] = ['code'];
+                }
+                $plan = $generator->generate($from, $to);
+                foreach (['statements' => $to, 'rollback' => $from] as $direction => $expected) {
+                    foreach ($plan[$direction] as $statement) {
+                        $client->update($statement);
+                    }
+                    $actual = (new SchemaExporter())->export($client);
+                    $actual['tables'] = array_intersect_key($actual['tables'], $from['tables']);
+                    self::assertSame([], $generator->generate($actual, $expected)['statements']);
+                }
+            }
+        } finally {
+            $client->update("DROP TABLE IF EXISTS {$child}");
+            $client->update("DROP TABLE IF EXISTS {$parent}");
         }
     }
 

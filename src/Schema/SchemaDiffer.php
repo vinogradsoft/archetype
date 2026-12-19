@@ -6,7 +6,6 @@ namespace Archetype\Schema;
 /**
  * @phpstan-import-type Snapshot from SchemaSnapshot
  * @phpstan-import-type ColumnDefinition from SchemaSnapshot
- * @phpstan-import-type IndexDefinition from SchemaSnapshot
  * @phpstan-import-type ForeignKeyDefinition from SchemaSnapshot
  */
 final class SchemaDiffer
@@ -26,6 +25,7 @@ final class SchemaDiffer
         $fromTables = $from['tables'];
         $toTables = $to['tables'];
 
+        $keyChanges = TableKeyChanges::between($driver, $fromTables, $toTables);
         $fromTableNames = array_keys($fromTables);
         $toTableNames = array_keys($toTables);
         sort($fromTableNames);
@@ -47,8 +47,33 @@ final class SchemaDiffer
 
             $this->diffColumns($driver, $table, $fromTable['columns'], $toTable['columns'], $changes, $details);
             $this->diffPrimaryKey($table, $fromTable['primaryKey'] ?? [], $toTable['primaryKey'] ?? [], $changes, $details);
-            $this->diffForeignKeys($table, $fromTable['foreignKeys'] ?? [], $toTable['foreignKeys'] ?? [], $changes, $details);
-            $this->diffIndexes($table, $fromTable['indexes'] ?? [], $toTable['indexes'] ?? [], $changes, $details);
+            $keys = $keyChanges[$table];
+            foreach ($keys->foreignKeys as $name => [$before, $after]) {
+                if ($before !== null) {
+                    $this->describeForeignKey($table, $name, $before, false, $changes, $details);
+                }
+                if ($after !== null) {
+                    $this->describeForeignKey($table, $name, $after, true, $changes, $details);
+                }
+            }
+            foreach ($keys->indexes as $name => [$before, $after]) {
+                if ($before === null) {
+                    $changes[] = "+ index {$table}.{$name}";
+                    $details[] = ['op' => 'add_index', 'table' => $table, 'index' => $name, 'def' => $after];
+                } elseif ($after === null) {
+                    $changes[] = "- index {$table}.{$name}";
+                    $details[] = ['op' => 'drop_index', 'table' => $table, 'index' => $name, 'def' => $before];
+                } else {
+                    $changes[] = "~ index {$table}.{$name}";
+                    $details[] = [
+                        'op' => 'alter_index',
+                        'table' => $table,
+                        'index' => $name,
+                        'from' => $before,
+                        'to' => $after,
+                    ];
+                }
+            }
         }
 
         return ['changes' => $changes, 'details' => $details];
@@ -149,88 +174,24 @@ final class SchemaDiffer
     }
 
     /**
-     * @param array<string,ForeignKeyDefinition> $from
-     * @param array<string,ForeignKeyDefinition> $to
+     * @param ForeignKeyDefinition $fk
      * @param string[] $changes
      * @param array<int,array<string,mixed>> $details
      */
-    private function diffForeignKeys(string $table, array $from, array $to, array &$changes, array &$details): void
-    {
-        $fromSig = $this->fkSignatureMap($from);
-        $toSig = $this->fkSignatureMap($to);
-
-        foreach (array_diff_key($toSig, $fromSig) as $sig => $info) {
-            $changes[] = "+ foreign key {$table}: {$info['label']}";
-            $details[] = ['op' => 'add_fk', 'table' => $table, 'fk' => $info];
-        }
-        foreach (array_diff_key($fromSig, $toSig) as $sig => $info) {
-            $changes[] = "- foreign key {$table}: {$info['label']}";
-            $details[] = ['op' => 'drop_fk', 'table' => $table, 'fk' => $info];
-        }
-    }
-
-    /**
-     * @param array<string,IndexDefinition> $from
-     * @param array<string,IndexDefinition> $to
-     * @param string[] $changes
-     * @param array<int,array<string,mixed>> $details
-     */
-    private function diffIndexes(string $table, array $from, array $to, array &$changes, array &$details): void
-    {
-        $fromNames = array_keys($from);
-        $toNames = array_keys($to);
-        sort($fromNames);
-        sort($toNames);
-
-        foreach (array_diff($toNames, $fromNames) as $name) {
-            $changes[] = "+ index {$table}.{$name}";
-            $details[] = ['op' => 'add_index', 'table' => $table, 'index' => $name, 'def' => $to[$name]];
-        }
-        foreach (array_diff($fromNames, $toNames) as $name) {
-            $changes[] = "- index {$table}.{$name}";
-            $details[] = ['op' => 'drop_index', 'table' => $table, 'index' => $name, 'def' => $from[$name]];
-        }
-        foreach (array_intersect($fromNames, $toNames) as $name) {
-            $a = $from[$name];
-            $b = $to[$name];
-            if ($a['columns'] !== $b['columns'] || ($a['unique'] ?? false) !== ($b['unique'] ?? false)) {
-                $changes[] = "~ index {$table}.{$name}";
-                $details[] = [
-                    'op' => 'alter_index',
-                    'table' => $table,
-                    'index' => $name,
-                    'from' => $a,
-                    'to' => $b,
-                ];
-            }
-        }
-    }
-
-    /**
-     * @param array<string,ForeignKeyDefinition> $fks
-     * @return array<string,array{label:string,columns:string[],refTable:string,refColumns:string[],onUpdate:?string,onDelete:?string}>
-     */
-    private function fkSignatureMap(array $fks): array
-    {
-        $out = [];
-        foreach ($fks as $name => $fk) {
-            $columns = $fk['columns'];
-            $refColumns = $fk['refColumns'];
-            $refTable = $fk['refTable'];
-            $onUpdate = $fk['onUpdate'] ?? null;
-            $onDelete = $fk['onDelete'] ?? null;
-            $sig = implode(',', $columns) . '->' . $refTable . '(' . implode(',', $refColumns) . ')';
-            $sig .= '|U:' . ($onUpdate ?? '') . '|D:' . ($onDelete ?? '');
-            $label = implode(',', $columns) . ' -> ' . $refTable . '(' . implode(',', $refColumns) . ')';
-            $out[$sig] = [
-                'label' => $label,
-                'columns' => $columns,
-                'refTable' => $refTable,
-                'refColumns' => $refColumns,
-                'onUpdate' => $onUpdate,
-                'onDelete' => $onDelete,
-            ];
-        }
-        return $out;
+    private function describeForeignKey(
+        string $table,
+        string $name,
+        array $fk,
+        bool $added,
+        array &$changes,
+        array &$details,
+    ): void {
+        $label = implode(',', $fk['columns']) . ' -> ' . $fk['refTable'] . '(' . implode(',', $fk['refColumns']) . ')';
+        $changes[] = ($added ? '+' : '-') . " foreign key {$table}.{$name}: {$label}";
+        $details[] = [
+            'op' => $added ? 'add_fk' : 'drop_fk',
+            'table' => $table,
+            'fk' => ['name' => $name, 'label' => $label] + $fk + ['onUpdate' => null, 'onDelete' => null],
+        ];
     }
 }

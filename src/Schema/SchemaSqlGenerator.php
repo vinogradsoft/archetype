@@ -79,7 +79,7 @@ final class SchemaSqlGenerator
             }
             $resolved = $driver;
         }
-        return $resolved ?? throw new \InvalidArgumentException('A database driver is required to generate schema SQL.');
+        return $resolved ?? throw new \InvalidArgumentException('A database driver is required to generate schema SQL. Specify --db pg|mysql.');
     }
 
     /**
@@ -92,37 +92,44 @@ final class SchemaSqlGenerator
         $fromTables = $from['tables'];
         $toTables = $to['tables'];
 
-        $statements = [];
+        $changes = TableKeyChanges::between($driver, $fromTables, $toTables);
+        $dropForeignKeys = $dropTables = $dropIndexes = [];
+        $createTables = $alterTables = $createIndexes = $addForeignKeys = [];
 
-        $fromNames = array_keys($fromTables);
-        $toNames = array_keys($toTables);
-        sort($fromNames);
-        sort($toNames);
+        foreach ($changes as $table => $keys) {
+            $before = $fromTables[$table] ?? null;
+            $after = $toTables[$table] ?? null;
+            if ($after === null) {
+                $dropTables[] = $this->dropTableSql($driver, $table);
+            } elseif ($before === null) {
+                $createTables[] = $this->createTableSql($driver, $table, $after);
+            } else {
+                $this->alterTableSql($driver, $table, $before, $after, $alterTables);
+            }
 
-        $addTables = array_values(array_diff($toNames, $fromNames));
-        $dropTables = array_values(array_diff($fromNames, $toNames));
-        $commonTables = array_values(array_intersect($fromNames, $toNames));
-
-        foreach ($dropTables as $table) {
-            $statements[] = $this->dropTableSql($driver, $table);
+            foreach ($keys->indexes as $name => [$old, $new]) {
+                if ($old !== null && $after !== null) {
+                    $dropIndexes[] = $this->dropIndexSql($driver, $table, $name);
+                }
+                if ($new !== null) {
+                    $createIndexes[] = $this->createIndexSql($driver, $table, $name, $new);
+                }
+            }
+            foreach ($keys->foreignKeyOperations($changes) as $name => [$old, $new]) {
+                if ($old !== null) {
+                    $dropForeignKeys[] = $this->dropFkSql($driver, $table, $name);
+                }
+                if ($new !== null) {
+                    $addForeignKeys[] = $this->addFkSql($driver, $table, $name, $new);
+                }
+            }
         }
 
-        foreach ($addTables as $table) {
-            $def = $toTables[$table];
-            $statements[] = $this->createTableSql($driver, $table, $def);
-        }
-
-        foreach ($commonTables as $table) {
-            $fromTable = $fromTables[$table];
-            $toTable = $toTables[$table];
-
-            $this->diffColumnsSql($driver, $table, $fromTable, $toTable, $statements);
-            $this->diffPrimaryKeySql($driver, $table, $fromTable, $toTable, $statements);
-            $this->diffIndexesSql($driver, $table, $fromTable, $toTable, $statements);
-            $this->diffForeignKeysSql($driver, $table, $fromTable, $toTable, $statements);
-        }
-
-        return $statements;
+        // Both sides of every reference must exist and have their final keys.
+        return [
+            ...$dropForeignKeys, ...$dropTables, ...$dropIndexes,
+            ...$createTables, ...$alterTables, ...$createIndexes, ...$addForeignKeys,
+        ];
     }
 
     /** @param TableDefinition $def */
@@ -151,7 +158,7 @@ final class SchemaSqlGenerator
      * @param TableDefinition $toTable
      * @param list<string> $statements
      */
-    private function diffColumnsSql(string $driver, string $table, array $fromTable, array $toTable, array &$statements): void
+    private function alterTableSql(string $driver, string $table, array $fromTable, array $toTable, array &$statements): void
     {
         $fromCols = $fromTable['columns'];
         $toCols = $toTable['columns'];
@@ -160,15 +167,20 @@ final class SchemaSqlGenerator
         sort($fromNames);
         sort($toNames);
 
+        // Add any replacement columns first. MySQL drops the primary key
+        // implicitly if its last column disappears before the switch.
+        foreach (array_diff($toNames, $fromNames) as $name) {
+            $statements[] = 'ALTER TABLE ' . $this->quoteIdent($driver, $table) . ' ADD COLUMN ' . $this->columnDefinition($driver, $name, $toCols[$name]);
+        }
+
+        $this->diffPrimaryKeySql($driver, $table, $fromTable, $toTable, $statements);
+
         foreach (array_diff($fromNames, $toNames) as $name) {
             if ($driver === 'pgsql') {
                 $statements[] = 'ALTER TABLE ' . $this->quoteIdent($driver, $table) . ' DROP COLUMN IF EXISTS ' . $this->quoteIdent($driver, $name);
             } else {
                 $statements[] = 'ALTER TABLE ' . $this->quoteIdent($driver, $table) . ' DROP COLUMN ' . $this->quoteIdent($driver, $name);
             }
-        }
-        foreach (array_diff($toNames, $fromNames) as $name) {
-            $statements[] = 'ALTER TABLE ' . $this->quoteIdent($driver, $table) . ' ADD COLUMN ' . $this->columnDefinition($driver, $name, $toCols[$name]);
         }
 
         foreach (array_intersect($fromNames, $toNames) as $name) {
@@ -241,62 +253,10 @@ final class SchemaSqlGenerator
         }
     }
 
-    /**
-     * @param TableDefinition $fromTable
-     * @param TableDefinition $toTable
-     * @param list<string> $statements
-     */
-    private function diffIndexesSql(string $driver, string $table, array $fromTable, array $toTable, array &$statements): void
+    private function dropFkSql(string $driver, string $table, string $name): string
     {
-        $from = $fromTable['indexes'] ?? [];
-        $to = $toTable['indexes'] ?? [];
-        $fromNames = array_keys($from);
-        $toNames = array_keys($to);
-        sort($fromNames);
-        sort($toNames);
-
-        foreach (array_diff($fromNames, $toNames) as $name) {
-            $statements[] = $this->dropIndexSql($driver, $table, $name);
-        }
-        foreach (array_diff($toNames, $fromNames) as $name) {
-            $statements[] = $this->createIndexSql($driver, $table, $name, $to[$name]);
-        }
-        foreach (array_intersect($fromNames, $toNames) as $name) {
-            $a = $from[$name];
-            $b = $to[$name];
-            if ($a['columns'] !== $b['columns'] || ($a['unique'] ?? false) !== ($b['unique'] ?? false)) {
-                $statements[] = $this->dropIndexSql($driver, $table, $name);
-                $statements[] = $this->createIndexSql($driver, $table, $name, $b);
-            }
-        }
-    }
-
-    /**
-     * @param TableDefinition $fromTable
-     * @param TableDefinition $toTable
-     * @param list<string> $statements
-     */
-    private function diffForeignKeysSql(string $driver, string $table, array $fromTable, array $toTable, array &$statements): void
-    {
-        $from = $fromTable['foreignKeys'] ?? [];
-        $to = $toTable['foreignKeys'] ?? [];
-        $fromNames = array_keys($from);
-        $toNames = array_keys($to);
-        sort($fromNames);
-        sort($toNames);
-
-        foreach (array_diff($fromNames, $toNames) as $name) {
-            if ($driver === 'mysql') {
-                $statements[] = 'ALTER TABLE ' . $this->quoteIdent($driver, $table)
-                    . ' DROP FOREIGN KEY ' . $this->quoteIdent($driver, $name);
-            } else {
-                $statements[] = 'ALTER TABLE ' . $this->quoteIdent($driver, $table)
-                    . ' DROP CONSTRAINT IF EXISTS ' . $this->quoteIdent($driver, $name);
-            }
-        }
-        foreach (array_diff($toNames, $fromNames) as $name) {
-            $statements[] = $this->addFkSql($driver, $table, $name, $to[$name]);
-        }
+        $drop = $driver === 'mysql' ? ' DROP FOREIGN KEY ' : ' DROP CONSTRAINT IF EXISTS ';
+        return 'ALTER TABLE ' . $this->quoteIdent($driver, $table) . $drop . $this->quoteIdent($driver, $name);
     }
 
     /** @param ForeignKeyDefinition $fk */
@@ -310,11 +270,11 @@ final class SchemaSqlGenerator
             . ' FOREIGN KEY (' . $this->joinColumns($driver, $cols) . ')'
             . ' REFERENCES ' . $this->quoteIdent($driver, (string)$refTable)
             . ' (' . $this->joinColumns($driver, $refCols) . ')';
-        $onUpdate = $this->normalizeFkAction($fk['onUpdate'] ?? null, 'ON UPDATE');
+        $onUpdate = $fk['onUpdate'] ?? null;
         if ($onUpdate !== null) {
             $sql .= ' ON UPDATE ' . $onUpdate;
         }
-        $onDelete = $this->normalizeFkAction($fk['onDelete'] ?? null, 'ON DELETE');
+        $onDelete = $fk['onDelete'] ?? null;
         if ($onDelete !== null) {
             $sql .= ' ON DELETE ' . $onDelete;
         }
@@ -402,26 +362,6 @@ final class SchemaSqlGenerator
         }
         $this->assertSafeDefaultRawFragment($driver, $def, 'column default');
         return $def;
-    }
-
-    private function normalizeFkAction(mixed $value, string $context): ?string
-    {
-        if ($value === null) {
-            return null;
-        }
-
-        $raw = trim((string)$value);
-        if ($raw === '') {
-            return null;
-        }
-        $this->assertSafeSqlFragment($raw, "foreign key {$context}");
-
-        $normalized = strtoupper((string)preg_replace('/\s+/', ' ', $raw));
-        if (!in_array($normalized, ['NO ACTION', 'RESTRICT', 'CASCADE', 'SET NULL', 'SET DEFAULT'], true)) {
-            throw new \RuntimeException("Unsupported foreign key {$context} action '{$raw}'");
-        }
-
-        return $normalized;
     }
 
     private function assertSafeColumnTypeFragment(string $value, string $context): void
