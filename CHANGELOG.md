@@ -10,6 +10,8 @@
 
 ### Changed
 
+- Include the referenced tables and columns in schema snapshots. Invalid keys stop plan generation before the output file changes. Structural diffs identify foreign keys by constraint name and report changes to their targets and actions.
+- For compiler integrations, iterate `TableSchemaIr::getIndexes()` as `$name => $index`. The key is the resolved database name, including for unnamed XML indexes. Declare the table and each indexed column, and use distinct index names within the table.
 - Regenerate mappers that cache collections. To move a member, map the foreign key in the read result, bind the previous key separately in `WHERE` or provide a lookup by ID. A property declared only in a write map cannot establish the previous owner.
 - For compiler integrations, call `CollectionCacheMutationPlanner::planWriteGraphEmission($mapper, $map, $cache, $mutationKind)` once per operation. It returns a list of relation plans and rejects unsupported writes during generation. The statement validator now exposes `assertStatementContracts()`.
 - For compiler integrations, `MapperIr::getInterface()` now returns `?InterfaceIr`. Read the name with `$mapper->getInterface()?->name`. Its `methods` map contains the checked signatures. Parameters and return types share `SignatureTypeIr`, with `name`, `allowsNull` and `builtin`.
@@ -51,6 +53,8 @@
 
 ### Fixed
 
+- Schema migrations now create secondary indexes and foreign keys on new tables. Both directions handle tables that reference each other and rebuild affected foreign keys when replacing a supporting key. Export the current schema and rebuild pending plans before applying them.
+- PostgreSQL exports preserve composite foreign key column pairs and references to unique indexes. MariaDB exports distinguish SQL `NULL` from the string `'NULL'`.
 - Collection invalidations for graph writes wait for the outer commit and respect savepoint rollback. Partial writes resolve keys before SQL, including composite keys with unsaved fields. A deferred callback no longer needs the field mask.
 - Successive moves through the same mapper invalidate the correct lists. Direct updates discard stale snapshots when the collection key changes. A direct update or delete that affects zero rows leaves the collection cache untouched.
 - Code generation rejects static mapper methods, returns by reference and unsupported compound types before writing files. Diagnostics name the interface and method. Nullable types, inherited methods, default arguments and parameters passed by reference remain supported.

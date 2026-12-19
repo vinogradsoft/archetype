@@ -87,6 +87,22 @@ For an existing application, take a fresh snapshot with `schema export`. It read
 
 Use `schema plan` to save a plan for review. Inspect the SQL, manual steps and rollback policy before running `schema apply` against a test database. Check `schema status` afterwards to see the recorded migration.
 
+### Add an index and a foreign key
+
+Use the [two station snapshots](../ru/reference/schema-tools.md#таблица-с-индексом-и-внешним-ключом) to try this offline. Save the first JSON block as `var/schema/stations.json` and the second as `var/schema/stations-with-notes.json`. Both include the parent table, `stations`. Use `--db mysql` for MySQL or MariaDB.
+
+```sh
+php vendor/bin/archetype schema diff --from var/schema/stations.json --to var/schema/stations-with-notes.json --db pg --sql --show-rollback
+```
+
+Expect three statements. The first creates `notes` with its primary key. The second creates `ix_notes_station` for lookups by station. The third adds `fk_notes_station` so the database rejects a note for a missing station. Rollback drops `notes` and its rows, leaving `stations` intact. The index and foreign key both require review (`recheck`). A second run would reuse their names, so `--idempotent-strict` blocks the plan.
+
+In a composite foreign key, each entry in `columns` references the entry at the same position in `refColumns`. The generator creates all tables and indexes before adding foreign keys, even when two tables reference each other. It removes the links between those tables before dropping both. For InnoDB, the plan includes a supporting index if no existing key starts with the child columns in order.
+
+XML supports `<index name="ix_notes_station" columns="station_id"/>` inside a `resultMap` with a table and a mapped `station_id` column. **To keep foreign keys, include them in a target JSON snapshot.** An XML target has no foreign keys, so a diff from a database with constraints can propose dropping them.
+
+After upgrading, export the current schema and rebuild pending plans. Older plans could omit indexes and foreign keys on new tables. Older PostgreSQL exports could also mispair composite keys or miss references to unique indexes. If you already ran a migration, compare the actual database with your target and review only the remaining changes.
+
 ## Inspect fixtures and caches
 
 - To see which [fixture files](../ru/reference/schema-tools.md#как-загрузить-тестовую-строку) the loader found, run `php vendor/bin/archetype seed --in var/schema/fixtures --dry-run`. Removing `--dry-run` executes the SQL. The optional `--truncate` flag clears tables first. Use a disposable database.
