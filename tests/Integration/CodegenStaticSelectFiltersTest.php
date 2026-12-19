@@ -58,9 +58,29 @@ SQL);
             self::assertStringNotContainsString('appendWhereClause', $this->methodCode($method));
         }
         self::assertStringContainsString(self::BASE . self::BOTH . self::VISIBLE . self::SORT, $this->methodCode('extremes'));
-        foreach (['dynamic', 'fragment', 'history', 'restricted'] as $method) {
+        foreach (['dynamic', 'fragment'] as $method) {
+            $code = $this->methodCode($method);
+            self::assertSame(1, substr_count($code, 'appendWhereClause('));
+            self::assertStringContainsString("appendWhereClause(\$sql, 'org_id = :orgId AND active = 1 AND deleted_at IS NULL')", $code);
+        }
+        foreach (['history', 'restricted'] as $method) {
             self::assertStringContainsString("appendWhereClause(\$sql, 'active = 1')", $this->methodCode($method));
         }
+    }
+
+    public function testEachFixedDisjunctionIsGroupedBeforeCombiningDynamicFilters(): void
+    {
+        $mapping = (new MappingCompiler())->compileXml(<<<'XML'
+<mapper namespace="Test\Generated\Scoped" globalFilter="active = 1 OR active = 2">
+  <select id="filtered" resultType="array" globalFilter="id = #{one} OR id = #{two}">
+    SELECT id FROM stations <if test="ordered"> ORDER BY id</if>
+  </select>
+</mapper>
+XML);
+        $variant = $mapping->sql['filtered']->standard;
+        self::assertSame(['(active = 1 OR active = 2) AND (id = :one OR id = :two)'], $variant->deferred->conditions);
+        self::assertSame(['one' => 'one', 'two' => 'two'], $variant->bindings);
+        self::assertSame([], $variant->filters);
     }
 
     public function testTenantValuesAndCollidingFilterNamesAreBoundOnEachCall(): void

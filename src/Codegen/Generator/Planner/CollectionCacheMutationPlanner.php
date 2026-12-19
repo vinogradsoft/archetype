@@ -5,7 +5,6 @@ namespace Archetype\Codegen\Generator\Planner;
 
 use Archetype\Codegen\Generator\CollectionKeyColumnCandidates;
 use Archetype\Codegen\Generator\CollectionKeyResolver;
-use Archetype\Codegen\Generator\GeneratorContext;
 use Archetype\Codegen\Generator\ResultMapTokenPropertyResolver;
 use Archetype\Codegen\Generator\WriteMapPropertyMatcher;
 use Archetype\Codegen\Ir\MapperIr;
@@ -26,7 +25,6 @@ use Archetype\Codegen\Ir\WriteMapIr;
 final class CollectionCacheMutationPlanner
 {
     public function __construct(
-        private readonly GeneratorContext $context,
         private readonly CollectionKeyResolver $keys = new CollectionKeyResolver(),
     ) {}
 
@@ -496,7 +494,7 @@ final class CollectionCacheMutationPlanner
         string $entity,
         string $token,
     ): ?string {
-        $root = $this->context->rootParamName($token);
+        $root = SqlParameterNames::root($token);
         if ($root === $token) {
             if ($map->findField($token) !== null) {
                 return $token;
@@ -623,7 +621,8 @@ final class CollectionCacheMutationPlanner
 
     private function failCrudMutation(StatementIr $statement, string $relationId, string $context): never
     {
-        throw new \RuntimeException(
+        throw new StatementPlanException(
+            $statement,
             "Cached collection relation '{$relationId}' requires deterministic collection-key invalidation for {$context}. Statement '{$statement->getId()}'."
         );
     }

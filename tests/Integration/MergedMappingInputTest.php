@@ -4,6 +4,8 @@ declare(strict_types=1);
 namespace Test\Integration;
 
 use Archetype\Cli\ArchetypeApplication;
+use Archetype\Codegen\Generator\StubGenerator;
+use Archetype\Codegen\MappingCompiler;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
 use Archetype\Mapper\MapperRegistry;
@@ -278,6 +280,70 @@ XML);
         (new SchemaTool())->execute(new SchemaOptions('diff', fromMapping: [$input], toMapping: [self::WEATHER]));
     }
 
+    public function testInvalidNestedFragmentReportsItsDefinitionBeforeWritingPhp(): void
+    {
+        $statement = $this->dir . '/statement.xml';
+        $fragment = $this->dir . '/fragment.xml';
+        $out = $this->dir . '/output';
+        file_put_contents($statement, <<<'XML'
+<mapper namespace="Weather">
+  <sql id="outer"><include refid="scope"/></sql>
+  <select id="read" resultType="int">SELECT 1 <include refid="outer"/></select>
+</mapper>
+XML);
+        file_put_contents($fragment, <<<'XML'
+<mapper namespace="Weather">
+  <sql id="scope"><choose>WHERE 1 = 0<when test="flag">WHERE 1 = 1</when></choose></sql>
+</mapper>
+XML);
+        $inputs = [$statement, $fragment];
+        $diag = (new DiagnosticsTool())->execute(new DiagnosticsOptions($inputs, noSql: true));
+        self::assertCount(1, $diag->parseErrors);
+        $message = $diag->parseErrors[0];
+        foreach ([$fragment, 'scope', 'id="read"', 'SQL text in <choose>'] as $label) {
+            self::assertStringContainsString($label, $message);
+        }
+        self::assertStringNotContainsString('XML line', $message);
+        try {
+            (new CodegenTool())->execute(new CodegenOptions($inputs, outDir: $out));
+            self::fail('Generation accepted misplaced SQL');
+        } catch (ToolException $error) {
+            self::assertSame($message, '[parse] ' . $error->getMessage());
+            self::assertDirectoryDoesNotExist($out);
+        }
+    }
+
+    public function testMergedAndInlineLiteralsKeepTheSameBytesAndSignature(): void
+    {
+        $head = '<mapper namespace="Test\Generated\SplitLiteral">';
+        $fragment = '<sql id="outer"><include refid="inner"/></sql><sql id="inner">#{p}</sql>';
+        $statement = <<<'XML'
+<select id="read" resultType="array">SELECT 'a<include refid="outer"/>' AS n</select>
+XML;
+        $inputs = [$this->dir . '/statement.xml', $this->dir . '/fragment.xml'];
+        file_put_contents($inputs[0], $head . $statement . '</mapper>');
+        file_put_contents($inputs[1], $head . $fragment . '</mapper>');
+        (new CodegenTool())->execute(new CodegenOptions($inputs, outDir: $this->dir . '/php'));
+        $compiler = new MappingCompiler();
+        $generator = new StubGenerator();
+        $files = $generator->generate($compiler->compileXml($head . $fragment . $statement . '</mapper>'));
+        foreach (["'a#{p}'", "'a<!-- x -->#{p}'", "'a<![CDATA[#{p}]]>'"] as $literal) {
+            $sql = '<select id="read" resultType="array">SELECT ' . $literal . ' AS n</select>';
+            $compiled = $compiler->compileXml($head . $sql . '</mapper>');
+            self::assertSame([], $compiled->mapper->getStatement('read')->getParamNames());
+            self::assertSame($files, $generator->generate($compiled));
+        }
+        foreach ($files as $file => $php) {
+            $path = $this->dir . '/php/' . $file;
+            self::assertSame($php, file_get_contents($path));
+            require_once $path;
+        }
+        $clients = new ClientRegistry();
+        $clients->register('default', static fn() => new PdoClient(new SqliteAccess([])));
+        $access = new \Test\Generated\SplitLiteral\SplitLiteralDataAccess($clients);
+        self::assertSame([['n' => 'a#{p}']], $access->read());
+    }
+
     public function testInvalidOptionsIdentifyTheExactProfileSource(): void
     {
         $base = $this->dir . '/base.xml';
@@ -297,6 +363,25 @@ XML);
         } catch (ToolException $error) {
             self::assertSame($message, $error->getMessage());
         }
+    }
+
+    public function testCompletedPlansCanBeReusedAcrossGenerateAndWrite(): void
+    {
+        $xml = file_get_contents(dirname(__DIR__) . '/fixtures/xml/codegen/codegen-post-select-collection-cache-write-map-alias-where.xml');
+        $mapping = (new MappingCompiler())->compileXml($xml);
+        $before = serialize($mapping);
+        $renderer = new StubGenerator();
+        $expected = $renderer->generate($mapping);
+        foreach (['first', 'second'] as $output) {
+            $dir = $this->dir . '/' . $output;
+            $files = $renderer->write($mapping, $dir);
+            self::assertCount(count($expected), $files);
+            foreach ($expected as $path => $php) {
+                self::assertSame($php, file_get_contents($dir . '/' . $path));
+            }
+        }
+        self::assertSame($before, serialize($mapping));
+        self::assertSame($expected, $renderer->generate(unserialize($before)));
     }
 
     public function testOverrideReplacesOnlyTheNamedSqlProfileAndKeepsOtherQueries(): void
@@ -505,6 +590,45 @@ XML);
         foreach ([$diag, $gen] as $message) {
             self::assertStringContainsString('HybridWeatherRepository::changeTemperature()', $message);
         }
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function incompleteCollectionKeys(): iterable
+    {
+        yield 'old owner unavailable' => ['unrecoverable-reparent'];
+        yield 'physical column changed' => ['write-map-physical-mutation'];
+    }
+
+    /** @dataProvider incompleteCollectionKeys */
+    public function testDiagnosticsAndGenerationRejectTheSameIncompleteCollectionKey(string $fixture): void
+    {
+        $prefix = dirname(__DIR__) . '/fixtures/xml/codegen/codegen-post-select-collection-cache-';
+        $invalid = $prefix . $fixture . '.xml';
+        $valid = $prefix . 'write-map-alias-where.xml';
+        $out = $this->dir . '/output';
+        $args = ['--in', $invalid, '--in', $valid];
+        $diag = ['diagnostics', ...$args, '--no-sql', '--json'];
+        $strict = json_decode($this->runCli([
+            'diagnostics', '--in', $invalid, '--no-sql', '--json', '--strict',
+        ], 2), true, flags: JSON_THROW_ON_ERROR);
+        self::assertTrue($strict['strictStopped']);
+        self::assertTrue($strict['sql']['skipped']);
+        self::assertSame(0, $strict['parse']['parsed']);
+        $all = json_decode($this->runCli($diag, 2), true, flags: JSON_THROW_ON_ERROR);
+        self::assertFalse($all['strictStopped']);
+        self::assertSame(1, $all['parse']['parsed']);
+        self::assertSame($strict['parse']['errors'], $all['parse']['errors']);
+        self::assertCount(1, $all['parse']['errors']);
+        $cause = substr($all['parse']['errors'][0], strlen('[parse] '));
+        foreach ([$invalid, 'Post::comments', 'updateComment', 'old-key source'] as $part) {
+            self::assertStringContainsString($part, $cause);
+        }
+        foreach ([['--dry-run'], []] as $mode) {
+            $error = $this->runCli(['codegen', ...$args, '--out', $out, ...$mode], 1);
+            self::assertStringContainsString($cause, $error);
+            self::assertDirectoryDoesNotExist($out);
+        }
+        $this->runCli(['codegen', '--in', $valid, '--dry-run']);
     }
 
     private function hybridWeatherInput(): string

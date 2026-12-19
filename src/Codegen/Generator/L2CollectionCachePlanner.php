@@ -17,8 +17,6 @@ use Archetype\Codegen\Ir\StatementIr;
  */
 final class L2CollectionCachePlanner
 {
-    public function __construct(private readonly GeneratorContext $context) {}
-
     public function plan(MapperIr $mapper): CollectionCachePlan
     {
         $relations = $mutations = [];
@@ -177,8 +175,8 @@ final class L2CollectionCachePlanner
             return $direct;
         }
 
-        $typePrefixCamel = lcfirst($this->context->classShortName($resultMap->getType()));
-        $typePrefixSnake = strtolower(preg_replace('/(?<!^)[A-Z]/', '_$0', $this->context->classShortName($resultMap->getType())) ?? '');
+        $typePrefixCamel = lcfirst(GeneratedNames::shortClass($resultMap->getType()));
+        $typePrefixSnake = strtolower(preg_replace('/(?<!^)[A-Z]/', '_$0', GeneratedNames::shortClass($resultMap->getType())) ?? '');
 
         $tokens = [$column, $paramName];
         foreach ([[$column, $typePrefixSnake], [$paramName, $typePrefixCamel]] as [$token, $prefix]) {

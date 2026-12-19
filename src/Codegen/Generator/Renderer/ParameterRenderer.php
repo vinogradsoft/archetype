@@ -3,25 +3,24 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Generator\Renderer;
 
-use Archetype\Codegen\Generator\BindPlan;
 use Archetype\Codegen\Generator\ParamContext;
 use Archetype\Codegen\Generator\Planner\WriteMapColumnPlanner;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\StatementIr;
 use Archetype\Codegen\Ir\Sql\SqlBindExpr;
 use Archetype\Codegen\Ir\Sql\SqlTestExpr;
-use Archetype\Codegen\Runtime\SqlHelper;
 
 /**
  * @phpstan-import-type SqlLocals from SqlNodeRenderer
  */
-final class BindPlanBuilder
+final class ParameterRenderer
 {
     public function __construct(
         private readonly PropertyAccessRenderer $propertyAccess
     ) {}
 
-    public function buildParamContext(MapperIr $mapper, StatementIr $statement): ParamContext
+    /** @param array<string, string> $paramKeyMap */
+    public function buildParamContext(MapperIr $mapper, StatementIr $statement, array $paramKeyMap): ParamContext
     {
         $signature = $statement->getMethodSignature();
         $objectParams = $signature?->objectParameters() ?? [];
@@ -52,81 +51,8 @@ final class BindPlanBuilder
             $singleObjectParam,
             $mapIdByParam,
             $bindNameSet,
-            $writeColumnsByParam
-        );
-    }
-
-    /**
-     * @param string[] $placeholders
-     */
-    public function buildBindPlan(array $placeholders, ParamContext $context): BindPlan
-    {
-        $paramKeyMap = $this->buildParamKeyMap($placeholders);
-        $bindings = [];
-        foreach ($placeholders as $placeholder) {
-            $key = $paramKeyMap[$placeholder] ?? $placeholder;
-            $bindings[$key] = $this->renderParamValueExpr($placeholder, $context);
-        }
-        return new BindPlan($bindings, $this->buildReplacementMap($placeholders, $paramKeyMap));
-    }
-
-    /**
-     * @param string[] $placeholders
-     * @return array<string, string>
-     */
-    public function buildParamKeyMap(array $placeholders): array
-    {
-        $used = [];
-        $map = [];
-        // Dynamic SQL owns the double-underscore namespace for loops and embedded queries.
-        foreach ($placeholders as $name) {
-            if (!str_contains($name, '.') && !str_starts_with($name, '__')) {
-                $map[$name] = $name;
-                $used[$name] = true;
-            }
-        }
-        foreach ($placeholders as $name) {
-            if (isset($map[$name])) {
-                continue;
-            }
-            $base = str_replace('.', '__', $name);
-            if (str_starts_with($base, '__')) {
-                $base = 'p' . $base;
-            }
-            $key = SqlHelper::availableParamName($base, $used);
-            $map[$name] = $key;
-            $used[$key] = true;
-        }
-
-        return $map;
-    }
-
-    /**
-     * @param string[] $params
-     * @param array<string, string> $paramKeyMap
-     * @return array<string, string>
-     */
-    public function buildReplacementMap(array $params, array $paramKeyMap): array
-    {
-        $replacements = [];
-        foreach ($params as $param) {
-            $key = $paramKeyMap[$param] ?? $param;
-            if ($key !== $param) {
-                $replacements[$param] = $key;
-            }
-        }
-        return $replacements;
-    }
-
-    /**
-     * @param array<string, string> $keys
-     * @return array<string, string> Policy column => SQL expression
-     */
-    public function buildInsertPolicy(StatementIr $statement, array $keys): array
-    {
-        return array_map(
-            static fn(string $value): string => SqlHelper::replaceParamKeys($value, $keys),
-            $statement->getInsertPolicyValues()
+            $writeColumnsByParam,
+            $paramKeyMap,
         );
     }
 

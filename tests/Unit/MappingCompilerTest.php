@@ -155,6 +155,70 @@ final class MappingCompilerTest extends TestCase
         self::assertSame('pg', $partial->getProfile());
     }
 
+    public function testReadPlansResolveModifierArgumentsBeforeRendering(): void
+    {
+        $compiler = new MappingCompiler();
+        $combined = $compiler->compileXml(file_get_contents(self::XML . 'e2e/e2e-pessimistic-lock.xml'));
+        $page = $combined->reads->statements['pageForShare'];
+        self::assertSame(['criteria' => 'criteria', 'pagination' => 'page'], $page->modifiers);
+        self::assertTrue($page->pageWithCriteria);
+
+        $projection = $compiler->compileXml(file_get_contents(self::XML . 'codegen/codegen-projection.xml'));
+        $stats = $projection->reads->statements['findUserStats'];
+        self::assertSame(['projection' => 'projection'], $stats->modifiers);
+        self::assertFalse($stats->pageWithCriteria);
+    }
+
+    public function testMissingModifierInterfaceIsReportedDuringCompilation(): void
+    {
+        $this->expectException(MapperParseException::class);
+        $this->expectExceptionMessage('Pagination requires interface method for find');
+        (new MappingCompiler())->compileXml(<<<'XML'
+<mapper namespace="App\Paging">
+  <pagination id="Page"/>
+  <select id="find" resultType="array" pagination="Page">SELECT 1</select>
+</mapper>
+XML);
+    }
+
+    public function testReadPlansRespectStreamsIdentityAndFetchProfiles(): void
+    {
+        $compiler = new MappingCompiler();
+        $stream = $compiler->compileXml(file_get_contents(self::XML . 'codegen/codegen-user-stream.xml'))->reads;
+        self::assertTrue($stream->statements['streamUsers']->stream);
+        self::assertFalse($stream->statements['streamUsers']->tracksIdentity);
+        self::assertTrue($stream->statements['streamManagedUsers']->rowTransaction);
+        self::assertNull($stream->statements['streamUsernames']->map);
+        $xml = file_get_contents(self::XML . 'codegen/codegen-fetch-profile.xml');
+        $detail = $compiler->compileXml($xml, fetchProfile: 'detail')->reads->statements['getUser'];
+        $default = $compiler->compileXml($xml)->reads->statements['getUser'];
+        self::assertNull($default->relations);
+        self::assertSame('getProfileByUserId', $detail->relations->selects[0]->select->getId());
+        self::assertFalse($detail->cursor);
+        self::assertFalse($detail->rowTransaction);
+        $joined = $compiler->compileXml(file_get_contents(self::XML . 'codegen/codegen-post-nested.xml'));
+        $read = $joined->reads->statements['findPostsByUser'];
+        self::assertTrue($read->cursor);
+        self::assertSame([0, 1, 2], array_column($read->relations->deferred, 'id'));
+        self::assertStringNotContainsString('$relIndex', serialize($read));
+    }
+
+    public function testGenerationOfAnOpenMapperReplansAfterProfileChanges(): void
+    {
+        $mapper = (new MapperXmlParser())->parseString(<<<'XML'
+<mapper namespace="Test\Switching">
+  <select id="read" resultType="array">SELECT 1</select>
+  <select id="read" resultType="array" profile="pg">SELECT 2</select>
+</mapper>
+XML);
+        $generator = new StubGenerator();
+        $initial = $generator->generate($mapper);
+        $mapper->setProfile('pg');
+        self::assertStringContainsString('SELECT 2', implode('', $generator->generate($mapper)));
+        $mapper->setProfile(null);
+        self::assertSame($initial, $generator->generate($mapper));
+    }
+
     public function testConflictingOptionsIncludeStatementAndLocation(): void
     {
         $this->expectException(MapperParseException::class);

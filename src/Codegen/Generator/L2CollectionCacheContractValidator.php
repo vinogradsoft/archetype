@@ -14,6 +14,7 @@ use Archetype\Codegen\Generator\Planner\RelationEvictionPlan;
 use Archetype\Codegen\Generator\Planner\RelationMutationEmissionPath;
 use Archetype\Codegen\Generator\Planner\SnapshotAction;
 use Archetype\Codegen\Generator\Planner\StatementKeyPlanner;
+use Archetype\Codegen\Generator\Planner\StatementPlanException;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\ResultMapIr;
 use Archetype\Codegen\Ir\StatementIr;
@@ -26,12 +27,9 @@ use Archetype\Codegen\Ir\StatementIr;
  */
 final readonly class L2CollectionCacheContractValidator
 {
-    private CollectionCacheMutationPlanner $mutations;
-
-    public function __construct(GeneratorContext $context, CollectionKeyResolver $keys = new CollectionKeyResolver())
-    {
-        $this->mutations = new CollectionCacheMutationPlanner($context, $keys);
-    }
+    public function __construct(
+        private CollectionCacheMutationPlanner $mutations = new CollectionCacheMutationPlanner(),
+    ) {}
 
     public function assertStatementContracts(MapperIr $mapper, CollectionCachePlan $cache): DirectWritePlan
     {
@@ -202,7 +200,8 @@ final readonly class L2CollectionCacheContractValidator
 
     private function failCollectionCacheMutation(StatementIr $statement, string $relationId, string $context): never
     {
-        throw new \RuntimeException(
+        throw new StatementPlanException(
+            $statement,
             "Cached collection relation '{$relationId}' requires deterministic collection-key invalidation for {$context}. Statement '{$statement->getId()}'."
         );
     }

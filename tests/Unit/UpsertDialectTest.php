@@ -76,6 +76,28 @@ XML);
         self::assertSame("INSERT INTO tags (id) VALUES (1) {$clause};", $sql);
     }
 
+    public function testEachKnownDialectPlansOnlyBindingsOutsideItsComments(): void
+    {
+        $compiled = (new MappingCompiler())->compileXml(<<<'XML'
+<mapper namespace="Example">
+  <insert id="writePg" upsert="pg" upsertConflict="id" returning="id">
+    INSERT INTO tags (id) VALUES (#{id}) --note RETURNING #{hidden.value}
+  </insert>
+  <insert id="writeMy" upsert="mariadb" upsertConflict="id">
+    INSERT INTO tags (id) VALUES (#{id}) # note #{hidden.value}
+  </insert>
+</mapper>
+XML);
+        foreach (['writePg', 'writeMy'] as $id) {
+            $plan = $compiled->sql[$id];
+            self::assertNull($plan->mysql);
+            self::assertSame(['id' => 'id'], $plan->standard->bindings);
+            self::assertStringNotContainsString('hidden', $plan->standard->sql);
+        }
+        self::assertStringEndsWith('DO NOTHING RETURNING id', $compiled->sql['writePg']->standard->sql);
+        self::assertStringEndsWith('ON DUPLICATE KEY UPDATE id = id', $compiled->sql['writeMy']->standard->sql);
+    }
+
     public function testExplicitReturningFollowsTheGeneratedConflictClause(): void
     {
         $mapper = (new MapperXmlParser())->parseString(<<<'XML'

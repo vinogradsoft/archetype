@@ -4,7 +4,6 @@ declare(strict_types=1);
 namespace Test\Unit;
 
 use Archetype\Codegen\Analysis\StatementAnalyzer;
-use Archetype\Codegen\Generator\GeneratorContext;
 use Archetype\Codegen\Generator\Planner\CollectionCacheMutationPlanner;
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\Ir\MapperIr;
@@ -54,7 +53,7 @@ final class StatementAnalyzerTest extends TestCase
             </where>
             XML);
         self::assertSame(['ID' => ['id']], (new StatementAnalyzer())->analyze($statement)->predicates);
-        self::assertNull((new CollectionCacheMutationPlanner(new GeneratorContext()))->planCrudWhereOldRecovery(
+        self::assertNull((new CollectionCacheMutationPlanner())->planCrudWhereOldRecovery(
             new MapperIr('App\Example'), $statement, new ResultMapIr('Comment', 'App\Comment'),
             ['post', 'tenant'], ['post' => 'post_id', 'tenant' => 'tenant_id'],
             ['post' => 'postId', 'tenant' => 'tenantId'],

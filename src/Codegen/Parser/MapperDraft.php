@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Archetype\Codegen\Parser;
 
 use Archetype\Codegen\CompiledMapping;
+use Archetype\Codegen\Generator\Planner\StatementPlanException;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\StatementIr;
 use Archetype\Schema\Ir\MapperSchemaIr;
@@ -25,7 +26,14 @@ final class MapperDraft
 
     public function compile(): CompiledMapping
     {
-        return new CompiledMapping($this->mapper, $this->lookups);
+        try {
+            return new CompiledMapping($this->mapper, $this->lookups);
+        } catch (StatementPlanException $error) {
+            throw new MapperParseException(
+                $error->getMessage(), previous: $error,
+                statementId: $error->statement->getId(), statementProfile: $error->statement->getProfile(),
+            );
+        }
     }
 
     /** Low-level callers can still extend this mapping and validate it again. */

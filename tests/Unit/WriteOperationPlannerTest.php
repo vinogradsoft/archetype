@@ -3,20 +3,16 @@ declare(strict_types=1);
 
 namespace Test\Unit;
 
-use Archetype\Codegen\Generator\GeneratorContext;
-use Archetype\Codegen\Generator\L2CollectionCacheContractValidator;
-use Archetype\Codegen\Generator\L2CollectionCachePlanner;
 use Archetype\Codegen\Generator\Planner\BatchEmissionPath;
-use Archetype\Codegen\Generator\Planner\CollectionCacheMutationPlanner;
 use Archetype\Codegen\Generator\Planner\CrudEmissionPath;
 use Archetype\Codegen\Generator\Planner\DirectWritePlan;
 use Archetype\Codegen\Generator\Planner\GraphArgument;
 use Archetype\Codegen\Generator\Planner\KeySourceKind;
+use Archetype\Codegen\Generator\Planner\LinkAction;
 use Archetype\Codegen\Generator\Planner\MapWritePlan;
 use Archetype\Codegen\Generator\Planner\RelationMutationEmissionPath;
 use Archetype\Codegen\Generator\Planner\SnapshotAction;
 use Archetype\Codegen\Generator\Planner\WriteGraphEmissionPath;
-use Archetype\Codegen\Generator\Planner\WriteOperationPlanner;
 use Archetype\Codegen\MappingCompiler;
 use PHPUnit\Framework\TestCase;
 
@@ -160,22 +156,34 @@ final class WriteOperationPlannerTest extends TestCase
         self::assertSame(['projects' => ['userId' => true, 'name' => true]], $write->relations->updateMasks);
     }
 
+    public function testEveryReplacementIsReadAndCheckedBeforeTheFirstUnlink(): void
+    {
+        $xml = file_get_contents(__DIR__ . '/../fixtures/xml/codegen/codegen-relation-link-collection-cache.xml');
+        $xml = preg_replace_callback('~<collection\b.*?/>~s', static fn(array $match): string =>
+            $match[0] . str_replace(['"projects"', 'users.projects'], ['"backup"', 'users.backup'], $match[0]), $xml);
+        $mapping = (new MappingCompiler())->compileXml($xml);
+        self::assertSame($mapping->writeGraph, $mapping->writes->graph);
+        $updates = $mapping->writes->operations['UserMap']->relations->linkUpdates;
+        self::assertSame([
+            LinkAction::ReadAndValidate, LinkAction::ReadAndValidate,
+            LinkAction::UnlinkByOwner, LinkAction::Link, LinkAction::UnlinkByOwner, LinkAction::Link,
+        ], array_column($updates, 'action'));
+        self::assertSame([1, 2, 1, 1, 2, 2], array_column($updates, 'position'));
+        self::assertTrue($updates[3]->prepared);
+        self::assertTrue($updates[5]->prepared);
+        self::assertSame($updates[0]->operation, $updates[3]->operation);
+        self::assertSame($updates[1]->operation, $updates[5]->operation);
+    }
+
     private function direct(string $fixture): DirectWritePlan
     {
         $xml = file_get_contents(__DIR__ . '/../fixtures/xml/' . $fixture . '.xml');
-        $mapper = (new MappingCompiler())->compileXml($xml)->mapper;
-        $context = new GeneratorContext();
-        $cache = (new L2CollectionCachePlanner($context))->plan($mapper);
-        return (new L2CollectionCacheContractValidator($context))->assertStatementContracts($mapper, $cache);
+        return (new MappingCompiler())->compileXml($xml)->writes->direct;
     }
 
     private function plan(string $fixture, string $id): MapWritePlan
     {
         $xml = file_get_contents(__DIR__ . '/../fixtures/xml/' . $fixture . '.xml');
-        $compiled = (new MappingCompiler())->compileXml($xml);
-        $context = new GeneratorContext();
-        $cache = (new L2CollectionCachePlanner($context))->plan($compiled->mapper);
-        $planner = new WriteOperationPlanner(new CollectionCacheMutationPlanner($context));
-        return $planner->plan($compiled->mapper, $compiled->writeGraph, $cache)[$id];
+        return (new MappingCompiler())->compileXml($xml)->writes->operations[$id];
     }
 }

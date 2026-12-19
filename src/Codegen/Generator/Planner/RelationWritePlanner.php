@@ -19,6 +19,7 @@ final readonly class RelationWritePlanner
         $id = $owner->getId();
         $deletes = $owner->getDeleteIds() !== [];
         $links = $detach = $orphans = $masks = [];
+        $reads = $changes = [];
         foreach ([...$owner->getAssociations(), ...$owner->getCollections()] as $relation) {
             if ($relation->getOwnership() !== RelationMapIr::OWNERSHIP_LINK) {
                 continue;
@@ -37,6 +38,16 @@ final readonly class RelationWritePlanner
                 $unlink = $this->step($owner, $relation, $target, $remove);
             }
             $links[] = ['link' => $link, 'unlinkByOwner' => $byOwner, 'unlink' => $unlink];
+            $position = count($links);
+            // A lazy collection may read the very rows another unlink is about to delete.
+            $prepare = $byOwner !== null && $target !== null && $link->needsChild;
+            if ($prepare) {
+                $reads[] = new LinkUpdateStep(LinkAction::ReadAndValidate, $link, $position);
+            }
+            if ($byOwner !== null) {
+                $changes[] = new LinkUpdateStep(LinkAction::UnlinkByOwner, $byOwner, $position);
+            }
+            $changes[] = new LinkUpdateStep(LinkAction::Link, $link, $position, $prepare);
         }
 
         $owned = $this->graph->owned[$id];
@@ -64,7 +75,7 @@ final readonly class RelationWritePlanner
                 $this->statement($batch, StatementIr::KIND_UPDATE), $target, $fields[$target->getId()],
             );
         }
-        return new RelationWritePlan($links, $detach, $orphans, $masks);
+        return new RelationWritePlan($links, [...$reads, ...$changes], $detach, $orphans, $masks);
     }
 
     private function statement(string $id, ?string $kind): StatementIr

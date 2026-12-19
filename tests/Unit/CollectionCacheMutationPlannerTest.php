@@ -3,7 +3,6 @@ declare(strict_types=1);
 
 namespace Test\Unit;
 
-use Archetype\Codegen\Generator\GeneratorContext;
 use Archetype\Codegen\Generator\Planner\BatchEmissionPath;
 use Archetype\Codegen\Generator\Planner\BatchEmissionPlan;
 use Archetype\Codegen\Generator\Planner\CollectionCacheMutationPlanner;
@@ -37,7 +36,7 @@ final class CollectionCacheMutationPlannerTest extends TestCase
 {
     private function buildPlanner(): CollectionCacheMutationPlanner
     {
-        return new CollectionCacheMutationPlanner(new GeneratorContext());
+        return new CollectionCacheMutationPlanner();
     }
 
     private function makeMinimalMapper(): MapperIr

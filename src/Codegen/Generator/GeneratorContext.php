@@ -108,29 +108,6 @@ final class GeneratorContext
         return $namespace . '\\' . $repoShort;
     }
 
-    /**
-     * Include implicit policy keys before allocating names for dotted paths.
-     * @return list<string>
-     */
-    public function sqlPlaceholders(StatementIr $statement): array
-    {
-        $params = $statement->getParamNames();
-        $tenant = $statement->getTenantParam();
-        if ($tenant !== null) {
-            $params[] = $tenant;
-        }
-        return array_values(array_unique([...$params, ...$statement->getAuditBindParams()]));
-    }
-
-    public function rootParamName(string $name): string
-    {
-        $pos = strpos($name, '.');
-        if ($pos === false) {
-            return $name;
-        }
-        return substr($name, 0, $pos);
-    }
-
     /** @return array{string, string} Parameter declarations and corresponding call arguments. */
     public function renderStatementParameters(MapperIr $mapper, StatementIr $statement): array
     {

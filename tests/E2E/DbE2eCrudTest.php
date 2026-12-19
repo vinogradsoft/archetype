@@ -15,6 +15,7 @@ use Archetype\Codegen\User\ExampleGeneratedId\User as GeneratedUser;
 use Archetype\Codegen\User\ExampleOptimisticFields\User as VersionedUser;
 use Archetype\Database\Client;
 use Archetype\Database\ClientRegistry;
+use Archetype\Diagnostics\SqlDiagnostics;
 use Archetype\E2E\User\User;
 use Archetype\Mapper\MapperRegistry;
 use Archetype\Mapper\OptimisticLockException;
@@ -723,6 +724,88 @@ XML;
     {
         yield 'PostgreSQL' => ['pgsql'];
         yield 'MySQL or MariaDB' => ['mysql'];
+    }
+
+    /** @dataProvider batchDrivers */
+    public function testQuoteInDialectCommentEndsAtNewline(string $driver): void
+    {
+        $clients = new ClientRegistry();
+        if ($driver === 'pgsql') {
+            $clients->registerPdoPg('default', $this->pgParams() ?? self::markTestSkipped('PostgreSQL connection required'));
+            $name = 'PgNote';
+            $comment = '--note';
+        } else {
+            $clients->registerPdoMy('default', $this->mysqlParams() ?? self::markTestSkipped('MySQL connection required'));
+            $name = 'MyNote';
+            $comment = '#';
+        }
+        $mapping = (new MappingCompiler())->compileXml(<<<XML
+<mapper namespace="Test\\Generated\\{$name}">
+  <select id="sum" resultType="array">
+    SELECT 5 {$comment} don't consume the next line
+    + #{value} AS total
+  </select>
+  <select id="twoComments" resultType="array">
+    SELECT 5 {$comment} don't
+    + #{value} AS total {$comment} don't
+  </select>
+</mapper>
+XML);
+        self::assertSame(['errors' => [], 'warnings' => []], SqlDiagnostics::validate([$mapping], $clients, true));
+        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $path) {
+            require_once $path;
+        }
+        $type = "Test\\Generated\\{$name}\\{$name}DataAccess";
+        $access = new $type($clients);
+        self::assertSame(12, (int)$access->sum(7)[0]['total']);
+        self::assertSame(12, (int)$access->twoComments(7)[0]['total']);
+    }
+
+    /** @dataProvider batchDrivers */
+    public function testSqlPlanIsSharedByPreparationAndExecution(string $driver): void
+    {
+        $clients = new ClientRegistry();
+        if ($driver === 'pgsql') {
+            $clients->registerPdoPg('default', $this->pgParams() ?? self::markTestSkipped('PostgreSQL connection required'));
+        } else {
+            $clients->registerPdoMy('default', $this->mysqlParams() ?? self::markTestSkipped('MySQL connection required'));
+        }
+        $client = $clients->get('default');
+        $client->update('CREATE TEMPORARY TABLE users (id INTEGER PRIMARY KEY, email TEXT NOT NULL, name TEXT NOT NULL)');
+        $mapping = (new MappingCompiler())->compileXml(<<<'XML'
+<mapper namespace="Test\Generated\SqlProbe">
+  <select id="collision" resultType="array">SELECT #{user.id} AS one, #{user__id} AS two</select>
+  <select id="dash" resultType="array">SELECT 5 --2 + #{p}</select>
+  <select id="hash" resultType="array">SELECT 5 # 2 + #{p}</select>
+  <select id="portable" resultType="array">SELECT 5 -- 2 + #{p}</select>
+  <insert id="insertUser">
+    INSERT INTO users (id, email, name) VALUES (#{user.id}, #{user.email}, #{user.name})
+  </insert>
+</mapper>
+XML);
+        self::assertSame(['errors' => [], 'warnings' => []], SqlDiagnostics::validate([$mapping], $clients, true));
+        self::assertSame([], $client->select('SELECT * FROM users'));
+        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $path) {
+            require_once $path;
+        }
+        $access = new \Test\Generated\SqlProbe\SqlProbeDataAccess($clients);
+        $calls = [];
+        $client->setLogger(static function (string $kind, string $sql, ?array $bind) use (&$calls): void {
+            $calls[] = [trim($sql), $bind];
+        });
+        $user = (object)['id' => 7, 'email' => 'test@example.org', 'name' => 'Example'];
+        self::assertSame(['one' => 7, 'two' => 8], array_map('intval', $access->collision($user, 8)[0]));
+        $mysql = $driver === 'mysql';
+        self::assertSame($mysql ? 17 : 5, (int)array_values($access->dash(10)[0])[0]);
+        self::assertSame($mysql ? 5 : 9, (int)array_values($access->hash(10)[0])[0]);
+        self::assertSame(5, (int)array_values($access->portable()[0])[0]);
+        $access->insertUser($user);
+        self::assertSame(['SELECT :user__id_1 AS one, :user__id AS two', ['user__id_1' => 7, 'user__id' => 8]], $calls[0]);
+        self::assertSame($mysql ? ['SELECT 5 --2 + :p', ['p' => 10]] : ['SELECT 5', null], $calls[1]);
+        self::assertSame($mysql ? ['SELECT 5', null] : ['SELECT 5 # 2 + :p', ['p' => 10]], $calls[2]);
+        self::assertSame(['SELECT 5', null], $calls[3]);
+        self::assertSame($mapping->sql['insertUser']->standard->sql, $calls[4][0]);
+        self::assertSame([(array)$user], $client->select('SELECT * FROM users'));
     }
 
     /** @dataProvider batchDrivers */

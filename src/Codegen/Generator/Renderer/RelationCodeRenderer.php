@@ -6,7 +6,7 @@ namespace Archetype\Codegen\Generator\Renderer;
 use Archetype\Codegen\Generator\GeneratorContext;
 use Archetype\Codegen\Generator\Planner\RelationNode;
 use Archetype\Codegen\Generator\Planner\RelationPlan;
-use Archetype\Codegen\Generator\Planner\RelationPlanner;
+use Archetype\Codegen\Generator\Planner\MapperReadPlan;
 use Archetype\Codegen\Generator\Planner\RelationSelect;
 use Archetype\Codegen\Ir\RelationMapIr;
 use Archetype\Codegen\Ir\StatementIr;
@@ -15,9 +15,23 @@ final class RelationCodeRenderer
 {
     public function __construct(
         private readonly GeneratorContext $context,
-        private readonly RelationPlanner $relations,
+        private readonly MapperReadPlan $reads,
         private readonly IdentityMapRenderer $identityMapRenderer,
     ) {}
+
+    private static function index(int $id): string
+    {
+        return $id === 0 ? '$index' : '$relIndex' . $id;
+    }
+
+    private static function bucket(RelationNode $node): string
+    {
+        return match ($node->kind) {
+            RelationMapIr::KIND_ASSOCIATION => '$assocBuckets' . $node->id,
+            RelationMapIr::KIND_COLLECTION => '$collectionBuckets' . $node->id,
+            default => throw new \LogicException('Root node has no relation bucket'),
+        };
+    }
 
     public function renderSelectWithRelations(
         StatementIr $statement,
@@ -39,11 +53,8 @@ final class RelationCodeRenderer
         $lines[] = '$__newOwners = [];';
         $lines[] = "\$index = [];";
         foreach ($relationNodes as $node) {
-            if ($node->bucketVar === null) {
-                throw new \RuntimeException('Relation node missing bucket var');
-            }
-            $lines[] = "{$node->indexVar} = [];";
-            $lines[] = "{$node->bucketVar} = [];";
+            $lines[] = self::index($node->id) . ' = [];';
+            $lines[] = self::bucket($node) . ' = [];';
         }
         $lines = array_merge($lines, $this->renderSelectRelationStateInit($selectRelations, 0));
         foreach ($plan->deferred as $node) {
@@ -65,7 +76,8 @@ final class RelationCodeRenderer
         foreach ($plan->deferred as $node) {
             $keys = '$newKeys' . $node->id;
             $lines[] = "foreach ({$keys} as \$key) {";
-            $lines[] = "    \$entity = {$node->indexVar}[\$key];";
+            $index = self::index($node->id);
+            $lines[] = "    \$entity = {$index}[\$key];";
             array_push($lines, ...$this->identityMapRenderer->renderRegistration($node->resultMap, '$this', '$entity', '$key', 4));
             $lines[] = "}";
             $lines[] = "unset({$keys});";
@@ -131,7 +143,8 @@ PHP;
     ): array {
         $pad = str_repeat(' ', $indent);
         $prefix = var_export($node->prefix, true);
-        $build = "{$object} = \$this->objectConstructor->{$node->builder}({$row}, {$prefix});";
+        $builder = $this->context->buildMethodName($node->resultMap);
+        $build = "{$object} = \$this->objectConstructor->{$builder}({$row}, {$prefix});";
         // A rollback detaches newly built objects. Preserve their graph just like their scalar fields.
         $created = [$build];
         if ($node->children !== [] || $node->selectRelations !== [] || $node->backref !== null) {
@@ -144,7 +157,8 @@ PHP;
         }
         $type = $this->context->identityTypeLiteral($node->resultMap);
         $lookup = '';
-        foreach ($plan->peerIndexes[$node->id] ?? [] as $index) {
+        foreach ($plan->peerIds[$node->id] ?? [] as $peer) {
+            $index = self::index($peer);
             $lookup .= "{$index}[{$key}] ?? ";
         }
         $lines = [
@@ -181,11 +195,8 @@ PHP;
         int $indent,
         RelationPlan $plan,
     ): array {
-        $index = $node->indexVar;
-        $bucket = $node->bucketVar;
-        if ($bucket === null) {
-            throw new \RuntimeException('Relation node missing bucket var');
-        }
+        $index = self::index($node->id);
+        $bucket = self::bucket($node);
 
         $pad = str_repeat(' ', $indent);
         $child = '$child' . $node->id;
@@ -262,8 +273,8 @@ PHP;
 
             $key = '$__relKey' . $id;
             $value = '$__relValue' . $id;
-            if ($relation->lazyClass !== null) {
-                $class = '\\' . ltrim($relation->lazyClass, '\\');
+            if ($relation->lazy) {
+                $class = '\\' . ltrim($this->context->lazyClassName($node->resultMap->getType(), $relation->property), '\\');
                 $lines[] = "{$pad}    {$value} = {$class}::__lazyCreate();";
                 $lines[] = "{$pad}    {$value}->__lazyInit(\$this, {$params}, {$objVar});";
                 array_push($lines, ...$this->renderAssignment(
@@ -286,7 +297,7 @@ PHP;
                     ));
                 } else {
                     $lines[] = "{$pad}        {$cache}[{$key}] = \$this->{$method}({$args});";
-                    if ($relation->select->isStream()) {
+                    if ($this->reads->select($relation->select)->stream) {
                         $lines[] = "{$pad}        {$cache}[{$key}] = iterator_to_array({$cache}[{$key}], false);";
                     }
                 }
@@ -375,10 +386,10 @@ PHP;
     {
         $hydrate = $this->context->relationHydrator($statement->getId());
         $pad = str_repeat(' ', $indent);
-        if ($this->relations->forStatement($statement) !== null) {
+        if ($this->reads->select($statement)->relations !== null) {
             return ["{$pad}{$result} = array_values(\$this->{$hydrate}({$source}));"];
         }
-        $managed = $this->relations->needsRowTransaction($statement);
+        $managed = $this->reads->select($statement)->rowTransaction;
         $args = $managed ? '$__itemRow, $__relTx' : '$__itemRow';
         $lines = $managed ? $this->identityMapRenderer->renderReadTransaction($statement, '$__relTx', $indent) : [];
         $lines[] = "{$pad}{$result} = [];";
@@ -399,7 +410,7 @@ PHP;
                 continue;
             }
             $method = $statement->getId();
-            $plan = $this->relations->forStatement($statement);
+            $plan = $this->reads->select($statement)->relations;
             $keys = '$__relKeys' . $relation->id;
             $objects = '$__relObjects' . $relation->id;
             $lines[] = "{$pad}if ({$keys} !== []) {";
@@ -409,7 +420,7 @@ PHP;
                 $lines[] = "{$pad}    \$__batchRows = [];";
             } else {
                 $args = '$__row';
-                if ($this->relations->needsRowTransaction($statement)) {
+                if ($this->reads->select($statement)->rowTransaction) {
                     array_push($lines, ...$this->identityMapRenderer->renderReadTransaction($statement, '$__batchTx', $indent + 4));
                     $args .= ', $__batchTx';
                 }
@@ -533,7 +544,7 @@ PHP;
     {
         $lines = [];
         if ($node->children !== []) {
-            $indexVar = $node->indexVar;
+            $indexVar = self::index($node->id);
             $keyVar = $isRoot ? '$rootKey' : '$relKey' . $node->id;
             $objVar = $isRoot ? '$root' : '$rel' . $node->id;
 
@@ -546,13 +557,10 @@ PHP;
                 $propName = $child->property;
                 $parentAssignAccess = $node->assignAccess;
                 $childAssignAccess = $child->assignAccess;
-                $bucketVar = $child->bucketVar;
+                $bucketVar = self::bucket($child);
                 $collectionClass = $child->collectionClass;
                 $collectionClassExpr = $collectionClass !== null ? var_export($collectionClass, true) : null;
                 $backrefName = $child->backref;
-                if ($bucketVar === null) {
-                    throw new \RuntimeException('Relation node missing bucket var');
-                }
                 if ($child->kind === RelationMapIr::KIND_ASSOCIATION) {
                     $childVar = '$relChild' . $child->id;
                     $lines[] = "{$padInner}{$childVar} = {$bucketVar}[{$keyVar}] ?? null;";
@@ -603,7 +611,7 @@ PHP;
         $pad = str_repeat(' ', $indent);
         $lines = [];
         foreach ($selectRelations as $relation) {
-            if ($relation->lazyClass !== null) {
+            if ($relation->lazy) {
                 continue;
             }
             if ($relation->batchSelect !== null) {

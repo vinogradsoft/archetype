@@ -67,20 +67,4 @@ final class ParamContext
         $type = $this->signature->parameters[$name] ?? null;
         return $type !== null && $type->builtin && $type->name === 'array';
     }
-
-    /**
-     * @param array<string, string> $paramKeyMap
-     */
-    public function withParamKeyMap(array $paramKeyMap): self
-    {
-        return new self(
-            $this->paramNameSet,
-            $this->signature,
-            $this->singleObjectParam,
-            $this->mapIdByParam,
-            $this->bindNameSet,
-            $this->writeColumnsByParam,
-            $paramKeyMap
-        );
-    }
 }

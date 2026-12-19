@@ -8,7 +8,7 @@ final readonly class PostgresUpsert extends UpsertDialect
 {
     public function __construct()
     {
-        parent::__construct('pg', 'standard', supportsReturning: true);
+        parent::__construct('pg', SqlDialect::Standard, supportsReturning: true);
     }
 
     protected function clause(array $conflict, array $updates): string

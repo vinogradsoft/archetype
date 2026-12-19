@@ -4,7 +4,9 @@ declare(strict_types=1);
 namespace Archetype\Codegen\Generator;
 
 use Archetype\Codegen\CompiledMapping;
-use Archetype\Codegen\Generator\Planner\RelationPlanner;
+use Archetype\Codegen\Generator\Planner\MapperReadPlan;
+use Archetype\Codegen\Generator\Planner\MapperWritePlan;
+use Archetype\Codegen\Generator\Planner\SqlPlanner;
 use Archetype\Codegen\Generator\Planner\WriteGraphPlan;
 use Archetype\Codegen\Ir\MapperIr;
 
@@ -12,13 +14,11 @@ final class StubGenerator
 {
     private GeneratorContext $context;
     private TemplateRenderer $templates;
-    private L2CollectionCachePlanner $collectionCachePlanner;
 
     public function __construct(?GeneratorContext $context = null, ?TemplateRenderer $templates = null)
     {
         $this->context = $context ?? new GeneratorContext();
         $this->templates = $templates ?? new TemplateRenderer();
-        $this->collectionCachePlanner = new L2CollectionCachePlanner($this->context);
     }
 
     /**
@@ -26,16 +26,11 @@ final class StubGenerator
      */
     public function generate(MapperIr|CompiledMapping $mapper): array
     {
-        if ($mapper instanceof CompiledMapping) {
-            $graph = $mapper->writeGraph;
-            $mapper = $mapper->mapper;
-        } else {
-            // A partial mapper can have changed since parsing. Never reuse a stale graph.
-            $graph = new WriteGraphPlan($mapper);
-        }
-        $collectionCache = $this->collectionCachePlanner->plan($mapper);
-        $keys = new CollectionKeyResolver();
-        $direct = (new L2CollectionCacheContractValidator($this->context, $keys))->assertStatementContracts($mapper, $collectionCache);
+        $compiled = $mapper instanceof CompiledMapping ? $mapper : null;
+        $mapper = $mapper instanceof CompiledMapping ? $mapper->mapper : $mapper;
+        // Low-level callers can extend a partial mapper between successive generations.
+        $sql = $compiled->sql ?? SqlPlanner::forMapper($mapper);
+        $writes = $compiled->writes ?? new MapperWritePlan($mapper, new WriteGraphPlan($mapper));
 
         $namespace = $mapper->getNamespace();
         $baseName = $mapper->getClassPrefix() ?? $this->context->baseNameFromNamespace($namespace);
@@ -46,22 +41,22 @@ final class StubGenerator
         $registryClass = $namespace . '\\' . $baseName . 'Registry';
         $repositoryClass = $this->context->repositoryClassName($mapper, $baseName);
 
-        $relations = new RelationPlanner($this->context, $mapper);
-        $dataAccessGenerator = new DataAccessGenerator($this->context, $this->templates, $relations);
+        $reads = $compiled->reads ?? new MapperReadPlan($mapper);
+        $dataAccessGenerator = new DataAccessGenerator($this->context, $this->templates, $reads);
         $criteriaGenerator = new CriteriaGenerator($this->context);
         $projectionGenerator = new ProjectionGenerator($this->context);
         $paginationGenerator = new PaginationGenerator($this->context);
         $objectConstructorGenerator = new ObjectConstructorGenerator($this->context, $this->templates);
-        $mapperGenerator = new MapperGenerator($this->context, $this->templates, $relations, $collectionCache, $direct, $keys);
+        $mapperGenerator = new MapperGenerator($this->context, $this->templates, $reads, $writes);
         $registryGenerator = new RegistryGenerator($this->context, $this->templates);
         $repositoryGenerator = new RepositoryGenerator($this->context, $this->templates);
         $lazyClassGenerator = new LazyClassGenerator($this->context, $this->templates);
 
         $files = new GeneratedFiles();
         $files->add('mapper ' . $mapperClass, [
-            $this->context->psr0Path($dataAccessClass) => $dataAccessGenerator->render($mapper, $dataAccessClass),
+            $this->context->psr0Path($dataAccessClass) => $dataAccessGenerator->render($mapper, $dataAccessClass, $sql),
             $this->context->psr0Path($objectConstructorClass) => $objectConstructorGenerator->render($mapper, $objectConstructorClass),
-            $this->context->psr0Path($mapperClass) => $mapperGenerator->render($mapper, $mapperClass, $dataAccessClass, $objectConstructorClass, $graph),
+            $this->context->psr0Path($mapperClass) => $mapperGenerator->render($mapper, $mapperClass, $dataAccessClass, $objectConstructorClass),
             $this->context->psr0Path($registryClass) => $registryGenerator->render(
                 $registryClass,
                 $dataAccessClass,

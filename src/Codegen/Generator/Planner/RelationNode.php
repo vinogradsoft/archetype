@@ -5,7 +5,7 @@ namespace Archetype\Codegen\Generator\Planner;
 
 use Archetype\Codegen\Ir\ResultMapIr;
 
-final class RelationNode
+final readonly class RelationNode
 {
     /**
      * @param string[] $columns
@@ -14,20 +14,17 @@ final class RelationNode
      * @param RelationNode[] $children
      */
     public function __construct(
-        public readonly int $id,
-        public readonly ?string $kind,
-        public readonly ?string $property,
-        public readonly ?string $collectionClass,
-        public readonly ?string $backref,
-        public readonly ?string $assignAccess,
-        public readonly ResultMapIr $resultMap,
-        public readonly string $prefix,
-        public readonly string $builder,
-        public readonly array $columns,
-        public readonly array $idColumns,
-        public readonly array $selectRelations,
-        public readonly array $children,
-        public readonly string $indexVar,
-        public readonly ?string $bucketVar
+        public int $id,
+        public ?string $kind,
+        public ?string $property,
+        public ?string $collectionClass,
+        public ?string $backref,
+        public ?string $assignAccess,
+        public ResultMapIr $resultMap,
+        public string $prefix,
+        public array $columns,
+        public array $idColumns,
+        public array $selectRelations,
+        public array $children,
     ) {}
 }

@@ -59,14 +59,15 @@ final class FieldSetPlanner
      * Fold a static UPDATE around one conditional SET. Every selection of fields must
      * produce the same bytes and binding order as concatenating the original fragments.
      *
+     * @param \Archetype\Codegen\Ir\Sql\SqlNode[]|null $nodes
      * @return FieldUpdate|null
      */
-    public static function update(StatementIr $statement, ParamContext $context): ?array
+    public static function update(StatementIr $statement, ParamContext $context, ?array $nodes = null): ?array
     {
         if ($statement->getKind() !== StatementIr::KIND_UPDATE || $statement->getTextSubstitution() !== null) {
             return null;
         }
-        $nodes = $statement->getSqlNodes();
+        $nodes ??= $statement->getSqlNodes();
         if ($nodes === null || count($nodes) !== 3) {
             return null;
         }

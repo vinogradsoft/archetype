@@ -8,13 +8,10 @@ use Archetype\Codegen\Runtime\SqlHelper;
 /** @internal Selected by the statement directive, independently of the connection provider. */
 abstract readonly class UpsertDialect
 {
-    /**
-     * @param 'pg'|'mysql' $name
-     * @param 'standard'|'mysql' $comments
-     */
+    /** @param 'pg'|'mysql' $name */
     protected function __construct(
         public string $name,
-        public string $comments,
+        public SqlDialect $syntax,
         public bool $supportsReturning,
     ) {}
 
@@ -25,7 +22,7 @@ abstract readonly class UpsertDialect
     final public function apply(string $sql, array $conflict, array $updates): string
     {
         // The dialect is already known. Remove its line comments before checking clause boundaries.
-        $sql = SqlHelper::stripLineComments($sql, $this->comments);
+        $sql = $this->syntax->specializeSql($sql);
         return SqlHelper::appendConflictClause($sql, $this->clause($conflict, $updates));
     }
 

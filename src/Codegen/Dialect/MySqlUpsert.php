@@ -8,7 +8,7 @@ final readonly class MySqlUpsert extends UpsertDialect
 {
     public function __construct()
     {
-        parent::__construct('mysql', 'mysql', supportsReturning: false);
+        parent::__construct('mysql', SqlDialect::MySql, supportsReturning: false);
     }
 
     protected function clause(array $conflict, array $updates): string

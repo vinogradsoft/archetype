@@ -24,7 +24,7 @@ final readonly class RelationSelect
         public ?string $collectionClass,
         public ?string $backref,
         public ?string $backrefAssignAccess,
-        public ?string $lazyClass,
+        public bool $lazy,
         public array $columns,
         public array $argumentTypes,
         public ?int $batchChunk,

@@ -1,0 +1,247 @@
+<?php
+declare(strict_types=1);
+
+namespace Test\Integration;
+
+use Archetype\Codegen\Generator\StubGenerator;
+use Archetype\Codegen\MappingCompiler;
+use Archetype\Database\Client;
+use Archetype\Database\ClientRegistry;
+use Archetype\Database\ClientRegistryInterface;
+use Archetype\Database\PdoClient;
+use Archetype\Database\ProviderCapabilities;
+use Archetype\Database\ProviderCapabilitiesProvider;
+use PHPUnit\Framework\TestCase;
+use Test\Generated\Variants\VariantsDataAccess;
+use Test\Generated\Variants\VariantsRegistry;
+use Test\Support\SqliteAccess;
+
+interface VariantClient extends Client, ProviderCapabilitiesProvider {}
+
+final class CodegenSqlVariantTest extends TestCase
+{
+    private const string XML = <<<'XML'
+<mapper namespace="Test\Generated\Variants">
+  <select id="dash" resultType="array">SELECT 5 --2 + #{p}</select>
+  <select id="hash" resultType="array">SELECT 5 # 2 + #{p}</select>
+  <select id="portable" resultType="array">SELECT 5 -- 2 + #{p}</select>
+  <select id="dashComment" resultType="array">SELECT 5 --note don't consume the next line
+    + #{p}</select>
+  <select id="hashComment" resultType="array">SELECT #{start} # don't consume the next line
+    + #{p}</select>
+  <select id="twoComments" resultType="array">SELECT 5 --note don't
+    + #{p} AS total --note don't</select>
+  <select id="twoHashComments" resultType="array">SELECT 5 <if test="flag"># don't
+    + #{p} AS total # don't</if></select>
+  <select id="multiline" resultType="array">SELECT #{a} --2 + 'one
+    + #{input.value} --2 + ' + #{b}</select>
+  <select id="dashDynamic" resultType="array">SELECT 5 --note /*
+    <if test="flag"> + #{p}</if></select>
+  <select id="repeatValue" resultType="array">SELECT #{p} --2 + #{p}</select>
+  <select id="property" resultType="array">SELECT 5 --2 + #{input.value}</select>
+  <select id="identifier" resultType="array" textSubstitution="identifier">SELECT 5 --2 + ${input.value}</select>
+  <select id="collision" resultType="array" globalFilter="id = #{input__value}">
+    SELECT 5 --2 + #{input.value}
+    FROM users
+  </select>
+  <select id="filter" resultType="array" globalFilter="id = #{p} --2 + #{x}">
+    SELECT id FROM users
+  </select>
+  <select id="quoted" resultType="array">SELECT '--2 + :p' /* :p */ --2 + #{p}</select>
+  <select id="branch" resultType="array">
+    SELECT 5 <choose><when test="flag">--2 + #{input.value}</when><otherwise># 2 + #{p}</otherwise></choose>
+  </select>
+  <select id="computed" resultType="array">
+    <bind name="raw" value="input.value"/>
+    <bind name="clean" value="trim(raw)"/>
+    SELECT 5 --2 + #{clean}
+  </select>
+  <select id="loop" resultType="array">
+    SELECT
+    <foreach collection="items" item="entry" separator="," empty="5 --2 + #{fallback.value}">
+      <bind name="number" value="entry.extra"/>
+      #{entry.id} --2 + #{number}
+    </foreach>
+  </select>
+  <select id="conditional" resultType="array" textSubstitution="identifier">
+    SELECT 5 <if test="flag">--2 + ${input.value}</if>
+  </select>
+  <update id="bulk" bulkParam="rows">UPDATE users SET n = #{rows.n} --2 + #{rows.extra}</update>
+  <insert id="insertRow">
+    INSERT INTO users(n) VALUES(#{p})
+    <selectKey resultType="int">SELECT 5 --2 + #{p}</selectKey>
+  </insert>
+</mapper>
+XML;
+
+    private array $calls = [];
+
+    public static function setUpBeforeClass(): void
+    {
+        $mapping = (new MappingCompiler())->compileXml(self::XML);
+        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
+            require_once $file;
+        }
+    }
+
+    private function access(Client $client): VariantsDataAccess
+    {
+        $clients = new ClientRegistry();
+        $clients->register('default', static fn() => $client);
+        return new VariantsDataAccess($clients);
+    }
+
+    public function testGeneratedRegistryAndAccessRequireOnlyClientLookup(): void
+    {
+        $client = new PdoClient(new SqliteAccess([]));
+        $lookup = $this->createMock(ClientRegistryInterface::class);
+        $lookup->expects(self::exactly(2))->method('get')->with('default')->willReturn($client);
+        $mapper = VariantsRegistry::create($lookup);
+        self::assertSame(5, array_values($mapper->dash(10)[0])[0]);
+        self::assertSame(5, array_values((new VariantsDataAccess($lookup))->dash(10)[0])[0]);
+    }
+
+    private function recording(bool $mysql): VariantsDataAccess
+    {
+        $client = $this->createMock(VariantClient::class);
+        $client->method('providerCapabilities')->willReturn(
+            new ProviderCapabilities(true, true, true, true, true, true, true, usesMySqlComments: $mysql)
+        );
+        foreach (['select', 'update'] as $method) {
+            $client->method($method)->willReturnCallback(function (string $sql, ?array $params = null): array {
+                $this->calls[] = [trim($sql), $params];
+                return ['rowCount' => 1];
+            });
+        }
+        return $this->access($client);
+    }
+
+    public function testSQLiteIgnoresCommentedPlaceholdersAndNeverReadsTheirProperties(): void
+    {
+        $access = $this->access(new PdoClient(new SqliteAccess([])));
+        foreach ([$access->dash(10), $access->portable(), $access->property(new \stdClass()),
+            $access->identifier(new \stdClass()), $access->__selectKeyForInsertRow(10)] as $rows) {
+            self::assertSame(5, array_values($rows[0])[0]);
+        }
+        self::assertSame(10, (int)array_values($access->repeatValue(10)[0])[0]);
+    }
+
+    public function testDialectCommentsCannotHideBindingsOnTheNextLine(): void
+    {
+        $access = $this->access(new PdoClient(new SqliteAccess([])));
+        self::assertSame(12, array_values($access->dashComment(7)[0])[0]);
+        self::assertSame(12, array_values($access->dashDynamic(flag: true, p: 7)[0])[0]);
+        $mysql = $this->recording(true);
+        $mysql->hashComment(5, 7);
+        self::assertSame('SELECT :start + :p', preg_replace('/\s+/', ' ', $this->calls[0][0]));
+        self::assertSame(['start' => 5, 'p' => 7], $this->calls[0][1]);
+    }
+
+    public function testQuotesInSeparateCommentsDoNotFormAMultilineLiteral(): void
+    {
+        $access = $this->access(new PdoClient(new SqliteAccess([])));
+        self::assertSame(12, $access->twoComments(7)[0]['total']);
+        $this->recording(true)->twoHashComments(flag: true, p: 7);
+        self::assertSame('SELECT 5 + :p AS total', preg_replace('/\s+/', ' ', $this->calls[0][0]));
+        self::assertSame(['p' => 7], $this->calls[0][1]);
+    }
+
+    public function testTheSameTokenCanBeBoundOrLiteralInDifferentDialects(): void
+    {
+        $access = $this->access(new PdoClient(new SqliteAccess([])));
+        self::assertSame(12, array_values($access->multiline(5, (object)['value' => 7], 9)[0])[0]);
+        $this->recording(true)->multiline(5, new \stdClass(), 9);
+        self::assertStringContainsString("'one\n    + #{input.value} --2 + '", $this->calls[0][0]);
+        self::assertSame(['a' => 5, 'b' => 9], $this->calls[0][1]);
+    }
+
+    /** @dataProvider providers */
+    public function testStaticBindingsAreSelectedWithSql(bool $mysql): void
+    {
+        $access = $this->recording($mysql);
+        $access->dash(10);
+        $access->hash(10);
+        $access->portable();
+        $access->repeatValue(10);
+        $access->quoted(10);
+        $access->__selectKeyForInsertRow(10);
+        $dash = $mysql ? ['SELECT 5 --2 + :p', ['p' => 10]] : ['SELECT 5', null];
+        self::assertSame([
+            $dash,
+            $mysql ? ['SELECT 5', null] : ['SELECT 5 # 2 + :p', ['p' => 10]],
+            ['SELECT 5', null],
+            [$mysql ? 'SELECT :p --2 + :p' : 'SELECT :p', ['p' => 10]],
+            ["SELECT '--2 + :p' /* :p */" . ($mysql ? ' --2 + :p' : ''), $mysql ? ['p' => 10] : null],
+            $dash,
+        ], $this->calls);
+    }
+
+    /** @dataProvider providers */
+    public function testFiltersAndBulkRowsUseOnlyActiveKeys(bool $mysql): void
+    {
+        $access = $this->recording($mysql);
+        $access->collision((object)($mysql ? ['value' => 7] : []), 8);
+        $access->filter(1, 2);
+        $access->bulk([(object)($mysql ? ['n' => 3, 'extra' => 4] : ['n' => 3])]);
+        self::assertCount(3, $this->calls);
+        self::assertStringContainsString('id = :input__value', $this->calls[0][0]);
+        self::assertSame($mysql ? ['input__value_1' => 7, 'input__value' => 8] : ['input__value' => 8], $this->calls[0][1]);
+        self::assertSame($mysql, str_contains($this->calls[0][0], ':input__value_1'));
+        self::assertSame($mysql ? ['p' => 1, 'x' => 2] : ['p' => 1], $this->calls[1][1]);
+        self::assertSame($mysql, str_contains($this->calls[1][0], ':x'));
+        self::assertSame($mysql ? ['rows__n' => 3, 'rows__extra' => 4] : ['rows__n' => 3], $this->calls[2][1]);
+    }
+
+    public function testPortableSqlDoesNotAskTheClientForItsDialect(): void
+    {
+        $client = $this->createMock(VariantClient::class);
+        $client->expects(self::never())->method('providerCapabilities');
+        $client->expects(self::once())->method('select')->with('SELECT 5');
+        $this->access($client)->portable();
+    }
+
+    public function testDynamicBranchesSkipInactivePropertiesAndComputedBindings(): void
+    {
+        $access = $this->access(new PdoClient(new SqliteAccess([])));
+        $empty = new \stdClass();
+        $items = [(object)['id' => 3], (object)['id' => 4]];
+        $results = [
+            $access->branch(flag: true, input: $empty, p: 9),
+            $access->computed($empty),
+            $access->conditional(flag: true, input: $empty),
+            $access->loop(items: [], fallback: $empty),
+        ];
+        foreach ($results as $rows) {
+            self::assertSame([5], array_values($rows[0]));
+        }
+        self::assertSame([3, 4], array_map('intval', array_values($access->loop(items: $items, fallback: $empty)[0])));
+    }
+
+    /** @dataProvider providers */
+    public function testDynamicInputsFollowTheirBranchAndLoopScope(bool $mysql): void
+    {
+        $access = $this->recording($mysql);
+        $input = (object)['value' => ' 10 '];
+        $access->branch(flag: true, input: $input, p: 9);
+        $access->branch(flag: false, input: $input, p: 9);
+        $access->computed($input);
+        $access->loop(items: [(object)['id' => 1, 'extra' => 2], (object)['id' => 3, 'extra' => 4]], fallback: $input);
+        $access->loop(items: [], fallback: $input);
+        self::assertCount(5, $this->calls);
+        self::assertSame($mysql ? ['input__value' => ' 10 '] : null, $this->calls[0][1]);
+        self::assertSame($mysql ? null : ['p' => 9], $this->calls[1][1]);
+        self::assertSame($mysql ? ['clean' => '10'] : null, $this->calls[2][1]);
+        self::assertSame($mysql ? [1, 2, 3, 4] : [1, 3], array_values($this->calls[3][1]));
+        foreach (array_keys($this->calls[3][1]) as $key) {
+            self::assertSame(1, substr_count($this->calls[3][0], ':' . $key));
+        }
+        self::assertSame($mysql ? ['fallback__value' => ' 10 '] : null, $this->calls[4][1]);
+    }
+
+    /** @return iterable<string, array{bool}> */
+    public static function providers(): iterable
+    {
+        yield 'standard' => [false];
+        yield 'mysql' => [true];
+    }
+}

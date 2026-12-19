@@ -3,7 +3,6 @@ declare(strict_types=1);
 
 namespace Test\Unit;
 
-use Archetype\Codegen\Generator\GeneratorContext;
 use Archetype\Codegen\Generator\L2CollectionCacheContractValidator;
 use Archetype\Codegen\Generator\L2CollectionCachePlanner;
 use Archetype\Codegen\Generator\StubGenerator;
@@ -113,11 +112,10 @@ final class L2CollectionCacheContractValidatorTest extends TestCase
         $source = file_get_contents(dirname(__DIR__) . '/fixtures/xml/codegen/codegen-post-select-collection-cache-write-map-alias-where.xml');
         $xml = str_replace('AND post_id = #{old_post_id}', $predicate, $source);
         $mapper = (new MapperXmlParser())->parseString($xml);
-        $context = new GeneratorContext();
-        $cache = (new L2CollectionCachePlanner($context))->plan($mapper);
+        $cache = (new L2CollectionCachePlanner())->plan($mapper);
         $this->expectException(\RuntimeException::class);
         $this->expectExceptionMessage('Post::comments');
-        (new L2CollectionCacheContractValidator($context))->assertStatementContracts($mapper, $cache);
+        (new L2CollectionCacheContractValidator())->assertStatementContracts($mapper, $cache);
     }
 
     public function testFieldNameAloneCannotGuardAnAssignmentToTheOwner(): void
@@ -146,8 +144,7 @@ final class L2CollectionCacheContractValidatorTest extends TestCase
         $mapper = (new MapperXmlParser())->parseFile(
             dirname(__DIR__) . "/fixtures/xml/codegen/codegen-post-select-collection-cache-{$fixture}.xml"
         );
-        $context = new GeneratorContext();
-        $plan = (new L2CollectionCachePlanner($context))->plan($mapper);
-        (new L2CollectionCacheContractValidator($context))->assertStatementContracts($mapper, $plan);
+        $plan = (new L2CollectionCachePlanner())->plan($mapper);
+        (new L2CollectionCacheContractValidator())->assertStatementContracts($mapper, $plan);
     }
 }

@@ -1,0 +1,143 @@
+<?php
+declare(strict_types=1);
+
+namespace Archetype\Codegen\Generator\Planner;
+
+use Archetype\Codegen\Analysis\SqlTree;
+use Archetype\Codegen\Dialect\SqlDialect;
+use Archetype\Codegen\Ir\MapperIr;
+use Archetype\Codegen\Ir\SelectKeyIr;
+use Archetype\Codegen\Ir\Sql\SqlNode;
+use Archetype\Codegen\Ir\StatementIr;
+use Archetype\Codegen\Runtime\SqlHelper;
+
+/** @internal Plan only selected profiles. No PHP variable or property access expressions here. */
+final class SqlPlanner
+{
+    /** @return array<string, SqlPlan> */
+    public static function forMapper(MapperIr $mapper): array
+    {
+        $plans = [];
+        foreach ($mapper->getStatements() as $statement) {
+            try {
+                $plans[$statement->getId()] = self::plan($statement);
+            } catch (\RuntimeException $error) {
+                throw new StatementPlanException($statement, $error->getMessage() . " in '{$statement->getId()}'", $error);
+            }
+        }
+        return $plans;
+    }
+
+    public static function plan(StatementIr|SelectKeyIr $query): SqlPlan
+    {
+        $statement = $query instanceof StatementIr ? $query : null;
+        $params = $query instanceof SelectKeyIr ? $query->getParams() : SqlParameterNames::sources($query);
+        $locals = $statement?->getBindNames() ?? [];
+        $keys = SqlParameterNames::allocate($locals === [] ? $params : [...$params, ...$locals]);
+        $replacements = $keys === [] ? [] : SqlParameterNames::replacements($params, $keys);
+        $key = $statement?->getSelectKey();
+        $selectKey = $key !== null && $key->getSql() !== '' && $key->getKeyFromParam() === null ? self::plan($key) : null;
+
+        $dialect = $statement?->getUpsertDialect();
+        $filters = $statement?->getGlobalFilters() ?? [];
+        $ambiguous = $dialect === null && (self::mayVary($query->getSql())
+            || ($filters !== [] && array_any($filters, self::mayVary(...)))
+            || ($statement?->isDynamic() && self::dynamicMayVary($statement->getSqlNodes() ?? [])));
+        $base = $dialect === 'mysql' ? SqlDialect::MySql : SqlDialect::Standard;
+        $variant = self::variant($query, $params, $keys, $replacements, $base, $ambiguous || $dialect !== null);
+        $mysql = $ambiguous ? self::variant($query, $params, $keys, $replacements, SqlDialect::MySql, true) : null;
+        $lock = $statement !== null ? SqlDialect::Standard->lockClause($statement) : null;
+        $share = $statement?->getLockMode() === StatementIr::LOCK_SHARE
+            ? SqlDialect::MariaDb->lockClause($statement) : null;
+        return new SqlPlan($keys, $variant, $mysql == $variant ? null : $mysql, $selectKey, $lock, $share);
+    }
+
+    /** @param SqlNode[] $nodes */
+    private static function dynamicMayVary(array $nodes): bool
+    {
+        foreach (SqlTree::textNodes($nodes) as $node) {
+            if (self::mayVary($node->getSql())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static function mayVary(string $sql): bool
+    {
+        return str_contains($sql, '--') || str_contains($sql, '#');
+    }
+
+    /**
+     * @param string[] $params
+     * @param array<string, string> $keys
+     * @param array<string, string> $replacements
+     */
+    private static function variant(
+        StatementIr|SelectKeyIr $query,
+        array $params,
+        array $keys,
+        array $replacements,
+        SqlDialect $dialect,
+        bool $specialize,
+    ): SqlVariant {
+        $statement = $query instanceof StatementIr ? $query : null;
+        $nodes = $statement?->getSqlNodes();
+        $sql = $query->getSql();
+        $textParams = $query->getTextParams();
+        if ($specialize && $nodes !== null) {
+            $nodes = (new SqlFragmentPlanner($dialect))->specialize($nodes);
+            $textParams = [];
+        } elseif ($specialize) {
+            $sql = $dialect->specializeSql($sql);
+            $textParams = SqlParameterNames::textInputs($sql, $textParams);
+        }
+        if ($replacements !== []) {
+            $sql = SqlHelper::replaceParamKeys($sql, $replacements);
+        }
+        if ($nodes !== null) {
+            // Dynamic inputs are bound by their text nodes. Only policy inputs are unconditional.
+            $params = [];
+        }
+        $deferred = null;
+        $filters = [];
+        if ($statement !== null && ($statement->getTenantParam() !== null || $statement->getGlobalFilters() !== []
+            || $statement->getSoftDeleteColumn() !== null || $statement->getInsertPolicyValues() !== []
+            || $statement->getAuditUpdateAssignments() !== [])) {
+            [$sql, $deferred, $filters] = SqlPolicyPlan::prepare(
+                $statement, $sql, $replacements, $dialect, $nodes === null && $textParams === [],
+            );
+            if ($nodes !== null) {
+                $params = [...$statement->getGlobalFilterParams(), ...$statement->getAuditBindParams()];
+                if ($statement->getTenantParam() !== null) {
+                    $params[] = $statement->getTenantParam();
+                }
+            }
+        }
+
+        if ($nodes === null && $replacements === []) {
+            $bindings = $keys;
+        } else {
+            $bindings = [];
+            foreach ($params as $param) {
+                $bindings[$keys[$param]] = $param;
+            }
+        }
+        if ($specialize && $bindings !== []) {
+            // Implicit policy inputs can be the only surviving use of a parameter.
+            $active = SqlParameterNames::paths($sql);
+            if ($deferred !== null) {
+                foreach ([$deferred->insert, $deferred->assignments, $deferred->conditions] as $clauses) {
+                    foreach ($clauses as $clause) {
+                        $active += SqlParameterNames::paths($clause);
+                    }
+                }
+            }
+            foreach ($filters as $filter) {
+                $active += SqlParameterNames::paths($filter);
+            }
+            $bindings = array_intersect_key($bindings, $active);
+        }
+        return new SqlVariant($sql, $bindings, $textParams, $nodes, $deferred, $filters);
+    }
+}

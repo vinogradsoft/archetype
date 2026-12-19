@@ -32,17 +32,17 @@ final class DiagnosticsTool
         $files = array_keys($merged->mapperKeyByFile);
 
         $compiler = new MappingCompiler();
-        $mappers = [];
+        $mappings = [];
         $parseErrors = [];
         $strictStopped = false;
         foreach ($merged->mergedXml as $mapperKey => $xml) {
             try {
-                $mappers[] = $compiler->compileXml(
+                $mappings[] = $compiler->compileXml(
                     $xml,
                     $options->interface,
                     $options->profile,
                     $options->fetchProfile
-                )->mapper;
+                );
             } catch (\Throwable $e) {
                 $parseErrors[] = '[parse] ' . MappingInput::parseError($merged, $mapperKey, $e);
                 if ($options->strict) {
@@ -67,10 +67,10 @@ final class DiagnosticsTool
         }
 
         $sql = $registry !== null && $sqlSkipReason === null
-            ? SqlDiagnostics::validate($mappers, $registry, $options->strict)
+            ? SqlDiagnostics::validate($mappings, $registry, $options->strict)
             : [];
         $schema = $registry !== null && $schemaSkipReason === null
-            ? SchemaDiagnostics::validate($mappers, $registry, $options->strict)
+            ? SchemaDiagnostics::validate(array_column($mappings, 'mapper'), $registry, $options->strict)
             : [];
 
         return new DiagnosticsResult(
@@ -78,7 +78,7 @@ final class DiagnosticsTool
             files: $files,
             profile: $options->profile,
             fetchProfile: $options->fetchProfile,
-            parsedCount: count($mappers),
+            parsedCount: count($mappings),
             parseErrors: $parseErrors,
             sqlSkipped: $sqlSkipReason !== null,
             sqlSkipReason: $sqlSkipReason,

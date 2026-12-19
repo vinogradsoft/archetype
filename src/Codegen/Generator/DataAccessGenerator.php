@@ -3,9 +3,12 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Generator;
 
-use Archetype\Codegen\Generator\Planner\RelationPlanner;
-use Archetype\Codegen\Generator\Planner\SelectFilterPlanner;
-use Archetype\Codegen\Generator\Renderer\BindPlanBuilder;
+use Archetype\Codegen\Generator\Planner\MapperReadPlan;
+use Archetype\Codegen\Generator\Planner\SqlPlan;
+use Archetype\Codegen\Generator\Planner\SqlPlanner;
+use Archetype\Codegen\Generator\Planner\SqlVariant;
+use Archetype\Codegen\Generator\Planner\StatementReadPlan;
+use Archetype\Codegen\Generator\Renderer\ParameterRenderer;
 use Archetype\Codegen\Generator\Renderer\PropertyAccessRenderer;
 use Archetype\Codegen\Generator\Renderer\SqlNodeRenderer;
 use Archetype\Codegen\Ir\MapperIr;
@@ -14,22 +17,26 @@ use Archetype\Codegen\Ir\StatementIr;
 
 final class DataAccessGenerator
 {
+    private const string MYSQL = '$client instanceof \Archetype\Database\ProviderCapabilitiesProvider'
+        . ' && $client->providerCapabilities()->usesMySqlComments';
+
     private PropertyAccessRenderer $propertyAccess;
-    private BindPlanBuilder $bindPlanBuilder;
+    private ParameterRenderer $parameters;
     private SqlNodeRenderer $sqlNodeRenderer;
     private bool $usesResultCache = false;
 
     public function __construct(
         private readonly GeneratorContext $context,
         private readonly TemplateRenderer $templates,
-        private readonly RelationPlanner $relations,
+        private readonly MapperReadPlan $reads,
     ) {
         $this->propertyAccess = new PropertyAccessRenderer($this->context);
-        $this->bindPlanBuilder = new BindPlanBuilder($this->propertyAccess);
-        $this->sqlNodeRenderer = new SqlNodeRenderer($this->context, $this->bindPlanBuilder, $this->propertyAccess);
+        $this->parameters = new ParameterRenderer($this->propertyAccess);
+        $this->sqlNodeRenderer = new SqlNodeRenderer($this->context, $this->parameters, $this->propertyAccess);
     }
 
-    public function render(MapperIr $mapper, string $dataAccessClass): string
+    /** @param array<string, SqlPlan>|null $plans */
+    public function render(MapperIr $mapper, string $dataAccessClass, ?array $plans = null): string
     {
         $namespace = $this->context->namespaceOf($dataAccessClass);
         $class = $this->context->classNameOf($dataAccessClass);
@@ -41,16 +48,16 @@ final class DataAccessGenerator
         $methods = [];
         $methodNames = [];
         foreach ($mapper->getStatements() as $statement) {
-            $methods[] = $this->renderDataAccessMethod($mapper, $statement);
+            $plan = $plans[$statement->getId()] ?? SqlPlanner::plan($statement);
+            $methods[] = $this->renderDataAccessMethod($mapper, $statement, $plan);
             $methodNames[$statement->getId()] = true;
 
-            $selectKey = $statement->getSelectKey();
-            if ($selectKey !== null && $selectKey->getKeyFromParam() === null && $selectKey->getSql() !== '') {
+            if ($plan->selectKey !== null) {
                 $selectKeyName = $this->context->selectKeyMethodName($statement->getId());
                 if (isset($methodNames[$selectKeyName])) {
                     throw new \RuntimeException("Duplicate data access method: {$selectKeyName}");
                 }
-                $methods[] = $this->renderSelectKeyMethod($mapper, $statement, $selectKeyName);
+                $methods[] = $this->renderSelectKeyMethod($mapper, $statement, $selectKeyName, $plan->selectKey);
                 $methodNames[$selectKeyName] = true;
             }
         }
@@ -86,7 +93,8 @@ final class DataAccessGenerator
     {
         $kind = $statement instanceof SelectKeyIr ? StatementIr::KIND_SELECT : $statement->getKind();
         $arguments = $bind === 'null' ? '$sql' : "\$sql, {$bind}";
-        if ($statement instanceof StatementIr && $statement->isStream()) {
+        $read = $statement instanceof StatementIr ? ($this->reads->statements[$statement->getId()] ?? null) : null;
+        if ($read?->stream) {
             if ($kind !== StatementIr::KIND_SELECT) {
                 throw new \RuntimeException('Streaming is supported only for select statements');
             }
@@ -96,7 +104,7 @@ final class DataAccessGenerator
             return "\$client->selectStream({$arguments})";
         }
 
-        if ($statement instanceof StatementIr && $this->relations->forStatement($statement)?->usesCursor()) {
+        if ($read?->cursor) {
             return "\$client instanceof \\Archetype\\Database\\ProviderCapabilitiesProvider"
                 . " && !\$client->providerCapabilities()->supports(\\Archetype\\Database\\ProviderCapabilities::FEATURE_STREAM)\n"
                 . "            ? \$client->select({$arguments})\n"
@@ -110,16 +118,17 @@ final class DataAccessGenerator
         };
     }
 
-    private function renderDataAccessMethod(MapperIr $mapper, StatementIr $statement): string
+    private function renderDataAccessMethod(MapperIr $mapper, StatementIr $statement, SqlPlan $plan): string
     {
         if ($statement->isBulk()) {
-            return $this->renderBulkDataAccessMethod($mapper, $statement);
+            return $this->renderBulkDataAccessMethod($mapper, $statement, $plan);
         }
-        $returnType = $statement->isStream() || $this->relations->forStatement($statement)?->usesCursor()
+        $read = $this->reads->statements[$statement->getId()] ?? null;
+        $returnType = $read?->stream || $read?->cursor
             ? 'iterable' : 'array';
         $methodName = $statement->getId();
         [$signature] = $this->context->renderStatementParameters($mapper, $statement);
-        $context = $this->bindPlanBuilder->buildParamContext($mapper, $statement);
+        $context = $this->parameters->buildParamContext($mapper, $statement, $plan->keys);
         $client = var_export($statement->getClient(), true);
         $lines = [...$context->captureParameters(), "\$client = \$this->clientRegistry->get({$client});"];
         array_push($lines, ...$this->renderCapabilityGuardLines($statement));
@@ -128,33 +137,21 @@ final class DataAccessGenerator
             $lines[] = '$__lockScope = new \Archetype\Database\TransactionScope($client->getTransactionManager());';
         }
 
-        if ($statement->isDynamic()) {
-            $context = $context->withParamKeyMap($this->bindPlanBuilder->buildParamKeyMap(
-                [...$this->context->sqlPlaceholders($statement), ...$statement->getBindNames()]
-            ));
-            $this->sqlNodeRenderer->reset();
-            array_push($lines, ...$this->sqlNodeRenderer->renderDynamicSqlLines($statement, $context));
-            $bind = '$bind';
-            $replacements = $this->bindPlanBuilder->buildReplacementMap(
-                $statement->getGlobalFilterParams(), $context->paramKeyMap
-            );
-        } else {
-            $plan = $this->bindPlanBuilder->buildBindPlan($this->context->sqlPlaceholders($statement), $context);
-            [$staticLines, $bind] = $this->renderStaticSqlLines($statement, $plan, $context, $statement->getTextSubstitution());
-            array_push($lines, ...$staticLines);
-            $replacements = $plan->replacements;
-        }
+        [$setup, $bind] = $this->renderSqlPlan($statement, $plan, $context);
+        array_push($lines, ...$setup);
 
-        if ($statement->getKind() === StatementIr::KIND_SELECT) {
-            array_push($lines, ...$this->renderSelectPolicyLines($statement, $context, $replacements));
-            $options = $this->renderSelectOptions($mapper, $statement, $context);
+        if ($read !== null) {
+            array_push($lines, ...$this->renderSoftDeleteOption($statement, $context));
+            $options = $this->renderSelectOptions($read, $statement->getPolicyScopeParam(), $context);
             if ($options !== [] && $bind !== '$bind') {
-                $lines[] = '$bind = ' . ($bind === 'null' ? '[]' : $bind) . ';';
+                // A dialect-specific expression can yield null, while options require an array.
+                $values = $bind === 'null' ? '[]' : ($plan->mysql === null ? $bind : $bind . ' ?? []');
+                $lines[] = '$bind = ' . $values . ';';
                 $bind = '$bind';
             }
             array_push($lines, ...$options);
         }
-        array_push($lines, ...$this->renderExecutionLines($statement, $bind));
+        array_push($lines, ...$this->renderExecutionLines($statement, $bind, $plan));
         $bodyWriter = new CodeWriter(4, 8);
         $bodyWriter->addLines($lines);
         $body = $bodyWriter->toString();
@@ -167,59 +164,100 @@ final class DataAccessGenerator
 PHP;
     }
 
-    /** @param array<string, string> $replacements */
-    private function renderStaticSql(StatementIr|SelectKeyIr $statement, array $replacements): string
-    {
-        $sql = \Archetype\Codegen\Runtime\SqlHelper::replaceParamKeys($statement->getSql(), $replacements);
-        $policies = $statement instanceof StatementIr && $statement->getTextParams() === []
-            ? fn(string $source): string => $this->applyStatementPolicies($statement, $source, $replacements)
-            : null;
-        return $this->sqlNodeRenderer->renderSqlExpression($sql, $policies);
-    }
-
     /** @return array{list<string>, string} SQL setup and the expression for its bindings. */
-    private function renderStaticSqlLines(
-        StatementIr|SelectKeyIr $statement,
-        BindPlan $plan,
-        ParamContext $context,
-        ?string $textMode,
-    ): array {
-        $sql = $this->renderStaticSql($statement, $plan->replacements);
-        $lines = ['$sql = ' . $sql . ';'];
-        $bind = $this->renderBindArrayFromBindings($plan->bindings);
-        $textParams = $statement->getTextParams();
-        if ($textParams === [] || $textMode === null) {
-            return [$lines, $bind];
+    private function renderSqlPlan(StatementIr $statement, SqlPlan $plan, ParamContext $context): array
+    {
+        if ($plan->mysql === null) {
+            return $this->renderVariant($statement, $plan->standard, $context);
         }
-        $lines[] = '$bind = ' . ($bind === 'null' ? '[]' : $bind) . ';';
-        $textMap = $this->bindPlanBuilder->renderTextParamMap($textParams, $context);
-        $mode = var_export($textMode, true);
-        $lines[] = "\$sql = \\Archetype\\Codegen\\Runtime\\SqlHelper::replaceTextParams(\$sql, {$textMap}, {$mode}, \$bind);";
-        if ($statement instanceof StatementIr) {
-            // A substituted fragment can introduce new clauses, columns or OR branches.
-            array_push($lines, ...$this->sqlNodeRenderer->renderStatementPolicies($statement, $plan->replacements));
+        if ($plan->standard->nodes === null && $plan->standard->textParams === [] && $plan->mysql->textParams === []
+            && $plan->standard->filters === [] && $plan->mysql->filters === []) {
+            return $this->renderStaticChoice($plan->standard, $plan->mysql, $context);
         }
+
+        // Select once, before reading properties or entering a loop. Only the SQL setup differs.
+        $lines = ['if (' . self::MYSQL . ') {'];
+        foreach ([$plan->mysql, $plan->standard] as $variant) {
+            if ($variant === $plan->standard) {
+                $lines[] = '} else {';
+            }
+            [$setup, $bind] = $this->renderVariant($statement, $variant, $context);
+            foreach ($setup as $line) {
+                $lines[] = '    ' . $line;
+            }
+            if ($bind !== '$bind') {
+                $lines[] = '    $bind = ' . ($bind === 'null' ? '[]' : $bind) . ';';
+            }
+        }
+        $lines[] = '}';
         return [$lines, '$bind'];
     }
 
-    /** @return list<string> */
-    private function renderSelectOptions(MapperIr $mapper, StatementIr $statement, ParamContext $context): array
+    /** @return array{list<string>, string} */
+    private function renderStaticChoice(
+        SqlVariant $standard,
+        SqlVariant $mysql,
+        ParamContext $context,
+        ?string $bulk = null,
+    ): array {
+        $sql = var_export($standard->sql, true);
+        $mysqlSql = var_export($mysql->sql, true);
+        $bind = $this->renderBindings($standard, $context, $bulk);
+        if ($mysql->bindings === $standard->bindings) {
+            return [['$sql = (' . self::MYSQL . " ? {$mysqlSql} : {$sql});"], $bind];
+        }
+        $mysqlBind = $this->renderBindings($mysql, $context, $bulk);
+        if ($bulk !== null) {
+            // Evaluate the dialect once, and the bindings only when the row is available.
+            return [[
+                '$__mysql = ' . self::MYSQL . ';',
+                "\$sql = (\$__mysql ? {$mysqlSql} : {$sql});",
+            ], "(\$__mysql ? {$mysqlBind} : {$bind})"];
+        }
+        return [[
+            'if (' . self::MYSQL . ') {',
+            "    \$sql = {$mysqlSql};",
+            "    \$__bind = {$mysqlBind};",
+            '} else {',
+            "    \$sql = {$sql};",
+            "    \$__bind = {$bind};",
+            '}',
+        ], '$__bind'];
+    }
+
+    /** @return array{list<string>, string} */
+    private function renderVariant(StatementIr $statement, SqlVariant $variant, ParamContext $context): array
     {
-        $option = static function (?string $id, string $kind) use ($mapper, $statement, $context): ?string {
-            if ($id === null) {
-                return null;
-            }
-            if ($mapper->getInterface() === null) {
-                throw new \RuntimeException("{$kind} requires interface method for {$statement->getId()}");
-            }
-            $name = $context->signature?->firstParameterOfClass($mapper->getNamespace() . '\\' . $id)
-                ?? throw new \RuntimeException("{$kind} param not found for {$statement->getId()}");
-            return $context->variable($name);
-        };
-        $criteriaParam = $option($statement->getCriteriaId(), 'Criteria');
-        $projectionParam = $option($statement->getProjectionId(), 'Projection');
-        $paginationParam = $option($statement->getPaginationId(), 'Pagination');
-        $policyScopeParam = $statement->getPolicyScopeParam();
+        if ($variant->nodes !== null) {
+            return [$this->sqlNodeRenderer->renderDynamicSqlLines($statement, $context, $variant), '$bind'];
+        }
+
+        $lines = ['$sql = ' . $this->context->renderSqlNowdoc($variant->sql) . ';'];
+        $bind = $this->renderBindings($variant, $context);
+        if ($variant->textParams !== [] && $statement->getTextSubstitution() !== null) {
+            $lines[] = '$bind = ' . ($bind === 'null' ? '[]' : $bind) . ';';
+            $textMap = $this->parameters->renderTextParamMap($variant->textParams, $context);
+            $mode = var_export($statement->getTextSubstitution(), true);
+            $lines[] = "\$sql = \\Archetype\\Codegen\\Runtime\\SqlHelper::replaceTextParams(\$sql, {$textMap}, {$mode}, \$bind);";
+            $bind = '$bind';
+        }
+        if ($variant->deferred !== null) {
+            array_push($lines, ...$this->sqlNodeRenderer->renderStatementPolicies($variant->deferred));
+        }
+        array_push($lines, ...$this->sqlNodeRenderer->renderFilters($variant));
+        return [$lines, $bind];
+    }
+
+    /** @return list<string> */
+    private function renderSelectOptions(StatementReadPlan $read, ?string $policyScopeParam, ParamContext $context): array
+    {
+        if ($read->modifiers === [] && $policyScopeParam === null) {
+            return [];
+        }
+        $options = array_map($context->variable(...), $read->modifiers);
+        $criteriaParam = $options['criteria'] ?? null;
+        $projectionParam = $options['projection'] ?? null;
+        $paginationParam = $options['pagination'] ?? null;
         $lines = [];
         if ($policyScopeParam !== null) {
             $policyScopeParam = $context->variable($policyScopeParam);
@@ -243,7 +281,7 @@ PHP;
         }
         if ($criteriaParam !== null) {
             $page = '';
-            if ($mapper->getCriteriaPage($statement) !== null) {
+            if ($read->pageWithCriteria) {
                 $page = ', ' . $paginationParam;
                 $paginationParam = null;
             }
@@ -259,7 +297,7 @@ PHP;
         return $lines;
     }
 
-    private function renderBulkDataAccessMethod(MapperIr $mapper, StatementIr $statement): string
+    private function renderBulkDataAccessMethod(MapperIr $mapper, StatementIr $statement, SqlPlan $plan): string
     {
         $kind = $statement->getKind();
         if ($kind !== StatementIr::KIND_INSERT && $kind !== StatementIr::KIND_UPDATE && $kind !== StatementIr::KIND_DELETE) {
@@ -272,32 +310,24 @@ PHP;
             throw new \RuntimeException("Missing bulkParam for bulk statement: {$methodName}");
         }
         [$signature] = $this->context->renderStatementParameters($mapper, $statement);
-        $placeholders = $this->context->sqlPlaceholders($statement);
-        $context = $this->bindPlanBuilder->buildParamContext($mapper, $statement);
-
-        $paramKeyMap = $this->bindPlanBuilder->buildParamKeyMap($placeholders);
-        $replacements = $this->bindPlanBuilder->buildReplacementMap($placeholders, $paramKeyMap);
-        $bindings = [];
-        foreach ($placeholders as $placeholder) {
-            $key = $paramKeyMap[$placeholder];
-            $bindings[$key] = str_starts_with($placeholder, $bulkParam . '.')
-                ? $this->propertyAccess->renderPropertyAccessExpr('$__bulkItem', substr($placeholder, strlen($bulkParam) + 1), null)
-                : $this->bindPlanBuilder->renderParamValueExpr($placeholder, $context);
+        $context = $this->parameters->buildParamContext($mapper, $statement, $plan->keys);
+        if ($plan->mysql !== null) {
+            [$setup, $bindExpr] = $this->renderStaticChoice($plan->standard, $plan->mysql, $context, $bulkParam);
+        } else {
+            $setup = ['$sql = ' . $this->context->renderSqlNowdoc($plan->standard->sql) . ';'];
+            $bindExpr = $this->renderBindings($plan->standard, $context, $bulkParam);
         }
-
-        $sql = $this->renderStaticSql($statement, $replacements);
         $client = var_export($statement->getClient(), true);
         $clientMethod = match ($kind) {
             StatementIr::KIND_INSERT => 'insert',
             StatementIr::KIND_UPDATE => 'update',
             StatementIr::KIND_DELETE => 'delete',
         };
-        $bindExpr = $this->renderBindArrayFromBindings($bindings);
 
         $lines = $context->captureParameters();
         $lines[] = "\$client = \$this->clientRegistry->get({$client});";
         $lines = array_merge($lines, $this->renderCapabilityGuardLines($statement));
-        $lines[] = "\$sql = {$sql};";
+        array_push($lines, ...$setup);
         $lines[] = "\$__totalRowCount = 0;";
         if ($kind === StatementIr::KIND_INSERT) {
             $lines[] = "\$__lastInsertId = null;";
@@ -352,19 +382,15 @@ PHP;
     private function renderExecutionLines(
         StatementIr $statement,
         string $bindVar,
+        SqlPlan $plan,
     ): array {
         $lines = [];
         $resultCacheTtl = $statement->getResultCacheTtl();
-        if ($statement->getLockMode() !== null) {
-            $wait = match ($statement->getLockWait()) {
-                null => '',
-                StatementIr::LOCK_WAIT_NOWAIT => ' NOWAIT',
-                StatementIr::LOCK_WAIT_SKIP_LOCKED => ' SKIP LOCKED',
-            };
-            $clauses = match ($statement->getLockMode()) {
-                StatementIr::LOCK_UPDATE => "'FOR UPDATE{$wait}'",
-                StatementIr::LOCK_SHARE => "'FOR SHARE{$wait}', 'LOCK IN SHARE MODE{$wait}'",
-            };
+        if ($plan->lock !== null) {
+            $clauses = var_export($plan->lock, true);
+            if ($plan->shareMode !== null) {
+                $clauses .= ', ' . var_export($plan->shareMode, true);
+            }
             if ($bindVar !== 'null' && $bindVar !== '$bind') {
                 $lines[] = '$bind = ' . $bindVar . ';';
                 $bindVar = '$bind';
@@ -378,7 +404,7 @@ PHP;
         if ($statement->getLockMode() !== null) {
             $lines[] = '$__rows = ' . $this->renderClientCall($statement, $bindVar) . ';';
             $lines[] = '$__lockScope->assertLock();';
-            $lines[] = $statement->isStream()
+            $lines[] = $this->reads->select($statement)->stream
                 ? 'return $__lockScope->guardLockedRows($__rows);'
                 : 'return $__rows;';
         } elseif ($statement->getKind() === StatementIr::KIND_SELECT && $resultCacheTtl !== null) {
@@ -407,16 +433,16 @@ PHP;
     private function renderSelectKeyMethod(
         MapperIr $mapper,
         StatementIr $statement,
-        string $methodName
+        string $methodName,
+        SqlPlan $plan,
     ): string {
         $selectKey = $statement->getSelectKey();
         if ($selectKey === null) {
             throw new \RuntimeException("Missing selectKey for method {$statement->getId()}");
         }
         [$signature] = $this->context->renderStatementParameters($mapper, $statement);
-        $context = $this->bindPlanBuilder->buildParamContext($mapper, $statement);
-        $plan = $this->bindPlanBuilder->buildBindPlan($selectKey->getParams(), $context);
-        [$lines, $bind] = $this->renderStaticSqlLines($selectKey, $plan, $context, $statement->getTextSubstitution());
+        $context = $this->parameters->buildParamContext($mapper, $statement, $plan->keys);
+        [$lines, $bind] = $this->renderSqlPlan($statement, $plan, $context);
         $client = var_export($statement->getClient(), true);
         $lines = [...$context->captureParameters(), "\$client = \$this->clientRegistry->get({$client});", ...$lines];
         $lines[] = 'return ' . $this->renderClientCall($selectKey, $bind === '$bind' ? '$bind !== [] ? $bind : null' : $bind) . ';';
@@ -448,7 +474,7 @@ PHP;
             $lines[] = "    throw new \\LogicException('Query cache invalidation requires transaction hooks.');";
             $lines[] = '}';
         }
-        if ($statement->isStream()) {
+        if ($this->reads->statements[$statement->getId()]->stream ?? false) {
             $lines[] = "\\Archetype\\Codegen\\Runtime\\SqlHelper::assertClientFeature(\$client, \\Archetype\\Database\\ProviderCapabilities::FEATURE_STREAM, {$contextExpr});";
         }
         if ($statement->isBulk()) {
@@ -467,21 +493,10 @@ PHP;
         return $lines;
     }
 
-    /**
-     * @param array<string, string> $replacements
-     * @return string[]
-     */
-    private function renderSelectPolicyLines(StatementIr $statement, ParamContext $context, array $replacements): array
+    /** @return string[] */
+    private function renderSoftDeleteOption(StatementIr $statement, ParamContext $context): array
     {
-        if (SelectFilterPlanner::canPrecompute($statement)) {
-            return [];
-        }
-
         $lines = [];
-        foreach (SelectFilterPlanner::unconditionalClauses($statement, $replacements) as $clause) {
-            $clauseExpr = var_export($clause, true);
-            $lines[] = "\$sql = \\Archetype\\Codegen\\Runtime\\SqlHelper::appendWhereClause(\$sql, {$clauseExpr});";
-        }
         $softDeleteColumn = $statement->getSoftDeleteColumn();
         $withDeletedParam = $statement->getWithDeletedParam();
         if ($softDeleteColumn !== null && $withDeletedParam !== null) {
@@ -493,48 +508,16 @@ PHP;
         return $lines;
     }
 
-    /**
-     * @param array<string, string> $replacements
-     */
-    private function applyStatementPolicies(StatementIr $statement, string $sql, array $replacements): string
+    private function renderBindings(SqlVariant $variant, ParamContext $context, ?string $bulk = null): string
     {
-        if ($statement->getKind() === StatementIr::KIND_INSERT) {
-            if ($statement->getInsertPolicyValues() === []) {
-                return $sql;
-            }
-            $values = $this->bindPlanBuilder->buildInsertPolicy($statement, $replacements);
-            return \Archetype\Codegen\Runtime\SqlHelper::applyInsertPolicy($sql, $values);
-        }
-        foreach ($statement->getAuditUpdateAssignments() as $assignment) {
-            if ($replacements !== []) {
-                $assignment = \Archetype\Codegen\Runtime\SqlHelper::replaceParamKeys($assignment, $replacements);
-            }
-            $sql = \Archetype\Codegen\Runtime\SqlHelper::appendSetAssignment($sql, $assignment);
-        }
-        $tenantColumn = $statement->getTenantColumn();
-        $tenantParam = $statement->getTenantParam();
-        if ($tenantColumn !== null && $tenantParam !== null) {
-            $key = $replacements[$tenantParam] ?? $tenantParam;
-            $sql = \Archetype\Codegen\Runtime\SqlHelper::appendWhereClause($sql, $tenantColumn . ' = :' . $key);
-        }
-        if (SelectFilterPlanner::canPrecompute($statement)) {
-            foreach (SelectFilterPlanner::unconditionalClauses($statement, $replacements) as $clause) {
-                $sql = \Archetype\Codegen\Runtime\SqlHelper::appendWhereClause($sql, $clause);
-            }
-        }
-        return $sql;
-    }
-
-    /**
-     * @param array<string, string> $bindings
-     */
-    private function renderBindArrayFromBindings(array $bindings): string
-    {
-        if ($bindings === []) {
+        if ($variant->bindings === []) {
             return 'null';
         }
         $items = [];
-        foreach ($bindings as $key => $expr) {
+        foreach ($variant->bindings as $key => $source) {
+            $expr = $bulk !== null && str_starts_with($source, $bulk . '.')
+                ? $this->propertyAccess->renderPropertyAccessExpr('$__bulkItem', substr($source, strlen($bulk) + 1), null)
+                : $this->parameters->renderParamValueExpr($source, $context);
             $items[] = var_export($key, true) . ' => ' . $expr;
         }
         return '[' . implode(', ', $items) . ']';

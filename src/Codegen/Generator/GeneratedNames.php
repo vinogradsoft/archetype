@@ -3,6 +3,8 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Generator;
 
+use Archetype\Codegen\Ir\StatementIr;
+
 /** @internal Spelling shared by collision checks, assignment plans and PHP generation. */
 final class GeneratedNames
 {
@@ -41,5 +43,14 @@ final class GeneratedNames
     public static function orphanRemoval(string $owner, string $property, bool $byOwner = false): string
     {
         return 'delete' . self::shortClass($owner) . self::studly($property) . ($byOwner ? 'OrphansByOwner' : 'Orphans');
+    }
+
+    public static function localVariable(StatementIr $statement, string $name): string
+    {
+        $parameters = $statement->getParamOrder();
+        while (in_array($name, $parameters, true)) {
+            $name = '_' . $name;
+        }
+        return '$' . $name;
     }
 }

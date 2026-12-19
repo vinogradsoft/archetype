@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Archetype\Codegen\Generator\Renderer;
 
 use Archetype\Codegen\Generator\CodeWriter;
+use Archetype\Codegen\Generator\GeneratedNames;
 use Archetype\Codegen\Generator\GeneratorContext;
 use Archetype\Codegen\Generator\Planner\BatchEmissionPath;
 use Archetype\Codegen\Generator\Planner\BatchEvictionPlan;
@@ -13,7 +14,7 @@ use Archetype\Codegen\Generator\Planner\DirectWritePlan;
 use Archetype\Codegen\Generator\Planner\KeySourceKind;
 use Archetype\Codegen\Generator\Planner\LookupOldKeyPlan;
 use Archetype\Codegen\Generator\Planner\RelationMutationEmissionPath;
-use Archetype\Codegen\Generator\Planner\RelationPlan;
+use Archetype\Codegen\Generator\Planner\StatementReadPlan;
 use Archetype\Codegen\Generator\Planner\SnapshotAction;
 use Archetype\Codegen\Generator\Planner\StatementKeyPlan;
 use Archetype\Codegen\Generator\Planner\WriteGraphPlan;
@@ -28,21 +29,25 @@ use Archetype\Codegen\Ir\StatementIr;
 final class MapperMethodRenderer
 {
     private int $embeddableCounter = 0;
+    private readonly ScalarSelectRenderer $scalars;
+    private readonly MappedSelectRenderer $objects;
 
     public function __construct(
         private readonly GeneratorContext $context,
-        private readonly RelationCodeRenderer $relationRenderer,
+        RelationCodeRenderer $relationRenderer,
         private readonly DirectWritePlan $writes,
         private readonly L2CacheSyncRenderer $l2CacheSyncRenderer,
-        private readonly IdentityMapRenderer $identityMapRenderer,
-    ) {}
+        IdentityMapRenderer $identityMapRenderer,
+    ) {
+        $this->scalars = new ScalarSelectRenderer($context);
+        $this->objects = new MappedSelectRenderer($context, $relationRenderer, $identityMapRenderer);
+    }
 
     public function render(
         StatementIr $statement,
         MapperIr $mapper,
-        ?RelationPlan $relations,
+        ?StatementReadPlan $read,
         string $objectConstructorShort,
-        bool $shareRows,
         WriteGraphPlan $graph,
     ): string {
         $this->embeddableCounter = 0;
@@ -51,268 +56,12 @@ final class MapperMethodRenderer
 
         $returnDecl = $this->context->renderReturnDecl($statement);
         if ($statement->getKind() === StatementIr::KIND_SELECT) {
-            $resultMapId = $statement->getResultMapId();
-            if ($resultMapId === null) {
-                return $this->renderSelectScalarMethod($statement, $signature, $args, $returnDecl);
+            if ($read === null) {
+                throw new \LogicException("Missing read plan for '{$methodName}'");
             }
-            $resultMap = $mapper->getResultMap($resultMapId);
-            if ($resultMap === null) {
-                throw new \RuntimeException("Unknown resultMap id: {$resultMapId}");
-            }
-            $builder = $this->context->buildMethodName($resultMap);
-            $returnType = $statement->getReturnType();
-            $returnAllowsNull = $statement->returnAllowsNull();
-            if ($returnType === 'void') {
-                return <<<PHP
-    public function {$methodName}({$signature}){$returnDecl}
-    {
-        \$this->dataAccess->{$methodName}({$args});
-                return;
-            }
-PHP;
-            }
-            if (in_array($returnType, ['int', 'float', 'string', 'bool'], true)) {
-                throw new \RuntimeException("Unsupported select return type: {$returnType}");
-            }
-            $header = "    public function {$methodName}({$signature}){$returnDecl}\n    {";
-            $source = "\$this->dataAccess->{$methodName}({$args})";
-            $identityEnabled = $mapper->tracksIdentity($statement);
-            $dependencies = ['mapper' => ['self', '$this']];
-            $guard = '';
-            if ($identityEnabled && $statement->isStream()) {
-                // The cursor opens now, but a caller may resume it after a rollback.
-                $tx = $this->localVariable($statement, '__readTx');
-                $header .= "\n" . CodeWriter::fromLines($this->identityMapRenderer->renderReadTransaction($statement, $tx, 8));
-                $dependencies['__scope'] = [
-                    '?\\Archetype\\Database\\TransactionScope',
-                    $this->identityMapRenderer->readScope($tx),
-                ];
-                $guard = "                \$__scope?->assertCurrent();\n";
-            }
-            if ($shareRows) {
-                $hydrate = $this->context->relationHydrator($methodName);
-                $txParam = $identityEnabled ? ', ?\\Archetype\\Database\\TransactionExecutor $__readTx' : '';
-                if ($statement->isStream()) {
-                    $args = $identityEnabled ? '$row, $__scope?->executor' : '$row';
-                    $loop = <<<PHP
-            foreach (\$data as \$row) {
-{$guard}                yield \$mapper->{$hydrate}({$args});
-            }
-PHP;
-                    $header = $this->renderStreamMethod($header, $source, $loop, $dependencies);
-                } else {
-                    $header .= "\n        \$data = {$source};\n";
-                    $header .= CodeWriter::fromLines($this->relationRenderer->renderHydrateRows($statement, '$data', '$items', 8));
-                    $header .= "\n        return \$items;\n    }";
-                }
-                $header .= $relations !== null
-                    ? "\n\n    private function {$hydrate}(iterable \$data): array\n    {"
-                    : "\n\n    private function {$hydrate}(array \$row{$txParam}): object\n    {";
-            } elseif ($relations !== null || (!$statement->isStream() && in_array($returnType, ['array', 'iterable'], true))) {
-                $header .= "\n        \$data = {$source};";
-            }
-            if ($relations !== null) {
-                return $this->relationRenderer->renderSelectWithRelations(
-                    $statement,
-                    $relations,
-                    $header,
-                    $shareRows,
-                );
-            }
-            $idColumns = $resultMap->getIdColumns();
-            $keyExpr = $this->context->renderInlineKeyExpr('$row', $idColumns, '');
-            $typeLiteral = $this->context->identityTypeLiteral($resultMap);
-            $stream = !$shareRows && $statement->isStream();
-            $refresh = '';
-            $isCollection = !$shareRows && in_array($returnType, ['array', 'iterable'], true);
-            $bindings = $shareRows ? [] : $statement->getPrimaryKeyBindings();
-            // A lookup runs before the SQL call, while all arguments are still live.
-            $transaction = $bindings === [] ? '$__readTx' : $this->localVariable($statement, '__readTx');
-            $register = $readTx = '';
-            $locked = $statement->getLockMode() !== null;
-            if ($identityEnabled) {
-                $register = CodeWriter::fromLines($this->identityMapRenderer->renderRegistration(
-                    $resultMap, $stream ? '$mapper' : '$this', '$__entity', '$__key', $stream ? 16 : ($isCollection ? 12 : 8),
-                    $transaction, $locked,
-                ));
-                if (!$shareRows && !$stream) {
-                    $readTx = CodeWriter::fromLines($this->identityMapRenderer->renderReadTransaction($statement, $transaction, 8)) . "\n";
-                }
-                if ($isCollection) {
-                    $readTx .= '        $__scope = ' . $this->identityMapRenderer->readScope($transaction) . ";\n";
-                }
-            }
-            if ($identityEnabled && $locked) {
-                $indent = $stream ? 24 : ($isCollection ? 20 : 16);
-                $writer = new CodeWriter(baseIndent: $indent);
-                $writer->addLines($this->identityMapRenderer->renderLockedRefresh(
-                    $resultMap, $stream ? '$mapper' : '$this', '$__existing', '$__key',
-                ));
-                $refresh = $writer->toString() . "\n";
-            }
-            $projectionScope = '';
-            if (!$identityEnabled && $locked) {
-                $client = var_export($statement->getClient(), true);
-                $projectionScope = "new \\Archetype\\Database\\TransactionScope(\$this->dataAccess->transactionExecutor({$client}))";
-                if (!$stream) {
-                    $readTx = "        \$__scope = {$projectionScope};\n";
-                }
-            }
-            if ($stream) {
-                if (!$identityEnabled) {
-                    $inputs = ['constructor' => [$objectConstructorShort, '$this->objectConstructor']];
-                    $value = "\$constructor->{$builder}(\$row)";
-                    $beforeYield = '';
-                    if ($locked) {
-                        $inputs['__scope'] = ['\Archetype\Database\TransactionScope', $projectionScope];
-                        $beforeYield = "                \$__entity = {$value};\n                \$__scope->assertLock();\n";
-                        $value = '$__entity';
-                    }
-                    $loop = <<<PHP
-            foreach (\$data as \$row) {
-{$beforeYield}                yield {$value};
-            }
-PHP;
-                    return $this->renderStreamMethod($header, $source, $loop, $inputs);
-                }
-                $loop = <<<PHP
-            \$__readTx = \$__scope?->executor;
-            foreach (\$data as \$row) {
-{$guard}                \$__key = {$keyExpr};
-                if (\$__key !== null) {
-                    \$__existing = \$mapper->identityStore->get({$typeLiteral}, \$__key);
-                    if (\$__existing !== null) {
-{$refresh}                        yield \$__existing;
-                        continue;
-                    }
-                }
-                \$__entity = \$mapper->objectConstructor->{$builder}(\$row);
-{$register}
-                yield \$__entity;
-            }
-PHP;
-                return $this->renderStreamMethod($header, $source, $loop, $dependencies);
-            }
-
-            if ($isCollection) {
-                if (!$identityEnabled) {
-                    $check = $locked ? "            \$__scope->assertLock();\n" : '';
-                    return <<<PHP
-{$header}
-{$readTx}        \$items = [];
-        foreach (\$data as \$row) {
-            \$items[] = \$this->objectConstructor->{$builder}(\$row);
-{$check}        }
-        return \$items;
-    }
-PHP;
-                }
-                return <<<PHP
-{$header}
-{$readTx}        \$items = [];
-        foreach (\$data as \$row) {
-            \$__key = {$keyExpr};
-            if (\$__key !== null) {
-                \$__existing = \$this->identityStore->get({$typeLiteral}, \$__key);
-                if (\$__existing !== null) {
-{$refresh}                    \$items[] = \$__existing;
-                    continue;
-                }
-            }
-            \$__entity = \$this->objectConstructor->{$builder}(\$row);
-{$register}
-            \$items[] = \$__entity;
-        }
-        return \$items;
-    }
-PHP;
-            }
-            $read = '';
-            if (!$shareRows) {
-                $empty = $returnAllowsNull ? 'return null;' : "throw new \\RuntimeException('No rows returned for {$methodName}');";
-                $read = <<<PHP
-        \$data = {$source};
-        \$row = \$data[0] ?? null;
-        if (\$row === null) {
-            {$empty}
-        }
-
-PHP;
-            }
-            if (!$identityEnabled) {
-                $value = "\$this->objectConstructor->{$builder}(\$row)";
-                if ($locked) {
-                    $read .= $readTx . "        \$__entity = {$value};\n        \$__scope->assertLock();\n";
-                    $value = '$__entity';
-                }
-                return <<<PHP
-{$header}
-{$read}        return {$value};
-    }
-PHP;
-            }
-            $lookup = '';
-            $store = '';
-            if ($bindings !== []) {
-                $parts = array_map(static fn(string $name): string => '$' . $name, array_keys($bindings));
-                $key = $this->localVariable($statement, '__lookupKey');
-                $existing = $this->localVariable($statement, '__existing');
-                $keyExprForLookup = $this->context->renderKeyExpr($parts);
-                $lookup = <<<PHP
-        {$key} = {$keyExprForLookup};
-        if ({$key} !== null) {
-            {$existing} = \$this->identityStore->get({$typeLiteral}, {$key});
-            if ({$existing} !== null) {
-                return {$existing};
-            }
-        }
-
-PHP;
-                if ($resultMap->hasCache()) {
-                    $lookup .= $readTx;
-                    $readTx = '';
-                    $cached = $this->localVariable($statement, '__cachedRow');
-                    $registerHit = CodeWriter::fromLines($this->identityMapRenderer->renderRegistration(
-                        $resultMap, '$this', '$__entity', $key, 16, null,
-                    ));
-                    $lookup .= <<<PHP
-        if ({$transaction} === null && {$key} !== null) {
-            {$cached} = \$this->l2EntityCacheLoadRow({$typeLiteral}, {$key});
-            if ({$cached} !== null) {
-                \$__entity = \$this->objectConstructor->{$builder}({$cached});
-{$registerHit}
-                return \$__entity;
-            }
-        }
-
-PHP;
-                    $store = <<<PHP
-        if ({$transaction} === null && \$__key !== null) {
-            \$this->l2EntityCacheStoreRow({$typeLiteral}, \$__key, \$row);
-        }
-
-PHP;
-                }
-            }
-            $readTx .= '        $__scope = ' . $this->identityMapRenderer->readScope($transaction) . ";\n";
-            if ($refresh !== '') {
-                $read .= $readTx;
-                $readTx = '';
-            }
-            return <<<PHP
-{$header}
-{$lookup}{$read}        \$__key = {$keyExpr};
-        if (\$__key !== null) {
-            \$__existing = \$this->identityStore->get({$typeLiteral}, \$__key);
-            if (\$__existing !== null) {
-{$refresh}                return \$__existing;
-            }
-        }
-{$readTx}        \$__entity = \$this->objectConstructor->{$builder}(\$row);
-{$register}
-{$store}        return \$__entity;
-    }
-PHP;
+            return $read->map === null
+                ? $this->scalars->render($statement, $signature, $args, $returnDecl, $read->stream)
+                : $this->objects->render($statement, $read, $signature, $args, $returnDecl, $objectConstructorShort);
         }
 
         $body = $this->renderDmlBody($mapper, $statement, $args);
@@ -331,7 +80,7 @@ PHP;
                 $return = $statement->getReturnType() === 'void' ? '' : 'return ';
                 $body = "        {$return}\$this->{$helper}({$args});";
             }
-            $tx = $this->localVariable($statement, '__tx');
+            $tx = GeneratedNames::localVariable($statement, '__tx');
             $client = var_export($statement->getClient(), true);
             $body = '    ' . str_replace("\n", "\n    ", $body);
             return <<<PHP
@@ -357,163 +106,13 @@ PHP;
 PHP;
     }
 
-    /**
-     * Execute the query immediately. A bound closure or use() would retain the mapper or
-     * cursor after exhaustion. Move arguments to locals before mapping so that exceptions
-     * with zend.exception_ignore_args=0 cannot keep these resources in the stack trace.
-     *
-     * @param array<string, array{string, string}> $dependencies Local name to [type, expression].
-     */
-    private function renderStreamMethod(
-        string $header,
-        string $source,
-        string $loop,
-        array $dependencies = [],
-    ): string {
-        $inputs = ['data' => ['iterable', $source]] + $dependencies;
-        $parameters = $arguments = $slots = [];
-        $locals = new CodeWriter(baseIndent: 12);
-        foreach ($inputs as $local => [$type, $expression]) {
-            $slot = '$' . $local . 'Arg';
-            $parameters[] = $type . ' ' . $slot;
-            $arguments[] = $expression;
-            $slots[] = $slot;
-            $locals->line("\${$local} = {$slot};");
-        }
-        $locals->line('unset(' . implode(', ', $slots) . ');');
-        $setup = $locals->toString();
-        $params = implode(', ', $parameters);
-        $values = implode(', ', $arguments);
-        return <<<PHP
-{$header}
-        return (static function ({$params}): iterable {
-{$setup}
-{$loop}
-        })({$values});
-    }
-PHP;
-    }
-
-    private function renderSelectScalarMethod(
-        StatementIr $statement,
-        string $signature,
-        string $args,
-        string $returnDecl
-    ): string {
-        $methodName = $statement->getId();
-        $returnType = $statement->getReturnType() ?? 'mixed';
-        $returnAllowsNull = $statement->returnAllowsNull();
-        $resultType = $statement->getSelectResultType() ?? 'mixed';
-        $isStream = $statement->isStream();
-        $castExpr = $this->context->renderScalarCastExpr('$value', $resultType);
-
-        if ($returnType === 'void') {
-            return <<<PHP
-    public function {$methodName}({$signature}){$returnDecl}
-    {
-        \$this->dataAccess->{$methodName}({$args});
-        return;
-    }
-PHP;
-        }
-
-        if ($isStream) {
-            $nullValueBlock = $returnAllowsNull
-                ? "                if (\$value === null) {\n                    yield null;\n                    continue;\n                }"
-                : "                if (\$value === null) {\n                    throw new \\RuntimeException('Null value returned for {$methodName}');\n                }";
-            $loop = <<<PHP
-            foreach (\$data as \$value) {
-{$nullValueBlock}
-                yield {$castExpr};
-            }
-PHP;
-            return $this->renderStreamMethod(
-                "    public function {$methodName}({$signature}){$returnDecl}\n    {",
-                "\$this->dataAccess->{$methodName}({$args})",
-                $loop,
-            );
-        }
-
-        $isCollection = $returnType === 'array' || $returnType === 'iterable';
-        if ($resultType === 'array' && $returnType === 'mixed') {
-            $isCollection = true;
-        }
-        if ($isCollection) {
-            if ($resultType === 'array') {
-                return <<<PHP
-    public function {$methodName}({$signature}){$returnDecl}
-    {
-        return \$this->dataAccess->{$methodName}({$args});
-    }
-PHP;
-            }
-            return <<<PHP
-    public function {$methodName}({$signature}){$returnDecl}
-    {
-        \$data = \$this->dataAccess->{$methodName}({$args});
-        \$items = [];
-        foreach (\$data as \$row) {
-            \$value = is_array(\$row) ? reset(\$row) : \$row;
-            if (\$value === null) {
-                \$items[] = null;
-                continue;
-            }
-            \$items[] = {$castExpr};
-        }
-        return \$items;
-    }
-PHP;
-        }
-
-        $nullBlock = $returnAllowsNull
-            ? "        if (\$row === null) {\n            return null;\n        }"
-            : "        if (\$row === null) {\n            throw new \\RuntimeException('No rows returned for {$methodName}');\n        }";
-
-        if ($resultType === 'array') {
-            return <<<PHP
-    public function {$methodName}({$signature}){$returnDecl}
-    {
-        \$data = \$this->dataAccess->{$methodName}({$args});
-        \$row = \$data[0] ?? null;
-{$nullBlock}
-        return \$row;
-    }
-PHP;
-        }
-
-        $nullValueBlock = $returnAllowsNull
-            ? "        if (\$value === null) {\n            return null;\n        }"
-            : "        if (\$value === null) {\n            throw new \\RuntimeException('Null value returned for {$methodName}');\n        }";
-
-        return <<<PHP
-    public function {$methodName}({$signature}){$returnDecl}
-    {
-        \$data = \$this->dataAccess->{$methodName}({$args});
-        \$row = \$data[0] ?? null;
-{$nullBlock}
-        \$value = is_array(\$row) ? reset(\$row) : \$row;
-{$nullValueBlock}
-        return {$castExpr};
-    }
-PHP;
-    }
-
-    private function localVariable(StatementIr $statement, string $name): string
-    {
-        $parameters = $statement->getParamOrder();
-        while (in_array($name, $parameters, true)) {
-            $name = '_' . $name;
-        }
-        return '$' . $name;
-    }
-
     private function renderDmlBody(
         MapperIr $mapper,
         StatementIr $statement,
         string $args,
     ): string {
         $type = $statement->getReturnType() ?? 'mixed';
-        $result = $this->localVariable($statement, 'result');
+        $result = GeneratedNames::localVariable($statement, 'result');
         $returning = $statement->getReturning();
         [$before, $after] = $this->renderCollectionCacheSyncMutationParts($statement, $mapper);
         $writer = new CodeWriter(baseIndent: 8);
@@ -556,8 +155,8 @@ PHP;
         $type = $statement->getReturnType();
         $mapId = $statement->getResultMapId();
         $map = $mapId === null ? null : $mapper->getResultMap($mapId);
-        $rows = $this->localVariable($statement, 'rows');
-        $row = $this->localVariable($statement, 'row');
+        $rows = GeneratedNames::localVariable($statement, 'rows');
+        $row = GeneratedNames::localVariable($statement, 'row');
         $writer->line("{$rows} = {$result}['rows'];");
 
         if ($type === 'iterable' || ($map !== null && $type === 'array')) {
@@ -565,7 +164,7 @@ PHP;
                 $writer->line("return {$rows};");
                 return;
             }
-            $items = $this->localVariable($statement, 'items');
+            $items = GeneratedNames::localVariable($statement, 'items');
             $builder = $this->context->buildMethodName($map);
             $writer->line("{$items} = [];");
             $writer->line("foreach ({$rows} as {$row}) {");
@@ -610,7 +209,7 @@ PHP;
         $key = $statement->getSelectKey();
         $value = $provided;
         if ($statement->getReturning() !== null) {
-            $row = $this->localVariable($statement, 'row');
+            $row = GeneratedNames::localVariable($statement, 'row');
             $writer->line("{$row} = {$result}['rows'][0] ?? null;");
             $value = $this->renderScalarKey($writer, $statement, "{$row} === null ? null : reset({$row})");
         } elseif ($provided !== null || ($key !== null && $key->getSql() !== '')) {
@@ -619,7 +218,7 @@ PHP;
             $writer->line('    ' . $this->missingKeyAction($statement));
             $writer->line('}');
             if ($provided === null) {
-                $row = $this->localVariable($statement, 'row');
+                $row = GeneratedNames::localVariable($statement, 'row');
                 $query = $this->context->selectKeyMethodName($statement->getId());
                 $writer->line("{$row} = \$this->dataAccess->{$query}({$args})[0] ?? null;");
                 $value = $this->renderScalarKey($writer, $statement, "{$row} === null ? null : reset({$row})");
@@ -646,7 +245,7 @@ PHP;
 
     private function renderScalarKey(CodeWriter $writer, StatementIr $statement, string $source): string
     {
-        $value = $this->localVariable($statement, 'value');
+        $value = GeneratedNames::localVariable($statement, 'value');
         $writer->line("{$value} = {$source};");
         $writer->line("if ({$value} === null) {");
         $writer->line('    ' . $this->missingKeyAction($statement));
@@ -657,7 +256,7 @@ PHP;
         }
         // A scalar SQL result must round-trip, including the driver's zero sentinel.
         // IdentityKey treats integer zero as an unassigned entity ID later in the graph.
-        $cast = $this->localVariable($statement, 'cast');
+        $cast = GeneratedNames::localVariable($statement, 'cast');
         $writer->line("{$cast} = ({$type}){$value};");
         $writer->line("if ((string){$cast} !== (string){$value}) {");
         $writer->line("    throw new \\UnexpectedValueException('Conversion changes identity for {$statement->getId()}');");

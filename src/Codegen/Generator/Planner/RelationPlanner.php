@@ -3,7 +3,6 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Generator\Planner;
 
-use Archetype\Codegen\Generator\GeneratorContext;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\RelationMapIr;
 use Archetype\Codegen\Ir\ResultMapIr;
@@ -19,7 +18,6 @@ final class RelationPlanner
     private array $plans = [];
 
     public function __construct(
-        private readonly GeneratorContext $context,
         private readonly MapperIr $mapper,
     ) {
         // Secondary loaders can consume the DataAccess rows directly, including by offset.
@@ -61,13 +59,13 @@ final class RelationPlanner
             foreach ([$root, ...$joined] as $node) {
                 if ($node->idColumns !== []) {
                     $deferred[] = $node;
-                    $indexes[$this->context->identityTypeLiteral($node->resultMap)][$node->id] = $node->indexVar;
+                    $indexes[ltrim($node->resultMap->getIdentityType(), '\\')][] = $node->id;
                 }
             }
             $peers = [];
             foreach ($indexes as $paths) {
-                foreach ($paths as $nodeId => $index) {
-                    $peers[$nodeId] = array_values(array_diff($paths, [$index]));
+                foreach ($paths as $nodeId) {
+                    $peers[$nodeId] = array_values(array_diff($paths, [$nodeId]));
                 }
             }
             $this->plans[$method] = new RelationPlan($root, $joined, $selects, $deferred, $peers, false, $statement->getClient());
@@ -77,12 +75,6 @@ final class RelationPlanner
     public function forStatement(StatementIr $statement): ?RelationPlan
     {
         return $this->plans[$statement->getId()] ?? null;
-    }
-
-    /** Joined graphs resolve the transaction in their own result-set hydrator. */
-    public function needsRowTransaction(StatementIr $statement): bool
-    {
-        return $this->forStatement($statement) === null && $this->mapper->tracksIdentity($statement);
     }
 
     private function root(ResultMapIr $resultMap): RelationNode
@@ -120,19 +112,9 @@ final class RelationPlanner
         $id = $relation === null ? 0 : ++$this->relationNodeIndex;
         $kind = $relation?->getKind();
         $property = $relation?->getProperty();
-        $indexVar = '$index';
-        $bucketVar = null;
         $collectionClass = $relation?->getCollectionClass();
         $backref = $relation?->getBackref();
         $assignAccess = $this->resolveAssignAccess($mapper, $resultMap);
-
-        if ($relation !== null) {
-            $indexVar = '$relIndex' . $id;
-            $bucketBase = $relation->getKind() === RelationMapIr::KIND_ASSOCIATION
-                ? '$assocBuckets'
-                : '$collectionBuckets';
-            $bucketVar = $bucketBase . $id;
-        }
 
         $currentId = $resultMap->getId();
         if (in_array($currentId, $path, true)) {
@@ -176,9 +158,7 @@ final class RelationPlanner
                     $childRelation->getCollectionClass(),
                     $childRelation->getBackref(),
                     $backrefAssignAccess,
-                    $childRelation->isLazy()
-                        ? $this->context->lazyClassName($resultMap->getType(), $childRelation->getProperty())
-                        : null,
+                    $childRelation->isLazy(),
                     $columns,
                     $argumentTypes,
                     $childRelation->getBatchChunk(),
@@ -207,13 +187,10 @@ final class RelationPlanner
             $assignAccess,
             $resultMap,
             $prefix,
-            $this->context->buildMethodName($resultMap),
             $mapper->resultMapColumns($resultMap),
             $resultMap->getIdColumns(),
             $selectRelations,
             $children,
-            $indexVar,
-            $bucketVar
         );
     }
 
