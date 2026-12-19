@@ -3,9 +3,7 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Generator\Renderer;
 
-use Archetype\Codegen\Generator\Planner\CrudEmissionPath;
 use Archetype\Codegen\Generator\Planner\CrudEmissionPlan;
-use Archetype\Codegen\Generator\Planner\CurrentKeyMode;
 use Archetype\Codegen\Generator\Planner\LookupOldKeyPlan;
 
 /**
@@ -72,27 +70,11 @@ final class L2CacheSyncRenderer
         ?array $where,
         ?array $lookup,
     ): array {
-        [$previous, $recovery] = match ($plan->path) {
-            CrudEmissionPath::INSERT_CURRENT,
-            CrudEmissionPath::UPDATE_GUARDED_CURRENT,
-            CrudEmissionPath::DELETE_CURRENT_ONLY => [null, null],
-
-            CrudEmissionPath::UPDATE_WHERE_DUAL,
-            CrudEmissionPath::DELETE_WHERE_DUAL,
-            CrudEmissionPath::DELETE_WHERE_ONLY => [null, $where],
-
-            CrudEmissionPath::UPDATE_LOOKUP_DUAL,
-            CrudEmissionPath::DELETE_LOOKUP_DUAL,
-            CrudEmissionPath::DELETE_LOOKUP_ONLY => [null, $lookup],
-
-            CrudEmissionPath::UPDATE_SNAPSHOT_DUAL_FALLBACK_WHERE,
-            CrudEmissionPath::DELETE_SNAPSHOT_DUAL_FALLBACK_WHERE => [$old, $where],
-
-            CrudEmissionPath::UPDATE_SNAPSHOT_DUAL_FALLBACK_LOOKUP,
-            CrudEmissionPath::DELETE_SNAPSHOT_DUAL_FALLBACK_LOOKUP => [$old, $lookup],
-
-            CrudEmissionPath::UPDATE_SNAPSHOT_DUAL_FALLBACK_GUARDED,
-            CrudEmissionPath::DELETE_SNAPSHOT_DUAL_FALLBACK_CURRENT => [$old, null],
+        $previous = $plan->path->usesSnapshot() ? $old : null;
+        $recovery = match (true) {
+            $plan->path->usesWhere() => $where,
+            $plan->path->usesLookup() => $lookup,
+            default => null,
         };
 
         [$setup, $action, $captures] = $this->renderKeyEviction(
@@ -101,7 +83,7 @@ final class L2CacheSyncRenderer
         );
 
         $changed = null;
-        if ($previous !== null && $current !== null && $plan->currentKeyMode !== CurrentKeyMode::STABLE) {
+        if ($plan->removesChangedSnapshot()) {
             [$currentKey, $oldKey] = $captures;
             $changed = "{$oldKey} !== {$currentKey}";
         }

@@ -22,4 +22,32 @@ enum CrudEmissionPath: string
     case DELETE_CURRENT_ONLY = 'delete_current_only';
     case DELETE_WHERE_ONLY = 'delete_where_only';
     case DELETE_LOOKUP_ONLY = 'delete_lookup_only';
+
+    public function usesLookup(): bool
+    {
+        return match ($this) {
+            self::UPDATE_SNAPSHOT_DUAL_FALLBACK_LOOKUP, self::DELETE_SNAPSHOT_DUAL_FALLBACK_LOOKUP,
+            self::UPDATE_LOOKUP_DUAL, self::DELETE_LOOKUP_DUAL, self::DELETE_LOOKUP_ONLY => true,
+            default => false,
+        };
+    }
+
+    public function usesWhere(): bool
+    {
+        return match ($this) {
+            self::UPDATE_SNAPSHOT_DUAL_FALLBACK_WHERE, self::DELETE_SNAPSHOT_DUAL_FALLBACK_WHERE,
+            self::UPDATE_WHERE_DUAL, self::DELETE_WHERE_DUAL, self::DELETE_WHERE_ONLY => true,
+            default => false,
+        };
+    }
+
+    public function usesSnapshot(): bool
+    {
+        return match ($this) {
+            self::UPDATE_SNAPSHOT_DUAL_FALLBACK_WHERE, self::UPDATE_SNAPSHOT_DUAL_FALLBACK_LOOKUP,
+            self::UPDATE_SNAPSHOT_DUAL_FALLBACK_GUARDED, self::DELETE_SNAPSHOT_DUAL_FALLBACK_WHERE,
+            self::DELETE_SNAPSHOT_DUAL_FALLBACK_LOOKUP, self::DELETE_SNAPSHOT_DUAL_FALLBACK_CURRENT => true,
+            default => false,
+        };
+    }
 }

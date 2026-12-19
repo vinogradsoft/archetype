@@ -8,26 +8,27 @@ use Archetype\Codegen\Generator\Planner\BatchEmissionPath;
 use Archetype\Codegen\Generator\Planner\BatchEmissionPlan;
 use Archetype\Codegen\Generator\Planner\CollectionCacheMutationPlanner;
 use Archetype\Codegen\Generator\Planner\CollectionCachePlan;
-use Archetype\Codegen\Generator\Planner\RelationMutationEmissionPath;
-use Archetype\Codegen\Generator\Planner\CrudCurrentKeySourceKind;
 use Archetype\Codegen\Generator\Planner\CrudEmissionPath;
 use Archetype\Codegen\Generator\Planner\CrudEmissionPlan;
 use Archetype\Codegen\Generator\Planner\CrudResolutionAvailability;
 use Archetype\Codegen\Generator\Planner\CrudSide;
 use Archetype\Codegen\Generator\Planner\CurrentKeyMode;
+use Archetype\Codegen\Generator\Planner\KeySourceKind;
+use Archetype\Codegen\Generator\Planner\RelationMutationEmissionPath;
+use Archetype\Codegen\Generator\Planner\StatementKeyPlanner;
 use Archetype\Codegen\Generator\Planner\WriteGraphEmissionPath;
 use Archetype\Codegen\Generator\Planner\WriteGraphEvictionPlan;
 use Archetype\Codegen\Ir\FieldMapIr;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\MethodSignatureIr;
-use Archetype\Codegen\Ir\SignatureTypeIr;
+use Archetype\Codegen\Ir\ParamIr;
 use Archetype\Codegen\Ir\ResultMapIr;
+use Archetype\Codegen\Ir\SignatureTypeIr;
 use Archetype\Codegen\Ir\Sql\SqlIfNode;
 use Archetype\Codegen\Ir\Sql\SqlSetNode;
 use Archetype\Codegen\Ir\Sql\SqlTestExpr;
 use Archetype\Codegen\Ir\Sql\SqlTextNode;
 use Archetype\Codegen\Ir\StatementIr;
-use Archetype\Codegen\Ir\ParamIr;
 use Archetype\Codegen\Ir\WriteFieldIr;
 use Archetype\Codegen\Ir\WriteMapIr;
 use PHPUnit\Framework\TestCase;
@@ -1081,14 +1082,12 @@ final class CollectionCacheMutationPlannerTest extends TestCase
         $stmt->addParam(new ParamIr('user_id', 1));
         $resultMap = $this->makeResultMap();
 
-        $planner = $this->buildPlanner();
-        $plan = $planner->planCrudOwnerCurrentKey(
-            $stmt, $resultMap, ['user_id'], ['user_id' => 'userId'],
-        );
+        $planner = new StatementKeyPlanner($this->makeMinimalMapper(), $stmt, $resultMap);
+        $plan = $planner->current(['user_id'], ['user_id' => 'userId']);
 
         $this->assertNotNull($plan);
         $this->assertCount(1, $plan->paramSources);
-        $this->assertSame(CrudCurrentKeySourceKind::SCALAR_PARAM, $plan->paramSources[0]['sourceKind']);
+        $this->assertSame(KeySourceKind::SCALAR_PARAM, $plan->paramSources[0]['sourceKind']);
         $this->assertSame('user_id', $plan->paramSources[0]['sourceParam']);
         $this->assertNull($plan->paramSources[0]['property']);
     }
@@ -1099,10 +1098,8 @@ final class CollectionCacheMutationPlannerTest extends TestCase
         $stmt->addParam(new ParamIr('user_id', 1));
         $resultMap = $this->makeResultMap();
 
-        $planner = $this->buildPlanner();
-        $plan = $planner->planCrudOwnerCurrentKey(
-            $stmt, $resultMap, ['user_id'], ['missing_param' => 'userId'],
-        );
+        $planner = new StatementKeyPlanner($this->makeMinimalMapper(), $stmt, $resultMap);
+        $plan = $planner->current(['user_id'], ['missing_param' => 'userId']);
 
         $this->assertNull($plan);
     }
@@ -1117,14 +1114,13 @@ final class CollectionCacheMutationPlannerTest extends TestCase
         $resultMap = $this->makeResultMap();
         $mapper->addResultMap($resultMap);
 
-        $planner = $this->buildPlanner();
-        $plan = $planner->planCrudTargetCurrentKey(
-            $mapper, $stmt, $resultMap,
+        $planner = new StatementKeyPlanner($mapper, $stmt, $resultMap);
+        $plan = $planner->current(
             ['post_id'], null, ['post_id' => 'post_id'],
         );
 
         $this->assertNotNull($plan);
-        $this->assertSame(CrudCurrentKeySourceKind::SCALAR_PARAM, $plan->paramSources[0]['sourceKind']);
+        $this->assertSame(KeySourceKind::SCALAR_PARAM, $plan->paramSources[0]['sourceKind']);
     }
 
     public function testCrudTargetCurrentKeyMissingColumnReturnsNull(): void
@@ -1136,9 +1132,8 @@ final class CollectionCacheMutationPlannerTest extends TestCase
         $resultMap = $this->makeResultMap();
         $mapper->addResultMap($resultMap);
 
-        $planner = $this->buildPlanner();
-        $plan = $planner->planCrudTargetCurrentKey(
-            $mapper, $stmt, $resultMap,
+        $planner = new StatementKeyPlanner($mapper, $stmt, $resultMap);
+        $plan = $planner->current(
             ['post_id'], null, [],  // empty paramColumns
         );
 
@@ -1156,15 +1151,14 @@ final class CollectionCacheMutationPlannerTest extends TestCase
         $resultMap = $this->makeResultMap();
         $mapper->addResultMap($resultMap);
 
-        $planner = $this->buildPlanner();
-        $plan = $planner->planCrudTargetCurrentKey(
-            $mapper, $stmt, $resultMap,
+        $planner = new StatementKeyPlanner($mapper, $stmt, $resultMap);
+        $plan = $planner->current(
             ['post_id'], ['post_id' => 'postId'], ['post_id' => 'post_id'],
         );
 
         $this->assertNotNull($plan);
         // paramName 'post_id' is not in statement params, but 'postId' (property) IS
-        $this->assertSame(CrudCurrentKeySourceKind::SCALAR_PARAM, $plan->paramSources[0]['sourceKind']);
+        $this->assertSame(KeySourceKind::SCALAR_PARAM, $plan->paramSources[0]['sourceKind']);
         $this->assertSame('postId', $plan->paramSources[0]['sourceParam']);
     }
 }

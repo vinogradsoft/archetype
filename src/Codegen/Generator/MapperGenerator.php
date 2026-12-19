@@ -5,13 +5,14 @@ namespace Archetype\Codegen\Generator;
 
 use Archetype\Codegen\Generator\Planner\CollectionCacheMutationPlanner;
 use Archetype\Codegen\Generator\Planner\CollectionCachePlan;
-use Archetype\Codegen\Generator\Planner\EntityCacheRefreshPlanner;
+use Archetype\Codegen\Generator\Planner\DirectWritePlan;
 use Archetype\Codegen\Generator\Planner\RelationPlanner;
 use Archetype\Codegen\Generator\Planner\WriteGraphPlan;
-use Archetype\Codegen\Generator\Renderer\MapperMethodRenderer;
-use Archetype\Codegen\Generator\Renderer\LazyLoaderRenderer;
-use Archetype\Codegen\Generator\Renderer\RelationCodeRenderer;
+use Archetype\Codegen\Generator\Planner\WriteOperationPlanner;
 use Archetype\Codegen\Generator\Renderer\IdentityMapRenderer;
+use Archetype\Codegen\Generator\Renderer\LazyLoaderRenderer;
+use Archetype\Codegen\Generator\Renderer\MapperMethodRenderer;
+use Archetype\Codegen\Generator\Renderer\RelationCodeRenderer;
 use Archetype\Codegen\Generator\Renderer\WriteGraphRenderer;
 use Archetype\Codegen\Ir\MapperIr;
 
@@ -24,6 +25,7 @@ final class MapperGenerator
     private MapperMethodRenderer $methodRenderer;
     private LazyLoaderRenderer $lazyLoaderRenderer;
     private WriteGraphRenderer $writeGraphRenderer;
+    private WriteOperationPlanner $writePlanner;
     private IdentityMapRenderer $identityMapRenderer;
 
     public function __construct(
@@ -31,6 +33,7 @@ final class MapperGenerator
         private readonly TemplateRenderer $templates,
         private readonly RelationPlanner $relations,
         private readonly CollectionCachePlan $collectionCache,
+        DirectWritePlan $direct,
         CollectionKeyResolver $keys = new CollectionKeyResolver(),
     ) {
         $this->identityMapRenderer = new IdentityMapRenderer($this->context);
@@ -38,15 +41,12 @@ final class MapperGenerator
         $mutationPlanner = new CollectionCacheMutationPlanner($this->context, $keys);
         $l2CacheSyncRenderer = new \Archetype\Codegen\Generator\Renderer\L2CacheSyncRenderer();
         $this->methodRenderer = new MapperMethodRenderer(
-            $this->context, $this->relationRenderer, $mutationPlanner,
-            $collectionCache, $l2CacheSyncRenderer, $this->identityMapRenderer,
+            $this->context, $this->relationRenderer, $direct,
+            $l2CacheSyncRenderer, $this->identityMapRenderer,
         );
         $this->lazyLoaderRenderer = new LazyLoaderRenderer($this->context, $this->relationRenderer, $this->identityMapRenderer);
-        $entityCacheRefreshPlanner = new EntityCacheRefreshPlanner();
-        $this->writeGraphRenderer = new WriteGraphRenderer(
-            $this->context, $mutationPlanner, $collectionCache, $l2CacheSyncRenderer,
-            $entityCacheRefreshPlanner,
-        );
+        $this->writePlanner = new WriteOperationPlanner($mutationPlanner);
+        $this->writeGraphRenderer = new WriteGraphRenderer($this->context, $l2CacheSyncRenderer);
     }
 
     public function render(
@@ -68,6 +68,7 @@ final class MapperGenerator
         $usesL2 = $usesEntityCache || $usesCollectionCache;
         $usesL2CacheApi = $usesQueryCache || $usesEntityCache || $usesCollectionCache;
 
+        $writes = $this->writePlanner->plan($mapper, $graph, $this->collectionCache);
         $rowSelects = $mapper->relationRowSelects();
         $methods = [];
         foreach ($mapper->getStatements() as $statement) {
@@ -92,7 +93,7 @@ final class MapperGenerator
         foreach ($identityInterfaceMethods as $method) {
             $methods[] = $method;
         }
-        foreach ($this->writeGraphRenderer->render($mapper, $graph) as $method) {
+        foreach ($this->writeGraphRenderer->render($mapper, $graph, $writes) as $method) {
             $methods[] = $method;
         }
 

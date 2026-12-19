@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Generator\Planner;
 
-enum CrudCurrentKeySourceKind: string
+enum KeySourceKind: string
 {
     /** Raw scalar param: $sourceParam */
     case SCALAR_PARAM = 'scalar_param';

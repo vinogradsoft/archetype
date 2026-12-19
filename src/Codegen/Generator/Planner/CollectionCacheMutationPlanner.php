@@ -9,7 +9,6 @@ use Archetype\Codegen\Generator\GeneratorContext;
 use Archetype\Codegen\Generator\ResultMapTokenPropertyResolver;
 use Archetype\Codegen\Generator\WriteMapPropertyMatcher;
 use Archetype\Codegen\Ir\MapperIr;
-use Archetype\Codegen\Ir\MethodSignatureIr;
 use Archetype\Codegen\Ir\ResultMapIr;
 use Archetype\Codegen\Ir\StatementIr;
 use Archetype\Codegen\Ir\WriteMapIr;
@@ -209,7 +208,7 @@ final class CollectionCacheMutationPlanner
                 return new BatchEmissionPlan(BatchEmissionPath::SINGLE_LOOKUP);
             }
             throw new \RuntimeException(
-                "Cached collection relation '{$relationId}' batch mutation '{$mutationType}' is missing deterministic key recovery."
+                "Cached collection relation '{$relationId}' batch mutation '{$mutationType}' is missing deterministic key recovery. Statement '{$statement->getId()}'."
             );
         }
 
@@ -228,7 +227,7 @@ final class CollectionCacheMutationPlanner
         }
 
         throw new \RuntimeException(
-            "Cached collection relation '{$relationId}' batch mutation '{$mutationType}' cannot prove deterministic invalidation."
+            "Cached collection relation '{$relationId}' batch mutation '{$mutationType}' cannot prove deterministic invalidation. Statement '{$statement->getId()}'."
         );
     }
 
@@ -248,19 +247,14 @@ final class CollectionCacheMutationPlanner
         );
     }
 
-    /**
-     * Select the non-batch relation mutation recovery path.
-     *
-     * The renderer controls which sources get resolved (including the
-     * mutationType !== 'link' gate on lookup). This method only selects
-     * from the already-resolved sources.
-     */
+    /** Choose the first available source for a single-item relation write. */
     public function planRelationMutationEmission(
         bool $ownerCurrentResolved,
         bool $targetCurrentResolved,
         bool $targetLookupResolved,
         string $mutationType,
         string $relationId,
+        ?string $statementId = null,
     ): RelationMutationEmissionPath {
         if ($ownerCurrentResolved) {
             return RelationMutationEmissionPath::OWNER_CURRENT;
@@ -272,216 +266,10 @@ final class CollectionCacheMutationPlanner
             return RelationMutationEmissionPath::TARGET_LOOKUP;
         }
 
+        $source = $statementId === null ? '' : " Statement '{$statementId}'.";
         throw new \RuntimeException(
-            "Cached collection relation '{$relationId}' requires deterministic invalidation metadata for relation mutation '{$mutationType}' key recovery."
+            "Cached collection relation '{$relationId}' requires deterministic collection-key invalidation for relation mutation '{$mutationType}' key recovery.{$source}"
         );
-    }
-
-    /**
-     * Plan owner CRUD current-key: explicit per-param source selection.
-     *
-     * Precedence (first match wins):
-     * 1. paramName in statementParams + untyped → SCALAR_PARAM
-     * 2. paramName in statementParams + typed entity → RESULT_MAP_OBJECT_READ
-     * 3. property in statementParams (no dot) + untyped → SCALAR_PARAM
-     * 4. property in statementParams (no dot) + typed entity → RESULT_MAP_OBJECT_READ
-     * 5. objectParam exists → RESULT_MAP_OBJECT_READ
-     *
-     * @param string[] $paramOrder
-     * @param array<string, string> $properties
-     */
-    public function planCrudOwnerCurrentKey(
-        StatementIr $statement,
-        ResultMapIr $resultMap,
-        array $paramOrder,
-        array $properties,
-    ): ?CrudCurrentKeyPlan {
-        $signature = $statement->getMethodSignature();
-        $statementParams = $statement->getParamOrder();
-        $entityType = ltrim($resultMap->getType(), '\\');
-        $objectParam = $signature?->firstParameterOfClass($entityType);
-
-        $paramSources = [];
-        foreach ($paramOrder as $paramName) {
-            $property = $properties[$paramName] ?? null;
-            if (!is_string($property) || $property === '') {
-                return null;
-            }
-
-            $source = $this->resolveOwnerCurrentKeySource(
-                $statementParams, $signature, $entityType, $objectParam,
-                $paramName, $property,
-            );
-            if ($source === null) {
-                return null;
-            }
-            $paramSources[] = ['paramName' => $paramName] + $source;
-        }
-
-        return new CrudCurrentKeyPlan($paramSources);
-    }
-
-    /**
-     * Plan target CRUD current-key: explicit per-param source selection
-     * with write-map fallback.
-     *
-     * Precedence (first match wins):
-     * 1. paramName in statementParams + untyped → SCALAR_PARAM
-     * 2. paramName in statementParams + typed entity + property set → RESULT_MAP_OBJECT_READ
-     * 3. property in statementParams (no dot) + untyped → SCALAR_PARAM
-     * 4. property in statementParams (no dot) + typed entity → RESULT_MAP_OBJECT_READ
-     * 5. property set + objectParam → RESULT_MAP_OBJECT_READ
-     * 6. column in statementParams + untyped → SCALAR_PARAM
-     * 7. writeProperty (no dot) + in statementParams + untyped → SCALAR_PARAM
-     * 8. writeProperty + objectParam → WRITE_MAP_OBJECT_READ
-     *
-     * @param string[] $paramOrder
-     * @param array<string, string>|null $properties
-     * @param array<string, string> $paramColumns
-     */
-    public function planCrudTargetCurrentKey(
-        MapperIr $mapper,
-        StatementIr $statement,
-        ResultMapIr $resultMap,
-        array $paramOrder,
-        ?array $properties,
-        array $paramColumns,
-    ): ?CrudCurrentKeyPlan {
-        $signature = $statement->getMethodSignature();
-        $statementParams = $statement->getParamOrder();
-        $entityType = ltrim($resultMap->getType(), '\\');
-        $objectParam = $signature?->firstParameterOfClass($entityType);
-        $writeMap = $this->resolveWriteMap($mapper, $statement);
-        $writeMapMatches = $writeMap !== null
-            && ltrim($writeMap->getType(), '\\') === $entityType;
-        $writeMapColumns = $writeMapMatches ? WriteMapColumnPlanner::properties($mapper, $writeMap) : [];
-
-        $paramSources = [];
-        foreach ($paramOrder as $paramName) {
-            $property = is_array($properties) ? ($properties[$paramName] ?? null) : null;
-            $column = $paramColumns[$paramName] ?? null;
-            if (!is_string($column) || $column === '') {
-                return null;
-            }
-
-            $source = $this->resolveTargetCurrentKeySource(
-                $statementParams, $signature, $entityType, $objectParam,
-                $paramName, is_string($property) && $property !== '' ? $property : null,
-                $column, $writeMapColumns,
-            );
-            if ($source === null) {
-                return null;
-            }
-            $paramSources[] = ['paramName' => $paramName] + $source;
-        }
-
-        return new CrudCurrentKeyPlan($paramSources);
-    }
-
-    /**
-     * @param string[] $statementParams
-     * @return array{sourceKind: CrudCurrentKeySourceKind, sourceParam: string, property: ?string}|null
-     */
-    private function resolveOwnerCurrentKeySource(
-        array $statementParams,
-        ?MethodSignatureIr $signature,
-        string $entityType,
-        ?string $objectParam,
-        string $paramName,
-        string $property,
-    ): ?array {
-        // 1-2: paramName in statement params
-        if (in_array($paramName, $statementParams, true)) {
-            $typeName = $signature?->parameterClass($paramName);
-            if ($typeName === null) {
-                return ['sourceKind' => CrudCurrentKeySourceKind::SCALAR_PARAM, 'sourceParam' => $paramName, 'property' => null];
-            }
-            if ($typeName === $entityType) {
-                return ['sourceKind' => CrudCurrentKeySourceKind::RESULT_MAP_OBJECT_READ, 'sourceParam' => $paramName, 'property' => $property];
-            }
-        }
-
-        // 3-4: property as param name (no dot)
-        if (!str_contains($property, '.') && in_array($property, $statementParams, true)) {
-            $typeName = $signature?->parameterClass($property);
-            if ($typeName === null) {
-                return ['sourceKind' => CrudCurrentKeySourceKind::SCALAR_PARAM, 'sourceParam' => $property, 'property' => null];
-            }
-            if ($typeName === $entityType) {
-                return ['sourceKind' => CrudCurrentKeySourceKind::RESULT_MAP_OBJECT_READ, 'sourceParam' => $property, 'property' => $property];
-            }
-        }
-
-        // 5: object param
-        if ($objectParam !== null) {
-            return ['sourceKind' => CrudCurrentKeySourceKind::RESULT_MAP_OBJECT_READ, 'sourceParam' => $objectParam, 'property' => $property];
-        }
-
-        return null;
-    }
-
-    /**
-     * @param string[] $statementParams
-     * @param array<string,string> $writeMapColumns
-     * @return array{sourceKind: CrudCurrentKeySourceKind, sourceParam: string, property: ?string}|null
-     */
-    private function resolveTargetCurrentKeySource(
-        array $statementParams,
-        ?MethodSignatureIr $signature,
-        string $entityType,
-        ?string $objectParam,
-        string $paramName,
-        ?string $property,
-        string $column,
-        array $writeMapColumns,
-    ): ?array {
-        // 1: paramName untyped (works regardless of property)
-        if (in_array($paramName, $statementParams, true) && $signature?->parameterClass($paramName) === null) {
-            return ['sourceKind' => CrudCurrentKeySourceKind::SCALAR_PARAM, 'sourceParam' => $paramName, 'property' => null];
-        }
-
-        // 2-5: property-based tier (only when property is set)
-        if ($property !== null) {
-            if (in_array($paramName, $statementParams, true) && $signature?->parameterClass($paramName) === $entityType) {
-                return ['sourceKind' => CrudCurrentKeySourceKind::RESULT_MAP_OBJECT_READ, 'sourceParam' => $paramName, 'property' => $property];
-            }
-            if (!str_contains($property, '.') && in_array($property, $statementParams, true)) {
-                $typeName = $signature?->parameterClass($property);
-                if ($typeName === null) {
-                    return ['sourceKind' => CrudCurrentKeySourceKind::SCALAR_PARAM, 'sourceParam' => $property, 'property' => null];
-                }
-                if ($typeName === $entityType) {
-                    return ['sourceKind' => CrudCurrentKeySourceKind::RESULT_MAP_OBJECT_READ, 'sourceParam' => $property, 'property' => $property];
-                }
-            }
-            if ($objectParam !== null) {
-                return ['sourceKind' => CrudCurrentKeySourceKind::RESULT_MAP_OBJECT_READ, 'sourceParam' => $objectParam, 'property' => $property];
-            }
-        }
-
-        // 6: column as scalar param
-        if (in_array($column, $statementParams, true) && $signature?->parameterClass($column) === null) {
-            return ['sourceKind' => CrudCurrentKeySourceKind::SCALAR_PARAM, 'sourceParam' => $column, 'property' => null];
-        }
-
-        // 7-8: write-map property fallback
-        $writeProperty = $property;
-        if (!is_string($writeProperty) || $writeProperty === '') {
-            $writeProperty = WriteMapPropertyMatcher::propertyForToken($writeMapColumns, $column);
-        }
-        if (!is_string($writeProperty) || $writeProperty === '') {
-            return null;
-        }
-
-        if (!str_contains($writeProperty, '.') && in_array($writeProperty, $statementParams, true) && $signature?->parameterClass($writeProperty) === null) {
-            return ['sourceKind' => CrudCurrentKeySourceKind::SCALAR_PARAM, 'sourceParam' => $writeProperty, 'property' => null];
-        }
-
-        if ($objectParam !== null) {
-            return ['sourceKind' => CrudCurrentKeySourceKind::WRITE_MAP_OBJECT_READ, 'sourceParam' => $objectParam, 'property' => $writeProperty];
-        }
-
-        return null;
     }
 
     /**
@@ -768,7 +556,7 @@ final class CollectionCacheMutationPlanner
             default => CurrentKeyMode::GUARDED,
         };
         $path = $this->resolveCrudEmissionPath(
-            $availability, $statement->getKind(), $side, $currentKeyMode, $config['relationId'],
+            $availability, $statement, $side, $currentKeyMode, $config['relationId'],
         );
 
         return new CrudEmissionPlan($path, $currentKeyMode, $maskFields ?? []);
@@ -776,22 +564,23 @@ final class CollectionCacheMutationPlanner
 
     private function resolveCrudEmissionPath(
         CrudResolutionAvailability $keys,
-        string $mutationKind,
+        StatementIr $statement,
         CrudSide $side,
         CurrentKeyMode $currentKeyMode,
         string $relationId,
     ): CrudEmissionPath {
+        $mutationKind = $statement->getKind();
         $snapshot = $keys->snapshotOldResolved;
         if ($mutationKind === StatementIr::KIND_INSERT) {
             if (!$keys->currentResolved) {
-                $this->failCrudMutation($relationId, "{$side->value} insert key recovery");
+                $this->failCrudMutation($statement, $relationId, "{$side->value} insert key recovery");
             }
             return CrudEmissionPath::INSERT_CURRENT;
         }
 
         if ($mutationKind === StatementIr::KIND_UPDATE) {
             if (!$keys->currentResolved) {
-                $this->failCrudMutation($relationId, "{$side->value} update without deterministic current key");
+                $this->failCrudMutation($statement, $relationId, "{$side->value} update without deterministic current key");
             }
             if ($keys->whereOldResolved) {
                 return $snapshot ? CrudEmissionPath::UPDATE_SNAPSHOT_DUAL_FALLBACK_WHERE : CrudEmissionPath::UPDATE_WHERE_DUAL;
@@ -800,8 +589,7 @@ final class CollectionCacheMutationPlanner
                 return $snapshot ? CrudEmissionPath::UPDATE_SNAPSHOT_DUAL_FALLBACK_LOOKUP : CrudEmissionPath::UPDATE_LOOKUP_DUAL;
             }
             if ($currentKeyMode === CurrentKeyMode::UNAVAILABLE) {
-                $reason = $snapshot ? 'snapshot miss fallback' : 'update without deterministic current key';
-                $this->failCrudMutation($relationId, "{$side->value} {$reason}");
+                $this->failCrudMutation($statement, $relationId, "{$side->value} update without deterministic current key");
             }
             return $snapshot ? CrudEmissionPath::UPDATE_SNAPSHOT_DUAL_FALLBACK_GUARDED : CrudEmissionPath::UPDATE_GUARDED_CURRENT;
         }
@@ -824,21 +612,15 @@ final class CollectionCacheMutationPlanner
             if ($keys->lookupOldResolved) {
                 return CrudEmissionPath::DELETE_LOOKUP_ONLY;
             }
-            if ($snapshot) {
-                $context = $side === CrudSide::OWNER
-                    ? 'owner delete snapshot miss without deterministic current key'
-                    : 'target delete snapshot miss without deterministic fallback key';
-                $this->failCrudMutation($relationId, $context);
-            }
         }
 
-        $this->failCrudMutation($relationId, "{$side->value} CRUD fallback");
+        $this->failCrudMutation($statement, $relationId, "{$side->value} CRUD fallback");
     }
 
-    private function failCrudMutation(string $relationId, string $context): never
+    private function failCrudMutation(StatementIr $statement, string $relationId, string $context): never
     {
         throw new \RuntimeException(
-            "Cached collection relation '{$relationId}' requires deterministic invalidation metadata for {$context}."
+            "Cached collection relation '{$relationId}' requires deterministic collection-key invalidation for {$context}. Statement '{$statement->getId()}'."
         );
     }
 

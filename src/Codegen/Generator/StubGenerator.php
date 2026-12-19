@@ -35,7 +35,7 @@ final class StubGenerator
         }
         $collectionCache = $this->collectionCachePlanner->plan($mapper);
         $keys = new CollectionKeyResolver();
-        (new L2CollectionCacheContractValidator($this->context, $keys))->assertStatementContracts($mapper, $collectionCache);
+        $direct = (new L2CollectionCacheContractValidator($this->context, $keys))->assertStatementContracts($mapper, $collectionCache);
 
         $namespace = $mapper->getNamespace();
         $baseName = $mapper->getClassPrefix() ?? $this->context->baseNameFromNamespace($namespace);
@@ -52,7 +52,7 @@ final class StubGenerator
         $projectionGenerator = new ProjectionGenerator($this->context);
         $paginationGenerator = new PaginationGenerator($this->context);
         $objectConstructorGenerator = new ObjectConstructorGenerator($this->context, $this->templates);
-        $mapperGenerator = new MapperGenerator($this->context, $this->templates, $relations, $collectionCache, $keys);
+        $mapperGenerator = new MapperGenerator($this->context, $this->templates, $relations, $collectionCache, $direct, $keys);
         $registryGenerator = new RegistryGenerator($this->context, $this->templates);
         $repositoryGenerator = new RepositoryGenerator($this->context, $this->templates);
         $lazyClassGenerator = new LazyClassGenerator($this->context, $this->templates);

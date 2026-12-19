@@ -3,687 +3,201 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Generator;
 
+use Archetype\Codegen\Generator\Planner\BatchEvictionPlan;
+use Archetype\Codegen\Generator\Planner\CollectionCacheMutationPlanner;
 use Archetype\Codegen\Generator\Planner\CollectionCachePlan;
-use Archetype\Codegen\Generator\Planner\WriteMapColumnPlanner;
+use Archetype\Codegen\Generator\Planner\CrudEvictionPlan;
+use Archetype\Codegen\Generator\Planner\CrudResolutionAvailability;
+use Archetype\Codegen\Generator\Planner\CrudSide;
+use Archetype\Codegen\Generator\Planner\DirectWritePlan;
+use Archetype\Codegen\Generator\Planner\RelationEvictionPlan;
+use Archetype\Codegen\Generator\Planner\RelationMutationEmissionPath;
+use Archetype\Codegen\Generator\Planner\SnapshotAction;
+use Archetype\Codegen\Generator\Planner\StatementKeyPlanner;
 use Archetype\Codegen\Ir\MapperIr;
-use Archetype\Codegen\Ir\MethodSignatureIr;
 use Archetype\Codegen\Ir\ResultMapIr;
 use Archetype\Codegen\Ir\StatementIr;
-use Archetype\Codegen\Ir\WriteMapIr;
 
 /**
+ * Validate each direct write by constructing the exact plan that the renderer will consume.
+ *
  * @phpstan-import-type RelationMutation from CollectionCachePlan
- * @phpstan-import-type ResultMapLookup from CollectionCachePlan
+ * @phpstan-import-type RelationConfig from CollectionCachePlan
  */
-final class L2CollectionCacheContractValidator
+final readonly class L2CollectionCacheContractValidator
 {
-    public function __construct(
-        private readonly GeneratorContext $context,
-        private readonly CollectionKeyResolver $keys = new CollectionKeyResolver(),
-    ) {}
+    private CollectionCacheMutationPlanner $mutations;
 
-    public function assertStatementContracts(MapperIr $mapper, CollectionCachePlan $cache): void
+    public function __construct(GeneratorContext $context, CollectionKeyResolver $keys = new CollectionKeyResolver())
     {
-        if ($cache->relations === []) {
-            return;
-        }
-
-        $this->assertOwnerCrudContracts($mapper, $cache);
-        $this->assertRelationMutationContracts($mapper, $cache);
-        $this->assertTargetCrudContracts($mapper, $cache);
+        $this->mutations = new CollectionCacheMutationPlanner($context, $keys);
     }
 
-    private function assertOwnerCrudContracts(MapperIr $mapper, CollectionCachePlan $cache): void
+    public function assertStatementContracts(MapperIr $mapper, CollectionCachePlan $cache): DirectWritePlan
     {
-        foreach ($cache->ownerCrudByStatement as $statementId => $bindings) {
+        $owners = $this->crud($mapper, $cache, CrudSide::OWNER);
+        $relations = [];
+        foreach ($cache->mutationsByStatement as $statementId => $bindings) {
             $statement = $this->requireStatement($mapper, $statementId);
-            foreach ($bindings as ['relationId' => $relationId, 'mapId' => $ownerMapId]) {
-                $plan = $cache->relations[$relationId];
-                $ownerMap = $mapper->getResultMap($ownerMapId);
-                if (!$ownerMap instanceof ResultMapIr) {
-                    throw new \RuntimeException("Unknown owner resultMap id: {$ownerMapId}");
-                }
-
-                $paramOrder = $plan['paramOrder'];
-                $paramColumns = $plan['paramColumns'];
-                $ownerProperties = $plan['ownerProperties'];
-                $ownerLookup = $plan['ownerLookup'];
-                $currentSupported = $this->canResolveStatementResultMapArgs(
-                    $mapper,
-                    $statement,
-                    $ownerMap,
-                    $paramOrder,
-                    $ownerProperties
-                );
-
-                if ($statement->getKind() === StatementIr::KIND_INSERT) {
-                    if (!$currentSupported) {
-                        $this->failCollectionCacheMutation($statement, $relationId, 'owner insert key recovery');
-                    }
-                    continue;
-                }
-
-                if ($statement->getKind() === StatementIr::KIND_UPDATE) {
-                    $whereOldSupported = $this->canResolveStatementWhereOldArgs(
-                        $mapper,
-                        $statement,
-                        $ownerMap,
-                        $paramOrder,
-                        $paramColumns,
-                        $ownerProperties
-                    );
-                    $lookupOldSupported = $this->canResolveStatementLookupOldArgs(
-                        $mapper,
-                        $statement,
-                        $ownerMap,
-                        $ownerLookup
-                    );
-
-                    if (
-                        !$currentSupported
-                        || (
-                            !$whereOldSupported
-                            &&
-                            !$lookupOldSupported
-                            && $this->keys->updateKeyFields(
-                                $mapper, $ownerMap, [$statement], $paramOrder, $paramColumns, $ownerProperties,
-                            ) === null
-                        )
-                    ) {
-                        $this->failCollectionCacheMutation($statement, $relationId, 'owner update without deterministic current key');
-                    }
-                    continue;
-                }
-
-                if (
-                    $statement->getKind() === StatementIr::KIND_DELETE
-                    && !$currentSupported
-                    && !$this->canResolveStatementWhereOldArgs(
-                        $mapper,
-                        $statement,
-                        $ownerMap,
-                        $paramOrder,
-                        $paramColumns,
-                        $ownerProperties
-                    )
-                    && !$this->canResolveStatementLookupOldArgs($mapper, $statement, $ownerMap, $ownerLookup)
-                ) {
-                    $this->failCollectionCacheMutation($statement, $relationId, 'owner CRUD fallback');
-                }
+            foreach ($bindings as $binding) {
+                $relations[$statementId][] = $this->relation($mapper, $statement, $binding);
             }
         }
+        return new DirectWritePlan($owners, $relations, $this->crud($mapper, $cache, CrudSide::TARGET));
     }
 
-    private function assertRelationMutationContracts(MapperIr $mapper, CollectionCachePlan $cache): void
+    /** @return array<string, list<CrudEvictionPlan>> */
+    private function crud(MapperIr $mapper, CollectionCachePlan $cache, CrudSide $side): array
     {
-        foreach ($cache->mutationsByStatement as $statementId => $plans) {
+        $statements = $side === CrudSide::OWNER ? $cache->ownerCrudByStatement : $cache->targetCrudByStatement;
+        $plans = [];
+        foreach ($statements as $statementId => $bindings) {
             $statement = $this->requireStatement($mapper, $statementId);
-            foreach ($plans as $plan) {
-                $relationId = $plan['relationId'];
-                $mutationType = $plan['mutationType'];
-                $batchParam = $plan['batchParam'] ?? '';
-
-                if ($batchParam !== '') {
-                    $this->assertBatchRelationMutationContract($mapper, $statement, $plan);
-                    continue;
-                }
-
-                $paramOrder = $plan['paramOrder'];
-                $ownerProperties = $plan['ownerProperties'];
-                $targetProperties = $plan['targetProperties'];
-                $targetLookup = $plan['targetLookup'];
-
-                $supported = false;
-
-                $ownerMapId = $plan['ownerMapId'];
-                $ownerMap = $mapper->getResultMap($ownerMapId);
-                if ($ownerMap instanceof ResultMapIr) {
-                    $supported = $this->canResolveStatementResultMapArgs(
-                        $mapper,
-                        $statement,
-                        $ownerMap,
-                        $paramOrder,
-                        $ownerProperties
-                    );
-                }
-
-                if (!$supported) {
-                    $targetMapId = $plan['targetMapId'];
-                    $targetMap = $mapper->getResultMap($targetMapId);
-                    if ($targetMap instanceof ResultMapIr) {
-                        $supported = $this->canResolveStatementTargetArgs(
-                            $mapper,
-                            $statement,
-                            $targetMap,
-                            $paramOrder,
-                            $targetProperties,
-                            $plan['paramColumns']
-                        );
-
-                        if (!$supported && $mutationType !== 'link') {
-                            $supported = $this->canResolveStatementLookupOldArgs(
-                                $mapper,
-                                $statement,
-                                $targetMap,
-                                $targetLookup
-                            );
-                        }
-                    }
-                }
-
-                if (!$supported) {
-                    $this->failCollectionCacheMutation($statement, $relationId, "relation mutation '{$mutationType}' key recovery");
-                }
+            foreach ($bindings as ['relationId' => $relationId, 'mapId' => $mapId]) {
+                $map = $mapper->getResultMap($mapId)
+                    ?? throw new \RuntimeException("Unknown {$side->value} resultMap id: {$mapId}");
+                $plans[$statementId][] = $this->eviction($mapper, $statement, $map, $side, $cache->relations[$relationId]);
             }
         }
+        return $plans;
     }
 
-    /** @param RelationMutation $plan */
-    private function assertBatchRelationMutationContract(MapperIr $mapper, StatementIr $statement, array $plan): void
-    {
-        $relationId = $plan['relationId'];
-        $mutationType = $plan['mutationType'];
-        $paramColumns = $plan['paramColumns'];
-        $targetProperties = $plan['targetProperties'];
-        $targetLookup = $plan['targetLookup'];
-
-        $currentSupported = is_array($targetProperties);
-        $lookupSupported = $mutationType !== 'link'
-            && $mutationType !== 'insert_batch'
-            && $this->canResolveObjectLookupOldArgs($targetLookup);
-
-        if ($mutationType === 'update_batch') {
-            $targetMapId = $plan['targetMapId'];
-            $targetMap = $mapper->getResultMap($targetMapId);
-            $stableCurrentKey = $targetMap instanceof ResultMapIr
-                ? !$this->keys->mutates(
-                    $mapper,
-                    $statement,
-                    $targetMap,
-                    $paramColumns,
-                    $targetProperties
-                )
-                : false;
-            $supported = ($currentSupported && $lookupSupported)
-                || ($stableCurrentKey && ($currentSupported || $lookupSupported));
-            if (!$supported) {
-                $this->failCollectionCacheMutation(
-                    $statement,
-                    $relationId,
-                    "relation mutation '{$mutationType}' key recovery"
-                );
-            }
-            return;
-        }
-
-        if ($currentSupported || $lookupSupported) {
-            return;
-        }
-
-        $this->failCollectionCacheMutation($statement, $relationId, "relation mutation '{$mutationType}' key recovery");
-    }
-
-    private function assertTargetCrudContracts(MapperIr $mapper, CollectionCachePlan $cache): void
-    {
-        foreach ($cache->targetCrudByStatement as $statementId => $bindings) {
-            $statement = $this->requireStatement($mapper, $statementId);
-            foreach ($bindings as ['relationId' => $relationId, 'mapId' => $targetMapId]) {
-                $plan = $cache->relations[$relationId];
-                $targetMap = $mapper->getResultMap($targetMapId);
-                if (!$targetMap instanceof ResultMapIr) {
-                    throw new \RuntimeException("Unknown target resultMap id: {$targetMapId}");
-                }
-
-                $paramOrder = $plan['paramOrder'];
-                $paramColumns = $plan['paramColumns'];
-                $targetProperties = $plan['targetProperties'];
-                $targetLookup = $plan['targetLookup'];
-
-                $currentSupported = $this->canResolveStatementTargetArgs(
-                    $mapper,
-                    $statement,
-                    $targetMap,
-                    $paramOrder,
-                    $targetProperties,
-                    $paramColumns
-                );
-
-                if ($statement->getKind() === StatementIr::KIND_INSERT) {
-                    if (!$currentSupported) {
-                        $this->failCollectionCacheMutation($statement, $relationId, 'target insert key recovery');
-                    }
-                    continue;
-                }
-
-                $whereOldSupported = $this->canResolveStatementWhereOldArgs(
-                    $mapper,
-                    $statement,
-                    $targetMap,
-                    $paramOrder,
-                    $paramColumns,
-                    $targetProperties
-                );
-                $lookupOldSupported = $this->canResolveStatementLookupOldArgs(
-                    $mapper,
-                    $statement,
-                    $targetMap,
-                    $targetLookup
-                );
-
-                if ($statement->getKind() === StatementIr::KIND_UPDATE) {
-                    if (!$currentSupported) {
-                        $this->failCollectionCacheMutation($statement, $relationId, 'target update without deterministic current key');
-                    }
-
-                    if (
-                        !$whereOldSupported
-                        && !$lookupOldSupported
-                        && $this->keys->updateKeyFields(
-                            $mapper, $targetMap, [$statement], $paramOrder, $paramColumns, $targetProperties,
-                        ) === null
-                    ) {
-                        $this->failCollectionCacheMutation($statement, $relationId, 'target update without deterministic current key');
-                    }
-                    continue;
-                }
-
-                if (
-                    $statement->getKind() === StatementIr::KIND_DELETE
-                    && !$currentSupported
-                    && !$whereOldSupported
-                    && !$lookupOldSupported
-                ) {
-                    $this->failCollectionCacheMutation($statement, $relationId, 'target CRUD fallback');
-                }
-            }
-        }
-    }
-
-    /**
-     * @param string[] $paramOrder
-     * @param ?array<string,string> $properties
-     */
-    private function canResolveStatementResultMapArgs(
+    /** @param RelationConfig $config */
+    private function eviction(
         MapperIr $mapper,
         StatementIr $statement,
-        ResultMapIr $resultMap,
-        array $paramOrder,
-        ?array $properties
-    ): bool {
-        if ($paramOrder === [] || !is_array($properties)) {
-            return false;
+        ResultMapIr $map,
+        CrudSide $side,
+        array $config,
+    ): CrudEvictionPlan {
+        $owner = $side === CrudSide::OWNER;
+        $order = $config['paramOrder'];
+        $columns = $config['paramColumns'];
+        $properties = $owner ? $config['ownerProperties'] : $config['targetProperties'];
+        $id = $config['relationId'];
+        if ($order === [] || count($columns) !== count($order) || ($owner && $properties === null)) {
+            $this->failCollectionCacheMutation($statement, $id, "{$side->value} CRUD relation config");
         }
 
-        $signature = $statement->getMethodSignature();
-        $statementParams = $statement->getParamOrder();
-        $objectParam = $signature?->firstParameterOfClass($resultMap->getType());
-
-        foreach ($paramOrder as $paramName) {
-            $property = $properties[$paramName] ?? null;
-            if (!is_string($property) || $property === '') {
-                return false;
+        $sources = new StatementKeyPlanner($mapper, $statement, $map);
+        $current = $sources->current($order, $properties, $owner ? null : $columns);
+        $delete = $statement->getKind() === StatementIr::KIND_DELETE;
+        $fields = $identity = $where = $lookup = $args = null;
+        if ($statement->getKind() !== StatementIr::KIND_INSERT) {
+            if ($properties !== null) {
+                $fields = CollectionKeyColumnCandidates::forSnapshot($mapper, $map, $order, $columns, $properties);
             }
-
-            if (
-                $this->canResolveCollectionCacheResultMapParam(
-                    $statementParams,
-                    $signature,
-                    $resultMap,
-                    $paramName,
-                    $property,
-                    $objectParam
-                )
-            ) {
-                continue;
+            if ($fields !== null || $delete) {
+                $identity = $sources->identity();
             }
-
-            return false;
-        }
-
-        return true;
-    }
-
-    /**
-     * @param string[] $paramOrder
-     * @param ?array<string,string> $properties
-     * @param array<string,string> $paramColumns
-     */
-    private function canResolveStatementTargetArgs(
-        MapperIr $mapper,
-        StatementIr $statement,
-        ResultMapIr $resultMap,
-        array $paramOrder,
-        ?array $properties,
-        array $paramColumns
-    ): bool {
-        if ($paramOrder === []) {
-            return false;
-        }
-
-        $signature = $statement->getMethodSignature();
-        $statementParams = $statement->getParamOrder();
-        $objectParam = $signature?->firstParameterOfClass($resultMap->getType());
-        $writeMap = $this->resolveWriteMap($mapper, $statement);
-        $writeMapColumns = WriteMapColumnPlanner::properties($mapper, $writeMap);
-        $writeMapMatches = $writeMap !== null
-            && $this->normalizeClassName($writeMap->getType()) === ltrim($resultMap->getType(), '\\');
-
-        foreach ($paramOrder as $paramName) {
-            $property = is_array($properties) ? ($properties[$paramName] ?? null) : null;
-            $column = $paramColumns[$paramName] ?? null;
-            if (!is_string($column) || $column === '') {
-                return false;
-            }
-
-            if (
-                is_string($property)
-                && $property !== ''
-                && $this->canResolveCollectionCacheResultMapParam(
-                    $statementParams,
-                    $signature,
-                    $resultMap,
-                    $paramName,
-                    $property,
-                    $objectParam
-                )
-            ) {
-                continue;
-            }
-
-            if (
-                $this->canResolveTargetCrudStatementParam(
-                    $statementParams,
-                    $signature,
-                    $objectParam,
-                    $column,
-                    $paramName,
-                    $writeMapMatches ? $writeMapColumns : [],
-                    is_string($property) ? $property : null
-                )
-            ) {
-                continue;
-            }
-
-            return false;
-        }
-
-        return true;
-    }
-
-    /**
-     * @param string[] $paramOrder
-     * @param array<string,string> $paramColumns
-     * @param ?array<string,string> $properties
-     */
-    private function canResolveStatementWhereOldArgs(
-        MapperIr $mapper,
-        StatementIr $statement,
-        ResultMapIr $resultMap,
-        array $paramOrder,
-        array $paramColumns,
-        ?array $properties = null
-    ): bool {
-        if ($paramOrder === []) {
-            return false;
-        }
-
-        foreach ($paramOrder as $paramName) {
-            $column = $paramColumns[$paramName] ?? null;
-            if (!is_string($column) || $column === '') {
-                return false;
-            }
-            $property = is_array($properties) ? ($properties[$paramName] ?? null) : null;
-
-            $resolved = false;
-            foreach ($this->keys->previousParameters($mapper, $statement, $resultMap, $column, is_string($property) ? $property : null) as $token) {
-                if ($this->canResolveStatementParamToken($mapper, $statement, $resultMap, $token)) {
-                    $resolved = true;
-                    break;
-                }
-            }
-
-            if (!$resolved) {
-                return false;
-            }
-        }
-
-        return true;
-    }
-
-    /** @param ?ResultMapLookup $targetLookup */
-    private function canResolveStatementLookupOldArgs(
-        MapperIr $mapper,
-        StatementIr $statement,
-        ResultMapIr $resultMap,
-        ?array $targetLookup
-    ): bool {
-        if ($targetLookup === null) {
-            return false;
-        }
-
-        $lookupParamOrder = $targetLookup['paramOrder'];
-        $lookupParamColumns = $targetLookup['paramColumns'];
-        if ($lookupParamOrder === [] || $lookupParamColumns === []) {
-            return false;
-        }
-
-        $idColumns = $resultMap->getIdColumns();
-        $idProperties = $resultMap->getIdProperties();
-        if ($idColumns === [] || count($idColumns) !== count($idProperties)) {
-            return false;
-        }
-
-        $columnToProperty = [];
-        foreach ($idColumns as $idx => $column) {
-            $property = $idProperties[$idx] ?? null;
-            if (!is_string($property) || $property === '') {
-                return false;
-            }
-            $columnToProperty[$column] = $property;
-        }
-
-        $signature = $statement->getMethodSignature();
-        $statementParams = $statement->getParamOrder();
-        $objectParam = $signature?->firstParameterOfClass($resultMap->getType());
-
-        foreach ($lookupParamOrder as $lookupParamName) {
-            $idColumn = $lookupParamColumns[$lookupParamName] ?? null;
-            if (!is_string($idColumn) || $idColumn === '') {
-                return false;
-            }
-
-            $property = $columnToProperty[$idColumn] ?? null;
-            if ($property === null) {
-                return false;
-            }
-
-            if (
-                !$this->canResolveCollectionCacheResultMapParam(
-                    $statementParams,
-                    $signature,
-                    $resultMap,
-                    $lookupParamName,
-                    $property,
-                    $objectParam
-                )
-            ) {
-                return false;
-            }
-        }
-
-        return true;
-    }
-
-    /** @param ?ResultMapLookup $targetLookup */
-    private function canResolveObjectLookupOldArgs(?array $targetLookup): bool
-    {
-        if ($targetLookup === null) {
-            return false;
-        }
-
-        $lookupParamOrder = $targetLookup['paramOrder'];
-        $lookupParamColumns = $targetLookup['paramColumns'];
-
-        return $lookupParamOrder !== [] && count($lookupParamOrder) === count($lookupParamColumns);
-    }
-
-    /**
-     * @param string[] $statementParams
-     */
-    private function canResolveCollectionCacheResultMapParam(
-        array $statementParams,
-        ?MethodSignatureIr $signature,
-        ResultMapIr $resultMap,
-        string $paramName,
-        string $property,
-        ?string $objectParam
-    ): bool {
-        if (
-            in_array($paramName, $statementParams, true)
-            && $this->canResolveDirectResultMapParam($signature, $resultMap, $paramName)
-        ) {
-            return true;
-        }
-
-        if (
-            !str_contains($property, '.')
-            && in_array($property, $statementParams, true)
-            && $this->canResolveDirectResultMapParam($signature, $resultMap, $property)
-        ) {
-            return true;
-        }
-
-        return $objectParam !== null;
-    }
-
-    /**
-     * @param string[] $statementParams
-     * @param array<string,string> $writeMapColumns
-     */
-    private function canResolveTargetCrudStatementParam(
-        array $statementParams,
-        ?MethodSignatureIr $signature,
-        ?string $objectParam,
-        string $column,
-        string $paramName,
-        array $writeMapColumns,
-        ?string $property = null
-    ): bool {
-        if (in_array($paramName, $statementParams, true) && $signature?->parameterClass($paramName) === null) {
-            return true;
-        }
-        if (in_array($column, $statementParams, true) && $signature?->parameterClass($column) === null) {
-            return true;
-        }
-
-        $writeProperty = $property;
-        if (!is_string($writeProperty) || $writeProperty === '') {
-            $writeProperty = WriteMapPropertyMatcher::propertyForToken($writeMapColumns, $column);
-        }
-        if (!is_string($writeProperty) || $writeProperty === '') {
-            return false;
-        }
-
-        if (
-            !str_contains($writeProperty, '.')
-            && in_array($writeProperty, $statementParams, true)
-            && $signature?->parameterClass($writeProperty) === null
-        ) {
-            return true;
-        }
-
-        return $objectParam !== null;
-    }
-
-    private function canResolveDirectResultMapParam(?MethodSignatureIr $signature, ResultMapIr $resultMap, string $paramName): bool
-    {
-        $typeName = $signature?->parameterClass($paramName);
-        if ($typeName === null) {
-            return true;
-        }
-
-        return $typeName === ltrim($resultMap->getType(), '\\');
-    }
-
-    private function canResolveStatementParamToken(
-        MapperIr $mapper,
-        StatementIr $statement,
-        ResultMapIr $resultMap,
-        string $token
-    ): bool {
-        if (!in_array($token, $statement->getParamNames(), true)) {
-            return false;
-        }
-
-        $signature = $statement->getMethodSignature();
-        $root = $this->context->rootParamName($token);
-        $typeName = $signature?->parameterClass($root);
-
-        if ($root === $token) {
-            if ($this->statementHasParam($statement, $root)) {
-                return $typeName === null;
-            }
-
-            $objectParam = $signature?->firstParameterOfClass($resultMap->getType());
-            if ($objectParam === null) {
-                return false;
-            }
-
-            $writeProperty = WriteMapPropertyMatcher::propertyForToken(
-                WriteMapColumnPlanner::properties($mapper, $this->resolveWriteMap($mapper, $statement)),
-                $token
+            $tokens = $this->mutations->planCrudWhereOldRecovery($mapper, $statement, $map, $order, $columns, $properties);
+            $where = $tokens !== null ? $sources->previous($tokens) : null;
+            $lookup = $this->mutations->planLookupOldRecovery(
+                $mapper, $statement, $map, $order, $columns, $properties,
+                $owner ? $config['ownerLookup'] : $config['targetLookup'],
             );
-            return is_string($writeProperty) && $writeProperty !== '';
+            $args = $lookup !== null ? $sources->lookup($lookup) : null;
         }
 
-        $property = substr($token, strlen($root) + 1);
-        if ($property === '') {
-            return false;
-        }
-        if ($typeName === ltrim($resultMap->getType(), '\\')) {
-            return true;
-        }
-
-        $property = ResultMapTokenPropertyResolver::normalize(
-            $resultMap,
-            WriteMapColumnPlanner::properties($mapper, $this->resolveWriteMap($mapper, $statement)),
-            $property
+        $emission = $this->mutations->planCrudEmission(
+            $mapper, $statement, $map, $config,
+            new CrudResolutionAvailability(
+                currentResolved: $current !== null,
+                snapshotOldResolved: $identity !== null && $fields !== null,
+                whereOldResolved: $where !== null,
+                lookupOldResolved: $args !== null,
+            ),
+            $side,
         );
-        if ($property === null) {
-            return false;
+        // Only graph writes publish new snapshots. Direct moves invalidate the previous one.
+        $snapshot = match (true) {
+            $identity === null => SnapshotAction::NONE,
+            $delete => SnapshotAction::REMOVE,
+            $emission->removesChangedSnapshot() => SnapshotAction::REMOVE_IF_KEY_CHANGED,
+            default => SnapshotAction::NONE,
+        };
+        $path = $emission->path;
+        return new CrudEvictionPlan(
+            $id, $map, $order, $emission, $current, $identity,
+            $path->usesSnapshot() ? $fields : null,
+            $path->usesLookup() ? $args : $where,
+            $path->usesLookup() ? $lookup : null,
+            $snapshot,
+        );
+    }
+
+    /** @param RelationMutation $binding */
+    private function relation(MapperIr $mapper, StatementIr $statement, array $binding): RelationEvictionPlan|BatchEvictionPlan
+    {
+        $id = $binding['relationId'];
+        $kind = $binding['mutationType'];
+        $order = $binding['paramOrder'];
+        $columns = $binding['paramColumns'];
+        if ($order === [] || count($columns) !== count($order)) {
+            $this->failCollectionCacheMutation($statement, $id, 'relation mutation param mapping');
         }
 
-        return $this->statementHasParam($statement, $root);
-    }
-
-    private function normalizeClassName(string $className): string
-    {
-        return ltrim($className, '\\');
-    }
-
-    private function resolveWriteMap(MapperIr $mapper, StatementIr $statement): ?WriteMapIr
-    {
-        $writeMapId = $statement->getWriteMapId();
-        if ($writeMapId === null || $writeMapId === '') {
-            return null;
+        $owner = $mapper->getResultMap($binding['ownerMapId'])
+            ?? throw new \RuntimeException("Unknown owner resultMap id: {$binding['ownerMapId']}");
+        $batch = $binding['batchParam'] ?? '';
+        $target = $mapper->getResultMap($binding['targetMapId']);
+        if ($batch !== '') {
+            if ($target === null) {
+                $this->failCollectionCacheMutation($statement, $id, "relation mutation '{$kind}' key recovery");
+            }
+            return $this->batch($mapper, $statement, $target, $binding, $batch);
         }
 
-        return $mapper->getWriteMap($writeMapId);
+        $ownerKey = (new StatementKeyPlanner($mapper, $statement, $owner))->current($order, $binding['ownerProperties']);
+        $targetKey = $lookup = $args = null;
+        if ($ownerKey === null && $target !== null) {
+            $sources = new StatementKeyPlanner($mapper, $statement, $target);
+            $targetKey = $sources->current($order, $binding['targetProperties']);
+            if ($targetKey === null && $kind !== 'link') {
+                $lookup = $this->mutations->planLookupOldRecovery(
+                    $mapper, $statement, $target, $order, $columns, $binding['targetProperties'], $binding['targetLookup'],
+                );
+                $args = $lookup !== null ? $sources->lookup($lookup) : null;
+            }
+        }
+
+        $path = $this->mutations->planRelationMutationEmission(
+            $ownerKey !== null, $targetKey !== null, $args !== null, $kind, $id, $statement->getId(),
+        );
+        return match ($path) {
+            RelationMutationEmissionPath::OWNER_CURRENT => new RelationEvictionPlan($id, $owner, $order, $path, $ownerKey),
+            RelationMutationEmissionPath::TARGET_CURRENT => new RelationEvictionPlan($id, $target, $order, $path, $targetKey),
+            RelationMutationEmissionPath::TARGET_LOOKUP => new RelationEvictionPlan($id, $target, $order, $path, $args, $lookup),
+        };
     }
 
-    private function statementHasParam(StatementIr $statement, string $name): bool
-    {
-        return in_array($name, $statement->getParamOrder(), true);
+    /** @param RelationMutation $binding */
+    private function batch(
+        MapperIr $mapper,
+        StatementIr $statement,
+        ResultMapIr $target,
+        array $binding,
+        string $param,
+    ): BatchEvictionPlan {
+        $kind = $binding['mutationType'];
+        $order = $binding['paramOrder'];
+        $properties = $binding['targetProperties'];
+        $current = $this->mutations->planCurrentKey($mapper, $target, $order, $properties);
+        $lookup = null;
+        if ($kind !== 'link' && $kind !== 'insert_batch') {
+            $lookup = $this->mutations->planLookupOldRecovery(
+                $mapper, $statement, $target, $order, $binding['paramColumns'], $properties, $binding['targetLookup'],
+            );
+        }
+        $emission = $this->mutations->planBatchEmission(
+            $mapper, $statement, $target, $binding, $current !== null, $lookup !== null, $kind,
+        );
+        return new BatchEvictionPlan($binding['relationId'], $target, $order, $param, $kind, $emission->path, $current, $lookup);
     }
 
     private function requireStatement(MapperIr $mapper, string $statementId): StatementIr
     {
-        $statement = $mapper->getStatement($statementId);
-        if ($statement === null) {
-            throw new \RuntimeException("Missing statement '{$statementId}'");
-        }
-
-        return $statement;
+        return $mapper->getStatement($statementId) ?? throw new \RuntimeException("Missing statement '{$statementId}'");
     }
 
     private function failCollectionCacheMutation(StatementIr $statement, string $relationId, string $context): never
