@@ -3,13 +3,13 @@ declare(strict_types=1);
 
 namespace Archetype\Event;
 
+use Archetype\Mapper\ChangeTracker;
 use Archetype\Mapper\FlushOptions;
-use Archetype\Mapper\UnitOfWork;
 
 final class FlushEventArgs
 {
     public function __construct(
-        private readonly UnitOfWork $unitOfWork,
+        private readonly ChangeTracker $unitOfWork,
         private readonly FlushOptions $flushOptions,
         private readonly int $insertCount,
         private readonly int $updateCount,
@@ -18,7 +18,7 @@ final class FlushEventArgs
     ) {
     }
 
-    public function getUnitOfWork(): UnitOfWork
+    public function getUnitOfWork(): ChangeTracker
     {
         return $this->unitOfWork;
     }

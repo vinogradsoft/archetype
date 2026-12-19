@@ -92,7 +92,7 @@ postFlush / 0
 `EntityEventArgs` передаёт объект и контекст записи. Маска `getUpdateFields()` содержит имена полей при частичном обновлении. При полном обновлении она может быть равна `null`.
 
 ```php
-$args->getUnitOfWork();   // UnitOfWork
+$args->getUnitOfWork();   // ChangeTracker
 $args->getEntity();       // object
 $args->getUpdateFields(); // ?array<string, bool>
 ```
@@ -100,7 +100,7 @@ $args->getUpdateFields(); // ?array<string, bool>
 У `FlushEventArgs` есть счётчики вставок, обновлений, удалений и удаления дочерних записей. `getPendingCount()` возвращает их сумму. Это число операций в очереди. С одним объектом маппер может выполнить несколько SQL-запросов.
 
 ```php
-$args->getUnitOfWork();         // UnitOfWork
+$args->getUnitOfWork();         // ChangeTracker
 $args->getFlushOptions();       // FlushOptions
 $args->getInsertCount();        // int
 $args->getUpdateCount();        // int

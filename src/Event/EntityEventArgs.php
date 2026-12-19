@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 namespace Archetype\Event;
 
-use Archetype\Mapper\UnitOfWork;
+use Archetype\Mapper\ChangeTracker;
 
 final class EntityEventArgs
 {
@@ -11,13 +11,13 @@ final class EntityEventArgs
      * @param array<string, bool>|null $updateFields
      */
     public function __construct(
-        private readonly UnitOfWork $unitOfWork,
+        private readonly ChangeTracker $unitOfWork,
         private readonly object $entity,
         private readonly ?array $updateFields = null
     ) {
     }
 
-    public function getUnitOfWork(): UnitOfWork
+    public function getUnitOfWork(): ChangeTracker
     {
         return $this->unitOfWork;
     }

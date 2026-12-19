@@ -23,6 +23,15 @@ final class PendingChanges
     /** @var array<string, array<string, bool>> Changed keys for updates scheduled by automatic change detection. */
     public array $detected = [];
 
+    public function count(): int
+    {
+        return count($this->newObjects)
+            + count($this->dirtyObjects)
+            + count($this->removedObjects)
+            + count($this->orphanRemovals)
+            + count($this->orphanRemovalsByOwner);
+    }
+
     public function scheduled(string $key): ?object
     {
         return $this->newObjects[$key] ?? $this->dirtyObjects[$key] ?? $this->removedObjects[$key] ?? null;
