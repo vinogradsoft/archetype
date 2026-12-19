@@ -113,10 +113,13 @@ final class SchemaIrTest extends TestCase
     public function testTableSchemaIrIndexes(): void
     {
         $table = new TableSchemaIr('t');
+        foreach (['a', 'b', 'c'] as $column) {
+            $table->addColumn(new ColumnSchemaIr($column, 'int', false));
+        }
         $table->addIndex(new IndexSchemaIr(['a'], true));
         $table->addIndex(new IndexSchemaIr(['b', 'c']));
 
-        self::assertCount(2, $table->getIndexes());
+        self::assertSame(['uidx_t_a', 'idx_t_b_c'], array_keys($table->getIndexes()));
     }
 
     public function testMapperSchemaIrAddTables(): void

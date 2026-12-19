@@ -4,7 +4,6 @@ declare(strict_types=1);
 namespace Archetype\Schema;
 
 use Archetype\Schema\Ir\ColumnSchemaIr;
-use Archetype\Schema\Ir\IndexSchemaIr;
 use Archetype\Schema\Ir\MapperSchemaIr;
 use Archetype\Schema\Ir\TableSchemaIr;
 
@@ -48,8 +47,7 @@ final class MappingSchemaExtractor
         }
 
         $indexes = [];
-        foreach ($table->getIndexes() as $idx) {
-            $idxName = $this->resolveIndexName($idx, $table->getName());
+        foreach ($table->getIndexes() as $idxName => $idx) {
             $indexes[$idxName] = [
                 'columns' => $idx->getColumns(),
                 'unique' => $idx->isUnique(),
@@ -81,15 +79,5 @@ final class MappingSchemaExtractor
             'nullable' => $nullable,
             'default' => $col->getDefault(),
         ];
-    }
-
-    private function resolveIndexName(IndexSchemaIr $index, string $tableName): string
-    {
-        if ($index->getName() !== null) {
-            return $index->getName();
-        }
-
-        $prefix = $index->isUnique() ? 'uidx' : 'idx';
-        return $prefix . '_' . $tableName . '_' . implode('_', $index->getColumns());
     }
 }

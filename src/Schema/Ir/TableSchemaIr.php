@@ -11,7 +11,7 @@ final class TableSchemaIr
     /** @var list<string> */
     private array $primaryKey = [];
 
-    /** @var IndexSchemaIr[] */
+    /** @var array<string, IndexSchemaIr> */
     private array $indexes = [];
 
     /** @var array<string, bool> */
@@ -66,11 +66,26 @@ final class TableSchemaIr
 
     public function addIndex(IndexSchemaIr $index): void
     {
-        $this->indexes[] = $index;
+        $columns = $index->getColumns();
+        $name = $index->getName() ?? (($index->isUnique() ? 'uidx_' : 'idx_') . $this->name . '_' . implode('_', $columns));
+        if (isset($this->indexes[$name])) {
+            throw new \RuntimeException("Duplicate index '{$name}' in table '{$this->name}'");
+        }
+        $seen = [];
+        foreach ($columns as $column) {
+            if (!isset($this->columnIndex[$column])) {
+                throw new \RuntimeException("Unknown column '{$column}' in index '{$name}'");
+            }
+            if (isset($seen[$column])) {
+                throw new \RuntimeException("Duplicate column '{$column}' in index '{$name}'");
+            }
+            $seen[$column] = true;
+        }
+        $this->indexes[$name] = $index;
     }
 
     /**
-     * @return IndexSchemaIr[]
+     * @return array<string, IndexSchemaIr> Indexed by the resolved database name.
      */
     public function getIndexes(): array
     {

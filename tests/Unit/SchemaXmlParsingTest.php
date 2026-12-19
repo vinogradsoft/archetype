@@ -58,13 +58,69 @@ final class SchemaXmlParsingTest extends TestCase
 
         // indexes
         self::assertCount(2, $table->getIndexes());
-        $idx0 = $table->getIndexes()[0];
+        $idx0 = $table->getIndexes()['uidx_users_email'];
         self::assertSame(['email'], $idx0->getColumns());
         self::assertTrue($idx0->isUnique());
 
-        $idx1 = $table->getIndexes()[1];
-        self::assertSame(['status', 'created_at'], $idx1->getColumns());
+        $idx1 = $table->getIndexes()['idx_users_status_email'];
+        self::assertSame(['status', 'email'], $idx1->getColumns());
         self::assertFalse($idx1->isUnique());
+    }
+
+    /** @dataProvider invalidIndexes */
+    public function testInvalidIndexesFailBeforeGeneration(string $index, string $message): void
+    {
+        $this->expectException(\Archetype\Codegen\Parser\MapperParseException::class);
+        $this->expectExceptionMessage($message);
+        (new MapperXmlParser())->parseString(<<<XML
+<mapper namespace="App\Notes">
+    <resultMap id="Note" type="App\Notes\Note" table="notes">
+        <id property="id" column="id" dbType="integer"/>
+        {$index}
+        <result property="stationId" column="station_id" dbType="integer" nullable="false"/>
+    </resultMap>
+</mapper>
+XML);
+    }
+
+    public static function invalidIndexes(): iterable
+    {
+        yield 'unknown column' => ['<index columns="stationId"/>', 'stationId'];
+        yield 'empty column' => ['<index columns="id,,station_id"/>', 'Empty index column'];
+        yield 'duplicate column' => ['<index columns="id,id"/>', 'Duplicate'];
+        yield 'resolved name collision' => [
+            '<index columns="station_id"/><index name="idx_notes_station_id" columns="id"/>',
+            'idx_notes_station_id',
+        ];
+    }
+
+    public function testIndexCannotBeIgnoredByATablelessMap(): void
+    {
+        $this->expectException(\Archetype\Codegen\Parser\MapperParseException::class);
+        $this->expectExceptionMessage('requires a table');
+        (new MapperXmlParser())->parseString(<<<'XML'
+<mapper namespace="App\Notes">
+    <resultMap id="Note" type="App\Notes\Note">
+        <id property="id" column="id"/>
+        <index columns="id"/>
+    </resultMap>
+</mapper>
+XML);
+    }
+
+    public function testIndexMayPrecedeItsColumn(): void
+    {
+        $parser = new MapperXmlParser();
+        $parser->parseString(<<<'XML'
+<mapper namespace="App\Notes">
+    <resultMap id="Note" type="App\Notes\Note" table="notes">
+        <index columns="station_id"/>
+        <id property="id" column="id" dbType="integer"/>
+        <result property="stationId" column="station_id" dbType="integer" nullable="false"/>
+    </resultMap>
+</mapper>
+XML);
+        self::assertSame(['station_id'], $parser->getLastSchemaIr()->getTables()[0]->getIndexes()['idx_notes_station_id']->getColumns());
     }
 
     public function testParsesMultiTableMapper(): void
@@ -84,7 +140,7 @@ final class SchemaXmlParsingTest extends TestCase
         $comments = $schema->getTables()[1];
         self::assertCount(3, $comments->getColumns());
         self::assertCount(1, $comments->getIndexes());
-        self::assertSame(['post_id'], $comments->getIndexes()[0]->getColumns());
+        self::assertSame(['post_id'], $comments->getIndexes()['idx_comments_post_id']->getColumns());
     }
 
     public function testMapperWithoutSchemaMetadataYieldsEmptyRoot(): void

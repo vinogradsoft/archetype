@@ -275,7 +275,10 @@ final class ResultMapParser
             }
 
             if ($tag === 'index') {
-                continue; // handled in extractTableSchema
+                if (!$node->hasAttribute('table')) {
+                    throw new MapperParseException("Index in resultMap '{$id}' requires a table");
+                }
+                continue;
             }
 
             throw new MapperParseException("Unsupported tag in resultMap: <{$tag}>");
@@ -326,6 +329,7 @@ final class ResultMapParser
 
         $table = new TableSchemaIr($tableName);
         $pkColumns = [];
+        $indexes = [];
 
         foreach ($node->childNodes as $child) {
             if ($child->nodeType !== XML_ELEMENT_NODE) {
@@ -374,15 +378,21 @@ final class ResultMapParser
                 $this->assertAllowedAttributes($child, ['columns', 'unique', 'name']);
                 $rawColumns = $this->requireAttribute($child, 'columns');
                 $indexColumns = array_map('trim', explode(',', $rawColumns));
-                $indexColumns = array_filter($indexColumns, static fn (string $c): bool => $c !== '');
-                if ($indexColumns === []) {
-                    throw new MapperParseException(
-                        "Empty index columns in resultMap '{$resultMapId}'"
-                    );
+                if (in_array('', $indexColumns, true)) {
+                    throw new MapperParseException("Empty index column in resultMap '{$resultMapId}'");
                 }
                 $unique = $this->readOptionalBoolAttribute($child, 'unique') ?? false;
                 $indexName = $this->readOptionalNonEmptyAttribute($child, 'name');
-                $table->addIndex(new IndexSchemaIr(array_values($indexColumns), $unique, $indexName));
+                $indexes[] = new IndexSchemaIr($indexColumns, $unique, $indexName);
+            }
+        }
+
+        // XML allows an index to precede the fields it names.
+        foreach ($indexes as $index) {
+            try {
+                $table->addIndex($index);
+            } catch (\RuntimeException $error) {
+                throw new MapperParseException("Invalid index in resultMap '{$resultMapId}'. " . $error->getMessage(), 0, $error);
             }
         }
 
