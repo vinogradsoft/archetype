@@ -121,7 +121,9 @@ echo $clients->get('reports')->select('SELECT amount FROM totals')[0]['amount'],
 
 `registerUsingProvider()` сохраняет фабрику для имени `reports`. При первом `get('reports')` фабрика получает имя и массив настроек. Второй вызов возвращает того же клиента и видит таблицу `totals`. Замена провайдера по ключу влияет только на последующие регистрации в этом реестре. Чтобы сменить уже настроенное подключение, повторно вызовите `registerUsingProvider()` с тем же именем.
 
-Если один провайдер регистрирует несколько клиентов, можно реализовать `ClientProviderInterface`. Когда для этого хватает `register()`, объявите в реализации `register(ClientRegistrarInterface $registry, string $name, array $params): void`. Встроенные провайдеры принимают `BuiltInClientRegistrarInterface` с методами регистрации PostgreSQL, MySQL и HTTP. Существующие реализации с параметром `ClientRegistry $registry` продолжают получать сам реестр и могут вызывать `registerReadWrite()`.
+Если один провайдер регистрирует несколько клиентов, реализуйте `ClientProviderInterface`. Метод `register(ClientRegistrationInterface $registry, string $name, array $params): void` получает доступ к регистрации фабрик, встроенных клиентов и пары для чтения и записи через `registerReadWrite()`. Если достаточно `register()`, в реализации можно указать `ClientRegistrarInterface`. Встроенные провайдеры используют `BuiltInClientRegistrarInterface`.
+
+Если собственный клиент реализует `ProviderCapabilitiesProvider`, передайте значение `Archetype\Database\SqlDialect` в аргумент `dialect` при создании `ProviderCapabilities`. Например, `SqlDialect::MariaDb` выбирает комментарии MySQL и синтаксис разделяемой блокировки MariaDB. Доступность конкретных операций задавайте по возможностям подключения. Если диалект неизвестен, автоматическая сборка использует основной вариант SQL.
 
 ## Чтение с реплики
 

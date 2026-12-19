@@ -5,9 +5,9 @@
 ### Added
 
 - `explain --json` shows how a statement such as `getPostsByUser(User $user)` resolves `#{user.id}`. See [object parameters](docs/en/mapping.md#pass-an-object-to-a-query) for a complete example.
-- Register a lazy `ClientFactoryProvider` with a callable that takes the client name and settings. Custom providers can accept `ClientRegistrarInterface` and built-in providers accept `BuiltInClientRegistrarInterface`. Existing providers that accept `ClientRegistry` continue to work.
+- Register a lazy `ClientFactoryProvider` with a callable that takes the client name and settings. Custom providers can accept `ClientRegistrarInterface` and built-in providers accept `BuiltInClientRegistrarInterface`.
 - Run `explain --in <path> --statement <id> [--json]` to inspect the compiled SQL, binding sources, policies, relation loading and cache decisions without generating PHP or opening a database connection.
-- Pass `--dialect pg|mysql|mariadb|sqlite` to `codegen` and `diagnostics` to specialize SQL and validate directives for one database. Mixed connections retain automatic selection by default. Compiler callers can pass `dialect: SqlTarget::PgSql` to `compileXml()` or `compileAttributes()`.
+- Pass `--dialect pg|mysql|mariadb|sqlite` to `codegen` and `diagnostics` to specialize SQL and validate directives for one database. Mixed connections retain automatic selection by default. Compiler callers can pass `dialect: \Archetype\Database\SqlDialect::PgSql` to `compileXml()` or `compileAttributes()`.
 - Use `codegen --managed --out <directory>` with all active inputs to remove obsolete classes. Start with an empty directory and retain `.archetype-codegen.json`. Preview changes with `--list --dry-run`. Additive generation remains the default.
 - Repeat `--in` in `xml:merge`, `diagnostics` and `codegen` to apply XML files and directories in the order supplied. For `schema diff` and `schema plan`, repeat `--from-mapping` and `--to-mapping` independently. Each directory is sorted by resolved path. Repeated files apply once at their last position.
 - A runnable SQLite tutorial in English and Russian. A package test installs the distribution and runs the documented application.
@@ -15,18 +15,20 @@
 
 ### Changed
 
-- Pass the result of `MappingCompiler::compileFile()`, `compileXml()` or `compileAttributes()` to `StubGenerator` and SQL diagnostics. Finish partial mappings with `MapperDraft::compile()`. The generator now takes a `PhpClassWriter` and a `CollectionCacheRenderer` for [output customization](docs/en/mapping.md#integrate-with-the-compiler). File templates and `TemplateRenderer` have been removed.
+- Pass the result of `MappingCompiler::compileFile()`, `compileXml()` or `compileAttributes()` to `StubGenerator` and SQL diagnostics. Finish partial mappings with `$compiler->compileDraft($draft)`. The generator now takes a `PhpClassWriter` and a `CollectionCacheRenderer` for [output customization](docs/en/mapping.md#integrate-with-the-compiler). File templates and `TemplateRenderer` have been removed.
 - Rebuild all generated files together. Registries, mappers and data access constructors now accept cache dependencies only where needed. Generated query modifiers accept an optional SQL dialect. Publication and preview check the generated PHP syntax using `ext-tokenizer`.
 - Compilation reports unknown properties on known classes, unusable explicit getters, unused objects alongside a `selectKey` recipient, invalid lazy relations and malformed numeric literals. Quote leading-zero strings such as `'010'`. In automatic mode, choose `--dialect` or bind the value if a backslash leaves a string open under either quoting convention.
 - `codegen` and `explain` find all attributed interfaces in a PHP file, including declarations on the same line as `#[Mapper]`. Managed builds stop on invalid PHP or an attributed interface that the autoloader cannot load.
 - Code generation checks destinations before writing, skips unchanged files and restores prior files on failed replacement. Use a regular output directory and avoid links in generated paths.
-- Regenerate all mapper classes together. Generated registries and data access constructors accept `ClientRegistryInterface`. Existing `ClientRegistry` instances and custom providers continue to work.
+- Regenerate all mapper classes together. Registries and data access constructors accept `ClientRegistryInterface`. Change any concrete `ClientRegistry` parameter in `ClientProviderInterface::register()` to `ClientRegistrationInterface`. Set `ProviderCapabilities::$dialect` for custom clients. The compiler and clients share `Archetype\Database\SqlDialect`.
+- Event arguments expose `Archetype\Mapper\ChangeTracker` for scheduling writes. `UnitOfWork` still owns the public flush and transaction API.
+- The compiler owns validation and planning. Use `MappingCompiler::validateDraft()` for a partial mapping. Read the schema from `MapperDraft::$schema`. Catch `Archetype\Codegen\MappingException` for mapping errors. Planners live in `Archetype\Codegen\Planning`. Runtime SQL helpers are split into `SqlFragments`, `SqlParameters`, `SqlClauses`, `SqlIdentifiers` and `SqlExecution`.
 - A SELECT using `criteria`, `projection` or `pagination` without a mapper interface now fails at compilation. Declare the corresponding typed parameter on the interface method.
 - Put SQL inside `when` or the optional final `otherwise`. The compiler rejects stray text and elements in `choose`, `bind` and `include`, and reports quotes or block comments that cross dynamic tags. Finish a line comment with a newline before a dynamic tag.
 - Diagnostics checks collection cache key sources during compilation, even with `--no-sql`. A static update that moves a child without a reliable previous key fails before any PHP files are written.
 - Regenerate data access classes to include fixed `globalFilter` and soft-delete predicates in static SELECTs. Dynamic SELECTs combine fixed tenant, global and soft-delete conditions at compile time and insert them in one pass. Argument values and optional filters still depend on the call.
 - Regenerate inserts that use `upsert` with trailing comments or explicit SQL `RETURNING`. Both dialects accept an omitted or empty `upsertUpdate`. The XML schema accepts the supported dialect names. As documented, an UPSERT directive requires static SQL. Move any `${...}` substitution to a separate statement or write the conflict clause explicitly.
-- For low-level generator integrations, pass the entire result of `MappingCompiler::compileXml()` or `compileAttributes()` to `StubGenerator::generate()` for in-memory output or `StubGenerator::write()` to write files. `CompiledMapping` now holds `sql`, `reads` and `writes` alongside `mapper` and `writeGraph`. `MapperGenerator` takes the read and write plans in its constructor. `InsertKeyPlanner::plan()` no longer needs a `GeneratorContext`.
+- `CompiledMapping` carries generated class names, SQL and parameter bindings, object construction, read, write and cache plans. `StubGenerator::generate()` renders the mapping in memory. `StubGenerator::write()` also writes the files.
 - For compiler integrations, pass `SelectOptionsIr` or `InsertOptionsIr` to `StatementIr` using the `select` or `insert` argument. These replace the individual setters for SELECT and INSERT options. Getters are unchanged. `MappingCompiler` seals the complete mapping. Use a new draft for another profile.
 - Include the referenced tables and columns in schema snapshots. Invalid keys stop plan generation before the output file changes. Structural diffs identify foreign keys by constraint name and report changes to their targets and actions.
 - For compiler integrations, iterate `TableSchemaIr::getIndexes()` as `$name => $index`. The key is the resolved database name, including for unnamed XML indexes. Declare the table and each indexed column, and use distinct index names within the table.
@@ -70,6 +72,10 @@
 - Composer metadata now matches the BSD 3-Clause license. OPcache is optional.
 
 ### Fixed
+
+- Reject nested fields in empty XML elements, stray text outside SQL and invalid instructions in unused SQL fragments. Report original source locations for errors in merged definitions.
+- Validate constructors, insert key recipients and generated names before rendering. Keep explicitly qualified key recipients when compiling a previously validated draft.
+- Preserve SQLite bracketed identifiers during binding, SQL rewriting and nested query substitution. Keep PostgreSQL array subscripts and MySQL comment rules distinct.
 
 - SQL, `test`, `bind`, `foreach` and collection invalidation now use the same parameter resolution rules. A mapped getter and a property converter are applied when needed. A quoted string inside an expression cannot be mistaken for an argument.
 - The compiler distinguishes ordinary strings, PostgreSQL escape and dollar-quoted strings, and MySQL backslash escapes before collecting parameters. Optional filters, projections, pagination and locks follow the same quoting rules.

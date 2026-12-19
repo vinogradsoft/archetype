@@ -332,17 +332,17 @@
 ```
 
 ```php
-use Archetype\Codegen\Runtime\SqlHelper;
+use Archetype\Codegen\Runtime\SqlIdentifiers;
 
 $sort = 'email';
-$orderBy = SqlHelper::identifierFromAllowlist($sort, [
+$orderBy = SqlIdentifiers::identifierFromAllowlist($sort, [
     'recent' => 'created_at DESC, id',
     'email' => 'email ASC, id',
 ]);
 $users = $mapper->findUsers(orderBy: $orderBy);
 ```
 
-Здесь сначала сравнивается адрес, а при совпадении адресов — идентификатор. Вариант `recent` предполагает наличие `created_at` в таблице. Для нескольких ключей есть `SqlHelper::identifierListFromAllowlist()`. Методы `SqlHelper::orderBy()` и `SqlHelper::selectList()` проверяют форму выражений из кода приложения. Список разрешённых пользователю вариантов они не задают.
+Здесь сначала сравнивается адрес, а при совпадении адресов — идентификатор. Вариант `recent` предполагает наличие `created_at` в таблице. Для нескольких ключей есть `SqlIdentifiers::identifierListFromAllowlist()`. Методы `SqlIdentifiers::orderBy()` и `SqlIdentifiers::selectList()` проверяют форму выражений из кода приложения. Список разрешённых пользователю вариантов они не задают.
 
 Для строк поиска, дат и чисел оставьте `#{…}`. Включение `raw` для текста из запроса клиента позволяет этому тексту менять структуру SQL.
 

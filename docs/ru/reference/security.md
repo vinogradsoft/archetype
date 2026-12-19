@@ -43,10 +43,10 @@
 Если одну и ту же сортировку используют несколько запросов, список допустимых вариантов можно хранить в PHP. Передайте в приложение ключ `email`, а значение SQL возьмите из словаря.
 
 ```php
-use Archetype\Codegen\Runtime\SqlHelper;
+use Archetype\Codegen\Runtime\SqlIdentifiers;
 
 $sort = 'email';
-$orderBy = SqlHelper::identifierFromAllowlist($sort, [
+$orderBy = SqlIdentifiers::identifierFromAllowlist($sort, [
     'email' => 'email ASC, id',
     'name' => 'name ASC, id',
 ], 'order-by');
@@ -71,7 +71,7 @@ $orderBy = SqlHelper::identifierFromAllowlist($sort, [
 | `identifier` | Проверяет форму идентификаторов и поддерживаемых выражений |
 | `raw` | Вставляет текст без такой проверки |
 
-Существующее имя колонки может быть корректным с точки зрения SQL, но недоступным для выбора в конкретном отчёте. Список допустимых вариантов определяет приложение. Для нескольких ключей используйте `SqlHelper::identifierListFromAllowlist()`. Методы `identifier()`, `identifierList()`, `orderBy()` и `selectList()` проверяют только форму выражений.
+Существующее имя колонки может быть корректным с точки зрения SQL, но недоступным для выбора в конкретном отчёте. Список допустимых вариантов определяет приложение. Для нескольких ключей используйте `SqlIdentifiers::identifierListFromAllowlist()`. Методы `identifier()`, `identifierList()`, `orderBy()` и `selectList()` проверяют только форму выражений.
 
 Не передавайте полученный из формы SQL в `raw`, `globalFilter` или условие `PolicyScopeProvider`. В примере [подзапроса для рассылки](bindable-query.md) текст подзапроса определён в PHP. Строка поиска передаётся как параметр.
 

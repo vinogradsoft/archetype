@@ -329,7 +329,9 @@ echo $clients->get('reports')->select('SELECT amount FROM totals')[0]['amount'],
 
 `registerUsingProvider()` installs the factory. The first `get('reports')` calls it with the client name and parameters. The second call reuses the connection, so it can read the in-memory table. Replacing a provider affects future registrations in that registry. Register the same client name again to replace an existing connection.
 
-A provider that installs several factories can implement `ClientProviderInterface` and declare `register(ClientRegistrarInterface $registry, string $name, array $params): void`. That interface only exposes `register()`. The built-in providers accept `BuiltInClientRegistrarInterface` for PostgreSQL, MySQL and HTTP registration. Implementations that declare `ClientRegistry $registry` still receive the concrete registry and can use `registerReadWrite()`.
+A provider that installs several factories can implement `ClientProviderInterface`. Its `register()` method takes a `ClientRegistrationInterface` which includes `registerReadWrite()`. If the implementation only needs to register a factory, it can accept the narrower set of operations in `ClientRegistrarInterface`. Built-in providers accept `BuiltInClientRegistrarInterface` for PostgreSQL, MySQL and HTTP registration. Generated code retrieves clients through `ClientRegistryInterface::get()`.
+
+For a custom client that implements `ProviderCapabilitiesProvider`, set the `dialect` argument of `ProviderCapabilities` to an `Archetype\Database\SqlDialect` case. For example, `SqlDialect::MariaDb` selects MySQL comment syntax and the MariaDB shared lock clause. Set feature flags according to the actual connection. When the dialect is unknown, automatic selection falls back to the primary SQL variant.
 
 ## Implement a custom mapper or transaction executor
 

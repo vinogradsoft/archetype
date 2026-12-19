@@ -45,6 +45,8 @@ Use `--dialect pg`, `mysql`, `mariadb` or `sqlite` when every statement in a bui
 
 `--profile` selects the statement definition. The dialect determines how the compiler handles quoting, comments, bindings and locks. For example, PostgreSQL treats the tail of `SELECT 5 --2 + #{p}` as a comment. MySQL evaluates the expression with `:p`. Both builds keep the same PHP signature and emit only the selected branch.
 
+SQLite treats `[limit]` and `[#{id}]` as quoted column names. PostgreSQL can use `[#{id}]` as an array subscript. In `auto`, arguments may include inputs needed by any variant. The generated method binds only the values used by the selected SQL. Use `--dialect sqlite` for a mapper dedicated to SQLite so a quoted placeholder never adds an argument. For `textSubstitution="raw"`, automatic selection also applies to a nested query supplied at runtime.
+
 The selected quoting rules also apply when the mapper adds filters, projections, ordering, pagination and row locks. For an `upsert` the insert directive selects the syntax before the compiler reads any placeholders, including those in `<include>` fragments.
 
 In SQLite and ordinary PostgreSQL strings, the backslash before the closing quote in `SELECT 'C:\', #{id}` belongs to the value. PostgreSQL `E'…'` strings and default MySQL and MariaDB strings use backslash escapes. For `NO_BACKSLASH_ESCAPES`, bind such values as parameters. If `auto` sees an unterminated literal under one of the escaping rules, select an explicit target in all three commands or use `#{path}`. For PostgreSQL, the compiler can emit an equivalent `E'…'` literal for a dollar-quoted body so PDO can still recognize the following placeholder.

@@ -238,15 +238,17 @@ Use `returning="id"` with `pg` to retrieve the affected key. A skipped row needs
 
 ## Integrate with the compiler
 
-`MappingCompiler` collects XML and PHP attributes in a draft, checks the selected methods and their inputs, then seals the mapping. `compileFile()`, `compileXml()` and `compileAttributes()` all return `CompiledMapping`. For partial composition, add definitions to a `MapperDraft` and finish with `$draft->compile()`. Start a new draft for a different profile or target. `StubGenerator` requires a compiled mapping and reuses its plans.
+`MappingCompiler::compileFile()`, `compileXml()` and `compileAttributes()` return a sealed `CompiledMapping`. The compiler resolves names, bindings, object construction, SQL variants, relationship loading, writes and cache policy. `StubGenerator` renders those plans. Invalid constructor arguments and conflicting class or method names fail during compilation, before any PHP file is written.
+
+For partial composition, call `MapperXmlParser::parseDraft()` or `AttributeParser::parseDraft()`. Use `AttributeParser::collectInto()` to add attributed methods. To check a partial mapping, call `$compiler->validateDraft($draft)`. The draft stays mutable and its schema is available as `$draft->schema`. Finish with `$compiler->compileDraft($draft)`. Start a new draft for a different profile or target. Catch `Archetype\Codegen\MappingException` for mapping errors with source information.
 
 ```php
-use Archetype\Codegen\Dialect\SqlTarget;
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
+use Archetype\Database\SqlDialect;
 
 $compiler = new MappingCompiler();
-$mapping = $compiler->compileFile(__DIR__ . '/posts.xml', dialect: SqlTarget::PgSql);
+$mapping = $compiler->compileFile(__DIR__ . '/posts.xml', dialect: SqlDialect::PgSql);
 $generator = new StubGenerator();
 $phpByPath = $generator->generate($mapping);
 $written = $generator->write($mapping, __DIR__ . '/var/generated');
@@ -275,11 +277,10 @@ For a cached collection, `StatementAnalyzer` identifies assigned columns and pre
 [`PhpClassWriter`](../../src/Codegen/Generator/PhpClassWriter.php) owns the file and class declaration. [`CollectionCacheRenderer`](../../src/Codegen/Generator/Renderer/CollectionCacheRenderer.php) emits the collection methods for a compiled read plan. Configure them on a generator instance. For example, given the `$mapping` above, add a header to mappers and a comment before the collection cache methods.
 
 ```php
-use Archetype\Codegen\Generator\GeneratorContext;
 use Archetype\Codegen\Generator\PhpClassWriter;
-use Archetype\Codegen\Generator\Planner\CollectionCacheReadPlan;
 use Archetype\Codegen\Generator\Renderer\CollectionCacheRenderer;
 use Archetype\Codegen\Generator\StubGenerator;
+use Archetype\Codegen\Planning\CollectionCacheReadPlan;
 
 $classes = new class extends PhpClassWriter {
     protected function header(string $namespace, string $name): string
@@ -289,9 +290,9 @@ $classes = new class extends PhpClassWriter {
     }
 };
 $collections = new class extends CollectionCacheRenderer {
-    public function render(CollectionCacheReadPlan $plan, GeneratorContext $context): string
+    public function render(CollectionCacheReadPlan $plan): string
     {
-        return "    // Collection cache\n" . parent::render($plan, $context);
+        return "    // Collection cache\n" . parent::render($plan);
     }
 };
 
