@@ -5,23 +5,12 @@ namespace Test\Integration;
 
 use Archetype\Tool\CodegenOptions;
 use Archetype\Tool\CodegenTool;
-use PhpParser\Node\Name\FullyQualified;
-use PhpParser\NodeFinder;
-use PhpParser\NodeTraverser;
-use PhpParser\NodeVisitor\NameResolver;
-use PhpParser\Parser;
-use PhpParser\ParserFactory;
 use PHPUnit\Framework\TestCase;
+use Test\Support\PhpTypeGraph;
 
+/** @group architecture */
 final class GeneratedDependenciesTest extends TestCase
 {
-    private Parser $parser;
-
-    protected function setUp(): void
-    {
-        $this->parser = (new ParserFactory())->createForNewestSupportedVersion();
-    }
-
     public function testGeneratedCodeAndRuntimeHelpersAreIndependentOfTheCompiler(): void
     {
         $root = dirname(__DIR__, 2);
@@ -95,6 +84,7 @@ function example(Mapping $map, Reader $reader): void {
     new Build\Planner\WriteGraphPlan($map);
     new \Archetype\Codegen\Dialect\PostgresUpsert();
     new \Archetype\Tool\CodegenTool();
+    \Archetype\Codegen\Output\GenerationPublisher::publish();
 }
 PHP;
         self::assertSame([
@@ -103,18 +93,22 @@ PHP;
             'Archetype\Codegen\Generator\Planner\WriteGraphPlan',
             'Archetype\Codegen\Dialect\PostgresUpsert',
             'Archetype\Tool\CodegenTool',
+            'Archetype\Codegen\Output\GenerationPublisher',
         ], $this->compilerReferences($source));
     }
 
     /** @return list<string> */
     private function compilerReferences(string $source): array
     {
-        $nodes = (new NodeTraverser(new NameResolver()))->traverse($this->parser->parse($source));
+        $graph = new PhpTypeGraph();
+        $graph->add('generated.php', $source);
         $found = [];
-        foreach ((new NodeFinder())->findInstanceOf($nodes, FullyQualified::class) as $reference) {
-            $name = $reference->toString();
-            if (preg_match('~^Archetype\\\\(?:Tool|Codegen\\\\(?:Ir|Parser|Generator|Analysis|Dialect|MappingCompiler|CompiledMapping))(?:\\\\|$)~i', $name)) {
-                $found[$name] = true;
+        foreach ($graph->edges() as $targets) {
+            foreach ($targets as $name => $_) {
+                // Application fixtures also use Archetype\Codegen\Post and Archetype\Codegen\Bulk.
+                if (preg_match('~^Archetype\\\\(?:Tool|Cli|Diagnostics|XmlMerge|Codegen\\\\(?:Ir|Parser|Generator|Analysis|Dialect|Output|MappingCompiler|CompiledMapping))(?:\\\\|$)~i', $name)) {
+                    $found[$name] = true;
+                }
             }
         }
         return array_keys($found);

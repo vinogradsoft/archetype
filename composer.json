@@ -54,6 +54,7 @@
     "lint": "parallel-lint src tests bin",
     "analyse": "phpstan analyse -c phpstan.neon.dist --memory-limit=1G",
     "test": "phpunit",
+    "test-architecture": "phpunit --group architecture",
     "test-security": "phpunit --group security",
     "test-e2e": "phpunit tests/E2E",
     "coverage": "XDEBUG_MODE=coverage phpunit --colors=always --coverage-html tests/coverage"

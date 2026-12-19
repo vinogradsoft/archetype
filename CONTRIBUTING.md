@@ -28,11 +28,14 @@ composer test -- --filter SchemaToolJsonInputTest
 composer lint
 composer analyse
 composer test
+composer test-architecture -- --fail-on-skipped
 composer test-security -- --fail-on-skipped
 php bin/archetype diagnostics --in tests/fixtures/xml/e2e --strict --no-sql
 ```
 
-The security group also runs as part of the default suite. The SQL contract suite checks generated statements and query counts. Run it separately with `composer test -- --testsuite sql-contract --fail-on-skipped`.
+The architecture and security groups also run in the default suite. The SQL contract suite checks generated statements and query counts. Run it separately with `composer test -- --testsuite sql-contract --fail-on-skipped`.
+
+The architecture tests resolve references to PHP types in `src/` and representative generated mappers. Keep the intermediate representation independent of other project layers. Planners supply data to renderers. Runtime classes and generated PHP must work without the compiler. A cycle within `Archetype\Codegen` reports the type chain and the first source location for each edge. The check ignores comments, string literals, dynamic names and unused imports.
 
 ## Test database behavior
 

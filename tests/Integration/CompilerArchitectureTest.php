@@ -1,0 +1,144 @@
+<?php
+declare(strict_types=1);
+
+namespace Test\Integration;
+
+use PHPUnit\Framework\TestCase;
+use Test\Support\PhpTypeGraph;
+
+/** @group architecture */
+final class CompilerArchitectureTest extends TestCase
+{
+    public function testSourceRespectsCompilerBoundaries(): void
+    {
+        $root = dirname(__DIR__, 2);
+        $files = new \RecursiveIteratorIterator(
+            new \RecursiveDirectoryIterator($root . '/src', \FilesystemIterator::SKIP_DOTS)
+        );
+        $graph = new PhpTypeGraph();
+        foreach ($files as $file) {
+            if ($file->getExtension() === 'php') {
+                $path = $file->getPathname();
+                $graph->add(substr($path, strlen($root) + 1), file_get_contents($path));
+            }
+        }
+
+        $edges = $graph->edges();
+        foreach ([
+            'Archetype\Codegen\Ir\MapperIr',
+            'Archetype\Codegen\Generator\Planner\SqlPlanner',
+            'Archetype\Codegen\Generator\Renderer\SqlNodeRenderer',
+            'Archetype\Codegen\Runtime\SqlHelper',
+            'Archetype\Mapper\UnitOfWork',
+        ] as $owner) {
+            self::assertArrayHasKey($owner, $edges);
+        }
+        self::assertSame([], [...$this->violations($graph), ...$graph->cycles('Archetype\\Codegen\\')]);
+    }
+
+    public function testCycleReportsOrderedTypesAndLocationsAndIgnoresSelfReferences(): void
+    {
+        $graph = new PhpTypeGraph();
+        $graph->add('first.php', <<<'PHP'
+<?php
+namespace Archetype\Codegen;
+use Archetype\Codegen\{B as Next, Unused};
+class A { public function to(Next $next): A { return $this; } }
+enum B { public const TARGET = C::class; }
+PHP);
+        $graph->add('second.php', <<<'PHP'
+<?php
+namespace Archetype\Codegen;
+#[\archetype\codegen\a]
+class C {}
+PHP);
+        self::assertSame([
+            'Archetype\Codegen\A (first.php:4) -> Archetype\Codegen\B (first.php:5) -> Archetype\Codegen\C (second.php:3) -> Archetype\Codegen\A',
+        ], $graph->cycles('Archetype\\Codegen\\'));
+        self::assertSame(['Archetype\Codegen\B' => 'first.php:4'], $graph->edges()['Archetype\Codegen\A']);
+    }
+
+    public function testForbiddenEdgesDoNotRequireACycle(): void
+    {
+        $graph = new PhpTypeGraph();
+        $graph->add('bad.php', <<<'PHP'
+<?php
+namespace Archetype\Codegen\Ir;
+use Archetype\Codegen\Parser\MapperXmlParser;
+interface Invalid extends MapperXmlParser {}
+namespace Archetype\Codegen\Runtime;
+trait Invalid { public \Archetype\Codegen\Output\GenerationPlan $plan; }
+namespace Archetype\Codegen\Generator\Planner;
+use Archetype\Codegen\Generator\Renderer as Render;
+class Invalid { use Render\SqlNodeRenderer; }
+namespace Archetype\Database;
+class BadClient { public function call(): void { new \Archetype\Tool\CodegenTool(); } }
+PHP);
+        $errors = $this->violations($graph);
+        self::assertCount(4, $errors);
+        foreach ([4, 6, 9, 11] as $index => $line) {
+            self::assertStringContainsString("bad.php:{$line} ", $errors[$index]);
+        }
+    }
+
+    public function testFunctionsConstantsStringsCommentsAndUnusedImportsAreNotTypeReferences(): void
+    {
+        $graph = new PhpTypeGraph();
+        $graph->add('ok.php', <<<'PHP'
+<?php
+namespace Archetype\Codegen\Runtime;
+use Archetype\Codegen\Parser\MapperXmlParser;
+use function Archetype\Codegen\Generator\render;
+use const Archetype\Codegen\Generator\FLAG;
+class Example {
+    /** @var \Archetype\Tool\CodegenTool */
+    public function sql(): string {
+        render(FLAG);
+        return 'SELECT "\Archetype\Codegen\Ir\MapperIr"';
+    }
+}
+PHP);
+        self::assertSame(['Archetype\Codegen\Runtime\Example' => []], $graph->edges());
+    }
+
+    /** @return list<string> */
+    private function violations(PhpTypeGraph $graph): array
+    {
+        $errors = [];
+        foreach ($graph->edges() as $owner => $targets) {
+            foreach ($targets as $target => $location) {
+                $reason = $this->forbidden(strtolower($owner), strtolower($target));
+                if ($reason !== null) {
+                    $errors[] = "{$location} {$reason}: {$owner} -> {$target}";
+                }
+            }
+        }
+        return $errors;
+    }
+
+    private function forbidden(string $owner, string $target): ?string
+    {
+        $codegen = 'archetype\\codegen\\';
+        if (str_starts_with($owner, $codegen . 'ir\\') && str_starts_with($target, 'archetype\\')
+            && !str_starts_with($target, $codegen . 'ir\\')
+        ) {
+            return 'IR depends on another layer';
+        }
+        if (preg_match('~^archetype\\\\(?:cache|database|event|mapper|mapping|policy|query|util|codegen\\\\runtime)\\\\~', $owner)
+            && ((str_starts_with($target, $codegen) && !str_starts_with($target, $codegen . 'runtime\\'))
+                || preg_match('~^archetype\\\\(?:cli|tool|diagnostics|xmlmerge)\\\\~', $target))
+        ) {
+            return 'Runtime depends on build tooling';
+        }
+        if (str_starts_with($owner, $codegen) && preg_match('~^archetype\\\\(?:cli|tool)\\\\~', $target)) {
+            return 'Compiler depends on its caller';
+        }
+        if (str_starts_with($owner, $codegen . 'generator\\planner\\')
+            && (str_starts_with($target, $codegen . 'output\\')
+                || preg_match('~^archetype\\\\codegen\\\\generator\\\\(?:renderer\\\\|[^\\\\]*(?:generator|renderer)$|codewriter$|generatorcontext$)~', $target))
+        ) {
+            return 'Planner depends on rendering or publication';
+        }
+        return null;
+    }
+}

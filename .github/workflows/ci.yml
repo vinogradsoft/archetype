@@ -57,6 +57,9 @@ jobs:
       - name: Security contracts
         run: composer test-security -- --fail-on-skipped
 
+      - name: Compiler and generated code dependencies
+        run: composer test-architecture -- --fail-on-skipped
+
       - name: Unit and integration tests
         env:
           REDIS_CONTAINER: ${{ job.services.redis.id }}
@@ -68,7 +71,7 @@ jobs:
           ARCHETYPE_TEST_REDIS_PASS=$(openssl rand -hex 16)
           export ARCHETYPE_TEST_REDIS_PASS
           docker exec "$REDIS_CONTAINER" redis-cli -e CONFIG SET requirepass "$ARCHETYPE_TEST_REDIS_PASS"
-          composer test -- --testsuite unit,integration --exclude-group security --fail-on-skipped
+          composer test -- --testsuite unit,integration --exclude-group security,architecture --fail-on-skipped
 
       - name: Verify generated mappers and SQL counts
         run: composer test -- --testsuite sql-contract --fail-on-skipped

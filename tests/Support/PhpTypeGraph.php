@@ -1,0 +1,105 @@
+<?php
+declare(strict_types=1);
+
+namespace Test\Support;
+
+use PhpParser\Node;
+use PhpParser\NodeTraverser;
+use PhpParser\NodeVisitor\NameResolver;
+use PhpParser\NodeVisitorAbstract;
+use PhpParser\Parser;
+use PhpParser\ParserFactory;
+
+/** Resolved PHP type references, including aliases, traits, attributes and type declarations. */
+final class PhpTypeGraph extends NodeVisitorAbstract
+{
+    private readonly Parser $parser;
+    private string $file;
+    /** @var list<string> */
+    private array $owners = [];
+    /** @var array<string,array<string,string>> Declaring type => referenced type => first location. */
+    private array $edges = [];
+
+    public function __construct()
+    {
+        $this->parser = (new ParserFactory())->createForNewestSupportedVersion();
+    }
+
+    public function add(string $file, string $source): void
+    {
+        $this->file = $file;
+        $this->owners = [''];
+        (new NodeTraverser(new NameResolver(), $this))->traverse($this->parser->parse($source) ?? []);
+    }
+
+    public function enterNode(Node $node): null
+    {
+        if ($node instanceof Node\Stmt\ClassLike && $node->namespacedName !== null) {
+            $owner = $node->namespacedName->toString();
+            $this->owners[] = $owner;
+            $this->edges[$owner] ??= [];
+        } elseif (($node instanceof Node\Expr\FuncCall || $node instanceof Node\Expr\ConstFetch)
+            && $node->name instanceof Node\Name
+        ) {
+            $node->name->setAttribute('nonType', true);
+        } elseif ($node instanceof Node\Name\FullyQualified && !$node->getAttribute('nonType', false)) {
+            $owner = $this->owners[array_key_last($this->owners)];
+            $target = $node->toString();
+            if (strcasecmp($owner, $target) !== 0) {
+                $this->edges[$owner][$target] ??= $this->file . ':' . $node->getStartLine();
+            }
+        }
+        return null;
+    }
+
+    public function leaveNode(Node $node): null
+    {
+        if ($node instanceof Node\Stmt\ClassLike && $node->namespacedName !== null) {
+            array_pop($this->owners);
+        }
+        return null;
+    }
+
+    /** @return array<string,array<string,string>> */
+    public function edges(): array
+    {
+        return $this->edges;
+    }
+
+    /** @return list<string> Cycles entirely inside the given namespace, with one location per edge. */
+    public function cycles(string $prefix): array
+    {
+        $names = [];
+        foreach (array_keys($this->edges) as $type) {
+            if (str_starts_with(strtolower($type), strtolower($prefix))) {
+                $names[strtolower($type)] = $type;
+            }
+        }
+        ksort($names);
+        $active = $done = $path = $cycles = [];
+        $visit = function (string $type) use (&$visit, &$active, &$done, &$path, &$cycles, $names): void {
+            $active[$type] = count($path);
+            foreach ($this->edges[$type] as $target => $location) {
+                $next = $names[strtolower($target)] ?? null;
+                if ($next === null || isset($done[$next])) {
+                    continue;
+                }
+                $path[] = "{$type} ({$location})";
+                if (isset($active[$next])) {
+                    $cycles[] = implode(' -> ', [...array_slice($path, $active[$next]), $next]);
+                } else {
+                    $visit($next);
+                }
+                array_pop($path);
+            }
+            unset($active[$type]);
+            $done[$type] = true;
+        };
+        foreach ($names as $type) {
+            if (!isset($done[$type])) {
+                $visit($type);
+            }
+        }
+        return $cycles;
+    }
+}
