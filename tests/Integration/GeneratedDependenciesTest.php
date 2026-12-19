@@ -67,6 +67,18 @@ final class GeneratedDependenciesTest extends TestCase
         }
     }
 
+    public function testOptionsAndDialectContractHaveNoBackReferences(): void
+    {
+        $dir = dirname(__DIR__, 2) . '/src/Codegen/';
+        foreach (['SelectOptionsIr', 'InsertOptionsIr'] as $options) {
+            $references = $this->compilerReferences(file_get_contents($dir . 'Ir/' . $options . '.php'));
+            self::assertNotContains('Archetype\Codegen\Ir\StatementIr', $references, $options);
+        }
+        $dialect = $this->compilerReferences(file_get_contents($dir . 'Dialect/UpsertDialect.php'));
+        self::assertNotContains('Archetype\Codegen\Dialect\PostgresUpsert', $dialect);
+        self::assertNotContains('Archetype\Codegen\Dialect\MySqlUpsert', $dialect);
+    }
+
     public function testGuardResolvesAliasesAndQualifiedNamesButIgnoresSqlAndComments(): void
     {
         $source = <<<'PHP'

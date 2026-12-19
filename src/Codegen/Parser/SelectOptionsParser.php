@@ -5,7 +5,6 @@ namespace Archetype\Codegen\Parser;
 
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\SelectOptionsIr;
-use Archetype\Codegen\Ir\StatementIr;
 use Archetype\Codegen\Runtime\SqlHelper;
 use DOMElement;
 
@@ -124,14 +123,14 @@ final class SelectOptionsParser
         );
     }
 
-    /** @return array{StatementIr::LOCK_UPDATE|StatementIr::LOCK_SHARE|null, StatementIr::LOCK_WAIT_*|null} */
+    /** @return array{SelectOptionsIr::LOCK_UPDATE|SelectOptionsIr::LOCK_SHARE|null, SelectOptionsIr::LOCK_WAIT_*|null} */
     private function lock(DOMElement $node, string $id): array
     {
         $lockMode = $this->readOptionalNonEmptyAttribute($node, 'lock');
         $lockWait = $this->readOptionalNonEmptyAttribute($node, 'lockWait');
         if ($lockMode !== null) {
             $lockMode = strtolower($lockMode);
-            if ($lockMode !== StatementIr::LOCK_UPDATE && $lockMode !== StatementIr::LOCK_SHARE) {
+            if ($lockMode !== SelectOptionsIr::LOCK_UPDATE && $lockMode !== SelectOptionsIr::LOCK_SHARE) {
                 throw new MapperParseException("Unsupported lock mode '{$lockMode}' for <select id=\"{$id}\">");
             }
         }
@@ -140,7 +139,7 @@ final class SelectOptionsParser
                 throw new MapperParseException("lockWait requires lock for <select id=\"{$id}\">");
             }
             $lockWait = strtolower(str_replace(['-', ' '], '_', $lockWait));
-            if ($lockWait !== StatementIr::LOCK_WAIT_NOWAIT && $lockWait !== StatementIr::LOCK_WAIT_SKIP_LOCKED) {
+            if ($lockWait !== SelectOptionsIr::LOCK_WAIT_NOWAIT && $lockWait !== SelectOptionsIr::LOCK_WAIT_SKIP_LOCKED) {
                 throw new MapperParseException("Unsupported lock wait '{$lockWait}' for <select id=\"{$id}\">");
             }
         }
@@ -175,11 +174,11 @@ final class SelectOptionsParser
         return $value;
     }
 
-    /** @return StatementIr::RESULT_CACHE_MODE_* */
+    /** @return SelectOptionsIr::RESULT_CACHE_MODE_* */
     private function normalizeResultCacheMode(?string $raw, string $context): string
     {
         if ($raw === null) {
-            return StatementIr::RESULT_CACHE_MODE_NORMAL;
+            return SelectOptionsIr::RESULT_CACHE_MODE_NORMAL;
         }
 
         $normalized = strtolower(str_replace('-', '_', trim($raw)));
@@ -188,10 +187,10 @@ final class SelectOptionsParser
         }
 
         return match ($normalized) {
-            StatementIr::RESULT_CACHE_MODE_NORMAL,
-            StatementIr::RESULT_CACHE_MODE_GET,
-            StatementIr::RESULT_CACHE_MODE_PUT,
-            StatementIr::RESULT_CACHE_MODE_REFRESH => $normalized,
+            SelectOptionsIr::RESULT_CACHE_MODE_NORMAL,
+            SelectOptionsIr::RESULT_CACHE_MODE_GET,
+            SelectOptionsIr::RESULT_CACHE_MODE_PUT,
+            SelectOptionsIr::RESULT_CACHE_MODE_REFRESH => $normalized,
             default => throw new MapperParseException(
                 "Unsupported cacheMode '{$raw}' in {$context}. Allowed: normal, get, put, refresh."
             ),

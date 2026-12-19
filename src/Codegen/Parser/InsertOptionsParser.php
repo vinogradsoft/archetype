@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Archetype\Codegen\Parser;
 
 use Archetype\Codegen\Dialect\UpsertDialect;
+use Archetype\Codegen\Dialect\UpsertDialectResolver;
 use Archetype\Codegen\Ir\InsertOptionsIr;
 use Archetype\Codegen\Ir\SelectKeyIr;
 use Archetype\Codegen\Runtime\SqlHelper;
@@ -27,7 +28,7 @@ final class InsertOptionsParser
         if ($value === null) {
             return null;
         }
-        return UpsertDialect::resolve($value)
+        return UpsertDialectResolver::resolve($value)
             ?? throw new MapperParseException("Unsupported upsert dialect '{$value}' for <insert id=\"{$node->getAttribute('id')}\">");
     }
 

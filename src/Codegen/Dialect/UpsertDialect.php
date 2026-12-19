@@ -18,15 +18,6 @@ abstract readonly class UpsertDialect
         public bool $supportsReturning,
     ) {}
 
-    public static function resolve(string $name): ?self
-    {
-        return match (strtolower(trim($name))) {
-            'pg', 'postgres', 'postgresql' => new PostgresUpsert(),
-            'mysql', 'mariadb' => new MySqlUpsert(),
-            default => null,
-        };
-    }
-
     /**
      * @param non-empty-list<string> $conflict
      * @param list<string> $updates

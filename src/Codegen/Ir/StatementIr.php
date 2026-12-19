@@ -4,8 +4,8 @@ declare(strict_types=1);
 namespace Archetype\Codegen\Ir;
 
 /**
- * @phpstan-type LockMode self::LOCK_UPDATE|self::LOCK_SHARE
- * @phpstan-type LockWait self::LOCK_WAIT_NOWAIT|self::LOCK_WAIT_SKIP_LOCKED
+ * @phpstan-import-type LockMode from SelectOptionsIr
+ * @phpstan-import-type LockWait from SelectOptionsIr
  */
 final class StatementIr
 {
@@ -15,14 +15,16 @@ final class StatementIr
     public const string KIND_INSERT = 'insert';
     public const string KIND_UPDATE = 'update';
     public const string KIND_DELETE = 'delete';
-    public const string LOCK_UPDATE = 'update';
-    public const string LOCK_SHARE = 'share';
-    public const string LOCK_WAIT_NOWAIT = 'nowait';
-    public const string LOCK_WAIT_SKIP_LOCKED = 'skip_locked';
-    public const string RESULT_CACHE_MODE_NORMAL = 'normal';
-    public const string RESULT_CACHE_MODE_GET = 'get';
-    public const string RESULT_CACHE_MODE_PUT = 'put';
-    public const string RESULT_CACHE_MODE_REFRESH = 'refresh';
+
+    // Keep existing constant names available to callers constructing statements.
+    public const string LOCK_UPDATE = SelectOptionsIr::LOCK_UPDATE;
+    public const string LOCK_SHARE = SelectOptionsIr::LOCK_SHARE;
+    public const string LOCK_WAIT_NOWAIT = SelectOptionsIr::LOCK_WAIT_NOWAIT;
+    public const string LOCK_WAIT_SKIP_LOCKED = SelectOptionsIr::LOCK_WAIT_SKIP_LOCKED;
+    public const string RESULT_CACHE_MODE_NORMAL = SelectOptionsIr::RESULT_CACHE_MODE_NORMAL;
+    public const string RESULT_CACHE_MODE_GET = SelectOptionsIr::RESULT_CACHE_MODE_GET;
+    public const string RESULT_CACHE_MODE_PUT = SelectOptionsIr::RESULT_CACHE_MODE_PUT;
+    public const string RESULT_CACHE_MODE_REFRESH = SelectOptionsIr::RESULT_CACHE_MODE_REFRESH;
 
     /** @var ParamIr[] */
     private array $params = [];

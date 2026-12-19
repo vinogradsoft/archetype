@@ -5,15 +5,24 @@ namespace Archetype\Codegen\Ir;
 
 /**
  * Normalized SELECT options, including inherited policies.
- * @phpstan-import-type LockMode from StatementIr
- * @phpstan-import-type LockWait from StatementIr
+ * @phpstan-type LockMode self::LOCK_UPDATE|self::LOCK_SHARE
+ * @phpstan-type LockWait self::LOCK_WAIT_NOWAIT|self::LOCK_WAIT_SKIP_LOCKED
  */
 final readonly class SelectOptionsIr
 {
+    public const string LOCK_UPDATE = 'update';
+    public const string LOCK_SHARE = 'share';
+    public const string LOCK_WAIT_NOWAIT = 'nowait';
+    public const string LOCK_WAIT_SKIP_LOCKED = 'skip_locked';
+    public const string RESULT_CACHE_MODE_NORMAL = 'normal';
+    public const string RESULT_CACHE_MODE_GET = 'get';
+    public const string RESULT_CACHE_MODE_PUT = 'put';
+    public const string RESULT_CACHE_MODE_REFRESH = 'refresh';
+
     /**
      * @param LockMode|null $lockMode
      * @param LockWait|null $lockWait
-     * @param StatementIr::RESULT_CACHE_MODE_* $resultCacheMode
+     * @param self::RESULT_CACHE_MODE_* $resultCacheMode
      * @param list<string> $globalFilters
      * @param list<string> $globalFilterParams
      */
@@ -29,7 +38,7 @@ final readonly class SelectOptionsIr
         public ?string $lockWait = null,
         public ?int $resultCacheTtl = null,
         public ?string $resultCacheRegion = null,
-        public string $resultCacheMode = StatementIr::RESULT_CACHE_MODE_NORMAL,
+        public string $resultCacheMode = self::RESULT_CACHE_MODE_NORMAL,
         public ?string $softDeleteColumn = null,
         public ?string $withDeletedParam = null,
         public ?string $policyScopeParam = null,
