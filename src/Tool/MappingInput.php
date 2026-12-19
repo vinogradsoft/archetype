@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Archetype\Tool;
 
+use Archetype\Codegen\Parser\MapperParseException;
 use Archetype\XmlMerge\XmlMergeResult;
 use Archetype\XmlMerge\XmlMergeService;
 
@@ -95,6 +96,12 @@ final class MappingInput
     /** A validation error may involve several files, even when the last one only adds a fragment. */
     public static function parseError(XmlMergeResult $merged, string|int $key, \Throwable $error): string
     {
+        if ($error instanceof MapperParseException && $error->statementId !== null) {
+            $source = $merged->sourceOf((string) $key, 'statement', $error->statementId, $error->statementProfile);
+            if ($source !== null) {
+                return $source . ': ' . $error->description;
+            }
+        }
         // PHP converts a numeric namespace to an integer array key before validation.
         $files = array_keys($merged->mapperKeyByFile, (string)$key, true);
         $source = count($files) === 1 ? $files[0] : $key . ' [' . implode(', ', $files) . ']';

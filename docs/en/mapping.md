@@ -108,6 +108,12 @@ When inserting a graph with `idStrategy="generated"`, leave the ID unset. The fi
 
 For a direct insert that can skip a row, declare a nullable key result. To assign a key to an argument, use a concrete, non-nullable object parameter. Provide a writable instance property or a getter and setter that can restore the previous value. See [retrieving an inserted key](runtime.md#retrieve-the-inserted-key) for a PostgreSQL example.
 
+## Integrate with the compiler
+
+`MappingCompiler` collects XML and PHP attributes in a draft, checks the selected methods and their bindings, then seals the mapping and its nested objects. Compile a separate mapping for each profile. The low-level `parseString()`, `parseFile()` and `parseInto()` methods still support partial composition.
+
+Both sources use `StatementBuilder`. When constructing `StatementIr` directly, pass the normalized options in `select: new SelectOptionsIr(...)` or `insert: new InsertOptionsIr(...)`. Existing getters read the same values. When an option combination fails, check the reported statement ID and the source file of that variant.
+
 ## Check a change
 
 Use the [XML schema](../../resources/xsd/mapper-v1.xsd) for editor completion. After changing a statement, a column alias or a PHP signature, [check the mapping and regenerate](cli.md). Deploy the generated classes with the application. If the database schema also changes, review and apply the migration separately.

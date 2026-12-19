@@ -5,6 +5,8 @@ namespace Archetype\Codegen\Ir;
 
 final class EmbeddableMapIr
 {
+    use SealableIr;
+
     /** @var FieldMapIr[] */
     private array $fields = [];
 
@@ -67,6 +69,7 @@ final class EmbeddableMapIr
      */
     public function setConstructorArgs(array $constructorArgs): void
     {
+        $this->assertMutable();
         $this->constructorArgs = $constructorArgs;
     }
 
@@ -80,6 +83,7 @@ final class EmbeddableMapIr
 
     public function addField(FieldMapIr $field): void
     {
+        $this->assertMutable();
         $property = $field->getProperty();
         if (isset($this->propertyIndex[$property])) {
             throw new \RuntimeException("Duplicate embeddableMap property: {$property}");

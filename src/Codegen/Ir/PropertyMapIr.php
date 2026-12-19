@@ -5,6 +5,8 @@ namespace Archetype\Codegen\Ir;
 
 final class PropertyMapIr
 {
+    use SealableIr;
+
     public const string ACCESS_AUTO = 'auto';
     public const string ACCESS_GETTER = 'getter';
     public const string ACCESS_PROPERTY = 'property';
@@ -37,6 +39,7 @@ final class PropertyMapIr
 
     public function addProperty(PropertyMapFieldIr $property): void
     {
+        $this->assertMutable();
         $name = $property->getName();
         if (isset($this->properties[$name])) {
             throw new \RuntimeException("Duplicate property in propertyMap: {$name}");

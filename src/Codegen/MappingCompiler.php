@@ -45,6 +45,7 @@ final class MappingCompiler
         $mapper = $draft->validate();
         // Partial parsing is useful to tools and modules. A repository must implement every method.
         $mapper->repositoryStatements();
+        $mapper->seal();
         return $mapper;
     }
 }

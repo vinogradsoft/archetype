@@ -5,6 +5,8 @@ namespace Archetype\Codegen\Ir;
 
 final class WriteMapIr
 {
+    use SealableIr;
+
     /** @var array<string, WriteFieldIr> */
     private array $fields = [];
     /** @var array<string, WriteEmbeddableIr> */
@@ -33,6 +35,7 @@ final class WriteMapIr
 
     public function addField(WriteFieldIr $field): void
     {
+        $this->assertMutable();
         $property = $field->getProperty();
         if (isset($this->fields[$property]) || isset($this->embeddables[$property])) {
             throw new \RuntimeException("Duplicate writeMap property: {$property}");
@@ -42,6 +45,7 @@ final class WriteMapIr
 
     public function addEmbeddable(WriteEmbeddableIr $embeddable): void
     {
+        $this->assertMutable();
         $property = $embeddable->getProperty();
         if (isset($this->fields[$property]) || isset($this->embeddables[$property])) {
             throw new \RuntimeException("Duplicate writeMap property: {$property}");

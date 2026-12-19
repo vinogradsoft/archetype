@@ -82,7 +82,7 @@ final class AttributeParser
 
         $ref = new \ReflectionClass($interfaceFqcn);
 
-        $parser = new MapperXmlParser();
+        $builder = new StatementBuilder(new SqlNodeBuilder([]));
         foreach ($ref->getMethods() as $method) {
             $name = $method->getName();
             $node = $this->statementNode($method, $defaultClient, $interface->methods[$name]->returnType);
@@ -92,7 +92,12 @@ final class AttributeParser
             if ($mapper->getStatement($name) !== null) {
                 throw new MapperParseException("Statement '{$name}' is already defined in XML, cannot redefine via attribute");
             }
-            $statement = $parser->parseStatement($node, $mapper);
+            try {
+                $statement = $builder->build($node, $mapper);
+            } catch (MapperParseException $error) {
+                throw new MapperParseException("{$interfaceFqcn}::{$name}() " . $error->getMessage(), 0, $error);
+            }
+            $mapper->addStatement($statement);
             if ($node->hasAttribute('lookup')) {
                 $draft->addLookup($statement, $node->getAttribute('lookup'));
             }

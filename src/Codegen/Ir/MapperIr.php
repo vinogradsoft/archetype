@@ -5,6 +5,8 @@ namespace Archetype\Codegen\Ir;
 
 final class MapperIr
 {
+    use SealableIr;
+
     /** @var array<string, ResultMapIr> */
     private array $resultMaps = [];
 
@@ -50,6 +52,22 @@ final class MapperIr
         private readonly string $namespace
     ) {}
 
+    /** @internal Freeze every variant, including inactive profiles held by a draft. */
+    public function seal(): void
+    {
+        foreach ([$this->resultMaps, $this->embeddableMaps, $this->propertyMaps, $this->writeMaps, $this->criteria] as $maps) {
+            foreach ($maps as $map) {
+                $map->seal();
+            }
+        }
+        foreach ($this->statements as $variants) {
+            foreach ($variants as $statement) {
+                $statement->seal();
+            }
+        }
+        $this->sealed = true;
+    }
+
     public function getNamespace(): string
     {
         return $this->namespace;
@@ -57,6 +75,7 @@ final class MapperIr
 
     public function setInterface(InterfaceIr $interface): void
     {
+        $this->assertMutable();
         $this->interface = $interface;
     }
 
@@ -67,6 +86,7 @@ final class MapperIr
 
     public function setClassPrefix(?string $classPrefix): void
     {
+        $this->assertMutable();
         $this->classPrefix = $classPrefix;
     }
 
@@ -77,6 +97,7 @@ final class MapperIr
 
     public function setReadAccess(?string $readAccess): void
     {
+        $this->assertMutable();
         $this->readAccess = $readAccess;
     }
 
@@ -87,6 +108,7 @@ final class MapperIr
 
     public function setWriteAccess(?string $writeAccess): void
     {
+        $this->assertMutable();
         $this->writeAccess = $writeAccess;
     }
 
@@ -97,6 +119,7 @@ final class MapperIr
 
     public function setAssignAccess(?string $assignAccess): void
     {
+        $this->assertMutable();
         $this->assignAccess = $assignAccess;
     }
 
@@ -107,6 +130,7 @@ final class MapperIr
 
     public function setConstructorMode(?string $constructorMode): void
     {
+        $this->assertMutable();
         $this->constructorMode = $constructorMode;
     }
 
@@ -117,6 +141,7 @@ final class MapperIr
 
     public function setProfile(?string $profile): void
     {
+        $this->assertMutable();
         $this->profile = $profile;
     }
 
@@ -127,6 +152,7 @@ final class MapperIr
 
     public function setTextSubstitution(?string $mode): void
     {
+        $this->assertMutable();
         $this->textSubstitution = $mode;
     }
 
@@ -137,6 +163,7 @@ final class MapperIr
 
     public function setSoftDeleteColumn(?string $column): void
     {
+        $this->assertMutable();
         $this->softDeleteColumn = $column;
     }
 
@@ -147,6 +174,7 @@ final class MapperIr
 
     public function setGlobalFilter(?string $filter): void
     {
+        $this->assertMutable();
         $this->globalFilter = $filter;
     }
 
@@ -157,6 +185,7 @@ final class MapperIr
 
     public function setTenantColumn(?string $column): void
     {
+        $this->assertMutable();
         $this->tenantColumn = $column;
     }
 
@@ -167,6 +196,7 @@ final class MapperIr
 
     public function setTenantParam(?string $param): void
     {
+        $this->assertMutable();
         $this->tenantParam = $param;
     }
 
@@ -177,6 +207,7 @@ final class MapperIr
 
     public function setSecretConverter(?string $converter): void
     {
+        $this->assertMutable();
         $this->secretConverter = $converter;
     }
 
@@ -187,6 +218,7 @@ final class MapperIr
 
     public function setAuditCreatedAtColumn(?string $column): void
     {
+        $this->assertMutable();
         $this->auditCreatedAtColumn = $column;
     }
 
@@ -197,6 +229,7 @@ final class MapperIr
 
     public function setAuditUpdatedAtColumn(?string $column): void
     {
+        $this->assertMutable();
         $this->auditUpdatedAtColumn = $column;
     }
 
@@ -207,6 +240,7 @@ final class MapperIr
 
     public function setAuditCreatedByColumn(?string $column): void
     {
+        $this->assertMutable();
         $this->auditCreatedByColumn = $column;
     }
 
@@ -217,6 +251,7 @@ final class MapperIr
 
     public function setAuditUpdatedByColumn(?string $column): void
     {
+        $this->assertMutable();
         $this->auditUpdatedByColumn = $column;
     }
 
@@ -227,6 +262,7 @@ final class MapperIr
 
     public function setAuditActorParam(?string $param): void
     {
+        $this->assertMutable();
         $this->auditActorParam = $param;
     }
 
@@ -237,6 +273,7 @@ final class MapperIr
 
     public function addResultMap(ResultMapIr $map): void
     {
+        $this->assertMutable();
         $id = $map->getId();
         if (isset($this->resultMaps[$id])) {
             throw new \RuntimeException("Duplicate resultMap id: {$id}");
@@ -343,6 +380,7 @@ final class MapperIr
 
     public function addEmbeddableMap(EmbeddableMapIr $map): void
     {
+        $this->assertMutable();
         $id = $map->getId();
         if (isset($this->embeddableMaps[$id])) {
             throw new \RuntimeException("Duplicate embeddableMap id: {$id}");
@@ -363,6 +401,7 @@ final class MapperIr
 
     public function addPropertyMap(PropertyMapIr $map): void
     {
+        $this->assertMutable();
         $id = $map->getId();
         if (isset($this->propertyMaps[$id])) {
             throw new \RuntimeException("Duplicate propertyMap id: {$id}");
@@ -383,6 +422,7 @@ final class MapperIr
 
     public function addWriteMap(WriteMapIr $map): void
     {
+        $this->assertMutable();
         $id = $map->getId();
         if (isset($this->writeMaps[$id])) {
             throw new \RuntimeException("Duplicate writeMap id: {$id}");
@@ -403,6 +443,7 @@ final class MapperIr
 
     public function addCriteria(CriteriaIr $criteria): void
     {
+        $this->assertMutable();
         $id = $criteria->getId();
         if (isset($this->criteria[$id])) {
             throw new \RuntimeException("Duplicate criteria id: {$id}");
@@ -423,6 +464,7 @@ final class MapperIr
 
     public function addProjection(ProjectionIr $projection): void
     {
+        $this->assertMutable();
         $id = $projection->getId();
         if (isset($this->projections[$id])) {
             throw new \RuntimeException("Duplicate projection id: {$id}");
@@ -443,6 +485,7 @@ final class MapperIr
 
     public function addPagination(PaginationIr $pagination): void
     {
+        $this->assertMutable();
         $id = $pagination->getId();
         if (isset($this->paginations[$id])) {
             throw new \RuntimeException("Duplicate pagination id: {$id}");
@@ -473,6 +516,7 @@ final class MapperIr
 
     public function addStatement(StatementIr $statement): void
     {
+        $this->assertMutable();
         $id = $statement->getId();
         $profileKey = $statement->getProfile() ?? '';
         if (!isset($this->statements[$id])) {

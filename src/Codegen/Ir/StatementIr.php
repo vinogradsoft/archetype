@@ -9,6 +9,8 @@ namespace Archetype\Codegen\Ir;
  */
 final class StatementIr
 {
+    use SealableIr;
+
     public const string KIND_SELECT = 'select';
     public const string KIND_INSERT = 'insert';
     public const string KIND_UPDATE = 'update';
@@ -26,39 +28,17 @@ final class StatementIr
     private array $params = [];
 
     private ?MethodSignatureIr $methodSignature = null;
-    private ?string $selectResultType = null;
-    private ?SelectKeyIr $selectKey = null;
-    private ?string $returning = null;
     private ?string $writeMapId = null;
     private ?string $writeParam = null;
-    private ?string $assignToParam = null;
     private bool $optimisticLock = false;
     private ?string $versionProperty = null;
-    /** @var LockMode|null */
-    private ?string $lockMode = null;
-    /** @var LockWait|null */
-    private ?string $lockWait = null;
-    private bool $stream = false;
-    private bool $readOnly = false;
-    private bool $noIdentity = false;
     /** @var array<string,string> Parameter => property in resultMap ID order. */
     private array $primaryKeyBindings = [];
-    private ?int $resultCacheTtl = null;
-    private ?string $resultCacheRegion = null;
-    /** @var self::RESULT_CACHE_MODE_* */
-    private string $resultCacheMode = self::RESULT_CACHE_MODE_NORMAL;
     private bool $resultCacheEvict = true;
     /** @var string[] */
     private array $resultCacheEvictRegions = [];
-    private ?string $softDeleteColumn = null;
-    private ?string $withDeletedParam = null;
-    private ?string $policyScopeParam = null;
     private ?string $tenantColumn = null;
     private ?string $tenantParam = null;
-    /** @var string[] */
-    private array $globalFilters = [];
-    /** @var string[] */
-    private array $globalFilterParams = [];
     /** @var array<string, string> Column => SQL expression, in insertion order. */
     private array $insertPolicyValues = [];
     /** @var string[] */
@@ -66,14 +46,6 @@ final class StatementIr
     /** @var string[] */
     private array $auditBindParams = [];
     private ?string $bulkParam = null;
-    private ?string $upsertDialect = null;
-    /** @var string[] */
-    private array $upsertConflictColumns = [];
-    /** @var string[] */
-    private array $upsertUpdateColumns = [];
-    private ?string $criteriaId = null;
-    private ?string $projectionId = null;
-    private ?string $paginationId = null;
     /** @var array<\Archetype\Codegen\Ir\Sql\SqlNode>|null */
     private ?array $sqlNodes = null;
     /** @var string[] */
@@ -94,8 +66,14 @@ final class StatementIr
         private readonly string $id,
         private readonly string $sql,
         private readonly string $client = 'default',
-        private readonly ?string $resultMapId = null
-    ) {}
+        private readonly ?string $resultMapId = null,
+        public readonly ?SelectOptionsIr $select = null,
+        public private(set) ?InsertOptionsIr $insert = null,
+    ) {
+        if (($select !== null && $kind !== self::KIND_SELECT) || ($insert !== null && $kind !== self::KIND_INSERT)) {
+            throw new \InvalidArgumentException("Statement options do not match {$kind} '{$id}'");
+        }
+    }
 
     public function getKind(): string
     {
@@ -122,58 +100,48 @@ final class StatementIr
         return $this->resultMapId;
     }
 
-    public function setCriteriaId(?string $criteriaId): void
-    {
-        $this->criteriaId = $criteriaId;
-    }
-
     public function getCriteriaId(): ?string
     {
-        return $this->criteriaId;
-    }
-
-    public function setProjectionId(?string $projectionId): void
-    {
-        $this->projectionId = $projectionId;
+        return $this->select?->criteriaId;
     }
 
     public function getProjectionId(): ?string
     {
-        return $this->projectionId;
-    }
-
-    public function setPaginationId(?string $paginationId): void
-    {
-        $this->paginationId = $paginationId;
+        return $this->select?->projectionId;
     }
 
     public function getPaginationId(): ?string
     {
-        return $this->paginationId;
+        return $this->select?->paginationId;
     }
 
     public function addParam(ParamIr $param): void
     {
+        $this->assertMutable();
         $this->params[] = $param;
     }
 
     public function setSelectKey(SelectKeyIr $selectKey): void
     {
-        $this->selectKey = $selectKey;
+        $this->assertMutable();
+        if ($this->kind !== self::KIND_INSERT) {
+            throw new \LogicException("selectKey requires an insert in '{$this->id}'");
+        }
+        $this->insert = ($this->insert ?? new InsertOptionsIr())->withSelectKey($selectKey);
     }
 
     public function getSelectKey(): ?SelectKeyIr
     {
-        return $this->selectKey;
+        return $this->insert?->selectKey;
     }
 
     public function requiresLastInsertId(): bool
     {
-        if ($this->kind !== self::KIND_INSERT || $this->returning !== null) {
+        if ($this->kind !== self::KIND_INSERT || $this->getReturning() !== null) {
             return false;
         }
-        if ($this->selectKey !== null) {
-            return $this->selectKey->getKeyFromParam() === null && $this->selectKey->getSql() === '';
+        if (($key = $this->getSelectKey()) !== null) {
+            return $key->getKeyFromParam() === null && $key->getSql() === '';
         }
         $type = $this->getReturnType();
         return $type === 'int' || $type === 'string';
@@ -184,6 +152,7 @@ final class StatementIr
      */
     public function setSqlNodes(array $nodes): void
     {
+        $this->assertMutable();
         $this->sqlNodes = $nodes;
     }
 
@@ -200,18 +169,14 @@ final class StatementIr
         return $this->sqlNodes !== null;
     }
 
-    public function setReturning(string $returning): void
-    {
-        $this->returning = $returning;
-    }
-
     public function getReturning(): ?string
     {
-        return $this->returning;
+        return $this->insert?->returning;
     }
 
     public function setWriteMapId(?string $writeMapId): void
     {
+        $this->assertMutable();
         $this->writeMapId = $writeMapId;
     }
 
@@ -222,6 +187,7 @@ final class StatementIr
 
     public function setWriteParam(?string $writeParam): void
     {
+        $this->assertMutable();
         $this->writeParam = $writeParam;
     }
 
@@ -230,18 +196,14 @@ final class StatementIr
         return $this->writeParam;
     }
 
-    public function setAssignToParam(?string $assignToParam): void
-    {
-        $this->assignToParam = $assignToParam;
-    }
-
     public function getAssignToParam(): ?string
     {
-        return $this->assignToParam;
+        return $this->insert?->assignToParam;
     }
 
     public function setOptimisticLock(bool $value): void
     {
+        $this->assertMutable();
         $this->optimisticLock = $value;
     }
 
@@ -252,6 +214,7 @@ final class StatementIr
 
     public function setVersionProperty(?string $property): void
     {
+        $this->assertMutable();
         $this->versionProperty = $property;
     }
 
@@ -260,51 +223,32 @@ final class StatementIr
         return $this->versionProperty;
     }
 
-    /**
-     * @param LockMode $mode
-     * @param LockWait|null $wait
-     */
-    public function setLock(string $mode, ?string $wait): void
-    {
-        $this->lockMode = $mode;
-        $this->lockWait = $wait;
-    }
-
     /** @return LockMode|null */
     public function getLockMode(): ?string
     {
-        return $this->lockMode;
+        return $this->select?->lockMode;
     }
 
     /** @return LockWait|null */
     public function getLockWait(): ?string
     {
-        return $this->lockWait;
-    }
-
-    public function setStream(bool $stream): void
-    {
-        $this->stream = $stream;
+        return $this->select?->lockWait;
     }
 
     public function isStream(): bool
     {
-        return $this->stream;
-    }
-
-    public function setReadOnly(bool $readOnly): void
-    {
-        $this->readOnly = $readOnly;
+        return $this->select->stream ?? false;
     }
 
     public function isReadOnly(): bool
     {
-        return $this->readOnly;
+        return $this->select->readOnly ?? false;
     }
 
     /** @param array<string,string> $bindings */
     public function setPrimaryKeyBindings(array $bindings): void
     {
+        $this->assertMutable();
         $this->primaryKeyBindings = $bindings;
     }
 
@@ -314,55 +258,30 @@ final class StatementIr
         return $this->primaryKeyBindings;
     }
 
-    public function setNoIdentity(bool $noIdentity): void
-    {
-        $this->noIdentity = $noIdentity;
-    }
-
     public function isNoIdentity(): bool
     {
-        return $this->noIdentity;
-    }
-
-    public function setResultCacheTtl(?int $ttl): void
-    {
-        $this->resultCacheTtl = $ttl;
+        return $this->select->noIdentity ?? false;
     }
 
     public function getResultCacheTtl(): ?int
     {
-        return $this->resultCacheTtl;
-    }
-
-    public function setResultCacheRegion(?string $region): void
-    {
-        $this->resultCacheRegion = $region;
+        return $this->select?->resultCacheTtl;
     }
 
     public function getResultCacheRegion(): ?string
     {
-        return $this->resultCacheRegion;
-    }
-
-    public function setResultCacheMode(string $mode): void
-    {
-        $this->resultCacheMode = match ($mode) {
-            self::RESULT_CACHE_MODE_NORMAL,
-            self::RESULT_CACHE_MODE_GET,
-            self::RESULT_CACHE_MODE_PUT,
-            self::RESULT_CACHE_MODE_REFRESH => $mode,
-            default => throw new \RuntimeException("Unsupported result cache mode: {$mode}"),
-        };
+        return $this->select?->resultCacheRegion;
     }
 
     /** @return self::RESULT_CACHE_MODE_* */
     public function getResultCacheMode(): string
     {
-        return $this->resultCacheMode;
+        return $this->select->resultCacheMode ?? self::RESULT_CACHE_MODE_NORMAL;
     }
 
     public function setResultCacheEvict(bool $value): void
     {
+        $this->assertMutable();
         $this->resultCacheEvict = $value;
     }
 
@@ -376,6 +295,7 @@ final class StatementIr
      */
     public function setResultCacheEvictRegions(array $regions): void
     {
+        $this->assertMutable();
         $normalized = [];
         foreach ($regions as $region) {
             $name = trim($region);
@@ -395,38 +315,24 @@ final class StatementIr
         return $this->resultCacheEvictRegions;
     }
 
-    public function setSoftDeleteColumn(?string $column): void
-    {
-        $this->softDeleteColumn = $column;
-    }
-
     public function getSoftDeleteColumn(): ?string
     {
-        return $this->softDeleteColumn;
-    }
-
-    public function setWithDeletedParam(?string $param): void
-    {
-        $this->withDeletedParam = $param;
+        return $this->select?->softDeleteColumn;
     }
 
     public function getWithDeletedParam(): ?string
     {
-        return $this->withDeletedParam;
-    }
-
-    public function setPolicyScopeParam(?string $param): void
-    {
-        $this->policyScopeParam = $param;
+        return $this->select?->withDeletedParam;
     }
 
     public function getPolicyScopeParam(): ?string
     {
-        return $this->policyScopeParam;
+        return $this->select?->policyScopeParam;
     }
 
     public function setTenantScope(?string $column, ?string $param): void
     {
+        $this->assertMutable();
         $this->tenantColumn = $column;
         $this->tenantParam = $param;
     }
@@ -442,27 +348,11 @@ final class StatementIr
     }
 
     /**
-     * @param string[] $filters
-     */
-    public function setGlobalFilters(array $filters): void
-    {
-        $this->globalFilters = $filters;
-    }
-
-    /**
      * @return string[]
      */
     public function getGlobalFilters(): array
     {
-        return $this->globalFilters;
-    }
-
-    /**
-     * @param string[] $params
-     */
-    public function setGlobalFilterParams(array $params): void
-    {
-        $this->globalFilterParams = $params;
+        return $this->select->globalFilters ?? [];
     }
 
     /**
@@ -470,12 +360,13 @@ final class StatementIr
      */
     public function getGlobalFilterParams(): array
     {
-        return $this->globalFilterParams;
+        return $this->select->globalFilterParams ?? [];
     }
 
     /** @param array<string, string> $values */
     public function setInsertPolicyValues(array $values): void
     {
+        $this->assertMutable();
         $this->insertPolicyValues = $values;
     }
 
@@ -490,6 +381,7 @@ final class StatementIr
      */
     public function setAuditUpdateAssignments(array $assignments): void
     {
+        $this->assertMutable();
         $this->auditUpdateAssignments = $assignments;
     }
 
@@ -506,6 +398,7 @@ final class StatementIr
      */
     public function setAuditBindParams(array $params): void
     {
+        $this->assertMutable();
         $this->auditBindParams = $params;
     }
 
@@ -519,6 +412,7 @@ final class StatementIr
 
     public function setBulkParam(?string $bulkParam): void
     {
+        $this->assertMutable();
         $this->bulkParam = $bulkParam;
     }
 
@@ -532,20 +426,9 @@ final class StatementIr
         return $this->bulkParam !== null;
     }
 
-    /**
-     * @param string[] $conflictColumns
-     * @param string[] $updateColumns
-     */
-    public function setUpsert(?string $dialect, array $conflictColumns = [], array $updateColumns = []): void
-    {
-        $this->upsertDialect = $dialect;
-        $this->upsertConflictColumns = $conflictColumns;
-        $this->upsertUpdateColumns = $updateColumns;
-    }
-
     public function getUpsertDialect(): ?string
     {
-        return $this->upsertDialect;
+        return $this->insert?->upsertDialect;
     }
 
     /**
@@ -553,7 +436,7 @@ final class StatementIr
      */
     public function getUpsertConflictColumns(): array
     {
-        return $this->upsertConflictColumns;
+        return $this->insert->upsertConflictColumns ?? [];
     }
 
     /**
@@ -561,7 +444,7 @@ final class StatementIr
      */
     public function getUpsertUpdateColumns(): array
     {
-        return $this->upsertUpdateColumns;
+        return $this->insert->upsertUpdateColumns ?? [];
     }
 
     /**
@@ -569,6 +452,7 @@ final class StatementIr
      */
     public function setTestParams(array $params): void
     {
+        $this->assertMutable();
         $this->testParams = $params;
     }
 
@@ -583,6 +467,7 @@ final class StatementIr
     /** @param array<string, array<string, ?string>> $collections */
     public function setForeachCollections(array $collections): void
     {
+        $this->assertMutable();
         $this->foreachCollections = $collections;
     }
 
@@ -603,6 +488,7 @@ final class StatementIr
      */
     public function setBindNames(array $names): void
     {
+        $this->assertMutable();
         $this->bindNames = $names;
     }
 
@@ -619,6 +505,7 @@ final class StatementIr
      */
     public function setBindParams(array $names): void
     {
+        $this->assertMutable();
         $this->bindParams = $names;
     }
 
@@ -632,6 +519,7 @@ final class StatementIr
 
     public function setMethodSignature(MethodSignatureIr $signature): void
     {
+        $this->assertMutable();
         $this->methodSignature = $signature;
     }
 
@@ -677,6 +565,7 @@ final class StatementIr
      */
     public function setTextParams(array $params): void
     {
+        $this->assertMutable();
         $this->textParams = $params;
     }
 
@@ -690,6 +579,7 @@ final class StatementIr
 
     public function setTextSubstitution(?string $mode): void
     {
+        $this->assertMutable();
         $this->textSubstitution = $mode;
     }
 
@@ -700,6 +590,7 @@ final class StatementIr
 
     public function setProfile(?string $profile): void
     {
+        $this->assertMutable();
         $this->profile = $profile;
     }
 
@@ -710,7 +601,7 @@ final class StatementIr
 
     public function getReturnType(): ?string
     {
-        return $this->methodSignature !== null ? $this->methodSignature->returnType->name : $this->selectResultType;
+        return $this->methodSignature !== null ? $this->methodSignature->returnType->name : $this->select?->resultType;
     }
 
     public function returnAllowsNull(): bool
@@ -718,14 +609,9 @@ final class StatementIr
         return $this->methodSignature->returnType->allowsNull ?? false;
     }
 
-    public function setSelectResultType(?string $type): void
-    {
-        $this->selectResultType = $type;
-    }
-
     public function getSelectResultType(): ?string
     {
-        return $this->selectResultType;
+        return $this->select?->resultType;
     }
 
     /** @return ParamIr[] */

@@ -5,6 +5,8 @@ namespace Archetype\Codegen\Ir;
 
 final class ResultMapIr
 {
+    use SealableIr;
+
     public const string ID_STRATEGY_ASSIGNED = 'assigned';
     public const string ID_STRATEGY_GENERATED = 'generated';
     public const string PERSIST_MISSING_ID_ERROR = 'error';
@@ -68,6 +70,7 @@ final class ResultMapIr
 
     public function setIdentityType(?string $type): void
     {
+        $this->assertMutable();
         $this->identityType = $type;
     }
 
@@ -78,6 +81,7 @@ final class ResultMapIr
 
     public function setCache(?string $usage, ?string $region): void
     {
+        $this->assertMutable();
         if ($usage === null) {
             $this->cacheUsage = null;
             $this->cacheRegion = null;
@@ -111,6 +115,7 @@ final class ResultMapIr
     /** @param array<array-key, string> $cases */
     public function setDiscriminator(string $column, array $cases, string $default): void
     {
+        $this->assertMutable();
         $this->discriminatorColumn = $column;
         $this->discriminatorCases = $cases;
         $this->discriminatorDefault = $default;
@@ -139,6 +144,7 @@ final class ResultMapIr
 
     public function setDiscriminatorRootId(?string $id): void
     {
+        $this->assertMutable();
         $this->discriminatorRootId = $id;
     }
 
@@ -243,6 +249,7 @@ final class ResultMapIr
      */
     public function setConstructorArgs(array $constructorArgs): void
     {
+        $this->assertMutable();
         $this->constructorArgs = $constructorArgs;
     }
 
@@ -256,6 +263,7 @@ final class ResultMapIr
 
     public function addField(FieldMapIr $field): void
     {
+        $this->assertMutable();
         $property = $field->getProperty();
         if (isset($this->propertyIndex[$property])) {
             throw new \RuntimeException("Duplicate resultMap property: {$property}");
@@ -276,16 +284,19 @@ final class ResultMapIr
 
     public function addAssociation(RelationMapIr $relation): void
     {
+        $this->assertMutable();
         $this->addRelation($relation, $this->associations);
     }
 
     public function addCollection(RelationMapIr $relation): void
     {
+        $this->assertMutable();
         $this->addRelation($relation, $this->collections);
     }
 
     public function addEmbeddable(EmbeddableRefIr $embeddable): void
     {
+        $this->assertMutable();
         $property = $embeddable->getProperty();
         if (isset($this->propertyIndex[$property])) {
             throw new \RuntimeException("Duplicate resultMap property: {$property}");

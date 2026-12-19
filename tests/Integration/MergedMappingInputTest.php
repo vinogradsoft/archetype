@@ -272,6 +272,27 @@ XML);
         (new SchemaTool())->execute(new SchemaOptions('diff', fromMapping: [$input], toMapping: [self::WEATHER]));
     }
 
+    public function testInvalidOptionsIdentifyTheExactProfileSource(): void
+    {
+        $base = $this->dir . '/base.xml';
+        $pg = $this->dir . '/pg.xml';
+        file_put_contents($base, '<mapper namespace="Weather"><select id="read" resultType="int">SELECT 1</select></mapper>');
+        file_put_contents($pg, <<<'XML'
+<mapper namespace="Weather">
+  <select id="read" profile="pg" resultType="int" resultMap="Station">SELECT 2</select>
+</mapper>
+XML);
+        $message = $pg . ': resultType cannot be combined with resultMap in <select id="read">';
+        $diagnostics = (new DiagnosticsTool())->execute(new DiagnosticsOptions([$base, $pg], profile: 'pg', noSql: true));
+        self::assertSame(['[parse] ' . $message], $diagnostics->parseErrors);
+        try {
+            (new CodegenTool())->execute(new CodegenOptions([$base, $pg], profile: 'pg', dryRun: true));
+            self::fail('Generation accepted conflicting options');
+        } catch (ToolException $error) {
+            self::assertSame($message, $error->getMessage());
+        }
+    }
+
     public function testOverrideReplacesOnlyTheNamedSqlProfileAndKeepsOtherQueries(): void
     {
         $input = $this->dir . '/input';

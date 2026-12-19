@@ -2530,11 +2530,12 @@ WHERE migration_id = :migration_id AND direction = :direction',
         $schemas = [];
         foreach ($merged->mergedXml as $mapperKey => $xml) {
             try {
-                $parser->parseString($xml);
+                $draft = $parser->parseDraft($xml);
+                $draft->validate();
             } catch (\RuntimeException $error) {
                 $this->fail(MappingInput::parseError($merged, $mapperKey, $error), ToolException::EXIT_INVALID_INPUT);
             }
-            $schema = $parser->getLastSchemaIr();
+            $schema = $draft->schema;
             if (!$schema->isEmpty()) {
                 $schemas[] = $schema;
             }

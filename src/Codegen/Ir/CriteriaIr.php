@@ -5,6 +5,8 @@ namespace Archetype\Codegen\Ir;
 
 final class CriteriaIr
 {
+    use SealableIr;
+
     /** @var array<string, CriteriaFieldIr> */
     private array $fields = [];
     /** @var array<string, CriteriaSortIr> */
@@ -27,6 +29,7 @@ final class CriteriaIr
 
     public function addField(CriteriaFieldIr $field): void
     {
+        $this->assertMutable();
         $name = $field->getName();
         if (isset($this->fields[$name])) {
             throw new \RuntimeException("Duplicate criteria field: {$name}");
@@ -36,6 +39,7 @@ final class CriteriaIr
 
     public function addSort(CriteriaSortIr $sort): void
     {
+        $this->assertMutable();
         $name = $sort->getName();
         if (isset($this->sorts[$name])) {
             throw new \RuntimeException("Duplicate criteria sort: {$name}");

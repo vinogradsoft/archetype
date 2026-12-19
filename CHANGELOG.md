@@ -10,6 +10,7 @@
 
 ### Changed
 
+- For compiler integrations, pass `SelectOptionsIr` or `InsertOptionsIr` to `StatementIr` using the `select` or `insert` argument. These replace the individual setters for SELECT and INSERT options. Getters are unchanged. `MappingCompiler` seals the complete mapping. Use a new draft for another profile.
 - Include the referenced tables and columns in schema snapshots. Invalid keys stop plan generation before the output file changes. Structural diffs identify foreign keys by constraint name and report changes to their targets and actions.
 - For compiler integrations, iterate `TableSchemaIr::getIndexes()` as `$name => $index`. The key is the resolved database name, including for unnamed XML indexes. Declare the table and each indexed column, and use distinct index names within the table.
 - Regenerate mappers that cache collections. To move a member, map the foreign key in the read result, bind the previous key separately in `WHERE` or provide a lookup by ID. A property declared only in a write map cannot establish the previous owner.

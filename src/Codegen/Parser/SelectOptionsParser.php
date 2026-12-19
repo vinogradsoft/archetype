@@ -1,0 +1,262 @@
+<?php
+declare(strict_types=1);
+
+namespace Archetype\Codegen\Parser;
+
+use Archetype\Codegen\Ir\MapperIr;
+use Archetype\Codegen\Ir\SelectOptionsIr;
+use Archetype\Codegen\Ir\StatementIr;
+use Archetype\Codegen\Runtime\SqlHelper;
+use DOMElement;
+
+/** @internal */
+final class SelectOptionsParser
+{
+    use MapperParserHelpers;
+
+    public const array ATTRIBUTES = [
+        'resultMap', 'resultType', 'lock', 'lockWait', 'stream', 'readOnly', 'noIdentity', 'lookup',
+        'cacheTtl', 'cacheRegion', 'cacheMode', 'criteria', 'projection', 'pagination',
+        'softDelete', 'withDeletedParam', 'policyScopeParam', 'globalFilter', 'applyGlobalFilter',
+    ];
+
+    public function parse(
+        DOMElement $node,
+        MapperIr $mapper,
+        ?string $resultMapId,
+        string $rawSql,
+        bool $tenantScoped,
+    ): SelectOptionsIr {
+        $id = $node->getAttribute('id');
+        $selectResultType = trim($node->getAttribute('resultType')) ?: null;
+        [$lockMode, $lockWait] = $this->lock($node, $id);
+        $stream = $this->readOptionalBoolAttribute($node, 'stream') ?? false;
+        $readOnly = $this->readOptionalBoolAttribute($node, 'readOnly') ?? false;
+        $noIdentity = $this->readOptionalBoolAttribute($node, 'noIdentity') ?? false;
+        $resultCacheTtl = $this->parsePositiveIntAttribute($node, 'cacheTtl');
+        $resultCacheRegion = $this->readOptionalNonEmptyAttribute($node, 'cacheRegion');
+        $rawResultCacheMode = $this->readOptionalNonEmptyAttribute($node, 'cacheMode');
+        $resultCacheMode = $this->normalizeResultCacheMode($rawResultCacheMode, "<select id=\"{$id}\">");
+        $softDelete = $this->readOptionalBoolAttribute($node, 'softDelete');
+        $withDeletedParam = $this->optionalIdentifier($node, 'withDeletedParam');
+        $policyScopeParam = $this->optionalIdentifier($node, 'policyScopeParam');
+        $criteriaId = $this->optionalIdentifier($node, 'criteria');
+        $projectionId = $this->optionalIdentifier($node, 'projection');
+        $paginationId = $this->optionalIdentifier($node, 'pagination');
+
+        if ($selectResultType !== null && $resultMapId !== null) {
+            throw new MapperParseException('resultType cannot be combined with resultMap');
+        }
+        if ($stream && $selectResultType === 'array') {
+            throw new MapperParseException('stream select is not allowed with resultType="array"');
+        }
+        if ($resultCacheTtl !== null && $stream) {
+            throw new MapperParseException("cacheTtl is not allowed with stream select in <select id=\"{$id}\">");
+        }
+        if ($resultCacheTtl !== null && $lockMode !== null) {
+            throw new MapperParseException("cacheTtl is not allowed with lock select in <select id=\"{$id}\">");
+        }
+        if ($lockMode !== null && SqlHelper::hasTopLevelRowLock($rawSql)) {
+            throw new MapperParseException("SQL already contains a row lock in <select id=\"{$id}\">. Specify the lock only once.");
+        }
+        if ($resultCacheRegion !== null && $resultCacheTtl === null) {
+            throw new MapperParseException("cacheRegion requires cacheTtl in <select id=\"{$id}\">");
+        }
+        if ($rawResultCacheMode !== null && $resultCacheTtl === null) {
+            throw new MapperParseException("cacheMode requires cacheTtl in <select id=\"{$id}\">");
+        }
+        if ($resultCacheTtl !== null && $resultCacheRegion === null) {
+            $resultCacheRegion = $mapper->getNamespace();
+        }
+        if ($criteriaId !== null) {
+            if ($selectResultType !== null) {
+                throw new MapperParseException('criteria is only allowed with resultMap select');
+            }
+            if ($resultMapId === null) {
+                throw new MapperParseException('criteria requires resultMap for select');
+            }
+        }
+
+        $effectiveSoftDeleteColumn = null;
+        $mapperSoftDeleteColumn = $mapper->getSoftDeleteColumn();
+        if ($softDelete === true && $mapperSoftDeleteColumn === null) {
+            throw new MapperParseException(
+                "softDelete=\"true\" requires mapper softDeleteColumn in <select id=\"{$id}\">"
+            );
+        }
+        if ($softDelete !== false) {
+            $effectiveSoftDeleteColumn = $mapperSoftDeleteColumn;
+        }
+        if ($withDeletedParam !== null && $effectiveSoftDeleteColumn === null) {
+            throw new MapperParseException(
+                "withDeletedParam requires soft delete policy in <select id=\"{$id}\">"
+            );
+        }
+
+        [$effectiveGlobalFilters, $effectiveGlobalFilterParams] = $this->filters($node, $mapper, $id);
+        $this->assertNoTopLevelSetOperatorWithAppendedWherePolicies(
+            sql: $rawSql,
+            statementId: $id,
+            hasTenantScope: $tenantScoped,
+            hasSoftDelete: $effectiveSoftDeleteColumn !== null,
+            hasPolicyScope: $policyScopeParam !== null,
+            hasGlobalFilter: $effectiveGlobalFilters !== []
+        );
+
+        return new SelectOptionsIr(
+            resultType: $selectResultType,
+            criteriaId: $criteriaId,
+            projectionId: $projectionId,
+            paginationId: $paginationId,
+            stream: $stream,
+            readOnly: $readOnly,
+            noIdentity: $noIdentity,
+            lockMode: $lockMode,
+            lockWait: $lockWait,
+            resultCacheTtl: $resultCacheTtl,
+            resultCacheRegion: $resultCacheRegion,
+            resultCacheMode: $resultCacheMode,
+            softDeleteColumn: $effectiveSoftDeleteColumn,
+            withDeletedParam: $withDeletedParam,
+            policyScopeParam: $policyScopeParam,
+            globalFilters: $effectiveGlobalFilters,
+            globalFilterParams: $effectiveGlobalFilterParams,
+        );
+    }
+
+    /** @return array{StatementIr::LOCK_UPDATE|StatementIr::LOCK_SHARE|null, StatementIr::LOCK_WAIT_*|null} */
+    private function lock(DOMElement $node, string $id): array
+    {
+        $lockMode = $this->readOptionalNonEmptyAttribute($node, 'lock');
+        $lockWait = $this->readOptionalNonEmptyAttribute($node, 'lockWait');
+        if ($lockMode !== null) {
+            $lockMode = strtolower($lockMode);
+            if ($lockMode !== StatementIr::LOCK_UPDATE && $lockMode !== StatementIr::LOCK_SHARE) {
+                throw new MapperParseException("Unsupported lock mode '{$lockMode}' for <select id=\"{$id}\">");
+            }
+        }
+        if ($lockWait !== null) {
+            if ($lockMode === null) {
+                throw new MapperParseException("lockWait requires lock for <select id=\"{$id}\">");
+            }
+            $lockWait = strtolower(str_replace(['-', ' '], '_', $lockWait));
+            if ($lockWait !== StatementIr::LOCK_WAIT_NOWAIT && $lockWait !== StatementIr::LOCK_WAIT_SKIP_LOCKED) {
+                throw new MapperParseException("Unsupported lock wait '{$lockWait}' for <select id=\"{$id}\">");
+            }
+        }
+        return [$lockMode, $lockWait];
+    }
+
+    /** @return array{list<string>, list<string>} */
+    private function filters(DOMElement $node, MapperIr $mapper, string $id): array
+    {
+        $statementGlobalFilter = $this->readOptionalNonEmptyAttribute($node, 'globalFilter');
+        if ($statementGlobalFilter !== null) {
+            $statementGlobalFilter = self::globalFilter($statementGlobalFilter, "<select id=\"{$id}\">");
+        }
+        $applyGlobalFilter = $this->readOptionalBoolAttribute($node, 'applyGlobalFilter') ?? true;
+        $filters = $params = [];
+        foreach ([$applyGlobalFilter ? $mapper->getGlobalFilter() : null, $statementGlobalFilter] as $clause) {
+            if ($clause !== null) {
+                $filter = SqlTextProcessor::parse($clause);
+                $filters[] = SqlHelper::normalizeSql($filter->getSql());
+                array_push($params, ...$filter->getParams());
+            }
+        }
+        return [$filters, array_values(array_unique($params))];
+    }
+
+    private function optionalIdentifier(DOMElement $node, string $name): ?string
+    {
+        $value = $this->readOptionalNonEmptyAttribute($node, $name);
+        if ($value !== null && !$this->isValidIdentifier($value)) {
+            throw new MapperParseException("Invalid {$name} name: {$value}");
+        }
+        return $value;
+    }
+
+    /** @return StatementIr::RESULT_CACHE_MODE_* */
+    private function normalizeResultCacheMode(?string $raw, string $context): string
+    {
+        if ($raw === null) {
+            return StatementIr::RESULT_CACHE_MODE_NORMAL;
+        }
+
+        $normalized = strtolower(str_replace('-', '_', trim($raw)));
+        if (str_starts_with($normalized, 'mode_')) {
+            $normalized = substr($normalized, 5);
+        }
+
+        return match ($normalized) {
+            StatementIr::RESULT_CACHE_MODE_NORMAL,
+            StatementIr::RESULT_CACHE_MODE_GET,
+            StatementIr::RESULT_CACHE_MODE_PUT,
+            StatementIr::RESULT_CACHE_MODE_REFRESH => $normalized,
+            default => throw new MapperParseException(
+                "Unsupported cacheMode '{$raw}' in {$context}. Allowed: normal, get, put, refresh."
+            ),
+        };
+    }
+
+    public static function globalFilter(string $clause, string $context): string
+    {
+        $trimmed = trim(SqlHelper::stripLineComments($clause));
+        if ($trimmed === '') {
+            throw new MapperParseException("globalFilter must not be empty in {$context}");
+        }
+        SqlHelper::mapSqlCode($trimmed, static function (string $part) use ($context): string {
+            if (str_contains($part, ';')) {
+                throw new MapperParseException("globalFilter must not contain ';' in {$context}");
+            }
+            if (str_contains($part, '${')) {
+                throw new MapperParseException('globalFilter does not support text substitution ${...} in ' . $context);
+            }
+            if (preg_match('/(?<!:):([a-zA-Z_][a-zA-Z0-9_]*)\\b/', $part) === 1) {
+                throw new MapperParseException(
+                    "globalFilter uses ':param' placeholder in {$context}; use '#{param}' so bindings are generated"
+                );
+            }
+            return $part;
+        });
+        if (SqlHelper::hasTopLevelRowLock($trimmed)) {
+            throw new MapperParseException("globalFilter must not contain a row lock in {$context}");
+        }
+        return $trimmed;
+    }
+
+    private function assertNoTopLevelSetOperatorWithAppendedWherePolicies(
+        string $sql,
+        string $statementId,
+        bool $hasTenantScope,
+        bool $hasSoftDelete,
+        bool $hasPolicyScope,
+        bool $hasGlobalFilter
+    ): void {
+        if (!$hasTenantScope && !$hasSoftDelete && !$hasPolicyScope && !$hasGlobalFilter) {
+            return;
+        }
+        if (!SqlHelper::hasTopLevelSetOperator($sql)) {
+            return;
+        }
+
+        $features = [];
+        if ($hasTenantScope) {
+            $features[] = 'tenantScope';
+        }
+        if ($hasSoftDelete) {
+            $features[] = 'softDelete';
+        }
+        if ($hasPolicyScope) {
+            $features[] = 'policyScopeParam';
+        }
+        if ($hasGlobalFilter) {
+            $features[] = 'globalFilter';
+        }
+
+        throw new MapperParseException(
+            'Top-level UNION/INTERSECT/EXCEPT is not supported with '
+            . implode(', ', $features)
+            . " in <select id=\"{$statementId}\">; apply filters in each branch"
+        );
+    }
+}
