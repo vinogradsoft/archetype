@@ -470,6 +470,22 @@ final class SqlHelper
         return self::clausePositions($sql)['conflict'] !== null;
     }
 
+    /** @internal Insert an already compiled clause before an optional RETURNING and terminator. */
+    public static function appendConflictClause(string $sql, string $clause): string
+    {
+        $positions = self::clausePositions($sql);
+        if ($positions['conflict'] !== null) {
+            throw new \RuntimeException('upsert is not allowed when SQL already contains conflict clause');
+        }
+        $end = str_ends_with(rtrim($sql), ';') ? ';' : '';
+        $body = self::statementBody($sql);
+        $cut = $positions['returning'];
+        if ($cut === null) {
+            return $body . ' ' . $clause . $end;
+        }
+        return rtrim(substr($body, 0, $cut)) . ' ' . $clause . ' ' . substr($body, $cut) . $end;
+    }
+
     /** @internal ON CONFLICT DO UPDATE can change an existing row without inserting the attempted key. */
     public static function hasConflictUpdate(string $sql): bool
     {

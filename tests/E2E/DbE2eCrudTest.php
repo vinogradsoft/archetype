@@ -8,6 +8,7 @@ use Archetype\Cache\RegionsConfiguration;
 use Archetype\Cache\StatisticsCacheLogger;
 use Archetype\Codegen\Generator\GeneratorContext;
 use Archetype\Codegen\Generator\StubGenerator;
+use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\Parser\MapperXmlParser;
 use Archetype\Codegen\Runtime\MapperHelper;
 use Archetype\Codegen\User\ExampleGeneratedId\User as GeneratedUser;
@@ -261,6 +262,56 @@ XML);
         self::assertSame(123, (int)$result['rows'][0]['id']);
         self::assertNull($result['lastInsertId']);
         self::assertNull($client->insert('INSERT INTO manual_keys (id) VALUES (124)')['lastInsertId']);
+    }
+
+    /** @dataProvider batchDrivers */
+    public function testGeneratedUpsertHandlesInsertConflictAndEmptyUpdate(string $driver): void
+    {
+        $clients = new ClientRegistry();
+        if ($driver === 'pgsql') {
+            $clients->registerPdoPg('default', $this->pgParams() ?? self::markTestSkipped('PostgreSQL connection required'));
+        } else {
+            $clients->registerPdoMy('default', $this->mysqlParams() ?? self::markTestSkipped('MySQL connection required'));
+        }
+        $db = $clients->get('default');
+        $db->update('CREATE TEMPORARY TABLE upsert_notes (id INTEGER PRIMARY KEY, title VARCHAR(60))');
+
+        $compiled = (new MappingCompiler())->compileXml(<<<'XML'
+<mapper namespace="Test\Generated\Notes" interface="Test\E2E\UpsertNotes">
+  <insert id="savePg" upsert="pg" upsertConflict="id" upsertUpdate="title" returning="id">
+    INSERT INTO upsert_notes (id, title) VALUES (#{id}, #{title}); --comment ON CONFLICT
+  </insert>
+  <insert id="keepPg" upsert="pg" upsertConflict="id" upsertUpdate="" returning="id">
+    INSERT INTO upsert_notes (id, title) VALUES (#{id}, #{title})
+  </insert>
+  <insert id="saveMy" upsert="mysql" upsertConflict="id" upsertUpdate="title">
+    INSERT INTO upsert_notes (id, title) VALUES (#{id}, #{title}); # ON DUPLICATE KEY
+  </insert>
+  <insert id="keepMy" upsert="mysql" upsertConflict="id" upsertUpdate="">
+    INSERT INTO upsert_notes (id, title) VALUES (#{id}, #{title})
+  </insert>
+</mapper>
+XML);
+        $generator = new StubGenerator();
+        foreach ($generator->writeFiles($generator->generate($compiled), $this->rootPath('var/generated')) as $file) {
+            require_once $file;
+        }
+        $mapper = \Test\Generated\Notes\NotesRegistry::create($clients);
+        $titles = static fn(): array => array_column($db->select('SELECT title FROM upsert_notes ORDER BY id'), 'title');
+        if ($driver === 'pgsql') {
+            self::assertSame(10, $mapper->savePg(10, 'first'));
+            self::assertSame(['first'], $titles());
+            self::assertSame(10, $mapper->savePg(10, 'updated'));
+            self::assertNull($mapper->keepPg(10, 'ignored'));
+            self::assertSame(20, $mapper->keepPg(20, 'another'));
+        } else {
+            $mapper->saveMy(10, 'first');
+            self::assertSame(['first'], $titles());
+            $mapper->saveMy(10, 'updated');
+            $mapper->keepMy(10, 'ignored');
+            $mapper->keepMy(20, 'another');
+        }
+        self::assertSame(['updated', 'another'], $titles());
     }
 
     public function testPostgresUpsertUsesTheReturnedRowInsteadOfTheSequence(): void
@@ -1193,6 +1244,14 @@ XML;
             fwrite(STDERR, "[{$conn}] {$kind} {$time} {$sql} " . json_encode($bind) . PHP_EOL);
         };
     }
+}
+
+interface UpsertNotes
+{
+    public function savePg(int $id, string $title): int;
+    public function keepPg(int $id, string $title): ?int;
+    public function saveMy(int $id, string $title): void;
+    public function keepMy(int $id, string $title): void;
 }
 
 interface PgKeyWriter

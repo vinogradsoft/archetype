@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Parser;
 
+use Archetype\Codegen\Dialect\UpsertDialect;
 use Archetype\Codegen\Ir\InsertOptionsIr;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\ParamIr;
@@ -69,13 +70,14 @@ final class StatementBuilder
         if ($bulkParam !== null && !$this->isValidIdentifier($bulkParam)) {
             throw new MapperParseException("Invalid bulkParam name: {$bulkParam}");
         }
+        $upsert = $tag === StatementIr::KIND_INSERT ? $this->insert->dialect($node) : null;
         $insert = $tag === StatementIr::KIND_INSERT
             ? $this->insert->parse(
-                $node, $resultMapId, $rawSql, $selectKey, $bulkParam, $effectiveTextSubstitution,
+                $node, $resultMapId, $rawSql, $selectKey, $bulkParam, $effectiveTextSubstitution, $upsert,
             )
             : null;
         $sqlResult = $this->finalizeSql(
-            $tag, $id, $nodes, $staticSql, $select, $insert, $bulkParam, $effectiveTextSubstitution,
+            $tag, $id, $nodes, $staticSql, $select, $insert, $upsert, $bulkParam, $effectiveTextSubstitution,
         );
         $statement = new StatementIr($tag, $id, $sqlResult['sql'], $client, $resultMapId, $select, $insert);
         $statement->setProfile($profile);
@@ -276,6 +278,7 @@ final class StatementBuilder
         ?string $staticSql,
         ?SelectOptionsIr $select,
         ?InsertOptionsIr $insert,
+        ?UpsertDialect $upsert,
         ?string $bulkParam,
         ?string $effectiveTextSubstitution,
     ): array {
@@ -303,16 +306,18 @@ final class StatementBuilder
             $inputs['params'] = array_values(array_unique([...$inputs['params'], ...$effectiveGlobalFilterParams]));
         }
 
-        if ($insert?->upsertDialect !== null) {
+        if ($upsert !== null && $insert !== null) {
             if ($hasDynamic) {
                 throw new MapperParseException("upsert is not supported with dynamic SQL in <insert id=\"{$id}\">");
             }
-            if (SqlHelper::hasTopLevelConflict($sql)) {
-                throw new MapperParseException("upsert is not allowed when SQL already contains conflict clause in <insert id=\"{$id}\">");
+            if ($inputs['hasText']) {
+                throw new MapperParseException("upsert is not supported with text substitution in <insert id=\"{$id}\">");
             }
-            $sql = $this->appendUpsertClause(
-                $sql, $insert->upsertDialect, $insert->upsertConflictColumns, $insert->upsertUpdateColumns,
-            );
+            try {
+                $sql = $upsert->apply($sql, $insert->upsertConflictColumns, $insert->upsertUpdateColumns);
+            } catch (\RuntimeException $error) {
+                throw new MapperParseException($error->getMessage(), 0, $error);
+            }
         }
 
         $projectionId = $select?->projectionId;
@@ -331,49 +336,5 @@ final class StatementBuilder
 
         unset($inputs['hasText']);
         return ['sql' => $sql, ...$inputs];
-    }
-
-    /**
-     * @param string[] $conflictColumns
-     * @param string[] $updateColumns
-     */
-    private function appendUpsertClause(
-        string $sql,
-        string $dialect,
-        array $conflictColumns,
-        array $updateColumns
-    ): string {
-        $trimmed = rtrim($sql);
-        $hasSemicolon = false;
-        if ($trimmed !== '' && str_ends_with($trimmed, ';')) {
-            $hasSemicolon = true;
-            $trimmed = rtrim(substr($trimmed, 0, -1));
-        }
-
-        $conflictList = implode(', ', $conflictColumns);
-        if ($dialect === 'pg') {
-            if ($updateColumns === []) {
-                $clause = " ON CONFLICT ({$conflictList}) DO NOTHING";
-            } else {
-                $assignments = [];
-                foreach ($updateColumns as $column) {
-                    $assignments[] = $column . ' = EXCLUDED.' . $column;
-                }
-                $clause = " ON CONFLICT ({$conflictList}) DO UPDATE SET " . implode(', ', $assignments);
-            }
-            return $trimmed . $clause . ($hasSemicolon ? ';' : '');
-        }
-
-        if ($updateColumns === []) {
-            $column = $conflictColumns[0];
-            $clause = ' ON DUPLICATE KEY UPDATE ' . $column . ' = ' . $column;
-        } else {
-            $assignments = [];
-            foreach ($updateColumns as $column) {
-                $assignments[] = $column . ' = VALUES(' . $column . ')';
-            }
-            $clause = ' ON DUPLICATE KEY UPDATE ' . implode(', ', $assignments);
-        }
-        return $trimmed . $clause . ($hasSemicolon ? ';' : '');
     }
 }

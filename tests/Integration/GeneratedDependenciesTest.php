@@ -31,6 +31,7 @@ final class GeneratedDependenciesTest extends TestCase
         try {
             $result = (new CodegenTool())->execute(new CodegenOptions([
                 $xml . 'e2e',
+                $xml . 'codegen/codegen-bulk-upsert.xml',
                 $xml . 'codegen/codegen-post-select-collection-cache-lazy.xml',
                 $xml . 'codegen/codegen-post-select-collection-cache-quoted.xml',
             ], $out));
@@ -76,6 +77,7 @@ use Archetype\Codegen\Runtime\SqlHelper;
 function example(Mapping $map, Reader $reader): void {
     SqlHelper::normalizeSql('SELECT "\Archetype\Codegen\Ir\StatementIr"');
     new Build\Planner\WriteGraphPlan($map);
+    new \Archetype\Codegen\Dialect\PostgresUpsert();
     new \Archetype\Tool\CodegenTool();
 }
 PHP;
@@ -83,6 +85,7 @@ PHP;
             'Archetype\Codegen\Ir\MapperIr',
             'Archetype\Codegen\Parser\MapperXmlParser',
             'Archetype\Codegen\Generator\Planner\WriteGraphPlan',
+            'Archetype\Codegen\Dialect\PostgresUpsert',
             'Archetype\Tool\CodegenTool',
         ], $this->compilerReferences($source));
     }
@@ -94,7 +97,7 @@ PHP;
         $found = [];
         foreach ((new NodeFinder())->findInstanceOf($nodes, FullyQualified::class) as $reference) {
             $name = $reference->toString();
-            if (preg_match('~^Archetype\\\\(?:Tool|Codegen\\\\(?:Ir|Parser|Generator|Analysis|MappingCompiler|CompiledMapping))(?:\\\\|$)~i', $name)) {
+            if (preg_match('~^Archetype\\\\(?:Tool|Codegen\\\\(?:Ir|Parser|Generator|Analysis|Dialect|MappingCompiler|CompiledMapping))(?:\\\\|$)~i', $name)) {
                 $found[$name] = true;
             }
         }

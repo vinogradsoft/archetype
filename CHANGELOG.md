@@ -10,6 +10,7 @@
 
 ### Changed
 
+- Regenerate inserts that use `upsert` with trailing comments or explicit SQL `RETURNING`. Both dialects accept an omitted or empty `upsertUpdate`. The XML schema accepts the supported dialect names. As documented, an UPSERT directive requires static SQL. Move any `${...}` substitution to a separate statement or write the conflict clause explicitly.
 - For compiler integrations, pass `SelectOptionsIr` or `InsertOptionsIr` to `StatementIr` using the `select` or `insert` argument. These replace the individual setters for SELECT and INSERT options. Getters are unchanged. `MappingCompiler` seals the complete mapping. Use a new draft for another profile.
 - Include the referenced tables and columns in schema snapshots. Invalid keys stop plan generation before the output file changes. Structural diffs identify foreign keys by constraint name and report changes to their targets and actions.
 - For compiler integrations, iterate `TableSchemaIr::getIndexes()` as `$name => $index`. The key is the resolved database name, including for unnamed XML indexes. Declare the table and each indexed column, and use distinct index names within the table.

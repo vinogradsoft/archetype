@@ -6,6 +6,12 @@
     </xs:restriction>
   </xs:simpleType>
 
+  <xs:simpleType name="upsertDialectType">
+    <xs:restriction base="xs:token">
+      <xs:pattern value="[pP][gG]|[pP][oO][sS][tT][gG][rR][eE][sS]([qQ][lL])?|[mM][yY][sS][qQ][lL]|[mM][aA][rR][iI][aA][dD][bB]"/>
+    </xs:restriction>
+  </xs:simpleType>
+
   <xs:simpleType name="boolTextType">
     <xs:restriction base="xs:string">
       <xs:enumeration value="true"/>
@@ -217,7 +223,9 @@
           <xs:attribute name="id" type="identifierType" use="required"/>
           <xs:attribute name="writeMap" type="identifierType"/>
           <xs:attribute name="bulk" type="boolTextType"/>
-          <xs:attribute name="upsert" type="boolTextType"/>
+          <xs:attribute name="upsert" type="upsertDialectType"/>
+          <xs:attribute name="upsertConflict" type="xs:string"/>
+          <xs:attribute name="upsertUpdate" type="xs:string"/>
           <xs:attribute name="returning" type="xs:string"/>
           <xs:anyAttribute processContents="lax"/>
         </xs:extension>

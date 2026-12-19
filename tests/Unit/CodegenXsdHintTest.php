@@ -47,6 +47,7 @@ final class CodegenXsdHintTest extends TestCase
     public static function mapperExamples(): iterable
     {
         yield 'property map' => ['codegen/codegen-user-propertymap.xml'];
+        yield 'upsert dialects' => ['codegen/codegen-bulk-upsert.xml'];
         yield 'projection' => ['codegen/codegen-projection.xml'];
         yield 'index' => ['schema/schema-basic.xml'];
     }

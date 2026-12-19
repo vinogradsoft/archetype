@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Parser;
 
+use Archetype\Codegen\Dialect\UpsertDialect;
 use Archetype\Codegen\Ir\InsertOptionsIr;
 use Archetype\Codegen\Ir\SelectKeyIr;
 use Archetype\Codegen\Runtime\SqlHelper;
@@ -20,6 +21,16 @@ final class InsertOptionsParser
 
     public function __construct(private readonly SqlNodeBuilder $sql) {}
 
+    public function dialect(DOMElement $node): ?UpsertDialect
+    {
+        $value = $this->readOptionalNonEmptyAttribute($node, 'upsert');
+        if ($value === null) {
+            return null;
+        }
+        return UpsertDialect::resolve($value)
+            ?? throw new MapperParseException("Unsupported upsert dialect '{$value}' for <insert id=\"{$node->getAttribute('id')}\">");
+    }
+
     public function parse(
         DOMElement $node,
         ?string $resultMapId,
@@ -27,16 +38,14 @@ final class InsertOptionsParser
         ?DOMElement $selectKeyNode,
         ?string $bulkParam,
         ?string $textSubstitution,
+        ?UpsertDialect $upsert,
     ): InsertOptionsIr {
         $id = $node->getAttribute('id');
         $assignToParam = $this->readOptionalNonEmptyAttribute($node, 'assignToParam');
 
-        $upsertDialect = null;
         $upsertConflictColumns = [];
         $upsertUpdateColumns = [];
-        $upsertRaw = $this->readOptionalNonEmptyAttribute($node, 'upsert');
-        if ($upsertRaw !== null) {
-            $upsertDialect = $this->normalizeUpsertDialect($upsertRaw, $id);
+        if ($upsert !== null) {
             $upsertConflictColumns = $this->parseIdentifierList(
                 $this->readOptionalNonEmptyAttribute($node, 'upsertConflict'),
                 'upsertConflict'
@@ -45,7 +54,7 @@ final class InsertOptionsParser
                 throw new MapperParseException("upsertConflict requires at least one column for <insert id=\"{$id}\">");
             }
             $upsertUpdateColumns = $this->parseIdentifierList(
-                $this->readOptionalNonEmptyAttribute($node, 'upsertUpdate'),
+                $node->getAttribute('upsertUpdate'),
                 'upsertUpdate'
             );
         } elseif ($node->hasAttribute('upsertConflict') || $node->hasAttribute('upsertUpdate')) {
@@ -63,7 +72,7 @@ final class InsertOptionsParser
         }
         if ($insertReturning !== null) {
             $this->assertReturningValue($insertReturning);
-            if (SqlHelper::hasTopLevelReturning($rawSql)) {
+            if (SqlHelper::hasTopLevelReturning($rawSql, $upsert->comments ?? 'portable')) {
                 throw new MapperParseException('returning attribute is not allowed when SQL already contains RETURNING');
             }
             if ($insertReturning === '*' && $insertKeyProperty !== null) {
@@ -85,11 +94,11 @@ final class InsertOptionsParser
                 throw new MapperParseException('bulk insert is not compatible with selectKey/keyProperty/keyFromParam');
             }
         }
-        if ($upsertDialect !== null) {
+        if ($upsert !== null) {
             if ($hasKey) {
                 throw new MapperParseException('upsert is not compatible with selectKey/keyProperty/keyFromParam');
             }
-            if ($insertReturning !== null && $upsertDialect !== 'pg') {
+            if ($insertReturning !== null && !$upsert->supportsReturning) {
                 throw new MapperParseException('returning with upsert is supported only for upsert="pg"');
             }
         }
@@ -98,23 +107,10 @@ final class InsertOptionsParser
             selectKey: $this->buildSelectKey($selectKeyNode, $textSubstitution, $insertKeyFromParam, $insertKeyProperty),
             returning: $insertReturning,
             assignToParam: $assignToParam,
-            upsertDialect: $upsertDialect,
+            upsertDialect: $upsert?->name,
             upsertConflictColumns: $upsertConflictColumns,
             upsertUpdateColumns: $upsertUpdateColumns,
         );
-    }
-
-    /** @return 'pg'|'mysql' */
-    private function normalizeUpsertDialect(string $value, string $statementId): string
-    {
-        $normalized = strtolower(str_replace('-', '_', trim($value)));
-        return match ($normalized) {
-            'pg', 'postgres', 'postgresql' => 'pg',
-            'mysql', 'mariadb' => 'mysql',
-            default => throw new MapperParseException(
-                "Unsupported upsert dialect '{$value}' for <insert id=\"{$statementId}\">"
-            ),
-        };
     }
 
     /** @return list<string> */

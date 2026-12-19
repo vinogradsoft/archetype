@@ -108,6 +108,14 @@ When inserting a graph with `idStrategy="generated"`, leave the ID unset. The fi
 
 For a direct insert that can skip a row, declare a nullable key result. To assign a key to an argument, use a concrete, non-nullable object parameter. Provide a writable instance property or a getter and setter that can restore the previous value. See [retrieving an inserted key](runtime.md#retrieve-the-inserted-key) for a PostgreSQL example.
 
+## Choose an UPSERT dialect
+
+Set `upsert="pg"` for PostgreSQL or `upsert="mysql"` for MySQL and MariaDB on a static `<insert>`. Each statement selects its own dialect. Use profiles for alternate versions of one method. The runtime capability check does not translate the generated SQL.
+
+Supply the conflict columns in `upsertConflict` and the columns to update in `upsertUpdate`. Omit `upsertUpdate` or set it to `""` to keep existing values on conflict. PostgreSQL uses `DO NOTHING`. MySQL and MariaDB assign the first conflict column to itself, which can still fire update triggers. Those servers use their unique indexes to detect conflicts.
+
+Use `returning="id"` with `pg` to retrieve the affected key. A skipped row needs a nullable return type. Keep dynamic nodes, `${...}`, `selectKey`, `keyProperty`, `keyFromParam` and explicit conflict clauses out of inserts using the directive. Write the complete SQL yourself when you need different behavior.
+
 ## Integrate with the compiler
 
 `MappingCompiler` collects XML and PHP attributes in a draft, checks the selected methods and their bindings, then seals the mapping and its nested objects. Compile a separate mapping for each profile. Pass the entire `CompiledMapping` returned by `compileXml()` or `compileAttributes()` to `StubGenerator::generate()`. Its `mapper` holds the checked mapping. Its `writeGraph` records the same helper methods and dependency order used during name validation. The low-level `parseString()`, `parseFile()` and `parseInto()` methods still support partial composition.
