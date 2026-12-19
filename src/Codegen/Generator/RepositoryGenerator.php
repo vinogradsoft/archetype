@@ -27,11 +27,7 @@ final class RepositoryGenerator
 
         $bodyWriter = new CodeWriter();
         $hasBody = false;
-        foreach ($interface->methods as $name => $_) {
-            $statement = $mapper->getStatement($name);
-            if ($statement === null) {
-                throw new \RuntimeException("Interface method has no statement: {$interface->name}::{$name}()");
-            }
+        foreach ($mapper->repositoryStatements() as $statement) {
             $bodyWriter->addBlock($this->renderRepositoryMethod($mapper, $statement), $hasBody ? 2 : 0);
             $hasBody = true;
         }

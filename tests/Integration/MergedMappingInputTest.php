@@ -26,6 +26,11 @@ use Test\Generated\Weather\WeatherRegistry;
 use Test\Support\SqliteAccess;
 use Test\Support\WeatherStation;
 
+interface InheritedCountRepository extends \Countable
+{
+    public function read(): int;
+}
+
 final class MergedMappingInputTest extends TestCase
 {
     private const string FIXTURES = __DIR__ . '/../fixtures/xml/merge';
@@ -425,6 +430,54 @@ XML);
         $text = $output->fetch();
         self::assertSame($expectedExit, $exit, $text);
         return $text;
+    }
+
+    public function testBothCommandsRequireEveryInheritedMethodForTheSelectedProfile(): void
+    {
+        $base = $this->dir . '/base.xml';
+        $extra = $this->dir . '/extra.xml';
+        file_put_contents($base, <<<'XML'
+<mapper namespace="App\Stats" interface="Test\Integration\InheritedCountRepository">
+  <select id="read" resultType="int">SELECT 1</select>
+</mapper>
+XML);
+        file_put_contents($extra, <<<'XML'
+<mapper namespace="App\Stats">
+  <select id="count" resultType="int" profile="pg">SELECT 2</select>
+</mapper>
+XML);
+        $out = $this->dir . '/out';
+        $args = ['--in', $base, '--in', $extra];
+        $diag = ['diagnostics', ...$args, '--no-sql', '--strict', '--json'];
+        $codegen = ['codegen', ...$args, '--out', $out];
+        $report = json_decode($this->runCli($diag, 2), true, flags: JSON_THROW_ON_ERROR);
+        self::assertTrue($report['strictStopped']);
+        self::assertTrue($report['sql']['skipped']);
+        self::assertSame(0, $report['parse']['parsed']);
+        $error = $this->runCli($codegen, 1);
+        foreach ([$report['parse']['errors'][0], $error] as $message) {
+            self::assertStringContainsString($base, $message);
+            self::assertStringContainsString(InheritedCountRepository::class . '::count()', $message);
+        }
+        self::assertDirectoryDoesNotExist($out);
+
+        $valid = json_decode($this->runCli([...$diag, '--profile', 'pg']), true, flags: JSON_THROW_ON_ERROR);
+        self::assertSame('ok', $valid['status']);
+        $this->runCli([...$codegen, '--profile', 'pg']);
+        self::assertFileExists($out . '/App/Stats/StatsRepository.php');
+    }
+
+    public function testDiagnosticsRejectsAnUnmappedWeatherMethodEvenWithoutSql(): void
+    {
+        $source = self::FIXTURES . '/../hybrid/weather/weather.xml';
+        $path = $this->dir . '/weather.xml';
+        file_put_contents($path, str_replace(' update="changeTemperature"', '', file_get_contents($source)));
+        $args = ['--in', $path, '--interface', \Test\Support\Interfaces\HybridWeatherRepository::class];
+        $diag = $this->runCli(['diagnostics', ...$args, '--strict', '--no-sql'], 2);
+        $gen = $this->runCli(['codegen', ...$args, '--dry-run'], 1);
+        foreach ([$diag, $gen] as $message) {
+            self::assertStringContainsString('HybridWeatherRepository::changeTemperature()', $message);
+        }
     }
 
     private function hybridWeatherInput(): string

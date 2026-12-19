@@ -583,6 +583,20 @@ final class MapperIr
         return $hasWrite ? $targets : [];
     }
 
+    /** @return array<string, StatementIr> Selected statements in interface declaration order. */
+    public function repositoryStatements(): array
+    {
+        if ($this->interface === null) {
+            return [];
+        }
+        $statements = [];
+        foreach ($this->interface->methods as $name => $_) {
+            $statements[$name] = $this->getStatement($name)
+                ?? throw new \RuntimeException("Interface method has no statement: {$this->interface->name}::{$name}()");
+        }
+        return $statements;
+    }
+
     public function getStatement(string $id): ?StatementIr
     {
         if (!isset($this->statements[$id])) {

@@ -25,6 +25,8 @@ php run.php
 
 If you renamed a method, update its callers in `run.php` as well. You should still see `12` followed by `15`.
 
+With an interface, both commands check for a statement for every method, including inherited ones, in the selected profile or its fallback. Diagnostics reads XML only. To check a mapper that also uses PHP attributes, run `codegen --dry-run` on the directory containing the interface.
+
 For PostgreSQL, MySQL or MariaDB, configure a [test connection](../ru/reference/diagnostics.md#подключение-к-тестовой-базе), omit `--no-sql` and add `--schema` to check column metadata. Check the two `skipped` flags and read any warnings for individual statements. The CLI uses its own connection and cannot see an in-memory SQLite database in another PHP process.
 
 ### Where the generator looks for files

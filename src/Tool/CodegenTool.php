@@ -8,8 +8,7 @@ use Archetype\Codegen\Generator\GeneratedFiles;
 use Archetype\Codegen\Generator\GeneratorContext;
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\Ir\MapperIr;
-use Archetype\Codegen\Parser\AttributeParser;
-use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\MappingCompiler;
 use Archetype\Mapping\Mapper;
 
 final class CodegenTool
@@ -86,7 +85,7 @@ final class CodegenTool
             $this->fail('No XML files or PHP mapper interfaces found');
         }
 
-        $attrParser = new AttributeParser();
+        $compiler = new MappingCompiler();
         $seenNamespaces = [];
         $mappers = [];
         if ($input->hasXml()) {
@@ -104,21 +103,15 @@ final class CodegenTool
                 $bindings[$key] ??= null;
             }
 
-            $parser = new MapperXmlParser();
             foreach ($bindings as $key => $hybrid) {
-                $interface = $hybrid ?? $options->interface;
                 try {
-                    $draft = $parser->parseDraft(
+                    $mapper = $compiler->compileXml(
                         $merged->mergedXml[$key],
-                        $interface,
-                        $interface !== null,
+                        $hybrid ?? $options->interface,
                         $options->profile,
                         $options->fetchProfile,
+                        $hybrid !== null ? $interfaces[$hybrid] : null,
                     );
-                    if ($hybrid !== null) {
-                        $attrParser->collectInto($draft, $hybrid, $interfaces[$hybrid]->client);
-                    }
-                    $mapper = $draft->validate();
                 } catch (\RuntimeException $error) {
                     $this->fail(MappingInput::parseError($merged, $key, $error));
                 }
@@ -133,7 +126,7 @@ final class CodegenTool
                 continue;
             }
             try {
-                $mapper = $attrParser->parse($fqcn);
+                $mapper = $compiler->compileAttributes($fqcn);
             } catch (\RuntimeException $error) {
                 $this->fail($error->getMessage());
             }

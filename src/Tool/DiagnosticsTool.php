@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 namespace Archetype\Tool;
 
-use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\MappingCompiler;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\ProviderCapabilities;
 use Archetype\Database\ProviderCapabilitiesProvider;
@@ -31,17 +31,15 @@ final class DiagnosticsTool
         $merged = (new MappingInput($options->inputPaths, ToolException::EXIT_GENERIC))->merge();
         $files = array_keys($merged->mapperKeyByFile);
 
-        $parser = new MapperXmlParser();
-        $interfaceOverride = $options->interface !== null;
+        $compiler = new MappingCompiler();
         $mappers = [];
         $parseErrors = [];
         $strictStopped = false;
         foreach ($merged->mergedXml as $mapperKey => $xml) {
             try {
-                $mappers[] = $parser->parseString(
+                $mappers[] = $compiler->compileXml(
                     $xml,
                     $options->interface,
-                    $interfaceOverride,
                     $options->profile,
                     $options->fetchProfile
                 );

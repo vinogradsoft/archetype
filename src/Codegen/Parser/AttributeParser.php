@@ -27,6 +27,11 @@ final class AttributeParser
 
     public function parse(string $interfaceFqcn): MapperIr
     {
+        return $this->parseDraft($interfaceFqcn)->validate();
+    }
+
+    public function parseDraft(string $interfaceFqcn): MapperDraft
+    {
         $interface = (new InterfaceSignatureReader())->read($interfaceFqcn);
         $ref = new \ReflectionClass($interfaceFqcn);
         $mapperAttrs = $ref->getAttributes(Mapper::class);
@@ -41,9 +46,9 @@ final class AttributeParser
 
         $mapper = new MapperIr($mapperAttr->namespace);
         $mapper->setInterface($interface);
-        $this->parseInto($mapper, $interfaceFqcn, $mapperAttr->client);
-
-        return $mapper;
+        $draft = new MapperDraft($mapper);
+        $this->collectInto($draft, $interfaceFqcn, $mapperAttr->client);
+        return $draft;
     }
 
     /**
