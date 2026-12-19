@@ -53,6 +53,14 @@ php vendor/bin/archetype codegen --in var/merged --out var/from-export
 php vendor/bin/archetype codegen --in mappers/weather.xml --out var/from-source
 diff -r var/from-source var/from-export
 
+# Removal is opt-in, and a managed rebuild must equal a clean build including the manifest.
+php vendor/bin/archetype codegen --in mappers --out var/managed --managed
+php vendor/bin/archetype codegen --in mappers/weather.xml --out var/managed --managed --dry-run --list > preview.txt
+grep -q '^remove ' preview.txt
+php vendor/bin/archetype codegen --in mappers/weather.xml --out var/managed --managed
+php vendor/bin/archetype codegen --in mappers/weather.xml --out var/clean --managed
+diff -r var/clean var/managed
+
 php vendor/bin/archetype codegen --in mappers --out var/generated
 printf '12\n15\n' > expected.txt
 php run.php > actual.txt

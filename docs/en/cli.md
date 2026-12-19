@@ -39,6 +39,22 @@ Pass an XML file or directory with `--in`. Repeat the option to choose the order
 
 Specify `--out` to keep generated files separate from the input. Without it, the default is `src/` under the Composer project root. When a mapping defines named profiles, select the SQL profile with `--profile` and the relation profile with `--fetch-profile`.
 
+### Removing obsolete classes on rebuild
+
+By default, `codegen` replaces the requested paths, including any manual edits there, and keeps other files. This lets you generate modules one at a time. Both modes check destinations before writing, skip unchanged files and roll back failed replacements.
+
+To remove obsolete classes when you rename a mapper or disable a module, start with a fresh, dedicated directory outside the inputs. Pass **all active inputs together** on every managed build. For example, to disable an alerts module after the first build, run
+
+```sh
+php vendor/bin/archetype codegen --in mappers --in modules/alerts --managed --out var/compiled
+php vendor/bin/archetype codegen --in mappers --managed --out var/compiled --dry-run --list
+php vendor/bin/archetype codegen --in mappers --managed --out var/compiled
+```
+
+The preview shows `create`, `update`, `keep` and `remove` without writing anything. Point Composer at the directory you deploy. Keep `.archetype-codegen.json` with the PHP files. A modified, missing, linked or unexpected file stops the build. Review the difference or build in a fresh directory. Additive writes into managed output are blocked.
+
+Readers can see intermediate states across files. For live applications, build a separate release and switch after success. If `.archetype-codegen.tmp` remains after an interruption, check for another writer. Preserve the directory for inspection, including the original paths under `old/`, and rebuild in a fresh location.
+
 ## Inspect an XML merge
 
 `codegen` and `diagnostics` merge XML in memory. To inspect the merged XML and trace a query back to its source, pass the same inputs to `xml:merge` and export to a separate directory.

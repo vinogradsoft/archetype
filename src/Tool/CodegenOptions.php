@@ -16,6 +16,7 @@ final class CodegenOptions
         public readonly bool $list = false,
         public readonly bool $dryRun = false,
         public readonly string $autoloadPolicy = 'repo',
+        public readonly bool $managed = false,
     ) {
     }
 }

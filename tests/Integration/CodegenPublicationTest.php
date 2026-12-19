@@ -1,0 +1,281 @@
+<?php
+declare(strict_types=1);
+
+namespace Test\Integration;
+
+use Archetype\Codegen\Generator\StubGenerator;
+use Archetype\Tool\CodegenOptions;
+use Archetype\Tool\CodegenTool;
+use Archetype\Tool\ToolException;
+use PHPUnit\Framework\TestCase;
+
+final class CodegenPublicationTest extends TestCase
+{
+    private string $root;
+    private string $out;
+    private string $weather;
+    private string $alerts;
+
+    protected function setUp(): void
+    {
+        $this->root = sys_get_temp_dir() . '/archetype-codegen-' . bin2hex(random_bytes(8));
+        mkdir($this->root . '/in', 0775, true);
+        $this->out = $this->root . '/out';
+        $this->weather = $this->root . '/in/weather.xml';
+        $this->alerts = $this->root . '/in/alerts.xml';
+        file_put_contents($this->weather, '<mapper namespace="App\Weather"><select id="temperature" resultType="array">SELECT 12 AS t</select></mapper>');
+        file_put_contents($this->alerts, '<mapper namespace="App\Alerts"><select id="alert" resultType="array">SELECT 1 AS alert</select></mapper>');
+    }
+
+    protected function tearDown(): void
+    {
+        $entries = new \RecursiveIteratorIterator(
+            new \RecursiveDirectoryIterator($this->root, \FilesystemIterator::SKIP_DOTS),
+            \RecursiveIteratorIterator::CHILD_FIRST
+        );
+        foreach ($entries as $entry) {
+            if (!$entry->isLink() && $entry->isDir()) {
+                rmdir($entry->getPathname());
+            } else {
+                unlink($entry->getPathname());
+            }
+        }
+        rmdir($this->root);
+    }
+
+    public function testDefaultPreflightsEveryDestinationBeforeWritingOrListing(): void
+    {
+        $tool = new CodegenTool();
+        $tool->execute(new CodegenOptions([$this->weather], $this->out));
+        file_put_contents($this->weather, str_replace('12 AS', '15 AS', file_get_contents($this->weather)));
+        mkdir($this->out . '/App/Alerts/AlertsRegistry.php', 0775, true);
+        $before = $this->snapshot($this->out);
+        foreach ([true, false] as $dryRun) {
+            try {
+                $tool->execute(new CodegenOptions([$this->weather, $this->alerts], $this->out, list: true, dryRun: $dryRun));
+                self::fail('Directory instead of a PHP file must fail preflight');
+            } catch (ToolException $e) {
+                self::assertStringContainsString('AlertsRegistry.php', $e->getMessage());
+            }
+            self::assertSame($before, $this->snapshot($this->out));
+        }
+    }
+
+    public function testRebuildWithoutModuleEqualsCleanBuildAndDryRunPredictsIt(): void
+    {
+        $this->cli('--in in --managed --out out --dry-run --list', 0, 'create out/App/Alerts/AlertsMapper.php');
+        self::assertDirectoryDoesNotExist($this->out);
+        $this->cli('--in in --managed --out out', 0, 'Generated 8 files');
+        $before = $this->snapshot($this->out);
+        $this->cli('--in in/weather.xml --managed --out out --list --dry-run', 0, 'remove out/App/Alerts/AlertsMapper.php');
+        self::assertSame($before, $this->snapshot($this->out));
+        $this->cli('--in in/weather.xml --managed --out out --list', 0, 'keep out/App/Weather/WeatherMapper.php');
+        $this->cli('--in in/weather.xml --managed --out fresh', 0, 'Generated 4 files');
+        self::assertSame($this->snapshot($this->root . '/fresh'), $this->snapshot($this->out));
+    }
+
+    public function testDefaultKeepsOtherOutputsAndHasNoManifest(): void
+    {
+        $tool = new CodegenTool();
+        $tool->execute(new CodegenOptions([$this->weather, $this->alerts], $this->out));
+        file_put_contents($this->out . '/Manual.php', 'handwritten');
+        $result = $tool->execute(new CodegenOptions([$this->weather], $this->out, list: true));
+        self::assertCount(4, $result->listedPaths);
+        self::assertSame($this->out . '/App/Weather/WeatherDataAccess.php', $result->listedPaths[0]);
+        self::assertFileExists($this->out . '/App/Alerts/AlertsRegistry.php');
+        self::assertSame(['.', '..', 'App', 'Manual.php'], scandir($this->out));
+        self::assertSame('handwritten', file_get_contents($this->out . '/Manual.php'));
+    }
+
+    public function testLateFailureRestoresBothReplacedAndNewFiles(): void
+    {
+        file_put_contents($this->root . '/First.php', 'old');
+        $before = $this->snapshot($this->root);
+        try {
+            (new StubGenerator())->writeFiles([
+                'First.php' => 'updated',
+                'App/Second.php' => 'new',
+                str_repeat('X', 300) . '.php' => 'exceeds filesystem name limit',
+            ], $this->root);
+            self::fail('Could not publish last filename');
+        } catch (\RuntimeException $e) {
+            self::assertStringContainsString('XXXX', $e->getMessage());
+        }
+        self::assertSame($before, $this->snapshot($this->root));
+    }
+
+    public function testLateManagedFailureRestoresRemovedClassesAndManifest(): void
+    {
+        $tool = new CodegenTool();
+        $tool->execute(new CodegenOptions([$this->weather, $this->alerts], $this->out, managed: true));
+        $before = $this->snapshot($this->out);
+        $original = file_get_contents($this->weather);
+        file_put_contents($this->weather, str_replace('<mapper ', '<mapper classPrefix="' . str_repeat('X', 300) . '" ', $original));
+        try {
+            $tool->execute(new CodegenOptions([$this->weather], $this->out, managed: true));
+            self::fail('Expected to fail during publication');
+        } catch (ToolException $error) {
+            self::assertSame(ToolException::EXIT_IO, $error->exitCode(), $error->getMessage());
+        }
+        self::assertSame($before, $this->snapshot($this->out));
+        file_put_contents($this->weather, $original);
+        $retry = $tool->execute(new CodegenOptions([$this->weather], $this->out, managed: true));
+        self::assertSame('remove', $retry->changes[$this->out . '/App/Alerts/AlertsMapper.php']);
+    }
+
+    public function testManagedRebuildSkipsUnchangedFilesAndReplacesRenamedClasses(): void
+    {
+        $tool = new CodegenTool();
+        $options = new CodegenOptions([$this->weather], $this->out, managed: true);
+        $first = $tool->execute($options);
+        self::assertSame(['create' => 4], array_count_values($first->changes));
+        $data = $this->out . '/App/Weather/WeatherDataAccess.php';
+        $mapper = $this->out . '/App/Weather/WeatherMapper.php';
+        $manifest = $this->out . '/.archetype-codegen.json';
+        foreach ([$manifest, $data, $mapper] as $path) {
+            touch($path, 946684800);
+        }
+        self::assertSame(['keep' => 4], array_count_values($tool->execute($options)->changes));
+        foreach ([$manifest, $data, $mapper] as $path) {
+            self::assertSame(946684800, filemtime($path));
+        }
+        chmod($data, 0600);
+        file_put_contents($this->weather, str_replace('12 AS', '15 AS', file_get_contents($this->weather)));
+        $changed = $tool->execute($options);
+        self::assertSame('update', $changed->changes[$data]);
+        self::assertSame('keep', $changed->changes[$mapper]);
+        self::assertSame(946684800, filemtime($mapper));
+        self::assertSame(0600, fileperms($data) & 0777);
+        self::assertStringContainsString('SELECT 15', file_get_contents($data));
+
+        file_put_contents($this->weather, str_replace('<mapper ', '<mapper classPrefix="Now" ', file_get_contents($this->weather)));
+        $renamed = $tool->execute($options);
+        self::assertSame('remove', $renamed->changes[$data]);
+        self::assertSame('create', $renamed->changes[$this->out . '/App/Weather/NowDataAccess.php']);
+        self::assertFileDoesNotExist($mapper);
+        $tool->execute(new CodegenOptions([$this->weather], $this->root . '/fresh', managed: true));
+        self::assertSame($this->snapshot($this->root . '/fresh'), $this->snapshot($this->out));
+    }
+
+    public static function unsafeOutputs(): iterable
+    {
+        yield 'changed obsolete PHP' => ['edit', 'AlertsMapper.php'];
+        yield 'missing PHP' => ['missing', 'AlertsMapper.php'];
+        yield 'extra PHP' => ['extra', 'Manual.php'];
+        yield 'unrelated text' => ['text', 'README'];
+        yield 'forged path in JSON' => ['path', 'manifest'];
+        yield 'damaged JSON' => ['json', 'manifest'];
+        yield 'missing manifest' => ['unowned', 'empty directory'];
+        yield 'manifest symlink' => ['manifestLink', '.archetype-codegen.json'];
+        yield 'linked file' => ['link', 'AlertsMapper.php'];
+        yield 'hard link' => ['hardlink', 'AlertsMapper.php'];
+        yield 'linked directory' => ['directory', 'Alias'];
+        yield 'another writer or unfinished recovery' => ['lock', 'unfinished', ToolException::EXIT_IO];
+    }
+
+    /**
+     * @group security
+     * @dataProvider unsafeOutputs
+     */
+    public function testManagedRefusesUnverifiedContents(string $case, string $needle, int $status = ToolException::EXIT_INVALID_INPUT): void
+    {
+        $tool = new CodegenTool();
+        $tool->execute(new CodegenOptions([$this->root . '/in'], $this->out, managed: true));
+        $file = $this->out . '/App/Alerts/AlertsMapper.php';
+        $manifest = $this->out . '/.archetype-codegen.json';
+        $external = $this->root . '/Manual.php';
+        file_put_contents($external, 'handwritten');
+        match ($case) {
+            'edit' => file_put_contents($file, 'manually changed'),
+            'missing' => unlink($file),
+            'extra' => copy($external, $this->out . '/Manual.php'),
+            'text' => file_put_contents($this->out . '/README', 'notes'),
+            'path' => file_put_contents($manifest, str_replace('App/Alerts/AlertsMapper.php', '../Manual.php', file_get_contents($manifest))),
+            'json' => file_put_contents($manifest, '{'),
+            'unowned' => unlink($manifest),
+            'manifestLink' => unlink($manifest) && symlink($external, $manifest),
+            'link' => unlink($file) && symlink($external, $file),
+            'hardlink' => link($file, $this->root . '/shared.php'),
+            'directory' => symlink($this->root . '/in', $this->out . '/Alias'),
+            'lock' => mkdir($this->out . '/.archetype-codegen.tmp'),
+        };
+        $before = $this->snapshot($this->root);
+        foreach ([true, false] as $dryRun) {
+            try {
+                $tool->execute(new CodegenOptions([$this->weather], $this->out, dryRun: $dryRun, managed: true));
+                self::fail('Expected to reject ' . $case);
+            } catch (ToolException $e) {
+                self::assertSame($status, $e->exitCode(), $e->getMessage());
+                self::assertStringContainsString($needle, $e->getMessage());
+            }
+            self::assertSame($before, $this->snapshot($this->root));
+        }
+    }
+
+    /** @group security */
+    public function testManagedCannotClaimInputsOrUntrackedFilesAndRequiresExplicitOut(): void
+    {
+        $this->cli('--in in --managed', 2, 'explicit --out');
+        $this->cli('--in in --managed --out in/generated', 2, 'separate');
+        $this->cli('--in in/weather.xml --managed --out in', 2, 'separate');
+        self::assertDirectoryDoesNotExist($this->root . '/in/generated');
+        $this->cli('--in in --out out', 0, 'Generated 8 files');
+        $before = $this->snapshot($this->root);
+        $this->cli('--in in --managed --out out', 2, 'empty directory');
+        self::assertSame($before, $this->snapshot($this->root));
+    }
+
+    /** @group security */
+    public function testOrdinaryPublicationCannotOverwriteManagedFilesOrFollowLinks(): void
+    {
+        (new CodegenTool())->execute(new CodegenOptions([$this->weather], $this->out, managed: true));
+        symlink($this->root . '/in', $this->root . '/alias');
+        $before = $this->snapshot($this->root);
+        foreach ([
+            ['out', 'Other.php'],
+            ['out/App', 'Other.php'],
+            ['.', 'out/App/Other.php'],
+            ['.', 'alias/Other.php'],
+            ['alias', 'Other.php'],
+            ['alias/.', 'Other.php'],
+            ['.', '.archetype-codegen.tmp/extra'],
+            ['.', '.archetype-codegen.json'],
+        ] as [$base, $name]) {
+            try {
+                (new StubGenerator())->writeFiles([$name => 'new'], $this->root . '/' . $base);
+                self::fail("Unsafe target accepted: {$base}/{$name}");
+            } catch (\RuntimeException $e) {
+                self::assertNotSame('', $e->getMessage());
+            }
+            self::assertSame($before, $this->snapshot($this->root));
+        }
+    }
+
+    private function cli(string $arguments, int $expected, string $needle): void
+    {
+        $command = 'cd ' . escapeshellarg($this->root) . ' && ' . escapeshellarg(PHP_BINARY)
+            . ' ' . escapeshellarg(dirname(__DIR__, 2) . '/bin/archetype') . ' codegen ' . $arguments;
+        exec($command . ' 2>&1', $lines, $status);
+        $message = implode("\n", $lines);
+        self::assertSame($expected, $status, $message);
+        self::assertStringContainsString($needle, $message);
+    }
+
+    /** @return array<string,string> Includes empty directories and hidden files. */
+    private function snapshot(string $root): array
+    {
+        $files = [];
+        $entries = new \RecursiveIteratorIterator(
+            new \RecursiveDirectoryIterator($root, \FilesystemIterator::SKIP_DOTS),
+            \RecursiveIteratorIterator::SELF_FIRST
+        );
+        foreach ($entries as $entry) {
+            $path = $entry->getPathname();
+            $files[substr($path, strlen($root) + 1)] = $entry->isLink()
+                ? 'link:' . readlink($path)
+                : ($entry->isDir() ? 'dir' : hash_file('sha256', $path));
+        }
+        ksort($files, SORT_STRING);
+        return $files;
+    }
+}

@@ -8,6 +8,7 @@ final class CodegenResult
     /**
      * @param list<string> $generatedPaths
      * @param list<string> $listedPaths
+     * @param array<string,string>|null $changes Output path => create, update, keep or remove in managed mode.
      */
     public function __construct(
         public readonly int $totalFiles,
@@ -15,6 +16,7 @@ final class CodegenResult
         public readonly bool $dryRun,
         public readonly array $generatedPaths,
         public readonly array $listedPaths,
+        public readonly ?array $changes = null,
     ) {
     }
 }

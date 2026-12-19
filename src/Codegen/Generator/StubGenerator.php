@@ -9,6 +9,7 @@ use Archetype\Codegen\Generator\Planner\MapperWritePlan;
 use Archetype\Codegen\Generator\Planner\SqlPlanner;
 use Archetype\Codegen\Generator\Planner\WriteGraphPlan;
 use Archetype\Codegen\Ir\MapperIr;
+use Archetype\Codegen\Output\GenerationPublisher;
 
 final class StubGenerator
 {
@@ -97,24 +98,6 @@ final class StubGenerator
     {
         $output = new GeneratedFiles();
         $output->add('output', $files);
-        $written = [];
-        $baseDir = rtrim($baseDir, DIRECTORY_SEPARATOR);
-
-        foreach ($output->all() as $rel => $contents) {
-            $path = $baseDir . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $rel);
-            $written[] = $path;
-            if ($dryRun) {
-                continue;
-            }
-            $dir = dirname($path);
-            if (!is_dir($dir) && !mkdir($dir, 0775, true) && !is_dir($dir)) {
-                throw new \RuntimeException("Failed to create directory: {$dir}");
-            }
-            if (file_put_contents($path, $contents) === false) {
-                throw new \RuntimeException("Failed to write file: {$path}");
-            }
-        }
-
-        return $written;
+        return GenerationPublisher::publish($output, $baseDir, $dryRun)->paths;
     }
 }

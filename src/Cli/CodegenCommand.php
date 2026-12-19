@@ -20,6 +20,7 @@ final class CodegenCommand extends ScriptCommand
             ->setDescription('Generate mappers from XML and PHP attributes')
             ->addOption('in', null, InputOption::VALUE_REQUIRED | InputOption::VALUE_IS_ARRAY, 'XML file or directory with mappings or PHP mapper interfaces. Repeat in merge order.')
             ->addOption('out', null, InputOption::VALUE_REQUIRED, 'Output directory for generated files (default: src)')
+            ->addOption('managed', null, InputOption::VALUE_NONE, 'Synchronize a dedicated --out directory with the complete set of inputs')
             ->addOption('autoload', null, InputOption::VALUE_REQUIRED, 'Path to composer autoload.php')
             ->addOption('autoload-policy', null, InputOption::VALUE_REQUIRED, 'Autoload policy: repo|any', 'repo')
             ->addOption('interface', null, InputOption::VALUE_REQUIRED, 'Override interface FQCN from XML')
@@ -47,6 +48,7 @@ final class CodegenCommand extends ScriptCommand
             list: (bool)$input->getOption('list'),
             dryRun: (bool)$input->getOption('dry-run'),
             autoloadPolicy: (string)$input->getOption('autoload-policy'),
+            managed: (bool)$input->getOption('managed'),
         );
 
         try {
@@ -56,8 +58,21 @@ final class CodegenCommand extends ScriptCommand
             return $e->exitCode();
         }
 
-        foreach ($result->listedPaths as $path) {
-            $output->writeln($path, OutputInterface::OUTPUT_RAW);
+        if ($result->changes !== null) {
+            if ($options->list) {
+                foreach ($result->changes as $path => $action) {
+                    $output->writeln("{$action} {$path}", OutputInterface::OUTPUT_RAW);
+                }
+            }
+            $counts = array_count_values($result->changes);
+            $output->writeln(sprintf(
+                'Managed: %d create, %d update, %d keep, %d remove',
+                $counts['create'] ?? 0, $counts['update'] ?? 0, $counts['keep'] ?? 0, $counts['remove'] ?? 0
+            ));
+        } else {
+            foreach ($result->listedPaths as $path) {
+                $output->writeln($path, OutputInterface::OUTPUT_RAW);
+            }
         }
 
         $verb = $result->dryRun ? 'Would generate' : 'Generated';

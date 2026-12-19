@@ -9,6 +9,8 @@ use Archetype\Codegen\Generator\GeneratedFiles;
 use Archetype\Codegen\Generator\GeneratorContext;
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
+use Archetype\Codegen\Output\GenerationPublisher;
+use Archetype\Codegen\Output\OutputException;
 use Archetype\Mapping\Mapper;
 
 final class CodegenTool
@@ -33,7 +35,12 @@ final class CodegenTool
         }
         $autoloadPolicy = $this->normalizeAutoloadPolicy($options->autoloadPolicy);
 
-        $outDir = $options->outDir ?: ($this->repoRoot . DIRECTORY_SEPARATOR . 'src');
+        if ($options->managed && trim((string)$options->outDir) === '') {
+            $this->fail('--managed requires an explicit --out directory', ToolException::EXIT_INVALID_INPUT);
+        }
+        $outDir = $options->outDir !== null && $options->outDir !== ''
+            ? $options->outDir
+            : $this->repoRoot . DIRECTORY_SEPARATOR . 'src';
 
         $this->requireAutoload($options->autoloadPath, $autoloadPolicy);
 
@@ -62,7 +69,17 @@ final class CodegenTool
         }
 
         $output->checkMappedTypes($context, $mappers);
-        $allWritten = $generator->writeFiles($output->all(), $outDir, $options->dryRun);
+        try {
+            $plan = GenerationPublisher::publish(
+                $output,
+                $outDir,
+                $options->dryRun,
+                $options->managed ? $options->inputPaths : null
+            );
+        } catch (OutputException $error) {
+            $this->fail($error->getMessage(), $error->io ? ToolException::EXIT_IO : ToolException::EXIT_INVALID_INPUT);
+        }
+        $allWritten = $plan->paths;
         $listedPaths = [];
         if ($options->list) {
             $listedPaths = $allWritten;
@@ -74,7 +91,8 @@ final class CodegenTool
             $outDir,
             $options->dryRun,
             $allWritten,
-            $listedPaths
+            $listedPaths,
+            $plan->changes
         );
     }
 
