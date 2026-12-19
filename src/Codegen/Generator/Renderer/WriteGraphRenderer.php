@@ -1813,7 +1813,7 @@ PHP;
             }
         }
 
-        return $this->l2CacheSyncRenderer->renderSyncAction($setup, $action, $captureVars, $writeClient);
+        return [...$setup, ...$this->l2CacheSyncRenderer->renderSyncAction([], $action, $captureVars, $writeClient)];
     }
 
     /**

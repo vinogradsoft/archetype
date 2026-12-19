@@ -81,7 +81,7 @@ final class CodegenCollectionCacheDynamicLookupRuntimeTest extends TestCase
         $comment->id = 10;
 
         self::assertSame(0, $client->commentByIdSelectCount());
-        $mapper->deleteComment($comment);
+        self::assertSame(1, $mapper->deleteComment($comment));
 
         self::assertSame(1, $client->commentByIdSelectCount());
         self::assertSame(1, $client->deleteCount());
@@ -343,11 +343,12 @@ final class DynamicLookupCollectionCacheTestClient implements Client
                             static fn(array $comment): bool => (int) ($comment['id'] ?? 0) !== (int) $commentId
                         ));
                     }
+                    return ['rowCount' => 1];
                 }
             }
         }
 
-        return ['lastInsertId' => '0', 'rowCount' => 0, 'rows' => []];
+        return ['rowCount' => 0];
     }
 
     #[\Override]

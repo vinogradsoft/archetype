@@ -37,8 +37,7 @@ final class L2CacheSyncRenderer
         }
         $closureSignature .= ': void {';
 
-        $lines = $setup;
-        $lines[] = "\$__cacheTx = \$this->dataAccess->transactionExecutor({$clientExpr});";
+        $lines = ["\$__cacheTx = \$this->dataAccess->transactionExecutor({$clientExpr});", ...$setup];
         $lines[] = 'if ($__cacheTx instanceof \Archetype\Database\TransactionHookExecutor && $__cacheTx->getLevel() > 0) {';
         $lines[] = "    \$__cacheTx->addAfterCommitCallback({$closureSignature}";
         foreach ($action as $line) {
@@ -60,7 +59,7 @@ final class L2CacheSyncRenderer
      * @param ResolvedKey|null $old
      * @param ResolvedKey|null $where
      * @param ResolvedKey|null $lookup
-     * @return array{string[], string[], string[]}
+     * @return array{string[], string[], string[], ?string} Preparation, eviction, captures and snapshot change condition.
      */
     public function renderCrudEviction(
         CrudEmissionPlan $plan,
@@ -96,10 +95,24 @@ final class L2CacheSyncRenderer
             CrudEmissionPath::UPDATE_GUARDED_CURRENT => [null, null, $this->guardFields($plan)],
         };
 
-        return $this->renderKeyEviction(
+        [$setup, $action, $captures] = $this->renderKeyEviction(
             $relationId, $paramOrder, $counter, $current, $previous, $recovery,
             $guard, '$fields', $previous === null ? null : $snapshotVar,
         );
+
+        $changed = null;
+        if ($previous !== null && $current !== null && $plan->currentKeyMode !== CurrentKeyMode::STABLE) {
+            $different = [];
+            foreach ($paramOrder as $name) {
+                $different[] = "{$previous[1][$name]} !== {$current[1][$name]}";
+            }
+            $changed = "{$snapshotVar} !== null && (" . implode(' || ', $different) . ')';
+            if ($plan->currentKeyMode === CurrentKeyMode::GUARDED) {
+                $changed .= ' && !(' . $this->untouchedFields($this->guardFields($plan), '$fields') . ')';
+            }
+        }
+
+        return [$setup, $action, $captures, $changed];
     }
 
     /** @return string[] */
@@ -110,6 +123,15 @@ final class L2CacheSyncRenderer
             CurrentKeyMode::GUARDED => $plan->guardFields ?? throw new \LogicException('Missing collection key guard fields.'),
             CurrentKeyMode::UNAVAILABLE => throw new \LogicException('A guarded write requires a recoverable collection key.'),
         };
+    }
+
+    /** @param string[] $fields */
+    private function untouchedFields(array $fields, string $fieldsVar): string
+    {
+        return implode(' && ', array_map(
+            static fn(string $name): string => '!array_key_exists(' . var_export($name, true) . ', ' . $fieldsVar . ')',
+            $fields,
+        ));
     }
 
     /**
@@ -155,10 +177,7 @@ final class L2CacheSyncRenderer
             if ($fieldsVar === null) {
                 throw new \LogicException("Missing field mask for {$relationId}.");
             }
-            $guard = implode(' && ', array_map(
-                static fn(string $name): string => '!array_key_exists(' . var_export($name, true) . ', ' . $fieldsVar . ')',
-                $guardFields,
-            ));
+            $guard = $this->untouchedFields($guardFields, $fieldsVar);
             $absent = $snapshotVar === null ? '' : "!is_array({$snapshotVar}) && ";
             $message = "Cached collection relation '{$relationId}' requires deterministic old-key source when dynamic fields mutate collection key.";
             $setup[] = "if ({$absent}!({$guard})) {";

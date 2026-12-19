@@ -528,9 +528,16 @@ PHP;
         $parameter = $statement->getSelectKey()?->getKeyFromParam();
         $provided = $parameter === null ? null : $this->renderScalarKey($writer, $statement, '$' . $parameter);
         $writer->addLines($before);
-        $assign = $type === 'void' && $returning === null ? '' : "{$result} = ";
+        $checkCount = $after !== [] && $statement->getKind() !== StatementIr::KIND_INSERT;
+        $assign = $type === 'void' && $returning === null && !$checkCount ? '' : "{$result} = ";
         $writer->line("{$assign}\$this->dataAccess->{$statement->getId()}({$args});");
-        $writer->addLines($after);
+        if ($checkCount) {
+            $writer->line("if ({$result}['rowCount'] > 0) {");
+            $writer->indent(static fn(CodeWriter $writer) => $writer->addLines($after));
+            $writer->line('}');
+        } else {
+            $writer->addLines($after);
+        }
 
         if ($returning === '*') {
             $this->renderReturningRows($writer, $mapper, $statement, $result);
@@ -671,7 +678,7 @@ PHP;
      */
     private function renderCollectionCacheSyncMutationParts(StatementIr $statement, MapperIr $mapper): array
     {
-        [$ownerSetup, $ownerAction, $ownerCaptureVars] = $this->renderCrudCollectionCacheActions(
+        [$ownerSetup, $ownerAction, $ownerCaptureVars, $ownerChanges] = $this->renderCrudCollectionCacheActions(
             $statement,
             $mapper,
             CrudSide::OWNER,
@@ -680,7 +687,7 @@ PHP;
             $statement,
             $mapper
         );
-        [$targetSetup, $targetAction, $targetCaptureVars] = $this->renderCrudCollectionCacheActions(
+        [$targetSetup, $targetAction, $targetCaptureVars, $targetChanges] = $this->renderCrudCollectionCacheActions(
             $statement,
             $mapper,
             CrudSide::TARGET,
@@ -694,16 +701,17 @@ PHP;
             return [[], []];
         }
 
-        $captureVars = array_values(array_unique($captureVars));
+        $immediate = [...$ownerChanges, ...$targetChanges];
+        $captures = array_values(array_unique($captureVars));
 
         return [
             $setup,
-            $this->l2CacheSyncRenderer->renderSyncAction([], $action, $captureVars, $statement->getClient()),
+            $this->l2CacheSyncRenderer->renderSyncAction($immediate, $action, $captures, $statement->getClient()),
         ];
     }
 
     /**
-     * @return array{0:string[],1:string[],2:string[]}
+     * @return array{string[], string[], string[], string[]} Before SQL, after commit, captures and local snapshot changes.
      */
     private function renderCrudCollectionCacheActions(StatementIr $statement, MapperIr $mapper, CrudSide $side): array
     {
@@ -712,10 +720,10 @@ PHP;
             ? ($this->collectionCache->ownerCrudByStatement[$statement->getId()] ?? [])
             : ($this->collectionCache->targetCrudByStatement[$statement->getId()] ?? []);
         if ($bindings === []) {
-            return [[], [], []];
+            return [[], [], [], []];
         }
 
-        $setup = $action = $captureVars = [];
+        $setup = $action = $captureVars = $changes = [];
         $prefix = $owner ? '$__colCacheOwner' : '$__colCacheTarget';
         $counter = $owner ? 1500 : 2000;
         foreach ($bindings as ['relationId' => $relationId, 'mapId' => $mapId]) {
@@ -737,17 +745,23 @@ PHP;
                 $currentPlan, $mapper, $map, $prefix . 'Arg', $counter,
             );
 
-            $snapshot = $statement->getKind() === StatementIr::KIND_INSERT || $properties === null
+            $identity = $statement->getKind() === StatementIr::KIND_INSERT
                 ? null
-                : $this->resolveResultMapSnapshotVar($mapper, $statement, $map, $counter);
+                : $this->resolveResultMapIdentity($mapper, $statement, $map, $counter);
             $snapshotVar = $old = null;
-            if ($snapshot !== null) {
-                [$snapshotSetup, $snapshotVar] = $snapshot;
-                $old = $this->resolveCollectionCacheSnapshotArgVars(
-                    $paramOrder, $properties, $columns, $snapshotVar, $prefix . 'OldArg', $counter,
-                );
-                if ($old !== null) {
-                    $old[0] = [...$snapshotSetup, ...$old[0]];
+            $type = $this->context->identityTypeLiteral($map);
+            if ($identity !== null) {
+                [$keySetup, $key] = $identity;
+                array_push($setup, ...$keySetup);
+                if ($properties !== null) {
+                    $snapshotVar = '$__targetSnapshot' . $counter;
+                    $old = $this->resolveCollectionCacheSnapshotArgVars(
+                        $paramOrder, $properties, $columns, $snapshotVar, $prefix . 'OldArg', $counter,
+                    );
+                    if ($old !== null) {
+                        $read = "{$snapshotVar} = {$key} !== null ? \$this->snapshotStore->get({$type}, {$key}) : null;";
+                        array_unshift($old[0], $read);
+                    }
                 }
             }
 
@@ -774,21 +788,34 @@ PHP;
 
             $availability = new CrudResolutionAvailability(
                 currentResolved: $current !== null,
-                snapshotResolved: $snapshot !== null,
+                snapshotResolved: $snapshotVar !== null,
                 snapshotOldResolved: $old !== null,
                 whereOldResolved: $where !== null,
                 lookupOldResolved: $lookup !== null,
             );
             $plan = $this->mutationPlanner->planCrudEmission($mapper, $statement, $map, $config, $availability, $side);
-            [$prepare, $evict, $captures] = $this->l2CacheSyncRenderer->renderCrudEviction(
+            [$prepare, $evict, $captures, $changed] = $this->l2CacheSyncRenderer->renderCrudEviction(
                 $plan, $relationId, $paramOrder, $counter, $current, $old, $snapshotVar, $where, $lookup,
             );
             $setup = array_merge($setup, $prepare);
             $action = array_merge($action, $evict);
             $captureVars = array_merge($captureVars, $captures);
+
+            // Direct DML does not publish a graph snapshot. A later move must not reuse the old parent.
+            if ($identity === null) {
+                continue;
+            }
+            $remove = "\$this->snapshotStore->remove({$type}, {$key}, \$__cacheTx);";
+            if ($statement->getKind() === StatementIr::KIND_DELETE) {
+                $changes[] = $remove;
+            } elseif ($changed !== null) {
+                $changes[] = "if ({$changed}) {";
+                $changes[] = '    ' . $remove;
+                $changes[] = '}';
+            }
         }
 
-        return [$setup, $action, $captureVars];
+        return [$setup, $action, $captureVars, $changes];
     }
 
     /**
@@ -1545,7 +1572,7 @@ PHP;
     /**
      * @return array{0:string[],1:string}|null
      */
-    private function resolveResultMapSnapshotVar(
+    private function resolveResultMapIdentity(
         MapperIr $mapper,
         StatementIr $statement,
         ResultMapIr $resultMap,
@@ -1601,12 +1628,9 @@ PHP;
 
         $keyExpr = $this->context->renderKeyExpr($parts);
         $keyVar = '$__targetKey' . $counter;
-        $snapshotVar = '$__targetSnapshot' . $counter;
-        $typeLiteral = var_export(ltrim($resultMap->getType(), '\\'), true);
         $setup[] = "{$keyVar} = {$keyExpr};";
-        $setup[] = "{$snapshotVar} = {$keyVar} !== null ? \$this->snapshotStore->get({$typeLiteral}, {$keyVar}) : null;";
 
-        return [$setup, $snapshotVar];
+        return [$setup, $keyVar];
     }
 
     /**

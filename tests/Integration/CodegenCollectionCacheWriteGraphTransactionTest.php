@@ -21,8 +21,12 @@ use Archetype\Codegen\Post\ExampleNestedCache\ExampleNestedCacheRegistry;
 use Archetype\Codegen\Post\ExampleNestedCache\Post;
 use Archetype\Codegen\Post\ExampleOwnerDynamicGuardedCache\ExampleOwnerDynamicGuardedCacheRegistry;
 use Archetype\Codegen\Post\ExampleOwnerDynamicGuardedCache\Post as GuardedPost;
+use Archetype\Codegen\Post\ExampleOwnerDynamicWhereCache\ExampleOwnerDynamicWhereCacheRegistry;
+use Archetype\Codegen\Post\ExampleOwnerDynamicWhereCache\Post as WherePost;
 use Archetype\Codegen\Relations\ExampleLinkCache\ExampleLinkCacheRegistry;
 use Archetype\Codegen\Relations\ExampleLinkCache\User;
+use Archetype\Codegen\Relations\ExampleOrphanRemovalByOwnerCache\ExampleOrphanRemovalByOwnerCacheRegistry;
+use Archetype\Codegen\Relations\ExampleOrphanRemovalByOwnerCache\User as ProjectOwner;
 use Archetype\Codegen\Runtime\MapperHelper;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
@@ -37,6 +41,8 @@ final class CodegenCollectionCacheWriteGraphTransactionTest extends TestCase
     private ClientRegistry $clients;
     private ArrayL2CacheFactory $cache;
     private StatisticsCacheLogger $logger;
+    /** @var list<string> */
+    private array $sql = [];
 
     public static function setUpBeforeClass(): void
     {
@@ -47,7 +53,9 @@ final class CodegenCollectionCacheWriteGraphTransactionTest extends TestCase
             'post-select-collection-cache-embeddable-key',
             'post-select-collection-cache-graph-fields-guarded',
             'post-select-collection-cache-owner-dynamic-guarded',
+            'post-select-collection-cache-owner-dynamic-where',
             'relation-link-collection-cache',
+            'relation-orphan-removal-by-owner-collection-cache',
         ] as $fixture) {
             $ir = (new MapperXmlParser())->parseFile($root . "/tests/fixtures/xml/codegen/codegen-{$fixture}.xml");
             foreach ((new StubGenerator())->write($ir, $root . '/var/generated') as $file) {
@@ -71,6 +79,13 @@ final class CodegenCollectionCacheWriteGraphTransactionTest extends TestCase
         $this->db->update('CREATE TABLE comments (id INTEGER PRIMARY KEY, post_id INTEGER, body TEXT)');
         $this->db->insert("INSERT INTO posts VALUES (1, 7, 'a', 'One'), (2, 7, 'b', 'Two'), (3, 7, 'c', 'Three')");
         $this->db->insert("INSERT INTO comments VALUES (10, 1, 'first'), (20, 2, 'second'), (30, 3, 'third')");
+    }
+
+    private function recordSql(): void
+    {
+        $this->db->setLogger(function (string $kind): void {
+            $this->sql[] = $kind;
+        });
     }
 
     public static function writes(): iterable
@@ -127,10 +142,7 @@ final class CodegenCollectionCacheWriteGraphTransactionTest extends TestCase
         self::assertNull($mapper->snapshotEntity($comment)['postId']);
         $comment->postId = 2;
 
-        $sql = [];
-        $this->db->setLogger(static function (string $kind) use (&$sql): void {
-            $sql[] = $kind;
-        });
+        $this->recordSql();
         $tx = $this->db->getTransactionManager();
         $tx->beginTransaction();
         if ($graph) {
@@ -138,7 +150,7 @@ final class CodegenCollectionCacheWriteGraphTransactionTest extends TestCase
         } else {
             $mapper->updateComment($comment, ['postId' => true]);
         }
-        self::assertSame(['select', 'update'], $sql);
+        self::assertSame(['select', 'update'], $this->sql);
         self::assertSame(0, $this->logger->summary()['evictions']);
         self::assertTrue($tx->commit());
         self::assertSame(2, $this->logger->summary()['evictions']);
@@ -174,16 +186,13 @@ final class CodegenCollectionCacheWriteGraphTransactionTest extends TestCase
         MapperHelper::assignKey($comment, 'ownerKey', new OwnerKey(8, 2));
         MapperHelper::assignKey($comment, 'body', 'moved');
 
-        $sql = [];
-        $this->db->setLogger(static function (string $kind) use (&$sql): void {
-            $sql[] = $kind;
-        });
+        $this->recordSql();
         if ($graph) {
             $mapper->updateGraph($comment);
         } else {
             $mapper->updateComment($comment);
         }
-        self::assertSame(['select', 'update'], $sql);
+        self::assertSame(['select', 'update'], $this->sql);
         self::assertSame(2, $this->logger->summary()['evictions']);
         self::assertFalse($mapper->containsCollection($relation, $first));
         self::assertFalse($mapper->containsCollection($relation, $second));
@@ -206,10 +215,7 @@ final class CodegenCollectionCacheWriteGraphTransactionTest extends TestCase
         $comment->id = 10;
         $comment->postId = 2;
         $comment->body = 'moved';
-        $sql = [];
-        $this->db->setLogger(static function (string $kind) use (&$sql): void {
-            $sql[] = $kind;
-        });
+        $this->recordSql();
         $tx = $this->db->getTransactionManager();
         $tx->beginTransaction();
         $tx->beginTransaction();
@@ -218,7 +224,7 @@ final class CodegenCollectionCacheWriteGraphTransactionTest extends TestCase
         } else {
             $writer->updateGraph($comment);
         }
-        self::assertSame($managed ? ['update'] : ['select', $operation], $sql);
+        self::assertSame($managed ? ['update'] : ['select', $operation], $this->sql);
         $comment->postId = 3;
         self::assertTrue($tx->commit());
         self::assertSame(0, $this->logger->summary()['evictions']);
@@ -228,6 +234,115 @@ final class CodegenCollectionCacheWriteGraphTransactionTest extends TestCase
         self::assertFalse($reader->containsCollection($relation, ['postId' => 1]));
         self::assertFalse($reader->containsCollection($relation, ['postId' => 2]));
         self::assertTrue($reader->containsCollection($relation, ['postId' => 3]));
+    }
+
+    /** @dataProvider writes */
+    public function testSecondMoveEvictsTheActualOwnerAfterADirectWrite(bool $graph): void
+    {
+        $this->seedPosts();
+        $reader = ExampleNestedCacheRegistry::create($this->clients, $this->cache);
+        $writer = ExampleNestedCacheRegistry::create($this->clients, $this->cache, $this->logger);
+        $comment = $writer->findPostsByUser(7)[0]->comments[0];
+        $comment->postId = 2;
+        self::assertSame(1, $writer->updateComment($comment));
+
+        $reader->findPostsByUser(7);
+        $relation = Post::class . '::comments';
+        foreach ([1, 2, 3] as $id) {
+            self::assertTrue($reader->containsCollection($relation, ['postId' => $id]));
+        }
+
+        $comment->postId = 3;
+        if ($graph) {
+            $writer->updateGraph($comment);
+        } else {
+            self::assertSame(1, $writer->updateComment($comment));
+        }
+        self::assertSame(3, $this->db->select('SELECT post_id FROM comments WHERE id = 10')[0]['post_id']);
+        self::assertFalse($reader->containsCollection($relation, ['postId' => 2]));
+        self::assertFalse($reader->containsCollection($relation, ['postId' => 3]));
+        self::assertTrue($reader->containsCollection($relation, ['postId' => 1]));
+    }
+
+    public function testDirectMoveDiscardsOnlyTheChangedSnapshotAndRollbackRestoresIt(): void
+    {
+        $this->seedPosts();
+        $mapper = ExampleNestedCacheRegistry::create($this->clients, $this->cache, $this->logger);
+        $snapshots = new SharedSnapshotMap();
+        $mapper->setSnapshotMap($snapshots);
+        $comment = $mapper->findPostsByUser(7)[0]->comments[0];
+        $before = $snapshots->get(Comment::class, '10');
+        self::assertSame(1, $before['postId']);
+        $other = $snapshots->get(Comment::class, '20');
+        self::assertSame(2, $other['postId']);
+
+        $tx = $this->db->getTransactionManager();
+        $tx->beginTransaction();
+        $tx->beginTransaction();
+        $comment->postId = 2;
+        self::assertSame(1, $mapper->updateComment($comment));
+        self::assertNull($snapshots->get(Comment::class, '10'));
+        self::assertSame($other, $snapshots->get(Comment::class, '20'));
+        self::assertTrue($tx->rollBack());
+        self::assertSame($before, $snapshots->get(Comment::class, '10'));
+        self::assertTrue($tx->commit());
+        self::assertSame(0, $this->logger->summary()['evictions']);
+    }
+
+    public function testUnmatchedOwnerUpdateKeepsTheSnapshotAndBothCachedLists(): void
+    {
+        $this->seedPosts();
+        $this->db->update('ALTER TABLE comments ADD COLUMN post_slug TEXT');
+        $mapper = ExampleOwnerDynamicWhereCacheRegistry::create($this->clients, $this->cache, $this->logger);
+        $snapshots = new SharedSnapshotMap();
+        $mapper->setSnapshotMap($snapshots);
+        $post = $mapper->findPostsByUser(7)[0];
+        $before = $snapshots->get(WherePost::class, '1');
+        self::assertSame('a', $before['slug']);
+        foreach (['a', 'b'] as $slug) {
+            self::assertTrue($mapper->containsCollection(WherePost::class . '::comments', ['postSlug' => $slug]));
+        }
+        $post->oldSlug = 'missing';
+        $post->slug = 'b';
+        self::assertSame(0, $mapper->updatePost($post, ['slug' => true]));
+        self::assertSame($before, $snapshots->get(WherePost::class, '1'));
+        self::assertSame(0, $this->logger->summary()['evictions']);
+        foreach (['a', 'b'] as $slug) {
+            self::assertTrue($mapper->containsCollection(WherePost::class . '::comments', ['postSlug' => $slug]));
+        }
+    }
+
+    public function testAnUnsavedMoveDoesNotInvalidateTheSnapshotWhenOnlyBodyIsWritten(): void
+    {
+        $this->seedPosts();
+        $mapper = ExampleGraphFieldsGuardedCacheRegistry::create($this->clients, $this->cache, $this->logger);
+        $snapshots = new SharedSnapshotMap();
+        $mapper->setSnapshotMap($snapshots);
+        $comment = $mapper->findPostsByUser(7)[0]->comments[0];
+        $comment->postId = 2;
+        $comment->body = 'edited';
+        self::assertSame(1, $mapper->updateComment($comment, ['body' => true]));
+        self::assertSame(1, $snapshots->get(GuardedComment::class, '10')['postId']);
+        self::assertSame(1, $mapper->updateComment($comment, ['postId' => true]));
+        self::assertSame(2, $this->db->select('SELECT post_id FROM comments WHERE id = 10')[0]['post_id']);
+    }
+
+    public function testDirectDeleteByIdDiscardsTheSnapshotUntilRollback(): void
+    {
+        $this->seedPosts();
+        $mapper = ExampleNestedCacheRegistry::create($this->clients, $this->cache, $this->logger);
+        $snapshots = new SharedSnapshotMap();
+        $mapper->setSnapshotMap($snapshots);
+        $mapper->findPostsByUser(7);
+        $before = $snapshots->get(Comment::class, '10');
+        self::assertSame(1, $before['postId']);
+        $tx = $this->db->getTransactionManager();
+        $tx->beginTransaction();
+        self::assertSame(1, $mapper->deleteComment(10));
+        self::assertNull($snapshots->get(Comment::class, '10'));
+        self::assertTrue($tx->rollBack());
+        self::assertSame($before, $snapshots->get(Comment::class, '10'));
+        self::assertSame(0, $this->logger->summary()['evictions']);
     }
 
     public function testGraphDeleteRollbackPreservesOwnerAndTargetCollections(): void
@@ -293,6 +408,29 @@ XML);
         self::assertSame(0, $this->logger->summary()['evictions']);
         self::assertTrue($tx->commit());
         self::assertSame(1, $this->logger->regionSummary('posts.comments')['evictions']);
+    }
+
+    public function testRemovingOrphansByOwnerEvictsOnceOnlyAfterCommit(): void
+    {
+        $this->db->update('CREATE TABLE projects (id INTEGER PRIMARY KEY, user_id INTEGER)');
+        $this->db->insert('INSERT INTO projects VALUES (42, 7), (43, 8)');
+        $mapper = ExampleOrphanRemovalByOwnerCacheRegistry::create($this->clients, $this->cache, $this->logger);
+        $user = new ProjectOwner();
+        MapperHelper::assignKey($user, 'id', 7);
+
+        $tx = $this->db->getTransactionManager();
+        $tx->beginTransaction();
+        $mapper->removeOrphansByOwner($user, 'projects');
+        self::assertSame([['id' => 43]], $this->db->select('SELECT id FROM projects'));
+        self::assertTrue($tx->rollBack());
+        self::assertCount(2, $this->db->select('SELECT id FROM projects'));
+        self::assertSame(0, $this->logger->summary()['evictions']);
+
+        $tx->beginTransaction();
+        $mapper->removeOrphansByOwner($user, 'projects');
+        self::assertSame(0, $this->logger->summary()['evictions']);
+        self::assertTrue($tx->commit());
+        self::assertSame(1, $this->logger->summary()['evictions']);
     }
 
     public function testReplacingLinksInsideRolledBackSavepointKeepsTheOwnerKey(): void
