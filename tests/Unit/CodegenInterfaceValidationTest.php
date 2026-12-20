@@ -75,7 +75,7 @@ final class CodegenInterfaceValidationTest extends TestCase
             '<mapper namespace="Test\Queries"><select id="read" resultType="int">SELECT #{other.id}</select></mapper>',
             InheritedRelativeInput::class,
         );
-        $signature = $mapper->getStatement('read')->getMethodSignature();
+        $signature = $mapper->getStatement('read')->signature;
         self::assertSame(RelativeInput::class, $signature->parameterClass('other'));
     }
 
@@ -141,14 +141,14 @@ final class CodegenInterfaceValidationTest extends TestCase
         $statement = $plain->getStatement('all');
 
         $numeric = (new GeneratorContext($first))->parameters($first->select('all'));
-        $implicit = new StatementParameters($statement->getParamOrder(), $statement->getMethodSignature());
+        $implicit = new StatementParameters($statement->getParamOrder(), $statement->signature);
         $text = (new GeneratorContext($second))->parameters($second->select('all'));
         self::assertSame('int $key', $numeric->declaration);
         self::assertSame('mixed $key', $implicit->declaration);
         self::assertSame('string $key', $text->declaration);
         self::assertSame('$key', $numeric->arguments);
         $statement = $parser->validateXml(str_replace('#{key}', '#{key}, #{limit}', $xml))->getStatement('all');
-        $updated = new StatementParameters($statement->getParamOrder(), $statement->getMethodSignature());
+        $updated = new StatementParameters($statement->getParamOrder(), $statement->signature);
         self::assertSame('mixed $key, mixed $limit', $updated->declaration);
         self::assertSame('$key, $limit', $updated->arguments);
         self::assertSame('$key', $implicit->arguments);

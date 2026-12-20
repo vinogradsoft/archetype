@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 
-namespace Archetype\Codegen\Validation;
+namespace Archetype\Codegen\Php;
 
 use Archetype\Codegen\MappingException;
 

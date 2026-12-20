@@ -8,11 +8,12 @@ use Archetype\Codegen\Analysis\SqlTemplate;
 use Archetype\Codegen\Dialect\UpsertDialect;
 use Archetype\Codegen\Ir\InsertOptionsIr;
 use Archetype\Codegen\Ir\MapperIr;
-use Archetype\Codegen\Ir\ParamIr;
 use Archetype\Codegen\Ir\SelectOptionsIr;
-use Archetype\Codegen\Ir\Sql\InputSource;
 use Archetype\Codegen\Ir\Sql\SqlNode;
+use Archetype\Codegen\Ir\SqlInputsIr;
 use Archetype\Codegen\Ir\StatementIr;
+use Archetype\Codegen\Ir\UpdateOptionsIr;
+use Archetype\Codegen\Ir\WriteOptionsIr;
 use Archetype\Codegen\MappingException;
 use Archetype\Sql\SqlClauses;
 use DOMElement;
@@ -41,6 +42,15 @@ final class StatementBuilder
     }
 
     public function build(DOMElement $node, MapperIr $mapper): StatementIr
+    {
+        try {
+            return $this->parse($node, $mapper);
+        } catch (\InvalidArgumentException $error) {
+            throw new MappingException($error->getMessage(), previous: $error);
+        }
+    }
+
+    private function parse(DOMElement $node, MapperIr $mapper): StatementIr
     {
         $tag = $node->nodeName;
         $allowed = self::ATTRIBUTES[$tag] ?? throw new MappingException("Unsupported statement: <{$tag}>");
@@ -76,37 +86,22 @@ final class StatementBuilder
         if ($bulkParam !== null && !$this->isValidIdentifier($bulkParam)) {
             throw new MappingException("Invalid bulkParam name: {$bulkParam}");
         }
+        [$policy, $actor] = $this->writePolicy($mapper, $tag, $id, $tenantColumn, $tenantParam);
         $insert = $tag === StatementIr::KIND_INSERT
-            ? $this->insert->parse(
-                $node, $resultMapId, $rawSql, $selectKey, $bulkParam, $effectiveTextSubstitution, $upsert,
-            )
+            ? $this->insert->parse($node, $rawSql, $selectKey, $effectiveTextSubstitution, $upsert, $policy)
             : null;
-        $sqlResult = $this->finalizeSql(
+        $update = $tag === StatementIr::KIND_UPDATE ? $this->updateOptions($node, $policy) : null;
+        $write = $select === null ? $this->writeOptions($node, $bulkParam, $actor) : null;
+        [$sql, $inputs] = $this->finalizeSql(
             $tag, $id, $nodes, $staticSql, $select, $insert, $upsert, $bulkParam, $effectiveTextSubstitution,
         );
-        $statement = new StatementIr($tag, $id, $sqlResult['sql'], $client, $resultMapId, $select, $insert);
-        $statement->setProfile($profile);
-        if ($staticSql === null) {
-            $statement->setSqlNodes($nodes, $sqlResult['localInputs']);
-        }
-        $statement->setTestParams($sqlResult['testParams']);
-        $statement->setForeachCollections($sqlResult['foreachCollections']);
-        $statement->setBindNames($sqlResult['bindNames']);
-        $statement->setBindParams($sqlResult['bindParams']);
-        $statement->setTextParams($sqlResult['textParams']);
-        $statement->setTextSubstitution($effectiveTextSubstitution === 'none' ? null : $effectiveTextSubstitution);
-        $statement->setTenantScope($tenantColumn, $tenantParam);
-        if ($tag !== StatementIr::KIND_SELECT) {
-            $statement->setBulkParam($bulkParam);
-            $this->configureWrite($node, $statement);
-            if ($tag !== StatementIr::KIND_DELETE) {
-                $this->resolveWritePolicy($mapper, $statement);
-            }
-        }
-        foreach ($sqlResult['params'] as $index => $name) {
-            $statement->addParam(new ParamIr($name, $index + 1));
-        }
-        return $statement;
+        return new StatementIr(
+            $tag, $id, $sql, $client, $resultMapId,
+            select: $select, insert: $insert, update: $update, write: $write, profile: $profile,
+            inputs: $inputs, sqlNodes: $staticSql === null ? $nodes : null,
+            textSubstitution: $effectiveTextSubstitution === 'none' ? null : $effectiveTextSubstitution,
+            tenantColumn: $tenantColumn, tenantParam: $tenantParam,
+        );
     }
 
     private function selectKeyNode(DOMElement $node): ?DOMElement
@@ -133,35 +128,35 @@ final class StatementBuilder
         return $selectKeyNode;
     }
 
-    private function configureWrite(DOMElement $node, StatementIr $statement): void
+    private function writeOptions(DOMElement $node, ?string $bulkParam, ?string $actor): WriteOptionsIr
     {
-        $tag = $statement->getKind();
-        $writeMapId = $this->readOptionalNonEmptyAttribute($node, 'writeMap');
-        $writeParam = $this->readOptionalNonEmptyAttribute($node, 'writeParam');
-        $resultCacheEvict = $this->readOptionalBoolAttribute($node, 'cacheEvict') ?? true;
-        $rawResultCacheEvictRegions = $this->readOptionalNonEmptyAttribute($node, 'cacheEvictRegions');
-
-        if ($writeParam !== null && $writeMapId === null) {
-            throw new MappingException('writeParam requires writeMap');
-        }
-        $statement->setWriteMapId($writeMapId);
-        $statement->setWriteParam($writeParam);
-        $statement->setResultCacheEvict($resultCacheEvict);
-        $statement->setResultCacheEvictRegions(
-            $this->validateCacheEvictRegions($tag, $statement->getId(), $resultCacheEvict, $rawResultCacheEvictRegions),
+        return new WriteOptionsIr(
+            writeMapId: $this->readOptionalNonEmptyAttribute($node, 'writeMap'),
+            writeParam: $this->readOptionalNonEmptyAttribute($node, 'writeParam'),
+            bulkParam: $bulkParam,
+            cacheEvict: $this->readOptionalBoolAttribute($node, 'cacheEvict') ?? true,
+            cacheEvictRegions: $this->parseRegionList(
+                $this->readOptionalNonEmptyAttribute($node, 'cacheEvictRegions'), 'cacheEvictRegions',
+                "<{$node->nodeName} id=\"{$node->getAttribute('id')}\">",
+            ),
+            auditActorParam: $actor,
         );
-        if ($tag === StatementIr::KIND_UPDATE) {
-            $optimisticLock = $this->readOptionalBoolAttribute($node, 'optimisticLock');
-            $versionProperty = $this->readOptionalNonEmptyAttribute($node, 'versionProperty');
-            if ($versionProperty !== null && !$this->isValidIdentifier($versionProperty)) {
-                throw new MappingException("Invalid versionProperty name: {$versionProperty}");
-            }
-            if ($versionProperty !== null && $optimisticLock !== true) {
-                throw new MappingException('versionProperty requires optimisticLock="true"');
-            }
-            $statement->setOptimisticLock($optimisticLock ?? false);
-            $statement->setVersionProperty($versionProperty);
+    }
+
+    /** @param array<string, string> $policy */
+    private function updateOptions(DOMElement $node, array $policy): UpdateOptionsIr
+    {
+        $property = $this->readOptionalNonEmptyAttribute($node, 'versionProperty');
+        if ($property !== null && !$this->isValidIdentifier($property)) {
+            throw new MappingException("Invalid versionProperty name: {$property}");
         }
+        $assignments = [];
+        foreach ($policy as $column => $expression) {
+            $assignments[] = $column . ' = ' . $expression;
+        }
+        return new UpdateOptionsIr(
+            $this->readOptionalBoolAttribute($node, 'optimisticLock') ?? false, $property, $assignments,
+        );
     }
 
     public static function assertTextSubstitution(string $mode, string $context): void
@@ -170,21 +165,6 @@ final class StatementBuilder
         if (!in_array($mode, $allowed, true)) {
             throw new MappingException("Unsupported {$context} textSubstitution '{$mode}'");
         }
-    }
-
-    /** @return string[] */
-    private function validateCacheEvictRegions(string $tag, string $id, bool $resultCacheEvict, ?string $rawResultCacheEvictRegions): array
-    {
-        if ($rawResultCacheEvictRegions !== null && !$resultCacheEvict) {
-            throw new MappingException(
-                "cacheEvictRegions requires cacheEvict=\"true\" in <{$tag} id=\"{$id}\">"
-            );
-        }
-        return $this->parseRegionList(
-            $rawResultCacheEvictRegions,
-            'cacheEvictRegions',
-            "<{$tag} id=\"{$id}\">"
-        );
     }
 
     /** @return string[] */
@@ -223,11 +203,19 @@ final class StatementBuilder
         return [null, null];
     }
 
-    private function resolveWritePolicy(MapperIr $mapper, StatementIr $statement): void
-    {
-        $insert = $statement->getKind() === StatementIr::KIND_INSERT;
+    /** @return array{array<string, string>, ?string} Column expressions and the actor they reference. */
+    private function writePolicy(
+        MapperIr $mapper,
+        string $tag,
+        string $id,
+        ?string $tenantColumn,
+        ?string $tenant,
+    ): array {
+        if ($tag !== StatementIr::KIND_INSERT && $tag !== StatementIr::KIND_UPDATE) {
+            return [[], null];
+        }
+        $insert = $tag === StatementIr::KIND_INSERT;
         $actor = $mapper->getAuditActorParam();
-        $tenant = $statement->getTenantParam();
         $values = [];
         $seen = [];
         foreach ([
@@ -235,7 +223,7 @@ final class StatementBuilder
             [$mapper->getAuditUpdatedAtColumn(), 'CURRENT_TIMESTAMP'],
             [$insert ? $mapper->getAuditCreatedByColumn() : null, ':' . $actor],
             [$mapper->getAuditUpdatedByColumn(), ':' . $actor],
-            [$insert ? $statement->getTenantColumn() : null, ':' . $tenant],
+            [$insert ? $tenantColumn : null, ':' . $tenant],
         ] as [$column, $expression]) {
             if ($column === null) {
                 continue;
@@ -244,38 +232,18 @@ final class StatementBuilder
             $column = str_contains($column, '.') ? explode('.', $column, 2)[1] : $column;
             $key = strtolower($column);
             if (isset($seen[$key])) {
-                throw new MappingException("Duplicate policy column '{$column}' in '{$statement->getId()}'");
+                throw new MappingException("Duplicate policy column '{$column}' in '{$id}'");
             }
             $seen[$key] = true;
             $values[$column] = $expression;
         }
-        if ($actor !== null && ($mapper->getAuditUpdatedByColumn() !== null
-            || ($insert && $mapper->getAuditCreatedByColumn() !== null))) {
-            $statement->setAuditBindParams([$actor]);
-        }
-        if ($insert) {
-            $statement->setInsertPolicyValues($values);
-        } else {
-            $assignments = [];
-            foreach ($values as $column => $expression) {
-                $assignments[] = $column . ' = ' . $expression;
-            }
-            $statement->setAuditUpdateAssignments($assignments);
-        }
+        $usesActor = $mapper->getAuditUpdatedByColumn() !== null || ($insert && $mapper->getAuditCreatedByColumn() !== null);
+        return [$values, $usesActor ? $actor : null];
     }
 
     /**
      * @param SqlNode[] $nodes
-     * @return array{
-     *   sql: string,
-     *   params: string[],
-     *   textParams: string[],
-     *   testParams: string[],
-     *   foreachCollections: array<string, array<string, ?string>>,
-     *   localInputs: array<int, array<string, InputSource>>,
-     *   bindNames: string[],
-     *   bindParams: string[],
-     * }
+     * @return array{string, SqlInputsIr}
      */
     private function finalizeSql(
         string $tag,
@@ -294,29 +262,25 @@ final class StatementBuilder
         $hasDynamic = $staticSql === null;
         $sql = $staticSql ?? '';
 
-        $inputs = SqlInputCollector::collect($nodes);
+        $inputs = SqlInputCollector::collect($nodes, $select->globalFilterParams ?? []);
         if ($bulkParam !== null) {
             if ($hasDynamic) {
                 throw new MappingException("bulkParam is not supported with dynamic SQL in <{$tag} id=\"{$id}\">");
             }
-            if ($inputs['hasText']) {
+            if ($inputs->hasText) {
                 throw new MappingException("bulkParam is not supported with text substitution in <{$tag} id=\"{$id}\">");
             }
-            if (in_array($bulkParam, $inputs['params'], true)
-                || !array_any($inputs['params'], static fn(string $name): bool => str_starts_with($name, $bulkParam . '.'))) {
+            if (in_array($bulkParam, $inputs->params, true)
+                || !array_any($inputs->params, static fn(string $name): bool => str_starts_with($name, $bulkParam . '.'))) {
                 throw new MappingException("Bulk statement '{$id}' must reference item fields as #{{$bulkParam}.field}");
             }
-        }
-        $effectiveGlobalFilterParams = $select->globalFilterParams ?? [];
-        if ($effectiveGlobalFilterParams !== []) {
-            $inputs['params'] = array_values(array_unique([...$inputs['params'], ...$effectiveGlobalFilterParams]));
         }
 
         if ($upsert !== null && $insert !== null) {
             if ($hasDynamic) {
                 throw new MappingException("upsert is not supported with dynamic SQL in <insert id=\"{$id}\">");
             }
-            if ($inputs['hasText']) {
+            if ($inputs->hasText) {
                 throw new MappingException("upsert is not supported with text substitution in <insert id=\"{$id}\">");
             }
             try {
@@ -332,11 +296,10 @@ final class StatementBuilder
         }
 
         // Text substitution guard
-        if ($inputs['hasText'] && ($effectiveTextSubstitution === null || $effectiveTextSubstitution === 'none')) {
+        if ($inputs->hasText && ($effectiveTextSubstitution === null || $effectiveTextSubstitution === 'none')) {
             throw new MappingException("Text substitution requires textSubstitution for <{$tag} id=\"{$id}\">");
         }
 
-        unset($inputs['hasText']);
-        return ['sql' => $sql, ...$inputs];
+        return [$sql, $inputs];
     }
 }

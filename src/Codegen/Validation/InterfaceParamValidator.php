@@ -4,13 +4,12 @@ declare(strict_types=1);
 namespace Archetype\Codegen\Validation;
 
 use Archetype\Codegen\Analysis\PhpNames;
-use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\MethodSignatureIr;
 use Archetype\Codegen\Ir\SelectKeyIr;
 use Archetype\Codegen\Ir\SignatureTypeIr;
 use Archetype\Codegen\Ir\StatementIr;
 use Archetype\Codegen\Linking\LinkedMapping;
-use Archetype\Codegen\Linking\ParameterReferences;
+use Archetype\Codegen\Linking\LinkedStatement;
 use Archetype\Codegen\MappingException;
 use Archetype\Policy\PolicyScopeProvider;
 
@@ -20,67 +19,66 @@ final class InterfaceParamValidator
 
     /** @var array<string, SignatureTypeIr> */
     private array $unused;
+    private readonly StatementIr $statement;
+    private readonly MethodSignatureIr $signature;
 
     private function __construct(
         private readonly string $interface,
-        private readonly StatementIr $statement,
-        private readonly MethodSignatureIr $signature,
-        private readonly ParameterReferences $bindings,
+        private readonly LinkedStatement $linked,
     ) {
-        $this->unused = $signature->parameters;
+        $this->statement = $linked->statement;
+        $this->signature = $this->statement->signature
+            ?? throw new MappingException("Method not found in interface {$interface}: {$this->statement->id}");
+        $this->unused = $this->signature->parameters;
     }
 
     public static function validate(LinkedMapping $linked): void
     {
-        $mapper = $linked->mapper;
-        $interface = $mapper->getInterface();
+        $interface = $linked->mapper->getInterface();
         if ($interface === null) {
             return;
         }
-        foreach ($mapper->getStatements() as $method => $statement) {
+        foreach ($linked->statements as $entry) {
             try {
-                $signature = $statement->getMethodSignature()
-                    ?? throw new MappingException("Method not found in interface {$interface->name}: {$method}");
-                (new self($interface->name, $statement, $signature, $linked->parameters[$method]))->validateStatement($mapper);
+                (new self($interface->name, $entry))->validateStatement();
             } catch (MappingException $error) {
-                throw $error->inStatement($statement);
+                throw $error->inStatement($entry->statement);
             }
         }
     }
 
-    private function validateStatement(MapperIr $mapper): void
+    private function validateStatement(): void
     {
-        $bulk = $this->statement->getBulkParam();
+        $bulk = $this->statement->write?->bulkParam;
         if ($bulk !== null) {
             $this->validateBulkParameter($bulk);
         }
         $this->validateSql($bulk);
-        foreach ($this->bindings->modifiers as $name) {
+        foreach ($this->linked->modifiers as $name) {
             unset($this->unused[$name]);
         }
         $this->validatePolicies();
         $this->validateBindings();
-        $key = $this->statement->getSelectKey();
+        $key = $this->statement->insert?->selectKey;
         if ($key !== null) {
             $this->validateSelectKey($key);
         }
         $this->validateDynamicSql();
-        $keySource = $key?->getKeyFromParam();
+        $keySource = $key?->keyFromParam;
         if ($keySource !== null) {
             $this->validateKeySource($keySource);
         }
-        $writeMap = $this->statement->getWriteMapId();
-        if ($writeMap !== null) {
-            $this->validateWriteMap($mapper, $writeMap);
+        if ($this->linked->writeMap !== null) {
+            $this->validateWriteMap();
         }
-        $assignment = $this->statement->getAssignToParam();
+        $assignment = $this->statement->insert?->assignToParam;
         if ($assignment !== null) {
-            $this->validateAssignment($mapper, $assignment);
+            $this->validateAssignment($assignment);
         }
 
         if ($this->unused !== []) {
             throw new MappingException(
-                'Interface parameters not used in SQL for ' . $this->statement->getId() . ': ' . implode(', ', array_keys($this->unused))
+                'Interface parameters not used in SQL for ' . $this->statement->id . ': ' . implode(', ', array_keys($this->unused))
             );
         }
     }
@@ -95,7 +93,7 @@ final class InterfaceParamValidator
 
     private function validateBulkParameter(string $name): void
     {
-        $method = $this->statement->getId();
+        $method = $this->statement->id;
         $type = $this->signature->parameters[$name]
             ?? throw new MappingException("Unknown bulkParam '{$name}' for method {$method} in {$this->interface}");
         if (!$type->acceptsCollection()) {
@@ -106,8 +104,8 @@ final class InterfaceParamValidator
 
     private function validateSql(?string $bulk): void
     {
-        $method = $this->statement->getId();
-        $bindings = $this->statement->getBindNames();
+        $method = $this->statement->id;
+        $bindings = $this->statement->inputs->bindNames;
         if ($bindings !== []) {
             $collisions = array_intersect($bindings, array_keys($this->signature->parameters));
             if ($collisions !== []) {
@@ -117,11 +115,11 @@ final class InterfaceParamValidator
             }
         }
 
-        $bound = $this->statement->getParamNames();
-        $text = $this->statement->getTextParams();
+        $bound = $this->statement->inputs->params;
+        $text = $this->statement->inputs->textParams;
         $params = $text === [] ? $bound : array_values(array_unique([...$bound, ...$text]));
         foreach ($params as $param) {
-            [$root, $property] = $this->bindings->paths[$param];
+            [$root, $property] = $this->linked->paths[$param];
             if ($root === $bulk) {
                 continue;
             }
@@ -142,7 +140,7 @@ final class InterfaceParamValidator
             : $type->acceptsScalarBinding() || ($textOnly && $this->isTextParamType($type));
         if (!$valid) {
             throw new MappingException(
-                "Unsupported parameter type for {$context} '{$param}' in {$this->interface}::{$this->statement->getId()}()"
+                "Unsupported parameter type for {$context} '{$param}' in {$this->interface}::{$this->statement->id}()"
             );
         }
     }
@@ -155,14 +153,14 @@ final class InterfaceParamValidator
 
     private function validatePolicies(): void
     {
-        $deleted = $this->statement->getWithDeletedParam();
+        $deleted = $this->statement->select?->withDeletedParam;
         if ($deleted !== null) {
             $type = $this->useParameter($deleted, 'withDeletedParam');
             if (!in_array(strtolower((string)$type->name), ['bool', 'boolean'], true)) {
                 throw new MappingException("withDeletedParam '{$deleted}' must be bool in {$this->interface}");
             }
         }
-        $scope = $this->statement->getPolicyScopeParam();
+        $scope = $this->statement->select?->policyScopeParam;
         if ($scope !== null) {
             $class = $this->useParameter($scope, 'policyScopeParam')->className();
             if ($class === null || !is_a($class, PolicyScopeProvider::class, true)) {
@@ -171,11 +169,12 @@ final class InterfaceParamValidator
                 );
             }
         }
-        $tenant = $this->statement->getTenantParam();
+        $tenant = $this->statement->tenantParam;
         if ($tenant !== null) {
             $this->validatePolicyScalar($tenant, 'tenantParam');
         }
-        foreach ($this->statement->getAuditBindParams() as $actor) {
+        $actor = $this->statement->write?->auditActorParam;
+        if ($actor !== null) {
             $this->validatePolicyScalar($actor, 'auditActorParam');
         }
     }
@@ -189,22 +188,22 @@ final class InterfaceParamValidator
 
     private function validateBindings(): void
     {
-        foreach ($this->statement->getBindParams() as $param) {
-            [$root, $property] = $this->bindings->paths[$param];
+        foreach ($this->statement->inputs->bindParams as $param) {
+            [$root, $property] = $this->linked->paths[$param];
             $this->validateValue($this->useParameter($root, 'bind'), $property, $param, 'bind');
         }
     }
 
     private function validateSelectKey(SelectKeyIr $key): void
     {
-        $bound = $key->getParams();
-        $params = [...$bound, ...$key->getTextParams()];
+        $bound = $key->inputs->params;
+        $params = [...$bound, ...$key->inputs->textParams];
         // Only the linked recipient can be used exclusively as an output.
-        if ($key->getKeyParam() !== null) {
-            unset($this->unused[$key->getKeyParam()]);
+        if ($key->keyParam !== null) {
+            unset($this->unused[$key->keyParam]);
         }
         foreach ($params as $param) {
-            [$root, $property] = $this->bindings->paths[$param];
+            [$root, $property] = $this->linked->paths[$param];
             $type = $this->useParameter($root, 'selectKey');
             $this->validateValue($type, $property, $param, 'selectKey placeholder', !in_array($param, $bound, true));
         }
@@ -212,14 +211,14 @@ final class InterfaceParamValidator
 
     private function validateDynamicSql(): void
     {
-        foreach ($this->statement->getTestParams() as $param) {
-            [$root, $property] = $this->bindings->paths[$param];
+        foreach ($this->statement->inputs->testParams as $param) {
+            [$root, $property] = $this->linked->paths[$param];
             $type = $this->useParameter($root, 'test expression');
             if ($property !== null && !$type->isObject() && !($type->builtin && $type->acceptsCollection())) {
                 throw new MappingException("Unsupported parameter type for test expression '{$param}' in {$this->interface}");
             }
         }
-        foreach ($this->statement->getForeachCollections() as $name) {
+        foreach (array_keys($this->statement->inputs->foreachCollections) as $name) {
             if (!$this->useParameter($name, 'foreach collection')->acceptsCollection()) {
                 throw new MappingException("Unsupported parameter type for foreach collection '{$name}' in {$this->interface}");
             }
@@ -235,23 +234,23 @@ final class InterfaceParamValidator
         }
     }
 
-    private function validateWriteMap(MapperIr $mapper, string $id): void
+    private function validateWriteMap(): void
     {
-        $map = $mapper->getWriteMap($id) ?? throw new MappingException("Unknown writeMap id: {$id}");
+        $map = $this->linked->writeMap;
         $target = $this->normalizeClassName($map->getType());
-        $name = $this->statement->getWriteParam() ?? throw new \LogicException("Unlinked writeMap '{$id}'");
+        $name = $this->statement->write->writeParam ?? throw new \LogicException("Unlinked writeMap '{$map->getId()}'");
         if ($this->useParameter($name, 'writeMap')->className() !== $target) {
             throw new MappingException("writeParam '{$name}' does not match writeMap type '{$map->getType()}'");
         }
     }
 
-    private function validateAssignment(MapperIr $mapper, string $name): void
+    private function validateAssignment(string $name): void
     {
         $type = $this->useParameter($name, 'assignToParam');
         if ($type->className() === null || $type->allowsNull) {
             throw new MappingException("assignToParam '{$name}' requires a non-null class parameter in {$this->interface}");
         }
-        $map = $mapper->getResultMap($this->statement->getResultMapId() ?? '');
+        $map = $this->linked->resultMap;
         if ($map !== null && $type->className() !== $this->normalizeClassName($map->getType())) {
             throw new MappingException(
                 "assignToParam '{$name}' must match resultMap type '{$map->getType()}' in {$this->interface}"

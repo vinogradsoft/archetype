@@ -5,7 +5,6 @@ namespace Archetype\Codegen\Analysis;
 
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\ResultMapIr;
-use Archetype\Codegen\Ir\StatementIr;
 
 /** @internal Infrastructure required by the selected profile after binding interface signatures. */
 final readonly class MapperFeatures
@@ -21,31 +20,31 @@ final readonly class MapperFeatures
     public bool $mappedCache;
     public bool $transactionAccess;
 
-    public function __construct(MapperIr $mapper)
+    /** @param array<string, RelationQuery> $queries */
+    public function __construct(MapperIr $mapper, array $queries)
     {
         $regions = $secondary = $tracked = $targets = [];
         $cache = $writes = $transactions = false;
         foreach ($mapper->getStatements() as $statement) {
-            $region = $statement->getResultCacheRegion();
+            $region = $statement->select?->resultCacheRegion;
             if ($region !== null) {
                 $regions[$region] = $region;
             }
-            // keyProperty requires rollback even before its recipient parameter is resolved.
-            $transactions = $transactions || $statement->getLockMode() !== null
-                || $statement->getSelectKey()?->getKeyProperty() !== null || $statement->getAssignToParam() !== null;
-            if ($statement->getKind() !== StatementIr::KIND_SELECT) {
+            $transactions = $transactions || $statement->select?->lockMode !== null
+                || $statement->insert?->selectKey?->keyProperty !== null || $statement->insert?->assignToParam !== null;
+            if ($statement->select === null) {
                 $writes = true;
                 continue;
             }
-            $id = $statement->getResultMapId();
+            $id = $statement->resultMapId;
             $map = $id === null ? null : $mapper->getResultMap($id);
             if ($map === null || $map->getIdColumns() === []) {
                 continue;
             }
-            if (!$statement->isReadOnly() && !$statement->isNoIdentity() && $statement->getReturnType() !== 'void') {
-                $tracked[$statement->getId()] = true;
+            if (!$statement->select->readOnly && !$statement->select->noIdentity && $statement->getReturnType() !== 'void') {
+                $tracked[$statement->id] = true;
             }
-            if ($statement->getPrimaryKeyBindings() !== []) {
+            if ($statement->primaryKeyBindings !== []) {
                 $targets[$map->getIdentityType()] = $map;
             }
         }
@@ -59,11 +58,10 @@ final readonly class MapperFeatures
                 $transactions = $transactions || $relation->getUpdateBatchId() !== null
                     || $relation->getDeleteBatchId() !== null || $relation->getOrphanRemovalByOwnerId() !== null;
             }
-            foreach ([...$map->getAssociations(), ...$map->getCollections()] as $relation) {
-                $id = $relation->getSelectId();
-                if ($id !== null && ($relation->isSelectBatch() || $relation->hasCache())) {
-                    $secondary[$relation->getSelectBatchId() ?? $id] = true;
-                }
+        }
+        foreach ($queries as $query) {
+            if ($query->batchSelect !== null || $query->cacheId !== null) {
+                $secondary[($query->batchSelect ?? $query->select)->id] = true;
             }
         }
         sort($regions, SORT_STRING);

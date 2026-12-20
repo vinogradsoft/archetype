@@ -73,9 +73,9 @@ XML;
 </mapper>
 XML;
         $statement = (new MappingCompiler())->compileXml($xml)->mapper->getStatement('find');
-        self::assertSame("SELECT {$expected}, :value", $statement->getSql());
-        self::assertSame(['value'], $statement->getParamNames());
-        self::assertSame([], $statement->getTextParams());
+        self::assertSame("SELECT {$expected}, :value", $statement->sql);
+        self::assertSame(['value'], $statement->inputs->params);
+        self::assertSame([], $statement->inputs->textParams);
     }
 
     /** @return iterable<string, array{string}> */
@@ -126,7 +126,7 @@ XML;
         $statement = $mapper->getStatement('getUser');
         $this->assertNotNull($statement);
 
-        $normalized = $this->normalizeSql($statement->getSql());
+        $normalized = $this->normalizeSql($statement->sql);
         $this->assertSame(
             'SELECT id, username, uuid FROM users WHERE id = :id',
             $normalized
@@ -165,7 +165,7 @@ XML;
         $this->assertNotNull($statement);
         $this->assertSame(
             'SELECT id, username, uuid FROM users WHERE id = :id',
-            $statement->getSql()
+            $statement->sql
         );
     }
 
@@ -181,7 +181,7 @@ XML;
         $this->assertNotNull($statement);
         $this->assertSame(
             "SELECT 'a  b' AS val, id FROM users WHERE id = :id",
-            $statement->getSql()
+            $statement->sql
         );
     }
 

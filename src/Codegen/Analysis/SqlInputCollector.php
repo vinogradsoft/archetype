@@ -13,6 +13,7 @@ use Archetype\Codegen\Ir\Sql\SqlSetNode;
 use Archetype\Codegen\Ir\Sql\SqlTextNode;
 use Archetype\Codegen\Ir\Sql\SqlTrimNode;
 use Archetype\Codegen\Ir\Sql\SqlWhereNode;
+use Archetype\Codegen\Ir\SqlInputsIr;
 use Archetype\Codegen\MappingException;
 
 /**
@@ -38,13 +39,9 @@ final class SqlInputCollector extends SqlVisitor
 
     /**
      * @param SqlNode[] $nodes
-     * @return array{
-     *     params: list<string>, textParams: list<string>, testParams: list<string>,
-     *     foreachCollections: array<string, array<string, ?string>>, bindNames: list<string>, bindParams: list<string>,
-     *     localInputs: array<int, array<string, InputSource>>, hasText: bool
-     * }
+     * @param list<string> $filterParams
      */
-    public static function collect(array $nodes): array
+    public static function collect(array $nodes, array $filterParams = []): SqlInputsIr
     {
         $collector = new self();
         $collector->block($nodes);
@@ -63,16 +60,19 @@ final class SqlInputCollector extends SqlVisitor
             }
         }
 
-        return [
-            'params' => array_keys($inputs['params']),
-            'textParams' => array_keys($inputs['textParams']),
-            'testParams' => array_keys($inputs['testParams']),
-            'foreachCollections' => $inputs['foreachCollections'],
-            'localInputs' => $inputs['localInputs'],
-            'bindNames' => array_keys($inputs['bindNames']),
-            'bindParams' => array_keys($inputs['bindParams']),
-            'hasText' => $inputs['hasText'],
-        ];
+        foreach ($filterParams as $name) {
+            $inputs['params'][$name] = true;
+        }
+        return new SqlInputsIr(
+            params: array_keys($inputs['params']),
+            textParams: array_keys($inputs['textParams']),
+            testParams: array_keys($inputs['testParams']),
+            foreachCollections: $inputs['foreachCollections'],
+            localInputs: $inputs['localInputs'],
+            bindNames: array_keys($inputs['bindNames']),
+            bindParams: array_keys($inputs['bindParams']),
+            hasText: $inputs['hasText'],
+        );
     }
 
     /** @param SqlNode[] $nodes */

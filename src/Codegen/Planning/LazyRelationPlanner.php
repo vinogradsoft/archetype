@@ -4,7 +4,6 @@ declare(strict_types=1);
 namespace Archetype\Codegen\Planning;
 
 use Archetype\Codegen\Analysis\RelationQuery;
-use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\RelationMapIr;
 use Archetype\Codegen\Php\GeneratedNames;
 use Archetype\Codegen\Php\PhpMethodSignature;
@@ -13,7 +12,6 @@ use Archetype\Codegen\Php\PhpMethodSignature;
 final class LazyRelationPlanner
 {
     public static function plan(
-        MapperIr $mapper,
         RelationQuery $query,
         ?PropertyAssignment $backref,
     ): LazyRelationPlan {
@@ -64,8 +62,8 @@ final class LazyRelationPlanner
         } catch (\ReflectionException|\RuntimeException $error) {
             $path = RelationQuery::key($query->parent, $query->relation);
             throw new StatementPlanException(
-                $mapper->getStatement($query->selectId),
-                "Lazy relation '{$path}' via '{$query->selectId}': " . $error->getMessage(), $error,
+                $query->select,
+                "Lazy relation '{$path}' via '{$query->select->id}': " . $error->getMessage(), $error,
             );
         }
     }

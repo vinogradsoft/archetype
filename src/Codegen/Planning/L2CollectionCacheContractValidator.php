@@ -27,7 +27,7 @@ final readonly class L2CollectionCacheContractValidator
         }
         $owners = $this->crud($mapper, $statement, $cache, CrudSide::OWNER);
         $relations = [];
-        foreach ($cache->mutationsByStatement[$statement->getId()] ?? [] as $binding) {
+        foreach ($cache->mutationsByStatement[$statement->id] ?? [] as $binding) {
             $relations[] = $this->relation($mapper, $statement, $binding);
         }
         return new DirectWritePlan($owners, $relations, $this->crud($mapper, $statement, $cache, CrudSide::TARGET));
@@ -38,7 +38,7 @@ final readonly class L2CollectionCacheContractValidator
     {
         $statements = $side === CrudSide::OWNER ? $cache->ownerCrudByStatement : $cache->targetCrudByStatement;
         $plans = [];
-        foreach ($statements[$statement->getId()] ?? [] as ['relationId' => $relationId, 'mapId' => $mapId]) {
+        foreach ($statements[$statement->id] ?? [] as ['relationId' => $relationId, 'mapId' => $mapId]) {
             $map = $mapper->getResultMap($mapId)
                 ?? throw new \RuntimeException("Unknown {$side->value} resultMap id: {$mapId}");
             $plans[] = $this->eviction($mapper, $statement, $map, $side, $cache->relations[$relationId]);
@@ -65,9 +65,9 @@ final readonly class L2CollectionCacheContractValidator
 
         $sources = new StatementKeyPlanner($mapper, $statement, $map);
         $current = $sources->current($order, $properties, $owner ? null : $columns);
-        $delete = $statement->getKind() === StatementIr::KIND_DELETE;
+        $delete = $statement->kind === StatementIr::KIND_DELETE;
         $fields = $identity = $where = $lookup = $args = null;
-        if ($statement->getKind() !== StatementIr::KIND_INSERT) {
+        if ($statement->kind !== StatementIr::KIND_INSERT) {
             if ($properties !== null) {
                 $fields = CollectionKeyColumnCandidates::forSnapshot($mapper, $map, $order, $columns, $properties);
             }
@@ -146,7 +146,7 @@ final readonly class L2CollectionCacheContractValidator
         }
 
         $path = $this->mutations->planRelationMutationEmission(
-            $ownerKey !== null, $targetKey !== null, $args !== null, $kind, $id, $statement->getId(),
+            $ownerKey !== null, $targetKey !== null, $args !== null, $kind, $id, $statement->id,
         );
         return match ($path) {
             RelationMutationEmissionPath::OWNER_CURRENT => new RelationEvictionPlan($id, $owner, $order, $path, $ownerKey),
@@ -183,7 +183,7 @@ final readonly class L2CollectionCacheContractValidator
     {
         throw new StatementPlanException(
             $statement,
-            "Cached collection relation '{$relationId}' requires deterministic collection-key invalidation for {$context}. Statement '{$statement->getId()}'."
+            "Cached collection relation '{$relationId}' requires deterministic collection-key invalidation for {$context}. Statement '{$statement->id}'."
         );
     }
 }

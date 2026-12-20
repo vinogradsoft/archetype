@@ -50,9 +50,6 @@ final class SelectOptionsParser
         $projectionId = $this->optionalIdentifier($node, 'projection');
         $paginationId = $this->optionalIdentifier($node, 'pagination');
 
-        if ($selectResultType !== null && $resultMapId !== null) {
-            throw new MappingException('resultType cannot be combined with resultMap');
-        }
         if ($stream && $selectResultType === 'array') {
             throw new MappingException('stream select is not allowed with resultType="array"');
         }

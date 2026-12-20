@@ -7,7 +7,7 @@ use Archetype\Codegen\Analysis\RelationQuery;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\RelationMapIr;
 use Archetype\Codegen\Ir\ResultMapIr;
-use Archetype\Codegen\Ir\StatementIr;
+use Archetype\Codegen\Linking\LinkedStatement;
 
 final class RelationPlanner
 {
@@ -28,34 +28,34 @@ final class RelationPlanner
         // Secondary loaders can consume the DataAccess rows directly, including by offset.
         $secondary = $lazy = [];
         foreach ($queries as $key => $query) {
-            $secondary[$query->selectId] = true;
-            if ($query->batchSelectId !== null) {
-                $secondary[$query->batchSelectId] = true;
+            $secondary[$query->select->id] = true;
+            if ($query->batchSelect !== null) {
+                $secondary[$query->batchSelect->id] = true;
             }
             if ($query->relation->isLazy()) {
                 $backref = $this->backref($query->parent, $query->relation, $query->target);
-                $lazy[$key] = LazyRelationPlanner::plan($mapper, $query, $backref);
+                $lazy[$key] = LazyRelationPlanner::plan($query, $backref);
             }
         }
         $this->secondary = $secondary;
         $this->lazy = $lazy;
     }
 
-    public function forStatement(StatementIr $statement): ?RelationPlan
+    public function forStatement(LinkedStatement $linked): ?RelationPlan
     {
-        $id = $statement->getResultMapId();
-        $map = $id === null ? null : $this->mapper->getResultMap($id);
+        $statement = $linked->statement;
+        $map = $linked->resultMap;
         if (!$map?->hasRelations()) {
             return null;
         }
         $root = $this->root($map);
         $joined = $selects = [];
         $this->collect($root, $joined, $selects);
-        $method = $statement->getId();
+        $method = $statement->id;
         // Finish fetching all locked rows before refreshing any managed instance.
-        $refresh = $statement->getLockMode() !== null;
-        if ($refresh || $joined === [] || $selects !== [] || $statement->getResultCacheTtl() !== null || isset($this->secondary[$method])) {
-            return new RelationPlan($root, $joined, $selects, [], [], $refresh, $statement->getClient());
+        $refresh = $statement->select?->lockMode !== null;
+        if ($refresh || $joined === [] || $selects !== [] || $statement->select?->resultCacheTtl !== null || isset($this->secondary[$method])) {
+            return new RelationPlan($root, $joined, $selects, [], [], $refresh, $statement->client);
         }
 
         // Until the final fetch, paths of the same type share objects through their local indexes.
@@ -73,7 +73,7 @@ final class RelationPlanner
                 $peers[$nodeId] = array_values(array_diff($paths, [$nodeId]));
             }
         }
-        return new RelationPlan($root, $joined, $selects, $deferred, $peers, false, $statement->getClient());
+        return new RelationPlan($root, $joined, $selects, $deferred, $peers, false, $statement->client);
     }
 
     private function root(ResultMapIr $resultMap): RelationNode

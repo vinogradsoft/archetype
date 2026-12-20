@@ -291,6 +291,41 @@ XML);
         (new SchemaTool())->execute(new SchemaOptions('diff', fromMapping: [$input], toMapping: [self::WEATHER]));
     }
 
+    public static function missingReferences(): iterable
+    {
+        yield 'nested include' => [
+            '<sql id="columns">', '<include refid="missing"/>', '</sql>',
+            '<select id="read" resultType="array">SELECT <include refid="columns"/></select>',
+            'Unknown <sql> fragment id: missing',
+        ];
+        yield 'secondary read' => [
+            '<resultMap id="UserMap" type="App\User"><id property="id" column="id"/>',
+            '<collection property="tasks" select="missing" column="id"/>', '</resultMap>',
+            '<select id="read" resultMap="UserMap">SELECT id FROM users</select>',
+            "Unknown select statement for relation 'tasks': missing",
+        ];
+    }
+
+    /** @dataProvider missingReferences */
+    public function testMissingReferencePointsToTheOriginalChildAfterMerge(
+        string $open, string $child, string $close, string $query, string $reason,
+    ): void {
+        $source = $this->dir . '/definition.xml';
+        $statement = $this->dir . '/statement.xml';
+        file_put_contents($source, <<<XML
+            <mapper namespace="App\Tasks">
+              <!-- keep the source line independent of the merged document -->
+              {$open}
+                {$child}
+              {$close}
+            </mapper>
+            XML);
+        file_put_contents($statement, '<mapper namespace="App\Tasks">' . $query . '</mapper>');
+        $report = (new DiagnosticsTool())->execute(new DiagnosticsOptions([$statement, $source], noSql: true, strict: true));
+        self::assertCount(1, $report->parseErrors);
+        self::assertStringContainsString("{$source}:4: {$reason}", $report->parseErrors[0]);
+    }
+
     public function testAnUnlocatedMapperErrorListsOnlyItsOwnSourcesInMergeOrder(): void
     {
         $input = $this->dir . '/input';
@@ -385,7 +420,7 @@ XML;
         foreach (["'a#{p}'", "'a<!-- x -->#{p}'", "'a<![CDATA[#{p}]]>'"] as $literal) {
             $sql = '<select id="read" resultType="array">SELECT ' . $literal . ' AS n</select>';
             $compiled = $compiler->compileXml($head . $sql . '</mapper>');
-            self::assertSame([], $compiled->mapper->getStatement('read')->getParamNames());
+            self::assertSame([], $compiled->mapper->getStatement('read')->inputs->params);
             self::assertSame($files, $generator->generate($compiled));
         }
         foreach ($files as $file => $php) {

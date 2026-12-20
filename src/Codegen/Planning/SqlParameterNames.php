@@ -19,16 +19,19 @@ final class SqlParameterNames
      */
     public static function sources(StatementIr $statement): array
     {
-        $params = $statement->getParamNames();
-        $tenant = $statement->getTenantParam();
-        $audit = $statement->getAuditBindParams();
-        if ($tenant === null && $audit === []) {
+        $params = $statement->inputs->params;
+        $tenant = $statement->tenantParam;
+        $audit = $statement->write?->auditActorParam;
+        if ($tenant === null && $audit === null) {
             return $params;
         }
         if ($tenant !== null) {
             $params[] = $tenant;
         }
-        return array_values(array_unique([...$params, ...$audit]));
+        if ($audit !== null) {
+            $params[] = $audit;
+        }
+        return array_values(array_unique($params));
     }
 
     public static function root(string $name): string

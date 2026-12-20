@@ -25,13 +25,13 @@ final class StatementAnalyzer
 
     private function inspect(StatementIr $statement): StatementAnalysis
     {
-        $parameters = $statement->getParamNames();
-        if ($statement->getTextParams() !== []) {
+        $parameters = $statement->inputs->params;
+        if ($statement->inputs->textParams !== []) {
             return new StatementAnalysis(null, [], $parameters);
         }
-        $nodes = $statement->getSqlNodes();
+        $nodes = $statement->sqlNodes;
         if ($nodes === null) {
-            return $this->sql($statement->getSql(), $parameters);
+            return $this->sql($statement->sql, $parameters);
         }
         $fields = $this->maskedUpdate($nodes, $parameters);
         if ($fields !== null) {
@@ -49,7 +49,7 @@ final class StatementAnalyzer
                 ? null : $assignments + $result->assignments;
             $predicates ??= $result->predicates;
             foreach ($predicates as $column => $names) {
-                if (($result->predicates[$column] ?? null) !== $names || array_intersect($names, $statement->getBindNames())) {
+                if (($result->predicates[$column] ?? null) !== $names || array_intersect($names, $statement->inputs->bindNames)) {
                     unset($predicates[$column]);
                 }
             }

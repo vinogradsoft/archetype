@@ -70,8 +70,8 @@ XML);
 
         $statement = $mapping->mapper->getStatement('insertUser');
         $this->assertNotNull($statement);
-        $this->assertSame('id', $statement->getReturning());
-        $this->assertStringNotContainsString('RETURNING', $statement->getSql());
+        $this->assertSame('id', $statement->insert?->returning);
+        $this->assertStringNotContainsString('RETURNING', $statement->sql);
         $this->assertStringEndsWith('RETURNING id', $mapping->statement('insertUser')->sql->primary->sql);
     }
 
@@ -95,9 +95,9 @@ XML);
 
         $statement = $mapping->mapper->getStatement('insertUser');
         $this->assertNotNull($statement);
-        $this->assertSame('*', $statement->getReturning());
-        $this->assertSame('UserMap', $statement->getResultMapId());
-        $this->assertStringNotContainsString('RETURNING', $statement->getSql());
+        $this->assertSame('*', $statement->insert?->returning);
+        $this->assertSame('UserMap', $statement->resultMapId);
+        $this->assertStringNotContainsString('RETURNING', $statement->sql);
         $this->assertStringEndsWith('RETURNING *', $mapping->statement('insertUser')->sql->primary->sql);
     }
 
@@ -111,9 +111,9 @@ XML);
 
         $statement = $mapping->mapper->getStatement('insertUser');
         $this->assertNotNull($statement);
-        $this->assertSame('*', $statement->getReturning());
-        $this->assertNull($statement->getResultMapId());
-        $this->assertStringNotContainsString('RETURNING', $statement->getSql());
+        $this->assertSame('*', $statement->insert?->returning);
+        $this->assertNull($statement->resultMapId);
+        $this->assertStringNotContainsString('RETURNING', $statement->sql);
         $this->assertStringEndsWith('RETURNING *', $mapping->statement('insertUser')->sql->primary->sql);
     }
 
@@ -127,9 +127,9 @@ XML);
 
         $statement = $mapping->mapper->getStatement('insertUser');
         $this->assertNotNull($statement);
-        $this->assertSame('*', $statement->getReturning());
-        $this->assertNull($statement->getResultMapId());
-        $this->assertStringNotContainsString('RETURNING', $statement->getSql());
+        $this->assertSame('*', $statement->insert?->returning);
+        $this->assertNull($statement->resultMapId);
+        $this->assertStringNotContainsString('RETURNING', $statement->sql);
         $this->assertStringEndsWith('RETURNING *', $mapping->statement('insertUser')->sql->primary->sql);
     }
 
@@ -173,9 +173,9 @@ XML);
 
         $statement = $mapping->mapper->getStatement('insertUser');
         $this->assertNotNull($statement);
-        $this->assertSame('*', $statement->getReturning());
-        $this->assertSame('UserMap', $statement->getResultMapId());
-        $this->assertStringNotContainsString('RETURNING', $statement->getSql());
+        $this->assertSame('*', $statement->insert?->returning);
+        $this->assertSame('UserMap', $statement->resultMapId);
+        $this->assertStringNotContainsString('RETURNING', $statement->sql);
         $this->assertStringEndsWith('RETURNING *', $mapping->statement('insertUser')->sql->primary->sql);
     }
 

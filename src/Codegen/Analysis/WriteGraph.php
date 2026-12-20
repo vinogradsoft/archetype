@@ -95,8 +95,8 @@ final readonly class WriteGraph
     /** Optimistic writes require the raw row count from DataAccess. */
     public static function usesMapper(ResultMapIr $map, StatementIr $statement): bool
     {
-        return $statement->getKind() === StatementIr::KIND_INSERT
-            || ($map->getDiscriminatorRootId() !== null && !$statement->isOptimisticLock());
+        return $statement->kind === StatementIr::KIND_INSERT
+            || ($map->getDiscriminatorRootId() !== null && !$statement->update?->optimisticLock);
     }
 
     public function dmlMethod(string $id): string

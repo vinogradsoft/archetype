@@ -20,8 +20,8 @@ final readonly class StatementKeyPlanner
     public function __construct(private MapperIr $mapper, private StatementIr $statement, private ResultMapIr $map)
     {
         $type = ltrim($map->getType(), '\\');
-        $this->entity = $statement->getMethodSignature()?->firstParameterOfClass($type);
-        $id = $statement->getWriteMapId();
+        $this->entity = $statement->signature?->firstParameterOfClass($type);
+        $id = $statement->write?->writeMapId;
         $write = $id !== null ? $mapper->getWriteMap($id) : null;
         $this->writeColumns = $write !== null && ltrim($write->getType(), '\\') === $type
             ? WriteMapColumnPlanner::properties($mapper, $write) : [];
@@ -124,7 +124,7 @@ final readonly class StatementKeyPlanner
         if (str_contains($param, '.') || !in_array($param, $this->statement->getParamOrder(), true)) {
             return null;
         }
-        $class = $this->statement->getMethodSignature()?->parameterClass($param);
+        $class = $this->statement->signature?->parameterClass($param);
         if ($class === null) {
             return $this->source(KeySourceKind::SCALAR_PARAM, $param);
         }

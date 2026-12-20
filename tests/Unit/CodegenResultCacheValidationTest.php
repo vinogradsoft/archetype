@@ -92,8 +92,8 @@ XML;
         $statement = $mapper->getStatement('listUsers');
 
         $this->assertNotNull($statement);
-        $this->assertSame('get', $statement->getResultCacheMode());
-        $this->assertSame('App\Safe', $statement->getResultCacheRegion());
+        $this->assertSame('get', $statement->select?->resultCacheMode);
+        $this->assertSame('App\Safe', $statement->select?->resultCacheRegion);
     }
 
     public function testCacheEvictRegionsRequireCacheEvictTrue(): void
@@ -129,8 +129,8 @@ XML;
         $statement = $mapper->getStatement('renameUser');
 
         $this->assertNotNull($statement);
-        $this->assertTrue($statement->isResultCacheEvictEnabled());
-        $this->assertSame(['users.list', 'users.detail'], $statement->getResultCacheEvictRegions());
+        $this->assertTrue($statement->write->cacheEvict);
+        $this->assertSame(['users.list', 'users.detail'], ($statement->write->cacheEvictRegions ?? []));
     }
 
     public function testCacheEvictRegionsCannotSilentlyDoNothingWithoutCachedStatements(): void

@@ -64,7 +64,7 @@ XML;
             $compiler->compileXml('<mapper namespace="Test\Generated\NestedHybrid"/>', NestedRead::class,
                 hybrid: new Mapper('Test\Generated\NestedHybrid'), dialect: SqlDialect::PgSql),
         ] as $mapping) {
-            self::assertSame(['n'], $mapping->mapper->getStatement('read')->getParamNames());
+            self::assertSame(['n'], $mapping->mapper->getStatement('read')->inputs->params);
             self::assertSame(['n' => 'n'], $mapping->statement('read')->sql->primary->bindings);
             self::assertSame([], $mapping->statement('read')->sql->alternatives);
         }
@@ -114,7 +114,7 @@ XML;
 </mapper>
 XML;
         $mapping = (new MappingCompiler())->compileXml($xml, dialect: SqlDialect::PgSql);
-        self::assertSame(['n'], $mapping->mapper->getStatement('read')->getParamNames());
+        self::assertSame(['n'], $mapping->mapper->getStatement('read')->inputs->params);
         self::assertSame([], $mapping->statement('read')->sql->primary->bindings);
         self::assertSame('SELECT 5', trim($mapping->statement('line')->sql->primary->sql));
     }

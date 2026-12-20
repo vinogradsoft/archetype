@@ -152,7 +152,7 @@ final readonly class WriteGraphRenderer
             }
         }
 
-        $assigned = $statement->insert?->selectKey?->getKeyProperty();
+        $assigned = $statement->insert?->selectKey?->keyProperty;
         if ($generated || $hydrate || in_array($assigned, $resultMap->getIdProperties(), true)) {
             array_push($lines, ...$identityKeyLines);
         } else {

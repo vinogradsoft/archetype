@@ -6,6 +6,7 @@ namespace Archetype\Codegen\Planning;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\ResultMapIr;
 use Archetype\Codegen\Ir\StatementIr;
+use Archetype\Codegen\Linking\LinkedStatement;
 use Archetype\Codegen\Php\GeneratedNames;
 use Archetype\Mapper\MappedProperty;
 
@@ -13,22 +14,22 @@ use Archetype\Mapper\MappedProperty;
 final class InsertKeyPlanner
 {
     /** @return list<InsertKeyPlan> */
-    public static function forStatement(MapperIr $mapper, StatementIr $statement): array
+    public static function forStatement(MapperIr $mapper, LinkedStatement $linked): array
     {
+        $statement = $linked->statement;
         $keys = [];
-        $key = $statement->getSelectKey();
-        $property = $key?->getKeyProperty();
-        if ($statement->getReturning() === '*') {
-            $mapId = $statement->getResultMapId();
-            if ($statement->getAssignToParam() !== null && $mapId !== null) {
-                $map = $mapper->getResultMap($mapId);
+        $key = $statement->insert?->selectKey;
+        $property = $key?->keyProperty;
+        if ($statement->insert?->returning === '*') {
+            $map = $linked->resultMap;
+            if ($statement->insert->assignToParam !== null && $map !== null) {
                 foreach ($map->getIdProperties() as $idProperty) {
                     $keys[] = self::forTarget($mapper, $statement, $map, $map->getType(), $idProperty, true);
                 }
             }
-        } elseif ($property !== null && $key->getKeyParam() !== null) {
-            $type = $key->getKeyParamType()
-                ?? throw new StatementPlanException($statement, "Missing key target type for {$statement->getId()}");
+        } elseif ($property !== null && $key->keyParam !== null) {
+            $type = $key->keyParamType
+                ?? throw new StatementPlanException($statement, "Missing key target type for {$statement->id}");
             $keys[] = self::forTarget($mapper, $statement, $mapper->findResultMapByType($type), $type, $property, false);
         }
         return $keys;
@@ -36,11 +37,11 @@ final class InsertKeyPlanner
 
     public static function forGraph(MapperIr $mapper, ResultMapIr $map, StatementIr $first): ?InsertKeyPlan
     {
-        if ($map->getIdStrategy() !== ResultMapIr::ID_STRATEGY_GENERATED || $first->getAssignToParam() !== null) {
+        if ($map->getIdStrategy() !== ResultMapIr::ID_STRATEGY_GENERATED || $first->insert?->assignToParam !== null) {
             return null;
         }
         $property = $map->getIdProperties()[0];
-        return $first->getSelectKey()?->getKeyProperty() === $property
+        return $first->insert?->selectKey?->keyProperty === $property
             ? null
             : self::forTarget($mapper, $first, $map, $map->getType(), $property, false);
     }

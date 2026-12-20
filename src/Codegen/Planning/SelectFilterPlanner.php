@@ -13,11 +13,11 @@ final class SelectFilterPlanner
 {
     public static function canPrecompute(StatementIr $statement): bool
     {
-        return $statement->getKind() === StatementIr::KIND_SELECT
+        return $statement->kind === StatementIr::KIND_SELECT
             && !$statement->isDynamic()
-            && $statement->getTextParams() === []
-            && $statement->getWithDeletedParam() === null
-            && $statement->getPolicyScopeParam() === null;
+            && $statement->inputs->textParams === []
+            && $statement->select?->withDeletedParam === null
+            && $statement->select?->policyScopeParam === null;
     }
 
     /**
@@ -27,15 +27,15 @@ final class SelectFilterPlanner
     public static function unconditionalClauses(StatementIr $statement, array $replacements, SqlDialect $dialect): array
     {
         $clauses = [];
-        foreach ($statement->getGlobalFilters() as $filter) {
+        foreach ($statement->select->globalFilters ?? [] as $filter) {
             $filter = trim(SqlGrammar::specializeSql($filter, $dialect));
             if ($filter === '') {
-                throw new \RuntimeException("Empty globalFilter for '{$statement->getId()}' with {$dialect->value} comments");
+                throw new \RuntimeException("Empty globalFilter for '{$statement->id}' with {$dialect->value} comments");
             }
             $clauses[] = SqlParameters::replaceParamKeys($filter, $replacements, $dialect->lexerMode());
         }
-        $column = $statement->getSoftDeleteColumn();
-        if ($column !== null && $statement->getWithDeletedParam() === null) {
+        $column = $statement->select?->softDeleteColumn;
+        if ($column !== null && $statement->select->withDeletedParam === null) {
             $clauses[] = $column . ' IS NULL';
         }
         return $clauses;

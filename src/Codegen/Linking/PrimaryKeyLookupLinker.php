@@ -14,31 +14,31 @@ final class PrimaryKeyLookupLinker
 {
     private const string IDENTIFIER = '[a-zA-Z_][a-zA-Z_0-9]*';
 
-    public function link(MapperIr $mapper, StatementIr $statement, string $lookup): void
+    public function link(MapperIr $mapper, StatementIr $statement, ?ResultMapIr $map): void
     {
-        $id = $statement->getId();
+        $id = $statement->id;
+        $options = $statement->select;
         $context = "lookup on select '{$id}'";
-        if ($lookup !== 'primaryKey') {
+        if ($options->lookup !== 'primaryKey') {
             throw new MappingException("Unknown {$context}, expected primaryKey");
         }
 
-        $map = $mapper->getResultMap($statement->getResultMapId() ?? '');
-        $signature = $statement->getMethodSignature();
+        $signature = $statement->signature;
         if ($map === null || $signature === null
-            || $statement->isReadOnly() || $statement->isNoIdentity() || $statement->isStream()
-            || $statement->getSelectResultType() !== null) {
+            || $options->readOnly || $options->noIdentity || $options->stream
+            || $options->resultType !== null) {
             throw new MappingException("{$context} requires one managed entity and a typed interface");
         }
-        if ($statement->isDynamic() || $statement->getLockMode() !== null
-            || $statement->getCriteriaId() !== null || $statement->getProjectionId() !== null
-            || $statement->getPaginationId() !== null || $statement->getResultCacheTtl() !== null
-            || $statement->getTextParams() !== [] || $statement->getTextSubstitution() !== null) {
+        if ($statement->isDynamic() || $options->lockMode !== null
+            || $options->criteriaId !== null || $options->projectionId !== null
+            || $options->paginationId !== null || $options->resultCacheTtl !== null
+            || $statement->inputs->textParams !== [] || $statement->textSubstitution !== null) {
             throw new MappingException("{$context} requires static SQL without locks, query options or result cache");
         }
         if ($mapper->getTenantColumn() !== null || $mapper->getSoftDeleteColumn() !== null
-            || $mapper->getGlobalFilter() !== null || $statement->getTenantColumn() !== null
-            || $statement->getSoftDeleteColumn() !== null || $statement->getWithDeletedParam() !== null
-            || $statement->getPolicyScopeParam() !== null || $statement->getGlobalFilters() !== []) {
+            || $mapper->getGlobalFilter() !== null || $statement->tenantColumn !== null
+            || $options->softDeleteColumn !== null || $options->withDeletedParam !== null
+            || $options->policyScopeParam !== null || $options->globalFilters !== []) {
             throw new MappingException("{$context} cannot use tenant scope, soft delete or filters");
         }
 
@@ -54,14 +54,14 @@ final class PrimaryKeyLookupLinker
                 throw new MappingException("{$context} requires scalar int or string key parameters");
             }
         }
-        $statement->setPrimaryKeyBindings($bindings);
+        $statement->bindPrimaryKey($bindings);
     }
 
     /** @return array<string,string> Parameter => property in resultMap ID order. */
     private function parseSql(MapperIr $mapper, ResultMapIr $map, StatementIr $statement, string $context): array
     {
         $name = self::IDENTIFIER;
-        $sql = $statement->getSql();
+        $sql = $statement->sql;
         $pattern = "/\ASELECT\s+(\*|{$name}(?:\s*,\s*{$name})*)\s+FROM\s+{$name}(?:\.{$name})?\s+WHERE\s+(.+)\z/is";
         if (preg_match($pattern, $sql, $parts) !== 1) {
             throw new MappingException("{$context} requires SELECT columns FROM one_table WHERE primary_key");
@@ -105,7 +105,7 @@ final class PrimaryKeyLookupLinker
             unset($params[$column]);
         }
         if ($bindings === [] || $params !== []
-            || array_diff(array_keys($bindings), $statement->getParamNames()) !== []) {
+            || array_diff(array_keys($bindings), $statement->inputs->params) !== []) {
             throw new MappingException("{$context} must bind exactly the full primary key");
         }
         return $bindings;

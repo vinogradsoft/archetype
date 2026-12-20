@@ -27,10 +27,10 @@ final readonly class SqlPolicyPlan
 
     public static function needed(StatementIr $statement): bool
     {
-        return $statement->getTenantParam() !== null || $statement->getGlobalFilters() !== []
-            || ($statement->getSoftDeleteColumn() !== null && $statement->getWithDeletedParam() === null)
-            || $statement->getInsertPolicyValues() !== [] || $statement->getAuditUpdateAssignments() !== []
-            || $statement->getReturning() !== null;
+        return $statement->tenantParam !== null || ($statement->select->globalFilters ?? []) !== []
+            || ($statement->select?->softDeleteColumn !== null && $statement->select->withDeletedParam === null)
+            || ($statement->insert->policyValues ?? []) !== [] || ($statement->update->auditAssignments ?? []) !== []
+            || $statement->insert?->returning !== null;
     }
 
     /**
@@ -70,7 +70,7 @@ final readonly class SqlPolicyPlan
     private function canFinishInsert(StatementIr $statement, string $sql, SqlDialect $dialect): bool
     {
         if ($this->returning === null || $this->insert !== [] || $statement->isDynamic()
-            || $statement->getTextSubstitution() !== 'identifier'
+            || $statement->textSubstitution !== 'identifier'
         ) {
             return false;
         }
@@ -91,16 +91,16 @@ final readonly class SqlPolicyPlan
     private static function writeAndTenant(StatementIr $statement, array $keys): self
     {
         $replace = static fn(string $sql): string => SqlParameters::replaceParamKeys($sql, $keys);
-        if ($statement->getKind() === StatementIr::KIND_INSERT) {
+        if ($statement->kind === StatementIr::KIND_INSERT) {
             return new self(
-                insert: array_map($replace, $statement->getInsertPolicyValues()),
-                returning: $statement->getReturning(),
+                insert: array_map($replace, $statement->insert->policyValues),
+                returning: $statement->insert?->returning,
             );
         }
-        $column = $statement->getTenantColumn();
-        $param = $statement->getTenantParam();
+        $column = $statement->tenantColumn;
+        $param = $statement->tenantParam;
         return new self(
-            assignments: array_map($replace, $statement->getAuditUpdateAssignments()),
+            assignments: array_map($replace, $statement->update->auditAssignments ?? []),
             conditions: $column !== null && $param !== null ? [$column . ' = :' . ($keys[$param] ?? $param)] : [],
         );
     }

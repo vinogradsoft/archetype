@@ -33,8 +33,8 @@ XML;
     public function testKeyFollowsIdOrderAndRefreshFollowsMethodSignature(): void
     {
         $mapping = (new MappingCompiler())->compileXml(self::XML, LookupRepository::class);
-        self::assertSame([], $mapping->mapper->getStatement('query')->getPrimaryKeyBindings());
-        self::assertSame(['group' => 'groupId', 'value' => 'code'], $mapping->mapper->getStatement('find')->getPrimaryKeyBindings());
+        self::assertSame([], $mapping->mapper->getStatement('query')->primaryKeyBindings);
+        self::assertSame(['group' => 'groupId', 'value' => 'code'], $mapping->mapper->getStatement('find')->primaryKeyBindings);
         $plan = (new EntityCacheRefreshPlanner())->plan($mapping->mapper, $mapping->mapper->getResultMap('Pair'));
         self::assertSame('find', $plan->statementId);
         self::assertSame(['code', 'groupId'], array_column($plan->paramPropertyMap, 'property'));
@@ -61,10 +61,10 @@ XML;
         );
         $interface = $mapping->mapper->getInterface();
         $stmt = $mapping->mapper->getStatement('byKey');
-        self::assertSame($interface->methods['byKey'], $stmt->getMethodSignature());
+        self::assertSame($interface->methods['byKey'], $stmt->signature);
         $sql = (new StubGenerator())->generate($mapping)['App/Lookup/LookupDataAccess.php'];
         self::assertStringContainsString('WHERE group_id = :group AND code = :value', $sql);
-        self::assertSame(['group' => 'groupId', 'value' => 'code'], $stmt->getPrimaryKeyBindings());
+        self::assertSame(['group' => 'groupId', 'value' => 'code'], $stmt->primaryKeyBindings);
     }
 
     public function testVariadicParametersCannotSupplyOnePartOfAnEntityKey(): void

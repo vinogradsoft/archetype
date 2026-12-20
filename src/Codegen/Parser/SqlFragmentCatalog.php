@@ -81,11 +81,11 @@ final class SqlFragmentCatalog
             $this->assertLeaf($child, ['refid']);
             $refid = $this->requireAttribute($child, 'refid');
             if (!isset($this->fragments[$refid])) {
-                throw new MappingException("Unknown <sql> fragment id: {$refid}");
+                throw new MappingException("Unknown <sql> fragment id: {$refid}", xmlLine: $child->getLineNo());
             }
             if (in_array($refid, $stack, true)) {
                 $path = implode(' -> ', [...$stack, $refid]);
-                throw new MappingException("Circular <include> reference: {$path}");
+                throw new MappingException("Circular <include> reference: {$path}", xmlLine: $child->getLineNo());
             }
             $this->expanded[$refid] = true;
             try {

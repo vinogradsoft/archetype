@@ -275,8 +275,6 @@ Use `returning="id"` with `pg` to retrieve the affected key. A skipped row needs
 
 `MappingCompiler::compileFile()`, `compileXml()` and `compileAttributes()` return a sealed `CompiledMapping`. The compiler resolves names, bindings, object construction, SQL variants, relationship loading, writes and cache policy. `StubGenerator` renders those plans. Invalid constructor arguments and conflicting class or method names fail during compilation, before any PHP file is written.
 
-For partial composition, call `MapperXmlParser::parseDraft()` or `AttributeParser::parseDraft()`. Use `AttributeParser::collectInto()` to add attributed methods. To check a partial mapping, call `$compiler->validateDraft($draft)`. The draft stays mutable and its schema is available as `$draft->schema`. Finish with `$compiler->compileDraft($draft)`. Start a new draft for a different profile or target. Catch `Archetype\Codegen\MappingException` for mapping errors with source information.
-
 ```php
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
@@ -314,15 +312,67 @@ Use `$mapping->statement($id)` for either kind of method. The typed lookups `sel
 
 For a read, `result` distinguishes one value, a list of values, raw rows, one entity and a list of entities. A `SELECT` with `resultType="array"` and a `mixed` return type returns a list of rows, including an empty list when nothing matches. An `INSERT` with `returning="*"`, no result map and a `?array` return type returns one row or `null`. The write plan also specifies the key source, assignments and cache effects.
 
-`StatementIr::getSql()` leaves the `returning` directive separate. For a static insert, read the complete SQL from `$mapping->dml($id)->sql->primary->sql`. The compiler can also append `RETURNING` to a template such as `INSERT INTO tags (${columns}) VALUES (#{id})` when `columns` is a validated identifier list and no insert policy changes that list.
+`$statement->sql` on `StatementIr` leaves the `returning` directive separate. For a static insert, read the complete SQL from `$mapping->dml($id)->sql->primary->sql`. The compiler can also append `RETURNING` to a template such as `INSERT INTO tags (${columns}) VALUES (#{id})` when `columns` is a validated identifier list and no insert policy changes that list.
 
 When the insertion point depends on a dynamic branch, a `raw` substitution or a runtime policy, `$variant->deferred->returning` holds the columns to append after assembling the SQL and applying the insert policies. A second top-level `RETURNING` raises an error before execution. The `upsert` directive still requires static SQL.
 
 `WriteOperationPlanner` orders calls and assigns arguments, field masks, version checks and snapshot changes. `RelationWritePlanner` schedules reads and checks for all replacement collections before the first `unlinkByOwner` call. For direct statements, the L2 contract check returns a `DirectWritePlan` with the sources of the collection keys. A direct update that moves a child removes the obsolete snapshot. A graph write can replace the snapshot or merge just the written fields. Generated code performs these actions without loading the planners.
 
-Both sources use `StatementBuilder`. When constructing `StatementIr` directly, pass the normalized options in `select: new SelectOptionsIr(...)` or `insert: new InsertOptionsIr(...)`. Existing getters read the same values. When an option combination fails, check the reported statement ID and the source file of that variant.
-
 For a cached collection, `StatementAnalyzer` identifies assigned columns and predicates that hold in every supported branch. `CollectionKeyResolver` maps these facts to PHP properties and database columns. The validator and write planner share the same analysis for each generated mapper. For a read, `SelectFilterPlanner` determines which filters can be applied after assigning parameter names at build time.
+
+### Check and extend a partial mapping
+
+Use `MapperXmlParser::parseDraft()` or `AttributeParser::parseDraft()` to start a `MapperDraft`. In this example XML supplies `byId`. A schema tool can inspect the input before the attribute supplies `countAll`.
+
+```php
+namespace App;
+
+use Archetype\Codegen\MappingCompiler;
+use Archetype\Codegen\Parser\AttributeParser;
+use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Mapping\Select;
+
+interface OrderQueries
+{
+    public function byId(int $id): array;
+
+    #[Select(sql: 'SELECT COUNT(*) FROM orders', resultType: 'int')]
+    public function countAll(): int;
+}
+
+$xml = <<<'XML'
+<mapper namespace="App\Orders">
+  <select id="byId" resultType="array">SELECT id FROM orders WHERE id = #{id}</select>
+</mapper>
+XML;
+
+$compiler = new MappingCompiler();
+$draft = (new MapperXmlParser())->parseDraft($xml, OrderQueries::class);
+$view = $compiler->validateDraft($draft);
+$schema = $draft->schema;
+(new AttributeParser())->collectInto($draft, OrderQueries::class);
+$mapping = $compiler->compileDraft($draft);
+```
+
+`validateDraft()` resolves references and checks the selected statements on an independent, sealed `MapperIr`. It allows interface methods without statements, but all references from the selected statements must resolve. The draft stays open even when a check fails. You can add definitions and check again. The earlier `$view` still contains only `byId`. The same read-only contract applies to the results of `validateFile()`, `validateXml()` and `validateAttributes()`.
+
+`compileDraft()` consumes the draft, including on a linking, validation or planning error. It requires a statement for every interface method and builds the plans used by `StubGenerator`. Start a fresh draft to retry or change the profile or dialect. Catch `Archetype\Codegen\MappingException` to inspect the statement or definition and the available source coordinates.
+
+### Migrate compiler extensions
+
+XML and attributes share `StatementBuilder`. It constructs a complete `StatementIr` for each variant. For direct construction use `select: new SelectOptionsIr(...)`, `insert: new InsertOptionsIr(...)` or `update: new UpdateOptionsIr(...)`. The `write` argument takes `WriteOptionsIr` for options shared by inserts, updates and deletes. An insert can have a `resultMap` only with `returning="*"`.
+
+| Previous API | Current API |
+|---|---|
+| `$statement->setProfile('pg')` | Set `profile: 'pg'` when declaring a variant. Select it with `$parser->parseDraft($xml, profile: 'pg')`. |
+| `$statement->getSql()` | `$statement->sql` |
+| `$statement->getParamNames()` | `$statement->inputs->params` for bound paths in SQL order. Use `$statement->getParamOrder()` for method arguments. |
+| `$statement->getSelectKey()?->getKeyParam()` | `$statement->insert?->selectKey?->keyParam` |
+| `$statement->getWriteParam()` | `$statement->write?->writeParam` |
+| `$statement->isOptimisticLock()` | `$statement->update?->optimisticLock ?? false` |
+| `StatementIr::LOCK_*`, `StatementIr::RESULT_CACHE_MODE_*` | The same constant names on `SelectOptionsIr` |
+
+These changes affect compiler extensions. Existing XML, attributes and generated PHP need no changes for this refactor.
 
 ### Customize the generated PHP
 

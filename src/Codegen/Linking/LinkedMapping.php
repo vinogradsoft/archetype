@@ -14,7 +14,7 @@ use Archetype\Sql\SqlDialect;
 final readonly class LinkedMapping
 {
     /**
-     * @param array<string, ParameterReferences> $parameters
+     * @param array<string, LinkedStatement> $statements
      * @param array<string, RelationQuery> $queries
      */
     public function __construct(
@@ -23,7 +23,7 @@ final readonly class LinkedMapping
         public MapperFeatures $features,
         public MapperSymbols $symbols,
         public WriteGraph $graph,
-        public array $parameters,
+        public array $statements,
         public array $queries,
     ) {
         if (!$mapper->isSealed()) {

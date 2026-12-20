@@ -21,7 +21,7 @@ final class UpdateFieldPlanner
         $properties = $masks = $allowlist = [];
         $optimistic = $fullOnlyStatement = null;
         foreach ($statements as $statement) {
-            if ($statement->isOptimisticLock()) {
+            if ($statement->update?->optimisticLock) {
                 if ($optimistic !== null) {
                     throw new \RuntimeException('Only one optimisticLock statement is allowed per update chain.');
                 }
@@ -32,9 +32,9 @@ final class UpdateFieldPlanner
             $keys = array_fill_keys(array_keys($fields), true);
             if (in_array('fields', $statement->getParamOrder(), true)) {
                 $keys = self::mask($map, $statement, $keys);
-                $masks[$statement->getId()] = $keys;
+                $masks[$statement->id] = $keys;
             } else {
-                $fullOnlyStatement ??= $statement->getId();
+                $fullOnlyStatement ??= $statement->id;
             }
             $allowlist += $keys;
         }
@@ -43,14 +43,14 @@ final class UpdateFieldPlanner
                 $properties[$field->getProperty()] = $field->getProperty();
             }
         }
-        return new UpdateFieldPlan($properties, $masks, $allowlist, $optimistic?->getVersionProperty(), $fullOnlyStatement);
+        return new UpdateFieldPlan($properties, $masks, $allowlist, $optimistic?->update?->versionProperty, $fullOnlyStatement);
     }
 
     /** @return array<string, string> */
     private static function properties(MapperIr $mapper, ResultMapIr $map, StatementIr $statement): array
     {
         $properties = [];
-        $writeMapId = $statement->getWriteMapId();
+        $writeMapId = $statement->write?->writeMapId;
         if ($writeMapId === null) {
             foreach ($map->getFields() as $field) {
                 if ($field->getKind() !== FieldMapIr::KIND_ID) {
@@ -67,7 +67,7 @@ final class UpdateFieldPlanner
                 }
             }
         }
-        $version = $statement->getVersionProperty();
+        $version = $statement->update?->versionProperty;
         if ($version !== null) {
             $properties[$version] = $version;
         }
@@ -83,20 +83,20 @@ final class UpdateFieldPlanner
         $assignments = FieldSetPlanner::assignmentKeys($statement);
         if ($assignments === null) {
             throw new \RuntimeException(
-                "Cannot determine written fields for update '{$statement->getId()}' in resultMap '{$map->getId()}'. "
+                "Cannot determine written fields for update '{$statement->id}' in resultMap '{$map->getId()}'. "
                 . 'Use a single <set> with direct fields.* tests for partial graph updates.'
             );
         }
         $unmapped = array_key_first(array_diff_key($assignments, $keys));
         if ($unmapped !== null) {
             throw new \RuntimeException(
-                "Unknown SET key 'fields.{$unmapped}' for update '{$statement->getId()}' in resultMap '{$map->getId()}'"
+                "Unknown SET key 'fields.{$unmapped}' for update '{$statement->id}' in resultMap '{$map->getId()}'"
             );
         }
-        $version = $statement->getVersionProperty();
+        $version = $statement->update?->versionProperty;
         if ($version !== null && !isset($assignments[$version])) {
             throw new \RuntimeException(
-                "Missing SET key 'fields.{$version}' for optimistic update '{$statement->getId()}'"
+                "Missing SET key 'fields.{$version}' for optimistic update '{$statement->id}'"
             );
         }
         return array_intersect_key($keys, $assignments);

@@ -119,7 +119,7 @@ final class L2CollectionCachePlanner
     {
         $ownerMap = $query->parent;
         $relation = $query->relation;
-        $targetResultMap = $query->target ?? throw new \LogicException("Missing resultMap for '{$query->selectId}'");
+        $targetResultMap = $query->target ?? throw new \LogicException("Missing resultMap for '{$query->select->id}'");
         $columns = $query->columns;
         $paramOrder = array_keys($columns);
         return [[
@@ -306,7 +306,7 @@ final class L2CollectionCachePlanner
         }
 
         foreach ($mapper->getStatements() as $statement) {
-            if ($client !== null && $statement->getClient() !== $client) {
+            if ($client !== null && $statement->client !== $client) {
                 continue;
             }
             if (!$this->statementSupportsTargetLookup($statement, $resultMap)) {
@@ -319,7 +319,7 @@ final class L2CollectionCachePlanner
             }
 
             return [
-                'statementId' => $statement->getId(),
+                'statementId' => $statement->id,
                 'paramOrder' => $statement->getParamOrder(),
                 'paramColumns' => $paramColumns,
             ];
@@ -330,41 +330,41 @@ final class L2CollectionCachePlanner
 
     private function statementSupportsTargetLookup(StatementIr $statement, ResultMapIr $targetMap): bool
     {
-        if ($statement->getKind() !== StatementIr::KIND_SELECT) {
+        if ($statement->kind !== StatementIr::KIND_SELECT) {
             return false;
         }
-        if ($statement->getResultMapId() !== $targetMap->getId()) {
+        if ($statement->resultMapId !== $targetMap->getId()) {
             return false;
         }
-        if ($statement->isStream()) {
+        if ($statement->select?->stream) {
             return false;
         }
         if ($statement->isDynamic()) {
             return false;
         }
         if (
-            $statement->getCriteriaId() !== null
-            || $statement->getProjectionId() !== null
-            || $statement->getPaginationId() !== null
+            $statement->select?->criteriaId !== null
+            || $statement->select?->projectionId !== null
+            || $statement->select?->paginationId !== null
         ) {
             return false;
         }
-        if ($statement->getLockMode() !== null) {
+        if ($statement->select?->lockMode !== null) {
             return false;
         }
-        if ($statement->getPolicyScopeParam() !== null) {
+        if ($statement->select?->policyScopeParam !== null) {
             return false;
         }
-        if ($statement->getSoftDeleteColumn() !== null || $statement->getWithDeletedParam() !== null) {
+        if ($statement->select?->softDeleteColumn !== null || $statement->select?->withDeletedParam !== null) {
             return false;
         }
-        if ($statement->getTenantColumn() !== null || $statement->getTenantParam() !== null) {
+        if ($statement->tenantColumn !== null || $statement->tenantParam !== null) {
             return false;
         }
-        if ($statement->getGlobalFilters() !== [] || $statement->getGlobalFilterParams() !== []) {
+        if (($statement->select->globalFilters ?? []) !== [] || ($statement->select->globalFilterParams ?? []) !== []) {
             return false;
         }
-        if ($statement->getTextParams() !== [] || $statement->getTextSubstitution() !== null) {
+        if ($statement->inputs->textParams !== [] || $statement->textSubstitution !== null) {
             return false;
         }
 
@@ -481,7 +481,7 @@ final class L2CollectionCachePlanner
                 continue;
             }
 
-            $writeMapId = $statement->getWriteMapId();
+            $writeMapId = $statement->write?->writeMapId;
             if ($writeMapId === null || $writeMapId === '') {
                 continue;
             }

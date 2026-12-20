@@ -52,7 +52,7 @@ final readonly class CollectionKeyResolver
     ): ?array {
         $fields = [];
         foreach ($statements as $statement) {
-            if ($statement->getKind() !== StatementIr::KIND_UPDATE) {
+            if ($statement->kind !== StatementIr::KIND_UPDATE) {
                 continue;
             }
             if (!$this->mutates($mapper, $statement, $map, $columns, $properties)) {
@@ -114,7 +114,7 @@ final readonly class CollectionKeyResolver
         $previous = null;
         foreach ($columns as $candidate) {
             foreach ($analysis->predicates[$candidate] ?? [] as $token) {
-                $input = $this->bindings[$statement->getId()]->inputs[$token] ?? null;
+                $input = $this->bindings[$statement->id]->inputs[$token] ?? null;
                 if ($input === null || $input->source !== InputSource::Argument) {
                     return null;
                 }
@@ -140,7 +140,7 @@ final readonly class CollectionKeyResolver
     /** @return array<string, string> */
     private function writeColumns(MapperIr $mapper, StatementIr $statement, ResultMapIr $map): array
     {
-        $id = $statement->getWriteMapId();
+        $id = $statement->write?->writeMapId;
         $write = $id !== null ? $mapper->getWriteMap($id) : null;
         return $write !== null && ltrim($write->getType(), '\\') === ltrim($map->getType(), '\\')
             ? WriteMapColumnPlanner::properties($mapper, $write) : [];

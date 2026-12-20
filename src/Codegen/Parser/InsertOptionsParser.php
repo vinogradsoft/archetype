@@ -35,14 +35,14 @@ final class InsertOptionsParser
             ?? throw new MappingException("Unsupported upsert dialect '{$value}' for <insert id=\"{$node->getAttribute('id')}\">");
     }
 
+    /** @param array<string, string> $policyValues */
     public function parse(
         DOMElement $node,
-        ?string $resultMapId,
         string $rawSql,
         ?DOMElement $selectKeyNode,
-        ?string $bulkParam,
         ?string $textSubstitution,
         ?UpsertDialect $upsert,
+        array $policyValues,
     ): InsertOptionsIr {
         $id = $node->getAttribute('id');
         $assignToParam = $this->readOptionalNonEmptyAttribute($node, 'assignToParam');
@@ -71,38 +71,12 @@ final class InsertOptionsParser
         if ($selectKeyNode !== null && ($insertKeyFromParam !== null || $insertKeyProperty !== null || $insertReturning !== null)) {
             throw new MappingException('selectKey attributes on <insert> are not allowed when <selectKey> exists');
         }
-        if ($insertReturning !== null && $insertKeyFromParam !== null) {
-            throw new MappingException('returning cannot be combined with keyFromParam');
-        }
         if ($insertReturning !== null) {
             $this->assertReturningValue($insertReturning);
             if (SqlClauses::hasTopLevelReturning($rawSql, $upsert?->syntax->lexerMode() ?? $this->sql->dialect?->lexerMode() ?? 'portable')) {
                 throw new MappingException('returning attribute is not allowed when SQL already contains RETURNING');
             }
-            if ($insertReturning === '*' && $insertKeyProperty !== null) {
-                throw new MappingException('returning "*" cannot be combined with keyProperty');
-            }
-        }
-        if ($resultMapId !== null && $insertReturning !== '*') {
-            throw new MappingException('resultMap is only allowed for insert with returning="*"');
-        }
-        if ($assignToParam !== null && ($insertReturning !== '*' || $resultMapId === null)) {
-            throw new MappingException('assignToParam requires returning="*" and resultMap');
-        }
-        $hasKey = $selectKeyNode !== null || $insertKeyProperty !== null || $insertKeyFromParam !== null;
-        if ($bulkParam !== null) {
-            if ($insertReturning !== null) {
-                throw new MappingException('bulk insert is not compatible with returning');
-            }
-            if ($hasKey) {
-                throw new MappingException('bulk insert is not compatible with selectKey/keyProperty/keyFromParam');
-            }
-        }
-        if ($upsert !== null) {
-            if ($hasKey) {
-                throw new MappingException('upsert is not compatible with selectKey/keyProperty/keyFromParam');
-            }
-            if ($insertReturning !== null && !$upsert->supportsReturning) {
+            if ($upsert !== null && !$upsert->supportsReturning) {
                 throw new MappingException('returning with upsert is supported only for upsert="pg"');
             }
         }
@@ -114,6 +88,7 @@ final class InsertOptionsParser
             upsertDialect: $upsert?->name,
             upsertConflictColumns: $upsertConflictColumns,
             upsertUpdateColumns: $upsertUpdateColumns,
+            policyValues: $policyValues,
         );
     }
 
@@ -165,13 +140,10 @@ final class InsertOptionsParser
         if ($selectKeyNode !== null) {
             return $this->parseSelectKey($selectKeyNode, $effectiveTextSubstitution);
         }
-        if ($insertKeyFromParam !== null) {
-            return new SelectKeyIr('', SelectKeyIr::ORDER_AFTER, null, [], [], $insertKeyProperty, null, $insertKeyFromParam);
+        if ($insertKeyFromParam === null && $insertKeyProperty === null) {
+            return null;
         }
-        if ($insertKeyProperty !== null) {
-            return new SelectKeyIr('', SelectKeyIr::ORDER_AFTER, null, [], [], $insertKeyProperty, null, null);
-        }
-        return null;
+        return new SelectKeyIr('', keyProperty: $insertKeyProperty, keyFromParam: $insertKeyFromParam);
     }
 
     private function parseSelectKey(DOMElement $node, ?string $textSubstitution): SelectKeyIr
@@ -198,7 +170,7 @@ final class InsertOptionsParser
             if ($sql !== '') {
                 throw new MappingException('selectKey with keyFromParam must be empty');
             }
-            return new SelectKeyIr('', $order, $resultType, [], [], $keyProperty, null, $keyFromParam);
+            return new SelectKeyIr('', $order, $resultType, keyProperty: $keyProperty, keyFromParam: $keyFromParam);
         }
 
         if ($sql === '') {
@@ -206,10 +178,10 @@ final class InsertOptionsParser
         }
 
         $inputs = SqlInputCollector::collect($skNodes);
-        if ($inputs['hasText'] && ($textSubstitution === null || $textSubstitution === 'none')) {
+        if ($inputs->hasText && ($textSubstitution === null || $textSubstitution === 'none')) {
             throw new MappingException('Text substitution ${...} is not allowed');
         }
 
-        return new SelectKeyIr($sql, $order, $resultType, $inputs['params'], $inputs['textParams'], $keyProperty);
+        return new SelectKeyIr($sql, $order, $resultType, $inputs, $keyProperty);
     }
 }

@@ -44,8 +44,8 @@ final class CodegenBindTest extends TestCase
 
         $this->assertNotNull($statement);
         $this->assertTrue($statement->isDynamic());
-        $this->assertSame(['pattern'], $statement->getBindNames());
-        $this->assertSame(['username'], $statement->getBindParams());
+        $this->assertSame(['pattern'], $statement->inputs->bindNames);
+        $this->assertSame(['username'], $statement->inputs->bindParams);
 
         $generator = new StubGenerator();
         $files = $generator->generate($mapping);

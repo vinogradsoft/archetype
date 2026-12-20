@@ -13,8 +13,11 @@ use Archetype\Codegen\MappingException;
 /** @internal Resolve secondary selects and map owner columns in the selected method's argument order. */
 final class RelationLinker
 {
-    /** @return array<string, RelationQuery> */
-    public function link(MapperIr $mapper): array
+    /**
+     * @param array<string, LinkedStatement> $statements
+     * @return array<string, RelationQuery>
+     */
+    public function link(MapperIr $mapper, array $statements): array
     {
         $queries = [];
         foreach ($mapper->getResultMaps() as $parent) {
@@ -26,7 +29,7 @@ final class RelationLinker
                         }
                         continue;
                     }
-                    $queries[RelationQuery::key($parent, $relation)] = $this->resolve($mapper, $parent, $relation);
+                    $queries[RelationQuery::key($parent, $relation)] = $this->resolve($statements, $parent, $relation);
                 } catch (MappingException $error) {
                     throw $error->inDefinition('resultMap', $parent->getId(), property: $relation->getProperty());
                 }
@@ -35,13 +38,14 @@ final class RelationLinker
         return $queries;
     }
 
-    private function resolve(MapperIr $mapper, ResultMapIr $parent, RelationMapIr $relation): RelationQuery
+    /** @param array<string, LinkedStatement> $statements */
+    private function resolve(array $statements, ResultMapIr $parent, RelationMapIr $relation): RelationQuery
     {
         $id = $relation->getSelectId();
         $property = $relation->getProperty();
-        $statement = $mapper->getStatement($id)
+        $statement = $statements[$id]->statement
             ?? throw new MappingException("Unknown select statement for relation '{$property}': {$id}");
-        if ($statement->getKind() !== StatementIr::KIND_SELECT) {
+        if ($statement->kind !== StatementIr::KIND_SELECT) {
             throw new MappingException("Relation select '{$id}' must reference a <select> statement");
         }
         $params = $statement->getParamOrder();
@@ -68,15 +72,13 @@ final class RelationLinker
         $batch = null;
         if ($relation->isSelectBatch()) {
             $batchId = $relation->getSelectBatchId() ?? $id;
-            $batch = $mapper->getStatement($batchId)
+            $batch = $statements[$batchId]->statement
                 ?? throw new MappingException("Unknown batch select statement for relation '{$property}': {$batchId}");
-            if ($batch->getKind() !== StatementIr::KIND_SELECT) {
+            if ($batch->kind !== StatementIr::KIND_SELECT) {
                 throw new MappingException("Relation batch select '{$batchId}' must reference a <select> statement");
             }
         }
-        $mapId = ($batch ?? $statement)->getResultMapId();
-        $target = $mapId === null ? null : $mapper->getResultMap($mapId)
-            ?? throw new MappingException("Unknown resultMap id: {$mapId}");
+        $target = $statements[($batch ?? $statement)->id]->resultMap;
         return new RelationQuery($parent, $relation, $statement, $batch, $target, $columns);
     }
 }

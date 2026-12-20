@@ -12,8 +12,8 @@ final class EntityCacheRefreshPlanner
     {
         $lookupMap = $resultMap->getDiscriminatorRootId() ?? $resultMap->getId();
         foreach ($mapper->getStatements() as $statement) {
-            $bindings = $statement->getPrimaryKeyBindings();
-            if ($bindings === [] || $statement->getResultMapId() !== $lookupMap) {
+            $bindings = $statement->primaryKeyBindings;
+            if ($bindings === [] || $statement->resultMapId !== $lookupMap) {
                 continue;
             }
 
@@ -22,7 +22,7 @@ final class EntityCacheRefreshPlanner
             foreach ($statement->getParamOrder() as $name) {
                 $paramPropertyMap[] = ['paramName' => $name, 'property' => $bindings[$name]];
             }
-            return new EntityCacheRefreshPlan($statement->getId(), $paramPropertyMap);
+            return new EntityCacheRefreshPlan($statement->id, $paramPropertyMap);
         }
 
         return null;

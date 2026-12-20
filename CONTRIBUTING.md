@@ -19,7 +19,7 @@ The default suite runs unit, integration and SQL contract tests. SQLite tests cr
 ## Make a change
 
 1. Reproduce the behavior in a focused test. Put test classes and reusable helpers under `tests/Unit`, `tests/Integration` or `tests/Support`. Keep input files in `tests/fixtures`.
-2. Follow the mapping through parsing, the intermediate representation, planning and PHP generation. Fix the source of a generated behavior. You can inspect generated files under `var/`.
+2. Follow the mapping through parsing, linking, contract checks, planning and PHP generation. Fix the source of a generated behavior. You can inspect generated files under `var/`.
 3. For XML contract changes, check the [editor schema](resources/xsd/mapper-v1.xsd), parser diagnostics and relevant mapping examples. For SQL changes, check the affected database drivers.
 4. Update the [documentation](docs/en/index.md) and [changelog](CHANGELOG.md) for user-visible changes.
 
@@ -37,7 +37,7 @@ php bin/archetype diagnostics --in tests/fixtures/xml/e2e --strict --no-sql
 
 The architecture and security groups also run in the default suite. The SQL contract suite checks generated statements and query counts. Run it separately with `composer test -- --testsuite sql-contract --fail-on-skipped`.
 
-The architecture tests resolve references to PHP types in `src/` and representative generated mappers. Keep the intermediate representation independent of other project layers. Planners supply data to renderers. Runtime classes and generated PHP must work without the compiler. A cycle within `Archetype` reports the type chain and the first source location for each edge. The check ignores comments, string literals, dynamic names and unused imports.
+The architecture tests resolve references to PHP types in `src/` and representative generated mappers. Keep the intermediate representation independent of other project layers. Resolve references in `Codegen\Linking`. Validators and planners read the sealed mapping independently. Planners supply data to renderers. When changing these boundaries, compare direct compilation with [partial validation followed by composition](docs/en/mapping.md#check-and-extend-a-partial-mapping). Runtime classes and generated PHP must work without the compiler. A cycle within `Archetype` reports the type chain and the first source location for each edge. The check ignores comments, string literals, dynamic names and unused imports.
 
 Keep `Archetype\Sql` independent of all other project namespaces. Both `Database` and `Query` use this layer directly and must work without `Codegen`. Put quoting and token rules in `Sql`, mapper directive checks in `Codegen\Dialect`, and server capability detection in `Database`. `Query\QueryInterpolation` reads nested queries and merges their bindings.
 

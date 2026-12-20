@@ -6,14 +6,15 @@ namespace Test\Unit;
 use Archetype\Codegen\Ir\FieldMapIr;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\MethodSignatureIr;
-use Archetype\Codegen\Ir\ParamIr;
 use Archetype\Codegen\Ir\ResultMapIr;
 use Archetype\Codegen\Ir\SignatureTypeIr;
 use Archetype\Codegen\Ir\Sql\SqlExpression;
 use Archetype\Codegen\Ir\Sql\SqlIfNode;
 use Archetype\Codegen\Ir\Sql\SqlSetNode;
 use Archetype\Codegen\Ir\Sql\SqlTextNode;
+use Archetype\Codegen\Ir\SqlInputsIr;
 use Archetype\Codegen\Ir\StatementIr;
+use Archetype\Codegen\Ir\WriteOptionsIr;
 use Archetype\Codegen\Ir\WriteFieldIr;
 use Archetype\Codegen\Ir\WriteMapIr;
 use Archetype\Codegen\Planning\BatchEmissionPath;
@@ -27,7 +28,7 @@ use Archetype\Codegen\Planning\CrudResolutionAvailability;
 use Archetype\Codegen\Planning\CrudSide;
 use Archetype\Codegen\Planning\CurrentKeyMode;
 use Archetype\Codegen\Planning\KeySourceKind;
-use Archetype\Codegen\Linking\ParameterReferences;
+use Archetype\Codegen\Linking\LinkedStatement;
 use Archetype\Codegen\Planning\ParameterBindingPlanner;
 use Archetype\Codegen\Planning\RelationMutationEmissionPath;
 use Archetype\Codegen\Planning\SqlParameterNames;
@@ -45,15 +46,17 @@ final class CollectionCacheMutationPlannerTest extends TestCase
         foreach ($mapper?->getStatements() ?? [] as $statement) {
             $references = [];
             // These unit fixtures construct statements from SQL directly, without the XML parser.
-            $signature = $statement->getMethodSignature();
-            foreach (SqlParameterNames::paths($statement->getSql(), SqlDialect::PgSql) as $path => $_) {
+            $signature = $statement->signature;
+            foreach ($statement->inputs->params as $path) {
                 if ($signature === null || isset($signature->parameters[explode('.', $path)[0]])) {
                     $references[$path] = array_pad(explode('.', $path, 2), 2, null);
                 }
             }
-            $plans[$statement->getId()] = (new ParameterBindingPlanner($mapper))->plan(
-                $statement, new ParameterReferences($references, []),
+            $write = $statement->write?->writeMapId;
+            $linked = new LinkedStatement(
+                $statement, $references, [], writeMap: $write === null ? null : $mapper->getWriteMap($write),
             );
+            $plans[$statement->id] = (new ParameterBindingPlanner($mapper))->plan($linked);
         }
         return new CollectionCacheMutationPlanner(new CollectionKeyResolver($plans));
     }
@@ -73,21 +76,28 @@ final class CollectionCacheMutationPlannerTest extends TestCase
         return $rm;
     }
 
-    private function makeStatement(string $kind, string $id, string $sql): StatementIr
-    {
-        return new StatementIr($kind, $id, $sql, 'default');
+    private function makeStatement(
+        string $kind,
+        string $id,
+        string $sql,
+        ?array $params = null,
+        ?array $nodes = null,
+        ?WriteOptionsIr $write = null,
+    ): StatementIr {
+        $inputs = new SqlInputsIr($params ?? array_keys(SqlParameterNames::paths($sql, SqlDialect::PgSql)));
+        return new StatementIr($kind, $id, $sql, write: $write, inputs: $inputs, sqlNodes: $nodes);
     }
 
-    private function maskedKeyUpdate(StatementIr $statement): void
+    private function maskedKeyUpdate(): array
     {
-        $statement->setSqlNodes([
+        return [
             new SqlTextNode('UPDATE items ', []),
             new SqlSetNode([new SqlIfNode(
                 SqlExpression::path(0, 'fields.user_id'),
                 [new SqlTextNode('user_id = :user_id,', ['user_id'])],
             )]),
             new SqlTextNode(' WHERE id = :id', ['id']),
-        ]);
+        ];
     }
 
     private function makeConfig(string $relationId = 'testRelation'): array
@@ -128,15 +138,11 @@ final class CollectionCacheMutationPlannerTest extends TestCase
             StatementIr::KIND_DELETE => 'DELETE FROM test WHERE id = :id',
         };
 
-        $statement = $this->makeStatement($kind, 'testStmt', $statementSql);
-        $statement->addParam(new ParamIr('user_id', 1));
-        $statement->addParam(new ParamIr('id', 2));
-        if ($withFieldsParam) {
-            $statement->addParam(new ParamIr('fields', 3));
-        }
-        if ($dynamic) {
-            $this->maskedKeyUpdate($statement);
-        }
+        $statement = $this->makeStatement(
+            $kind, 'testStmt', $statementSql,
+            $withFieldsParam ? ['user_id', 'id', 'fields'] : ['user_id', 'id'],
+            $dynamic ? $this->maskedKeyUpdate() : null,
+        );
         $mapper->addStatement($statement);
 
         $planner = $this->buildPlanner();
@@ -542,14 +548,13 @@ final class CollectionCacheMutationPlannerTest extends TestCase
             StatementIr::KIND_UPDATE, 'write',
             'UPDATE items SET user_id = :entity.current_id '
             . 'WHERE user_id = :entity.current_id OR user_id = :entity.old_id OR user_id = :entity.oldId',
+            write: new WriteOptionsIr('item', 'entity'),
         );
-        $statement->setMethodSignature(new MethodSignatureIr(
+        $statement->bindSignature(new MethodSignatureIr(
             ['entity' => new SignatureTypeIr($map->getType(), false, false)],
             new SignatureTypeIr('int', false, true),
             'object $entity',
         ));
-        $statement->setWriteMapId('item');
-        $statement->setWriteParam('entity');
         $mapper->addStatement($statement);
         $cache = $this->graphCache($map, $side, true);
         [$plan] = $this->buildPlanner($mapper)->planWriteGraphEmission($mapper, $map, $cache, StatementIr::KIND_UPDATE);
@@ -571,15 +576,16 @@ final class CollectionCacheMutationPlannerTest extends TestCase
         foreach ($queries as $index => $sql) {
             $id = 'update' . $index;
             $ids[] = $id;
-            $statement = $this->makeStatement(StatementIr::KIND_UPDATE, $id, $sql);
+            $statement = $this->makeStatement(
+                StatementIr::KIND_UPDATE, $id, $sql, nodes: $dynamic ? $this->maskedKeyUpdate() : null,
+            );
             $parameters = ['entity' => new SignatureTypeIr('App\Test\Entity', false, false)];
             if ($dynamic) {
-                $this->maskedKeyUpdate($statement);
                 if ($fields) {
                     $parameters['fields'] = new SignatureTypeIr('array', false, true);
                 }
             }
-            $statement->setMethodSignature(new MethodSignatureIr($parameters, new SignatureTypeIr('int', false, true), ''));
+            $statement->bindSignature(new MethodSignatureIr($parameters, new SignatureTypeIr('int', false, true), ''));
             $mapper->addStatement($statement);
         }
 
@@ -773,15 +779,11 @@ final class CollectionCacheMutationPlannerTest extends TestCase
         $sql = $staticMutatesKey
             ? 'UPDATE test SET user_id = :user_id WHERE id = :id'
             : 'UPDATE test SET name = :name WHERE id = :id';
-        $stmt = $this->makeStatement(StatementIr::KIND_UPDATE, 'batchStmt', $sql);
-        $stmt->addParam(new ParamIr('name', 1));
-        $stmt->addParam(new ParamIr('id', 2));
-        if ($staticMutatesKey) {
-            $stmt->addParam(new ParamIr('user_id', 3));
-        }
-        if ($dynamic) {
-            $stmt->setSqlNodes([]);
-        }
+        $stmt = $this->makeStatement(
+            StatementIr::KIND_UPDATE, 'batchStmt', $sql,
+            $staticMutatesKey ? ['name', 'id', 'user_id'] : ['name', 'id'],
+            $dynamic ? [] : null,
+        );
         $mapper->addStatement($stmt);
 
         $planner = $this->buildPlanner();
@@ -1041,8 +1043,6 @@ final class CollectionCacheMutationPlannerTest extends TestCase
             'updateTest',
             'UPDATE test SET name = :name WHERE user_id = :oldUserId',
         );
-        $stmt->addParam(new ParamIr('name', 1));
-        $stmt->addParam(new ParamIr('oldUserId', 2));
         $mapper->addStatement($stmt);
         $resultMap = $this->makeResultMap(updateId: 'updateTest');
         $mapper->addResultMap($resultMap);
@@ -1066,8 +1066,6 @@ final class CollectionCacheMutationPlannerTest extends TestCase
             'updateTest',
             'UPDATE test SET name = :name WHERE user_id = :userId',
         );
-        $stmt->addParam(new ParamIr('name', 1));
-        $stmt->addParam(new ParamIr('userId', 2));
         $mapper->addStatement($stmt);
         $resultMap = $this->makeResultMap(updateId: 'updateTest');
         $mapper->addResultMap($resultMap);
@@ -1089,7 +1087,6 @@ final class CollectionCacheMutationPlannerTest extends TestCase
             'updateTest',
             'UPDATE test SET name = :name',
         );
-        $stmt->addParam(new ParamIr('name', 1));
         $mapper->addStatement($stmt);
         $resultMap = $this->makeResultMap(updateId: 'updateTest');
         $mapper->addResultMap($resultMap);
@@ -1110,7 +1107,6 @@ final class CollectionCacheMutationPlannerTest extends TestCase
     public function testCrudOwnerCurrentKeyScalarParam(): void
     {
         $stmt = $this->makeStatement(StatementIr::KIND_INSERT, 'insertTest', 'INSERT INTO test (user_id) VALUES (:user_id)');
-        $stmt->addParam(new ParamIr('user_id', 1));
         $resultMap = $this->makeResultMap();
 
         $planner = new StatementKeyPlanner($this->makeMinimalMapper(), $stmt, $resultMap);
@@ -1126,7 +1122,6 @@ final class CollectionCacheMutationPlannerTest extends TestCase
     public function testCrudOwnerCurrentKeyMissingPropertyReturnsNull(): void
     {
         $stmt = $this->makeStatement(StatementIr::KIND_INSERT, 'insertTest', 'INSERT INTO test (user_id) VALUES (:user_id)');
-        $stmt->addParam(new ParamIr('user_id', 1));
         $resultMap = $this->makeResultMap();
 
         $planner = new StatementKeyPlanner($this->makeMinimalMapper(), $stmt, $resultMap);
@@ -1140,7 +1135,6 @@ final class CollectionCacheMutationPlannerTest extends TestCase
         // No property, but column is in statement params
         $mapper = $this->makeMinimalMapper();
         $stmt = $this->makeStatement(StatementIr::KIND_INSERT, 'insertTest', 'INSERT INTO test (post_id) VALUES (:post_id)');
-        $stmt->addParam(new ParamIr('post_id', 1));
         $mapper->addStatement($stmt);
         $resultMap = $this->makeResultMap();
         $mapper->addResultMap($resultMap);
@@ -1158,7 +1152,6 @@ final class CollectionCacheMutationPlannerTest extends TestCase
     {
         $mapper = $this->makeMinimalMapper();
         $stmt = $this->makeStatement(StatementIr::KIND_INSERT, 'insertTest', 'INSERT INTO test (x) VALUES (:x)');
-        $stmt->addParam(new ParamIr('x', 1));
         $mapper->addStatement($stmt);
         $resultMap = $this->makeResultMap();
         $mapper->addResultMap($resultMap);
@@ -1177,7 +1170,6 @@ final class CollectionCacheMutationPlannerTest extends TestCase
         // over column-based fallback
         $mapper = $this->makeMinimalMapper();
         $stmt = $this->makeStatement(StatementIr::KIND_INSERT, 'insertTest', 'INSERT INTO test (post_id) VALUES (:postId)');
-        $stmt->addParam(new ParamIr('postId', 1));
         $mapper->addStatement($stmt);
         $resultMap = $this->makeResultMap();
         $mapper->addResultMap($resultMap);

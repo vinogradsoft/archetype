@@ -130,10 +130,11 @@ use Archetype\Sql\SqlFragments;
 // \Archetype\Codegen\Generator\StubGenerator
 function example(Mapping $map, Reader $reader): void {
     SqlFragments::normalizeSql('SELECT "\Archetype\Codegen\Ir\StatementIr"');
-    new Build\WriteGraphPlan($map);
+    new Build\SqlPlanner($map);
     new \Archetype\Codegen\Dialect\PostgresUpsert();
     new \Archetype\Tool\CodegenTool();
     \Archetype\Codegen\Output\GenerationPublisher::publish();
+    new \Archetype\Codegen\Linking\MapperLinker();
 }
 PHP;
         $graph = new PhpTypeGraph();
@@ -145,10 +146,11 @@ PHP;
         self::assertSame([
             'Archetype\Codegen\Ir\MapperIr',
             'Archetype\Codegen\Parser\MapperXmlParser',
-            'Archetype\Codegen\Planning\WriteGraphPlan',
+            'Archetype\Codegen\Planning\SqlPlanner',
             'Archetype\Codegen\Dialect\PostgresUpsert',
             'Archetype\Tool\CodegenTool',
             'Archetype\Codegen\Output\GenerationPublisher',
+            'Archetype\Codegen\Linking\MapperLinker',
         ], $this->compilerReferences($source));
     }
 
@@ -167,7 +169,7 @@ PHP;
         foreach ($graph->edges() as $targets) {
             foreach ($targets as $name => $_) {
                 // Application fixtures also use Archetype\Codegen\Post and Archetype\Codegen\Bulk.
-                if (preg_match('~^Archetype\\\\(?:Tool|Cli|Diagnostics|XmlMerge|Codegen\\\\(?:Ir|Parser|Generator|Analysis|Dialect|Output|Planning|Validation|Php|MappingCompiler|CompiledMapping|MappingException))(?:\\\\|$)~i', $name)) {
+                if (preg_match('~^Archetype\\\\(?:Tool|Cli|Diagnostics|XmlMerge|Codegen\\\\(?:Ir|Parser|Generator|Analysis|Dialect|Output|Planning|Linking|Validation|Php|MappingCompiler|CompiledMapping|MappingException))(?:\\\\|$)~i', $name)) {
                     $found[$name] = true;
                 }
             }

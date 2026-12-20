@@ -98,10 +98,10 @@ final class CollectionCacheMutationPlanner
         $assigned = $map->getIdStrategy() === ResultMapIr::ID_STRATEGY_GENERATED ? $map->getIdProperties() : [];
         foreach ($map->getInsertIds() as $id) {
             $statement = $mapper->getStatement($id) ?? throw new \LogicException("Unknown insert '{$id}'");
-            if ($statement->getAssignToParam() !== null) {
+            if ($statement->insert?->assignToParam !== null) {
                 return null;
             }
-            $property = $statement->getSelectKey()?->getKeyProperty();
+            $property = $statement->insert?->selectKey?->keyProperty;
             if ($property !== null) {
                 $assigned[] = $property;
             }
@@ -202,7 +202,7 @@ final class CollectionCacheMutationPlanner
                 return new BatchEmissionPlan(BatchEmissionPath::SINGLE_LOOKUP);
             }
             throw new \RuntimeException(
-                "Cached collection relation '{$relationId}' batch mutation '{$mutationType}' is missing deterministic key recovery. Statement '{$statement->getId()}'."
+                "Cached collection relation '{$relationId}' batch mutation '{$mutationType}' is missing deterministic key recovery. Statement '{$statement->id}'."
             );
         }
 
@@ -221,7 +221,7 @@ final class CollectionCacheMutationPlanner
         }
 
         throw new \RuntimeException(
-            "Cached collection relation '{$relationId}' batch mutation '{$mutationType}' cannot prove deterministic invalidation. Statement '{$statement->getId()}'."
+            "Cached collection relation '{$relationId}' batch mutation '{$mutationType}' cannot prove deterministic invalidation. Statement '{$statement->id}'."
         );
     }
 
@@ -453,7 +453,7 @@ final class CollectionCacheMutationPlanner
         foreach ($key as $name => $property) {
             $column = $columns[$name];
             foreach ($updates as $statement) {
-                $entity = $statement->getMethodSignature()?->firstParameterOfClass($map->getType());
+                $entity = $statement->signature?->firstParameterOfClass($map->getType());
                 if ($entity === null) {
                     continue;
                 }
@@ -532,7 +532,7 @@ final class CollectionCacheMutationPlanner
         CurrentKeyMode $currentKeyMode,
         string $relationId,
     ): CrudEmissionPath {
-        $mutationKind = $statement->getKind();
+        $mutationKind = $statement->kind;
         $snapshot = $keys->snapshotOldResolved;
         if ($mutationKind === StatementIr::KIND_INSERT) {
             if (!$keys->currentResolved) {
@@ -584,7 +584,7 @@ final class CollectionCacheMutationPlanner
     {
         throw new StatementPlanException(
             $statement,
-            "Cached collection relation '{$relationId}' requires deterministic collection-key invalidation for {$context}. Statement '{$statement->getId()}'."
+            "Cached collection relation '{$relationId}' requires deterministic collection-key invalidation for {$context}. Statement '{$statement->id}'."
         );
     }
 
@@ -602,7 +602,7 @@ final class CollectionCacheMutationPlanner
 
     private function resolveWriteMap(MapperIr $mapper, StatementIr $statement): ?WriteMapIr
     {
-        $writeMapId = $statement->getWriteMapId();
+        $writeMapId = $statement->write?->writeMapId;
         if ($writeMapId === null) {
             return null;
         }

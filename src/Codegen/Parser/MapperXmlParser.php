@@ -173,7 +173,7 @@ final readonly class MapperXmlParser
             }
             if (in_array($tag, [StatementIr::KIND_SELECT, StatementIr::KIND_INSERT, StatementIr::KIND_UPDATE, StatementIr::KIND_DELETE], true)) {
                 $statement = $this->parseStatement($node, $mapper, $statements, $fragments);
-                $lines[$statement->getId()][$statement->getProfile() ?? ''] = $node->getLineNo();
+                $lines[$statement->id][$statement->profile ?? ''] = $node->getLineNo();
                 continue;
             }
             $id = $node->getAttribute('id');

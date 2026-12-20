@@ -33,7 +33,7 @@ final class LazyLoaderRenderer
         $scope = new MethodScope(['obj', 'params', 'parent']);
         $relations = new RelationCodeRenderer($this->context, $this->identityMapRenderer, $scope);
         $query = $plan->query;
-        $statement = $this->context->mapping->select($query->selectId);
+        $statement = $this->context->mapping->select($query->select->id);
         $loaderMethod = $plan->loaderMethod;
         $lazyClassExpr = '\\' . $plan->proxyClass;
         $methodName = $statement->id;

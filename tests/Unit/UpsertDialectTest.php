@@ -29,10 +29,10 @@ final class UpsertDialectTest extends TestCase
 </mapper>
 XML);
         $insert = $compiled->mapper->getStatement('save');
-        self::assertSame($name, $insert->getUpsertDialect());
-        self::assertSame("{$sql} {$clause};", $insert->getSql());
-        self::assertSame("{$sql};", $compiled->mapper->getStatement('plain')->getSql());
-        self::assertNull($compiled->mapper->getStatement('plain')->getUpsertDialect());
+        self::assertSame($name, $insert->insert?->upsertDialect);
+        self::assertSame("{$sql} {$clause};", $insert->sql);
+        self::assertSame("{$sql};", $compiled->mapper->getStatement('plain')->sql);
+        self::assertNull($compiled->mapper->getStatement('plain')->insert?->upsertDialect);
     }
 
     public function testProfileChoosesTheStatementAndItsDirectiveChoosesTheSyntax(): void
@@ -71,7 +71,7 @@ XML;
   </insert>
 </mapper>
 XML);
-        $sql = $mapper->getStatement('put')->getSql();
+        $sql = $mapper->getStatement('put')->sql;
         self::assertSame("INSERT INTO tags (id) VALUES (1) {$clause};", $sql);
     }
 
@@ -106,7 +106,7 @@ XML);
   </insert>
 </mapper>
 XML);
-        self::assertSame('INSERT INTO tags (id) VALUES (1) ON CONFLICT (id) DO NOTHING RETURNING id;', $mapper->getStatement('put')->getSql());
+        self::assertSame('INSERT INTO tags (id) VALUES (1) ON CONFLICT (id) DO NOTHING RETURNING id;', $mapper->getStatement('put')->sql);
     }
 
     public static function invalidDirectives(): iterable

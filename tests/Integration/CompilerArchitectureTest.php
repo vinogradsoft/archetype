@@ -19,6 +19,9 @@ final class CompilerArchitectureTest extends TestCase
         $edges = $graph->edges();
         foreach ([
             'Archetype\Codegen\Ir\MapperIr',
+            'Archetype\Codegen\Linking\MapperLinker',
+            'Archetype\Codegen\Linking\LinkedMapping',
+            'Archetype\Codegen\Validation\MapperValidator',
             'Archetype\Codegen\Planning\SqlPlanner',
             'Archetype\Codegen\Generator\Renderer\SqlNodeRenderer',
             'Archetype\Codegen\Runtime\SqlExecution',
@@ -126,6 +129,41 @@ PHP);
         }
     }
 
+    public function testOnlyTheCompilerMayStartLinkingAndContractChecksCannotModifyTheInput(): void
+    {
+        $graph = new PhpTypeGraph();
+        $graph->add('link.php', <<<'PHP'
+<?php
+namespace Archetype\Codegen\Parser;
+class Parser { public \Archetype\Codegen\Linking\MapperLinker $linker; }
+namespace Archetype\Codegen\Linking;
+class Premature {
+    public \Archetype\Codegen\Validation\MapperValidator $validator;
+    public \Archetype\Codegen\Planning\SqlPlanner $planner;
+    public \Archetype\Codegen\Parser\MapperDraft $draft;
+}
+namespace Archetype\Codegen\Validation;
+class Mutating {
+    public \Archetype\Codegen\Linking\LinkedMapping $input;
+    public \Archetype\Codegen\Planning\ParameterBindingPlanner $planner;
+    public function check($statement, $target): void {
+        $statement->bindSignature(null);
+        $target?->inheritIdentity(null);
+        $this->input->mapper->seal();
+    }
+}
+namespace Archetype\Codegen\Planning;
+class Again { public \Archetype\Codegen\Linking\StatementLinker $linker; }
+namespace Archetype\Codegen\Generator;
+class TooEarly { public \Archetype\Codegen\Linking\LinkedMapping $input; }
+PHP);
+        $errors = $this->violations($graph);
+        self::assertCount(10, $errors);
+        foreach ([3, 6, 7, 8, 13, 21, 23, 15, 16, 17] as $index => $line) {
+            self::assertStringContainsString("link.php:{$line} ", $errors[$index]);
+        }
+    }
+
     public function testSqlDependenciesPointTowardsTheSharedKernel(): void
     {
         $graph = new PhpTypeGraph();
@@ -218,8 +256,14 @@ PHP);
                 }
             }
         }
-        // Inferred variables can reach MapperIr through CompiledMapping without naming StatementIr.
+        $mutators = $this->irMutators();
         foreach ($graph->methodCalls() as $owner => $methods) {
+            if (preg_match('~^Archetype\\\\Codegen\\\\(?:Validation|Planning)\\\\~i', $owner)) {
+                foreach (array_intersect_key($methods, $mutators) as $method => $location) {
+                    $errors[] = "{$location} {$owner} modifies linked IR via {$method}";
+                }
+            }
+            // Inferred variables can reach MapperIr through CompiledMapping without naming StatementIr.
             if (!$this->consumesStatements(strtolower($owner))) {
                 continue;
             }
@@ -230,6 +274,24 @@ PHP);
             }
         }
         return $errors;
+    }
+
+    /** @return array<string, true> Public commands on sealable IR types, including newly added ones. */
+    private function irMutators(): array
+    {
+        $methods = [];
+        foreach (glob(dirname(__DIR__, 2) . '/src/Codegen/Ir/*.php') as $path) {
+            $type = new \ReflectionClass('Archetype\\Codegen\\Ir\\' . basename($path, '.php'));
+            if (!$type->hasMethod('seal')) {
+                continue;
+            }
+            foreach ($type->getMethods(\ReflectionMethod::IS_PUBLIC) as $method) {
+                if ((string)$method->getReturnType() === 'void') {
+                    $methods[strtolower($method->getName())] = true;
+                }
+            }
+        }
+        return $methods;
     }
 
     private function consumesStatements(string $owner): bool
@@ -245,7 +307,14 @@ PHP);
         $isGenerator = str_starts_with($owner, $codegen . 'generator\\');
         $isPlan = str_starts_with($owner, $codegen . 'planning\\');
         $isParser = str_starts_with($owner, $codegen . 'parser\\');
+        $isLinker = str_starts_with($owner, $codegen . 'linking\\');
         $isValidator = str_starts_with($owner, $codegen . 'validation\\');
+        if (str_starts_with($target, $codegen . 'linking\\') && !$isLinker && $owner !== $codegen . 'mappingcompiler') {
+            $value = in_array($target, [$codegen . 'linking\\linkedmapping', $codegen . 'linking\\linkedstatement'], true);
+            if (!$value || (!$isValidator && !$isPlan)) {
+                return 'Only the compiler runs linking and only contracts and plans consume its results';
+            }
+        }
         if ($this->consumesStatements($owner) && $target === $codegen . 'ir\\statementir') {
             return 'Generation or diagnostics depends on an unplanned statement';
         }
@@ -256,19 +325,19 @@ PHP);
         ) {
             return 'Generation or diagnostics repeats compilation';
         }
-        if (($isParser || $isValidator || $isPlan)
+        if (($isParser || $isLinker || $isValidator || $isPlan)
             && (str_starts_with($target, $codegen . 'generator\\') || str_starts_with($target, $codegen . 'output\\')
                 || $target === $codegen . 'mappingcompiler' || $target === $codegen . 'compiledmapping')
         ) {
             return 'Compiler stage depends on rendering, publication or orchestration';
         }
-        if (($isPlan || $isValidator) && str_starts_with($target, $codegen . 'parser\\')) {
-            return 'Planning or validation depends on parsing';
+        if (($isLinker || $isPlan || $isValidator) && str_starts_with($target, $codegen . 'parser\\')) {
+            return 'Linking, validation or planning depends on parsing';
         }
-        if (($isParser && str_starts_with($target, $codegen . 'planning\\'))
-            || (($isPlan || $isParser) && str_starts_with($target, $codegen . 'validation\\'))
+        if ((($isParser || $isLinker || $isValidator) && str_starts_with($target, $codegen . 'planning\\'))
+            || (($isPlan || $isLinker || $isParser) && str_starts_with($target, $codegen . 'validation\\'))
         ) {
-            return 'Compiler stage depends on a later stage';
+            return 'Contract checks and planning must remain separate from each other and earlier stages';
         }
         $sql = 'archetype\\sql\\';
         if (str_starts_with($owner, $sql) && str_starts_with($target, 'archetype\\')

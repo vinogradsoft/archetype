@@ -27,10 +27,10 @@ final class FieldSetPlanner
         array $nodes,
         SqlDialect $dialect,
     ): ?FieldSetPlan {
-        if ($statement->getTextSubstitution() !== null || ($bindings->inputs['fields']->type->name ?? null) !== 'array') {
+        if ($statement->textSubstitution !== null || ($bindings->inputs['fields']->type->name ?? null) !== 'array') {
             return null;
         }
-        if ($statement->getKind() === StatementIr::KIND_UPDATE && count($nodes) === 3) {
+        if ($statement->kind === StatementIr::KIND_UPDATE && count($nodes) === 3) {
             $update = self::update($nodes, $dialect);
             if ($update !== null) {
                 return new FieldSetPlan($update, []);
@@ -49,11 +49,11 @@ final class FieldSetPlanner
     /** @return array<string, true>|null Fixed field keys of a single, unconditional SET. */
     public static function assignmentKeys(StatementIr $statement): ?array
     {
-        if ($statement->getTextSubstitution() !== null) {
+        if ($statement->textSubstitution !== null) {
             return null;
         }
         $keys = null;
-        foreach ($statement->getSqlNodes() ?? [] as $node) {
+        foreach ($statement->sqlNodes ?? [] as $node) {
             if ($node instanceof SqlTextNode || $node instanceof SqlWhereNode) {
                 continue;
             }

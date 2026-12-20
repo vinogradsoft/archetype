@@ -18,13 +18,13 @@ final class CodegenStatementProfileTest extends TestCase
         $pgMapper = $parser->validateFile($path, null, false, 'pg');
         $pgStatement = $pgMapper->getStatement('getUser');
         $this->assertNotNull($pgStatement);
-        $this->assertStringContainsString('users_pg', $pgStatement->getSql());
+        $this->assertStringContainsString('users_pg', $pgStatement->sql);
 
         $defaultMapper = $parser->validateFile($path);
         $defaultStatement = $defaultMapper->getStatement('getUser');
         $this->assertNotNull($defaultStatement);
-        $this->assertStringContainsString('users', $defaultStatement->getSql());
-        $this->assertStringNotContainsString('users_pg', $defaultStatement->getSql());
+        $this->assertStringContainsString('users', $defaultStatement->sql);
+        $this->assertStringNotContainsString('users_pg', $defaultStatement->sql);
     }
 
     private function rootPath(string $relative): string

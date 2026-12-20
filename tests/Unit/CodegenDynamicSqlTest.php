@@ -61,21 +61,21 @@ XML;
         $findUsers = $mapper->getStatement('findUsers');
         $this->assertNotNull($findUsers);
         $this->assertTrue($findUsers->isDynamic());
-        $this->assertContains('username', $findUsers->getTestParams());
-        $this->assertContains('uuid', $findUsers->getTestParams());
-        $this->assertContains('username', $findUsers->getParamNames());
-        $this->assertContains('uuid', $findUsers->getParamNames());
+        $this->assertContains('username', $findUsers->inputs->testParams);
+        $this->assertContains('uuid', $findUsers->inputs->testParams);
+        $this->assertContains('username', $findUsers->inputs->params);
+        $this->assertContains('uuid', $findUsers->inputs->params);
 
         $findByStatus = $mapper->getStatement('findByStatus');
         $this->assertNotNull($findByStatus);
         $this->assertTrue($findByStatus->isDynamic());
-        $this->assertContains('status', $findByStatus->getTestParams());
-        $this->assertNotContains('status', $findByStatus->getParamNames());
+        $this->assertContains('status', $findByStatus->inputs->testParams);
+        $this->assertNotContains('status', $findByStatus->inputs->params);
 
         $updateUser = $mapper->getStatement('updateUser');
         $this->assertNotNull($updateUser);
         $this->assertTrue($updateUser->isDynamic());
-        $this->assertContains('id', $updateUser->getParamNames());
+        $this->assertContains('id', $updateUser->inputs->params);
     }
 
     public function testChooseWithoutWhenIsRejected(): void
@@ -129,13 +129,13 @@ XML;
         $statement = $mapper->getStatement('findByIds');
         $this->assertNotNull($statement);
         $this->assertTrue($statement->isDynamic());
-        $this->assertContains('ids', $statement->getForeachCollections());
-        $this->assertContains('status', $statement->getTestParams());
-        $this->assertContains('ids', $statement->getTestParams());
-        $this->assertContains('status', $statement->getParamNames());
-        $this->assertNotContains('ids', $statement->getParamNames());
+        $this->assertContains('ids', array_keys($statement->inputs->foreachCollections));
+        $this->assertContains('status', $statement->inputs->testParams);
+        $this->assertContains('ids', $statement->inputs->testParams);
+        $this->assertContains('status', $statement->inputs->params);
+        $this->assertNotContains('ids', $statement->inputs->params);
 
-        $nodes = $statement->getSqlNodes();
+        $nodes = $statement->sqlNodes;
         $this->assertNotNull($nodes);
         $foreach = $this->findForeachNode($nodes);
         $this->assertNotNull($foreach);
@@ -184,7 +184,7 @@ XML;
         $this->assertNotNull($statement);
         $this->assertTrue($statement->isDynamic());
 
-        $nodes = $statement->getSqlNodes();
+        $nodes = $statement->sqlNodes;
         $this->assertNotNull($nodes);
         $foreach = $this->findForeachNode($nodes);
         $this->assertNotNull($foreach);
@@ -206,7 +206,7 @@ XML;
         $this->assertNotNull($statement);
         $this->assertTrue($statement->isDynamic());
 
-        $nodes = $statement->getSqlNodes();
+        $nodes = $statement->sqlNodes;
         $this->assertNotNull($nodes);
         $foreach = $this->findForeachNode($nodes);
         $this->assertNotNull($foreach);
@@ -281,7 +281,7 @@ XML;
 
             $statement = $mapper->getStatement('findByIdsOrFallback');
             $this->assertNotNull($statement);
-            $nodes = $statement->getSqlNodes();
+            $nodes = $statement->sqlNodes;
             $this->assertNotNull($nodes);
             $foreach = $this->findForeachNode($nodes);
             $this->assertNotNull($foreach);

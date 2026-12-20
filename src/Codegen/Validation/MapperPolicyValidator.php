@@ -37,17 +37,17 @@ final class MapperPolicyValidator
 
     public function validateBindings(StatementIr $statement): void
     {
-        $names = $statement->getBindNames();
+        $names = $statement->inputs->bindNames;
         if ($names === []) {
             return;
         }
         $policyParams = [
-            $statement->getTenantParam(), $statement->getWithDeletedParam(), $statement->getPolicyScopeParam(),
-            ...$statement->getAuditBindParams(), ...$statement->getGlobalFilterParams(),
+            $statement->tenantParam, $statement->select?->withDeletedParam, $statement->select?->policyScopeParam,
+            $statement->write?->auditActorParam, ...($statement->select->globalFilterParams ?? []),
         ];
         foreach ($policyParams as $param) {
             if ($param !== null && in_array(explode('.', $param, 2)[0], $names, true)) {
-                throw new MappingException("Bind name collides with policy parameter '{$param}' in {$statement->getId()}");
+                throw new MappingException("Bind name collides with policy parameter '{$param}' in {$statement->id}");
             }
         }
     }
@@ -58,18 +58,18 @@ final class MapperPolicyValidator
         $knownRegions = array_fill_keys($regions, true);
 
         foreach ($mapper->getStatements() as $statement) {
-            if ($statement->getKind() === StatementIr::KIND_SELECT) {
+            if ($statement->write === null) {
                 continue;
             }
-            foreach ($statement->getResultCacheEvictRegions() as $region) {
+            foreach ($statement->write->cacheEvictRegions as $region) {
                 if (isset($knownRegions[$region])) {
                     continue;
                 }
-                $kind = $statement->getKind();
-                $id = $statement->getId();
-                throw new MappingException(
+                $kind = $statement->kind;
+                $id = $statement->id;
+                throw (new MappingException(
                     "Unknown cacheEvictRegions region '{$region}' in <{$kind} id=\"{$id}\">"
-                );
+                ))->inStatement($statement);
             }
         }
     }

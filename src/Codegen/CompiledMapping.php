@@ -30,7 +30,11 @@ final readonly class CompiledMapping
         public MapperWritePlan $writes,
         public array $lazy,
         public MapperObjectPlan $objects,
-    ) {}
+    ) {
+        if (!$mapper->isSealed() || array_keys($statements) !== array_keys($mapper->getStatements())) {
+            throw new \LogicException('Compiled plans must cover the sealed mapper in declaration order.');
+        }
+    }
 
     public function statement(string $id): CompiledSelect|CompiledDml
     {

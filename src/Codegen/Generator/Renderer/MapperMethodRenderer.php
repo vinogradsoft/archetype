@@ -95,7 +95,7 @@ PHP;
         [$before, $after, $snapshots] = $evictions->render($statement->client, $this->context->mapping->mapper);
         $args = $snapshots === [] ? $parameters->arguments : $parameters->forward($snapshots);
         $writer = new CodeWriter(baseIndent: 8);
-        $parameter = $statement->insert?->selectKey?->getKeyFromParam();
+        $parameter = $statement->insert?->selectKey?->keyFromParam;
         $provided = $parameter === null ? null : $this->renderScalarKey($writer, $scope, $statement, '$' . $parameter);
         $writer->addLines($before);
         $assign = $statement->result === DmlResult::Void && !$statement->checkRowCount ? '' : "{$result} = ";
@@ -197,7 +197,7 @@ PHP;
         } else {
             $value = $this->renderScalarKey($writer, $scope, $statement, "{$result}['lastInsertId']");
         }
-        $target = $key?->getKeyParam();
+        $target = $key?->keyParam;
         if ($target !== null) {
             foreach ($statement->keys as $assignment) {
                 $writer->addLines($this->access->renderKeyAssignment($scope, $statement, $assignment, '$' . $target, $value));

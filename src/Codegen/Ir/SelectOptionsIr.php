@@ -46,4 +46,26 @@ final readonly class SelectOptionsIr
         public array $globalFilterParams = [],
         public ?string $lookup = null,
     ) {}
+
+    /** @return array{criteria?:string, projection?:string, pagination?:string} Generated class names by role. */
+    public function modifiers(): array
+    {
+        $ids = [];
+        if ($this->criteriaId !== null) {
+            $ids['criteria'] = $this->criteriaId;
+        }
+        if ($this->projectionId !== null) {
+            $ids['projection'] = $this->projectionId;
+        }
+        if ($this->paginationId !== null) {
+            $ids['pagination'] = $this->paginationId;
+        }
+        return $ids;
+    }
+
+    public function hasRuntimeOptions(): bool
+    {
+        return $this->withDeletedParam !== null || $this->policyScopeParam !== null
+            || $this->lockMode !== null || $this->modifiers() !== [];
+    }
 }

@@ -5,8 +5,7 @@ namespace Archetype\Codegen\Planning;
 
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\Sql\InputSource;
-use Archetype\Codegen\Ir\StatementIr;
-use Archetype\Codegen\Linking\ParameterReferences;
+use Archetype\Codegen\Linking\LinkedStatement;
 
 /** @internal Plan property reads for resolved method arguments. */
 final readonly class ParameterBindingPlanner
@@ -18,27 +17,28 @@ final readonly class ParameterBindingPlanner
         $this->reads = new PropertyReadPlanner($mapper);
     }
 
-    public function plan(StatementIr $statement, ParameterReferences $references): ParameterBindingPlan
+    public function plan(LinkedStatement $linked): ParameterBindingPlan
     {
-        $signature = $statement->getMethodSignature();
-        if ($signature === null && $statement->queryModifiers() !== []) {
-            $kind = array_key_first($statement->queryModifiers());
-            throw new StatementPlanException(
-                $statement, ucfirst($kind) . " requires interface method for {$statement->getId()}",
-            );
+        $statement = $linked->statement;
+        $signature = $statement->signature;
+        if ($signature === null && $statement->select !== null) {
+            $modifiers = $statement->select->modifiers();
+            if ($modifiers !== []) {
+                $label = ucfirst(array_key_first($modifiers));
+                throw new StatementPlanException($statement, "{$label} requires interface method for {$statement->id}");
+            }
         }
-        $write = $statement->getWriteMapId();
-        $writeMap = $write !== null ? $this->mapper->getWriteMap($write) : null;
+        $writeMap = $linked->writeMap;
         $columns = WriteMapColumnPlanner::plan($this->mapper, $writeMap);
-        $writeParam = $statement->getWriteParam();
+        $writeParam = $statement->write?->writeParam;
         $inputs = [];
-        foreach ($references->paths as $path => [$root, $token]) {
+        foreach ($linked->paths as $path => [$root, $token]) {
             $type = $signature->parameters[$root] ?? null;
             if ($token === null) {
                 $inputs[$path] = new ParameterBinding($path, InputSource::Argument, $root, $type);
                 continue;
             }
-            if ($root === $statement->getBulkParam()) {
+            if ($root === $statement->write?->bulkParam) {
                 $inputs[$path] = self::local($path, InputSource::BulkItem);
                 continue;
             }
@@ -66,7 +66,7 @@ final readonly class ParameterBindingPlanner
                 $read = $this->reads->plan($property, $owner, $map, $result);
             } catch (\RuntimeException $error) {
                 throw new StatementPlanException(
-                    $statement, "Invalid input '{$path}' for '{$statement->getId()}': " . $error->getMessage(), $error,
+                    $statement, "Invalid input '{$path}' for '{$statement->id}': " . $error->getMessage(), $error,
                 );
             }
             $inputs[$path] = new ParameterBinding($path, InputSource::Argument, $root, $type, $read, $embedded);
@@ -74,17 +74,17 @@ final readonly class ParameterBindingPlanner
         foreach ($statement->getParamOrder() as $name) {
             $inputs[$name] ??= new ParameterBinding($name, InputSource::Argument, $name, $signature->parameters[$name] ?? null);
         }
-        foreach ($statement->getBindNames() as $name) {
+        foreach ($statement->inputs->bindNames as $name) {
             $inputs[$name] = new ParameterBinding($name, InputSource::Bind, $name);
         }
 
         $locals = [];
-        foreach ($statement->getLocalInputs() as $scope => $paths) {
+        foreach ($statement->inputs->localInputs as $scope => $paths) {
             foreach ($paths as $path => $source) {
                 $locals[$scope][$path] = self::local($path, $source);
             }
         }
-        return new ParameterBindingPlan($inputs, $locals, $references->modifiers);
+        return new ParameterBindingPlan($inputs, $locals, $linked->modifiers);
     }
 
     private static function local(string $path, InputSource $source): ParameterBinding

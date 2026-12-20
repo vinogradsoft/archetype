@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Ir;
 
-/** @internal A draft can be assembled across sources. The compiler seals it once linking succeeds. */
+/** @internal A draft can be assembled across sources. Full compilation seals the draft even when linking fails. */
 trait SealableIr
 {
     private bool $sealed = false;

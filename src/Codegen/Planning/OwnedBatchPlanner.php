@@ -22,10 +22,10 @@ final class OwnedBatchPlanner
     public static function updateMask(StatementIr $statement, ResultMapIr $target, UpdateFieldPlan $plan): ?array
     {
         $nodes = array_filter(
-            $statement->getSqlNodes() ?? [],
+            $statement->sqlNodes ?? [],
             static fn($node): bool => !$node instanceof SqlTextNode || trim($node->getSql()) !== ''
         );
-        if (count($nodes) !== 4 || count($target->getIdColumns()) !== 1 || $statement->getTextSubstitution() !== null) {
+        if (count($nodes) !== 4 || count($target->getIdColumns()) !== 1 || $statement->textSubstitution !== null) {
             return null;
         }
         [$head, $set, $where, $keys] = array_values($nodes);

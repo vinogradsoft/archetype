@@ -145,10 +145,10 @@ final readonly class MapperCachePlan
         $versionProperty = null;
         foreach ($resultMap->getUpdateIds() as $statementId) {
             $statement = $mapper->getStatement($statementId);
-            if ($statement === null || !$statement->isOptimisticLock()) {
+            if ($statement === null || !$statement->update?->optimisticLock) {
                 continue;
             }
-            $candidate = $statement->getVersionProperty();
+            $candidate = $statement->update->versionProperty;
             if ($candidate === null) {
                 continue;
             }

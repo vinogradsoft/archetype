@@ -7,11 +7,17 @@
 ## От маппинга до PHP
 
 ```text
-XML или PHP-атрибуты
+XML, PHP-атрибуты или оба источника
         ↓
-MapperDraft (описания, схема, отложенные ссылки, строки XML)
+MapperDraft (описания, схема, строки XML)
         ↓
-MappingCompiler → MapperValidator → LinkedMapping
+MappingCompiler выбирает исходную карту или снимок
+        ↓
+MapperLinker → LinkedMapping (ссылки разрешены, карта закрыта)
+        ↓
+MapperValidator ───→ Снимок MapperIr при частичной проверке
+        ↓
+Планирование при полной сборке
         ↓
 CompiledSelect или CompiledDml для каждого выбранного ID
 Общие планы объектов, графа записи, ленивой загрузки и кэша
@@ -31,7 +37,7 @@ GeneratedFiles → проверка PHP → GenerationPlan → публикац�
 
 `composer test-architecture` проверяет статические связи типов во всём `src/`. В сообщении о цикле видны цепочка классов и места ссылок. Проверка разрешает псевдонимы классов и учитывает сигнатуры, атрибуты и трейты. Строки, PHPDoc и вычисляемые имена в граф не входят.
 
-Проверки направлений зависимостей действуют и для связей без циклов. Типы `Ir` и `Sql` могут ссылаться только на свой слой проекта. Парсер не вызывает валидаторы и планировщики. Рендереры получают готовые планы без повторного анализа классов через Reflection. Тесты отдельно разбирают сгенерированный PHP и код его помощников, выявляют ссылки на компилятор и проверяют доступность статических методов в `Codegen\Runtime`, `Sql` и `Query`.
+Проверки направлений зависимостей действуют и для связей без циклов. Типы `Ir` и `Sql` могут ссылаться только на свой слой проекта. Полную сборку координирует `MappingCompiler`. Парсер не вызывает связывание, проверку контрактов или планирование. Валидаторы и планировщики не зависят друг от друга и не могут изменять зафиксированные карты. Рендереры получают готовые планы без повторного анализа классов через Reflection. Тесты отдельно разбирают сгенерированный PHP и код его помощников, выявляют ссылки на компилятор и проверяют доступность статических методов в `Codegen\Runtime`, `Sql` и `Query`.
 
 ### Где проходят границы SQL
 
@@ -51,21 +57,73 @@ GeneratedFiles → проверка PHP → GenerationPlan → публикац�
 
 `MapperInterfaceScanner` находит объявления интерфейсов с атрибутами по токенам PHP. Переносы строк, комментарии и число интерфейсов в файле на поиск не влияют. Затем `MappingLoader` загружает найденные интерфейсы через автозагрузчик приложения и проверяет `#[Mapper]` с помощью Reflection. При сборке с `--managed` ошибка разбора PHP или автозагрузки останавливает процесс до планирования удаления файлов.
 
-После слияния [XML](xml-mapping.md) `MapperXmlParser::parseDraft()` создаёт `MapperDraft`. В черновике хранятся маппинг, схема, ссылки на запросы и позиции в XML. В смешанном маппинге `AttributeParser::collectInto()` добавляет в него [запросы из интерфейса](attribute-mapping.md). Оба источника используют `StatementBuilder`. Он сохраняет настройки чтения и вставки в `SelectOptionsIr` и `InsertOptionsIr`.
+После слияния [XML](xml-mapping.md) `MapperXmlParser::parseDraft()` создаёт `MapperDraft`. В черновике хранятся объявления, схема и позиции в XML. В смешанном маппинге `AttributeParser::collectInto()` добавляет в него [запросы из интерфейса](attribute-mapping.md). Оба источника используют `StatementBuilder`. Он собирает `StatementIr` с параметрами SQL в `SqlInputsIr`. Настройки чтения, вставки и обновления хранятся в `SelectOptionsIr`, `InsertOptionsIr` и `UpdateOptionsIr`. Общие настройки записи собраны в `WriteOptionsIr`.
 
 `SqlFragmentCatalog` раскрывает `include` до разбора SQL. Один литерал или параметр может проходить через границу фрагмента. `SqlNodeBuilder` проверяет структуру инструкций и в неиспользуемых фрагментах. Вне SQL допустимы только предусмотренные дочерние элементы, пробелы и XML-комментарии. В частности, `<result>` должен быть пустым. Вложенное в него поле вызовет ошибку сборки с указанием строки.
 
 Если у маппера есть PHP-интерфейс, `InterfaceSignatureReader` читает его методы, включая унаследованные. Он проверяет [сигнатуры](xml-mapping-reference.md#сигнатура-метода) и сохраняет их в `InterfaceIr`. В смешанном маппинге XML и атрибуты используют одно описание методов. Оно же определяет типы для поиска по первичному ключу и генерации репозитория.
 
-`MappingCompiler` передаёт черновик в `MapperValidator`. Он связывает сигнатуры, проверяет ссылки, типы и условия загрузки связей. Порядок аргументов определяет интерфейс. Например, метод `change(string $code, int $value)` может выполнять запрос, где `#{value}` встречается раньше `#{code}`.
+`MappingCompiler` координирует связывание, проверку и планирование. [`MapperLinker`](../../../src/Codegen/Linking/MapperLinker.php) сначала устанавливает общий тип идентичности и унаследованные настройки кэша для вариантов дискриминатора. Затем `StatementLinker` связывает выбранные запросы с картами и сигнатурами, определяет получателя ключа и параметр записи. Порядок аргументов задаёт интерфейс. Например, в SQL метода `change(string $code, int $value)` параметр `#{value}` может встретиться раньше `#{code}`.
 
-`MapperFeatures` вычисляет для выбранного профиля, какие методы работают с картой идентичности, какие регионы кэша доступны и потребуется ли доступ к транзакции. `MapperSymbols` задаёт имена классов и состав интерфейсов. Имена служебных методов и классов проходят проверку на конфликты до рендеринга. `LinkedMapping` объединяет результаты этой проверки с привязками параметров и графом записи.
+После фиксации карты `RelationLinker` связывает дополнительные запросы с колонками владельца в порядке параметров метода. `MapperFeatures` определяет, какие методы используют карту идентичности, какие регионы кэша доступны и нужна ли транзакция. `MapperSymbols` задаёт имена классов и состав интерфейсов.
 
-Если инструменту нужна схема, получите `$draft` через `parseDraft()`, вызовите `$compiler->validateDraft($draft)` и прочитайте `$draft->schema`. Частичные проверки `validateXml()`, `validateFile()` и `validateAttributes()` возвращают `MapperIr`. Для генерации нужна полная сборка. Она дополнительно проверяет наличие запроса для каждого метода интерфейса и закрывает маппинг для изменений.
+`LinkedMapping` объединяет зафиксированную карту, разрешённые ссылки, сведения о профиле, диалект и граф записи. `MapperValidator` читает эти данные, проверяет контракты и не меняет привязки. Ошибки, зависящие от создаваемых классов, например конфликт имени прокси, проверяются при построении плана до вывода PHP.
+
+### Как проверить и дополнить черновик
+
+Допустим, XML содержит метод `byId`, а `countAll` задан атрибутом. До их объединения инструменту извлечения схемы достаточно разобрать XML и проверить доступную часть.
+
+```php
+namespace App;
+
+use Archetype\Codegen\MappingCompiler;
+use Archetype\Codegen\Parser\AttributeParser;
+use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Mapping\Select;
+
+interface OrderQueries
+{
+    public function byId(int $id): array;
+
+    #[Select(sql: 'SELECT COUNT(*) FROM orders', resultType: 'int')]
+    public function countAll(): int;
+}
+
+$xml = <<<'XML'
+<mapper namespace="App\Orders">
+  <select id="byId" resultType="array">SELECT id FROM orders WHERE id = #{id}</select>
+</mapper>
+XML;
+
+$compiler = new MappingCompiler();
+$draft = (new MapperXmlParser())->parseDraft($xml, OrderQueries::class);
+$view = $compiler->validateDraft($draft);
+$schema = $draft->schema;
+(new AttributeParser())->collectInto($draft, OrderQueries::class);
+$mapping = $compiler->compileDraft($draft);
+```
+
+`validateDraft()` возвращает зафиксированный снимок `MapperIr`. Компилятор копирует изменяемые карты и выбранные запросы, сохраняя общие неизменяемые поля и узлы SQL. Можно оставить методы интерфейса без запросов, но ссылки из выбранных запросов должны разрешаться. После успешной проверки или ошибки черновик можно дополнять и проверять снова. В примере в `$view` останется только `byId`. Результаты `validateXml()`, `validateFile()` и `validateAttributes()` также доступны только для чтения.
+
+`compileDraft()` требует запрос для каждого метода интерфейса. Вызов закрывает исходный черновик, в том числе при ошибке связывания, проверки или планирования. Для повтора, другого профиля или диалекта заново вызовите `parseDraft()`. В `Archetype\Codegen\MappingException` доступны идентификатор запроса или определения и известные координаты исходника.
+
+### Переход на новый API компилятора
+
+В расширениях, которые создают `StatementIr` напрямую, передавайте готовые настройки через аргументы `select`, `insert`, `update` и `write`. Например, для `INSERT` с `resultMap` задайте `insert: new InsertOptionsIr(returning: '*')`. Этот рефакторинг не требует менять XML, атрибуты или пересобирать готовый PHP.
+
+| Старое обращение | Новое обращение |
+|---|---|
+| `$statement->setProfile('pg')` | Задайте `profile: 'pg'` при объявлении варианта. Для выбора передайте `profile: 'pg'` в `parseDraft()`. |
+| `$statement->getSql()` | `$statement->sql` |
+| `$statement->getParamNames()` | `$statement->inputs->params` в порядке появления в SQL. Порядок аргументов метода даёт `$statement->getParamOrder()`. |
+| `$statement->getSelectKey()?->getKeyParam()` | `$statement->insert?->selectKey?->keyParam` |
+| `$statement->getWriteParam()` | `$statement->write?->writeParam` |
+| `$statement->isOptimisticLock()` | `$statement->update?->optimisticLock ?? false` |
+| `StatementIr::LOCK_*`, `StatementIr::RESULT_CACHE_MODE_*` | Одноимённые константы `SelectOptionsIr` |
 
 ### Планирование и генерация
 
-Методы `MappingCompiler::compileFile()`, `compileXml()` и `compileAttributes()` возвращают `CompiledMapping`. `StubGenerator` принимает только такой результат. Для частичной сборки дополняйте `MapperDraft` и завершите её вызовом `$compiler->compileDraft($draft)`. Если нужен другой профиль или диалект, создайте отдельный черновик. Уже скомпилированная карта останется прежней.
+Методы `MappingCompiler::compileFile()`, `compileXml()` и `compileAttributes()` возвращают `CompiledMapping`. `StubGenerator` принимает только такой результат. Повторная генерация использует тот же план.
 
 ```php
 use Archetype\Codegen\Generator\StubGenerator;

@@ -64,10 +64,10 @@ final class StatementExplanation
         $selectKey = $write?->insert?->selectKey;
         if ($selectKey !== null) {
             $report['selectKey'] = self::present([
-                'order' => $selectKey->getOrder(),
-                'property' => $selectKey->getKeyProperty(),
-                'parameter' => $selectKey->getKeyParam(),
-                'fromParam' => $selectKey->getKeyFromParam(),
+                'order' => $selectKey->order,
+                'property' => $selectKey->keyProperty,
+                'parameter' => $selectKey->keyParam,
+                'fromParam' => $selectKey->keyFromParam,
                 'variants' => $plan->selectKey === null ? null
                     : StatementSql::variants($plan->selectKey, $mapping->dialect, $id, null),
             ]);
@@ -153,12 +153,12 @@ final class StatementExplanation
             $relations[] = self::present([
                 'path' => $path . $relation->property,
                 'kind' => $relation->kind,
-                'load' => $source->lazy !== null ? 'lazy' : ($relation->batchSelectId === null ? 'select' : 'batch'),
+                'load' => $source->lazy !== null ? 'lazy' : ($relation->batchSelect === null ? 'select' : 'batch'),
                 'proxy' => $source->lazy?->proxyClass,
                 'loader' => $source->lazy?->loaderMethod,
                 'reload' => $source->lazy?->reset?->name,
-                'select' => $relation->selectId,
-                'batchSelect' => $relation->batchSelectId,
+                'select' => $relation->select->id,
+                'batchSelect' => $relation->batchSelect?->id,
                 'batchChunk' => $relation->batchChunk,
                 'client' => $relation->client,
                 'columns' => $relation->columns,

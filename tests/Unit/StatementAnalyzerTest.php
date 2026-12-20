@@ -32,8 +32,8 @@ final class StatementAnalyzerTest extends TestCase
         $analyzer = new StatementAnalyzer();
         $result = $analyzer->analyze($statement);
         self::assertSame($result, $analyzer->analyze($statement));
-        self::assertSame(strpos($statement->getSql(), 'SET '), $result->setOffset);
-        self::assertSame(strpos($statement->getSql(), 'WHERE c.'), $result->whereOffset);
+        self::assertSame(strpos($statement->sql, 'SET '), $result->setOffset);
+        self::assertSame(strpos($statement->sql, 'WHERE c.'), $result->whereOffset);
         self::assertSame(['BODY' => true, 'POST_ID' => true], $result->assignments);
         self::assertTrue($result->writesAny(['post_id']));
         self::assertFalse($result->writesAny(['tenant_id']));

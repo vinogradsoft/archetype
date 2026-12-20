@@ -5,9 +5,9 @@ namespace Archetype\Codegen\Planning;
 
 use Archetype\Codegen\Analysis\WriteGraph;
 use Archetype\Codegen\Ir\InsertOptionsIr;
-use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\ResultMapIr;
 use Archetype\Codegen\Ir\StatementIr;
+use Archetype\Codegen\Linking\LinkedStatement;
 
 /** A direct write. Graph calls reference its ID and keep their own snapshot and version checks. */
 final readonly class CompiledDml extends CompiledStatement
@@ -40,42 +40,40 @@ final readonly class CompiledDml extends CompiledStatement
      * @param list<InsertKeyPlan> $keys
      */
     public function __construct(
-        StatementIr $statement,
+        LinkedStatement $linked,
         ParameterBindingPlan $bindings,
         SqlPlan $sql,
-        MapperIr $mapper,
         WriteGraph $graph,
         MapperCachePlan $cache,
         public array $keys,
         public DirectWritePlan $direct,
     ) {
-        if (!in_array($statement->getKind(), [self::INSERT, self::UPDATE, self::DELETE], true)) {
-            throw new \LogicException("Expected a write for '{$statement->getId()}'");
+        $statement = $linked->statement;
+        if (!in_array($statement->kind, [self::INSERT, self::UPDATE, self::DELETE], true)) {
+            throw new \LogicException("Expected a write for '{$statement->id}'");
         }
         parent::__construct($statement, $bindings, $sql);
         $this->insert = $statement->insert;
-        $mapId = $statement->getResultMapId();
-        $this->map = $mapId === null ? null : $mapper->getResultMap($mapId)
-            ?? throw new \LogicException("Unknown resultMap id: {$mapId}");
+        $this->map = $linked->resultMap;
         $this->result = $this->resolveResult($statement);
-        $type = $this->insert?->selectKey?->getResultType() ?? $this->returnType;
+        $type = $this->insert->selectKey->resultType ?? $this->returnType;
         $this->keyType = match ($this->result) {
             DmlResult::ReturningKey, DmlResult::ParameterKey, DmlResult::SelectKey, DmlResult::LastInsertId =>
                 $type === 'int' || $type === 'string' ? $type : null,
             default => null,
         };
-        $this->bulkParam = $statement->getBulkParam();
+        $write = $statement->write;
+        $this->bulkParam = $write->bulkParam;
         $this->checkRowCount = $this->kind !== self::INSERT && !$direct->isEmpty();
         $this->invalidatesLookups = $graph->invalidatesLookups;
         $this->helper = $graph->dmlHelpers[$this->id] ?? null;
-        $this->invalidateQueries = $cache->needsQueryCache() && $statement->isResultCacheEvictEnabled()
-            ? $statement->getResultCacheEvictRegions() : null;
-        $this->writeMap = $statement->getWriteMapId();
-        $this->writeParam = $statement->getWriteParam();
-        $this->optimisticLock = $statement->isOptimisticLock();
-        $this->versionProperty = $statement->getVersionProperty();
-        $this->insertValues = $statement->getInsertPolicyValues();
-        $this->auditAssignments = $statement->getAuditUpdateAssignments();
+        $this->invalidateQueries = $cache->needsQueryCache() && $write->cacheEvict ? $write->cacheEvictRegions : null;
+        $this->writeMap = $write->writeMapId;
+        $this->writeParam = $write->writeParam;
+        $this->optimisticLock = $statement->update->optimisticLock ?? false;
+        $this->versionProperty = $statement->update?->versionProperty;
+        $this->insertValues = $statement->insert->policyValues ?? [];
+        $this->auditAssignments = $statement->update->auditAssignments ?? [];
     }
 
     private function resolveResult(StatementIr $statement): DmlResult
@@ -92,7 +90,7 @@ final readonly class CompiledDml extends CompiledStatement
         }
         return match (true) {
             $this->insert?->returning !== null => DmlResult::ReturningKey,
-            $this->insert?->selectKey?->getKeyFromParam() !== null => DmlResult::ParameterKey,
+            $this->insert?->selectKey?->keyFromParam !== null => DmlResult::ParameterKey,
             $this->sql->selectKey !== null => DmlResult::SelectKey,
             $statement->requiresLastInsertId() => DmlResult::LastInsertId,
             $this->returnType === 'void' => DmlResult::Void,

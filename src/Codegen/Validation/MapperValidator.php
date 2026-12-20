@@ -3,7 +3,6 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Validation;
 
-use Archetype\Codegen\Analysis\MapperFeatures;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\RelationMapIr;
 use Archetype\Codegen\Ir\ResultMapIr;
@@ -11,33 +10,44 @@ use Archetype\Codegen\Ir\StatementIr;
 use Archetype\Codegen\Ir\WriteMapIr;
 use Archetype\Codegen\Linking\LinkedMapping;
 use Archetype\Codegen\MappingException;
-use Archetype\Sql\SqlDialect;
 
 final class MapperValidator
 {
-    public function validate(LinkedMapping $linked): void
+    public function validate(LinkedMapping $linked, bool $requireAllMethods = true): void
     {
         $mapper = $linked->mapper;
         $this->validateDiscriminators($mapper);
         (new NameCollisionValidator())->validate($mapper, $linked->graph, $linked->symbols, $linked->features);
-        $this->validateMapper($mapper, $linked->features, $linked->dialect);
+        $this->validateMapper($linked);
         InterfaceParamValidator::validate($linked);
         (new RelationStatementValidator())->validate($linked);
-        (new ReturnTypeValidator($linked->dialect))->validate($mapper);
-        $this->validateLookupScope($mapper);
+        (new ReturnTypeValidator($linked->dialect))->validate($linked);
+        $this->validateLookupScope($linked);
+        if ($requireAllMethods) {
+            $interface = $mapper->getInterface();
+            foreach ($interface->methods ?? [] as $name => $_) {
+                if (!isset($linked->statements[$name])) {
+                    throw new MappingException(
+                        "Interface method has no statement: {$interface->name}::{$name}()",
+                        statementId: $name, statementProfile: $mapper->getProfile(),
+                    );
+                }
+            }
+        }
     }
 
     /** Identity keys have no client component. Check again after merging XML and attributes. */
-    private function validateLookupScope(MapperIr $mapper): void
+    private function validateLookupScope(LinkedMapping $linked): void
     {
         $types = [];
         $otherClient = false;
-        foreach ($mapper->getStatements() as $statement) {
-            $otherClient = $otherClient || $statement->getClient() !== 'default';
-            if ($statement->getPrimaryKeyBindings() === []) {
+        foreach ($linked->statements as $method) {
+            $statement = $method->statement;
+            $otherClient = $otherClient || $statement->client !== 'default';
+            if ($statement->primaryKeyBindings === []) {
                 continue;
             }
-            $map = $mapper->getResultMap($statement->getResultMapId());
+            $map = $method->resultMap;
             $type = $map->getIdentityType();
             if (isset($types[$type]) || $map->getDiscriminatorRootId() !== null) {
                 throw new MappingException("Only one root primary key lookup is allowed for {$type}");
@@ -49,11 +59,12 @@ final class MapperValidator
         }
     }
 
-    private function validateMapper(MapperIr $mapper, MapperFeatures $features, ?SqlDialect $dialect): void
+    private function validateMapper(LinkedMapping $linked): void
     {
+        $mapper = $linked->mapper;
         $policies = new MapperPolicyValidator();
         $policies->validateConfiguration($mapper);
-        $selects = new SelectContractValidator($dialect);
+        $selects = new SelectContractValidator($linked->dialect);
         $selects->validateDefinitions($mapper);
 
         foreach ($mapper->getWriteMaps() as $writeMap) {
@@ -65,23 +76,17 @@ final class MapperValidator
 
         $this->validateEmbeddables($mapper);
 
-        foreach ($mapper->getStatements() as $statement) {
+        foreach ($linked->statements as $method) {
             try {
-                $writeMapId = $statement->getWriteMapId();
-                if ($writeMapId !== null && $mapper->getWriteMap($writeMapId) === null) {
-                    throw new MappingException("Unknown writeMap id: {$writeMapId}");
-                }
-                $policies->validateBindings($statement);
-                $selects->validateStatement($mapper, $statement);
-                $id = $statement->getResultMapId();
-                if ($statement->getKind() !== StatementIr::KIND_SELECT && $id !== null && $mapper->getResultMap($id) === null) {
-                    throw new MappingException("Unknown resultMap id: {$id}");
+                $policies->validateBindings($method->statement);
+                if ($method->statement->select !== null) {
+                    $selects->validateStatement($mapper, $method);
                 }
             } catch (MappingException $error) {
-                throw $error->inStatement($statement);
+                throw $error->inStatement($method->statement);
             }
         }
-        $policies->validateResultCacheEvictRegions($mapper, $features->queryRegions);
+        $policies->validateResultCacheEvictRegions($mapper, $linked->features->queryRegions);
         $this->validateResultMaps($mapper);
     }
 
@@ -104,7 +109,12 @@ final class MapperValidator
             $this->validateSiblingRelationPrefixes($resultMap);
 
             foreach (array_merge($resultMap->getAssociations(), $resultMap->getCollections()) as $relation) {
-                $this->validateCachedCollectionRelation($mapper, $resultMap, $relation);
+                if ($relation->hasCache()
+                    && ($relation->getKind() !== RelationMapIr::KIND_COLLECTION || $relation->getSelectId() === null)) {
+                    $name = $resultMap->getId() . '.' . $relation->getProperty();
+                    throw (new MappingException("Relation '{$name}' cacheUsage requires a collection with select"))
+                        ->inDefinition('resultMap', $resultMap->getId(), property: $relation->getProperty());
+                }
                 $resultMapId = $relation->getResultMapId();
                 if ($resultMapId === null) {
                     continue;
@@ -291,7 +301,7 @@ final class MapperValidator
                 "resultMap '{$resultMap->getId()}' {$label} references unknown statement '{$statementId}'"
             );
         }
-        if ($statement->getKind() !== $kind) {
+        if ($statement->kind !== $kind) {
             throw new MappingException(
                 "resultMap '{$resultMap->getId()}' {$label} must reference <{$kind}> statement '{$statementId}'"
             );
@@ -313,7 +323,7 @@ final class MapperValidator
                         "relation '{$relation->getProperty()}' detach references unknown statement '{$detachId}'"
                     );
                 }
-                $kind = $statement->getKind();
+                $kind = $statement->kind;
                 if (!in_array($kind, [StatementIr::KIND_UPDATE, StatementIr::KIND_DELETE], true)) {
                     throw new MappingException(
                         "relation '{$relation->getProperty()}' detach must reference <update> or <delete> statement '{$detachId}'"
@@ -343,7 +353,7 @@ final class MapperValidator
                         "relation '{$relation->getProperty()}' link references unknown statement '{$linkId}'"
                     );
                 }
-                if ($statement->getKind() !== StatementIr::KIND_INSERT) {
+                if ($statement->kind !== StatementIr::KIND_INSERT) {
                     throw new MappingException(
                         "relation '{$relation->getProperty()}' link must reference <insert> statement '{$linkId}'"
                     );
@@ -361,7 +371,7 @@ final class MapperValidator
                             "relation '{$relation->getProperty()}' unlink references unknown statement '{$unlinkId}'"
                         );
                     }
-                    $kind = $unlink->getKind();
+                    $kind = $unlink->kind;
                     if (!in_array($kind, [StatementIr::KIND_UPDATE, StatementIr::KIND_DELETE], true)) {
                         throw new MappingException(
                             "relation '{$relation->getProperty()}' unlink must reference <update> or <delete> statement '{$unlinkId}'"
@@ -376,7 +386,7 @@ final class MapperValidator
                             "relation '{$relation->getProperty()}' unlinkByOwner references unknown statement '{$unlinkByOwnerId}'"
                         );
                     }
-                    $kind = $unlinkByOwner->getKind();
+                    $kind = $unlinkByOwner->kind;
                     if (!in_array($kind, [StatementIr::KIND_UPDATE, StatementIr::KIND_DELETE], true)) {
                         throw new MappingException(
                             "relation '{$relation->getProperty()}' unlinkByOwner must reference <update> or <delete> statement '{$unlinkByOwnerId}'"
@@ -474,7 +484,7 @@ final class MapperValidator
     {
         $roots = [];
         foreach ($mapper->getStatements() as $statement) {
-            $id = $statement->getResultMapId();
+            $id = $statement->resultMapId;
             if ($id === null) {
                 continue;
             }
@@ -524,60 +534,6 @@ final class MapperValidator
             $childPrefix = $prefix . ($relation->getColumnPrefix() ?? '');
             $nextPath = [...$path, $relation->getProperty() . '(' . $target->getId() . ')'];
             $this->collectEffectiveColumns($mapper, $target, $childPrefix, $used, $nextPath);
-        }
-    }
-
-    private function validateCachedCollectionRelation(
-        MapperIr $mapper,
-        ResultMapIr $ownerMap,
-        RelationMapIr $relation
-    ): void {
-        if (!$relation->hasCache()) {
-            return;
-        }
-        $name = $ownerMap->getId() . '.' . $relation->getProperty();
-        $single = $relation->getSelectId();
-        if ($relation->getKind() !== RelationMapIr::KIND_COLLECTION || $single === null) {
-            throw new MappingException("Relation '{$name}' cacheUsage requires a collection with select");
-        }
-
-        $targetId = null;
-        foreach ([$single, $relation->getSelectBatchId()] as $selectId) {
-            if ($selectId === null) {
-                continue;
-            }
-            $select = $mapper->getStatement($selectId);
-            if ($select === null || $select->getKind() !== StatementIr::KIND_SELECT) {
-                // RelationStatementValidator diagnoses missing and non-select statements.
-                continue;
-            }
-            if ($select->getLockMode() !== null) {
-                throw new MappingException("Cached collection '{$name}' cannot use locking select '{$selectId}'");
-            }
-            if ($select->isStream()) {
-                throw new MappingException("Cached collection '{$name}' cannot use streaming select '{$selectId}'");
-            }
-            if ($select->getResultMapId() === null) {
-                throw new MappingException("Cached collection '{$name}' requires a select with resultMap");
-            }
-            $targetId ??= $select->getResultMapId();
-            if ($targetId !== $select->getResultMapId()) {
-                throw new MappingException("Cached collection '{$name}' and batch select '{$selectId}' must use the same resultMap");
-            }
-        }
-        $target = $targetId !== null ? $mapper->getResultMap($targetId) : null;
-        if ($target === null) {
-            return;
-        }
-        foreach (array_merge($target->getAssociations(), $target->getCollections()) as $targetRelation) {
-            if ($targetRelation->getSelectId() !== null) {
-                continue;
-            }
-
-            throw new MappingException(
-                "cached collection relation '{$ownerMap->getId()}.{$relation->getProperty()}' "
-                . "requires target resultMap '{$target->getId()}' to use select-based nested relations only"
-            );
         }
     }
 }

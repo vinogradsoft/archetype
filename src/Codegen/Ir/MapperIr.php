@@ -362,7 +362,7 @@ final class MapperIr
         $id = $relation->getResultMapId();
         $select = $relation->getSelectId();
         if ($id === null && $select !== null) {
-            $id = $this->getStatement($select)?->getResultMapId();
+            $id = $this->getStatement($select)?->resultMapId;
         }
         return $id === null ? null : $this->getResultMap($id);
     }
@@ -539,16 +539,6 @@ final class MapperIr
         return $this->paginations[$id] ?? null;
     }
 
-    public function getCriteriaPage(StatementIr $statement): ?PaginationIr
-    {
-        $id = $statement->getPaginationId();
-        if ($statement->getCriteriaId() === null || $id === null) {
-            return null;
-        }
-        $page = $this->getPagination($id);
-        return $page?->getMode() === PaginationIr::MODE_OFFSET ? $page : null;
-    }
-
     /** @return array<string, PaginationIr> */
     public function getPaginationList(): array
     {
@@ -558,31 +548,17 @@ final class MapperIr
     public function addStatement(StatementIr $statement): void
     {
         $this->assertMutable();
-        $id = $statement->getId();
-        $profileKey = $statement->getProfile() ?? '';
+        $id = $statement->id;
+        $profileKey = $statement->profile ?? '';
         if (!isset($this->statementVariants[$id])) {
             $this->statementVariants[$id] = [];
         }
         if (isset($this->statementVariants[$id][$profileKey])) {
-            $profileLabel = $statement->getProfile() ?? 'fallback';
+            $profileLabel = $statement->profile ?? 'fallback';
             throw new \RuntimeException("Duplicate statement id: {$id} (profile {$profileLabel})");
         }
         $this->statementVariants[$id][$profileKey] = $statement;
         $this->activeStatements = null;
-    }
-
-    /** @return array<string, StatementIr> Selected statements in interface declaration order. */
-    public function repositoryStatements(): array
-    {
-        if ($this->interface === null) {
-            return [];
-        }
-        $statements = [];
-        foreach ($this->interface->methods as $name => $_) {
-            $statements[$name] = $this->getStatement($name)
-                ?? throw new \RuntimeException("Interface method has no statement: {$this->interface->name}::{$name}()");
-        }
-        return $statements;
     }
 
     public function getStatement(string $id): ?StatementIr

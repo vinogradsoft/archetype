@@ -39,8 +39,8 @@ final class AttributeParserTest extends TestCase
 
         $stmt = $mapper->getStatement('getById');
         $this->assertNotNull($stmt);
-        $this->assertSame(StatementIr::KIND_SELECT, $stmt->getKind());
-        $this->assertSame('SELECT * FROM users WHERE id = :id', $stmt->getSql());
+        $this->assertSame(StatementIr::KIND_SELECT, $stmt->kind);
+        $this->assertSame('SELECT * FROM users WHERE id = :id', $stmt->sql);
     }
 
     public function testParsesInsertUpdateDelete(): void
@@ -49,15 +49,15 @@ final class AttributeParserTest extends TestCase
 
         $insert = $mapper->getStatement('create');
         $this->assertNotNull($insert);
-        $this->assertSame(StatementIr::KIND_INSERT, $insert->getKind());
+        $this->assertSame(StatementIr::KIND_INSERT, $insert->kind);
 
         $update = $mapper->getStatement('updateName');
         $this->assertNotNull($update);
-        $this->assertSame(StatementIr::KIND_UPDATE, $update->getKind());
+        $this->assertSame(StatementIr::KIND_UPDATE, $update->kind);
 
         $delete = $mapper->getStatement('delete');
         $this->assertNotNull($delete);
-        $this->assertSame(StatementIr::KIND_DELETE, $delete->getKind());
+        $this->assertSame(StatementIr::KIND_DELETE, $delete->kind);
     }
 
     public function testExtractsParamsFromSql(): void
@@ -66,7 +66,7 @@ final class AttributeParserTest extends TestCase
 
         $stmt = $mapper->getStatement('create');
         $this->assertNotNull($stmt);
-        $paramNames = $stmt->getParamNames();
+        $paramNames = $stmt->inputs->params;
         $this->assertContains('name', $paramNames);
         $this->assertContains('email', $paramNames);
     }
@@ -85,9 +85,9 @@ final class AttributeParserTest extends TestCase
         $mapper = $this->compiler->validateDraft($draft);
         $stmt = $mapper->getStatement('getById');
         $this->assertNotNull($stmt);
-        self::assertSame('identifier', $stmt->getTextSubstitution());
-        $this->assertContains('tableName', $stmt->getTextParams());
-        $this->assertContains('id', $stmt->getParamNames());
+        self::assertSame('identifier', $stmt->textSubstitution);
+        $this->assertContains('tableName', $stmt->inputs->textParams);
+        $this->assertContains('id', $stmt->inputs->params);
     }
 
     public function testClientOverrideOnStatement(): void
@@ -96,11 +96,11 @@ final class AttributeParserTest extends TestCase
 
         $defaultStmt = $mapper->getStatement('getByIdDefault');
         $this->assertNotNull($defaultStmt);
-        $this->assertSame('primary', $defaultStmt->getClient());
+        $this->assertSame('primary', $defaultStmt->client);
 
         $replicaStmt = $mapper->getStatement('getByIdReplica');
         $this->assertNotNull($replicaStmt);
-        $this->assertSame('replica', $replicaStmt->getClient());
+        $this->assertSame('replica', $replicaStmt->client);
     }
 
     public function testStandaloneAttributesRejectUnknownResultMap(): void
@@ -149,7 +149,7 @@ final class AttributeParserTest extends TestCase
 
         $stmt = $mapper->getStatement('findByEmail');
         $this->assertNotNull($stmt);
-        $this->assertSame('int', $stmt->getSelectResultType());
+        $this->assertSame('int', $stmt->select?->resultType);
     }
 
     public function testReturnTypeFromInterface(): void
@@ -175,7 +175,7 @@ final class AttributeParserTest extends TestCase
 
         $stmt = $mapper->getStatement('findByEmail');
         $this->assertNotNull($stmt);
-        $this->assertTrue($stmt->returnAllowsNull());
+        $this->assertTrue($stmt->signature->returnType->allowsNull ?? false);
     }
 
     public function testResultMapOnNonSelectThrows(): void
@@ -216,15 +216,15 @@ final class AttributeParserTest extends TestCase
         $stmt = $mapper->getStatement('search');
         $this->assertNotNull($stmt);
         $this->assertTrue($stmt->isDynamic());
-        $this->assertNotNull($stmt->getSqlNodes());
-        $this->assertNotEmpty($stmt->getSqlNodes());
-        self::assertSame(['name', 'email'], $stmt->getParamNames());
+        $this->assertNotNull($stmt->sqlNodes);
+        $this->assertNotEmpty($stmt->sqlNodes);
+        self::assertSame(['name', 'email'], $stmt->inputs->params);
     }
 
     public function testStaticAttributeSqlKeepsXmlMetacharactersAndNativeOperators(): void
     {
         $statement = $this->compiler->validateAttributes(ComparisonQuery::class)->getStatement('find');
-        self::assertSame("SELECT '<if> & two' FROM posts /* <where> */ WHERE id < :id AND mask & 1 = 1", $statement->getSql());
+        self::assertSame("SELECT '<if> & two' FROM posts /* <where> */ WHERE id < :id AND mask & 1 = 1", $statement->sql);
     }
 
     public function testDefaultClient(): void
@@ -233,7 +233,7 @@ final class AttributeParserTest extends TestCase
 
         $stmt = $mapper->getStatement('getById');
         $this->assertNotNull($stmt);
-        $this->assertSame('default', $stmt->getClient());
+        $this->assertSame('default', $stmt->client);
     }
 
     public function testInvalidControlTagIdentifiesTheMethod(): void

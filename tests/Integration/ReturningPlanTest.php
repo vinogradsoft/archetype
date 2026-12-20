@@ -180,8 +180,8 @@ XML);
         self::assertSame(3, substr_count($code, '::appendReturningClause('));
         foreach ($mapping->mapper->getStatements() as $id => $statement) {
             $variant = StatementExplanation::describe($mapping, $id)['variants']['sqlite'];
-            $returning = $statement->getReturning();
-            self::assertStringNotContainsString('RETURNING', $statement->getSql());
+            $returning = $statement->insert?->returning;
+            self::assertStringNotContainsString('RETURNING', $statement->sql);
             if (in_array($id, ['fixed', 'one', 'put'], true)) {
                 self::assertArrayNotHasKey('deferred', $variant);
                 self::assertStringEndsWith('RETURNING ' . $returning, $variant['sql']);

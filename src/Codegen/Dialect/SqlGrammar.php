@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Dialect;
 
+use Archetype\Codegen\Ir\SelectOptionsIr;
 use Archetype\Codegen\Ir\StatementIr;
 use Archetype\Sql\SqlClauses;
 use Archetype\Sql\SqlDialect;
@@ -34,17 +35,17 @@ final readonly class SqlGrammar
     {
         $name = $this->dialect->value;
         $mode = $this->dialect->lexerMode();
-        $upsert = $statement->getUpsertDialect();
+        $upsert = $statement->insert?->upsertDialect;
         if ($upsert !== null && $upsert !== $this->upsert) {
             throw new \RuntimeException("Dialect '{$name}' requires upsert=\"{$this->upsert}\", got \"{$upsert}\"");
         }
-        if (!$this->locks && ($statement->getLockMode() !== null
+        if (!$this->locks && ($statement->select?->lockMode !== null
             || ($staticSql !== null && SqlClauses::hasTopLevelRowLock($staticSql, $mode)))
         ) {
             throw new \RuntimeException("Dialect '{$name}' does not support row locks");
         }
-        if (!$this->returning && $statement->getKind() !== StatementIr::KIND_SELECT
-            && ($statement->getReturning() !== null
+        if (!$this->returning && $statement->kind !== StatementIr::KIND_SELECT
+            && ($statement->insert?->returning !== null
                 || ($staticSql !== null && SqlClauses::hasTopLevelReturning($staticSql, $mode)))
         ) {
             throw new \RuntimeException("Dialect '{$name}' does not support RETURNING");
@@ -101,18 +102,18 @@ final readonly class SqlGrammar
 
     public function lockClause(StatementIr $statement): ?string
     {
-        $mode = $statement->getLockMode();
+        $mode = $statement->select?->lockMode;
         if ($mode === null) {
             return null;
         }
-        $suffix = match ($statement->getLockWait()) {
+        $suffix = match ($statement->select->lockWait) {
             null => '',
-            StatementIr::LOCK_WAIT_NOWAIT => ' NOWAIT',
-            StatementIr::LOCK_WAIT_SKIP_LOCKED => ' SKIP LOCKED',
+            SelectOptionsIr::LOCK_WAIT_NOWAIT => ' NOWAIT',
+            SelectOptionsIr::LOCK_WAIT_SKIP_LOCKED => ' SKIP LOCKED',
         };
         return match ($mode) {
-            StatementIr::LOCK_UPDATE => 'FOR UPDATE' . $suffix,
-            StatementIr::LOCK_SHARE => $this->shareLock . $suffix,
+            SelectOptionsIr::LOCK_UPDATE => 'FOR UPDATE' . $suffix,
+            SelectOptionsIr::LOCK_SHARE => $this->shareLock . $suffix,
         };
     }
 }

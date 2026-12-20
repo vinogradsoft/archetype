@@ -20,7 +20,7 @@ final class CodegenParamTypeValidationTest extends TestCase
             XML, ParameterValidationMethods::class);
 
         $statement = $mapper->getStatement('compare');
-        $signature = $statement->getMethodSignature();
+        $signature = $statement->signature;
         self::assertSame(['value', 'left', 'right', 'count', 'options'], $statement->getParamOrder());
         self::assertTrue($signature->parameters['left']->allowsNull);
         self::assertFalse($signature->parameters['right']->allowsNull);
@@ -41,7 +41,7 @@ final class CodegenParamTypeValidationTest extends TestCase
             XML;
         $parser = new MappingCompiler();
         $inferred = $parser->validateXml($xml)->getStatement('raw');
-        self::assertNull($inferred->getMethodSignature());
+        self::assertNull($inferred->signature);
         self::assertSame(['second', 'first'], $inferred->getParamOrder());
         self::assertSame('array', $inferred->getReturnType());
 
@@ -57,7 +57,7 @@ final class CodegenParamTypeValidationTest extends TestCase
         }
         self::assertSame(['first', 'second'], $declared->getParamOrder());
         self::assertNull($declared->getReturnType());
-        self::assertSame('array', $declared->getSelectResultType());
+        self::assertSame('array', $declared->select?->resultType);
         self::assertSame(["Return type 'mixed' for select is allowed but not recommended: raw"], $warnings);
     }
 
@@ -134,7 +134,7 @@ final class CodegenParamTypeValidationTest extends TestCase
         $statement = $mapper->getStatement('getUser');
         $this->assertNotNull($statement);
         $this->assertSame('Archetype\\Codegen\\User\\ExampleUser\\User', $statement->getReturnType());
-        $this->assertTrue($statement->returnAllowsNull());
+        $this->assertTrue($statement->signature->returnType->allowsNull ?? false);
     }
 
     private function rootPath(string $relative): string

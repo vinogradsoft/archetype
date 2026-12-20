@@ -20,7 +20,7 @@ final class CodegenSelectResultTypeTest extends TestCase
 
         $statement = $mapping->mapper->getStatement('countUsers');
         $this->assertNotNull($statement);
-        $this->assertSame('int', $statement->getSelectResultType());
+        $this->assertSame('int', $statement->select?->resultType);
 
         $generator = new StubGenerator();
         $files = $generator->generate($mapping);
@@ -45,7 +45,7 @@ final class CodegenSelectResultTypeTest extends TestCase
 
         $statement = $mapping->mapper->getStatement('listUsers');
         $this->assertNotNull($statement);
-        $this->assertSame('array', $statement->getSelectResultType());
+        $this->assertSame('array', $statement->select?->resultType);
 
         $generator = new StubGenerator();
         $files = $generator->generate($mapping);

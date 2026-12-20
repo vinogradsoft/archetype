@@ -29,17 +29,17 @@ abstract readonly class CompiledStatement
         public ParameterBindingPlan $bindings,
         public SqlPlan $sql,
     ) {
-        $this->id = $statement->getId();
-        $this->kind = $statement->getKind();
-        $this->client = $statement->getClient();
-        $this->profile = $statement->getProfile();
-        $this->signature = $statement->getMethodSignature();
+        $this->id = $statement->id;
+        $this->kind = $statement->kind;
+        $this->client = $statement->client;
+        $this->profile = $statement->profile;
+        $this->signature = $statement->signature;
         $this->parameterOrder = $statement->getParamOrder();
         $this->returnType = $statement->getReturnType();
-        $this->allowsNull = $statement->returnAllowsNull();
-        $this->bindNames = $statement->getBindNames();
-        $this->textSubstitution = $statement->getTextSubstitution();
-        $this->tenantColumn = $statement->getTenantColumn();
-        $this->tenantParam = $statement->getTenantParam();
+        $this->allowsNull = $statement->signature->returnType->allowsNull ?? false;
+        $this->bindNames = $statement->inputs->bindNames;
+        $this->textSubstitution = $statement->textSubstitution;
+        $this->tenantColumn = $statement->tenantColumn;
+        $this->tenantParam = $statement->tenantParam;
     }
 }

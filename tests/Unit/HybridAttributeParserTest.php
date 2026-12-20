@@ -41,7 +41,7 @@ final class HybridAttributeParserTest extends TestCase
 
         $search = $mapper->getStatement('search');
         $this->assertNotNull($search);
-        $this->assertSame('OrderMap', $search->getResultMapId());
+        $this->assertSame('OrderMap', $search->resultMapId);
 
         // ResultMap itself should be present
         $this->assertNotNull($mapper->getResultMap('OrderMap'));
@@ -53,11 +53,11 @@ final class HybridAttributeParserTest extends TestCase
 
         $countAll = $mapper->getStatement('countAll');
         $this->assertNotNull($countAll);
-        $this->assertSame(StatementIr::KIND_SELECT, $countAll->getKind());
+        $this->assertSame(StatementIr::KIND_SELECT, $countAll->kind);
 
         $create = $mapper->getStatement('create');
         $this->assertNotNull($create);
-        $this->assertSame(StatementIr::KIND_INSERT, $create->getKind());
+        $this->assertSame(StatementIr::KIND_INSERT, $create->kind);
     }
 
     public function testHybridDuplicateStatementIdThrows(): void

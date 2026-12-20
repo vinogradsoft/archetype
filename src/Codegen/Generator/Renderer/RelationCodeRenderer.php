@@ -272,7 +272,7 @@ PHP;
             foreach ($values as $name => $value) {
                 $type = $relation->argumentTypes[$name] ?? null;
                 if ($type === 'int') {
-                    $error = var_export("Expected integer key for {$relation->selectId}({$name})", true);
+                    $error = var_export("Expected integer key for {$relation->select->id}({$name})", true);
                     $lines[] = "{$pad}    if (!is_int({$value})) {";
                     $lines[] = "{$pad}        if (!is_string({$value}) || (string)(int){$value} !== {$value}) {";
                     $lines[] = "{$pad}            throw new \\UnexpectedValueException({$error});";
@@ -293,7 +293,7 @@ PHP;
                 array_push($lines, ...$this->renderAssignment(
                     $objVar, $path->assignment, $value, $indent + 4,
                 ));
-            } elseif ($relation->batchSelectId !== null) {
+            } elseif ($relation->batchSelect !== null) {
                 $keyData = $relation->composite ? $params : reset($values);
                 $lines[] = "{$pad}    {$key} = " . $this->ownerKey($values) . ';';
                 $lines[] = "{$pad}    {$this->scope->local('__relKeys' . $id)}[{$key}] = {$keyData};";
@@ -301,7 +301,7 @@ PHP;
             } else {
                 $cache = $this->scope->local('__relCache' . $id);
                 $args = implode(', ', $values);
-                $statement = $this->context->mapping->select($relation->selectId);
+                $statement = $this->context->mapping->select($relation->select->id);
                 $method = $statement->id;
                 $lines[] = "{$pad}    {$key} = " . $this->ownerKey($values) . ';';
                 $lines[] = "{$pad}    if (!array_key_exists({$key}, {$cache})) {";
@@ -422,7 +422,7 @@ PHP;
     /** @return string[] */
     private function renderSelectBatchRelations(RelationPlan $parentPlan, int $indent): array
     {
-        if (!array_any($parentPlan->selects, static fn(RelationSelect $path): bool => $path->query->batchSelectId !== null)) {
+        if (!array_any($parentPlan->selects, static fn(RelationSelect $path): bool => $path->query->batchSelect !== null)) {
             return [];
         }
         $groups = $this->scope->local('__groups');
@@ -443,10 +443,10 @@ PHP;
         $pad = str_repeat(' ', $indent);
         foreach ($parentPlan->selects as $path) {
             $relation = $path->query;
-            if ($relation->batchSelectId === null) {
+            if ($relation->batchSelect === null) {
                 continue;
             }
-            $statement = $this->context->mapping->select($relation->batchSelectId);
+            $statement = $this->context->mapping->select($relation->batchSelect->id);
             $method = $statement->id;
             $plan = $statement->relations;
             $keys = $this->scope->local('__relKeys' . $path->id);
@@ -667,7 +667,7 @@ PHP;
             if ($path->lazy !== null) {
                 continue;
             }
-            if ($relation->batchSelectId !== null) {
+            if ($relation->batchSelect !== null) {
                 $objectsVar = $this->scope->local('__relObjects' . $path->id);
                 $keysVar = $this->scope->local('__relKeys' . $path->id);
                 $lines[] = "{$pad}{$objectsVar} = [];";

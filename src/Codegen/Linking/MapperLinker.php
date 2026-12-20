@@ -20,16 +20,16 @@ final class MapperLinker
         }
         try {
             $this->linkDiscriminators($mapper);
-            $parameters = (new StatementLinker())->link($mapper);
+            $statements = (new StatementLinker())->link($mapper);
         } finally {
             $mapper->seal();
         }
 
-        $queries = (new RelationLinker())->link($mapper);
-        $features = new MapperFeatures($mapper);
+        $queries = (new RelationLinker())->link($mapper, $statements);
+        $features = new MapperFeatures($mapper, $queries);
         $graph = new WriteGraph($mapper, $features->lookupWriteTargets);
         $symbols = new MapperSymbols($mapper, $graph->enabled, $features);
-        return new LinkedMapping($mapper, $dialect, $features, $symbols, $graph, $parameters, $queries);
+        return new LinkedMapping($mapper, $dialect, $features, $symbols, $graph, $statements, $queries);
     }
 
     private function linkDiscriminators(MapperIr $mapper): void

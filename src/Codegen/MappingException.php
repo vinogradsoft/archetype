@@ -40,8 +40,8 @@ final class MappingException extends \RuntimeException
     public function inStatement(StatementIr $statement): self
     {
         return new self(
-            $this->description, previous: $this, statementId: $statement->getId(),
-            statementProfile: $statement->getProfile(), xmlLine: $this->xmlLine,
+            $this->description, previous: $this, statementId: $statement->id,
+            statementProfile: $statement->profile, xmlLine: $this->xmlLine,
         );
     }
 

@@ -20,11 +20,11 @@ final class CodegenSelectKeyTest extends TestCase
         $statement = $mapper->getStatement('insertUser');
         $this->assertNotNull($statement);
 
-        $selectKey = $statement->getSelectKey();
+        $selectKey = $statement->insert?->selectKey;
         $this->assertNotNull($selectKey);
-        $this->assertSame('SELECT LAST_INSERT_ID()', $selectKey->getSql());
-        $this->assertSame('AFTER', $selectKey->getOrder());
-        $this->assertSame('int', $selectKey->getResultType());
+        $this->assertSame('SELECT LAST_INSERT_ID()', $selectKey->sql);
+        $this->assertSame('AFTER', $selectKey->order);
+        $this->assertSame('int', $selectKey->resultType);
     }
 
     public function testSelectKeyBeforeIsRejected(): void
@@ -57,11 +57,11 @@ final class CodegenSelectKeyTest extends TestCase
 
         $statement = $mapper->getStatement('insertUser');
         $this->assertNotNull($statement);
-        $selectKey = $statement->getSelectKey();
+        $selectKey = $statement->insert?->selectKey;
         $this->assertNotNull($selectKey);
 
-        $this->assertSame('user', $selectKey->getKeyParam());
-        $this->assertSame('id', $selectKey->getKeyProperty());
+        $this->assertSame('user', $selectKey->keyParam);
+        $this->assertSame('id', $selectKey->keyProperty);
     }
 
     public function testSelectKeyKeyPropertyWithExplicitParam(): void
@@ -74,11 +74,11 @@ final class CodegenSelectKeyTest extends TestCase
 
         $statement = $mapper->getStatement('insertUser');
         $this->assertNotNull($statement);
-        $selectKey = $statement->getSelectKey();
+        $selectKey = $statement->insert?->selectKey;
         $this->assertNotNull($selectKey);
 
-        $this->assertSame('user', $selectKey->getKeyParam());
-        $this->assertSame('id', $selectKey->getKeyProperty());
+        $this->assertSame('user', $selectKey->keyParam);
+        $this->assertSame('id', $selectKey->keyProperty);
     }
 
     public function testSelectKeyKeyPropertyIsAmbiguous(): void
@@ -131,12 +131,12 @@ final class CodegenSelectKeyTest extends TestCase
 
         $statement = $mapper->getStatement('insertUser');
         $this->assertNotNull($statement);
-        $selectKey = $statement->getSelectKey();
+        $selectKey = $statement->insert?->selectKey;
         $this->assertNotNull($selectKey);
 
-        $this->assertSame('uuid', $selectKey->getKeyProperty());
-        $this->assertSame('uuid', $selectKey->getKeyFromParam());
-        $this->assertSame('string', $selectKey->getResultType());
+        $this->assertSame('uuid', $selectKey->keyProperty);
+        $this->assertSame('uuid', $selectKey->keyFromParam);
+        $this->assertSame('string', $selectKey->resultType);
     }
 
     public function testSelectKeyKeyFromParamWithSqlIsRejected(): void
@@ -169,12 +169,12 @@ final class CodegenSelectKeyTest extends TestCase
 
         $statement = $mapper->getStatement('insertUser');
         $this->assertNotNull($statement);
-        $selectKey = $statement->getSelectKey();
+        $selectKey = $statement->insert?->selectKey;
         $this->assertNotNull($selectKey);
 
-        $this->assertSame('uuid', $selectKey->getKeyProperty());
-        $this->assertSame('uuid', $selectKey->getKeyFromParam());
-        $this->assertSame('', $selectKey->getSql());
+        $this->assertSame('uuid', $selectKey->keyProperty);
+        $this->assertSame('uuid', $selectKey->keyFromParam);
+        $this->assertSame('', $selectKey->sql);
     }
 
     public function testInsertKeyFromParamWithSelectKeyIsRejected(): void
@@ -197,12 +197,12 @@ final class CodegenSelectKeyTest extends TestCase
 
         $statement = $mapper->getStatement('insertUser');
         $this->assertNotNull($statement);
-        $selectKey = $statement->getSelectKey();
+        $selectKey = $statement->insert?->selectKey;
         $this->assertNotNull($selectKey);
 
-        $this->assertSame('', $selectKey->getSql());
-        $this->assertSame('user', $selectKey->getKeyParam());
-        $this->assertSame('id', $selectKey->getKeyProperty());
+        $this->assertSame('', $selectKey->sql);
+        $this->assertSame('user', $selectKey->keyParam);
+        $this->assertSame('id', $selectKey->keyProperty);
     }
 
     public function testInsertKeyPropertyWithoutObjectParamIsRejected(): void

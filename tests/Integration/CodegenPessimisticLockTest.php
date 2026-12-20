@@ -425,7 +425,7 @@ XML);
   </select>
 </mapper>
 XML);
-        self::assertSame('skip_locked', $ir->getStatement('load')->getLockWait());
+        self::assertSame('skip_locked', $ir->getStatement('load')->select?->lockWait);
     }
 
     public function testPrimaryKeyLookupCannotBypassRowLock(): void

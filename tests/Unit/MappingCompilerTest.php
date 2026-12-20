@@ -4,8 +4,9 @@ declare(strict_types=1);
 namespace Test\Unit;
 
 use Archetype\Codegen\Generator\StubGenerator;
+use Archetype\Codegen\Ir\CriteriaIr;
 use Archetype\Codegen\Ir\InsertOptionsIr;
-use Archetype\Codegen\Ir\ParamIr;
+use Archetype\Codegen\Ir\PropertyMapIr;
 use Archetype\Codegen\Ir\SelectOptionsIr;
 use Archetype\Codegen\Ir\StatementIr;
 use Archetype\Codegen\Linking\MapperLinker;
@@ -84,11 +85,11 @@ final class MappingCompilerTest extends TestCase
                 self::assertSame('AnimalMap', $dog->getDiscriminatorRootId());
                 self::assertSame($root->getType(), $dog->getIdentityType());
                 self::assertSame('animals.entity', $dog->getCacheRegion());
-                self::assertSame(['id' => 'id'], $mapper->getStatement('getAnimal')->getPrimaryKeyBindings());
+                self::assertSame(['id' => 'id'], $mapper->getStatement('getAnimal')->primaryKeyBindings);
             } elseif ($case === 'user-keyproperty-param') {
-                self::assertSame('user', $mapper->getStatement('insertUser')->getSelectKey()->getKeyParam());
+                self::assertSame('user', $mapper->getStatement('insertUser')->insert?->selectKey->keyParam);
             } else {
-                self::assertSame('comment', $mapper->getStatement('updateComment')->getWriteParam());
+                self::assertSame('comment', $mapper->getStatement('updateComment')->write?->writeParam);
                 self::assertNotEmpty($linked->queries);
             }
             $before = serialize($linked);
@@ -136,6 +137,13 @@ final class MappingCompilerTest extends TestCase
 
     public static function compilationFailures(): iterable
     {
+        foreach (['criteria', 'projection', 'pagination'] as $option) {
+            yield "unknown {$option} precedes argument matching" => [
+                "resultMap=\"Row\" {$option}=\"Missing\"",
+                $option === 'projection' ? '/*projection*/ FROM rows' : '#{first}, #{second}',
+                "Unknown {$option} id: Missing",
+            ];
+        }
         yield 'linking' => ['resultType="array"', '#{unknown}', 'Unknown parameter'];
         yield 'contract' => ['resultType="int" stream="true"', '#{first}, #{second}', 'return type'];
         yield 'planning' => ['resultType="array" lock="share"', '#{first}, #{second}', 'does not support row locks'];
@@ -147,6 +155,7 @@ final class MappingCompilerTest extends TestCase
         $xml = <<<XML
             <mapper namespace="App\Bindings">
               <select id="read" profile="pg" {$options}>SELECT {$sql}</select>
+              <resultMap id="Row" type="App\Row"><id property="id" column="id"/></resultMap>
             </mapper>
             XML;
         $draft = (new MapperXmlParser())->parseDraft($xml, OrderedBindings::class, profile: 'pg', dialect: SqlDialect::Sqlite);
@@ -171,7 +180,10 @@ final class MappingCompilerTest extends TestCase
         try {
             (new MappingCompiler())->compileXml(<<<'XML'
                 <mapper namespace="App\Bindings">
-                  <select id="read" profile="pg" resultType="array"><include refid="missing"/></select>
+                  <select id="read" profile="pg" resultType="array">
+                    SELECT 1
+                    <include refid="missing"/>
+                  </select>
                 </mapper>
                 XML, profile: 'pg');
             self::fail('Unknown include accepted.');
@@ -179,7 +191,8 @@ final class MappingCompilerTest extends TestCase
             self::assertStringContainsString('missing', $error->getMessage());
             self::assertSame('read', $error->statementId);
             self::assertSame('pg', $error->statementProfile);
-            self::assertSame(2, $error->xmlLine);
+            self::assertSame(4, $error->xmlLine);
+            self::assertSame(2, $error->lineOffset);
         }
     }
 
@@ -209,7 +222,7 @@ final class MappingCompilerTest extends TestCase
             </mapper>
             XML, OrderedBindings::class);
         $statement = $compiled->mapper->getStatement('read');
-        self::assertSame(['second', 'first'], $statement->getParamNames());
+        self::assertSame(['second', 'first'], $statement->inputs->params);
         self::assertSame(['first', 'second'], $statement->getParamOrder());
     }
 
@@ -220,9 +233,9 @@ final class MappingCompilerTest extends TestCase
         $draft = (new MapperXmlParser())->parseDraft($xml);
         $compiler->validateDraft($draft);
         $mapping = $compiler->compileDraft($draft);
-        $key = $mapping->mapper->getStatement('insertUser')->getSelectKey();
-        self::assertSame('user', $key->getKeyParam());
-        self::assertSame('id', $key->getKeyProperty());
+        $key = $mapping->mapper->getStatement('insertUser')->insert?->selectKey;
+        self::assertSame('user', $key->keyParam);
+        self::assertSame('id', $key->keyProperty);
         self::assertTrue($mapping->symbols->transactionAccess);
         $generator = new StubGenerator();
         self::assertSame($generator->generate($compiler->compileXml($xml)), $generator->generate($mapping));
@@ -233,14 +246,14 @@ final class MappingCompilerTest extends TestCase
         $xml = file_get_contents(self::XML . 'codegen/codegen-criteria.xml');
         $mapper = (new MappingCompiler())->compileXml($xml)->mapper;
         $statement = $mapper->getStatement('findUsers');
-        self::assertSame($mapper->getInterface()->methods['findUsers'], $statement->getMethodSignature());
+        self::assertSame($mapper->getInterface()->methods['findUsers'], $statement->signature);
         self::assertNotEmpty($statement->getParamOrder());
         self::assertInstanceOf(SelectOptionsIr::class, $statement->select);
         self::assertNull($statement->insert);
         self::assertSame('UserCriteria', $statement->select->criteriaId);
         foreach ([
             fn() => $mapper->setProfile('other'),
-            fn() => $statement->addParam(new ParamIr('extra', 9)),
+            fn() => $statement->bindSignature($statement->signature),
             fn() => $mapper->getResultMap('UserMap')->setCache('read_only', 'new'),
             fn() => $mapper->getCriteria('UserCriteria')->addField($mapper->getCriteria('UserCriteria')->getField('id')),
         ] as $modify) {
@@ -251,6 +264,77 @@ final class MappingCompilerTest extends TestCase
                 self::assertStringContainsString('sealed', $error->getMessage());
             }
         }
+    }
+
+    public function testNestedOptionsBindingsAndPlansStayFrozenAcrossGeneration(): void
+    {
+        $xml = file_get_contents(self::XML . 'codegen/codegen-criteria.xml');
+        $mapping = (new MappingCompiler())->compileXml($xml, profile: 'pg', dialect: SqlDialect::PgSql);
+        $statement = $mapping->mapper->getStatement('findUsers');
+        $plan = $mapping->select('findUsers');
+        $before = serialize($mapping);
+        foreach ([
+            fn() => $mapping->dialect = SqlDialect::MySql,
+            fn() => $mapping->statements['other'] = $plan,
+            fn() => $plan->sql->primary->sql = 'SELECT 0',
+            fn() => $plan->bindings->modifiers['criteria'] = 'other',
+            fn() => $mapping->writes->graph->dmlHelpers['other'] = 'other',
+            fn() => $statement->inputs->params[] = 'more',
+            fn() => $statement->select->criteriaId = 'Other',
+            fn() => $statement->signature->parameters['more'] = null,
+        ] as $mutate) {
+            try {
+                $mutate();
+                self::fail('Nested data was mutable.');
+            } catch (\Error $error) {
+                self::assertStringContainsString('readonly', $error->getMessage());
+            }
+        }
+        $generator = new StubGenerator();
+        self::assertSame($generator->generate($mapping), $generator->generate($mapping));
+        self::assertSame($before, serialize($mapping));
+    }
+
+    public function testPartialInputDoesNotSatisfyTheGeneratorContract(): void
+    {
+        $draft = (new MapperXmlParser())->parseDraft('<mapper namespace="App\Partial"/>', OrderedBindings::class);
+        $compiler = new MappingCompiler();
+        $partial = $compiler->validateDraft($draft);
+        try {
+            (new StubGenerator())->generate($partial);
+            self::fail('The generator accepted a partial input.');
+        } catch (\TypeError $error) {
+            self::assertStringContainsString('CompiledMapping', $error->getMessage());
+        }
+        try {
+            $compiler->compileDraft($draft);
+            self::fail('Missing repository method accepted.');
+        } catch (MappingException $error) {
+            self::assertSame('read', $error->statementId);
+            self::assertNull($error->xmlLine);
+            self::assertStringContainsString(OrderedBindings::class . '::read()', $error->getMessage());
+        }
+        $this->assertConsumed($draft);
+    }
+
+    public function testOnlyActiveReferencesAreLinkedAndAllOriginalVariantsAreClosed(): void
+    {
+        $draft = (new MapperXmlParser())->parseDraft(<<<'XML'
+            <mapper namespace="App\Bindings">
+              <select id="read" profile="other" lookup="unknown" resultMap="Missing">SELECT 1</select>
+              <select id="read" resultType="array">SELECT #{second}, #{first}</select>
+            </mapper>
+            XML, OrderedBindings::class, profile: 'other');
+        $inactive = $draft->mapper->getStatement('read');
+        $draft->mapper->setProfile(null);
+        $compiler = new MappingCompiler();
+        $compiler->validateDraft($draft);
+        self::assertFalse($inactive->isSealed());
+        $compiled = $compiler->compileDraft($draft);
+        self::assertTrue($inactive->isSealed());
+        self::assertNull($inactive->signature);
+        self::assertNotSame($inactive, $compiled->mapper->getStatement('read'));
+        self::assertSame(['first', 'second'], $compiled->select('read')->parameterOrder);
     }
 
     public function testProfilesAndRepeatedGenerationAreIndependent(): void
@@ -265,8 +349,8 @@ final class MappingCompilerTest extends TestCase
         self::assertNotSame($files, $generator->generate($default));
         self::assertSame($files, $generator->generate($pg));
         self::assertSame($snapshot, serialize($pg));
-        self::assertStringContainsString('users_pg', $pg->mapper->getStatement('getUser')->getSql());
-        self::assertStringNotContainsString('users_pg', $default->mapper->getStatement('getUser')->getSql());
+        self::assertStringContainsString('users_pg', $pg->mapper->getStatement('getUser')->sql);
+        self::assertStringNotContainsString('users_pg', $default->mapper->getStatement('getUser')->sql);
     }
 
     public function testAttributeAndXmlStatementsAreBuiltWithTheSameOptions(): void
@@ -336,15 +420,14 @@ final class MappingCompilerTest extends TestCase
         self::assertNull($mapper->getStatement('first'));
         $mapper->setProfile('pg');
         $pg = $mapper->getStatement('first');
-        self::assertSame('SELECT 1', $pg->getSql());
+        self::assertSame('SELECT 1', $pg->sql);
         self::assertSame(['first', 'second'], array_keys($mapper->getStatements()));
         $fallback = new StatementIr('select', 'first', 'SELECT 3');
         $mapper->addStatement($fallback);
         self::assertSame($pg, $mapper->getStatements()['first']);
         $mapper->setProfile('mysql');
         self::assertSame($fallback, $mapper->getStatements()['first']);
-        $mysql = new StatementIr('select', 'first', 'SELECT 4');
-        $mysql->setProfile('mysql');
+        $mysql = new StatementIr('select', 'first', 'SELECT 4', profile: 'mysql');
         $mapper->addStatement($mysql);
         self::assertSame($mysql, $mapper->getStatement('first'));
         self::assertSame($mysql, $mapper->getStatements()['first']);
@@ -372,6 +455,32 @@ final class MappingCompilerTest extends TestCase
         self::assertTrue($snapshot->getStatement('getUser')->isSealed());
         self::assertFalse($draft->mapper->getStatement('getUser')->isSealed());
         self::assertSame('pg', $compiler->compileDraft($draft)->mapper->getProfile());
+    }
+
+    public function testSnapshotCopiesMutableContainersAndSharesImmutableFieldsAndSql(): void
+    {
+        $draft = (new MapperXmlParser())->parseDraft(file_get_contents(self::XML . 'codegen/codegen-embeddable.xml'));
+        $source = $draft->mapper;
+        $source->addCriteria(new CriteriaIr('ProductCriteria', 'ProductMap'));
+        $source->addPropertyMap(new PropertyMapIr('Properties', $source->getResultMap('ProductMap')->getType(), 'auto'));
+        $compiler = new MappingCompiler();
+        $view = $compiler->validateDraft($draft);
+        foreach (['getResultMaps', 'getEmbeddableMaps', 'getPropertyMaps', 'getWriteMaps', 'getCriteriaList', 'getStatements'] as $group) {
+            self::assertNotEmpty($source->$group());
+            foreach ($source->$group() as $key => $original) {
+                $copy = $view->$group()[$key];
+                self::assertNotSame($original, $copy);
+                self::assertFalse($original->isSealed());
+                self::assertTrue($copy->isSealed());
+            }
+        }
+        $field = $source->getEmbeddableMap('MoneyMap')->findField('amount');
+        self::assertNotNull($field);
+        self::assertSame($field, $view->getEmbeddableMap('MoneyMap')->findField('amount'));
+        $nodes = $source->getStatement('updateProduct')->sqlNodes;
+        self::assertNotEmpty($nodes);
+        self::assertSame($nodes, $view->getStatement('updateProduct')->sqlNodes);
+        self::assertSame($source, $compiler->compileDraft($draft)->mapper);
     }
 
     public function testReadPlansResolveModifierArgumentsBeforeRendering(): void
@@ -412,7 +521,7 @@ XML);
         $detail = $compiler->compileXml($xml, fetchProfile: 'detail')->select('getUser');
         $default = $compiler->compileXml($xml)->select('getUser');
         self::assertNull($default->relations);
-        self::assertSame('getProfileByUserId', $detail->relations->selects[0]->query->selectId);
+        self::assertSame('getProfileByUserId', $detail->relations->selects[0]->query->select->id);
         self::assertFalse($detail->cursor);
         self::assertFalse($detail->rowTransaction);
         $joined = $compiler->compileXml(file_get_contents(self::XML . 'codegen/codegen-post-nested.xml'));

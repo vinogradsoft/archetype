@@ -6,8 +6,8 @@ namespace Archetype\Codegen\Linking;
 use Archetype\Codegen\Analysis\PhpNames;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\MethodSignatureIr;
-use Archetype\Codegen\Ir\SelectKeyIr;
 use Archetype\Codegen\Ir\StatementIr;
+use Archetype\Codegen\Ir\WriteMapIr;
 use Archetype\Codegen\MappingException;
 
 /** @internal Resolve the active methods before any consumer inspects parameter order or cache eligibility. */
@@ -15,46 +15,67 @@ final class StatementLinker
 {
     use PhpNames;
 
-    /** @return array<string, ParameterReferences> */
+    /** @return array<string, LinkedStatement> */
     public function link(MapperIr $mapper): array
     {
-        $interface = $mapper->getInterface();
-        $lookup = new PrimaryKeyLookupLinker();
-        $parameters = [];
+        $statements = [];
         foreach ($mapper->getStatements() as $id => $statement) {
             try {
-                // A missing method is a contract error. Check it in declaration order after name collisions.
-                $signature = $interface->methods[$id] ?? null;
-                if ($signature !== null) {
-                    $statement->setMethodSignature($signature);
-                    $this->linkKey($statement, $signature);
-                    $this->linkWrite($mapper, $statement, $signature);
-                }
-                if ($statement->select?->lookup !== null) {
-                    $lookup->link($mapper, $statement, $statement->select->lookup);
-                }
-                $parameters[$id] = (new ParameterLinker($mapper, $statement))->link();
+                $statements[$id] = $this->resolve($mapper, $statement);
             } catch (MappingException $error) {
                 throw $error->inStatement($statement);
             }
         }
-        return $parameters;
+        return $statements;
+    }
+
+    private function resolve(MapperIr $mapper, StatementIr $statement): LinkedStatement
+    {
+        $resultId = $statement->resultMapId;
+        $resultMap = $resultId === null ? null : $mapper->getResultMap($resultId)
+            ?? throw new MappingException("Unknown resultMap id: {$resultId}");
+        $writeId = $statement->write?->writeMapId;
+        $writeMap = $writeId === null ? null : $mapper->getWriteMap($writeId)
+            ?? throw new MappingException("Unknown writeMap id: {$writeId}");
+        $criteriaId = $statement->select?->criteriaId;
+        $criteria = $criteriaId === null ? null : $mapper->getCriteria($criteriaId)
+            ?? throw new MappingException("Unknown criteria id: {$criteriaId}");
+        $projectionId = $statement->select?->projectionId;
+        $projection = $projectionId === null ? null : $mapper->getProjection($projectionId)
+            ?? throw new MappingException("Unknown projection id: {$projectionId}");
+        $paginationId = $statement->select?->paginationId;
+        $pagination = $paginationId === null ? null : $mapper->getPagination($paginationId)
+            ?? throw new MappingException("Unknown pagination id: {$paginationId}");
+
+        // A missing method is a contract error. Check it in declaration order after name collisions.
+        $signature = $mapper->getInterface()->methods[$statement->id] ?? null;
+        if ($signature !== null) {
+            $statement->bindSignature($signature);
+            if ($statement->insert?->selectKey?->keyProperty !== null) {
+                $this->linkKey($statement, $signature);
+            }
+            if ($writeMap !== null && $statement->write->writeParam === null) {
+                $this->linkWrite($writeMap, $statement, $signature);
+            }
+        }
+        if ($statement->select?->lookup !== null) {
+            (new PrimaryKeyLookupLinker())->link($mapper, $statement, $resultMap);
+        }
+
+        $params = new ParameterLinker($mapper, $statement);
+        return new LinkedStatement(
+            $statement, $params->paths(), $params->modifiers(), $resultMap, $writeMap, $criteria, $projection, $pagination,
+        );
     }
 
     private function linkKey(StatementIr $statement, MethodSignatureIr $signature): void
     {
-        $key = $statement->getSelectKey();
-        $target = $key?->getKeyProperty();
-        if ($target === null) {
-            return;
-        }
+        $key = $statement->insert->selectKey;
+        $target = $key->keyProperty;
         [$name, $property] = $this->resolveKeyPropertyTarget($signature, $target, [
-            ...$statement->getParamNames(), ...$statement->getTextParams(), ...$key->getParams(), ...$key->getTextParams(),
+            ...$statement->inputs->params, ...$statement->inputs->textParams, ...$key->inputs->params, ...$key->inputs->textParams,
         ]);
-        $statement->setSelectKey(new SelectKeyIr(
-            $key->getSql(), $key->getOrder(), $key->getResultType(), $key->getParams(), $key->getTextParams(),
-            $property, $name, $key->getKeyFromParam(), $signature->parameterClass($name),
-        ));
+        $statement->bindKeyRecipient($name, $property, $signature->parameterClass($name));
     }
 
     /**
@@ -102,13 +123,9 @@ final class StatementLinker
         return [$name, $property];
     }
 
-    private function linkWrite(MapperIr $mapper, StatementIr $statement, MethodSignatureIr $signature): void
+    private function linkWrite(WriteMapIr $map, StatementIr $statement, MethodSignatureIr $signature): void
     {
-        $id = $statement->getWriteMapId();
-        if ($id === null || $statement->getWriteParam() !== null) {
-            return;
-        }
-        $map = $mapper->getWriteMap($id) ?? throw new MappingException("Unknown writeMap id: {$id}");
+        $id = $map->getId();
         $target = $this->normalizeClassName($map->getType());
         $name = null;
         foreach ($signature->parameters as $candidate => $type) {
@@ -123,6 +140,6 @@ final class StatementLinker
         if ($name === null) {
             throw new MappingException("writeMap '{$id}' requires parameter of type '{$map->getType()}'");
         }
-        $statement->setWriteParam($name);
+        $statement->bindWriteParam($name);
     }
 }

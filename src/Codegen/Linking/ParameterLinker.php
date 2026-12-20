@@ -16,34 +16,42 @@ final class ParameterLinker
 
     public function __construct(private readonly MapperIr $mapper, private readonly StatementIr $statement) {}
 
-    public function link(): ParameterReferences
+    /** @return array<string, array{string, ?string}> */
+    public function paths(): array
     {
         $statement = $this->statement;
-        foreach ([...$statement->getParamNames(), ...$statement->getTextParams()] as $path) {
+        foreach ([...$statement->inputs->params, ...$statement->inputs->textParams] as $path) {
             $this->reference($path, 'SQL placeholder');
         }
+        foreach ($statement->inputs->bindParams as $path) {
+            $this->reference($path, 'bind');
+        }
+        $key = $statement->insert?->selectKey;
+        if ($key !== null) {
+            foreach ([...$key->inputs->params, ...$key->inputs->textParams] as $path) {
+                $this->reference($path, 'selectKey placeholder');
+            }
+        }
+        foreach ($statement->inputs->testParams as $path) {
+            $this->reference($path, 'test expression');
+        }
+        return $this->references;
+    }
+
+    /** @return array{criteria?:string, projection?:string, pagination?:string} */
+    public function modifiers(): array
+    {
+        $statement = $this->statement;
         $modifiers = [];
-        $signature = $statement->getMethodSignature();
+        $signature = $statement->signature;
         if ($signature !== null) {
-            foreach ($statement->queryModifiers() as $kind => $id) {
+            foreach ($statement->select?->modifiers() ?? [] as $kind => $id) {
                 $class = $this->mapper->getNamespace() . '\\' . $id;
                 $modifiers[$kind] = $signature->firstParameterOfClass($class)
                     ?? throw new MappingException("{$kind} '{$id}' requires parameter of type '{$class}'");
             }
         }
-        foreach ($statement->getBindParams() as $path) {
-            $this->reference($path, 'bind');
-        }
-        $key = $statement->getSelectKey();
-        if ($key !== null) {
-            foreach ([...$key->getParams(), ...$key->getTextParams()] as $path) {
-                $this->reference($path, 'selectKey placeholder');
-            }
-        }
-        foreach ($statement->getTestParams() as $path) {
-            $this->reference($path, 'test expression');
-        }
-        return new ParameterReferences($this->references, $modifiers);
+        return $modifiers;
     }
 
     private function reference(string $path, string $context): void
@@ -53,10 +61,10 @@ final class ParameterLinker
         }
 
         [$root, $property] = PropertyPath::split($path, $context);
-        $signature = $this->statement->getMethodSignature();
+        $signature = $this->statement->signature;
         if ($signature !== null && !isset($signature->parameters[$root])) {
             $interface = $this->mapper->getInterface()?->name;
-            if ($this->statement->getBulkParam() !== null) {
+            if ($this->statement->write?->bulkParam !== null) {
                 throw new MappingException(
                     "Bulk placeholder '{$path}' must reference method parameter or bulk item field in {$interface}"
                 );
@@ -64,7 +72,7 @@ final class ParameterLinker
             $objects = $signature->objectParameters();
             if ($property !== null || $objects === []) {
                 $where = match ($context) {
-                    'SQL placeholder' => 'method ' . $this->statement->getId(),
+                    'SQL placeholder' => 'method ' . $this->statement->id,
                     'selectKey placeholder' => 'selectKey',
                     default => $context,
                 };

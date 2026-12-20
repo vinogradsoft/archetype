@@ -82,10 +82,10 @@ final readonly class RelationWritePlanner
     private function statement(string $id, ?string $kind): StatementIr
     {
         $statement = $this->mapper->getStatement($id) ?? throw new \RuntimeException("Missing statement '{$id}'");
-        if ($kind !== null && $statement->getKind() !== $kind) {
+        if ($kind !== null && $statement->kind !== $kind) {
             throw new \RuntimeException("Statement '{$id}' must be <{$kind}>");
         }
-        if ($kind === null && !in_array($statement->getKind(), [StatementIr::KIND_UPDATE, StatementIr::KIND_DELETE], true)) {
+        if ($kind === null && !in_array($statement->kind, [StatementIr::KIND_UPDATE, StatementIr::KIND_DELETE], true)) {
             throw new \RuntimeException("Detach statement '{$id}' must be <update> or <delete>");
         }
         return $statement;
@@ -99,7 +99,7 @@ final readonly class RelationWritePlanner
         ?string $kind = null,
     ): RelationWriteStep {
         $statement = $this->statement($id, $kind);
-        $signature = $statement->getMethodSignature()
+        $signature = $statement->signature
             ?? throw new \RuntimeException("CRUD graph requires interface method for statement '{$id}'");
         $ownerType = ltrim($owner->getType(), '\\');
         $childType = $target !== null ? ltrim($target->getType(), '\\') : null;
@@ -124,15 +124,15 @@ final readonly class RelationWritePlanner
             }
         }
 
-        $writeId = $statement->getWriteMapId();
+        $writeId = $statement->write?->writeMapId;
         $write = $writeId !== null ? $this->mapper->getWriteMap($writeId) : null;
         $columns = WriteMapColumnPlanner::properties($this->mapper, $write);
         $writeType = $write === null ? null : ltrim($write->getType(), '\\');
         $writeOwner = $writeType === $ownerType;
         $writeChild = $writeType !== null && $writeType === $childType;
         if ($writeOwner && $writeChild) {
-            $writeOwner = $statement->getWriteParam() === $ownerParam;
-            $writeChild = !$writeOwner && $statement->getWriteParam() === $childParam;
+            $writeOwner = $statement->write->writeParam === $ownerParam;
+            $writeChild = !$writeOwner && $statement->write->writeParam === $childParam;
         }
 
         $arguments = [];

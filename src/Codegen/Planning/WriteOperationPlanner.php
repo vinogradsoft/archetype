@@ -51,7 +51,7 @@ final readonly class WriteOperationPlanner
         $statements = [];
         foreach ($ids as $id) {
             $statement = $mapper->getStatement($id) ?? throw new \RuntimeException("Missing statement '{$id}'");
-            if ($statement->getKind() !== $kind) {
+            if ($statement->kind !== $kind) {
                 throw new \RuntimeException("Statement '{$id}' must be <{$kind}>");
             }
             $statements[] = $statement;
@@ -71,18 +71,18 @@ final readonly class WriteOperationPlanner
         if ($statements === []) {
             return null;
         }
-        $kind = $statements[0]->getKind();
-        $client = $statements[0]->getClient();
+        $kind = $statements[0]->kind;
+        $client = $statements[0]->client;
         $tracksIdentity = $map->getIdProperties() !== [];
         $steps = [];
         foreach ($statements as $index => $statement) {
-            if ($client !== $statement->getClient()) {
+            if ($client !== $statement->client) {
                 $client = null;
             }
-            $id = $statement->getId();
+            $id = $statement->id;
             $mask = $fields->masks[$id] ?? null;
             $viaMapper = WriteGraph::usesMapper($map, $statement);
-            $property = $statement->isOptimisticLock() ? $statement->getVersionProperty() : null;
+            $property = $statement->update?->versionProperty;
             $version = null;
             if ($property !== null) {
                 $version = PropertyAccessPlanner::field($mapper, $map, $property);
@@ -94,7 +94,7 @@ final readonly class WriteOperationPlanner
                 $mask,
                 restrictPartialMask: $mask !== null && $mask != $fields->allowlist,
                 checkSnapshot: $tracksIdentity && $index > 0 && $kind !== StatementIr::KIND_DELETE,
-                checkRowCount: $statement->isOptimisticLock(),
+                checkRowCount: $statement->update->optimisticLock ?? false,
                 version: $version,
             );
         }
@@ -118,8 +118,8 @@ final readonly class WriteOperationPlanner
     /** @return array<string, GraphArgument|string> */
     private function arguments(MapperIr $mapper, ResultMapIr $map, StatementIr $statement, bool $masked): array
     {
-        $signature = $statement->getMethodSignature()
-            ?? throw new \RuntimeException("CRUD graph requires interface method for statement '{$statement->getId()}'");
+        $signature = $statement->signature
+            ?? throw new \RuntimeException("CRUD graph requires interface method for statement '{$statement->id}'");
         $entityClass = ltrim($map->getType(), '\\');
         $entityParam = null;
         foreach ($signature->parameters as $name => $type) {
@@ -128,15 +128,15 @@ final readonly class WriteOperationPlanner
                 continue;
             }
             if ($typeName !== $entityClass) {
-                throw new \RuntimeException("Unsupported param type '{$typeName}' in statement '{$statement->getId()}'");
+                throw new \RuntimeException("Unsupported param type '{$typeName}' in statement '{$statement->id}'");
             }
             if ($entityParam !== null) {
-                throw new \RuntimeException("Multiple entity params in statement '{$statement->getId()}'");
+                throw new \RuntimeException("Multiple entity params in statement '{$statement->id}'");
             }
             $entityParam = $name;
         }
 
-        $id = $statement->getWriteMapId();
+        $id = $statement->write?->writeMapId;
         $write = $id === null ? null : $mapper->getWriteMap($id);
         $columns = $write !== null && ltrim($write->getType(), '\\') === $entityClass
             ? WriteMapColumnPlanner::properties($mapper, $write) : [];
@@ -148,7 +148,7 @@ final readonly class WriteOperationPlanner
                 $name === $entityParam => GraphArgument::ENTITY,
                 $map->findField($name) !== null => $name,
                 isset($columns[$name]) => $columns[$name],
-                default => throw new \RuntimeException("Cannot map param '{$name}' for statement '{$statement->getId()}'"),
+                default => throw new \RuntimeException("Cannot map param '{$name}' for statement '{$statement->id}'"),
             };
         }
         return $arguments;

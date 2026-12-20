@@ -186,7 +186,7 @@ final readonly class AggregateOrderPlan
         if ($statement === null) {
             return null;
         }
-        $resultMapId = $statement->getResultMapId();
+        $resultMapId = $statement->resultMapId;
         if ($resultMapId === null) {
             return null;
         }

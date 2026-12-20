@@ -58,11 +58,11 @@ final class CodegenSqlPlaceholderValidationTest extends TestCase
 </mapper>
 XML);
         $statement = $mapper->getStatement('find');
-        self::assertSame(['name'], $statement->getParamNames());
-        self::assertSame([], $statement->getTextParams());
+        self::assertSame(['name'], $statement->inputs->params);
+        self::assertSame([], $statement->inputs->textParams);
         self::assertSame(<<<'SQL'
 SELECT '#{name}' AS a, '${ignored}' AS b, "col#{x}" AS c, $tag$#{a.b.c}$tag$ AS d, :name AS value /* #{comment} ${comment} */
-SQL, $statement->getSql());
+SQL, $statement->sql);
     }
 
     public function testFilterLiteralsAreNotParametersOrStatementSeparators(): void
@@ -73,8 +73,8 @@ SQL, $statement->getSql());
 </mapper>
 XML);
         $statement = $mapper->getStatement('find');
-        self::assertSame(['id'], $statement->getParamNames());
-        self::assertSame(["tag = ':abc; #{literal} \${literal}' AND id = :id"], $statement->getGlobalFilters());
+        self::assertSame(['id'], $statement->inputs->params);
+        self::assertSame(["tag = ':abc; #{literal} \${literal}' AND id = :id"], ($statement->select->globalFilters ?? []));
     }
 
     public function testNestedSqlPlaceholderIsRejectedEvenWithoutInterface(): void
