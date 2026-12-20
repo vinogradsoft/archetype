@@ -108,9 +108,29 @@ final class CodegenXsdHintTest extends TestCase
         yield 'upsert dialects' => ['codegen/codegen-bulk-upsert.xml'];
         yield 'projection' => ['codegen/codegen-projection.xml'];
         yield 'index' => ['schema/schema-basic.xml'];
-        yield 'batch insert' => ['examples/owned-insert-batch.xml'];
-        yield 'batch update' => ['examples/owned-update-batch.xml'];
-        yield 'batch delete' => ['examples/owned-delete-batch.xml'];
+    }
+
+    public static function batchOperations(): iterable
+    {
+        yield ['insert'];
+        yield ['update'];
+        yield ['delete'];
+    }
+
+    /** @dataProvider batchOperations */
+    public function testBatchExamplesResolveTheirWriteStatements(string $operation): void
+    {
+        $doc = new \DOMDocument();
+        $path = $this->rootPath("tests/fixtures/xml/examples/owned-{$operation}-batch.xml");
+        self::assertTrue($doc->load($path, LIBXML_NONET));
+        self::assertTrue($doc->schemaValidate($this->rootPath('resources/xsd/mapper-v1.xsd')));
+
+        // The examples leave the application interface to the reader. Only PHP checks
+        // references from the result maps, which can also be satisfied by other inputs.
+        $doc->documentElement->removeAttribute('interface');
+        $mapper = (new MappingCompiler())->validateXml($doc->saveXML());
+        self::assertNotNull($mapper->getStatement($operation . 'Project'));
+        self::assertNotNull($mapper->getStatement($operation . 'ProjectsBatch'));
     }
 
     public function testSchemaReservesTheWildcardForOtherNamespaces(): void

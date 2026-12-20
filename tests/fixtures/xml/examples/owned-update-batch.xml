@@ -23,6 +23,10 @@
     UPDATE users SET email = #{user.email} WHERE id = #{user.id}
   </update>
 
+  <update id="updateProject">
+    UPDATE projects SET name = #{project.name} WHERE id = #{project.id}
+  </update>
+
   <update id="updateProjectsBatch">
     UPDATE projects
     <set>
