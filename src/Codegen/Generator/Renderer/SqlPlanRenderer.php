@@ -111,7 +111,7 @@ final readonly class SqlPlanRenderer
             $textMap = $this->parameters->renderTextParamMap($variant->textParams, $context);
             $dialect = $mode === null ? '' : ', dialect: ' . $mode;
             $substitution = var_export($statement->textSubstitution, true);
-            $lines[] = "{$context->sql} = \\Archetype\\Codegen\\Runtime\\SqlParameters::replaceTextParams({$context->sql}, {$textMap}, {$substitution}, {$context->bind}{$dialect});";
+            $lines[] = "{$context->sql} = \\Archetype\\Query\\QueryInterpolation::replaceTextParams({$context->sql}, {$textMap}, {$substitution}, {$context->bind}{$dialect});";
             $bind = $context->bind;
         }
         array_push($lines, ...$renderer->renderDeferred());

@@ -76,7 +76,7 @@ XML);
         $code = $files[$dataAccessPath];
 
         $this->assertStringContainsString(
-            "\\Archetype\\Codegen\\Runtime\\SqlParameters::replaceTextParams(\$sql, ['orderBy' => \$orderBy], 'identifier', \$bind)",
+            "\\Archetype\\Query\\QueryInterpolation::replaceTextParams(\$sql, ['orderBy' => \$orderBy], 'identifier', \$bind)",
             $code
         );
     }

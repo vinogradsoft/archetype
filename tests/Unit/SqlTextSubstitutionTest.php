@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 namespace Test\Unit;
 
-use Archetype\Codegen\Runtime\SqlParameters;
+use Archetype\Query\QueryInterpolation;
 use PHPUnit\Framework\TestCase;
 
 final class SqlTextSubstitutionTest extends TestCase
@@ -15,13 +15,13 @@ SELECT '${field}', $$${field}$$, ${field} /* ${field} */ FROM items -- ${field}
 SQL;
         self::assertSame(<<<'SQL'
 SELECT '${field}', $$${field}$$, name /* ${field} */ FROM items -- ${field}
-SQL, SqlParameters::replaceTextParams($sql, ['field' => 'name'], 'identifier'));
+SQL, QueryInterpolation::replaceTextParams($sql, ['field' => 'name'], 'identifier'));
     }
 
     public function testIdentifierAllowsExtendedSyntax(): void
     {
         $sql = 'SELECT * FROM users ORDER BY ${orderBy}';
-        $out = SqlParameters::replaceTextParams(
+        $out = QueryInterpolation::replaceTextParams(
             $sql,
             ['orderBy' => 'lower(name) ASC NULLS LAST, id'],
             'identifier'
@@ -33,7 +33,7 @@ SQL, SqlParameters::replaceTextParams($sql, ['field' => 'name'], 'identifier'));
     public function testIdentifierAllowsAlias(): void
     {
         $sql = 'SELECT ${cols} FROM users';
-        $out = SqlParameters::replaceTextParams(
+        $out = QueryInterpolation::replaceTextParams(
             $sql,
             ['cols' => 'id AS user_id, lower(username) AS user_name'],
             'identifier'
@@ -46,7 +46,7 @@ SQL, SqlParameters::replaceTextParams($sql, ['field' => 'name'], 'identifier'));
     {
         $this->expectException(\RuntimeException::class);
 
-        SqlParameters::replaceTextParams(
+        QueryInterpolation::replaceTextParams(
             'SELECT * FROM users ORDER BY ${orderBy}',
             ['orderBy' => 'id; DROP TABLE users'],
             'identifier'
@@ -57,7 +57,7 @@ SQL, SqlParameters::replaceTextParams($sql, ['field' => 'name'], 'identifier'));
     {
         $this->expectException(\RuntimeException::class);
 
-        SqlParameters::replaceTextParams(
+        QueryInterpolation::replaceTextParams(
             'SELECT * FROM users ORDER BY ${orderBy}',
             ['orderBy' => 'id -- comment'],
             'identifier'
@@ -68,7 +68,7 @@ SQL, SqlParameters::replaceTextParams($sql, ['field' => 'name'], 'identifier'));
     {
         $this->expectException(\RuntimeException::class);
 
-        SqlParameters::replaceTextParams(
+        QueryInterpolation::replaceTextParams(
             'SELECT * FROM users ORDER BY ${orderBy}',
             ['orderBy' => 'id UNION SELECT password FROM users'],
             'identifier'
@@ -79,7 +79,7 @@ SQL, SqlParameters::replaceTextParams($sql, ['field' => 'name'], 'identifier'));
     {
         $this->expectException(\RuntimeException::class);
 
-        SqlParameters::replaceTextParams(
+        QueryInterpolation::replaceTextParams(
             'SELECT * FROM users ORDER BY ${orderBy}',
             ['orderBy' => "lower('name')"],
             'identifier'
@@ -90,7 +90,7 @@ SQL, SqlParameters::replaceTextParams($sql, ['field' => 'name'], 'identifier'));
     {
         $this->expectException(\RuntimeException::class);
 
-        SqlParameters::replaceTextParams(
+        QueryInterpolation::replaceTextParams(
             'SELECT * FROM users ORDER BY ${orderBy}',
             ['orderBy' => 'lower(name'],
             'identifier'
@@ -106,7 +106,7 @@ SQL, SqlParameters::replaceTextParams($sql, ['field' => 'name'], 'identifier'));
             $expr = "lower({$expr})";
         }
 
-        SqlParameters::replaceTextParams(
+        QueryInterpolation::replaceTextParams(
             'SELECT * FROM users ORDER BY ${orderBy}',
             ['orderBy' => $expr],
             'identifier'
@@ -117,7 +117,7 @@ SQL, SqlParameters::replaceTextParams($sql, ['field' => 'name'], 'identifier'));
     {
         $this->expectException(\RuntimeException::class);
 
-        SqlParameters::replaceTextParams(
+        QueryInterpolation::replaceTextParams(
             'SELECT * FROM users ORDER BY ${orderBy}',
             ['orderBy' => str_repeat('a', 9000)],
             'identifier'
@@ -129,7 +129,7 @@ SQL, SqlParameters::replaceTextParams($sql, ['field' => 'name'], 'identifier'));
         $payload = "id; LEAK_MARKER_ABC123\nX-Injected: yes";
 
         try {
-            SqlParameters::replaceTextParams(
+            QueryInterpolation::replaceTextParams(
                 'SELECT * FROM users ORDER BY ${orderBy}',
                 ['orderBy' => $payload],
                 'identifier'

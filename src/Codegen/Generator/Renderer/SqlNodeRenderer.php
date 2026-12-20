@@ -212,7 +212,7 @@ final class SqlNodeRenderer extends SqlVisitor
             if ($scope->suffix !== '') {
                 $site .= " . '_' . " . $scope->suffix;
             }
-            $lines[] = $pad . "{$sqlVar} = \\Archetype\\Codegen\\Runtime\\SqlParameters::replaceTextParams({$sqlVar}, {$textMapExpr}, {$modeExpr}, {$bindVar}, {$site}{$this->dialectArg});";
+            $lines[] = $pad . "{$sqlVar} = \\Archetype\\Query\\QueryInterpolation::replaceTextParams({$sqlVar}, {$textMapExpr}, {$modeExpr}, {$bindVar}, {$site}{$this->dialectArg});";
         }
         if ($sqlVar !== null) {
             $lines[] = $pad . "{$partsVar}[] = {$sqlVar};";

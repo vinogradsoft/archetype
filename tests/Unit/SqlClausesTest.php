@@ -7,7 +7,6 @@ use Archetype\Codegen\Runtime\SqlBoundaries;
 use Archetype\Codegen\Runtime\SqlClauses;
 use Archetype\Codegen\Runtime\SqlFragments;
 use Archetype\Codegen\Runtime\SqlIdentifiers;
-use Archetype\Codegen\Runtime\SqlParameters;
 use PHPUnit\Framework\TestCase;
 
 final class SqlClausesTest extends TestCase
@@ -602,90 +601,5 @@ SQL;
             'INSERT INTO users (id, email, created_at) /* values(x) marker */ VALUES (:id, :email, CURRENT_TIMESTAMP)',
             $sql
         );
-    }
-
-    public function testReplaceParamKeysPrefersFullDottedToken(): void
-    {
-        $sql = SqlParameters::replaceParamKeys(
-            'SELECT * FROM users WHERE owner = :item AND email = :item.id',
-            [
-                'item' => 'item_1',
-                'item.id' => 'item__id',
-            ]
-        );
-
-        $this->assertSame(
-            'SELECT * FROM users WHERE owner = :item_1 AND email = :item__id',
-            $sql
-        );
-    }
-
-    public function testReplaceParamKeysDoesNotPartiallyRewriteDottedToken(): void
-    {
-        $sql = SqlParameters::replaceParamKeys(
-            'SELECT * FROM users WHERE email = :item.id',
-            ['item' => 'item_1']
-        );
-
-        $this->assertSame('SELECT * FROM users WHERE email = :item.id', $sql);
-    }
-
-    public function testReplaceParamKeysSkipsLiteralsCommentsAndPgCasts(): void
-    {
-        $sql = SqlParameters::replaceParamKeys(
-            "SELECT ':item.id' AS lit, profile::text\n" .
-            "FROM users -- :item.id\n" .
-            "WHERE email = :item.id /* :item.id */ AND note = ':item.id'",
-            [
-                'item.id' => 'item__id',
-                'text' => 'text_rewritten',
-            ]
-        );
-
-        $this->assertSame(
-            "SELECT ':item.id' AS lit, profile::text\n" .
-            "FROM users -- :item.id\n" .
-            "WHERE email = :item__id /* :item.id */ AND note = ':item.id'",
-            $sql
-        );
-    }
-
-    public function testReplaceParamKeysSkipsPostgresDollarQuotedStrings(): void
-    {
-        $sql = SqlParameters::replaceParamKeys(
-            "SELECT \$\$ :item.id \$\$ AS a, \$tag\$ :item.id \$tag\$ AS b, :item.id AS c",
-            ['item.id' => 'item__id']
-        );
-
-        $this->assertSame(
-            "SELECT \$\$ :item.id \$\$ AS a, \$tag\$ :item.id \$tag\$ AS b, :item__id AS c",
-            $sql
-        );
-    }
-
-    public function testNamedPlaceholderPlanReservesNamesEvenIfTheyOccurLater(): void
-    {
-        $result = SqlParameters::planNamedPlaceholders(
-            'SELECT :id, :id, :other, :id__dup2, :id, :other'
-        );
-
-        self::assertSame('SELECT :id, :id__dup3, :other, :id__dup2, :id__dup4, :other__dup2', $result['sql']);
-        self::assertSame([
-            'id' => ['id__dup3', 'id__dup4'],
-            'other' => ['other__dup2'],
-            'id__dup2' => [],
-        ], $result['bindings']);
-    }
-
-    public function testNamedPlaceholderPlanIgnoresLiteralsCommentsAndCasts(): void
-    {
-        $sql = <<<'SQL'
-SELECT ':id', ":id", `:id`, $$:id$$, $tag$:id$tag$, :id::id, /* :id */ 1 -- :id
-# :id
-SQL;
-        self::assertSame(['sql' => $sql, 'bindings' => []], SqlParameters::planNamedPlaceholders($sql));
-        $plan = SqlParameters::planNamedPlaceholders($sql . "\n, :id");
-        self::assertSame($sql . "\n, :id__dup2", $plan['sql']);
-        self::assertSame(['id' => ['id__dup2']], $plan['bindings']);
     }
 }

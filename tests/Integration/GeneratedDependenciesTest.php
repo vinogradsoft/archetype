@@ -38,7 +38,9 @@ final class GeneratedDependenciesTest extends TestCase
             }
             $called = [];
             foreach ($graph->staticCalls() as $class => $methods) {
-                if (!str_starts_with($class, 'Archetype\\Codegen\\Runtime\\')) {
+                if (!str_starts_with($class, 'Archetype\\Codegen\\Runtime\\')
+                    && $class !== \Archetype\Query\QueryInterpolation::class
+                ) {
                     continue;
                 }
                 foreach ($methods as $method => $location) {
@@ -46,7 +48,7 @@ final class GeneratedDependenciesTest extends TestCase
                     $called[$class][$method] = true;
                 }
             }
-            self::assertArrayHasKey('replaceTextParams', $called[\Archetype\Codegen\Runtime\SqlParameters::class]);
+            self::assertArrayHasKey('replaceTextParams', $called[\Archetype\Query\QueryInterpolation::class]);
             foreach ($helpers as $file) {
                 $graph->add($file, file_get_contents($file));
             }

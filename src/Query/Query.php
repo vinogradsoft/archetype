@@ -5,7 +5,6 @@ namespace Archetype\Query;
 
 use Archetype\Codegen\Runtime\SqlClauses;
 use Archetype\Codegen\Runtime\SqlFragments;
-use Archetype\Codegen\Runtime\SqlParameters;
 use Archetype\Database\Client;
 
 final class Query implements BindableQuery
@@ -67,7 +66,7 @@ final class Query implements BindableQuery
         $query = new self();
         $selects = [];
         foreach (array_values($parts) as $i => $part) {
-            $sql = SqlParameters::embedQuery($part, "__qbu{$i}_", $query->bind);
+            $sql = QueryInterpolation::embedQuery($part, "__qbu{$i}_", $query->bind);
             // Derived tables keep ORDER BY and LIMIT local on all supported drivers.
             $selects[] = "SELECT * FROM ({$sql}) AS __u{$i}";
         }
@@ -262,7 +261,7 @@ final class Query implements BindableQuery
             }
             $value = $params[$i++];
             if ($value instanceof BindableQuery) {
-                return SqlParameters::embedQuery($value, '__qbs' . $subqueryIndex++ . '_', $bindings);
+                return QueryInterpolation::embedQuery($value, '__qbs' . $subqueryIndex++ . '_', $bindings);
             }
             $key = $prefix . $paramIndex++;
             $bindings[$key] = $value;

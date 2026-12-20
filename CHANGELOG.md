@@ -15,6 +15,7 @@
 
 ### Changed
 
+- Regenerate all mapper classes together. The query builder and generated PHP now share `Archetype\Query\QueryInterpolation` for `embedQuery()` and `replaceTextParams()`.
 - Compilation checks [mapped property access](docs/en/mapping.md#check-property-access) against available PHP classes. A missing or inaccessible accessor now fails at the mapped field before code generation. Check the method name, visibility and parameter count at the reported location.
 - Compiler integrations can look up one [compiled method](docs/en/mapping.md#integrate-with-the-compiler) with `$mapping->statement($id)`, `select($id)` or `dml($id)`. Read `bindings` and `sql` on that method. The `statements` index replaces the separate binding, SQL and read indexes. Use `$mapping->writes->graph` for graph writes, `$mapping->lazy` for proxies and `$mapping->dml($id)->direct` for collection evictions.
 - Pass compiled mappings to `SchemaDiagnostics::validate()`. Schema checks now include columns supplied by insert policies. `explain` shows how each result is handled. The JSON report includes `result`, `allowsNull` and any `deferred.returning` operation in the SQL variant.
