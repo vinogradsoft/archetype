@@ -30,7 +30,7 @@ final class RelationStatementValidator
                 throw $error->inDefinition('resultMap', $query->parent->getId(), property: $query->property);
             }
         }
-        $this->validateRelationBatchStatements($mapper);
+        $this->validateRelationBatchStatements($linked);
         $this->validateRelationOrphanRemovalByOwnerStatements($mapper);
         $this->validateRelationUnlinkByOwnerStatements($mapper);
     }
@@ -167,8 +167,9 @@ final class RelationStatementValidator
         }
     }
 
-    private function validateRelationBatchStatements(MapperIr $mapper): void
+    private function validateRelationBatchStatements(LinkedMapping $linked): void
     {
+        $mapper = $linked->mapper;
         foreach ($mapper->getResultMaps() as $resultMap) {
             foreach ($resultMap->getCollections() as $relation) {
                 $operations = [
@@ -195,7 +196,7 @@ final class RelationStatementValidator
                         );
                     }
                     if ($operation === 'insertBatch' && array_any(
-                        $mapper->relationTargets($relation),
+                        $linked->graph->targets($resultMap, $relation),
                         static fn(ResultMapIr $target): bool => $target->getIdStrategy() === ResultMapIr::ID_STRATEGY_GENERATED
                     )) {
                         throw new MappingException(

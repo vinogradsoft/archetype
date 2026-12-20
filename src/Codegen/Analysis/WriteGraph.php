@@ -26,6 +26,8 @@ final readonly class WriteGraph
 
     /** @var array<string, array<string, list<RelationMapIr>>> Ordered operations per owner map. */
     public array $owned;
+    /** @var array<string, array<string, list<ResultMapIr>>> Write targets by owner map and property. */
+    private array $targets;
 
     /** @param array<string, ResultMapIr> $lookupWriteTargets */
     public function __construct(MapperIr $mapper, public array $lookupWriteTargets)
@@ -33,7 +35,7 @@ final readonly class WriteGraph
         $writes = false;
         $this->invalidatesLookups = $lookupWriteTargets !== [];
         $this->dmlHelpers = $this->invalidatesLookups ? self::dmlHelpers($mapper) : [];
-        $updates = self::relationUpdates($mapper);
+        [$this->targets, $updates] = self::analyseRelations($mapper);
         $partial = $items = $owners = $owned = [];
         foreach ($mapper->getResultMaps() as $id => $map) {
             $statements = $map->getUpdateIds();
@@ -56,7 +58,7 @@ final readonly class WriteGraph
                 if ($relation->getOwnership() !== RelationMapIr::OWNERSHIP_OWNED) {
                     continue;
                 }
-                $targets = $mapper->relationTargets($relation);
+                $targets = $this->targets($map, $relation);
                 $before = $relation->getInsertOrder() === RelationMapIr::INSERT_ORDER_BEFORE;
                 if ($relation->getInsertBatchId() !== null || array_any($targets, static fn(ResultMapIr $t): bool => $t->getInsertIds() !== [])) {
                     $steps[$before ? 'insert_before' : 'insert_after'][] = $relation;
@@ -104,6 +106,12 @@ final readonly class WriteGraph
         return $this->dmlHelpers[$id] ?? $id;
     }
 
+    /** @return list<ResultMapIr> Declared map followed by the accepted discriminator cases. */
+    public function targets(ResultMapIr $owner, RelationMapIr $relation): array
+    {
+        return $this->targets[$owner->getId()][$relation->getProperty()] ?? [];
+    }
+
     /** @return array<string, string> Direct statements clear all lookup targets. Graph writes handle their own IDs. */
     private static function dmlHelpers(MapperIr $mapper): array
     {
@@ -144,16 +152,26 @@ final readonly class WriteGraph
         return $methods;
     }
 
-    /** @return array<string, true> Propagate updates up the ownership graph, independent of XML order. */
-    private static function relationUpdates(MapperIr $mapper): array
+    /**
+     * Resolve each writable relation once and propagate updates independently of declaration order.
+     *
+     * @return array{array<string, array<string, list<ResultMapIr>>>, array<string, true>}
+     */
+    private static function analyseRelations(MapperIr $mapper): array
     {
-        $parents = $pending = $updates = [];
+        $targets = $parents = $pending = $updates = [];
         foreach ($mapper->getResultMaps() as $id => $map) {
             foreach ([...$map->getAssociations(), ...$map->getCollections()] as $relation) {
-                if ($relation->getOwnership() === RelationMapIr::OWNERSHIP_LINK || $relation->getUpdateBatchId() !== null) {
+                $ownership = $relation->getOwnership();
+                if ($ownership === RelationMapIr::OWNERSHIP_REFERENCE) {
+                    continue;
+                }
+                $maps = $mapper->relationTargets($relation);
+                $targets[$id][$relation->getProperty()] = $maps;
+                if ($ownership === RelationMapIr::OWNERSHIP_LINK || $relation->getUpdateBatchId() !== null) {
                     $updates[$id] = true;
-                } elseif ($relation->getOwnership() === RelationMapIr::OWNERSHIP_OWNED) {
-                    foreach ($mapper->relationTargets($relation) as $target) {
+                } else {
+                    foreach ($maps as $target) {
                         $parents[$target->getId()][] = $id;
                     }
                 }
@@ -171,6 +189,6 @@ final readonly class WriteGraph
                 }
             }
         }
-        return $updates;
+        return [$targets, $updates];
     }
 }

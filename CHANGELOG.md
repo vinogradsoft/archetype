@@ -15,6 +15,7 @@
 
 ### Changed
 
+- Compiler integrations can inspect `$mapping->criteria[$id]` for row bounds and offset page types. For owned updates, read the steps in `$mapping->writes->operations[$mapId]->relations->updateBefore` and `updateAfter`. The batch step carries the mask and state change formerly inferred from `updateMasks`. [See the compiled plans](docs/en/mapping.md#integrate-with-the-compiler).
 - Regenerate all mapper classes together before deploying this version. Import `Archetype\Sql\SqlDialect` in compiler integrations and custom providers. The shared SQL helpers now live in `Archetype\Sql`, including `SqlLexer`, `SqlScan`, `SqlLexicalRules`, `SqlBoundaries`, `SqlClauses`, `SqlFragments`, `SqlIdentifiers` and `SqlParameters`. Calls to `embedQuery()` and `replaceTextParams()` moved to `Archetype\Query\QueryInterpolation`. Execution checks remain in `Archetype\Codegen\Runtime\SqlExecution`.
 - Compilation checks [mapped property access](docs/en/mapping.md#check-property-access) against available PHP classes. A missing or inaccessible accessor now fails at the mapped field before code generation. Check the method name, visibility and parameter count at the reported location.
 - Compiler integrations can look up one [compiled method](docs/en/mapping.md#integrate-with-the-compiler) with `$mapping->statement($id)`, `select($id)` or `dml($id)`. Read `bindings` and `sql` on that method. The `statements` index replaces the separate binding, SQL and read indexes. Use `$mapping->writes->graph` for graph writes, `$mapping->lazy` for proxies and `$mapping->dml($id)->direct` for collection evictions.
@@ -81,6 +82,7 @@
 
 ### Fixed
 
+- A separate `select` or batch loader keeps owner pagination available even when the relation also declares a `resultMap`. Regenerate affected mapper classes together to expose `limit()` and `offset()` on their criteria. Collections assembled from the same joined rows still prevent automatic pagination.
 - Regenerate mapper classes together to protect identity checks when a constructor or setter accepts a key by reference. A method that changes the ID can no longer replace the value used for comparison. Version setters that take a reference receive a temporary variable on both update and rollback.
 - Regenerate all mapper classes together. A text substitution that adds a second `RETURNING` to an insert with a `returning` directive now fails before the client executes the query. `StatementIr::getSql()` keeps the directive separate. Read the completed static SQL from `$mapping->dml($id)->sql->primary->sql`.
 - Regenerate all mapper classes together to keep method arguments such as `&$sql`, `&$client` and `&$value` intact. Cached batch writes preserve the caller's iterable. Graph writes can now pass computed fields to by-reference parameters.

@@ -19,6 +19,8 @@ final readonly class MapperFeatures
     public array $queryRegions;
     public bool $mappedCache;
     public bool $transactionAccess;
+    /** @var array<string, true> Maps that assemble a collection from the owner's rows. */
+    private array $joinedCollections;
 
     /** @param array<string, RelationQuery> $queries */
     public function __construct(MapperIr $mapper, array $queries)
@@ -49,16 +51,37 @@ final readonly class MapperFeatures
             }
         }
 
-        foreach ($mapper->getResultMaps() as $map) {
+        $joined = $parents = [];
+        foreach ($mapper->getResultMaps() as $id => $map) {
             $cache = $cache || $map->hasCache();
             $transactions = $transactions || $map->getInsertId() !== null || $map->getUpdateId() !== null
                 || $map->getDeleteId() !== null;
             foreach ($map->getCollections() as $relation) {
+                if ($relation->getJoinedResultMapId() !== null) {
+                    $joined[$id] = true;
+                }
                 $cache = $cache || $relation->hasCache();
                 $transactions = $transactions || $relation->getUpdateBatchId() !== null
                     || $relation->getDeleteBatchId() !== null || $relation->getOrphanRemovalByOwnerId() !== null;
             }
+            foreach ($map->getAssociations() as $association) {
+                if (($target = $association->getJoinedResultMapId()) !== null) {
+                    $parents[$target][] = $id;
+                }
+            }
         }
+        // Propagate through inline associations once, including shared subgraphs and cycles before validation.
+        $pending = array_keys($joined);
+        while ($pending !== []) {
+            $target = array_pop($pending);
+            foreach ($parents[$target] ?? [] as $parent) {
+                if (!isset($joined[$parent])) {
+                    $joined[$parent] = true;
+                    $pending[] = $parent;
+                }
+            }
+        }
+        $this->joinedCollections = $joined;
         foreach ($queries as $query) {
             if ($query->batchSelect !== null || $query->cacheId !== null) {
                 $secondary[($query->batchSelect ?? $query->select)->id] = true;
@@ -71,5 +94,10 @@ final readonly class MapperFeatures
         $this->queryRegions = $regions;
         $this->mappedCache = $cache;
         $this->transactionAccess = $transactions || $cache || $tracked !== [] || $this->lookupWriteTargets !== [];
+    }
+
+    public function canPage(string $resultMapId): bool
+    {
+        return !isset($this->joinedCollections[$resultMapId]);
     }
 }

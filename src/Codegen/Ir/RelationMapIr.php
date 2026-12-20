@@ -69,6 +69,12 @@ final class RelationMapIr
         return $this->resultMapId;
     }
 
+    /** A secondary select can also declare a resultMap for writes. */
+    public function getJoinedResultMapId(): ?string
+    {
+        return $this->selectId === null ? $this->resultMapId : null;
+    }
+
     public function getColumnPrefix(): ?string
     {
         return $this->columnPrefix;

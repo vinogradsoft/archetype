@@ -326,36 +326,6 @@ final class MapperIr
         return $this->resultMaps;
     }
 
-    /** Row limits would truncate a collection assembled from this same result set. */
-    public function hasJoinedCollection(string $resultMapId): bool
-    {
-        $pending = [$resultMapId];
-        $seen = [];
-        while ($pending !== []) {
-            $id = array_pop($pending);
-            if (isset($seen[$id])) {
-                continue;
-            }
-            $seen[$id] = true;
-            $map = $this->getResultMap($id);
-            if ($map === null) {
-                continue; // The parser reports unknown targets with the relation name.
-            }
-            foreach ($map->getCollections() as $collection) {
-                if ($collection->getResultMapId() !== null) {
-                    return true;
-                }
-            }
-            foreach ($map->getAssociations() as $association) {
-                $target = $association->getResultMapId();
-                if ($target !== null) {
-                    $pending[] = $target;
-                }
-            }
-        }
-        return false;
-    }
-
     /** The target may be joined inline or selected by a secondary statement. */
     public function relationTarget(RelationMapIr $relation): ?ResultMapIr
     {

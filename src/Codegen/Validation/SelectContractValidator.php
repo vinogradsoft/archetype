@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Validation;
 
+use Archetype\Codegen\Analysis\MapperFeatures;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\PaginationIr;
 use Archetype\Codegen\Linking\LinkedStatement;
@@ -51,7 +52,7 @@ final class SelectContractValidator
         }
     }
 
-    public function validateStatement(MapperIr $mapper, LinkedStatement $linked): void
+    public function validateStatement(MapperFeatures $features, LinkedStatement $linked): void
     {
         $statement = $linked->statement;
         $id = $statement->resultMapId;
@@ -86,10 +87,10 @@ final class SelectContractValidator
                 throw new MappingException("Select '{$statement->id}': " . $e->getMessage(), 0, $e);
             }
         }
-        $this->validateResult($mapper, $linked);
+        $this->validateResult($features, $linked);
     }
 
-    private function validateResult(MapperIr $mapper, LinkedStatement $linked): void
+    private function validateResult(MapperFeatures $features, LinkedStatement $linked): void
     {
         $statement = $linked->statement;
         $options = $statement->select;
@@ -105,7 +106,7 @@ final class SelectContractValidator
         if (!$resultMap->hasRelations()) {
             return;
         }
-        if ($linked->pagination !== null && $mapper->hasJoinedCollection($resultMap->getId())) {
+        if ($linked->pagination !== null && !$features->canPage($resultMap->getId())) {
             throw new MappingException(
                 "Select '{$statement->id}' cannot paginate a joined collection in resultMap '{$resultMap->getId()}'. "
                 . 'Page the owners and load the collection with a separate select.'

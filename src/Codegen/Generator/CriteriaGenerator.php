@@ -4,9 +4,8 @@ declare(strict_types=1);
 namespace Archetype\Codegen\Generator;
 
 use Archetype\Codegen\CompiledMapping;
-use Archetype\Codegen\Ir\CriteriaIr;
 use Archetype\Codegen\Php\GeneratedNames;
-use Archetype\Codegen\Planning\CompiledSelect;
+use Archetype\Codegen\Planning\CriteriaPlan;
 
 final class CriteriaGenerator
 {
@@ -19,30 +18,17 @@ final class CriteriaGenerator
      */
     public function render(CompiledMapping $mapping): array
     {
-        $mapper = $mapping->mapper;
-        $pages = [];
-        foreach ($mapping->statements as $statement) {
-            if ($statement instanceof CompiledSelect && $statement->pageWithCriteria) {
-                $pages[$statement->options->criteriaId][$statement->options->paginationId] = true;
-            }
-        }
-
         $files = [];
-        foreach ($mapper->getCriteriaList() as $criteria) {
-            $class = GeneratedNames::queryClass($mapper->getNamespace(), $criteria->getId());
-            $canPage = !$mapper->hasJoinedCollection($criteria->getResultMapId());
-            $files[GeneratedNames::psr0Path($class)] = $this->renderCriteria(
-                $criteria,
-                $class,
-                $canPage,
-                implode('|', array_keys($pages[$criteria->getId()] ?? []))
-            );
+        foreach ($mapping->criteria as $id => $plan) {
+            $class = GeneratedNames::queryClass($mapping->mapper->getNamespace(), $id);
+            $files[GeneratedNames::psr0Path($class)] = $this->renderCriteria($plan, $class);
         }
         return $files;
     }
 
-    private function renderCriteria(CriteriaIr $criteria, string $classFqcn, bool $canPage, string $pageTypes): string
+    private function renderCriteria(CriteriaPlan $plan, string $classFqcn): string
     {
+        $criteria = $plan->criteria;
         $namespace = GeneratedNames::namespaceOf($classFqcn);
         $class = GeneratedNames::shortClass($classFqcn);
 
@@ -60,7 +46,7 @@ final class CriteriaGenerator
         }
 
         $bounds = '';
-        if ($canPage) {
+        if ($plan->canPage) {
             $bounds = <<<'PHP'
 
     private ?int $limit = null;
@@ -69,7 +55,7 @@ PHP;
             $methods[] = $this->renderLimitMethod();
             $methods[] = $this->renderOffsetMethod();
         }
-        $methods[] = $this->renderApplyMethod($canPage, $pageTypes);
+        $methods[] = $this->renderApplyMethod($plan->canPage, implode('|', $plan->pageTypes));
 
         $bodyWriter = new CodeWriter();
         $hasBody = false;

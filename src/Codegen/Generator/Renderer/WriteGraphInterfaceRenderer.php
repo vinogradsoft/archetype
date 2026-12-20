@@ -8,8 +8,6 @@ use Archetype\Codegen\Generator\CodeWriter;
 use Archetype\Codegen\Generator\GeneratorContext;
 use Archetype\Codegen\Generator\MethodScope;
 use Archetype\Codegen\Ir\MapperIr;
-use Archetype\Codegen\Ir\RelationMapIr;
-use Archetype\Codegen\Php\GeneratedNames;
 use Archetype\Codegen\Planning\MapperWritePlan;
 
 /** @internal Route the untyped WriteGraphMapper contract to concrete entity methods. */
@@ -29,8 +27,8 @@ final readonly class WriteGraphInterfaceRenderer
             $this->renderMutation($mapper, insert: true),
             $this->renderInterfaceUpdateGraph($mapper, $graph),
             $this->renderMutation($mapper, insert: false),
-            $this->renderOrphanDispatch($mapper, $graph->orphanItems, byOwner: false),
-            $this->renderOrphanDispatch($mapper, $graph->orphanOwners, byOwner: true),
+            $this->renderOrphanDispatch($mapper, byOwner: false),
+            $this->renderOrphanDispatch($mapper, byOwner: true),
             $this->renderInterfaceExtractId($mapper),
             $this->renderInterfaceIdentityType($mapper),
             $this->renderInterfacePersistMissingIdPolicy($mapper),
@@ -45,7 +43,8 @@ final readonly class WriteGraphInterfaceRenderer
         $name = $insert ? 'insertGraph' : 'deleteGraph';
         $lines = [];
         foreach ($mapper->getResultMaps() as $resultMap) {
-            if (($insert ? $resultMap->getInsertIds() : $resultMap->getDeleteIds()) === []) {
+            $write = $this->plan->operations[$resultMap->getId()];
+            if (($insert ? $write->insert : $write->delete) === null) {
                 continue;
             }
             $entityType = '\\' . ltrim($resultMap->getType(), '\\');
@@ -73,7 +72,7 @@ PHP;
         $lines[] = 'if ($fields !== null) {';
         foreach ($mapper->getResultMaps() as $resultMap) {
             $entityType = '\\' . ltrim($resultMap->getType(), '\\');
-            if ($resultMap->getUpdateIds() === []) {
+            if ($this->plan->operations[$resultMap->getId()]->update === null) {
                 if (isset($graph->relationUpdates[$resultMap->getId()])) {
                     $lines[] = "    if (\$entity::class === {$entityType}::class) {";
                     $lines[] = "        throw new \\RuntimeException('Partial update requires an update statement for ' . \$entity::class);";
@@ -92,7 +91,7 @@ PHP;
         }
         $lines[] = '}';
         foreach ($mapper->getResultMaps() as $resultMap) {
-            $hasUpdate = $resultMap->getUpdateIds() !== [];
+            $hasUpdate = $this->plan->operations[$resultMap->getId()]->update !== null;
             $hasOwnedUpdates = isset($graph->relationUpdates[$resultMap->getId()]);
             if (!$hasUpdate && !$hasOwnedUpdates) {
                 continue;
@@ -117,22 +116,18 @@ PHP;
 PHP;
     }
 
-    /** @param array<string, list<RelationMapIr>> $relations */
-    private function renderOrphanDispatch(MapperIr $mapper, array $relations, bool $byOwner): string
+    private function renderOrphanDispatch(MapperIr $mapper, bool $byOwner): string
     {
         $name = $byOwner ? 'removeOrphansByOwner' : 'removeOrphans';
         $items = $byOwner ? '' : ', iterable $items';
         $argument = $byOwner ? '$owner' : '$items';
         $lines = [];
-        foreach ($relations as $id => $collection) {
-            $map = $mapper->getResultMap($id) ?? throw new \LogicException("Missing resultMap '{$id}'");
+        foreach ($mapper->getResultMaps() as $id => $map) {
+            $relations = $this->plan->operations[$id]->relations;
+            $steps = $byOwner ? $relations->orphanOwners : $relations->orphanItems;
             $owner = '\\' . ltrim($map->getType(), '\\');
-            foreach ($collection as $relation) {
-                $property = $relation->getProperty();
-                $method = $byOwner
-                    ? GeneratedNames::orphanRemoval($map->getType(), $property, byOwner: true)
-                    : GeneratedNames::orphanRemoval($map->getType(), $property);
-                $prop = var_export($property, true);
+            foreach ($steps as $method => $step) {
+                $prop = var_export($step->relation->getProperty(), true);
                 $lines[] = "if (\$owner::class === {$owner}::class && \$relation === {$prop}) {";
                 $lines[] = "    \$this->{$method}({$argument});";
                 $lines[] = '    return;';
@@ -278,12 +273,12 @@ PHP;
         $lines = [];
         $lines[] = 'static $__map = [';
         foreach ($mapper->getResultMaps() as $resultMap) {
-            $updateIds = $resultMap->getUpdateIds();
-            if ($updateIds === []) {
+            $write = $this->plan->operations[$resultMap->getId()];
+            if ($write->update === null) {
                 continue;
             }
             $entityClass = ltrim($resultMap->getType(), '\\');
-            $supported = $this->plan->operations[$resultMap->getId()]->fields->fullOnlyStatement === null ? 'true' : 'false';
+            $supported = $write->fields->fullOnlyStatement === null ? 'true' : 'false';
             $lines[] = '    ' . var_export($entityClass, true) . ' => ' . $supported . ',';
         }
         $lines[] = '];';
@@ -303,12 +298,12 @@ PHP;
         $lines = [];
         $lines[] = 'static $__map = [';
         foreach ($mapper->getResultMaps() as $resultMap) {
-            $updateIds = $resultMap->getUpdateIds();
-            if ($updateIds === []) {
+            $write = $this->plan->operations[$resultMap->getId()];
+            if ($write->update === null) {
                 continue;
             }
             $entityClass = ltrim($resultMap->getType(), '\\');
-            $literal = WriteStateRenderer::renderFieldMask($this->plan->operations[$resultMap->getId()]->fields->allowlist);
+            $literal = WriteStateRenderer::renderFieldMask($write->fields->allowlist);
             $lines[] = '    ' . var_export($entityClass, true) . ' => ' . $literal . ',';
         }
         $lines[] = '];';

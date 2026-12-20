@@ -207,6 +207,35 @@ PHP);
         self::assertStringContainsString('lookup.php:5 Archetype\Codegen\Generator\Repeat', $errors[1]);
     }
 
+    public function testGeneratorsReadPlannedTargetsAndBoundsWithoutResolvingRelations(): void
+    {
+        $graph = new PhpTypeGraph();
+        $graph->add('relations.php', <<<'PHP'
+<?php
+namespace Archetype\Codegen\Generator;
+class Criteria { public function read($map) { return $map?->hasJoinedCollection('Owner'); } }
+namespace Archetype\Codegen\Generator\Renderer;
+class Write {
+    public function read($map, $relation) {
+        $map->relationTarget($relation);
+        return $map?->RelationTargets($relation);
+    }
+}
+class Planned { public function read($step, $plan) { return [$step->target->map->getId(), $plan->canPage]; } }
+namespace Archetype\Codegen\Analysis;
+class Resolve { public function read($map, $relation) { return $map->relationTargets($relation); } }
+namespace Archetype\Codegen\Planning;
+class Resolve { public function read($map, $relation) { return $map?->relationTarget($relation); } }
+namespace Archetype\Diagnostics;
+class Inspect { public function read($map) { return $map->hasJoinedCollection('Owner'); } }
+PHP);
+        self::assertSame([
+            'relations.php:3 Archetype\Codegen\Generator\Criteria repeats relation analysis via hasJoinedCollection',
+            'relations.php:7 Archetype\Codegen\Generator\Renderer\Write repeats relation analysis via relationTarget',
+            'relations.php:8 Archetype\Codegen\Generator\Renderer\Write repeats relation analysis via relationTargets',
+        ], $this->violations($graph));
+    }
+
     public function testFunctionsConstantsStringsCommentsAndUnusedImportsAreNotTypeReferences(): void
     {
         $graph = new PhpTypeGraph();
@@ -261,6 +290,14 @@ PHP);
             if (preg_match('~^Archetype\\\\Codegen\\\\(?:Validation|Planning)\\\\~i', $owner)) {
                 foreach (array_intersect_key($methods, $mutators) as $method => $location) {
                     $errors[] = "{$location} {$owner} modifies linked IR via {$method}";
+                }
+            }
+            if (str_starts_with(strtolower($owner), 'archetype\\codegen\\generator\\')) {
+                foreach (['relationTarget', 'relationTargets', 'hasJoinedCollection'] as $method) {
+                    $location = $methods[strtolower($method)] ?? null;
+                    if ($location !== null) {
+                        $errors[] = "{$location} {$owner} repeats relation analysis via {$method}";
+                    }
                 }
             }
             // Inferred variables can reach MapperIr through CompiledMapping without naming StatementIr.

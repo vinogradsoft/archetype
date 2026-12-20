@@ -62,6 +62,7 @@ final class CodegenPaginationIntegrationTest extends TestCase
   </select>
 </mapper>
 XML);
+        self::assertSame(['Page', 'OtherPage'], $mapping->criteria['EntryFilter']->pageTypes);
         foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
             require_once $file;
         }

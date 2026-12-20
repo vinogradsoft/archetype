@@ -3,15 +3,23 @@ declare(strict_types=1);
 
 namespace Test\Integration\CollectionPaging;
 
+use Archetype\Codegen\CompiledMapping;
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\MappingException;
+use Archetype\Codegen\Parser\MapperXmlParser;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
 use PHPUnit\Framework\TestCase;
+use Test\Generated\CollectionPaging\BatchFilter;
+use Test\Generated\CollectionPaging\ContainerFilter;
 use Test\Generated\CollectionPaging\OwnerFilter;
 use Test\Generated\CollectionPaging\OwnerPage;
 use Test\Generated\CollectionPaging\OwnerRegistry;
+use Test\Generated\CollectionPaging\SeparateCursor;
+use Test\Generated\CollectionPaging\SeparateFilter;
+use Test\Generated\CollectionPaging\SeparatePage;
+use Test\Generated\CollectionPaging\SeparateRegistry;
 use Test\Support\SqliteAccess;
 
 final class CodegenCollectionPaginationTest extends TestCase
@@ -41,6 +49,7 @@ XML;
         yield 'cursor' => [self::PAGE, 'Owner'];
         yield 'offset' => ['<pagination id="OwnerPage"/>', 'Owner'];
         yield 'collection inside an association' => [self::PAGE, 'Container'];
+        yield 'offset through an association' => ['<pagination id="OwnerPage"/>', 'Container'];
     }
 
     /** @dataProvider joinedPages */
@@ -65,15 +74,36 @@ XML);
     public function testJoinedCriteriaExposeFiltersAndSortingWithoutRowLimits(): void
     {
         $maps = self::MAPS;
-        $this->generate(<<<XML
+        $mapping = $this->generate(<<<XML
 <mapper namespace="Test\Generated\CollectionPaging" classPrefix="Joined">
   $maps
+  <resultMap id="Container" type="Test\Integration\CollectionPaging\Container">
+    <id property="id" column="id"/>
+    <association property="owner" resultMap="Owner" columnPrefix="owner_"/>
+  </resultMap>
   <criteria id="OwnerFilter" resultMap="Owner">
     <field name="region" column="region" ops="eq"/>
     <sort name="code" column="code"/>
   </criteria>
+  <criteria id="ContainerFilter" resultMap="Container">
+    <field name="id" column="id" ops="eq"/>
+    <sort name="id" column="id"/>
+  </criteria>
 </mapper>
 XML);
+        self::assertSame([], $mapping->statements);
+        self::assertSame(['OwnerFilter', 'ContainerFilter'], array_keys($mapping->criteria));
+        foreach ($mapping->criteria as $plan) {
+            self::assertFalse($plan->canPage);
+            self::assertSame([], $plan->pageTypes);
+        }
+        $nested = (new ContainerFilter())->whereIdEq(2)->orderByIdDesc();
+        self::assertFalse(method_exists($nested, 'limit'));
+        self::assertFalse(method_exists($nested, 'offset'));
+        self::assertSame(
+            'SELECT * FROM joined_rows WHERE id = :__crit1 ORDER BY id DESC',
+            $nested->apply('SELECT * FROM joined_rows')['sql']
+        );
         $filter = (new OwnerFilter())->whereRegionEq(1)->orderByCodeAsc();
         self::assertFalse(method_exists($filter, 'limit'));
         self::assertFalse(method_exists($filter, 'offset'));
@@ -83,11 +113,97 @@ XML);
         );
     }
 
+    public function testSecondaryAssociationDoesNotPropagateTheJoinedCollectionToItsParent(): void
+    {
+        $maps = self::MAPS;
+        $mapping = (new MappingCompiler())->compileXml(<<<XML
+<mapper namespace="Test\Generated\CollectionPaging" classPrefix="Container" interface="Test\Integration\CollectionPaging\ContainerMethods">
+  $maps
+  <resultMap id="Container" type="Test\Integration\CollectionPaging\Container">
+    <id property="id" column="id"/>
+    <association property="owner" resultMap="Owner" column="id" select="byCode"/>
+  </resultMap>
+  <criteria id="OuterFilter" resultMap="Container"><sort name="id" column="id"/></criteria>
+  <criteria id="InnerFilter" resultMap="Owner"><sort name="code" column="code"/></criteria>
+  <select id="byCode" resultMap="Owner">SELECT * FROM joined_rows WHERE code = #{code}</select>
+</mapper>
+XML);
+        self::assertTrue($mapping->criteria['OuterFilter']->canPage);
+        self::assertFalse($mapping->criteria['InnerFilter']->canPage);
+    }
+
+    private function secondarySelects(bool $includeOwners = true): string
+    {
+        $maps = str_replace('columnPrefix="item_"', 'column="{code=code,region=region}" select="items"', self::MAPS);
+        $cursor = str_replace('OwnerPage', 'SeparateCursor', self::PAGE);
+        $owners = $includeOwners ? <<<'XML'
+  <select id="offsetOwners" resultMap="Owner" criteria="SeparateFilter" pagination="SeparatePage">
+    SELECT region, code FROM owners ORDER BY region, code
+  </select>
+  <select id="cursorOwners" resultMap="Owner" criteria="SeparateFilter" pagination="SeparateCursor">
+    SELECT region, code FROM owners
+  </select>
+XML : '';
+        return <<<XML
+<mapper namespace="Test\Generated\CollectionPaging" classPrefix="Separate" interface="Test\Integration\CollectionPaging\SeparateMethods">
+  $maps
+  <criteria id="SeparateFilter" resultMap="Owner">
+    <field name="region" column="region" ops="eq"/>
+  </criteria>
+  <pagination id="SeparatePage"/>
+  $cursor
+  <select id="items" resultMap="Item">
+    SELECT * FROM items WHERE region = #{region} AND code = #{code} ORDER BY id
+  </select>
+  $owners
+</mapper>
+XML;
+    }
+
+    public function testOnlyTheFinalStatementsDetermineWhichPagesCriteriaAccept(): void
+    {
+        $compiler = new MappingCompiler();
+        $parser = new MapperXmlParser();
+        $generator = new StubGenerator();
+        $draft = $parser->parseDraft($this->secondarySelects(includeOwners: false));
+        $checked = $compiler->validateDraft($draft);
+        self::assertSame(['items'], array_keys($checked->getStatements()));
+        $xml = $this->secondarySelects();
+        $source = $parser->parseDraft($xml)->mapper;
+        foreach (['offsetOwners', 'cursorOwners'] as $id) {
+            $draft->mapper->addStatement($source->getStatement($id));
+        }
+        $composed = $compiler->compileDraft($draft);
+        $direct = $compiler->compileXml($xml);
+        self::assertSame(['SeparatePage'], $composed->criteria['SeparateFilter']->pageTypes);
+        self::assertEquals($direct->criteria, $composed->criteria);
+        $expected = $generator->generate($direct);
+        self::assertSame($expected, $generator->generate($composed));
+        self::assertSame($expected, $generator->generate($composed));
+    }
+
+    public function testSecondarySelectWithAnExplicitMapCanPageFilteredOwners(): void
+    {
+        $mapping = $this->generate($this->secondarySelects());
+        self::assertTrue($mapping->criteria['SeparateFilter']->canPage);
+        self::assertSame(['SeparatePage'], $mapping->criteria['SeparateFilter']->pageTypes);
+        self::assertTrue($mapping->select('offsetOwners')->pageWithCriteria);
+        self::assertFalse($mapping->select('cursorOwners')->pageWithCriteria);
+        $mapper = SeparateRegistry::create($this->clients());
+        $filtered = (new SeparateFilter())->whereRegionEq(1)->offset(1)->limit(1);
+        $owners = $mapper->offsetOwners($filtered, new SeparatePage());
+        self::assertSame([2], array_column($owners, 'code'));
+        self::assertSame([10, 11], array_column($owners[0]->items, 'id'));
+        $owners = $mapper->cursorOwners((new SeparateFilter())->whereRegionEq(1), (new SeparateCursor())->limit(1));
+        self::assertSame([2], array_column($owners, 'code'));
+        self::assertSame([10, 11], array_column($owners[0]->items, 'id'));
+    }
+
     private function compositeBatch(string $item = '(#{key.region}, #{key.code})'): string
     {
         $maps = str_replace(
             'resultMap="Item" columnPrefix="item_"',
-            'column="{code=code,region=region}" select="items" selectBatchId="batch" batch="true" batchParam="keys"',
+            'resultMap="Item" column="{code=code,region=region}" select="items" selectBatchId="batch" batch="true" batchParam="keys"',
             self::MAPS
         );
         $page = self::PAGE;
@@ -95,6 +211,9 @@ XML);
 <mapper namespace="Test\Generated\CollectionPaging" classPrefix="Owner" interface="Test\Integration\CollectionPaging\Methods">
   $maps
   $page
+  <criteria id="BatchFilter" resultMap="Owner">
+    <field name="code" column="code" ops="eq"/>
+  </criteria>
   <select id="owners" resultMap="Owner" pagination="OwnerPage">
     SELECT region, code FROM owners
   </select>
@@ -112,7 +231,11 @@ XML;
 
     public function testBatchSelectPagesWholeCompositeOwnersWithMixedDirections(): void
     {
-        $this->generate($this->compositeBatch());
+        $mapping = $this->generate($this->compositeBatch());
+        self::assertTrue($mapping->criteria['BatchFilter']->canPage);
+        self::assertSame([], $mapping->criteria['BatchFilter']->pageTypes);
+        $filter = (new BatchFilter())->limit(2)->offset(1);
+        self::assertSame('SELECT * FROM owners LIMIT 2 OFFSET 1', $filter->apply('SELECT * FROM owners')['sql']);
         $mapper = OwnerRegistry::create($this->clients());
         $cursor = (new OwnerPage())->limit(1);
         $actual = [];
@@ -314,12 +437,13 @@ XML);
         return $clients;
     }
 
-    private function generate(string $xml): void
+    private function generate(string $xml): CompiledMapping
     {
         $mapping = (new MappingCompiler())->compileXml($xml);
         foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
             require_once $file;
         }
+        return $mapping;
     }
 }
 
@@ -345,6 +469,18 @@ interface ScopedMethods
 interface PageMethods
 {
     public function owners(OwnerPage $pagination): array;
+}
+
+interface ContainerMethods
+{
+    public function byCode(int $code): ?Owner;
+}
+
+interface SeparateMethods
+{
+    public function offsetOwners(SeparateFilter $criteria, SeparatePage $page): array;
+    public function cursorOwners(SeparateFilter $criteria, SeparateCursor $page): array;
+    public function items(int $code, int $region): array;
 }
 
 interface Methods extends PageMethods, ItemMethods {}

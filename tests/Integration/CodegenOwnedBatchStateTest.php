@@ -167,6 +167,52 @@ final class CodegenOwnedBatchStateTest extends TestCase
         self::assertSame('first', $this->registry->getSnapshotMap()->get(Member::class, '1')['name']);
     }
 
+    public function testFailedFinalChunkRollsBackTheWholeCascadeAndCanBeRetriedOnce(): void
+    {
+        $this->db->insert("INSERT INTO members VALUES (3, 10, 'third')");
+        $this->db->update("CREATE TRIGGER block_last BEFORE UPDATE ON members WHEN NEW.id = 3
+            BEGIN SELECT RAISE(ABORT, 'blocked last chunk'); END");
+        $members = [$this->mapper->find(1), $this->mapper->find(2), $this->mapper->find(3)];
+        foreach ($members as $member) {
+            $member->name = 'new-' . $member->id;
+        }
+        $work = new UnitOfWork($this->registry, $this->db->getTransactionManager());
+        $work->persist(new Team(10, $members));
+        $calls = [];
+        $this->db->setLogger(static function (string $kind, string $sql, ?array $params) use (&$calls): void {
+            if (str_starts_with($sql, 'UPDATE')) {
+                $calls[] = [$sql, array_values($params ?? [])];
+            }
+        });
+        try {
+            $work->flush();
+            self::fail('The last chunk should fail.');
+        } catch (\Throwable $error) {
+            self::assertStringContainsString('blocked last chunk', $error->getMessage());
+        }
+        $original = ['first', 'second', 'third'];
+        self::assertSame($original, array_column($this->db->select('SELECT name FROM members ORDER BY id'), 'name'));
+        foreach ($members as $index => $member) {
+            $id = (string)$member->id;
+            self::assertSame($member, $this->registry->getIdentityMap()->get(Member::class, $id));
+            self::assertSame(['teamId' => 10, 'name' => $original[$index]], $this->registry->getSnapshotMap()->get(Member::class, $id));
+        }
+        self::assertSame([[1, 'new-1', 2, 'new-2', 1, 2], [3, 'new-3', 3]], array_column($calls, 1));
+        $failed = $calls;
+        $calls = [];
+        $this->db->update('DROP TRIGGER block_last');
+        $work->flush();
+        self::assertSame($failed, $calls);
+        foreach ($members as $member) {
+            $id = (string)$member->id;
+            self::assertSame($member, $this->registry->getIdentityMap()->get(Member::class, $id));
+            self::assertSame($this->mapper->snapshotEntity($member), $this->registry->getSnapshotMap()->get(Member::class, $id));
+        }
+        self::assertSame(['new-1', 'new-2', 'new-3'], array_column($this->db->select('SELECT name FROM members ORDER BY id'), 'name'));
+        $work->flush();
+        self::assertSame($failed, $calls);
+    }
+
     public function testBatchUpdateAdvancesOnlyColumnsActuallyWritten(): void
     {
         $member = $this->mapper->find(1);

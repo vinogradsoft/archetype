@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Archetype\Codegen\Planning;
 
 use Archetype\Codegen\Ir\FieldMapIr;
+use Archetype\Codegen\Ir\RelationMapIr;
 use Archetype\Codegen\Ir\ResultMapIr;
 use Archetype\Codegen\Ir\Sql\SqlForeachNode;
 use Archetype\Codegen\Ir\Sql\SqlSetNode;
@@ -13,13 +14,36 @@ use Archetype\Codegen\Ir\StatementIr;
 /** @internal */
 final class OwnedBatchPlanner
 {
+    private const int DEFAULT_CHUNK = 1000;
+
+    public static function plan(
+        RelationMapIr $relation,
+        RelationWriteTarget $target,
+        OwnedAction $action,
+        StatementIr $statement,
+        UpdateFieldPlan $fields,
+    ): OwnedBatchWriteStep {
+        $keyed = $target->map->getIdProperties() !== [];
+        $mask = $keyed && $action === OwnedAction::Update ? self::updateMask($statement, $target->map, $fields) : null;
+        $snapshot = match (true) {
+            !$keyed => SnapshotAction::NONE,
+            $action === OwnedAction::Insert => SnapshotAction::REPLACE,
+            $mask !== null => SnapshotAction::MERGE,
+            default => SnapshotAction::EVICT,
+        };
+        return new OwnedBatchWriteStep(
+            $relation, $target, $action, $statement->id, $relation->getBatchChunk() ?? self::DEFAULT_CHUNK,
+            $keyed && $statement->kind !== StatementIr::KIND_DELETE, $snapshot, $mask,
+        );
+    }
+
     /**
      * Only a direct CASE per ID assigns known child values. An arbitrary expression,
      * filter or conditional may change a different set of fields or skip some IDs.
      *
      * @return non-empty-array<string, true>|null Snapshot mask, or null to evict the affected entries.
      */
-    public static function updateMask(StatementIr $statement, ResultMapIr $target, UpdateFieldPlan $plan): ?array
+    private static function updateMask(StatementIr $statement, ResultMapIr $target, UpdateFieldPlan $plan): ?array
     {
         $nodes = array_filter(
             $statement->sqlNodes ?? [],

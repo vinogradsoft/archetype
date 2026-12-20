@@ -7,13 +7,13 @@ use Archetype\Codegen\Generator\CodeWriter;
 use Archetype\Codegen\Generator\GeneratorContext;
 use Archetype\Codegen\Generator\MethodScope;
 use Archetype\Codegen\Ir\MapperIr;
-use Archetype\Codegen\Ir\RelationMapIr;
 use Archetype\Codegen\Ir\ResultMapIr;
-use Archetype\Codegen\Planning\CompiledDml;
 use Archetype\Codegen\Planning\DmlResult;
 use Archetype\Codegen\Planning\GraphArgument;
 use Archetype\Codegen\Planning\GraphWriteStep;
 use Archetype\Codegen\Planning\MapperWritePlan;
+use Archetype\Codegen\Planning\MapWritePlan;
+use Archetype\Codegen\Planning\RelationWritePlan;
 use Archetype\Codegen\Planning\SnapshotAction;
 use Archetype\Codegen\Planning\UpdateFieldPlan;
 use Archetype\Codegen\Planning\WriteOperationPlan;
@@ -34,9 +34,9 @@ final readonly class WriteGraphRenderer
         );
     }
 
-    private function relations(WriteStateRenderer $state): RelationWriteRenderer
+    private function relations(WriteStateRenderer $state, RelationWritePlan $plan): RelationWriteRenderer
     {
-        return new RelationWriteRenderer($this->context, $this->access, $this->plan, $state);
+        return new RelationWriteRenderer($this->context, $this->access, $plan, $state);
     }
 
     /** @return list<string> */
@@ -47,17 +47,17 @@ final readonly class WriteGraphRenderer
         $methods = [];
         foreach ($mapper->getResultMaps() as $resultMap) {
             $mapId = $resultMap->getId();
-            $plan = $writes[$mapId]->fields;
-            $owned = $graph->owned[$mapId];
             $write = $writes[$mapId];
+            $plan = $write->fields;
+            $owned = $write->relations;
             if ($write->insert !== null) {
                 $methods[] = $this->renderInsertGraph($mapper, $resultMap, $write->insert, $plan, $owned);
             }
             if ($write->update !== null || isset($graph->relationUpdates[$mapId])) {
-                $methods[] = $this->renderUpdateGraph($mapper, $resultMap, $owned);
+                $methods[] = $this->renderUpdateGraph($mapper, $resultMap, $write);
             }
             if (isset($graph->partialRelationUpdates[$mapId])) {
-                $methods[] = $this->renderUpdateGraph($mapper, $resultMap, $owned, partial: true);
+                $methods[] = $this->renderUpdateGraph($mapper, $resultMap, $write, partial: true);
             }
             if ($write->update !== null) {
                 $methods[] = $this->renderUpdateSelf($mapper, $resultMap, $write->update);
@@ -70,13 +70,13 @@ final readonly class WriteGraphRenderer
             if ($write->delete !== null) {
                 $methods[] = $this->renderDeleteGraph($mapper, $resultMap, $write->delete, $owned);
             }
-            foreach ($write->relations->orphanOwners as $step) {
-                $methods[] = $this->relations($this->state('owner'))->renderOrphanRemovalByOwnerMethod($mapper, $resultMap, $step);
-            }
-            foreach ($graph->orphanItems[$mapId] ?? [] as $relation) {
-                $methods[] = $this->relations($this->state('items'))->renderOrphanRemovalMethod(
-                    $mapper, $resultMap, $relation, $mapper->relationTarget($relation),
+            foreach ($owned->orphanOwners as $method => $step) {
+                $methods[] = $this->relations($this->state('owner'), $owned)->renderOrphanRemovalByOwnerMethod(
+                    $mapper, $resultMap, $method, $step,
                 );
+            }
+            foreach ($owned->orphanItems as $method => $step) {
+                $methods[] = $this->relations($this->state('items'), $owned)->renderOrphanRemovalMethod($mapper, $method, $step);
             }
         }
         if (!$graph->enabled) {
@@ -87,18 +87,15 @@ final readonly class WriteGraphRenderer
         return $methods;
     }
 
-    /**
-     * @param array<string, list<RelationMapIr>> $owned
-     */
     private function renderInsertGraph(
         MapperIr $mapper,
         ResultMapIr $resultMap,
         WriteOperationPlan $operation,
         UpdateFieldPlan $plan,
-        array $owned
+        RelationWritePlan $owned
     ): string {
         $state = $this->state('entity');
-        $relations = $this->relations($state);
+        $relations = $this->relations($state, $owned);
         $first = $operation->steps[0];
         $statement = $this->context->mapping->dml($first->statementId);
         $methodName = $this->context->methods($resultMap)->insertGraph;
@@ -123,10 +120,10 @@ final readonly class WriteGraphRenderer
         }
         $lines = array_merge(
             $lines,
-            $relations->renderOwnedRelations($mapper, $resultMap, $owned['insert_before'], CompiledDml::INSERT)
+            $relations->renderOwnedRelations($mapper, $resultMap, $owned->insertBefore)
         );
 
-        if (!$generated && $owned['insert_before'] !== []) {
+        if (!$generated && $owned->insertBefore !== []) {
             array_push($lines, ...$state->renderWriteKeyCheck($mapper, $resultMap));
         }
         // A returning row hydrates the object. Other inserts must keep the values
@@ -186,7 +183,7 @@ final readonly class WriteGraphRenderer
 
         $lines = array_merge(
             $lines,
-            $relations->renderOwnedRelations($mapper, $resultMap, $owned['insert_after'], CompiledDml::INSERT)
+            $relations->renderOwnedRelations($mapper, $resultMap, $owned->insertAfter)
         );
         $lines = array_merge(
             $lines,
@@ -207,18 +204,15 @@ final readonly class WriteGraphRenderer
 PHP;
     }
 
-    /**
-     * @param array<string, list<RelationMapIr>> $owned
-     */
     private function renderUpdateGraph(
         MapperIr $mapper,
         ResultMapIr $map,
-        array $owned,
+        MapWritePlan $write,
         bool $partial = false
     ): string {
         $state = $this->state('entity', 'fields');
-        $relations = $this->relations($state);
-        $write = $this->plan->operations[$map->getId()];
+        $owned = $write->relations;
+        $relations = $this->relations($state, $owned);
         $methodName = $partial
             ? $this->context->methods($map)->updateGraphFields
             : $this->context->methods($map)->updateGraph;
@@ -233,14 +227,14 @@ PHP;
             $lines[] = '    return [];';
             $lines[] = '}';
         }
-        if ($write->update === null || $replace !== [] || $owned['update_before'] !== []) {
+        if ($write->update === null || $replace !== [] || $owned->updateBefore !== []) {
             array_push($lines, ...$state->renderWriteIdentity($mapper, $map, '$entity'));
         }
         if ($prepare !== []) {
             array_push($lines, ...$prepare, ...$state->renderWriteKeyCheck($mapper, $map));
         }
-        if ($owned['update_before'] !== []) {
-            array_push($lines, ...$relations->renderOwnedRelations($mapper, $map, $owned['update_before'], CompiledDml::UPDATE));
+        if ($owned->updateBefore !== []) {
+            array_push($lines, ...$relations->renderOwnedRelations($mapper, $map, $owned->updateBefore));
             array_push($lines, ...$state->renderWriteKeyCheck($mapper, $map));
         }
         if ($partial) {
@@ -250,8 +244,8 @@ PHP;
             $update = $this->context->methods($map)->updateSelf;
             $lines[] = "\$this->{$update}(\$entity);";
         }
-        array_push($lines, ...$relations->renderOwnedRelations($mapper, $map, $owned['update_after'], CompiledDml::UPDATE));
-        if ($replace !== [] && $owned['update_after'] !== []) {
+        array_push($lines, ...$relations->renderOwnedRelations($mapper, $map, $owned->updateAfter));
+        if ($replace !== [] && $owned->updateAfter !== []) {
             array_push($lines, ...$state->renderWriteKeyCheck($mapper, $map));
         }
         array_push($lines, ...$replace);
@@ -470,17 +464,14 @@ PHP;
 PHP;
     }
 
-    /**
-     * @param array<string, list<RelationMapIr>> $owned
-     */
     private function renderDeleteGraph(
         MapperIr $mapper,
         ResultMapIr $resultMap,
         WriteOperationPlan $operation,
-        array $owned,
+        RelationWritePlan $owned,
     ): string {
         $state = $this->state('entity');
-        $relations = $this->relations($state);
+        $relations = $this->relations($state, $owned);
         $methodName = $this->context->methods($resultMap)->deleteGraph;
         $entityType = '\\' . ltrim($resultMap->getType(), '\\');
         $entityVar = '$entity';
@@ -488,9 +479,9 @@ PHP;
 
         $lines = $identityKeyLines;
         foreach ([
-            $relations->renderOwnedRelations($mapper, $resultMap, $owned['delete_before'], CompiledDml::DELETE),
+            $relations->renderOwnedRelations($mapper, $resultMap, $owned->deleteBefore),
             $relations->renderLinkDeleteRelations($mapper, $resultMap, $entityVar),
-            $relations->renderDetachRelations($mapper, $resultMap, $entityVar, $owned['detach']),
+            $relations->renderDetachRelations($mapper, $resultMap, $entityVar),
         ] as $beforeDelete) {
             if ($beforeDelete !== []) {
                 $lines = array_merge($lines, $beforeDelete, $state->renderWriteKeyCheck($mapper, $resultMap));
@@ -506,7 +497,7 @@ PHP;
             array_push($lines, ...$this->renderStatementCall($state, $mapper, $step, $resultMap, $entityVar));
             array_push($lines, ...$state->renderWriteKeyCheck($mapper, $resultMap));
         }
-        if ($operation->snapshot === SnapshotAction::REMOVE) {
+        if ($operation->snapshot === SnapshotAction::EVICT) {
             $lines[] = "if (\$__key !== null) {";
             $lines[] = '    $__tx = ' . $state->transactionExpr($client) . ';';
             foreach ($state->renderIdentityEviction($resultMap, $client) as $line) {
@@ -516,7 +507,7 @@ PHP;
         }
         $lines = array_merge(
             $lines,
-            $relations->renderOwnedRelations($mapper, $resultMap, $owned['delete_after'], CompiledDml::DELETE)
+            $relations->renderOwnedRelations($mapper, $resultMap, $owned->deleteAfter)
         );
         $lines = array_merge($lines, $collectionCacheAction);
 

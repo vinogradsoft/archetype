@@ -7,6 +7,7 @@ use Archetype\Codegen\Analysis\WriteGraph;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\ResultMapIr;
 use Archetype\Codegen\Ir\StatementIr;
+use Archetype\Codegen\Linking\LinkedMapping;
 
 /** @internal Resolves graph calls without allocating PHP expressions or variable names. */
 final readonly class WriteOperationPlanner
@@ -17,21 +18,23 @@ final readonly class WriteOperationPlanner
     ) {}
 
     /** @return array<string, MapWritePlan> */
-    public function plan(MapperIr $mapper, WriteGraph $graph, CollectionCachePlan $cache): array
+    public function plan(LinkedMapping $linked, CollectionCachePlan $cache): array
     {
+        $mapper = $linked->mapper;
+        $graph = $linked->graph;
         // An owner may be declared before the child whose snapshot mask it needs.
         $plans = $fields = $updates = [];
         foreach ($mapper->getResultMaps() as $id => $map) {
             $updates[$id] = $this->statements($mapper, $map->getUpdateIds(), StatementIr::KIND_UPDATE);
             $fields[$id] = UpdateFieldPlanner::plan($mapper, $map, $updates[$id]);
         }
-        $relations = new RelationWritePlanner($mapper, $graph);
+        $relations = new RelationWritePlanner($mapper, $graph, $linked->symbols, $fields);
         foreach ($mapper->getResultMaps() as $id => $map) {
             $inserts = $this->statements($mapper, $map->getInsertIds(), StatementIr::KIND_INSERT);
             $deletes = $this->statements($mapper, $map->getDeleteIds(), StatementIr::KIND_DELETE);
             $plans[$id] = new MapWritePlan(
                 $fields[$id],
-                $relations->plan($map, $fields),
+                $relations->plan($map),
                 $this->operation($mapper, $map, $graph, $cache, $inserts),
                 $this->operation($mapper, $map, $graph, $cache, $updates[$id], $fields[$id]),
                 $this->operation($mapper, $map, $graph, $cache, $deletes),
@@ -103,7 +106,7 @@ final readonly class WriteOperationPlanner
             ? array_replace([], ...array_values($fields->masks)) : null;
         $snapshot = match (true) {
             !$tracksIdentity => SnapshotAction::NONE,
-            $kind === StatementIr::KIND_DELETE => SnapshotAction::REMOVE,
+            $kind === StatementIr::KIND_DELETE => SnapshotAction::EVICT,
             default => SnapshotAction::REPLACE,
         };
         $partial = $fields !== null && $fields->fullOnlyStatement === null;

@@ -7,6 +7,7 @@ use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Php\MapperSymbols;
 use Archetype\Codegen\Planning\CompiledDml;
 use Archetype\Codegen\Planning\CompiledSelect;
+use Archetype\Codegen\Planning\CriteriaPlan;
 use Archetype\Codegen\Planning\LazyRelationPlan;
 use Archetype\Codegen\Planning\MapperCachePlan;
 use Archetype\Codegen\Planning\MapperObjectPlan;
@@ -19,6 +20,7 @@ final readonly class CompiledMapping
     /**
      * @internal Use MappingCompiler to create a consistent set of plans.
      * @param array<string, CompiledSelect|CompiledDml> $statements Selected methods in declaration order.
+     * @param array<string, CriteriaPlan> $criteria Indexed by criteria ID.
      * @param array<string, LazyRelationPlan> $lazy Indexed by owner map and property.
      */
     public function __construct(
@@ -26,12 +28,14 @@ final readonly class CompiledMapping
         public ?SqlDialect $dialect,
         public MapperSymbols $symbols,
         public array $statements,
+        public array $criteria,
         public MapperCachePlan $cache,
         public MapperWritePlan $writes,
         public array $lazy,
         public MapperObjectPlan $objects,
     ) {
-        if (!$mapper->isSealed() || array_keys($statements) !== array_keys($mapper->getStatements())) {
+        if (!$mapper->isSealed() || array_keys($statements) !== array_keys($mapper->getStatements())
+            || array_keys($criteria) !== array_keys($mapper->getCriteriaList())) {
             throw new \LogicException('Compiled plans must cover the sealed mapper in declaration order.');
         }
     }

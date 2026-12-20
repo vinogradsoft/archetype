@@ -15,6 +15,7 @@ use Archetype\Codegen\Planning\CollectionCacheMutationPlanner;
 use Archetype\Codegen\Planning\CollectionKeyResolver;
 use Archetype\Codegen\Planning\CompiledDml;
 use Archetype\Codegen\Planning\CompiledSelect;
+use Archetype\Codegen\Planning\CriteriaPlan;
 use Archetype\Codegen\Planning\HydrationPlanner;
 use Archetype\Codegen\Planning\InsertKeyPlanner;
 use Archetype\Codegen\Planning\L2CollectionCacheContractValidator;
@@ -145,10 +146,10 @@ final class MappingCompiler
                     $direct->forStatement($mapper, $statement, $collections),
                 );
         }
-        $operations = (new WriteOperationPlanner($mutations))->plan($mapper, $linked->graph, $collections);
+        $operations = (new WriteOperationPlanner($mutations))->plan($linked, $collections);
         $writes = new MapperWritePlan($linked->graph, $operations);
         return new CompiledMapping(
-            $mapper, $target, $linked->symbols, $statements, $cache,
+            $mapper, $target, $linked->symbols, $statements, CriteriaPlan::forMapper($linked, $statements), $cache,
             $writes, $relations->lazy, HydrationPlanner::forMapper($mapper, $writes, $statements, $relations->lazy),
         );
     }

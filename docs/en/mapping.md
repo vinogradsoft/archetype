@@ -247,6 +247,12 @@ For a `LEFT JOIN`, the mapper needs to distinguish two cases. The query might re
 - If there is no child, the mapper sets the association to `null`, even on a previously loaded parent. Declare the property or setter parameter nullable.
 - For [embedded objects](../ru/reference/embeddables.md), `nullIfAll` and `nullIfAny` inspect the raw columns before casts, converters and required-field checks.
 
+### Page owners with collections
+
+A row limit can split a collection assembled from the same result set, even inside a joined association. The compiler rejects `pagination` on that map. Its generated criteria class supports filtering and sorting and omits `limit()` and `offset()`.
+
+Select one row per owner and load the children through a separate `select` or a batch query. Both offset and keyset pagination then apply to owners. A relation can still specify a `resultMap` for writes. If you previously used both `resultMap` and `select`, regenerate the mapper classes together to expose the available bounds on the criteria class.
+
 ### When a column selects the class
 
 A [discriminator](../ru/reference/inheritance-mapping.md) chooses a concrete class from a column value. Select that column even with `default="base"`. Integer `1` and string `"1"` choose the same case. The string `"01"` stays distinct.
@@ -306,6 +312,7 @@ The compiler, database clients and query builder share the lexer and clause rule
 | `symbols` | Generated class names, method names and interfaces |
 | `objects` | Constructors, property access and hydration for each map |
 | `statements` | One `CompiledSelect` or `CompiledDml` per selected ID in declaration order |
+| `criteria` | One `CriteriaPlan` per declaration, including criteria without a selected query |
 | `lazy` | Proxy and loader plans shared by all reads of an owner and property |
 | `cache` | Query, entity and collection regions and row sources for cached IDs |
 | `writes` | The shared `graph` and `operations` for each result map |
@@ -314,13 +321,17 @@ Use `$mapping->statement($id)` for either kind of method. The typed lookups `sel
 
 For a read, `result` distinguishes one value, a list of values, raw rows, one entity and a list of entities. A `SELECT` with `resultType="array"` and a `mixed` return type returns a list of rows, including an empty list when nothing matches. An `INSERT` with `returning="*"`, no result map and a `?array` return type returns one row or `null`. The write plan also specifies the key source, assignments and cache effects.
 
+Read `$mapping->criteria[$id]->canPage` to check whether the generated class offers row bounds. Its `pageTypes` list contains the distinct offset page types accepted by `apply()`, in the order of the selected statements. Keyset pages apply separately.
+
 `StatementIr::$sql` holds the template. The `insert` options store `upsert` and `returning` separately. For the SQL and active bindings that a SQLite client will receive, use `$variant = $mapping->dml($id)->sql->forDialect(SqlDialect::Sqlite)` and read `$variant->sql` and `$variant->bindings`. The compiler places the conflict clause before an explicit SQL `RETURNING` or a final semicolon. If you use `returning="id"`, omit `RETURNING` from the SQL.
 
 The compiler can also append `RETURNING` to a template such as `INSERT INTO tags (${columns}) VALUES (#{id})` when `columns` is a validated identifier list and no insert policy changes that list.
 
 When the insertion point depends on a dynamic branch, a `raw` substitution or a runtime policy, `$variant->deferred->returning` holds the columns to append after assembling the SQL and applying the insert policies. A second top-level `RETURNING` raises an error before execution. The `upsert` directive still requires static SQL.
 
-`WriteOperationPlanner` orders calls and assigns arguments, field masks, version checks and snapshot changes. `RelationWritePlanner` schedules reads and checks for all replacement collections before the first `unlinkByOwner` call. For direct statements, the L2 contract check returns a `DirectWritePlan` with the sources of the collection keys. A direct update that moves a child removes the obsolete snapshot. A graph write can replace the snapshot or merge just the written fields. Generated code performs these actions without loading the planners.
+`WriteGraph` resolves the target maps and discriminator cases. `WriteOperationPlanner` prepares snapshot fields for all maps before planning the first cascade. Read `$mapping->writes->operations[$mapId]->relations` for the ordered steps before and after each owner write. `RelationWritePlanner` schedules reads and checks for all replacement collections before the first `unlinkByOwner` call. An owner-only orphan removal keeps the child target for eviction without loading the collection.
+
+For a batch update, look for an `OwnedBatchWriteStep` in `updateBefore` or `updateAfter`. The step records the statement ID, target, allowed types, chunk size, field mask and state change. With a known mask, `MERGE` advances just the fields written. With an unknown mask the statement still runs and `EVICT` removes the affected instances and snapshots. An owner-only operation can use `EVICT_TYPE` when individual keys are unknown. For direct statements, the L2 contract check returns a `DirectWritePlan` with the sources of the collection keys. Generated code performs these actions without loading the planners.
 
 For a cached collection, `StatementAnalyzer` identifies assigned columns and predicates that hold in every supported branch. `CollectionKeyResolver` maps these facts to PHP properties and database columns. The validator and write planner share the same analysis for each generated mapper. For a read, `SelectFilterPlanner` determines which filters can be applied after assigning parameter names at build time.
 

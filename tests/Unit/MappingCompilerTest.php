@@ -41,6 +41,9 @@ final class MappingCompilerTest extends TestCase
         yield 'default profile' => ['profile/profile-select.xml'];
         yield 'selected profile' => ['profile/profile-select.xml', 'pg'];
         yield 'upsert families' => ['codegen/codegen-bulk-upsert.xml'];
+        yield 'criteria' => ['codegen/codegen-criteria.xml'];
+        yield 'criteria and offset page' => ['e2e/e2e-pessimistic-lock.xml'];
+        yield 'keyset page' => ['codegen/codegen-pagination-keyset.xml'];
         yield 'fetch profile' => ['codegen/codegen-fetch-profile.xml', null, 'detail'];
         yield 'XML then attributes' => ['hybrid/hybrid-order-mapper.xml', null, null, HybridOrderRepository::class];
     }
@@ -72,6 +75,44 @@ final class MappingCompilerTest extends TestCase
         self::assertSame($generator->generate($direct), $generator->generate($composed));
         self::assertSame($draft->mapper, $composed->mapper);
         $this->assertConsumed($draft);
+    }
+
+    public static function relationPlans(): iterable
+    {
+        foreach ([
+            'insert-order', 'insert-batch', 'update-batch', 'update-batch-no-self', 'delete-batch',
+            'detach', 'detach-batch', 'link', 'orphan-removal', 'orphan-removal-batch', 'orphan-removal-by-owner',
+        ] as $fixture) {
+            yield $fixture => ["write-graph/write-graph-{$fixture}.xml"];
+        }
+        yield 'cached batches' => ['codegen/codegen-relation-update-batch-collection-cache.xml'];
+        yield 'cached links' => ['codegen/codegen-relation-link-collection-cache.xml'];
+    }
+
+    /** @dataProvider relationPlans */
+    public function testRelationsAddedAfterDraftValidationUseTheFinalGraph(string $file): void
+    {
+        $compiler = new MappingCompiler();
+        $generator = new StubGenerator();
+        $xml = file_get_contents(self::XML . $file);
+        $direct = $compiler->compileXml($xml);
+        $draft = (new MapperXmlParser())->parseDraft(preg_replace('~<(?:collection|association)\b[^>]*/>~', '', $xml));
+        $checked = $compiler->validateDraft($draft);
+        foreach ($direct->mapper->getResultMaps() as $id => $map) {
+            self::assertFalse($checked->getResultMap($id)->hasRelations());
+            $owner = $draft->mapper->getResultMap($id);
+            foreach ($map->getAssociations() as $association) {
+                $owner->addAssociation($association);
+            }
+            foreach ($map->getCollections() as $collection) {
+                $owner->addCollection($collection);
+            }
+        }
+        $compiled = $compiler->compileDraft($draft);
+        self::assertEquals($direct->writes, $compiled->writes);
+        $files = $generator->generate($direct);
+        self::assertSame($files, $generator->generate($compiled));
+        self::assertSame($files, $generator->generate($compiled));
     }
 
     public function testUpsertIsPlannedIdenticallyForXmlAndAnExtendedDraft(): void
@@ -345,6 +386,8 @@ XML;
         foreach ([
             fn() => $mapping->dialect = SqlDialect::MySql,
             fn() => $mapping->statements['other'] = $plan,
+            fn() => $mapping->criteria['UserCriteria']->pageTypes[] = 'Other',
+            fn() => $mapping->criteria['UserCriteria']->canPage = false,
             fn() => $plan->sql->primary->sql = 'SELECT 0',
             fn() => $plan->bindings->modifiers['criteria'] = 'other',
             fn() => $mapping->writes->graph->dmlHelpers['other'] = 'other',

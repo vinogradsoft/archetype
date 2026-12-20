@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Validation;
 
+use Archetype\Codegen\Analysis\WriteGraph;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\RelationMapIr;
 use Archetype\Codegen\Ir\ResultMapIr;
@@ -80,7 +81,7 @@ final class MapperValidator
             try {
                 $policies->validateBindings($method->statement);
                 if ($method->statement->select !== null) {
-                    $selects->validateStatement($mapper, $method);
+                    $selects->validateStatement($linked->features, $method);
                 } elseif ($method->statement->insert !== null) {
                     UpsertValidator::validate($method->statement, $linked->dialect);
                 }
@@ -89,10 +90,10 @@ final class MapperValidator
             }
         }
         $policies->validateResultCacheEvictRegions($mapper, $linked->features->queryRegions);
-        $this->validateResultMaps($mapper);
+        $this->validateResultMaps($mapper, $linked->graph);
     }
 
-    private function validateResultMaps(MapperIr $mapper): void
+    private function validateResultMaps(MapperIr $mapper, WriteGraph $graph): void
     {
         foreach ($mapper->getResultMaps() as $resultMap) {
             $this->validateResultMapCrudLinks($mapper, $resultMap);
@@ -147,8 +148,8 @@ final class MapperValidator
         }
 
         $this->validateRelationDetachLinks($mapper);
-        $this->validateRelationLinkStatements($mapper);
-        $this->validateOwnedRelationGraph($mapper);
+        $this->validateRelationLinkStatements($mapper, $graph);
+        $this->validateOwnedRelationGraph($mapper, $graph);
         $this->validateRelationGraph($mapper);
         $this->validateRelationColumnCollisions($mapper);
     }
@@ -335,7 +336,7 @@ final class MapperValidator
         }
     }
 
-    private function validateRelationLinkStatements(MapperIr $mapper): void
+    private function validateRelationLinkStatements(MapperIr $mapper, WriteGraph $graph): void
     {
         foreach ($mapper->getResultMaps() as $resultMap) {
             $relations = array_merge($resultMap->getAssociations(), $resultMap->getCollections());
@@ -360,7 +361,7 @@ final class MapperValidator
                         "relation '{$relation->getProperty()}' link must reference <insert> statement '{$linkId}'"
                     );
                 }
-                if ($mapper->relationTarget($relation) === null) {
+                if ($graph->targets($resultMap, $relation) === []) {
                     throw new MappingException(
                         "relation '{$relation->getProperty()}' link requires a resultMap (directly or via select)"
                     );
@@ -428,10 +429,10 @@ final class MapperValidator
         }
     }
 
-    private function validateOwnedRelationGraph(MapperIr $mapper): void
+    private function validateOwnedRelationGraph(MapperIr $mapper, WriteGraph $graph): void
     {
         foreach ($mapper->getResultMaps() as $resultMap) {
-            $this->validateOwnedRelationGraphRecursive($mapper, $resultMap, []);
+            $this->validateOwnedRelationGraphRecursive($graph, $resultMap, []);
         }
     }
 
@@ -448,8 +449,8 @@ final class MapperValidator
 
         $path[] = $id;
         foreach (array_merge($resultMap->getAssociations(), $resultMap->getCollections()) as $relation) {
-            $resultMapId = $relation->getResultMapId();
-            if ($resultMapId === null || $relation->getSelectId() !== null) {
+            $resultMapId = $relation->getJoinedResultMapId();
+            if ($resultMapId === null) {
                 continue;
             }
             $target = $mapper->getResultMap($resultMapId);
@@ -463,7 +464,7 @@ final class MapperValidator
     /**
      * @param string[] $path
      */
-    private function validateOwnedRelationGraphRecursive(MapperIr $mapper, ResultMapIr $resultMap, array $path): void
+    private function validateOwnedRelationGraphRecursive(WriteGraph $graph, ResultMapIr $resultMap, array $path): void
     {
         $id = $resultMap->getId();
         if (in_array($id, $path, true)) {
@@ -476,8 +477,8 @@ final class MapperValidator
             if ($relation->getOwnership() !== RelationMapIr::OWNERSHIP_OWNED) {
                 continue;
             }
-            foreach ($mapper->relationTargets($relation) as $target) {
-                $this->validateOwnedRelationGraphRecursive($mapper, $target, $path);
+            foreach ($graph->targets($resultMap, $relation) as $target) {
+                $this->validateOwnedRelationGraphRecursive($graph, $target, $path);
             }
         }
     }
@@ -525,8 +526,8 @@ final class MapperValidator
         }
 
         foreach (array_merge($resultMap->getAssociations(), $resultMap->getCollections()) as $relation) {
-            $resultMapId = $relation->getResultMapId();
-            if ($resultMapId === null || $relation->getSelectId() !== null) {
+            $resultMapId = $relation->getJoinedResultMapId();
+            if ($resultMapId === null) {
                 continue;
             }
             $target = $mapper->getResultMap($resultMapId);

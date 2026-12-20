@@ -3,7 +3,6 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Planning;
 
-use Archetype\Codegen\Analysis\WriteGraph;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\ResultMapIr;
 
@@ -37,7 +36,7 @@ final class MappedReads
                 $this->add($map, $argument['property']);
             }
             if ($map->hasRelations()) {
-                $this->relations($map, $plan, $writes->graph);
+                $this->relations($map, $plan->relations);
             }
         }
         foreach ($statements as $statement) {
@@ -78,26 +77,17 @@ final class MappedReads
         }
     }
 
-    private function relations(ResultMapIr $map, MapWritePlan $plan, WriteGraph $graph): void
+    private function relations(ResultMapIr $map, RelationWritePlan $relations): void
     {
-        $id = $map->getId();
-        $owned = $graph->owned[$id];
-        $children = [...$owned['update_before'], ...$owned['update_after']];
-        if ($plan->insert !== null) {
-            array_push($children, ...$owned['insert_before'], ...$owned['insert_after']);
-        }
-        if ($plan->delete !== null) {
-            array_push($children, ...$owned['delete_before'], ...$owned['delete_after']);
-            foreach ($owned['detach'] as $relation) {
-                if ($relation->getDetachBatchId() !== null) {
-                    $children[] = $relation;
-                }
+        foreach ([
+            $relations->updateBefore, $relations->updateAfter,
+            $relations->insertBefore, $relations->insertAfter,
+            $relations->deleteBefore, $relations->deleteAfter,
+        ] as $children) {
+            foreach ($children as $child) {
+                $this->add($map, $child->relation->getProperty());
             }
         }
-        foreach ($children as $child) {
-            $this->add($map, $child->getProperty());
-        }
-        $relations = $plan->relations;
         $steps = [...$relations->detach, ...$relations->orphanOwners];
         foreach ($relations->links as $link) {
             foreach ($link as $step) {
@@ -107,12 +97,16 @@ final class MappedReads
             }
         }
         foreach ($steps as $step) {
+            if ($step instanceof OwnedBatchWriteStep) {
+                $this->add($map, $step->relation->getProperty());
+                continue;
+            }
             if ($step->needsChild) {
                 $this->add($map, $step->relation->getProperty());
             }
             foreach ($step->arguments as $argument) {
                 if ($argument['property'] !== null) {
-                    $this->add($argument['child'] ? $step->target : $map, $argument['property']);
+                    $this->add($argument['child'] ? $step->target->map : $map, $argument['property']);
                 }
             }
         }
