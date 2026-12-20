@@ -228,6 +228,9 @@ final class SqlBoundaries
             if (isset(self::CLAUSES[$word])) {
                 $key = self::CLAUSES[$word];
                 if (!$expectsOperand || $key === 'where' || $key === 'setOperator') {
+                    if ($operation === 'ON CONFLICT' && $key === 'returning' && $positions['returning'] !== null) {
+                        throw new \RuntimeException('SQL already contains RETURNING');
+                    }
                     $positions[$key] ??= $offset;
                     $operand = true;
                 }
@@ -252,6 +255,9 @@ final class SqlBoundaries
             } elseif ($word === SqlLexer::GROUP_BY && $projection) {
                 $positions['group'] ??= $offset;
             }
+        }
+        if ($operation === 'ON CONFLICT' && $previous === null) {
+            throw new \RuntimeException('Empty SQL');
         }
         if ($operation === 'WHERE' && $positions['setOperator'] === null && ($statement === null || $statement === 'INSERT')) {
             throw new \RuntimeException("Cannot locate WHERE without an outer SELECT, UPDATE or DELETE in {$dialect} SQL");

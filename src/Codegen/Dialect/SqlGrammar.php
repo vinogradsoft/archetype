@@ -15,7 +15,7 @@ final readonly class SqlGrammar
 {
     private function __construct(
         public SqlDialect $dialect,
-        public string $upsert,
+        public UpsertDialect $upsert,
         private string $shareLock = 'FOR SHARE',
         private bool $locks = true,
         private bool $returning = true,
@@ -23,22 +23,28 @@ final readonly class SqlGrammar
 
     public static function forDialect(SqlDialect $dialect): self
     {
-        return match ($dialect) {
-            SqlDialect::PgSql => new self($dialect, 'pg'),
-            SqlDialect::MySql => new self($dialect, 'mysql', returning: false),
-            SqlDialect::MariaDb => new self($dialect, 'mysql', shareLock: 'LOCK IN SHARE MODE'),
-            SqlDialect::Sqlite => new self($dialect, 'pg', locks: false),
+        static $postgres = new PostgresUpsert();
+        static $mysql = new MySqlUpsert();
+        static $grammars = [];
+        return $grammars[$dialect->value] ??= match ($dialect) {
+            SqlDialect::PgSql => new self($dialect, $postgres),
+            SqlDialect::MySql => new self($dialect, $mysql, returning: false),
+            SqlDialect::MariaDb => new self($dialect, $mysql, shareLock: 'LOCK IN SHARE MODE'),
+            SqlDialect::Sqlite => new self($dialect, $postgres, locks: false),
         };
+    }
+
+    public function assertUpsert(string $name): void
+    {
+        if ($name !== $this->upsert->name) {
+            throw new \RuntimeException("Dialect '{$this->dialect->value}' requires upsert=\"{$this->upsert->name}\", got \"{$name}\"");
+        }
     }
 
     public function assertCompatible(StatementIr $statement, ?string $staticSql): void
     {
         $name = $this->dialect->value;
         $mode = $this->dialect->lexerMode();
-        $upsert = $statement->insert?->upsertDialect;
-        if ($upsert !== null && $upsert !== $this->upsert) {
-            throw new \RuntimeException("Dialect '{$name}' requires upsert=\"{$this->upsert}\", got \"{$upsert}\"");
-        }
         if (!$this->locks && ($statement->select?->lockMode !== null
             || ($staticSql !== null && SqlClauses::hasTopLevelRowLock($staticSql, $mode)))
         ) {

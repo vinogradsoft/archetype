@@ -265,7 +265,9 @@ For a direct insert that can skip a row, declare a nullable key result. To assig
 
 ## Choose an UPSERT dialect
 
-Set `upsert="pg"` for PostgreSQL and SQLite or `upsert="mysql"` for MySQL and MariaDB on a static `<insert>`. Each statement selects its own conflict syntax. Use profiles for alternate versions of one method. The runtime capability check does not translate the generated SQL.
+Set `upsert="pg"` for PostgreSQL and SQLite or `upsert="mysql"` for MySQL and MariaDB on a static `<insert>`. Each statement selects its own conflict syntax. Use profiles for alternate versions of one method. The client checks UPSERT support at runtime.
+
+With `--dialect auto`, the compiler considers only the databases that accept the chosen conflict syntax. For example, SQLite treats `[#{note}]` as a column name, while PostgreSQL binds `idx` in `items[#{idx}]`. The compiler preserves the original text until it can identify the active parameters for each variant. A fixed target such as `--dialect sqlite` produces a single variant and rejects an incompatible directive in the selected profile.
 
 Supply the conflict columns in `upsertConflict` and the columns to update in `upsertUpdate`. Omit `upsertUpdate` or set it to `""` to keep existing values on conflict. PostgreSQL and SQLite use `DO NOTHING`. MySQL and MariaDB assign the first conflict column to itself, which can still fire update triggers. Those servers use their unique indexes to detect conflicts.
 
@@ -312,7 +314,9 @@ Use `$mapping->statement($id)` for either kind of method. The typed lookups `sel
 
 For a read, `result` distinguishes one value, a list of values, raw rows, one entity and a list of entities. A `SELECT` with `resultType="array"` and a `mixed` return type returns a list of rows, including an empty list when nothing matches. An `INSERT` with `returning="*"`, no result map and a `?array` return type returns one row or `null`. The write plan also specifies the key source, assignments and cache effects.
 
-`$statement->sql` on `StatementIr` leaves the `returning` directive separate. For a static insert, read the complete SQL from `$mapping->dml($id)->sql->primary->sql`. The compiler can also append `RETURNING` to a template such as `INSERT INTO tags (${columns}) VALUES (#{id})` when `columns` is a validated identifier list and no insert policy changes that list.
+`StatementIr::$sql` holds the template. The `insert` options store `upsert` and `returning` separately. For the SQL and active bindings that a SQLite client will receive, use `$variant = $mapping->dml($id)->sql->forDialect(SqlDialect::Sqlite)` and read `$variant->sql` and `$variant->bindings`. The compiler places the conflict clause before an explicit SQL `RETURNING` or a final semicolon. If you use `returning="id"`, omit `RETURNING` from the SQL.
+
+The compiler can also append `RETURNING` to a template such as `INSERT INTO tags (${columns}) VALUES (#{id})` when `columns` is a validated identifier list and no insert policy changes that list.
 
 When the insertion point depends on a dynamic branch, a `raw` substitution or a runtime policy, `$variant->deferred->returning` holds the columns to append after assembling the SQL and applying the insert policies. A second top-level `RETURNING` raises an error before execution. The `upsert` directive still requires static SQL.
 

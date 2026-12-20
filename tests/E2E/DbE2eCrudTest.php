@@ -315,6 +315,55 @@ XML);
         self::assertSame(['updated', 'another'], $titles());
     }
 
+    /** @dataProvider batchDrivers */
+    public function testAutoAndFixedUpsertsSendTheSameBindingsToTheDriver(string $driver): void
+    {
+        $clients = new ClientRegistry();
+        if ($driver === 'pgsql') {
+            $clients->registerPdoPg('default', $this->pgParams() ?? self::markTestSkipped('PostgreSQL connection required'));
+        } else {
+            $clients->registerPdoMy('default', $this->mysqlParams() ?? self::markTestSkipped('MySQL connection required'));
+        }
+        $db = $clients->get('default');
+        $target = $db->providerCapabilities()->dialect;
+        $db->update('CREATE TEMPORARY TABLE upsert_titles (id INTEGER PRIMARY KEY, title VARCHAR(60))');
+        $xml = <<<'XML'
+<mapper namespace="Test\Generated\NAME">
+  <insert id="put" upsert="pg" upsertConflict="id" upsertUpdate="title" returning="id">
+    INSERT INTO upsert_titles (id, title) VALUES (#{id}, (ARRAY['unused', CAST(#{title} AS TEXT)])[#{idx}]); --end #{ignored}
+  </insert>
+  <insert id="put" profile="mysql" upsert="mysql" upsertConflict="id" upsertUpdate="title">
+    INSERT INTO upsert_titles (id, title) VALUES (#{id}, CONCAT('it\'s ', #{title})); # #{ignored}
+  </insert>
+</mapper>
+XML;
+        $profile = $driver === 'pgsql' ? null : 'mysql';
+        $executed = [];
+        $calls = [];
+        $db->setLogger(static function (string $kind, string $sql, ?array $bindings) use (&$calls): void {
+            $calls[] = [$sql, $bindings];
+        });
+        foreach (['Auto' => null, 'Fixed' => $target] as $mode => $dialect) {
+            $name = 'Upsert' . $mode . $target->name;
+            $compiled = (new MappingCompiler())->compileXml(str_replace('NAME', $name, $xml), profile: $profile, dialect: $dialect);
+            foreach ((new StubGenerator())->write($compiled, $this->rootPath('var/generated')) as $path) {
+                require_once $path;
+            }
+            $class = $compiled->symbols->dataAccess;
+            $access = new $class($clients);
+            $values = ['id' => 7, 'title' => $mode];
+            if ($driver === 'pgsql') {
+                $values['idx'] = 2;
+            }
+            $access->put(...$values);
+            self::assertSame([[$compiled->dml('put')->sql->forDialect($target)->sql, $values]], $calls);
+            $executed[$mode] = $calls[0][0];
+            $calls = [];
+        }
+        self::assertSame($executed['Auto'], $executed['Fixed']);
+        self::assertSame([['title' => $driver === 'pgsql' ? 'Fixed' : "it's Fixed"]], $db->select('SELECT title FROM upsert_titles'));
+    }
+
     public function testPostgresUpsertUsesTheReturnedRowInsteadOfTheSequence(): void
     {
         $registry = new ClientRegistry();

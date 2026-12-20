@@ -31,7 +31,7 @@ final class InsertOptionsParser
         if ($value === null) {
             return null;
         }
-        return UpsertDialectResolver::resolve($value, $this->sql->dialect)
+        return UpsertDialectResolver::resolve($value)
             ?? throw new MappingException("Unsupported upsert dialect '{$value}' for <insert id=\"{$node->getAttribute('id')}\">");
     }
 
@@ -54,9 +54,6 @@ final class InsertOptionsParser
                 $this->readOptionalNonEmptyAttribute($node, 'upsertConflict'),
                 'upsertConflict'
             );
-            if ($upsertConflictColumns === []) {
-                throw new MappingException("upsertConflict requires at least one column for <insert id=\"{$id}\">");
-            }
             $upsertUpdateColumns = $this->parseIdentifierList(
                 $node->getAttribute('upsertUpdate'),
                 'upsertUpdate'
@@ -73,11 +70,8 @@ final class InsertOptionsParser
         }
         if ($insertReturning !== null) {
             $this->assertReturningValue($insertReturning);
-            if (SqlClauses::hasTopLevelReturning($rawSql, $upsert?->syntax->lexerMode() ?? $this->sql->dialect?->lexerMode() ?? 'portable')) {
+            if ($upsert === null && SqlClauses::hasTopLevelReturning($rawSql, $this->sql->dialect?->lexerMode() ?? 'portable')) {
                 throw new MappingException('returning attribute is not allowed when SQL already contains RETURNING');
-            }
-            if ($upsert !== null && !$upsert->supportsReturning) {
-                throw new MappingException('returning with upsert is supported only for upsert="pg"');
             }
         }
 

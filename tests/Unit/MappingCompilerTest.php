@@ -6,8 +6,10 @@ namespace Test\Unit;
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\Ir\CriteriaIr;
 use Archetype\Codegen\Ir\InsertOptionsIr;
+use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\PropertyMapIr;
 use Archetype\Codegen\Ir\SelectOptionsIr;
+use Archetype\Codegen\Ir\SqlInputsIr;
 use Archetype\Codegen\Ir\StatementIr;
 use Archetype\Codegen\Linking\MapperLinker;
 use Archetype\Codegen\MappingCompiler;
@@ -38,6 +40,7 @@ final class MappingCompilerTest extends TestCase
         yield 'shared identity and primary key' => ['codegen/codegen-sti-cache.xml'];
         yield 'default profile' => ['profile/profile-select.xml'];
         yield 'selected profile' => ['profile/profile-select.xml', 'pg'];
+        yield 'upsert families' => ['codegen/codegen-bulk-upsert.xml'];
         yield 'fetch profile' => ['codegen/codegen-fetch-profile.xml', null, 'detail'];
         yield 'XML then attributes' => ['hybrid/hybrid-order-mapper.xml', null, null, HybridOrderRepository::class];
     }
@@ -69,6 +72,72 @@ final class MappingCompilerTest extends TestCase
         self::assertSame($generator->generate($direct), $generator->generate($composed));
         self::assertSame($draft->mapper, $composed->mapper);
         $this->assertConsumed($draft);
+    }
+
+    public function testUpsertIsPlannedIdenticallyForXmlAndAnExtendedDraft(): void
+    {
+        $sql = 'INSERT INTO tags (id, note) VALUES (#{id}, #{note})';
+        $compiler = new MappingCompiler();
+        $xml = <<<XML
+<mapper namespace="Example">
+  <insert id="put" upsert="postgres" upsertConflict="id" upsertUpdate="note" returning="id">{$sql}</insert>
+  <insert id="plain">INSERT INTO tags (id) VALUES (1)</insert>
+</mapper>
+XML;
+        $direct = $compiler->compileXml($xml, dialect: SqlDialect::Sqlite);
+        $draft = new MapperDraft(new MapperIr('Example'), dialect: SqlDialect::Sqlite);
+        $draft->mapper->addStatement(new StatementIr(
+            'insert', 'put', $sql,
+            insert: new InsertOptionsIr(
+                returning: 'id', upsertDialect: 'pg', upsertConflictColumns: ['id'], upsertUpdateColumns: ['note'],
+            ),
+            inputs: new SqlInputsIr(params: ['id', 'note']),
+        ));
+        self::assertSame($sql, $compiler->validateDraft($draft)->getStatement('put')->sql);
+        $draft->mapper->addStatement(new StatementIr('insert', 'plain', 'INSERT INTO tags (id) VALUES (1)'));
+        $composed = $compiler->compileDraft($draft);
+        $plan = $composed->dml('put')->sql;
+        self::assertEquals($direct->dml('put')->sql, $plan);
+        self::assertSame(
+            'INSERT INTO tags (id, note) VALUES (:id, :note) ON CONFLICT (id) DO UPDATE SET note = EXCLUDED.note RETURNING id',
+            $plan->primary->sql,
+        );
+        $generator = new StubGenerator();
+        $files = $generator->generate($composed);
+        self::assertSame($generator->generate($direct), $files);
+        self::assertSame($files, $generator->generate($composed));
+        self::assertSame($sql, $composed->mapper->getStatement('put')->sql);
+    }
+
+    public static function invalidUpsertDrafts(): iterable
+    {
+        yield 'conflict' => [null, ' ON CONFLICT (id) DO NOTHING', 'already contains conflict clause'];
+        yield 'returning' => [SqlDialect::Sqlite, ' RETURNING id', 'already contains RETURNING'];
+        yield 'second statement' => [SqlDialect::PgSql, '; SELECT 1', 'single statement'];
+        yield 'target' => [SqlDialect::MySql, '', 'requires upsert="mysql"'];
+    }
+
+    /** @dataProvider invalidUpsertDrafts */
+    public function testInvalidUpsertInAManualDraftFailsBeforePlanning(?SqlDialect $target, string $tail, string $reason): void
+    {
+        $compiler = new MappingCompiler();
+        $draft = new MapperDraft(new MapperIr('Example'), dialect: $target);
+        $draft->mapper->setProfile('archive');
+        $draft->mapper->addStatement(new StatementIr(
+            'insert', 'put', 'INSERT INTO tags (id) VALUES (1)' . $tail,
+            insert: new InsertOptionsIr(returning: 'id', upsertDialect: 'pg', upsertConflictColumns: ['id']),
+            profile: 'archive',
+        ));
+        foreach (['validateDraft', 'compileDraft'] as $method) {
+            try {
+                $compiler->$method($draft);
+                self::fail("{$method} accepted an invalid UPSERT");
+            } catch (MappingException $error) {
+                self::assertStringContainsString($reason, $error->description);
+                self::assertSame('put', $error->statementId);
+                self::assertSame('archive', $error->statementProfile);
+            }
+        }
     }
 
     public function testContractsReadAnAlreadyLinkedAndFrozenMapping(): void

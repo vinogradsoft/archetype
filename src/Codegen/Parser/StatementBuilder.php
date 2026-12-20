@@ -5,8 +5,7 @@ namespace Archetype\Codegen\Parser;
 
 use Archetype\Codegen\Analysis\SqlInputCollector;
 use Archetype\Codegen\Analysis\SqlTemplate;
-use Archetype\Codegen\Dialect\UpsertDialect;
-use Archetype\Codegen\Ir\InsertOptionsIr;
+use Archetype\Codegen\Dialect\UpsertDialectResolver;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\SelectOptionsIr;
 use Archetype\Codegen\Ir\Sql\SqlNode;
@@ -74,9 +73,14 @@ final class StatementBuilder
         $resultMapId = $node->hasAttribute('resultMap') ? $this->requireAttribute($node, 'resultMap') : null;
         $selectKey = $this->selectKeyNode($node);
         $upsert = $tag === StatementIr::KIND_INSERT ? $this->insert->dialect($node) : null;
-        $builder = $upsert === null ? $this->sql : $this->sql->forDialect($upsert->syntax);
-        $nodes = $builder->buildSqlNodes($node, ignoreTags: $selectKey !== null ? ['selectKey'] : []);
-        $staticSql = SqlTemplate::staticSql($nodes, $builder->dialect?->lexerMode());
+        $modes = $upsert === null ? null : UpsertDialectResolver::lexerModes($upsert->name, $this->sql->dialect);
+        $nodes = $this->sql->buildSqlNodes($node, ignoreTags: $selectKey !== null ? ['selectKey'] : [], modes: $modes);
+        $mode = match (true) {
+            $modes === null => $this->sql->dialect?->lexerMode(),
+            count($modes) === 1 => $modes[0],
+            default => null,
+        };
+        $staticSql = SqlTemplate::staticSql($nodes, $mode);
         $rawSql = $staticSql ?? SqlTemplate::forValidation($nodes);
 
         $select = $tag === StatementIr::KIND_SELECT
@@ -92,11 +96,11 @@ final class StatementBuilder
             : null;
         $update = $tag === StatementIr::KIND_UPDATE ? $this->updateOptions($node, $policy) : null;
         $write = $select === null ? $this->writeOptions($node, $bulkParam, $actor) : null;
-        [$sql, $inputs] = $this->finalizeSql(
-            $tag, $id, $nodes, $staticSql, $select, $insert, $upsert, $bulkParam, $effectiveTextSubstitution,
+        $inputs = $this->collectInputs(
+            $tag, $id, $nodes, $staticSql, $select, $bulkParam, $effectiveTextSubstitution,
         );
         return new StatementIr(
-            $tag, $id, $sql, $client, $resultMapId,
+            $tag, $id, $staticSql ?? '', $client, $resultMapId,
             select: $select, insert: $insert, update: $update, write: $write, profile: $profile,
             inputs: $inputs, sqlNodes: $staticSql === null ? $nodes : null,
             textSubstitution: $effectiveTextSubstitution === 'none' ? null : $effectiveTextSubstitution,
@@ -241,26 +245,20 @@ final class StatementBuilder
         return [$values, $usesActor ? $actor : null];
     }
 
-    /**
-     * @param SqlNode[] $nodes
-     * @return array{string, SqlInputsIr}
-     */
-    private function finalizeSql(
+    /** @param SqlNode[] $nodes */
+    private function collectInputs(
         string $tag,
         string $id,
         array $nodes,
         ?string $staticSql,
         ?SelectOptionsIr $select,
-        ?InsertOptionsIr $insert,
-        ?UpsertDialect $upsert,
         ?string $bulkParam,
         ?string $effectiveTextSubstitution,
-    ): array {
+    ): SqlInputsIr {
         if ($staticSql === '') {
             throw new MappingException("Empty SQL in <{$tag} id=\"{$id}\">");
         }
         $hasDynamic = $staticSql === null;
-        $sql = $staticSql ?? '';
 
         $inputs = SqlInputCollector::collect($nodes, $select->globalFilterParams ?? []);
         if ($bulkParam !== null) {
@@ -276,22 +274,8 @@ final class StatementBuilder
             }
         }
 
-        if ($upsert !== null && $insert !== null) {
-            if ($hasDynamic) {
-                throw new MappingException("upsert is not supported with dynamic SQL in <insert id=\"{$id}\">");
-            }
-            if ($inputs->hasText) {
-                throw new MappingException("upsert is not supported with text substitution in <insert id=\"{$id}\">");
-            }
-            try {
-                $sql = $upsert->apply($sql, $insert->upsertConflictColumns, $insert->upsertUpdateColumns);
-            } catch (\RuntimeException $error) {
-                throw new MappingException($error->getMessage(), 0, $error);
-            }
-        }
-
         $projectionId = $select?->projectionId;
-        if (!$hasDynamic && $projectionId !== null && !SqlClauses::hasProjection($sql, $this->sql->dialect?->lexerMode() ?? 'portable')) {
+        if (!$hasDynamic && $projectionId !== null && !SqlClauses::hasProjection($staticSql, $this->sql->dialect?->lexerMode() ?? 'portable')) {
             throw new MappingException("projection '{$projectionId}' requires /*projection*/ placeholder in SQL for '{$id}'");
         }
 
@@ -300,6 +284,6 @@ final class StatementBuilder
             throw new MappingException("Text substitution requires textSubstitution for <{$tag} id=\"{$id}\">");
         }
 
-        return [$sql, $inputs];
+        return $inputs;
     }
 }

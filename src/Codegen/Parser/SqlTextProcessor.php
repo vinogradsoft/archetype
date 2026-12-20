@@ -19,20 +19,25 @@ final class SqlTextProcessor
     private array $textParams = [];
     private int $offset = 0;
 
-    /** @param array<int, ?string> $sources Byte offset of each change of fragment. */
+    /**
+     * @param array<int, ?string> $sources Byte offset of each change of fragment.
+     * @param non-empty-list<'standard'|'mysql'|'sqlite'>|null $modes
+     */
     public static function parse(
         string $sql,
         array $sources = [],
         bool $bounded = false,
         bool $beforeDynamicTag = false,
         ?SqlDialect $dialect = null,
+        ?array $modes = null,
     ): SqlTextNode {
         $bounded = $bounded || $beforeDynamicTag;
         $placeholders = str_contains($sql, '#{') || str_contains($sql, '${');
         // No delimited text or comments. Keep the common path out of the lexer.
         $plain = strpbrk($sql, "'\"`/$-[") === false;
         $pgBlocks = $dialect === SqlDialect::PgSql && str_contains($sql, '/*');
-        $nested = !$plain && $dialect === null ? SqlLexer::nestedCommentOffset($sql) : null;
+        $auto = $modes === null ? $dialect === null : count($modes) > 1;
+        $nested = !$plain && $auto ? SqlLexer::nestedCommentOffset($sql) : null;
         if (!$placeholders && ($plain || (!$pgBlocks && $nested === null && !$bounded
             && !str_contains($sql, '--') && !SqlLexicalRules::hasBackslashQuotes($sql)))) {
             return new SqlTextNode($sql, []);
@@ -44,7 +49,18 @@ final class SqlTextProcessor
                 $reader->offset = $nested;
                 throw self::nestedCommentError();
             }
-            if ($plain) {
+            if ($modes !== null) {
+                // The directive limits the possible readers. A placeholder may be
+                // part of a quoted name in another mode, so keep the original bytes.
+                $modes = SqlLexicalRules::distinctModes($sql, $modes);
+                foreach ($modes as $mode) {
+                    $reader->read($sql, SqlLexer::scan($sql, SqlScan::Fragments, $mode), $beforeDynamicTag, $bounded);
+                }
+                if (count($modes) > 1) {
+                    $reader->orderInputs();
+                }
+                $result = $sql;
+            } elseif ($plain) {
                 $result = $reader->replace($sql, 0);
             } elseif ($pgBlocks && (!str_contains($sql, '--') || SqlLexer::nestedCommentOffset($sql) !== null)) {
                 // Use the PostgreSQL reader directly. Only a dialect-dependent dash
@@ -77,7 +93,6 @@ final class SqlTextProcessor
         return new MappingException('Nested SQL block comment in auto mode. Select --dialect pg or flatten the comment');
     }
 
-    /** Preserve declaration order across dialects, even for repeated names. */
     private function collectDialectInputs(
         string $sql,
         bool $bounded,
@@ -121,6 +136,12 @@ final class SqlTextProcessor
         if (!$complete) {
             throw new MappingException('Unclosed SQL quote or comment at a dynamic tag boundary');
         }
+        $this->orderInputs();
+    }
+
+    /** Preserve declaration order across dialects, even for repeated names. */
+    private function orderInputs(): void
+    {
         ksort($this->params);
         ksort($this->textParams);
     }

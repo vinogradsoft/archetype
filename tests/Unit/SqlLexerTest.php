@@ -4,12 +4,25 @@ declare(strict_types=1);
 namespace Test\Unit;
 
 use Archetype\Sql\SqlLexer;
+use Archetype\Sql\SqlLexicalRules;
 use Archetype\Sql\SqlParameters;
 use Archetype\Sql\SqlScan;
 use PHPUnit\Framework\TestCase;
 
 final class SqlLexerTest extends TestCase
 {
+    public function testTemplateScansCanBeSharedOnlyWithinTheAllowedModes(): void
+    {
+        $pg = ['standard', 'sqlite'];
+        $sql = 'INSERT INTO tags (id) VALUES (#{id}) --end #{ignored}';
+        self::assertSame(['standard'], SqlLexicalRules::distinctModes($sql, $pg));
+        self::assertSame(SqlLexicalRules::MODES, SqlLexicalRules::distinctModes($sql, SqlLexicalRules::MODES));
+        self::assertSame(['mysql'], SqlLexicalRules::distinctModes($sql, ['mysql']));
+        foreach (['[#{id}]', "E'it\\'s #{p}'", '/* a /* b */ #{p} */'] as $fragment) {
+            self::assertSame($pg, SqlLexicalRules::distinctModes($fragment, $pg));
+        }
+    }
+
     public function testNestedBlocksAreOnePostgresSpanInEveryView(): void
     {
         $block = '/* внешний /* /* inner */ */ WHERE :item.offset ${field} -- fake */';

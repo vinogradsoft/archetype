@@ -52,6 +52,21 @@ final readonly class SqlLexicalRules
         return str_contains($sql, '[');
     }
 
+    /**
+     * One scan suffices when the allowed lexers agree on quotes and comments.
+     * @param non-empty-list<'standard'|'mysql'|'sqlite'> $modes
+     * @return non-empty-list<'standard'|'mysql'|'sqlite'>
+     */
+    public static function distinctModes(string $sql, array $modes): array
+    {
+        if (count($modes) === 1 || self::mayNest($sql) || self::hasBackslashQuotes($sql)
+            || (in_array('sqlite', $modes, true) && self::variesOnSqlite($sql))
+            || (in_array('mysql', $modes, true) && self::variesOnMySql($sql))) {
+            return $modes;
+        }
+        return [$modes[0]];
+    }
+
     /** Quotes or a block may extend past a line comment in only one variant. */
     public static function hasVariableSpans(string $sql): bool
     {

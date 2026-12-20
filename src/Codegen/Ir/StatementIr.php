@@ -61,6 +61,12 @@ final class StatementIr
         if ($insert?->assignToParam !== null && ($insert->returning !== '*' || $resultMapId === null)) {
             throw new \InvalidArgumentException('assignToParam requires returning="*" and resultMap');
         }
+        if ($insert?->upsertDialect !== null && $sqlNodes !== null) {
+            throw new \InvalidArgumentException('upsert is not supported with dynamic SQL');
+        }
+        if ($insert?->upsertDialect !== null && ($inputs->hasText || $inputs->textParams !== [])) {
+            throw new \InvalidArgumentException('upsert is not supported with text substitution');
+        }
         if ($write?->bulkParam !== null && $insert?->returning !== null) {
             throw new \InvalidArgumentException('bulk insert is not compatible with returning');
         }

@@ -8,7 +8,9 @@ use Archetype\Codegen\Dialect\SqlGrammar;
 use Archetype\Codegen\Ir\SelectKeyIr;
 use Archetype\Codegen\Ir\Sql\SqlNode;
 use Archetype\Codegen\Ir\StatementIr;
+use Archetype\Sql\SqlClauses;
 use Archetype\Sql\SqlDialect;
+use Archetype\Sql\SqlFragments;
 use Archetype\Sql\SqlLexer;
 use Archetype\Sql\SqlLexicalRules;
 use Archetype\Sql\SqlParameters;
@@ -46,7 +48,7 @@ final class SqlPlanner
         $sensitive = self::sensitiveDialects($query);
         $raw = $allowRaw && self::acceptsSql($query);
         $primary = self::variant(
-            $query, $params, $keys, $replacements, $inputs, $base,
+            $query, $params, $keys, $replacements, $inputs, $grammar,
             $sensitive !== [] || $upsert !== null, $raw, $target !== null,
         );
         if ($target !== null && $statement !== null) {
@@ -56,10 +58,14 @@ final class SqlPlanner
         $alternatives = [];
         if ($target === null) {
             foreach ($sensitive as $dialect) {
-                if ($dialect === $base || ($upsert !== null && SqlGrammar::forDialect($dialect)->upsert !== $upsert)) {
+                if ($dialect === $base) {
                     continue;
                 }
-                $variant = self::variant($query, $params, $keys, $replacements, $inputs, $dialect, true, $raw, false);
+                $alternative = SqlGrammar::forDialect($dialect);
+                if ($upsert !== null && $alternative->upsert->name !== $upsert) {
+                    continue;
+                }
+                $variant = self::variant($query, $params, $keys, $replacements, $inputs, $alternative, true, $raw, false);
                 if ($variant != $primary) {
                     $alternatives[$dialect->lexerMode()] = $variant;
                 }
@@ -133,11 +139,12 @@ final class SqlPlanner
         array $keys,
         array $replacements,
         ParameterBindingPlan $inputs,
-        SqlDialect $dialect,
+        SqlGrammar $grammar,
         bool $specialize,
         bool $raw,
         bool $fixed,
     ): SqlVariant {
+        $dialect = $grammar->dialect;
         $statement = $query instanceof StatementIr ? $query : null;
         $nodes = $statement?->sqlNodes;
         $sql = $query->sql;
@@ -151,6 +158,15 @@ final class SqlPlanner
         }
         if ($replacements !== []) {
             $sql = SqlParameters::replaceParamKeys($sql, $replacements, $dialect->lexerMode());
+        }
+        $insert = $statement?->insert;
+        if ($insert !== null && $insert->upsertConflictColumns !== []) {
+            $mode = $dialect->lexerMode();
+            $sql = SqlClauses::appendConflictClause(
+                SqlFragments::normalizeSql($sql, $mode),
+                $grammar->upsert->clause($insert->upsertConflictColumns, $insert->upsertUpdateColumns),
+                $mode,
+            );
         }
         if ($nodes !== null) {
             // Dynamic inputs are bound by their text nodes. Only policy inputs are unconditional.

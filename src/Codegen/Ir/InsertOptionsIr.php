@@ -32,6 +32,12 @@ final readonly class InsertOptionsIr
         if ($upsertDialect !== null && $selectKey !== null) {
             throw new \InvalidArgumentException('upsert is not compatible with selectKey/keyProperty/keyFromParam');
         }
+        if ($upsertDialect !== null && $upsertConflictColumns === []) {
+            throw new \InvalidArgumentException('upsertConflict requires at least one column');
+        }
+        if ($upsertDialect === null && ($upsertConflictColumns !== [] || $upsertUpdateColumns !== [])) {
+            throw new \InvalidArgumentException('upsertConflict/upsertUpdate require upsert');
+        }
     }
 
     /** Resolve the key receiver after the interface signature is available. */

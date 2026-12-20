@@ -3,12 +3,14 @@ declare(strict_types=1);
 
 namespace Test\Integration;
 
+use Archetype\Codegen\CompiledMapping;
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\MappingException;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
 use Archetype\Diagnostics\SqlDiagnostics;
+use Archetype\Diagnostics\StatementExplanation;
 use Archetype\Query\RawExpression;
 use Archetype\Sql\SqlDialect;
 use PHPUnit\Framework\TestCase;
@@ -114,6 +116,88 @@ XML);
         self::assertSame('SELECT [#{value}]', trim($plan->forDialect(SqlDialect::Sqlite)->sql));
     }
 
+    public static function inserts(): iterable
+    {
+        foreach (self::modes() as $mode => [$dialect, $name]) {
+            yield "$mode insert" => [$dialect, $name . 'Insert', false];
+            yield "$mode upsert" => [$dialect, $name . 'Upsert', true];
+        }
+    }
+
+    /** @dataProvider inserts */
+    public function testBracketedColumnSurvivesInsertPlanningAndExecution(?SqlDialect $dialect, string $name, bool $upsert): void
+    {
+        $directive = $upsert ? 'upsert="pg" upsertConflict="id"' : '';
+        $mapping = (new MappingCompiler())->compileXml(<<<XML
+<mapper namespace="Test\Generated\\{$name}" interface="Test\Integration\BracketInserts">
+  <insert id="put" {$directive} returning="id">
+    INSERT INTO tags (id, [#{note}]) VALUES (#{id}, #{note})
+  </insert>
+</mapper>
+XML, dialect: $dialect);
+        $variant = $mapping->dml('put')->sql->forDialect(SqlDialect::Sqlite);
+        $expected = 'INSERT INTO tags (id, [#{note}]) VALUES (:id, :note)'
+            . ($upsert ? ' ON CONFLICT (id) DO NOTHING' : '') . ' RETURNING id';
+        self::assertSame($expected, $variant->sql);
+        self::assertEquals(['id' => 'id', 'note' => 'note'], $variant->bindings);
+        $explanation = StatementExplanation::describe($mapping, 'put')['variants']['sqlite'];
+        self::assertSame($variant->sql, $explanation['sql']);
+        self::assertSame($variant->bindings, array_column($explanation['bindings'], 'source', 'key'));
+
+        $client = new PdoClient(new SqliteAccess([]));
+        $client->update('CREATE TABLE tags (id INTEGER PRIMARY KEY, [#{note}] TEXT)');
+        $calls = [];
+        $client->setLogger(static function (string $kind, string $sql, ?array $bindings) use (&$calls): void {
+            $calls[] = [$sql, $bindings];
+        });
+        $inserts = $this->repository($mapping, $client);
+        self::assertSame(5, $inserts->put(5, 'ok'));
+        self::assertEquals([[$expected, ['id' => 5, 'note' => 'ok']]], $calls);
+        self::assertSame([['id' => 5, '#{note}' => 'ok']], $client->select('SELECT * FROM tags'));
+    }
+
+    /** @dataProvider modes */
+    public function testUpsertKeepsPolicyBindingsAndQuotedSpacesOnConflict(?SqlDialect $dialect, string $name): void
+    {
+        $mapping = (new MappingCompiler())->compileXml(<<<XML
+<mapper namespace="Test\Generated\\{$name}Policy" interface="Test\Integration\ScopedInserts"
+        tenantColumn="org_id" tenantParam="org" auditCreatedByColumn="created_by" auditActorParam="actor">
+  <insert id="put" upsert="pg" upsertConflict="org_id,id" upsertUpdate="note" returning="id">
+    INSERT INTO [two  words] (id, note) VALUES (#{id}, #{note}); --end #{hidden}
+  </insert>
+</mapper>
+XML, dialect: $dialect);
+        $variant = $mapping->dml('put')->sql->forDialect(SqlDialect::Sqlite);
+        self::assertSame(
+            'INSERT INTO [two  words] (id, note, created_by, org_id) VALUES (:id, :note, :actor, :org)'
+            . ' ON CONFLICT (org_id, id) DO UPDATE SET note = EXCLUDED.note RETURNING id',
+            $variant->sql,
+        );
+        self::assertEquals(['id' => 'id', 'note' => 'note', 'org' => 'org', 'actor' => 'actor'], $variant->bindings);
+        $client = new PdoClient(new SqliteAccess([]));
+        $client->update('CREATE TABLE [two  words] (id INTEGER, note TEXT, created_by INTEGER, org_id INTEGER, PRIMARY KEY (org_id, id))');
+        $inserts = $this->repository($mapping, $client);
+        self::assertSame(5, $inserts->put(5, 'first', 1, 7));
+        self::assertSame(5, $inserts->put(5, 'other', 2, 8));
+        self::assertSame(5, $inserts->put(5, 'updated', 1, 9));
+        self::assertSame([
+            ['id' => 5, 'note' => 'updated', 'created_by' => 7, 'org_id' => 1],
+            ['id' => 5, 'note' => 'other', 'created_by' => 8, 'org_id' => 2],
+        ], $client->select('SELECT * FROM [two  words] ORDER BY org_id'));
+    }
+
+    private function repository(CompiledMapping $mapping, PdoClient $client): object
+    {
+        $clients = new ClientRegistry();
+        $clients->register('default', static fn() => $client);
+        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
+            require_once $file;
+        }
+        $registry = $mapping->symbols->registry;
+        $repository = $mapping->symbols->repository;
+        return new $repository($registry::create($clients));
+    }
+
     public function testFixedSqliteDoesNotDeclarePhantomBindsOrTreatAColumnAsALock(): void
     {
         $xml = <<<'XML'
@@ -167,4 +251,14 @@ interface BracketQueries
     public function many(array $queries): array;
 
     public function rename(array $fields, int $id, string $name): void;
+}
+
+interface BracketInserts
+{
+    public function put(int $id, string $note): int;
+}
+
+interface ScopedInserts
+{
+    public function put(int $id, string $note, int $org, int $actor): int;
 }

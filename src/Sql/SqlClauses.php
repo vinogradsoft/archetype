@@ -203,18 +203,27 @@ final class SqlClauses
     }
 
     /**
-     * @internal Insert an already compiled clause before an optional RETURNING and terminator.
+     * @internal Validate the statement and locate an optional RETURNING before inserting a conflict clause.
      * @param 'portable'|'standard'|'mysql'|'sqlite' $dialect
      */
-    public static function appendConflictClause(string $sql, string $clause, string $dialect = 'portable'): string
+    public static function conflictInsertionPoint(string $sql, string $dialect): ?int
     {
         $positions = SqlBoundaries::clausePositions($sql, $dialect, 'ON CONFLICT');
         if ($positions['conflict'] !== null) {
             throw new \RuntimeException('upsert is not allowed when SQL already contains conflict clause');
         }
+        return $positions['returning'];
+    }
+
+    /**
+     * @internal Insert an already compiled clause before an optional RETURNING and terminator.
+     * @param 'portable'|'standard'|'mysql'|'sqlite' $dialect
+     */
+    public static function appendConflictClause(string $sql, string $clause, string $dialect = 'portable'): string
+    {
+        $cut = self::conflictInsertionPoint($sql, $dialect);
         $end = str_ends_with(rtrim($sql), ';') ? ';' : '';
         $body = SqlBoundaries::statementBody($sql, $dialect);
-        $cut = $positions['returning'];
         if ($cut === null) {
             return SqlBoundaries::beforeClause($body, ' ', $dialect) . $clause . $end;
         }

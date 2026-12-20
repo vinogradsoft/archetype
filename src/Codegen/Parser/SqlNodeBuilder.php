@@ -28,14 +28,10 @@ final class SqlNodeBuilder
         public readonly ?SqlDialect $dialect = null,
     ) {}
 
-    public function forDialect(SqlDialect $dialect): self
-    {
-        return $this->dialect === $dialect ? $this : new self($this->fragments, $dialect);
-    }
-
     /**
      * @param string[] $ignoreTags
      * @param list<string> $stack
+     * @param non-empty-list<'standard'|'mysql'|'sqlite'>|null $modes Lexers allowed by a static statement directive.
      * @return SqlNode[]
      */
     public function buildSqlNodes(
@@ -43,6 +39,7 @@ final class SqlNodeBuilder
         array $stack = [],
         array $ignoreTags = [],
         bool $allowDynamic = true,
+        ?array $modes = null,
     ): array
     {
         $outer = in_array($node->tagName, ['select', 'insert', 'update', 'delete', 'selectKey'], true);
@@ -54,7 +51,7 @@ final class SqlNodeBuilder
             if ($text === '' || ($trimEdges && trim($text) === '')) {
                 return [];
             }
-            return [SqlTextProcessor::parse($text, bounded: !$outer, dialect: $this->dialect)];
+            return [SqlTextProcessor::parse($text, bounded: !$outer, dialect: $this->dialect, modes: $modes)];
         }
 
         $nodes = [];
@@ -72,7 +69,7 @@ final class SqlNodeBuilder
                 continue;
             }
             if ($text !== '' && !($trimEdges && $nodes === [] && trim($text) === '')) {
-                $nodes[] = SqlTextProcessor::parse($text, $sources, beforeDynamicTag: true, dialect: $this->dialect);
+                $nodes[] = SqlTextProcessor::parse($text, $sources, beforeDynamicTag: true, dialect: $this->dialect, modes: $modes);
             }
             $text = '';
             $sources = [];
@@ -84,7 +81,7 @@ final class SqlNodeBuilder
             $nodes[] = $this->instruction($child, $node, $path);
         }
         if ($text !== '' && !($trimEdges && trim($text) === '')) {
-            $nodes[] = SqlTextProcessor::parse($text, $sources, bounded: !$outer || $nodes !== [], dialect: $this->dialect);
+            $nodes[] = SqlTextProcessor::parse($text, $sources, bounded: !$outer || $nodes !== [], dialect: $this->dialect, modes: $modes);
         }
         return $nodes;
     }

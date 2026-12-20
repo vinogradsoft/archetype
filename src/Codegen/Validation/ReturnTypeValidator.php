@@ -164,7 +164,7 @@ final class ReturnTypeValidator
     {
         $type = $statement->getReturnType() ?? 'mixed';
         $kind = $statement->kind;
-        if ($statement->requiresLastInsertId() && SqlClauses::hasConflictUpdate($statement->sql, $this->dialect?->lexerMode() ?? 'standard')) {
+        if ($statement->requiresLastInsertId() && $this->hasConflictUpdate($statement)) {
             throw new MappingException(
                 "Insert '{$statement->id}' uses ON CONFLICT DO UPDATE. Specify returning to retrieve the affected key."
             );
@@ -175,6 +175,15 @@ final class ReturnTypeValidator
             return;
         }
         throw new MappingException("Unsupported return type for {$kind}: {$type}");
+    }
+
+    private function hasConflictUpdate(StatementIr $statement): bool
+    {
+        $insert = $statement->insert;
+        if ($insert?->upsertDialect !== null) {
+            return $insert->upsertDialect === 'pg' && $insert->upsertUpdateColumns !== [];
+        }
+        return SqlClauses::hasConflictUpdate($statement->sql, $this->dialect?->lexerMode() ?? 'standard');
     }
 
     private function validateSelectKey(StatementIr $statement, SelectKeyIr $key): void

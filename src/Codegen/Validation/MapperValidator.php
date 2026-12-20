@@ -81,6 +81,8 @@ final class MapperValidator
                 $policies->validateBindings($method->statement);
                 if ($method->statement->select !== null) {
                     $selects->validateStatement($mapper, $method);
+                } elseif ($method->statement->insert !== null) {
+                    UpsertValidator::validate($method->statement, $linked->dialect);
                 }
             } catch (MappingException $error) {
                 throw $error->inStatement($method->statement);
