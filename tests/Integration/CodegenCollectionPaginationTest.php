@@ -20,6 +20,7 @@ use Test\Generated\CollectionPaging\SeparateCursor;
 use Test\Generated\CollectionPaging\SeparateFilter;
 use Test\Generated\CollectionPaging\SeparatePage;
 use Test\Generated\CollectionPaging\SeparateRegistry;
+use Test\Support\GeneratedClasses;
 use Test\Support\SqliteAccess;
 
 final class CodegenCollectionPaginationTest extends TestCase
@@ -177,9 +178,9 @@ XML;
         $direct = $compiler->compileXml($xml);
         self::assertSame(['SeparatePage'], $composed->criteria['SeparateFilter']->pageTypes);
         self::assertEquals($direct->criteria, $composed->criteria);
-        $expected = $generator->generate($direct);
-        self::assertSame($expected, $generator->generate($composed));
-        self::assertSame($expected, $generator->generate($composed));
+        $expected = $generator->generate($direct)->all();
+        self::assertSame($expected, $generator->generate($composed)->all());
+        self::assertSame($expected, $generator->generate($composed)->all());
     }
 
     public function testSecondarySelectWithAnExplicitMapCanPageFilteredOwners(): void
@@ -440,9 +441,7 @@ XML);
     private function generate(string $xml): CompiledMapping
     {
         $mapping = (new MappingCompiler())->compileXml($xml);
-        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         return $mapping;
     }
 }

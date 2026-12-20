@@ -48,7 +48,7 @@ final class CodegenBindTest extends TestCase
         $this->assertSame(['username'], $statement->inputs->bindParams);
 
         $generator = new StubGenerator();
-        $files = $generator->generate($mapping);
+        $files = $generator->generate($mapping)->all();
         $path = 'Archetype/Codegen/User/ExampleUser/ExampleUserDataAccess.php';
 
         $this->assertArrayHasKey($path, $files);
@@ -64,7 +64,7 @@ final class CodegenBindTest extends TestCase
         $mapping = $compiler->compileFile($path);
 
         $generator = new StubGenerator();
-        $files = $generator->generate($mapping);
+        $files = $generator->generate($mapping)->all();
         $path = 'Archetype/Codegen/User/ExampleUser/ExampleUserDataAccess.php';
 
         $this->assertArrayHasKey($path, $files);
@@ -86,7 +86,7 @@ final class CodegenBindTest extends TestCase
         $mapping = $compiler->compileFile($path);
 
         $generator = new StubGenerator();
-        $files = $generator->generate($mapping);
+        $files = $generator->generate($mapping)->all();
         $path = 'Archetype/Codegen/User/ExampleUser/ExampleUserDataAccess.php';
 
         $this->assertArrayHasKey($path, $files);

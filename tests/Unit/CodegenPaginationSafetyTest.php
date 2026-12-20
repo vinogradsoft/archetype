@@ -7,15 +7,14 @@ use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\Pagination\ExamplePagination\UserPage;
 use PHPUnit\Framework\TestCase;
+use Test\Support\GeneratedClasses;
 
 final class CodegenPaginationSafetyTest extends TestCase
 {
     public function testOverflowDoesNotPartiallyChangeThePage(): void
     {
         $mapping = (new MappingCompiler())->compileFile($this->rootPath('tests/fixtures/xml/codegen/codegen-pagination.xml'));
-        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $page = (new UserPage())->page(2, 10);
         try {
             $page->page(PHP_INT_MAX, 2);
@@ -35,7 +34,7 @@ final class CodegenPaginationSafetyTest extends TestCase
         $mapping = $compiler->compileFile($path);
 
         $generator = new StubGenerator();
-        $files = $generator->generate($mapping);
+        $files = $generator->generate($mapping)->all();
 
         $paginationPath = 'Archetype/Codegen/Pagination/ExamplePagination/UserPage.php';
         $this->assertArrayHasKey($paginationPath, $files);
@@ -57,7 +56,7 @@ final class CodegenPaginationSafetyTest extends TestCase
         $mapping = $compiler->compileFile($path);
 
         $generator = new StubGenerator();
-        $files = $generator->generate($mapping);
+        $files = $generator->generate($mapping)->all();
 
         $paginationPath = 'Archetype/Codegen/Pagination/ExampleKeyset/UserKeyset.php';
         $this->assertArrayHasKey($paginationPath, $files);

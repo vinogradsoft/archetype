@@ -6,6 +6,7 @@ namespace Test\Integration;
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\MappingException;
+use Archetype\Codegen\Output\GenerationPublisher;
 use Archetype\Codegen\Sti\ExampleSti\Cat;
 use Archetype\Codegen\Sti\ExampleSti\Dog;
 use PHPUnit\Framework\TestCase;
@@ -34,7 +35,8 @@ final class CodegenStiIntegrationTest extends TestCase
             ['<mapper classPrefix="NumericAnimal" ', 'value="1"', 'value="01"', 'property="type" column="type" cast="string"'],
             $xml
         ));
-        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
+        $generated = (new StubGenerator())->generate($mapping);
+        foreach (GenerationPublisher::publish($generated, $this->rootPath('var/generated'))->paths as $file) {
             if (str_ends_with($file, 'ObjectConstructor.php')) {
                 require_once $file;
             }
@@ -117,11 +119,12 @@ final class CodegenStiIntegrationTest extends TestCase
         self::assertFalse($mapping->writes->graph->enabled);
 
         $generator = new StubGenerator();
-        $files = $generator->generate($mapping);
+        $generated = $generator->generate($mapping);
+        $files = $generated->all();
         $mapper = $files['Archetype/Codegen/Sti/ExampleSti/AliasAnimalMapper.php'];
         $snapshot = $this->extractMethodBlock($mapper, 'snapshotAnimal');
         self::assertSame(1, substr_count($snapshot, 'return $this->snapshotDog($entity);'));
-        foreach ($generator->writeFiles($files, $this->rootPath('var/generated')) as $file) {
+        foreach (GenerationPublisher::publish($generated, $this->rootPath('var/generated'))->paths as $file) {
             if (str_ends_with($file, 'ObjectConstructor.php')) {
                 require_once $file;
             }
@@ -165,7 +168,8 @@ final class CodegenStiIntegrationTest extends TestCase
     public function testDefaultBaseAllowsAProtectedConstructorWhenHydratingWithoutIt(): void
     {
         $mapping = (new MappingCompiler())->compileXml($this->baseMapping(ProtectedAnimal::class));
-        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
+        $generated = (new StubGenerator())->generate($mapping);
+        foreach (GenerationPublisher::publish($generated, $this->rootPath('var/generated'))->paths as $file) {
             if (str_ends_with($file, 'ObjectConstructor.php')) {
                 require_once $file;
             }
@@ -183,7 +187,7 @@ final class CodegenStiIntegrationTest extends TestCase
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
-        $files = $generator->generate($mapping);
+        $files = $generator->generate($mapping)->all();
 
         $objectConstructorPath = 'Archetype/Codegen/Sti/ExampleSti/ExampleStiObjectConstructor.php';
         $this->assertArrayHasKey($objectConstructorPath, $files);

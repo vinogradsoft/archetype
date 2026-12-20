@@ -17,7 +17,7 @@ final class CodegenHotPathIntegrationTest extends TestCase
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
-        $files = $generator->generate($mapping);
+        $files = $generator->generate($mapping)->all();
 
         $dataAccessPath = 'Archetype/Codegen/User/ExampleUser/ExampleUserDataAccess.php';
         $this->assertArrayHasKey($dataAccessPath, $files);
@@ -39,7 +39,7 @@ final class CodegenHotPathIntegrationTest extends TestCase
     {
         $path = $this->rootPath('tests/fixtures/xml/e2e/e2e-user.xml');
         $mapping = (new MappingCompiler())->compileFile($path);
-        $files = (new StubGenerator())->generate($mapping);
+        $files = (new StubGenerator())->generate($mapping)->all();
         $block = $this->extractMethodBlock($files['Archetype/E2E/User/UserDataAccess.php'], 'updateUser');
 
         self::assertStringContainsString('WHERE id = :user__id', $block);
@@ -55,7 +55,7 @@ final class CodegenHotPathIntegrationTest extends TestCase
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
-        $files = $generator->generate($mapping);
+        $files = $generator->generate($mapping)->all();
 
         $dataAccessPath = 'Archetype/Codegen/Trim/ExampleTrim/ExampleTrimDataAccess.php';
         $this->assertArrayHasKey($dataAccessPath, $files);

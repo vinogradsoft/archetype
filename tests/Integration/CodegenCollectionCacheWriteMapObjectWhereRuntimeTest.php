@@ -14,6 +14,7 @@ use Archetype\Codegen\Post\ExampleWriteMapObjectWhereCache\Post;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
 use PHPUnit\Framework\TestCase;
+use Test\Support\GeneratedClasses;
 use Test\Support\SqliteAccess;
 
 /** @requires extension pdo_sqlite */
@@ -31,9 +32,7 @@ final class CodegenCollectionCacheWriteMapObjectWhereRuntimeTest extends TestCas
         );
         foreach ([$xml, $withTargets] as $source) {
             $mapping = (new MappingCompiler())->compileXml($source);
-            foreach ((new StubGenerator())->write($mapping, $root . '/var/generated') as $file) {
-                require_once $file;
-            }
+            GeneratedClasses::load((new StubGenerator())->generate($mapping));
         }
     }
 

@@ -11,6 +11,7 @@ use Archetype\E2E\CriteriaPagination\UserCriteria;
 use Archetype\E2E\CriteriaPagination\UserPage;
 use Archetype\Query\Query;
 use PHPUnit\Framework\TestCase;
+use Test\Support\GeneratedClasses;
 
 final class DbE2eCriteriaPaginationTest extends TestCase
 {
@@ -20,9 +21,7 @@ final class DbE2eCriteriaPaginationTest extends TestCase
     {
         $root = dirname(__DIR__, 2);
         $mapping = (new MappingCompiler())->compileFile($root . '/tests/fixtures/xml/e2e/e2e-criteria-pagination.xml');
-        foreach ((new StubGenerator())->write($mapping, $root . '/var/generated') as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
     }
 
     public function testCriteriaAndPaginationWithPostgres(): void

@@ -13,6 +13,7 @@ use Archetype\Database\PdoClient;
 use Archetype\Mapper\MapperRegistry;
 use Archetype\Mapper\UnitOfWork;
 use PHPUnit\Framework\TestCase;
+use Test\Support\GeneratedClasses;
 use Test\Support\SqliteAccess;
 
 class Asset
@@ -129,9 +130,7 @@ final class CodegenWriteGraphInheritanceTest extends TestCase
     public static function setUpBeforeClass(): void
     {
         $mapping = (new MappingCompiler())->compileXml(self::XML);
-        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
     }
 
     protected function setUp(): void
@@ -256,9 +255,7 @@ final class CodegenWriteGraphInheritanceTest extends TestCase
         $mapping = (new MappingCompiler())->compileXml(str_replace(
             ['classPrefix="Assets"', 'nonstrict_read_write'], ['classPrefix="Refresh"', 'read_write'], self::XML
         ));
-        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $mapper = RefreshRegistry::create($this->clients, $this->cache);
         $image = $mapper->find(1);
         $image->caption = 'refreshed';
@@ -282,9 +279,7 @@ final class CodegenWriteGraphInheritanceTest extends TestCase
         $xml = preg_replace('~<discriminator .*?</discriminator>~s', '', self::XML);
         $mapping = (new MappingCompiler())->compileXml(str_replace('classPrefix="Assets"', 'classPrefix="Plain"', $xml));
         self::assertFalse($mapping->mapper->getResultMap('Asset')->hasDiscriminator());
-        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $preview = new Preview();
         $preview->id = 3;
         $preview->title = 'invalid';
@@ -321,9 +316,7 @@ final class CodegenWriteGraphInheritanceTest extends TestCase
             self::batchXml()
         );
         $mapping = (new MappingCompiler())->compileXml($xml);
-        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $preview = new Preview();
         $preview->id = 4;
         $preview->title = 'invalid';

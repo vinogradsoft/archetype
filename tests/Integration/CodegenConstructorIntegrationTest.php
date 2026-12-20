@@ -6,6 +6,7 @@ namespace Test\Integration;
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
 use PHPUnit\Framework\TestCase;
+use Test\Support\GeneratedClasses;
 
 final readonly class LabelPair
 {
@@ -40,9 +41,7 @@ final class CodegenConstructorIntegrationTest extends TestCase
               <select id="labels" resultMap="Record">SELECT * FROM records</select>
             </mapper>
             XML);
-        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $record = (new LabelObjectConstructor())->buildForLabelRecord([
             'name' => 'a', 'alias' => 'b', 'label_primary_name' => 'c', 'label_alternate_name' => 'd',
         ]);
@@ -58,7 +57,7 @@ final class CodegenConstructorIntegrationTest extends TestCase
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
-        $files = $generator->generate($mapping);
+        $files = $generator->generate($mapping)->all();
 
         $objectConstructorPath = 'Archetype/Codegen/User/ExampleConstructor/ExampleConstructorObjectConstructor.php';
         $this->assertArrayHasKey($objectConstructorPath, $files);

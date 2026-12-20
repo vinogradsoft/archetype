@@ -14,6 +14,7 @@ use Archetype\Database\PdoClient;
 use PHPUnit\Framework\TestCase;
 use Test\Generated\ResultShapes\ResultShapesRegistry;
 use Test\Generated\ResultShapes\ResultShapesRepository;
+use Test\Support\GeneratedClasses;
 use Test\Support\SqliteAccess;
 
 interface Queries
@@ -59,9 +60,7 @@ XML);
         self::assertSame(["Return type 'mixed' for select is allowed but not recommended: rows"], $warnings);
         self::assertSame(SelectResult::Rows, $mapping->select('rows')->result);
         self::assertSame(DmlResult::Row, $mapping->dml('add')->result);
-        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
     }
 
     protected function setUp(): void

@@ -17,7 +17,7 @@ final class CodegenEntityCacheIntegrationTest extends TestCase
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
-        $files = $generator->generate($mapping);
+        $files = $generator->generate($mapping)->all();
 
         $mapperPath = 'Archetype/Codegen/User/ExampleCrud/ExampleCrudMapper.php';
         $registryPath = 'Archetype/Codegen/User/ExampleCrud/ExampleCrudRegistry.php';
@@ -77,7 +77,7 @@ final class CodegenEntityCacheIntegrationTest extends TestCase
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
-        $files = $generator->generate($mapping);
+        $files = $generator->generate($mapping)->all();
 
         $mapperPath = 'Archetype/Codegen/User/ExampleCrud/ExampleCrudMapper.php';
         $registryPath = 'Archetype/Codegen/User/ExampleCrud/ExampleCrudRegistry.php';
@@ -100,7 +100,7 @@ final class CodegenEntityCacheIntegrationTest extends TestCase
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
-        $files = $generator->generate($mapping);
+        $files = $generator->generate($mapping)->all();
 
         $mapperPath = 'Archetype/Codegen/Composite/ExampleComposite/ExampleCompositeMapper.php';
         $this->assertArrayHasKey($mapperPath, $files);
@@ -133,7 +133,7 @@ final class CodegenEntityCacheIntegrationTest extends TestCase
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
-        $files = $generator->generate($mapping);
+        $files = $generator->generate($mapping)->all();
 
         $mapperPath = 'Archetype/Codegen/Sti/ExampleSti/ExampleStiMapper.php';
         $this->assertArrayHasKey($mapperPath, $files);
@@ -152,7 +152,7 @@ final class CodegenEntityCacheIntegrationTest extends TestCase
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
-        $files = $generator->generate($mapping);
+        $files = $generator->generate($mapping)->all();
 
         $mapperPath = 'Archetype/Codegen/User/ExampleOptimistic/ExampleOptimisticMapper.php';
         $this->assertArrayHasKey($mapperPath, $files);
@@ -178,7 +178,7 @@ final class CodegenEntityCacheIntegrationTest extends TestCase
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
-        $files = $generator->generate($mapping);
+        $files = $generator->generate($mapping)->all();
 
         $mapperPath = 'Archetype/Codegen/User/ExampleCrudRw/ExampleCrudRwMapper.php';
         $dataAccessPath = 'Archetype/Codegen/User/ExampleCrudRw/ExampleCrudRwDataAccess.php';

@@ -12,6 +12,7 @@ use Archetype\Codegen\Runtime\MapperHelper;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
 use PHPUnit\Framework\TestCase;
+use Test\Support\GeneratedClasses;
 use Test\Support\SqliteAccess;
 
 final class CodegenWriteGraphUpdateBatchTest extends TestCase
@@ -24,7 +25,7 @@ final class CodegenWriteGraphUpdateBatchTest extends TestCase
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
-        $files = $generator->generate($mapping);
+        $files = $generator->generate($mapping)->all();
 
         $mapperPath = 'Archetype/Codegen/Relations/ExampleUpdateBatch/ExampleUpdateBatchMapper.php';
         $this->assertArrayHasKey($mapperPath, $files);
@@ -48,9 +49,7 @@ final class CodegenWriteGraphUpdateBatchTest extends TestCase
     public function testUnsupportedFieldUpdateCannotWriteOwnedChildrenFirst(): void
     {
         $mapping = (new MappingCompiler())->compileFile($this->rootPath('tests/fixtures/xml/write-graph/write-graph-update-batch.xml'));
-        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $db = new PdoClient(new SqliteAccess([]));
         $db->update('CREATE TABLE users (id INTEGER PRIMARY KEY)');
         $db->update('CREATE TABLE projects (id INTEGER PRIMARY KEY, name TEXT)');

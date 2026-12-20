@@ -39,7 +39,7 @@ final class CodegenTool
         $generator = new StubGenerator($this->classes, $this->collections);
         $output = new GeneratedFiles();
         foreach ($compiled as $source => $mapping) {
-            $output->add($source, $generator->generate($mapping));
+            $output->add($source, $generator->generate($mapping)->all());
             $mappers[$source] = $mapping->mapper;
         }
         $aggregate = new AggregateOrderGenerator($this->classes);

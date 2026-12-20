@@ -95,7 +95,7 @@ XML);
   <resultMap id="Record" type="Example\EmbeddableAddress"><id property="id" column="id"/></resultMap>
 </mapper>
 XML);
-        $code = (new StubGenerator())->generate($mapping)['Example/Read/ReadObjectConstructor.php'];
+        $code = (new StubGenerator())->generate($mapping)->all()['Example/Read/ReadObjectConstructor.php'];
         self::assertSame(1, substr_count($code, 'function refEmbeddableAddress('));
         self::assertStringContainsString('function buildEmbeddableForAddress(', $code);
     }
@@ -122,7 +122,7 @@ XML;
   <resultMap id="Record" type="_ExternalRecord"><id property="id" column="id"/></resultMap>
 </mapper>
 XML);
-        $files = (new StubGenerator())->generate($mapping);
+        $files = (new StubGenerator())->generate($mapping)->all();
         self::assertArrayHasKey('Example/Read/ReadMapper.php', $files);
     }
 
@@ -130,7 +130,7 @@ XML);
     {
         $xml = str_replace('classPrefix="Labels"', 'classPrefix="label"', self::XML);
         $mapping = (new MappingCompiler())->compileXml($xml);
-        $files = (new StubGenerator())->generate($mapping);
+        $files = (new StubGenerator())->generate($mapping)->all();
         self::assertArrayHasKey('Test/Unit/labelRepositoryImpl.php', $files);
         self::assertArrayNotHasKey('Test/Unit/labelRepository.php', $files);
     }
@@ -162,8 +162,8 @@ XML);
         $mapperPost = $compiler->compileFile($this->rootPath('tests/fixtures/xml/mapper/mapper-name-same-namespace-post.xml'));
 
         $generator = new StubGenerator();
-        $filesUser = $generator->generate($mapperUser);
-        $filesPost = $generator->generate($mapperPost);
+        $filesUser = $generator->generate($mapperUser)->all();
+        $filesPost = $generator->generate($mapperPost)->all();
 
         $overlap = array_values(array_intersect(array_keys($filesUser), array_keys($filesPost)));
         $this->assertSame([], $overlap);
@@ -188,7 +188,7 @@ XML);
     public function testStatementNameIsAvailableWhenNoPrivateExecutionMethodIsGenerated(): void
     {
         $mapping = (new MappingCompiler())->compileXml(self::XML);
-        $code = (new StubGenerator())->generate($mapping)['Test/Unit/LabelsMapper.php'];
+        $code = (new StubGenerator())->generate($mapping)->all()['Test/Unit/LabelsMapper.php'];
         self::assertStringContainsString('public function executeSaveDml(', $code);
         self::assertSame(1, substr_count($code, 'function executeSaveDml('));
     }

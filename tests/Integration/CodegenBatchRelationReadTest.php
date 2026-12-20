@@ -17,6 +17,7 @@ use PHPUnit\Framework\TestCase;
 use Test\Integration\BatchRead\BatchReadMapper;
 use Test\Integration\BatchRead\BatchReadRegistry;
 use Test\Integration\BatchRead\RemoteBatchRegistry;
+use Test\Support\GeneratedClasses;
 use Test\Support\SqliteAccess;
 
 /** @requires extension pdo_sqlite */
@@ -110,9 +111,7 @@ XML;
         }
         foreach ([$xml, $remote] as $mapping) {
             $mapping = (new MappingCompiler())->compileXml($mapping);
-            foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
-                require_once $file;
-            }
+            GeneratedClasses::load((new StubGenerator())->generate($mapping));
         }
     }
 

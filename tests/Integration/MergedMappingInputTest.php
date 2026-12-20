@@ -7,6 +7,7 @@ use Archetype\Cli\ArchetypeApplication;
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\MappingException;
+use Archetype\Codegen\Output\GenerationPublisher;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
 use Archetype\Mapper\MapperRegistry;
@@ -597,12 +598,12 @@ XML;
         (new CodegenTool())->execute(new CodegenOptions($inputs, outDir: $this->dir . '/php'));
         $compiler = new MappingCompiler();
         $generator = new StubGenerator();
-        $files = $generator->generate($compiler->compileXml($head . $fragment . $statement . '</mapper>'));
+        $files = $generator->generate($compiler->compileXml($head . $fragment . $statement . '</mapper>'))->all();
         foreach (["'a#{p}'", "'a<!-- x -->#{p}'", "'a<![CDATA[#{p}]]>'"] as $literal) {
             $sql = '<select id="read" resultType="array">SELECT ' . $literal . ' AS n</select>';
             $compiled = $compiler->compileXml($head . $sql . '</mapper>');
             self::assertSame([], $compiled->mapper->getStatement('read')->inputs->params);
-            self::assertSame($files, $generator->generate($compiled));
+            self::assertSame($files, $generator->generate($compiled)->all());
         }
         foreach ($files as $file => $php) {
             $path = $this->dir . '/php/' . $file;
@@ -663,23 +664,24 @@ XML);
         self::assertDirectoryDoesNotExist($out);
     }
 
-    public function testCompletedPlansCanBeReusedAcrossGenerateAndWrite(): void
+    public function testCompletedPlansCanBeReusedAcrossGenerationAndPublication(): void
     {
         $xml = file_get_contents(dirname(__DIR__) . '/fixtures/xml/codegen/codegen-post-select-collection-cache-write-map-alias-where.xml');
         $mapping = (new MappingCompiler())->compileXml($xml);
         $before = serialize($mapping);
         $renderer = new StubGenerator();
-        $expected = $renderer->generate($mapping);
+        $generated = $renderer->generate($mapping);
+        $expected = $generated->all();
         foreach (['first', 'second'] as $output) {
             $dir = $this->dir . '/' . $output;
-            $files = $renderer->write($mapping, $dir);
+            $files = GenerationPublisher::publish($generated, $dir)->paths;
             self::assertCount(count($expected), $files);
             foreach ($expected as $path => $php) {
                 self::assertSame($php, file_get_contents($dir . '/' . $path));
             }
         }
         self::assertSame($before, serialize($mapping));
-        self::assertSame($expected, $renderer->generate(unserialize($before)));
+        self::assertSame($expected, $renderer->generate(unserialize($before))->all());
     }
 
     public function testOverrideReplacesOnlyTheNamedSqlProfileAndKeepsOtherQueries(): void

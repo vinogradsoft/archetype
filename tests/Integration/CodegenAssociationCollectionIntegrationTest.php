@@ -23,6 +23,7 @@ use Archetype\Mapper\IdentityKey;
 use Archetype\Mapper\SharedIdentityMap;
 use Archetype\Mapper\SharedSnapshotMap;
 use PHPUnit\Framework\TestCase;
+use Test\Support\GeneratedClasses;
 
 interface JoinClient extends Client, ProviderCapabilitiesProvider {}
 
@@ -36,9 +37,7 @@ final class CodegenAssociationCollectionIntegrationTest extends TestCase
             ['<mapper classPrefix="JoinedLocked" ', '<select lock="update" ', 'JOIN'],
             $xml
         ));
-        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $tx = $this->createStub(TransactionExecutor::class);
         $tx->method('getLevel')->willReturn(1);
         $tx->method('getScopeId')->willReturn(7);
@@ -81,9 +80,7 @@ final class CodegenAssociationCollectionIntegrationTest extends TestCase
     public function testJoinedObjectsShareIdentityWithoutSharingCollectionMembership(): void
     {
         $mapping = (new MappingCompiler())->compileFile($this->rootPath('tests/fixtures/xml/codegen/codegen-post-nested.xml'));
-        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $first = ['post_id' => 1, 'post_title' => 'First', 'user_id' => 7, 'user_username' => 'Alice',
             'comment_id' => 4, 'comment_body' => 'Initial'];
         $rows = [
@@ -157,9 +154,7 @@ final class CodegenAssociationCollectionIntegrationTest extends TestCase
   </select>
 </mapper>
 XML);
-        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $base = ['id' => 1, 'comment_user_id' => 7, 'comment_user_username' => 'Database'];
         $client = $this->createStub(Client::class);
         $client->method('selectStream')->willReturn([
@@ -191,9 +186,7 @@ XML);
     public function testFailedCursorDoesNotPublishAPartialGraphOrDiscardManagedState(): void
     {
         $mapping = (new MappingCompiler())->compileFile($this->rootPath('tests/fixtures/xml/codegen/codegen-post-nested.xml'));
-        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $client = $this->createMock(Client::class);
         $client->expects(self::never())->method('select');
         $client->expects(self::once())->method('selectStream')->willReturnCallback(static function (): iterable {
@@ -245,9 +238,7 @@ XML);
   </select>
 </mapper>
 XML);
-        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         foreach ([true, false] as $stream) {
             $client = $this->createMock(JoinClient::class);
             $client->method('providerCapabilities')->willReturn(new ProviderCapabilities(true, true, true, true, $stream, true, true));
@@ -287,9 +278,7 @@ XML);
   </select>
 </mapper>
 XML);
-        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $row = ['user_username' => 'Same'];
         $client = $this->createStub(Client::class);
         $client->method('selectStream')->willReturn([
@@ -339,7 +328,7 @@ XML);
             $compiler->compileFile($path . '-select-batch.xml'),
             $secondary,
         ] as $mapping) {
-            $files = $generator->generate($mapping);
+            $files = $generator->generate($mapping)->all();
             $access = $files['Archetype/Codegen/Post/ExampleNested/ExampleNestedDataAccess.php'];
             self::assertStringContainsString('function findPostsByUser(int $userId): array', $access);
             self::assertStringNotContainsString('selectStream(', $access);
@@ -354,7 +343,7 @@ XML);
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
-        $files = $generator->generate($mapping);
+        $files = $generator->generate($mapping)->all();
 
         $mapperPath = 'Archetype/Codegen/Post/ExampleNested/ExampleNestedMapper.php';
         $this->assertArrayHasKey($mapperPath, $files);

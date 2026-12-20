@@ -17,7 +17,7 @@ final class CodegenWriteGraphInsertBatchTest extends TestCase
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
-        $files = $generator->generate($mapping);
+        $files = $generator->generate($mapping)->all();
 
         $mapperPath = 'Archetype/Codegen/Relations/ExampleInsertBatch/ExampleInsertBatchMapper.php';
         $this->assertArrayHasKey($mapperPath, $files);

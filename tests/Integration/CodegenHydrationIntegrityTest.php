@@ -11,6 +11,7 @@ use Archetype\Database\PdoTransactionExecutor;
 use Archetype\Mapper\MapperRegistry;
 use Archetype\Mapper\UnitOfWork;
 use PHPUnit\Framework\TestCase;
+use Test\Support\GeneratedClasses;
 
 final class Inspection
 {
@@ -74,9 +75,7 @@ final class CodegenHydrationIntegrityTest extends TestCase
               </update>
             </mapper>
             XML);
-        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
     }
 
     private function mapper(array ...$rows): InspectionMapper

@@ -10,6 +10,7 @@ use Archetype\Database\PdoClient;
 use Archetype\Mapper\MapperRegistry;
 use Archetype\Mapper\UnitOfWork;
 use PHPUnit\Framework\TestCase;
+use Test\Support\GeneratedClasses;
 use Test\Support\SqliteAccess;
 
 final class Folder
@@ -88,9 +89,7 @@ final class CodegenLinkReplacementTest extends TestCase
               <insert id="link">INSERT INTO links (folder_id, tag_id) VALUES (#{folder.id}, #{tag.id})</insert>
             </mapper>
             XML);
-        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
     }
 
     protected function setUp(): void
@@ -134,9 +133,7 @@ final class CodegenLinkReplacementTest extends TestCase
               <insert id="link">INSERT INTO links VALUES (#{folder.id}, #{tag.id})</insert>
             </mapper>
             XML);
-        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $clients = new ClientRegistry();
         $clients->register('default', fn() => $this->db);
         $mapper = SingleLinkRegistry::create($clients);

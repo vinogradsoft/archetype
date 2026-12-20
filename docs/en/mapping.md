@@ -290,6 +290,7 @@ Use `returning="id"` with `pg` to retrieve the affected key. A skipped row needs
 ```php
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
+use Archetype\Codegen\Output\GenerationPublisher;
 use Archetype\Sql\SqlDialect;
 
 $compiler = new MappingCompiler();
@@ -300,12 +301,16 @@ $variant = $read->sql->primary;
 $bindings = $variant->bindings;             // ['user__id' => 'user.id']
 $shape = $read->result->value;              // 'entities'
 
-$generator = new StubGenerator();
-$phpByPath = $generator->generate($mapping);
-$written = $generator->write($mapping, __DIR__ . '/var/generated');
+$output = (new StubGenerator())->generate($mapping);
+$phpByPath = $output->all();
+$baseDir = __DIR__ . '/var/generated';
+$preview = GenerationPublisher::publish($output, $baseDir, dryRun: true);
+$written = GenerationPublisher::publish($output, $baseDir)->paths;
 ```
 
-Use `generate()` for in-memory output keyed by relative path or `write()` to generate and publish files. Use [`codegen`](cli.md) for merged XML, attributes across multiple inputs and aggregate ordering.
+`generate()` returns [`GeneratedFiles`](../../src/Codegen/Generator/GeneratedFiles.php) in memory. Use `all()` to read the PHP source by relative path. To migrate from `$generator->write($mapping, $baseDir)`, generate once and pass the result to [`GenerationPublisher::publish()`](../../src/Codegen/Output/GenerationPublisher.php). The preview is optional. Both calls check PHP syntax. The returned `paths` include unchanged files.
+
+For custom output, replace `writeFiles()` with `$output = new \Archetype\Codegen\Generator\GeneratedFiles()`, call `$output->add($source, $phpByPath)` separately for each source, then publish the set once. Combining the arrays first can hide duplicate paths. Use [`codegen`](cli.md) for merged XML, attributes across multiple inputs and aggregate ordering.
 
 The compiler, database clients and query builder share the lexer and clause rules in `Archetype\Sql`. `SqlDialect::lexerMode()` selects quoting and comment rules. For example, MySQL and MariaDB share a lexer mode, but `Codegen\Dialect\SqlGrammar` selects `FOR SHARE` for MySQL and `LOCK IN SHARE MODE` for MariaDB. A fixed target resolves these choices during compilation without opening a connection. The generated method still checks [the capabilities reported by the client](runtime.md#register-a-client-factory).
 
@@ -325,7 +330,7 @@ Use `$mapping->statement($id)` for either kind of method. The typed lookups `sel
 
 For a read, `result` distinguishes one value, a list of values, raw rows, one entity and a list of entities. A `SELECT` with `resultType="array"` and a `mixed` return type returns a list of rows, including an empty list when nothing matches. An `INSERT` with `returning="*"`, no result map and a `?array` return type returns one row or `null`. The write plan also specifies the key source, assignments and cache effects.
 
-For each path in `$read->relations?->selects ?? []`, inspect `$path->load`. A `DirectSelectPlan` reuses the result for repeated owner keys within that path. A `BatchSelectPlan` groups rows by the owner columns and carries the optional `batchChunk`. A `LazyRelationPlan` supplies the proxy and loader. Resolve a method with `$mapping->select($load->selectId)` or, for a batch, `$mapping->select($load->batchSelectId)`. These IDs can be equal. The path keeps its own prefix when two joins share the same load.
+For each path in `$read->relations?->selects ?? []`, set `$load = $path->load`. A `DirectSelectPlan` reuses the result for repeated owner keys within that path. A `BatchSelectPlan` groups rows by the owner columns and carries the optional `batchChunk`. A `LazyRelationPlan` supplies the proxy and loader. Resolve a method with `$mapping->select($load->selectId)` or, for a batch, `$mapping->select($load->batchSelectId)`. These IDs can be equal. The path keeps its own prefix when two joins share the same load.
 
 Read `$mapping->criteria[$id]->canPage` to check whether the generated class offers row bounds. Its `pageTypes` list contains the distinct offset page types accepted by `apply()`, in the order of the selected statements. Keyset pages apply separately.
 
@@ -422,7 +427,7 @@ $collections = new class extends CollectionCacheRenderer {
 };
 
 $generator = new StubGenerator(classes: $classes, collections: $collections);
-$files = $generator->generate($mapping);
+$files = $generator->generate($mapping)->all();
 ```
 
 `Archetype\Tool\CodegenTool` accepts the same `classes` and `collections` arguments. This replaces file-based template overrides. `AggregateOrderPlan` combines all compiled inputs before the shared writer renders `AggregateOrder`. During a preview or publication the publisher parses every generated PHP file with `PhpToken::tokenize(..., TOKEN_PARSE)`. An invalid custom fragment leaves the previous files and managed manifest intact.

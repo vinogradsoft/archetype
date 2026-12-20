@@ -20,6 +20,7 @@ use Archetype\Sql\SqlDialect;
 use Archetype\Tool\DiagnosticsOptions;
 use Archetype\Tool\DiagnosticsTool;
 use PHPUnit\Framework\TestCase;
+use Test\Support\GeneratedClasses;
 
 abstract class Review
 {
@@ -60,9 +61,7 @@ final class DbE2ePessimisticLockTest extends TestCase
     {
         $root = dirname(__DIR__, 2);
         $mapping = (new MappingCompiler())->compileFile($root . '/tests/fixtures/xml/e2e/e2e-pessimistic-lock.xml');
-        foreach ((new StubGenerator())->write($mapping, $root . '/var/generated') as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
     }
 
     public static function engines(): iterable
@@ -152,9 +151,7 @@ final class DbE2ePessimisticLockTest extends TestCase
               </update>
             </mapper>
             XML);
-        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         return ReviewRegistry::create($this->first);
     }
 
@@ -304,9 +301,7 @@ final class DbE2ePessimisticLockTest extends TestCase
         $mapping = (new MappingCompiler())->compileXml($xml, dialect: $target);
         self::assertSame($target === SqlDialect::MariaDb ? 'LOCK IN SHARE MODE' : 'FOR SHARE', $mapping->statement('share')->sql->lock);
         self::assertSame([], $mapping->statement('share')->sql->lockOverrides);
-        foreach ((new StubGenerator())->write($mapping, $root . '/var/generated') as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $registry = 'Archetype\\E2E\\PessimisticLock\\' . $prefix . 'Registry';
         $mapper = $registry::create($this->first);
         $this->first->withTransaction(['default'], function () use ($driver, $mapper): void {

@@ -15,6 +15,7 @@ use Test\Generated\AttributeNames\AttributeNamesRepository;
 use Test\Generated\ImplicitNames\ImplicitNamesRegistry;
 use Test\Generated\LocalNames\LocalNamesRegistry;
 use Test\Generated\LocalNames\LocalNamesRepository;
+use Test\Support\GeneratedClasses;
 use Test\Support\SqliteAccess;
 
 interface Queries
@@ -77,9 +78,7 @@ XML;
     {
         $mapping = (new MappingCompiler())->compileXml(self::XML);
         $generator = new StubGenerator();
-        foreach ($generator->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load($generator->generate($mapping));
     }
 
     protected function setUp(): void
@@ -173,8 +172,8 @@ XML;
     {
         $mapping = (new MappingCompiler())->compileXml(self::XML);
         $generator = new StubGenerator();
-        $files = $generator->generate($mapping);
-        self::assertSame($files, $generator->generate($mapping));
+        $files = $generator->generate($mapping)->all();
+        self::assertSame($files, $generator->generate($mapping)->all());
         $php = implode("\n", $files);
         self::assertStringNotContainsString('Archetype\Codegen\Generator', $php);
         self::assertStringNotContainsString('$__arg1 = ', $php);
@@ -195,11 +194,10 @@ XML;
             XML);
         $generator = new StubGenerator();
         foreach ([$implicit, $compiler->compileAttributes(AttributeQueries::class)] as $mapping) {
-            $files = $generator->generate($mapping);
-            self::assertSame($files, $generator->generate($mapping));
-            foreach ($generator->writeFiles($files, dirname(__DIR__, 2) . '/var/generated') as $file) {
-                require_once $file;
-            }
+            $generated = $generator->generate($mapping);
+            $files = $generated->all();
+            self::assertSame($files, $generator->generate($mapping)->all());
+            GeneratedClasses::load($generated);
         }
 
         $clients = new ClientRegistry();

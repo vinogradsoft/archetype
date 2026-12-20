@@ -11,6 +11,7 @@ use Archetype\E2E\UserProjects\User;
 use Archetype\Mapper\MapperRegistry;
 use Archetype\Mapper\UnitOfWork;
 use PHPUnit\Framework\TestCase;
+use Test\Support\GeneratedClasses;
 
 final class DbE2eOwnedBatchUpdateTest extends TestCase
 {
@@ -179,10 +180,7 @@ final class DbE2eOwnedBatchUpdateTest extends TestCase
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
-        $written = $generator->write($mapping, $this->rootPath('var/generated'));
-        foreach ($written as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load($generator->generate($mapping));
 
         self::$registryClass = $mapping->symbols->registry;
         self::$generated = true;

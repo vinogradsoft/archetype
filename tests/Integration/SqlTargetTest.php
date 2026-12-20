@@ -18,6 +18,7 @@ use Archetype\Tool\DiagnosticsOptions;
 use Archetype\Tool\DiagnosticsTool;
 use Archetype\Tool\ToolException;
 use PHPUnit\Framework\TestCase;
+use Test\Support\GeneratedClasses;
 use Test\Support\SqliteAccess;
 
 #[Mapper(namespace: 'Test\Generated\AnnotatedTarget')]
@@ -176,9 +177,9 @@ XML;
 XML;
         $generator = new StubGenerator();
         $compiler = new MappingCompiler();
-        $expected = $generator->generate($compiler->compileXml($xml));
+        $expected = $generator->generate($compiler->compileXml($xml))->all();
         foreach (SqlDialect::cases() as $dialect) {
-            self::assertSame($expected, $generator->generate($compiler->compileXml($xml, dialect: $dialect)));
+            self::assertSame($expected, $generator->generate($compiler->compileXml($xml, dialect: $dialect))->all());
         }
     }
 
@@ -208,9 +209,7 @@ XML;
 </mapper>
 XML;
         $mapping = (new MappingCompiler())->compileXml($sql, dialect: SqlDialect::Sqlite);
-        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $registry = new ClientRegistry();
         $registry->register('default', static fn() => new PdoClient(new SqliteAccess([])));
         $registry->get('default')->update('CREATE TABLE tags (id INTEGER PRIMARY KEY, title TEXT)');
@@ -316,9 +315,7 @@ XML;
         );
         self::assertEquals($mapping->statements, $hybrid->statements);
         self::assertNotNull($mapping->statement('quoted')->sql->primary->nodes);
-        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $clients = new ClientRegistry();
         $clients->register('default', static fn() => new PdoClient(new SqliteAccess([])));
         $mapper = \Test\Generated\AttributeQuotes\AttributeQuotesRegistry::create($clients);

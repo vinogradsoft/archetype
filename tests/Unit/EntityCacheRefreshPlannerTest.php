@@ -38,7 +38,7 @@ XML;
         $plan = (new EntityCacheRefreshPlanner())->plan($mapping->mapper, $mapping->mapper->getResultMap('Pair'));
         self::assertSame('find', $plan->statementId);
         self::assertSame(['code', 'groupId'], array_column($plan->paramPropertyMap, 'property'));
-        $code = (new StubGenerator())->generate($mapping)['App/Lookup/LookupMapper.php'];
+        $code = (new StubGenerator())->generate($mapping)->all()['App/Lookup/LookupMapper.php'];
         self::assertStringContainsString('IdentityKey::encode([$group, $value])', $code);
         self::assertSame(1, substr_count($code, '$__lookupKey = '));
     }
@@ -49,7 +49,7 @@ XML;
         $mapping = (new MappingCompiler())->compileXml($xml, LookupRepository::class);
         $plan = (new EntityCacheRefreshPlanner())->plan($mapping->mapper, $mapping->mapper->getResultMap('Pair'));
         self::assertNull($plan);
-        $code = (new StubGenerator())->generate($mapping)['App/Lookup/LookupMapper.php'];
+        $code = (new StubGenerator())->generate($mapping)->all()['App/Lookup/LookupMapper.php'];
         self::assertStringNotContainsString('$__lookupKey', $code);
     }
 
@@ -62,7 +62,7 @@ XML;
         $interface = $mapping->mapper->getInterface();
         $stmt = $mapping->mapper->getStatement('byKey');
         self::assertSame($interface->methods['byKey'], $stmt->signature);
-        $sql = (new StubGenerator())->generate($mapping)['App/Lookup/LookupDataAccess.php'];
+        $sql = (new StubGenerator())->generate($mapping)->all()['App/Lookup/LookupDataAccess.php'];
         self::assertStringContainsString('WHERE group_id = :group AND code = :value', $sql);
         self::assertSame(['group' => 'groupId', 'value' => 'code'], $stmt->primaryKeyBindings);
     }

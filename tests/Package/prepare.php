@@ -82,6 +82,11 @@ foreach (['en' => $mapping, 'ru' => $root . '/docs/ru/reference/xml-mapping-refe
     file_put_contents("run-with-posts-{$language}.php", $run . phpSnippet($guide, '\App\Blog\BlogRegistry::create'));
 }
 
+foreach (['en' => $mapping, 'ru' => $root . '/docs/ru/reference/architecture.md'] as $language => $guide) {
+    $example = phpSnippet($guide, 'GenerationPublisher::publish(');
+    file_put_contents("generate-{$language}.php", "<?php\nrequire __DIR__ . '/vendor/autoload.php';\n" . $example);
+}
+
 $runtime = $root . '/docs/en/runtime.md';
 copyExamples($runtime, ['provider.php']);
 copyExamples($root . '/docs/ru/reference/configuration.md', ['provider.php']);

@@ -14,6 +14,7 @@ use Test\Generated\ReadWriteNames\EntryFilter;
 use Test\Generated\ReadWriteNames\Page;
 use Test\Generated\ReadWriteNames\ReadWriteNamesRegistry;
 use Test\Generated\ReadWriteNames\ReadWriteNamesRepository;
+use Test\Support\GeneratedClasses;
 use Test\Support\SqliteAccess;
 
 final class Entry
@@ -99,11 +100,10 @@ XML;
     {
         $mapping = (new MappingCompiler())->compileXml(self::XML);
         $generator = new StubGenerator();
-        $files = $generator->generate($mapping);
-        self::assertSame($files, $generator->generate($mapping));
-        foreach ($generator->writeFiles($files, dirname(__DIR__, 2) . '/var/generated') as $file) {
-            require_once $file;
-        }
+        $generated = $generator->generate($mapping);
+        $files = $generated->all();
+        self::assertSame($files, $generator->generate($mapping)->all());
+        GeneratedClasses::load($generated);
     }
 
     protected function setUp(): void

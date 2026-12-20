@@ -6,7 +6,7 @@ namespace Archetype\Codegen\Generator;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Php\ClassPaths;
 
-/** @internal Collect every emitter's output before a PHP array key can overwrite another class. */
+/** Add each source separately so colliding paths are detected before one file can replace another. */
 final class GeneratedFiles
 {
     /** @var array<string, string> */

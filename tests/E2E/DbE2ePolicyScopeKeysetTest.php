@@ -15,6 +15,7 @@ use Archetype\E2E\PolicyScopeKeyset\PostSummary;
 use Archetype\E2E\PolicyScopeKeyset\Repository;
 use Archetype\Query\Query;
 use PHPUnit\Framework\TestCase;
+use Test\Support\GeneratedClasses;
 
 final class DbE2ePolicyScopeKeysetTest extends TestCase
 {
@@ -26,9 +27,7 @@ final class DbE2ePolicyScopeKeysetTest extends TestCase
     {
         $root = dirname(__DIR__, 2);
         $mapping = (new MappingCompiler())->compileFile($root . '/tests/fixtures/xml/e2e/e2e-policy-scope-keyset.xml');
-        foreach ((new StubGenerator())->write($mapping, $root . '/var/generated') as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
     }
 
     protected function tearDown(): void

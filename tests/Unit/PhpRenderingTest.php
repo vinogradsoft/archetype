@@ -17,7 +17,7 @@ final class PhpRenderingTest extends TestCase
         $mapping = (new MappingCompiler())->compileFile(
             dirname(__DIR__) . '/fixtures/xml/codegen/codegen-post-select-collection-cache-quoted.xml',
         );
-        $normal = (new StubGenerator())->generate($mapping);
+        $normal = (new StubGenerator())->generate($mapping)->all();
         $classes = new class extends PhpClassWriter {
             protected function header(string $namespace, string $name): string
             {
@@ -32,7 +32,7 @@ final class PhpRenderingTest extends TestCase
             }
         };
         $generator = new StubGenerator(classes: $classes, collections: $collections);
-        $actual = $generator->generate($mapping);
+        $actual = $generator->generate($mapping)->all();
         self::assertSame(array_keys($normal), array_keys($actual));
         $changed = [];
         foreach ($actual as $path => $php) {
@@ -46,8 +46,8 @@ final class PhpRenderingTest extends TestCase
             self::assertSame($normal[$path], str_replace(["// custom mapper\n", "    // custom cache\n"], '', $php));
         }
         self::assertCount(1, $changed);
-        self::assertSame($actual, $generator->generate($mapping));
-        self::assertSame($normal, (new StubGenerator())->generate($mapping));
+        self::assertSame($actual, $generator->generate($mapping)->all());
+        self::assertSame($normal, (new StubGenerator())->generate($mapping)->all());
     }
 
     public function testSqlBracesAreLiteralAndTheClassBodyIsNeverInterpreted(): void
@@ -57,7 +57,7 @@ final class PhpRenderingTest extends TestCase
   <select id="read" resultType="array">SELECT '{{literal}} {{body}} {{class}}' AS text</select>
 </mapper>
 XML;
-        $files = (new StubGenerator())->generate((new MappingCompiler())->compileXml($xml));
+        $files = (new StubGenerator())->generate((new MappingCompiler())->compileXml($xml))->all();
         self::assertStringContainsString(
             "SELECT '{{literal}} {{body}} {{class}}' AS text",
             $files['Test/Generated/Braces/BracesDataAccess.php'],

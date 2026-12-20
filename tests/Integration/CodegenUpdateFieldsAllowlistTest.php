@@ -9,6 +9,7 @@ use Archetype\Codegen\MappingCompiler;
 use Archetype\Database\Client;
 use Archetype\Database\ClientRegistry;
 use PHPUnit\Framework\TestCase;
+use Test\Support\GeneratedClasses;
 
 final class CodegenUpdateFieldsAllowlistTest extends TestCase
 {
@@ -31,9 +32,7 @@ final class CodegenUpdateFieldsAllowlistTest extends TestCase
     public function testReadOnlyFieldsStayOutOfTheWriteMask(): void
     {
         $mapping = (new MappingCompiler())->compileXml(self::MASKED_UPDATE);
-        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $client = $this->createMock(Client::class);
         $client->expects(self::once())->method('update')
             ->with('UPDATE users SET name = :user__name WHERE id = :user__id', ['user__name' => 'New', 'user__id' => 1])
@@ -92,7 +91,7 @@ final class CodegenUpdateFieldsAllowlistTest extends TestCase
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
-        $files = $generator->generate($mapping);
+        $files = $generator->generate($mapping)->all();
 
         $mapperPath = 'Archetype/Codegen/Allowlist/ExampleAllowlist/ExampleAllowlistMapper.php';
         $this->assertArrayHasKey($mapperPath, $files);

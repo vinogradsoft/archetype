@@ -12,6 +12,7 @@ use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
 use Archetype\Diagnostics\StatementExplanation;
 use PHPUnit\Framework\TestCase;
+use Test\Support\GeneratedClasses;
 use Test\Support\SqliteAccess;
 
 final class Shelf
@@ -150,9 +151,7 @@ final class CodegenLazyReloadTest extends TestCase
     public static function setUpBeforeClass(): void
     {
         $mapping = (new MappingCompiler())->compileXml(self::XML);
-        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
     }
 
     /** @return array{PdoClient, Shelf} */
@@ -324,6 +323,6 @@ final class CodegenLazyReloadTest extends TestCase
         self::assertSame($plan->proxyClass, $report['read']['relations'][1]['proxy']);
         self::assertSame('loadItems', $report['read']['relations'][1]['loader']);
         $generator = new StubGenerator();
-        self::assertSame($generator->generate($mapping), $generator->generate(unserialize(serialize($mapping))));
+        self::assertSame($generator->generate($mapping)->all(), $generator->generate(unserialize(serialize($mapping)))->all());
     }
 }

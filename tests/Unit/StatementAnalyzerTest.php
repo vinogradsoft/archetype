@@ -179,6 +179,6 @@ final class StatementAnalyzerTest extends TestCase
         );
         $analysis = (new StatementAnalyzer())->analyze($mapping->mapper->getStatement('write'));
         self::assertNull($analysis->writesAny(['post_id']));
-        self::assertNotEmpty((new StubGenerator())->generate($mapping));
+        self::assertNotEmpty((new StubGenerator())->generate($mapping)->all());
     }
 }

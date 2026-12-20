@@ -11,6 +11,7 @@ use Archetype\Mapping\Mapper;
 use Archetype\Mapping\Update;
 use Archetype\Sql\SqlDialect;
 use PHPUnit\Framework\TestCase;
+use Test\Support\GeneratedClasses;
 use Test\Support\SqliteAccess;
 
 final class CodegenDynamicSqlIntegrationTest extends TestCase
@@ -61,9 +62,7 @@ final class CodegenDynamicSqlIntegrationTest extends TestCase
   </select>
 </mapper>
 XML);
-        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $clients = new ClientRegistry();
         $clients->register('default', fn() => new PdoClient(new SqliteAccess([])));
         return new \Test\Generated\Inputs\InputsRepository(\Test\Generated\Inputs\InputsRegistry::create($clients));
@@ -121,9 +120,7 @@ XML);
   <update id="renameRequired">UPDATE samples SET label = #{label} WHERE id = #{id}</update>
 </mapper>
 XML);
-        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $db = new PdoClient(new SqliteAccess([]));
         $db->update('CREATE TABLE samples (id INTEGER PRIMARY KEY, label TEXT)');
         $db->insert("INSERT INTO samples VALUES (0, 'a'), (1, 'b'), (2, 'c')");
@@ -176,7 +173,7 @@ XML);
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
-        $files = $generator->generate($mapping);
+        $files = $generator->generate($mapping)->all();
 
         $dataAccessPath = 'Archetype/Codegen/User/ExampleUser/ExampleUserDataAccess.php';
         $this->assertArrayHasKey($dataAccessPath, $files);

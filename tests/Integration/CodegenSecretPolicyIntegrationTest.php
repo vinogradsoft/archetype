@@ -11,6 +11,7 @@ use Archetype\Codegen\Policy\ExampleSecret\User;
 use Archetype\Database\Client;
 use Archetype\Database\ClientRegistry;
 use PHPUnit\Framework\TestCase;
+use Test\Support\GeneratedClasses;
 
 final class CodegenSecretPolicyIntegrationTest extends TestCase
 {
@@ -22,7 +23,8 @@ final class CodegenSecretPolicyIntegrationTest extends TestCase
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
-        $files = $generator->generate($mapping);
+        $generated = $generator->generate($mapping);
+        $files = $generated->all();
 
         $constructorPath = 'Archetype/Codegen/Policy/ExampleSecret/ExampleSecretObjectConstructor.php';
         $this->assertArrayHasKey($constructorPath, $files);
@@ -37,9 +39,7 @@ final class CodegenSecretPolicyIntegrationTest extends TestCase
         self::assertSame('UserProps', $read->mapId);
         self::assertSame(SecretStringConverter::class, $read->field->getConverter());
         self::assertStringContainsString('PropertyAccessHelper::convertValue(', $dataAccessCode);
-        foreach ($generator->write($mapping, $this->rootPath('var/generated')) as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load($generated);
         $db = $this->createMock(Client::class);
         $db->expects(self::once())->method('select')->with(self::anything(), ['token' => ''])->willReturn([]);
         $clients = new ClientRegistry();

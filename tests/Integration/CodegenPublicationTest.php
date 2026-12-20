@@ -3,8 +3,13 @@ declare(strict_types=1);
 
 namespace Test\Integration;
 
+use Archetype\Codegen\Generator\GeneratedFiles;
 use Archetype\Codegen\Generator\PhpClassWriter;
 use Archetype\Codegen\Generator\StubGenerator;
+use Archetype\Codegen\MappingCompiler;
+use Archetype\Codegen\MappingException;
+use Archetype\Codegen\Output\GenerationPublisher;
+use Archetype\Codegen\Output\OutputException;
 use Archetype\Tool\CodegenOptions;
 use Archetype\Tool\CodegenTool;
 use Archetype\Tool\ToolException;
@@ -135,18 +140,54 @@ final class CodegenPublicationTest extends TestCase
         self::assertSame(8, $tool->execute(new CodegenOptions($inputs, $this->root . '/other', dryRun: true))->totalFiles);
     }
 
+    public function testOneGenerationSupportsInspectionPreviewAndPublication(): void
+    {
+        $mapping = (new MappingCompiler())->compileFile($this->weather);
+        $before = $this->snapshot($this->root);
+        $generator = new StubGenerator();
+        $output = $generator->generate($mapping);
+        $expected = $output->all();
+        self::assertCount(4, $expected);
+        self::assertSame($expected, $generator->generate($mapping)->all());
+        self::assertSame($before, $this->snapshot($this->root));
+        $preview = GenerationPublisher::publish($output, $this->out, dryRun: true);
+        self::assertSame($before, $this->snapshot($this->root));
+        $published = GenerationPublisher::publish($output, $this->out);
+        self::assertSame($preview->paths, $published->paths);
+        foreach ($expected as $relative => $php) {
+            self::assertSame($php, file_get_contents($this->out . '/' . $relative));
+        }
+        self::assertSame($expected, $output->all());
+    }
+
+    public function testCollisionsIdentifyBothSourcesBeforeAnyFileCanBeReplaced(): void
+    {
+        $output = new GeneratedFiles();
+        $output->add('weather.xml', ['App/Reading.php' => 'first']);
+        foreach (['App/Reading.php', 'app\\./READING.php'] as $path) {
+            try {
+                $output->add('alerts.xml', [$path => 'second']);
+                self::fail('Duplicate path silently replaced the first file.');
+            } catch (MappingException $error) {
+                self::assertStringContainsString('App/Reading.php from weather.xml', $error->description);
+                self::assertStringContainsString($path . ' from alerts.xml', $error->description);
+            }
+            self::assertSame(['App/Reading.php' => 'first'], $output->all());
+        }
+    }
+
     public function testAdditiveWritesCompareTheWholeFileAndPreserveUnchangedFiles(): void
     {
-        $generator = new StubGenerator();
-        $files = ['First.php' => 'keep', 'Second.php' => 'replace', 'Empty.php' => ''];
-        $paths = $generator->writeFiles($files, $this->out);
+        $output = new GeneratedFiles();
+        $output->add('custom', ['First.php' => 'keep', 'Second.php' => 'replace', 'Empty.php' => '']);
+        $paths = GenerationPublisher::publish($output, $this->out)->paths;
         foreach ($paths as $path) {
             touch($path, 946684800);
         }
         file_put_contents($paths[1], 'replace' . str_repeat('x', 10000));
-        self::assertSame($paths, $generator->writeFiles($files, $this->out, dryRun: true));
+        self::assertSame($paths, GenerationPublisher::publish($output, $this->out, dryRun: true)->paths);
         self::assertSame(10007, filesize($paths[1]));
-        self::assertSame($paths, $generator->writeFiles($files, $this->out));
+        self::assertSame($paths, GenerationPublisher::publish($output, $this->out)->paths);
         self::assertSame('replace', file_get_contents($paths[1]));
         self::assertSame(946684800, filemtime($paths[0]));
         self::assertSame(946684800, filemtime($paths[2]));
@@ -211,14 +252,16 @@ PHP;
     {
         file_put_contents($this->root . '/First.php', 'old');
         $before = $this->snapshot($this->root);
+        $output = new GeneratedFiles();
+        $output->add('custom', [
+            'First.php' => 'updated',
+            'App/Second.php' => 'new',
+            str_repeat('X', 300) . '.php' => 'exceeds filesystem name limit',
+        ]);
         try {
-            (new StubGenerator())->writeFiles([
-                'First.php' => 'updated',
-                'App/Second.php' => 'new',
-                str_repeat('X', 300) . '.php' => 'exceeds filesystem name limit',
-            ], $this->root);
+            GenerationPublisher::publish($output, $this->root);
             self::fail('Could not publish last filename');
-        } catch (\RuntimeException $e) {
+        } catch (OutputException $e) {
             self::assertStringContainsString('XXXX', $e->getMessage());
         }
         self::assertSame($before, $this->snapshot($this->root));
@@ -361,10 +404,12 @@ PHP;
             ['.', '.archetype-codegen.tmp/extra'],
             ['.', '.archetype-codegen.json'],
         ] as [$base, $name]) {
+            $output = new GeneratedFiles();
+            $output->add('custom', [$name => 'new']);
             try {
-                (new StubGenerator())->writeFiles([$name => 'new'], $this->root . '/' . $base);
+                GenerationPublisher::publish($output, $this->root . '/' . $base);
                 self::fail("Unsafe target accepted: {$base}/{$name}");
-            } catch (\RuntimeException $e) {
+            } catch (OutputException $e) {
                 self::assertNotSame('', $e->getMessage());
             }
             self::assertSame($before, $this->snapshot($this->root));
@@ -401,14 +446,16 @@ PHP;
 
     public function testPhpSyntaxIsCheckedBeforeAdditivePublicationAndPreview(): void
     {
+        $output = new GeneratedFiles();
+        $output->add('custom', [
+            'Good.php' => "<?php\nclass Good {}",
+            'Nested/Bad.php' => "<?php\nclass Bad { public function broken( }",
+        ]);
         foreach ([true, false] as $preview) {
             try {
-                (new StubGenerator())->writeFiles([
-                    'Good.php' => "<?php\nclass Good {}",
-                    'Nested/Bad.php' => "<?php\nclass Bad { public function broken( }",
-                ], $this->out, dryRun: $preview);
+                GenerationPublisher::publish($output, $this->out, dryRun: $preview);
                 self::fail('Malformed PHP reached publication');
-            } catch (\RuntimeException $e) {
+            } catch (OutputException $e) {
                 self::assertStringContainsString('Nested/Bad.php:2', $e->getMessage());
             }
             self::assertDirectoryDoesNotExist($this->out);

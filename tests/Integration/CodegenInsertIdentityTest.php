@@ -11,6 +11,7 @@ use Archetype\Database\PdoClient;
 use Archetype\Mapper\MapperRegistry;
 use Archetype\Mapper\UnitOfWork;
 use PHPUnit\Framework\TestCase;
+use Test\Support\GeneratedClasses;
 use Test\Support\SqliteAccess;
 
 final class Entry
@@ -91,9 +92,7 @@ final class CodegenInsertIdentityTest extends TestCase
     private function generate(string $xml): object
     {
         $mapping = (new MappingCompiler())->compileXml($xml);
-        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $clients = new ClientRegistry();
         $clients->register('default', fn() => $this->db);
         $class = __NAMESPACE__ . '\\' . $mapping->mapper->getClassPrefix() . 'Registry';

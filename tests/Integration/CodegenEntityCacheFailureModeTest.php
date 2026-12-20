@@ -9,6 +9,7 @@ use Archetype\Cache\Lock;
 use Archetype\Cache\Region;
 use Archetype\Cache\RegionsConfiguration;
 use Archetype\Cache\TimestampRegion;
+use Archetype\Codegen\Generator\GeneratedFiles;
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\Runtime\MapperHelper;
@@ -17,6 +18,7 @@ use Archetype\Database\ClientRegistry;
 use Archetype\Database\NoopTransactionExecutor;
 use Archetype\Database\TransactionExecutor;
 use PHPUnit\Framework\TestCase;
+use Test\Support\GeneratedClasses;
 
 final class CodegenEntityCacheFailureModeTest extends TestCase
 {
@@ -151,8 +153,7 @@ final class CodegenEntityCacheFailureModeTest extends TestCase
 
         $compiler = new MappingCompiler();
         $generator = new StubGenerator();
-        $outDir = self::rootPath('var/generated');
-        $files = [];
+        $output = new GeneratedFiles();
 
         foreach ([
             'tests/fixtures/xml/codegen/codegen-user-entity-cache.xml',
@@ -163,14 +164,10 @@ final class CodegenEntityCacheFailureModeTest extends TestCase
                 throw new \RuntimeException("Fixture not found: {$relative}");
             }
             $mapping = $compiler->compileFile($path);
-            foreach ($generator->write($mapping, $outDir) as $file) {
-                $files[$file] = true;
-            }
+            $output->add($mapping->symbols->mapper, $generator->generate($mapping)->all());
         }
 
-        foreach (array_keys($files) as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load($output);
 
         self::$generated = true;
     }

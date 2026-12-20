@@ -11,6 +11,7 @@ use Archetype\Query\BindableQuery;
 use Archetype\Query\Query;
 use Archetype\Query\RawExpression;
 use PHPUnit\Framework\TestCase;
+use Test\Support\GeneratedClasses;
 use Test\Support\SqliteAccess;
 
 final class CodegenTextSubstitutionIntegrationTest extends TestCase
@@ -28,9 +29,7 @@ final class CodegenTextSubstitutionIntegrationTest extends TestCase
   </select>
 </mapper>
 XML);
-        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $clients = new ClientRegistry();
         $clients->register('default', fn() => new PdoClient(new SqliteAccess([])));
         $queries = \Test\Generated\NestedQueries\NestedQueriesRegistry::create($clients);
@@ -51,9 +50,7 @@ XML);
   <select id="one" resultType="array">SELECT CAST((${query}) AS INT) AS answer</select>
 </mapper>
 XML);
-        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $clients = new ClientRegistry();
         $clients->register('default', fn() => new PdoClient(new SqliteAccess([])));
         $queries = \Test\Generated\Subquery\SubqueryRegistry::create($clients);
@@ -68,7 +65,7 @@ XML);
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
-        $files = $generator->generate($mapping);
+        $files = $generator->generate($mapping)->all();
 
         $dataAccessPath = 'Archetype/Codegen/User/ExampleTextSub/ExampleTextSubDataAccess.php';
         $this->assertArrayHasKey($dataAccessPath, $files);

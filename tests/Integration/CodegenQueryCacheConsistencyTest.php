@@ -16,6 +16,7 @@ use Archetype\Database\TransactionExecutor;
 use PHPUnit\Framework\TestCase;
 use Test\Integration\QueryCache\QueryCacheMapper;
 use Test\Integration\QueryCache\QueryCacheRegistry;
+use Test\Support\GeneratedClasses;
 use Test\Support\SqliteAccess;
 
 /** @requires extension pdo_sqlite */
@@ -43,9 +44,7 @@ final class CodegenQueryCacheConsistencyTest extends TestCase
 </mapper>
 XML;
         $mapping = (new MappingCompiler())->compileXml($xml);
-        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
     }
 
     protected function setUp(): void

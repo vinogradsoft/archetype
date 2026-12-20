@@ -10,6 +10,7 @@ use Archetype\Database\PdoClient;
 use Archetype\Mapper\MapperRegistry;
 use Archetype\Mapper\UnitOfWork;
 use PHPUnit\Framework\TestCase;
+use Test\Support\GeneratedClasses;
 use Test\Support\SqliteAccess;
 
 final class Album
@@ -92,9 +93,7 @@ final class CodegenOrphanDispatchTest extends TestCase
     private function work(string $xml = self::XML): UnitOfWork
     {
         $mapping = (new MappingCompiler())->compileXml($xml);
-        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $clients = new ClientRegistry();
         $clients->register('default', fn() => $this->db);
         $factory = __NAMESPACE__ . '\\' . $mapping->mapper->getClassPrefix() . 'Registry';

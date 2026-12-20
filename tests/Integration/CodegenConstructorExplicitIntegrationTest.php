@@ -17,7 +17,7 @@ final class CodegenConstructorExplicitIntegrationTest extends TestCase
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
-        $files = $generator->generate($mapping);
+        $files = $generator->generate($mapping)->all();
 
         $objectConstructorPath = 'Archetype/Codegen/User/ExampleConstructorExplicit/ExampleConstructorExplicitObjectConstructor.php';
         $this->assertArrayHasKey($objectConstructorPath, $files);

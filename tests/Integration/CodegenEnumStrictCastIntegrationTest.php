@@ -17,7 +17,7 @@ final class CodegenEnumStrictCastIntegrationTest extends TestCase
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
-        $files = $generator->generate($mapping);
+        $files = $generator->generate($mapping)->all();
 
         $constructorPath = 'Archetype/Codegen/Types/ExampleTypes/ExampleTypesObjectConstructor.php';
         $this->assertArrayHasKey($constructorPath, $files);

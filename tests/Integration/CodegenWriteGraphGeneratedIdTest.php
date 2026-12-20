@@ -14,6 +14,7 @@ use Archetype\Database\PdoClient;
 use Archetype\Mapper\MapperRegistry;
 use Archetype\Mapper\UnitOfWork;
 use PHPUnit\Framework\TestCase;
+use Test\Support\GeneratedClasses;
 use Test\Support\SqliteAccess;
 
 /** @requires extension pdo_sqlite */
@@ -26,9 +27,7 @@ final class CodegenWriteGraphGeneratedIdTest extends TestCase
     protected function setUp(): void
     {
         $mapping = (new MappingCompiler())->compileFile($this->rootPath('tests/fixtures/xml/write-graph/write-graph-generated-id.xml'));
-        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $clients = new ClientRegistry();
         $clients->register('default', fn() => new PdoClient(new SqliteAccess([])));
         $this->db = $clients->get('default');
@@ -161,9 +160,7 @@ final class CodegenWriteGraphGeneratedIdTest extends TestCase
   <insert id="tryInsert">INSERT INTO users (email) VALUES (#{user.email}) ON CONFLICT DO NOTHING</insert>
 </mapper>
 XML);
-        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $clients = new ClientRegistry();
         $clients->register('default', fn() => $this->db);
         $mapper = \Test\Generated\OptionalKey\OptionalKeyRegistry::create($clients);
@@ -182,7 +179,7 @@ XML);
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
-        $files = $generator->generate($mapping);
+        $files = $generator->generate($mapping)->all();
 
         $mapperPath = 'Archetype/Codegen/User/ExampleGeneratedId/ExampleGeneratedIdMapper.php';
         $this->assertArrayHasKey($mapperPath, $files);

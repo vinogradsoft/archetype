@@ -17,7 +17,7 @@ final class CodegenAssociationCollectionSelectBatchCompositeIntegrationTest exte
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
-        $files = $generator->generate($mapping);
+        $files = $generator->generate($mapping)->all();
 
         $mapperPath = 'Archetype/Codegen/Post/ExampleNested/ExampleNestedMapper.php';
         $this->assertArrayHasKey($mapperPath, $files);

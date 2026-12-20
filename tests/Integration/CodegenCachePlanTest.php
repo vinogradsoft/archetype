@@ -15,6 +15,7 @@ use Archetype\Codegen\Post\ExampleNestedCache\Post;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
 use PHPUnit\Framework\TestCase;
+use Test\Support\GeneratedClasses;
 use Test\Support\SqliteAccess;
 
 interface CachePlanQueries
@@ -164,9 +165,7 @@ final class CodegenCachePlanTest extends TestCase
 </mapper>
 XML;
         $mapping = (new MappingCompiler())->compileXml($xml);
-        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         return "Test\\Generated\\{$name}\\{$name}";
     }
 }

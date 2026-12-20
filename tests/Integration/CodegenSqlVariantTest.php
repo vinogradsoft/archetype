@@ -18,6 +18,7 @@ use Archetype\Sql\SqlDialect;
 use PHPUnit\Framework\TestCase;
 use Test\Generated\Variants\VariantsDataAccess;
 use Test\Generated\Variants\VariantsRegistry;
+use Test\Support\GeneratedClasses;
 use Test\Support\SqliteAccess;
 
 interface VariantClient extends Client, ProviderCapabilitiesProvider {}
@@ -50,9 +51,7 @@ XML, dialect: SqlDialect::PgSql);
         self::assertSame('standard', $plan->primary->lexerMode);
         self::assertSame(['scope__active' => 'scope.active', 'tenant' => 'tenant'], $plan->primary->bindings);
         self::assertSame(['n' => 'n'], $mapping->statement('add')->sql->selectKey->primary->bindings);
-        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $client = $this->recordingClient(false);
         $client->expects(self::never())->method('providerCapabilities');
         $registry = new ClientRegistry();
@@ -81,9 +80,7 @@ XML, dialect: SqlDialect::PgSql);
   <select id="read" resultType="array" textSubstitution="raw">SELECT id FROM samples WHERE ${condition}</select>
 </mapper>
 XML);
-        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $registry = new ClientRegistry();
         $pg = $this->recordingClient(false, true);
         $registry->register('default', static fn() => $pg);
@@ -172,9 +169,7 @@ XML;
     public static function setUpBeforeClass(): void
     {
         $mapping = (new MappingCompiler())->compileXml(self::XML);
-        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
     }
 
     public static function targets(): iterable
@@ -229,8 +224,8 @@ XML);
         }
         self::assertEquals($expected, $actual);
         $generator = new StubGenerator();
-        $automaticFiles = $generator->generate($automatic);
-        $fixedFiles = $generator->generate($fixed);
+        $automaticFiles = $generator->generate($automatic)->all();
+        $fixedFiles = $generator->generate($fixed)->all();
         $file = 'Test/Generated/Variants/VariantsDataAccess.php';
         self::assertStringContainsString('->lexerMode', $automaticFiles[$file]);
         self::assertStringNotContainsString('->lexerMode', $fixedFiles[$file]);
@@ -249,9 +244,7 @@ XML);
         $namespace = 'Test\Generated\Known' . $target->name;
         $xml = str_replace('Test\Generated\Variants', $namespace, self::XML);
         $mapping = (new MappingCompiler())->compileXml($xml, dialect: $target);
-        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $client = $this->createMock(VariantClient::class);
         $client->expects(self::never())->method('providerCapabilities');
         $client->method('select')->willReturnCallback(function (string $sql, ?array $params = null): array {
@@ -291,9 +284,7 @@ XML);
   <select id="dynamic" resultType="array">SELECT [#{value}] <if test="flag">+ 1 </if>--2 + #{extra}</select>
 </mapper>
 XML);
-        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $client = $this->createMock(VariantClient::class);
         $client->expects(self::exactly(2))->method('providerCapabilities')->willReturn(
             new ProviderCapabilities(true, true, true, true, true, true, true, dialect: $target)
@@ -511,9 +502,7 @@ XML;
 </mapper>
 XML);
         self::assertSame(['p' => 'p'], $mapping->statement('backslash')->sql->keys);
-        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $clients = new ClientRegistry();
         $clients->register('default', fn() => $this->recordingClient($mysql));
         (new \Test\Generated\AmbiguousSlash\AmbiguousSlashDataAccess($clients))->backslash(7);
@@ -535,9 +524,7 @@ XML);
   </select>
 </mapper>
 XML, dialect: SqlDialect::MySql);
-        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $clients = new ClientRegistry();
         $clients->register('default', fn() => $this->recordingClient(true));
         $access = new \Test\Generated\MysqlEscaped\MysqlEscapedDataAccess($clients);
@@ -560,9 +547,7 @@ XML, dialect: SqlDialect::MySql);
   </select>
 </mapper>
 XML, dialect: SqlDialect::MySql);
-        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $clients = new ClientRegistry();
         $clients->register('default', fn() => $this->recordingClient(true));
         $access = new \Test\Generated\MysqlSoftDelete\MysqlSoftDeleteDataAccess($clients);
@@ -581,9 +566,7 @@ XML, dialect: SqlDialect::MySql);
   </select>
 </mapper>
 XML, dialect: SqlDialect::MySql);
-        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $clients = new ClientRegistry();
         $clients->register('default', fn() => $this->recordingClient(true));
         $access = new \Test\Generated\MysqlOptions\MysqlOptionsDataAccess($clients);
@@ -607,9 +590,7 @@ XML, dialect: SqlDialect::MySql);
   </select>
 </mapper>
 XML);
-        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $clients = new ClientRegistry();
         $client = $this->recordingClient($mysql, expectSingleChoice: true);
         $clients->register('default', static fn() => $client);

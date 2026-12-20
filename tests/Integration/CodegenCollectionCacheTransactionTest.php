@@ -14,6 +14,7 @@ use Archetype\Codegen\Post\ExampleTargetEntityCollectionCache\ExampleTargetEntit
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
 use PHPUnit\Framework\TestCase;
+use Test\Support\GeneratedClasses;
 use Test\Support\SqliteAccess;
 
 /** @requires extension pdo_sqlite */
@@ -26,9 +27,7 @@ final class CodegenCollectionCacheTransactionTest extends TestCase
             $mapping = (new MappingCompiler())->compileFile(
                 $root . "/tests/fixtures/xml/codegen/codegen-post-select-collection-cache-{$suffix}.xml",
             );
-            foreach ((new StubGenerator())->write($mapping, $root . '/var/generated') as $file) {
-                require_once $file;
-            }
+            GeneratedClasses::load((new StubGenerator())->generate($mapping));
         }
     }
 

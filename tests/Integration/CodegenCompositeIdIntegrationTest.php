@@ -16,6 +16,7 @@ use Archetype\Database\PdoClient;
 use Archetype\Mapper\MapperRegistry;
 use Archetype\Mapper\UnitOfWork;
 use PHPUnit\Framework\TestCase;
+use Test\Support\GeneratedClasses;
 use Test\Support\SqliteAccess;
 
 interface CompositeLookupRepository
@@ -40,9 +41,7 @@ final class CodegenCompositeIdIntegrationTest extends TestCase
               </select>
             </mapper>
             XML, CompositeLookupRepository::class);
-        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
 
         $db = new PdoClient(new SqliteAccess([]));
         $db->update('CREATE TABLE lines (order_id TEXT, line_id TEXT, qty INT, PRIMARY KEY(order_id, line_id))');
@@ -70,7 +69,7 @@ final class CodegenCompositeIdIntegrationTest extends TestCase
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
-        $files = $generator->generate($mapping);
+        $files = $generator->generate($mapping)->all();
 
         $mapperPath = 'Archetype/Codegen/Composite/ExampleComposite/ExampleCompositeMapper.php';
         $this->assertArrayHasKey($mapperPath, $files);
@@ -86,9 +85,7 @@ final class CodegenCompositeIdIntegrationTest extends TestCase
         $draft = (new MapperXmlParser())->parseDraft(file_get_contents($this->rootPath('tests/fixtures/xml/codegen/codegen-composite-id.xml')));
         $draft->mapper->setClassPrefix('CompositeGuard');
         $mapping = (new MappingCompiler())->compileDraft($draft);
-        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $db = new PdoClient(new SqliteAccess([]));
         $db->update('CREATE TABLE order_lines (order_id TEXT, line_id TEXT, qty INT, PRIMARY KEY(order_id, line_id))');
         $db->insert("INSERT INTO order_lines VALUES ('a|b', 'c', 1), ('a', 'b|c', 2)");
@@ -123,9 +120,7 @@ final class CodegenCompositeIdIntegrationTest extends TestCase
     {
         $xml = $this->rootPath('tests/fixtures/xml/codegen/codegen-composite-id-cache.xml');
         $mapping = (new MappingCompiler())->compileFile($xml);
-        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
 
         $db = new PdoClient(new SqliteAccess([]));
         $db->update('CREATE TABLE order_lines (order_id TEXT, line_id TEXT, qty INT, PRIMARY KEY(order_id, line_id))');

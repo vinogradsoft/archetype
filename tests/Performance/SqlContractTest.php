@@ -18,6 +18,7 @@ use Archetype\Mapper\SharedIdentityMap;
 use Archetype\Mapper\SharedSnapshotMap;
 use Archetype\Mapper\UnitOfWork;
 use PHPUnit\Framework\TestCase;
+use Test\Support\GeneratedClasses;
 use Test\Support\SqliteAccess;
 
 interface SplitUpdateRepository
@@ -443,9 +444,7 @@ final class SqlContractTest extends TestCase
               </update>
             </mapper>
             XML);
-        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $this->client->update('CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)');
         $this->client->update('CREATE TABLE contacts (id INTEGER PRIMARY KEY, email TEXT)');
         $this->client->insert("INSERT INTO users VALUES (1, 'old')");
@@ -489,9 +488,7 @@ final class SqlContractTest extends TestCase
               </update>
             </mapper>
             XML);
-        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $this->client->update('CREATE TABLE records (id INTEGER PRIMARY KEY, rev INTEGER)');
         $this->client->insert('INSERT INTO records VALUES (1, 7)');
         $clients = new ClientRegistry();
@@ -694,9 +691,7 @@ final class SqlContractTest extends TestCase
         $draft = (new MapperXmlParser())->parseDraft(file_get_contents($root . '/tests/fixtures/xml/' . $fixture . '.xml'));
         $draft->mapper->setClassPrefix('SqlContract');
         $mapping = (new MappingCompiler())->compileDraft($draft);
-        foreach ((new StubGenerator())->write($mapping, $root . '/var/generated') as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $registry = $mapping->mapper->getNamespace() . '\\SqlContractRegistry';
         return $registry::create($this->clients);
     }

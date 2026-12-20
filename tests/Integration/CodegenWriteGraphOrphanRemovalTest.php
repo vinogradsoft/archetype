@@ -13,6 +13,7 @@ use Archetype\Database\PdoClient;
 use Archetype\Mapper\MapperRegistry;
 use Archetype\Mapper\UnitOfWork;
 use PHPUnit\Framework\TestCase;
+use Test\Support\GeneratedClasses;
 use Test\Support\SqliteAccess;
 
 final class CodegenWriteGraphOrphanRemovalTest extends TestCase
@@ -35,9 +36,7 @@ final class CodegenWriteGraphOrphanRemovalTest extends TestCase
     ): void {
         $path = $this->rootPath("tests/fixtures/xml/write-graph/write-graph-orphan-removal-{$mode}.xml");
         $mapping = (new MappingCompiler())->compileFile($path);
-        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $db = new PdoClient(new SqliteAccess([]));
         $db->update('CREATE TABLE projects (id INTEGER PRIMARY KEY, user_id INTEGER)');
         $db->insert('INSERT INTO projects VALUES (3, 1), (4, 2)');
@@ -84,7 +83,7 @@ final class CodegenWriteGraphOrphanRemovalTest extends TestCase
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
-        $files = $generator->generate($mapping);
+        $files = $generator->generate($mapping)->all();
 
         $mapperPath = 'Archetype/Codegen/Relations/ExampleOrphanRemoval/ExampleOrphanRemovalMapper.php';
         $this->assertArrayHasKey($mapperPath, $files);

@@ -13,6 +13,7 @@ use Archetype\Database\PdoClient;
 use Archetype\Mapper\MapperRegistry;
 use Archetype\Mapper\UnitOfWork;
 use PHPUnit\Framework\TestCase;
+use Test\Support\GeneratedClasses;
 use Test\Support\SqliteAccess;
 
 final class CodegenJtiIntegrationTest extends TestCase
@@ -33,9 +34,7 @@ final class CodegenJtiIntegrationTest extends TestCase
     public function testJoinedWriteRejectsMixedInputsBeforeTheSecondStatement(string $action, string $property): void
     {
         $mapping = (new MappingCompiler())->compileFile($this->rootPath('tests/fixtures/xml/codegen/codegen-jti.xml'));
-        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $db = new PdoClient(new SqliteAccess([]));
         $db->update('CREATE TABLE animals (id INTEGER PRIMARY KEY, type TEXT, name TEXT)');
         $db->update('CREATE TABLE dogs (id INTEGER PRIMARY KEY, barks INTEGER)');
@@ -82,7 +81,7 @@ final class CodegenJtiIntegrationTest extends TestCase
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
-        $files = $generator->generate($mapping);
+        $files = $generator->generate($mapping)->all();
 
         $mapperPath = 'Archetype/Codegen/Jti/ExampleJti/ExampleJtiMapper.php';
         $this->assertArrayHasKey($mapperPath, $files);

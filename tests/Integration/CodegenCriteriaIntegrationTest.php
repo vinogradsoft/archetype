@@ -7,15 +7,14 @@ use Archetype\Codegen\Criteria\ExampleCriteria\UserCriteria;
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
 use PHPUnit\Framework\TestCase;
+use Test\Support\GeneratedClasses;
 
 final class CodegenCriteriaIntegrationTest extends TestCase
 {
     private function criteria(): UserCriteria
     {
         $mapping = (new MappingCompiler())->compileFile($this->rootPath('tests/fixtures/xml/codegen/codegen-criteria.xml'));
-        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         return new UserCriteria();
     }
 
@@ -57,7 +56,7 @@ final class CodegenCriteriaIntegrationTest extends TestCase
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
-        $files = $generator->generate($mapping);
+        $files = $generator->generate($mapping)->all();
 
         $criteriaPath = 'Archetype/Codegen/Criteria/ExampleCriteria/UserCriteria.php';
         $this->assertArrayHasKey($criteriaPath, $files);

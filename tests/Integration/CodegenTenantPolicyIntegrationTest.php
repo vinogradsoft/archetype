@@ -17,6 +17,7 @@ use Archetype\Mapping\Select;
 use Archetype\Mapping\Update;
 use Archetype\Sql\SqlDialect;
 use PHPUnit\Framework\TestCase;
+use Test\Support\GeneratedClasses;
 use Test\Support\SqliteAccess;
 
 final class CodegenTenantPolicyIntegrationTest extends TestCase
@@ -45,9 +46,7 @@ final class CodegenTenantPolicyIntegrationTest extends TestCase
   </select>
 </mapper>
 XML, SamplesRepository::class, dialect: $target);
-            foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
-                require_once $file;
-            }
+            GeneratedClasses::load((new StubGenerator())->generate($mapping));
             $samples = $mapping->symbols->registry::create($clients);
             $sql = 'SELECT s.offset FROM samples s WHERE tenant_id = :tenant';
             self::assertSame($sql, StatementSql::staticSql($mapping->statement('read')->sql, 'read', SqlDialect::Sqlite));
@@ -79,9 +78,7 @@ XML, SamplesRepository::class, dialect: $target);
   <select id="read" textSubstitution="raw" resultType="array">SELECT id FROM samples ${suffix}</select>
 </mapper>
 XML, dialect: SqlDialect::MySql);
-        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $client = $this->createMock(Client::class);
         $client->expects(self::never())->method('select');
         $clients = new ClientRegistry();
@@ -114,9 +111,7 @@ XML, dialect: SqlDialect::MySql);
   </insert>
 </mapper>
 XML);
-        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $clients->register('default', fn() => new PdoClient(new SqliteAccess([])));
         $clients->get('default')->update('CREATE TABLE posts (id INTEGER, title TEXT, tenant_id INTEGER)');
         return \Test\Generated\TextPolicy\TextPolicyRegistry::create($clients);
@@ -180,9 +175,7 @@ XML);
   </select>
 </mapper>
 XML);
-        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $clients = new ClientRegistry();
         $clients->register('default', fn() => new PdoClient(new SqliteAccess([])));
         $db = $clients->get('default');
@@ -207,9 +200,7 @@ XML);
         globalFilter="kind = #{kind}" softDeleteColumn="deleted_at"
         auditCreatedByColumn="posts.created_by" auditUpdatedByColumn="posts.updated_by" auditActorParam="actor"/>
 XML, HybridPolicyMethods::class, hybrid: new Mapper('Test\Generated\HybridPolicy'));
-        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $clients = new ClientRegistry();
         $clients->register('default', fn() => new PdoClient(new SqliteAccess([])));
         $db = $clients->get('default');
@@ -238,9 +229,7 @@ XML, HybridPolicyMethods::class, hybrid: new Mapper('Test\Generated\HybridPolicy
   <select id="find" resultType="array" withDeletedParam="includeDeleted">SELECT id FROM posts ORDER BY id</select>
 </mapper>
 XML);
-        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $clients = new ClientRegistry();
         $clients->register('default', fn() => new PdoClient(new SqliteAccess([])));
         $db = $clients->get('default');
@@ -274,7 +263,7 @@ XML);
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
-        $files = $generator->generate($mapping);
+        $files = $generator->generate($mapping)->all();
 
         $dataAccessPath = 'Archetype/Codegen/Policy/ExampleTenant/ExampleTenantDataAccess.php';
         $this->assertArrayHasKey($dataAccessPath, $files);

@@ -14,6 +14,7 @@ use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
 use PHPUnit\Framework\TestCase;
 use Test\Generated\MixedCache\MixedCacheRegistry;
+use Test\Support\GeneratedClasses;
 use Test\Support\SqliteAccess;
 
 final class Owner
@@ -75,9 +76,7 @@ final class CodegenMixedCollectionCacheTest extends TestCase
   <select id="tagById" resultMap="Tag">SELECT #{id} AS id /* tagById */</select>
 </mapper>
 XML);
-        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
     }
 
     public function testOnlyTheAvailableSourcesAreUsedForEachCollection(): void

@@ -17,7 +17,7 @@ final class CodegenWriteGraphDeleteBatchTest extends TestCase
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
-        $files = $generator->generate($mapping);
+        $files = $generator->generate($mapping)->all();
 
         $mapperPath = 'Archetype/Codegen/Relations/ExampleDeleteBatch/ExampleDeleteBatchMapper.php';
         $this->assertArrayHasKey($mapperPath, $files);

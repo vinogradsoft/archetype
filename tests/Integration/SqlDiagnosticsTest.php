@@ -9,6 +9,7 @@ use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
 use Archetype\Diagnostics\SqlDiagnostics;
 use PHPUnit\Framework\TestCase;
+use Test\Support\GeneratedClasses;
 use Test\Support\SqliteAccess;
 
 final class SqlDiagnosticsTest extends TestCase
@@ -40,9 +41,7 @@ XML;
         $prepared = $mapping->statement('read')->sql->primary;
         self::assertSame('SELECT :user__id_1 AS one, :user__id AS two', $prepared->sql);
         self::assertSame(['user__id_1' => 'user.id', 'user__id' => 'user__id'], $prepared->bindings);
-        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $path) {
-            require_once $path;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $queries = [];
         $this->db->setLogger(static function (string $kind, string $sql, ?array $bind) use (&$queries): void {
             $queries[] = [$sql, $bind];

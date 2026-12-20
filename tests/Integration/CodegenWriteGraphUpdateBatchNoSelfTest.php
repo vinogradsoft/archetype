@@ -13,6 +13,7 @@ use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
 use Archetype\Mapper\MapperRegistry;
 use PHPUnit\Framework\TestCase;
+use Test\Support\GeneratedClasses;
 use Test\Support\SqliteAccess;
 
 final class CodegenWriteGraphUpdateBatchNoSelfTest extends TestCase
@@ -25,7 +26,7 @@ final class CodegenWriteGraphUpdateBatchNoSelfTest extends TestCase
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
-        $files = $generator->generate($mapping);
+        $files = $generator->generate($mapping)->all();
 
         $mapperPath = 'Archetype/Codegen/Relations/ExampleUpdateBatch/ExampleUpdateBatchMapper.php';
         $this->assertArrayHasKey($mapperPath, $files);
@@ -43,9 +44,7 @@ final class CodegenWriteGraphUpdateBatchNoSelfTest extends TestCase
         $draft = (new MapperXmlParser())->parseDraft(file_get_contents($this->rootPath('tests/fixtures/xml/write-graph/write-graph-update-batch-no-self.xml')));
         $draft->mapper->setClassPrefix('ChildrenOnly');
         $mapping = (new MappingCompiler())->compileDraft($draft);
-        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $db = new PdoClient(new SqliteAccess([]));
         $db->update('CREATE TABLE projects (id INTEGER PRIMARY KEY, name TEXT)');
         $db->insert("INSERT INTO projects VALUES (2, 'before')");

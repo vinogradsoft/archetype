@@ -18,7 +18,7 @@ final class CodegenPolicyScopeBindingCollisionTest extends TestCase
         $mapping = $compiler->compileFile($path);
 
         $generator = new StubGenerator();
-        $files = $generator->generate($mapping);
+        $files = $generator->generate($mapping)->all();
 
         $guardFound = false;
         foreach ($files as $code) {

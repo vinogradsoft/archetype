@@ -14,6 +14,7 @@ use Archetype\Database\PdoClient;
 use Archetype\Mapper\MapperRegistry;
 use Archetype\Mapper\UnitOfWork;
 use PHPUnit\Framework\TestCase;
+use Test\Support\GeneratedClasses;
 use Test\Support\SqliteAccess;
 
 final class VersionedEntry
@@ -85,9 +86,7 @@ final class CodegenOptimisticLockFieldsTest extends TestCase
         $step = $mapping->writes->operations['Entry']->update->steps[0];
         self::assertSame('recordRevision', $step->version->setter);
         self::assertTrue($step->version->byReference);
-        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $db = new PdoClient(new SqliteAccess([]));
         $db->update('CREATE TABLE entries (id INTEGER PRIMARY KEY, name TEXT, version INTEGER)');
         $db->insert("INSERT INTO entries VALUES (1, 'old', 5)");
@@ -119,9 +118,7 @@ final class CodegenOptimisticLockFieldsTest extends TestCase
     public function testVersionAdvancesInTheSnapshotWithoutConsumingALaterEdit(): void
     {
         $mapping = (new MappingCompiler())->compileFile($this->rootPath('tests/fixtures/xml/examples/optimistic-lock-fields.xml'));
-        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $db = new PdoClient(new SqliteAccess([]));
         $db->update('CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, version INTEGER)');
         $db->insert("INSERT INTO users VALUES (1, 'old', 5)");
@@ -163,7 +160,7 @@ final class CodegenOptimisticLockFieldsTest extends TestCase
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
-        $files = $generator->generate($mapping);
+        $files = $generator->generate($mapping)->all();
 
         $mapperPath = 'Archetype/Codegen/User/ExampleOptimisticFields/ExampleOptimisticFieldsMapper.php';
         $this->assertArrayHasKey($mapperPath, $files);

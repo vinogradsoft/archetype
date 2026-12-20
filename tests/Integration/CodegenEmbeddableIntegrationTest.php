@@ -5,6 +5,7 @@ namespace Test\Integration;
 
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
+use Archetype\Codegen\Output\GenerationPublisher;
 use Archetype\Codegen\Runtime\MapperHelper;
 use PHPUnit\Framework\TestCase;
 
@@ -25,7 +26,8 @@ final class CodegenEmbeddableIntegrationTest extends TestCase
               </resultMap>
             </mapper>
             XML);
-        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
+        $generated = (new StubGenerator())->generate($mapping);
+        foreach (GenerationPublisher::publish($generated, $this->rootPath('var/generated'))->paths as $file) {
             if (str_ends_with($file, 'ObjectConstructor.php')) {
                 require_once $file;
             }
@@ -50,7 +52,7 @@ final class CodegenEmbeddableIntegrationTest extends TestCase
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
-        $files = $generator->generate($mapping);
+        $files = $generator->generate($mapping)->all();
 
         $objectConstructorPath = 'Archetype/Codegen/Embeddable/ExampleEmbeddable/ExampleEmbeddableObjectConstructor.php';
         $this->assertArrayHasKey($objectConstructorPath, $files);
@@ -85,7 +87,8 @@ final class CodegenEmbeddableIntegrationTest extends TestCase
 </mapper>
 XML;
         $mapping = (new MappingCompiler())->compileXml($xml);
-        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
+        $generated = (new StubGenerator())->generate($mapping);
+        foreach (GenerationPublisher::publish($generated, $this->rootPath('var/generated'))->paths as $file) {
             if (str_ends_with($file, 'ObjectConstructor.php')) {
                 require_once $file;
             }

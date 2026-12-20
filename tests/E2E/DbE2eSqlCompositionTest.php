@@ -13,6 +13,7 @@ use Archetype\Database\PgSqlPdoAccess;
 use Archetype\Diagnostics\SchemaDiagnostics;
 use Archetype\Sql\SqlDialect;
 use PHPUnit\Framework\TestCase;
+use Test\Support\GeneratedClasses;
 use Test\Support\SqliteAccess;
 
 final class DbE2eSqlCompositionTest extends TestCase
@@ -211,9 +212,7 @@ XML);
     private function access(PdoClient $db, ?SqlDialect $dialect, string $xml): object
     {
         $mapping = (new MappingCompiler())->compileXml($xml, dialect: $dialect);
-        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $clients = new ClientRegistry();
         $clients->register('default', static fn() => $db);
         return new $mapping->symbols->dataAccess($clients);

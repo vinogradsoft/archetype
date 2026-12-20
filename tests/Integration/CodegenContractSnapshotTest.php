@@ -67,7 +67,7 @@ final class CodegenContractSnapshotTest extends TestCase
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
-        $files = $generator->generate($mapping);
+        $files = $generator->generate($mapping)->all();
         $this->assertArrayHasKey($generatedPath, $files, "Generated file not found: {$generatedPath}");
 
         $actualSha256 = hash('sha256', $files[$generatedPath]);

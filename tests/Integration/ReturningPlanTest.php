@@ -14,6 +14,7 @@ use Archetype\Diagnostics\StatementExplanation;
 use Archetype\Diagnostics\StatementSql;
 use Archetype\Sql\SqlDialect;
 use PHPUnit\Framework\TestCase;
+use Test\Support\GeneratedClasses;
 use Test\Support\SqliteAccess;
 
 interface Inserts
@@ -70,9 +71,7 @@ XML;
 
     private function generate(CompiledMapping $mapping): object
     {
-        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $registry = $mapping->symbols->registry;
         return $registry::create($this->clients);
     }
@@ -175,7 +174,7 @@ XML);
     public function testOneOperationPerVariantInExplainDiagnosticsAndGeneratedCode(): void
     {
         $mapping = (new MappingCompiler())->compileXml(self::XML, dialect: SqlDialect::Sqlite);
-        $files = (new StubGenerator())->generate($mapping);
+        $files = (new StubGenerator())->generate($mapping)->all();
         $code = $files['Test/Generated/Inserts/InsertsDataAccess.php'];
         self::assertSame(3, substr_count($code, '::appendReturningClause('));
         foreach ($mapping->mapper->getStatements() as $id => $statement) {

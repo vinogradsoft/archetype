@@ -16,6 +16,7 @@ use PHPUnit\Framework\TestCase;
 use Test\Integration\Support\L2FailureFactory;
 use Test\Integration\Support\L2FailureRegion;
 use Test\Integration\Support\L2FailureTimestampRegion;
+use Test\Support\GeneratedClasses;
 
 final class CodegenCollectionCacheUpdateBatchRuntimeTest extends TestCase
 {
@@ -96,19 +97,11 @@ final class CodegenCollectionCacheUpdateBatchRuntimeTest extends TestCase
 
         $compiler = new MappingCompiler();
         $generator = new StubGenerator();
-        $outDir = self::rootPath('var/generated');
-        $files = [];
 
         $mapping = $compiler->compileFile(
             self::rootPath('tests/fixtures/xml/codegen/codegen-relation-update-batch-collection-cache.xml')
         );
-        foreach ($generator->write($mapping, $outDir) as $file) {
-            $files[$file] = true;
-        }
-
-        foreach (array_keys($files) as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load($generator->generate($mapping));
 
         self::$generated = true;
     }

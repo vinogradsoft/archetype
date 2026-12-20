@@ -12,6 +12,7 @@ use Archetype\Database\TransactionExecutor;
 use Archetype\Mapper\MapperRegistry;
 use Archetype\Mapper\UnitOfWork;
 use PHPUnit\Framework\TestCase;
+use Test\Support\GeneratedClasses;
 use Test\Support\SqliteAccess;
 
 final class CodegenInsertKeyPropertyIntegrationTest extends TestCase
@@ -50,9 +51,7 @@ final class CodegenInsertKeyPropertyIntegrationTest extends TestCase
   </insert>
 </mapper>
 XML);
-        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $clients = new ClientRegistry();
         $clients->register('default', fn() => new PdoClient(new SqliteAccess([])));
         $clients->get('default')->update('CREATE TABLE tags (id INTEGER PRIMARY KEY, label TEXT UNIQUE)');
@@ -74,9 +73,7 @@ XML);
   </insert>
 </mapper>
 XML);
-        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $db = new PdoClient(new SqliteAccess([]));
         $db->update('CREATE TABLE tags (id INTEGER PRIMARY KEY, label TEXT)');
         $clients = new ClientRegistry();
@@ -164,9 +161,7 @@ XML);
   <insert id="save" keyProperty="tag.id">INSERT INTO tags DEFAULT VALUES</insert>
 </mapper>
 XML);
-        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $clients = new ClientRegistry();
         $clients->register('default', fn() => new PdoClient(new SqliteAccess([])));
         $clients->get('default')->update('CREATE TABLE tags (id INTEGER PRIMARY KEY)');
@@ -191,9 +186,7 @@ XML);
   <insert id="save" keyProperty="tag.stored_id">INSERT INTO tags DEFAULT VALUES</insert>
 </mapper>
 XML);
-        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $clients = new ClientRegistry();
         $clients->register('default', fn() => new PdoClient(new SqliteAccess([])));
         $db = $clients->get('default');
@@ -303,7 +296,7 @@ XML);
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
-        $files = $generator->generate($mapping);
+        $files = $generator->generate($mapping)->all();
 
         $mapperPath = 'Archetype/Codegen/User/ExampleUserKey/ExampleUserKeyMapper.php';
         $dataAccessPath = 'Archetype/Codegen/User/ExampleUserKey/ExampleUserKeyDataAccess.php';

@@ -17,7 +17,7 @@ final class CodegenAuditPolicyIntegrationTest extends TestCase
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
-        $files = $generator->generate($mapping);
+        $files = $generator->generate($mapping)->all();
 
         $dataAccessPath = 'Archetype/Codegen/Policy/ExampleAudit/ExampleAuditDataAccess.php';
         $this->assertArrayHasKey($dataAccessPath, $files);

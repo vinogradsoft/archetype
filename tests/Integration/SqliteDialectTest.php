@@ -14,6 +14,7 @@ use Archetype\Diagnostics\StatementExplanation;
 use Archetype\Query\RawExpression;
 use Archetype\Sql\SqlDialect;
 use PHPUnit\Framework\TestCase;
+use Test\Support\GeneratedClasses;
 use Test\Support\SqliteAccess;
 
 final class SqliteDialectTest extends TestCase
@@ -55,9 +56,7 @@ SQL);
         $registry = new ClientRegistry();
         $registry->register('default', static fn() => $client);
 
-        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $path) {
-            require_once $path;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $class = $mapping->symbols->dataAccess;
         $access = new $class($registry);
         self::assertSame([['limit' => 42]], $access->limits());
@@ -90,9 +89,7 @@ XML;
         $client->insert("INSERT INTO [two  words] VALUES (1, 'before', 'ok')");
         $registry = new ClientRegistry();
         $registry->register('default', static fn() => $client);
-        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $path) {
-            require_once $path;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $class = $mapping->symbols->dataAccess;
         $access = new $class($registry);
         $query = new RawExpression('SELECT [:id] FROM [two  words] WHERE [item  id] = :id', ['id' => 1]);
@@ -190,9 +187,7 @@ XML, dialect: $dialect);
     {
         $clients = new ClientRegistry();
         $clients->register('default', static fn() => $client);
-        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $registry = $mapping->symbols->registry;
         $repository = $mapping->symbols->repository;
         return new $repository($registry::create($clients));
@@ -213,7 +208,7 @@ XML;
         $mapping = (new MappingCompiler())->compileXml($xml, dialect: SqlDialect::Sqlite);
         self::assertSame([], $mapping->mapper->getStatement('all')->getParamOrder());
         self::assertSame(['id'], $mapping->mapper->getStatement('put')->getParamOrder());
-        $files = (new StubGenerator())->generate($mapping);
+        $files = (new StubGenerator())->generate($mapping)->all();
         $php = $files['Test/Generated/Quoted/QuotedDataAccess.php'];
         self::assertStringContainsString('[#{missing}]', $php);
         self::assertStringContainsString('[#{hidden}]', $php);

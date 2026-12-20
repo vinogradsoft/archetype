@@ -7,6 +7,7 @@ use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
 use Archetype\Database\ClientRegistry;
 use PHPUnit\Framework\TestCase;
+use Test\Support\GeneratedClasses;
 
 final class MappedReadRow
 {
@@ -119,7 +120,8 @@ final class CodegenMappedReadTest extends TestCase
             </mapper>
             XML);
         $generator = new StubGenerator();
-        $files = $generator->generate($mapping);
+        $generated = $generator->generate($mapping);
+        $files = $generated->all();
         $code = $files['Test/Integration/Generated/ReadPlan/ReadPlanMapper.php'];
         self::assertStringContainsString('($entity->id ?? null)', $code);
         self::assertStringContainsString('($entity->label ?? null)', $code);
@@ -130,9 +132,7 @@ final class CodegenMappedReadTest extends TestCase
         foreach (['privateValue', 'protectedValue', 'forced', 'virtual'] as $field) {
             self::assertStringContainsString("MapperHelper::readKey(\$entity, '$field')", $code);
         }
-        foreach ($generator->writeFiles($files, dirname(__DIR__, 2) . '/var/generated') as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load($generated);
         $mapper = Generated\ReadPlan\ReadPlanRegistry::create(new ClientRegistry());
         $row = new MappedReadRow();
         self::assertNull($mapper->extractId($row));

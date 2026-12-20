@@ -23,7 +23,7 @@ final class CodegenSelectResultTypeTest extends TestCase
         $this->assertSame('int', $statement->select?->resultType);
 
         $generator = new StubGenerator();
-        $files = $generator->generate($mapping);
+        $files = $generator->generate($mapping)->all();
         $mapperPath = 'Archetype/Codegen/User/ExampleUser/ExampleUserMapper.php';
 
         $this->assertArrayHasKey($mapperPath, $files);
@@ -48,7 +48,7 @@ final class CodegenSelectResultTypeTest extends TestCase
         $this->assertSame('array', $statement->select?->resultType);
 
         $generator = new StubGenerator();
-        $files = $generator->generate($mapping);
+        $files = $generator->generate($mapping)->all();
         $mapperPath = 'Archetype/Codegen/User/ExampleUser/ExampleUserMapper.php';
 
         $this->assertArrayHasKey($mapperPath, $files);

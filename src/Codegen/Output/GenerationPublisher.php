@@ -5,7 +5,7 @@ namespace Archetype\Codegen\Output;
 
 use Archetype\Codegen\Generator\GeneratedFiles;
 
-/** @internal Serialized, rollback-capable publication on the output filesystem. */
+/** Preview or publish a complete output set, restoring replaced files if publication fails. */
 final class GenerationPublisher
 {
     /** @param list<string>|null $managedInputs null for additive writes */

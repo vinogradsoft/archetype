@@ -73,7 +73,7 @@ final class MappingCompilerTest extends TestCase
             $compiler->validateDraft($draft);
         }
         $composed = $compiler->compileDraft($draft);
-        self::assertSame($generator->generate($direct), $generator->generate($composed));
+        self::assertSame($generator->generate($direct)->all(), $generator->generate($composed)->all());
         self::assertSame($draft->mapper, $composed->mapper);
         $this->assertConsumed($draft);
     }
@@ -111,9 +111,9 @@ final class MappingCompilerTest extends TestCase
         }
         $compiled = $compiler->compileDraft($draft);
         self::assertEquals($direct->writes, $compiled->writes);
-        $files = $generator->generate($direct);
-        self::assertSame($files, $generator->generate($compiled));
-        self::assertSame($files, $generator->generate($compiled));
+        $files = $generator->generate($direct)->all();
+        self::assertSame($files, $generator->generate($compiled)->all());
+        self::assertSame($files, $generator->generate($compiled)->all());
     }
 
     public function testUpsertIsPlannedIdenticallyForXmlAndAnExtendedDraft(): void
@@ -145,9 +145,9 @@ XML;
             $plan->primary->sql,
         );
         $generator = new StubGenerator();
-        $files = $generator->generate($composed);
-        self::assertSame($generator->generate($direct), $files);
-        self::assertSame($files, $generator->generate($composed));
+        $files = $generator->generate($composed)->all();
+        self::assertSame($generator->generate($direct)->all(), $files);
+        self::assertSame($files, $generator->generate($composed)->all());
         self::assertSame($sql, $composed->mapper->getStatement('put')->sql);
     }
 
@@ -344,7 +344,7 @@ XML;
         $short = $compiler->compileXml($xml);
         $long = $compiler->compileXml(str_replace('<sql', str_repeat("\n", 66_000) . '<sql', $xml));
         self::assertSame("SELECT 1 > 0 AS flag, 'a>b' AS label", $long->mapper->getStatement('read')->sql);
-        self::assertSame($generator->generate($short), $generator->generate($long));
+        self::assertSame($generator->generate($short)->all(), $generator->generate($long)->all());
     }
 
     public function testLineIndexPreservesUtf16Coordinates(): void
@@ -426,7 +426,7 @@ XML;
         self::assertSame('id', $key->keyProperty);
         self::assertTrue($mapping->symbols->transactionAccess);
         $generator = new StubGenerator();
-        self::assertSame($generator->generate($compiler->compileXml($xml)), $generator->generate($mapping));
+        self::assertSame($generator->generate($compiler->compileXml($xml))->all(), $generator->generate($mapping)->all());
     }
 
     public function testCompilerSealsEntireMappingAfterLinking(): void
@@ -481,7 +481,7 @@ XML;
             }
         }
         $generator = new StubGenerator();
-        self::assertSame($generator->generate($mapping), $generator->generate($mapping));
+        self::assertSame($generator->generate($mapping)->all(), $generator->generate($mapping)->all());
         self::assertSame($before, serialize($mapping));
     }
 
@@ -534,10 +534,10 @@ XML;
         $xml = file_get_contents(self::XML . 'profile/profile-select.xml');
         $pg = $compiler->compileXml($xml, profile: 'pg');
         $snapshot = serialize($pg);
-        $files = $generator->generate($pg);
+        $files = $generator->generate($pg)->all();
         $default = $compiler->compileXml($xml);
-        self::assertNotSame($files, $generator->generate($default));
-        self::assertSame($files, $generator->generate($pg));
+        self::assertNotSame($files, $generator->generate($default)->all());
+        self::assertSame($files, $generator->generate($pg)->all());
         self::assertSame($snapshot, serialize($pg));
         self::assertStringContainsString('users_pg', $pg->mapper->getStatement('getUser')->sql);
         self::assertStringNotContainsString('users_pg', $default->mapper->getStatement('getUser')->sql);
@@ -575,7 +575,7 @@ XML;
         self::assertSame([], $operations['insert_before']);
         self::assertSame([], $operations['delete_after']);
         $generator = new StubGenerator();
-        $php = implode("\n", $generator->generate($compiled));
+        $php = implode("\n", $generator->generate($compiled)->all());
         self::assertSame(1, substr_count($php, 'function updateUserGraphFields('));
         self::assertNotSame($graph, $compiler->compileXml($xml)->writes->graph);
     }
@@ -586,7 +586,7 @@ XML;
         $generator = new StubGenerator();
         $lookup = $compiler->compileXml(file_get_contents(self::XML . 'codegen/codegen-user-entity-cache-readwrite.xml'));
         self::assertSame(['insertUser' => 'executeInsertUserDml'], $lookup->writes->graph->dmlHelpers);
-        $source = implode("\n", $generator->generate($lookup));
+        $source = implode("\n", $generator->generate($lookup)->all());
         self::assertSame(1, substr_count($source, 'function executeInsertUserDml('));
 
         $orphan = $compiler->compileXml(file_get_contents(
@@ -594,7 +594,7 @@ XML;
         ));
         self::assertSame([], $orphan->writes->graph->orphanItems);
         self::assertSame('projects', $orphan->writes->graph->orphanOwners['UserMap'][0]->getProperty());
-        $source = implode("\n", $generator->generate($orphan));
+        $source = implode("\n", $generator->generate($orphan)->all());
         self::assertSame(1, substr_count($source, 'function deleteUserProjectsOrphansByOwner('));
     }
 
@@ -732,15 +732,15 @@ XML;
         $parser = new MapperXmlParser();
         $generator = new StubGenerator();
         $first = (new MappingCompiler())->compileDraft($parser->parseDraft($xml));
-        $initial = $generator->generate($first);
+        $initial = $generator->generate($first)->all();
         self::assertStringContainsString('SELECT 1', implode('', $initial));
 
         $draft = $parser->parseDraft($xml);
         $draft->mapper->setProfile('pg');
         $pg = (new MappingCompiler())->compileDraft($draft);
-        self::assertStringContainsString('SELECT 2', implode('', $generator->generate($pg)));
-        self::assertSame($initial, $generator->generate((new MappingCompiler())->compileDraft($parser->parseDraft($xml))));
-        self::assertSame($initial, $generator->generate($first));
+        self::assertStringContainsString('SELECT 2', implode('', $generator->generate($pg)->all()));
+        self::assertSame($initial, $generator->generate((new MappingCompiler())->compileDraft($parser->parseDraft($xml)))->all());
+        self::assertSame($initial, $generator->generate($first)->all());
     }
 
     public function testConflictingOptionsIncludeStatementAndLocation(): void

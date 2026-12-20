@@ -9,6 +9,7 @@ use Archetype\Cache\Lock;
 use Archetype\Cache\Region;
 use Archetype\Cache\RegionsConfiguration;
 use Archetype\Cache\TimestampRegion;
+use Archetype\Codegen\Generator\GeneratedFiles;
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\Parser\MapperXmlParser;
@@ -23,6 +24,7 @@ use Archetype\Mapper\FlushOptions;
 use Archetype\Mapper\MapperRegistry;
 use Archetype\Mapper\UnitOfWork;
 use PHPUnit\Framework\TestCase;
+use Test\Support\GeneratedClasses;
 
 final class CodegenEntityCacheTransactionSemanticsTest extends TestCase
 {
@@ -423,8 +425,7 @@ final class CodegenEntityCacheTransactionSemanticsTest extends TestCase
 
         $compiler = new MappingCompiler();
         $generator = new StubGenerator();
-        $outDir = self::rootPath('var/generated');
-        $files = [];
+        $output = new GeneratedFiles();
 
         foreach ([
             'tests/fixtures/xml/codegen/codegen-user-entity-cache.xml',
@@ -435,22 +436,16 @@ final class CodegenEntityCacheTransactionSemanticsTest extends TestCase
                 throw new \RuntimeException("Fixture not found: {$relative}");
             }
             $mapping = $compiler->compileFile($path);
-            foreach ($generator->write($mapping, $outDir) as $file) {
-                $files[$file] = true;
-            }
+            $output->add($mapping->symbols->mapper, $generator->generate($mapping)->all());
         }
 
         $xml = file_get_contents(self::rootPath('tests/fixtures/xml/codegen/codegen-user-entity-cache-readwrite.xml'));
         $draft = (new MapperXmlParser())->parseDraft(preg_replace('/\s+cache(Usage|Region)="[^"]+"/', '', $xml));
         $draft->mapper->setClassPrefix('IdentityOnly');
         $mapping = (new MappingCompiler())->compileDraft($draft);
-        foreach ($generator->write($mapping, $outDir) as $file) {
-            $files[$file] = true;
-        }
+        $output->add($mapping->symbols->mapper, $generator->generate($mapping)->all());
 
-        foreach (array_keys($files) as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load($output);
 
         self::$generated = true;
     }

@@ -12,6 +12,7 @@ use Archetype\Codegen\User\ExamplePropertyMap\Uuid;
 use Archetype\Database\Client;
 use Archetype\Database\ClientRegistry;
 use PHPUnit\Framework\TestCase;
+use Test\Support\GeneratedClasses;
 
 final class CodegenPropertyMapIntegrationTest extends TestCase
 {
@@ -23,7 +24,8 @@ final class CodegenPropertyMapIntegrationTest extends TestCase
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
-        $files = $generator->generate($mapping);
+        $generated = $generator->generate($mapping);
+        $files = $generated->all();
 
         $dataAccessPath = 'Archetype/Codegen/User/ExamplePropertyMap/ExamplePropertyMapDataAccess.php';
         $this->assertArrayHasKey($dataAccessPath, $files);
@@ -36,9 +38,7 @@ final class CodegenPropertyMapIntegrationTest extends TestCase
         self::assertSame('UserProps', $read->mapId);
         self::assertSame('class:' . Uuid::class . '::from', $read->field->getCast());
 
-        foreach ($generator->write($mapping, $this->rootPath('var/generated')) as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load($generated);
         $user = new User();
         MapperHelper::assignKey($user, 'id', 13);
         $db = $this->createMock(Client::class);

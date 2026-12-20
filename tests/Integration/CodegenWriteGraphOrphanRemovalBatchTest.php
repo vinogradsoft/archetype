@@ -17,7 +17,7 @@ final class CodegenWriteGraphOrphanRemovalBatchTest extends TestCase
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
-        $files = $generator->generate($mapping);
+        $files = $generator->generate($mapping)->all();
 
         $mapperPath = 'Archetype/Codegen/Relations/ExampleOrphanRemovalBatch/ExampleOrphanRemovalBatchMapper.php';
         $this->assertArrayHasKey($mapperPath, $files);

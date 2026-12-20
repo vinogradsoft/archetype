@@ -12,6 +12,7 @@ use Test\Generated\Bounds\BoundsRegistry;
 use Test\Generated\Bounds\EntryFilter;
 use Test\Generated\Bounds\OtherPage;
 use Test\Generated\Bounds\Page;
+use Test\Support\GeneratedClasses;
 use Test\Support\SqliteAccess;
 
 final class CodegenPaginationIntegrationTest extends TestCase
@@ -24,7 +25,7 @@ final class CodegenPaginationIntegrationTest extends TestCase
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
-        $files = $generator->generate($mapping);
+        $files = $generator->generate($mapping)->all();
 
         $paginationPath = 'Archetype/Codegen/Pagination/ExamplePagination/UserPage.php';
         $this->assertArrayHasKey($paginationPath, $files);
@@ -63,9 +64,7 @@ final class CodegenPaginationIntegrationTest extends TestCase
 </mapper>
 XML);
         self::assertSame(['Page', 'OtherPage'], $mapping->criteria['EntryFilter']->pageTypes);
-        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $db = new PdoClient(new SqliteAccess([]));
         $db->update('CREATE TABLE entries (id INTEGER PRIMARY KEY)');
         $db->update('INSERT INTO entries VALUES (1),(2),(3),(4),(5)');

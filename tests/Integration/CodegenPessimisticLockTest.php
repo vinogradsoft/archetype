@@ -20,6 +20,7 @@ use Archetype\Database\ProviderCapabilitiesProvider;
 use Archetype\Database\TransactionExecutor;
 use Archetype\Sql\SqlDialect;
 use PHPUnit\Framework\TestCase;
+use Test\Support\GeneratedClasses;
 use Test\Support\SqliteAccess;
 
 interface LockingClient extends Client, ProviderCapabilitiesProvider {}
@@ -78,9 +79,7 @@ final class CodegenPessimisticLockTest extends TestCase
     {
         $root = dirname(__DIR__, 2);
         $mapping = (new MappingCompiler())->compileFile($root . '/tests/fixtures/xml/examples/pessimistic-lock.xml');
-        foreach ((new StubGenerator())->write($mapping, $root . '/var/generated') as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $mapping = (new MappingCompiler())->compileXml(<<<'XML'
             <mapper namespace="Test\Integration" classPrefix="LockScope" interface="Test\Integration\LockScopeRepository">
               <resultMap id="Document" type="Test\Integration\ScopedDocument">
@@ -106,9 +105,7 @@ final class CodegenPessimisticLockTest extends TestCase
               </select>
             </mapper>
             XML);
-        foreach ((new StubGenerator())->write($mapping, $root . '/var/generated') as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
     }
 
     private function lockScopeMapper(Client $client, TransactionExecutor $tx): LockScopeMapper
@@ -452,9 +449,7 @@ XML);
   </select>
 </mapper>
 XML);
-        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $row = ['id' => 1, 'title' => 'first', 'tag' => null];
         $mapper = LockedDocumentRegistry::create($this->clientsReturningRows(
             [$row],
@@ -482,9 +477,7 @@ XML);
             ['<mapper classPrefix="LockedAnimal" ', '<select lock="update" id="getAnimal"'],
             $xml
         ));
-        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $dog = ['id' => 1, 'type' => 'dog', 'name' => 'Rex', 'barks' => true, 'lives' => null];
         $mapper = LockedAnimalRegistry::create($this->clientsReturningRows(
             [$dog],

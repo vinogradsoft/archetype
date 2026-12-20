@@ -5,6 +5,7 @@ namespace Test\Integration;
 
 use Archetype\Codegen\Analysis\RelationQuery;
 use Archetype\Codegen\CompiledMapping;
+use Archetype\Codegen\Generator\GeneratedFiles;
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\Ir\StatementIr;
 use Archetype\Codegen\Planning\BatchSelectPlan;
@@ -71,10 +72,28 @@ final class CompilerArchitectureTest extends TestCase
 
     public function testFullGenerationRequiresACompiledMapping(): void
     {
-        foreach (['generate', 'write'] as $method) {
-            $input = (new \ReflectionMethod(StubGenerator::class, $method))->getParameters()[0];
-            self::assertSame(CompiledMapping::class, (string)$input->getType());
-        }
+        $method = new \ReflectionMethod(StubGenerator::class, 'generate');
+        self::assertCount(1, $method->getParameters());
+        self::assertSame(CompiledMapping::class, (string)$method->getParameters()[0]->getType());
+        self::assertSame(GeneratedFiles::class, (string)$method->getReturnType());
+        self::assertFalse(method_exists(StubGenerator::class, 'write'));
+        self::assertFalse(method_exists(StubGenerator::class, 'writeFiles'));
+    }
+
+    public function testGeneratorsCannotPublishFiles(): void
+    {
+        $graph = new PhpTypeGraph();
+        $graph->add('publish.php', <<<'PHP'
+<?php
+namespace Archetype\Codegen\Generator\Renderer;
+use Archetype\Codegen\Output\GenerationPublisher as Publisher;
+class Render { public function save($files, $dir) { return Publisher::publish($files, $dir); } }
+namespace Archetype\Tool;
+class Tool { public function save($files, $dir) { return \Archetype\Codegen\Output\GenerationPublisher::publish($files, $dir); } }
+PHP);
+        $errors = $this->violations($graph);
+        self::assertCount(1, $errors);
+        self::assertStringContainsString('publish.php:4 Generation depends on publication', $errors[0]);
     }
 
     public function testCycleReportsOrderedTypesAndLocationsAndIgnoresSelfReferences(): void
@@ -440,6 +459,9 @@ PHP);
         $isParser = str_starts_with($owner, $codegen . 'parser\\');
         $isLinker = str_starts_with($owner, $codegen . 'linking\\');
         $isValidator = str_starts_with($owner, $codegen . 'validation\\');
+        if ($isGenerator && str_starts_with($target, $codegen . 'output\\')) {
+            return 'Generation depends on publication';
+        }
         if (str_starts_with($target, $codegen . 'linking\\') && !$isLinker && $owner !== $codegen . 'mappingcompiler') {
             $value = in_array($target, [$codegen . 'linking\\linkedmapping', $codegen . 'linking\\linkedstatement'], true);
             if (!$value || (!$isValidator && !$isPlan)) {

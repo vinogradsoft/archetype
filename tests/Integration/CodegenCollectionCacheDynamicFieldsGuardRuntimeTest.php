@@ -6,6 +6,7 @@ namespace Test\Integration;
 require_once __DIR__ . '/Support/L2CacheFailureDoubles.php';
 
 use Archetype\Cache\RegionsConfiguration;
+use Archetype\Codegen\Generator\GeneratedFiles;
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
 use Archetype\Database\Client;
@@ -16,6 +17,7 @@ use PHPUnit\Framework\TestCase;
 use Test\Integration\Support\L2FailureFactory;
 use Test\Integration\Support\L2FailureRegion;
 use Test\Integration\Support\L2FailureTimestampRegion;
+use Test\Support\GeneratedClasses;
 
 final class CodegenCollectionCacheDynamicFieldsGuardRuntimeTest extends TestCase
 {
@@ -200,22 +202,17 @@ final class CodegenCollectionCacheDynamicFieldsGuardRuntimeTest extends TestCase
 
         $compiler = new MappingCompiler();
         $generator = new StubGenerator();
-        $outDir = self::rootPath('var/generated');
-        $files = [];
+        $output = new GeneratedFiles();
 
         foreach ([
             'tests/fixtures/xml/codegen/codegen-post-select-collection-cache-dynamic-fields-guarded.xml',
             'tests/fixtures/xml/codegen/codegen-post-select-collection-cache-graph-fields-guarded.xml',
         ] as $relativePath) {
             $mapping = $compiler->compileFile(self::rootPath($relativePath));
-            foreach ($generator->write($mapping, $outDir) as $file) {
-                $files[$file] = true;
-            }
+            $output->add($mapping->symbols->mapper, $generator->generate($mapping)->all());
         }
 
-        foreach (array_keys($files) as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load($output);
 
         self::$generated = true;
     }

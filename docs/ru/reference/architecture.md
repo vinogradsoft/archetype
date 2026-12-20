@@ -134,6 +134,7 @@ $mapping = $compiler->compileDraft($draft);
 ```php
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
+use Archetype\Codegen\Output\GenerationPublisher;
 use Archetype\Sql\SqlDialect;
 
 $compiler = new MappingCompiler();
@@ -144,12 +145,16 @@ $variant = $read->sql->primary;
 $bindings = $variant->bindings;             // ['user__id' => 'user.id']
 $shape = $read->result->value;              // 'entities'
 
-$generator = new StubGenerator();
-$phpByPath = $generator->generate($mapping);
-$written = $generator->write($mapping, __DIR__ . '/var/generated');
+$output = (new StubGenerator())->generate($mapping);
+$phpByPath = $output->all();
+$baseDir = __DIR__ . '/var/generated';
+$preview = GenerationPublisher::publish($output, $baseDir, dryRun: true);
+$written = GenerationPublisher::publish($output, $baseDir)->paths;
 ```
 
-`generate()` возвращает массив «относительный путь → PHP». `write()` использует те же планы, генерирует файлы и записывает их. Если нужен только один из этих результатов, достаточно соответствующего вызова. Для нескольких файлов с общим порядком вставки и слиянием XML используйте [`codegen`](cli-reference.md).
+`generate()` возвращает [`GeneratedFiles`](../../../src/Codegen/Generator/GeneratedFiles.php) в памяти. Метод `all()` даёт массив текстов PHP по относительным путям. Для перехода с `$generator->write($mapping, $baseDir)` один раз вызовите `generate()` и передайте результат в [`GenerationPublisher::publish()`](../../../src/Codegen/Output/GenerationPublisher.php). Предпросмотр необязателен. Оба вызова проверяют синтаксис PHP. Массив `paths` включает и неизменённые файлы.
+
+Если вы передавали собственные файлы в `writeFiles()`, создайте `$output = new \Archetype\Codegen\Generator\GeneratedFiles()`. Добавляйте каждый источник отдельным вызовом `$output->add($source, $phpByPath)`, затем опубликуйте весь набор за один вызов. При предварительном слиянии массивов файлы с одинаковыми путями могут затереть друг друга. Для нескольких входов с общим порядком вставки и слиянием XML используйте [`codegen`](cli-reference.md).
 
 Для каждого запроса `StatementParameters` один раз готовит объявление параметров и аргументы вызова. Репозиторий, маппер и слой доступа к данным используют одну сигнатуру. Для каждого тела PHP создаётся отдельный `MethodScope`. Он резервирует имена параметров и распределяет локальные переменные. Блоки `if` и `foreach` используют общую таблицу. У замыкания свои параметры и захваченные значения.
 
@@ -261,7 +266,7 @@ $collections = new class extends CollectionCacheRenderer {
 };
 
 $generator = new StubGenerator(classes: $classes, collections: $collections);
-$files = $generator->generate($mapping);
+$files = $generator->generate($mapping)->all();
 ```
 
 Те же именованные аргументы `classes` и `collections` принимает `Archetype\Tool\CodegenTool`. Настройки действуют в пределах экземпляра. Каталоги шаблонов больше не используются. Для общего класса `AggregateOrder` порядок вычисляется по всему набору входов.

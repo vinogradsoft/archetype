@@ -12,6 +12,7 @@ use Archetype\Database\PdoClient;
 use Archetype\Database\PdoTransactionExecutor;
 use Archetype\Mapper\MapperRegistry;
 use PHPUnit\Framework\TestCase;
+use Test\Support\GeneratedClasses;
 use Test\Support\SqliteAccess;
 
 class ReviewPerson
@@ -307,9 +308,7 @@ final class CodegenPropertyAccessTest extends TestCase
     private function mapper(string $xml, Client $client): object
     {
         $mapping = (new MappingCompiler())->compileXml($xml);
-        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $clients = new ClientRegistry();
         $clients->register('default', static fn() => $client);
         $registry = $mapping->symbols->registry;

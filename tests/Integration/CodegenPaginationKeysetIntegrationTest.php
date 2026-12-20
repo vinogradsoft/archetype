@@ -9,6 +9,7 @@ use Archetype\Codegen\MappingException;
 use Archetype\Codegen\Pagination\ExampleKeyset\UserKeyset;
 use Archetype\Database\PdoClient;
 use PHPUnit\Framework\TestCase;
+use Test\Support\GeneratedClasses;
 use Test\Support\SqliteAccess;
 
 final class CodegenPaginationKeysetIntegrationTest extends TestCase
@@ -16,9 +17,7 @@ final class CodegenPaginationKeysetIntegrationTest extends TestCase
     private function page(): UserKeyset
     {
         $mapping = (new MappingCompiler())->compileFile($this->rootPath('tests/fixtures/xml/codegen/codegen-pagination-keyset.xml'));
-        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         return new UserKeyset();
     }
 
@@ -185,7 +184,7 @@ XML);
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
-        $files = $generator->generate($mapping);
+        $files = $generator->generate($mapping)->all();
 
         $paginationPath = 'Archetype/Codegen/Pagination/ExampleKeyset/UserKeyset.php';
         $this->assertArrayHasKey($paginationPath, $files);

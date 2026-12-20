@@ -18,7 +18,7 @@ final class CodegenCriteriaSafetyTest extends TestCase
         $mapping = $compiler->compileFile($path);
 
         $generator = new StubGenerator();
-        $files = $generator->generate($mapping);
+        $files = $generator->generate($mapping)->all();
 
         $criteriaPath = 'Archetype/Codegen/Criteria/ExampleCriteria/UserCriteria.php';
         $this->assertArrayHasKey($criteriaPath, $files);

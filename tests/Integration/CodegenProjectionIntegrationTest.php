@@ -11,6 +11,7 @@ use Archetype\Database\PdoClient;
 use PHPUnit\Framework\TestCase;
 use Test\Generated\Totals\SaleProjection;
 use Test\Generated\Totals\TotalsRegistry;
+use Test\Support\GeneratedClasses;
 use Test\Support\SqliteAccess;
 
 final class CodegenProjectionIntegrationTest extends TestCase
@@ -36,9 +37,7 @@ final class CodegenProjectionIntegrationTest extends TestCase
   </select>
 </mapper>
 XML);
-        foreach ((new StubGenerator())->write($map, dirname(__DIR__, 2) . '/var/generated') as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($map));
     }
 
     private function sales(): SaleQueries
@@ -162,7 +161,7 @@ XML);
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
-        $files = $generator->generate($mapping);
+        $files = $generator->generate($mapping)->all();
 
         $projectionPath = 'Archetype/Codegen/Projection/ExampleProjection/UserStatsProjection.php';
         $this->assertArrayHasKey($projectionPath, $files);

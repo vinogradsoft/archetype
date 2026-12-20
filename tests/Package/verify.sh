@@ -96,6 +96,20 @@ diff -u expected.txt actual.txt
 php crud.php > actual.txt
 diff -u expected-crud.txt actual.txt
 
+for language in en ru; do
+    php -r '
+        require $argv[1];
+        if (!$phpByPath || $preview->paths !== $written || count($written) !== count($phpByPath)) {
+            throw new RuntimeException("Programmatic preview and publication disagree");
+        }
+        foreach ($phpByPath as $relative => $php) {
+            if (file_get_contents($baseDir . "/" . $relative) !== $php) {
+                throw new RuntimeException("Different published PHP for " . $relative);
+            }
+        }
+    ' "generate-$language.php"
+done
+
 php vendor/bin/archetype codegen --in posts.xml --out var/generated --dialect sqlite
 printf '12\n15\n11,12\n21\n' > expected-posts.txt
 for language in en ru; do

@@ -39,6 +39,7 @@ use Archetype\Mapper\MapperRegistry;
 use Archetype\Mapper\SharedSnapshotMap;
 use Archetype\Mapper\UnitOfWork;
 use PHPUnit\Framework\TestCase;
+use Test\Support\GeneratedClasses;
 use Test\Support\SqliteAccess;
 
 /** @requires extension pdo_sqlite */
@@ -67,9 +68,7 @@ final class CodegenCollectionCacheWriteGraphTransactionTest extends TestCase
             'relation-orphan-removal-by-owner-collection-cache',
         ] as $fixture) {
             $mapping = (new MappingCompiler())->compileFile($root . "/tests/fixtures/xml/codegen/codegen-{$fixture}.xml");
-            foreach ((new StubGenerator())->write($mapping, $root . '/var/generated') as $file) {
-                require_once $file;
-            }
+            GeneratedClasses::load((new StubGenerator())->generate($mapping));
         }
     }
 
@@ -562,9 +561,7 @@ final class CodegenCollectionCacheWriteGraphTransactionTest extends TestCase
   <insert id="insertPost">INSERT INTO posts (title) VALUES (#{post.title})</insert>
 </mapper>
 XML);
-        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $this->seedPosts();
         $mapper = \Test\Generated\CollectionInsert\CollectionInsertRegistry::create($this->clients, $this->cache, $this->logger);
         $post = new Post();

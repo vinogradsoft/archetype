@@ -21,6 +21,7 @@ use Archetype\Mapper\OptimisticLockException;
 use Archetype\Mapper\UnitOfWork;
 use Archetype\Sql\SqlDialect;
 use PHPUnit\Framework\TestCase;
+use Test\Support\GeneratedClasses;
 
 final class DbE2eCrudTest extends TestCase
 {
@@ -205,9 +206,7 @@ final class DbE2eCrudTest extends TestCase
         ));
         $draft->mapper->setClassPrefix($prefix . 'UserKeys');
         $mapping = (new MappingCompiler())->compileDraft($draft);
-        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $class = $mapping->mapper->getNamespace() . '\\' . $prefix . 'UserKeysRegistry';
         $registry = new MapperRegistry([GeneratedUser::class => $class::create($clients)]);
         $tx = $client->getTransactionManager();
@@ -247,9 +246,7 @@ final class DbE2eCrudTest extends TestCase
   <insert id="explicit" returning="id">INSERT INTO generated_keys (label) VALUES (#{label})</insert>
 </mapper>
 XML);
-        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $mapper = \Test\Generated\PgKeys\PgKeysRegistry::create($registry);
         try {
             $mapper->implicit('blocked');
@@ -294,9 +291,7 @@ XML);
   </insert>
 </mapper>
 XML);
-        foreach ((new StubGenerator())->write($compiled, $this->rootPath('var/generated')) as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($compiled));
         $mapper = \Test\Generated\Notes\NotesRegistry::create($clients);
         $titles = static fn(): array => array_column($db->select('SELECT title FROM upsert_notes ORDER BY id'), 'title');
         if ($driver === 'pgsql') {
@@ -346,9 +341,7 @@ XML;
         foreach (['Auto' => null, 'Fixed' => $target] as $mode => $dialect) {
             $name = 'Upsert' . $mode . $target->name;
             $compiled = (new MappingCompiler())->compileXml(str_replace('NAME', $name, $xml), profile: $profile, dialect: $dialect);
-            foreach ((new StubGenerator())->write($compiled, $this->rootPath('var/generated')) as $path) {
-                require_once $path;
-            }
+            GeneratedClasses::load((new StubGenerator())->generate($compiled));
             $class = $compiled->symbols->dataAccess;
             $access = new $class($clients);
             $values = ['id' => 7, 'title' => $mode];
@@ -591,9 +584,7 @@ XML;
         $clients->get('default')->update('CREATE TEMPORARY TABLE assets (id INT PRIMARY KEY, name TEXT, content BYTEA)');
         $clients->get('default')->insert("INSERT INTO assets VALUES (1, 'a', decode('610062', 'hex'))");
         $mapping = (new MappingCompiler())->compileXml($xml);
-        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $cache = new ArrayL2CacheFactory(new RegionsConfiguration());
         for ($i = 0; $i < 2; ++$i) {
             $mapper = BinaryProbe\BinaryProbeRegistry::create($clients, $cache);
@@ -806,9 +797,7 @@ SQL;
 XML, dialect: $target);
         self::assertSame(['user__id' => 'user.id'], $mapping->statement('read')->sql->primary->bindings);
         self::assertSame(['errors' => [], 'warnings' => []], SqlDiagnostics::validate([$mapping], $clients, true));
-        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $path) {
-            require_once $path;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $type = "Test\\Generated\\{$name}\\{$name}DataAccess";
         $access = new $type($clients);
         $row = $access->read((object)['id' => 7])[0];
@@ -849,9 +838,7 @@ XML, dialect: $target);
 </mapper>
 XML);
         self::assertSame(['errors' => [], 'warnings' => []], SqlDiagnostics::validate([$mapping], $clients, true));
-        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $path) {
-            require_once $path;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $type = "Test\\Generated\\{$name}\\{$name}DataAccess";
         $access = new $type($clients);
         self::assertSame(12, (int)$access->sum(7)[0]['total']);
@@ -882,9 +869,7 @@ XML);
 XML);
         self::assertSame(['errors' => [], 'warnings' => []], SqlDiagnostics::validate([$mapping], $clients, true));
         self::assertSame([], $client->select('SELECT * FROM users'));
-        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $path) {
-            require_once $path;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $access = new \Test\Generated\SqlProbe\SqlProbeDataAccess($clients);
         $calls = [];
         $client->setLogger(static function (string $kind, string $sql, ?array $bind) use (&$calls): void {
@@ -963,9 +948,7 @@ XML);
         $draft = (new MapperXmlParser())->parseDraft(file_get_contents($this->rootPath('tests/fixtures/xml/examples/optimistic-lock-fields.xml')));
         $draft->mapper->setClassPrefix('VersionCheck');
         $mapping = (new MappingCompiler())->compileDraft($draft);
-        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $registryClass = $mapping->mapper->getNamespace() . '\\VersionCheckRegistry';
         $mappers = new MapperRegistry([VersionedUser::class => $registryClass::create($registry)]);
         $work = new UnitOfWork($mappers, $client->getTransactionManager());
@@ -1098,9 +1081,7 @@ XML);
 </mapper>
 XML;
         $mapping = (new MappingCompiler())->compileXml($xml);
-        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $cache = new ArrayL2CacheFactory(new RegionsConfiguration());
         $log = new StatisticsCacheLogger();
         $reader = CacheProbe\CacheProbeRegistry::create($clients, $cache, $log);
@@ -1325,10 +1306,7 @@ XML;
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
-        $written = $generator->write($mapping, $this->rootPath('var/generated'));
-        foreach ($written as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load($generator->generate($mapping));
 
         self::$registryClass = $mapping->symbols->registry;
         self::$generated = true;

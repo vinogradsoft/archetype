@@ -76,8 +76,8 @@ final class CollectionCachePlanTest extends TestCase
         $draft = (new MapperXmlParser())->parseDraft($withoutCollection);
         $draft->mapper->getResultMap('PostMap')->addCollection($full->mapper->getResultMap('PostMap')->getCollections()[0]);
         $generator = new StubGenerator();
-        $after = $generator->generate((new MappingCompiler())->compileDraft($draft));
-        self::assertNotSame($generator->generate($initial), $after);
-        self::assertSame($generator->generate($full), $after);
+        $after = $generator->generate((new MappingCompiler())->compileDraft($draft))->all();
+        self::assertNotSame($generator->generate($initial)->all(), $after);
+        self::assertSame($generator->generate($full)->all(), $after);
     }
 }

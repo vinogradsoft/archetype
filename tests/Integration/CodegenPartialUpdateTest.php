@@ -10,6 +10,7 @@ use Archetype\Codegen\User\ExampleUser\User;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
 use PHPUnit\Framework\TestCase;
+use Test\Support\GeneratedClasses;
 use Test\Support\SqliteAccess;
 
 final class CodegenPartialUpdateTest extends TestCase
@@ -22,7 +23,7 @@ final class CodegenPartialUpdateTest extends TestCase
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
-        $files = $generator->generate($mapping);
+        $files = $generator->generate($mapping)->all();
 
         $mapperPath = 'Archetype/Codegen/User/ExampleUser/ExampleUserMapper.php';
         $this->assertArrayHasKey($mapperPath, $files);
@@ -60,9 +61,7 @@ final class CodegenPartialUpdateTest extends TestCase
     {
         $xml = file_get_contents($this->rootPath('tests/fixtures/xml/examples/partial-update.xml'));
         $mapping = (new MappingCompiler())->compileXml(str_replace('<mapper ', '<mapper classPrefix="Partial" ', $xml));
-        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $db = new PdoClient(new SqliteAccess([]));
         $clients = new ClientRegistry();
         $clients->register('default', static fn() => $db);

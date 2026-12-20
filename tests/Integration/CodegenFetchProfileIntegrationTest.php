@@ -17,7 +17,7 @@ final class CodegenFetchProfileIntegrationTest extends TestCase
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path, fetchProfile: 'detail');
-        $files = $generator->generate($mapping);
+        $files = $generator->generate($mapping)->all();
 
         $mapperPath = 'Archetype/Codegen/Fetch/ExampleFetchProfile/ExampleFetchProfileMapper.php';
         $this->assertArrayHasKey($mapperPath, $files);
@@ -35,7 +35,7 @@ final class CodegenFetchProfileIntegrationTest extends TestCase
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
-        $files = $generator->generate($mapping);
+        $files = $generator->generate($mapping)->all();
 
         $mapperPath = 'Archetype/Codegen/Fetch/ExampleFetchProfile/ExampleFetchProfileMapper.php';
         $this->assertArrayHasKey($mapperPath, $files);

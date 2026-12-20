@@ -10,6 +10,7 @@ use Archetype\Database\PdoClient;
 use Archetype\Mapper\MapperRegistry;
 use Archetype\Mapper\UnitOfWork;
 use PHPUnit\Framework\TestCase;
+use Test\Support\GeneratedClasses;
 use Test\Support\SqliteAccess;
 
 final class Group
@@ -82,9 +83,7 @@ final class CodegenDetachStateTest extends TestCase
               <update id="save">UPDATE members SET name = #{member.name} WHERE id = #{member.id}</update>
             </mapper>
             XML);
-        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $clients = new ClientRegistry();
         $clients->register('default', fn() => $this->db);
         $class = __NAMESPACE__ . '\\' . $name . 'Registry';

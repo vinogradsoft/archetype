@@ -6,6 +6,7 @@ namespace Test\Integration\BlogParams;
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\MappingException;
+use Archetype\Codegen\Output\GenerationPublisher;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
 use Archetype\Diagnostics\StatementExplanation;
@@ -181,7 +182,8 @@ XML;
     {
         $mapping = (new MappingCompiler())->compileXml(str_replace('Generated\BlogParams', 'Generated\\' . $name, $xml));
         $generator = new StubGenerator();
-        foreach ($generator->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
+        $generated = $generator->generate($mapping);
+        foreach (GenerationPublisher::publish($generated, dirname(__DIR__, 2) . '/var/generated')->paths as $file) {
             if (str_ends_with($file, 'DataAccess.php')) {
                 $this->dataAccess = file_get_contents($file);
             }
@@ -292,7 +294,7 @@ XML, self::XML);
             self::assertSame('id', $report['inputs'][0]['path']);
             self::assertSame('user', $report['inputs'][0]['root']);
             self::assertSame('getId', $report['inputs'][0]['method']);
-            self::assertStringContainsString('$user->getId()', implode('', (new StubGenerator())->generate($mapping)));
+            self::assertStringContainsString('$user->getId()', implode('', (new StubGenerator())->generate($mapping)->all()));
         }
         self::assertSame(0, ComputedAccount::$calls);
 
@@ -300,7 +302,7 @@ XML, self::XML);
             . '<property name="id" access="method" method="number"/></propertyMap>';
         $hybrid = $compiler->compileXml($open . $properties . '</mapper>', AttributeQueries::class, hybrid: $definition);
         self::assertSame('number', $hybrid->statement('byAccount')->bindings->input('id')->read->method);
-        self::assertStringContainsString('$user->number()', implode('', (new StubGenerator())->generate($hybrid)));
+        self::assertStringContainsString('$user->number()', implode('', (new StubGenerator())->generate($hybrid)->all()));
     }
 
     public static function invalidGetters(): iterable
