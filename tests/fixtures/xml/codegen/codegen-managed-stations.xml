@@ -1,0 +1,15 @@
+<mapper namespace="Test\Generated\ManagedStations" interface="Test\Support\Interfaces\StationReadings">
+  <resultMap id="Station" type="Test\Support\WeatherStation" update="changeTemperature">
+    <id property="id" column="id" cast="int"/>
+    <result property="temperature" column="degrees_c" cast="int"/>
+  </resultMap>
+  <select id="stations" resultMap="Station">
+    SELECT id, degrees_c FROM stations ORDER BY id
+  </select>
+  <select id="readStation" resultMap="Station" lookup="primaryKey">
+    SELECT id, degrees_c FROM stations WHERE id = #{id}
+  </select>
+  <update id="changeTemperature">
+    UPDATE stations SET degrees_c = #{station.temperature} WHERE id = #{station.id}
+  </update>
+</mapper>

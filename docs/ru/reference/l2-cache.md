@@ -18,12 +18,13 @@ use App\Counter\CounterRegistry;
 use Archetype\Cache\ArrayL2CacheFactory;
 use Archetype\Cache\RegionsConfiguration;
 use Archetype\Cache\StatisticsCacheLogger;
+use Archetype\Mapper\SessionContext;
 
 [$db, $clients] = require __DIR__ . '/users-db.php';
 $factory = new ArrayL2CacheFactory(new RegionsConfiguration(defaultLifetime: 60));
 $logger = new StatisticsCacheLogger();
-$first = CounterRegistry::create($clients, $factory, $logger);
-$second = CounterRegistry::create($clients, $factory, $logger);
+$first = CounterRegistry::create($clients, new SessionContext(), $factory, $logger);
+$second = CounterRegistry::create($clients, new SessionContext(), $factory, $logger);
 
 echo $first->countUsers(), PHP_EOL;
 echo $second->countUsers(), PHP_EOL;
@@ -43,7 +44,7 @@ echo $second->countUsers(), PHP_EOL;
 
 Сначала произошёл один промах, потом одно попадание. После удаления пользователя первый маппер сбросил регион `users.count`, поэтому второй получил новое значение. Если передать второму мапперу новую `ArrayL2CacheFactory` с собственным хранилищем, счётчики покажут два промаха и ни одного попадания.
 
-Фабрика `ArrayL2CacheFactory` хранит данные в памяти процесса. Для обмена между процессами нужны [Redis или Memcached](l2-cache-ops.md). В обоих случаях карта идентичности остаётся локальной. Два маппера могут получить одни и те же данные из L2 и создать разные объекты PHP.
+Фабрика `ArrayL2CacheFactory` хранит данные в памяти процесса. Для обмена между процессами нужны [Redis или Memcached](l2-cache-ops.md). Карта идентичности принадлежит `SessionContext`. Два маппера с разными контекстами могут получить одни и те же данные из L2 и создать разные объекты PHP.
 
 ## Какой регион нужен
 

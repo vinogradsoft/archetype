@@ -10,7 +10,6 @@ use Archetype\Event\Events;
 use Archetype\Event\FlushEventArgs;
 use Archetype\Event\PsrLifecycleEvent;
 use Archetype\Mapper\MapperRegistry;
-use Archetype\Mapper\SharedIdentityMap;
 use Archetype\Mapper\UnitOfWork;
 use Archetype\Mapper\WriteGraphMapper;
 use PHPUnit\Framework\TestCase;
@@ -22,7 +21,7 @@ final class UnitOfWorkEventDispatchTest extends TestCase
     public function testFlushDispatchesLifecycleEventsInStableOrder(): void
     {
         $mapper = new UnitOfWorkEventMapper();
-        $registry = new MapperRegistry([UnitOfWorkEventEntity::class => $mapper], new SharedIdentityMap());
+        $registry = new MapperRegistry([UnitOfWorkEventEntity::class => $mapper]);
         $tx = new RecordingTransactionExecutor();
         $events = new EventManager();
         $log = [];
@@ -155,7 +154,7 @@ final class UnitOfWorkEventDispatchTest extends TestCase
         $mapper = new UnitOfWorkEventMapper(static function (): void {
             throw new \RuntimeException('write failed');
         });
-        $registry = new MapperRegistry([UnitOfWorkEventEntity::class => $mapper], new SharedIdentityMap());
+        $registry = new MapperRegistry([UnitOfWorkEventEntity::class => $mapper]);
         $tx = new RecordingTransactionExecutor();
         $events = new EventManager();
         $log = [];
@@ -182,7 +181,7 @@ final class UnitOfWorkEventDispatchTest extends TestCase
                 throw $ex;
             }
         });
-        $registry = new MapperRegistry([UnitOfWorkEventEntity::class => $mapper], new SharedIdentityMap());
+        $registry = new MapperRegistry([UnitOfWorkEventEntity::class => $mapper]);
         $tx = new RecordingTransactionExecutor();
         $events = new EventManager();
         $counts = [
@@ -225,7 +224,7 @@ final class UnitOfWorkEventDispatchTest extends TestCase
     public function testFlushDispatchesPsrEventsWithoutLocalListeners(): void
     {
         $mapper = new UnitOfWorkEventMapper();
-        $registry = new MapperRegistry([UnitOfWorkEventEntity::class => $mapper], new SharedIdentityMap());
+        $registry = new MapperRegistry([UnitOfWorkEventEntity::class => $mapper]);
         $tx = new RecordingTransactionExecutor();
         $psrSpy = new UnitOfWorkEventPsrDispatcherSpy();
         $events = new EventManager($psrSpy);

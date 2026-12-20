@@ -11,6 +11,7 @@ use Archetype\Codegen\Planning\LazyCollectionReset;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
 use Archetype\Diagnostics\StatementExplanation;
+use Archetype\Mapper\SessionContext;
 use PHPUnit\Framework\TestCase;
 use Test\Support\GeneratedClasses;
 use Test\Support\SqliteAccess;
@@ -162,7 +163,7 @@ final class CodegenLazyReloadTest extends TestCase
         $db->insert("INSERT INTO items VALUES (1, 7, 'saved')");
         $clients = new ClientRegistry();
         $clients->register('default', static fn() => $db);
-        return [$db, ShelfRegistry::create($clients)->shelf(7)];
+        return [$db, ShelfRegistry::create($clients, new SessionContext())->shelf(7)];
     }
 
     public function testSingleProxyReloadsAfterOuterRollbackButNotAfterCommit(): void

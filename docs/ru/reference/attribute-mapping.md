@@ -146,17 +146,18 @@ declare(strict_types=1);
 
 use App\Readings\ReadingsRegistry;
 use App\Reports\ReportsRegistry;
+use Archetype\Mapper\SessionContext;
 
 require __DIR__ . '/run.php';
 
-$readings = ReadingsRegistry::create($clients);
+$readings = ReadingsRegistry::create($clients, new SessionContext());
 $readings->add('LED-02', 10);
 $readings->change('LED-02', 17);
 echo $readings->temperature('LED-02'), PHP_EOL;
 echo $readings->search(16)[0]['station_key'], PHP_EOL;
 echo implode(', ', $readings->temperatures()), PHP_EOL;
 
-$reports = ReportsRegistry::create($clients);
+$reports = ReportsRegistry::create($clients, new SessionContext());
 echo $reports->find('MSK-01')->temperature, PHP_EOL;
 echo count($reports->all()), PHP_EOL;
 

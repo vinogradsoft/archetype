@@ -12,7 +12,7 @@ use Archetype\E2E\PessimisticLock\User;
 use Archetype\E2E\PessimisticLock\UserCriteria;
 use Archetype\E2E\PessimisticLock\UserPage;
 use Archetype\Mapper\MapperRegistry;
-use Archetype\Mapper\SharedSnapshotMap;
+use Archetype\Mapper\SessionContext;
 use Archetype\Mapper\UnitOfWork;
 use Archetype\Policy\PolicyScopeProvider;
 use Archetype\Policy\SqlPolicyScope;
@@ -83,8 +83,8 @@ final class DbE2ePessimisticLockTest extends TestCase
                 $clients->registerPdoMy('default', $params);
             }
         }
-        $this->owner = PessimisticLockRegistry::create($this->first);
-        $this->contender = PessimisticLockRegistry::create($this->second);
+        $this->owner = PessimisticLockRegistry::create($this->first, new SessionContext());
+        $this->contender = PessimisticLockRegistry::create($this->second, new SessionContext());
         $a = $this->first->get('default');
         $b = $this->second->get('default');
         $sessionId = $driver === 'pgsql' ? 'SELECT pg_backend_pid()' : 'SELECT CONNECTION_ID()';
@@ -152,7 +152,7 @@ final class DbE2ePessimisticLockTest extends TestCase
             </mapper>
             XML);
         GeneratedClasses::load((new StubGenerator())->generate($mapping));
-        return ReviewRegistry::create($this->first);
+        return ReviewRegistry::create($this->first, new SessionContext());
     }
 
     public static function lockCursors(): iterable
@@ -303,7 +303,7 @@ final class DbE2ePessimisticLockTest extends TestCase
         self::assertSame([], $mapping->statement('share')->sql->lockOverrides);
         GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $registry = 'Archetype\\E2E\\PessimisticLock\\' . $prefix . 'Registry';
-        $mapper = $registry::create($this->first);
+        $mapper = $registry::create($this->first, new SessionContext());
         $this->first->withTransaction(['default'], function () use ($driver, $mapper): void {
             $scope = $this->createStub(PolicyScopeProvider::class);
             $scope->method('providePolicyScope')->willReturn(new SqlPolicyScope('status = :s', ['s' => 'active']));
@@ -455,7 +455,7 @@ PHP;
     public function testRollbackDiscardsAnUncommittedLockedRefresh(string $driver): void
     {
         $this->connect($driver);
-        $this->owner->setSnapshotMap($snapshots = new SharedSnapshotMap());
+        $snapshots = $this->owner->sessionContext()->snapshotMap;
         $original = $this->owner->find(1);
         $client = $this->first->get('default');
         $tx = $client->getTransactionManager();
@@ -475,7 +475,7 @@ PHP;
         $this->connect($driver);
         $client = $this->first->get('default');
         $tx = $client->getTransactionManager();
-        $registry = new MapperRegistry([User::class => $this->owner]);
+        $registry = new MapperRegistry([User::class => $this->owner], $this->owner->sessionContext());
         $work = new UnitOfWork($registry, $tx);
         $mapper = $registry->getMapper(User::class);
         $entry = $mapper->find(1);
@@ -515,7 +515,7 @@ PHP;
         $this->connect($driver);
         $client = $this->first->get('default');
         $tx = $client->getTransactionManager();
-        $registry = new MapperRegistry([User::class => $this->owner]);
+        $registry = new MapperRegistry([User::class => $this->owner], $this->owner->sessionContext());
         $work = new UnitOfWork($registry, $tx);
         $mapper = $registry->getMapper(User::class);
         $original = $mapper->find(1);
@@ -540,7 +540,7 @@ PHP;
     public function testLockedReadRefreshesManagedStateWithoutLosingEdits(string $driver): void
     {
         $this->connect($driver);
-        $this->owner->setSnapshotMap($snapshots = new SharedSnapshotMap());
+        $snapshots = $this->owner->sessionContext()->snapshotMap;
         $user = $this->owner->find(1);
         self::assertSame('u1', $user->name);
         $this->second->get('default')->update("UPDATE " . self::TABLE . " SET name = 'committed' WHERE id = 1");
@@ -579,7 +579,8 @@ PHP;
         $clients->register('primary', fn() => $this->first->get('default'));
         $clients->register('replica', fn() => $this->second->get('default'));
         $clients->registerReadWrite('default', 'primary', 'replica', 0);
-        $mappers = new MapperRegistry([User::class => PessimisticLockRegistry::create($clients)]);
+        $context = new SessionContext();
+        $mappers = new MapperRegistry([User::class => PessimisticLockRegistry::create($clients, $context)], $context);
         $mapper = $mappers->getMapper(User::class);
         $tx = $clients->get('default')->getTransactionManager();
         $work = new UnitOfWork($mappers, $tx);
@@ -606,7 +607,7 @@ PHP;
     public function testLockCannotOverwriteAnObjectWithNoSnapshot(string $driver): void
     {
         $this->connect($driver);
-        $this->owner->setSnapshotMap($snapshots = new SharedSnapshotMap());
+        $snapshots = $this->owner->sessionContext()->snapshotMap;
         $user = $this->owner->find(1);
         $snapshots->remove(User::class, '1');
         $this->second->get('default')->update("UPDATE " . self::TABLE . " SET name = 'changed' WHERE id = 1");

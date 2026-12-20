@@ -14,6 +14,7 @@ use Archetype\Codegen\Runtime\MapperHelper;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
 use Archetype\Mapper\MapperRegistry;
+use Archetype\Mapper\SessionContext;
 use Archetype\Mapper\UnitOfWork;
 use PHPUnit\Framework\TestCase;
 use Test\Support\GeneratedClasses;
@@ -48,7 +49,9 @@ final class CodegenCompositeIdIntegrationTest extends TestCase
         $db->insert("INSERT INTO lines VALUES ('a', 'b', 42)");
         $clients = new ClientRegistry();
         $clients->register('default', static fn() => $db);
-        $mapper = Generated\CompositeLookup\CompositeLookupRegistry::create($clients, new ArrayL2CacheFactory(new RegionsConfiguration()));
+        $mapper = Generated\CompositeLookup\CompositeLookupRegistry::create(
+            $clients, new SessionContext(), new ArrayL2CacheFactory(new RegionsConfiguration()),
+        );
 
         $tx = $db->getTransactionManager();
         $tx->beginTransaction();
@@ -91,8 +94,8 @@ final class CodegenCompositeIdIntegrationTest extends TestCase
         $db->insert("INSERT INTO order_lines VALUES ('a|b', 'c', 1), ('a', 'b|c', 2)");
         $clients = new ClientRegistry();
         $clients->register('default', static fn() => $db);
-        $mapper = \Archetype\Codegen\Composite\ExampleComposite\CompositeGuardRegistry::create($clients);
-        $registry = new MapperRegistry([OrderLine::class => $mapper]);
+        $mapper = \Archetype\Codegen\Composite\ExampleComposite\CompositeGuardRegistry::create($clients, new SessionContext());
+        $registry = new MapperRegistry([OrderLine::class => $mapper], $mapper->sessionContext());
         $work = new UnitOfWork($registry, $db->getTransactionManager());
         $line = $registry->getMapper(OrderLine::class)->getOrderLine('a|b', 'c');
         $line->qty = 10;
@@ -128,8 +131,8 @@ final class CodegenCompositeIdIntegrationTest extends TestCase
         $clients = new ClientRegistry();
         $clients->register('default', static fn() => $db);
         $cache = new ArrayL2CacheFactory(new RegionsConfiguration(0));
-        $mapper = ExampleCompositeRegistry::create($clients, $cache);
-        $registry = new MapperRegistry([OrderLine::class => $mapper]);
+        $mapper = ExampleCompositeRegistry::create($clients, new SessionContext(), $cache);
+        $registry = new MapperRegistry([OrderLine::class => $mapper], $mapper->sessionContext());
         $work = new UnitOfWork($registry, $db->getTransactionManager());
         $registry->getMapper(OrderLine::class);
 

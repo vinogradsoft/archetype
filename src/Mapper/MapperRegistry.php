@@ -5,27 +5,40 @@ namespace Archetype\Mapper;
 
 class MapperRegistry
 {
-    /** @var array<string, object|callable():object> */
-    private array $definitions;
+    /** @var array<string, callable(SessionContext):mixed> Results are checked before caching. */
+    private array $factories = [];
     /** @var array<string, object> */
     private array $instances = [];
     /** @var array<string, true> */
     private array $resolving = [];
-    private readonly SharedIdentityMap $identityMap;
-    private readonly SharedSnapshotMap $snapshotMap;
 
     /** @var array<string, int>|null Entity class => insert priority (lower = first) */
     private ?array $aggregateOrder = null;
 
-    /** @param array<string, object|callable():object>|null $mappers */
+    /** @param array<string, object|callable(SessionContext):object> $mappers */
     public function __construct(
-        ?array $mappers = null,
-        ?SharedIdentityMap $identityMap = null,
-        ?SharedSnapshotMap $snapshotMap = null,
+        array $mappers = [],
+        private readonly SessionContext $context = new SessionContext(),
     ) {
-        $this->definitions = $mappers ?? [];
-        $this->identityMap = $identityMap ?? new SharedIdentityMap();
-        $this->snapshotMap = $snapshotMap ?? new SharedSnapshotMap();
+        foreach ($mappers as $class => $definition) {
+            // Invokable objects are mappers. Register their first-class callable to use them as factories.
+            if ($definition instanceof \Closure || !is_object($definition)) {
+                $this->factories[$class] = $definition;
+            } else {
+                $this->assertContext($class, $definition);
+                $this->instances[$class] = $definition;
+            }
+        }
+    }
+
+    private function assertContext(string $class, object $mapper): void
+    {
+        if ($mapper instanceof ManagedMapper && $mapper->sessionContext() !== $this->context) {
+            throw new \InvalidArgumentException(
+                $mapper::class . " for '{$class}' belongs to a different SessionContext. "
+                . 'Pass the same context to the mapper and MapperRegistry or use the context supplied to the factory.'
+            );
+        }
     }
 
     public function getMapper(string $class): object
@@ -33,7 +46,7 @@ class MapperRegistry
         if (isset($this->instances[$class])) {
             return $this->instances[$class];
         }
-        $definition = $this->definitions[$class] ?? throw new \RuntimeException("Mapper for '{$class}' is not registered.");
+        $factory = $this->factories[$class] ?? throw new \RuntimeException("Mapper for '{$class}' is not registered.");
         if (isset($this->resolving[$class])) {
             $path = implode(' -> ', [...array_keys($this->resolving), $class]);
             throw new \LogicException("Circular mapper dependency: {$path}");
@@ -41,19 +54,12 @@ class MapperRegistry
 
         $this->resolving[$class] = true;
         try {
-            // An invokable mapper is still an object. Use a first-class callable for a factory.
-            $mapper = $definition instanceof \Closure || !is_object($definition) ? $definition() : $definition;
+            $mapper = $factory($this->context);
             if (!is_object($mapper)) {
                 throw new \UnexpectedValueException("Mapper factory for '{$class}' must return an object.");
             }
-            if ($mapper instanceof IdentityMapAware) {
-                $mapper->setIdentityMap($this->identityMap);
-            }
-            if ($mapper instanceof SnapshotAware) {
-                $mapper->setSnapshotMap($this->snapshotMap);
-            }
-
-            unset($this->definitions[$class]);
+            $this->assertContext($class, $mapper);
+            unset($this->factories[$class]);
             return $this->instances[$class] = $mapper;
         } finally {
             unset($this->resolving[$class]);
@@ -68,7 +74,7 @@ class MapperRegistry
      */
     public function getWriteMapper(string $class, bool $required = true): ?WriteGraphMapper
     {
-        if (!$required && !isset($this->instances[$class]) && !array_key_exists($class, $this->definitions)) {
+        if (!$required && !isset($this->instances[$class]) && !array_key_exists($class, $this->factories)) {
             return null;
         }
         $mapper = $this->getMapper($class);
@@ -111,12 +117,12 @@ class MapperRegistry
 
     public function getIdentityMap(): SharedIdentityMap
     {
-        return $this->identityMap;
+        return $this->context->identityMap;
     }
 
     public function getSnapshotMap(): SharedSnapshotMap
     {
-        return $this->snapshotMap;
+        return $this->context->snapshotMap;
     }
 
     /**

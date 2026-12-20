@@ -8,6 +8,7 @@ use Archetype\Codegen\MappingCompiler;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
 use Archetype\Mapper\MapperRegistry;
+use Archetype\Mapper\SessionContext;
 use Archetype\Mapper\UnitOfWork;
 use PHPUnit\Framework\TestCase;
 use Test\Support\GeneratedClasses;
@@ -103,8 +104,8 @@ final class CodegenLinkReplacementTest extends TestCase
         $this->db->insert("INSERT INTO notes VALUES (2, 'note')");
         $clients = new ClientRegistry();
         $clients->register('default', fn() => $this->db);
-        $mapper = FolderRegistry::create($clients);
-        $registry = new MapperRegistry([Folder::class => $mapper, Note::class => $mapper]);
+        $mapper = FolderRegistry::create($clients, new SessionContext());
+        $registry = new MapperRegistry([Folder::class => $mapper, Note::class => $mapper], $mapper->sessionContext());
         $this->mapper = $registry->getMapper(Folder::class);
         $this->work = new UnitOfWork($registry, $this->db->getTransactionManager());
     }
@@ -136,7 +137,7 @@ final class CodegenLinkReplacementTest extends TestCase
         GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $clients = new ClientRegistry();
         $clients->register('default', fn() => $this->db);
-        $mapper = SingleLinkRegistry::create($clients);
+        $mapper = SingleLinkRegistry::create($clients, new SessionContext());
         $folder = $mapper->getFolder(2);
         self::assertInstanceOf(FeaturedLazy::class, $folder->featured);
         self::assertFalse(isset($folder->featured->id));

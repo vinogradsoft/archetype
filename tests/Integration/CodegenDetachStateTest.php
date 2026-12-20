@@ -8,6 +8,7 @@ use Archetype\Codegen\MappingCompiler;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
 use Archetype\Mapper\MapperRegistry;
+use Archetype\Mapper\SessionContext;
 use Archetype\Mapper\UnitOfWork;
 use PHPUnit\Framework\TestCase;
 use Test\Support\GeneratedClasses;
@@ -87,8 +88,8 @@ final class CodegenDetachStateTest extends TestCase
         $clients = new ClientRegistry();
         $clients->register('default', fn() => $this->db);
         $class = __NAMESPACE__ . '\\' . $name . 'Registry';
-        $mapper = $class::create($clients);
-        $this->registry = new MapperRegistry([Group::class => $mapper, Member::class => $mapper]);
+        $mapper = $class::create($clients, new SessionContext());
+        $this->registry = new MapperRegistry([Group::class => $mapper, Member::class => $mapper], $mapper->sessionContext());
         return $this->registry->getMapper(Member::class);
     }
 

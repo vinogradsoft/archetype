@@ -21,6 +21,7 @@ use Archetype\Cache\ArrayL2CacheFactory;
 use Archetype\Cache\L2CacheRuntime;
 use Archetype\Cache\RegionsConfiguration;
 use Archetype\Cache\StatisticsCacheLogger;
+use Archetype\Mapper\SessionContext;
 
 [$db, $clients] = require dirname(__DIR__) . '/users-db.php';
 
@@ -28,7 +29,7 @@ $factory = new ArrayL2CacheFactory(new RegionsConfiguration(defaultLifetime: 60)
 $logger = new StatisticsCacheLogger();
 
 return new L2CacheRuntime(
-    ['users' => CounterRegistry::create($clients, $factory, $logger)],
+    ['users' => CounterRegistry::create($clients, new SessionContext(), $factory, $logger)],
     $factory,
     $logger,
 );

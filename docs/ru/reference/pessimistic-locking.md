@@ -55,7 +55,7 @@ php vendor/bin/archetype codegen --in mappers/jobs.xml --out var/generated
 Функция внутри `withTransaction()` проверяет, что удалось перевести в работу ровно одну задачу. Если проверка не пройдена, исключение приведёт к откату транзакции.
 
 ```php
-$jobs = \App\Queue\JobRegistry::create($clients);
+$jobs = \App\Queue\JobRegistry::create($clients, new \Archetype\Mapper\SessionContext());
 $jobId = $clients->withTransaction(['default'], static function () use ($jobs): ?int {
     $rows = $jobs->nextPending();
     if ($rows === []) {

@@ -8,8 +8,7 @@ use Archetype\Codegen\Analysis\MapperFeatures;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\ResultMapIr;
 use Archetype\Mapper\AttachMergeMapper;
-use Archetype\Mapper\IdentityMapAware;
-use Archetype\Mapper\SnapshotAware;
+use Archetype\Mapper\ManagedMapper;
 use Archetype\Mapper\WriteGraphMapper;
 
 /** @internal Names and interfaces selected for a single mapper. */
@@ -51,7 +50,7 @@ final readonly class MapperSymbols
         }
         $this->methods = $methods;
         $this->attachMerge = $identity && $mapper->getStatement('attach') === null && $mapper->getStatement('merge') === null;
-        $interfaces = [IdentityMapAware::class, SnapshotAware::class];
+        $interfaces = [ManagedMapper::class];
         if ($this->attachMerge) {
             $interfaces[] = AttachMergeMapper::class;
         }

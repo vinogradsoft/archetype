@@ -4,7 +4,7 @@
 
 ## ClientRegistry
 
-Сгенерированные `Registry::create()` и конструктор `DataAccess` принимают `ClientRegistryInterface`. Можно передать собственный реестр с методами `get()`, `has()` и `names()`. Встроенный `ClientRegistry` при первом обращении поручает создание подключения `PdoClientFactory`, `HttpClientFactory` или [вашей фабрике](#собственный-провайдер) и сохраняет клиент для следующих вызовов.
+Первый аргумент `Registry::create()` и конструктора `DataAccess` имеет тип `ClientRegistryInterface`. Фабрике маппера также нужен [`SessionContext`](identity-map.md#как-разделить-одну-карту-между-мапперами). Можно передать собственный реестр с методами `get()`, `has()` и `names()`. Встроенный `ClientRegistry` при первом обращении поручает создание подключения `PdoClientFactory`, `HttpClientFactory` или [вашей фабрике](#собственный-провайдер) и сохраняет клиент для следующих вызовов.
 
 ```php
 use Archetype\Database\ClientRegistry;
@@ -53,7 +53,7 @@ $rows = $client->select('SELECT 1 AS connected');
 echo $rows[0]['connected'], PHP_EOL;
 ```
 
-При успешном подключении вы увидите `1`. Теперь можно передать `$clients` в `UserRegistry::create($clients)`. Метод `has('default')` проверяет только наличие регистрации. При ошибке соединения одного `has()` для диагностики недостаточно.
+При успешном подключении вы увидите `1`. Теперь можно создать самостоятельный маппер через `UserRegistry::create($clients, new \Archetype\Mapper\SessionContext())`. Метод `has('default')` проверяет только наличие регистрации. При ошибке соединения одного `has()` для диагностики недостаточно.
 
 ### Методы реестра
 

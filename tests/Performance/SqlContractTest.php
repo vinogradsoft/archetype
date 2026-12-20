@@ -14,8 +14,7 @@ use Archetype\E2E\User\User;
 use Archetype\Mapper\FlushOptions;
 use Archetype\Mapper\MapperRegistry;
 use Archetype\Mapper\OptimisticLockException;
-use Archetype\Mapper\SharedIdentityMap;
-use Archetype\Mapper\SharedSnapshotMap;
+use Archetype\Mapper\SessionContext;
 use Archetype\Mapper\UnitOfWork;
 use PHPUnit\Framework\TestCase;
 use Test\Support\GeneratedClasses;
@@ -75,7 +74,7 @@ final class SqlContractTest extends TestCase
         $this->client->update('CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)');
         $this->client->insert("INSERT INTO users VALUES (1, 'Alice')");
         $mapper = $this->mapper('codegen/codegen-user-entity-cache');
-        $mapper->setIdentityMap($identity = new SharedIdentityMap());
+        $identity = $mapper->sessionContext()->identityMap;
         $this->queries = [];
 
         $user = $mapper->getUser(1);
@@ -122,8 +121,8 @@ final class SqlContractTest extends TestCase
     public function testRollbackDropsJoinedEntitiesEvenAfterReleasingASavepoint(): void
     {
         $mapper = $this->graphMapper();
-        $mapper->setIdentityMap($identity = new SharedIdentityMap());
-        $mapper->setSnapshotMap($snapshots = new SharedSnapshotMap());
+        $identity = $mapper->sessionContext()->identityMap;
+        $snapshots = $mapper->sessionContext()->snapshotMap;
         $tx = $this->client->getTransactionManager();
         $tx->beginTransaction();
         $tx->beginTransaction();
@@ -174,7 +173,7 @@ final class SqlContractTest extends TestCase
         });
         $this->clients->register('default', static fn() => $client);
         $mapper = $this->mapper('codegen/codegen-post-select-collection-cache-batch');
-        $mapper->setIdentityMap($identity = new SharedIdentityMap());
+        $identity = $mapper->sessionContext()->identityMap;
         $counts = [];
         foreach ([1, 32] as $size) {
             $tx->beginTransaction();
@@ -203,7 +202,7 @@ final class SqlContractTest extends TestCase
     public function testManagedStreamCannotPublishRowsAfterItsScopeWasReplaced(): void
     {
         $mapper = $this->streamMapper();
-        $mapper->setIdentityMap($identity = new SharedIdentityMap());
+        $identity = $mapper->sessionContext()->identityMap;
         $tx = $this->client->getTransactionManager();
         $tx->beginTransaction();
         $this->client->update("UPDATE users SET username = 'temporary'");
@@ -226,7 +225,7 @@ final class SqlContractTest extends TestCase
     public function testReadOnlyListAndStreamKeepTheIdentityMapEmpty(): void
     {
         $mapper = $this->streamMapper();
-        $mapper->setIdentityMap($identity = new SharedIdentityMap());
+        $identity = $mapper->sessionContext()->identityMap;
         $names = array_map(static fn(object $user) => MapperHelper::readKey($user, 'username'), $mapper->listUsersReadOnly());
         self::assertSame(['Alice', 'Bob'], $names);
         self::assertSame(['select'], array_column($this->queries, 0));
@@ -268,8 +267,8 @@ final class SqlContractTest extends TestCase
     public function testManagedStreamReleasesItsMapperAtEndOfIteration(): void
     {
         $mapper = $this->streamMapper();
-        $mapper->setIdentityMap($identity = new SharedIdentityMap());
-        $mapper->setSnapshotMap($snapshots = new SharedSnapshotMap());
+        $identity = $mapper->sessionContext()->identityMap;
+        $snapshots = $mapper->sessionContext()->snapshotMap;
         $first = $mapper->listUsersReadOnly()[0];
         $identity->put($first::class, '1', $first);
         $owner = \WeakReference::create($mapper);
@@ -351,7 +350,9 @@ final class SqlContractTest extends TestCase
     {
         $this->client->update('CREATE TABLE archetype_e2e_users (id INTEGER PRIMARY KEY, email TEXT, name TEXT)');
         $this->client->insert("INSERT INTO archetype_e2e_users VALUES (1, 'a@example.test', 'Alice')");
-        $registry = new MapperRegistry([User::class => $this->mapper('e2e/e2e-user')]);
+        $registry = new MapperRegistry([
+            User::class => fn(SessionContext $context) => $this->mapper('e2e/e2e-user', $context),
+        ]);
         $work = new UnitOfWork($registry, $this->client->getTransactionManager());
         $this->queries = [];
         $mapper = $registry->getMapper(User::class);
@@ -374,7 +375,9 @@ final class SqlContractTest extends TestCase
     {
         $this->client->update('CREATE TABLE archetype_e2e_users (id INTEGER PRIMARY KEY, email TEXT, name TEXT)');
         $this->client->insert("INSERT INTO archetype_e2e_users VALUES (1, 'a@example.test', 'A'), (2, 'b@example.test', 'B')");
-        $registry = new MapperRegistry([User::class => $this->mapper('e2e/e2e-user')]);
+        $registry = new MapperRegistry([
+            User::class => fn(SessionContext $context) => $this->mapper('e2e/e2e-user', $context),
+        ]);
         $tx = $this->client->getTransactionManager();
         $work = new UnitOfWork($registry, $tx);
         $work->setAutoDetectChanges(false);
@@ -449,7 +452,10 @@ final class SqlContractTest extends TestCase
         $this->client->update('CREATE TABLE contacts (id INTEGER PRIMARY KEY, email TEXT)');
         $this->client->insert("INSERT INTO users VALUES (1, 'old')");
         $this->client->insert("INSERT INTO contacts VALUES (1, 'old@example.test')");
-        $registry = new MapperRegistry([User::class => Generated\Split\SplitRegistry::create($this->clients)]);
+        $context = new SessionContext();
+        $registry = new MapperRegistry([
+            User::class => Generated\Split\SplitRegistry::create($this->clients, $context),
+        ], $context);
         $work = new UnitOfWork($registry, $this->client->getTransactionManager());
         $user = new User();
         $user->id = 1;
@@ -493,7 +499,7 @@ final class SqlContractTest extends TestCase
         $this->client->insert('INSERT INTO records VALUES (1, 7)');
         $clients = new ClientRegistry();
         $clients->register('writer', fn() => $this->client);
-        $mapper = Generated\Revision\RevisionRegistry::create($clients);
+        $mapper = Generated\Revision\RevisionRegistry::create($clients, new SessionContext());
         $record = new RevisionedRecord();
         $tx = $this->client->getTransactionManager();
         $tx->beginTransaction();
@@ -640,7 +646,9 @@ final class SqlContractTest extends TestCase
         foreach (['id' => 1, 'name' => 'A', 'version' => 2] as $field => $value) {
             MapperHelper::assignKey($entity, $field, $value);
         }
-        $registry = new MapperRegistry([$entity::class => $this->mapper('examples/' . $fixture)]);
+        $registry = new MapperRegistry([
+            $entity::class => fn(SessionContext $context) => $this->mapper('examples/' . $fixture, $context),
+        ]);
         $work = new UnitOfWork($registry, $this->client->getTransactionManager());
         $work->snapshot($entity);
         return [$registry, $work, $entity];
@@ -650,7 +658,9 @@ final class SqlContractTest extends TestCase
     {
         $this->client->update('CREATE TABLE archetype_e2e_users (id INTEGER PRIMARY KEY, email TEXT, name TEXT)');
         $this->client->insert("INSERT INTO archetype_e2e_users VALUES (1, 'a@example.test', 'A'), (2, 'b@example.test', 'B')");
-        $registry = new MapperRegistry([User::class => $this->mapper('e2e/e2e-user')]);
+        $registry = new MapperRegistry([
+            User::class => fn(SessionContext $context) => $this->mapper('e2e/e2e-user', $context),
+        ]);
         $tx = $this->client->getTransactionManager();
         $work = new UnitOfWork($registry, $tx);
         $mapper = $registry->getMapper(User::class);
@@ -685,7 +695,7 @@ final class SqlContractTest extends TestCase
         self::assertSame($after, $this->client->select($read));
     }
 
-    private function mapper(string $fixture): object
+    private function mapper(string $fixture, SessionContext $context = new SessionContext()): object
     {
         $root = dirname(__DIR__, 2);
         $draft = (new MapperXmlParser())->parseDraft(file_get_contents($root . '/tests/fixtures/xml/' . $fixture . '.xml'));
@@ -693,6 +703,6 @@ final class SqlContractTest extends TestCase
         $mapping = (new MappingCompiler())->compileDraft($draft);
         GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $registry = $mapping->mapper->getNamespace() . '\\SqlContractRegistry';
-        return $registry::create($this->clients);
+        return $registry::create($this->clients, $context);
     }
 }

@@ -10,6 +10,7 @@ use Archetype\Database\Client;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
 use Archetype\Mapper\MapperRegistry;
+use Archetype\Mapper\SessionContext;
 use PHPUnit\Framework\TestCase;
 use Test\Support\GeneratedClasses;
 use Test\Support\SqliteAccess;
@@ -98,7 +99,7 @@ final class CodegenJoinedAssociationTest extends TestCase
         $clients = new ClientRegistry();
         $clients->register('default', static fn() => new PdoClient(new SqliteAccess([])));
         $registry = $mapping->symbols->registry;
-        [$shipment] = $registry::create($clients)->all();
+        [$shipment] = $registry::create($clients, new SessionContext())->all();
         self::assertSame(10, $shipment->depot->id);
         self::assertSame($shipment, $shipment->depot->shipment);
         self::assertSame(1, $shipment->assignments);
@@ -159,7 +160,8 @@ final class CodegenJoinedAssociationTest extends TestCase
     {
         $clients = new ClientRegistry();
         $clients->register('default', static fn() => $db);
-        return new MapperRegistry([Shipment::class => ShipmentRegistry::create($clients)]);
+        $context = new SessionContext();
+        return new MapperRegistry([Shipment::class => ShipmentRegistry::create($clients, $context)], $context);
     }
 
     private function database(): PdoClient

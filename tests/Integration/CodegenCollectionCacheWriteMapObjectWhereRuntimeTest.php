@@ -13,6 +13,7 @@ use Archetype\Codegen\Post\ExampleWriteMapObjectWhereCache\MoveRegistry;
 use Archetype\Codegen\Post\ExampleWriteMapObjectWhereCache\Post;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
+use Archetype\Mapper\SessionContext;
 use PHPUnit\Framework\TestCase;
 use Test\Support\GeneratedClasses;
 use Test\Support\SqliteAccess;
@@ -58,13 +59,13 @@ final class CodegenCollectionCacheWriteMapObjectWhereRuntimeTest extends TestCas
         $cache = new ArrayL2CacheFactory(new RegionsConfiguration());
         $registry = $mode === 'immediate' ? Registry::class : MoveRegistry::class;
         $read = static function () use ($clients, $cache, $registry): array {
-            $posts = $registry::create($clients, $cache)->findPostsByUser(7);
+            $posts = $registry::create($clients, new SessionContext(), $cache)->findPostsByUser(7);
             return array_map(static fn(Post $post) => array_column($post->comments, 'id'), $posts);
         };
         $original = [[10], [20], [30]];
         self::assertSame($original, $read());
 
-        $writer = $registry::create($clients, $cache);
+        $writer = $registry::create($clients, new SessionContext(), $cache);
         $region = $cache->getCollectionRegion('posts.comments.write-map-object-where');
         // containsCollection() deliberately bypasses cache reads in an open transaction.
         $contains = static fn(int $id) => $region->get(md5(Post::class . "::comments\0" . serialize(['postId' => $id]))) !== null;

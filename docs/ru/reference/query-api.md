@@ -94,9 +94,10 @@ use App\Browse\NameReport;
 use App\Browse\UserCriteria;
 use App\Browse\UserCursor;
 use App\Browse\UserPage;
+use Archetype\Mapper\SessionContext;
 
 [$db, $clients] = require __DIR__ . '/users-db.php';
-$directory = BrowseRegistry::create($clients);
+$directory = BrowseRegistry::create($clients, new SessionContext());
 
 $criteria = (new UserCriteria())->whereNameLike('A%')->orderByIdAsc();
 $page = (new UserPage())->page(2, 1);

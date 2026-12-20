@@ -50,10 +50,11 @@ interface Directory
 declare(strict_types=1);
 
 use App\Audience\AudienceRegistry;
+use Archetype\Mapper\SessionContext;
 use Archetype\Query\Query;
 
 [$db, $clients] = require __DIR__ . '/users-db.php';
-$directory = AudienceRegistry::create($clients);
+$directory = AudienceRegistry::create($clients, new SessionContext());
 
 $ids = Query::select('id')->from('users')->where('name LIKE ?', ['A%']);
 

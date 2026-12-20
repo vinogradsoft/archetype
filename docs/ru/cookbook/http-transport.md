@@ -92,7 +92,7 @@ interface Repository
 После [генерации](../reference/cli-reference.md) создайте маппер с тем же реестром клиентов.
 
 ```php
-$directory = \App\Directory\DirectoryRegistry::create($clients);
+$directory = \App\Directory\DirectoryRegistry::create($clients, new \Archetype\Mapper\SessionContext());
 $users = $directory->findUsers('active');
 ```
 

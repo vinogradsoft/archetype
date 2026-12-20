@@ -9,7 +9,6 @@ use Archetype\Database\RetryPolicy;
 use Archetype\Mapper\FastPathWriteGraphMapper;
 use Archetype\Mapper\FlushOptions;
 use Archetype\Mapper\MapperRegistry;
-use Archetype\Mapper\SharedIdentityMap;
 use Archetype\Mapper\UnitOfWork;
 use Archetype\Mapper\WriteGraphMapper;
 use PHPUnit\Framework\TestCase;
@@ -127,7 +126,7 @@ final class UnitOfWorkRetryPolicyTest extends TestCase
                 throw $ex;
             }
         });
-        $registry = new MapperRegistry([RetryEntity::class => $mapper], new SharedIdentityMap());
+        $registry = new MapperRegistry([RetryEntity::class => $mapper]);
         $tx = new RecordingTransactionExecutor();
         $policy = RetryPolicy::forDeadlocks(maxRetries: 1, baseDelayMs: 0, maxDelayMs: 0, jitter: 0.0);
 
@@ -155,7 +154,7 @@ final class UnitOfWorkRetryPolicyTest extends TestCase
                 throw $ex;
             }
         });
-        $registry = new MapperRegistry([RetryEntity::class => $mapper], new SharedIdentityMap());
+        $registry = new MapperRegistry([RetryEntity::class => $mapper]);
         $tx = new RecordingTransactionExecutor();
 
         // No explicit policy: UnitOfWork default retry policy should still retry once.
@@ -179,7 +178,7 @@ final class UnitOfWorkRetryPolicyTest extends TestCase
                 throw $ex;
             }
         });
-        $registry = new MapperRegistry([RetryEntity::class => $mapper], new SharedIdentityMap());
+        $registry = new MapperRegistry([RetryEntity::class => $mapper]);
         $tx = new RecordingTransactionExecutor();
 
         $uow = new UnitOfWork($registry, $tx);
@@ -196,7 +195,7 @@ final class UnitOfWorkRetryPolicyTest extends TestCase
     public function testRetryStatsCanBeReset(): void
     {
         $mapper = new RetryTestMapper();
-        $registry = new MapperRegistry([RetryEntity::class => $mapper], new SharedIdentityMap());
+        $registry = new MapperRegistry([RetryEntity::class => $mapper]);
         $tx = new RecordingTransactionExecutor();
         $uow = new UnitOfWork($registry, $tx);
 
@@ -214,7 +213,7 @@ final class UnitOfWorkRetryPolicyTest extends TestCase
                 throw $ex;
             }
         });
-        $registry = new MapperRegistry([RetryEntity::class => $mapper], new SharedIdentityMap());
+        $registry = new MapperRegistry([RetryEntity::class => $mapper]);
         $tx = new RecordingTransactionExecutor();
         $uow = new UnitOfWork($registry, $tx);
 
@@ -242,7 +241,7 @@ final class UnitOfWorkRetryPolicyTest extends TestCase
                 throw $ex;
             }
         });
-        $registry = new MapperRegistry([RetryEntity::class => $mapper], new SharedIdentityMap());
+        $registry = new MapperRegistry([RetryEntity::class => $mapper]);
         $tx = new RecordingTransactionExecutor(initialLevel: 1);
         $uow = new UnitOfWork($registry, $tx);
 
@@ -270,7 +269,7 @@ final class UnitOfWorkRetryPolicyTest extends TestCase
                 throw $ex;
             }
         });
-        $registry = new MapperRegistry([RetryEntity::class => $mapper], new SharedIdentityMap());
+        $registry = new MapperRegistry([RetryEntity::class => $mapper]);
         $tx = new RecordingTransactionExecutor(initialLevel: 0);
         $uow = new UnitOfWork($registry, $tx);
 
@@ -293,7 +292,7 @@ final class UnitOfWorkRetryPolicyTest extends TestCase
             }
         });
         $mapper->enableFastPathFor(FastPathWriteGraphMapper::OP_UPDATE);
-        $registry = new MapperRegistry([RetryEntity::class => $mapper], new SharedIdentityMap());
+        $registry = new MapperRegistry([RetryEntity::class => $mapper]);
         $tx = new RecordingTransactionExecutor();
         $uow = new UnitOfWork($registry, $tx);
 
@@ -321,7 +320,7 @@ final class UnitOfWorkRetryPolicyTest extends TestCase
                 throw $ex;
             }
         });
-        $registry = new MapperRegistry([RetryEntity::class => $mapper], new SharedIdentityMap());
+        $registry = new MapperRegistry([RetryEntity::class => $mapper]);
         $tx = new RecordingTransactionExecutor();
         $uow = new UnitOfWork($registry, $tx);
 

@@ -114,7 +114,7 @@ Append this block to the tutorial’s `run.php`. Running `php run.php` should pr
 ```php
 $db->update('CREATE TABLE blog_posts (id INTEGER PRIMARY KEY, user_id INTEGER)');
 $db->insert('INSERT INTO blog_posts VALUES (11, 1), (12, 1), (21, 2)');
-$posts = \App\Blog\BlogRegistry::create($clients);
+$posts = \App\Blog\BlogRegistry::create($clients, new \Archetype\Mapper\SessionContext());
 $user = new \App\Blog\User(1);
 echo implode(',', array_column($posts->getPostsByUser($user), 'id')), PHP_EOL;
 $user->id = 2;
@@ -200,7 +200,7 @@ php vendor/bin/archetype codegen --in src/Stats --out var/generated
 Append these lines to `run.php` and run `php run.php`. Leave the existing script in place so the new query can see the in-memory table.
 
 ```php
-$stats = \App\Stats\StatsRegistry::create($clients);
+$stats = \App\Stats\StatsRegistry::create($clients, new \Archetype\Mapper\SessionContext());
 echo $stats->temperature('MSK-01'), PHP_EOL;
 ```
 

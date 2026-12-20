@@ -6,6 +6,7 @@ namespace Test\Integration;
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
 use Archetype\Database\ClientRegistry;
+use Archetype\Mapper\SessionContext;
 use PHPUnit\Framework\TestCase;
 use Test\Support\GeneratedClasses;
 
@@ -133,7 +134,7 @@ final class CodegenMappedReadTest extends TestCase
             self::assertStringContainsString("MapperHelper::readKey(\$entity, '$field')", $code);
         }
         GeneratedClasses::load($generated);
-        $mapper = Generated\ReadPlan\ReadPlanRegistry::create(new ClientRegistry());
+        $mapper = Generated\ReadPlan\ReadPlanRegistry::create(new ClientRegistry(), new SessionContext());
         $row = new MappedReadRow();
         self::assertNull($mapper->extractId($row));
         self::assertSame([

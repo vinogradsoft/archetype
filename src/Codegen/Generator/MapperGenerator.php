@@ -98,25 +98,21 @@ final class MapperGenerator
         }
 
         $body = <<<PHP
-    private \\Archetype\\Mapper\\SharedIdentityMap \$identityStore;
-    private \\Archetype\\Mapper\\SharedSnapshotMap \$snapshotStore;{$mapperL2Properties}
+    private readonly \\Archetype\\Mapper\\SharedIdentityMap \$identityStore;
+    private readonly \\Archetype\\Mapper\\SharedSnapshotMap \$snapshotStore;{$mapperL2Properties}
 
     public function __construct(
         private readonly {$dataAccessShort} \$dataAccess,
-        private readonly {$objectConstructorShort} \$objectConstructor{$cacheParameters}
+        private readonly {$objectConstructorShort} \$objectConstructor,
+        private readonly \\Archetype\\Mapper\\SessionContext \$context{$cacheParameters}
     ) {
-        \$this->identityStore = new \\Archetype\\Mapper\\SharedIdentityMap();
-        \$this->snapshotStore = new \\Archetype\\Mapper\\SharedSnapshotMap();
+        \$this->identityStore = \$context->identityMap;
+        \$this->snapshotStore = \$context->snapshotMap;
     }
 
-    public function setIdentityMap(\\Archetype\\Mapper\\SharedIdentityMap \$identityMap): void
+    public function sessionContext(): \\Archetype\\Mapper\\SessionContext
     {
-        \$this->identityStore = \$identityMap;
-    }
-
-    public function setSnapshotMap(\\Archetype\\Mapper\\SharedSnapshotMap \$snapshotMap): void
-    {
-        \$this->snapshotStore = \$snapshotMap;
+        return \$this->context;
     }{$l2Support}
 
 {$body}

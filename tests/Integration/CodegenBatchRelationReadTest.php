@@ -13,6 +13,7 @@ use Archetype\Database\Client;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
 use Archetype\Diagnostics\StatementExplanation;
+use Archetype\Mapper\SessionContext;
 use PHPUnit\Framework\TestCase;
 use Test\Integration\BatchRead\BatchReadMapper;
 use Test\Integration\BatchRead\BatchReadRegistry;
@@ -131,7 +132,7 @@ XML;
 
     private function mapper(): BatchReadMapper
     {
-        return BatchReadRegistry::create($this->clients, $this->cache);
+        return BatchReadRegistry::create($this->clients, new SessionContext(), $this->cache);
     }
 
     public function testTwoJoinedPathsShareTheLoadAndBindTheirOwnColumns(): void
@@ -222,7 +223,7 @@ XML;
         $owners->update('CREATE TABLE parents (seq INTEGER PRIMARY KEY, owner_id INTEGER, slot TEXT)');
         $owners->insert("INSERT INTO parents VALUES (1,1,'01')");
         $this->clients->register('owners', static fn() => $owners);
-        $mapper = RemoteBatchRegistry::create($this->clients, $this->cache);
+        $mapper = RemoteBatchRegistry::create($this->clients, new SessionContext(), $this->cache);
         $db = $this->clients->get('default');
         $tx = $db->getTransactionManager();
         $parent = $mapper->{$method}()[0];
@@ -304,7 +305,7 @@ XML;
         $clients = new ClientRegistry();
         $clients->register('default', static fn() => $db);
 
-        $parents = BatchReadRegistry::create($clients)->streamed();
+        $parents = BatchReadRegistry::create($clients, new SessionContext())->streamed();
         self::assertSame([10, 11, 12], array_column($parents[0]->children, 'id'));
     }
 

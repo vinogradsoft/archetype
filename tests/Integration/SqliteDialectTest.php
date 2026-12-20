@@ -11,6 +11,7 @@ use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
 use Archetype\Diagnostics\SqlDiagnostics;
 use Archetype\Diagnostics\StatementExplanation;
+use Archetype\Mapper\SessionContext;
 use Archetype\Query\RawExpression;
 use Archetype\Sql\SqlDialect;
 use PHPUnit\Framework\TestCase;
@@ -190,7 +191,7 @@ XML, dialect: $dialect);
         GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $registry = $mapping->symbols->registry;
         $repository = $mapping->symbols->repository;
-        return new $repository($registry::create($clients));
+        return new $repository($registry::create($clients, new SessionContext()));
     }
 
     public function testFixedSqliteDoesNotDeclarePhantomBindsOrTreatAColumnAsALock(): void

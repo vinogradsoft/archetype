@@ -9,7 +9,6 @@ use Archetype\Event\EventSubscriber;
 use Archetype\Event\Events;
 use Archetype\Event\PsrLifecycleEvent;
 use Archetype\Mapper\MapperRegistry;
-use Archetype\Mapper\SharedIdentityMap;
 use Archetype\Mapper\UnitOfWork;
 use PHPUnit\Framework\TestCase;
 use Psr\EventDispatcher\EventDispatcherInterface;
@@ -132,7 +131,7 @@ final class EventManagerTest extends TestCase
 
     private function makeUnitOfWork(): UnitOfWork
     {
-        $registry = new MapperRegistry([], new SharedIdentityMap());
+        $registry = new MapperRegistry();
         return new UnitOfWork($registry, new RecordingTransactionExecutor());
     }
 }

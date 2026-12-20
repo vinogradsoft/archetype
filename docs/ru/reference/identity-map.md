@@ -17,11 +17,13 @@ declare(strict_types=1);
 use App\User\User;
 use App\User\UserRegistry;
 use Archetype\Mapper\MapperRegistry;
+use Archetype\Mapper\SessionContext;
 use Archetype\Mapper\UnitOfWork;
 
 [$db, $clients] = require __DIR__ . '/users-db.php';
-$registry = new MapperRegistry([User::class => UserRegistry::create($clients)]);
-$users = $registry->getMapper(User::class);
+$context = new SessionContext();
+$users = UserRegistry::create($clients, $context);
+$registry = new MapperRegistry([User::class => $users], $context);
 $work = new UnitOfWork($registry, $db->getTransactionManager());
 
 $first = $users->getUser(7) ?? throw new RuntimeException('Missing Alex');
@@ -118,12 +120,11 @@ Alex Lee
 
 ## Прямой доступ к SharedIdentityMap
 
-Обычно карту создаёт реестр. Если вы пишете собственный маппер или разбираете поведение уже загруженного объекта, у карты есть четыре операции.
+Карту создаёт `SessionContext`. В примере `identity.php` получить карту и проверить, какой объект она хранит, можно так.
 
 ```php
-use Archetype\Mapper\SharedIdentityMap;
-
-$map = new SharedIdentityMap();
+$map = $users->sessionContext()->identityMap;
+assert($map->get(User::class, '7') === $first);
 ```
 
 | Метод | Поведение |
@@ -137,34 +138,44 @@ $map = new SharedIdentityMap();
 
 ## Как разделить одну карту между мапперами
 
-`MapperRegistry` создаёт общие `SharedIdentityMap` и `SharedSnapshotMap`. Собственные экземпляры передавайте в конструктор через `identityMap` и `snapshotMap`. Они остаются неизменными на всё время жизни реестра.
+`Archetype\Mapper\SessionContext` создаёт пару карт. В `identityMap` хранятся управляемые объекты, в `snapshotMap` — их исходные значения. Ссылки на карты постоянны. Чтение, запись и откат меняют их содержимое.
 
-При первом получении маппера реестр передаёт ему карты через интерфейсы `IdentityMapAware` и `SnapshotAware`. Сгенерированные мапперы уже реализуют нужные интерфейсы. Для собственного класса объявите их явно.
+**Готовый маппер.** Передайте один контекст в обе фабрики мапперов и в реестр. Уже при первом чтении через `$users` или его репозиторий маппер помещает объект и снимок в общие карты. Можно прочитать объект даже до создания реестра. Вызов `getMapper()` вернёт тот же экземпляр маппера с исходными картами.
 
-Объект с `__invoke()` считается готовым маппером. Для фабрики на основе такого объекта передайте замыкание `$factory(...)`. Фабрика, завершившаяся ошибкой, может быть вызвана повторно. При цикле реестр укажет цепочку зависимостей.
+```php
+use Archetype\Mapper\MapperRegistry;
+use Archetype\Mapper\SessionContext;
+
+$context = new SessionContext();
+$users = UserRegistry::create($clients, $context);
+$orders = OrderRegistry::create($clients, $context);
+$registry = new MapperRegistry([
+    User::class => $users,
+    Order::class => $orders,
+], $context);
+```
+
+**Ленивая фабрика.** Если контекст не передан, реестр создаёт его сам при построении. При первом запросе маппера реестр передаёт этот контекст фабрике.
 
 ```php
 $registry = new MapperRegistry([
-    User::class => fn() => UserRegistry::create($clients),
-    Order::class => fn() => OrderRegistry::create($clients),
+    User::class => static fn(SessionContext $context) => UserRegistry::create($clients, $context),
+    Order::class => static fn(SessionContext $context) => OrderRegistry::create($clients, $context),
 ]);
+$users = $registry->getMapper(User::class);
 ```
 
-Если карта создана заранее, передайте её в конструктор.
+Реестр проверяет готовый маппер в конструкторе, а результат фабрики — до сохранения в реестре. Если контекст другой, возникнет `InvalidArgumentException`. Уже загруженные объекты и снимки останутся в своих картах. После ошибки фабрику можно вызвать повторно. При цикле реестр покажет цепочку зависимостей. Объект с `__invoke()` считается готовым маппером. Чтобы использовать его как фабрику, передайте замыкание `$factory(...)`.
 
-```php
-$identityMap = new SharedIdentityMap();
-$registry = new MapperRegistry(
-    mappers: [User::class => fn() => UserRegistry::create($clients)],
-    identityMap: $identityMap,
-);
-```
+**Самостоятельный маппер.** Для отдельного набора объектов достаточно `UserRegistry::create($clients, new SessionContext())`. Даже если два маппера используют одно подключение и общий L2, разные контексты дадут разные экземпляры пользователя с одним ID. Если двум реестрам нужно видеть одни объекты, явно передайте обоим один контекст. Очередь записи у каждого `UnitOfWork` своя. Вызов `clearManagedState()` очистит обе общие карты и очередь вызвавшего его `UnitOfWork`.
 
-Посмотреть, с какой картой работает реестр, можно через `getIdentityMap()`.
+Сгенерированный маппер реализует `Archetype\Mapper\ManagedMapper`. В своём маппере с управляемым состоянием сохраните контекст в конструкторе и верните его из `sessionContext(): SessionContext`. Для объектов без управляемого состояния этот интерфейс не нужен. У реестра доступны `getIdentityMap()` и `getSnapshotMap()`.
 
-```php
-$identityMap = $registry->getIdentityMap();
-```
+### Переход на SessionContext
+
+1. Обновите библиотеку и вызовы фабрик в одной сборке. Передавайте контекст вторым аргументом `Registry::create()` или третьим аргументом конструктора маппера перед параметрами L2.
+2. Замените два аргумента с картами в `MapperRegistry` одним контекстом. Для ленивых фабрик используйте их аргумент. В собственных мапперах перейдите с сеттеров на `ManagedMapper`. Если прикладной интерфейс содержит запрос `sessionContext`, переименуйте его вместе с соответствующим SQL-оператором.
+3. Перегенерируйте **все** мапперы в чистый каталог, обновите автозагрузку и разверните классы вместе с вызывающим кодом. Перезапустите долгоживущие процессы. Старые классы ссылаются на удалённые интерфейсы и несовместимы с новой версией.
 
 ## Когда выполняется SELECT
 

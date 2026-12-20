@@ -7,6 +7,7 @@ use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
 use Archetype\Database\ClientRegistry;
 use Archetype\E2E\PostCommentsBatch\Post;
+use Archetype\Mapper\SessionContext;
 use PHPUnit\Framework\TestCase;
 use Test\Support\GeneratedClasses;
 
@@ -112,7 +113,7 @@ final class DbE2eSelectBatchChunkTest extends TestCase
             throw new \RuntimeException('Generated registry class was not resolved.');
         }
 
-        return $registryClass::create($registry);
+        return $registryClass::create($registry, new SessionContext());
     }
 
     private function ensureGenerated(): void

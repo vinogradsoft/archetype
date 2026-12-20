@@ -10,6 +10,7 @@ use Archetype\Codegen\Output\GenerationPublisher;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
 use Archetype\Diagnostics\StatementExplanation;
+use Archetype\Mapper\SessionContext;
 use Archetype\Mapping\Mapper;
 use Archetype\Mapping\Select;
 use PHPUnit\Framework\TestCase;
@@ -199,7 +200,7 @@ XML;
         $clients = new ClientRegistry();
         $clients->register('default', static fn() => $db);
         $registry = 'Test\Generated\\' . $name . '\\' . $name . 'Registry';
-        return $registry::create($clients);
+        return $registry::create($clients, new SessionContext());
     }
 
     public function testObjectArgumentIsReadOnEachCall(): void

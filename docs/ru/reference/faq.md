@@ -33,7 +33,7 @@ php vendor/bin/archetype codegen --in mappers --out var/generated
 
 ### Почему контейнер ожидает Repository, хотя у маппера есть все его методы?
 
-PHP проверяет, что класс реализует указанный интерфейс. В [примере с пользователями](../tutorials/first-crud.md) вызов `UserRegistry::create($clients)` возвращает `UserMapper`. Если конструктор вашего сервиса принимает `App\User\Repository`, передайте ему `new \App\User\UserRepository($mapper)`. Сгенерированный репозиторий реализует интерфейс и вызывает методы переданного маппера.
+PHP проверяет, что класс реализует указанный интерфейс. В [примере с пользователями](../tutorials/first-crud.md) вызов `UserRegistry::create($clients, new SessionContext())` возвращает `UserMapper`. Если конструктор вашего сервиса принимает `App\User\Repository`, передайте ему `new \App\User\UserRepository($mapper)`. Сгенерированный репозиторий реализует интерфейс и вызывает методы переданного маппера.
 
 ## Чтение и изменение данных
 

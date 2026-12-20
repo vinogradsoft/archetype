@@ -7,6 +7,7 @@ use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\Runtime\MapperHelper;
 use Archetype\Database\ClientRegistry;
+use Archetype\Mapper\SessionContext;
 use PHPUnit\Framework\TestCase;
 use Test\Support\GeneratedClasses;
 
@@ -132,7 +133,7 @@ final class DbE2eInheritanceTest extends TestCase
     private function createMapper(ClientRegistry $registry, string $fixturePath): object
     {
         $registryClass = $this->ensureGenerated($fixturePath);
-        return $registryClass::create($registry);
+        return $registryClass::create($registry, new SessionContext());
     }
 
     private function ensureGenerated(string $fixturePath): string

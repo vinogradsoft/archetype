@@ -60,8 +60,20 @@ foreach ($guides as $guide) {
 }
 
 $crud = $root . '/docs/ru/tutorials/first-crud.md';
-copyExamples($crud, ['src/User/User.php', 'src/User/Repository.php', 'mappers/user.xml', 'crud.php']);
+copyExamples($crud, ['src/User/User.php', 'src/User/Repository.php', 'mappers/user.xml', 'users-db.php', 'crud.php']);
 file_put_contents('expected-crud.txt', codeBlocks($crud, 'text')[0]);
+
+foreach ([
+    ['reference/identity-map.md', 'identity', 0],
+    ['reference/unit-of-work.md', 'pending', 0],
+    ['tutorials/using-unit-of-work.md', 'changes', 0],
+    ['tutorials/using-unit-of-work.md', 'rollback', 1],
+    ['reference/events-dispatcher.md', 'events', 0],
+] as [$page, $script, $output]) {
+    $guide = $root . '/docs/ru/' . $page;
+    copyExamples($guide, [$script . '.php']);
+    file_put_contents("expected-{$script}.txt", codeBlocks($guide, 'text')[$output]);
+}
 
 $attributes = $root . '/docs/ru/reference/attribute-mapping.md';
 copyExamples($attributes, [

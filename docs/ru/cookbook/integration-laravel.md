@@ -46,6 +46,7 @@ use App\User\UserRegistry;
 use App\User\UserRepository;
 use Archetype\Database\ClientRegistry;
 use Archetype\Mapper\MapperRegistry;
+use Archetype\Mapper\SessionContext;
 use Archetype\Mapper\UnitOfWork;
 use Illuminate\Support\ServiceProvider;
 
@@ -83,7 +84,9 @@ final class ArchetypeServiceProvider extends ServiceProvider
 
         $this->app->scoped(MapperRegistry::class, static function ($app): MapperRegistry {
             $clients = $app->make(ClientRegistry::class);
-            return new MapperRegistry([User::class => UserRegistry::create($clients)]);
+            return new MapperRegistry([
+                User::class => static fn(SessionContext $context) => UserRegistry::create($clients, $context),
+            ]);
         });
 
         $this->app->scoped(Repository::class, static function ($app): Repository {
@@ -160,6 +163,6 @@ self::assertSame(
 );
 ```
 
-В провайдере есть ровно один вызов `UserRegistry::create()`. Второй такой вызов в привязке `Repository` создал бы отдельный маппер. Тогда Unit of Work мог бы не увидеть снимок, с которым нужно сравнить изменённый объект.
+Провайдер создаёт один `MapperRegistry` на запрос или задание. Фабрика получает его `SessionContext`. Репозиторий использует маппер из этого реестра, поэтому `UnitOfWork` видит снимки с первого чтения. Для следующего запроса контейнер создаст новый контекст.
 
 [Как работает Unit of Work](../tutorials/using-unit-of-work.md) · [Тестирование](testing.md) · [Настройка Symfony](integration-symfony.md)

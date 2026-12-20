@@ -12,6 +12,7 @@ use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
+use Archetype\Mapper\SessionContext;
 use PHPUnit\Framework\TestCase;
 use Test\Generated\MixedCache\MixedCacheRegistry;
 use Test\Support\GeneratedClasses;
@@ -96,7 +97,7 @@ XML);
         });
         $read = static function (int $id, array $expected) use ($clients, $cache, $logger, &$calls) {
             $calls = [];
-            $mapper = MixedCacheRegistry::create($clients, $cache, $logger);
+            $mapper = MixedCacheRegistry::create($clients, new SessionContext(), $cache, $logger);
             $owner = $mapper->load($id);
             self::assertSame($id === 1 ? [[11], [22], [33]] : [[], [], []], [
                 array_column($owner->posts, 'id'), array_column($owner->tags, 'id'), array_column($owner->links, 'id'),
@@ -131,6 +132,6 @@ XML);
         $cache = $this->createStub(L2CacheFactory::class);
         $cache->method('getEntityRegion')->willReturn((new ArrayL2CacheFactory(new RegionsConfiguration()))->getEntityRegion('posts'));
         $cache->method('getCollectionRegion')->willReturnMap([['z.shared', $shared], ['a.links', $other]]);
-        MixedCacheRegistry::create(new ClientRegistry(), $cache)->evictAllRegions();
+        MixedCacheRegistry::create(new ClientRegistry(), new SessionContext(), $cache)->evictAllRegions();
     }
 }

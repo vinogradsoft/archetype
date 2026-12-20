@@ -6,7 +6,6 @@ namespace Test\Unit;
 use Archetype\Database\TransactionCapabilitiesProvider;
 use Archetype\Mapper\FlushOptions;
 use Archetype\Mapper\MapperRegistry;
-use Archetype\Mapper\SharedIdentityMap;
 use Archetype\Mapper\UnitOfWork;
 use Archetype\Mapper\WriteGraphMapper;
 use PHPUnit\Framework\TestCase;
@@ -17,7 +16,7 @@ final class UnitOfWorkTransactionCapabilitiesTest extends TestCase
     public function testFlushThrowsWhenTransactionsAreExplicitlyUnsupported(): void
     {
         $mapper = new TxCapsMapper();
-        $registry = new MapperRegistry([TxCapsEntity::class => $mapper], new SharedIdentityMap());
+        $registry = new MapperRegistry([TxCapsEntity::class => $mapper]);
         $uow = new UnitOfWork($registry, new TxCapsUnsupportedExecutor());
 
         $uow->persist(new TxCapsEntity(1));
@@ -47,7 +46,7 @@ final class UnitOfWorkTransactionCapabilitiesTest extends TestCase
     public function testTransactionalThrowsWhenTransactionsAreExplicitlyUnsupported(): void
     {
         $mapper = new TxCapsMapper();
-        $registry = new MapperRegistry([TxCapsEntity::class => $mapper], new SharedIdentityMap());
+        $registry = new MapperRegistry([TxCapsEntity::class => $mapper]);
         $uow = new UnitOfWork($registry, new TxCapsUnsupportedExecutor());
 
         $called = false;
@@ -66,7 +65,7 @@ final class UnitOfWorkTransactionCapabilitiesTest extends TestCase
     public function testBulkOperationThrowsWhenTransactionsAreExplicitlyUnsupported(): void
     {
         $mapper = new TxCapsMapper();
-        $registry = new MapperRegistry([TxCapsEntity::class => $mapper], new SharedIdentityMap());
+        $registry = new MapperRegistry([TxCapsEntity::class => $mapper]);
         $uow = new UnitOfWork($registry, new TxCapsUnsupportedExecutor());
 
         $this->expectException(\RuntimeException::class);
@@ -83,7 +82,7 @@ final class UnitOfWorkTransactionCapabilitiesTest extends TestCase
     {
         $mapper = new TxCapsMapper();
         $tx = new TxCapsUnsupportedExecutor();
-        $registry = new MapperRegistry([TxCapsEntity::class => $mapper], new SharedIdentityMap());
+        $registry = new MapperRegistry([TxCapsEntity::class => $mapper]);
         $uow = new UnitOfWork($registry, $tx);
 
         $entity = new TxCapsEntity(4);
@@ -98,7 +97,7 @@ final class UnitOfWorkTransactionCapabilitiesTest extends TestCase
     {
         $mapper = new TxCapsMapper();
         $tx = new TxCapsUnsupportedExecutor(initialLevel: 1);
-        $registry = new MapperRegistry([TxCapsEntity::class => $mapper], new SharedIdentityMap());
+        $registry = new MapperRegistry([TxCapsEntity::class => $mapper]);
         $uow = new UnitOfWork($registry, $tx);
 
         $entity = new TxCapsEntity(5);
@@ -113,7 +112,7 @@ final class UnitOfWorkTransactionCapabilitiesTest extends TestCase
     {
         $mapper = new TxCapsMapper();
         $tx = new RecordingTransactionExecutor();
-        $registry = new MapperRegistry([TxCapsEntity::class => $mapper], new SharedIdentityMap());
+        $registry = new MapperRegistry([TxCapsEntity::class => $mapper]);
         $uow = new UnitOfWork($registry, $tx);
 
         $entity = new TxCapsEntity(6);

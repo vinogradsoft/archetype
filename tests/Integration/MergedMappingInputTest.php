@@ -13,6 +13,7 @@ use Archetype\Codegen\Parser\MapperXmlParser;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
 use Archetype\Mapper\MapperRegistry;
+use Archetype\Mapper\SessionContext;
 use Archetype\Mapper\UnitOfWork;
 use Archetype\Tool\CodegenOptions;
 use Archetype\Tool\CodegenTool;
@@ -129,7 +130,7 @@ final class MergedMappingInputTest extends TestCase
         $client->insert('INSERT INTO stations (temperature) VALUES (-4), (12), (15)');
         $clients = new ClientRegistry();
         $clients->register('default', static fn() => $client);
-        $queries = WeatherRegistry::create($clients);
+        $queries = WeatherRegistry::create($clients, new SessionContext());
         self::assertSame([15, 12], array_column($queries->stations(), 'temperature'));
         self::assertSame(3, $queries->countAll());
     }
@@ -963,7 +964,8 @@ XML);
         });
         $clients = new ClientRegistry();
         $clients->register('default', static fn() => $db);
-        $mappers = new MapperRegistry([WeatherStation::class => HybridWeatherRegistry::create($clients)]);
+        $context = new SessionContext();
+        $mappers = new MapperRegistry([WeatherStation::class => HybridWeatherRegistry::create($clients, $context)], $context);
         $mapper = $mappers->getMapper(WeatherStation::class);
         $work = new UnitOfWork($mappers, $db->getTransactionManager());
 
@@ -1082,7 +1084,7 @@ XML;
             });
             $clients->register($name, static fn() => $db);
         }
-        $users = $composed->symbols->registry::create($clients);
+        $users = $composed->symbols->registry::create($clients, new SessionContext());
         self::assertSame(1, $users->countAll());
         self::assertSame('primary', $users->getByIdDefault(0)[0]['source']);
         self::assertSame('replica', $users->getByIdReplica(0)[0]['source']);

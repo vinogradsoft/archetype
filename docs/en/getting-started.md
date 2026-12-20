@@ -127,6 +127,8 @@ Neither command needs a database table. Open `var/generated/App/Weather/` to fin
 
 The same connection must serve all queries because the SQLite database lives on that connection. Clearing managed state after `flush()` makes the last call read the row back from SQLite.
 
+Pass the same `SessionContext` to `WeatherRegistry::create()` and `MapperRegistry`. The first read through `$weather` already tracks the station for `flush()`. You can also [create a mapper lazily](runtime.md#register-a-mapper-factory).
+
 ### `run.php`
 
 ```php
@@ -139,6 +141,7 @@ use Archetype\Database\AbstractPdoDatabaseAccess;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
 use Archetype\Mapper\MapperRegistry;
+use Archetype\Mapper\SessionContext;
 use Archetype\Mapper\UnitOfWork;
 
 require __DIR__ . '/vendor/autoload.php';
@@ -154,8 +157,9 @@ $db->update("INSERT INTO weather_stations VALUES ('MSK-01', 12)");
 
 $clients = new ClientRegistry();
 $clients->register('default', static fn() => $db);
-$mappers = new MapperRegistry([Station::class => WeatherRegistry::create($clients)]);
-$weather = $mappers->getMapper(Station::class);
+$context = new SessionContext();
+$weather = WeatherRegistry::create($clients, $context);
+$mappers = new MapperRegistry([Station::class => $weather], $context);
 $work = new UnitOfWork($mappers, $db->getTransactionManager());
 
 $station = $weather->readStation('MSK-01');

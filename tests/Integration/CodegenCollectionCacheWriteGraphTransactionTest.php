@@ -36,7 +36,7 @@ use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
 use Archetype\Mapper\FlushOptions;
 use Archetype\Mapper\MapperRegistry;
-use Archetype\Mapper\SharedSnapshotMap;
+use Archetype\Mapper\SessionContext;
 use Archetype\Mapper\UnitOfWork;
 use PHPUnit\Framework\TestCase;
 use Test\Support\GeneratedClasses;
@@ -106,8 +106,12 @@ final class CodegenCollectionCacheWriteGraphTransactionTest extends TestCase
     public function testDetachedPartialWriteChecksTheFieldMaskBeforeCommit(bool $graph): void
     {
         $this->seedPosts();
-        $owner = ExampleOwnerDynamicGuardedCacheRegistry::create($this->clients, $this->cache, $this->logger);
-        $target = ExampleGraphFieldsGuardedCacheRegistry::create($this->clients, $this->cache, $this->logger);
+        $owner = ExampleOwnerDynamicGuardedCacheRegistry::create(
+            $this->clients, new SessionContext(), $this->cache, $this->logger,
+        );
+        $target = ExampleGraphFieldsGuardedCacheRegistry::create(
+            $this->clients, new SessionContext(), $this->cache, $this->logger,
+        );
         $post = new GuardedPost();
         $post->id = 1;
         $post->slug = 'a';
@@ -140,7 +144,7 @@ final class CodegenCollectionCacheWriteGraphTransactionTest extends TestCase
         $this->seedPosts();
         $this->db->delete('DELETE FROM comments WHERE id != 10');
         $lists = function (?ArrayL2CacheFactory $cache): array {
-            $reader = ExampleQuotedCacheRegistry::create($this->clients, $cache);
+            $reader = ExampleQuotedCacheRegistry::create($this->clients, new SessionContext(), $cache);
             return array_map(
                 static fn(QuotedPost $post): array => array_column($post->comments, 'id'),
                 $reader->findPostsByUser(7)
@@ -153,7 +157,7 @@ final class CodegenCollectionCacheWriteGraphTransactionTest extends TestCase
         $relation = QuotedPost::class . '::comments';
         foreach ([false, true] as $commit) {
             // No snapshot in the writer. Only the WHERE parameter identifies the previous owner.
-            $writer = ExampleQuotedCacheRegistry::create($this->clients, $this->cache);
+            $writer = ExampleQuotedCacheRegistry::create($this->clients, new SessionContext(), $this->cache);
             $comment = new QuotedComment();
             $comment->id = 10;
             $comment->oldPostId = 1;
@@ -161,7 +165,7 @@ final class CodegenCollectionCacheWriteGraphTransactionTest extends TestCase
             $comment->body = 'moved';
             $tx->beginTransaction();
             if ($graph) {
-                $work = new UnitOfWork(new MapperRegistry([QuotedComment::class => $writer]), $tx);
+                $work = new UnitOfWork(new MapperRegistry([QuotedComment::class => $writer], $writer->sessionContext()), $tx);
                 $work->persist($comment);
                 $work->flush(FlushOptions::joinExisting());
             } else {
@@ -193,7 +197,9 @@ final class CodegenCollectionCacheWriteGraphTransactionTest extends TestCase
     public function testMissingForeignKeyInManagedSnapshotUsesLookupBeforeUpdate(bool $graph): void
     {
         $this->seedPosts();
-        $mapper = ExampleDynamicLookupCacheRegistry::create($this->clients, $this->cache, $this->logger);
+        $mapper = ExampleDynamicLookupCacheRegistry::create(
+            $this->clients, new SessionContext(), $this->cache, $this->logger,
+        );
         $comment = $mapper->findPostsByUser(7)[0]->comments[0];
         self::assertNull($mapper->snapshotEntity($comment)['postId']);
         $comment->postId = 2;
@@ -224,7 +230,9 @@ final class CodegenCollectionCacheWriteGraphTransactionTest extends TestCase
         $this->db->update('ALTER TABLE comments ADD COLUMN tenant_id INTEGER');
         $this->db->update('UPDATE posts SET tenant_id = id + 6');
         $this->db->update('UPDATE comments SET tenant_id = post_id + 6');
-        $mapper = ExampleEmbeddableKeyCacheRegistry::create($this->clients, $this->cache, $this->logger);
+        $mapper = ExampleEmbeddableKeyCacheRegistry::create(
+            $this->clients, new SessionContext(), $this->cache, $this->logger,
+        );
         $mapper->findPostsByUser(7);
         $relation = CompositePost::class . '::comments';
         $first = ['tenantId' => 7, 'postId' => 1];
@@ -234,9 +242,8 @@ final class CodegenCollectionCacheWriteGraphTransactionTest extends TestCase
             self::assertTrue($mapper->containsCollection($relation, $key));
         }
 
-        $snapshots = new SharedSnapshotMap();
+        $snapshots = $mapper->sessionContext()->snapshotMap;
         $snapshots->put(CompositeComment::class, '10', ['tenant_id' => 9]);
-        $mapper->setSnapshotMap($snapshots);
         $comment = new CompositeComment();
         MapperHelper::assignKey($comment, 'id', 10);
         MapperHelper::assignKey($comment, 'ownerKey', new OwnerKey(8, 2));
@@ -259,8 +266,8 @@ final class CodegenCollectionCacheWriteGraphTransactionTest extends TestCase
     public function testGraphEvictsOnlyTheCapturedKeysAfterOuterCommit(string $operation, bool $managed): void
     {
         $this->seedPosts();
-        $reader = ExampleNestedCacheRegistry::create($this->clients, $this->cache);
-        $writer = ExampleNestedCacheRegistry::create($this->clients, $this->cache, $this->logger);
+        $reader = ExampleNestedCacheRegistry::create($this->clients, new SessionContext(), $this->cache);
+        $writer = ExampleNestedCacheRegistry::create($this->clients, new SessionContext(), $this->cache, $this->logger);
         $reader->findPostsByUser(7);
         $relation = Post::class . '::comments';
         foreach ([1, 2, 3] as $id) {
@@ -296,8 +303,8 @@ final class CodegenCollectionCacheWriteGraphTransactionTest extends TestCase
     public function testSecondMoveEvictsTheActualOwnerAfterADirectWrite(bool $graph): void
     {
         $this->seedPosts();
-        $reader = ExampleNestedCacheRegistry::create($this->clients, $this->cache);
-        $writer = ExampleNestedCacheRegistry::create($this->clients, $this->cache, $this->logger);
+        $reader = ExampleNestedCacheRegistry::create($this->clients, new SessionContext(), $this->cache);
+        $writer = ExampleNestedCacheRegistry::create($this->clients, new SessionContext(), $this->cache, $this->logger);
         $comment = $writer->findPostsByUser(7)[0]->comments[0];
         $comment->postId = 2;
         self::assertSame(1, $writer->updateComment($comment));
@@ -323,9 +330,8 @@ final class CodegenCollectionCacheWriteGraphTransactionTest extends TestCase
     public function testDirectMoveDiscardsOnlyTheChangedSnapshotAndRollbackRestoresIt(): void
     {
         $this->seedPosts();
-        $mapper = ExampleNestedCacheRegistry::create($this->clients, $this->cache, $this->logger);
-        $snapshots = new SharedSnapshotMap();
-        $mapper->setSnapshotMap($snapshots);
+        $mapper = ExampleNestedCacheRegistry::create($this->clients, new SessionContext(), $this->cache, $this->logger);
+        $snapshots = $mapper->sessionContext()->snapshotMap;
         $comment = $mapper->findPostsByUser(7)[0]->comments[0];
         $before = $snapshots->get(Comment::class, '10');
         self::assertSame(1, $before['postId']);
@@ -349,9 +355,10 @@ final class CodegenCollectionCacheWriteGraphTransactionTest extends TestCase
     {
         $this->seedPosts();
         $this->db->update('ALTER TABLE comments ADD COLUMN post_slug TEXT');
-        $mapper = ExampleOwnerDynamicWhereCacheRegistry::create($this->clients, $this->cache, $this->logger);
-        $snapshots = new SharedSnapshotMap();
-        $mapper->setSnapshotMap($snapshots);
+        $mapper = ExampleOwnerDynamicWhereCacheRegistry::create(
+            $this->clients, new SessionContext(), $this->cache, $this->logger,
+        );
+        $snapshots = $mapper->sessionContext()->snapshotMap;
         $post = $mapper->findPostsByUser(7)[0];
         $before = $snapshots->get(WherePost::class, '1');
         self::assertSame('a', $before['slug']);
@@ -372,9 +379,10 @@ final class CodegenCollectionCacheWriteGraphTransactionTest extends TestCase
     public function testBodyOnlySnapshotCannotAuthorizeAMoveWithoutAnOldKeySource(bool $graph): void
     {
         $this->seedPosts();
-        $mapper = ExampleGraphFieldsGuardedCacheRegistry::create($this->clients, $this->cache, $this->logger);
-        $snapshots = new SharedSnapshotMap();
-        $mapper->setSnapshotMap($snapshots);
+        $mapper = ExampleGraphFieldsGuardedCacheRegistry::create(
+            $this->clients, new SessionContext(), $this->cache, $this->logger,
+        );
+        $snapshots = $mapper->sessionContext()->snapshotMap;
         $comment = new GuardedComment();
         $comment->id = 10;
         $comment->postId = 1;
@@ -388,7 +396,9 @@ final class CodegenCollectionCacheWriteGraphTransactionTest extends TestCase
     public function testWriteOnlyDefaultDoesNotStandInForThePreviousOwner(bool $graph): void
     {
         $this->seedPosts();
-        $mapper = ExampleDynamicFieldsGuardedCacheRegistry::create($this->clients, $this->cache, $this->logger);
+        $mapper = ExampleDynamicFieldsGuardedCacheRegistry::create(
+            $this->clients, new SessionContext(), $this->cache, $this->logger,
+        );
         $comment = $mapper->findPostsByUser(7)[0]->comments[0];
         self::assertNull($comment->postId);
         $this->assertMoveRejectedBeforeSql($mapper, $comment, $graph);
@@ -419,10 +429,11 @@ final class CodegenCollectionCacheWriteGraphTransactionTest extends TestCase
     {
         $this->seedPosts();
         $this->db->update('UPDATE comments SET post_id = NULL WHERE id = 10');
-        $mapper = ExampleGraphFieldsGuardedCacheRegistry::create($this->clients, $this->cache, $this->logger);
-        $snapshots = new SharedSnapshotMap();
+        $mapper = ExampleGraphFieldsGuardedCacheRegistry::create(
+            $this->clients, new SessionContext(), $this->cache, $this->logger,
+        );
+        $snapshots = $mapper->sessionContext()->snapshotMap;
         $snapshots->put(GuardedComment::class, '10', ['postId' => null, 'body' => 'first']);
-        $mapper->setSnapshotMap($snapshots);
         $comment = new GuardedComment();
         $comment->id = 10;
         $comment->postId = 2;
@@ -446,7 +457,9 @@ final class CodegenCollectionCacheWriteGraphTransactionTest extends TestCase
     public function testEquivalentKeyRepresentationsKeepTheSnapshotForTheNextMove(): void
     {
         $this->seedPosts();
-        $mapper = ExampleGraphFieldsGuardedCacheRegistry::create($this->clients, $this->cache, $this->logger);
+        $mapper = ExampleGraphFieldsGuardedCacheRegistry::create(
+            $this->clients, new SessionContext(), $this->cache, $this->logger,
+        );
         $comment = $mapper->findPostsByUser(7)[0]->comments[0];
         self::assertSame(1, $comment->postId);
         $comment->postId = '1';
@@ -462,7 +475,7 @@ final class CodegenCollectionCacheWriteGraphTransactionTest extends TestCase
     public function testRemovingTheOwnerEvictsOnlyThePreviousList(bool $graph): void
     {
         $this->seedPosts();
-        $mapper = ExampleNestedCacheRegistry::create($this->clients, $this->cache, $this->logger);
+        $mapper = ExampleNestedCacheRegistry::create($this->clients, new SessionContext(), $this->cache, $this->logger);
         $comment = $mapper->findPostsByUser(7)[0]->comments[0];
         $comment->postId = null;
         $this->recordSql();
@@ -482,9 +495,10 @@ final class CodegenCollectionCacheWriteGraphTransactionTest extends TestCase
     public function testAnUnsavedMoveDoesNotInvalidateTheSnapshotWhenOnlyBodyIsWritten(): void
     {
         $this->seedPosts();
-        $mapper = ExampleGraphFieldsGuardedCacheRegistry::create($this->clients, $this->cache, $this->logger);
-        $snapshots = new SharedSnapshotMap();
-        $mapper->setSnapshotMap($snapshots);
+        $mapper = ExampleGraphFieldsGuardedCacheRegistry::create(
+            $this->clients, new SessionContext(), $this->cache, $this->logger,
+        );
+        $snapshots = $mapper->sessionContext()->snapshotMap;
         $comment = $mapper->findPostsByUser(7)[0]->comments[0];
         $comment->postId = 2;
         $comment->body = 'edited';
@@ -497,9 +511,8 @@ final class CodegenCollectionCacheWriteGraphTransactionTest extends TestCase
     public function testDirectDeleteByIdDiscardsTheSnapshotUntilRollback(): void
     {
         $this->seedPosts();
-        $mapper = ExampleNestedCacheRegistry::create($this->clients, $this->cache, $this->logger);
-        $snapshots = new SharedSnapshotMap();
-        $mapper->setSnapshotMap($snapshots);
+        $mapper = ExampleNestedCacheRegistry::create($this->clients, new SessionContext(), $this->cache, $this->logger);
+        $snapshots = $mapper->sessionContext()->snapshotMap;
         $mapper->findPostsByUser(7);
         $before = $snapshots->get(Comment::class, '10');
         self::assertSame(1, $before['postId']);
@@ -515,7 +528,7 @@ final class CodegenCollectionCacheWriteGraphTransactionTest extends TestCase
     public function testGraphDeleteRollbackPreservesOwnerAndTargetCollections(): void
     {
         $this->seedPosts();
-        $mapper = ExampleNestedCacheRegistry::create($this->clients, $this->cache, $this->logger);
+        $mapper = ExampleNestedCacheRegistry::create($this->clients, new SessionContext(), $this->cache, $this->logger);
         $posts = $mapper->findPostsByUser(7);
         $tx = $this->db->getTransactionManager();
         $tx->beginTransaction();
@@ -533,7 +546,7 @@ final class CodegenCollectionCacheWriteGraphTransactionTest extends TestCase
     public function testGraphInsertEvictsTheAssignedKeyOnceAtCommit(): void
     {
         $this->db->update('CREATE TABLE users (id INTEGER PRIMARY KEY)');
-        $mapper = ExampleLinkCacheRegistry::create($this->clients, $this->cache, $this->logger);
+        $mapper = ExampleLinkCacheRegistry::create($this->clients, new SessionContext(), $this->cache, $this->logger);
         $user = new User();
         MapperHelper::assignKey($user, 'id', 7);
         $tx = $this->db->getTransactionManager();
@@ -563,7 +576,9 @@ final class CodegenCollectionCacheWriteGraphTransactionTest extends TestCase
 XML);
         GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $this->seedPosts();
-        $mapper = \Test\Generated\CollectionInsert\CollectionInsertRegistry::create($this->clients, $this->cache, $this->logger);
+        $mapper = \Test\Generated\CollectionInsert\CollectionInsertRegistry::create(
+            $this->clients, new SessionContext(), $this->cache, $this->logger,
+        );
         $post = new Post();
         $post->title = 'Fourth';
         $tx = $this->db->getTransactionManager();
@@ -579,7 +594,9 @@ XML);
     {
         $this->db->update('CREATE TABLE projects (id INTEGER PRIMARY KEY, user_id INTEGER)');
         $this->db->insert('INSERT INTO projects VALUES (42, 7), (43, 8)');
-        $mapper = ExampleOrphanRemovalByOwnerCacheRegistry::create($this->clients, $this->cache, $this->logger);
+        $mapper = ExampleOrphanRemovalByOwnerCacheRegistry::create(
+            $this->clients, new SessionContext(), $this->cache, $this->logger,
+        );
         $user = new ProjectOwner();
         MapperHelper::assignKey($user, 'id', 7);
 
@@ -602,7 +619,7 @@ XML);
     {
         $this->db->update('CREATE TABLE user_projects (user_id INTEGER, project_id INTEGER)');
         $this->db->insert('INSERT INTO user_projects VALUES (7, 8)');
-        $mapper = ExampleLinkCacheRegistry::create($this->clients, $this->cache, $this->logger);
+        $mapper = ExampleLinkCacheRegistry::create($this->clients, new SessionContext(), $this->cache, $this->logger);
         $user = new User();
         MapperHelper::assignKey($user, 'id', 7);
 

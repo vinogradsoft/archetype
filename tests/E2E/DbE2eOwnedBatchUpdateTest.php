@@ -9,6 +9,7 @@ use Archetype\Database\ClientRegistry;
 use Archetype\E2E\UserProjects\Project;
 use Archetype\E2E\UserProjects\User;
 use Archetype\Mapper\MapperRegistry;
+use Archetype\Mapper\SessionContext;
 use Archetype\Mapper\UnitOfWork;
 use PHPUnit\Framework\TestCase;
 use Test\Support\GeneratedClasses;
@@ -60,7 +61,7 @@ final class DbE2eOwnedBatchUpdateTest extends TestCase
         $this->resetTables($registry);
 
         $writer = $this->createMapper($registry);
-        $maps = new MapperRegistry([User::class => $writer]);
+        $maps = new MapperRegistry([User::class => $writer], $writer->sessionContext());
         $tx = $registry->get('default')->getTransactionManager();
         $uow = new UnitOfWork($maps, $tx);
         $user = $this->makeUser(10, 'owned@example.com');
@@ -137,7 +138,7 @@ final class DbE2eOwnedBatchUpdateTest extends TestCase
             throw new \RuntimeException('Generated registry class was not resolved.');
         }
 
-        return $registryClass::create($registry);
+        return $registryClass::create($registry, new SessionContext());
     }
 
     private function makeUser(int $id, string $email): User

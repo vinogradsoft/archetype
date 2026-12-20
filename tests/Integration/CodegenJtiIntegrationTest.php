@@ -11,6 +11,7 @@ use Archetype\Codegen\Runtime\MapperHelper;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
 use Archetype\Mapper\MapperRegistry;
+use Archetype\Mapper\SessionContext;
 use Archetype\Mapper\UnitOfWork;
 use PHPUnit\Framework\TestCase;
 use Test\Support\GeneratedClasses;
@@ -44,7 +45,8 @@ final class CodegenJtiIntegrationTest extends TestCase
         }
         $clients = new ClientRegistry();
         $clients->register('default', static fn() => $db);
-        $registry = new MapperRegistry([Dog::class => ExampleJtiRegistry::create($clients)]);
+        $context = new SessionContext();
+        $registry = new MapperRegistry([Dog::class => ExampleJtiRegistry::create($clients, $context)], $context);
         $work = new UnitOfWork($registry, $db->getTransactionManager());
         $dog = new Dog();
         foreach (['id' => 1, 'type' => 'dog', 'name' => 'new', 'barks' => 2] as $field => $value) {

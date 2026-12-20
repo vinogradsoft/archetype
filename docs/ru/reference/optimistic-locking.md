@@ -80,18 +80,19 @@ use App\Editing\EditingRegistry;
 use App\Editing\Profile;
 use Archetype\Mapper\MapperRegistry;
 use Archetype\Mapper\OptimisticLockException;
+use Archetype\Mapper\SessionContext;
 use Archetype\Mapper\UnitOfWork;
 
 [$db, $clients] = require __DIR__ . '/users-db.php';
 $db->update('ALTER TABLE users ADD COLUMN version INTEGER NOT NULL DEFAULT 1');
 
-$first = EditingRegistry::create($clients);
-$second = EditingRegistry::create($clients);
+$first = EditingRegistry::create($clients, new SessionContext());
+$second = EditingRegistry::create($clients, new SessionContext());
 $alex = $first->getUser(7);
 $other = $second->getUser(7);
 
 $work = new UnitOfWork(
-    new MapperRegistry([Profile::class => $first]),
+    new MapperRegistry([Profile::class => $first], $first->sessionContext()),
     $db->getTransactionManager(),
 );
 $alex->name = 'Alex Lee';
@@ -101,7 +102,7 @@ echo $alex->name, ' / ', $alex->version, PHP_EOL;
 
 $other->name = 'Alex Fox';
 $otherWork = new UnitOfWork(
-    new MapperRegistry([Profile::class => $second]),
+    new MapperRegistry([Profile::class => $second], $second->sessionContext()),
     $db->getTransactionManager(),
 );
 try {
@@ -111,7 +112,7 @@ try {
     echo 'Conflict / ', $other->version, PHP_EOL;
 }
 
-$current = EditingRegistry::create($clients)->getUser(7);
+$current = EditingRegistry::create($clients, new SessionContext())->getUser(7);
 echo $current->name, ' / ', $current->version, PHP_EOL;
 ```
 
@@ -126,7 +127,7 @@ Conflict / 1
 Alex Lee / 2
 ```
 
-Два маппера нужны для двух независимых [карт идентичности](identity-map.md). Если дважды загрузить профиль через один и тот же маппер, обе переменные могут указывать на один объект. Последнее чтение выполняется через новый маппер, чтобы увидеть сохранённую строку.
+Два контекста дают две независимые [карты идентичности](identity-map.md). В одном контексте обе переменные могли бы указывать на один объект, даже при чтении через разные мапперы. Для последней проверки создаётся новый контекст, чтобы увидеть строку из базы.
 
 **Проверьте прямой вызов.** Замените создание `$otherWork` и весь блок `try/catch` одной строкой `echo $second->updateUser($other), PHP_EOL;`. Посередине появится `0`. Сравнение версии в SQL по-прежнему защитило строку, а исключение теперь никто не создаёт.
 

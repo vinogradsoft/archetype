@@ -9,6 +9,7 @@ use Archetype\Codegen\MappingException;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
 use Archetype\Diagnostics\SqlDiagnostics;
+use Archetype\Mapper\SessionContext;
 use Archetype\Mapping\Mapper;
 use Archetype\Mapping\Select;
 use Archetype\Sql\SqlDialect;
@@ -318,7 +319,7 @@ XML;
         GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $clients = new ClientRegistry();
         $clients->register('default', static fn() => new PdoClient(new SqliteAccess([])));
-        $mapper = \Test\Generated\AttributeQuotes\AttributeQuotesRegistry::create($clients);
+        $mapper = \Test\Generated\AttributeQuotes\AttributeQuotesRegistry::create($clients, new SessionContext());
         self::assertSame(['path' => 'C:\\'], $mapper->quoted(false, 7)[0]);
         self::assertSame(7, (int)$mapper->quoted(true, 7)[0]['n']);
     }

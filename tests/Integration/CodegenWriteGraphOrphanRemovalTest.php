@@ -11,6 +11,7 @@ use Archetype\Codegen\Runtime\MapperHelper;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
 use Archetype\Mapper\MapperRegistry;
+use Archetype\Mapper\SessionContext;
 use Archetype\Mapper\UnitOfWork;
 use PHPUnit\Framework\TestCase;
 use Test\Support\GeneratedClasses;
@@ -42,7 +43,8 @@ final class CodegenWriteGraphOrphanRemovalTest extends TestCase
         $db->insert('INSERT INTO projects VALUES (3, 1), (4, 2)');
         $clients = new ClientRegistry();
         $clients->register('default', static fn() => $db);
-        $registry = new MapperRegistry([$ownerType => $factory::create($clients)]);
+        $context = new SessionContext();
+        $registry = new MapperRegistry([$ownerType => $factory::create($clients, $context)], $context);
         $mapper = $registry->getMapper($ownerType);
         $owner = new $ownerType();
         $child = new $childType();

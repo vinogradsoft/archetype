@@ -52,9 +52,10 @@ interface Repository
 declare(strict_types=1);
 
 use App\Counter\CounterRegistry;
+use Archetype\Mapper\SessionContext;
 
 [$db, $clients] = require __DIR__ . '/users-db.php';
-$counter = CounterRegistry::create($clients);
+$counter = CounterRegistry::create($clients, new SessionContext());
 
 echo $counter->countUsers(), PHP_EOL;
 $db->delete('DELETE FROM users WHERE id = 7');

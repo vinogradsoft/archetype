@@ -7,6 +7,11 @@ use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\MappingException;
 use PHPUnit\Framework\TestCase;
 
+interface SessionMethodCollision
+{
+    public function sessionContext(): array;
+}
+
 /** @group security */
 final class CodegenTypeAndIdValidationTest extends TestCase
 {
@@ -263,12 +268,19 @@ XML;
         (new MappingCompiler())->validateXml($xml);
     }
 
-    public function testStatementIdMustNotCollideWithMapperInfrastructureMethods(): void
+    public static function mapperInterfaces(): iterable
+    {
+        yield 'without an interface' => [null];
+        yield 'with an interface' => [SessionMethodCollision::class];
+    }
+
+    /** @dataProvider mapperInterfaces */
+    public function testStatementIdMustNotCollideWithMapperInfrastructureMethods(?string $interface): void
     {
         $parser = new MappingCompiler();
         $xml = <<<'XML'
 <mapper namespace="App\Safe">
-  <select id="setIdentityMap" resultType="array">
+  <select id="sessionContext" resultType="array">
     SELECT 1
   </select>
 </mapper>
@@ -276,7 +288,7 @@ XML;
 
         $this->expectException(MappingException::class);
         $this->expectExceptionMessage('Generated mapper method name collision');
-        $parser->validateXml($xml);
+        $parser->validateXml($xml, $interface);
     }
 
     public function testStatementIdMustNotCollideWithMapperL2CacheApiMethods(): void

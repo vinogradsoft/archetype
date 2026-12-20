@@ -7,6 +7,7 @@ use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
+use Archetype\Mapper\SessionContext;
 use Archetype\Query\BindableQuery;
 use Archetype\Query\Query;
 use Archetype\Query\RawExpression;
@@ -32,7 +33,7 @@ XML);
         GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $clients = new ClientRegistry();
         $clients->register('default', fn() => new PdoClient(new SqliteAccess([])));
-        $queries = \Test\Generated\NestedQueries\NestedQueriesRegistry::create($clients);
+        $queries = \Test\Generated\NestedQueries\NestedQueriesRegistry::create($clients, new SessionContext());
         $first = new RawExpression('SELECT :__qb0', ['__qb0' => 1]);
         $second = new RawExpression('SELECT :__qb0', ['__qb0' => 2]);
         self::assertSame([['a' => 1, 'b' => 2, 'c' => 3]], $queries->fixed(left: $first, right: $second, __qb0: 3));
@@ -53,7 +54,7 @@ XML);
         GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $clients = new ClientRegistry();
         $clients->register('default', fn() => new PdoClient(new SqliteAccess([])));
-        $queries = \Test\Generated\Subquery\SubqueryRegistry::create($clients);
+        $queries = \Test\Generated\Subquery\SubqueryRegistry::create($clients, new SessionContext());
         self::assertSame([['answer' => 42]], $queries->one(Query::raw('SELECT ?', [42])));
     }
 

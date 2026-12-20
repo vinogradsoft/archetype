@@ -18,6 +18,7 @@ use Archetype\Diagnostics\SqlDiagnostics;
 use Archetype\E2E\User\User;
 use Archetype\Mapper\MapperRegistry;
 use Archetype\Mapper\OptimisticLockException;
+use Archetype\Mapper\SessionContext;
 use Archetype\Mapper\UnitOfWork;
 use Archetype\Sql\SqlDialect;
 use PHPUnit\Framework\TestCase;
@@ -208,7 +209,8 @@ final class DbE2eCrudTest extends TestCase
         $mapping = (new MappingCompiler())->compileDraft($draft);
         GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $class = $mapping->mapper->getNamespace() . '\\' . $prefix . 'UserKeysRegistry';
-        $registry = new MapperRegistry([GeneratedUser::class => $class::create($clients)]);
+        $context = new SessionContext();
+        $registry = new MapperRegistry([GeneratedUser::class => $class::create($clients, $context)], $context);
         $tx = $client->getTransactionManager();
         $work = new UnitOfWork($registry, $tx);
         $user = new GeneratedUser();
@@ -247,7 +249,7 @@ final class DbE2eCrudTest extends TestCase
 </mapper>
 XML);
         GeneratedClasses::load((new StubGenerator())->generate($mapping));
-        $mapper = \Test\Generated\PgKeys\PgKeysRegistry::create($registry);
+        $mapper = \Test\Generated\PgKeys\PgKeysRegistry::create($registry, new SessionContext());
         try {
             $mapper->implicit('blocked');
             self::fail('An implicit sequence lookup must fail before the INSERT');
@@ -292,7 +294,7 @@ XML);
 </mapper>
 XML);
         GeneratedClasses::load((new StubGenerator())->generate($compiled));
-        $mapper = \Test\Generated\Notes\NotesRegistry::create($clients);
+        $mapper = \Test\Generated\Notes\NotesRegistry::create($clients, new SessionContext());
         $titles = static fn(): array => array_column($db->select('SELECT title FROM upsert_notes ORDER BY id'), 'title');
         if ($driver === 'pgsql') {
             self::assertSame(10, $mapper->savePg(10, 'first'));
@@ -587,7 +589,7 @@ XML;
         GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $cache = new ArrayL2CacheFactory(new RegionsConfiguration());
         for ($i = 0; $i < 2; ++$i) {
-            $mapper = BinaryProbe\BinaryProbeRegistry::create($clients, $cache);
+            $mapper = BinaryProbe\BinaryProbeRegistry::create($clients, new SessionContext(), $cache);
             $value = $mapper->bytes()[0]['content'];
             self::assertTrue(is_resource($value));
             self::assertSame("a\0b", stream_get_contents($value));
@@ -733,7 +735,7 @@ XML;
         $client->update('CREATE TEMPORARY TABLE ' . self::TABLE
             . ' (id INTEGER PRIMARY KEY, email VARCHAR(100) UNIQUE, name VARCHAR(100))');
         $client->insert("INSERT INTO " . self::TABLE . " VALUES (1, 'a', 'One'), (2, 'b', 'Two')");
-        $mappers = new MapperRegistry([User::class => $this->createMapper($registry)]);
+        $mappers = new MapperRegistry([User::class => fn(SessionContext $context) => $this->createMapper($registry, $context)]);
         $work = new UnitOfWork($mappers, $client->getTransactionManager());
         $mapper = $mappers->getMapper(User::class);
         $one = $mapper->getUser(1);
@@ -904,7 +906,8 @@ XML);
             . ' (id INTEGER PRIMARY KEY, email VARCHAR(100) UNIQUE, name VARCHAR(100))');
         $client->insert("INSERT INTO " . self::TABLE . " VALUES (1, 'a', 'One'), (2, 'b', 'Two')");
         $mapper = $this->createMapper($clients);
-        $work = new UnitOfWork(new MapperRegistry([User::class => $mapper]), $client->getTransactionManager());
+        $registry = new MapperRegistry([User::class => $mapper], $mapper->sessionContext());
+        $work = new UnitOfWork($registry, $client->getTransactionManager());
         $target = $mapper->getUser(1);
         $queued = new User();
         $queued->id = 3;
@@ -950,7 +953,8 @@ XML);
         $mapping = (new MappingCompiler())->compileDraft($draft);
         GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $registryClass = $mapping->mapper->getNamespace() . '\\VersionCheckRegistry';
-        $mappers = new MapperRegistry([VersionedUser::class => $registryClass::create($registry)]);
+        $context = new SessionContext();
+        $mappers = new MapperRegistry([VersionedUser::class => $registryClass::create($registry, $context)], $context);
         $work = new UnitOfWork($mappers, $client->getTransactionManager());
         $first = new VersionedUser();
         $second = new VersionedUser();
@@ -1084,8 +1088,8 @@ XML;
         GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $cache = new ArrayL2CacheFactory(new RegionsConfiguration());
         $log = new StatisticsCacheLogger();
-        $reader = CacheProbe\CacheProbeRegistry::create($clients, $cache, $log);
-        $writer = CacheProbe\CacheProbeRegistry::create($clients, $cache);
+        $reader = CacheProbe\CacheProbeRegistry::create($clients, new SessionContext(), $cache, $log);
+        $writer = CacheProbe\CacheProbeRegistry::create($clients, new SessionContext(), $cache);
         self::assertSame('pg', $reader->pgLabel(1));
         self::assertSame('my', $reader->myLabel(1));
 
@@ -1249,7 +1253,7 @@ XML;
         );
     }
 
-    private function createMapper(ClientRegistry $registry): object
+    private function createMapper(ClientRegistry $registry, SessionContext $context = new SessionContext()): object
     {
         $this->ensureGenerated();
 
@@ -1258,13 +1262,13 @@ XML;
             throw new \RuntimeException('Generated registry class was not resolved.');
         }
 
-        return $registryClass::create($registry);
+        return $registryClass::create($registry, $context);
     }
 
     private function createUnitOfWork(ClientRegistry $registry): UnitOfWork
     {
         $mapperRegistry = new MapperRegistry([
-            User::class => fn() => $this->createMapper($registry),
+            User::class => fn(SessionContext $context) => $this->createMapper($registry, $context),
         ]);
 
         $client = $registry->get('default');

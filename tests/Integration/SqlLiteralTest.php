@@ -11,6 +11,7 @@ use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
 use Archetype\Diagnostics\SqlDiagnostics;
 use Archetype\Diagnostics\StatementExplanation;
+use Archetype\Mapper\SessionContext;
 use Archetype\Sql\SqlDialect;
 use PHPUnit\Framework\TestCase;
 use Test\Support\GeneratedClasses;
@@ -62,7 +63,7 @@ XML;
         }
         $clients = new ClientRegistry();
         $clients->register('default', static fn() => new PdoClient(new SqliteAccess([])));
-        $mapper = \Test\Generated\Literals\LiteralsRegistry::create($clients);
+        $mapper = \Test\Generated\Literals\LiteralsRegistry::create($clients, new SessionContext());
         $row = $mapper->find(10)[0];
         self::assertSame(['-1', '08', '0.25', '1.23', '1.23', 'yes'], array_map('strval', array_values($row)));
     }
@@ -89,7 +90,7 @@ SQL, 'WindowsPath');
         $db->setLogger(static function (string $kind, string $sql, ?array $params) use (&$calls): void {
             $calls[] = [$sql, $params];
         });
-        $mapper = \Test\Generated\WindowsPath\WindowsPathRegistry::create($clients);
+        $mapper = \Test\Generated\WindowsPath\WindowsPathRegistry::create($clients, new SessionContext());
         $row = $mapper->find(7)[0];
         self::assertSame('C:\\', $row['path']);
         self::assertSame(7, (int)$row['n']);
@@ -112,7 +113,7 @@ XML;
         GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $clients = new ClientRegistry();
         $clients->register('default', static fn() => new PdoClient(new SqliteAccess([])));
-        $mapper = \Test\Generated\QuotedBranch\QuotedBranchRegistry::create($clients);
+        $mapper = \Test\Generated\QuotedBranch\QuotedBranchRegistry::create($clients, new SessionContext());
         $row = $mapper->find(flag: true, user: ['id' => 7], items: [8])[0];
         self::assertSame(['C:\\', 'X:\\', '7', 'Z:\\', '8'], array_map('strval', array_values($row)));
     }
@@ -142,7 +143,8 @@ XML, 'DecimalPrecision');
         GeneratedClasses::load($generated);
         $clients = new ClientRegistry();
         $clients->register('default', static fn() => new PdoClient(new SqliteAccess([])));
-        $row = \Test\Generated\DecimalPrecision\DecimalPrecisionRegistry::create($clients)->find(0.1234567)[0];
+        $mapper = \Test\Generated\DecimalPrecision\DecimalPrecisionRegistry::create($clients, new SessionContext());
+        $row = $mapper->find(0.1234567)[0];
         self::assertSame('yes', $row['exact']);
         self::assertSame(0.1234567, (float)$row['number']);
     }

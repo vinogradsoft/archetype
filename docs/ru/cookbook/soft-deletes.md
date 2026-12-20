@@ -60,10 +60,11 @@ interface Directory
 declare(strict_types=1);
 
 use App\Accounts\AccountsRegistry;
+use Archetype\Mapper\SessionContext;
 
 [$db, $clients] = require __DIR__ . '/users-db.php';
 $db->update('ALTER TABLE users ADD COLUMN deleted_at TIMESTAMP DEFAULT NULL');
-$directory = AccountsRegistry::create($clients);
+$directory = AccountsRegistry::create($clients, new SessionContext());
 
 $directory->closeAccount(9);
 echo implode(', ', array_column($directory->accounts(), 'name')), PHP_EOL;

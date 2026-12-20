@@ -136,7 +136,7 @@ final class CodegenCollectionCacheIntegrationTest extends TestCase
         );
 
         $this->assertStringContainsString(
-            'return new ExampleNestedCacheMapper($dataAccess, $objectConstructor, $l2CacheFactory, $l2CacheLogger);',
+            'return new ExampleNestedCacheMapper($dataAccess, $objectConstructor, $context, $l2CacheFactory, $l2CacheLogger);',
             $registryCode
         );
     }

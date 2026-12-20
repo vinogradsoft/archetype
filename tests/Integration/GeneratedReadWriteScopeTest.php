@@ -7,6 +7,7 @@ use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
+use Archetype\Mapper\SessionContext;
 use Archetype\Policy\PolicyScopeProvider;
 use Archetype\Policy\SqlPolicyScope;
 use PHPUnit\Framework\TestCase;
@@ -117,7 +118,7 @@ XML;
         });
         $clients = new ClientRegistry();
         $clients->register('default', static fn() => $db);
-        $this->mapper = ReadWriteNamesRegistry::create($clients);
+        $this->mapper = ReadWriteNamesRegistry::create($clients, new SessionContext());
         $this->repo = new ReadWriteNamesRepository($this->mapper);
     }
 

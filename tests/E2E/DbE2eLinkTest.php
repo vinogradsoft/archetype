@@ -9,6 +9,7 @@ use Archetype\Database\ClientRegistry;
 use Archetype\E2E\UserRolesLink\Role;
 use Archetype\E2E\UserRolesLink\User;
 use Archetype\Mapper\MapperRegistry;
+use Archetype\Mapper\SessionContext;
 use Archetype\Mapper\UnitOfWork;
 use PHPUnit\Framework\TestCase;
 use Test\Support\GeneratedClasses;
@@ -115,7 +116,7 @@ final class DbE2eLinkTest extends TestCase
         );
     }
 
-    private function createMapper(ClientRegistry $registry): object
+    private function createMapper(ClientRegistry $registry, SessionContext $context = new SessionContext()): object
     {
         $this->ensureGenerated();
 
@@ -124,13 +125,13 @@ final class DbE2eLinkTest extends TestCase
             throw new \RuntimeException('Generated registry class was not resolved.');
         }
 
-        return $registryClass::create($registry);
+        return $registryClass::create($registry, $context);
     }
 
     private function createUnitOfWork(ClientRegistry $registry): UnitOfWork
     {
         $mapperRegistry = new MapperRegistry([
-            User::class => fn() => $this->createMapper($registry),
+            User::class => fn(SessionContext $context) => $this->createMapper($registry, $context),
         ]);
 
         $client = $registry->get('default');

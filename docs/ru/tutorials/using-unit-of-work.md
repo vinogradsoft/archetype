@@ -29,10 +29,13 @@ declare(strict_types=1);
 use App\User\User;
 use App\User\UserRegistry;
 use Archetype\Mapper\MapperRegistry;
+use Archetype\Mapper\SessionContext;
 use Archetype\Mapper\UnitOfWork;
 
 [$db, $clients] = require __DIR__ . '/users-db.php';
-$mappers = new MapperRegistry([User::class => UserRegistry::create($clients)]);
+$mappers = new MapperRegistry([
+    User::class => static fn(SessionContext $context) => UserRegistry::create($clients, $context),
+]);
 $users = $mappers->getMapper(User::class);
 $work = new UnitOfWork($mappers, $db->getTransactionManager());
 
@@ -83,10 +86,13 @@ use App\User\User;
 use App\User\UserRegistry;
 use Archetype\Mapper\FlushOptions;
 use Archetype\Mapper\MapperRegistry;
+use Archetype\Mapper\SessionContext;
 use Archetype\Mapper\UnitOfWork;
 
 [$db, $clients] = require __DIR__ . '/users-db.php';
-$mappers = new MapperRegistry([User::class => UserRegistry::create($clients)]);
+$mappers = new MapperRegistry([
+    User::class => static fn(SessionContext $context) => UserRegistry::create($clients, $context),
+]);
 $users = $mappers->getMapper(User::class);
 $work = new UnitOfWork($mappers, $db->getTransactionManager());
 

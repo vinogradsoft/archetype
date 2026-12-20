@@ -16,7 +16,7 @@
 
 ## Как создать Unit of Work
 
-Для чтения и сохранения объекта используйте один `MapperRegistry`. Реестр передаёт мапперу общую [карту идентичности](identity-map.md) и карту снимков. Возьмите клиент, на котором выполняются запросы этого маппера. В примере это `default` из [`users-db.php`](../tutorials/first-crud.md#данные-для-следующих-уроков).
+Для чтения и сохранения объекта используйте один `MapperRegistry`. Реестр и маппер с первой операции используют один [контекст с картами идентичности и снимков](identity-map.md#как-разделить-одну-карту-между-мапперами). В конструкторе `UnitOfWork` достаточно передать реестр и менеджер транзакций. Возьмите клиент, на котором выполняются запросы этого маппера. В примере это `default` из [`users-db.php`](../tutorials/first-crud.md#данные-для-следующих-уроков).
 
 ### `pending.php`
 
@@ -27,11 +27,12 @@ declare(strict_types=1);
 use App\User\User;
 use App\User\UserRegistry;
 use Archetype\Mapper\MapperRegistry;
+use Archetype\Mapper\SessionContext;
 use Archetype\Mapper\UnitOfWork;
 
 [$db, $clients] = require __DIR__ . '/users-db.php';
 $mapperRegistry = new MapperRegistry([
-    User::class => fn() => UserRegistry::create($clients),
+    User::class => static fn(SessionContext $context) => UserRegistry::create($clients, $context),
 ]);
 $tx = $db->getTransactionManager();
 $uow = new UnitOfWork($mapperRegistry, $tx);
@@ -468,7 +469,7 @@ Identity Map устаревший экземпляр при записи коп�
 
 ### Как вернуть список записанных полей
 
-При собственной реализации маппера получите общие карты через `IdentityMapAware` и `SnapshotAware`. Для частичных обновлений важен тип результата `updateGraph()`.
+В собственном маппере реализуйте `ManagedMapper` и берите карту снимков из `$this->sessionContext()->snapshotMap`. Для частичных обновлений важен тип результата `updateGraph()`.
 
 ```php
 public function updateGraph(object $entity, ?array $fields = null): ?array;
@@ -490,8 +491,8 @@ public function updateGraph(object $entity, ?array $fields = null): ?array;
 `deleteGraph()` удаляет из общих Identity Map и Snapshot Map каждую удалённую
 сущность, включая корневую. Сгенерированный маппер делает это сам. Если вы
 сами реализовали интерфейс `WriteGraphMapper`, после удаления строки вызовите `remove()`
-у обеих общих карт с теми же типом и ключом, что при загрузке. Получить карты
-из `MapperRegistry` можно через `IdentityMapAware` и `SnapshotAware`.
+у обеих общих карт с теми же типом и ключом, что при загрузке. Обе карты доступны
+через `$this->sessionContext()->identityMap` и `$this->sessionContext()->snapshotMap`.
 
 После массовой операции `persistAll()` или `removeAll()` контекст `UnitOfWork`
 синхронизирует карты с результатом операции. Если обработчик вызвал методы

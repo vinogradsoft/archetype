@@ -17,6 +17,7 @@ use Archetype\Database\Client;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\NoopTransactionExecutor;
 use Archetype\Database\TransactionExecutor;
+use Archetype\Mapper\SessionContext;
 use PHPUnit\Framework\TestCase;
 use Test\Support\GeneratedClasses;
 
@@ -120,6 +121,7 @@ final class CodegenEntityCacheFailureModeTest extends TestCase
 
         return \Archetype\Codegen\User\ExampleCrudRw\ExampleCrudRwRegistry::create(
             $registry,
+            new SessionContext(),
             new EntityCacheFailureFactory(
                 new RegionsConfiguration(0),
                 $region,
@@ -136,6 +138,7 @@ final class CodegenEntityCacheFailureModeTest extends TestCase
 
         return \Archetype\Codegen\User\ExampleCrud\ExampleCrudRegistry::create(
             $registry,
+            new SessionContext(),
             new EntityCacheFailureFactory(
                 new RegionsConfiguration(0),
                 $region,

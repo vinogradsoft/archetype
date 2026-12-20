@@ -34,6 +34,7 @@ use App\User\UserRegistry;
 use App\User\UserRepository;
 use Archetype\Database\ClientRegistry;
 use Archetype\Mapper\MapperRegistry;
+use Archetype\Mapper\SessionContext;
 use Archetype\Mapper\UnitOfWork;
 
 final class ArchetypeFactory
@@ -47,7 +48,9 @@ final class ArchetypeFactory
 
     public static function mappers(ClientRegistry $clients): MapperRegistry
     {
-        return new MapperRegistry([User::class => UserRegistry::create($clients)]);
+        return new MapperRegistry([
+            User::class => static fn(SessionContext $context) => UserRegistry::create($clients, $context),
+        ]);
     }
 
     public static function users(MapperRegistry $mappers): Repository

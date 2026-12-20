@@ -13,6 +13,7 @@ use Archetype\Codegen\Post\ExampleLazyCollectionCache\ExampleLazyCollectionCache
 use Archetype\Codegen\Post\ExampleTargetEntityCollectionCache\ExampleTargetEntityCollectionCacheRegistry;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
+use Archetype\Mapper\SessionContext;
 use PHPUnit\Framework\TestCase;
 use Test\Support\GeneratedClasses;
 use Test\Support\SqliteAccess;
@@ -38,7 +39,7 @@ final class CodegenCollectionCacheTransactionTest extends TestCase
         $db->insert("INSERT INTO posts VALUES (1, 7, 'Post')");
         $clients = new ClientRegistry();
         $clients->register('default', static fn() => $db);
-        $mapper = ExampleLazyCollectionCacheRegistry::create($clients);
+        $mapper = ExampleLazyCollectionCacheRegistry::create($clients, new SessionContext());
         $items = $mapper->findPostsByUser(7)[0]->comments;
         $error = null;
         try {
@@ -75,7 +76,7 @@ final class CodegenCollectionCacheTransactionTest extends TestCase
         [$db, $cache] = $this->collection(ExampleLazyCollectionCacheRegistry::class);
         $clients = new ClientRegistry();
         $clients->register('default', static fn() => $db);
-        $mapper = ExampleLazyCollectionCacheRegistry::create($clients, $cache);
+        $mapper = ExampleLazyCollectionCacheRegistry::create($clients, new SessionContext(), $cache);
         $post = $mapper->findPostsByUser(7)[0];
         $tx = $db->getTransactionManager();
         $tx->beginTransaction();
@@ -111,7 +112,7 @@ final class CodegenCollectionCacheTransactionTest extends TestCase
         $clients->register('default', static fn() => $db);
         $cache = new ArrayL2CacheFactory(new RegionsConfiguration());
         $read = static function (?L2CacheLogger $logger = null) use ($registry, $clients, $cache): array {
-            $mapper = $registry::create($clients, $cache, $logger);
+            $mapper = $registry::create($clients, new SessionContext(), $cache, $logger);
             $items = $mapper->findPostsByUser(7)[0]->comments;
             $bodies = [];
             foreach ($items as $item) {

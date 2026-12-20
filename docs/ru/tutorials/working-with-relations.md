@@ -185,14 +185,15 @@ declare(strict_types=1);
 
 use App\Feed\Joined\JoinedRegistry;
 use App\Feed\Batched\BatchedRegistry;
+use Archetype\Mapper\SessionContext;
 
 [$db, $clients] = require __DIR__ . '/users-db.php';
 $db->update('CREATE TABLE posts (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, title TEXT NOT NULL)');
 $db->update("INSERT INTO posts VALUES (1, 7, 'Draft'), (2, 7, 'Notes'), (3, 9, 'Review')");
 
 $feeds = [
-    'joined' => JoinedRegistry::create($clients),
-    'batched' => BatchedRegistry::create($clients),
+    'joined' => JoinedRegistry::create($clients, new SessionContext()),
+    'batched' => BatchedRegistry::create($clients, new SessionContext()),
 ];
 foreach ($feeds as $method => $feed) {
     echo $method, PHP_EOL;

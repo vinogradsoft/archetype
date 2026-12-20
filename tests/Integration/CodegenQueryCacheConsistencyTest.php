@@ -13,6 +13,7 @@ use Archetype\Database\Client;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
 use Archetype\Database\TransactionExecutor;
+use Archetype\Mapper\SessionContext;
 use PHPUnit\Framework\TestCase;
 use Test\Integration\QueryCache\QueryCacheMapper;
 use Test\Integration\QueryCache\QueryCacheRegistry;
@@ -67,7 +68,7 @@ XML;
 
     private function mapper(bool $shared = true): QueryCacheMapper
     {
-        return QueryCacheRegistry::create($this->clients, $shared ? $this->cache : null, $this->log);
+        return QueryCacheRegistry::create($this->clients, new SessionContext(), $shared ? $this->cache : null, $this->log);
     }
 
     public static function stores(): iterable
@@ -219,7 +220,7 @@ XML;
         $client->expects(self::never())->method('update');
         $clients = new ClientRegistry();
         $clients->register('default', static fn() => $client);
-        $mapper = QueryCacheRegistry::create($clients, $this->cache);
+        $mapper = QueryCacheRegistry::create($clients, new SessionContext(), $this->cache);
         $this->expectException(\LogicException::class);
         $this->expectExceptionMessage('transaction hooks');
         $mapper->rename('uncommitted');
@@ -233,7 +234,7 @@ XML;
         $logger->method('put')->willReturnCallback(static function (string $region, string $storedKey) use (&$key): void {
             $key = $storedKey;
         });
-        $reader = QueryCacheRegistry::create($this->clients, $this->cache, $logger);
+        $reader = QueryCacheRegistry::create($this->clients, new SessionContext(), $this->cache, $logger);
         $writer = $shared ? $this->mapper() : $reader;
         $region = $this->cache->getQueryRegion('list');
         $rows = $reader->allNames();
@@ -254,7 +255,7 @@ XML;
         );
         $clients = new ClientRegistry();
         $clients->register('default', static fn() => $client);
-        $reader = QueryCacheRegistry::create($clients, $shared ? $this->cache : null);
+        $reader = QueryCacheRegistry::create($clients, new SessionContext(), $shared ? $this->cache : null);
         $first = $reader->allNames()[0]['name'];
         $first->value = 'modified';
         self::assertSame('original', $reader->allNames()[0]['name']->value);
@@ -331,7 +332,7 @@ XML;
             $events[] = $region;
             throw new \RuntimeException('Sink unavailable');
         });
-        $writer = QueryCacheRegistry::create($this->clients, $this->cache, $logger);
+        $writer = QueryCacheRegistry::create($this->clients, new SessionContext(), $this->cache, $logger);
         self::assertSame(1, $writer->rename('updated'));
         self::assertSame('updated', $reader->currentName(1));
         self::assertSame([['name' => 'updated']], $reader->allNames());
@@ -344,7 +345,7 @@ XML;
         foreach (['hit', 'miss', 'put'] as $event) {
             $logger->expects(self::once())->method($event)->willThrowException(new \RuntimeException('Sink unavailable'));
         }
-        $reader = QueryCacheRegistry::create($this->clients, $this->cache, $logger);
+        $reader = QueryCacheRegistry::create($this->clients, new SessionContext(), $this->cache, $logger);
         self::assertSame('original', $reader->currentName(1));
         $this->db->update("UPDATE people SET name = 'outside the mapper'");
         self::assertSame('original', $reader->currentName(1));

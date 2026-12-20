@@ -13,6 +13,7 @@ use Archetype\Database\Client;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\NoopTransactionExecutor;
 use Archetype\Database\TransactionExecutor;
+use Archetype\Mapper\SessionContext;
 use PHPUnit\Framework\TestCase;
 use Test\Integration\Support\L2FailureFactory;
 use Test\Integration\Support\L2FailureRegion;
@@ -92,6 +93,7 @@ final class CodegenCollectionCacheNestedTargetRuntimeTest extends TestCase
 
         return \Archetype\Codegen\Post\ExampleTargetSelectCollectionCache\ExampleTargetSelectCollectionCacheRegistry::create(
             $registry,
+            new SessionContext(),
             new L2FailureFactory(
                 new RegionsConfiguration(0, [
                     self::COLLECTION_REGION => 0,

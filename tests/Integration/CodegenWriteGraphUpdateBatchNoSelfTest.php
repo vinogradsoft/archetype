@@ -12,6 +12,7 @@ use Archetype\Codegen\Runtime\MapperHelper;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
 use Archetype\Mapper\MapperRegistry;
+use Archetype\Mapper\SessionContext;
 use PHPUnit\Framework\TestCase;
 use Test\Support\GeneratedClasses;
 use Test\Support\SqliteAccess;
@@ -50,8 +51,8 @@ final class CodegenWriteGraphUpdateBatchNoSelfTest extends TestCase
         $db->insert("INSERT INTO projects VALUES (2, 'before')");
         $clients = new ClientRegistry();
         $clients->register('default', static fn() => $db);
-        $mapper = \Archetype\Codegen\Relations\ExampleUpdateBatch\ChildrenOnlyRegistry::create($clients);
-        $registry = new MapperRegistry([User::class => $mapper]);
+        $mapper = \Archetype\Codegen\Relations\ExampleUpdateBatch\ChildrenOnlyRegistry::create($clients, new SessionContext());
+        $registry = new MapperRegistry([User::class => $mapper], $mapper->sessionContext());
         $registry->getMapper(User::class);
         $user = new User();
         $project = new Project();

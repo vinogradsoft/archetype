@@ -10,6 +10,7 @@ use Archetype\Codegen\MappingException;
 use Archetype\Codegen\Parser\MapperXmlParser;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
+use Archetype\Mapper\SessionContext;
 use PHPUnit\Framework\TestCase;
 use Test\Generated\CollectionPaging\BatchFilter;
 use Test\Generated\CollectionPaging\ContainerFilter;
@@ -190,7 +191,7 @@ XML;
         self::assertSame(['SeparatePage'], $mapping->criteria['SeparateFilter']->pageTypes);
         self::assertTrue($mapping->select('offsetOwners')->pageWithCriteria);
         self::assertFalse($mapping->select('cursorOwners')->pageWithCriteria);
-        $mapper = SeparateRegistry::create($this->clients());
+        $mapper = SeparateRegistry::create($this->clients(), new SessionContext());
         $filtered = (new SeparateFilter())->whereRegionEq(1)->offset(1)->limit(1);
         $owners = $mapper->offsetOwners($filtered, new SeparatePage());
         self::assertSame([2], array_column($owners, 'code'));
@@ -237,7 +238,7 @@ XML;
         self::assertSame([], $mapping->criteria['BatchFilter']->pageTypes);
         $filter = (new BatchFilter())->limit(2)->offset(1);
         self::assertSame('SELECT * FROM owners LIMIT 2 OFFSET 1', $filter->apply('SELECT * FROM owners')['sql']);
-        $mapper = OwnerRegistry::create($this->clients());
+        $mapper = OwnerRegistry::create($this->clients(), new SessionContext());
         $cursor = (new OwnerPage())->limit(1);
         $actual = [];
         foreach ([[1, 2], [1, 1], [2, 2], [2, 1]] as [$region, $code]) {
@@ -297,7 +298,7 @@ XML;
     public function testOneNamedBatchColumnStillProvidesScalarKeys(): void
     {
         $this->generate($this->scalarBatch());
-        $rows = \Test\Generated\CollectionPaging\NamedRegistry::create($this->clients())->all();
+        $rows = \Test\Generated\CollectionPaging\NamedRegistry::create($this->clients(), new SessionContext())->all();
         self::assertSame([10, 11, 12], array_column($rows[0]->items, 'id'));
         self::assertSame([13], array_column($rows[1]->items, 'id'));
     }
@@ -333,7 +334,7 @@ XML;
   </select>
 </mapper>
 XML);
-        $owners = \Test\Generated\EmbeddedPaging\EmbeddedRegistry::create($this->clients())->all();
+        $owners = \Test\Generated\EmbeddedPaging\EmbeddedRegistry::create($this->clients(), new SessionContext())->all();
         self::assertSame([[12], [10, 11], [13], []], array_map(
             static fn(Owner $owner): array => array_column($owner->items, 'id'),
             $owners,
@@ -366,7 +367,7 @@ XML;
     public function testCompositeRelationIncludesImplicitTenantArgumentInMethodOrder(): void
     {
         $this->generate($this->scopedMapping('{code=code,region=region}'));
-        $mapper = \Test\Generated\CollectionPaging\ScopedRegistry::create($this->clients());
+        $mapper = \Test\Generated\CollectionPaging\ScopedRegistry::create($this->clients(), new SessionContext());
         self::assertSame([12], array_column($mapper->inRegion(1)[0]->items, 'id'));
         self::assertSame([13], array_column($mapper->inRegion(2)[0]->items, 'id'));
     }

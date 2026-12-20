@@ -13,6 +13,7 @@ use Archetype\Database\PdoClient;
 use Archetype\Database\ProviderCapabilities;
 use Archetype\Database\ProviderCapabilitiesProvider;
 use Archetype\Diagnostics\StatementSql;
+use Archetype\Mapper\SessionContext;
 use Archetype\Query\RawExpression;
 use Archetype\Sql\SqlDialect;
 use PHPUnit\Framework\TestCase;
@@ -314,7 +315,7 @@ XML);
         $client = new PdoClient(new SqliteAccess([]));
         $lookup = $this->createMock(ClientRegistryInterface::class);
         $lookup->expects(self::exactly(2))->method('get')->with('default')->willReturn($client);
-        $mapper = VariantsRegistry::create($lookup);
+        $mapper = VariantsRegistry::create($lookup, new SessionContext());
         self::assertSame(5, array_values($mapper->dash(10)[0])[0]);
         self::assertSame(5, array_values((new VariantsDataAccess($lookup))->dash(10)[0])[0]);
     }

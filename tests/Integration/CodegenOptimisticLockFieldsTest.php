@@ -12,6 +12,7 @@ use Archetype\Codegen\User\ExampleOptimisticFields\User;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
 use Archetype\Mapper\MapperRegistry;
+use Archetype\Mapper\SessionContext;
 use Archetype\Mapper\UnitOfWork;
 use PHPUnit\Framework\TestCase;
 use Test\Support\GeneratedClasses;
@@ -92,7 +93,8 @@ final class CodegenOptimisticLockFieldsTest extends TestCase
         $db->insert("INSERT INTO entries VALUES (1, 'old', 5)");
         $clients = new ClientRegistry();
         $clients->register('default', static fn() => $db);
-        $registry = new MapperRegistry([VersionedEntry::class => RevisionsRegistry::create($clients)]);
+        $context = new SessionContext();
+        $registry = new MapperRegistry([VersionedEntry::class => RevisionsRegistry::create($clients, $context)], $context);
         $tx = $db->getTransactionManager();
         $work = new UnitOfWork($registry, $tx);
         $entry = new VersionedEntry();
@@ -124,7 +126,8 @@ final class CodegenOptimisticLockFieldsTest extends TestCase
         $db->insert("INSERT INTO users VALUES (1, 'old', 5)");
         $clients = new ClientRegistry();
         $clients->register('default', static fn() => $db);
-        $registry = new MapperRegistry([User::class => ExampleOptimisticFieldsRegistry::create($clients)]);
+        $context = new SessionContext();
+        $registry = new MapperRegistry([User::class => ExampleOptimisticFieldsRegistry::create($clients, $context)], $context);
         $tx = $db->getTransactionManager();
         $work = new UnitOfWork($registry, $tx);
         $user = new User();

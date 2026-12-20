@@ -22,6 +22,7 @@ use Archetype\Database\NoopTransactionExecutor;
 use Archetype\Database\TransactionExecutor;
 use Archetype\Mapper\FlushOptions;
 use Archetype\Mapper\MapperRegistry;
+use Archetype\Mapper\SessionContext;
 use Archetype\Mapper\UnitOfWork;
 use PHPUnit\Framework\TestCase;
 use Test\Support\GeneratedClasses;
@@ -221,9 +222,9 @@ final class CodegenEntityCacheTransactionSemanticsTest extends TestCase
         } else {
             $clients = new ClientRegistry();
             $clients->register('default', static fn(): Client => $client);
-            $mapper = \Archetype\Codegen\User\ExampleCrudRw\IdentityOnlyRegistry::create($clients);
+            $mapper = \Archetype\Codegen\User\ExampleCrudRw\IdentityOnlyRegistry::create($clients, new SessionContext());
         }
-        $registry = new MapperRegistry([User::class => $mapper]);
+        $registry = new MapperRegistry([User::class => $mapper], $mapper->sessionContext());
         return [$registry->getMapper(User::class), $client, $registry, new UnitOfWork($registry, $tx), $region];
     }
 
@@ -399,7 +400,9 @@ final class CodegenEntityCacheTransactionSemanticsTest extends TestCase
             new EntityCacheTimestampMemoryRegion('timestamps')
         );
 
-        return \Archetype\Codegen\User\ExampleCrudRw\ExampleCrudRwRegistry::create($registry, $cacheFactory);
+        return \Archetype\Codegen\User\ExampleCrudRw\ExampleCrudRwRegistry::create(
+            $registry, new SessionContext(), $cacheFactory,
+        );
     }
 
     private function createNonStrictMapper(EntityCacheTestClient $client, EntityCacheConcurrentMemoryRegion $region): object
@@ -414,7 +417,9 @@ final class CodegenEntityCacheTransactionSemanticsTest extends TestCase
             new EntityCacheTimestampMemoryRegion('timestamps')
         );
 
-        return \Archetype\Codegen\User\ExampleCrud\ExampleCrudRegistry::create($registry, $cacheFactory);
+        return \Archetype\Codegen\User\ExampleCrud\ExampleCrudRegistry::create(
+            $registry, new SessionContext(), $cacheFactory,
+        );
     }
 
     private static function ensureGenerated(): void

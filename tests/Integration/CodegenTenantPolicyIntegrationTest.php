@@ -10,6 +10,7 @@ use Archetype\Database\Client;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
 use Archetype\Diagnostics\StatementSql;
+use Archetype\Mapper\SessionContext;
 use Archetype\Mapping\Delete;
 use Archetype\Mapping\Insert;
 use Archetype\Mapping\Mapper;
@@ -47,7 +48,7 @@ final class CodegenTenantPolicyIntegrationTest extends TestCase
 </mapper>
 XML, SamplesRepository::class, dialect: $target);
             GeneratedClasses::load((new StubGenerator())->generate($mapping));
-            $samples = $mapping->symbols->registry::create($clients);
+            $samples = $mapping->symbols->registry::create($clients, new SessionContext());
             $sql = 'SELECT s.offset FROM samples s WHERE tenant_id = :tenant';
             self::assertSame($sql, StatementSql::staticSql($mapping->statement('read')->sql, 'read', SqlDialect::Sqlite));
             foreach ([2 => [8], 3 => [11], 4 => []] as $tenant => $expected) {
@@ -114,7 +115,7 @@ XML);
         GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $clients->register('default', fn() => new PdoClient(new SqliteAccess([])));
         $clients->get('default')->update('CREATE TABLE posts (id INTEGER, title TEXT, tenant_id INTEGER)');
-        return \Test\Generated\TextPolicy\TextPolicyRegistry::create($clients);
+        return \Test\Generated\TextPolicy\TextPolicyRegistry::create($clients, new SessionContext());
     }
 
     public function testTenantPredicateIsAppliedAfterTextSubstitution(): void
@@ -180,7 +181,7 @@ XML);
         $clients->register('default', fn() => new PdoClient(new SqliteAccess([])));
         $db = $clients->get('default');
         $db->update('CREATE TABLE posts (id INTEGER, label TEXT, tenant_id INTEGER, author_id INTEGER)');
-        $posts = \Test\Generated\PolicyKeys\PolicyKeysRegistry::create($clients);
+        $posts = \Test\Generated\PolicyKeys\PolicyKeysRegistry::create($clients, new SessionContext());
         $posts->add(post: (object)['id' => 7, 'author' => 'A'], post__id: 5, post__author: 11);
         $posts->batch(post: [['id' => 8, 'author' => 'B']], post__id: 5, post__author: 12);
         self::assertSame([
@@ -207,7 +208,7 @@ XML, HybridPolicyMethods::class, hybrid: new Mapper('Test\Generated\HybridPolicy
         $db->update('CREATE TABLE posts (id INTEGER PRIMARY KEY, tenant_id INTEGER NOT NULL, kind TEXT, deleted_at INT, created_by INT, updated_by INT)');
         $db->update("INSERT INTO posts (id, tenant_id, kind, deleted_at) VALUES (1, 5, 'blog', NULL), (2, 6, 'blog', NULL), (3, 5, 'blog', 1), (4, 5, 'news', NULL)");
         $posts = new \Test\Generated\HybridPolicy\HybridPolicyRepository(
-            \Test\Generated\HybridPolicy\HybridPolicyRegistry::create($clients)
+            \Test\Generated\HybridPolicy\HybridPolicyRegistry::create($clients, new SessionContext())
         );
         self::assertSame([1], array_column($posts->find(5, 'blog', null), 'id'));
         self::assertSame([], $posts->find(5, 'blog', 2));
@@ -234,7 +235,7 @@ XML);
         $clients->register('default', fn() => new PdoClient(new SqliteAccess([])));
         $db = $clients->get('default');
         $db->update('CREATE TABLE posts (id INTEGER PRIMARY KEY, tenant_id INT NOT NULL, created_by INT NOT NULL, deleted_at INT)');
-        $posts = \Test\Generated\ImplicitPolicy\ImplicitPolicyRegistry::create($clients);
+        $posts = \Test\Generated\ImplicitPolicy\ImplicitPolicyRegistry::create($clients, new SessionContext());
         $posts->add(id: 1, tenantId: 5, actor: 10);
         $posts->add(id: 2, tenantId: 6, actor: 14);
         $db->update('UPDATE posts SET deleted_at = 1 WHERE id = 1');

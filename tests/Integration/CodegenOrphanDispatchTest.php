@@ -8,6 +8,7 @@ use Archetype\Codegen\MappingCompiler;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
 use Archetype\Mapper\MapperRegistry;
+use Archetype\Mapper\SessionContext;
 use Archetype\Mapper\UnitOfWork;
 use PHPUnit\Framework\TestCase;
 use Test\Support\GeneratedClasses;
@@ -97,8 +98,10 @@ final class CodegenOrphanDispatchTest extends TestCase
         $clients = new ClientRegistry();
         $clients->register('default', fn() => $this->db);
         $factory = __NAMESPACE__ . '\\' . $mapping->mapper->getClassPrefix() . 'Registry';
-        $mapper = $factory::create($clients);
-        return new UnitOfWork(new MapperRegistry([Playlist::class => $mapper, Album::class => $mapper]), $this->db->getTransactionManager());
+        $context = new SessionContext();
+        $mapper = $factory::create($clients, $context);
+        $registry = new MapperRegistry([Playlist::class => $mapper, Album::class => $mapper], $context);
+        return new UnitOfWork($registry, $this->db->getTransactionManager());
     }
 
     public function testSameRelationNameOnDifferentOwnersUsesTheRightDeleteBatch(): void

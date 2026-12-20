@@ -18,6 +18,7 @@ use Archetype\Event\EventManager;
 use Archetype\Event\Events;
 use Archetype\Mapper\FlushOptions;
 use Archetype\Mapper\MapperRegistry;
+use Archetype\Mapper\SessionContext;
 use Archetype\Mapper\UnitOfWork;
 use PHPUnit\Framework\TestCase;
 use Test\Support\GeneratedClasses;
@@ -45,8 +46,9 @@ final class UnitOfWorkTransactionIntegrationTest extends TestCase
         $this->db->insert("INSERT INTO archetype_e2e_users VALUES (1, 'old@example.test', 'old')");
         $clients = new ClientRegistry();
         $clients->register('default', fn() => $this->db);
-        $this->registry = new MapperRegistry([User::class => UserRegistry::create($clients)]);
-        $this->mapper = $this->registry->getMapper(User::class);
+        $context = new SessionContext();
+        $this->mapper = UserRegistry::create($clients, $context);
+        $this->registry = new MapperRegistry([User::class => $this->mapper], $context);
         $this->work = new UnitOfWork($this->registry, $this->db->getTransactionManager());
     }
 
@@ -164,8 +166,7 @@ final class UnitOfWorkTransactionIntegrationTest extends TestCase
             [User::class => function () use (&$calls, $failure): UserMapper {
                 return ++$calls === 1 ? throw $failure : $this->mapper;
             }],
-            $this->registry->getIdentityMap(),
-            $this->registry->getSnapshotMap(),
+            $this->mapper->sessionContext(),
         );
         $work = new UnitOfWork($registry, $this->db->getTransactionManager());
         $caught = null;
@@ -188,8 +189,7 @@ final class UnitOfWorkTransactionIntegrationTest extends TestCase
         $identity->put('ReadOnly', '2', new \ArrayObject());
         $registry = new MapperRegistry(
             [\ArrayObject::class => new \stdClass(), User::class => $this->mapper],
-            $identity,
-            $this->registry->getSnapshotMap(),
+            $this->mapper->sessionContext(),
         );
         $work = new UnitOfWork($registry, $this->db->getTransactionManager());
         $this->mapper->getUser(1)->name = 'edited';
@@ -1118,6 +1118,34 @@ final class UnitOfWorkTransactionIntegrationTest extends TestCase
             self::assertNull($this->registry->getSnapshotMap()->get(User::class, '3'));
         });
         self::assertSame([1, 2], array_column($this->db->select('SELECT id FROM archetype_e2e_users ORDER BY id'), 'id'));
+    }
+
+    public function testFirstDirectReadSurvivesRollbackAndIsSavedOnceOnRetry(): void
+    {
+        $updates = [];
+        $this->db->setLogger(static function (string $kind, string $sql, ?array $args) use (&$updates): void {
+            if ($kind === 'update') {
+                $updates[] = [$sql, $args];
+            }
+        });
+        $user = $this->mapper->getUser(1);
+        $user->name = 'edited';
+        $tx = $this->db->getTransactionManager();
+        $tx->beginTransaction();
+        $this->work->flush(FlushOptions::joinExisting());
+        self::assertSame(['edited'], $this->storedNames());
+        self::assertCount(1, $updates);
+        $tx->rollBack();
+        self::assertSame(['old'], $this->storedNames());
+        self::assertSame($user, $this->registry->getIdentityMap()->get(User::class, '1'));
+        self::assertSame('old', $this->registry->getSnapshotMap()->get(User::class, '1')['name']);
+
+        $this->work->flush();
+        $this->work->flush();
+        self::assertCount(2, $updates);
+        self::assertSame($updates[0], $updates[1]);
+        self::assertSame(['edited'], $this->storedNames());
+        self::assertSame($user, $this->registry->getMapper(User::class)->getUser(1));
     }
 
     public function testRollbackRestoresTheOriginalSnapshotAcrossFlushesAndSavepoints(): void

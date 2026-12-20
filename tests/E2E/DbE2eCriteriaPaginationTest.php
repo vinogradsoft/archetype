@@ -9,6 +9,7 @@ use Archetype\Database\ClientRegistry;
 use Archetype\E2E\CriteriaPagination\CriteriaPaginationRegistry;
 use Archetype\E2E\CriteriaPagination\UserCriteria;
 use Archetype\E2E\CriteriaPagination\UserPage;
+use Archetype\Mapper\SessionContext;
 use Archetype\Query\Query;
 use PHPUnit\Framework\TestCase;
 use Test\Support\GeneratedClasses;
@@ -63,7 +64,7 @@ final class DbE2eCriteriaPaginationTest extends TestCase
         $this->resetTable($registry);
         $this->seedRows($registry);
 
-        $mapper = CriteriaPaginationRegistry::create($registry);
+        $mapper = CriteriaPaginationRegistry::create($registry, new SessionContext());
         $criteria = (new UserCriteria())->orderByEmailAsc()->limit(2);
         self::assertSame(['a@example.com', 'b@example.com'], array_column($mapper->findByCriteria($criteria), 'email'));
         $criteria = (new UserCriteria())->orderByIdDesc()->offset(2);

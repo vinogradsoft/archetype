@@ -93,8 +93,10 @@ diff -u expected.txt actual.txt
 php run-transaction.php > actual.txt
 diff -u expected.txt actual.txt
 
-php crud.php > actual.txt
-diff -u expected-crud.txt actual.txt
+for script in crud identity pending changes rollback events; do
+    php "$script.php" > actual.txt
+    diff -u "expected-$script.txt" actual.txt
+done
 
 for language in en ru; do
     php -r '
@@ -130,4 +132,4 @@ php run-attributes.php > actual.txt
 diff -u expected-attributes.txt actual.txt
 php provider.php > actual.txt
 printf '42\n' | diff -u - actual.txt
-echo 'Distribution, SQLite guides, CRUD, transactions, PHP attributes, hybrid mappings and client providers verified.'
+echo 'Distribution, SQLite guides, CRUD, managed state, transactions, PHP attributes, hybrid mappings and client providers verified.'

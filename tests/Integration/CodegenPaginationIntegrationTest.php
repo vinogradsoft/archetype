@@ -7,6 +7,7 @@ use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
+use Archetype\Mapper\SessionContext;
 use PHPUnit\Framework\TestCase;
 use Test\Generated\Bounds\BoundsRegistry;
 use Test\Generated\Bounds\EntryFilter;
@@ -70,7 +71,7 @@ XML);
         $db->update('INSERT INTO entries VALUES (1),(2),(3),(4),(5)');
         $clients = new ClientRegistry();
         $clients->register('default', static fn() => $db);
-        $repo = BoundsRegistry::create($clients);
+        $repo = BoundsRegistry::create($clients, new SessionContext());
         $page = (new Page())->page(3, 2);
         $filter = (new EntryFilter())->offset(1);
 

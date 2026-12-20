@@ -95,9 +95,10 @@ php vendor/bin/archetype codegen --in mappers/search.xml --out var/generated
 declare(strict_types=1);
 
 use App\Search\SearchRegistry;
+use Archetype\Mapper\SessionContext;
 
 [$db, $clients] = require __DIR__ . '/users-db.php';
-$directory = SearchRegistry::create($clients);
+$directory = SearchRegistry::create($clients, new SessionContext());
 
 foreach ([
     [[7, 9, 12], 'A', true],

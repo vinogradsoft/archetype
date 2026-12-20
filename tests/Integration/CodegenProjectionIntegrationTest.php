@@ -8,6 +8,7 @@ use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\MappingException;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
+use Archetype\Mapper\SessionContext;
 use PHPUnit\Framework\TestCase;
 use Test\Generated\Totals\SaleProjection;
 use Test\Generated\Totals\TotalsRegistry;
@@ -47,7 +48,7 @@ XML);
         $db->update("INSERT INTO sales VALUES (1,'a',2,1), (1,'a',7,1), (1,'b',3,1), (1,'b',9,0), (2,'a',8,1)");
         $clients = new ClientRegistry();
         $clients->register('default', static fn() => $db);
-        return new \Test\Generated\Totals\TotalsRepository(TotalsRegistry::create($clients));
+        return new \Test\Generated\Totals\TotalsRepository(TotalsRegistry::create($clients, new SessionContext()));
     }
 
     public function testStaticPoliciesFilterBeforeGrouping(): void

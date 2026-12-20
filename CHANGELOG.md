@@ -15,6 +15,7 @@
 
 ### Changed
 
+- **Regenerate all classes together.** Pass one `Archetype\Mapper\SessionContext` to generated `Registry::create($clients, $context)` and `new MapperRegistry($mappers, $context)`. Direct mapper constructors take the context after the object constructor and before L2 arguments. Lazy factories receive the registry's context. Replace map setters in custom stateful mappers with `ManagedMapper::sessionContext()`. See the [migration steps](docs/en/runtime.md#upgrade-to-sessioncontext).
 - `AttributeParser::collectInto()` now reads `#[Mapper]` automatically. Omit the old client string or pass an `Archetype\Mapping\Mapper` object as the third argument. [Hybrid mappings](docs/en/mapping.md#return-a-list-or-an-object) use XML for class names and the attribute's client for added methods unless a method specifies its own client. Regenerate if a custom draft build previously lost that client.
 - `StubGenerator::generate()` now returns `GeneratedFiles`. Use `->all()` for the path-to-source array. Replace `$generator->write($mapping, $dir)` with `$output = $generator->generate($mapping)` followed by `GenerationPublisher::publish($output, $dir)->paths`. For custom sources, use `GeneratedFiles::add()` before publication. Both `write()` and `writeFiles()` were removed. See the [PHP example](docs/en/mapping.md#integrate-with-the-compiler). The CLI is unchanged.
 - For a secondary read, replace `$path->query` and `$path->lazy` with the [typed load plan](docs/en/mapping.md#integrate-with-the-compiler) in `$path->load`. Resolve `selectId` and, for a batch, `batchSelectId` with `$mapping->select($id)`. Both draft validation and compilation reject simultaneous lazy and batch loading.
@@ -62,7 +63,6 @@
 - `persistAll()` and `removeAll()` flush the explicit queue without scanning unrelated managed objects. Call `flush()` to save other edits. When full and partial updates are queued together for one instance, the full update takes precedence.
 - Regenerate all mappers and data access classes. Entity and collection regions now share `RegionPersister`. Retire the old cache namespace once all workers have switched.
 - Custom `TransactionHookExecutor` implementations must accept `addAfterCommitCallback(callable $callback, bool $synchronize = false): void` and run synchronization callbacks before observers. A split client with a replica and sticky reads requires transaction hooks for writes in a transaction.
-- Supply shared maps when constructing `MapperRegistry`. Custom mappers must implement `IdentityMapAware` and `SnapshotAware` for map injection. Use a first-class callable to register an invokable factory.
 - PDO clients require exception mode and associative rows. Explicit parameters must be `[value, type]` pairs. Streams are buffered once per execution from their current position.
 - Regenerate mappers, object constructors, data access classes and lazy proxies together. Lazy collections require `ArrayObject` or a public `clear()` without required arguments. Use an eager select for a single association with a discriminator.
 - Backed properties with PHP hooks require a declared default when receiving a generated key. This allows rollback to restore the previous value.
@@ -86,6 +86,7 @@
 
 ### Fixed
 
+- `flush()` tracks edits to objects read through a ready mapper or its repository before the first `getMapper()` call. Registering a mapper from a different session now fails immediately. A factory returning one fails on resolution and can be retried.
 - Errors in [dynamic SQL markup](docs/en/mapping.md#write-sql-in-an-attribute) in PHP attributes identify the interface and method. Only XML declarations get XML line numbers.
 - XML and `#[Mapper]` now share [namespace rules](docs/en/mapping.md#declare-a-query-with-php-attributes). Invalid names fail during parsing with the XML root location or the attributed interface. If a PHP attribute relied on outer whitespace or backslashes, regenerate with the normalized namespace and check the class paths.
 - Regenerate mapper classes to apply [strict comparisons with the `null` literal](docs/en/mapping.md#conditions-and-local-values) in `<if>` and `<when>` for XML and PHP attributes. A zero ID could previously drop the entire `WHERE` clause of an update or delete. Now `0`, `0.0`, `false`, `''` and `[]` all satisfy `!= null`. Use `name != null and name != ''` to skip empty strings.

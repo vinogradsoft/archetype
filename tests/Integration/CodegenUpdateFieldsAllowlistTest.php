@@ -8,6 +8,7 @@ use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
 use Archetype\Database\Client;
 use Archetype\Database\ClientRegistry;
+use Archetype\Mapper\SessionContext;
 use PHPUnit\Framework\TestCase;
 use Test\Support\GeneratedClasses;
 
@@ -39,7 +40,7 @@ final class CodegenUpdateFieldsAllowlistTest extends TestCase
             ->willReturn(['rowCount' => 1]);
         $clients = new ClientRegistry();
         $clients->register('default', static fn() => $client);
-        $mapper = Generated\OnlyName\OnlyNameRegistry::create($clients);
+        $mapper = Generated\OnlyName\OnlyNameRegistry::create($clients, new SessionContext());
         $user = new User();
         $user->id = 1;
         $user->name = 'New';

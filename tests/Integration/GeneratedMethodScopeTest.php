@@ -7,6 +7,7 @@ use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
+use Archetype\Mapper\SessionContext;
 use Archetype\Mapping\Mapper;
 use Archetype\Mapping\Select;
 use PHPUnit\Framework\TestCase;
@@ -88,7 +89,7 @@ XML;
         });
         $clients = new ClientRegistry();
         $clients->register('default', static fn() => $client);
-        $this->repo = new LocalNamesRepository(LocalNamesRegistry::create($clients));
+        $this->repo = new LocalNamesRepository(LocalNamesRegistry::create($clients, new SessionContext()));
     }
 
     public static function scalarMethods(): iterable
@@ -202,9 +203,9 @@ XML;
 
         $clients = new ClientRegistry();
         $clients->register('default', static fn() => new PdoClient(new SqliteAccess([])));
-        $mapper = ImplicitNamesRegistry::create($clients);
+        $mapper = ImplicitNamesRegistry::create($clients, new SessionContext());
         self::assertSame(8, $mapper->sum(bind: 2, __arg1: 3, client: 3));
-        $repo = new AttributeNamesRepository(AttributeNamesRegistry::create($clients));
+        $repo = new AttributeNamesRepository(AttributeNamesRegistry::create($clients, new SessionContext()));
         $left = 3;
         $right = 5;
         self::assertSame(8, $repo->sum(client: $right, sql: $left));

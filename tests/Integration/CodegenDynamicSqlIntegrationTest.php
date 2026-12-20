@@ -7,6 +7,7 @@ use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
+use Archetype\Mapper\SessionContext;
 use Archetype\Mapping\Mapper;
 use Archetype\Mapping\Update;
 use Archetype\Sql\SqlDialect;
@@ -65,7 +66,8 @@ XML);
         GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $clients = new ClientRegistry();
         $clients->register('default', fn() => new PdoClient(new SqliteAccess([])));
-        return new \Test\Generated\Inputs\InputsRepository(\Test\Generated\Inputs\InputsRegistry::create($clients));
+        $mapper = \Test\Generated\Inputs\InputsRegistry::create($clients, new SessionContext());
+        return new \Test\Generated\Inputs\InputsRepository($mapper);
     }
 
     public function testNamedArgumentsDoNotBecomeTheQueryOrClient(): void
@@ -126,7 +128,7 @@ XML);
         $db->insert("INSERT INTO samples VALUES (0, 'a'), (1, 'b'), (2, 'c')");
         $clients = new ClientRegistry();
         $clients->register('default', static fn() => $db);
-        $updates = new ($mapping->symbols->repository)($mapping->symbols->registry::create($clients));
+        $updates = new ($mapping->symbols->repository)($mapping->symbols->registry::create($clients, new SessionContext()));
         $calls = [];
         $db->setLogger(static function (string $kind, string $sql, ?array $bindings) use (&$calls): void {
             $calls[] = [$sql, $bindings];

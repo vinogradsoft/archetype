@@ -114,7 +114,8 @@ $client->update('CREATE TABLE readings (id INTEGER PRIMARY KEY)');
 $client->insert('INSERT INTO readings VALUES (3), (7), (9)');
 $clients = new Archetype\Database\ClientRegistry();
 $clients->register('default', static fn() => $client);
-$repo = new App\Stats\StatsRepository(App\Stats\StatsRegistry::create($clients));
+$mapper = App\Stats\StatsRegistry::create($clients, new Archetype\Mapper\SessionContext());
+$repo = new App\Stats\StatsRepository($mapper);
 $id = 9;
 $none = null;
 echo json_encode([

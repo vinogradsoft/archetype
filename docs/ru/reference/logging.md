@@ -18,6 +18,7 @@ use App\User\UserRegistry;
 use Archetype\Diagnostics\QueryLogger;
 use Archetype\Diagnostics\QueryMetrics;
 use Archetype\Diagnostics\QueryNPlusOneDetector;
+use Archetype\Mapper\SessionContext;
 
 [$db, $clients] = require __DIR__ . '/users-db.php';
 $metrics = new QueryMetrics();
@@ -40,7 +41,7 @@ $logger = QueryLogger::forProduction(
     nPlusOne: $detector,
 );
 $db->setLogger($logger);
-$users = UserRegistry::create($clients);
+$users = UserRegistry::create($clients, new SessionContext());
 
 foreach ($db->select('SELECT id FROM users ORDER BY id') as $row) {
     $users->getUser((int) $row['id']);

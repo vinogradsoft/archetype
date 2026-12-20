@@ -13,6 +13,7 @@ use Archetype\E2E\PolicyScopeKeyset\PostKeyset;
 use Archetype\E2E\PolicyScopeKeyset\PostScope;
 use Archetype\E2E\PolicyScopeKeyset\PostSummary;
 use Archetype\E2E\PolicyScopeKeyset\Repository;
+use Archetype\Mapper\SessionContext;
 use Archetype\Query\Query;
 use PHPUnit\Framework\TestCase;
 use Test\Support\GeneratedClasses;
@@ -52,7 +53,7 @@ final class DbE2ePolicyScopeKeysetTest extends TestCase
         $this->resetTable($this->registry);
         $this->seedRows($this->registry);
 
-        return new PolicyScopeKeysetRepository(PolicyScopeKeysetRegistry::create($this->registry));
+        return new PolicyScopeKeysetRepository(PolicyScopeKeysetRegistry::create($this->registry, new SessionContext()));
     }
 
     /** @dataProvider engines */

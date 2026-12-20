@@ -9,6 +9,7 @@ use Archetype\Database\Client;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoTransactionExecutor;
 use Archetype\Mapper\MapperRegistry;
+use Archetype\Mapper\SessionContext;
 use Archetype\Mapper\UnitOfWork;
 use PHPUnit\Framework\TestCase;
 use Test\Support\GeneratedClasses;
@@ -87,7 +88,8 @@ final class CodegenHydrationIntegrityTest extends TestCase
         $client->method('select')->willReturnOnConsecutiveCalls(...array_map(static fn(array $row) => [$row], $rows));
         $clients = new ClientRegistry();
         $clients->register('default', static fn() => $client);
-        $this->registry = new MapperRegistry([Inspection::class => InspectionRegistry::create($clients)]);
+        $context = new SessionContext();
+        $this->registry = new MapperRegistry([Inspection::class => InspectionRegistry::create($clients, $context)], $context);
         return $this->registry->getMapper(Inspection::class);
     }
 

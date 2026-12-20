@@ -8,6 +8,7 @@ use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\MappingException;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
+use Archetype\Mapper\SessionContext;
 use PHPUnit\Framework\TestCase;
 use Test\Support\GeneratedClasses;
 use Test\Support\SqliteAccess;
@@ -83,7 +84,8 @@ XML);
         $db = $clients->get('default');
         $db->update('CREATE TABLE entries (id INTEGER PRIMARY KEY, bucket INTEGER, tenant_id INTEGER, label TEXT)');
         $db->update("INSERT INTO entries VALUES (0, 10, 12, 'z'), (1, 10, 11, 'a'), (2, 10, 3, 'a'), (3, 20, 11, 'b')");
-        return new \Test\Generated\Iteration\IterationRepository(\Test\Generated\Iteration\IterationRegistry::create($clients));
+        $mapper = \Test\Generated\Iteration\IterationRegistry::create($clients, new SessionContext());
+        return new \Test\Generated\Iteration\IterationRepository($mapper);
     }
 
     public function testLoopLocalCannotReplaceTheTenantParameter(): void
@@ -111,7 +113,7 @@ XML);
         $db->insert("INSERT INTO users VALUES (1, 'one', 'a'), (2, 'two', 'b'), (3, 'three', 'c')");
         $clients = new ClientRegistry();
         $clients->register('default', static fn() => $db);
-        $mapper = \Test\Generated\EmptyIds\EmptyIdsRegistry::create($clients);
+        $mapper = \Test\Generated\EmptyIds\EmptyIdsRegistry::create($clients, new SessionContext());
         $calls = [];
         $db->setLogger(static function (string $kind, string $sql, ?array $bindings) use (&$calls): void {
             $calls[] = [preg_replace('/\s+/', ' ', $sql), $bindings];
@@ -177,7 +179,7 @@ XML);
         GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $clients = new ClientRegistry();
         $clients->register('default', fn() => new PdoClient(new SqliteAccess([])));
-        $query = \Test\Generated\Groups\GroupsRegistry::create($clients);
+        $query = \Test\Generated\Groups\GroupsRegistry::create($clients, new SessionContext());
         self::assertSame([['matched' => 1]], $query->find([7 => [], 8 => [8, 9], 10 => [10]]));
         self::assertSame([], $query->find([7 => [], 8 => [7]]));
     }

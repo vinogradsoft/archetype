@@ -11,6 +11,7 @@ use Archetype\Codegen\MappingException;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
 use Archetype\Mapper\MapperRegistry;
+use Archetype\Mapper\SessionContext;
 use Archetype\Mapper\UnitOfWork;
 use PHPUnit\Framework\TestCase;
 use Test\Support\GeneratedClasses;
@@ -142,12 +143,12 @@ final class CodegenWriteGraphInheritanceTest extends TestCase
         $this->clients = new ClientRegistry();
         $this->clients->register('default', fn() => $this->db);
         $this->cache = new ArrayL2CacheFactory(new RegionsConfiguration(0));
-        $this->mapper = AssetsRegistry::create($this->clients, $this->cache);
+        $this->mapper = AssetsRegistry::create($this->clients, new SessionContext(), $this->cache);
         $this->registry = new MapperRegistry([
             Asset::class => $this->mapper,
             Illustration::class => $this->mapper,
             Gallery::class => $this->mapper,
-        ]);
+        ], $this->mapper->sessionContext());
         $this->registry->getMapper(Illustration::class);
     }
 
@@ -223,7 +224,7 @@ final class CodegenWriteGraphInheritanceTest extends TestCase
         } finally {
             $tx->commit();
         }
-        $next = AssetsRegistry::create($this->clients, $this->cache);
+        $next = AssetsRegistry::create($this->clients, new SessionContext(), $this->cache);
         self::assertSame('new caption', $next->find(1)->caption);
     }
 
@@ -247,7 +248,8 @@ final class CodegenWriteGraphInheritanceTest extends TestCase
             $tx->rollBack();
         }
         self::assertTrue($this->mapper->containsEntity(Asset::class, 1));
-        self::assertSame('first', AssetsRegistry::create($this->clients, $this->cache)->find(1)->caption);
+        $next = AssetsRegistry::create($this->clients, new SessionContext(), $this->cache);
+        self::assertSame('first', $next->find(1)->caption);
     }
 
     public function testReadWriteCacheRefreshesThroughTheRootLookup(): void
@@ -256,12 +258,13 @@ final class CodegenWriteGraphInheritanceTest extends TestCase
             ['classPrefix="Assets"', 'nonstrict_read_write'], ['classPrefix="Refresh"', 'read_write'], self::XML
         ));
         GeneratedClasses::load((new StubGenerator())->generate($mapping));
-        $mapper = RefreshRegistry::create($this->clients, $this->cache);
+        $mapper = RefreshRegistry::create($this->clients, new SessionContext(), $this->cache);
         $image = $mapper->find(1);
         $image->caption = 'refreshed';
         $mapper->updateGraph($image);
         self::assertTrue($mapper->containsEntity(Asset::class, 1));
-        self::assertSame('refreshed', RefreshRegistry::create($this->clients, $this->cache)->find(1)->caption);
+        $next = RefreshRegistry::create($this->clients, new SessionContext(), $this->cache);
+        self::assertSame('refreshed', $next->find(1)->caption);
     }
 
     public function testDirectWriteEvictsTheRootCacheRegion(): void
@@ -271,7 +274,8 @@ final class CodegenWriteGraphInheritanceTest extends TestCase
         $image->caption = 'directly';
         $this->mapper->editIllustration($image, ['caption' => true]);
         self::assertFalse($this->mapper->containsEntity(Asset::class, 2));
-        self::assertSame('directly', AssetsRegistry::create($this->clients, $this->cache)->find(1)->caption);
+        $next = AssetsRegistry::create($this->clients, new SessionContext(), $this->cache);
+        self::assertSame('directly', $next->find(1)->caption);
     }
 
     public function testOwnedCollectionCannotWriteAnUndeclaredVariantThroughTheBaseMap(): void
@@ -283,7 +287,7 @@ final class CodegenWriteGraphInheritanceTest extends TestCase
         $preview = new Preview();
         $preview->id = 3;
         $preview->title = 'invalid';
-        $mapper = PlainRegistry::create($this->clients);
+        $mapper = PlainRegistry::create($this->clients, new SessionContext());
         try {
             $mapper->updateGraph(new Gallery(10, [$preview]));
             self::fail('A type outside this relation cannot use the base update.');
@@ -320,7 +324,7 @@ final class CodegenWriteGraphInheritanceTest extends TestCase
         $preview = new Preview();
         $preview->id = 4;
         $preview->title = 'invalid';
-        $mapper = BatchAssetsRegistry::create($this->clients);
+        $mapper = BatchAssetsRegistry::create($this->clients, new SessionContext());
         try {
             $mapper->insertGraph(new Gallery(10, [$preview]));
             self::fail('An unlisted subtype cannot be inserted by the relation.');

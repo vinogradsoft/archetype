@@ -12,6 +12,7 @@ use Archetype\Database\Client;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
 use Archetype\Mapper\MapperRegistry;
+use Archetype\Mapper\SessionContext;
 use Archetype\Mapper\UnitOfWork;
 use PHPUnit\Framework\TestCase;
 use Test\Support\GeneratedClasses;
@@ -32,7 +33,8 @@ final class CodegenWriteGraphGeneratedIdTest extends TestCase
         $clients->register('default', fn() => new PdoClient(new SqliteAccess([])));
         $this->db = $clients->get('default');
         $this->db->update('CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT UNIQUE)');
-        $this->registry = new MapperRegistry([User::class => ExampleGeneratedIdRegistry::create($clients)]);
+        $context = new SessionContext();
+        $this->registry = new MapperRegistry([User::class => ExampleGeneratedIdRegistry::create($clients, $context)], $context);
         $this->work = new UnitOfWork($this->registry, $this->db->getTransactionManager());
     }
 
@@ -163,7 +165,7 @@ XML);
         GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $clients = new ClientRegistry();
         $clients->register('default', fn() => $this->db);
-        $mapper = \Test\Generated\OptionalKey\OptionalKeyRegistry::create($clients);
+        $mapper = \Test\Generated\OptionalKey\OptionalKeyRegistry::create($clients, new SessionContext());
         $user = $this->user('duplicate');
         $this->db->insert("INSERT INTO users (email) VALUES ('duplicate')");
         $this->expectException(\RuntimeException::class);

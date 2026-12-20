@@ -12,6 +12,7 @@ use Archetype\Database\PdoClient;
 use Archetype\Diagnostics\SqlDiagnostics;
 use Archetype\Diagnostics\StatementExplanation;
 use Archetype\Diagnostics\StatementSql;
+use Archetype\Mapper\SessionContext;
 use Archetype\Sql\SqlDialect;
 use PHPUnit\Framework\TestCase;
 use Test\Support\GeneratedClasses;
@@ -73,7 +74,7 @@ XML;
     {
         GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $registry = $mapping->symbols->registry;
-        return $registry::create($this->clients);
+        return $registry::create($this->clients, new SessionContext());
     }
 
     public static function targets(): iterable

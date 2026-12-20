@@ -96,7 +96,7 @@ php vendor/bin/archetype diagnostics --in mappers/user.xml --no-sql --strict
 php vendor/bin/archetype codegen --in mappers/user.xml --out var/generated
 ```
 
-Откройте `var/generated/App/User/`. В скрипте мы будем вызывать методы `UserMapper` напрямую. Его собирает `UserRegistry::create($clients)`. Если обработчик принимает именно интерфейс `App\User\Repository`, передайте ему `new \App\User\UserRepository($users)`, где `$users` — уже созданный маппер. Так устроены примеры для [Laravel](../cookbook/integration-laravel.md) и [Symfony](../cookbook/integration-symfony.md).
+Откройте `var/generated/App/User/`. В скрипте мы будем вызывать методы `UserMapper` напрямую. Его собирает `UserRegistry::create($clients, new SessionContext())`. Если обработчик принимает именно интерфейс `App\User\Repository`, передайте ему `new \App\User\UserRepository($users)`, где `$users` — уже созданный маппер. Так устроены примеры для [Laravel](../cookbook/integration-laravel.md) и [Symfony](../cookbook/integration-symfony.md).
 
 ## Выполнение запросов
 
@@ -113,6 +113,7 @@ use App\User\UserRegistry;
 use Archetype\Database\AbstractPdoDatabaseAccess;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
+use Archetype\Mapper\SessionContext;
 
 require __DIR__ . '/vendor/autoload.php';
 
@@ -126,7 +127,7 @@ $db->update('CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT NOT NULL, na
 
 $clients = new ClientRegistry();
 $clients->register('default', static fn() => $db);
-$users = UserRegistry::create($clients);
+$users = UserRegistry::create($clients, new SessionContext());
 
 $user = new User();
 $user->id = 7;

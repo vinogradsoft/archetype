@@ -94,6 +94,7 @@ interface Reports
 declare(strict_types=1);
 
 use App\Sales\SalesRegistry;
+use Archetype\Mapper\SessionContext;
 
 [$db, $clients] = require __DIR__ . '/users-db.php';
 $db->update('CREATE TABLE orders (
@@ -108,7 +109,7 @@ $db->update("INSERT INTO orders VALUES
 $db->update('INSERT INTO order_items VALUES
     (1, 500, 2), (1, 300, 1), (2, 700, 1), (3, 400, 1), (4, 900, 1)');
 
-$reports = SalesRegistry::create($clients);
+$reports = SalesRegistry::create($clients, new SessionContext());
 $months = $reports->salesByMonth('2026-01-01 00:00:00', '2026-03-01 00:00:00');
 foreach ($months as $row) {
     echo implode(' / ', $row), PHP_EOL;

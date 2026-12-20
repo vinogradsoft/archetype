@@ -66,7 +66,10 @@ final class CodegenEntityCacheIntegrationTest extends TestCase
         $deleteGraphBlock = $this->extractMethodBlock($mapperCode, 'deleteUserGraph');
         $this->assertStringContainsString('$this->l2EntityCacheEvict(\'Archetype\\\\Codegen\\\\User\\\\ExampleCrud\\\\User\', $__key);', $deleteGraphBlock);
 
-        $this->assertStringContainsString('return new ExampleCrudMapper($dataAccess, $objectConstructor, $l2CacheFactory, $l2CacheLogger);', $registryCode);
+        $this->assertStringContainsString(
+            'return new ExampleCrudMapper($dataAccess, $objectConstructor, $context, $l2CacheFactory, $l2CacheLogger);',
+            $registryCode,
+        );
     }
 
     public function testMapperWithoutResultMapCacheDoesNotGenerateEntityCacheSupport(): void
@@ -89,7 +92,10 @@ final class CodegenEntityCacheIntegrationTest extends TestCase
 
         $this->assertStringNotContainsString('l2EntityCachePersister', $mapperCode);
         $this->assertStringNotContainsString('l2EntityCacheLoadRow', $mapperCode);
-        $this->assertStringContainsString('return new ExampleCrudMapper($dataAccess, $objectConstructor);', $registryCode);
+        $this->assertStringContainsString(
+            'return new ExampleCrudMapper($dataAccess, $objectConstructor, $context);',
+            $registryCode,
+        );
     }
 
     public function testCompositeIdCacheMetadataContainsAllIdColumns(): void

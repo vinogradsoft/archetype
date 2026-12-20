@@ -203,6 +203,7 @@ use App\Shop\Order;
 use App\Shop\OrderItem;
 use App\Shop\ShopRegistry;
 use Archetype\Mapper\MapperRegistry;
+use Archetype\Mapper\SessionContext;
 use Archetype\Mapper\UnitOfWork;
 
 [$db, $clients] = require __DIR__ . '/users-db.php';
@@ -221,7 +222,9 @@ $db->update('CREATE TABLE order_items (
 )');
 $db->update("INSERT INTO products VALUES (1, 'Тетрадь', 4500), (2, 'Ручка', 2500)");
 
-$mappers = new MapperRegistry([Order::class => ShopRegistry::create($clients)]);
+$mappers = new MapperRegistry([
+    Order::class => static fn(SessionContext $context) => ShopRegistry::create($clients, $context),
+]);
 $shop = $mappers->getMapper(Order::class);
 $work = new UnitOfWork($mappers, $db->getTransactionManager());
 

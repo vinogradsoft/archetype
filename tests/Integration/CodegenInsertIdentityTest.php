@@ -9,6 +9,7 @@ use Archetype\Codegen\MappingException;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
 use Archetype\Mapper\MapperRegistry;
+use Archetype\Mapper\SessionContext;
 use Archetype\Mapper\UnitOfWork;
 use PHPUnit\Framework\TestCase;
 use Test\Support\GeneratedClasses;
@@ -96,7 +97,8 @@ final class CodegenInsertIdentityTest extends TestCase
         $clients = new ClientRegistry();
         $clients->register('default', fn() => $this->db);
         $class = __NAMESPACE__ . '\\' . $mapping->mapper->getClassPrefix() . 'Registry';
-        $this->registry = new MapperRegistry([Entry::class => $class::create($clients)]);
+        $context = new SessionContext();
+        $this->registry = new MapperRegistry([Entry::class => $class::create($clients, $context)], $context);
         return $this->registry->getMapper(Entry::class);
     }
 

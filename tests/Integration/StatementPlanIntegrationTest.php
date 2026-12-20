@@ -11,6 +11,7 @@ use Archetype\Codegen\Planning\DmlResult;
 use Archetype\Codegen\Planning\SelectResult;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
+use Archetype\Mapper\SessionContext;
 use PHPUnit\Framework\TestCase;
 use Test\Generated\ResultShapes\ResultShapesRegistry;
 use Test\Generated\ResultShapes\ResultShapesRepository;
@@ -74,7 +75,7 @@ XML);
         $clients = new ClientRegistry();
         $clients->register('default', static fn() => $db);
         $factory = new ArrayL2CacheFactory(new RegionsConfiguration());
-        $this->queries = new ResultShapesRepository(ResultShapesRegistry::create($clients, $factory));
+        $this->queries = new ResultShapesRepository(ResultShapesRegistry::create($clients, new SessionContext(), $factory));
     }
 
     public function testSignatureOrderAndSqlOrderAreIndependent(): void

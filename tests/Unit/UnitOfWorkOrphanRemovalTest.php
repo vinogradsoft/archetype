@@ -4,7 +4,6 @@ declare(strict_types=1);
 namespace Test\Unit;
 
 use Archetype\Mapper\MapperRegistry;
-use Archetype\Mapper\SharedIdentityMap;
 use Archetype\Mapper\UnitOfWork;
 use Archetype\Mapper\WriteGraphMapper;
 use PHPUnit\Framework\TestCase;
@@ -15,7 +14,7 @@ final class UnitOfWorkOrphanRemovalTest extends TestCase
     public function testOrphanRemovalIsFlushed(): void
     {
         $mapper = new TestOwnerMapper();
-        $registry = new MapperRegistry([TestOwner::class => $mapper], new SharedIdentityMap());
+        $registry = new MapperRegistry([TestOwner::class => $mapper]);
         $tx = new RecordingTransactionExecutor();
         $uow = new UnitOfWork($registry, $tx);
 
@@ -33,7 +32,7 @@ final class UnitOfWorkOrphanRemovalTest extends TestCase
     public function testOrphanRemovalByOwnerIsFlushed(): void
     {
         $mapper = new TestOwnerMapper();
-        $registry = new MapperRegistry([TestOwner::class => $mapper], new SharedIdentityMap());
+        $registry = new MapperRegistry([TestOwner::class => $mapper]);
         $tx = new RecordingTransactionExecutor();
         $uow = new UnitOfWork($registry, $tx);
 
@@ -153,7 +152,7 @@ final class UnitOfWorkOrphanRemovalTest extends TestCase
     public function testRemoveOrphansRejectsInvalidRelationName(): void
     {
         $mapper = new TestOwnerMapper();
-        $registry = new MapperRegistry([TestOwner::class => $mapper], new SharedIdentityMap());
+        $registry = new MapperRegistry([TestOwner::class => $mapper]);
         $uow = new UnitOfWork($registry, new RecordingTransactionExecutor());
 
         $this->expectException(\RuntimeException::class);
@@ -165,7 +164,7 @@ final class UnitOfWorkOrphanRemovalTest extends TestCase
     public function testOrphanRemovalUnsupportedRelationThrows(): void
     {
         $mapper = new TestOwnerMapper();
-        $registry = new MapperRegistry([TestOwner::class => $mapper], new SharedIdentityMap());
+        $registry = new MapperRegistry([TestOwner::class => $mapper]);
         $uow = new UnitOfWork($registry, new RecordingTransactionExecutor());
 
         $uow->removeOrphans(new TestOwner(1), 'unknown', [new \stdClass()]);

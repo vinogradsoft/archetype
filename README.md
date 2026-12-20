@@ -36,15 +36,28 @@ Each method has a statement with the same name. The result map tells Archetype h
 </update>
 ```
 
-With the generated mapper and its unit of work connected to the same database, the application can edit the station directly.
+Create one `SessionContext` for the unit of work. It holds the managed objects and their original values from the first read. Here `$clients` contains the database client `$db`.
 
 ```php
+use App\Weather\Station;
+use App\Weather\WeatherRegistry;
+use Archetype\Mapper\MapperRegistry;
+use Archetype\Mapper\SessionContext;
+use Archetype\Mapper\UnitOfWork;
+
+$context = new SessionContext();
+$weather = WeatherRegistry::create($clients, $context);
+$mappers = new MapperRegistry([Station::class => $weather], $context);
+$work = new UnitOfWork($mappers, $db->getTransactionManager());
+
 $station = $weather->readStation('MSK-01');
 $station->temperature = 15;
 $work->flush();
 ```
 
 `readStation()` binds `'MSK-01'` to `#{code}`. The assignment changes the PHP object. When `flush()` detects the change, it uses `update="changeTemperature"` to find the SQL above. The `Station` class needs no database methods.
+
+When upgrading from a build that injected maps on first use, [migrate the factories and regenerate all classes together](docs/en/runtime.md#upgrade-to-sessioncontext).
 
 ## Try it locally
 

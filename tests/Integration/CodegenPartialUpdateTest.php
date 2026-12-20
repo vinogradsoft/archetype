@@ -9,6 +9,7 @@ use Archetype\Codegen\Runtime\MapperHelper;
 use Archetype\Codegen\User\ExampleUser\User;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
+use Archetype\Mapper\SessionContext;
 use PHPUnit\Framework\TestCase;
 use Test\Support\GeneratedClasses;
 use Test\Support\SqliteAccess;
@@ -70,7 +71,7 @@ final class CodegenPartialUpdateTest extends TestCase
         $user = new User();
         MapperHelper::assignKey($user, 'id', 13);
         MapperHelper::assignKey($user, 'email', 'new');
-        $mapper = \Archetype\Codegen\User\ExampleUser\PartialRegistry::create($clients);
+        $mapper = \Archetype\Codegen\User\ExampleUser\PartialRegistry::create($clients, new SessionContext());
         $mapper->updateUser($user, ['email' => true]);
         self::assertSame([['email' => 'new', 'name' => 'original']], $db->select('SELECT email, name FROM users'));
     }

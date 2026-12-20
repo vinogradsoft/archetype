@@ -9,6 +9,7 @@ use Archetype\Codegen\Runtime\MapperHelper;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
 use Archetype\Mapper\MapperRegistry;
+use Archetype\Mapper\SessionContext;
 use Archetype\Mapper\UnitOfWork;
 use PHPUnit\Framework\TestCase;
 use Test\Support\GeneratedClasses;
@@ -128,7 +129,8 @@ final class CodegenInheritedPropertyTest extends TestCase
               <update id="renameArticle">UPDATE entries SET title = #{article.title} WHERE id = #{article.id}</update>
             </mapper>
             XML);
-        return new MapperRegistry([Article::class => ArchiveRegistry::create($this->clients)]);
+        $context = new SessionContext();
+        return new MapperRegistry([Article::class => ArchiveRegistry::create($this->clients, $context)], $context);
     }
 
     public function testHydrationAndDirtyCheckingUseTheDeclaringClass(): void
@@ -173,7 +175,7 @@ final class CodegenInheritedPropertyTest extends TestCase
               </insert>
             </mapper>
             XML);
-        $mapper = ArticleWriteRegistry::create($this->clients);
+        $mapper = ArticleWriteRegistry::create($this->clients, new SessionContext());
         $article = new Article();
         $tx = $this->db->getTransactionManager();
         $tx->beginTransaction();
@@ -203,7 +205,7 @@ final class CodegenInheritedPropertyTest extends TestCase
               <insert id="insertEntry" keyProperty="entry.id">INSERT INTO entries (body) VALUES ('text')</insert>
             </mapper>
             XML);
-        $mapper = DefaultedEntryRegistry::create($this->clients);
+        $mapper = DefaultedEntryRegistry::create($this->clients, new SessionContext());
         $entry = new DefaultedEntry();
         $tx = $this->db->getTransactionManager();
         $tx->beginTransaction();

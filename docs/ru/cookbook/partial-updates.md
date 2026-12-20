@@ -69,10 +69,13 @@ declare(strict_types=1);
 use App\Profile\ProfileRegistry;
 use App\User\User;
 use Archetype\Mapper\MapperRegistry;
+use Archetype\Mapper\SessionContext;
 use Archetype\Mapper\UnitOfWork;
 
 [$db, $clients] = require __DIR__ . '/users-db.php';
-$mappers = new MapperRegistry([User::class => ProfileRegistry::create($clients)]);
+$mappers = new MapperRegistry([
+    User::class => static fn(SessionContext $context) => ProfileRegistry::create($clients, $context),
+]);
 $profiles = $mappers->getMapper(User::class);
 $work = new UnitOfWork($mappers, $db->getTransactionManager());
 $user = $profiles->getUser(7) ?? throw new RuntimeException('Missing user');

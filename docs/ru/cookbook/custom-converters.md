@@ -121,12 +121,13 @@ declare(strict_types=1);
 
 use App\Pricing\Price;
 use App\Pricing\PricingRegistry;
+use Archetype\Mapper\SessionContext;
 
 [$db, $clients] = require __DIR__ . '/users-db.php';
 $db->update('CREATE TABLE offers (id INTEGER PRIMARY KEY, price_kopecks INTEGER NOT NULL)');
 $db->update('INSERT INTO offers VALUES (1, 1500)');
 
-$offers = PricingRegistry::create($clients);
+$offers = PricingRegistry::create($clients, new SessionContext());
 $offer = $offers->offer(1) ?? throw new RuntimeException('Missing offer');
 echo $offer->price->kopecks, PHP_EOL;
 

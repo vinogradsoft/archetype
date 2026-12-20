@@ -11,6 +11,7 @@ use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
 use Archetype\Database\PdoTransactionExecutor;
 use Archetype\Mapper\MapperRegistry;
+use Archetype\Mapper\SessionContext;
 use PHPUnit\Framework\TestCase;
 use Test\Support\GeneratedClasses;
 use Test\Support\SqliteAccess;
@@ -288,7 +289,7 @@ final class CodegenPropertyAccessTest extends TestCase
             $this->xml(ReferencedPerson::class, $map),
         );
         $mapper = $this->mapper($xml, new PdoClient(new SqliteAccess([])));
-        $registry = new MapperRegistry([ReferencedPerson::class => $mapper]);
+        $registry = new MapperRegistry([ReferencedPerson::class => $mapper], $mapper->sessionContext());
         try {
             $registry->getMapper(ReferencedPerson::class)->read(42);
             self::fail('The caller must retain the original 42 for the identity check');
@@ -312,6 +313,6 @@ final class CodegenPropertyAccessTest extends TestCase
         $clients = new ClientRegistry();
         $clients->register('default', static fn() => $client);
         $registry = $mapping->symbols->registry;
-        return $registry::create($clients);
+        return $registry::create($clients, new SessionContext());
     }
 }

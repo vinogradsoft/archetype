@@ -11,11 +11,19 @@ The generated `Registry::create()` and `DataAccess` constructor accept `ClientRe
 In `run.php`, two registries answer different questions. `ClientRegistry` knows which connection to use. `MapperRegistry` knows which mapper handles a `Station`.
 
 1. Register the database client with `ClientRegistry`. The default client name is `default`. The tutorial registers an existing `PdoClient` so each query sees the same in-memory database.
-2. Call the generated registry factory, for example `WeatherRegistry::create($clients)`. It creates the mapper, data access class and object constructor.
-3. Register the mapper under its entity class in `MapperRegistry`. Use `getMapper(Station::class)` to obtain the mapper for a station.
+2. Create `$context = new SessionContext()` and call `WeatherRegistry::create($clients, $context)`. The factory creates the mapper, data access class and object constructor.
+3. Register the ready mapper with `new MapperRegistry([Station::class => $weather], $context)`. The registry checks that the mapper belongs to this exact context.
 4. Construct `UnitOfWork` with that registry and the transaction manager of the connection that performs the writes.
 
-Use the same registry to read the station and to construct the unit of work. The two share the information that identifies the object and records its original values.
+The mapper uses its identity map and snapshot map from construction. Calls through `$weather`, a repository wrapping it or `$mappers->getMapper(Station::class)` all track the same objects. You can read before registration and still flush that edit. A ready mapper from another context causes an `InvalidArgumentException` when the registry is constructed.
+
+For a standalone mapper, call `WeatherRegistry::create($clients, new SessionContext())`. Give independent requests or jobs separate contexts, even when they reuse a connection or an L2 cache. To share tracked objects across registries, explicitly pass one context to each registry. Each `UnitOfWork` owns its own queue. Clearing managed state clears both maps for everyone using that context and the calling unit's queue.
+
+### Upgrade to SessionContext
+
+1. Update the library and all callers in the same build. Pass an `Archetype\Mapper\SessionContext` as the second argument of generated `Registry::create()` methods and the third argument of direct mapper constructors, before any cache arguments.
+2. Replace separate map arguments to `MapperRegistry` with one context. For a [factory](#register-a-mapper-factory), accept the context provided by the registry. Migrate custom stateful mappers to `ManagedMapper::sessionContext()`. If your application already has a query named `sessionContext`, rename both its interface method and the corresponding statement.
+3. Regenerate **all** mappings into a clean output directory, rebuild the autoloader and deploy the generated PHP and its callers together. Restart long-running workers. Older generated classes refer to removed interfaces and cannot run with this version.
 
 ## Understand a managed object
 
@@ -251,7 +259,7 @@ apply the intended edits to the fresh instance.
 
 The identity map answers “which PHP object represents this key?” A query cache answers “can I reuse the rows from an earlier query?” Keeping those questions separate helps explain what you see inside a transaction.
 
-With caching disabled, the generated `Registry::create($clients)` takes just the client registry. When any L2 region is configured you may pass the cache factory and logger as additional arguments. Only a query cache adds these dependencies to `DataAccess`. The mapper receives them for entities or collections.
+Without caching, use `Registry::create($clients, $context)`. With an L2 region configured, you can pass `Registry::create($clients, $context, $factory, $logger)`. The optional parameters are named `l2CacheFactory` and `l2CacheLogger`. Only a query cache adds these dependencies to `DataAccess`. The mapper receives them for entities or collections.
 
 A query with `cacheTtl` caches rows by client name, region, SQL and bound values. Without a factory, the cache belongs to a single generated `DataAccess` instance. Use a shared factory to reuse entries between mappers. Assign separate cache namespaces to deployments that use the same client names for different databases.
 
@@ -339,7 +347,23 @@ The generated mappers and the built-in database executors already follow these c
 
 ### Register a mapper factory
 
-Pass shared maps to the `MapperRegistry` constructor. A custom mapper opts into map injection through `IdentityMapAware` and `SnapshotAware`. The registry treats an invokable object as a mapper. Use `$factory(...)` to register its first-class callable as a factory. The registry resolves each mapper once and reports dependency cycles.
+For lazy creation, `MapperRegistry` creates a context by default. Each factory receives it when the corresponding class is first requested.
+
+```php
+use App\Weather\Station;
+use App\Weather\WeatherRegistry;
+use Archetype\Mapper\MapperRegistry;
+use Archetype\Mapper\SessionContext;
+
+$mappers = new MapperRegistry([
+    Station::class => static fn(SessionContext $context) => WeatherRegistry::create($clients, $context),
+]);
+$weather = $mappers->getMapper(Station::class);
+```
+
+The registry caches the result only after checking its context. A factory that returns a mapper from another context raises `InvalidArgumentException` and can be retried. The registry reports dependency cycles. It treats an invokable object as a ready mapper. Use `$factory(...)` to register its first-class callable as a factory.
+
+For a custom mapper that tracks objects, implement `Archetype\Mapper\ManagedMapper`. Store the supplied context in a readonly property, return it from `sessionContext(): SessionContext` and use its `identityMap` and `snapshotMap`. Objects without managed state can register directly without implementing this interface.
 
 During automatic change detection, the registry skips unrelated classes and read-only mappers. A registered factory that throws or returns an invalid value stops the flush before the write begins. Correct the factory and repeat the flush.
 
