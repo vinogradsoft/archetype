@@ -106,7 +106,7 @@ final class AttributeParserTest extends TestCase
     public function testStandaloneAttributesRejectUnknownResultMap(): void
     {
         $this->expectException(MappingException::class);
-        $this->expectExceptionMessage('Unknown resultMap id: UserMap');
+        $this->expectExceptionMessage(UnknownAttributeMap::class . '::read() Unknown resultMap id: UserMap');
 
         $this->compiler->validateAttributes(UnknownAttributeMap::class);
     }
@@ -130,7 +130,7 @@ final class AttributeParserTest extends TestCase
     public function testAttributeResultMustMatchMethodReturnType(): void
     {
         $this->expectException(MappingException::class);
-        $this->expectExceptionMessage('resultType');
+        $this->expectExceptionMessage(InvalidAttributeResult::class . '::read() Select resultType');
 
         $this->compiler->validateAttributes(InvalidAttributeResult::class);
     }
@@ -202,6 +202,13 @@ final class AttributeParserTest extends TestCase
         $this->compiler->validateAttributes(NoMapperRepository::class);
     }
 
+    public function testMissingMapperArgumentIsReportedAtTheDeclaringInterface(): void
+    {
+        $this->expectException(MappingException::class);
+        $this->expectExceptionMessage(MissingMapperName::class . ' #[Mapper]');
+        $this->compiler->validateAttributes(MissingMapperName::class);
+    }
+
     public function testMethodWithoutAttributeSkipped(): void
     {
         $mapper = $this->compiler->validateAttributes(SimpleUserRepository::class);
@@ -256,6 +263,9 @@ final class AttributeParserTest extends TestCase
         }
     }
 }
+
+#[Mapper]
+interface MissingMapperName {}
 
 #[Mapper('App\Unescaped')]
 interface UnescapedDynamicSql

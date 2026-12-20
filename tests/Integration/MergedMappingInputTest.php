@@ -8,6 +8,8 @@ use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\MappingException;
 use Archetype\Codegen\Output\GenerationPublisher;
+use Archetype\Codegen\Parser\AttributeParser;
+use Archetype\Codegen\Parser\MapperXmlParser;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
 use Archetype\Mapper\MapperRegistry;
@@ -16,6 +18,8 @@ use Archetype\Tool\CodegenOptions;
 use Archetype\Tool\CodegenTool;
 use Archetype\Tool\DiagnosticsOptions;
 use Archetype\Tool\DiagnosticsTool;
+use Archetype\Tool\MappingLoader;
+use Archetype\Tool\MappingOptions;
 use Archetype\Tool\SchemaOptions;
 use Archetype\Tool\SchemaTool;
 use Archetype\Tool\ToolException;
@@ -27,6 +31,8 @@ use Symfony\Component\Console\Output\BufferedOutput;
 use Symfony\Component\Console\Tester\CommandTester;
 use Test\Generated\HybridWeather\HybridWeatherRegistry;
 use Test\Generated\Weather\WeatherRegistry;
+use Test\Support\GeneratedClasses;
+use Test\Support\Interfaces\HybridClientRepository;
 use Test\Support\Interfaces\HybridWeatherRepository;
 use Test\Support\SqliteAccess;
 use Test\Support\WeatherStation;
@@ -1033,6 +1039,54 @@ XML);
     {
         yield 'one directory' => [false];
         yield 'override outside the interface directory' => [true];
+    }
+
+    public function testHybridClientsAndXmlNamesSurvivePartialValidation(): void
+    {
+        $xml = <<<'XML'
+<mapper namespace=" \Test\Generated\XmlUsers\ " classPrefix="Directory">
+  <select id="countAll" resultType="int">SELECT COUNT(*) FROM users</select>
+</mapper>
+XML;
+        $interface = HybridClientRepository::class;
+        copy(__DIR__ . '/../Support/Interfaces/HybridClientRepository.php', $this->dir . '/HybridClientRepository.php');
+        file_put_contents($this->dir . '/users.xml', $xml);
+        $loaded = (new MappingLoader(dirname(__DIR__, 2)))->load(new MappingOptions([$this->dir]));
+        self::assertSame(['hybrid:' . $interface], array_keys($loaded->mappings));
+        $direct = $loaded->mappings['hybrid:' . $interface];
+        self::assertSame('Test\Generated\XmlUsers\DirectoryMapper', $direct->symbols->mapper);
+        self::assertSame('default', $direct->select('countAll')->client);
+        self::assertSame('primary', $direct->select('getByIdDefault')->client);
+        self::assertSame('replica', $direct->select('getByIdReplica')->client);
+
+        $compiler = new MappingCompiler();
+        $draft = (new MapperXmlParser())->parseDraft($xml, $interface);
+        $partial = $compiler->validateDraft($draft);
+        (new AttributeParser())->collectInto($draft, $interface);
+        $composed = $compiler->compileDraft($draft);
+        self::assertSame(['countAll'], array_keys($partial->getStatements()));
+        self::assertEquals($direct->statements, $composed->statements);
+        $generator = new StubGenerator();
+        $files = $generator->generate($composed);
+        self::assertSame($generator->generate($direct)->all(), $files->all());
+        GeneratedClasses::load($files);
+
+        $clients = new ClientRegistry();
+        $calls = [];
+        foreach (['default', 'primary', 'replica'] as $name) {
+            $db = new PdoClient(new SqliteAccess([]));
+            $db->update('CREATE TABLE users(id INTEGER PRIMARY KEY, source TEXT)');
+            $db->insert('INSERT INTO users VALUES (0, :source)', ['source' => $name]);
+            $db->setLogger(static function () use (&$calls, $name): void {
+                $calls[] = $name;
+            });
+            $clients->register($name, static fn() => $db);
+        }
+        $users = $composed->symbols->registry::create($clients);
+        self::assertSame(1, $users->countAll());
+        self::assertSame('primary', $users->getByIdDefault(0)[0]['source']);
+        self::assertSame('replica', $users->getByIdReplica(0)[0]['source']);
+        self::assertSame(['default', 'primary', 'replica'], $calls);
     }
 
     public static function nestedErrors(): iterable

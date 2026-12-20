@@ -70,7 +70,7 @@ final class MappingCompiler
             $this->attributes->collectInto(
                 $draft,
                 $interface ?? throw new \InvalidArgumentException('A hybrid mapping requires an interface'),
-                $hybrid->client,
+                $hybrid,
             );
         }
         return $this->compileDraft($draft);

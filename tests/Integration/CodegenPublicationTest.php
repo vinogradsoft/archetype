@@ -110,17 +110,26 @@ XML);
         }
     }
 
-    public function testAnInvalidAttributeNamespaceCannotReplaceAManagedPublication(): void
+    public static function invalidMapperDeclarations(): iterable
+    {
+        yield 'attributes' => ["#[Mapper('App\\Bad-Name')]", "Invalid namespace 'App\\Bad-Name'"];
+        yield 'hybrid' => ["#[Mapper('App\\Bad-Name', xml: 'weather.xml')]", "Invalid namespace 'App\\Bad-Name'"];
+        yield 'missing name' => ['#[Mapper]', ''];
+    }
+
+    /** @dataProvider invalidMapperDeclarations */
+    public function testAnInvalidMapperAttributeCannotReplaceAManagedPublication(string $declaration, string $reason): void
     {
         $this->cli('--in in --managed --out out', 0, 'Generated 8 files');
         $before = $this->snapshot($this->out);
-        file_put_contents($this->root . '/in/queries.php', <<<'PHP'
+        file_put_contents($this->weather, '<mapper namespace="App\Weather"/>');
+        file_put_contents($this->root . '/in/queries.php', <<<PHP
 <?php
 namespace App;
 use Archetype\Mapping\Mapper;
 use Archetype\Mapping\Select;
 
-#[Mapper('App\Bad-Name')]
+{$declaration}
 interface Queries {
     #[Select('SELECT 1')]
     public function value(): int;
@@ -128,7 +137,7 @@ interface Queries {
 PHP);
         foreach ([' --dry-run', ''] as $mode) {
             $this->cli('--in in --managed --out out --autoload in/queries.php --autoload-policy any' . $mode,
-                1, "App\\Queries #[Mapper] Invalid namespace 'App\\Bad-Name'");
+                1, "App\\Queries #[Mapper] {$reason}");
             self::assertSame($before, $this->snapshot($this->out));
         }
     }

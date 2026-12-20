@@ -41,6 +41,11 @@ final readonly class MapperDraft
         if ($id !== null) {
             $profile = $error->statementProfile;
             $line = $this->lines[$id][$profile ?? ''] ?? null;
+            $interface = $this->mapper->getInterface();
+            if ($line === null && $error->xmlLine === null && isset($interface->methods[$id])
+                && $this->mapper->getStatement($id) !== null) {
+                return $error->inMethod($interface->name, $id);
+            }
             $offset = $error->lineOffset;
         } elseif ($kind !== null && $definition !== null) {
             $profile = $this->mapper->getProfile();

@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Parser;
 
+use Archetype\Codegen\Ir\InterfaceIr;
 use Archetype\Codegen\Ir\SignatureTypeIr;
 use Archetype\Codegen\Ir\StatementIr;
 use Archetype\Codegen\MappingException;
@@ -26,41 +27,61 @@ final class AttributeParser
     public function parseDraft(string $interfaceFqcn, ?SqlDialect $dialect = null): MapperDraft
     {
         $interface = (new InterfaceSignatureReader())->read($interfaceFqcn);
-        $ref = new \ReflectionClass($interfaceFqcn);
-        $mapperAttrs = $ref->getAttributes(Mapper::class);
-        if ($mapperAttrs === []) {
-            throw new MappingException(
-                "Missing #[Mapper] attribute on interface {$interfaceFqcn}"
-            );
-        }
-
-        /** @var Mapper $mapperAttr */
-        $mapperAttr = $mapperAttrs[0]->newInstance();
-
+        $definition = self::mapperAttribute($interfaceFqcn)
+            ?? throw new MappingException("Missing #[Mapper] attribute on interface {$interfaceFqcn}");
         try {
-            $mapper = (new MapperFactory())->create($mapperAttr->namespace);
+            $mapper = (new MapperFactory())->create($definition->namespace);
         } catch (MappingException $error) {
-            throw new MappingException("{$interfaceFqcn} #[Mapper] " . $error->description, previous: $error);
+            throw self::mapperError($interfaceFqcn, $error);
         }
-        $mapper->setInterface($interface);
         $draft = new MapperDraft($mapper, dialect: $dialect);
-        $this->collectInto($draft, $interfaceFqcn, $mapperAttr->client);
+        $this->addStatements($draft, $interface, $definition->client);
         return $draft;
+    }
+
+    /** @internal Discovery needs the XML path before the inputs can be merged. */
+    public static function mapperAttribute(string $interfaceFqcn): ?Mapper
+    {
+        $attributes = (new \ReflectionClass($interfaceFqcn))->getAttributes(Mapper::class);
+        try {
+            return $attributes === [] ? null : $attributes[0]->newInstance();
+        } catch (\Error $error) {
+            throw self::mapperError($interfaceFqcn, $error);
+        }
+    }
+
+    private static function mapperError(string $interface, \Throwable $error): MappingException
+    {
+        return new MappingException("{$interface} #[Mapper] " . $error->getMessage(), previous: $error);
     }
 
     public function collectInto(
         MapperDraft $draft,
         string $interfaceFqcn,
-        string $defaultClient = 'default',
+        ?Mapper $definition = null,
     ): void {
         $draft->assertOpen();
-        $mapper = $draft->mapper;
-        $interface = $mapper->getInterface();
+        $interface = $draft->mapper->getInterface();
         if ($interface === null || $interface->name !== $interfaceFqcn) {
             $interface = (new InterfaceSignatureReader())->read($interfaceFqcn);
-            $mapper->setInterface($interface);
         }
+        // XML owns the class names. A supplied #[Mapper] still has to be valid.
+        $definition ??= self::mapperAttribute($interfaceFqcn);
+        if ($definition !== null) {
+            try {
+                (new MapperFactory())->validateNamespace($definition->namespace);
+            } catch (MappingException $error) {
+                throw self::mapperError($interfaceFqcn, $error);
+            }
+        }
+        $this->addStatements($draft, $interface, $definition->client ?? 'default');
+    }
 
+    private function addStatements(MapperDraft $draft, InterfaceIr $interface, string $defaultClient): void
+    {
+        $mapper = $draft->mapper;
+        $mapper->setInterface($interface);
+        $interfaceFqcn = $interface->name;
         $ref = new \ReflectionClass($interfaceFqcn);
 
         $builder = new StatementBuilder(new SqlNodeBuilder(dialect: $draft->dialect));
@@ -76,10 +97,7 @@ final class AttributeParser
                 }
                 $statement = $builder->build($node, $mapper);
             } catch (MappingException $error) {
-                // The temporary DOM has no source lines in the user's mapping.
-                throw new MappingException(
-                    "{$interfaceFqcn}::{$name}() " . $error->description, previous: $error, statementId: $name,
-                );
+                throw $error->inMethod($interfaceFqcn, $name);
             }
             $mapper->addStatement($statement);
         }
@@ -97,27 +115,20 @@ final class AttributeParser
         foreach (self::STATEMENT_ATTRIBUTES as $attrClass => $kind) {
             $attrs = $method->getAttributes($attrClass);
             if ($attrs !== []) {
-                if ($stmtAttr !== null) {
-                    throw new MappingException(
-                        "Method {$method->getName()} has multiple statement attributes"
-                    );
+                if ($stmtAttr !== null || count($attrs) > 1) {
+                    throw new MappingException('Method has multiple statement attributes');
                 }
-                $stmtAttr = $attrs[0]->newInstance();
+                $stmtAttr = self::methodAttribute($attrs[0]);
                 $stmtKind = $kind;
             }
         }
 
-        // Check for ResultMap without a statement attribute
         $resultMapAttrs = $method->getAttributes(ResultMap::class);
+        if (count($resultMapAttrs) > 1) {
+            throw new MappingException('Method has multiple #[ResultMap] attributes');
+        }
         if ($resultMapAttrs !== [] && $stmtKind !== StatementIr::KIND_SELECT) {
-            if ($stmtAttr === null) {
-                throw new MappingException(
-                    "#[ResultMap] on method {$method->getName()} requires a #[Select] attribute"
-                );
-            }
-            throw new MappingException(
-                "#[ResultMap] on method {$method->getName()} is only allowed with #[Select]"
-            );
+            throw new MappingException('#[ResultMap] requires a #[Select] attribute');
         }
 
         if ($stmtAttr === null || $stmtKind === null) {
@@ -150,7 +161,7 @@ final class AttributeParser
         $node->setAttribute('client', $stmtAttr->client ?? $defaultClient);
         if ($stmtAttr instanceof Select) {
             if ($resultMapAttrs !== []) {
-                $node->setAttribute('resultMap', $resultMapAttrs[0]->newInstance()->id);
+                $node->setAttribute('resultMap', self::methodAttribute($resultMapAttrs[0])->id);
             }
             $resultType = $stmtAttr->resultType;
             if ($resultType === null && $resultMapAttrs === [] && $return->builtin) {
@@ -164,5 +175,19 @@ final class AttributeParser
             }
         }
         return $node;
+    }
+
+    /**
+     * @template T of object
+     * @param \ReflectionAttribute<T> $attribute
+     * @return T
+     */
+    private static function methodAttribute(\ReflectionAttribute $attribute): object
+    {
+        try {
+            return $attribute->newInstance();
+        } catch (\Error $error) {
+            throw new MappingException($error->getMessage(), previous: $error);
+        }
     }
 }

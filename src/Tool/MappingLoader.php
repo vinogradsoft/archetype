@@ -4,6 +4,8 @@ declare(strict_types=1);
 namespace Archetype\Tool;
 
 use Archetype\Codegen\MappingCompiler;
+use Archetype\Codegen\MappingException;
+use Archetype\Codegen\Parser\AttributeParser;
 use Archetype\Mapping\Mapper;
 
 /** @internal Mapping discovery and compilation for offline tools. */
@@ -107,11 +109,14 @@ final readonly class MappingLoader
                     }
                     continue;
                 }
-                $attributes = (new \ReflectionClass($fqcn))->getAttributes(Mapper::class);
-                if ($attributes === []) {
+                try {
+                    $mapper = AttributeParser::mapperAttribute($fqcn);
+                } catch (MappingException $error) {
+                    $this->fail($error->getMessage());
+                }
+                if ($mapper === null) {
                     continue;
                 }
-                $mapper = $attributes[0]->newInstance();
                 $interfaces[$fqcn] = $mapper;
                 if ($mapper->xml !== null) {
                     $hybridFiles[$fqcn] = $input->addHybridXml($root, $mapper->xml, $fqcn);

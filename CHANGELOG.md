@@ -15,6 +15,7 @@
 
 ### Changed
 
+- `AttributeParser::collectInto()` now reads `#[Mapper]` automatically. Omit the old client string or pass an `Archetype\Mapping\Mapper` object as the third argument. [Hybrid mappings](docs/en/mapping.md#return-a-list-or-an-object) use XML for class names and the attribute's client for added methods unless a method specifies its own client. Regenerate if a custom draft build previously lost that client.
 - `StubGenerator::generate()` now returns `GeneratedFiles`. Use `->all()` for the path-to-source array. Replace `$generator->write($mapping, $dir)` with `$output = $generator->generate($mapping)` followed by `GenerationPublisher::publish($output, $dir)->paths`. For custom sources, use `GeneratedFiles::add()` before publication. Both `write()` and `writeFiles()` were removed. See the [PHP example](docs/en/mapping.md#integrate-with-the-compiler). The CLI is unchanged.
 - For a secondary read, replace `$path->query` and `$path->lazy` with the [typed load plan](docs/en/mapping.md#integrate-with-the-compiler) in `$path->load`. Resolve `selectId` and, for a batch, `batchSelectId` with `$mapping->select($id)`. Both draft validation and compilation reject simultaneous lazy and batch loading.
 - Compiler integrations can read `$mapping->objects->discriminators[$baseId]` for the resolved cases and distinct target maps. For writable relations, replace `MapperIr::relationTargets($relation)` with `$mapping->writes->graph->targets($owner, $relation)`. Invalid discriminator contracts now identify the declaring result map in XML.

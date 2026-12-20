@@ -52,6 +52,15 @@ final class MappingException extends \RuntimeException
         );
     }
 
+    /** A PHP method is the source even when its SQL was parsed through a temporary DOM. */
+    public function inMethod(string $interface, string $method): self
+    {
+        return new self(
+            "{$interface}::{$method}() " . $this->description, previous: $this,
+            statementId: $method, statementProfile: $this->statementProfile,
+        );
+    }
+
     public function inDefinition(
         string $kind,
         string $id,

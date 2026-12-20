@@ -212,6 +212,10 @@ For a method returning `array`, a plain select gives a list of rows. Add `result
 
 To read objects with an attributed method, define a result map in XML. Set the `xml` argument of `#[Mapper]` to the file path relative to the input directory. Reference the map with `#[ResultMap('StationMap')]` on the method. Define each statement once. The [attribute guide](../ru/reference/attribute-mapping.md) has a complete example.
 
+In a hybrid mapping, both namespaces must be valid and may differ. The merged XML determines the generated class names, including any `name` or `classPrefix` setting. A `client: 'primary'` setting in `#[Mapper]` applies only to attributed statements. A method can override it with `client: 'replica'`. XML statements without a `client` use `default`.
+
+Use only one statement attribute per method. You can add one `#[ResultMap]` alongside `#[Select]`. Errors in these declarations identify the interface and method.
+
 ### Write SQL in an attribute
 
 Ordinary SQL in a PHP attribute can contain `id < #{limit}`, `mask & 1` and the literal `'<if>'`. An opening `if`, `choose`, `where`, `set`, `trim`, `foreach` or `bind` tag outside SQL quotes and comments makes the whole string an XML fragment. Follow XML escaping rules throughout that fragment, including in SQL literals. For example, write `<if test="limit != null">AND id &lt; #{limit}</if>`. Use `when` and `otherwise` inside `choose`. For dialect-specific quoting, select the same [target](cli.md) when checking and generating the mapper.
@@ -387,6 +391,8 @@ $schema = $draft->schema;
 (new AttributeParser())->collectInto($draft, OrderQueries::class);
 $mapping = $compiler->compileDraft($draft);
 ```
+
+`collectInto()` reads `#[Mapper]` on the interface and falls back to the `default` client when the attribute is absent. If you previously passed a client name as the third argument, omit it to use the declaration. If your loader already has the definition, pass the `Archetype\Mapping\Mapper` object as the third argument. The parser then validates and uses that object without reading the attribute again.
 
 `validateDraft()` resolves references and checks the selected statements on an independent, sealed `MapperIr`. It allows interface methods without statements, but all references from the selected statements must resolve. The draft stays open even when a check fails. You can add definitions and check again. The earlier `$view` still contains only `byId`. The same read-only contract applies to the results of `validateFile()`, `validateXml()` and `validateAttributes()`.
 

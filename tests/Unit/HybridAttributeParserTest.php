@@ -11,9 +11,52 @@ use Archetype\Codegen\Parser\AttributeParser;
 use Archetype\Codegen\Parser\MapperXmlDocument;
 use Archetype\Codegen\Parser\MapperXmlParser;
 use Archetype\Mapping\Mapper;
+use Archetype\Mapping\ResultMap;
+use Archetype\Mapping\Select;
+use Archetype\Mapping\Update;
 use PHPUnit\Framework\TestCase;
 use Test\Support\Interfaces\HybridDuplicateRepository;
 use Test\Support\Interfaces\HybridOrderRepository;
+use Test\Support\Interfaces\ResultMapWithoutSelectRepository;
+
+#[Mapper('App\Bad-Name', xml: 'report.xml')]
+interface InvalidHybridName
+{
+    #[Select('SELECT 1')]
+    public function value(): int;
+}
+
+#[Mapper('App\Report')]
+interface RepeatedSelect
+{
+    #[Select('SELECT 1')]
+    #[Select('SELECT 2')]
+    public function read(): int;
+}
+
+#[Mapper('App\Report')]
+interface AmbiguousOperation
+{
+    #[Select('SELECT 1')]
+    #[Update('UPDATE items SET active = 1')]
+    public function change(): int;
+}
+
+#[Mapper('App\Report')]
+interface RepeatedMap
+{
+    #[Select('SELECT 1')]
+    #[ResultMap('First')]
+    #[ResultMap('Second')]
+    public function read(): array;
+}
+
+#[Mapper('App\Report')]
+interface MissingSqlArgument
+{
+    #[Select]
+    public function read(): int;
+}
 
 final class HybridAttributeParserTest extends TestCase
 {
@@ -66,6 +109,62 @@ final class HybridAttributeParserTest extends TestCase
     {
         yield 'direct' => [false];
         yield 'after partial validation' => [true];
+    }
+
+    /** @dataProvider hybridCompilation */
+    public function testXmlCannotHideAnInvalidAttributeNamespace(bool $partial): void
+    {
+        $compiler = new MappingCompiler();
+        $xml = '<mapper namespace="App\XmlReport"/>';
+        $interface = InvalidHybridName::class;
+        try {
+            if ($partial) {
+                $draft = (new MapperXmlParser())->parseDraft($xml, $interface);
+                $compiler->validateDraft($draft);
+                (new AttributeParser())->collectInto($draft, $interface);
+            } else {
+                $compiler->compileXml($xml, $interface, hybrid: new Mapper('App\Bad-Name'));
+            }
+            self::fail('The discarded attribute namespace still needs to be valid.');
+        } catch (MappingException $error) {
+            self::assertStringContainsString($interface . ' #[Mapper]', $error->description);
+            self::assertStringContainsString("Invalid namespace 'App\\Bad-Name'", $error->description);
+            self::assertNull($error->xmlLine);
+            if ($partial) {
+                self::assertSame('App\XmlReport', $draft->mapper->getNamespace());
+                self::assertSame([], $draft->mapper->getStatements());
+            }
+        }
+    }
+
+    public static function invalidAttributes(): iterable
+    {
+        yield 'missing select' => [ResultMapWithoutSelectRepository::class, 'badMethod', '#[ResultMap]'];
+        yield 'different operations' => [AmbiguousOperation::class, 'change', 'multiple statement attributes'];
+        yield 'same operation twice' => [RepeatedSelect::class, 'read', 'multiple statement attributes'];
+        yield 'two maps' => [RepeatedMap::class, 'read', 'multiple #[ResultMap] attributes'];
+        yield 'missing SQL argument' => [MissingSqlArgument::class, 'read', 'Select'];
+    }
+
+    /** @dataProvider invalidAttributes */
+    public function testBothAttributePathsIdentifyInvalidMethods(string $interface, string $method, string $reason): void
+    {
+        $parser = new AttributeParser();
+        $draft = (new MapperXmlParser())->parseDraft('<mapper namespace="App\Report"/>');
+        foreach ([
+            fn() => $parser->parseDraft($interface),
+            fn() => $parser->collectInto($draft, $interface),
+        ] as $parse) {
+            try {
+                $parse();
+                self::fail('Invalid method was accepted.');
+            } catch (MappingException $error) {
+                self::assertStringContainsString("{$interface}::{$method}()", $error->description);
+                self::assertStringContainsString($reason, $error->description);
+                self::assertSame($method, $error->statementId);
+                self::assertNull($error->xmlLine);
+            }
+        }
     }
 
     /** @dataProvider hybridCompilation */
