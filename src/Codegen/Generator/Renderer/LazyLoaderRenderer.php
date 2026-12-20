@@ -38,8 +38,7 @@ final class LazyLoaderRenderer
         $lazyClassExpr = '\\' . $plan->proxyClass;
         $methodName = $statement->id;
         $hydrator = $this->context->methods($plan->target)->hydrate;
-        $backref = $query->backref;
-        $backrefAssignAccess = $query->backrefAssignAccess;
+        $backref = $plan->backref;
         $tx = $scope->local('__readTx');
         $lines = $this->identityMapRenderer->renderReadTransaction($statement, $tx);
         $lines[] = $scope->local('__scope') . ' = ' . $this->identityMapRenderer->readScope($tx) . ';';
@@ -58,7 +57,7 @@ final class LazyLoaderRenderer
             if ($backref !== null) {
                 $lines[] = 'if ($parent !== null) {';
                 $lines[] = '    foreach ($items as $item) {';
-                array_push($lines, ...$relations->renderAssignment('$item', $backref, '$parent', $backrefAssignAccess, 8, lazyLoad: true));
+                array_push($lines, ...$relations->renderAssignment('$item', $backref, '$parent', 8, lazyLoad: true));
                 $lines[] = '    }';
                 $lines[] = '}';
             }
@@ -72,7 +71,7 @@ final class LazyLoaderRenderer
             $lines[] = "\$this->objectConstructor->{$hydrator}(\$obj, {$rowVar});";
             if ($backref !== null) {
                 $lines[] = "if (\$parent !== null) {";
-                array_push($lines, ...$relations->renderAssignment('$obj', $backref, '$parent', $backrefAssignAccess, 4, lazyLoad: true));
+                array_push($lines, ...$relations->renderAssignment('$obj', $backref, '$parent', 4, lazyLoad: true));
                 $lines[] = "}";
             }
         }

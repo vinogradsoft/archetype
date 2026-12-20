@@ -206,6 +206,33 @@ For a method returning `array`, a plain select gives a list of rows. Add `result
 
 To read objects with an attributed method, define a result map in XML. Set the `xml` argument of `#[Mapper]` to the file path relative to the input directory. Reference the map with `#[ResultMap('StationMap')]` on the method. Define each statement once. The [attribute guide](../ru/reference/attribute-mapping.md) has a complete example.
 
+## Check property access
+
+When the class is available at build time, the compiler checks the methods and properties used by the selected statements, snapshots and graph writes. For example, this field requires `recordName()` when the mapper fills the object.
+
+```xml
+<result column="name" property="name" writeAccess="setter" setter="recordName"/>
+```
+
+Even if `$name` is public, a missing `recordName()` raises `MappingException` during compilation. The error identifies the map, property, method and XML line. The compiler checks instance methods for visibility and argument count. Getters must work with zero arguments and setters must accept one. Optional and variadic parameters are supported.
+
+| Operation | Access at the call site |
+|---|---|
+| Construct without calling the constructor or refill an existing instance | The closure runs in the mapped class scope. It can call a private setter on that class or an inherited protected setter. A parent's private method is outside that scope. |
+| Call the constructor | Properties passed to the constructor need no setter on the first load. Any remaining setters must be public. |
+| Build an `embeddableMap` | The builder calls setters from outside the class, including when it bypasses the constructor. |
+| Read SQL arguments, identities and snapshots | The mapper calls getters from outside the class. An ID check after assignment can also call the getter inside the bound closure. |
+| Advance or restore an optimistic version | Both calls use the field's `writeAccess`. The mapper needs a public setter or a mutable property. |
+| Set a relation, back-reference or separately returned key | The receiving map's `assign` policy selects a public setter or property access. |
+
+A locking read can refresh an existing object without calling its constructor again. A lazy association and `returning="*"` with `assignToParam` also fill existing objects. Check the write path for constructor arguments when using these operations.
+
+Property access respects private parent fields, `private(set)` and PHP 8.4 hooks. A get-only virtual property can supply a snapshot but cannot receive a direct assignment. A `readonly` property can be initialized once. A different value on refresh raises an error.
+
+The compiler leaves unknown types, methods supplied by concrete implementations of interfaces, SQL array inputs and supported `__get`, `__set` and `__call` operations to PHP. A key with no backing property needs declared public accessors for rollback. If the getter can return `null`, the setter must accept it.
+
+Regenerate the mapper classes together after changing accessors. For ID parameters passed by reference, the generated code keeps the original value for comparison. Changing the identity in a setter or constructor raises `UnexpectedValueException` before the mapper registers the object.
+
 ## Preserve the identity of a row
 
 Imagine a station with the code `001`. Casting it to an integer would make it indistinguishable from `1`. Archetype rejects the conversion with `UnexpectedValueException`. Converting the string `"1"` to the integer `1` is fine because the key stays the same. Use a string for identifiers with significant leading zeroes. For a composite key, select every key column. The same rule applies to each part.

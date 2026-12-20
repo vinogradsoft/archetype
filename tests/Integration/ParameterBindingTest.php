@@ -77,7 +77,14 @@ final class HookedAccount
     }
 }
 
-final class ComputedAccount
+interface AccountContract {}
+
+interface ContractQueries
+{
+    public function read(AccountContract $user): array;
+}
+
+final class ComputedAccount implements AccountContract
 {
     public static int $calls = 0;
 
@@ -374,6 +381,20 @@ XML, self::XML);
         $this->expectException(MappingException::class);
         $this->expectExceptionMessage("Relation select 'getPostsByUser' parameter 'user' must accept a scalar column");
         (new MappingCompiler())->compileXml($xml);
+    }
+
+    public function testInterfaceCanLeaveAnExplicitMethodToItsImplementation(): void
+    {
+        $mapper = $this->mapper('ContractGetter', <<<'XML'
+<mapper namespace="Test\Generated\BlogParams" interface="Test\Integration\BlogParams\ContractQueries">
+  <propertyMap id="Account" type="Test\Integration\BlogParams\AccountContract">
+    <property name="id" access="method" method="number"/>
+  </propertyMap>
+  <select id="read" resultType="array">SELECT #{user.id} AS n</select>
+</mapper>
+XML);
+        self::assertSame(19, $mapper->read(new ComputedAccount())[0]['n']);
+        self::assertStringContainsString('$user->number()', $this->dataAccess);
     }
 
     public function testExplicitGetterKeepsItsNameWhenHandledByMagicCall(): void

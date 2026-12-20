@@ -13,5 +13,6 @@ final readonly class HydratedProperty
         public bool $privateParent,
         public ?string $readonlyOwner,
         public bool $checkIdentity,
+        public bool $preserveIdentity,
     ) {}
 }

@@ -16,10 +16,9 @@ final readonly class RelationNode
     public function __construct(
         public int $id,
         public ?string $kind,
-        public ?string $property,
+        public ?PropertyAssignment $assignment,
         public ?string $collectionClass,
-        public ?string $backref,
-        public ?string $assignAccess,
+        public ?PropertyAssignment $backref,
         public ResultMapIr $resultMap,
         public string $prefix,
         public array $columns,

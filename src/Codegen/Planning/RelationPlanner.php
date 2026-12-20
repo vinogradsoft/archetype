@@ -32,7 +32,8 @@ final class RelationPlanner
                 $secondary[$query->batchSelectId] = true;
             }
             if ($query->relation->isLazy()) {
-                $lazy[$key] = LazyRelationPlanner::plan($mapper, $query);
+                $backref = $this->backref($query->parent, $query->relation, $query->target);
+                $lazy[$key] = LazyRelationPlanner::plan($mapper, $query, $backref);
             }
         }
         $this->secondary = $secondary;
@@ -104,14 +105,17 @@ final class RelationPlanner
         ResultMapIr $resultMap,
         string $prefix,
         array $path,
-        ?RelationMapIr $relation
+        ?RelationMapIr $relation,
+        ?ResultMapIr $parent = null,
     ): RelationNode {
         $id = $relation === null ? 0 : ++$this->relationNodeIndex;
         $kind = $relation?->getKind();
-        $property = $relation?->getProperty();
         $collectionClass = $relation?->getCollectionClass();
-        $backref = $relation?->getBackref();
-        $assignAccess = RelationQuery::assignAccess($mapper, $resultMap);
+        $assignment = $backref = null;
+        if ($relation !== null && $parent !== null) {
+            $assignment = $this->assignment($parent, $relation);
+            $backref = $this->backref($parent, $relation, $resultMap);
+        }
 
         $currentId = $resultMap->getId();
         if (in_array($currentId, $path, true)) {
@@ -125,8 +129,12 @@ final class RelationPlanner
         foreach (array_merge($resultMap->getAssociations(), $resultMap->getCollections()) as $childRelation) {
             if ($childRelation->getSelectId() !== null) {
                 $key = RelationQuery::key($resultMap, $childRelation);
+                $query = $this->queries[$key];
+                $lazy = $this->lazy[$key] ?? null;
                 $selectRelations[] = new RelationSelect(
-                    ++$this->selectRelationIndex, $prefix, $this->queries[$key], $this->lazy[$key] ?? null,
+                    ++$this->selectRelationIndex, $prefix, $query, $lazy,
+                    $this->assignment($resultMap, $childRelation),
+                    $lazy === null ? $this->backref($resultMap, $childRelation, $query->target) : null,
                 );
                 continue;
             }
@@ -139,16 +147,15 @@ final class RelationPlanner
                 throw new \RuntimeException("Unknown resultMap id: {$resultMapId}");
             }
             $childPrefix = $prefix . ($childRelation->getColumnPrefix() ?? '');
-            $children[] = $this->buildRelationNode($mapper, $target, $childPrefix, $path, $childRelation);
+            $children[] = $this->buildRelationNode($mapper, $target, $childPrefix, $path, $childRelation, $resultMap);
         }
 
         return new RelationNode(
             $id,
             $kind,
-            $property,
+            $assignment,
             $collectionClass,
             $backref,
-            $assignAccess,
             $resultMap,
             $prefix,
             $mapper->resultMapColumns($resultMap),
@@ -156,5 +163,33 @@ final class RelationPlanner
             $selectRelations,
             $children,
         );
+    }
+
+    private function assignment(ResultMapIr $parent, RelationMapIr $relation): PropertyAssignment
+    {
+        $assignment = PropertyAccessPlanner::assignment($this->mapper, $parent, $relation->getProperty());
+        (new PropertyAccessPlanner($parent))->checkWrite($assignment);
+        return $assignment;
+    }
+
+    private function backref(
+        ResultMapIr $parent,
+        RelationMapIr $relation,
+        ?ResultMapIr $target,
+    ): ?PropertyAssignment {
+        $name = $relation->getBackref();
+        if ($name === null) {
+            return null;
+        }
+        $backref = PropertyAccessPlanner::assignment($this->mapper, $target, $name);
+        try {
+            if ($target !== null) {
+                (new PropertyAccessPlanner($target))->checkWrite($backref);
+            }
+        } catch (PropertyPlanException $error) {
+            // The backref is declared on the owner's relation, even when the target has no such field.
+            throw new PropertyPlanException($parent, $relation->getProperty(), 'Invalid backref to ' . $error->getMessage());
+        }
+        return $backref;
     }
 }

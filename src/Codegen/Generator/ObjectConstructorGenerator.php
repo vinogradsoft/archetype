@@ -208,7 +208,7 @@ PHP;
         HydrationPlan $plan,
     ): string {
         $type = '\\' . ltrim($resultMap->getType(), '\\');
-        $lines = $this->renderFieldValues($resultMap);
+        $lines = $this->renderFieldValues($resultMap, $plan);
         foreach ($resultMap->getEmbeddables() as $embeddable) {
             $map = $mapper->getEmbeddableMap($embeddable->getMapId());
             if ($map === null) {
@@ -244,7 +244,7 @@ PHP;
     ): string
     {
         $type = '\\' . ltrim($resultMap->getType(), '\\');
-        $reads = $this->renderFieldValues($resultMap);
+        $reads = $this->renderFieldValues($resultMap, $plan);
         $builders = [];
         foreach ($resultMap->getEmbeddables() as $embeddable) {
             $map = $mapper->getEmbeddableMap($embeddable->getMapId());
@@ -343,7 +343,7 @@ PHP;
     {
         $type = '\\' . ltrim($map->getType(), '\\');
         $methodName = GeneratedNames::embeddableBuilder($map->getType());
-        $lines = $this->renderFieldValues($map);
+        $lines = $this->renderFieldValues($map, $plan);
         array_push($lines, ...$this->renderConstruction($plan, $type));
         $lines[] = 'return $obj;';
         $bodyWriter = new CodeWriter(4, 8);
@@ -361,7 +361,7 @@ PHP;
     /**
      * @return string[]
      */
-    private function renderFieldValues(ResultMapIr|EmbeddableMapIr $map): array
+    private function renderFieldValues(ResultMapIr|EmbeddableMapIr $map, HydrationPlan $plan): array
     {
         $reads = $conversions = $nulls = [];
         foreach ($map->getFields() as $field) {
@@ -394,6 +394,9 @@ PHP;
                 }
                 $conversions[] = '}';
             }
+            if ($plan->properties[$property]->preserveIdentity) {
+                $conversions[] = "\$original_{$property} = {$value};";
+            }
             if ($field->isRequired()) {
                 $conversions[] = "if ({$value} === null) {";
                 $conversions[] = "    throw new \\RuntimeException('Missing required field: {$property}');";
@@ -423,7 +426,7 @@ PHP;
                 && !($constructing && in_array($property, $plan->constructor ?? [], true))) {
                 continue;
             }
-            $value = $this->fieldValueVar($property);
+            $value = $plan->properties[$property]->preserveIdentity ? '$original_' . $property : $this->fieldValueVar($property);
             $actual = $this->access->renderMappedRead($map, '$obj', $property);
             array_push($lines, ...$this->context->renderIdentityCheck($value, $actual, $property));
         }

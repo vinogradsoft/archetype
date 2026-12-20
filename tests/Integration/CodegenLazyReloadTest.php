@@ -26,6 +26,11 @@ class ShelfItem
     private int $id;
     private string $title;
 
+    public function __construct(string $title = '')
+    {
+        $this->title = $title;
+    }
+
     public function label(): string
     {
         return $this->id . ': ' . $this->title;
@@ -231,6 +236,32 @@ final class CodegenLazyReloadTest extends TestCase
         }
         $shelf->items->onAdd = static function (): void {};
         self::assertSame(['1: saved'], $shelf->items->labels());
+    }
+
+    public function testLazyAssociationFillsTheProxyWithoutCallingTheConstructor(): void
+    {
+        $xml = str_replace(
+            'id="Featured" type="Test\Integration\ShelfHighlight"',
+            'id="Featured" type="Test\Integration\ShelfHighlight" constructor="auto" writeAccess="setter"',
+            self::XML,
+        );
+        $xml = str_replace('<id property="id"', '<id writeAccess="reflection" property="id"', $xml);
+        $compiler = new MappingCompiler();
+        $eager = str_replace('column="id" lazy="true"/>', 'column="id"/>', $xml);
+        self::assertSame(['title'], $compiler->compileXml($eager)->objects->results['Featured']->constructor);
+
+        $this->expectException(MappingException::class);
+        $this->expectExceptionMessage('ShelfHighlight::setTitle()');
+        $compiler->compileXml($xml);
+    }
+
+    public function testDiscriminatorCaseRequiresItsOwnHydrationSetter(): void
+    {
+        $this->expectException(MappingException::class);
+        $this->expectExceptionMessage('SpecialShelfItem::setId()');
+        (new MappingCompiler())->compileXml(str_replace(
+            '<resultMap id="Special"', '<resultMap id="Special" writeAccess="setter"', self::XML,
+        ));
     }
 
     public function testAnAssociationProxyCannotChangeClassBasedOnADiscriminator(): void

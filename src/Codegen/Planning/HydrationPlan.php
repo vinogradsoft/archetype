@@ -7,13 +7,13 @@ namespace Archetype\Codegen\Planning;
 final readonly class HydrationPlan
 {
     /**
+     * @param array<string, string|null> $additionalReads Getter or scoped property access for relations and write-only values.
      * @param list<string>|null $constructor
      * @param array<string, HydratedProperty> $properties In assignment order.
      */
     public function __construct(
         public ?array $constructor,
         public array $properties,
-        // Relations and write-only values (e.g. the previous owner ID) have no field mapping.
-        public bool $useGettersForUnmappedReads,
+        public array $additionalReads,
     ) {}
 }

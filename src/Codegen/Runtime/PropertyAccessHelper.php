@@ -106,7 +106,7 @@ final class PropertyAccessHelper
         $type = new \ReflectionClass($class);
         $plan = ['kind' => 'missing'];
         if ($access === 'method') {
-            if ($method !== null && MappedProperty::callableGetter($type, $method)) {
+            if ($method !== null && MappedProperty::callError($type, $method, 0) === null) {
                 $plan = ['kind' => 'method', 'name' => $method];
             }
         } elseif ($access === 'getter' || $access === 'auto') {

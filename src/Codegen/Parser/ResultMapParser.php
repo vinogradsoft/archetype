@@ -23,7 +23,8 @@ final readonly class ResultMapParser
         private FieldMappingParser $fields,
     ) {}
 
-    public function parseResultMap(DOMElement $node, MapperIr $mapper): void
+    /** @return array<string, int> Source line by property. */
+    public function parseResultMap(DOMElement $node, MapperIr $mapper): array
     {
         $this->assertAllowedAttributes($node, [
             'id',
@@ -107,6 +108,7 @@ final readonly class ResultMapParser
             $deleteId
         );
         $map->setCache($cacheUsage, $cacheRegion);
+        $lines = [];
         $constructorArgs = null;
         $discriminator = null;
 
@@ -127,7 +129,9 @@ final readonly class ResultMapParser
                 continue;
             }
             if ($tag === FieldMapIr::KIND_ID || $tag === FieldMapIr::KIND_RESULT) {
-                $map->addField($this->fields->parseField($child, $mapper, $id));
+                $field = $this->fields->parseField($child, $mapper, $id);
+                $map->addField($field);
+                $lines[$field->getProperty()] = $child->getLineNo();
                 continue;
             }
 
@@ -136,6 +140,7 @@ final readonly class ResultMapParser
                 if ($relation === null) {
                     continue;
                 }
+                $lines[$relation->getProperty()] = $child->getLineNo();
                 if ($tag === RelationMapIr::KIND_ASSOCIATION) {
                     $map->addAssociation($relation);
                 } else {
@@ -152,6 +157,7 @@ final readonly class ResultMapParser
                 }
                 $mapId = $this->requireAttribute($child, 'map');
                 $columnPrefix = $this->readOptionalAttribute($child, 'columnPrefix');
+                $lines[$property] = $child->getLineNo();
                 $map->addEmbeddable(new EmbeddableRefIr($property, $mapId, $columnPrefix));
                 continue;
             }
@@ -200,9 +206,11 @@ final readonly class ResultMapParser
                 $this->schema->addTable($table);
             }
         }
+        return $lines;
     }
 
-    public function parseEmbeddableMap(DOMElement $node, MapperIr $mapper): void
+    /** @return array<string, int> Source line by property. */
+    public function parseEmbeddableMap(DOMElement $node, MapperIr $mapper): array
     {
         $this->assertAllowedAttributes($node, [
             'id',
@@ -247,6 +255,7 @@ final readonly class ResultMapParser
             $nullIfAny
         );
 
+        $lines = [];
         $constructorArgs = null;
         foreach (MapperXmlDocument::elements($node) as $child) {
             $tag = $child->nodeName;
@@ -258,7 +267,9 @@ final readonly class ResultMapParser
                 continue;
             }
             if ($tag === FieldMapIr::KIND_RESULT) {
-                $map->addField($this->fields->parseField($child, $mapper, $id, embedded: true));
+                $field = $this->fields->parseField($child, $mapper, $id, embedded: true);
+                $map->addField($field);
+                $lines[$field->getProperty()] = $child->getLineNo();
                 continue;
             }
 
@@ -281,6 +292,7 @@ final readonly class ResultMapParser
         }
 
         $mapper->addEmbeddableMap($map);
+        return $lines;
     }
 
     /**

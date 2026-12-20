@@ -14,6 +14,7 @@ final class MapperDraft
     /**
      * @param list<array{StatementIr, string}> $lookups
      * @param array<string, array<string, int>> $definitions Map kind and ID in the source document.
+     * @param array<string, array<string, array<string, int>>> $propertyLines Kind, map ID and property.
      * @param array<string, array<string, int>> $lines Statement and profile in the source document.
      */
     public function __construct(
@@ -23,6 +24,7 @@ final class MapperDraft
         private readonly array $lines = [],
         public readonly ?SqlDialect $dialect = null,
         private readonly array $definitions = [],
+        private readonly array $propertyLines = [],
     ) {}
 
     public function addLookup(StatementIr $statement, string $lookup): void
@@ -39,6 +41,11 @@ final class MapperDraft
     public function definitionLine(string $kind, string $id): ?int
     {
         return $this->definitions[$kind][$id] ?? null;
+    }
+
+    public function propertyLine(string $kind, string $id, string $property): ?int
+    {
+        return $this->propertyLines[$kind][$id][$property] ?? null;
     }
 
     public function lineOf(StatementIr $statement): ?int

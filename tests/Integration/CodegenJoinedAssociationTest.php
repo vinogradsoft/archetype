@@ -18,6 +18,13 @@ final class Shipment
     public int $id;
     public ?Depot $depot;
     public ?Destination $destination;
+    public int $assignments = 0;
+
+    public function setDepot(?Depot $depot): void
+    {
+        ++$this->assignments;
+        $this->depot = $depot;
+    }
 }
 
 final class Depot
@@ -25,6 +32,13 @@ final class Depot
     public ?Shipment $shipment = null;
     public int $region;
     public int $id;
+    public int $assignments = 0;
+
+    public function setShipment(Shipment $shipment): void
+    {
+        ++$this->assignments;
+        $this->shipment = $shipment;
+    }
 }
 
 final class Destination
@@ -43,9 +57,76 @@ interface ShipmentRepository
     public function all(): array;
 }
 
+interface ShipmentLookup extends ShipmentRepository
+{
+    public function findDepot(int $id): ?Depot;
+}
+
 /** @requires extension pdo_sqlite */
 final class CodegenJoinedAssociationTest extends TestCase
 {
+    private const string ASSIGN = <<<'XML'
+        <mapper namespace="Test\Integration" classPrefix="Assigned" interface="Test\Integration\ShipmentLookup" assign="setter">
+          <resultMap id="Shipment" type="Test\Integration\Shipment" writeAccess="reflection">
+            <id property="id" column="id"/>
+            <association property="depot" select="findDepot" column="id" backref="shipment"/>
+          </resultMap>
+          <resultMap id="Depot" type="Test\Integration\Depot">
+            <id property="id" column="id"/>
+          </resultMap>
+          <select id="all" resultMap="Shipment">SELECT 1 AS id, 10 AS depot_id</select>
+          <select id="findDepot" resultMap="Depot">SELECT #{id} + 9 AS id</select>
+        </mapper>
+        XML;
+
+    public static function assignments(): iterable
+    {
+        yield 'secondary select' => [self::ASSIGN];
+        yield 'join' => [str_replace(
+            ['classPrefix="Assigned"', 'select="findDepot" column="id"'],
+            ['classPrefix="AssignedJoin"', 'resultMap="Depot" columnPrefix="depot_"'],
+            self::ASSIGN,
+        )];
+    }
+
+    /** @dataProvider assignments */
+    public function testAssignControlsTheRelationAndBackrefIndependentlyOfFieldWrites(string $xml): void
+    {
+        $mapping = (new MappingCompiler())->compileXml($xml);
+        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
+            require_once $file;
+        }
+        $clients = new ClientRegistry();
+        $clients->register('default', static fn() => new PdoClient(new SqliteAccess([])));
+        $registry = $mapping->symbols->registry;
+        [$shipment] = $registry::create($clients)->all();
+        self::assertSame(10, $shipment->depot->id);
+        self::assertSame($shipment, $shipment->depot->shipment);
+        self::assertSame(1, $shipment->assignments);
+        self::assertSame(1, $shipment->depot->assignments);
+    }
+
+    /** @dataProvider assignments */
+    public function testMissingBackrefSetterIsReportedAtTheOwnersRelation(string $xml): void
+    {
+        try {
+            (new MappingCompiler())->compileXml(str_replace('backref="shipment"', 'backref="owner"', $xml));
+            self::fail('Missing backref setter');
+        } catch (MappingException $error) {
+            self::assertSame('Shipment', $error->definitionId);
+            self::assertSame(4, $error->xmlLine);
+            self::assertStringContainsString('Depot::setOwner()', $error->getMessage());
+        }
+    }
+
+    /** @dataProvider assignments */
+    public function testMissingOwnerSetterIsRejectedBeforeLoadingTheRelation(string $xml): void
+    {
+        $this->expectException(MappingException::class);
+        $this->expectExceptionMessage('Shipment::setDestination()');
+        (new MappingCompiler())->compileXml(str_replace('property="depot"', 'property="destination"', $xml));
+    }
+
     public static function setUpBeforeClass(): void
     {
         $mapping = (new MappingCompiler())->compileXml(<<<'XML'

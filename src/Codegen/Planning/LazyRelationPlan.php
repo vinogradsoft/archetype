@@ -18,5 +18,6 @@ final readonly class LazyRelationPlan
         public string $loaderMethod,
         public ?LazyCollectionReset $reset,
         public array $methods,
+        public ?PropertyAssignment $backref,
     ) {}
 }

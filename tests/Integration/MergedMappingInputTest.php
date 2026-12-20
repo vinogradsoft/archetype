@@ -291,6 +291,37 @@ XML);
         (new SchemaTool())->execute(new SchemaOptions('diff', fromMapping: [$input], toMapping: [self::WEATHER]));
     }
 
+    public function testInvalidFieldUsesTheOriginalMapFileAndLine(): void
+    {
+        $statement = $this->dir . '/statement.xml';
+        $fields = $this->dir . '/fields.xml';
+        file_put_contents($statement, <<<'XML'
+            <mapper namespace="Weather" interface="Test\Integration\LazyReportContract">
+              <select id="read" resultMap="Station">SELECT 1 AS id, 3 AS t</select>
+              <select id="children" resultType="array">SELECT #{id} AS id</select>
+            </mapper>
+            XML);
+        file_put_contents($fields, <<<'XML'
+            <mapper namespace="Weather" interface="Test\Integration\LazyReportContract">
+
+              <resultMap id="Station" type="Test\Support\WeatherStation">
+                <id property="id" column="id"/>
+                <result property="temperature" column="t" writeAccess="setter" setter="record"/>
+              </resultMap>
+            </mapper>
+            XML);
+        $inputs = [$statement, $fields];
+        $diag = (new DiagnosticsTool())->execute(new DiagnosticsOptions($inputs, noSql: true));
+        self::assertCount(1, $diag->parseErrors);
+        $message = $diag->parseErrors[0];
+        self::assertStringStartsWith("[parse] {$fields}:5: ", $message);
+        self::assertStringContainsString('WeatherStation::record()', $message);
+        self::assertStringNotContainsString('XML line', $message);
+        $this->expectException(ToolException::class);
+        $this->expectExceptionMessage("{$fields}:5: ");
+        (new CodegenTool())->execute(new CodegenOptions($inputs, dryRun: true));
+    }
+
     public function testInvalidNestedFragmentReportsItsDefinitionBeforeWritingPhp(): void
     {
         $statement = $this->dir . '/statement.xml';

@@ -9,6 +9,7 @@ use Archetype\Codegen\Generator\PhpLiteral;
 use Archetype\Codegen\Ir\RelationMapIr;
 use Archetype\Codegen\Php\GeneratedNames;
 use Archetype\Codegen\Planning\CompiledSelect;
+use Archetype\Codegen\Planning\PropertyAssignment;
 use Archetype\Codegen\Planning\RelationNode;
 use Archetype\Codegen\Planning\RelationPlan;
 use Archetype\Codegen\Planning\RelationQuery;
@@ -290,7 +291,7 @@ PHP;
                 $lines[] = "{$pad}    {$value} = {$class}::__lazyCreate();";
                 $lines[] = "{$pad}    {$value}->__lazyInit(\$this, {$params}, {$objVar});";
                 array_push($lines, ...$this->renderAssignment(
-                    $objVar, $relation->property, $value, $relation->parentAssignAccess, $indent + 4,
+                    $objVar, $path->assignment, $value, $indent + 4,
                 ));
             } elseif ($relation->batchSelectId !== null) {
                 $keyData = $relation->composite ? $params : reset($values);
@@ -351,13 +352,13 @@ PHP;
             $lines[] = "{$pad}{$source} ??= \$this->dataAccess->transactionExecutor({$client});";
         }
         $collection = $relation->kind === RelationMapIr::KIND_COLLECTION;
-        if ($withBackref && $relation->backref !== null) {
+        if ($withBackref && $path->backref !== null) {
             $item = $collection ? $this->scope->local('__relItem' . $path->id) : $value;
             $lines[] = $collection
                 ? "{$pad}foreach ({$value} as {$item}) {"
                 : "{$pad}if ({$value} !== null) {";
             array_push($lines, ...$this->renderAssignment(
-                $item, $relation->backref, $owner, $relation->backrefAssignAccess, $indent + 4, $source,
+                $item, $path->backref, $owner, $indent + 4, $source,
             ));
             $lines[] = "{$pad}}";
         }
@@ -368,7 +369,7 @@ PHP;
             $value = $collectionVar;
         }
         array_push($lines, ...$this->renderAssignment(
-            $owner, $relation->property, $value, $relation->parentAssignAccess, $indent, $source,
+            $owner, $path->assignment, $value, $indent, $source,
         ));
         return $lines;
     }
@@ -607,30 +608,28 @@ PHP;
             $padInner = str_repeat(' ', $innerIndent);
 
             foreach ($node->children as $child) {
-                $propName = $child->property;
-                $parentAssignAccess = $node->assignAccess;
-                $childAssignAccess = $child->assignAccess;
+                $assignment = $child->assignment;
                 $bucketVar = $this->bucket($child);
                 $collectionClass = $child->collectionClass;
                 $collectionClassExpr = $collectionClass !== null ? var_export($collectionClass, true) : null;
-                $backrefName = $child->backref;
+                $backref = $child->backref;
                 if ($child->kind === RelationMapIr::KIND_ASSOCIATION) {
                     $childVar = $this->scope->local('relChild' . $child->id);
                     $lines[] = "{$padInner}{$childVar} = {$bucketVar}[{$keyVar}] ?? null;";
-                    if ($backrefName !== null) {
+                    if ($backref !== null) {
                         $lines[] = "{$padInner}if ({$childVar} !== null) {";
-                        array_push($lines, ...$this->renderAssignment($childVar, $backrefName, $objVar, $childAssignAccess, $innerIndent + 4));
+                        array_push($lines, ...$this->renderAssignment($childVar, $backref, $objVar, $innerIndent + 4));
                         $lines[] = "{$padInner}}";
                     }
-                    array_push($lines, ...$this->renderAssignment($objVar, $propName, $childVar, $parentAssignAccess, $innerIndent));
+                    array_push($lines, ...$this->renderAssignment($objVar, $assignment, $childVar, $innerIndent));
                 } else {
                     $listVar = $this->scope->local('list' . $child->id);
                     $lines[] = "{$padInner}{$listVar} = array_values({$bucketVar}[{$keyVar}] ?? []);";
                     $lines[] = "{$padInner}unset({$bucketVar}[{$keyVar}]);";
-                    if ($backrefName !== null) {
+                    if ($backref !== null) {
                         $itemVar = $this->scope->local('relItem' . $child->id);
                         $lines[] = "{$padInner}foreach ({$listVar} as {$itemVar}) {";
-                        array_push($lines, ...$this->renderAssignment($itemVar, $backrefName, $objVar, $childAssignAccess, $innerIndent + 4));
+                        array_push($lines, ...$this->renderAssignment($itemVar, $backref, $objVar, $innerIndent + 4));
                         $lines[] = "{$padInner}}";
                     }
                     if ($collectionClassExpr !== null) {
@@ -639,7 +638,7 @@ PHP;
                     } else {
                         $valueVar = $listVar;
                     }
-                    array_push($lines, ...$this->renderAssignment($objVar, $propName, $valueVar, $parentAssignAccess, $innerIndent));
+                    array_push($lines, ...$this->renderAssignment($objVar, $assignment, $valueVar, $innerIndent));
                 }
             }
 
@@ -686,18 +685,14 @@ PHP;
     /** @return list<string> */
     public function renderAssignment(
         string $objVar,
-        string $property,
+        PropertyAssignment $assignment,
         string $valueExpr,
-        ?string $assignAccess,
         int $indent,
         ?string $source = null,
         bool $lazyLoad = false,
     ): array {
         $pad = str_repeat(' ', $indent);
-        $propExpr = var_export($property, true);
-        $assignment = $assignAccess === 'setter'
-            ? $objVar . '->' . GeneratedNames::setter($property) . "({$valueExpr});"
-            : "\\Archetype\\Codegen\\Runtime\\MapperHelper::assignKey({$objVar}, {$propExpr}, {$valueExpr});";
+        $propExpr = var_export($assignment->property, true);
         $readTx = $this->scope->local('__readTx');
         $transactions = [$readTx => "{$readTx} !== null"];
         if (!$lazyLoad) {
@@ -712,7 +707,7 @@ PHP;
             $lines[] = "{$pad}    \$this->identityStore->trackRelation({$tx}, {$objVar}, {$propExpr}, {$valueExpr});";
             $lines[] = "{$pad}}";
         }
-        $lines[] = $pad . $assignment;
+        array_push($lines, ...MappedStateRenderer::renderAssignment($this->scope, $assignment, $objVar, $valueExpr, $pad));
         return $lines;
     }
 }

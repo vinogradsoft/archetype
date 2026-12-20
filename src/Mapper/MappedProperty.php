@@ -21,14 +21,42 @@ final class MappedProperty
         return null;
     }
 
-    /** @param \ReflectionClass<object> $class */
-    public static function callableGetter(\ReflectionClass $class, string $name): bool
-    {
+    /**
+     * Null means a valid call or one deferred to a concrete implementation or __call.
+     * @param \ReflectionClass<object> $class
+     */
+    public static function callError(
+        \ReflectionClass $class,
+        string $name,
+        int $arguments,
+        bool $bound = false,
+        bool $allowDynamic = true,
+    ): ?string {
         if (!$class->hasMethod($name)) {
-            return $class->hasMethod('__call');
+            return $allowDynamic && ($class->isInterface() || $class->hasMethod('__call')) ? null : 'does not exist';
         }
         $method = $class->getMethod($name);
-        return $method->isPublic() && !$method->isStatic() && $method->getNumberOfRequiredParameters() === 0;
+        $visible = $method->isPublic()
+            || ($bound && (!$method->isPrivate() || $method->getDeclaringClass()->getName() === $class->getName()));
+        if (!$visible) {
+            if ($allowDynamic && $class->hasMethod('__call')) {
+                return null;
+            }
+            return $bound ? "is not accessible from {$class->getName()}" : 'must be public';
+        }
+        if ($method->isStatic()) {
+            return 'must be an instance method';
+        }
+        if ($method->getNumberOfRequiredParameters() > $arguments
+            || (!$method->isVariadic() && $method->getNumberOfParameters() < $arguments)) {
+            return $arguments === 0 ? 'must be callable without arguments' : 'must accept one argument';
+        }
+        return null;
+    }
+
+    public static function readable(\ReflectionProperty $slot): bool
+    {
+        return !$slot->isStatic() && (!$slot->isVirtual() || $slot->hasHook(\PropertyHookType::Get));
     }
 
     /** @param \ReflectionClass<object> $class */
@@ -38,11 +66,23 @@ final class MappedProperty
         $default = 'get' . $suffix;
         // A declared isX() takes precedence over a synthetic getX().
         foreach ([$default, 'is' . $suffix] as $method) {
-            if ($class->hasMethod($method) && self::callableGetter($class, $method)) {
+            if ($class->hasMethod($method) && self::callError($class, $method, 0, allowDynamic: false) === null) {
                 return $method;
             }
         }
-        return !$class->hasMethod($default) && $class->hasMethod('__call') ? $default : null;
+        return $class->hasMethod('__call') && self::callError($class, $default, 0) === null ? $default : null;
+    }
+
+    /** @param \ReflectionClass<object> $class */
+    public static function allowsDynamicProperties(\ReflectionClass $class): bool
+    {
+        do {
+            if ($class->getAttributes(\AllowDynamicProperties::class) !== []) {
+                return true;
+            }
+            $class = $class->getParentClass();
+        } while ($class !== false);
+        return false;
     }
 
     /** A typed property without a default cannot be restored by assigning null. */

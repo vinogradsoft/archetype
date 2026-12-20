@@ -113,7 +113,7 @@ $written = $generator->write($mapping, __DIR__ . '/var/generated');
 | Задача | Реализация | Что остаётся при выполнении |
 |---|---|---|
 | Изменить разбор карты | `ResultMapParser` использует `FieldMappingParser`, `TableSchemaParser` и `RelationMapParser`. За запись и модели запросов отвечают `WriteMapParser` и `QueryModelParser` | Вызовы сгенерированных методов |
-| Изменить создание объекта | `HydrationPlanner` выбирает конструктор и доступ к свойствам. `ObjectConstructorGenerator` и `MappedStateRenderer` используют один `MapperObjectPlan` | Вызовы конструктора, присваивания и преобразования полей |
+| Изменить создание объекта | `HydrationTargets` определяет, какие карты создают и обновляют объекты. `MappedReads` собирает пути чтения ключей, снимков и графа записи. `HydrationPlanner` выбирает конструктор и проверяет доступ через `PropertyAccessPlanner` | Вызовы конструктора, присваивания и преобразования полей |
 | Изменить проверку SELECT или политик | `SelectContractValidator` сверяет параметры выборки и карту результата. `MapperPolicyValidator` проверяет общие настройки, имена и регионы кэша | Получение значений при вызове |
 | Изменить обработку SQL | `SqlLexicalRules` задаёт правила кавычек и комментариев для `SqlLexer`. `SqlScan` выбирает вид токенов. `SqlTextProcessor` собирает входы, `SqlBoundaries` различает имена и внешние секции | `SqlFragments` собирает фрагменты, `SqlParameters` связывает значения, `SqlClauses` добавляет условия |
 | Добавить инструкцию SQL | Опишите узел в `Ir\Sql`, разберите его в `SqlNodeBuilder` и добавьте обработчик в `Analysis\SqlVisitor`. Реализуйте его для сбора параметров, анализа, планирования, `explain` и вывода PHP | Сгенерированный код исполняет ветви и циклы без обхода дерева |

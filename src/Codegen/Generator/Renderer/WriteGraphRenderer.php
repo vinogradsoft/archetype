@@ -9,7 +9,6 @@ use Archetype\Codegen\Generator\MethodScope;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\RelationMapIr;
 use Archetype\Codegen\Ir\ResultMapIr;
-use Archetype\Codegen\Php\GeneratedNames;
 use Archetype\Codegen\Planning\CompiledDml;
 use Archetype\Codegen\Planning\DmlResult;
 use Archetype\Codegen\Planning\GraphArgument;
@@ -148,7 +147,7 @@ final readonly class WriteGraphRenderer
             $lines[] = '}';
             if ($captureKey) {
                 array_push($lines, ...$this->access->renderKeyAssignment(
-                    $statement, $operation->capturedKey, $entityVar, '$__insertResult',
+                    $state->scope, $statement, $operation->capturedKey, $entityVar, '$__insertResult',
                 ));
             }
         }
@@ -581,41 +580,27 @@ PHP;
         $lines[] = "    throw new \\Archetype\\Mapper\\OptimisticLockException('Optimistic lock failed for ' . \$entity::class . {$suffix});";
         $lines[] = '}';
 
-        $version = $step->versionProperty;
-        if ($version !== null) {
+        $assignment = $step->version;
+        if ($assignment !== null) {
+            $version = $assignment->property;
             $read = $state->renderReadExpr($mapper, $resultMap, '$entity', $version);
             array_unshift($lines, "\$__version = {$read};");
             $client = var_export($statement->client, true);
             $lines[] = "\$__tx = \$this->dataAccess->transactionExecutor({$client});";
             $lines[] = 'if ($__tx instanceof \Archetype\Database\TransactionHookExecutor && $__tx->getLevel() > 0) {';
             $lines[] = '    $__tx->addAfterRollbackCallback(static function () use ($entity, $__version): void {';
-            $lines[] = '        ' . $this->renderAssignLine($mapper, $resultMap, '$entity', $version, '$__version');
+            array_push($lines, ...MappedStateRenderer::renderAssignment(
+                $state->scope, $assignment, '$entity', '$__version', '        ',
+            ));
             $lines[] = '    });';
             $lines[] = '}';
-            $lines[] = $this->renderAssignLine($mapper, $resultMap, '$entity', $version, '$__version + 1');
+            array_push($lines, ...MappedStateRenderer::renderAssignment(
+                $state->scope, $assignment, '$entity', '$__version + 1',
+            ));
             if ($resultMap->getIdProperties() !== []) {
                 $lines[] = '$__writeSnapshot[' . var_export($version, true) . '] = ' . $read . ';';
             }
         }
         return $lines;
-    }
-
-    private function renderAssignLine(
-        MapperIr $mapper,
-        ResultMapIr $resultMap,
-        string $entityVar,
-        string $property,
-        string $valueExpr
-    ): string {
-        $field = $resultMap->findField($property);
-        $access = $field?->getWriteAccess()
-            ?? $resultMap->getWriteAccess()
-            ?? $mapper->getWriteAccess();
-        if ($access === 'setter') {
-            $method = GeneratedNames::setter($property, $field?->getSetter());
-            return "{$entityVar}->{$method}({$valueExpr});";
-        }
-        $propExpr = var_export($property, true);
-        return "\\Archetype\\Codegen\\Runtime\\MapperHelper::assignKey({$entityVar}, {$propExpr}, {$valueExpr});";
     }
 }

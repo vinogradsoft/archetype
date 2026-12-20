@@ -11,5 +11,7 @@ final readonly class RelationSelect
         public string $prefix,
         public RelationQuery $query,
         public ?LazyRelationPlan $lazy,
+        public PropertyAssignment $assignment,
+        public ?PropertyAssignment $backref,
     ) {}
 }

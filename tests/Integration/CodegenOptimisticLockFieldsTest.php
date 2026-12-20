@@ -5,6 +5,7 @@ namespace Test\Integration;
 
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
+use Archetype\Codegen\MappingException;
 use Archetype\Codegen\Runtime\MapperHelper;
 use Archetype\Codegen\User\ExampleOptimisticFields\ExampleOptimisticFieldsRegistry;
 use Archetype\Codegen\User\ExampleOptimisticFields\User;
@@ -15,8 +16,105 @@ use Archetype\Mapper\UnitOfWork;
 use PHPUnit\Framework\TestCase;
 use Test\Support\SqliteAccess;
 
+final class VersionedEntry
+{
+    public array $revisions = [];
+    public int $id = 1;
+    public string $name = 'old';
+    public private(set) int $version = 5;
+    public readonly int $fixed;
+
+    public function recordRevision(int &$value): void
+    {
+        $this->revisions[] = $this->version = $value;
+    }
+
+    protected function setVersion(int $value): void
+    {
+        $this->version = $value;
+    }
+}
+
+interface VersionedRepository
+{
+    public function save(VersionedEntry $entry, array $fields): void;
+}
+
 final class CodegenOptimisticLockFieldsTest extends TestCase
 {
+    private const string VERSIONED = <<<'XML'
+        <mapper namespace="Test\Integration" classPrefix="Revisions" interface="Test\Integration\VersionedRepository">
+          <resultMap id="Entry" type="Test\Integration\VersionedEntry" update="save" assign="reflection">
+            <id property="id" column="id"/>
+            <result property="name" column="name"/>
+            <result property="version" column="version" writeAccess="setter" setter="recordRevision"/>
+          </resultMap>
+          <update id="save" optimisticLock="true" versionProperty="version">
+            UPDATE entries
+            <set>
+              <if test="fields.name">name = #{entry.name},</if>
+              <if test="fields.version">version = #{entry.version} + 1,</if>
+            </set>
+            WHERE id = #{entry.id} AND version = #{entry.version}
+          </update>
+        </mapper>
+        XML;
+
+    public function testVersionRequiresPublicSetterEvenWhenHydrationCanCallProtectedMethods(): void
+    {
+        $this->expectException(MappingException::class);
+        $this->expectExceptionMessage('VersionedEntry::setVersion()');
+        (new MappingCompiler())->compileXml(str_replace(' setter="recordRevision"', '', self::VERSIONED));
+    }
+
+    public function testVersionRequiresRepeatedWriteAccess(): void
+    {
+        $this->expectException(MappingException::class);
+        $this->expectExceptionMessage('VersionedEntry::$fixed');
+        (new MappingCompiler())->compileXml(str_replace(
+            [' writeAccess="setter" setter="recordRevision"', 'property="version"', 'versionProperty="version"', 'entry.version', 'fields.version'],
+            ['', 'property="fixed"', 'versionProperty="fixed"', 'entry.fixed', 'fields.fixed'],
+            self::VERSIONED,
+        ));
+    }
+
+    /** @requires extension pdo_sqlite */
+    public function testTheSamePlannedVersionSetterRunsOnWriteRollbackAndRetry(): void
+    {
+        $mapping = (new MappingCompiler())->compileXml(self::VERSIONED);
+        $step = $mapping->writes->operations['Entry']->update->steps[0];
+        self::assertSame('recordRevision', $step->version->setter);
+        self::assertTrue($step->version->byReference);
+        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
+            require_once $file;
+        }
+        $db = new PdoClient(new SqliteAccess([]));
+        $db->update('CREATE TABLE entries (id INTEGER PRIMARY KEY, name TEXT, version INTEGER)');
+        $db->insert("INSERT INTO entries VALUES (1, 'old', 5)");
+        $clients = new ClientRegistry();
+        $clients->register('default', static fn() => $db);
+        $registry = new MapperRegistry([VersionedEntry::class => RevisionsRegistry::create($clients)]);
+        $tx = $db->getTransactionManager();
+        $work = new UnitOfWork($registry, $tx);
+        $entry = new VersionedEntry();
+        $work->attach($entry);
+        $entry->name = 'new';
+        $check = static function (string $name, int $version) use ($db, $registry, $entry): void {
+            $expected = ['name' => $name, 'version' => $version];
+            self::assertSame($expected, $db->select('SELECT name, version FROM entries')[0]);
+            self::assertSame($expected, $registry->getSnapshotMap()->get(VersionedEntry::class, '1'));
+            self::assertSame($version, $entry->version);
+        };
+        $tx->beginTransaction();
+        $work->flush();
+        $check('new', 6);
+        $tx->rollBack();
+        $check('old', 5);
+        $work->flush();
+        $check('new', 6);
+        self::assertSame([6, 5, 6], $entry->revisions);
+    }
+
     /** @requires extension pdo_sqlite */
     public function testVersionAdvancesInTheSnapshotWithoutConsumingALaterEdit(): void
     {

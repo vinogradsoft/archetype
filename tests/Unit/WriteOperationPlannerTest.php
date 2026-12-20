@@ -33,7 +33,8 @@ final class WriteOperationPlannerTest extends TestCase
         self::assertFalse($step->restrictPartialMask);
         self::assertFalse($step->viaMapper);
         self::assertTrue($step->checkRowCount);
-        self::assertSame('version', $step->versionProperty);
+        self::assertSame('version', $step->version->property);
+        self::assertNull($step->version->setter);
     }
 
     public function testJoinedTablesKeepSignatureOrderAndReverseDeleteOrder(): void

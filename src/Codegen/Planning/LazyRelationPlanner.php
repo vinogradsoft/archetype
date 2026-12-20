@@ -11,8 +11,11 @@ use Archetype\Codegen\Php\PhpMethodSignature;
 /** @internal Resolve PHP proxy requirements only when all mapping inputs have been collected. */
 final class LazyRelationPlanner
 {
-    public static function plan(MapperIr $mapper, RelationQuery $query): LazyRelationPlan
-    {
+    public static function plan(
+        MapperIr $mapper,
+        RelationQuery $query,
+        ?PropertyAssignment $backref,
+    ): LazyRelationPlan {
         $target = $query->target ?? throw new \LogicException('Lazy relation has no target');
         $property = $query->property;
         $collection = $query->kind === RelationMapIr::KIND_COLLECTION;
@@ -55,7 +58,7 @@ final class LazyRelationPlanner
                 $methods[] = new PhpMethodSignature($method);
             }
             return new LazyRelationPlan(
-                $query, $target, $base, $proxy, GeneratedNames::lazyLoader($property), $reset, $methods,
+                $query, $target, $base, $proxy, GeneratedNames::lazyLoader($property), $reset, $methods, $backref,
             );
         } catch (\ReflectionException|\RuntimeException $error) {
             $path = RelationQuery::key($query->parent, $query->relation);

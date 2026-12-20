@@ -103,6 +103,22 @@ final class CodegenOwnedBatchStateTest extends TestCase
         return $this->registry->getMapper(Member::class);
     }
 
+    public function testWritingACollectionOnlyRequiresThePlannedReadOfItsOwner(): void
+    {
+        $xml = str_replace('insert="addTeam"', 'insert="addTeam" assign="setter"', self::XML);
+        $compiler = new MappingCompiler();
+        $mapping = $compiler->compileXml($xml);
+        self::assertSame(['members' => null], $mapping->objects->results['Team']->additionalReads);
+
+        $this->expectException(MappingException::class);
+        $this->expectExceptionMessage('Team::getMembers()');
+        $compiler->compileXml(str_replace(
+            ['insert="addTeam"', '<id property="id"'],
+            ['insert="addTeam" readAccess="getter"', '<id readAccess="reflection" property="id"'],
+            $xml,
+        ));
+    }
+
     private function member(int $id): Member
     {
         $member = new Member();

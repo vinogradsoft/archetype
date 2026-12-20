@@ -68,27 +68,31 @@ final class InsertKeyPlanner
         bool $hydrate
     ): InsertKeyPlan {
         $field = $map?->findField($property);
-        $access = $hydrate
-            ? ($field?->getWriteAccess() ?? $map?->getWriteAccess() ?? $mapper->getWriteAccess())
-            : ($map?->getAssignAccess() ?? $mapper->getAssignAccess());
+        $assignment = $hydrate && $map !== null
+            ? PropertyAccessPlanner::field($mapper, $map, $property)
+            : PropertyAccessPlanner::assignment($mapper, $map, $property, keyType: $type);
         $owner = new \ReflectionClass($type);
-        $setter = null;
-        if ($access === 'setter') {
-            $setter = GeneratedNames::setter($property, $field?->getSetter());
-            self::requireAccessor($owner, $setter, 1);
-        }
         $slot = MappedProperty::find($owner, $property);
+        $setter = $assignment->setter;
+        $backed = $slot !== null && !$slot->isVirtual();
+        // A backed key is restored via its slot. A virtual key needs a public method even on rollback.
+        if ($setter !== null) {
+            $error = MappedProperty::callError($owner, $setter, 1, bound: $hydrate && $backed, allowDynamic: $backed);
+            if ($error !== null) {
+                throw new \RuntimeException("Invalid insert key accessor {$type}::{$setter}() {$error}");
+            }
+        }
         if ($slot !== null) {
             if ($slot->isReadOnly() || $slot->isStatic()) {
                 throw new \RuntimeException("Insert key {$type}::{$property} must be a mutable instance property");
             }
-            if (!$slot->isVirtual()) {
+            if ($backed) {
                 if ($slot->hasHooks() && !$slot->hasDefaultValue()) {
                     throw new \RuntimeException("Insert key {$type}::{$property} with property hooks requires a default value for rollback");
                 }
                 $read = $field?->getReadAccess() ?? $map?->getReadAccess() ?? $mapper->getReadAccess();
                 return new InsertKeyPlan(
-                    $property, $map, $setter, null,
+                    $assignment, $map, null,
                     $setter !== null || $slot->hasHooks() || $read === 'getter',
                 );
             }
@@ -97,22 +101,15 @@ final class InsertKeyPlanner
             throw new \RuntimeException("Missing reversible insert key property {$type}::{$property}");
         }
         $getter = GeneratedNames::getter($property, $field?->getGetter());
-        self::requireAccessor($owner, $getter, 0);
+        $error = MappedProperty::callError($owner, $getter, 0, allowDynamic: false);
+        if ($error !== null) {
+            throw new \RuntimeException("Invalid insert key accessor {$type}::{$getter}() {$error}");
+        }
         $read = $owner->getMethod($getter)->getReturnType();
         $write = $owner->getMethod($setter)->getParameters()[0]->getType();
         if ($read?->allowsNull() && $write !== null && !$write->allowsNull()) {
             throw new \RuntimeException("Insert key setter {$type}::{$setter} cannot restore a null key");
         }
-        return new InsertKeyPlan($property, $map, $setter, $getter, true);
-    }
-
-    /** @param \ReflectionClass<object> $owner */
-    private static function requireAccessor(\ReflectionClass $owner, string $name, int $arguments): void
-    {
-        $method = $owner->hasMethod($name) ? $owner->getMethod($name) : null;
-        if ($method === null || !$method->isPublic() || $method->isStatic()
-            || $method->getNumberOfRequiredParameters() > $arguments || $method->getNumberOfParameters() < $arguments) {
-            throw new \RuntimeException("Invalid insert key accessor {$owner->getName()}::{$name}");
-        }
+        return new InsertKeyPlan($assignment, $map, $getter, true);
     }
 }

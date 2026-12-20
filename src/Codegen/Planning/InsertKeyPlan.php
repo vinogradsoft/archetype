@@ -9,9 +9,8 @@ use Archetype\Codegen\Ir\ResultMapIr;
 final readonly class InsertKeyPlan
 {
     public function __construct(
-        public string $property,
+        public PropertyAssignment $assignment,
         public ?ResultMapIr $map,
-        public ?string $setter,
         public ?string $rollbackGetter,
         public bool $verify,
     ) {}

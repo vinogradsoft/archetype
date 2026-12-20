@@ -19,6 +19,6 @@ final readonly class GraphWriteStep
         public bool $restrictPartialMask,
         public bool $checkSnapshot,
         public bool $checkRowCount,
-        public ?string $versionProperty,
+        public ?PropertyAssignment $version,
     ) {}
 }

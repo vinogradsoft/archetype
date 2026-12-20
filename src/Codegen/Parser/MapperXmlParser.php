@@ -165,6 +165,7 @@ final readonly class MapperXmlParser
         $lookups = [];
         $lines = [];
         $definitions = [];
+        $propertyLines = [];
 
         foreach ($children as $node) {
             $tag = $node->nodeName;
@@ -183,8 +184,8 @@ final readonly class MapperXmlParser
             $definitions[$tag][$id] = $node->getLineNo();
             try {
                 match ($tag) {
-                    'resultMap' => $maps->parseResultMap($node, $mapper),
-                    'embeddableMap' => $maps->parseEmbeddableMap($node, $mapper),
+                    'resultMap' => $propertyLines[$tag][$id] = $maps->parseResultMap($node, $mapper),
+                    'embeddableMap' => $propertyLines[$tag][$id] = $maps->parseEmbeddableMap($node, $mapper),
                     'propertyMap' => $fields->parsePropertyMap($node, $mapper),
                     'writeMap' => $writes->parse($node, $mapper),
                     'criteria' => $queries->parseCriteria($node, $mapper),
@@ -205,6 +206,7 @@ final readonly class MapperXmlParser
             $lines,
             $dialect,
             $definitions,
+            $propertyLines,
         );
     }
 

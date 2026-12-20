@@ -19,6 +19,7 @@ use Archetype\Codegen\Planning\L2CollectionCacheContractValidator;
 use Archetype\Codegen\Planning\L2CollectionCachePlanner;
 use Archetype\Codegen\Planning\MapperCachePlan;
 use Archetype\Codegen\Planning\MapperWritePlan;
+use Archetype\Codegen\Planning\PropertyPlanException;
 use Archetype\Codegen\Planning\RelationPlanner;
 use Archetype\Codegen\Planning\SqlPlanner;
 use Archetype\Codegen\Planning\StatementPlanException;
@@ -91,6 +92,10 @@ final class MappingCompiler
                 throw $error;
             }
             throw $error->inDefinition($kind, $id, $draft->definitionLine($kind, $id));
+        } catch (PropertyPlanException $error) {
+            $line = $draft->propertyLine($error->kind, $error->id, $error->property);
+            throw (new MappingException($error->getMessage(), previous: $error, xmlLine: $line))
+                ->inDefinition($error->kind, $error->id, $draft->definitionLine($error->kind, $error->id));
         } catch (StatementPlanException $error) {
             $profile = $error->statement->getProfile();
             $message = $error->getMessage() . ($profile === null ? '' : " (profile '{$profile}')");
@@ -125,9 +130,10 @@ final class MappingCompiler
                 );
         }
         $operations = (new WriteOperationPlanner($mutations))->plan($mapper, $linked->graph, $collections);
+        $writes = new MapperWritePlan($linked->graph, $operations);
         return new CompiledMapping(
             $mapper, $target, $linked->symbols, $statements, $cache,
-            new MapperWritePlan($linked->graph, $operations), $relations->lazy, HydrationPlanner::forMapper($mapper),
+            $writes, $relations->lazy, HydrationPlanner::forMapper($mapper, $writes, $statements, $relations->lazy),
         );
     }
 

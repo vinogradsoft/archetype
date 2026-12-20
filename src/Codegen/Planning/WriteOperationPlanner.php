@@ -81,6 +81,12 @@ final readonly class WriteOperationPlanner
             $id = $statement->getId();
             $mask = $fields->masks[$id] ?? null;
             $viaMapper = WriteGraphPlan::usesMapper($map, $statement);
+            $property = $statement->isOptimisticLock() ? $statement->getVersionProperty() : null;
+            $version = null;
+            if ($property !== null) {
+                $version = PropertyAccessPlanner::field($mapper, $map, $property);
+                (new PropertyAccessPlanner($map))->checkWrite($version, mutable: true);
+            }
             $steps[] = new GraphWriteStep(
                 $id, $viaMapper, $viaMapper ? $graph->dmlMethod($id) : $id,
                 $this->arguments($mapper, $map, $statement, $mask !== null),
@@ -88,7 +94,7 @@ final readonly class WriteOperationPlanner
                 restrictPartialMask: $mask !== null && $mask != $fields->allowlist,
                 checkSnapshot: $tracksIdentity && $index > 0 && $kind !== StatementIr::KIND_DELETE,
                 checkRowCount: $statement->isOptimisticLock(),
-                versionProperty: $statement->isOptimisticLock() ? $statement->getVersionProperty() : null,
+                version: $version,
             );
         }
         $evictions = $this->mutations->planWriteGraphEmission($mapper, $map, $cache, $kind);

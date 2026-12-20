@@ -141,7 +141,7 @@ final class StatementExplanation
     {
         $relations = [];
         foreach ($node->children as $child) {
-            $property = $path . $child->property;
+            $property = $path . $child->assignment->property;
             $relations[] = [
                 'path' => $property, 'kind' => $child->kind, 'load' => 'join',
                 'resultMap' => $child->resultMap->getId(), 'prefix' => $child->prefix,

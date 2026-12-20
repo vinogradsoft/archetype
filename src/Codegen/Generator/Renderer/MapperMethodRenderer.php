@@ -162,7 +162,7 @@ PHP;
         } else {
             $hydrator = $this->context->methods($map)->hydrate;
             foreach ($statement->keys as $assignment) {
-                $writer->addLines($this->access->renderKeyAssignment($statement, $assignment, '$' . $target, null));
+                $writer->addLines($this->access->renderKeyAssignment($scope, $statement, $assignment, '$' . $target, null));
             }
             $writer->line("\$this->objectConstructor->{$hydrator}(\${$target}, {$row});");
             $writer->line($statement->returnType === 'void' ? 'return;' : "return \${$target};");
@@ -200,7 +200,7 @@ PHP;
         $target = $key?->getKeyParam();
         if ($target !== null) {
             foreach ($statement->keys as $assignment) {
-                $writer->addLines($this->access->renderKeyAssignment($statement, $assignment, '$' . $target, $value));
+                $writer->addLines($this->access->renderKeyAssignment($scope, $statement, $assignment, '$' . $target, $value));
             }
         }
         $writer->line("return {$value};");

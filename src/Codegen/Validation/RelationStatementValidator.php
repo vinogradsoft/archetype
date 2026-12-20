@@ -73,7 +73,7 @@ final class RelationStatementValidator
                 );
             }
         }
-        return new RelationQuery($mapper, $parent, $relation, $statement, $batch, $target, $columns);
+        return new RelationQuery($parent, $relation, $statement, $batch, $target, $columns);
     }
 
     private function validateLazyTarget(RelationMapIr $relation, ?ResultMapIr $target): void
