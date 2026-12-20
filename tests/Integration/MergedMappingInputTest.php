@@ -265,7 +265,7 @@ XML;
         }
     }
 
-    public function testAnInvalidMergedMapperListsOnlyItsOwnSourcesInMergeOrder(): void
+    public function testAnUnknownResultMapIdentifiesTheOriginalStatementAcrossCommands(): void
     {
         $input = $this->dir . '/input';
         mkdir($input);
@@ -278,7 +278,7 @@ XML);
         file_put_contents($input . '/unused.xml', '<mapper namespace="History"/>');
 
         $diag = (new DiagnosticsTool())->execute(new DiagnosticsOptions([$input], noSql: true));
-        $message = "Weather [{$input}/package.xml, {$input}/scope.xml]: Unknown resultMap id: Missing";
+        $message = "{$input}/package.xml:2: Unknown resultMap id: Missing";
         self::assertSame(['[parse] ' . $message], $diag->parseErrors);
         try {
             (new CodegenTool())->execute(new CodegenOptions([$input], dryRun: true));
@@ -289,6 +289,19 @@ XML);
         $this->expectException(ToolException::class);
         $this->expectExceptionMessage($message);
         (new SchemaTool())->execute(new SchemaOptions('diff', fromMapping: [$input], toMapping: [self::WEATHER]));
+    }
+
+    public function testAnUnlocatedMapperErrorListsOnlyItsOwnSourcesInMergeOrder(): void
+    {
+        $input = $this->dir . '/input';
+        mkdir($input);
+        file_put_contents($input . '/package.xml', '<mapper namespace="Weather" tenantColumn="owner_id"/>');
+        file_put_contents($input . '/scope.xml', '<mapper namespace="Weather"><sql id="scope">1 = 1</sql></mapper>');
+        file_put_contents($input . '/unused.xml', '<mapper namespace="History"/>');
+        $diag = (new DiagnosticsTool())->execute(new DiagnosticsOptions([$input], noSql: true));
+        self::assertSame([
+            "[parse] Weather [{$input}/package.xml, {$input}/scope.xml]: tenantColumn and tenantParam must be configured together",
+        ], $diag->parseErrors);
     }
 
     public function testInvalidFieldUsesTheOriginalMapFileAndLine(): void

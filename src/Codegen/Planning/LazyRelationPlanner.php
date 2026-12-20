@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Planning;
 
+use Archetype\Codegen\Analysis\RelationQuery;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\RelationMapIr;
 use Archetype\Codegen\Php\GeneratedNames;

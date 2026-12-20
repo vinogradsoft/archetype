@@ -301,7 +301,8 @@ final class CodegenLazyReloadTest extends TestCase
     public function testOnlyACompleteBuildChecksTheProxyClass(string $type, string $message): void
     {
         $draft = (new MapperXmlParser())->parseDraft(str_replace(ShelfItems::class, $type, self::XML));
-        self::assertSame($draft->mapper, (new MappingCompiler())->validateDraft($draft));
+        self::assertTrue((new MappingCompiler())->validateDraft($draft)->isSealed());
+        self::assertFalse($draft->mapper->isSealed());
         $this->expectException(MappingException::class);
         $this->expectExceptionMessage($message);
         (new MappingCompiler())->compileDraft($draft);

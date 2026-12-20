@@ -3,6 +3,8 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen;
 
+use Archetype\Codegen\Ir\StatementIr;
+
 final class MappingException extends \RuntimeException
 {
     public function __construct(
@@ -16,6 +18,7 @@ final class MappingException extends \RuntimeException
         public readonly ?string $definitionKind = null,
         public readonly ?string $definitionId = null,
         public readonly int $lineOffset = 0,
+        public readonly ?string $definitionProperty = null,
     ) {
         $this->description = $message;
         parent::__construct($message . ($xmlLine > 0 ? " (XML line {$xmlLine})" : ''), $code, $previous);
@@ -30,14 +33,23 @@ final class MappingException extends \RuntimeException
             $path . ': ' . $this->description, previous: $this, statementId: $this->statementId, xmlLine: $this->xmlLine,
             statementProfile: $this->statementProfile, fragmentId: $this->fragmentId,
             definitionKind: $this->definitionKind, definitionId: $this->definitionId, lineOffset: $this->lineOffset,
+            definitionProperty: $this->definitionProperty,
         );
     }
 
-    public function inDefinition(string $kind, string $id, ?int $line = null): self
+    public function inStatement(StatementIr $statement): self
+    {
+        return new self(
+            $this->description, previous: $this, statementId: $statement->getId(),
+            statementProfile: $statement->getProfile(), xmlLine: $this->xmlLine,
+        );
+    }
+
+    public function inDefinition(string $kind, string $id, ?int $line = null, ?string $property = null): self
     {
         return new self(
             $this->description, previous: $this, xmlLine: $this->xmlLine ?? $line,
-            definitionKind: $kind, definitionId: $id,
+            definitionKind: $kind, definitionId: $id, definitionProperty: $property ?? $this->definitionProperty,
             lineOffset: $line !== null && $this->xmlLine !== null ? max(0, $this->xmlLine - $line) : 0,
         );
     }

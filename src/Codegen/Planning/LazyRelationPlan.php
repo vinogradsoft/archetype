@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Planning;
 
+use Archetype\Codegen\Analysis\RelationQuery;
 use Archetype\Codegen\Ir\ResultMapIr;
 use Archetype\Codegen\Php\PhpMethodSignature;
 

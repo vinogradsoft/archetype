@@ -27,6 +27,7 @@ use Archetype\Codegen\Planning\CrudResolutionAvailability;
 use Archetype\Codegen\Planning\CrudSide;
 use Archetype\Codegen\Planning\CurrentKeyMode;
 use Archetype\Codegen\Planning\KeySourceKind;
+use Archetype\Codegen\Linking\ParameterReferences;
 use Archetype\Codegen\Planning\ParameterBindingPlanner;
 use Archetype\Codegen\Planning\RelationMutationEmissionPath;
 use Archetype\Codegen\Planning\SqlParameterNames;
@@ -42,15 +43,17 @@ final class CollectionCacheMutationPlannerTest extends TestCase
     {
         $plans = [];
         foreach ($mapper?->getStatements() ?? [] as $statement) {
-            $binding = new ParameterBindingPlanner($mapper, $statement);
+            $references = [];
             // These unit fixtures construct statements from SQL directly, without the XML parser.
             $signature = $statement->getMethodSignature();
             foreach (SqlParameterNames::paths($statement->getSql(), SqlDialect::PgSql) as $path => $_) {
                 if ($signature === null || isset($signature->parameters[explode('.', $path)[0]])) {
-                    $binding->reference($path, 'SQL placeholder');
+                    $references[$path] = array_pad(explode('.', $path, 2), 2, null);
                 }
             }
-            $plans[$statement->getId()] = $binding->plan();
+            $plans[$statement->getId()] = (new ParameterBindingPlanner($mapper))->plan(
+                $statement, new ParameterReferences($references, []),
+            );
         }
         return new CollectionCacheMutationPlanner(new CollectionKeyResolver($plans));
     }

@@ -5,57 +5,46 @@ namespace Archetype\Codegen\Validation;
 
 use Archetype\Codegen\Analysis\PhpNames;
 use Archetype\Codegen\Analysis\PropertyPath;
+use Archetype\Codegen\Analysis\RelationQuery;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\RelationMapIr;
 use Archetype\Codegen\Ir\ResultMapIr;
 use Archetype\Codegen\Ir\StatementIr;
+use Archetype\Codegen\Linking\LinkedMapping;
 use Archetype\Codegen\MappingException;
-use Archetype\Codegen\Planning\RelationQuery;
 
 final class RelationStatementValidator
 {
     use PhpNames;
 
-    /** @return array<string, RelationQuery> */
-    public function validate(MapperIr $mapper): array
+    public function validate(LinkedMapping $linked): void
     {
-        $queries = [];
-        foreach ($mapper->getResultMaps() as $parent) {
-            foreach (array_merge($parent->getAssociations(), $parent->getCollections()) as $relation) {
-                if ($relation->getSelectId() === null) {
-                    if ($relation->isLazy()) {
-                        throw new MappingException("lazy relation '{$relation->getProperty()}' requires select");
-                    }
-                    continue;
-                }
-                $queries[RelationQuery::key($parent, $relation)] = $this->link($mapper, $parent, $relation);
+        $mapper = $linked->mapper;
+        foreach ($linked->queries as $query) {
+            try {
+                $this->validateQuery($mapper, $query);
+            } catch (MappingException $error) {
+                throw $error->inDefinition('resultMap', $query->parent->getId(), property: $query->property);
             }
         }
         $this->validateRelationBatchStatements($mapper);
         $this->validateRelationOrphanRemovalByOwnerStatements($mapper);
         $this->validateRelationUnlinkByOwnerStatements($mapper);
-        return $queries;
     }
 
-    private function link(MapperIr $mapper, ResultMapIr $parent, RelationMapIr $relation): RelationQuery
+    private function validateQuery(MapperIr $mapper, RelationQuery $query): void
     {
-        $id = $relation->getSelectId() ?? throw new \LogicException('Missing secondary select');
-        $property = $relation->getProperty();
-        $statement = $mapper->getStatement($id)
-            ?? throw new MappingException("Unknown select statement for relation '{$property}': {$id}");
-        if ($statement->getKind() !== StatementIr::KIND_SELECT) {
-            throw new MappingException("Relation select '{$id}' must reference a <select> statement");
+        $id = $query->selectId;
+        $statement = $mapper->getStatement($id);
+        $relation = $query->relation;
+        $property = $query->property;
+        $target = $query->target;
+        if ($query->batchSelectId !== $id) {
+            $this->validateSelectKey($statement);
         }
-        $batchId = $relation->isSelectBatch() ? ($relation->getSelectBatchId() ?? $id) : null;
-        $this->validateSelectKey($statement, $relation, $batchId === $id);
-        $columns = $relation->selectColumns($statement);
-        $batch = null;
-        if ($batchId !== null) {
-            [$batch, $target] = $this->validateBatchSelect($mapper, $relation, $columns, $batchId);
+        if ($query->batchSelectId !== null) {
+            $this->validateBatchSelect($mapper, $query);
         } else {
-            $mapId = $statement->getResultMapId();
-            $target = $mapId === null ? null : $mapper->getResultMap($mapId)
-                ?? throw new MappingException("Unknown resultMap id: {$mapId}");
             if ($relation->isLazy()) {
                 $this->validateLazyTarget($relation, $target);
             }
@@ -73,7 +62,6 @@ final class RelationStatementValidator
                 );
             }
         }
-        return new RelationQuery($parent, $relation, $statement, $batch, $target, $columns);
     }
 
     private function validateLazyTarget(RelationMapIr $relation, ?ResultMapIr $target): void
@@ -92,32 +80,10 @@ final class RelationStatementValidator
         }
     }
 
-    private function validateSelectKey(
-        StatementIr $statement,
-        RelationMapIr $relation,
-        bool $takesKeyList,
-    ): void {
-        // The loader calls the complete method, including implicit tenant/filter arguments.
+    private function validateSelectKey(StatementIr $statement): void
+    {
         $id = $statement->getId();
         $params = $statement->getParamOrder();
-        $mapping = $relation->getSelectParamMap();
-        if ($mapping === null) {
-            if (count($params) !== 1) {
-                throw new MappingException("Relation select '{$id}' must have exactly one parameter");
-            }
-        } else {
-            if (count($params) !== count($mapping)) {
-                throw new MappingException("Relation select '{$id}' parameter mapping does not match select parameters");
-            }
-            foreach (array_keys($mapping) as $name) {
-                if (!in_array($name, $params, true)) {
-                    throw new MappingException("Relation select '{$id}' parameter mapping references unknown param '{$name}'");
-                }
-            }
-        }
-        if ($takesKeyList) {
-            return;
-        }
         foreach ($params as $name) {
             $type = $statement->getMethodSignature()?->parameters[$name] ?? null;
             if (($type !== null && (!$type->acceptsScalarBinding() || $type->name === 'null'))
@@ -127,23 +93,12 @@ final class RelationStatementValidator
         }
     }
 
-    /**
-     * @param array<string, string> $columns
-     * @return array{StatementIr, ResultMapIr}
-     */
-    private function validateBatchSelect(
-        MapperIr $mapper,
-        RelationMapIr $relation,
-        array $columns,
-        string $id,
-    ): array {
+    private function validateBatchSelect(MapperIr $mapper, RelationQuery $query): void
+    {
+        $id = $query->batchSelectId;
         $batch = $mapper->getStatement($id);
-        if ($batch === null) {
-            throw new MappingException("Unknown batch select statement for relation '{$relation->getProperty()}': {$id}");
-        }
-        if ($batch->getKind() !== StatementIr::KIND_SELECT) {
-            throw new MappingException("Relation batch select '{$id}' must reference a <select> statement");
-        }
+        $relation = $query->relation;
+        $columns = $query->columns;
         $param = $this->validateBatchParameter($mapper, $batch, $relation->getBatchParam(), 'Relation batch select');
         foreach ($batch->getForeachItemBindings($param) as $path => $member) {
             if (count($columns) === 1 && $member !== null) {
@@ -163,18 +118,17 @@ final class RelationStatementValidator
                 "Relation batch select '{$id}' must return array/iterable for '{$relation->getProperty()}'"
             );
         }
-        $mapId = $batch->getResultMapId();
-        if ($mapId === null) {
+        $target = $query->target;
+        if ($target === null) {
             throw new MappingException("Relation batch select '{$id}' requires a resultMap to map the key column");
         }
-        $target = $mapper->getResultMap($mapId) ?? throw new MappingException("Unknown resultMap id: {$mapId}");
+        $mapId = $target->getId();
         $available = $mapper->resultMapColumns($target);
         foreach ($columns as $column) {
             if (!in_array($column, $available, true)) {
                 throw new MappingException("Relation batch select '{$id}' requires column '{$column}' in resultMap '{$mapId}'");
             }
         }
-        return [$batch, $target];
     }
 
     private function validateRelationBatchStatements(MapperIr $mapper): void

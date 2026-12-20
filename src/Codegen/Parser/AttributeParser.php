@@ -53,6 +53,7 @@ final class AttributeParser
         string $interfaceFqcn,
         string $defaultClient = 'default',
     ): void {
+        $draft->assertOpen();
         $mapper = $draft->mapper;
         $interface = $mapper->getInterface();
         if ($interface === null || $interface->name !== $interfaceFqcn) {
@@ -78,9 +79,6 @@ final class AttributeParser
                 throw new MappingException("{$interfaceFqcn}::{$name}() " . $error->getMessage(), 0, $error);
             }
             $mapper->addStatement($statement);
-            if ($node->hasAttribute('lookup')) {
-                $draft->addLookup($statement, $node->getAttribute('lookup'));
-            }
         }
     }
 

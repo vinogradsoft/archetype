@@ -3,6 +3,8 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Planning;
 
+use Archetype\Codegen\Analysis\RelationQuery;
+
 final readonly class RelationPlan
 {
     /**

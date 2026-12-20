@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Planning;
 
+use Archetype\Codegen\Analysis\WriteGraph;
 use Archetype\Codegen\Ir\InsertOptionsIr;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\ResultMapIr;
@@ -43,7 +44,7 @@ final readonly class CompiledDml extends CompiledStatement
         ParameterBindingPlan $bindings,
         SqlPlan $sql,
         MapperIr $mapper,
-        WriteGraphPlan $graph,
+        WriteGraph $graph,
         MapperCachePlan $cache,
         public array $keys,
         public DirectWritePlan $direct,

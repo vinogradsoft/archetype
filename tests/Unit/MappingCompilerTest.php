@@ -8,15 +8,210 @@ use Archetype\Codegen\Ir\InsertOptionsIr;
 use Archetype\Codegen\Ir\ParamIr;
 use Archetype\Codegen\Ir\SelectOptionsIr;
 use Archetype\Codegen\Ir\StatementIr;
+use Archetype\Codegen\Linking\MapperLinker;
 use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\MappingException;
+use Archetype\Codegen\Parser\AttributeParser;
+use Archetype\Codegen\Parser\MapperDraft;
 use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\Validation\MapperValidator;
+use Archetype\Mapping\Mapper;
+use Archetype\Sql\SqlDialect;
 use PHPUnit\Framework\TestCase;
+use Test\Support\Interfaces\HybridOrderRepository;
 use Test\Support\Interfaces\ScalarReturnRepository;
+
+interface OrderedBindings
+{
+    public function read(int $first, int $second): array;
+}
 
 final class MappingCompilerTest extends TestCase
 {
     private const string XML = __DIR__ . '/../fixtures/xml/';
+
+    public static function compositionSources(): iterable
+    {
+        yield 'explicit key recipient' => ['codegen/codegen-user-keyproperty-param.xml'];
+        yield 'inferred write argument' => ['codegen/codegen-post-select-collection-cache-write-map-object-where.xml'];
+        yield 'shared identity and primary key' => ['codegen/codegen-sti-cache.xml'];
+        yield 'default profile' => ['profile/profile-select.xml'];
+        yield 'selected profile' => ['profile/profile-select.xml', 'pg'];
+        yield 'fetch profile' => ['codegen/codegen-fetch-profile.xml', null, 'detail'];
+        yield 'XML then attributes' => ['hybrid/hybrid-order-mapper.xml', null, null, HybridOrderRepository::class];
+    }
+
+    /** @dataProvider compositionSources */
+    public function testRepeatedPartialChecksAndCompositionMatchDirectCompilation(
+        string $file,
+        ?string $profile = null,
+        ?string $fetchProfile = null,
+        ?string $interface = null,
+    ): void {
+        $compiler = new MappingCompiler();
+        $generator = new StubGenerator();
+        $xml = file_get_contents(self::XML . $file);
+        $direct = $compiler->compileXml(
+            $xml, $interface, $profile, $fetchProfile, $interface === null ? null : new Mapper('App\HybridOrder'),
+        );
+        $draft = (new MapperXmlParser())->parseDraft($xml, $interface, $interface !== null, $profile, $fetchProfile);
+        $before = serialize($draft);
+        $snapshot = $compiler->validateDraft($draft);
+        self::assertTrue($snapshot->isSealed());
+        self::assertSame(serialize($snapshot), serialize($compiler->validateDraft($draft)));
+        self::assertSame($before, serialize($draft));
+        if ($interface !== null) {
+            (new AttributeParser())->collectInto($draft, $interface);
+            $compiler->validateDraft($draft);
+        }
+        $composed = $compiler->compileDraft($draft);
+        self::assertSame($generator->generate($direct), $generator->generate($composed));
+        self::assertSame($draft->mapper, $composed->mapper);
+        $this->assertConsumed($draft);
+    }
+
+    public function testContractsReadAnAlreadyLinkedAndFrozenMapping(): void
+    {
+        $validator = new MapperValidator();
+        foreach (['sti-cache', 'user-keyproperty-param', 'post-select-collection-cache-write-map-object-where'] as $case) {
+            $xml = file_get_contents(self::XML . "codegen/codegen-{$case}.xml");
+            $linked = (new MapperLinker())->link((new MapperXmlParser())->parseDraft($xml)->mapper);
+            $mapper = $linked->mapper;
+            self::assertTrue($mapper->isSealed());
+            if ($case === 'sti-cache') {
+                $root = $mapper->getResultMap('AnimalMap');
+                $dog = $mapper->getResultMap('DogMap');
+                self::assertSame('AnimalMap', $dog->getDiscriminatorRootId());
+                self::assertSame($root->getType(), $dog->getIdentityType());
+                self::assertSame('animals.entity', $dog->getCacheRegion());
+                self::assertSame(['id' => 'id'], $mapper->getStatement('getAnimal')->getPrimaryKeyBindings());
+            } elseif ($case === 'user-keyproperty-param') {
+                self::assertSame('user', $mapper->getStatement('insertUser')->getSelectKey()->getKeyParam());
+            } else {
+                self::assertSame('comment', $mapper->getStatement('updateComment')->getWriteParam());
+                self::assertNotEmpty($linked->queries);
+            }
+            $before = serialize($linked);
+            $validator->validate($linked);
+            $validator->validate($linked);
+            self::assertSame($before, serialize($linked));
+        }
+    }
+
+    public function testFailedPartialCheckLeavesTheDraftOpenForAnUnresolvedRelation(): void
+    {
+        $parser = new MapperXmlParser();
+        $draft = $parser->parseDraft(<<<'XML'
+            <mapper namespace="App\Parent">
+              <resultMap id="ParentMap" type="App\ParentEntity">
+                <id property="id" column="id"/>
+                <collection property="children" select="childrenById" column="id"/>
+              </resultMap>
+            </mapper>
+            XML, profile: 'pg');
+        $before = serialize($draft);
+        $compiler = new MappingCompiler();
+        try {
+            $compiler->validateDraft($draft);
+            self::fail('Unresolved select accepted.');
+        } catch (MappingException $error) {
+            self::assertSame('resultMap', $error->definitionKind);
+            self::assertSame('ParentMap', $error->definitionId);
+            self::assertSame('children', $error->definitionProperty);
+            self::assertStringContainsString('childrenById', $error->getMessage());
+            self::assertSame('pg', $error->statementProfile);
+            self::assertSame(4, $error->xmlLine);
+            self::assertSame(2, $error->lineOffset);
+        }
+        self::assertSame($before, serialize($draft));
+        $other = $parser->parseDraft(<<<'XML'
+            <mapper namespace="App\Parent">
+              <select id="childrenById" resultType="array">SELECT #{id}</select>
+            </mapper>
+            XML);
+        $draft->mapper->addStatement($other->mapper->getStatement('childrenById'));
+        self::assertTrue($compiler->validateDraft($draft)->isSealed());
+        self::assertSame('pg', $compiler->compileDraft($draft)->mapper->getProfile());
+    }
+
+    public static function compilationFailures(): iterable
+    {
+        yield 'linking' => ['resultType="array"', '#{unknown}', 'Unknown parameter'];
+        yield 'contract' => ['resultType="int" stream="true"', '#{first}, #{second}', 'return type'];
+        yield 'planning' => ['resultType="array" lock="share"', '#{first}, #{second}', 'does not support row locks'];
+    }
+
+    /** @dataProvider compilationFailures */
+    public function testFullCompilationConsumesDraftEvenOnFailure(string $options, string $sql, string $message): void
+    {
+        $xml = <<<XML
+            <mapper namespace="App\Bindings">
+              <select id="read" profile="pg" {$options}>SELECT {$sql}</select>
+            </mapper>
+            XML;
+        $draft = (new MapperXmlParser())->parseDraft($xml, OrderedBindings::class, profile: 'pg', dialect: SqlDialect::Sqlite);
+        $compiler = new MappingCompiler();
+        if (str_contains($options, 'lock=')) {
+            self::assertTrue($compiler->validateDraft($draft)->isSealed());
+        }
+        try {
+            $compiler->compileDraft($draft);
+            self::fail('Invalid input reached a completed mapping.');
+        } catch (MappingException $error) {
+            self::assertStringContainsString($message, $error->getMessage());
+            self::assertSame('read', $error->statementId);
+            self::assertSame('pg', $error->statementProfile);
+            self::assertSame(2, $error->xmlLine);
+        }
+        $this->assertConsumed($draft);
+    }
+
+    public function testIncludeErrorKeepsTheStatementProfileAndLine(): void
+    {
+        try {
+            (new MappingCompiler())->compileXml(<<<'XML'
+                <mapper namespace="App\Bindings">
+                  <select id="read" profile="pg" resultType="array"><include refid="missing"/></select>
+                </mapper>
+                XML, profile: 'pg');
+            self::fail('Unknown include accepted.');
+        } catch (MappingException $error) {
+            self::assertStringContainsString('missing', $error->getMessage());
+            self::assertSame('read', $error->statementId);
+            self::assertSame('pg', $error->statementProfile);
+            self::assertSame(2, $error->xmlLine);
+        }
+    }
+
+    private function assertConsumed(MapperDraft $draft): void
+    {
+        self::assertTrue($draft->mapper->isSealed());
+        $compiler = new MappingCompiler();
+        foreach ([
+            fn() => $compiler->validateDraft($draft),
+            fn() => $compiler->compileDraft($draft),
+            fn() => (new AttributeParser())->collectInto($draft, HybridOrderRepository::class),
+        ] as $again) {
+            try {
+                $again();
+                self::fail('A consumed draft was reused.');
+            } catch (\LogicException $error) {
+                self::assertStringContainsString('consumed', $error->getMessage());
+            }
+        }
+    }
+
+    public function testInterfaceDefinesArgumentOrderEvenWhenSqlUsesReverseOrder(): void
+    {
+        $compiled = (new MappingCompiler())->compileXml(<<<'XML'
+            <mapper namespace="App\Bindings">
+              <select id="read" resultType="array">SELECT #{second}, #{first}</select>
+            </mapper>
+            XML, OrderedBindings::class);
+        $statement = $compiled->mapper->getStatement('read');
+        self::assertSame(['second', 'first'], $statement->getParamNames());
+        self::assertSame(['first', 'second'], $statement->getParamOrder());
+    }
 
     public function testPartialValidationRetainsTheExplicitKeyRecipientForCompilation(): void
     {
@@ -131,12 +326,12 @@ final class MappingCompilerTest extends TestCase
 
     public function testResolvingStatementsTracksDraftChangesInDeclarationOrder(): void
     {
-        $mapper = (new MappingCompiler())->validateXml(<<<'XML'
+        $mapper = (new MapperXmlParser())->parseDraft(<<<'XML'
             <mapper namespace="App\Weather">
               <select id="first" profile="pg" resultType="int">SELECT 1</select>
               <select id="second" resultType="int">SELECT 2</select>
             </mapper>
-            XML);
+            XML)->mapper;
         self::assertSame(['second'], array_keys($mapper->getStatements()));
         self::assertNull($mapper->getStatement('first'));
         $mapper->setProfile('pg');
@@ -162,12 +357,21 @@ final class MappingCompilerTest extends TestCase
         self::assertSame(['first', 'second'], array_keys($mapper->getStatements()));
     }
 
-    public function testDirectParserStillSupportsComposition(): void
+    public function testPartialCheckFreezesAnIndependentViewOfOnlyTheSelectedProfile(): void
     {
-        $partial = (new MappingCompiler())->validateXml('<mapper namespace="App\Partial"/>');
-        self::assertFalse($partial->isSealed());
-        $partial->setProfile('pg');
-        self::assertSame('pg', $partial->getProfile());
+        $xml = file_get_contents(self::XML . 'profile/profile-select.xml');
+        $draft = (new MapperXmlParser())->parseDraft($xml);
+        $compiler = new MappingCompiler();
+        $snapshot = $compiler->validateDraft($draft);
+        self::assertNotSame($draft->mapper, $snapshot);
+        self::assertFalse($draft->mapper->isSealed());
+        $draft->mapper->setProfile('pg');
+        $draft->mapper->getResultMap('UserMap')->setCache('read_only', 'users.region');
+        self::assertNull($snapshot->getProfile());
+        self::assertFalse($snapshot->getResultMap('UserMap')->hasCache());
+        self::assertTrue($snapshot->getStatement('getUser')->isSealed());
+        self::assertFalse($draft->mapper->getStatement('getUser')->isSealed());
+        self::assertSame('pg', $compiler->compileDraft($draft)->mapper->getProfile());
     }
 
     public function testReadPlansResolveModifierArgumentsBeforeRendering(): void

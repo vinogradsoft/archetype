@@ -44,5 +44,6 @@ final readonly class SelectOptionsIr
         public ?string $policyScopeParam = null,
         public array $globalFilters = [],
         public array $globalFilterParams = [],
+        public ?string $lookup = null,
     ) {}
 }

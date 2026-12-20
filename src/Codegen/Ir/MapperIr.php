@@ -7,6 +7,8 @@ final class MapperIr
 {
     use SealableIr;
 
+    private const array MUTABLE_MAPS = ['resultMaps', 'embeddableMaps', 'propertyMaps', 'writeMaps', 'criteria'];
+
     /** @var array<string, ResultMapIr> */
     private array $resultMaps = [];
 
@@ -57,14 +59,34 @@ final class MapperIr
         private readonly string $namespace
     ) {}
 
+    /** @internal Isolate a partial check. Only mutable containers and the selected variants need a copy. */
+    public function snapshot(): self
+    {
+        $this->assertMutable();
+        $copy = clone $this;
+        foreach (self::MUTABLE_MAPS as $group) {
+            foreach ($copy->$group as $id => $item) {
+                $copy->{$group}[$id] = clone $item;
+            }
+        }
+        // Resolve on the copy so even the original profile's statement cache stays untouched.
+        $selected = $copy->getStatements();
+        $copy->statementVariants = [];
+        $copy->activeStatements = null;
+        foreach ($selected as $statement) {
+            $copy->addStatement(clone $statement);
+        }
+        return $copy;
+    }
+
     /** @internal Freeze every variant, including inactive profiles held by a draft. */
     public function seal(): void
     {
         if ($this->sealed) {
             return;
         }
-        foreach ([$this->resultMaps, $this->embeddableMaps, $this->propertyMaps, $this->writeMaps, $this->criteria] as $maps) {
-            foreach ($maps as $map) {
+        foreach (self::MUTABLE_MAPS as $group) {
+            foreach ($this->$group as $map) {
                 $map->seal();
             }
         }

@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Generator\Renderer;
 
+use Archetype\Codegen\Analysis\WriteGraph;
 use Archetype\Codegen\Generator\CodeWriter;
 use Archetype\Codegen\Generator\GeneratorContext;
 use Archetype\Codegen\Generator\MethodScope;
@@ -10,7 +11,6 @@ use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\RelationMapIr;
 use Archetype\Codegen\Php\GeneratedNames;
 use Archetype\Codegen\Planning\MapperWritePlan;
-use Archetype\Codegen\Planning\WriteGraphPlan;
 
 /** @internal Route the untyped WriteGraphMapper contract to concrete entity methods. */
 final readonly class WriteGraphInterfaceRenderer
@@ -67,7 +67,7 @@ final readonly class WriteGraphInterfaceRenderer
 PHP;
     }
 
-    private function renderInterfaceUpdateGraph(MapperIr $mapper, WriteGraphPlan $graph): string
+    private function renderInterfaceUpdateGraph(MapperIr $mapper, WriteGraph $graph): string
     {
         $lines = [];
         $lines[] = 'if ($fields !== null) {';

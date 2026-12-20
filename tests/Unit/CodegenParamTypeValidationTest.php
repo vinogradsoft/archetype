@@ -73,7 +73,9 @@ final class CodegenParamTypeValidationTest extends TestCase
             (new MappingCompiler())->validateXml($xml, ParameterValidationMethods::class);
             self::fail('A malformed method contract passed validation.');
         } catch (MappingException $error) {
-            self::assertSame($message, $error->getMessage());
+            self::assertSame($message, $error->description);
+            self::assertSame('find', $error->statementId);
+            self::assertSame(1, $error->xmlLine);
         }
     }
 

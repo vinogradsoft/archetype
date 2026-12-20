@@ -3,10 +3,12 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Planning;
 
+use Archetype\Codegen\Analysis\RelationQuery;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\RelationMapIr;
 use Archetype\Codegen\Ir\ResultMapIr;
 use Archetype\Codegen\Ir\StatementIr;
+use Archetype\Codegen\Linking\LinkedMapping;
 use Archetype\Codegen\Php\GeneratedNames;
 
 /**
@@ -16,36 +18,37 @@ use Archetype\Codegen\Php\GeneratedNames;
  */
 final class L2CollectionCachePlanner
 {
-    public function plan(MapperIr $mapper): CollectionCachePlan
+    public function plan(LinkedMapping $linked): CollectionCachePlan
     {
+        $mapper = $linked->mapper;
         $relations = $mutations = [];
-        foreach ($mapper->getResultMaps() as $ownerMap) {
-            foreach ($ownerMap->getCollections() as $relation) {
-                if (!$relation->hasCache()) {
-                    continue;
-                }
-                [$config, $targetId] = $this->resolveRelation($mapper, $ownerMap, $relation);
-                $relationId = $config['relationId'];
-                if (isset($relations[$relationId]) && $relations[$relationId] !== $config) {
-                    throw new \RuntimeException("Conflicting collection cache config for relation '{$relationId}'.");
-                }
-                $relations[$relationId] = $config;
+        foreach ($linked->queries as $query) {
+            if ($query->cacheId === null) {
+                continue;
+            }
+            $ownerMap = $query->parent;
+            $relation = $query->relation;
+            [$config, $targetId] = $this->resolveRelation($mapper, $query);
+            $relationId = $config['relationId'];
+            if (isset($relations[$relationId]) && $relations[$relationId] !== $config) {
+                throw new \RuntimeException("Conflicting collection cache config for relation '{$relationId}'.");
+            }
+            $relations[$relationId] = $config;
 
-                // Distinct maps for one PHP type can share a cache but declare different writes.
-                foreach ($this->relationMutationStatements($mapper, $relation) as $mutation) {
-                    $mutations[$mutation['statementId']][] = [
-                        'relationId' => $relationId,
-                        'ownerMapId' => $ownerMap->getId(),
-                        'targetMapId' => $targetId,
-                        'mutationType' => $mutation['mutationType'],
-                        'batchParam' => $mutation['batchParam'],
-                        'paramOrder' => $config['paramOrder'],
-                        'paramColumns' => $config['paramColumns'],
-                        'ownerProperties' => $config['ownerProperties'],
-                        'targetProperties' => $config['targetProperties'],
-                        'targetLookup' => $config['targetLookup'],
-                    ];
-                }
+            // Distinct maps for one PHP type can share a cache but declare different writes.
+            foreach ($this->relationMutationStatements($mapper, $relation) as $mutation) {
+                $mutations[$mutation['statementId']][] = [
+                    'relationId' => $relationId,
+                    'ownerMapId' => $ownerMap->getId(),
+                    'targetMapId' => $targetId,
+                    'mutationType' => $mutation['mutationType'],
+                    'batchParam' => $mutation['batchParam'],
+                    'paramOrder' => $config['paramOrder'],
+                    'paramColumns' => $config['paramColumns'],
+                    'ownerProperties' => $config['ownerProperties'],
+                    'targetProperties' => $config['targetProperties'],
+                    'targetLookup' => $config['targetLookup'],
+                ];
             }
         }
 
@@ -112,20 +115,16 @@ final class L2CollectionCachePlanner
     }
 
     /** @return array{RelationConfig, string} */
-    private function resolveRelation(MapperIr $mapper, ResultMapIr $ownerMap, RelationMapIr $relation): array
+    private function resolveRelation(MapperIr $mapper, RelationQuery $query): array
     {
-        $selectId = $relation->getSelectId() ?? throw new \LogicException('Missing cache select');
-        $statement = $mapper->getStatement($selectId) ?? throw new \LogicException("Unknown select '{$selectId}'");
-        $targetId = $statement->getResultMapId() ?? throw new \LogicException("Missing resultMap for '{$selectId}'");
-        $targetResultMap = $mapper->getResultMap($targetId) ?? throw new \LogicException("Unknown resultMap '{$targetId}'");
-        $columns = $relation->selectColumns($statement);
+        $ownerMap = $query->parent;
+        $relation = $query->relation;
+        $targetResultMap = $query->target ?? throw new \LogicException("Missing resultMap for '{$query->selectId}'");
+        $columns = $query->columns;
         $paramOrder = array_keys($columns);
-        $read = $mapper->getStatement($relation->getSelectBatchId() ?? $selectId)
-            ?? throw new \LogicException("Missing collection select for '{$relation->getProperty()}'");
-
         return [[
-            'client' => $read->getClient(),
-            'relationId' => $relation->relationId($ownerMap->getType()),
+            'client' => $query->client,
+            'relationId' => $query->cacheId,
             'usage' => $relation->getCacheUsage() ?? throw new \LogicException('Missing cache usage'),
             'region' => $relation->getCacheRegion() ?? throw new \LogicException('Missing cache region'),
             'idColumns' => $targetResultMap->getIdColumns(),
@@ -136,8 +135,8 @@ final class L2CollectionCachePlanner
             'ownerProperties' => $this->resolveRelationKeyProperties($mapper, $ownerMap, $columns),
             'ownerLookup' => $this->resolveResultMapLookup($mapper, $ownerMap),
             'targetProperties' => $this->resolveRelationKeyProperties($mapper, $targetResultMap, $columns),
-            'targetLookup' => $this->resolveResultMapLookup($mapper, $targetResultMap, $read->getClient()),
-        ], $targetId];
+            'targetLookup' => $this->resolveResultMapLookup($mapper, $targetResultMap, $query->client),
+        ], $targetResultMap->getId()];
     }
 
     /**

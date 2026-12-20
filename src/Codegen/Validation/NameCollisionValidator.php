@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Archetype\Codegen\Validation;
 
 use Archetype\Codegen\Analysis\MapperFeatures;
+use Archetype\Codegen\Analysis\WriteGraph;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\PaginationIr;
 use Archetype\Codegen\MappingException;
@@ -12,7 +13,6 @@ use Archetype\Codegen\Php\GeneratedNames;
 use Archetype\Codegen\Php\MapperSymbols;
 use Archetype\Codegen\Planning\LazyRelationPlan;
 use Archetype\Codegen\Planning\MapperCachePlan;
-use Archetype\Codegen\Planning\WriteGraphPlan;
 
 final class NameCollisionValidator
 {
@@ -22,7 +22,7 @@ final class NameCollisionValidator
 
     public function validate(
         MapperIr $mapper,
-        WriteGraphPlan $graph,
+        WriteGraph $graph,
         MapperSymbols $symbols,
         MapperFeatures $features,
     ): void {
@@ -138,7 +138,7 @@ final class NameCollisionValidator
     private function validateMapMethods(
         MethodTable $methods,
         MapperIr $mapper,
-        WriteGraphPlan $graph,
+        WriteGraph $graph,
         MapperSymbols $symbols,
     ): void {
         $constructor = new MethodTable('object-constructor');

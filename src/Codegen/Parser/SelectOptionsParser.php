@@ -127,6 +127,7 @@ final class SelectOptionsParser
             policyScopeParam: $policyScopeParam,
             globalFilters: $effectiveGlobalFilters,
             globalFilterParams: $effectiveGlobalFilterParams,
+            lookup: $node->hasAttribute('lookup') ? $this->requireAttribute($node, 'lookup') : null,
         );
     }
 

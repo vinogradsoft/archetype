@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Generator\Renderer;
 
+use Archetype\Codegen\Analysis\RelationQuery;
 use Archetype\Codegen\Generator\GeneratorContext;
 use Archetype\Codegen\Generator\MethodScope;
 use Archetype\Codegen\Generator\PhpLiteral;
@@ -12,7 +13,6 @@ use Archetype\Codegen\Planning\CompiledSelect;
 use Archetype\Codegen\Planning\PropertyAssignment;
 use Archetype\Codegen\Planning\RelationNode;
 use Archetype\Codegen\Planning\RelationPlan;
-use Archetype\Codegen\Planning\RelationQuery;
 use Archetype\Codegen\Planning\RelationSelect;
 
 final class RelationCodeRenderer

@@ -9,50 +9,51 @@ use Archetype\Codegen\Ir\RelationMapIr;
 use Archetype\Codegen\Ir\ResultMapIr;
 use Archetype\Codegen\Ir\StatementIr;
 use Archetype\Codegen\Ir\WriteMapIr;
+use Archetype\Codegen\Linking\LinkedMapping;
 use Archetype\Codegen\MappingException;
-use Archetype\Codegen\Php\MapperSymbols;
-use Archetype\Codegen\Planning\WriteGraphPlan;
 use Archetype\Sql\SqlDialect;
 
 final class MapperValidator
 {
-    public function __construct(private readonly ?SqlDialect $dialect = null) {}
-
-    /**
-     * @param list<array{StatementIr,string}> $lookups
-     */
-    public function validate(MapperIr $mapper, array $lookups = [], bool $complete = false): LinkedMapping
+    public function validate(LinkedMapping $linked): void
     {
+        $mapper = $linked->mapper;
         $this->validateDiscriminators($mapper);
-        $parser = new PrimaryKeyLookupParser();
-        foreach ($lookups as [$statement, $lookup]) {
-            if ($mapper->getStatement($statement->getId()) === $statement) {
-                $parser->parse($mapper, $statement, $lookup);
-            }
-        }
-        InterfaceParamValidator::bindSignatures($mapper);
-
-        $features = new MapperFeatures($mapper);
-        $graph = new WriteGraphPlan($mapper, $features->lookupWriteTargets);
-        $symbols = new MapperSymbols($mapper, $graph->enabled, $features);
-        (new NameCollisionValidator())->validate($mapper, $graph, $symbols, $features);
-        $this->validateMapper($mapper, $features);
-        $bindings = InterfaceParamValidator::validate($mapper, $complete);
-        $queries = (new RelationStatementValidator())->validate($mapper);
-        (new ReturnTypeValidator($this->dialect))->validate($mapper);
-        $parser->validateScope($mapper);
-        if ($complete) {
-            $mapper->repositoryStatements();
-            $mapper->seal();
-        }
-        return new LinkedMapping($features, $symbols, $graph, $bindings, $queries);
+        (new NameCollisionValidator())->validate($mapper, $linked->graph, $linked->symbols, $linked->features);
+        $this->validateMapper($mapper, $linked->features, $linked->dialect);
+        InterfaceParamValidator::validate($linked);
+        (new RelationStatementValidator())->validate($linked);
+        (new ReturnTypeValidator($linked->dialect))->validate($mapper);
+        $this->validateLookupScope($mapper);
     }
 
-    private function validateMapper(MapperIr $mapper, MapperFeatures $features): void
+    /** Identity keys have no client component. Check again after merging XML and attributes. */
+    private function validateLookupScope(MapperIr $mapper): void
+    {
+        $types = [];
+        $otherClient = false;
+        foreach ($mapper->getStatements() as $statement) {
+            $otherClient = $otherClient || $statement->getClient() !== 'default';
+            if ($statement->getPrimaryKeyBindings() === []) {
+                continue;
+            }
+            $map = $mapper->getResultMap($statement->getResultMapId());
+            $type = $map->getIdentityType();
+            if (isset($types[$type]) || $map->getDiscriminatorRootId() !== null) {
+                throw new MappingException("Only one root primary key lookup is allowed for {$type}");
+            }
+            $types[$type] = true;
+        }
+        if ($types !== [] && $otherClient) {
+            throw new MappingException('Primary key lookup requires a single default client in the mapper');
+        }
+    }
+
+    private function validateMapper(MapperIr $mapper, MapperFeatures $features, ?SqlDialect $dialect): void
     {
         $policies = new MapperPolicyValidator();
         $policies->validateConfiguration($mapper);
-        $selects = new SelectContractValidator($this->dialect);
+        $selects = new SelectContractValidator($dialect);
         $selects->validateDefinitions($mapper);
 
         foreach ($mapper->getWriteMaps() as $writeMap) {
@@ -65,15 +66,19 @@ final class MapperValidator
         $this->validateEmbeddables($mapper);
 
         foreach ($mapper->getStatements() as $statement) {
-            $writeMapId = $statement->getWriteMapId();
-            if ($writeMapId !== null && $mapper->getWriteMap($writeMapId) === null) {
-                throw new MappingException("Unknown writeMap id: {$writeMapId}");
-            }
-            $policies->validateBindings($statement);
-            $selects->validateStatement($mapper, $statement);
-            $id = $statement->getResultMapId();
-            if ($statement->getKind() !== StatementIr::KIND_SELECT && $id !== null && $mapper->getResultMap($id) === null) {
-                throw new MappingException("Unknown resultMap id: {$id}");
+            try {
+                $writeMapId = $statement->getWriteMapId();
+                if ($writeMapId !== null && $mapper->getWriteMap($writeMapId) === null) {
+                    throw new MappingException("Unknown writeMap id: {$writeMapId}");
+                }
+                $policies->validateBindings($statement);
+                $selects->validateStatement($mapper, $statement);
+                $id = $statement->getResultMapId();
+                if ($statement->getKind() !== StatementIr::KIND_SELECT && $id !== null && $mapper->getResultMap($id) === null) {
+                    throw new MappingException("Unknown resultMap id: {$id}");
+                }
+            } catch (MappingException $error) {
+                throw $error->inStatement($statement);
             }
         }
         $policies->validateResultCacheEvictRegions($mapper, $features->queryRegions);
@@ -106,7 +111,8 @@ final class MapperValidator
                 }
                 $target = $mapper->getResultMap($resultMapId);
                 if ($target === null) {
-                    throw new MappingException("Unknown resultMap id: {$relation->getResultMapId()}");
+                    throw (new MappingException("Unknown resultMap id: {$resultMapId}"))
+                        ->inDefinition('resultMap', $resultMap->getId(), property: $relation->getProperty());
                 }
                 if ($relation->getKind() === RelationMapIr::KIND_COLLECTION && $target->getIdColumns() === []) {
                     throw new MappingException(
@@ -170,24 +176,8 @@ final class MapperValidator
                     );
                 }
             }
-            foreach ($resultMap->getDiscriminatorCases() as $value => $targetId) {
+            foreach ($resultMap->getDiscriminatorCases() as $targetId) {
                 $target = $mapper->getResultMap($targetId);
-                if ($target === null) {
-                    throw new MappingException(
-                        "discriminator case '{$value}' references unknown resultMap '{$targetId}'"
-                    );
-                }
-                if ($target->hasDiscriminator()) {
-                    throw new MappingException(
-                        "Nested discriminator is not supported: resultMap '{$targetId}'"
-                    );
-                }
-                $targetRoot = $target->getDiscriminatorRootId();
-                if ($targetRoot !== null && $targetRoot !== $baseId) {
-                    throw new MappingException(
-                        "resultMap '{$targetId}' is already used by discriminator '{$targetRoot}'"
-                    );
-                }
                 $targetIdProps = $target->getIdProperties();
                 if ($targetIdProps !== $idProps) {
                     throw new MappingException(
@@ -208,17 +198,7 @@ final class MapperValidator
                         "discriminator resultMap '{$targetId}' type '{$targetType}' must extend or implement '{$baseType}'"
                     );
                 }
-                $target->setDiscriminatorRootId($baseId);
-                $target->setIdentityType($baseType);
-                // Only the root can declare a primary-key lookup. All its writes share that cache.
-                if ($resultMap->hasCache() && !$target->hasCache()) {
-                    $target->setCache($resultMap->getCacheUsage(), $resultMap->getCacheRegion());
-                }
             }
-            $resultMap->setIdentityType($baseType);
-        }
-        foreach ($mapper->getResultMaps() as $resultMap) {
-            $resultMap->setIdentityType($resultMap->getIdentityType());
         }
     }
 

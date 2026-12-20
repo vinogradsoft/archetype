@@ -5,7 +5,6 @@ namespace Test\Unit;
 
 use Archetype\Codegen\Generator\GeneratorContext;
 use Archetype\Codegen\Generator\StatementParameters;
-use Archetype\Codegen\Ir\ParamIr;
 use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\MappingException;
 use Archetype\Codegen\Parser\AttributeParser;
@@ -148,7 +147,7 @@ final class CodegenInterfaceValidationTest extends TestCase
         self::assertSame('mixed $key', $implicit->declaration);
         self::assertSame('string $key', $text->declaration);
         self::assertSame('$key', $numeric->arguments);
-        $statement->addParam(new ParamIr('limit', 2));
+        $statement = $parser->validateXml(str_replace('#{key}', '#{key}, #{limit}', $xml))->getStatement('all');
         $updated = new StatementParameters($statement->getParamOrder(), $statement->getMethodSignature());
         self::assertSame('mixed $key, mixed $limit', $updated->declaration);
         self::assertSame('$key, $limit', $updated->arguments);

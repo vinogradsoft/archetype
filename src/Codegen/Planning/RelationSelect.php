@@ -3,6 +3,8 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Planning;
 
+use Archetype\Codegen\Analysis\RelationQuery;
+
 /** @internal A use of a secondary read under a particular join prefix. */
 final readonly class RelationSelect
 {

@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Generator\Renderer;
 
+use Archetype\Codegen\Analysis\RelationQuery;
 use Archetype\Codegen\Generator\CodeWriter;
 use Archetype\Codegen\Generator\GeneratorContext;
 use Archetype\Codegen\Ir\MapperIr;
@@ -12,7 +13,6 @@ use Archetype\Codegen\Php\GeneratedNames;
 use Archetype\Codegen\Planning\CompiledDml;
 use Archetype\Codegen\Planning\LinkAction;
 use Archetype\Codegen\Planning\MapperWritePlan;
-use Archetype\Codegen\Planning\RelationQuery;
 use Archetype\Codegen\Planning\RelationWriteStep;
 
 /** @internal Owned children, orphan removals and link table operations in planned order. */

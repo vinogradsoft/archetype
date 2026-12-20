@@ -1,15 +1,15 @@
 <?php
 declare(strict_types=1);
 
-namespace Archetype\Codegen\Planning;
+namespace Archetype\Codegen\Analysis;
 
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\RelationMapIr;
 use Archetype\Codegen\Ir\ResultMapIr;
 use Archetype\Codegen\Ir\StatementIr;
 
-/** @internal The parser and emitter must agree on which graph operations exist. */
-final readonly class WriteGraphPlan
+/** @internal Graph operations enabled by the selected statements and their linked method signatures. */
+final readonly class WriteGraph
 {
     public bool $enabled;
     public bool $invalidatesLookups;

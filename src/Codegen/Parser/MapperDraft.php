@@ -4,52 +4,56 @@ declare(strict_types=1);
 namespace Archetype\Codegen\Parser;
 
 use Archetype\Codegen\Ir\MapperIr;
-use Archetype\Codegen\Ir\StatementIr;
+use Archetype\Codegen\MappingException;
 use Archetype\Schema\Ir\MapperSchemaIr;
 use Archetype\Sql\SqlDialect;
 
 /** @internal A partial mapping can refer to statements in a source that has not been read yet. */
-final class MapperDraft
+final readonly class MapperDraft
 {
     /**
-     * @param list<array{StatementIr, string}> $lookups
      * @param array<string, array<string, int>> $definitions Map kind and ID in the source document.
      * @param array<string, array<string, array<string, int>>> $propertyLines Kind, map ID and property.
      * @param array<string, array<string, int>> $lines Statement and profile in the source document.
      */
     public function __construct(
-        public readonly MapperIr $mapper,
-        private array $lookups = [],
-        public readonly MapperSchemaIr $schema = new MapperSchemaIr(),
-        private readonly array $lines = [],
-        public readonly ?SqlDialect $dialect = null,
-        private readonly array $definitions = [],
-        private readonly array $propertyLines = [],
+        public MapperIr $mapper,
+        public MapperSchemaIr $schema = new MapperSchemaIr(),
+        private array $lines = [],
+        public ?SqlDialect $dialect = null,
+        private array $definitions = [],
+        private array $propertyLines = [],
     ) {}
 
-    public function addLookup(StatementIr $statement, string $lookup): void
+    public function assertOpen(): void
     {
-        $this->lookups[] = [$statement, $lookup];
+        if ($this->mapper->isSealed()) {
+            throw new \LogicException('This mapping draft has been consumed. Parse a new draft to compile again.');
+        }
     }
 
-    /** @return list<array{StatementIr, string}> */
-    public function lookups(): array
+    /** Attach coordinates only at the input boundary, including for a separately linked snapshot. */
+    public function locate(MappingException $error): MappingException
     {
-        return $this->lookups;
-    }
-
-    public function definitionLine(string $kind, string $id): ?int
-    {
-        return $this->definitions[$kind][$id] ?? null;
-    }
-
-    public function propertyLine(string $kind, string $id, string $property): ?int
-    {
-        return $this->propertyLines[$kind][$id][$property] ?? null;
-    }
-
-    public function lineOf(StatementIr $statement): ?int
-    {
-        return $this->lines[$statement->getId()][$statement->getProfile() ?? ''] ?? null;
+        $id = $error->statementId;
+        $kind = $error->definitionKind;
+        $definition = $error->definitionId;
+        if ($id !== null) {
+            $profile = $error->statementProfile;
+            $line = $this->lines[$id][$profile ?? ''] ?? null;
+            $offset = $error->lineOffset;
+        } elseif ($kind !== null && $definition !== null) {
+            $profile = $this->mapper->getProfile();
+            $start = $this->definitions[$kind][$definition] ?? null;
+            $line = $this->propertyLines[$kind][$definition][$error->definitionProperty ?? ''] ?? $start;
+            $offset = $start === null ? 0 : max(0, ($error->xmlLine ?? $line) - $start);
+        } else {
+            return $error;
+        }
+        return new MappingException(
+            $error->description . ($profile === null ? '' : " (profile '{$profile}')"), previous: $error,
+            statementId: $id, statementProfile: $profile, xmlLine: $error->xmlLine ?? $line,
+            definitionKind: $kind, definitionId: $definition, lineOffset: $offset, definitionProperty: $error->definitionProperty,
+        );
     }
 }

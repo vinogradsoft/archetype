@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Planning;
 
+use Archetype\Codegen\Analysis\WriteGraph;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\ResultMapIr;
 use Archetype\Codegen\Ir\StatementIr;
@@ -16,7 +17,7 @@ final readonly class WriteOperationPlanner
     ) {}
 
     /** @return array<string, MapWritePlan> */
-    public function plan(MapperIr $mapper, WriteGraphPlan $graph, CollectionCachePlan $cache): array
+    public function plan(MapperIr $mapper, WriteGraph $graph, CollectionCachePlan $cache): array
     {
         // An owner may be declared before the child whose snapshot mask it needs.
         $plans = $fields = $updates = [];
@@ -62,7 +63,7 @@ final readonly class WriteOperationPlanner
     private function operation(
         MapperIr $mapper,
         ResultMapIr $map,
-        WriteGraphPlan $graph,
+        WriteGraph $graph,
         CollectionCachePlan $cache,
         array $statements,
         ?UpdateFieldPlan $fields = null,
@@ -80,7 +81,7 @@ final readonly class WriteOperationPlanner
             }
             $id = $statement->getId();
             $mask = $fields->masks[$id] ?? null;
-            $viaMapper = WriteGraphPlan::usesMapper($map, $statement);
+            $viaMapper = WriteGraph::usesMapper($map, $statement);
             $property = $statement->isOptimisticLock() ? $statement->getVersionProperty() : null;
             $version = null;
             if ($property !== null) {

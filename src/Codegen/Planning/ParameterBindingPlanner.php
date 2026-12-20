@@ -3,102 +3,36 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Planning;
 
-use Archetype\Codegen\Analysis\PropertyPath;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\Sql\InputSource;
 use Archetype\Codegen\Ir\StatementIr;
-use Archetype\Codegen\MappingException;
+use Archetype\Codegen\Linking\ParameterReferences;
 
-/** @internal Resolve names while checking the signature, then plan reads after writeParam is known. */
-final class ParameterBindingPlanner
+/** @internal Plan property reads for resolved method arguments. */
+final readonly class ParameterBindingPlanner
 {
-    /** @var array<string, array{string, ?string}> Original path => argument and member. */
-    private array $references = [];
-    private readonly PropertyReadPlanner $reads;
-    /** @var array{criteria?:string, projection?:string, pagination?:string}|null */
-    private ?array $modifiers = null;
+    private PropertyReadPlanner $reads;
 
-    public function __construct(private readonly MapperIr $mapper, private readonly StatementIr $statement)
+    public function __construct(private MapperIr $mapper)
     {
         $this->reads = new PropertyReadPlanner($mapper);
     }
 
-    /** @return array{string, ?string} */
-    public function reference(string $path, string $context): array
+    public function plan(StatementIr $statement, ParameterReferences $references): ParameterBindingPlan
     {
-        if (isset($this->references[$path])) {
-            return $this->references[$path];
-        }
-
-        [$root, $property] = PropertyPath::split($path, $context);
-        $signature = $this->statement->getMethodSignature();
-        if ($signature !== null && !isset($signature->parameters[$root])) {
-            $interface = $this->mapper->getInterface()?->name;
-            if ($this->statement->getBulkParam() !== null) {
-                throw new MappingException(
-                    "Bulk placeholder '{$path}' must reference method parameter or bulk item field in {$interface}"
-                );
-            }
-            $objects = $signature->objectParameters();
-            if ($property !== null || $objects === []) {
-                $where = match ($context) {
-                    'SQL placeholder' => 'method ' . $this->statement->getId(),
-                    'selectKey placeholder' => 'selectKey',
-                    default => $context,
-                };
-                throw new MappingException("Unknown parameter '{$root}' for {$where} in {$interface}");
-            }
-            if (count($objects) > 1) {
-                throw new MappingException("Ambiguous property '{$path}' for {$context} in {$interface}; use param.property");
-            }
-            $property = $root;
-            $root = array_key_first($objects);
-        }
-        return $this->references[$path] = [$root, $property];
-    }
-
-    /** @return array{criteria?:string, projection?:string, pagination?:string} */
-    public function modifiers(): array
-    {
-        if ($this->modifiers !== null) {
-            return $this->modifiers;
-        }
-        $names = [];
-        foreach ($this->statement->queryModifiers() as $kind => $id) {
-            $signature = $this->statement->getMethodSignature();
-            if ($signature === null) {
-                throw new StatementPlanException(
-                    $this->statement, ucfirst($kind) . " requires interface method for {$this->statement->getId()}",
-                );
-            }
-            $class = $this->mapper->getNamespace() . '\\' . $id;
-            $names[$kind] = $signature->firstParameterOfClass($class)
-                ?? throw new MappingException("{$kind} '{$id}' requires parameter of type '{$class}'");
-        }
-        return $this->modifiers = $names;
-    }
-
-    public function plan(): ParameterBindingPlan
-    {
-        $statement = $this->statement;
         $signature = $statement->getMethodSignature();
-        // With no interface these paths define the generated method signature.
-        if ($signature === null) {
-            $key = $statement->getSelectKey();
-            foreach ([
-                ...$statement->getParamNames(), ...$statement->getTextParams(), ...$statement->getTestParams(),
-                ...$statement->getBindParams(), ...($key?->getParams() ?? []), ...($key?->getTextParams() ?? []),
-            ] as $path) {
-                $this->reference($path, 'SQL input');
-            }
+        if ($signature === null && $statement->queryModifiers() !== []) {
+            $kind = array_key_first($statement->queryModifiers());
+            throw new StatementPlanException(
+                $statement, ucfirst($kind) . " requires interface method for {$statement->getId()}",
+            );
         }
-
         $write = $statement->getWriteMapId();
         $writeMap = $write !== null ? $this->mapper->getWriteMap($write) : null;
         $columns = WriteMapColumnPlanner::plan($this->mapper, $writeMap);
         $writeParam = $statement->getWriteParam();
         $inputs = [];
-        foreach ($this->references as $path => [$root, $token]) {
+        foreach ($references->paths as $path => [$root, $token]) {
             $type = $signature->parameters[$root] ?? null;
             if ($token === null) {
                 $inputs[$path] = new ParameterBinding($path, InputSource::Argument, $root, $type);
@@ -150,7 +84,7 @@ final class ParameterBindingPlanner
                 $locals[$scope][$path] = self::local($path, $source);
             }
         }
-        return new ParameterBindingPlan($inputs, $locals, $this->modifiers());
+        return new ParameterBindingPlan($inputs, $locals, $references->modifiers);
     }
 
     private static function local(string $path, InputSource $source): ParameterBinding

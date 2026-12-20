@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Planning;
 
+use Archetype\Codegen\Analysis\WriteGraph;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\RelationMapIr;
 use Archetype\Codegen\Ir\ResultMapIr;
@@ -11,7 +12,7 @@ use Archetype\Codegen\Ir\StatementIr;
 /** @internal Bind parameters before deciding whether a relation write needs to read the child objects. */
 final readonly class RelationWritePlanner
 {
-    public function __construct(private MapperIr $mapper, private WriteGraphPlan $graph) {}
+    public function __construct(private MapperIr $mapper, private WriteGraph $graph) {}
 
     /** @param array<string, UpdateFieldPlan> $fields */
     public function plan(ResultMapIr $owner, array $fields): RelationWritePlan

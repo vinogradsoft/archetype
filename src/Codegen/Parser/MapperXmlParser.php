@@ -162,7 +162,6 @@ final readonly class MapperXmlParser
         $fragments = new SqlFragmentCatalog($children);
         $sql = new SqlNodeBuilder($fragments, $dialect);
         $statements = new StatementBuilder($sql);
-        $lookups = [];
         $lines = [];
         $definitions = [];
         $propertyLines = [];
@@ -175,9 +174,6 @@ final readonly class MapperXmlParser
             if (in_array($tag, [StatementIr::KIND_SELECT, StatementIr::KIND_INSERT, StatementIr::KIND_UPDATE, StatementIr::KIND_DELETE], true)) {
                 $statement = $this->parseStatement($node, $mapper, $statements, $fragments);
                 $lines[$statement->getId()][$statement->getProfile() ?? ''] = $node->getLineNo();
-                if ($node->hasAttribute('lookup')) {
-                    $lookups[] = [$statement, $this->requireAttribute($node, 'lookup')];
-                }
                 continue;
             }
             $id = $node->getAttribute('id');
@@ -201,7 +197,6 @@ final readonly class MapperXmlParser
         $sql->validateUnusedFragments();
         return new MapperDraft(
             $mapper,
-            $lookups,
             $schema,
             $lines,
             $dialect,

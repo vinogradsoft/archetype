@@ -5,6 +5,8 @@ namespace Archetype\Codegen;
 
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\StatementIr;
+use Archetype\Codegen\Linking\LinkedMapping;
+use Archetype\Codegen\Linking\MapperLinker;
 use Archetype\Codegen\Parser\AttributeParser;
 use Archetype\Codegen\Parser\MapperDraft;
 use Archetype\Codegen\Parser\MapperXmlDocument;
@@ -19,12 +21,12 @@ use Archetype\Codegen\Planning\L2CollectionCacheContractValidator;
 use Archetype\Codegen\Planning\L2CollectionCachePlanner;
 use Archetype\Codegen\Planning\MapperCachePlan;
 use Archetype\Codegen\Planning\MapperWritePlan;
+use Archetype\Codegen\Planning\ParameterBindingPlanner;
 use Archetype\Codegen\Planning\PropertyPlanException;
 use Archetype\Codegen\Planning\RelationPlanner;
 use Archetype\Codegen\Planning\SqlPlanner;
 use Archetype\Codegen\Planning\StatementPlanException;
 use Archetype\Codegen\Planning\WriteOperationPlanner;
-use Archetype\Codegen\Validation\LinkedMapping;
 use Archetype\Codegen\Validation\MapperValidator;
 use Archetype\Codegen\Validation\NameCollisionValidator;
 use Archetype\Mapping\Mapper;
@@ -78,46 +80,56 @@ final class MappingCompiler
         return $this->compileDraft($this->attributes->parseDraft($interface, $dialect));
     }
 
+    /** Takes ownership of the draft even when linking, validation or a later plan fails. */
     public function compileDraft(MapperDraft $draft): CompiledMapping
     {
-        $mapper = $draft->mapper;
-        $target = $draft->dialect;
+        $draft->assertOpen();
+        $linked = $this->check($draft, $draft->mapper);
+        $linked->mapper->repositoryStatements();
         try {
-            $linked = (new MapperValidator($target))->validate($mapper, $draft->lookups(), complete: true);
-            return $this->plan($mapper, $linked, $target);
-        } catch (MappingException $error) {
-            $kind = $error->definitionKind;
-            $id = $error->definitionId;
-            if ($kind === null || $id === null) {
-                throw $error;
-            }
-            throw $error->inDefinition($kind, $id, $draft->definitionLine($kind, $id));
+            return $this->plan($linked);
         } catch (PropertyPlanException $error) {
-            $line = $draft->propertyLine($error->kind, $error->id, $error->property);
-            throw (new MappingException($error->getMessage(), previous: $error, xmlLine: $line))
-                ->inDefinition($error->kind, $error->id, $draft->definitionLine($error->kind, $error->id));
+            throw $draft->locate(new MappingException(
+                $error->getMessage(), previous: $error, definitionKind: $error->kind,
+                definitionId: $error->id, definitionProperty: $error->property,
+            ));
         } catch (StatementPlanException $error) {
-            $profile = $error->statement->getProfile();
-            $message = $error->getMessage() . ($profile === null ? '' : " (profile '{$profile}')");
-            throw new MappingException(
-                $message, previous: $error, statementId: $error->statement->getId(), statementProfile: $profile,
-                xmlLine: $draft->lineOf($error->statement),
-            );
+            throw $draft->locate((new MappingException($error->getMessage(), previous: $error))->inStatement($error->statement));
+        } catch (MappingException $error) {
+            throw $draft->locate($error);
         }
     }
 
-    private function plan(MapperIr $mapper, LinkedMapping $linked, ?SqlDialect $target): CompiledMapping
+    private function check(MapperDraft $draft, MapperIr $mapper): LinkedMapping
     {
-        $collections = (new L2CollectionCachePlanner())->plan($mapper);
+        try {
+            $linked = (new MapperLinker())->link($mapper, $draft->dialect);
+            (new MapperValidator())->validate($linked);
+            return $linked;
+        } catch (MappingException $error) {
+            throw $draft->locate($error);
+        }
+    }
+
+    private function plan(LinkedMapping $linked): CompiledMapping
+    {
+        $mapper = $linked->mapper;
+        $target = $linked->dialect;
+        $planner = new ParameterBindingPlanner($mapper);
+        $parameters = [];
+        foreach ($mapper->getStatements() as $id => $statement) {
+            $parameters[$id] = $planner->plan($statement, $linked->parameters[$id]);
+        }
+        $collections = (new L2CollectionCachePlanner())->plan($linked);
         $cache = new MapperCachePlan($mapper, $linked->features->queryRegions, $collections);
         $relations = new RelationPlanner($mapper, $linked->queries);
         (new NameCollisionValidator())->validateOutput($mapper, $linked->symbols, $relations->lazy, $cache);
 
-        $mutations = new CollectionCacheMutationPlanner(new CollectionKeyResolver($linked->bindings));
+        $mutations = new CollectionCacheMutationPlanner(new CollectionKeyResolver($parameters));
         $direct = new L2CollectionCacheContractValidator($mutations);
         $statements = [];
         foreach ($mapper->getStatements() as $id => $statement) {
-            $bindings = $linked->bindings[$id];
+            $bindings = $parameters[$id];
             $sql = SqlPlanner::forStatement($statement, $bindings, $target);
             $statements[$id] = $statement->getKind() === StatementIr::KIND_SELECT
                 ? new CompiledSelect(
@@ -137,11 +149,11 @@ final class MappingCompiler
         );
     }
 
-    /** Check a partial input (e.g. a schema). Only complete compilation seals the mapper. */
+    /** Validate a partial input on an isolated snapshot. The original draft remains open for composition. */
     public function validateDraft(MapperDraft $draft): MapperIr
     {
-        (new MapperValidator($draft->dialect))->validate($draft->mapper, $draft->lookups());
-        return $draft->mapper;
+        $draft->assertOpen();
+        return $this->check($draft, $draft->mapper->snapshot())->mapper;
     }
 
     public function validateAttributes(string $interface): MapperIr

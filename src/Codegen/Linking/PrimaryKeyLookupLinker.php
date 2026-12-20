@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 
-namespace Archetype\Codegen\Validation;
+namespace Archetype\Codegen\Linking;
 
 use Archetype\Codegen\Ir\FieldMapIr;
 use Archetype\Codegen\Ir\MapperIr;
@@ -10,11 +10,11 @@ use Archetype\Codegen\Ir\StatementIr;
 use Archetype\Codegen\MappingException;
 
 /** Compile an explicit entity lookup. Ordinary SQL is never inspected for cache eligibility. */
-final class PrimaryKeyLookupParser
+final class PrimaryKeyLookupLinker
 {
     private const string IDENTIFIER = '[a-zA-Z_][a-zA-Z_0-9]*';
 
-    public function parse(MapperIr $mapper, StatementIr $statement, string $lookup): void
+    public function link(MapperIr $mapper, StatementIr $statement, string $lookup): void
     {
         $id = $statement->getId();
         $context = "lookup on select '{$id}'";
@@ -23,7 +23,7 @@ final class PrimaryKeyLookupParser
         }
 
         $map = $mapper->getResultMap($statement->getResultMapId() ?? '');
-        $signature = $mapper->getInterface()->methods[$id] ?? null;
+        $signature = $statement->getMethodSignature();
         if ($map === null || $signature === null
             || $statement->isReadOnly() || $statement->isNoIdentity() || $statement->isStream()
             || $statement->getSelectResultType() !== null) {
@@ -55,28 +55,6 @@ final class PrimaryKeyLookupParser
             }
         }
         $statement->setPrimaryKeyBindings($bindings);
-    }
-
-    /** Identity keys have no client component. Check again after merging XML and attributes. */
-    public function validateScope(MapperIr $mapper): void
-    {
-        $types = [];
-        $otherClient = false;
-        foreach ($mapper->getStatements() as $statement) {
-            $otherClient = $otherClient || $statement->getClient() !== 'default';
-            if ($statement->getPrimaryKeyBindings() === []) {
-                continue;
-            }
-            $map = $mapper->getResultMap($statement->getResultMapId());
-            $type = $map->getIdentityType();
-            if (isset($types[$type]) || $map->getDiscriminatorRootId() !== null) {
-                throw new MappingException("Only one root primary key lookup is allowed for {$type}");
-            }
-            $types[$type] = true;
-        }
-        if ($types !== [] && $otherClient) {
-            throw new MappingException('Primary key lookup requires a single default client in the mapper');
-        }
     }
 
     /** @return array<string,string> Parameter => property in resultMap ID order. */

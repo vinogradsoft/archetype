@@ -9,10 +9,9 @@ use Archetype\Codegen\Ir\MethodSignatureIr;
 use Archetype\Codegen\Ir\SelectKeyIr;
 use Archetype\Codegen\Ir\SignatureTypeIr;
 use Archetype\Codegen\Ir\StatementIr;
+use Archetype\Codegen\Linking\LinkedMapping;
+use Archetype\Codegen\Linking\ParameterReferences;
 use Archetype\Codegen\MappingException;
-use Archetype\Codegen\Planning\ParameterBindingPlan;
-use Archetype\Codegen\Planning\ParameterBindingPlanner;
-use Archetype\Codegen\Planning\StatementPlanException;
 use Archetype\Policy\PolicyScopeProvider;
 
 final class InterfaceParamValidator
@@ -26,69 +25,44 @@ final class InterfaceParamValidator
         private readonly string $interface,
         private readonly StatementIr $statement,
         private readonly MethodSignatureIr $signature,
-        private readonly ParameterBindingPlanner $bindings,
+        private readonly ParameterReferences $bindings,
     ) {
         $this->unused = $signature->parameters;
     }
 
-    /** Only bind available methods here. Report missing methods in normal validation order. */
-    public static function bindSignatures(MapperIr $mapper): void
+    public static function validate(LinkedMapping $linked): void
     {
+        $mapper = $linked->mapper;
         $interface = $mapper->getInterface();
         if ($interface === null) {
             return;
         }
-        foreach ($mapper->getStatements() as $statement) {
-            $signature = $interface->methods[$statement->getId()] ?? null;
-            if ($signature !== null) {
-                $statement->setMethodSignature($signature);
+        foreach ($mapper->getStatements() as $method => $statement) {
+            try {
+                $signature = $statement->getMethodSignature()
+                    ?? throw new MappingException("Method not found in interface {$interface->name}: {$method}");
+                (new self($interface->name, $statement, $signature, $linked->parameters[$method]))->validateStatement($mapper);
+            } catch (MappingException $error) {
+                throw $error->inStatement($statement);
             }
         }
-    }
-
-    /** @return array<string, ParameterBindingPlan> */
-    public static function validate(MapperIr $mapper, bool $complete): array
-    {
-        $interface = $mapper->getInterface();
-        $plans = [];
-        foreach ($mapper->getStatements() as $statement) {
-            $method = $statement->getId();
-            $bindings = new ParameterBindingPlanner($mapper, $statement);
-            if ($interface !== null) {
-                try {
-                    $signature = $interface->methods[$method]
-                        ?? throw new MappingException("Method not found in interface {$interface->name}: {$method}");
-                    (new self($interface->name, $statement, $signature, $bindings))->validateStatement($mapper);
-                } catch (MappingException $error) {
-                    if (!$complete) {
-                        throw $error;
-                    }
-                    throw new StatementPlanException($statement, $error->getMessage(), $error);
-                }
-            }
-            if ($complete) {
-                $plans[$method] = $bindings->plan();
-            }
-        }
-        return $plans;
     }
 
     private function validateStatement(MapperIr $mapper): void
     {
-        // Run in diagnostic order. A key target is resolved before checking the key source.
         $bulk = $this->statement->getBulkParam();
         if ($bulk !== null) {
             $this->validateBulkParameter($bulk);
         }
-        $placeholders = $this->validateSql($bulk);
-        foreach ($this->bindings->modifiers() as $name) {
+        $this->validateSql($bulk);
+        foreach ($this->bindings->modifiers as $name) {
             unset($this->unused[$name]);
         }
         $this->validatePolicies();
         $this->validateBindings();
         $key = $this->statement->getSelectKey();
         if ($key !== null) {
-            $this->validateSelectKey($key, $placeholders);
+            $this->validateSelectKey($key);
         }
         $this->validateDynamicSql();
         $keySource = $key?->getKeyFromParam();
@@ -130,8 +104,7 @@ final class InterfaceParamValidator
         unset($this->unused[$name]);
     }
 
-    /** @return list<string> */
-    private function validateSql(?string $bulk): array
+    private function validateSql(?string $bulk): void
     {
         $method = $this->statement->getId();
         $bindings = $this->statement->getBindNames();
@@ -148,14 +121,13 @@ final class InterfaceParamValidator
         $text = $this->statement->getTextParams();
         $params = $text === [] ? $bound : array_values(array_unique([...$bound, ...$text]));
         foreach ($params as $param) {
-            [$root, $property] = $this->bindings->reference($param, 'SQL placeholder');
+            [$root, $property] = $this->bindings->paths[$param];
             if ($root === $bulk) {
                 continue;
             }
             $type = $this->useParameter($root, 'SQL placeholder');
             $this->validateValue($type, $property, $param, 'SQL placeholder', $text !== [] && !in_array($param, $bound, true));
         }
-        return $params;
     }
 
     private function validateValue(
@@ -218,93 +190,30 @@ final class InterfaceParamValidator
     private function validateBindings(): void
     {
         foreach ($this->statement->getBindParams() as $param) {
-            [$root, $property] = $this->bindings->reference($param, 'bind');
+            [$root, $property] = $this->bindings->paths[$param];
             $this->validateValue($this->useParameter($root, 'bind'), $property, $param, 'bind');
         }
     }
 
-    /** @param list<string> $sqlParameters */
-    private function validateSelectKey(SelectKeyIr $key, array $sqlParameters): void
+    private function validateSelectKey(SelectKeyIr $key): void
     {
         $bound = $key->getParams();
         $params = [...$bound, ...$key->getTextParams()];
-        $target = $key->getKeyProperty();
-        if ($target !== null) {
-            // A validated draft already stores the resolved recipient separately from the property.
-            if ($key->getKeyParam() !== null) {
-                $target = $key->getKeyParam() . '.' . $target;
-            }
-            [$name, $property] = $this->resolveKeyPropertyTarget($target, [...$sqlParameters, ...$params]);
-            $this->statement->setSelectKey(new SelectKeyIr(
-                $key->getSql(),
-                $key->getOrder(),
-                $key->getResultType(),
-                $bound,
-                $key->getTextParams(),
-                $property,
-                $name,
-                $key->getKeyFromParam(),
-                $this->signature->parameterClass($name),
-            ));
-            // Only the recipient can be used exclusively as an output.
-            unset($this->unused[$name]);
+        // Only the linked recipient can be used exclusively as an output.
+        if ($key->getKeyParam() !== null) {
+            unset($this->unused[$key->getKeyParam()]);
         }
         foreach ($params as $param) {
-            [$root, $property] = $this->bindings->reference($param, 'selectKey placeholder');
+            [$root, $property] = $this->bindings->paths[$param];
             $type = $this->useParameter($root, 'selectKey');
             $this->validateValue($type, $property, $param, 'selectKey placeholder', !in_array($param, $bound, true));
         }
     }
 
-    /**
-     * @param string[] $placeholderParams
-     * @return array{string, string}
-     */
-    private function resolveKeyPropertyTarget(string $raw, array $placeholderParams): array
-    {
-        $raw = trim($raw);
-        if ($raw === '') {
-            throw new MappingException('selectKey keyProperty is empty');
-        }
-        $parts = explode('.', $raw);
-        if (count($parts) > 2) {
-            throw new MappingException("Unsupported keyProperty path: {$raw}");
-        }
-        foreach ($parts as $part) {
-            if (!$this->isValidIdentifier($part)) {
-                throw new MappingException("Invalid keyProperty: {$raw}");
-            }
-        }
-
-        if (count($parts) === 2) {
-            [$name, $property] = $parts;
-        } else {
-            $property = $parts[0];
-            $objects = $this->signature->objectParameters();
-            $name = match (count($objects)) {
-                0 => throw new MappingException("keyProperty '{$raw}' requires an object parameter"),
-                1 => array_key_first($objects),
-                default => throw new MappingException("Ambiguous keyProperty '{$raw}'; use param.property"),
-            };
-        }
-
-        $type = $this->signature->parameters[$name] ?? null;
-        if ($type === null || !$type->isObject()) {
-            throw new MappingException("keyProperty '{$raw}' must reference an object parameter");
-        }
-        if ($type->builtin || $type->allowsNull) {
-            throw new MappingException("keyProperty '{$raw}' requires a non-null class parameter");
-        }
-        if (in_array($name, $placeholderParams, true)) {
-            throw new MappingException("Object parameter '{$name}' cannot be used in SQL placeholders");
-        }
-        return [$name, $property];
-    }
-
     private function validateDynamicSql(): void
     {
         foreach ($this->statement->getTestParams() as $param) {
-            [$root, $property] = $this->bindings->reference($param, 'test expression');
+            [$root, $property] = $this->bindings->paths[$param];
             $type = $this->useParameter($root, 'test expression');
             if ($property !== null && !$type->isObject() && !($type->builtin && $type->acceptsCollection())) {
                 throw new MappingException("Unsupported parameter type for test expression '{$param}' in {$this->interface}");
@@ -330,28 +239,10 @@ final class InterfaceParamValidator
     {
         $map = $mapper->getWriteMap($id) ?? throw new MappingException("Unknown writeMap id: {$id}");
         $target = $this->normalizeClassName($map->getType());
-        $name = $this->statement->getWriteParam();
-        if ($name !== null) {
-            if ($this->useParameter($name, 'writeMap')->className() !== $target) {
-                throw new MappingException("writeParam '{$name}' does not match writeMap type '{$map->getType()}'");
-            }
-            return;
+        $name = $this->statement->getWriteParam() ?? throw new \LogicException("Unlinked writeMap '{$id}'");
+        if ($this->useParameter($name, 'writeMap')->className() !== $target) {
+            throw new MappingException("writeParam '{$name}' does not match writeMap type '{$map->getType()}'");
         }
-
-        foreach ($this->signature->parameters as $candidate => $type) {
-            if ($type->className() !== $target) {
-                continue;
-            }
-            if ($name !== null) {
-                throw new MappingException("writeMap '{$id}' is ambiguous; use writeParam");
-            }
-            $name = $candidate;
-        }
-        if ($name === null) {
-            throw new MappingException("writeMap '{$id}' requires parameter of type '{$map->getType()}'");
-        }
-        $this->statement->setWriteParam($name);
-        unset($this->unused[$name]);
     }
 
     private function validateAssignment(MapperIr $mapper, string $name): void

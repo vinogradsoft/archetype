@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Planning;
 
+use Archetype\Codegen\Analysis\WriteGraph;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\ResultMapIr;
 
@@ -77,7 +78,7 @@ final class MappedReads
         }
     }
 
-    private function relations(ResultMapIr $map, MapWritePlan $plan, WriteGraphPlan $graph): void
+    private function relations(ResultMapIr $map, MapWritePlan $plan, WriteGraph $graph): void
     {
         $id = $map->getId();
         $owned = $graph->owned[$id];

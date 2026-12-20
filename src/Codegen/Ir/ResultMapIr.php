@@ -66,10 +66,15 @@ final class ResultMapIr
         return $this->type;
     }
 
-    public function setIdentityType(?string $type): void
+    /** @internal Discriminator cases share the root's identity and inherit its cache by default. */
+    public function inheritIdentity(self $root): void
     {
         $this->assertMutable();
-        $this->identityType = $type;
+        $this->discriminatorRootId = $root->id;
+        $this->identityType = $root->type;
+        if (!$this->hasCache() && $root->hasCache()) {
+            $this->setCache($root->cacheUsage, $root->cacheRegion);
+        }
     }
 
     public function getIdentityType(): string
@@ -138,12 +143,6 @@ final class ResultMapIr
     public function getDiscriminatorDefault(): string
     {
         return $this->discriminatorDefault;
-    }
-
-    public function setDiscriminatorRootId(?string $id): void
-    {
-        $this->assertMutable();
-        $this->discriminatorRootId = $id;
     }
 
     public function getDiscriminatorRootId(): ?string
