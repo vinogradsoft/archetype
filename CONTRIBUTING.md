@@ -4,6 +4,8 @@ For a bug report, include the PHP version, the database driver, a small mapper, 
 
 ## Set up a checkout
 
+For an external contribution, fork `vinogradsoft/archetype` and create a branch from the latest upstream `develop`.
+
 Use PHP 8.4 or later with DOM, cURL, PDO, PDO SQLite and the extensions required by PHPUnit. Install Composer 2.2 or later.
 
 ```sh
@@ -71,5 +73,7 @@ bash tests/Package/verify.sh
 The script archives `HEAD`, installs the ZIP into a temporary application without development dependencies, compares the installed files with the checkout, and runs the [English](docs/en/getting-started.md) and [Russian](docs/ru/tutorials/getting-started.md) example as one application. To check a prepared archive that includes local changes, pass its path as the first argument.
 
 ## Submit a patch
+
+Push your branch to your fork and [open a pull request](https://docs.github.com/en/pull-requests/how-tos/create-pull-requests/creating-a-pull-request-from-a-fork). Select `vinogradsoft/archetype` as the base repository and `develop` as the base branch. Maintainers merge accumulated changes from `develop` into `main` separately.
 
 Describe the behavior change, any mapping or generation steps that consumers must repeat, and the checks you ran. Include a regression test for a fix. Keep unrelated formatting, local reports and generated output out of the patch.
