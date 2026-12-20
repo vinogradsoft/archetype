@@ -80,6 +80,33 @@ XML);
         self::assertSame($driver === 'MYSQL' ? 14 : 5, (int)array_values($access->dash(7)[0])[0]);
     }
 
+    public function testPostgresNestedCommentsAcrossPlanningAndExecution(): void
+    {
+        $db = $this->client('PG');
+        $db->update('CREATE TEMPORARY TABLE samples ("offset" INT, tenant_id INT)');
+        $db->insert('INSERT INTO samples VALUES (8, 2), (11, 3)');
+        $access = $this->access($db, SqlDialect::PgSql, <<<'XML'
+<mapper namespace="Test\Generated\PgSamples" tenantColumn="tenant_id" tenantParam="tenant">
+  <select id="read" applyTenantScope="false" resultType="array">SELECT 5 /* a /* b */ #{ghost} */ + #{n} AS value</select>
+  <select id="deep" applyTenantScope="false" resultType="array">SELECT 5 /* a /* b /* c */ */ WHERE :id ${field} */ + #{n}::int AS value</select>
+  <select id="find" resultType="array">
+    SELECT s.offset FROM samples s /* a /* b */ ORDER BY fake */
+    <if test="threshold != null"> WHERE s.offset &gt; #{threshold}</if> ORDER BY s.offset
+  </select>
+</mapper>
+XML);
+        $expected = $db->select('SELECT 5 /* a /* b */ #{ghost} */ + :n AS value', ['n' => 7]);
+        self::assertSame(12, (int)$expected[0]['value']);
+        self::assertSame($expected, $access->read(7));
+        self::assertSame($expected, $access->deep(7));
+        foreach ([null, 5, 9] as $threshold) {
+            $sql = 'SELECT s.offset FROM samples s WHERE tenant_id = 2'
+                . ($threshold === null ? '' : ' AND s.offset > :threshold') . ' ORDER BY s.offset';
+            self::assertSame($db->select($sql, $threshold === null ? null : compact('threshold')),
+                $access->find(tenant: 2, threshold: $threshold));
+        }
+    }
+
     private function access(PdoClient $db, ?SqlDialect $dialect, string $xml): object
     {
         $mapping = (new MappingCompiler())->compileXml($xml, dialect: $dialect);

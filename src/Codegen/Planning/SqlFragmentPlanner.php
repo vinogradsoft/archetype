@@ -15,7 +15,7 @@ use Archetype\Codegen\Ir\Sql\SqlTextNode;
 use Archetype\Codegen\Ir\Sql\SqlTrimNode;
 use Archetype\Codegen\Ir\Sql\SqlWhenNode;
 use Archetype\Codegen\Ir\Sql\SqlWhereNode;
-use Archetype\Codegen\Runtime\SqlLexer;
+use Archetype\Codegen\Runtime\SqlLexicalRules;
 use Archetype\Database\SqlDialect;
 
 /**
@@ -108,7 +108,7 @@ final class SqlFragmentPlanner extends SqlVisitor
     protected function text(SqlTextNode $node): SqlTextNode
     {
         $sql = SqlGrammar::specializeSql($node->getSql(), $this->dialect);
-        if ($sql !== $node->getSql() || SqlLexer::hasBackslashQuotes($sql) || str_contains($sql, '[')) {
+        if ($sql !== $node->getSql() || SqlLexicalRules::hasVariableSpans($sql)) {
             $active = SqlParameterNames::paths($sql, $this->dialect);
             $params = array_values(array_filter($node->getParams(), static fn(string $name): bool => isset($active[$name])));
             $node = new SqlTextNode($sql, $params, SqlParameterNames::textInputs($sql, $node->getTextParams(), $this->dialect));

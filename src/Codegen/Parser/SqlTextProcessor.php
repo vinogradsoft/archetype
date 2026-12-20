@@ -7,6 +7,7 @@ use Archetype\Codegen\Analysis\PropertyPath;
 use Archetype\Codegen\Ir\Sql\SqlTextNode;
 use Archetype\Codegen\MappingException;
 use Archetype\Codegen\Runtime\SqlLexer;
+use Archetype\Codegen\Runtime\SqlLexicalRules;
 use Archetype\Codegen\Runtime\SqlScan;
 use Archetype\Database\SqlDialect;
 
@@ -29,25 +30,34 @@ final class SqlTextProcessor
         $bounded = $bounded || $beforeDynamicTag;
         $placeholders = str_contains($sql, '#{') || str_contains($sql, '${');
         // No delimited text or comments. Keep the common path out of the lexer.
-        $brackets = str_contains($sql, '[');
-        $plain = !$brackets && strpbrk($sql, "'\"`/$-") === false;
-        $escapes = !$plain && SqlLexer::hasBackslashQuotes($sql);
-        if (!$placeholders && !$escapes && ($plain || (!$bounded && !str_contains($sql, '--')))) {
+        $plain = strpbrk($sql, "'\"`/$-[") === false;
+        $pgBlocks = $dialect === SqlDialect::PgSql && str_contains($sql, '/*');
+        $nested = !$plain && $dialect === null ? SqlLexer::nestedCommentOffset($sql) : null;
+        if (!$placeholders && ($plain || (!$pgBlocks && $nested === null && !$bounded
+            && !str_contains($sql, '--') && !SqlLexicalRules::hasBackslashQuotes($sql)))) {
             return new SqlTextNode($sql, []);
         }
 
         $reader = new self();
         try {
+            if ($nested !== null) {
+                $reader->offset = $nested;
+                throw self::nestedCommentError();
+            }
             if ($plain) {
                 $result = $reader->replace($sql, 0);
-            } elseif ($escapes || $brackets || self::hasAmbiguousComments($sql)) {
+            } elseif ($pgBlocks && (!str_contains($sql, '--') || SqlLexer::nestedCommentOffset($sql) !== null)) {
+                // Use the PostgreSQL reader directly. Only a dialect-dependent dash
+                // expression without nesting still needs the shared method signature.
+                $result = $reader->read($sql, SqlLexer::scan($sql, SqlScan::Fragments, 'standard'), $beforeDynamicTag, $bounded);
+            } elseif (SqlLexicalRules::hasVariableSpans($sql)) {
                 // A quote may belong to a line comment in just one dialect. Keep the
                 // original bytes until the planner knows which placeholders are literals.
-                $reader->collectDialectInputs($sql, $bounded, $beforeDynamicTag, $escapes, $dialect);
+                $reader->collectDialectInputs($sql, $bounded, $beforeDynamicTag, $dialect);
                 $result = $sql;
             } else {
-                $spans = SqlLexer::scan($sql, $bounded ? SqlScan::Fragments : SqlScan::Spans);
-                $result = $reader->read($sql, $spans, $beforeDynamicTag);
+                $spans = SqlLexer::scan($sql, $bounded || $pgBlocks ? SqlScan::Fragments : SqlScan::Spans);
+                $result = $reader->read($sql, $spans, $beforeDynamicTag, $bounded);
             }
         } catch (MappingException $error) {
             $fragment = null;
@@ -62,16 +72,9 @@ final class SqlTextProcessor
         return new SqlTextNode($result, array_values($reader->params), array_values($reader->textParams));
     }
 
-    /** @internal A quote or block comment can extend beyond a dialect-specific line comment. */
-    public static function hasDialectSensitiveSpans(string $sql): bool
+    public static function nestedCommentError(): MappingException
     {
-        return str_contains($sql, '[') || SqlLexer::hasBackslashQuotes($sql) || self::hasAmbiguousComments($sql);
-    }
-
-    private static function hasAmbiguousComments(string $sql): bool
-    {
-        return strpbrk($sql, "\r\n") !== false && preg_match('/--\S|#(?!\{)/', $sql) === 1
-            && strpbrk($sql, "'\"`/$") !== false;
+        return new MappingException('Nested SQL block comment in auto mode. Select --dialect pg or flatten the comment');
     }
 
     /** Preserve declaration order across dialects, even for repeated names. */
@@ -79,20 +82,21 @@ final class SqlTextProcessor
         string $sql,
         bool $bounded,
         bool $beforeDynamicTag,
-        bool $escapes,
         ?SqlDialect $target,
     ): void {
         $complete = false;
         // Quotes change whether a name exists at all. Never infer input names
         // from a different string literal when the build already chose its syntax.
-        $brackets = str_contains($sql, '[');
+        $brackets = SqlLexicalRules::variesOnSqlite($sql);
+        $escapes = SqlLexicalRules::hasBackslashQuotes($sql);
         $modes = match (true) {
             $target !== null && ($escapes || $brackets) => [$target->lexerMode()],
-            $brackets => ['standard', 'mysql', 'sqlite'],
+            $brackets => SqlLexicalRules::MODES,
             default => ['standard', 'mysql'],
         };
         foreach ($modes as $dialect) {
-            $check = $bounded || $escapes || ($brackets && $dialect === 'sqlite');
+            $check = $bounded || $escapes || ($brackets && $dialect === 'sqlite')
+                || ($target === SqlDialect::PgSql && $dialect === 'standard' && str_contains($sql, '/*'));
             $spans = SqlLexer::scan($sql, $check ? SqlScan::Fragments : SqlScan::Spans, $dialect);
             if ($check) {
                 $spans = iterator_to_array($spans);
@@ -111,7 +115,7 @@ final class SqlTextProcessor
                     continue;
                 }
             }
-            $this->read($sql, $spans, $beforeDynamicTag);
+            $this->read($sql, $spans, $beforeDynamicTag, $bounded);
             $complete = true;
         }
         if (!$complete) {
@@ -122,7 +126,7 @@ final class SqlTextProcessor
     }
 
     /** @param iterable<int, string> $spans */
-    private function read(string $sql, iterable $spans, bool $beforeDynamicTag): string
+    private function read(string $sql, iterable $spans, bool $beforeDynamicTag, bool $bounded): string
     {
         $result = '';
         $start = 0;
@@ -134,7 +138,8 @@ final class SqlTextProcessor
             $start = $at + strlen($span);
             if ($span === SqlLexer::AMBIGUOUS || ($beforeDynamicTag && $comment && $start === strlen($sql))) {
                 $this->offset = $at;
-                throw new MappingException('Unclosed SQL quote or comment at a dynamic tag boundary');
+                $where = $bounded ? ' at a dynamic tag boundary' : '';
+                throw new MappingException("Unclosed SQL quote or comment{$where}");
             }
             $result .= $comment ? ' ' : $span;
         }

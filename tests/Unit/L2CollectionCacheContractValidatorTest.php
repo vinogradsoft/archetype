@@ -5,6 +5,7 @@ namespace Test\Unit;
 
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
+use Archetype\Database\SqlDialect;
 use PHPUnit\Framework\TestCase;
 
 final class L2CollectionCacheContractValidatorTest extends TestCase
@@ -62,15 +63,15 @@ final class L2CollectionCacheContractValidatorTest extends TestCase
         yield 'subquery' => ['body = (SELECT body FROM comments WHERE id = 1), post_id'];
         yield 'quoted case' => ['"POST_ID"'];
         yield 'dollar string' => ['body = $tag$where$tag$, post_id'];
-        yield 'nested block comment' => ['body = #{body} /* outer /* inner */ WHERE tag */ , post_id'];
+        yield 'nested block comment' => ['body = #{body} /* outer /* inner */ WHERE tag */ , post_id', SqlDialect::PgSql];
     }
 
     /** @dataProvider ownerAssignments */
-    public function testRejectsEquivalentMovesWithoutAPreviousOwner(string $left): void
+    public function testRejectsEquivalentMovesWithoutAPreviousOwner(string $left, ?SqlDialect $dialect = null): void
     {
         $this->expectException(\RuntimeException::class);
         $this->expectExceptionMessageMatches('/Post::comments.*updateComment/');
-        $this->generateUpdate("{$left} = #{post_id}");
+        $this->generateUpdate("{$left} = #{post_id}", $dialect);
     }
 
     public static function unchangedOwners(): iterable
@@ -123,7 +124,7 @@ final class L2CollectionCacheContractValidatorTest extends TestCase
         (new MappingCompiler())->compileXml($xml);
     }
 
-    private function generateUpdate(string $assignments): void
+    private function generateUpdate(string $assignments, ?SqlDialect $dialect = null): void
     {
         $source = file_get_contents(dirname(__DIR__) . '/fixtures/xml/codegen/codegen-post-select-collection-cache-write-map-physical-mutation.xml');
         $xml = str_replace(
@@ -131,7 +132,7 @@ final class L2CollectionCacheContractValidatorTest extends TestCase
             [$assignments, 'cacheUsage="read_write"', 'id="CommentMap" cacheUsage="read_write" cacheRegion="comments.quoted"'],
             $source
         );
-        (new StubGenerator())->generate((new MappingCompiler())->compileXml($xml));
+        (new StubGenerator())->generate((new MappingCompiler())->compileXml($xml, dialect: $dialect));
     }
 
     private function validateFixture(string $fixture): void

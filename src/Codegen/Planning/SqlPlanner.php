@@ -10,6 +10,7 @@ use Archetype\Codegen\Ir\SelectKeyIr;
 use Archetype\Codegen\Ir\Sql\SqlNode;
 use Archetype\Codegen\Ir\StatementIr;
 use Archetype\Codegen\Runtime\SqlLexer;
+use Archetype\Codegen\Runtime\SqlLexicalRules;
 use Archetype\Codegen\Runtime\SqlParameters;
 use Archetype\Database\SqlDialect;
 
@@ -57,7 +58,7 @@ final class SqlPlanner
         $raw = $allowRaw && self::acceptsSql($query);
         $primary = self::variant(
             $query, $params, $keys, $replacements, $inputs, $base,
-            $sensitive !== [] || $upsert !== null, $raw && $target !== null,
+            $sensitive !== [] || $upsert !== null, $raw, $target !== null,
         );
         if ($target !== null && $statement !== null) {
             $static = $primary->nodes === null && $primary->textParams === [];
@@ -69,7 +70,7 @@ final class SqlPlanner
                 if ($dialect === $base || ($upsert !== null && SqlGrammar::forDialect($dialect)->upsert !== $upsert)) {
                     continue;
                 }
-                $variant = self::variant($query, $params, $keys, $replacements, $inputs, $dialect, true);
+                $variant = self::variant($query, $params, $keys, $replacements, $inputs, $dialect, true, $raw, false);
                 if ($variant != $primary) {
                     $alternatives[$dialect->lexerMode()] = $variant;
                 }
@@ -108,17 +109,17 @@ final class SqlPlanner
     private static function sensitiveDialects(StatementIr|SelectKeyIr $query): array
     {
         $sql = $query->getSql();
-        $mysql = self::variesOnMySql($sql);
-        $sqlite = str_contains($sql, '[');
+        $mysql = SqlLexicalRules::variesOnMySql($sql);
+        $sqlite = SqlLexicalRules::variesOnSqlite($sql);
         if ($query instanceof StatementIr) {
             foreach ($query->getGlobalFilters() as $filter) {
-                $mysql = $mysql || self::variesOnMySql($filter);
-                $sqlite = $sqlite || str_contains($filter, '[');
+                $mysql = $mysql || SqlLexicalRules::variesOnMySql($filter);
+                $sqlite = $sqlite || SqlLexicalRules::variesOnSqlite($filter);
             }
             if ($query->isDynamic()) {
                 foreach (SqlTree::textNodes($query->getSqlNodes() ?? []) as $node) {
-                    $mysql = $mysql || self::variesOnMySql($node->getSql());
-                    $sqlite = $sqlite || str_contains($node->getSql(), '[');
+                    $mysql = $mysql || SqlLexicalRules::variesOnMySql($node->getSql());
+                    $sqlite = $sqlite || SqlLexicalRules::variesOnSqlite($node->getSql());
                 }
             }
         }
@@ -130,12 +131,6 @@ final class SqlPlanner
             $choices[] = SqlDialect::Sqlite;
         }
         return $choices;
-    }
-
-    private static function variesOnMySql(string $sql): bool
-    {
-        return str_contains($sql, '--') || str_contains($sql, '#') || SqlLexer::hasBackslashQuotes($sql)
-            || (str_contains($sql, '$') && preg_match('/\$(?:[a-zA-Z_]\w*)?\$/', $sql) === 1);
     }
 
     /**
@@ -151,7 +146,8 @@ final class SqlPlanner
         ParameterBindingPlan $inputs,
         SqlDialect $dialect,
         bool $specialize,
-        bool $acceptsRawSql = false,
+        bool $raw,
+        bool $fixed,
     ): SqlVariant {
         $statement = $query instanceof StatementIr ? $query : null;
         $nodes = $statement?->getSqlNodes();
@@ -211,22 +207,24 @@ final class SqlPlanner
             $bindings = array_intersect_key($bindings, $active);
         }
         $mode = 'portable';
-        if ($acceptsRawSql) {
+        $runtime = $statement?->hasRuntimeSelectOptions() || $statement?->getReturning() !== null;
+        if ($raw && $fixed) {
             $mode = $dialect->lexerMode();
-        } elseif ($specialize && ($nodes !== null || $textParams !== [] || $deferred !== null || $filters !== []
-                || $statement?->hasRuntimeSelectOptions())
+        } elseif (($specialize || ($fixed && $dialect === SqlDialect::PgSql))
+            && ($nodes !== null || $textParams !== [] || $deferred !== null || $filters !== [] || $runtime)
         ) {
             $mode = self::runtimeMode($dialect, $sql, $nodes, $deferred, $filters);
         }
         $fields = $nodes !== null ? FieldSetPlanner::plan($statement, $inputs, $nodes, $dialect) : null;
-        return new SqlVariant($sql, $bindings, $textParams, $nodes, $deferred, $filters, $mode, $fields);
+        $checkRaw = $raw && !$fixed && ($deferred !== null || $runtime);
+        return new SqlVariant($sql, $bindings, $textParams, $nodes, $deferred, $filters, $mode, $fields, $checkRaw);
     }
 
     /**
      * Runtime SQL needs a dialect only if a protected span remains in a fragment.
      * @param SqlNode[]|null $nodes
      * @param list<string> $filters
-     * @return 'portable'|'mysql'|'sqlite'
+     * @return 'portable'|'standard'|'mysql'|'sqlite'
      */
     private static function runtimeMode(
         SqlDialect $dialect,
@@ -236,12 +234,11 @@ final class SqlPlanner
         array $filters,
     ): string {
         $mode = $dialect->lexerMode();
-        if ($mode === 'standard') {
-            return 'portable';
-        }
-        $sensitive = $mode === 'mysql'
-            ? SqlLexer::hasBackslashQuotes(...)
-            : static fn(string $part): bool => str_contains($part, '[');
+        $sensitive = match ($mode) {
+            'standard' => static fn(string $part): bool => SqlLexer::nestedCommentOffset($part) !== null,
+            'mysql' => SqlLexicalRules::hasBackslashQuotes(...),
+            'sqlite' => SqlLexicalRules::variesOnSqlite(...),
+        };
         if ($sensitive($sql) || array_any($filters, $sensitive)
             || ($deferred !== null && array_any($deferred->conditions, $sensitive))
         ) {

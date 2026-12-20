@@ -8,6 +8,29 @@ use Archetype\Query\BindableQuery;
 final class SqlParameters
 {
     /**
+     * PDO_PGSQL can resume parameter numbering at the first inner closing marker.
+     * Hide only nested delimiters from the driver. Keep byte offsets and newlines.
+     * @internal
+     */
+    public static function forPostgresPrepare(string $sql): string
+    {
+        if (!SqlLexicalRules::mayNest($sql)) {
+            return $sql;
+        }
+        $out = '';
+        $start = 0;
+        foreach (SqlLexer::scan($sql, SqlScan::Fragments, 'standard') as $at => $span) {
+            if ($span[0] !== '/' || strpos($span, '/*', 2) === false) {
+                continue;
+            }
+            $out .= substr($sql, $start, $at - $start) . '/*'
+                . strtr(substr($span, 2, -2), ['/*' => '  ', '*/' => '  ']) . '*/';
+            $start = $at + strlen($span);
+        }
+        return $start === 0 ? $sql : $out . substr($sql, $start);
+    }
+
+    /**
      * PDO accepts both spellings of a named slot, including when its value is null.
      * @internal
      * @param array<string, mixed> $bind

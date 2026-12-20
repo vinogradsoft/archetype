@@ -364,9 +364,12 @@ final class PdoClient implements Client, StatementCacheStatsProvider, ReturningC
 
         $sql = $query;
         $bindings = [];
-        if ($this->getDriverName() === 'mysql' && substr_count($query, ':') > 1) {
+        $driver = $this->getDriverName();
+        if ($driver === 'mysql' && substr_count($query, ':') > 1) {
             // Native MySQL prepares need a distinct name for each occurrence.
             ['sql' => $sql, 'bindings' => $bindings] = SqlParameters::planNamedPlaceholders($query);
+        } elseif ($driver === 'pgsql') {
+            $sql = SqlParameters::forPostgresPrepare($query);
         }
         $stmt = $this->connection->prepare($sql);
         if ($stmt === false) {

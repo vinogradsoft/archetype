@@ -45,6 +45,20 @@ final class SqlPolicyScopeTest extends TestCase
         $this->assertSame([], $scope->getBindings());
     }
 
+    public function testDialectSpecificCommentsCannotHideTheRestOfAScope(): void
+    {
+        foreach (['--hidden', '# hidden', '#{hidden}'] as $comment) {
+            try {
+                new SqlPolicyScope('visible = 1 ' . $comment);
+                self::fail('Accepted a line comment in a policy scope');
+            } catch (\InvalidArgumentException $error) {
+                self::assertStringContainsString('SQL comments', $error->getMessage());
+            }
+        }
+        $sql = "label = 'it''s # safe --hidden'";
+        self::assertSame($sql, (new SqlPolicyScope($sql))->getWhereClause());
+    }
+
     public function testNormalizesBindingKeysByStrippingLeadingColon(): void
     {
         $scope = new SqlPolicyScope('author_id = :id', [':id' => 1]);

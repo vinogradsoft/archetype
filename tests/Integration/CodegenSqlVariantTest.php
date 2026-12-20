@@ -13,6 +13,8 @@ use Archetype\Database\PdoClient;
 use Archetype\Database\ProviderCapabilities;
 use Archetype\Database\ProviderCapabilitiesProvider;
 use Archetype\Database\SqlDialect;
+use Archetype\Diagnostics\StatementSql;
+use Archetype\Query\RawExpression;
 use PHPUnit\Framework\TestCase;
 use Test\Generated\Variants\VariantsDataAccess;
 use Test\Generated\Variants\VariantsRegistry;
@@ -30,6 +32,87 @@ interface MysqlOptionsRepository
 
 final class CodegenSqlVariantTest extends TestCase
 {
+    public function testPostgresKeepsNestedSpansThroughStaticAndDeferredFilters(): void
+    {
+        $mapping = (new MappingCompiler())->compileXml(<<<'XML'
+<mapper namespace="Test\Generated\NestedScopes" tenantColumn="tenant_id" tenantParam="tenant">
+  <select id="read" resultType="array">SELECT s.offset FROM samples s /* a /* b */ ORDER   BY fake */ ORDER BY s.offset</select>
+  <select id="find" resultType="array" globalFilter="active /* a /* b */ :id ${x} OR */ = #{scope.active}">
+    SELECT s.offset FROM samples s /* a /* b */ ORDER   BY fake */
+    <where><if test="threshold != null">s.offset &gt; #{threshold}</if></where> ORDER BY s.offset
+  </select>
+  <insert id="add">INSERT INTO samples (v) VALUES (#{n})
+    <selectKey resultType="int">SELECT 5 /* a /* b */ #{ghost} */ + #{n}</selectKey>
+  </insert>
+</mapper>
+XML, dialect: SqlDialect::PgSql);
+        $plan = $mapping->sql['find'];
+        self::assertSame('standard', $plan->primary->lexerMode);
+        self::assertSame(['scope__active' => 'scope.active', 'tenant' => 'tenant'], $plan->primary->bindings);
+        self::assertSame(['n' => 'n'], $mapping->sql['add']->selectKey->primary->bindings);
+        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
+            require_once $file;
+        }
+        $client = $this->recordingClient(false);
+        $client->expects(self::never())->method('providerCapabilities');
+        $registry = new ClientRegistry();
+        $registry->register('default', static fn() => $client);
+        $access = new $mapping->symbols->dataAccess($registry);
+        $access->read(2);
+        $head = 'SELECT s.offset FROM samples s /* a /* b */ ORDER   BY fake */ WHERE ';
+        $tail = 'tenant_id = :tenant';
+        $order = ' ORDER BY s.offset';
+        self::assertSame([$head . $tail . $order, ['tenant' => 2]], $this->calls[0]);
+        self::assertSame($this->calls[0][0], StatementSql::staticSql($mapping->sql['read'], 'read', SqlDialect::PgSql));
+        $filter = ' AND active /* a /* b */ :id ${x} OR */ = :scope__active';
+        foreach ([null, 5] as $threshold) {
+            $access->find(tenant: 2, threshold: $threshold, scope: (object)['active' => 1]);
+            $where = $threshold === null ? '' : 's.offset > :threshold AND ';
+            $args = $threshold === null ? [] : ['threshold' => 5];
+            self::assertSame([$head . $where . $tail . $filter . $order, $args + ['scope__active' => 1, 'tenant' => 2]],
+                end($this->calls));
+        }
+    }
+
+    public function testRawQueryNeedsKnownRulesOnlyWhenThePolicyDependsOnThem(): void
+    {
+        $mapping = (new MappingCompiler())->compileXml(<<<'XML'
+<mapper namespace="Test\Generated\RawScope" tenantColumn="tenant_id" tenantParam="tenant">
+  <select id="read" resultType="array" textSubstitution="raw">SELECT id FROM samples WHERE ${condition}</select>
+</mapper>
+XML);
+        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
+            require_once $file;
+        }
+        $registry = new ClientRegistry();
+        $pg = $this->recordingClient(false, true);
+        $registry->register('default', static fn() => $pg);
+        $condition = new RawExpression('id /* a /* b */ :id ORDER BY fake */ = :id', ['id' => 8]);
+        $access = new $mapping->symbols->dataAccess($registry);
+        $access->read(tenant: 2, condition: $condition);
+        self::assertSame([
+            'SELECT id FROM samples WHERE id /* a /* b */ :id ORDER BY fake */ = :__text_0_0_id AND tenant_id = :tenant',
+            ['tenant' => 2, '__text_0_0_id' => 8],
+        ], $this->calls[0]);
+
+        $unknown = $this->createMock(Client::class);
+        $unknown->expects(self::once())->method('select')
+            ->with('SELECT id FROM samples WHERE id = 8 AND tenant_id = :tenant', ['tenant' => 2])->willReturn([]);
+        $registry = new ClientRegistry();
+        $registry->register('default', static fn() => $unknown);
+        $access = new $mapping->symbols->dataAccess($registry);
+        $access->read(tenant: 2, condition: 'id = 8');
+        foreach ([$condition, 'id = [ORDER BY]', 'id = 8 # ORDER BY fake', 'id = 8 --ORDER BY fake'] as $value) {
+            try {
+                $access->read(tenant: 2, condition: $value);
+                self::fail('Expected an unknown dialect error before calling the client');
+            } catch (\RuntimeException $error) {
+                self::assertStringContainsString('dialect', $error->getMessage());
+                self::assertStringNotContainsString('fake', $error->getMessage());
+            }
+        }
+    }
+
     private const string XML = <<<'XML'
 <mapper namespace="Test\Generated\Variants">
   <select id="dash" resultType="array">SELECT 5 --2 + #{p}</select>
@@ -352,7 +435,15 @@ XML;
     public function testDynamicBranchesSkipInactivePropertiesAndComputedBindings(): void
     {
         $access = $this->access(new PdoClient(new SqliteAccess([])));
-        $empty = new \stdClass();
+        $empty = new class {
+            public int $reads = 0;
+            public int $value {
+                get {
+                    ++$this->reads;
+                    return 9;
+                }
+            }
+        };
         $items = [(object)['id' => 3], (object)['id' => 4]];
         $results = [
             $access->branch(flag: true, input: $empty, p: 9),
@@ -364,6 +455,7 @@ XML;
             self::assertSame([5], array_values($rows[0]));
         }
         self::assertSame([3, 4], array_map('intval', array_values($access->loop(items: $items, fallback: $empty)[0])));
+        self::assertSame(0, $empty->reads);
     }
 
     /** @dataProvider providers */

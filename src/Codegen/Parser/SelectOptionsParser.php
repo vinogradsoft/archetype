@@ -8,6 +8,8 @@ use Archetype\Codegen\Ir\SelectOptionsIr;
 use Archetype\Codegen\MappingException;
 use Archetype\Codegen\Runtime\SqlClauses;
 use Archetype\Codegen\Runtime\SqlFragments;
+use Archetype\Codegen\Runtime\SqlLexer;
+use Archetype\Codegen\Runtime\SqlLexicalRules;
 use Archetype\Database\SqlDialect;
 use DOMElement;
 
@@ -163,9 +165,7 @@ final class SelectOptionsParser
         foreach ([$applyGlobalFilter ? $mapper->getGlobalFilter() : null, $statementGlobalFilter] as $clause) {
             if ($clause !== null) {
                 $filter = SqlTextProcessor::parse($clause, dialect: $this->dialect);
-                $filters[] = $this->dialect === null && SqlTextProcessor::hasDialectSensitiveSpans($filter->getSql())
-                    ? trim($filter->getSql())
-                    : SqlFragments::normalizeSql($filter->getSql(), $this->dialect?->lexerMode() ?? 'portable');
+                $filters[] = SqlFragments::normalizeTemplate($filter->getSql(), $this->dialect?->lexerMode());
                 array_push($params, ...$filter->getParams());
             }
         }
@@ -206,8 +206,11 @@ final class SelectOptionsParser
 
     public static function globalFilter(string $clause, string $context, ?SqlDialect $syntax = null): string
     {
-        if (SqlTextProcessor::hasDialectSensitiveSpans($clause)) {
-            $modes = $syntax === null ? ['standard', 'mysql'] : [$syntax->lexerMode()];
+        if ($syntax === null && SqlLexer::nestedCommentOffset($clause) !== null) {
+            throw SqlTextProcessor::nestedCommentError();
+        }
+        if (SqlLexicalRules::hasVariableSpans($clause) || SqlLexicalRules::mayNest($clause)) {
+            $modes = $syntax === null ? SqlLexicalRules::MODES : [$syntax->lexerMode()];
             foreach ($modes as $dialect) {
                 self::validateFilter(trim(SqlFragments::stripLineComments($clause, $dialect)), $context, $dialect);
             }

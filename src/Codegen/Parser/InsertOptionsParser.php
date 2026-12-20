@@ -191,7 +191,7 @@ final class InsertOptionsParser
         $keyFromParam = trim($node->getAttribute('keyFromParam')) ?: null;
 
         $skNodes = $this->sql->buildSqlNodes($node, allowDynamic: false);
-        $sql = SqlTemplate::staticSql($skNodes)
+        $sql = SqlTemplate::staticSql($skNodes, $this->sql->dialect?->lexerMode())
             ?? throw new MappingException('selectKey requires static SQL');
 
         if ($keyFromParam !== null) {

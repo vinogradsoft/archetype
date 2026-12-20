@@ -25,6 +25,7 @@ final readonly class SqlVariant
         public array $filters = [],
         public string $lexerMode = 'portable',
         public ?FieldSetPlan $fields = null,
+        public bool $checkRawBoundaries = false,
     ) {}
 
     public function isLiteral(): bool

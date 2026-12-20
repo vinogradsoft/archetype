@@ -3,6 +3,10 @@ declare(strict_types=1);
 
 namespace Archetype\Policy;
 
+use Archetype\Codegen\Runtime\SqlLexer;
+use Archetype\Codegen\Runtime\SqlLexicalRules;
+use Archetype\Codegen\Runtime\SqlScan;
+
 final class SqlPolicyScope
 {
     private string $whereClause;
@@ -21,11 +25,9 @@ final class SqlPolicyScope
         if (str_contains($normalizedWhere, ';')) {
             throw new \InvalidArgumentException('Policy scope WHERE clause must not contain ";"');
         }
-        // Defense-in-depth: policy WHERE is appended into a larger statement; do not allow SQL comment tokens
-        // that can rewrite/disable ORDER/LIMIT tails.
         if (self::containsSqlCommentToken($normalizedWhere)) {
             throw new \InvalidArgumentException(
-                'Policy scope WHERE clause must not contain SQL comments ("--" or "/*")'
+                'Policy scope WHERE clause must not contain SQL comments ("--", "#" or "/*")'
             );
         }
         $this->whereClause = $normalizedWhere;
@@ -73,88 +75,17 @@ final class SqlPolicyScope
 
     private static function containsSqlCommentToken(string $sql): bool
     {
-        $len = strlen($sql);
-        if ($len < 2) {
+        if (!str_contains($sql, '--') && !str_contains($sql, '/*') && !str_contains($sql, '#')) {
             return false;
         }
-
-        $inSingle = false;
-        $inDouble = false;
-        $inBacktick = false;
-
-        for ($i = 0; $i < $len; $i++) {
-            $ch = $sql[$i];
-
-            if ($inSingle) {
-                if ($ch === '\\' && $i + 1 < $len) {
-                    $i++;
-                    continue;
-                }
-                if ($ch === "'") {
-                    if ($i + 1 < $len && $sql[$i + 1] === "'") {
-                        $i++;
-                        continue;
-                    }
-                    $inSingle = false;
-                }
-                continue;
-            }
-
-            if ($inDouble) {
-                if ($ch === '\\' && $i + 1 < $len) {
-                    $i++;
-                    continue;
-                }
-                if ($ch === '"') {
-                    if ($i + 1 < $len && $sql[$i + 1] === '"') {
-                        $i++;
-                        continue;
-                    }
-                    $inDouble = false;
-                }
-                continue;
-            }
-
-            if ($inBacktick) {
-                if ($ch === '\\' && $i + 1 < $len) {
-                    $i++;
-                    continue;
-                }
-                if ($ch === '`') {
-                    if ($i + 1 < $len && $sql[$i + 1] === '`') {
-                        $i++;
-                        continue;
-                    }
-                    $inBacktick = false;
-                }
-                continue;
-            }
-
-            if ($ch === "'") {
-                $inSingle = true;
-                continue;
-            }
-            if ($ch === '"') {
-                $inDouble = true;
-                continue;
-            }
-            if ($ch === '`') {
-                $inBacktick = true;
-                continue;
-            }
-
-            if ($ch === '-' && $i + 1 < $len && $sql[$i + 1] === '-') {
-                // Treat as line comment only when followed by whitespace or end-of-string.
-                $next = $i + 2 < $len ? $sql[$i + 2] : '';
-                if ($next === '' || ctype_space($next)) {
+        // A scope is constructed without a connection and can be applied to any variant.
+        foreach (SqlLexicalRules::MODES as $mode) {
+            foreach (SqlLexer::scan($sql, SqlScan::Statement, $mode) as $span) {
+                if ($span === SqlLexer::AMBIGUOUS || $span[0] === '/' || $span[0] === '-' || $span[0] === '#') {
                     return true;
                 }
             }
-            if ($ch === '/' && $i + 1 < $len && $sql[$i + 1] === '*') {
-                return true;
-            }
         }
-
         return false;
     }
 }

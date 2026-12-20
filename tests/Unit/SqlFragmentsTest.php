@@ -14,6 +14,8 @@ final class SqlFragmentsTest extends TestCase
         yield 'empty' => ['', ''];
         yield 'whitespace only' => [" \r\n\v\t\f ", ''];
         yield 'zero' => ["\t0\n", '0'];
+        yield 'mysql comment only' => [" # condition omitted", '', 'mysql'];
+        yield 'postgres xor' => ['a # b', 'a # b', 'standard'];
         yield 'dollar quoted literals' => [
             'SELECT   $$two  words$$,   $tag$he  said "hello"$tag$   AS   label',
             'SELECT $$two  words$$, $tag$he  said "hello"$tag$ AS label',

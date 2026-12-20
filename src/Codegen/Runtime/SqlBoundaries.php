@@ -7,25 +7,80 @@ namespace Archetype\Codegen\Runtime;
 final class SqlBoundaries
 {
     public const array DISJUNCTIONS = ['OR' => true, 'XOR' => true, '||' => true];
+    private const array STATEMENTS = ['SELECT' => true, 'UPDATE' => true, 'INSERT' => true, 'DELETE' => true];
     private const array CLAUSES = [
-        'WHERE' => 'where', 'HAVING' => 'having', 'LIMIT' => 'limit', 'RETURNING' => 'returning',
+        'WHERE' => 'where', 'LIMIT' => 'limit', 'HAVING' => 'having', 'RETURNING' => 'returning',
         'UNION' => 'setOperator', 'INTERSECT' => 'setOperator', 'EXCEPT' => 'setOperator',
     ];
+    private const array PHRASES = [
+        'GROUP' => true, 'ORDER' => true, 'FOR' => true, 'LOCK' => true, 'FETCH' => true,
+        'FOR NO' => true, 'FOR NO KEY' => true, 'FOR KEY' => true, 'LOCK IN' => true,
+        'LOCK IN SHARE' => true, 'ON DUPLICATE' => true,
+        'GROUP BY' => 'group', 'ORDER BY' => 'order', 'ON CONFLICT' => 'conflict', 'ON DUPLICATE KEY' => 'conflict',
+        'FETCH FIRST' => 'fetch', 'FETCH NEXT' => 'fetch', 'FOR UPDATE' => 'lock', 'FOR SHARE' => 'lock',
+        'FOR NO KEY UPDATE' => 'lock', 'FOR KEY SHARE' => 'lock', 'LOCK IN SHARE MODE' => 'lock',
+    ];
+
     // A word at the start of an expression or name is not a trailing clause.
     private const array EXPECT_OPERAND = [
-        'SELECT' => true, 'ALL' => true, 'DISTINCT' => true, 'AS' => true, 'FROM' => true, 'JOIN' => true,
-        'UPDATE' => true, 'USING' => true, 'IN' => true, 'ESCAPE' => true, 'WHEN' => true,
-        'INTO' => true, 'ON' => true, 'BY' => true, 'SET' => true, 'AND' => true, 'NOT' => true,
+        'FROM' => true, 'SET' => true, 'ON' => true, ',' => true, 'DISTINCT' => true, 'AS' => true, 'JOIN' => true,
+        'USING' => true, 'IN' => true, 'ESCAPE' => true, 'WHEN' => true,
+        'INTO' => true, 'BY' => true, 'AND' => true, 'NOT' => true,
         'IS' => true, 'LIKE' => true, 'BETWEEN' => true, 'COLLATE' => true, 'THEN' => true,
-        'ELSE' => true, 'CASE' => true, 'OVER' => true, ',' => true, '.' => true, ':' => true,
+        'ELSE' => true, 'CASE' => true, 'OVER' => true, '.' => true, ':' => true,
         '=' => true, '<' => true, '>' => true, '!' => true, '+' => true, '-' => true, '/' => true,
         '%' => true, '&' => true, '|' => true, '^' => true, '~' => true, '#' => true, '[' => true,
-    ] + self::DISJUNCTIONS;
-    private const array PHRASES = ['GROUP' => true, 'ORDER' => true, 'FETCH' => true, 'FOR' => true, 'LOCK' => true];
+    ] + self::DISJUNCTIONS + self::STATEMENTS;
+    private const array STRUCTURAL = self::CLAUSES + self::STATEMENTS + self::PHRASES + self::DISJUNCTIONS + [
+        'SET' => true, 'FROM' => true, 'ON' => true, 'OFFSET' => true, 'WINDOW' => true, ',' => true,
+        SqlLexer::PROJECTION => true, SqlLexer::GROUP_BY => true, SqlLexer::AMBIGUOUS => true, ';' => true,
+    ];
 
-    public static function mayContainLineComment(string $sql): bool
+    /** @param 'portable'|'standard'|'mysql'|'sqlite' $dialect */
+    public static function mayContainLineComment(string $sql, string $dialect = 'portable'): bool
     {
-        return str_contains($sql, '--') || (str_contains($sql, '#') && preg_match('/#(?![{>-])/', $sql) === 1);
+        if (str_contains($sql, '--')) {
+            return true;
+        }
+        if (!str_contains($sql, '#')) {
+            return false;
+        }
+        if ($dialect !== 'mysql') {
+            return preg_match('/#(?![{>-])/', $sql) === 1;
+        }
+        foreach (SqlLexer::scan($sql, SqlScan::Statement, $dialect) as $span) {
+            if ($span[0] === '#') {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Only needed for SQL supplied by the caller when the client gives us no syntax. */
+    public static function assertPortable(string $sql, string $statement): void
+    {
+        if (!SqlLexicalRules::hasVariableSpans($sql) && !SqlLexicalRules::mayNest($sql)
+            && !str_contains($sql, '--') && !str_contains($sql, '#')) {
+            return;
+        }
+        $others = [
+            SqlLexer::scan($sql, SqlScan::Statement, 'mysql'),
+            SqlLexer::scan($sql, SqlScan::Statement, 'sqlite'),
+        ];
+        $message = "Cannot compose raw SQL for '{$statement}' without a known dialect";
+        foreach (SqlLexer::scan($sql, SqlScan::Statement, 'standard') as $offset => $span) {
+            foreach ($others as $other) {
+                if ($span === SqlLexer::AMBIGUOUS || $other->key() !== $offset || $other->current() !== $span) {
+                    throw new \RuntimeException($message);
+                }
+                $other->next();
+            }
+        }
+        foreach ($others as $other) {
+            if ($other->valid()) {
+                throw new \RuntimeException($message);
+            }
+        }
     }
 
     /**
@@ -70,7 +125,7 @@ final class SqlBoundaries
     /** @param 'portable'|'standard'|'mysql'|'sqlite' $dialect */
     public static function beforeClause(string $head, string $separator = ' ', string $dialect = 'portable'): string
     {
-        return self::statementBody($head, $dialect) . (self::mayContainLineComment($head) ? "\n" : $separator);
+        return self::statementBody($head, $dialect) . (self::mayContainLineComment($head, $dialect) ? "\n" : $separator);
     }
 
     /**
@@ -80,7 +135,7 @@ final class SqlBoundaries
     public static function fragmentEdges(string $sql, string $dialect = 'portable'): array
     {
         $sql = trim($sql);
-        if (!str_contains($sql, '/*') && !str_contains($sql, '--')) {
+        if (!str_contains($sql, '/*') && !str_contains($sql, '--') && ($dialect !== 'mysql' || !str_contains($sql, '#'))) {
             return ['', $sql, ''];
         }
         $code = self::codeMask($sql, $dialect);
@@ -99,10 +154,6 @@ final class SqlBoundaries
      */
     public static function clausePositions(string $sql, string $dialect = 'portable', ?string $operation = null): array
     {
-        // Check the whole input before splitting it. The terminator may be in the tail.
-        if ($operation !== null && str_contains($sql, ';')) {
-            self::statementBody($sql, $dialect);
-        }
         $positions = [
             'set' => null, 'from' => null, 'where' => null, 'group' => null, 'having' => null,
             'window' => null, 'order' => null,
@@ -115,27 +166,28 @@ final class SqlBoundaries
         $operand = true;
         $previous = null;
         $projection = false;
-        $window = $windowName = $windowAs = null;
         foreach (SqlLexer::scan($sql, SqlScan::Tokens, $dialect) as $offset => $word) {
+            $prev = $previous;
+            $previous = $word;
+            $expectsOperand = $operand;
+            $operand = isset(self::EXPECT_OPERAND[$word]) || ($word === '*' && !$operand)
+                || ($word === 'ALL' && $prev !== 'LIMIT');
+            if ($pending === null && $prev !== '.' && !isset(self::STRUCTURAL[$word])) {
+                continue;
+            }
             if ($word === SqlLexer::AMBIGUOUS && $operation !== null) {
                 throw new \RuntimeException("Cannot locate {$operation} in ambiguous {$dialect} SQL at byte {$offset}");
             }
-            $prev = $previous;
-            $previous = $word;
+            if ($word === ';' && $operation !== null) {
+                // A second statement may follow the clause where the caller will split the SQL.
+                self::statementBody($sql, $dialect);
+                break;
+            }
             if ($prev === '.') {
-                // A member is one identifier, even if it spells a keyword such as UNION.
+                // A qualified member cannot start a clause or an operator.
                 $previous = '"';
                 $operand = false;
                 continue;
-            }
-            // WINDOW can also be an alias. Never consume a following WHERE or UNION as its name.
-            if ($word === 'WINDOW' || $window !== null || $windowName !== null || $windowAs !== null) {
-                if ($word === '(' && $windowAs !== null) {
-                    $positions['window'] ??= $windowAs;
-                }
-                $windowAs = $word === 'AS' ? $windowName : null;
-                $windowName = $window;
-                $window = !$operand && $word === 'WINDOW' ? $offset : null;
             }
             if ($pending !== null) {
                 if ($pending === 'OFFSET') {
@@ -143,20 +195,26 @@ final class SqlBoundaries
                     if (!in_array($word, ['FROM', 'WHERE', 'GROUP', 'ORDER', 'LIMIT', 'JOIN', ',', ';'], true)) {
                         $positions['offset'] ??= $start;
                     }
+                } elseif ($pending === 'WINDOW') {
+                    // WINDOW may itself be an alias. Do not consume a following WHERE or UNION.
+                    if (!isset(self::CLAUSES[$word]) && !isset(self::PHRASES[$word])) {
+                        $pending = 'WINDOW name';
+                        $operand = false;
+                        continue;
+                    }
+                } elseif ($pending === 'WINDOW name' && $word === 'AS') {
+                    $pending = 'WINDOW name AS';
+                    $operand = true;
+                    continue;
+                } elseif ($pending === 'WINDOW name AS' && $word === '(') {
+                    $positions['window'] ??= $start;
                 } else {
                     $phrase = $pending . ' ' . $word;
-                    if (in_array($phrase, ['FOR NO', 'FOR NO KEY', 'FOR KEY', 'LOCK IN', 'LOCK IN SHARE', 'ON DUPLICATE'], true)) {
+                    $key = self::PHRASES[$phrase] ?? null;
+                    if ($key === true) {
                         $pending = $phrase;
                         continue;
                     }
-                    $key = match ($phrase) {
-                        'GROUP BY' => 'group',
-                        'ORDER BY' => 'order',
-                        'ON CONFLICT', 'ON DUPLICATE KEY' => 'conflict',
-                        'FETCH FIRST', 'FETCH NEXT' => 'fetch',
-                        'FOR UPDATE', 'FOR SHARE', 'FOR NO KEY UPDATE', 'FOR KEY SHARE', 'LOCK IN SHARE MODE' => 'lock',
-                        default => null,
-                    };
                     if ($key !== null) {
                         $positions[$key] ??= $start;
                         $pending = null;
@@ -166,30 +224,26 @@ final class SqlBoundaries
                 }
                 $pending = null;
             }
-            $expectsOperand = $operand;
-            $operand = isset(self::EXPECT_OPERAND[$word]) || ($word === '*' && !$operand);
-            if ($statement === null && in_array($word, ['SELECT', 'UPDATE', 'DELETE', 'INSERT'], true)) {
-                $statement = $word;
-            } elseif (isset(self::CLAUSES[$word])) {
+
+            if (isset(self::CLAUSES[$word])) {
                 $key = self::CLAUSES[$word];
                 if (!$expectsOperand || $key === 'where' || $key === 'setOperator') {
                     $positions[$key] ??= $offset;
                     $operand = true;
                 }
+            } elseif ($statement === null && isset(self::STATEMENTS[$word])) {
+                $statement = $word;
+            } elseif (isset(self::PHRASES[$word]) || ($word === 'ON' && $statement === 'INSERT')
+                || (!$expectsOperand && ($word === 'OFFSET' || $word === 'WINDOW'))) {
+                $pending = $word;
+                $start = $offset;
+                $operand = $word === 'ON' || $word === 'OFFSET';
+            } elseif ($positions['where'] !== null && isset(self::DISJUNCTIONS[$word])) {
+                $positions['whereDisjunction'] ??= $offset;
             } elseif ($word === 'SET' && ($statement === 'UPDATE' || $positions['conflict'] !== null)) {
                 $positions['set'] ??= $offset;
-            } elseif ($positions['set'] !== null && $word === 'FROM' && $prev !== 'DISTINCT') {
+            } elseif ($word === 'FROM' && $positions['set'] !== null && $prev !== 'DISTINCT') {
                 $positions['from'] ??= $offset;
-            } elseif ($word === 'OFFSET' && !$expectsOperand) {
-                $pending = $word;
-                $start = $offset;
-                $operand = true;
-            } elseif (isset(self::PHRASES[$word]) || ($word === 'ON' && $statement === 'INSERT')) {
-                $pending = $word;
-                $start = $offset;
-            } elseif (isset(self::DISJUNCTIONS[$word]) && $positions['where'] !== null) {
-                // The caller compares this position with the first clause after WHERE.
-                $positions['whereDisjunction'] ??= $offset;
             } elseif ($word === ',' && $positions['limit'] !== null && $positions['returning'] === null && $positions['lock'] === null) {
                 // MySQL and SQLite LIMIT offset, count specifies both bounds.
                 $positions['offset'] ??= $offset;
@@ -198,6 +252,9 @@ final class SqlBoundaries
             } elseif ($word === SqlLexer::GROUP_BY && $projection) {
                 $positions['group'] ??= $offset;
             }
+        }
+        if ($operation === 'WHERE' && $positions['setOperator'] === null && ($statement === null || $statement === 'INSERT')) {
+            throw new \RuntimeException("Cannot locate WHERE without an outer SELECT, UPDATE or DELETE in {$dialect} SQL");
         }
         return $positions;
     }

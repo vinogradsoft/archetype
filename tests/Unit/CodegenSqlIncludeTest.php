@@ -5,10 +5,47 @@ namespace Test\Unit;
 
 use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\MappingException;
+use Archetype\Database\SqlDialect;
 use PHPUnit\Framework\TestCase;
 
 final class CodegenSqlIncludeTest extends TestCase
 {
+    public function testNestedCommentAndParameterCanCrossStaticXmlBoundaries(): void
+    {
+        $xml = <<<'XML'
+<mapper namespace="Test\Split">
+  <sql id="inner">* inner */ #{ghost} *</sql>
+  <select id="find" resultType="array">SELECT 5 /<!-- split -->* outer <![CDATA[/]]><include refid="inner"/>/ + #<!-- split -->{n}</select>
+</mapper>
+XML;
+        $compiler = new MappingCompiler();
+        $variant = $compiler->compileXml($xml, dialect: SqlDialect::PgSql)->sql['find']->primary;
+        self::assertSame('SELECT 5 /* outer /* inner */ #{ghost} */ + :n', $variant->sql);
+        self::assertSame(['n' => 'n'], $variant->bindings);
+        $this->expectException(MappingException::class);
+        $this->expectExceptionMessage('--dialect pg');
+        $compiler->compileXml($xml);
+    }
+
+    public function testNestedCommentCannotCrossADynamicTag(): void
+    {
+        $xml = <<<'XML'
+<mapper namespace="Test\Split">
+  <sql id="open">/* outer /* inner */</sql>
+  <select id="read" resultType="array">SELECT 5 <include refid="open"/><if test="flag"> + 1</if> */</select>
+</mapper>
+XML;
+        try {
+            (new MappingCompiler())->compileXml($xml, dialect: SqlDialect::PgSql);
+            self::fail('Expected an unfinished outer comment');
+        } catch (MappingException $error) {
+            self::assertSame('read', $error->statementId);
+            self::assertSame('open', $error->fragmentId);
+            self::assertSame(2, $error->xmlLine);
+            self::assertStringContainsString('dynamic tag boundary', $error->getMessage());
+        }
+    }
+
     /** @return iterable<string, array{string, string}> */
     public static function splitSql(): iterable
     {

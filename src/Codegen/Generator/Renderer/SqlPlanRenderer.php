@@ -111,9 +111,7 @@ final readonly class SqlPlanRenderer
             $lines[] = "\$sql = \\Archetype\\Codegen\\Runtime\\SqlParameters::replaceTextParams(\$sql, {$textMap}, {$substitution}, \$bind{$dialect});";
             $bind = '$bind';
         }
-        if ($variant->deferred !== null) {
-            array_push($lines, ...$renderer->renderStatementPolicies($variant->deferred));
-        }
+        array_push($lines, ...$renderer->renderStatementPolicies());
         array_push($lines, ...$renderer->renderFilters());
         return [$lines, $bind];
     }

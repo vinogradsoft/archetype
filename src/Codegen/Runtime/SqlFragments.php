@@ -6,6 +6,16 @@ namespace Archetype\Codegen\Runtime;
 final class SqlFragments
 {
     /**
+     * Preserve the contents of a potential literal until the target is known.
+     * @param 'portable'|'standard'|'mysql'|'sqlite'|null $mode
+     */
+    public static function normalizeTemplate(string $sql, ?string $mode): string
+    {
+        return $mode === null && SqlLexicalRules::hasVariableSpans($sql)
+            ? trim($sql) : self::normalizeSql($sql, $mode ?? 'portable');
+    }
+
+    /**
      * Parse portable comments before collecting mapper parameters. The planner
      * then specializes ambiguous operators for each supported comment style.
      * @param 'portable'|'standard'|'mysql'|'sqlite' $dialect
@@ -68,7 +78,9 @@ final class SqlFragments
     public static function normalizeSql(string $sql, string $dialect = 'portable'): string
     {
         // An optional branch can leave just a comment, e.g. an omitted foreach item.
-        if ((str_contains($sql, '/*') || str_contains($sql, '--')) && trim(SqlBoundaries::codeMask($sql, $dialect)) === '') {
+        $start = strspn($sql, " \t\n\r\v\f");
+        if (isset($sql[$start]) && str_contains('/-#', $sql[$start])
+            && trim(SqlBoundaries::codeMask($sql, $dialect)) === '') {
             return '';
         }
         // Isolated ASCII spaces need no rewriting, even inside quotes.
@@ -77,7 +89,7 @@ final class SqlFragments
         }
         // Leave dialect-specific line boundaries to the server. A collapsed newline can
         // turn a predicate into part of a PostgreSQL --comment or a MySQL # comment.
-        if ((str_contains($sql, "\n") || str_contains($sql, "\r")) && SqlBoundaries::mayContainLineComment($sql)) {
+        if ((str_contains($sql, "\n") || str_contains($sql, "\r")) && SqlBoundaries::mayContainLineComment($sql, $dialect)) {
             return trim($sql);
         }
 

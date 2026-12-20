@@ -18,7 +18,6 @@ use Archetype\Codegen\Ir\Sql\SqlWhereNode;
 use Archetype\Codegen\Ir\StatementIr;
 use Archetype\Codegen\Planning\FieldSetPlan;
 use Archetype\Codegen\Planning\SqlParameterNames;
-use Archetype\Codegen\Planning\SqlPolicyPlan;
 use Archetype\Codegen\Planning\SqlVariant;
 use Archetype\Codegen\Runtime\SqlParameters;
 
@@ -70,9 +69,7 @@ final class SqlNodeRenderer extends SqlVisitor
         } else {
             $lines = array_merge($lines, $this->renderFieldUpdate($update, $context));
         }
-        if ($variant->deferred !== null) {
-            array_push($lines, ...$this->renderStatementPolicies($variant->deferred));
-        }
+        array_push($lines, ...$this->renderStatementPolicies());
         if ($statement->getReturning() !== null) {
             $columns = var_export($statement->getReturning(), true);
             $lines[] = "\$sql = \\Archetype\\Codegen\\Runtime\\SqlClauses::appendReturningClause(\$sql, {$columns}{$this->dialectArg});";
@@ -94,15 +91,23 @@ final class SqlNodeRenderer extends SqlVisitor
     }
 
     /** @return string[] */
-    public function renderStatementPolicies(SqlPolicyPlan $policy): array
+    public function renderStatementPolicies(): array
     {
-        if ($policy->insert !== []) {
-            return [
-                '$sql = \Archetype\Codegen\Runtime\SqlClauses::applyInsertPolicy($sql, '
-                    . PhpLiteral::renderArrayLiteral($policy->insert, 8) . $this->dialectArg . ');',
-            ];
-        }
         $lines = [];
+        if ($this->variant->checkRawBoundaries) {
+            $lines[] = "if (\$__syntax === 'portable') {";
+            $lines[] = "    \\Archetype\\Codegen\\Runtime\\SqlBoundaries::assertPortable(\$sql, '{$this->statement->getId()}');";
+            $lines[] = '}';
+        }
+        $policy = $this->variant->deferred;
+        if ($policy === null) {
+            return $lines;
+        }
+        if ($policy->insert !== []) {
+            $lines[] = '$sql = \Archetype\Codegen\Runtime\SqlClauses::applyInsertPolicy($sql, '
+                . PhpLiteral::renderArrayLiteral($policy->insert, 8) . $this->dialectArg . ');';
+            return $lines;
+        }
         foreach ($policy->assignments as $assignment) {
             $assignmentExpr = var_export($assignment, true);
             $lines[] = "\$sql = \\Archetype\\Codegen\\Runtime\\SqlClauses::appendSetAssignment(\$sql, {$assignmentExpr}{$this->dialectArg});";

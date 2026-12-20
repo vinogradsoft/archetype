@@ -9,6 +9,8 @@ enum SqlScan
     case Tokens;
     case Spans;
     case Fragments;
+    /** Complete SQL after mapper placeholders have been replaced. */
+    case Statement;
     case Comments;
     case Columns;
     case Parameters;
@@ -18,7 +20,7 @@ enum SqlScan
     public function skipCharacters(bool $brackets): ?string
     {
         return match ($this) {
-            self::Spans, self::Comments, self::Fragments => $brackets ? "'\"`/$-#[" : "'\"`/$-#",
+            self::Spans, self::Comments, self::Fragments, self::Statement => $brackets ? "'\"`/$-#[" : "'\"`/$-#",
             self::Parameters, self::Paths => $brackets ? "'\"`/$-#:[" : "'\"`/$-#:",
             default => null,
         };

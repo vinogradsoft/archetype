@@ -17,6 +17,7 @@ final class SqlClausesTest extends TestCase
         foreach (['s.offset', 's .offset', "s.\t/* метка */\noffset", 'offset', 'id, offset',
             'DISTINCT offset', 'id AS offset', 'id + offset', 'CASE WHEN offset > 1 THEN offset END',
             's.window, s.limit, s.returning, s.union', ':scope.union, :value::int, :limit',
+            'признакwhere', 'ценаoffset + 1', 's.товарlimit', 'limitДней', 'id$offset + 1',
         ] as $column) {
             $sql = "SeLeCT {$column} FROM samples s";
             self::assertNull(SqlBoundaries::clausePositions($sql, 'sqlite')['offset'], $sql);
@@ -34,6 +35,8 @@ final class SqlClausesTest extends TestCase
         $sql = 'SELECT id FROM samples WHERE offset > 3 OR id = offset';
         self::assertSame('SELECT id FROM samples WHERE (offset > 3 OR id = offset) AND tenant_id = :tenant',
             SqlClauses::appendWhereClause($sql, 'tenant_id = :tenant', 'sqlite'));
+        $sql = 'SELECT 1 LIMIT ALL OFFSET 2';
+        self::assertSame(strpos($sql, 'OFFSET'), SqlBoundaries::clausePositions($sql, 'standard')['offset']);
     }
 
     public function testQualifiedNamesDoNotChangeTheOrderOfOperations(): void
@@ -103,6 +106,15 @@ SQL;
         self::assertSame("WHERE /* one */ label = '/* text */' /* two */", SqlFragments::applyWhere("/* one */ AND label = '/* text */' /* two */"));
         self::assertSame('/*! SQL_NO_CACHE */', SqlFragments::normalizeSql('/*! SQL_NO_CACHE */'));
         self::assertSame('/*M! SQL_NO_CACHE */', SqlFragments::normalizeSql('/*M! SQL_NO_CACHE */'));
+        self::assertSame("SELECT id FROM t #> note\nWHERE active",
+            SqlClauses::appendWhereClause('SELECT id FROM t #> note', 'active', 'mysql'));
+        self::assertSame("WHERE # note\nactive", SqlFragments::applyWhere("# note\nAND active", 'mysql'));
+    }
+
+    public function testARequiredFilterNeedsAnOuterStatement(): void
+    {
+        $this->expectExceptionMessage('Cannot locate WHERE');
+        SqlClauses::appendWhereClause('WITH q AS (SELECT id FROM t) TABLE q', 'active');
     }
 
     public function testClausesCannotAccidentallyApplyToASecondStatement(): void

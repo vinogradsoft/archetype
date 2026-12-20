@@ -15,6 +15,8 @@
 
 ### Changed
 
+- Regenerate all mapper classes together. For nested PostgreSQL block comments, use `--dialect pg` consistently in `diagnostics`, `explain` and `codegen`. Flatten nested comments for `auto`. Remove any method argument that came only from the comment.
+- Keep `SqlPolicyScope` predicates free of comments, including `--note` and MySQL `#` comments. For `raw` substitutions that need dialect-specific quoting or comment rules to apply a filter, set `ProviderCapabilities::$dialect` on custom clients or choose a fixed build target.
 - Pass the result of `MappingCompiler::compileFile()`, `compileXml()` or `compileAttributes()` to `StubGenerator` and SQL diagnostics. Finish partial mappings with `$compiler->compileDraft($draft)`. The generator now takes a `PhpClassWriter` and a `CollectionCacheRenderer` for [output customization](docs/en/mapping.md#integrate-with-the-compiler). File templates and `TemplateRenderer` have been removed.
 - Rebuild all generated files together. Registries, mappers and data access constructors now accept cache dependencies only where needed. Generated query modifiers accept an optional SQL dialect. Publication and preview check the generated PHP syntax using `ext-tokenizer`.
 - Compilation reports unknown properties on known classes, unusable explicit getters, unused objects alongside a `selectKey` recipient, invalid lazy relations and malformed numeric literals. Quote leading-zero strings such as `'010'`. In automatic mode, choose `--dialect` or bind the value if a backslash leaves a string open under either quoting convention.
@@ -73,6 +75,7 @@
 
 ### Fixed
 
+- PostgreSQL mappings ignore placeholders and clause names throughout nested comments. `PdoClient` protects the same spans during parameter numbering.
 - Regenerate mappers to keep columns such as `s.offset` intact when adding tenant filters, audit assignments, ordering and pagination. Clause composition now checks the entire statement and rejects ambiguous policy placement before execution.
 
 - Reject nested fields in empty XML elements, stray text outside SQL and invalid instructions in unused SQL fragments. Report original source locations for errors in merged definitions.

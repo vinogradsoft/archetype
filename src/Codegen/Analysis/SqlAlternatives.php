@@ -96,13 +96,14 @@ final class SqlAlternatives extends SqlVisitor
         return $body === null ? null : array_map(static fn(string $text): string => self::wrap($node, $text), $body);
     }
 
-    public static function wrap(SqlSetNode|SqlWhereNode|SqlTrimNode $node, string $text): string
+    /** @param 'portable'|'standard'|'mysql'|'sqlite' $mode */
+    public static function wrap(SqlSetNode|SqlWhereNode|SqlTrimNode $node, string $text, string $mode = 'portable'): string
     {
         return match (true) {
-            $node instanceof SqlSetNode => SqlFragments::applySet($text),
-            $node instanceof SqlWhereNode => SqlFragments::applyWhere($text),
+            $node instanceof SqlSetNode => SqlFragments::applySet($text, $mode),
+            $node instanceof SqlWhereNode => SqlFragments::applyWhere($text, $mode),
             default => SqlFragments::applyTrim(
-                $text, $node->getPrefix(), $node->getSuffix(), $node->getPrefixOverrides(), $node->getSuffixOverrides(),
+                $text, $node->getPrefix(), $node->getSuffix(), $node->getPrefixOverrides(), $node->getSuffixOverrides(), $mode,
             ),
         };
     }

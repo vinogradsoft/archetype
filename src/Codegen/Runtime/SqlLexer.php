@@ -11,6 +11,9 @@ final class SqlLexer
     public const string GROUP_BY = '/*groupBy*/';
     public const string IDENTIFIER_START = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_';
     public const string IDENTIFIER_CHARS = self::IDENTIFIER_START . '0123456789';
+    // SQL names, unlike mapper paths, allow embedded $ and non-ASCII bytes.
+    // Stop at whitespace or ASCII punctuation other than _ and $.
+    private const string WORD_END = " \t\n\r\v\f\0!\"#%&'()*+,-./:;<=>?@[\\]^`{|}~";
     /** Candidate name. The parser also validates each path component and the path depth. */
     public const string PLACEHOLDER_NAME = '[a-zA-Z_][a-zA-Z0-9_.]*';
 
@@ -21,10 +24,12 @@ final class SqlLexer
     public static function scan(string $sql, SqlScan $mode, string $dialect = 'portable'): \Generator
     {
         $len = strlen($sql);
+        $rules = SqlLexicalRules::forMode($dialect);
+        $fragments = $mode === SqlScan::Fragments || $mode === SqlScan::Statement;
         // Runtime helpers preserve unfinished fragments. Compiler checks need to detect a missing closer.
-        $incomplete = $mode === SqlScan::Dml || $mode === SqlScan::Fragments || $mode === SqlScan::Tokens ? $len : $len - 1;
+        $incomplete = $mode === SqlScan::Dml || $fragments || $mode === SqlScan::Tokens ? $len : $len - 1;
         $depth = 0;
-        $brackets = $dialect === 'sqlite' || $mode === SqlScan::Dml || $mode === SqlScan::Columns;
+        $brackets = $rules->brackets || $mode === SqlScan::Dml || $mode === SqlScan::Columns;
         $skip = $mode->skipCharacters($brackets);
         for ($i = 0; $i < $len; $i++) {
             if ($skip !== null) {
@@ -34,12 +39,20 @@ final class SqlLexer
                 }
             } elseif ($sql[$i] === ' ') {
                 continue;
-            } elseif (str_contains(self::IDENTIFIER_START, $sql[$i])) {
+            } elseif (str_contains(self::IDENTIFIER_START, $sql[$i]) || ord($sql[$i]) > 127) {
                 // Consume a whole word before checking punctuation. Only DML needs nested names.
                 $start = $i;
-                $i += strspn($sql, self::IDENTIFIER_CHARS, $i + 1);
+                $i += strcspn($sql, self::WORD_END, $i + 1);
+                if ($sql[$i] === '$' && ($sql[$i + 1] ?? '') === '{') {
+                    --$i; // Adjacent text substitution belongs to the next token.
+                }
                 if ($mode === SqlScan::Dml || $depth === 0) {
                     yield $start => strtoupper(substr($sql, $start, $i - $start + 1));
+                }
+                continue;
+            } elseif ($mode === SqlScan::Tokens && str_contains('=.,*<>+', $sql[$i])) {
+                if ($depth === 0) {
+                    yield $i => $sql[$i];
                 }
                 continue;
             }
@@ -58,12 +71,12 @@ final class SqlLexer
 
             // PostgreSQL uses # for XOR. MySQL parses --2 as arithmetic.
             $dashComment = $ch === '-' && ($sql[$i + 1] ?? '') === '-'
-                && (($dialect === 'standard' || $dialect === 'sqlite') || !isset($sql[$i + 2]) || ctype_space($sql[$i + 2]));
+                && ($rules->dashWithoutSpace || !isset($sql[$i + 2]) || ctype_space($sql[$i + 2]));
             // While reading mapper spans a raw #{name} starts a parameter, never a comment.
-            if ($dashComment || ($ch === '#' && $dialect === 'mysql'
+            if ($dashComment || ($ch === '#' && $rules->hashComments
                 && (($sql[$i + 1] ?? '') !== '{' || !in_array($mode, [SqlScan::Fragments, SqlScan::Spans, SqlScan::Comments], true)))) {
                 $size = strcspn($sql, "\r\n", $i);
-                if ($mode === SqlScan::Comments || $mode === SqlScan::Spans || $mode === SqlScan::Fragments) {
+                if ($mode === SqlScan::Comments || $mode === SqlScan::Spans || $fragments) {
                     yield $i => substr($sql, $i, $size);
                 }
                 $i += $size - 1;
@@ -72,7 +85,7 @@ final class SqlLexer
 
             $start = $i;
             if ($ch === '/' && ($sql[$i + 1] ?? '') === '*') {
-                $end = strpos($sql, '*/', $i + 2);
+                $end = $rules->nestedComments ? self::blockEnd($sql, $i + 2) : strpos($sql, '*/', $i + 2);
                 $i = $end === false ? $incomplete : $end + 1;
             } elseif ($ch === '[' && $brackets) {
                 $end = strpos($sql, ']', $i + 1);
@@ -80,8 +93,8 @@ final class SqlLexer
             } elseif ($ch === "'" || $ch === '"' || $ch === '`') {
                 // Standard strings and quoted identifiers use doubling. PostgreSQL
                 // escape strings and MySQL (unless NO_BACKSLASH_ESCAPES) also use \.
-                $escape = $dialect === 'mysql' || $mode === SqlScan::Dml
-                    || ($dialect !== 'sqlite' && $ch === "'" && $i > 0 && ($sql[$i - 1] === 'E' || $sql[$i - 1] === 'e')
+                $escape = $rules->backslashQuotes || $mode === SqlScan::Dml
+                    || ($rules->escapeStrings && $ch === "'" && $i > 0 && ($sql[$i - 1] === 'E' || $sql[$i - 1] === 'e')
                         && ($i === 1 || !str_contains(self::IDENTIFIER_CHARS . '$', $sql[$i - 2])));
                 $stops = $escape && $ch !== '`' ? $ch . '\\' : $ch;
                 $i++;
@@ -106,10 +119,10 @@ final class SqlLexer
                 $i = $end === false ? $incomplete : $end + $size - 1;
             }
             if ($i !== $start) {
-                if (($mode === SqlScan::Fragments || $mode === SqlScan::Tokens) && $i >= $len) {
+                if (($fragments || $mode === SqlScan::Tokens) && $i >= $len) {
                     yield $start => self::AMBIGUOUS;
                     return;
-                } elseif ($mode === SqlScan::Spans || $mode === SqlScan::Fragments) {
+                } elseif ($mode === SqlScan::Spans || $fragments) {
                     yield $start => substr($sql, $start, $i - $start + 1);
                 } elseif ($mode === SqlScan::Dml) {
                     if ($i >= $len) {
@@ -205,9 +218,42 @@ final class SqlLexer
         return str_starts_with($span, '/*!') || str_starts_with($span, '/*M!');
     }
 
-    public static function hasBackslashQuotes(string $sql): bool
+    /** Byte position of the outer closing star. Delimiters cannot overlap. */
+    private static function blockEnd(string $sql, int $at): int|false
     {
-        return str_contains($sql, "\\'") || str_contains($sql, '\\"');
+        $depth = 1;
+        $length = strlen($sql);
+        while ($at < $length) {
+            $at += strcspn($sql, '/*', $at);
+            if ($at + 1 >= $length) {
+                break;
+            }
+            if ($sql[$at] === '/' && $sql[$at + 1] === '*') {
+                ++$depth;
+                $at += 2;
+            } elseif ($sql[$at] === '*' && $sql[$at + 1] === '/') {
+                if (--$depth === 0) {
+                    return $at;
+                }
+                $at += 2;
+            } else {
+                ++$at;
+            }
+        }
+        return false;
+    }
+
+    /** Includes only actual blocks, ignoring delimiters in strings and line comments. */
+    public static function nestedCommentOffset(string $sql): ?int
+    {
+        if (SqlLexicalRules::mayNest($sql)) {
+            foreach (self::scan($sql, SqlScan::Spans, 'standard') as $start => $span) {
+                if ($span[0] === '/' && strpos($span, '/*', 2) !== false) {
+                    return $start;
+                }
+            }
+        }
+        return null;
     }
 
     /** End of a mapper placeholder before assignment of a PDO-compatible name. */

@@ -4,13 +4,57 @@ declare(strict_types=1);
 namespace Test\Unit;
 
 use Archetype\Codegen\Runtime\SqlLexer;
+use Archetype\Codegen\Runtime\SqlParameters;
 use Archetype\Codegen\Runtime\SqlScan;
 use PHPUnit\Framework\TestCase;
 
 final class SqlLexerTest extends TestCase
 {
+    public function testNestedBlocksAreOnePostgresSpanInEveryView(): void
+    {
+        $block = '/* внешний /* /* inner */ */ WHERE :item.offset ${field} -- fake */';
+        $sql = "SELECT 1 {$block} + :item.offset";
+        foreach ([SqlScan::Spans, SqlScan::Fragments] as $mode) {
+            self::assertSame([9 => $block], iterator_to_array(SqlLexer::scan($sql, $mode, 'standard')));
+        }
+        self::assertSame([], iterator_to_array(SqlLexer::scan($sql, SqlScan::Comments, 'standard')));
+        self::assertSame(['SELECT', '?', '+', '?'], iterator_to_array(SqlLexer::scan($sql, SqlScan::Tokens, 'standard'), false));
+        self::assertSame([strrpos($sql, ':') => 'item'], iterator_to_array(SqlLexer::scan($sql, SqlScan::Parameters, 'standard')));
+        self::assertSame("SELECT 1 {$block} + :key", SqlParameters::replaceParamKeys($sql, ['item.offset' => 'key'], 'standard'));
+        foreach (['mysql', 'sqlite', 'portable'] as $mode) {
+            self::assertSame('/* внешний /* /* inner */', SqlLexer::scan($sql, SqlScan::Spans, $mode)->current());
+        }
+    }
+
+    public function testAdjacentAndDeepBlockCommentsAdvanceToTheOuterEnd(): void
+    {
+        $many = str_repeat('/**/', 2000);
+        $deep = str_repeat('/*', 2000) . str_repeat('*/', 2000);
+        $offset = 0;
+        foreach (SqlLexer::scan($many . $deep, SqlScan::Fragments, 'standard') as $start => $span) {
+            if ($start !== $offset) {
+                self::fail("Expected adjacent block at byte {$offset}, got {$start}");
+            }
+            $offset += strlen($span);
+        }
+        self::assertSame(strlen($many . $deep), $offset);
+        self::assertSame([0 => SqlLexer::AMBIGUOUS],
+            iterator_to_array(SqlLexer::scan(substr($deep, 0, -1), SqlScan::Fragments, 'standard')));
+    }
+
+    public function testPostgresPrepareKeepsLiteralDelimitersAndParameterOffsets(): void
+    {
+        $head = 'SELECT $$/* x /* y */ $tag$ */$$, \'/* a /* b */\', /* hint */ ';
+        $sql = $head . "/* a /* b */ :id\n */ :n /* x /**/ ? */";
+        $driver = SqlParameters::forPostgresPrepare($sql);
+        self::assertSame($head . "/* a    b    :id\n */ :n /* x      ? */", $driver);
+        self::assertSame(strpos($sql, ':n'), strpos($driver, ':n'));
+    }
+
     public function testOuterTokensRetainQualificationAndOperandPositions(): void
     {
+        self::assertSame(['SELECT', 'NAME', '?', 'FROM', 'T'],
+            iterator_to_array(SqlLexer::scan('SELECT name${suffix.offset} FROM t', SqlScan::Tokens), false));
         $sql = "SELECT s. /* метка */ offset, :scope.union, #{item.offset}, 'OR', 12 FROM t";
         self::assertSame([
             0 => 'SELECT', 7 => 'S', 8 => '.', strpos($sql, 'offset') => 'OFFSET',

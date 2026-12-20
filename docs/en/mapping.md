@@ -35,6 +35,8 @@ Archetype joins adjacent text, CDATA and static includes before finding paramete
 
 Use `-- ` followed by comment text for portability. In `SELECT 5 --2 + #{p}`, PostgreSQL and SQLite see a comment and return 5 with no binding. MySQL and MariaDB evaluate the arithmetic expression and return 17 when `p` is 10. The method signature covers both variants. The client receives only the bindings used by its SQL.
 
+With `--dialect pg`, `SELECT 5 /* a /* b */ #{ghost} */ + #{n}` takes just `n`. PostgreSQL closes the outer block at the second `*/`. The compiler checks for a missing closing delimiter even when there are no parameters. The same rules protect text inside the comment when a generated method adds a filter. For mixed connections, use a single block such as `/* a and b */`. Automatic compilation reports nested comments before checking the method signature.
+
 ## Pass an object to a query
 
 Use the [SQLite tutorial](getting-started.md) project. Save each type under `src/Blog` so Composer can load it during generation. Place `posts.xml` in the project root.
@@ -136,6 +138,8 @@ Suppose the stations table also has `org_id`, `active` and `deleted_at` columns.
 For a static select, code generation adds `org_id = :orgId AND active = 1 AND deleted_at IS NULL` before the outer sort and limit. Each call binds its own `orgId`. A name such as `#{scope.union}` refers to the argument's property even when the property name matches a SQL keyword. If a select uses dynamic nodes, text substitution, `withDeletedParam` or `policyScopeParam`, the generated method applies the global and soft-delete filters at execution time.
 
 For a dynamic select, the compiler combines fixed conditions and puts parentheses around alternatives joined by `OR`. Once the method has assembled the SQL, it inserts the combined predicate in one pass. It evaluates any optional scope separately for each call.
+
+Pass a comment-free predicate to `SqlPolicyScope`. A scope can run on any connection, so `--note` and `#` outside quoted text count as possible comments. For `textSubstitution="raw"`, use trusted SQL only. Set `ProviderCapabilities::$dialect` on custom clients or compile for a fixed target. If the dialect is unknown and providers disagree on where a quote or comment ends, the generated method stops before sending a query that needs a filter.
 
 For example, with `tenantColumn="tenant_id"` and `tenantParam="tenant"`, the filter in `SELECT s.offset FROM samples s ORDER BY s.offset LIMIT 1 OFFSET 0` goes immediately before `ORDER BY`. Both references to `s.offset` still name the column. Keep each mapped operation to one statement. An unfinished comment, unbalanced parentheses or a MySQL executable comment can make the insertion point ambiguous. In that case the operation fails before execution.
 

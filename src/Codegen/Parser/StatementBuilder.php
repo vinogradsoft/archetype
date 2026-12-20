@@ -66,7 +66,7 @@ final class StatementBuilder
         $upsert = $tag === StatementIr::KIND_INSERT ? $this->insert->dialect($node) : null;
         $builder = $upsert === null ? $this->sql : $this->sql->forDialect($upsert->syntax);
         $nodes = $builder->buildSqlNodes($node, ignoreTags: $selectKey !== null ? ['selectKey'] : []);
-        $staticSql = SqlTemplate::staticSql($nodes);
+        $staticSql = SqlTemplate::staticSql($nodes, $builder->dialect?->lexerMode());
         $rawSql = $staticSql ?? SqlTemplate::forValidation($nodes);
 
         $select = $tag === StatementIr::KIND_SELECT

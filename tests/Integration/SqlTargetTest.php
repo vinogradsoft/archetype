@@ -41,8 +41,84 @@ interface LocalTagWrites
     public function save(int $id, string $title): array;
 }
 
+#[Mapper(namespace: 'Test\Generated\NestedAttribute')]
+interface NestedRead
+{
+    #[Select('SELECT 5 /* a /* b */ #{ghost} */ + #{n}')]
+    public function read(int $n): int;
+}
+
 final class SqlTargetTest extends TestCase
 {
+    public function testNestedBlockIsHiddenBeforeCheckingTheInterface(): void
+    {
+        $compiler = new MappingCompiler();
+        $xml = <<<'XML'
+<mapper namespace="Test\Generated\NestedXml">
+  <select id="read" resultType="int">SELECT 5 /* a /* b */ #{ghost} */ + #{n}</select>
+</mapper>
+XML;
+        foreach ([
+            $compiler->compileXml($xml, NestedRead::class, dialect: SqlDialect::PgSql),
+            $compiler->compileAttributes(NestedRead::class, SqlDialect::PgSql),
+            $compiler->compileXml('<mapper namespace="Test\Generated\NestedHybrid"/>', NestedRead::class,
+                hybrid: new Mapper('Test\Generated\NestedHybrid'), dialect: SqlDialect::PgSql),
+        ] as $mapping) {
+            self::assertSame(['n'], $mapping->mapper->getStatement('read')->getParamNames());
+            self::assertSame(['n' => 'n'], $mapping->sql['read']->primary->bindings);
+            self::assertSame([], $mapping->sql['read']->alternatives);
+        }
+        try {
+            $compiler->compileXml($xml, NestedRead::class);
+            self::fail('Expected a dialect diagnostic');
+        } catch (MappingException $error) {
+            self::assertSame(2, $error->xmlLine);
+            self::assertSame('read', $error->statementId);
+            self::assertStringContainsString('--dialect pg', $error->getMessage());
+            self::assertStringNotContainsString('ghost', $error->getMessage());
+        }
+    }
+
+    public function testPostgresChecksAnUnfinishedBlockWithoutAnyPlaceholders(): void
+    {
+        $sql = 'SELECT 5 /* outer /* inner */';
+        $xml = '<mapper namespace="Test\Nested"><select id="read" resultType="int">' . $sql . '</select></mapper>';
+        $compiler = new MappingCompiler();
+        foreach ([SqlDialect::MySql, SqlDialect::MariaDb, SqlDialect::Sqlite] as $dialect) {
+            self::assertSame($sql, $compiler->compileXml($xml, dialect: $dialect)->sql['read']->primary->sql);
+        }
+        $this->expectException(MappingException::class);
+        $this->expectExceptionMessage('Unclosed SQL');
+        $compiler->compileXml($xml, dialect: SqlDialect::PgSql);
+    }
+
+    public function testCommentDelimitersInLiteralsAndLineCommentsAreData(): void
+    {
+        $xml = <<<'XML'
+<mapper namespace="Test\Nested"><select id="read" resultType="array">
+  SELECT '/* a /* b */', $tag$/* a /* b */$tag$, #{n} -- /* outer /* inner */ #{ghost}
+</select></mapper>
+XML;
+        foreach ([null, SqlDialect::PgSql] as $target) {
+            $plan = (new MappingCompiler())->compileXml($xml, dialect: $target)->sql['read'];
+            self::assertSame(['n' => 'n'], $plan->primary->bindings);
+        }
+    }
+
+    public function testSeparateBlocksDoNotChangeTheSignatureOfADashExpression(): void
+    {
+        $xml = <<<'XML'
+<mapper namespace="Test\Adjacent">
+  <select id="read" resultType="int">SELECT /* a */ 5 /* b */ --2 + #{n}</select>
+  <select id="line" resultType="int">SELECT 5 --note /* ignored</select>
+</mapper>
+XML;
+        $mapping = (new MappingCompiler())->compileXml($xml, dialect: SqlDialect::PgSql);
+        self::assertSame(['n'], $mapping->mapper->getStatement('read')->getParamNames());
+        self::assertSame([], $mapping->sql['read']->primary->bindings);
+        self::assertSame('SELECT 5', trim($mapping->sql['line']->primary->sql));
+    }
+
     public static function incompatibleStatements(): iterable
     {
         $pg = '<insert id="write" upsert="pg" upsertConflict="id">INSERT INTO t(id) VALUES(1)</insert>';

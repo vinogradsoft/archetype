@@ -45,6 +45,8 @@ Use `--dialect pg`, `mysql`, `mariadb` or `sqlite` when every statement in a bui
 
 `--profile` selects the statement definition. The dialect determines how the compiler handles quoting, comments, bindings and locks. For example, PostgreSQL treats the tail of `SELECT 5 --2 + #{p}` as a comment. MySQL evaluates the expression with `:p`. Both builds keep the same PHP signature and emit only the selected branch.
 
+If `auto` reports a nested block comment, remove the inner comment delimiters or use `--dialect pg` for `diagnostics`, `explain` and `codegen`. Regenerate the full set of classes. In `SELECT 5 /* a /* b */ #{ghost} */ + #{n}`, `explain` shows only `:n` as a binding. When preparing the SQL, `PdoClient` replaces the inner delimiters with spaces so PDO skips the whole block. The mapper and the statement cache retain the original SQL.
+
 SQLite treats `[limit]` and `[#{id}]` as quoted column names. PostgreSQL can use `[#{id}]` as an array subscript. In `auto`, arguments may include inputs needed by any variant. The generated method binds only the values used by the selected SQL. Use `--dialect sqlite` for a mapper dedicated to SQLite so a quoted placeholder never adds an argument. For `textSubstitution="raw"`, automatic selection also applies to a nested query supplied at runtime.
 
 The selected quoting rules also apply when the mapper adds filters, projections, ordering, pagination and row locks. For an `upsert` the insert directive selects the syntax before the compiler reads any placeholders, including those in `<include>` fragments.

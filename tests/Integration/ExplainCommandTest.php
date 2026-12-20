@@ -89,6 +89,22 @@ XML);
         self::assertStringNotContainsString('LOCK IN SHARE MODE', $text);
     }
 
+    public function testNestedCommentsReportTheChosenSqlOrTheMissingTarget(): void
+    {
+        $file = $this->mapping(<<<'XML'
+<select id="read" resultType="array" globalFilter="tenant_id = #{tenant}">
+  SELECT s.offset FROM samples s /* a /* b */ ORDER BY #{ghost} */ ORDER BY s.offset
+</select>
+XML);
+        $failure = $this->runCommand(['--in' => [$file], '--statement' => 'read'], 1);
+        self::assertStringContainsString('--dialect pg', $failure);
+        $report = $this->report([$file], 'read', ['--dialect' => 'pg']);
+        self::assertSame(['tenant'], $report['parameters']);
+        self::assertSame('SELECT s.offset FROM samples s /* a /* b */ ORDER BY #{ghost} */ WHERE tenant_id = :tenant ORDER BY s.offset',
+            $report['variants']['pg']['sql']);
+        self::assertSame([['key' => 'tenant', 'source' => 'tenant']], $report['variants']['pg']['bindings']);
+    }
+
     public function testDynamicTreeIncludesBindChooseLoopAndEmptyPathWithoutInventingAQuery(): void
     {
         $input = $this->mapping(<<<'XML'
