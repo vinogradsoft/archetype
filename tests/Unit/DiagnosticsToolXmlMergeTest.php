@@ -91,6 +91,21 @@ final class DiagnosticsToolXmlMergeTest extends TestCase
         self::assertStringContainsString("Invalid namespace '123'", $result->parseErrors[0]);
     }
 
+    public function testInterfaceOnlyFragmentDoesNotMoveTheInvalidNamespace(): void
+    {
+        $dir = $this->mkdirPath('mappers');
+        $base = $dir . '/10-base.xml';
+        file_put_contents($base, <<<'XML'
+<?xml version="1.0"?>
+<!-- Both documents use the interface as their merge key. -->
+<mapper namespace="" interface="App\Queries"/>
+XML);
+        file_put_contents($dir . '/20-extra.xml', '<mapper interface="App\Queries"><sql id="all">1</sql></mapper>');
+        $result = (new DiagnosticsTool())->execute(new DiagnosticsOptions([$dir], noSql: true));
+        self::assertCount(1, $result->parseErrors);
+        self::assertStringContainsString($base . ":3: Invalid namespace ''", $result->parseErrors[0]);
+    }
+
     public function testDiagnosticsValidatesTheSelectedProfileAfterMerge(): void
     {
         $dir = $this->mkdirPath('profiles');

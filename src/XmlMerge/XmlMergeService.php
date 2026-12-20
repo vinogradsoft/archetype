@@ -66,10 +66,14 @@ final class XmlMergeService
                 ];
             }
 
-            $this->copyRootAttributes($root, $states[$mapperKey]['root']);
-            $origins[XmlMergeOrigin::key($mapperKey, 'mapper')] = new XmlMergeOrigin(
-                $mapperKey, 'mapper', null, $file, line: $root->getLineNo(),
-            );
+            $mergedRoot = $states[$mapperKey]['root'];
+            $this->copyRootAttributes($root, $mergedRoot);
+            // A fragment keyed by its interface can inherit an earlier namespace.
+            if ($root->hasAttribute('namespace') || !$mergedRoot->hasAttribute('namespace')) {
+                $origins[XmlMergeOrigin::key($mapperKey, 'mapper')] = new XmlMergeOrigin(
+                    $mapperKey, 'mapper', null, $file, line: $root->getLineNo(),
+                );
+            }
             foreach ($children as $incomingChild) {
                 $this->mergeChildNode(
                     $states[$mapperKey]['doc'],

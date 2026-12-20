@@ -45,6 +45,8 @@ Open line 4 of the original `02.xml`. In the `Station` result map, change the fi
 
 When merging inputs, a later `resultMap`, `sql` fragment or statement of the same kind and profile can replace an earlier definition. For definitions such as `criteria`, the second occurrence of the same ID is an error even if there is a third. A conflict between a PHP attribute and an XML statement identifies the interface and method.
 
+If a merged mapper has a `namespace`, its `mapper` entry in `origins` points to the last file that supplied the attribute. A later fragment grouped by `interface` alone preserves that location. For an invalid namespace, the CLI reports the file and line of the original `<mapper>`.
+
 ### Where the generator looks for files
 
 Pass an XML file or directory with `--in`. Repeat the option to choose the order. A directory can contain XML mappings and PHP interfaces with `#[Mapper]`. To try attributes, [add a scalar query](mapping.md#declare-a-query-with-php-attributes) in `src/Stats` and scan that directory.
