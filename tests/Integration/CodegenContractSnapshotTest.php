@@ -48,7 +48,7 @@ final class CodegenContractSnapshotTest extends TestCase
             'result-cache-data-access' => [
                 'tests/fixtures/xml/codegen/codegen-user-cache.xml',
                 'Archetype/Codegen/User/ExampleUser/ExampleUserDataAccess.php',
-                '12a745b51fe7d02d011d260c1bfd56533de3a86a79313a33995b8090a090c9f0',
+                '3d3f3caf40362c3ec6b4b0dc43593197f68ae993fcb897665700008c40a134a6',
             ],
         ];
     }

@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Test\Unit;
 
 use Archetype\Codegen\Ir\Sql\ExpressionKind;
+use Archetype\Codegen\Ir\Sql\SqlExpression;
 use Archetype\Codegen\MappingException;
 use Archetype\Codegen\Parser\TestExpressionParser;
 use PHPUnit\Framework\TestCase;
@@ -18,9 +19,45 @@ final class TestExpressionParserSafetyTest extends TestCase
 
         self::assertSame(ExpressionKind::And, $expr->kind);
         self::assertSame(17, $expr->offset);
-        self::assertSame(ExpressionKind::NotEqual, $expr->operands[0]->kind);
+        self::assertSame(ExpressionKind::IsNotNull, $expr->operands[0]->kind);
+        self::assertSame(ExpressionKind::NotEqual, $expr->operands[1]->kind);
         self::assertSame('', $expr->operands[1]->operands[1]->literal);
         $this->assertSame(['username'], $expr->getParams());
+    }
+
+    public function testNullOnEitherSideBecomesAUnaryTestAtTheComparisonOffset(): void
+    {
+        $parser = new TestExpressionParser();
+        $expr = $parser->parse('null != (x) or !(y == ((null)))');
+        self::assertSame(ExpressionKind::Or, $expr->kind);
+        [$first, $negated] = $expr->operands;
+        self::assertSame(ExpressionKind::IsNotNull, $first->kind);
+        self::assertSame(5, $first->offset);
+        self::assertCount(1, $first->operands);
+        self::assertSame(ExpressionKind::Group, $first->operands[0]->kind);
+        self::assertSame('x', $first->operands[0]->getDirectParam());
+        self::assertNull($first->getDirectParam());
+        self::assertSame(ExpressionKind::Not, $negated->kind);
+        $second = $negated->operands[0]->operands[0];
+        self::assertSame(ExpressionKind::IsNull, $second->kind);
+        self::assertSame(19, $second->offset);
+        self::assertCount(1, $second->operands);
+        self::assertSame(['x', 'y'], $expr->getParams());
+        self::assertSame(ExpressionKind::IsNull, $parser->parse('null == null')->kind);
+    }
+
+    public function testOtherComparisonsKeepBothOperands(): void
+    {
+        $parser = new TestExpressionParser();
+        foreach (["x == 'null'", 'x == y', 'x != false', 'x != 0', 'x < null', 'x >= null'] as $test) {
+            self::assertCount(2, $parser->parse($test)->operands, $test);
+        }
+    }
+
+    public function testNullTestRejectsASecondOperand(): void
+    {
+        $this->expectException(\LogicException::class);
+        SqlExpression::operation(ExpressionKind::IsNull, 2, SqlExpression::path(0, 'x'), SqlExpression::literal(5, null));
     }
 
     public function testOnlyGroupingPreservesADirectParameter(): void

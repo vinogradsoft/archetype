@@ -50,7 +50,22 @@ final class TestExpressionParser
         $offset = $tokens->offset;
         $kind = ExpressionKind::from($tokens->token);
         $tokens->advance();
-        return SqlExpression::operation($kind, $offset, $left, $this->unary($tokens));
+        $right = $this->unary($tokens);
+        // A loose PHP comparison with null would drop predicates for values such as 0 and false.
+        $nullTest = match ($kind) {
+            ExpressionKind::Equal => ExpressionKind::IsNull,
+            ExpressionKind::NotEqual => ExpressionKind::IsNotNull,
+            default => null,
+        };
+        if ($nullTest !== null) {
+            if ($right->isNullLiteral()) {
+                return SqlExpression::operation($nullTest, $offset, $left);
+            }
+            if ($left->isNullLiteral()) {
+                return SqlExpression::operation($nullTest, $offset, $right);
+            }
+        }
+        return SqlExpression::operation($kind, $offset, $left, $right);
     }
 
     private function unary(ExpressionLexer $tokens): SqlExpression

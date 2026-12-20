@@ -82,6 +82,7 @@
 
 ### Fixed
 
+- Regenerate mapper classes to apply [strict comparisons with the `null` literal](docs/en/mapping.md#conditions-and-local-values) in `<if>` and `<when>` for XML and PHP attributes. A zero ID could previously drop the entire `WHERE` clause of an update or delete. Now `0`, `0.0`, `false`, `''` and `[]` all satisfy `!= null`. Use `name != null and name != ''` to skip empty strings.
 - [Duplicate mapping declarations](docs/en/cli.md#find-a-duplicate-field) now identify the repeated element in the original XML file, including after a merge. Conflicts with PHP attributes name the interface and method. This diagnostic change alone requires no regeneration.
 - A separate `select` or batch loader keeps owner pagination available even when the relation also declares a `resultMap`. Regenerate affected mapper classes together to expose `limit()` and `offset()` on their criteria. Collections assembled from the same joined rows still prevent automatic pagination.
 - Regenerate mapper classes together to protect identity checks when a constructor or setter accepts a key by reference. A method that changes the ID can no longer replace the value used for comparison. Version setters that take a reference receive a temporary variable on both update and rollback.

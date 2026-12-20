@@ -26,6 +26,31 @@ final class DbE2eSqlCompositionTest extends TestCase
     }
 
     /** @dataProvider engines */
+    public function testNullCheckKeepsZeroIdInUpdate(string $driver, bool $fixed): void
+    {
+        $db = $this->client($driver);
+        $db->update('CREATE TEMPORARY TABLE samples (id INT PRIMARY KEY, label VARCHAR(20))');
+        $db->insert("INSERT INTO samples VALUES (0, 'zero'), (1, 'one'), (2, 'two')");
+        $name = 'UpdateById' . $driver . ($fixed ? 'Fixed' : 'Auto');
+        $access = $this->access($db, $fixed ? $db->providerCapabilities()->dialect : null, <<<XML
+<mapper namespace="Test\\Generated\\{$name}">
+  <update id="rename">
+    UPDATE samples SET label = #{label}
+    <where><if test="id != null">id = #{id}</if></where>
+  </update>
+</mapper>
+XML);
+        $calls = [];
+        $db->setLogger(static function (string $kind, string $sql, ?array $bindings) use (&$calls): void {
+            $calls[] = [$sql, $bindings];
+        });
+        $result = $access->rename(id: 0, label: 'changed');
+        self::assertSame([['UPDATE samples SET label = :label WHERE id = :id', ['label' => 'changed', 'id' => 0]]], $calls);
+        self::assertSame(1, $result['rowCount']);
+        self::assertSame(['changed', 'one', 'two'], array_column($db->select('SELECT label FROM samples ORDER BY id'), 'label'));
+    }
+
+    /** @dataProvider engines */
     public function testPolicyMatchesHandwrittenSql(string $driver, bool $fixed): void
     {
         $db = $this->client($driver);

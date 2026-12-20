@@ -130,7 +130,7 @@ XML);
   SELECT * FROM stations
   <where>
     <choose>
-      <when test="name != null">name = #{label}</when>
+      <when test="null != name and !(ids == ((null)))">name = #{label}</when>
       <otherwise>id IN <foreach collection="ids" item="item" open="(" close=")" separator="," empty="(NULL)">#{item}</foreach></otherwise>
     </choose>
   </where>
@@ -146,7 +146,8 @@ XML);
         self::assertSame('trim(name)', $nodes['bind']['expression']);
         $choice = $nodes['where']['children'][0];
         self::assertSame('choose', $choice['kind']);
-        self::assertStringContainsString('name != null', $choice['when'][0]['test']);
+        self::assertSame('name != null and !(ids == null)', $choice['when'][0]['test']);
+        self::assertSame(['name', 'ids'], $choice['when'][0]['inputs']);
         self::assertSame(['label'], $choice['when'][0]['children'][0]['inputs']);
         $loop = array_column($choice['otherwise'], null, 'kind')['foreach'];
         self::assertSame('ids', $loop['collection']);

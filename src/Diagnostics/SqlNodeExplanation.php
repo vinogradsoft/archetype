@@ -114,6 +114,7 @@ final class SqlNodeExplanation extends SqlVisitor
             },
             ExpressionKind::Trim, ExpressionKind::Upper => "{$expr->kind->value}({$args[0]})",
             ExpressionKind::Not => '!' . $args[0],
+            ExpressionKind::IsNull, ExpressionKind::IsNotNull => "{$args[0]} {$expr->kind->value}",
             ExpressionKind::Group => "({$args[0]})",
             ExpressionKind::Concat => implode(' . ', $args),
             default => implode(' ' . $expr->kind->value . ' ', $args),

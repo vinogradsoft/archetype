@@ -62,6 +62,8 @@ final class ParameterRenderer
         return match ($expr->kind) {
             ExpressionKind::Group => "({$args[0]})",
             ExpressionKind::Not => "(!{$args[0]})",
+            ExpressionKind::IsNull => "({$args[0]} === null)",
+            ExpressionKind::IsNotNull => "({$args[0]} !== null)",
             ExpressionKind::Trim => "trim({$args[0]})",
             ExpressionKind::Upper => "strtoupper({$args[0]})",
             ExpressionKind::Concat => implode(' . ', $args),

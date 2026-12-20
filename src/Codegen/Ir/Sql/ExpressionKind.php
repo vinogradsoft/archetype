@@ -14,6 +14,8 @@ enum ExpressionKind: string
     case Or = 'or';
     case Equal = '==';
     case NotEqual = '!=';
+    case IsNull = '== null';
+    case IsNotNull = '!= null';
     case Less = '<';
     case LessEqual = '<=';
     case Greater = '>';

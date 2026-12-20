@@ -83,7 +83,7 @@ XML);
         $clients->register('default', fn() => new PdoClient(new SqliteAccess([])));
         $db = $clients->get('default');
         $db->update('CREATE TABLE entries (id INTEGER PRIMARY KEY, bucket INTEGER, tenant_id INTEGER, label TEXT)');
-        $db->update("INSERT INTO entries VALUES (1, 10, 11, 'a'), (2, 10, 3, 'a'), (3, 20, 11, 'b')");
+        $db->update("INSERT INTO entries VALUES (0, 10, 12, 'z'), (1, 10, 11, 'a'), (2, 10, 3, 'a'), (3, 20, 11, 'b')");
         return new \Test\Generated\Iteration\IterationRepository(\Test\Generated\Iteration\IterationRegistry::create($clients));
     }
 
@@ -91,6 +91,36 @@ XML);
     {
         $rows = $this->repository()->byIds(11, [null, 1, 2, 3]);
         self::assertSame([1, 3], array_column($rows, 'id'));
+    }
+
+    public function testNullCheckKeepsZeroInLoop(): void
+    {
+        $rows = $this->repository()->byIds(12, [null, 0]);
+        self::assertSame([0], array_column($rows, 'id'));
+    }
+
+    public function testEmptyListReachesForeachFallbackInsideNullCheck(): void
+    {
+        $xml = file_get_contents($this->rootPath('tests/fixtures/xml/codegen/codegen-user-foreach.xml'));
+        // Other fixtures generate a different mapper in the same namespace.
+        $mapping = (new MappingCompiler())->compileXml(str_replace(
+            'namespace="Archetype\Codegen\User\ExampleUser"', 'namespace="Test\Generated\EmptyIds"', $xml,
+        ));
+        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
+            require_once $file;
+        }
+        $db = new PdoClient(new SqliteAccess([]));
+        $db->update('CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT, uuid TEXT)');
+        $db->insert("INSERT INTO users VALUES (1, 'one', 'a'), (2, 'two', 'b'), (3, 'three', 'c')");
+        $clients = new ClientRegistry();
+        $clients->register('default', static fn() => $db);
+        $mapper = \Test\Generated\EmptyIds\EmptyIdsRegistry::create($clients);
+        $calls = [];
+        $db->setLogger(static function (string $kind, string $sql, ?array $bindings) use (&$calls): void {
+            $calls[] = [preg_replace('/\s+/', ' ', $sql), $bindings];
+        });
+        self::assertSame([], $mapper->findByIds([], null));
+        self::assertSame([['SELECT id, username, uuid FROM users WHERE id IN (NULL)', null]], $calls);
     }
 
     public function testBothLoopCountersParticipateInNestedBindings(): void

@@ -147,6 +147,10 @@ For example, with `tenantColumn="tenant_id"` and `tenantParam="tenant"`, the fil
 
 ### Conditions and local values
 
+In XML and PHP attributes, `<if>` and `<when>` treat `x == null` as true only for `null`. The values `0`, `0.0`, `false`, `''` and `[]` all satisfy `x != null`. This also applies with the literal on the left or in parentheses, as in `null != x` or `x == (null)`. An empty list passes `ids != null`, so the enclosed `<foreach>` applies its `empty` rule. Use `test="active"` to test a flag and `test="name != null and name != ''"` to skip empty strings.
+
+Regenerate existing mappers to apply these checks. For a single-row update or delete, require the key and write `WHERE id = #{id}` unconditionally. With `<if test="id != null">`, a zero ID keeps the predicate, but a null ID still removes it and can leave the entire `<where>` block empty.
+
 Both `test` and `bind` use decimal literals. Use `0`, `10` or `0.25`. Quote an identifier such as `'010'` to keep its leading zeros. The compiler rejects `08`, `010`, an out-of-range integer or a trailing decimal point. In `bind`, `1 . 2` concatenates two values while `1.2` is one number. Double a single quote inside a string literal. A quoted `'user.id'` is text. Within `foreach`, local names shadow the outer scope and expire when the loop ends.
 
 ## Choose the shape of the result
