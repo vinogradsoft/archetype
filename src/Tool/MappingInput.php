@@ -114,7 +114,10 @@ final class MappingInput
                 $error->definitionKind !== null => $merged->origin(
                     (string)$key, $error->definitionKind, $error->definitionId, occurrence: $error->definitionOccurrence,
                 ),
-                $error->statementId !== null => $merged->origin((string)$key, 'statement', $error->statementId, $error->statementProfile),
+                // A conflicting attribute also carries the method ID, but has no XML source line.
+                $error->statementId !== null && $error->xmlLine !== null => $merged->origin(
+                    (string)$key, 'statement', $error->statementId, $error->statementProfile,
+                ),
                 default => null,
             };
             if ($source !== null) {

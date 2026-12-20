@@ -13,7 +13,6 @@ use Archetype\Mapping\ResultMap;
 use Archetype\Mapping\Select;
 use Archetype\Mapping\Update;
 use Archetype\Sql\SqlDialect;
-use Archetype\Sql\SqlFragments;
 
 final class AttributeParser
 {
@@ -23,8 +22,6 @@ final class AttributeParser
         Update::class => StatementIr::KIND_UPDATE,
         Delete::class => StatementIr::KIND_DELETE,
     ];
-
-    private const string DYNAMIC_TAG_PATTERN = '/<(?:if|choose|where|set|trim|foreach|bind)(?=[\s\/>])/';
 
     public function parseDraft(string $interfaceFqcn, ?SqlDialect $dialect = null): MapperDraft
     {
@@ -69,19 +66,20 @@ final class AttributeParser
         $builder = new StatementBuilder(new SqlNodeBuilder(dialect: $draft->dialect));
         foreach ($ref->getMethods() as $method) {
             $name = $method->getName();
-            $node = $this->statementNode($method, $defaultClient, $interface->methods[$name]->returnType, $draft->dialect);
-            if ($node === null) {
-                continue;
-            }
-            if ($mapper->getStatement($name) !== null) {
-                throw new MappingException(
-                    "{$interfaceFqcn}::{$name}() Statement '{$name}' is already defined in XML, cannot redefine via attribute"
-                );
-            }
             try {
+                $node = $this->statementNode($method, $defaultClient, $interface->methods[$name]->returnType, $draft->dialect);
+                if ($node === null) {
+                    continue;
+                }
+                if ($mapper->getStatement($name) !== null) {
+                    throw new MappingException("Statement '{$name}' is already defined in XML, cannot redefine via attribute");
+                }
                 $statement = $builder->build($node, $mapper);
             } catch (MappingException $error) {
-                throw new MappingException("{$interfaceFqcn}::{$name}() " . $error->getMessage(), 0, $error);
+                // The temporary DOM has no source lines in the user's mapping.
+                throw new MappingException(
+                    "{$interfaceFqcn}::{$name}() " . $error->description, previous: $error, statementId: $name,
+                );
             }
             $mapper->addStatement($statement);
         }
@@ -127,12 +125,14 @@ final class AttributeParser
         }
 
         $doc = new \DOMDocument();
-        if (self::hasDynamicTags($stmtAttr->sql, $dialect)) {
+        if (SqlInstruction::hasMarkup($stmtAttr->sql, $dialect)) {
             $previous = libxml_use_internal_errors(true);
             try {
+                libxml_clear_errors();
                 $loaded = $doc->loadXML("<{$stmtKind}>{$stmtAttr->sql}</{$stmtKind}>", LIBXML_NONET | LIBXML_NOCDATA);
                 if (!$loaded || $doc->documentElement === null) {
-                    throw new MappingException("Failed to parse dynamic SQL for {$method->getName()}");
+                    $detail = trim(libxml_get_errors()[0]->message ?? 'Invalid markup');
+                    throw new MappingException("Failed to parse dynamic SQL ({$detail})");
                 }
                 $node = $doc->documentElement;
             } finally {
@@ -164,18 +164,5 @@ final class AttributeParser
             }
         }
         return $node;
-    }
-
-    private static function hasDynamicTags(string $sql, ?SqlDialect $dialect): bool
-    {
-        if (!str_contains($sql, '<')) {
-            return false;
-        }
-        $found = false;
-        SqlFragments::mapSqlCode($sql, static function (string $part) use (&$found): string {
-            $found = $found || preg_match(self::DYNAMIC_TAG_PATTERN, $part) === 1;
-            return $part;
-        }, $dialect?->lexerMode() ?? 'portable');
-        return $found;
     }
 }

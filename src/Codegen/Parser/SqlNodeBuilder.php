@@ -106,15 +106,15 @@ final class SqlNodeBuilder
     private function instruction(DOMElement $child, DOMElement $parent, array $path): SqlNode
     {
         try {
-            return match ($child->nodeName) {
-                'if' => $this->parseIfNode($child, $path),
-                'choose' => $this->parseChooseNode($child, $path),
-                'where' => $this->parseWhereNode($child, $path),
-                'set' => $this->parseSetNode($child, $path),
-                'trim' => $this->parseTrimNode($child, $path),
-                'foreach' => $this->parseForeachNode($child, $path),
-                'bind' => $this->parseBindNode($child),
-                default => throw new MappingException(
+            return match (SqlInstruction::tryFrom($child->nodeName)) {
+                SqlInstruction::If => $this->parseIfNode($child, $path),
+                SqlInstruction::Choose => $this->parseChooseNode($child, $path),
+                SqlInstruction::Where => $this->parseWhereNode($child, $path),
+                SqlInstruction::Set => $this->parseSetNode($child, $path),
+                SqlInstruction::Trim => $this->parseTrimNode($child, $path),
+                SqlInstruction::Foreach => $this->parseForeachNode($child, $path),
+                SqlInstruction::Bind => $this->parseBindNode($child),
+                null => throw new MappingException(
                     "Nested tag is not allowed inside <{$parent->tagName}>: <{$child->tagName}>",
                     xmlLine: $child->getLineNo(),
                 ),

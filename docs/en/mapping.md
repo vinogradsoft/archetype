@@ -212,6 +212,10 @@ For a method returning `array`, a plain select gives a list of rows. Add `result
 
 To read objects with an attributed method, define a result map in XML. Set the `xml` argument of `#[Mapper]` to the file path relative to the input directory. Reference the map with `#[ResultMap('StationMap')]` on the method. Define each statement once. The [attribute guide](../ru/reference/attribute-mapping.md) has a complete example.
 
+### Write SQL in an attribute
+
+Ordinary SQL in a PHP attribute can contain `id < #{limit}`, `mask & 1` and the literal `'<if>'`. An opening `if`, `choose`, `where`, `set`, `trim`, `foreach` or `bind` tag outside SQL quotes and comments makes the whole string an XML fragment. Follow XML escaping rules throughout that fragment, including in SQL literals. For example, write `<if test="limit != null">AND id &lt; #{limit}</if>`. Use `when` and `otherwise` inside `choose`. For dialect-specific quoting, select the same [target](cli.md) when checking and generating the mapper.
+
 ## Check property access
 
 When the class is available at build time, the compiler checks the methods and properties used by the selected statements, snapshots and graph writes. For example, this field requires `recordName()` when the mapper fills the object.

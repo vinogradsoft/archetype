@@ -48,6 +48,33 @@ SQL)]
     public function label(int $id): string;
 }
 
+#[Mapper('Test\Generated\QuotedRead')]
+interface PostgresQuotedRead
+{
+    public const string SQL = 'SELECT $note$<if> & $note$ AS marker, #{id} AS id /* outer /* inner */ <where> */';
+
+    #[Select(self::SQL)]
+    public function read(int $id): array;
+}
+
+#[Mapper('Test\Generated\QuotedRead')]
+interface MysqlQuotedRead
+{
+    public const string SQL = "SELECT #{id} AS id # <choose> &\n";
+
+    #[Select(self::SQL)]
+    public function read(int $id): array;
+}
+
+#[Mapper('Test\Generated\QuotedRead')]
+interface SqliteQuotedRead
+{
+    public const string SQL = 'SELECT #{id} AS [<where>]';
+
+    #[Select(self::SQL)]
+    public function read(int $id): array;
+}
+
 final class MappingInputParityTest extends TestCase
 {
     private const string XML = <<<'XML'
@@ -102,6 +129,27 @@ XML;
         }
         $generator = new StubGenerator();
         self::assertSame($generator->generate($xml)->all(), $generator->generate($attributes)->all());
+    }
+
+    public static function dialectQuotes(): iterable
+    {
+        yield [SqlDialect::PgSql, PostgresQuotedRead::class];
+        yield [SqlDialect::MySql, MysqlQuotedRead::class];
+        yield [SqlDialect::MariaDb, MysqlQuotedRead::class];
+        yield [SqlDialect::Sqlite, SqliteQuotedRead::class];
+    }
+
+    /** @dataProvider dialectQuotes */
+    public function testLiteralTagsAndCommentsStayStaticInTheSelectedDialect(SqlDialect $dialect, string $interface): void
+    {
+        $compiler = new MappingCompiler();
+        $xml = '<mapper namespace="Test\Generated\QuotedRead"><select id="read" resultType="array">'
+            . htmlspecialchars($interface::SQL, ENT_XML1) . '</select></mapper>';
+        $expected = $compiler->compileXml($xml, $interface, dialect: $dialect)->select('read');
+        $actual = $compiler->compileAttributes($interface, $dialect)->select('read');
+        self::assertNull($actual->sql->primary->nodes);
+        self::assertSame(['id' => 'id'], $actual->sql->primary->bindings);
+        self::assertEquals($expected->sql, $actual->sql);
     }
 
     public function testBothGeneratedRepositoriesExecuteTheSameSqlAndBindings(): void

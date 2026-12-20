@@ -242,6 +242,26 @@ final class AttributeParserTest extends TestCase
         $this->expectExceptionMessage(InvalidAttributeChoose::class . '::find() SQL text in <choose>');
         $this->compiler->validateAttributes(InvalidAttributeChoose::class);
     }
+
+    public function testUnescapedDynamicSqlIdentifiesTheMethodWithoutInventingAnXmlLocation(): void
+    {
+        try {
+            (new AttributeParser())->parseDraft(UnescapedDynamicSql::class);
+            self::fail('Dynamic markup must follow XML escaping rules.');
+        } catch (MappingException $error) {
+            self::assertStringContainsString(UnescapedDynamicSql::class . '::read()', $error->description);
+            self::assertStringContainsString('Failed to parse dynamic SQL', $error->description);
+            self::assertSame('read', $error->statementId);
+            self::assertNull($error->xmlLine);
+        }
+    }
+}
+
+#[Mapper('App\Unescaped')]
+interface UnescapedDynamicSql
+{
+    #[Select('SELECT 1 <if test="active">WHERE 1 < 2</if>')]
+    public function read(bool $active): int;
 }
 
 #[Mapper(namespace: 'App\InvalidChoose')]
