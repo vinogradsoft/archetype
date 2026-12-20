@@ -224,6 +224,29 @@ PHP);
         self::assertStringContainsString('lookup.php:5 Archetype\Codegen\Generator\Repeat', $errors[1]);
     }
 
+    public function testGeneratorsCannotResolveMapIdsThroughIntermediateVariables(): void
+    {
+        $graph = new PhpTypeGraph();
+        $graph->add('maps.php', <<<'PHP'
+<?php
+namespace Archetype\Codegen\Generator\Renderer;
+class Repeat {
+    public function read($context, $base) {
+        $mapper = $context->mapping->mapper;
+        $ids = $base->getDiscriminatorCases();
+        return $mapper?->getResultMap($ids['dog']);
+    }
+}
+class Planned { public function read($objects, $id) { return $objects->discriminators[$id]->targets; } }
+namespace Archetype\Codegen\Linking;
+class Resolve { public function read($mapper, $id) { return $mapper->getResultMap($id); } }
+PHP);
+        self::assertSame([
+            'maps.php:6 Archetype\Codegen\Generator\Renderer\Repeat repeats map resolution via getDiscriminatorCases',
+            'maps.php:7 Archetype\Codegen\Generator\Renderer\Repeat repeats map resolution via getResultMap',
+        ], $this->violations($graph));
+    }
+
     public function testGeneratorsReadPlannedTargetsAndBoundsWithoutResolvingRelations(): void
     {
         $graph = new PhpTypeGraph();
@@ -310,6 +333,12 @@ PHP);
                 }
             }
             if (str_starts_with(strtolower($owner), 'archetype\\codegen\\generator\\')) {
+                foreach (['getDiscriminatorCases', 'getDiscriminatorDefault', 'getResultMap'] as $method) {
+                    $location = $methods[strtolower($method)] ?? null;
+                    if ($location !== null) {
+                        $errors[] = "{$location} {$owner} repeats map resolution via {$method}";
+                    }
+                }
                 foreach (['relationTarget', 'relationTargets', 'hasJoinedCollection'] as $method) {
                     $location = $methods[strtolower($method)] ?? null;
                     if ($location !== null) {

@@ -125,7 +125,7 @@ final class MappingCompiler
             $parameters[$id] = $planner->plan($method);
         }
         $collections = (new L2CollectionCachePlanner())->plan($linked);
-        $cache = new MapperCachePlan($mapper, $linked->features->queryRegions, $collections);
+        $cache = new MapperCachePlan($linked, $collections);
         $relations = new RelationPlanner($mapper, $linked->queries);
         (new OutputNameValidator())->validate($mapper, $linked->symbols, $relations->lazy, $cache);
 
@@ -150,7 +150,7 @@ final class MappingCompiler
         $writes = new MapperWritePlan($linked->graph, $operations);
         return new CompiledMapping(
             $mapper, $target, $linked->symbols, $statements, CriteriaPlan::forMapper($linked, $statements), $cache,
-            $writes, $relations->lazy, HydrationPlanner::forMapper($mapper, $writes, $statements, $relations->lazy),
+            $writes, $relations->lazy, HydrationPlanner::forMapper($linked, $writes, $statements, $relations->lazy),
         );
     }
 

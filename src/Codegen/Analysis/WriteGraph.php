@@ -29,13 +29,16 @@ final readonly class WriteGraph
     /** @var array<string, array<string, list<ResultMapIr>>> Write targets by owner map and property. */
     private array $targets;
 
-    /** @param array<string, ResultMapIr> $lookupWriteTargets */
-    public function __construct(MapperIr $mapper, public array $lookupWriteTargets)
+    /**
+     * @param array<string, ResultMapIr> $lookupWriteTargets
+     * @param array<string, Discriminator> $discriminators
+     */
+    public function __construct(MapperIr $mapper, public array $lookupWriteTargets, array $discriminators)
     {
         $writes = false;
         $this->invalidatesLookups = $lookupWriteTargets !== [];
         $this->dmlHelpers = $this->invalidatesLookups ? self::dmlHelpers($mapper) : [];
-        [$this->targets, $updates] = self::analyseRelations($mapper);
+        [$this->targets, $updates] = self::analyseRelations($mapper, $discriminators);
         $partial = $items = $owners = $owned = [];
         foreach ($mapper->getResultMaps() as $id => $map) {
             $statements = $map->getUpdateIds();
@@ -155,9 +158,10 @@ final readonly class WriteGraph
     /**
      * Resolve each writable relation once and propagate updates independently of declaration order.
      *
+     * @param array<string, Discriminator> $discriminators
      * @return array{array<string, array<string, list<ResultMapIr>>>, array<string, true>}
      */
-    private static function analyseRelations(MapperIr $mapper): array
+    private static function analyseRelations(MapperIr $mapper, array $discriminators): array
     {
         $targets = $parents = $pending = $updates = [];
         foreach ($mapper->getResultMaps() as $id => $map) {
@@ -166,7 +170,12 @@ final readonly class WriteGraph
                 if ($ownership === RelationMapIr::OWNERSHIP_REFERENCE) {
                     continue;
                 }
-                $maps = $mapper->relationTargets($relation);
+                $target = $mapper->relationTarget($relation);
+                $maps = [];
+                if ($target !== null) {
+                    $discriminator = $discriminators[$target->getId()] ?? null;
+                    $maps = $discriminator?->maps() ?? [$target];
+                }
                 $targets[$id][$relation->getProperty()] = $maps;
                 if ($ownership === RelationMapIr::OWNERSHIP_LINK || $relation->getUpdateBatchId() !== null) {
                     $updates[$id] = true;

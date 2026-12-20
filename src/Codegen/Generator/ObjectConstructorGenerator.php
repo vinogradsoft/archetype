@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Generator;
 
+use Archetype\Codegen\Analysis\Discriminator;
 use Archetype\Codegen\Generator\Renderer\MappedStateRenderer;
 use Archetype\Codegen\Ir\EmbeddableMapIr;
 use Archetype\Codegen\Ir\FieldMapIr;
@@ -49,8 +50,9 @@ final class ObjectConstructorGenerator
                 $methods[] = $this->renderObjectConstructorBuilderMethod($mapper, $resultMap, $names, $plan);
             }
             $methods[] = $this->renderObjectConstructorHydratorMethod($mapper, $resultMap, $names, $plan);
-            $methods[] = $this->renderObjectConstructorMethod($mapper, $resultMap, $names, $plan->constructor !== null);
-            $methods[] = $this->renderObjectConstructorHydrateMethod($mapper, $resultMap, $names);
+            $discriminator = $objects->discriminators[$resultMap->getId()] ?? null;
+            $methods[] = $this->renderObjectConstructorMethod($discriminator, $resultMap, $names, $plan->constructor !== null);
+            $methods[] = $this->renderObjectConstructorHydrateMethod($discriminator, $resultMap, $names);
         }
 
         $bodyWriter = new CodeWriter();
@@ -70,14 +72,14 @@ final class ObjectConstructorGenerator
     }
 
     private function renderObjectConstructorMethod(
-        MapperIr $mapper,
+        ?Discriminator $discriminator,
         ResultMapIr $resultMap,
         ResultMapMethods $names,
         bool $useBuilder
     ): string {
         $methodName = $names->build;
         $type = '\\' . ltrim($resultMap->getType(), '\\');
-        if (!$resultMap->hasDiscriminator()) {
+        if ($discriminator === null) {
             if ($useBuilder) {
                 return <<<PHP
     public function {$methodName}(array \$row, string \$prefix = ''): {$type}
@@ -97,8 +99,8 @@ PHP;
 PHP;
         }
 
-        $lines = $this->renderDiscriminatorCases($mapper, $resultMap, hydrate: false);
-        if ($resultMap->getDiscriminatorDefault() === ResultMapIr::DISCRIMINATOR_DEFAULT_BASE) {
+        $lines = $this->renderDiscriminatorCases($discriminator, hydrate: false);
+        if ($discriminator->useBase) {
             if ($useBuilder) {
                 $lines[] = "return (\$this->{$names->builder}())(\$row, \$prefix);";
             } else {
@@ -120,13 +122,13 @@ PHP;
     }
 
     private function renderObjectConstructorHydrateMethod(
-        MapperIr $mapper,
+        ?Discriminator $discriminator,
         ResultMapIr $resultMap,
         ResultMapMethods $names
     ): string {
         $type = '\\' . ltrim($resultMap->getType(), '\\');
         $methodName = $names->hydrate;
-        if (!$resultMap->hasDiscriminator()) {
+        if ($discriminator === null) {
             return <<<PHP
     public function {$methodName}({$type} \$obj, array \$row, string \$prefix = ''): void
     {
@@ -135,8 +137,8 @@ PHP;
 PHP;
         }
 
-        $lines = $this->renderDiscriminatorCases($mapper, $resultMap, hydrate: true);
-        if ($resultMap->getDiscriminatorDefault() === ResultMapIr::DISCRIMINATOR_DEFAULT_BASE) {
+        $lines = $this->renderDiscriminatorCases($discriminator, hydrate: true);
+        if ($discriminator->useBase) {
             $lines[] = "if (\$obj::class !== {$type}::class) {";
             $lines[] = "    throw new \\LogicException('Cannot change the discriminator type of ' . \$obj::class);";
             $lines[] = "}";
@@ -154,9 +156,9 @@ PHP;
     }
 
     /** @return list<string> */
-    private function renderDiscriminatorCases(MapperIr $mapper, ResultMapIr $map, bool $hydrate): array
+    private function renderDiscriminatorCases(Discriminator $discriminator, bool $hydrate): array
     {
-        $column = var_export($map->getDiscriminatorColumn(), true);
+        $column = var_export($discriminator->column, true);
         $lines = [
             "\$__discKey = \$prefix . {$column};",
             'if (!array_key_exists($__discKey, $row)) {',
@@ -164,9 +166,7 @@ PHP;
             '}',
             '$__disc = $row[$__discKey];',
         ];
-        foreach ($map->getDiscriminatorCases() as $value => $targetId) {
-            $target = $mapper->getResultMap($targetId)
-                ?? throw new \LogicException("Unknown discriminator resultMap id: {$targetId}");
+        foreach ($discriminator->cases as $value => $target) {
             // PHP converts canonical decimal array keys to integers, PDO may return either form.
             $condition = '$__disc === ' . var_export((string)$value, true);
             if (is_int($value)) {

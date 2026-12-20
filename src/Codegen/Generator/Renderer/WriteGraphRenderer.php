@@ -435,9 +435,7 @@ PHP;
         $properties = $plan->properties;
         $lines = [];
         // Read-only mappers also need the concrete snapshot, even without WriteGraphMapper.
-        foreach (array_unique($resultMap->getDiscriminatorCases()) as $targetId) {
-            $target = $mapper->getResultMap($targetId)
-                ?? throw new \LogicException("Unknown discriminator resultMap id: {$targetId}");
+        foreach ($this->context->mapping->objects->discriminators[$resultMap->getId()]->targets ?? [] as $target) {
             $targetType = '\\' . ltrim($target->getType(), '\\');
             $snapshot = $this->context->methods($target)->snapshot;
             $lines[] = "if (\$entity::class === {$targetType}::class) {";

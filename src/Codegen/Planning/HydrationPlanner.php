@@ -7,6 +7,7 @@ use Archetype\Codegen\Ir\EmbeddableMapIr;
 use Archetype\Codegen\Ir\FieldMapIr;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\ResultMapIr;
+use Archetype\Codegen\Linking\LinkedMapping;
 use Archetype\Codegen\MappingException;
 use Archetype\Codegen\Php\GeneratedNames;
 use Archetype\Mapper\MappedProperty;
@@ -19,12 +20,13 @@ final class HydrationPlanner
      * @param array<string, LazyRelationPlan> $lazy
      */
     public static function forMapper(
-        MapperIr $mapper,
+        LinkedMapping $linked,
         MapperWritePlan $writes,
         array $statements,
         array $lazy,
     ): MapperObjectPlan {
-        $targets = new HydrationTargets($mapper, $statements, $lazy);
+        $mapper = $linked->mapper;
+        $targets = new HydrationTargets($linked->discriminators, $statements, $lazy);
         $reads = new MappedReads($mapper, $writes, $statements);
         $results = $embedded = [];
         foreach ($mapper->getResultMaps() as $id => $map) {
@@ -35,7 +37,7 @@ final class HydrationPlanner
         foreach ($mapper->getEmbeddableMaps() as $id => $map) {
             $embedded[$id] = self::plan($mapper, $map, $reads->embedded[$id] ?? [], isset($targets->embedded[$id]), false);
         }
-        return new MapperObjectPlan($results, $embedded);
+        return new MapperObjectPlan($results, $embedded, $linked->discriminators);
     }
 
     /** @param array<string, true> $reads */

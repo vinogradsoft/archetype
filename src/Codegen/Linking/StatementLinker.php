@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Linking;
 
+use Archetype\Codegen\Analysis\Discriminator;
 use Archetype\Codegen\Analysis\PhpNames;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\MethodSignatureIr;
@@ -14,6 +15,9 @@ use Archetype\Codegen\MappingException;
 final class StatementLinker
 {
     use PhpNames;
+
+    /** @param array<string, Discriminator> $discriminators */
+    public function __construct(private readonly array $discriminators) {}
 
     /** @return array<string, LinkedStatement> */
     public function link(MapperIr $mapper): array
@@ -59,7 +63,7 @@ final class StatementLinker
             }
         }
         if ($statement->select?->lookup !== null) {
-            (new PrimaryKeyLookupLinker())->link($mapper, $statement, $resultMap);
+            (new PrimaryKeyLookupLinker())->link($mapper, $statement, $resultMap, $this->discriminators[$resultId] ?? null);
         }
 
         $params = new ParameterLinker($mapper, $statement);

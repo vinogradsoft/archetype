@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Planning;
 
-use Archetype\Codegen\Ir\MapperIr;
+use Archetype\Codegen\Analysis\Discriminator;
 use Archetype\Codegen\Ir\ResultMapIr;
 
 /** @internal Only selected methods can require a new object or refill an existing one. */
@@ -17,10 +17,11 @@ final class HydrationTargets
     public array $embedded = [];
 
     /**
+     * @param array<string, Discriminator> $discriminators
      * @param array<string, CompiledSelect|CompiledDml> $statements
      * @param array<string, LazyRelationPlan> $lazy
      */
-    public function __construct(MapperIr $mapper, array $statements, array $lazy)
+    public function __construct(private readonly array $discriminators, array $statements, array $lazy)
     {
         foreach ($statements as $statement) {
             $map = $statement->map;
@@ -29,37 +30,38 @@ final class HydrationTargets
             }
             if ($statement instanceof CompiledDml) {
                 $assign = $statement->result === DmlResult::Assign;
-                $this->record($mapper, $map, !$assign, $assign);
+                $this->record($map, !$assign, $assign);
                 continue;
             }
             $relations = $statement->relations;
             if ($relations === null) {
-                $this->record($mapper, $map, true, $statement->tracksIdentity && $statement->sql->lock !== null);
+                $this->record($map, true, $statement->tracksIdentity && $statement->sql->lock !== null);
                 continue;
             }
             foreach ([$relations->root, ...$relations->joined] as $node) {
-                $this->record($mapper, $node->resultMap, true, $relations->refreshManaged && $node->idColumns !== []);
+                $this->record($node->resultMap, true, $relations->refreshManaged && $node->idColumns !== []);
             }
         }
         foreach ($lazy as $loader) {
             // A lazy association fills the existing proxy. A collection calls its SELECT.
             if ($loader->reset === null) {
-                $this->record($mapper, $loader->target, false, true);
+                $this->record($loader->target, false, true);
             }
         }
     }
 
-    private function record(MapperIr $mapper, ResultMapIr $map, bool $build, bool $refresh): void
+    private function record(ResultMapIr $map, bool $build, bool $refresh): void
     {
         $id = $map->getId();
         if ((!$build || isset($this->build[$id])) && (!$refresh || isset($this->refresh[$id]))) {
             return;
         }
-        if ($map->hasDiscriminator()) {
-            foreach (array_unique($map->getDiscriminatorCases()) as $case) {
-                $this->record($mapper, $mapper->getResultMap($case), $build, $refresh);
+        $discriminator = $this->discriminators[$id] ?? null;
+        if ($discriminator !== null) {
+            foreach ($discriminator->targets as $target) {
+                $this->record($target, $build, $refresh);
             }
-            if ($map->getDiscriminatorDefault() !== ResultMapIr::DISCRIMINATOR_DEFAULT_BASE) {
+            if (!$discriminator->useBase) {
                 return;
             }
         }

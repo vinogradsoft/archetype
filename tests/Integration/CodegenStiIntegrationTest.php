@@ -63,9 +63,77 @@ final class CodegenStiIntegrationTest extends TestCase
     {
         $xml = file_get_contents($this->rootPath('tests/fixtures/xml/codegen/codegen-sti.xml'));
         [$base, $children] = explode('<resultMap id="DogMap"', $xml, 2);
-        $this->expectException(MappingException::class);
-        $this->expectExceptionMessage($message);
-        (new MappingCompiler())->validateXml($base . '<resultMap id="DogMap"' . str_replace($from, $to, $children));
+        $this->assertInvalidDiscriminator($base . '<resultMap id="DogMap"' . str_replace($from, $to, $children), $message);
+    }
+
+    public function testInvalidDiscriminatorReferencesPointToTheDeclaringMap(): void
+    {
+        $xml = file_get_contents($this->rootPath('tests/fixtures/xml/codegen/codegen-sti.xml'));
+        $this->assertInvalidDiscriminator(
+            str_replace('resultMap="DogMap"', 'resultMap="Missing"', $xml),
+            "case 'dog' references unknown resultMap 'Missing'",
+        );
+        $this->assertInvalidDiscriminator(
+            str_replace('resultMap="DogMap"', 'resultMap="AnimalMap"', $xml),
+            "Nested discriminator is not supported: resultMap 'AnimalMap'",
+        );
+        $this->assertInvalidDiscriminator(
+            str_replace(
+                ['<case value="cat" resultMap="CatMap"/>', '<result property="lives" column="lives"/>'],
+                ['', '<discriminator column="type"><case value="dog" resultMap="DogMap"/></discriminator>'],
+                $xml,
+            ),
+            "resultMap 'DogMap' is already used by discriminator 'AnimalMap'",
+            'CatMap',
+        );
+    }
+
+    private function assertInvalidDiscriminator(string $xml, string $message, string $base = 'AnimalMap'): void
+    {
+        try {
+            (new MappingCompiler())->validateXml($xml);
+            self::fail('Accepted invalid discriminator.');
+        } catch (MappingException $error) {
+            self::assertStringContainsString($message, $error->description);
+            self::assertSame('resultMap', $error->definitionKind);
+            self::assertSame($base, $error->definitionId);
+            self::assertStringContainsString('<resultMap id="' . $base . '"', explode("\n", $xml)[$error->xmlLine - 1]);
+        }
+    }
+
+    public function testAliasesDispatchToTheSameClassAndShareOneReadOnlySnapshot(): void
+    {
+        $xml = file_get_contents($this->rootPath('tests/fixtures/xml/codegen/codegen-sti.xml'));
+        $mapping = (new MappingCompiler())->compileXml(str_replace(
+            ['<mapper ', '</discriminator>'],
+            ['<mapper classPrefix="AliasAnimal" ', '<case value="hound" resultMap="DogMap"/></discriminator>'],
+            $xml,
+        ));
+        $discriminator = $mapping->objects->discriminators['AnimalMap'];
+        self::assertFalse($discriminator->useBase);
+        self::assertSame(['dog', 'cat', 'hound'], array_keys($discriminator->cases));
+        self::assertSame(['DogMap', 'CatMap'], array_keys($discriminator->targets));
+        self::assertSame($discriminator->cases['dog'], $discriminator->cases['hound']);
+        self::assertFalse($mapping->writes->graph->enabled);
+
+        $generator = new StubGenerator();
+        $files = $generator->generate($mapping);
+        $mapper = $files['Archetype/Codegen/Sti/ExampleSti/AliasAnimalMapper.php'];
+        $snapshot = $this->extractMethodBlock($mapper, 'snapshotAnimal');
+        self::assertSame(1, substr_count($snapshot, 'return $this->snapshotDog($entity);'));
+        foreach ($generator->writeFiles($files, $this->rootPath('var/generated')) as $file) {
+            if (str_ends_with($file, 'ObjectConstructor.php')) {
+                require_once $file;
+            }
+        }
+        $builder = new \Archetype\Codegen\Sti\ExampleSti\AliasAnimalObjectConstructor();
+        $row = ['id' => 1, 'name' => 'Rex', 'barks' => true];
+        $dog = $builder->buildForAnimal(['type' => 'hound'] + $row);
+        self::assertInstanceOf(Dog::class, $dog);
+        $builder->hydrateForAnimal($dog, ['type' => 'dog'] + $row);
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('Unknown discriminator value for buildForAnimal: other');
+        $builder->buildForAnimal(['type' => 'other'] + $row);
     }
 
     private function baseMapping(string $base): string

@@ -337,20 +337,6 @@ final class MapperIr
         return $id === null ? null : $this->getResultMap($id);
     }
 
-    /** @return list<ResultMapIr> The declared target and its explicit discriminator cases. */
-    public function relationTargets(RelationMapIr $relation): array
-    {
-        $target = $this->relationTarget($relation);
-        if ($target === null) {
-            return [];
-        }
-        $maps = [$target];
-        foreach (array_unique($target->getDiscriminatorCases()) as $id) {
-            $maps[] = $this->getResultMap($id) ?? throw new \LogicException("Unknown discriminator case '{$id}'");
-        }
-        return $maps;
-    }
-
     /** @return list<string> Local column aliases including prefixed embeddable fields. */
     public function resultMapColumns(ResultMapIr $map): array
     {

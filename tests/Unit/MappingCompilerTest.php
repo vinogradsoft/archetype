@@ -193,6 +193,11 @@ XML;
             if ($case === 'sti-cache') {
                 $root = $mapper->getResultMap('AnimalMap');
                 $dog = $mapper->getResultMap('DogMap');
+                $discriminator = $linked->discriminators['AnimalMap'];
+                self::assertSame($root, $discriminator->base);
+                self::assertSame('type', $discriminator->column);
+                self::assertSame($dog, $discriminator->cases['dog']);
+                self::assertSame($dog, $discriminator->targets['DogMap']);
                 self::assertSame('AnimalMap', $dog->getDiscriminatorRootId());
                 self::assertSame($root->getType(), $dog->getIdentityType());
                 self::assertSame('animals.entity', $dog->getCacheRegion());

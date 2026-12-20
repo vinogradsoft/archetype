@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Linking;
 
+use Archetype\Codegen\Analysis\Discriminator;
 use Archetype\Codegen\Ir\FieldMapIr;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\ResultMapIr;
@@ -14,8 +15,12 @@ final class PrimaryKeyLookupLinker
 {
     private const string IDENTIFIER = '[a-zA-Z_][a-zA-Z_0-9]*';
 
-    public function link(MapperIr $mapper, StatementIr $statement, ?ResultMapIr $map): void
-    {
+    public function link(
+        MapperIr $mapper,
+        StatementIr $statement,
+        ?ResultMapIr $map,
+        ?Discriminator $discriminator,
+    ): void {
         $id = $statement->id;
         $options = $statement->select;
         $context = "lookup on select '{$id}'";
@@ -42,7 +47,7 @@ final class PrimaryKeyLookupLinker
             throw new MappingException("{$context} cannot use tenant scope, soft delete or filters");
         }
 
-        $bindings = $this->parseSql($mapper, $map, $statement, $context);
+        $bindings = $this->parseSql($mapper, $map, $discriminator, $statement, $context);
         if ($signature->returnType->className() === null) {
             throw new MappingException("{$context} requires a single entity return type");
         }
@@ -58,8 +63,13 @@ final class PrimaryKeyLookupLinker
     }
 
     /** @return array<string,string> Parameter => property in resultMap ID order. */
-    private function parseSql(MapperIr $mapper, ResultMapIr $map, StatementIr $statement, string $context): array
-    {
+    private function parseSql(
+        MapperIr $mapper,
+        ResultMapIr $map,
+        ?Discriminator $discriminator,
+        StatementIr $statement,
+        string $context,
+    ): array {
         $name = self::IDENTIFIER;
         $sql = $statement->sql;
         $pattern = "/\ASELECT\s+(\*|{$name}(?:\s*,\s*{$name})*)\s+FROM\s+{$name}(?:\.{$name})?\s+WHERE\s+(.+)\z/is";
@@ -68,13 +78,11 @@ final class PrimaryKeyLookupLinker
         }
 
         $columns = array_map('trim', explode(',', $parts[1]));
-        $discriminator = $map->getDiscriminatorColumn();
-        if ($parts[1] !== '*' && $discriminator !== null && !in_array($discriminator, $columns, true)) {
+        if ($parts[1] !== '*' && $discriminator !== null && !in_array($discriminator->column, $columns, true)) {
             throw new MappingException("{$context} must select the discriminator column");
         }
-        foreach ([$map->getId(), ...array_values($map->getDiscriminatorCases())] as $mapId) {
-            $target = $mapper->getResultMap($mapId);
-            if ($target === null || $target->hasRelations()) {
+        foreach ($discriminator?->maps() ?? [$map] as $target) {
+            if ($target->hasRelations()) {
                 throw new MappingException("{$context} cannot load relations");
             }
             if ($parts[1] !== '*' && array_diff($mapper->resultMapColumns($target), $columns) !== []) {

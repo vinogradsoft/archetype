@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Validation;
 
+use Archetype\Codegen\Analysis\Discriminator;
 use Archetype\Codegen\Analysis\WriteGraph;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\RelationMapIr;
@@ -17,7 +18,13 @@ final class MapperValidator
     public function validate(LinkedMapping $linked, bool $requireAllMethods = true): void
     {
         $mapper = $linked->mapper;
-        $this->validateDiscriminators($mapper);
+        foreach ($linked->discriminators as $discriminator) {
+            try {
+                $this->validateDiscriminator($mapper, $discriminator);
+            } catch (MappingException $error) {
+                throw $error->inDefinition('resultMap', $discriminator->base->getId());
+            }
+        }
         (new NameCollisionValidator())->validate($mapper, $linked->graph, $linked->symbols, $linked->features);
         $this->validateMapper($linked);
         InterfaceParamValidator::validate($linked);
@@ -161,56 +168,47 @@ final class MapperValidator
             || (class_exists($type) && (new \ReflectionClass($type))->isAbstract());
     }
 
-    private function validateDiscriminators(MapperIr $mapper): void
+    private function validateDiscriminator(MapperIr $mapper, Discriminator $discriminator): void
     {
-        foreach ($mapper->getResultMaps() as $resultMap) {
-            if (!$resultMap->hasDiscriminator()) {
-                continue;
-            }
-            $baseId = $resultMap->getId();
-            $baseType = $resultMap->getType();
-            $knownBase = class_exists($baseType) || interface_exists($baseType);
-            if ($knownBase && $resultMap->getDiscriminatorDefault() === ResultMapIr::DISCRIMINATOR_DEFAULT_BASE
-                && $this->isNonConcreteType($baseType)) {
-                throw new MappingException("discriminator default=\"base\" requires a concrete class for '{$baseId}'");
-            }
-            $idProps = $resultMap->getIdProperties();
-            if ($idProps === []) {
+        $resultMap = $discriminator->base;
+        $baseId = $resultMap->getId();
+        $baseType = $resultMap->getType();
+        $knownBase = class_exists($baseType) || interface_exists($baseType);
+        if ($knownBase && $discriminator->useBase && $this->isNonConcreteType($baseType)) {
+            throw new MappingException("discriminator default=\"base\" requires a concrete class for '{$baseId}'");
+        }
+        $idProps = $resultMap->getIdProperties();
+        if ($idProps === []) {
+            throw new MappingException(
+                "resultMap '{$baseId}' with discriminator requires at least one <id>"
+            );
+        }
+        $column = $discriminator->column;
+        if (!in_array($column, $mapper->resultMapColumns($resultMap), true)) {
+            throw new MappingException(
+                "discriminator column '{$column}' must be mapped in resultMap '{$baseId}'"
+            );
+        }
+        foreach ($discriminator->targets as $targetId => $target) {
+            $targetIdProps = $target->getIdProperties();
+            if ($targetIdProps !== $idProps) {
                 throw new MappingException(
-                    "resultMap '{$baseId}' with discriminator requires at least one <id>"
+                    "discriminator resultMap '{$targetId}' must use same <id> properties as '{$baseId}'"
                 );
             }
-            $column = $resultMap->getDiscriminatorColumn();
-            if ($column !== null) {
-                $columns = $mapper->resultMapColumns($resultMap);
-                if (!in_array($column, $columns, true)) {
-                    throw new MappingException(
-                        "discriminator column '{$column}' must be mapped in resultMap '{$baseId}'"
-                    );
-                }
+            if ($target->getIdColumns() !== $resultMap->getIdColumns()) {
+                throw new MappingException(
+                    "discriminator resultMap '{$targetId}' must use the same <id> columns as '{$baseId}'"
+                );
             }
-            foreach ($resultMap->getDiscriminatorCases() as $targetId) {
-                $target = $mapper->getResultMap($targetId);
-                $targetIdProps = $target->getIdProperties();
-                if ($targetIdProps !== $idProps) {
-                    throw new MappingException(
-                        "discriminator resultMap '{$targetId}' must use same <id> properties as '{$baseId}'"
-                    );
-                }
-                if ($target->getIdColumns() !== $resultMap->getIdColumns()) {
-                    throw new MappingException(
-                        "discriminator resultMap '{$targetId}' must use the same <id> columns as '{$baseId}'"
-                    );
-                }
-                $targetType = $target->getType();
-                if ($this->isNonConcreteType($targetType)) {
-                    throw new MappingException("discriminator resultMap '{$targetId}' requires a concrete class");
-                }
-                if ($knownBase && class_exists($targetType) && !is_a($targetType, $baseType, true)) {
-                    throw new MappingException(
-                        "discriminator resultMap '{$targetId}' type '{$targetType}' must extend or implement '{$baseType}'"
-                    );
-                }
+            $targetType = $target->getType();
+            if ($this->isNonConcreteType($targetType)) {
+                throw new MappingException("discriminator resultMap '{$targetId}' requires a concrete class");
+            }
+            if ($knownBase && class_exists($targetType) && !is_a($targetType, $baseType, true)) {
+                throw new MappingException(
+                    "discriminator resultMap '{$targetId}' type '{$targetType}' must extend or implement '{$baseType}'"
+                );
             }
         }
     }

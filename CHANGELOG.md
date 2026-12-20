@@ -15,6 +15,7 @@
 
 ### Changed
 
+- Compiler integrations can read `$mapping->objects->discriminators[$baseId]` for the resolved cases and distinct target maps. For writable relations, replace `MapperIr::relationTargets($relation)` with `$mapping->writes->graph->targets($owner, $relation)`. Invalid discriminator contracts now identify the declaring result map in XML.
 - Compiler integrations can inspect `$mapping->criteria[$id]` for row bounds and offset page types. For owned updates, read the steps in `$mapping->writes->operations[$mapId]->relations->updateBefore` and `updateAfter`. The batch step carries the mask and state change formerly inferred from `updateMasks`. [See the compiled plans](docs/en/mapping.md#integrate-with-the-compiler).
 - Regenerate all mapper classes together before deploying this version. Import `Archetype\Sql\SqlDialect` in compiler integrations and custom providers. The shared SQL helpers now live in `Archetype\Sql`, including `SqlLexer`, `SqlScan`, `SqlLexicalRules`, `SqlBoundaries`, `SqlClauses`, `SqlFragments`, `SqlIdentifiers` and `SqlParameters`. Calls to `embedQuery()` and `replaceTextParams()` moved to `Archetype\Query\QueryInterpolation`. Execution checks remain in `Archetype\Codegen\Runtime\SqlExecution`.
 - Compilation checks [mapped property access](docs/en/mapping.md#check-property-access) against available PHP classes. A missing or inaccessible accessor now fails at the mapped field before code generation. Check the method name, visibility and parameter count at the reported location.
