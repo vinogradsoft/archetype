@@ -17,8 +17,8 @@ final class LazyRelationPlanner
     ): LazyRelationPlan {
         $target = $query->target ?? throw new \LogicException('Lazy relation has no target');
         $property = $query->property;
-        $collection = $query->kind === RelationMapIr::KIND_COLLECTION;
-        $base = $collection ? $query->collectionClass : $target->getType();
+        $collection = $query->relation->getKind() === RelationMapIr::KIND_COLLECTION;
+        $base = $collection ? $query->relation->getCollectionClass() : $target->getType();
         $proxy = GeneratedNames::lazyClass($query->parent->getType(), $property);
         try {
             if ($base === null) {
@@ -57,7 +57,7 @@ final class LazyRelationPlanner
                 $methods[] = new PhpMethodSignature($method);
             }
             return new LazyRelationPlan(
-                $query, $target, $base, $proxy, GeneratedNames::lazyLoader($property), $reset, $methods, $backref,
+                $query, $backref, $target, $base, $proxy, GeneratedNames::lazyLoader($property), $reset, $methods,
             );
         } catch (\ReflectionException|\RuntimeException $error) {
             $path = RelationQuery::key($query->parent, $query->relation);

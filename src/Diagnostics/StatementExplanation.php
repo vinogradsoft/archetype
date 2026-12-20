@@ -4,11 +4,13 @@ declare(strict_types=1);
 namespace Archetype\Diagnostics;
 
 use Archetype\Codegen\CompiledMapping;
+use Archetype\Codegen\Planning\BatchSelectPlan;
 use Archetype\Codegen\Planning\CompiledDml;
 use Archetype\Codegen\Planning\CompiledSelect;
 use Archetype\Codegen\Planning\CrudEvictionPlan;
 use Archetype\Codegen\Planning\DmlResult;
 use Archetype\Codegen\Planning\GraphWriteStep;
+use Archetype\Codegen\Planning\LazyRelationPlan;
 use Archetype\Codegen\Planning\ParameterBinding;
 use Archetype\Codegen\Planning\ParameterBindingPlan;
 use Archetype\Codegen\Planning\RelationNode;
@@ -149,17 +151,19 @@ final class StatementExplanation
             array_push($relations, ...self::relations($child, $property . '.'));
         }
         foreach ($node->selectRelations as $source) {
-            $relation = $source->query;
+            $relation = $source->load;
+            $lazy = $relation instanceof LazyRelationPlan ? $relation : null;
+            $batch = $relation instanceof BatchSelectPlan ? $relation : null;
             $relations[] = self::present([
-                'path' => $path . $relation->property,
+                'path' => $path . $source->assignment->property,
                 'kind' => $relation->kind,
-                'load' => $source->lazy !== null ? 'lazy' : ($relation->batchSelect === null ? 'select' : 'batch'),
-                'proxy' => $source->lazy?->proxyClass,
-                'loader' => $source->lazy?->loaderMethod,
-                'reload' => $source->lazy?->reset?->name,
-                'select' => $relation->select->id,
-                'batchSelect' => $relation->batchSelect?->id,
-                'batchChunk' => $relation->batchChunk,
+                'load' => $relation::MODE,
+                'proxy' => $lazy?->proxyClass,
+                'loader' => $lazy?->loaderMethod,
+                'reload' => $lazy?->reset?->name,
+                'select' => $relation->selectId,
+                'batchSelect' => $batch?->batchSelectId,
+                'batchChunk' => $batch?->batchChunk,
                 'client' => $relation->client,
                 'columns' => $relation->columns,
                 'collectionCache' => $relation->cacheId,

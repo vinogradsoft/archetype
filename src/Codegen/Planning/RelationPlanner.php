@@ -17,6 +17,10 @@ final class RelationPlanner
     private array $roots = [];
     /** @var array<string, true> */
     private readonly array $secondary;
+    /** @var array<string, DirectSelectPlan|BatchSelectPlan|LazyRelationPlan> */
+    private array $loads;
+    /** @var array<string, array<string, PropertyAssignment>> */
+    private array $assignments = [];
     /** @var array<string, LazyRelationPlan> Includes owners without a root SELECT. */
     public readonly array $lazy;
 
@@ -38,6 +42,7 @@ final class RelationPlanner
             }
         }
         $this->secondary = $secondary;
+        $this->loads = $lazy;
         $this->lazy = $lazy;
     }
 
@@ -130,13 +135,9 @@ final class RelationPlanner
         foreach (array_merge($resultMap->getAssociations(), $resultMap->getCollections()) as $childRelation) {
             if ($childRelation->getSelectId() !== null) {
                 $key = RelationQuery::key($resultMap, $childRelation);
-                $query = $this->queries[$key];
-                $lazy = $this->lazy[$key] ?? null;
-                $selectRelations[] = new RelationSelect(
-                    ++$this->selectRelationIndex, $prefix, $query, $lazy,
-                    $this->assignment($resultMap, $childRelation),
-                    $lazy === null ? $this->backref($resultMap, $childRelation, $query->target) : null,
-                );
+                $property = $this->assignment($resultMap, $childRelation);
+                $load = $this->loads[$key] ??= $this->eagerLoad($this->queries[$key]);
+                $selectRelations[] = new RelationSelect(++$this->selectRelationIndex, $prefix, $load, $property);
                 continue;
             }
             $resultMapId = $childRelation->getResultMapId();
@@ -166,11 +167,25 @@ final class RelationPlanner
         );
     }
 
+    private function eagerLoad(RelationQuery $query): DirectSelectPlan|BatchSelectPlan
+    {
+        $backref = $this->backref($query->parent, $query->relation, $query->target);
+        return $query->batchSelect === null
+            ? new DirectSelectPlan($query, $backref)
+            : new BatchSelectPlan($query, $backref);
+    }
+
+    /** Only check a writable property when a read actually hydrates its owner. */
     private function assignment(ResultMapIr $parent, RelationMapIr $relation): PropertyAssignment
     {
-        $assignment = PropertyAccessPlanner::assignment($this->mapper, $parent, $relation->getProperty());
+        $id = $parent->getId();
+        $property = $relation->getProperty();
+        if (isset($this->assignments[$id][$property])) {
+            return $this->assignments[$id][$property];
+        }
+        $assignment = PropertyAccessPlanner::assignment($this->mapper, $parent, $property);
         (new PropertyAccessPlanner($parent))->checkWrite($assignment);
-        return $assignment;
+        return $this->assignments[$id][$property] = $assignment;
     }
 
     private function backref(

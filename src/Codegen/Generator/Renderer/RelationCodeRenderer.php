@@ -3,13 +3,15 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Generator\Renderer;
 
-use Archetype\Codegen\Analysis\RelationQuery;
 use Archetype\Codegen\Generator\GeneratorContext;
 use Archetype\Codegen\Generator\MethodScope;
 use Archetype\Codegen\Generator\PhpLiteral;
 use Archetype\Codegen\Ir\RelationMapIr;
 use Archetype\Codegen\Php\GeneratedNames;
+use Archetype\Codegen\Planning\BatchSelectPlan;
 use Archetype\Codegen\Planning\CompiledSelect;
+use Archetype\Codegen\Planning\DirectSelectPlan;
+use Archetype\Codegen\Planning\LazyRelationPlan;
 use Archetype\Codegen\Planning\PropertyAssignment;
 use Archetype\Codegen\Planning\RelationNode;
 use Archetype\Codegen\Planning\RelationPlan;
@@ -250,7 +252,7 @@ PHP;
         $pad = str_repeat(' ', $indent);
         $lines = [];
         foreach ($node->selectRelations as $path) {
-            $relation = $path->query;
+            $relation = $path->load;
             $id = $path->id;
             $values = $arguments = $nulls = [];
             foreach ($relation->columns as $name => $column) {
@@ -272,7 +274,7 @@ PHP;
             foreach ($values as $name => $value) {
                 $type = $relation->argumentTypes[$name] ?? null;
                 if ($type === 'int') {
-                    $error = var_export("Expected integer key for {$relation->select->id}({$name})", true);
+                    $error = var_export("Expected integer key for {$relation->selectId}({$name})", true);
                     $lines[] = "{$pad}    if (!is_int({$value})) {";
                     $lines[] = "{$pad}        if (!is_string({$value}) || (string)(int){$value} !== {$value}) {";
                     $lines[] = "{$pad}            throw new \\UnexpectedValueException({$error});";
@@ -286,22 +288,22 @@ PHP;
 
             $key = $this->scope->local('__relKey' . $id);
             $value = $this->scope->local('__relValue' . $id);
-            if ($path->lazy !== null) {
-                $class = '\\' . $path->lazy->proxyClass;
+            if ($relation instanceof LazyRelationPlan) {
+                $class = '\\' . $relation->proxyClass;
                 $lines[] = "{$pad}    {$value} = {$class}::__lazyCreate();";
                 $lines[] = "{$pad}    {$value}->__lazyInit(\$this, {$params}, {$objVar});";
                 array_push($lines, ...$this->renderAssignment(
                     $objVar, $path->assignment, $value, $indent + 4,
                 ));
-            } elseif ($relation->batchSelect !== null) {
+            } elseif ($relation instanceof BatchSelectPlan) {
                 $keyData = $relation->composite ? $params : reset($values);
                 $lines[] = "{$pad}    {$key} = " . $this->ownerKey($values) . ';';
                 $lines[] = "{$pad}    {$this->scope->local('__relKeys' . $id)}[{$key}] = {$keyData};";
                 $lines[] = "{$pad}    {$this->scope->local('__relObjects' . $id)}[{$key}][] = {$objVar};";
-            } else {
+            } elseif ($relation instanceof DirectSelectPlan) {
                 $cache = $this->scope->local('__relCache' . $id);
                 $args = implode(', ', $values);
-                $statement = $this->context->mapping->select($relation->select->id);
+                $statement = $this->context->mapping->select($relation->selectId);
                 $method = $statement->id;
                 $lines[] = "{$pad}    {$key} = " . $this->ownerKey($values) . ';';
                 $lines[] = "{$pad}    if (!array_key_exists({$key}, {$cache})) {";
@@ -342,7 +344,7 @@ PHP;
         bool $withBackref = true,
         ?string $secondaryClient = null,
     ): array {
-        $relation = $path->query;
+        $relation = $path->load;
         $pad = str_repeat(' ', $indent);
         $lines = [];
         $source = null;
@@ -352,13 +354,13 @@ PHP;
             $lines[] = "{$pad}{$source} ??= \$this->dataAccess->transactionExecutor({$client});";
         }
         $collection = $relation->kind === RelationMapIr::KIND_COLLECTION;
-        if ($withBackref && $path->backref !== null) {
+        if ($withBackref && $relation->backref !== null) {
             $item = $collection ? $this->scope->local('__relItem' . $path->id) : $value;
             $lines[] = $collection
                 ? "{$pad}foreach ({$value} as {$item}) {"
                 : "{$pad}if ({$value} !== null) {";
             array_push($lines, ...$this->renderAssignment(
-                $item, $path->backref, $owner, $indent + 4, $source,
+                $item, $relation->backref, $owner, $indent + 4, $source,
             ));
             $lines[] = "{$pad}}";
         }
@@ -422,7 +424,8 @@ PHP;
     /** @return string[] */
     private function renderSelectBatchRelations(RelationPlan $parentPlan, int $indent): array
     {
-        if (!array_any($parentPlan->selects, static fn(RelationSelect $path): bool => $path->query->batchSelect !== null)) {
+        $batches = array_filter($parentPlan->selects, static fn(RelationSelect $path): bool => $path->load instanceof BatchSelectPlan);
+        if ($batches === []) {
             return [];
         }
         $groups = $this->scope->local('__groups');
@@ -441,12 +444,9 @@ PHP;
         $value = $this->scope->local('__value');
         $lines = [];
         $pad = str_repeat(' ', $indent);
-        foreach ($parentPlan->selects as $path) {
-            $relation = $path->query;
-            if ($relation->batchSelect === null) {
-                continue;
-            }
-            $statement = $this->context->mapping->select($relation->batchSelect->id);
+        foreach ($batches as $path) {
+            $relation = $path->load;
+            $statement = $this->context->mapping->select($relation->batchSelectId);
             $method = $statement->id;
             $plan = $statement->relations;
             $keys = $this->scope->local('__relKeys' . $path->id);
@@ -523,7 +523,7 @@ PHP;
 
     /** @return string[] */
     private function renderBatchCacheHits(
-        RelationQuery $relation,
+        BatchSelectPlan $relation,
         ?string $row,
         string $literal,
         string $keys,
@@ -565,7 +565,7 @@ PHP;
     }
 
     /** @return string[] */
-    private function renderBatchGrouping(RelationQuery $relation, string $method, ?string $hydrate, string $pad): array
+    private function renderBatchGrouping(BatchSelectPlan $relation, string $method, ?string $hydrate, string $pad): array
     {
         $batchRow = $this->scope->local('__row');
         $owner = $this->scope->local('__owner');
@@ -663,11 +663,11 @@ PHP;
         $pad = str_repeat(' ', $indent);
         $lines = [];
         foreach ($selectRelations as $path) {
-            $relation = $path->query;
-            if ($path->lazy !== null) {
+            $relation = $path->load;
+            if ($relation instanceof LazyRelationPlan) {
                 continue;
             }
-            if ($relation->batchSelect !== null) {
+            if ($relation instanceof BatchSelectPlan) {
                 $objectsVar = $this->scope->local('__relObjects' . $path->id);
                 $keysVar = $this->scope->local('__relKeys' . $path->id);
                 $lines[] = "{$pad}{$objectsVar} = [];";

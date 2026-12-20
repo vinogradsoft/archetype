@@ -232,9 +232,6 @@ final readonly class RelationMapParser
         if ($relation->isLazy() && $selectId === null) {
             throw new MappingException('lazy is only allowed for association/collection with select');
         }
-        if ($relation->isLazy() && $selectBatch) {
-            throw new MappingException('lazy is not allowed when batch="true"');
-        }
         if ($relation->getCollectionClass() !== null && $kind !== RelationMapIr::KIND_COLLECTION) {
             throw new MappingException('collectionClass is only allowed for <collection>');
         }

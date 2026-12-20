@@ -325,6 +325,8 @@ Use `$mapping->statement($id)` for either kind of method. The typed lookups `sel
 
 For a read, `result` distinguishes one value, a list of values, raw rows, one entity and a list of entities. A `SELECT` with `resultType="array"` and a `mixed` return type returns a list of rows, including an empty list when nothing matches. An `INSERT` with `returning="*"`, no result map and a `?array` return type returns one row or `null`. The write plan also specifies the key source, assignments and cache effects.
 
+For each path in `$read->relations?->selects ?? []`, inspect `$path->load`. A `DirectSelectPlan` reuses the result for repeated owner keys within that path. A `BatchSelectPlan` groups rows by the owner columns and carries the optional `batchChunk`. A `LazyRelationPlan` supplies the proxy and loader. Resolve a method with `$mapping->select($load->selectId)` or, for a batch, `$mapping->select($load->batchSelectId)`. These IDs can be equal. The path keeps its own prefix when two joins share the same load.
+
 Read `$mapping->criteria[$id]->canPage` to check whether the generated class offers row bounds. Its `pageTypes` list contains the distinct offset page types accepted by `apply()`, in the order of the selected statements. Keyset pages apply separately.
 
 `StatementIr::$sql` holds the template. The `insert` options store `upsert` and `returning` separately. For the SQL and active bindings that a SQLite client will receive, use `$variant = $mapping->dml($id)->sql->forDialect(SqlDialect::Sqlite)` and read `$variant->sql` and `$variant->bindings`. The compiler places the conflict clause before an explicit SQL `RETURNING` or a final semicolon. If you use `returning="id"`, omit `RETURNING` from the SQL.

@@ -71,6 +71,9 @@ final class RelationLinker
         }
         $batch = null;
         if ($relation->isSelectBatch()) {
+            if ($relation->isLazy()) {
+                throw new MappingException('lazy is not allowed when batch="true"');
+            }
             $batchId = $relation->getSelectBatchId() ?? $id;
             $batch = $statements[$batchId]->statement
                 ?? throw new MappingException("Unknown batch select statement for relation '{$property}': {$batchId}");

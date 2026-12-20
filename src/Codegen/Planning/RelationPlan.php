@@ -3,8 +3,6 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Planning;
 
-use Archetype\Codegen\Analysis\RelationQuery;
-
 final readonly class RelationPlan
 {
     /**
@@ -24,7 +22,7 @@ final readonly class RelationPlan
     ) {}
 
     /** A secondary read can observe a different transaction than its parent. */
-    public function secondaryClient(RelationQuery $relation): ?string
+    public function secondaryClient(RelationLoad $relation): ?string
     {
         $client = $relation->client;
         return $client === $this->rootClient ? null : $client;

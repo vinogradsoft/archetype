@@ -5,10 +5,29 @@ namespace Test\Unit;
 
 use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\MappingException;
+use Archetype\Codegen\Parser\MapperXmlParser;
 use PHPUnit\Framework\TestCase;
 
 final class CodegenRelationSelectTest extends TestCase
 {
+    public function testLazyAndBatchAreMutuallyExclusiveOnEveryDraftCheck(): void
+    {
+        $xml = file_get_contents($this->rootPath('tests/fixtures/xml/codegen/codegen-post-nested-select-batch.xml'));
+        $draft = (new MapperXmlParser())->parseDraft(str_replace('batch="true"', 'batch="true" lazy="true"', $xml));
+        $compiler = new MappingCompiler();
+        foreach (['validateDraft', 'compileDraft'] as $method) {
+            try {
+                $compiler->$method($draft);
+                self::fail('Accepted two load modes for one secondary read.');
+            } catch (MappingException $error) {
+                self::assertStringContainsString('lazy is not allowed when batch="true"', $error->description);
+                self::assertSame('CommentMap', $error->definitionId);
+                self::assertSame('author', $error->definitionProperty);
+                self::assertStringContainsString('property="author"', explode("\n", $xml)[$error->xmlLine - 1]);
+            }
+        }
+    }
+
     public function testRelationSelectRequiresColumn(): void
     {
         $parser = new MappingCompiler();

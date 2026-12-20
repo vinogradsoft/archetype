@@ -313,10 +313,9 @@ final class CodegenLazyReloadTest extends TestCase
         $mapping = (new MappingCompiler())->compileXml(self::XML);
         $plan = $mapping->lazy['Shelf.items'];
         $access = $mapping->select('shelf')->relations->selects[1];
-        self::assertSame($plan, $access->lazy);
-        self::assertSame($plan->query, $access->query);
-        self::assertSame(['shelfId' => 'id'], $access->query->columns);
-        self::assertSame(['shelfId' => 'int'], $access->query->argumentTypes);
+        self::assertSame($plan, $access->load);
+        self::assertSame(['shelfId' => 'id'], $access->load->columns);
+        self::assertSame(['shelfId' => 'int'], $access->load->argumentTypes);
         self::assertSame(LazyCollectionReset::Clear, $plan->reset);
         self::assertSame('Item', $plan->target->getId());
         self::assertSame(ShelfItems::class, $plan->baseClass);

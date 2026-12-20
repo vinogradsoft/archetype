@@ -3,8 +3,14 @@ declare(strict_types=1);
 
 namespace Test\Integration;
 
+use Archetype\Codegen\Analysis\RelationQuery;
 use Archetype\Codegen\CompiledMapping;
 use Archetype\Codegen\Generator\StubGenerator;
+use Archetype\Codegen\Ir\StatementIr;
+use Archetype\Codegen\Planning\BatchSelectPlan;
+use Archetype\Codegen\Planning\DirectSelectPlan;
+use Archetype\Codegen\Planning\LazyRelationPlan;
+use Archetype\Codegen\Planning\RelationSelect;
 use PHPUnit\Framework\TestCase;
 use Test\Support\PhpTypeGraph;
 
@@ -224,6 +230,48 @@ PHP);
         self::assertStringContainsString('lookup.php:5 Archetype\Codegen\Generator\Repeat', $errors[1]);
     }
 
+    public function testSecondaryReadsExposeOneLoadAndNoUnplannedStatements(): void
+    {
+        $variants = [DirectSelectPlan::class, BatchSelectPlan::class, LazyRelationPlan::class];
+        $load = new \ReflectionProperty(RelationSelect::class, 'load');
+        $type = $load->getType();
+        self::assertInstanceOf(\ReflectionUnionType::class, $type);
+        self::assertFalse($type->allowsNull());
+        self::assertEqualsCanonicalizing($variants, array_map(
+            static fn(\ReflectionNamedType $member): string => $member->getName(), $type->getTypes(),
+        ));
+        foreach ([RelationSelect::class, ...$variants] as $plan) {
+            $class = new \ReflectionClass($plan);
+            foreach ($class->getProperties(\ReflectionProperty::IS_PUBLIC) as $field) {
+                $type = $field->getType();
+                $label = $plan . '::$' . $field->getName();
+                self::assertNotNull($type, $label);
+                foreach ($type instanceof \ReflectionUnionType ? $type->getTypes() : [$type] as $member) {
+                    self::assertNotContains($member->getName(), [StatementIr::class, RelationQuery::class, 'mixed', 'object'], $label);
+                }
+            }
+        }
+    }
+
+    public function testUnplannedRelationQueriesStayOutOfRenderingAndDiagnostics(): void
+    {
+        $graph = new PhpTypeGraph();
+        $graph->add('loads.php', <<<'PHP'
+<?php
+namespace Archetype\Codegen\Generator\Renderer;
+use Archetype\Codegen\Analysis\RelationQuery as Query;
+class Loader { public function load(Query $source) {} }
+namespace Archetype\Diagnostics;
+class Explain { public \Archetype\Codegen\Analysis\RelationQuery $source; }
+namespace Archetype\Codegen\Planning;
+class Plan { public function plan(\Archetype\Codegen\Analysis\RelationQuery $input) {} }
+PHP);
+        $errors = $this->violations($graph);
+        self::assertCount(2, $errors);
+        self::assertStringContainsString('loads.php:4 Generation or diagnostics depends on an unplanned relation', $errors[0]);
+        self::assertStringContainsString('loads.php:6 Generation or diagnostics depends on an unplanned relation', $errors[1]);
+    }
+
     public function testGeneratorsCannotResolveMapIdsThroughIntermediateVariables(): void
     {
         $graph = new PhpTypeGraph();
@@ -400,6 +448,9 @@ PHP);
         }
         if ($this->consumesStatements($owner) && $target === $codegen . 'ir\\statementir') {
             return 'Generation or diagnostics depends on an unplanned statement';
+        }
+        if ($this->consumesStatements($owner) && $target === $codegen . 'analysis\\relationquery') {
+            return 'Generation or diagnostics depends on an unplanned relation';
         }
         if (($isGenerator || $owner === $codegen . 'compiledmapping' || str_starts_with($owner, 'archetype\\diagnostics\\'))
             && (str_ends_with($target, 'planner') || ($isGenerator && str_starts_with($target, 'reflection'))

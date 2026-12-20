@@ -32,8 +32,7 @@ final class LazyLoaderRenderer
     {
         $scope = new MethodScope(['obj', 'params', 'parent']);
         $relations = new RelationCodeRenderer($this->context, $this->identityMapRenderer, $scope);
-        $query = $plan->query;
-        $statement = $this->context->mapping->select($query->select->id);
+        $statement = $this->context->mapping->select($plan->selectId);
         $loaderMethod = $plan->loaderMethod;
         $lazyClassExpr = '\\' . $plan->proxyClass;
         $methodName = $statement->id;
@@ -43,9 +42,9 @@ final class LazyLoaderRenderer
         $lines = $this->identityMapRenderer->renderReadTransaction($statement, $tx);
         $lines[] = $scope->local('__scope') . ' = ' . $this->identityMapRenderer->readScope($tx) . ';';
         if ($plan->reset !== null) {
-            if ($query->cacheId !== null) {
+            if ($plan->cacheId !== null) {
                 array_push($lines, ...$relations->renderCachedCollectionSelectLoad(
-                    $query->cacheId,
+                    $plan->cacheId,
                     $statement, '...$params', '$params', '$items', 0,
                 ));
             } else {

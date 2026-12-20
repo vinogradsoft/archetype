@@ -711,7 +711,7 @@ XML);
         $detail = $compiler->compileXml($xml, fetchProfile: 'detail')->select('getUser');
         $default = $compiler->compileXml($xml)->select('getUser');
         self::assertNull($default->relations);
-        self::assertSame('getProfileByUserId', $detail->relations->selects[0]->query->select->id);
+        self::assertSame('getProfileByUserId', $detail->relations->selects[0]->load->selectId);
         self::assertFalse($detail->cursor);
         self::assertFalse($detail->rowTransaction);
         $joined = $compiler->compileXml(file_get_contents(self::XML . 'codegen/codegen-post-nested.xml'));
