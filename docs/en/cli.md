@@ -33,6 +33,18 @@ Diagnostics and code generation share a plan for each statement. Even with `--no
 
 The SQL check prepares static statements without executing them. This includes fixed filters, lock clauses and a separate static `selectKey`. For example, `#{user.id}` and `#{user__id}` become `:user__id_1` and `:user__id` in both the check and the generated method. Look in `sql.warnings` for queries that depend on dynamic SQL, text substitution, criteria, projection, pagination, `withDeletedParam` or `policyScopeParam`. Test those queries with representative arguments against the target database.
 
+### Find a duplicate field
+
+In the [two-file example](../../tests/fixtures/xml/merge/duplicate-column), `01.xml` selects `1 AS id, 2 AS t`. In `02.xml`, both the identifier and the temperature read from `id`. The first entry in `parse.errors` from `diagnostics --strict --no-sql --json` points to the second declaration.
+
+```text
+[parse] /app/mappers/02.xml:4: Duplicate resultMap column: id (Station.temperature)
+```
+
+Open line 4 of the original `02.xml`. In the `Station` result map, change the field to `<result property="temperature" column="t"/>`. The line number stays the same if you add lines to `01.xml`. For this error, `diagnostics` exits with code 2. Both `codegen --dry-run` and `explain --statement read` exit with code 1 and show the same location and reason without the `[parse]` prefix.
+
+When merging inputs, a later `resultMap`, `sql` fragment or statement of the same kind and profile can replace an earlier definition. For definitions such as `criteria`, the second occurrence of the same ID is an error even if there is a third. A conflict between a PHP attribute and an XML statement identifies the interface and method.
+
 ### Where the generator looks for files
 
 Pass an XML file or directory with `--in`. Repeat the option to choose the order. A directory can contain XML mappings and PHP interfaces with `#[Mapper]`. To try attributes, [add a scalar query](mapping.md#declare-a-query-with-php-attributes) in `src/Stats` and scan that directory.

@@ -42,10 +42,10 @@ final class WriteMapParser
                     throw new MappingException("Invalid writeMap column '{$column}'");
                 }
                 if (isset($seenProperties[$property])) {
-                    throw new MappingException("Duplicate writeMap property '{$property}'");
+                    throw $this->elementError($child, "Duplicate writeMap property '{$property}' in '{$id}'", $property);
                 }
                 if (isset($seenColumns[$column])) {
-                    throw new MappingException("Duplicate writeMap column '{$column}'");
+                    throw $this->elementError($child, "Duplicate writeMap column '{$column}' ({$id}.{$property})", $property);
                 }
                 $seenProperties[$property] = true;
                 $seenColumns[$column] = true;
@@ -66,7 +66,7 @@ final class WriteMapParser
                     throw new MappingException("Invalid writeMap property '{$property}'");
                 }
                 if (isset($seenProperties[$property])) {
-                    throw new MappingException("Duplicate writeMap property '{$property}'");
+                    throw $this->elementError($child, "Duplicate writeMap property '{$property}' in '{$id}'", $property);
                 }
                 $seenProperties[$property] = true;
                 $mapId = $this->requireAttribute($child, 'map');

@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Parser;
 
+use Archetype\Codegen\Ir\DuplicateDeclarationException;
 use Archetype\Codegen\Ir\EmbeddableMapIr;
 use Archetype\Codegen\Ir\EmbeddableRefIr;
 use Archetype\Codegen\Ir\FieldMapIr;
@@ -116,22 +117,21 @@ final readonly class ResultMapParser
             $tag = $child->nodeName;
             if ($tag === 'constructor') {
                 if ($constructorArgs !== null) {
-                    throw new MappingException("Duplicate <constructor> in resultMap '{$id}'");
+                    throw $this->elementError($child, "Duplicate <constructor> in resultMap '{$id}'");
                 }
                 $constructorArgs = $this->constructorArguments($child, "resultMap '{$id}'");
                 continue;
             }
             if ($tag === 'discriminator') {
                 if ($discriminator !== null) {
-                    throw new MappingException("Duplicate <discriminator> in resultMap '{$id}'");
+                    throw $this->elementError($child, "Duplicate <discriminator> in resultMap '{$id}'");
                 }
                 $discriminator = $this->parseDiscriminator($child, $id);
                 continue;
             }
             if ($tag === FieldMapIr::KIND_ID || $tag === FieldMapIr::KIND_RESULT) {
-                $field = $this->fields->parseField($child, $mapper, $id);
-                $map->addField($field);
-                $lines[$field->getProperty()] = $child->getLineNo();
+                $property = $this->addField($child, $mapper, $map);
+                $lines[$property] = $child->getLineNo();
                 continue;
             }
 
@@ -140,12 +140,17 @@ final readonly class ResultMapParser
                 if ($relation === null) {
                     continue;
                 }
-                $lines[$relation->getProperty()] = $child->getLineNo();
-                if ($tag === RelationMapIr::KIND_ASSOCIATION) {
-                    $map->addAssociation($relation);
-                } else {
-                    $map->addCollection($relation);
+                $property = $relation->getProperty();
+                try {
+                    if ($tag === RelationMapIr::KIND_ASSOCIATION) {
+                        $map->addAssociation($relation);
+                    } else {
+                        $map->addCollection($relation);
+                    }
+                } catch (DuplicateDeclarationException $error) {
+                    throw $this->duplicateMember($child, $id, $property, $error);
                 }
+                $lines[$property] = $child->getLineNo();
                 continue;
             }
 
@@ -157,8 +162,12 @@ final readonly class ResultMapParser
                 }
                 $mapId = $this->requireAttribute($child, 'map');
                 $columnPrefix = $this->readOptionalAttribute($child, 'columnPrefix');
+                try {
+                    $map->addEmbeddable(new EmbeddableRefIr($property, $mapId, $columnPrefix));
+                } catch (DuplicateDeclarationException $error) {
+                    throw $this->duplicateMember($child, $id, $property, $error);
+                }
                 $lines[$property] = $child->getLineNo();
-                $map->addEmbeddable(new EmbeddableRefIr($property, $mapId, $columnPrefix));
                 continue;
             }
 
@@ -261,15 +270,14 @@ final readonly class ResultMapParser
             $tag = $child->nodeName;
             if ($tag === 'constructor') {
                 if ($constructorArgs !== null) {
-                    throw new MappingException("Duplicate <constructor> in embeddableMap '{$id}'");
+                    throw $this->elementError($child, "Duplicate <constructor> in embeddableMap '{$id}'");
                 }
                 $constructorArgs = $this->constructorArguments($child, "embeddableMap '{$id}'");
                 continue;
             }
             if ($tag === FieldMapIr::KIND_RESULT) {
-                $field = $this->fields->parseField($child, $mapper, $id, embedded: true);
-                $map->addField($field);
-                $lines[$field->getProperty()] = $child->getLineNo();
+                $property = $this->addField($child, $mapper, $map);
+                $lines[$property] = $child->getLineNo();
                 continue;
             }
 
@@ -293,6 +301,17 @@ final readonly class ResultMapParser
 
         $mapper->addEmbeddableMap($map);
         return $lines;
+    }
+
+    private function addField(DOMElement $child, MapperIr $mapper, ResultMapIr|EmbeddableMapIr $map): string
+    {
+        $field = $this->fields->parseField($child, $mapper, $map->getId(), embedded: $map instanceof EmbeddableMapIr);
+        try {
+            $map->addField($field);
+        } catch (DuplicateDeclarationException $error) {
+            throw $this->duplicateMember($child, $map->getId(), $field->getProperty(), $error);
+        }
+        return $field->getProperty();
     }
 
     /**
@@ -331,9 +350,7 @@ final readonly class ResultMapParser
                 throw new MappingException("Invalid discriminator resultMap '{$target}' in '{$resultMapId}'");
             }
             if (isset($cases[$value])) {
-                throw new MappingException(
-                    "Duplicate discriminator case '{$value}' in resultMap '{$resultMapId}'"
-                );
+                throw $this->elementError($child, "Duplicate discriminator case '{$value}' in resultMap '{$resultMapId}'");
             }
             $cases[$value] = $target;
         }
@@ -364,7 +381,7 @@ final readonly class ResultMapParser
                 throw new MappingException("Invalid constructor property '{$property}' in {$context}");
             }
             if (isset($seenArgs[$property])) {
-                throw new MappingException("Duplicate constructor property '{$property}' in {$context}");
+                throw $this->elementError($argNode, "Duplicate constructor property '{$property}' in {$context}", $property);
             }
             $seenArgs[$property] = true;
             $constructorArgs[] = $property;

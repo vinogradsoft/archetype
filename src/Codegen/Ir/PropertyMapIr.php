@@ -42,7 +42,7 @@ final class PropertyMapIr
         $this->assertMutable();
         $name = $property->getName();
         if (isset($this->properties[$name])) {
-            throw new \RuntimeException("Duplicate property in propertyMap: {$name}");
+            throw new DuplicateDeclarationException('propertyMap', 'property', $name);
         }
         $this->properties[$name] = $property;
     }

@@ -5,6 +5,7 @@ namespace Test\Unit;
 
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\Ir\CriteriaIr;
+use Archetype\Codegen\Ir\DuplicateDeclarationException;
 use Archetype\Codegen\Ir\InsertOptionsIr;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\PropertyMapIr;
@@ -283,6 +284,78 @@ XML;
             self::assertSame(2, $error->xmlLine);
         }
         $this->assertConsumed($draft);
+    }
+
+    public static function duplicateColumnInputs(): iterable
+    {
+        yield 'string' => [false];
+        yield 'file' => [true];
+    }
+
+    /** @dataProvider duplicateColumnInputs */
+    public function testDuplicateColumnPointsToTheSecondField(bool $file): void
+    {
+        $path = self::XML . 'merge/duplicate-column/02.xml';
+        $xml = file_get_contents($path);
+        $compiler = new MappingCompiler();
+        try {
+            $file ? $compiler->compileFile($path) : $compiler->compileXml($xml);
+            self::fail('A duplicate result column must fail during parsing.');
+        } catch (MappingException $error) {
+            self::assertSame('resultMap', $error->definitionKind);
+            self::assertSame('Station', $error->definitionId);
+            self::assertSame('temperature', $error->definitionProperty);
+            self::assertSame(4, $error->xmlLine);
+            self::assertSame(2, $error->lineOffset);
+            self::assertSame($file ? 1 : 0, substr_count($error->getMessage(), $path));
+            self::assertSame(1, substr_count($error->getMessage(), '(XML line 4)'));
+            self::assertStringContainsString('Duplicate resultMap column: id', $error->description);
+            self::assertStringContainsString('Station', $error->description);
+            self::assertStringContainsString('temperature', $error->description);
+            $cause = $error->getPrevious();
+            while ($cause instanceof MappingException) {
+                $cause = $cause->getPrevious();
+            }
+            self::assertInstanceOf(DuplicateDeclarationException::class, $cause);
+            self::assertSame('resultMap', $cause->kind);
+            self::assertSame('column', $cause->key);
+            self::assertSame('id', $cause->value);
+        }
+        $valid = str_replace('property="temperature" column="id"', 'property="temperature" column="t"', $xml);
+        $mapping = $compiler->compileXml($valid);
+        self::assertSame('t', $mapping->mapper->getResultMap('Station')->findField('temperature')->getColumn());
+    }
+
+    public function testLineIndexPreservesSqlAndGeneratedPhp(): void
+    {
+        $xml = <<<'XML'
+            <mapper namespace="LargeSource">
+              <sql id="fragment"><![CDATA[1 > 0]]></sql>
+              <select id="read" resultType="array">SELECT <include refid="fragment"/> AS flag,&#10;'a&gt;b' AS label</select>
+            </mapper>
+            XML;
+        $compiler = new MappingCompiler();
+        $generator = new StubGenerator();
+        $short = $compiler->compileXml($xml);
+        $long = $compiler->compileXml(str_replace('<sql', str_repeat("\n", 66_000) . '<sql', $xml));
+        self::assertSame("SELECT 1 > 0 AS flag, 'a>b' AS label", $long->mapper->getStatement('read')->sql);
+        self::assertSame($generator->generate($short), $generator->generate($long));
+    }
+
+    public function testLineIndexPreservesUtf16Coordinates(): void
+    {
+        $xml = file_get_contents(self::XML . 'merge/duplicate-column/02.xml');
+        $bytes = unpack('C*', str_repeat("\n", 66_000) . $xml);
+        foreach (["\xFF\xFE" => 'v*', "\xFE\xFF" => 'n*'] as $bom => $units) {
+            try {
+                (new MappingCompiler())->compileXml($bom . pack($units, ...$bytes));
+                self::fail('Duplicate column accepted in UTF-16.');
+            } catch (MappingException $error) {
+                self::assertSame(66_004, $error->xmlLine);
+                self::assertSame('temperature', $error->definitionProperty);
+                self::assertSame(2, $error->lineOffset);
+            }
+        }
     }
 
     public function testIncludeErrorKeepsTheStatementProfileAndLine(): void

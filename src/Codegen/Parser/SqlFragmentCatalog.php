@@ -31,7 +31,8 @@ final class SqlFragmentCatalog
                     throw new MappingException("Duplicate <sql> id: {$id}");
                 }
             } catch (MappingException $error) {
-                throw $error->inDefinition('sql', $id, $node->getLineNo());
+                $occurrence = isset($this->fragments[$id]) ? 2 : 1;
+                throw $error->inDefinition('sql', $id, $node->getLineNo(), occurrence: $occurrence);
             }
             $this->fragments[$id] = $node;
         }

@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Archetype\Codegen\Parser;
 
 use Archetype\Codegen\Analysis\PhpNames;
+use Archetype\Codegen\Ir\DuplicateDeclarationException;
 use Archetype\Codegen\Ir\ResultMapIr;
 use Archetype\Codegen\MappingException;
 use DOMElement;
@@ -11,6 +12,27 @@ use DOMElement;
 trait MapperParserHelpers
 {
     use PhpNames;
+
+    private function elementError(
+        DOMElement $node,
+        string $message,
+        ?string $property = null,
+        ?DuplicateDeclarationException $previous = null,
+    ): MappingException {
+        return new MappingException(
+            $message, previous: $previous, xmlLine: $node->getLineNo(),
+            definitionProperty: $property, memberIndex: MapperXmlDocument::memberIndex($node),
+        );
+    }
+
+    private function duplicateMember(
+        DOMElement $node,
+        string $id,
+        string $property,
+        DuplicateDeclarationException $error,
+    ): MappingException {
+        return $this->elementError($node, $error->getMessage() . " ({$id}.{$property})", $property, $error);
+    }
 
     private function isNestedProperty(string $property): bool
     {
@@ -39,7 +61,7 @@ trait MapperParserHelpers
             $name = $attr->nodeName;
             if (!isset($set[$name])
                 && !$this->isIgnorableXmlAttribute($name, $attr->prefix ?? '', $attr->namespaceURI ?? '', $attr->localName ?? '')) {
-                throw new MappingException("Unsupported attribute '{$name}' in <{$node->nodeName}>", xmlLine: $node->getLineNo());
+                throw $this->elementError($node, "Unsupported attribute '{$name}' in <{$node->nodeName}>");
             }
         }
     }
@@ -78,7 +100,7 @@ trait MapperParserHelpers
     {
         $value = $node->getAttribute($name);
         if ($value === '') {
-            throw new MappingException("Missing required attribute '{$name}' in <{$node->nodeName}>", xmlLine: $node->getLineNo());
+            throw $this->elementError($node, "Missing required attribute '{$name}' in <{$node->nodeName}>");
         }
         return $value;
     }
@@ -100,7 +122,7 @@ trait MapperParserHelpers
         }
         $value = trim($node->getAttribute($name));
         if ($value === '') {
-            throw new MappingException("Attribute '{$name}' is empty in <{$node->nodeName}>", xmlLine: $node->getLineNo());
+            throw $this->elementError($node, "Attribute '{$name}' is empty in <{$node->nodeName}>");
         }
         return $value;
     }
@@ -121,7 +143,7 @@ trait MapperParserHelpers
         if ($value === 'false' || $value === '0') {
             return false;
         }
-        throw new MappingException("Invalid boolean value for attribute '{$name}' in <{$node->nodeName}>", xmlLine: $node->getLineNo());
+        throw $this->elementError($node, "Invalid boolean value for attribute '{$name}' in <{$node->nodeName}>");
     }
 
     private function parsePositiveIntAttribute(DOMElement $node, string $name): ?int
@@ -131,11 +153,11 @@ trait MapperParserHelpers
             return null;
         }
         if (!ctype_digit($raw)) {
-            throw new MappingException("Invalid integer value for attribute '{$name}' in <{$node->nodeName}>", xmlLine: $node->getLineNo());
+            throw $this->elementError($node, "Invalid integer value for attribute '{$name}' in <{$node->nodeName}>");
         }
         $value = (int)$raw;
         if ($value <= 0) {
-            throw new MappingException("Attribute '{$name}' must be a positive integer in <{$node->nodeName}>", xmlLine: $node->getLineNo());
+            throw $this->elementError($node, "Attribute '{$name}' must be a positive integer in <{$node->nodeName}>");
         }
         return $value;
     }

@@ -71,7 +71,9 @@ final class AttributeParser
                 continue;
             }
             if ($mapper->getStatement($name) !== null) {
-                throw new MappingException("Statement '{$name}' is already defined in XML, cannot redefine via attribute");
+                throw new MappingException(
+                    "{$interfaceFqcn}::{$name}() Statement '{$name}' is already defined in XML, cannot redefine via attribute"
+                );
             }
             try {
                 $statement = $builder->build($node, $mapper);

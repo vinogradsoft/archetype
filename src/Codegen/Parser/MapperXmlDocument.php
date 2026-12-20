@@ -63,9 +63,15 @@ final class MapperXmlDocument
         if ($doc->doctype !== null) {
             throw new MappingException('DOCTYPE is not allowed in mapper XML');
         }
+        if (strlen($xml) >= 65_535 && LargeXmlElement::needsIndex($doc)) {
+            $doc->registerNodeClass(\DOMElement::class, LargeXmlElement::class);
+        }
         $root = $doc->documentElement;
         if ($root === null || $root->nodeName !== 'mapper') {
             throw new MappingException('Root element must be <mapper>');
+        }
+        if ($root instanceof LargeXmlElement) {
+            $root->indexLines($xml);
         }
         return $root;
     }
@@ -82,6 +88,24 @@ final class MapperXmlDocument
             }
         }
         return $elements;
+    }
+
+    /** Zero-based position among all descendants of the top-level definition, including nested elements. */
+    public static function memberIndex(\DOMElement $node): ?int
+    {
+        $definition = $node;
+        while ($definition->parentNode instanceof \DOMElement && $definition->parentNode->parentNode instanceof \DOMElement) {
+            $definition = $definition->parentNode;
+        }
+        if ($definition === $node) {
+            return null;
+        }
+        foreach ($definition->getElementsByTagName('*') as $index => $member) {
+            if ($member === $node) {
+                return $index;
+            }
+        }
+        return null;
     }
 
     public static function isFormatting(\DOMNode $node): bool

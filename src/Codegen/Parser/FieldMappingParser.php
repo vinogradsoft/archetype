@@ -125,7 +125,7 @@ final class FieldMappingParser
                 throw new MappingException("Invalid property name '{$name}' in <propertyMap>");
             }
             if (isset($seen[$name])) {
-                throw new MappingException("Duplicate property '{$name}' in <propertyMap>");
+                throw $this->elementError($child, "Duplicate property '{$name}' in <propertyMap> '{$id}'", $name);
             }
             $seen[$name] = true;
 

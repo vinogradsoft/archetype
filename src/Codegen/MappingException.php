@@ -7,6 +7,10 @@ use Archetype\Codegen\Ir\StatementIr;
 
 final class MappingException extends \RuntimeException
 {
+    /**
+     * @param int $definitionOccurrence One-based occurrence of the definition kind and ID.
+     * @param ?int $memberIndex Zero-based position among the definition's descendant elements.
+     */
     public function __construct(
         string $message,
         int $code = 0,
@@ -19,6 +23,8 @@ final class MappingException extends \RuntimeException
         public readonly ?string $definitionId = null,
         public readonly int $lineOffset = 0,
         public readonly ?string $definitionProperty = null,
+        public readonly int $definitionOccurrence = 1,
+        public readonly ?int $memberIndex = null,
     ) {
         $this->description = $message;
         parent::__construct($message . ($xmlLine > 0 ? " (XML line {$xmlLine})" : ''), $code, $previous);
@@ -33,7 +39,8 @@ final class MappingException extends \RuntimeException
             $path . ': ' . $this->description, previous: $this, statementId: $this->statementId, xmlLine: $this->xmlLine,
             statementProfile: $this->statementProfile, fragmentId: $this->fragmentId,
             definitionKind: $this->definitionKind, definitionId: $this->definitionId, lineOffset: $this->lineOffset,
-            definitionProperty: $this->definitionProperty,
+            definitionProperty: $this->definitionProperty, definitionOccurrence: $this->definitionOccurrence,
+            memberIndex: $this->memberIndex,
         );
     }
 
@@ -45,11 +52,17 @@ final class MappingException extends \RuntimeException
         );
     }
 
-    public function inDefinition(string $kind, string $id, ?int $line = null, ?string $property = null): self
-    {
+    public function inDefinition(
+        string $kind,
+        string $id,
+        ?int $line = null,
+        ?string $property = null,
+        int $occurrence = 1,
+    ): self {
         return new self(
             $this->description, previous: $this, xmlLine: $this->xmlLine ?? $line,
             definitionKind: $kind, definitionId: $id, definitionProperty: $property ?? $this->definitionProperty,
+            definitionOccurrence: $occurrence, memberIndex: $this->memberIndex,
             lineOffset: $line !== null && $this->xmlLine !== null ? max(0, $this->xmlLine - $line) : 0,
         );
     }

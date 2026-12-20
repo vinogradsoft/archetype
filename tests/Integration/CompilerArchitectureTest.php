@@ -129,6 +129,23 @@ PHP);
         }
     }
 
+    public function testXmlNodesStayOutsideTheIr(): void
+    {
+        $graph = new PhpTypeGraph();
+        $graph->add('source.php', <<<'PHP'
+<?php
+namespace Archetype\Codegen\Ir;
+class OldNode { public \DOMElement $source; }
+class NewNode { public \Dom\Element $source; }
+namespace Archetype\Codegen\Parser;
+class Allowed { public \DOMElement $source; }
+PHP);
+        self::assertSame([
+            'source.php:3 IR depends on DOM: Archetype\Codegen\Ir\OldNode -> DOMElement',
+            'source.php:4 IR depends on DOM: Archetype\Codegen\Ir\NewNode -> Dom\Element',
+        ], $this->violations($graph));
+    }
+
     public function testOnlyTheCompilerMayStartLinkingAndContractChecksCannotModifyTheInput(): void
     {
         $graph = new PhpTypeGraph();
@@ -393,10 +410,14 @@ PHP);
         ) {
             return 'Database implementation depends on the concrete registry';
         }
-        if (str_starts_with($owner, $codegen . 'ir\\') && str_starts_with($target, 'archetype\\')
-            && !str_starts_with($target, $codegen . 'ir\\')
-        ) {
-            return 'IR depends on another layer';
+        if (str_starts_with($owner, $codegen . 'ir\\')) {
+            if (str_starts_with($target, 'archetype\\') && !str_starts_with($target, $codegen . 'ir\\')) {
+                return 'IR depends on another layer';
+            }
+            static $domTypes = array_map('strtolower', (new \ReflectionExtension('dom'))->getClassNames());
+            if (in_array($target, $domTypes, true)) {
+                return 'IR depends on DOM';
+            }
         }
         if (preg_match('~^archetype\\\\(?:cache|database|event|mapper|mapping|policy|query|util|codegen\\\\runtime)\\\\~', $owner)
             && ((str_starts_with($target, $codegen) && !str_starts_with($target, $codegen . 'runtime\\'))

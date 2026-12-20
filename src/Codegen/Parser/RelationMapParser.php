@@ -110,7 +110,7 @@ final readonly class RelationMapParser
         }
         $selectParamMap = null;
         if ($column !== null && $this->looksLikeColumnMap($column)) {
-            $selectParamMap = $this->parseColumnMap($column, $node);
+            $selectParamMap = $this->parseColumnMap($column, $node, $ownerMap->getId(), $property);
             $column = null;
         }
         $selectBatch = $this->readOptionalBoolAttribute($node, 'batch') ?? false;
@@ -363,7 +363,7 @@ final readonly class RelationMapParser
     /**
      * @return array<string, string>
      */
-    private function parseColumnMap(string $raw, DOMElement $node): array
+    private function parseColumnMap(string $raw, DOMElement $node, string $mapId, string $property): array
     {
         $raw = trim($raw);
         if (!str_starts_with($raw, '{') || !str_ends_with($raw, '}')) {
@@ -390,7 +390,9 @@ final readonly class RelationMapParser
                 throw new MappingException("Invalid column mapping pair '{$pair}' in <{$node->nodeName}>");
             }
             if (isset($map[$param])) {
-                throw new MappingException("Duplicate column mapping param '{$param}' in <{$node->nodeName}>");
+                throw $this->elementError(
+                    $node, "Duplicate column mapping param '{$param}' in <{$node->nodeName}> ({$mapId}.{$property})", $property,
+                );
             }
             $map[$param] = $column;
         }

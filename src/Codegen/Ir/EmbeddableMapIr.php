@@ -86,12 +86,12 @@ final class EmbeddableMapIr
         $this->assertMutable();
         $property = $field->getProperty();
         if (isset($this->propertyIndex[$property])) {
-            throw new \RuntimeException("Duplicate embeddableMap property: {$property}");
+            throw new DuplicateDeclarationException('embeddableMap', 'property', $property);
         }
 
         $column = $field->getColumn();
         if (isset($this->columnIndex[$column])) {
-            throw new \RuntimeException("Duplicate embeddableMap column: {$column}");
+            throw new DuplicateDeclarationException('embeddableMap', 'column', $column);
         }
 
         $this->propertyIndex[$property] = $field;

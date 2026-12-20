@@ -263,12 +263,12 @@ final class ResultMapIr
         $this->assertMutable();
         $property = $field->getProperty();
         if (isset($this->propertyIndex[$property])) {
-            throw new \RuntimeException("Duplicate resultMap property: {$property}");
+            throw new DuplicateDeclarationException('resultMap', 'property', $property);
         }
 
         $column = $field->getColumn();
         if (isset($this->columnIndex[$column])) {
-            throw new \RuntimeException("Duplicate resultMap column: {$column}");
+            throw new DuplicateDeclarationException('resultMap', 'column', $column);
         }
 
         $this->propertyIndex[$property] = $field;
@@ -296,7 +296,7 @@ final class ResultMapIr
         $this->assertMutable();
         $property = $embeddable->getProperty();
         if (isset($this->propertyIndex[$property])) {
-            throw new \RuntimeException("Duplicate resultMap property: {$property}");
+            throw new DuplicateDeclarationException('resultMap', 'property', $property);
         }
         $this->propertyIndex[$property] = $embeddable;
         $this->embeddables[] = $embeddable;
@@ -309,7 +309,7 @@ final class ResultMapIr
     {
         $property = $relation->getProperty();
         if (isset($this->propertyIndex[$property])) {
-            throw new \RuntimeException("Duplicate resultMap property: {$property}");
+            throw new DuplicateDeclarationException('resultMap', 'property', $property);
         }
         $this->propertyIndex[$property] = $relation;
         $target[] = $relation;

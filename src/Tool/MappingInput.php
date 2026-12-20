@@ -111,12 +111,15 @@ final class MappingInput
         if ($error instanceof MappingException) {
             $source = match (true) {
                 $error->fragmentId !== null => $merged->origin((string)$key, 'sql', $error->fragmentId),
-                $error->definitionKind !== null => $merged->origin((string)$key, $error->definitionKind, $error->definitionId),
+                $error->definitionKind !== null => $merged->origin(
+                    (string)$key, $error->definitionKind, $error->definitionId, occurrence: $error->definitionOccurrence,
+                ),
                 $error->statementId !== null => $merged->origin((string)$key, 'statement', $error->statementId, $error->statementProfile),
                 default => null,
             };
             if ($source !== null) {
-                $where = $source->sourceFile . ($source->line > 0 ? ':' . ($source->line + $error->lineOffset) : '');
+                $line = $source->lineAt($error->lineOffset, $error->memberIndex);
+                $where = $source->sourceFile . ($line > 0 ? ':' . $line : '');
                 return $where . ': ' . $error->description;
             }
         }

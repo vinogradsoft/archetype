@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Parser;
 
+use Archetype\Codegen\Ir\DuplicateDeclarationException;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\StatementIr;
 use Archetype\Codegen\MappingException;
@@ -177,7 +178,6 @@ final readonly class MapperXmlParser
                 continue;
             }
             $id = $node->getAttribute('id');
-            $definitions[$tag][$id] = $node->getLineNo();
             try {
                 match ($tag) {
                     'resultMap' => $propertyLines[$tag][$id] = $maps->parseResultMap($node, $mapper),
@@ -189,9 +189,15 @@ final readonly class MapperXmlParser
                     'pagination' => $queries->parsePagination($node, $mapper),
                     default => throw new MappingException("Unsupported tag: <{$tag}>"),
                 };
-            } catch (MappingException $error) {
-                throw $error->inDefinition($tag, $id, $node->getLineNo());
+            } catch (MappingException|DuplicateDeclarationException $error) {
+                if ($error instanceof DuplicateDeclarationException) {
+                    $error = new MappingException($error->getMessage(), previous: $error);
+                }
+                // A second definition always fails, possibly in a child before the ID check.
+                $occurrence = isset($definitions[$tag][$id]) ? 2 : 1;
+                throw $error->inDefinition($tag, $id, $node->getLineNo(), occurrence: $occurrence);
             }
+            $definitions[$tag][$id] = $node->getLineNo();
         }
 
         $sql->validateUnusedFragments();
@@ -227,7 +233,14 @@ final readonly class MapperXmlParser
                 lineOffset: max(0, ($error->xmlLine ?? $line) - $line),
             );
         }
-        $mapper->addStatement($statement);
+        try {
+            $mapper->addStatement($statement);
+        } catch (DuplicateDeclarationException $error) {
+            throw new MappingException(
+                $error->getMessage(), previous: $error, statementId: $error->value,
+                statementProfile: $error->profile, xmlLine: $node->getLineNo(),
+            );
+        }
         return $statement;
     }
 

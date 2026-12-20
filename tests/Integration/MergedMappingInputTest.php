@@ -6,6 +6,7 @@ namespace Test\Integration;
 use Archetype\Cli\ArchetypeApplication;
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
+use Archetype\Codegen\MappingException;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
 use Archetype\Mapper\MapperRegistry;
@@ -25,12 +26,18 @@ use Symfony\Component\Console\Output\BufferedOutput;
 use Symfony\Component\Console\Tester\CommandTester;
 use Test\Generated\HybridWeather\HybridWeatherRegistry;
 use Test\Generated\Weather\WeatherRegistry;
+use Test\Support\Interfaces\HybridWeatherRepository;
 use Test\Support\SqliteAccess;
 use Test\Support\WeatherStation;
 
 interface WeatherReadContract
 {
     public function read(WeatherStation $station): int;
+}
+
+interface StationReadContract
+{
+    public function read(): ?WeatherStation;
 }
 
 interface LazyReportContract
@@ -337,6 +344,180 @@ XML);
         self::assertSame([
             "[parse] Weather [{$input}/package.xml, {$input}/scope.xml]: tenantColumn and tenantParam must be configured together",
         ], $diag->parseErrors);
+    }
+
+    public static function duplicateColumnLocations(): iterable
+    {
+        yield 'original inputs' => [0, 0];
+        yield 'more lines in the query file' => [11, 0];
+        yield 'blank line before the map' => [0, 1];
+    }
+
+    /** @dataProvider duplicateColumnLocations */
+    public function testDuplicateColumnReportsTheSourceFieldAcrossCommands(int $queryLines, int $mapLines): void
+    {
+        $query = $this->dir . '/01.xml';
+        $map = $this->dir . '/02.xml';
+        $out = $this->dir . '/generated';
+        $xml = file_get_contents(self::FIXTURES . '/duplicate-column/01.xml');
+        file_put_contents($query, str_replace('SELECT 1', str_repeat("\n", $queryLines) . 'SELECT 1', $xml));
+        $fields = file_get_contents(self::FIXTURES . '/duplicate-column/02.xml');
+        file_put_contents($map, str_replace('<resultMap', str_repeat("\n", $mapLines) . '<resultMap', $fields));
+
+        $args = ['--in', $query, '--in', $map];
+        $report = json_decode($this->runCli(['diagnostics', ...$args, '--strict', '--no-sql', '--json'], 2), true, flags: JSON_THROW_ON_ERROR);
+        self::assertCount(1, $report['parse']['errors']);
+        $location = $map . ':' . (4 + $mapLines) . ': ';
+        $message = $report['parse']['errors'][0];
+        self::assertStringStartsWith('[parse] ' . $location . 'Duplicate resultMap column: id', $message);
+        self::assertStringContainsString('Station', $message);
+        self::assertStringContainsString('temperature', $message);
+        self::assertStringNotContainsString('XML line', $message);
+        self::assertStringNotContainsString($query, $message);
+        $error = substr($message, strlen('[parse] '));
+        foreach ([
+            $this->runCli(['codegen', ...$args, '--dry-run', '--out', $out], 1),
+            $this->runCli(['explain', ...$args, '--statement', 'read'], 1),
+        ] as $output) {
+            self::assertStringContainsString($error, $output);
+            self::assertSame(1, substr_count($output, $map));
+        }
+        self::assertDirectoryDoesNotExist($out);
+    }
+
+    public function testInvalidAttributeStillIdentifiesTheOriginalField(): void
+    {
+        $map = $this->dir . '/02.xml';
+        $fields = file_get_contents(self::FIXTURES . '/duplicate-column/02.xml');
+        file_put_contents($map, str_replace('<result ', '<result spelling="1" ', $fields));
+        $args = [self::FIXTURES . '/duplicate-column/01.xml', $map];
+        $report = (new DiagnosticsTool())->execute(new DiagnosticsOptions($args, noSql: true, strict: true));
+        self::assertSame(["[parse] {$map}:4: Unsupported attribute 'spelling' in <result>"], $report->parseErrors);
+    }
+
+    public function testOnlyTheWinningResultMapIsCompiled(): void
+    {
+        $query = self::FIXTURES . '/duplicate-column/01.xml';
+        $invalid = realpath(self::FIXTURES . '/duplicate-column/02.xml');
+        $fixed = $this->dir . '/fixed.xml';
+        $xml = str_replace('property="temperature" column="id"', 'property="temperature" column="t"', file_get_contents($invalid));
+        file_put_contents($fixed, str_replace('<resultMap', "\n\n<resultMap", $xml));
+        $out = $this->dir . '/php';
+        $result = (new CodegenTool())->execute(new CodegenOptions(
+            [$query, $invalid, $fixed], $out, interface: StationReadContract::class, dryRun: true,
+        ));
+        self::assertGreaterThan(0, $result->totalFiles);
+        self::assertDirectoryDoesNotExist($out);
+
+        $report = (new DiagnosticsTool())->execute(new DiagnosticsOptions([$query, $fixed, $invalid], noSql: true, strict: true));
+        self::assertSame(["[parse] {$invalid}:4: Duplicate resultMap column: id (Station.temperature)"], $report->parseErrors);
+    }
+
+    public static function multilineElements(): iterable
+    {
+        yield 'field' => ["<id property=\"id\"\n column=\"id\"/>\n<result property=\"temperature\"\n column=\"id\"/>",
+            'Duplicate resultMap column: id (Station.temperature)'];
+        yield 'nested argument' => ["<constructor><arg\n property=\"id\"/><arg\n property=\"id\"/></constructor>",
+            "Duplicate constructor property 'id' in resultMap 'Station'"];
+        yield 'unknown attribute' => ["<id property=\"id\" column=\"id\"/><result\n property=\"temperature\"\n spelling=\"1\"/>",
+            "Unsupported attribute 'spelling' in <result>"];
+    }
+
+    /** @dataProvider multilineElements */
+    public function testMergeKeepsLinesInsideMultilineTags(string $members, string $reason): void
+    {
+        $path = $this->dir . '/map.xml';
+        file_put_contents($path, <<<XML
+            <mapper namespace="Demo">
+              <resultMap id="Station" type="Test\Support\WeatherStation">
+                {$members}
+              </resultMap>
+            </mapper>
+            XML);
+        $report = (new DiagnosticsTool())->execute(new DiagnosticsOptions([$path], noSql: true, strict: true));
+        $line = 3 + substr_count($members, "\n");
+        self::assertSame(["[parse] {$path}:{$line}: {$reason}"], $report->parseErrors);
+    }
+
+    public static function longDocuments(): iterable
+    {
+        yield 'field on the last 16-bit line' => [65_532, "\n", ' '];
+        yield 'map and field straddle the limit' => [65_534, "\n", ' '];
+        yield 'compact map after the limit' => [66_000, '', ' '];
+        yield 'only the second tag spans lines' => [66_000, '', "\n"];
+        yield 'mixed line endings and a comment' => [66_000, "\n<!-- field -->\r\n", "\n"];
+    }
+
+    /** @dataProvider longDocuments */
+    public function testLargeXmlUsesTheSameSourceLine(int $leading, string $gap, string $attributes): void
+    {
+        $path = $this->dir . '/long.xml';
+        $xml = '<mapper namespace="Demo">' . str_repeat("\n", $leading)
+            . '<resultMap id="Station" type="Test\Support\WeatherStation">' . $gap
+            . '<id property="id" column="id"/>' . $gap
+            . '<result property="temperature"' . $attributes . 'column="id"/></resultMap></mapper>';
+        file_put_contents($path, $xml);
+        $line = 1 + substr_count($xml, "\n");
+        try {
+            (new MappingCompiler())->compileFile($path);
+            self::fail('A duplicate column was accepted.');
+        } catch (MappingException $error) {
+            self::assertSame($line, $error->xmlLine);
+            self::assertSame($line - ($leading + 1), $error->lineOffset);
+        }
+        $report = (new DiagnosticsTool())->execute(new DiagnosticsOptions([$path], noSql: true, strict: true));
+        self::assertSame(["[parse] {$path}:{$line}: Duplicate resultMap column: id (Station.temperature)"], $report->parseErrors);
+    }
+
+    public static function repeatedDefinitions(): iterable
+    {
+        foreach (['embeddableMap', 'propertyMap', 'writeMap'] as $kind) {
+            yield $kind => [$kind, '<' . $kind . ' id="Station" type="Test\Support\WeatherStation"/>'];
+        }
+        yield 'criteria' => ['criteria', '<criteria id="Station" resultMap="Related"/>'];
+        yield 'projection' => ['projection', '<projection id="Station"><count name="n" column="*"/></projection>'];
+        yield 'pagination' => ['pagination', '<pagination id="Station"/>'];
+    }
+
+    /** @dataProvider repeatedDefinitions */
+    public function testFirstDuplicatePointsToTheSecondOfThreeSources(string $kind, string $definition): void
+    {
+        $paths = [];
+        foreach (['base', 'module', 'app'] as $i => $name) {
+            $file = $this->dir . "/{$name}.xml";
+            $paths[] = $file;
+            $gap = str_repeat("\n", $i + 1);
+            file_put_contents($file, "<mapper namespace=\"Demo\">{$gap}{$definition}</mapper>");
+        }
+        $report = (new DiagnosticsTool())->execute(new DiagnosticsOptions($paths, noSql: true, strict: true));
+        self::assertSame(["[parse] {$paths[1]}:3: Duplicate {$kind} id: Station"], $report->parseErrors);
+    }
+
+    public static function invalidOccurrences(): iterable
+    {
+        yield 'invalid first declaration' => [0];
+        yield 'invalid second declaration before checking its ID' => [1];
+    }
+
+    /** @dataProvider invalidOccurrences */
+    public function testChildFailureUsesItsOwnOccurrenceOfTheDefinition(int $invalid): void
+    {
+        $paths = [];
+        for ($i = 0; $i < 3; ++$i) {
+            $file = $this->dir . "/{$i}.xml";
+            $paths[] = $file;
+            $child = $i === $invalid ? '<sort name="id" column="other"/>' : '';
+            file_put_contents($file, <<<XML
+                <mapper namespace="Demo">
+                  <criteria id="Station" resultMap="Related">
+                    <sort name="id" column="id"/>
+                    {$child}
+                  </criteria>
+                </mapper>
+                XML);
+        }
+        $report = (new DiagnosticsTool())->execute(new DiagnosticsOptions($paths, noSql: true, strict: true));
+        self::assertSame(["[parse] {$paths[$invalid]}:4: Duplicate criteria sort: id (Station.id)"], $report->parseErrors);
     }
 
     public function testInvalidFieldUsesTheOriginalMapFileAndLine(): void
@@ -813,6 +994,11 @@ XML);
         } catch (ToolException $e) {
             self::assertStringContainsString($reason, $e->getMessage());
             self::assertStringContainsString($file, $e->getMessage());
+            if ($link === 'update="changeTemperature"') {
+                self::assertStringContainsString(HybridWeatherRepository::class . '::changeTemperature()', $e->getMessage());
+                self::assertStringNotContainsString('XML line', $e->getMessage());
+                self::assertDoesNotMatchRegularExpression('~weather\.xml:\d+~', $e->getMessage());
+            }
         }
         self::assertDirectoryDoesNotExist($out);
     }

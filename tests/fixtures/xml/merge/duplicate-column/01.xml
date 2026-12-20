@@ -1,0 +1,3 @@
+<mapper namespace="Demo">
+  <select id="read" resultMap="Station">SELECT 1 AS id, 2 AS t</select>
+</mapper>

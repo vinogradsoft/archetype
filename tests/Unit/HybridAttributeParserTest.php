@@ -6,9 +6,11 @@ namespace Test\Unit;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\StatementIr;
 use Archetype\Codegen\MappingCompiler;
+use Archetype\Codegen\MappingException;
 use Archetype\Codegen\Parser\AttributeParser;
 use Archetype\Codegen\Parser\MapperXmlDocument;
 use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Mapping\Mapper;
 use PHPUnit\Framework\TestCase;
 use Test\Support\Interfaces\HybridDuplicateRepository;
 use Test\Support\Interfaces\HybridOrderRepository;
@@ -60,12 +62,33 @@ final class HybridAttributeParserTest extends TestCase
         $this->assertSame(StatementIr::KIND_INSERT, $create->kind);
     }
 
-    public function testHybridDuplicateStatementIdThrows(): void
+    public static function hybridCompilation(): iterable
     {
-        $this->expectException(\RuntimeException::class);
-        $this->expectExceptionMessage("Statement 'search' is already defined in XML");
+        yield 'direct' => [false];
+        yield 'after partial validation' => [true];
+    }
 
-        $mapper = $this->hybrid(HybridDuplicateRepository::class);
+    /** @dataProvider hybridCompilation */
+    public function testHybridDuplicateStatementIdThrows(bool $partial): void
+    {
+        $compiler = new MappingCompiler();
+        $interface = HybridDuplicateRepository::class;
+        $xml = MapperXmlDocument::readFile(self::XML_PATH);
+        try {
+            if ($partial) {
+                $draft = (new MapperXmlParser())->parseDraft($xml, $interface, true);
+                $compiler->validateDraft($draft);
+                (new AttributeParser())->collectInto($draft, $interface);
+            } else {
+                $compiler->compileXml($xml, $interface, hybrid: new Mapper('App\HybridDup'));
+            }
+            self::fail('The attribute must not replace an XML statement.');
+        } catch (MappingException $error) {
+            self::assertStringContainsString($interface . '::search()', $error->description);
+            self::assertStringContainsString("Statement 'search' is already defined in XML", $error->description);
+            self::assertNull($error->xmlLine);
+            self::assertStringNotContainsString('XML line', $error->getMessage());
+        }
     }
 
     public function testHybridMethodWithoutAttributeSkipped(): void

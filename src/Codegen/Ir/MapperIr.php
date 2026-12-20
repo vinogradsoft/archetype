@@ -310,7 +310,7 @@ final class MapperIr
         $this->assertMutable();
         $id = $map->getId();
         if (isset($this->resultMaps[$id])) {
-            throw new \RuntimeException("Duplicate resultMap id: {$id}");
+            throw new DuplicateDeclarationException('resultMap', 'id', $id);
         }
         $this->resultMaps[$id] = $map;
     }
@@ -387,7 +387,7 @@ final class MapperIr
         $this->assertMutable();
         $id = $map->getId();
         if (isset($this->embeddableMaps[$id])) {
-            throw new \RuntimeException("Duplicate embeddableMap id: {$id}");
+            throw new DuplicateDeclarationException('embeddableMap', 'id', $id);
         }
         $this->embeddableMaps[$id] = $map;
     }
@@ -408,7 +408,7 @@ final class MapperIr
         $this->assertMutable();
         $id = $map->getId();
         if (isset($this->propertyMaps[$id])) {
-            throw new \RuntimeException("Duplicate propertyMap id: {$id}");
+            throw new DuplicateDeclarationException('propertyMap', 'id', $id);
         }
         $this->propertyMaps[$id] = $map;
         $this->defaultPropertyMapIds[ltrim($map->getType(), '\\')] ??= $id;
@@ -436,7 +436,7 @@ final class MapperIr
         $this->assertMutable();
         $id = $map->getId();
         if (isset($this->writeMaps[$id])) {
-            throw new \RuntimeException("Duplicate writeMap id: {$id}");
+            throw new DuplicateDeclarationException('writeMap', 'id', $id);
         }
         $this->writeMaps[$id] = $map;
     }
@@ -457,7 +457,7 @@ final class MapperIr
         $this->assertMutable();
         $id = $criteria->getId();
         if (isset($this->criteria[$id])) {
-            throw new \RuntimeException("Duplicate criteria id: {$id}");
+            throw new DuplicateDeclarationException('criteria', 'id', $id);
         }
         $this->criteria[$id] = $criteria;
     }
@@ -478,7 +478,7 @@ final class MapperIr
         $this->assertMutable();
         $id = $projection->getId();
         if (isset($this->projections[$id])) {
-            throw new \RuntimeException("Duplicate projection id: {$id}");
+            throw new DuplicateDeclarationException('projection', 'id', $id);
         }
         $this->projections[$id] = $projection;
     }
@@ -499,7 +499,7 @@ final class MapperIr
         $this->assertMutable();
         $id = $pagination->getId();
         if (isset($this->paginations[$id])) {
-            throw new \RuntimeException("Duplicate pagination id: {$id}");
+            throw new DuplicateDeclarationException('pagination', 'id', $id);
         }
         $this->paginations[$id] = $pagination;
     }
@@ -524,8 +524,7 @@ final class MapperIr
             $this->statementVariants[$id] = [];
         }
         if (isset($this->statementVariants[$id][$profileKey])) {
-            $profileLabel = $statement->profile ?? 'fallback';
-            throw new \RuntimeException("Duplicate statement id: {$id} (profile {$profileLabel})");
+            throw new DuplicateDeclarationException('statement', 'id', $id, $statement->profile);
         }
         $this->statementVariants[$id][$profileKey] = $statement;
         $this->activeStatements = null;
