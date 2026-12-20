@@ -104,6 +104,21 @@ SQL;
         );
     }
 
+    public function testSkippingNestedValuesStillHonoursQuotesAndCommentBoundaries(): void
+    {
+        foreach ([
+            'standard' => <<<'SQL'
+:a, :b, fn($body$) $body$, '(', :c) /* a /* b */ ) */ -- )
+SQL,
+            'sqlite' => "id, [)], (SELECT '('), :z",
+            'mysql' => ":a, `)`, fn('it\\'s )', :b) # )",
+        ] as $mode => $body) {
+            $sql = "SELECT id FROM t WHERE id IN ({$body}\n) LIMIT 2";
+            self::assertSame(['SELECT', 'ID', 'FROM', 'T', 'WHERE', 'ID', 'IN', '(', ')', 'LIMIT', '?'],
+                iterator_to_array(SqlLexer::scan($sql, SqlScan::Tokens, $mode), false));
+        }
+    }
+
     public function testAQuoteAfterABackslashDependsOnTheDialectAndOnTheStringPrefix(): void
     {
         $path = <<<'SQL'

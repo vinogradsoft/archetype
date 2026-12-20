@@ -176,12 +176,16 @@ final class SqlLexer
             if ($mode === SqlScan::Tokens || $mode === SqlScan::Columns) {
                 if ($ch === '(') {
                     if ($depth++ === 0) {
+                        // Only parentheses and protected spans affect the outer
+                        // boundary. Skip entire runs of inner expressions and binds.
+                        $skip = SqlScan::nestedCharacters($brackets);
                         yield $i => '(';
                     }
                 } elseif ($ch === ')') {
                     if ($depth === 0 && $mode === SqlScan::Tokens) {
                         yield $i => self::AMBIGUOUS;
                     } elseif ($depth > 0 && --$depth === 0) {
+                        $skip = null;
                         yield $i => ')';
                     }
                 } elseif ($depth === 0 && $ch === '|' && ($sql[$i + 1] ?? '') === '|') {

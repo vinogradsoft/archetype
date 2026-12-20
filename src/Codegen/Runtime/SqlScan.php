@@ -17,11 +17,18 @@ enum SqlScan
     case Paths;
     case Dml;
 
+    private const string SPAN_START = "'\"`/$-#";
+
+    public static function nestedCharacters(bool $brackets): string
+    {
+        return $brackets ? self::SPAN_START . '[()' : self::SPAN_START . '()';
+    }
+
     public function skipCharacters(bool $brackets): ?string
     {
         return match ($this) {
-            self::Spans, self::Comments, self::Fragments, self::Statement => $brackets ? "'\"`/$-#[" : "'\"`/$-#",
-            self::Parameters, self::Paths => $brackets ? "'\"`/$-#:[" : "'\"`/$-#:",
+            self::Spans, self::Comments, self::Fragments, self::Statement => $brackets ? self::SPAN_START . '[' : self::SPAN_START,
+            self::Parameters, self::Paths => $brackets ? self::SPAN_START . ':[' : self::SPAN_START . ':',
             default => null,
         };
     }
