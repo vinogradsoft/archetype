@@ -137,6 +137,8 @@ For a static select, code generation adds `org_id = :orgId AND active = 1 AND de
 
 For a dynamic select, the compiler combines fixed conditions and puts parentheses around alternatives joined by `OR`. Once the method has assembled the SQL, it inserts the combined predicate in one pass. It evaluates any optional scope separately for each call.
 
+For example, with `tenantColumn="tenant_id"` and `tenantParam="tenant"`, the filter in `SELECT s.offset FROM samples s ORDER BY s.offset LIMIT 1 OFFSET 0` goes immediately before `ORDER BY`. Both references to `s.offset` still name the column. Keep each mapped operation to one statement. An unfinished comment, unbalanced parentheses or a MySQL executable comment can make the insertion point ambiguous. In that case the operation fails before execution.
+
 ### Conditions and local values
 
 Both `test` and `bind` use decimal literals. Use `0`, `10` or `0.25`. Quote an identifier such as `'010'` to keep its leading zeros. The compiler rejects `08`, `010`, an out-of-range integer or a trailing decimal point. In `bind`, `1 . 2` concatenates two values while `1.2` is one number. Double a single quote inside a string literal. A quoted `'user.id'` is text. Within `foreach`, local names shadow the outer scope and expire when the loop ends.

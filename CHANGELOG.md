@@ -73,6 +73,8 @@
 
 ### Fixed
 
+- Regenerate mappers to keep columns such as `s.offset` intact when adding tenant filters, audit assignments, ordering and pagination. Clause composition now checks the entire statement and rejects ambiguous policy placement before execution.
+
 - Reject nested fields in empty XML elements, stray text outside SQL and invalid instructions in unused SQL fragments. Report original source locations for errors in merged definitions.
 - Validate constructors, insert key recipients and generated names before rendering. Keep explicitly qualified key recipients when compiling a previously validated draft.
 - Preserve SQLite bracketed identifiers during binding, SQL rewriting and nested query substitution. Keep PostgreSQL array subscripts and MySQL comment rules distinct.

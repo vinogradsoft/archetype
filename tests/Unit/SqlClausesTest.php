@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Test\Unit;
 
+use Archetype\Codegen\Runtime\SqlBoundaries;
 use Archetype\Codegen\Runtime\SqlClauses;
 use Archetype\Codegen\Runtime\SqlFragments;
 use Archetype\Codegen\Runtime\SqlIdentifiers;
@@ -11,6 +12,47 @@ use PHPUnit\Framework\TestCase;
 
 final class SqlClausesTest extends TestCase
 {
+    public function testOffsetAsANameAndAsAPageBoundary(): void
+    {
+        foreach (['s.offset', 's .offset', "s.\t/* метка */\noffset", 'offset', 'id, offset',
+            'DISTINCT offset', 'id AS offset', 'id + offset', 'CASE WHEN offset > 1 THEN offset END',
+            's.window, s.limit, s.returning, s.union', ':scope.union, :value::int, :limit',
+        ] as $column) {
+            $sql = "SeLeCT {$column} FROM samples s";
+            self::assertNull(SqlBoundaries::clausePositions($sql, 'sqlite')['offset'], $sql);
+            SqlClauses::assertKeysetSource($sql, 'sqlite');
+            self::assertSame($sql . ' WHERE tenant_id = :tenant', SqlClauses::appendWhereClause($sql, 'tenant_id = :tenant', 'sqlite'));
+        }
+        foreach (['SELECT 1', 'SELECT :n', "SELECT 'строка'", 'SELECT * FROM (SELECT id FROM t LIMIT 1 OFFSET 0) s',
+            'SELECT s.offset FROM samples s ORDER /* note */ BY s.offset',
+        ] as $head) {
+            $sql = $head . ' LIMIT 1 OFFSET 0';
+            $pos = SqlBoundaries::clausePositions($sql);
+            self::assertSame(strrpos($sql, 'LIMIT'), $pos['limit']);
+            self::assertSame(strrpos($sql, 'OFFSET'), $pos['offset']);
+        }
+        $sql = 'SELECT id FROM samples WHERE offset > 3 OR id = offset';
+        self::assertSame('SELECT id FROM samples WHERE (offset > 3 OR id = offset) AND tenant_id = :tenant',
+            SqlClauses::appendWhereClause($sql, 'tenant_id = :tenant', 'sqlite'));
+    }
+
+    public function testQualifiedNamesDoNotChangeTheOrderOfOperations(): void
+    {
+        $head = 'WITH sample AS (SELECT 1) SELECT s.offset FROM sample s';
+        $sql = $head . ' ORDER BY s.offset FOR NO KEY UPDATE';
+        $sql = SqlClauses::appendOrderByClauses($sql, ['s.limit']);
+        $sql = SqlClauses::appendOffsetClause(SqlClauses::appendLimitClause($sql, 3), 1);
+        self::assertSame($head . ' WHERE active ORDER BY s.offset, s.limit LIMIT 3 OFFSET 1 FOR NO KEY UPDATE',
+            SqlClauses::appendWhereClause($sql, 'active'));
+        $update = 'UPDATE samples SET offset = src.offset, v = src.returning';
+        $tail = ' FROM src WHERE samples.id = src.id RETURNING samples.offset';
+        self::assertSame($update . ', actor = :actor' . $tail, SqlClauses::appendSetAssignment($update . $tail, 'actor = :actor'));
+        $insert = 'INSERT INTO samples (id) SELECT s.returning FROM src s';
+        self::assertFalse(SqlClauses::hasTopLevelReturning($insert));
+        self::assertSame($insert . ' ON CONFLICT DO NOTHING RETURNING id',
+            SqlClauses::appendConflictClause($insert . ' RETURNING id', 'ON CONFLICT DO NOTHING'));
+    }
+
     public function testEachPredicateRemainsAUnitWhenAddingFilters(): void
     {
         $sql = SqlClauses::appendWhereClause(
@@ -68,6 +110,30 @@ SQL;
         $this->expectException(\RuntimeException::class);
         $this->expectExceptionMessage('single statement');
         SqlClauses::appendLimitClause('SELECT id FROM users; SELECT id FROM notes', 1);
+    }
+
+    public function testStatementGuardAlsoCoversTheTailAfterTheInsertionPoint(): void
+    {
+        $this->expectExceptionMessage('single statement');
+        SqlClauses::appendWhereClause('SELECT id FROM users ORDER BY id; SELECT id FROM notes', 'enabled');
+    }
+
+    public function testInsertPolicyCannotApplyToJustTheFirstStatement(): void
+    {
+        $this->expectExceptionMessage('single statement');
+        SqlClauses::applyInsertPolicy('INSERT INTO t (v) VALUES (1); INSERT INTO t (v) VALUES (2)', ['actor' => ':id']);
+    }
+
+    public function testAuditAssignmentRequiresAnOuterSet(): void
+    {
+        $this->expectExceptionMessage('SET');
+        SqlClauses::appendSetAssignment('UPDATE posts WHERE id = :id', 'actor = :actor');
+    }
+
+    public function testConflictClauseCannotEndUpInsideATrailingComment(): void
+    {
+        $sql = 'INSERT INTO t (id) VALUES (:id) -- note';
+        self::assertSame($sql . "\nON CONFLICT DO NOTHING", SqlClauses::appendConflictClause($sql, 'ON CONFLICT DO NOTHING'));
     }
 
     public function testOrderByAcceptsStringableClausesAndRejectsOtherObjects(): void

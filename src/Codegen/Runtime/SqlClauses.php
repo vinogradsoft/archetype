@@ -95,7 +95,7 @@ final class SqlClauses
             return $sql;
         }
 
-        $positions = SqlBoundaries::clausePositions($sql, $dialect);
+        $positions = SqlBoundaries::clausePositions($sql, $dialect, 'WHERE');
         if ($positions['setOperator'] !== null) {
             throw new \RuntimeException(
                 'Cannot append WHERE clause to top-level UNION/INTERSECT/EXCEPT query; apply filter in each branch'
@@ -208,7 +208,7 @@ final class SqlClauses
      */
     public static function appendConflictClause(string $sql, string $clause, string $dialect = 'portable'): string
     {
-        $positions = SqlBoundaries::clausePositions($sql, $dialect);
+        $positions = SqlBoundaries::clausePositions($sql, $dialect, 'ON CONFLICT');
         if ($positions['conflict'] !== null) {
             throw new \RuntimeException('upsert is not allowed when SQL already contains conflict clause');
         }
@@ -216,9 +216,9 @@ final class SqlClauses
         $body = SqlBoundaries::statementBody($sql, $dialect);
         $cut = $positions['returning'];
         if ($cut === null) {
-            return $body . ' ' . $clause . $end;
+            return SqlBoundaries::beforeClause($body, ' ', $dialect) . $clause . $end;
         }
-        return rtrim(substr($body, 0, $cut)) . ' ' . $clause . ' ' . substr($body, $cut) . $end;
+        return SqlBoundaries::beforeClause(substr($body, 0, $cut), ' ', $dialect) . $clause . ' ' . substr($body, $cut) . $end;
     }
 
     /**
@@ -265,7 +265,7 @@ final class SqlClauses
             return $sql;
         }
 
-        $positions = SqlBoundaries::clausePositions($sql, $dialect);
+        $positions = SqlBoundaries::clausePositions($sql, $dialect, 'ORDER BY');
         $cut = SqlBoundaries::firstTopLevelPos([
             $positions['limit'],
             $positions['offset'],
@@ -293,7 +293,7 @@ final class SqlClauses
         }
         $limit = max(0, $limit);
 
-        $positions = SqlBoundaries::clausePositions($sql, $dialect);
+        $positions = SqlBoundaries::clausePositions($sql, $dialect, 'LIMIT');
         if ($positions['limit'] !== null || $positions['fetch'] !== null) {
             return $sql;
         }
@@ -319,7 +319,7 @@ final class SqlClauses
         }
         $offset = max(0, $offset);
 
-        $positions = SqlBoundaries::clausePositions($sql, $dialect);
+        $positions = SqlBoundaries::clausePositions($sql, $dialect, 'OFFSET');
         if ($positions['offset'] !== null) {
             return $sql;
         }
@@ -346,9 +346,9 @@ final class SqlClauses
             return $sql;
         }
 
-        $positions = SqlBoundaries::clausePositions($sql, $dialect);
+        $positions = SqlBoundaries::clausePositions($sql, $dialect, 'SET');
         if ($positions['set'] === null) {
-            return $sql;
+            throw new \RuntimeException('Cannot append assignment without an outer UPDATE SET');
         }
         $cut = SqlBoundaries::firstTopLevelPos([
             $positions['from'], $positions['where'], $positions['group'], $positions['having'],
@@ -372,6 +372,9 @@ final class SqlClauses
         if ($values === []) {
             return $sql;
         }
+        if (str_contains($sql, ';')) {
+            SqlBoundaries::statementBody($sql, $dialect);
+        }
         $valueExpr = implode(', ', $values);
 
         // Only the outer list and tuple parentheses are tokens. Stop before
@@ -381,9 +384,16 @@ final class SqlClauses
         $columnsStart = null;
         $columnsEnd = null;
         $inValues = false;
+        $tail = false;
         $out = '';
         $start = 0;
         foreach (SqlLexer::scan($sql, SqlScan::Tokens, $dialect) as $offset => $token) {
+            if ($token === SqlLexer::AMBIGUOUS) {
+                throw new \RuntimeException("Cannot apply INSERT policy to ambiguous {$dialect} SQL at byte {$offset}");
+            }
+            if ($tail) {
+                continue;
+            }
             if (!$insert) {
                 $insert = $token === 'INSERT';
                 continue;
@@ -422,7 +432,7 @@ final class SqlClauses
                 $out .= substr($sql, $start, $offset - $start) . ', ' . $valueExpr;
                 $start = $offset;
             } elseif ($token !== '(' && $token !== ',' && $token !== 'ROW') {
-                break;
+                $tail = true;
             }
         }
         if (!$inValues || $start === $columnsEnd) {

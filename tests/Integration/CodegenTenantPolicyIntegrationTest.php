@@ -6,8 +6,11 @@ namespace Test\Integration;
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\MappingException;
+use Archetype\Database\Client;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
+use Archetype\Database\SqlDialect;
+use Archetype\Diagnostics\StatementSql;
 use Archetype\Mapping\Delete;
 use Archetype\Mapping\Insert;
 use Archetype\Mapping\Mapper;
@@ -18,6 +21,82 @@ use Test\Support\SqliteAccess;
 
 final class CodegenTenantPolicyIntegrationTest extends TestCase
 {
+    public function testOffsetColumnAndPaginationWithATenantFilter(): void
+    {
+        $clients = new ClientRegistry();
+        $calls = [];
+        $db = new PdoClient(new SqliteAccess([]), static function ($kind, $sql, $bind) use (&$calls): void {
+            $calls[] = [$sql, $bind];
+        });
+        $clients->register('default', static fn() => $db);
+        $db->update('CREATE TABLE samples ("offset" INTEGER, tenant_id INTEGER)');
+        $db->update('INSERT INTO samples VALUES (8, 2), (11, 3)');
+        foreach ([null, SqlDialect::Sqlite] as $target) {
+            $name = $target === null ? 'AutoSamples' : 'SqliteSamples';
+            $mapping = (new MappingCompiler())->compileXml(<<<XML
+<mapper namespace="Test\\Generated\\{$name}" tenantColumn="tenant_id" tenantParam="tenant">
+  <select id="read" resultType="array">SELECT s.offset FROM samples s</select>
+  <select id="page" resultType="array">SELECT s.offset FROM samples s ORDER BY s.offset LIMIT 1 OFFSET 0</select>
+  <select id="either" resultType="array">SELECT s.offset FROM samples s WHERE s.offset = 8 OR s.offset = 11 ORDER BY s.offset</select>
+  <select id="unqualified" resultType="array">SELECT tenant_id, offset FROM samples WHERE offset > 3</select>
+  <select id="quoted" resultType="array">SELECT s. /* label */ [offset] FROM samples s</select>
+  <select id="find" resultType="array">SELECT s.offset FROM samples s
+    <if test="threshold != null">WHERE s.offset &gt; #{threshold}</if>
+  </select>
+</mapper>
+XML, SamplesRepository::class, dialect: $target);
+            foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
+                require_once $file;
+            }
+            $samples = $mapping->symbols->registry::create($clients);
+            $sql = 'SELECT s.offset FROM samples s WHERE tenant_id = :tenant';
+            self::assertSame($sql, StatementSql::staticSql($mapping->sql['read'], 'read', SqlDialect::Sqlite));
+            foreach ([2 => [8], 3 => [11], 4 => []] as $tenant => $expected) {
+                $reference = $db->select($sql, ['tenant' => $tenant]);
+                self::assertSame($expected, array_column($reference, 'offset'));
+                self::assertSame($reference, $samples->read($tenant));
+                self::assertSame([$sql, ['tenant' => $tenant]], end($calls));
+                foreach (['page', 'either', 'unqualified', 'quoted'] as $method) {
+                    self::assertSame($expected, array_column($samples->$method($tenant), 'offset'));
+                }
+            }
+            $calls = [];
+            foreach ([[2, null, [8]], [2, 5, [8]], [2, 9, []], [3, null, [11]]] as [$tenant, $threshold, $expected]) {
+                self::assertSame($expected, array_column($samples->find($tenant, $threshold), 'offset'));
+                self::assertSame($threshold === null
+                    ? [$sql, ['tenant' => $tenant]]
+                    : ['SELECT s.offset FROM samples s WHERE s.offset > :threshold AND tenant_id = :tenant',
+                        ['threshold' => $threshold, 'tenant' => $tenant]], end($calls));
+            }
+            self::assertCount(4, $calls);
+        }
+    }
+
+    public function testInvalidRuntimeBoundaryStopsBeforeTheClient(): void
+    {
+        $mapping = (new MappingCompiler())->compileXml(<<<'XML'
+<mapper namespace="Test\Generated\UnsafeScope" tenantColumn="tenant_id" tenantParam="tenant">
+  <select id="read" textSubstitution="raw" resultType="array">SELECT id FROM samples ${suffix}</select>
+</mapper>
+XML, dialect: SqlDialect::MySql);
+        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
+            require_once $file;
+        }
+        $client = $this->createMock(Client::class);
+        $client->expects(self::never())->method('select');
+        $clients = new ClientRegistry();
+        $clients->register('default', static fn() => $client);
+        $access = new $mapping->symbols->dataAccess($clients);
+        foreach (['WHERE (active', '/* open', '/*! WHERE active */', 'WHERE hidden = 1)'] as $suffix) {
+            try {
+                $access->read(tenant: 2, suffix: $suffix);
+                self::fail('Expected a composition error');
+            } catch (\RuntimeException $error) {
+                self::assertStringContainsString('WHERE', $error->getMessage());
+            }
+        }
+    }
+
     private function textPolicy(ClientRegistry $clients): object
     {
         $mapping = (new MappingCompiler())->compileXml(<<<'XML'
@@ -253,6 +332,16 @@ XML);
         $root = dirname(__DIR__, 2);
         return rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $relative;
     }
+}
+
+interface SamplesRepository
+{
+    public function read(int $tenant): array;
+    public function page(int $tenant): array;
+    public function either(int $tenant): array;
+    public function unqualified(int $tenant): array;
+    public function quoted(int $tenant): array;
+    public function find(int $tenant, ?int $threshold): array;
 }
 
 interface HybridPolicyMethods

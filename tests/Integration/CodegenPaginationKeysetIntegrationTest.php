@@ -32,6 +32,14 @@ final class CodegenPaginationKeysetIntegrationTest extends TestCase
         return array_column($db->select($query['sql'], $query['bind']), 'id');
     }
 
+    public function testCursorAllowsAnOffsetColumnInTheOuterQuery(): void
+    {
+        self::assertSame([3, 2], $this->ids(
+            $this->page()->afterCreatedAt(30)->afterId(4)->limit(2),
+            'SELECT s.offset AS id FROM (SELECT id, id AS "offset", created_at FROM posts) s',
+        ));
+    }
+
     public function testCursorReservesExistingPdoNamesIncludingSuffixes(): void
     {
         self::assertSame([3], $this->ids(
