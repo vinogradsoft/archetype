@@ -33,7 +33,7 @@ final class CodegenSecretPolicyIntegrationTest extends TestCase
         $dataAccessPath = 'Archetype/Codegen/Policy/ExampleSecret/ExampleSecretDataAccess.php';
         $this->assertArrayHasKey($dataAccessPath, $files);
         $dataAccessCode = $files[$dataAccessPath];
-        $read = $mapping->bindings['selectByUser']->input('token')->read;
+        $read = $mapping->statement('selectByUser')->bindings->input('token')->read;
         self::assertSame('UserProps', $read->mapId);
         self::assertSame(SecretStringConverter::class, $read->field->getConverter());
         self::assertStringContainsString('PropertyAccessHelper::convertValue(', $dataAccessCode);

@@ -302,8 +302,8 @@ final class DbE2ePessimisticLockTest extends TestCase
             file_get_contents($root . '/tests/fixtures/xml/e2e/e2e-pessimistic-lock.xml')
         );
         $mapping = (new MappingCompiler())->compileXml($xml, dialect: $target);
-        self::assertSame($target === SqlDialect::MariaDb ? 'LOCK IN SHARE MODE' : 'FOR SHARE', $mapping->sql['share']->lock);
-        self::assertSame([], $mapping->sql['share']->lockOverrides);
+        self::assertSame($target === SqlDialect::MariaDb ? 'LOCK IN SHARE MODE' : 'FOR SHARE', $mapping->statement('share')->sql->lock);
+        self::assertSame([], $mapping->statement('share')->sql->lockOverrides);
         foreach ((new StubGenerator())->write($mapping, $root . '/var/generated') as $file) {
             require_once $file;
         }

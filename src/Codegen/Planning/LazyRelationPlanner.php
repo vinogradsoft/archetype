@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Planning;
 
+use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\RelationMapIr;
 use Archetype\Codegen\Php\GeneratedNames;
 use Archetype\Codegen\Php\PhpMethodSignature;
@@ -10,7 +11,7 @@ use Archetype\Codegen\Php\PhpMethodSignature;
 /** @internal Resolve PHP proxy requirements only when all mapping inputs have been collected. */
 final class LazyRelationPlanner
 {
-    public static function plan(RelationQuery $query): LazyRelationPlan
+    public static function plan(MapperIr $mapper, RelationQuery $query): LazyRelationPlan
     {
         $target = $query->target ?? throw new \LogicException('Lazy relation has no target');
         $property = $query->property;
@@ -59,7 +60,8 @@ final class LazyRelationPlanner
         } catch (\ReflectionException|\RuntimeException $error) {
             $path = RelationQuery::key($query->parent, $query->relation);
             throw new StatementPlanException(
-                $query->select, "Lazy relation '{$path}' via '{$query->select->getId()}': " . $error->getMessage(), $error,
+                $mapper->getStatement($query->selectId),
+                "Lazy relation '{$path}' via '{$query->selectId}': " . $error->getMessage(), $error,
             );
         }
     }

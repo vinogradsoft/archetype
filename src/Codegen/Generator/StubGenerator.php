@@ -30,13 +30,13 @@ final class StubGenerator
         $registryClass = $symbols->registry;
         $repositoryClass = $symbols->repository;
 
-        $dataAccessGenerator = new DataAccessGenerator($context, $this->classes, $mapping);
+        $dataAccessGenerator = new DataAccessGenerator($context, $this->classes);
         $criteriaGenerator = new CriteriaGenerator($this->classes);
         $projectionGenerator = new ProjectionGenerator($this->classes);
         $paginationGenerator = new PaginationGenerator($this->classes);
         $access = new MappedStateRenderer($context, $mapping->objects);
         $objectConstructorGenerator = new ObjectConstructorGenerator($context, $this->classes, $access);
-        $mapperGenerator = new MapperGenerator($context, $this->classes, $this->collections, $mapping, $access);
+        $mapperGenerator = new MapperGenerator($context, $this->classes, $this->collections, $access);
         $registryGenerator = new RegistryGenerator($this->classes);
         $repositoryGenerator = new RepositoryGenerator($context, $this->classes);
         $lazyClassGenerator = new LazyClassGenerator($this->classes);
@@ -54,14 +54,14 @@ final class StubGenerator
                 $mapping->cache,
             ),
         ]);
-        $files->add('criteria', $criteriaGenerator->render($mapper));
+        $files->add('criteria', $criteriaGenerator->render($mapping));
         $files->add('projection', $projectionGenerator->render($mapper));
         $files->add('pagination', $paginationGenerator->render($mapper));
-        $files->add('lazy relation', $lazyClassGenerator->render($mapping->reads->lazy, $mapperClass));
+        $files->add('lazy relation', $lazyClassGenerator->render($mapping->lazy, $mapperClass));
 
         if ($repositoryClass !== null) {
             $files->add('repository', [
-                GeneratedNames::psr0Path($repositoryClass) => $repositoryGenerator->render($mapper, $repositoryClass, $mapperClass),
+                GeneratedNames::psr0Path($repositoryClass) => $repositoryGenerator->render( $repositoryClass, $mapperClass),
             ]);
         }
 

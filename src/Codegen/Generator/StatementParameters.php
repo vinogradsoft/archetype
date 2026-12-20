@@ -4,22 +4,17 @@ declare(strict_types=1);
 namespace Archetype\Codegen\Generator;
 
 use Archetype\Codegen\Ir\MethodSignatureIr;
-use Archetype\Codegen\Ir\StatementIr;
 use Archetype\Codegen\Php\PhpMethodSignature;
 
 /** @internal Immutable inputs shared by the generated methods for one statement. */
 final readonly class StatementParameters
 {
-    /** @var string[] */
-    private array $names;
-    private ?MethodSignatureIr $signature;
     public string $declaration;
     public string $arguments;
 
-    public function __construct(StatementIr $statement)
+    /** @param string[] $names */
+    public function __construct(private array $names, private ?MethodSignatureIr $signature)
     {
-        $this->signature = $statement->getMethodSignature();
-        $this->names = $statement->getParamOrder();
         $this->declaration = $this->signature->declaration
             ?? implode(', ', array_map(static fn(string $name) => 'mixed $' . $name, $this->names));
         $this->arguments = $this->forward([]);

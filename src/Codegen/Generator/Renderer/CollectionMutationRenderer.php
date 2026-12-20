@@ -7,7 +7,6 @@ use Archetype\Codegen\Generator\GeneratorContext;
 use Archetype\Codegen\Generator\MethodScope;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\ResultMapIr;
-use Archetype\Codegen\Ir\StatementIr;
 use Archetype\Codegen\Planning\BatchEmissionPath;
 use Archetype\Codegen\Planning\BatchEvictionPlan;
 use Archetype\Codegen\Planning\CrudSide;
@@ -39,19 +38,16 @@ final readonly class CollectionMutationRenderer
     /**
      * @return array{string[], string[], array<string, string>} Setup, cache actions and batch inputs to forward.
      */
-    public function render(StatementIr $statement, MapperIr $mapper): array
+    public function render(string $client, MapperIr $mapper): array
     {
         [$ownerSetup, $ownerAction, $ownerCaptureVars, $ownerChanges] = $this->renderCrudCollectionCacheActions(
-            $statement,
             $mapper,
             CrudSide::OWNER,
         );
         [$relationSetup, $relationAction, $relationCaptureVars, $snapshots] = $this->renderRelationMutationCollectionCacheActions(
-            $statement,
             $mapper
         );
         [$targetSetup, $targetAction, $targetCaptureVars, $targetChanges] = $this->renderCrudCollectionCacheActions(
-            $statement,
             $mapper,
             CrudSide::TARGET,
         );
@@ -70,7 +66,7 @@ final readonly class CollectionMutationRenderer
         return [
             $setup,
             $this->l2CacheSyncRenderer->renderSyncAction(
-                $immediate, $action, $captures, $statement->getClient(), $this->scope->local('__cacheTx'),
+                $immediate, $action, $captures, $client, $this->scope->local('__cacheTx'),
             ),
             $snapshots,
         ];
@@ -79,12 +75,10 @@ final readonly class CollectionMutationRenderer
     /**
      * @return array{string[], string[], string[], string[]} Before SQL, after commit, captures and local snapshot changes.
      */
-    private function renderCrudCollectionCacheActions(StatementIr $statement, MapperIr $mapper, CrudSide $side): array
+    private function renderCrudCollectionCacheActions(MapperIr $mapper, CrudSide $side): array
     {
         $owner = $side === CrudSide::OWNER;
-        $plans = $owner
-            ? ($this->writes->owners[$statement->getId()] ?? [])
-            : ($this->writes->targets[$statement->getId()] ?? []);
+        $plans = $owner ? $this->writes->owners : $this->writes->targets;
         $setup = $action = $captureVars = $changes = [];
         $prefix = $owner ? '__colCacheOwner' : '__colCacheTarget';
         $counter = 0;
@@ -148,9 +142,9 @@ final readonly class CollectionMutationRenderer
     /**
      * @return array{string[], string[], string[], array<string, string>}
      */
-    private function renderRelationMutationCollectionCacheActions(StatementIr $statement, MapperIr $mapper): array
+    private function renderRelationMutationCollectionCacheActions(MapperIr $mapper): array
     {
-        $plans = $this->writes->relations[$statement->getId()] ?? [];
+        $plans = $this->writes->relations;
         $setup = $action = $captureVars = [];
         $snapshots = [];
         foreach ($plans as $index => $plan) {

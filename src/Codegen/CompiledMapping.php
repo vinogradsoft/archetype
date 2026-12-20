@@ -5,13 +5,12 @@ namespace Archetype\Codegen;
 
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Php\MapperSymbols;
+use Archetype\Codegen\Planning\CompiledDml;
+use Archetype\Codegen\Planning\CompiledSelect;
+use Archetype\Codegen\Planning\LazyRelationPlan;
 use Archetype\Codegen\Planning\MapperCachePlan;
 use Archetype\Codegen\Planning\MapperObjectPlan;
-use Archetype\Codegen\Planning\MapperReadPlan;
 use Archetype\Codegen\Planning\MapperWritePlan;
-use Archetype\Codegen\Planning\ParameterBindingPlan;
-use Archetype\Codegen\Planning\SqlPlan;
-use Archetype\Codegen\Planning\WriteGraphPlan;
 use Archetype\Database\SqlDialect;
 
 /** A sealed mapper and reusable plans for its selected SQL and fetch profiles. */
@@ -19,19 +18,36 @@ final readonly class CompiledMapping
 {
     /**
      * @internal Use MappingCompiler to create a consistent set of plans.
-     * @param array<string, ParameterBindingPlan> $bindings
-     * @param array<string, SqlPlan> $sql
+     * @param array<string, CompiledSelect|CompiledDml> $statements Selected methods in declaration order.
+     * @param array<string, LazyRelationPlan> $lazy Indexed by owner map and property.
      */
     public function __construct(
         public MapperIr $mapper,
         public ?SqlDialect $dialect,
         public MapperSymbols $symbols,
-        public WriteGraphPlan $writeGraph,
-        public array $bindings,
-        public array $sql,
+        public array $statements,
         public MapperCachePlan $cache,
         public MapperWritePlan $writes,
-        public MapperReadPlan $reads,
+        public array $lazy,
         public MapperObjectPlan $objects,
     ) {}
+
+    public function statement(string $id): CompiledSelect|CompiledDml
+    {
+        return $this->statements[$id] ?? throw new \OutOfBoundsException("Unknown compiled statement '{$id}'");
+    }
+
+    public function select(string $id): CompiledSelect
+    {
+        $statement = $this->statement($id);
+        return $statement instanceof CompiledSelect ? $statement
+            : throw new \LogicException("Expected a SELECT for '{$id}'");
+    }
+
+    public function dml(string $id): CompiledDml
+    {
+        $statement = $this->statement($id);
+        return $statement instanceof CompiledDml ? $statement
+            : throw new \LogicException("Expected a write for '{$id}'");
+    }
 }

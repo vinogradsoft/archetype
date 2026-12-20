@@ -8,7 +8,7 @@ use Archetype\Codegen\Generator\GeneratorContext;
 use Archetype\Codegen\Generator\MethodScope;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\ResultMapIr;
-use Archetype\Codegen\Ir\StatementIr;
+use Archetype\Codegen\Planning\CompiledSelect;
 
 final class IdentityMapRenderer
 {
@@ -18,9 +18,9 @@ final class IdentityMapRenderer
     ) {}
 
     /** @return list<string> Resolve the statement's connection once for the whole result. */
-    public function renderReadTransaction(StatementIr $statement, string $variable, int $indent = 0): array
+    public function renderReadTransaction(CompiledSelect $statement, string $variable, int $indent = 0): array
     {
-        $client = var_export($statement->getClient(), true);
+        $client = var_export($statement->client, true);
         $pad = str_repeat(' ', $indent);
         return [
             "{$pad}{$variable} = \$this->dataAccess->transactionExecutor({$client});",

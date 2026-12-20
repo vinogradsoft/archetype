@@ -19,10 +19,10 @@ final readonly class WriteOperationPlanner
     public function plan(MapperIr $mapper, WriteGraphPlan $graph, CollectionCachePlan $cache): array
     {
         // An owner may be declared before the child whose snapshot mask it needs.
-        $plans = $fields = [];
+        $plans = $fields = $updates = [];
         foreach ($mapper->getResultMaps() as $id => $map) {
-            $updates = $this->statements($mapper, $map->getUpdateIds(), StatementIr::KIND_UPDATE);
-            $fields[$id] = UpdateFieldPlanner::plan($mapper, $map, $updates);
+            $updates[$id] = $this->statements($mapper, $map->getUpdateIds(), StatementIr::KIND_UPDATE);
+            $fields[$id] = UpdateFieldPlanner::plan($mapper, $map, $updates[$id]);
         }
         $relations = new RelationWritePlanner($mapper, $graph);
         foreach ($mapper->getResultMaps() as $id => $map) {
@@ -32,7 +32,7 @@ final readonly class WriteOperationPlanner
                 $fields[$id],
                 $relations->plan($map, $fields),
                 $this->operation($mapper, $map, $graph, $cache, $inserts),
-                $this->operation($mapper, $map, $graph, $cache, $fields[$id]->statements, $fields[$id]),
+                $this->operation($mapper, $map, $graph, $cache, $updates[$id], $fields[$id]),
                 $this->operation($mapper, $map, $graph, $cache, $deletes),
                 $graph->enabled && $map->getCacheUsage() === ResultMapIr::CACHE_USAGE_READ_WRITE
                     ? $this->refresh->plan($mapper, $map) : null,
@@ -82,7 +82,7 @@ final readonly class WriteOperationPlanner
             $mask = $fields->masks[$id] ?? null;
             $viaMapper = WriteGraphPlan::usesMapper($map, $statement);
             $steps[] = new GraphWriteStep(
-                $statement, $viaMapper, $viaMapper ? $graph->dmlMethod($id) : $id,
+                $id, $viaMapper, $viaMapper ? $graph->dmlMethod($id) : $id,
                 $this->arguments($mapper, $map, $statement, $mask !== null),
                 $mask,
                 restrictPartialMask: $mask !== null && $mask != $fields->allowlist,
@@ -103,7 +103,7 @@ final readonly class WriteOperationPlanner
         return new WriteOperationPlan(
             $steps, $client, $snapshot,
             $partial ? ($tracksIdentity ? SnapshotAction::MERGE : SnapshotAction::NONE) : null,
-            $evictions, $collectionMask, $partial ? $fields->optimistic?->getVersionProperty() : null,
+            $evictions, $collectionMask, $partial ? $fields->optimisticVersion : null,
             $kind === StatementIr::KIND_INSERT ? InsertKeyPlanner::forGraph($mapper, $map, $statements[0]) : null,
         );
     }

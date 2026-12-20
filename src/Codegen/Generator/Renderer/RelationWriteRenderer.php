@@ -8,10 +8,9 @@ use Archetype\Codegen\Generator\GeneratorContext;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\RelationMapIr;
 use Archetype\Codegen\Ir\ResultMapIr;
-use Archetype\Codegen\Ir\StatementIr;
 use Archetype\Codegen\Php\GeneratedNames;
+use Archetype\Codegen\Planning\CompiledDml;
 use Archetype\Codegen\Planning\LinkAction;
-use Archetype\Codegen\Planning\MapperReadPlan;
 use Archetype\Codegen\Planning\MapperWritePlan;
 use Archetype\Codegen\Planning\RelationQuery;
 use Archetype\Codegen\Planning\RelationWriteStep;
@@ -26,7 +25,6 @@ final readonly class RelationWriteRenderer
         private MappedStateRenderer $access,
         private MapperWritePlan $plan,
         private WriteStateRenderer $state,
-        private MapperReadPlan $reads,
     ) {}
 
     private function batchChunkSize(RelationMapIr $relation): int
@@ -83,13 +81,13 @@ final readonly class RelationWriteRenderer
     ): array {
         $target = $mapper->relationTarget($relation);
         $size = $this->batchChunkSize($relation);
-        $method = $this->plan->graph->dmlMethod($id);
+        $statement = $this->context->mapping->dml($id);
+        $method = $statement->helper ?? $id;
         if ($target === null || $target->getIdProperties() === []) {
             return $this->renderBatchChunkCall($items, '$this->' . $method, $size, $counter);
         }
-        $statement = $mapper->getStatement($id) ?? throw new \LogicException("Unknown batch statement '{$id}'");
-        $client = $statement->getClient();
-        $insert = $statement->getKind() === StatementIr::KIND_INSERT;
+        $client = $statement->client;
+        $insert = $statement->kind === CompiledDml::INSERT;
         $save = $insert || $mask !== null;
         $lines = [
             '$__writeChunk = function (array $__items): void {',
@@ -119,7 +117,7 @@ final readonly class RelationWriteRenderer
         $lines[] = '        if ($__key === null) {';
         $lines[] = "            throw new \\RuntimeException('Missing child identifier for {$id}');";
         $lines[] = '        }';
-        if ($statement->getKind() !== StatementIr::KIND_DELETE) {
+        if ($statement->kind !== CompiledDml::DELETE) {
             $lines[] = '        if (isset($__prepared[$__key])) {';
             $lines[] = "            throw new \\RuntimeException('Duplicate child identifier for {$id}');";
             $lines[] = '        }';
@@ -169,7 +167,7 @@ final readonly class RelationWriteRenderer
             $lines[] = "        continue;";
             $lines[] = "    }";
             array_push($lines, ...$this->renderChildWrite(
-                $mapper, $ownerMap, $relation, $targetMap, StatementIr::KIND_DELETE, '$item', '    '
+                $mapper, $ownerMap, $relation, $targetMap, CompiledDml::DELETE, '$item', '    '
             ));
             $lines[] = "}";
         }
@@ -199,7 +197,7 @@ PHP;
         );
         $target = $mapper->relationTarget($relation);
         if ($target !== null && $target->getIdProperties() !== []) {
-            $client = $step->statement->getClient();
+            $client = $this->context->mapping->dml($step->statementId)->client;
             $lines[] = '$__tx = ' . $this->state->transactionExpr($client) . ';';
             array_push($lines, ...$this->state->renderIdentityEviction($target, $client, null));
         }
@@ -231,13 +229,13 @@ PHP;
             $read = $this->state->renderReadExpr($mapper, $owner, '$entity', $relation->getProperty());
             $lines[] = "{$relVar} = {$read};";
             $batch = match ($kind) {
-                StatementIr::KIND_INSERT => $relation->getInsertBatchId(),
-                StatementIr::KIND_UPDATE => $relation->getUpdateBatchId(),
-                StatementIr::KIND_DELETE => $relation->getDeleteBatchId(),
+                CompiledDml::INSERT => $relation->getInsertBatchId(),
+                CompiledDml::UPDATE => $relation->getUpdateBatchId(),
+                CompiledDml::DELETE => $relation->getDeleteBatchId(),
                 default => throw new \LogicException("Unknown owned write '{$kind}'"),
             };
             if ($batch !== null) {
-                $mask = $kind === StatementIr::KIND_UPDATE
+                $mask = $kind === CompiledDml::UPDATE
                     ? $this->plan->operations[$owner->getId()]->relations->updateMasks[$relation->getProperty()] : null;
                 array_push($lines, ...$this->renderOwnedBatch($mapper, $owner, $relation, $relVar, $batch, $counter, $mask));
                 continue;
@@ -279,7 +277,7 @@ PHP;
         $lines = [];
         $branch = 'if';
         if ($relation->isLazy() && $relation->getKind() === RelationMapIr::KIND_ASSOCIATION) {
-            $proxy = '\\' . $this->reads->lazy[RelationQuery::key($owner, $relation)]->proxyClass;
+            $proxy = '\\' . $this->context->mapping->lazy[RelationQuery::key($owner, $relation)]->proxyClass;
             $lines[] = "{$pad}if ({$child} instanceof {$proxy}) {";
             $lines[] = "{$pad}    {$child}->__lazyLoad();";
             $branch = '} elseif';
@@ -306,9 +304,9 @@ PHP;
             return $lines;
         }
         $method = match ($kind) {
-            StatementIr::KIND_INSERT => $this->context->methods($target)->insertGraph,
-            StatementIr::KIND_UPDATE => $this->context->methods($target)->updateGraph,
-            StatementIr::KIND_DELETE => $this->context->methods($target)->deleteGraph,
+            CompiledDml::INSERT => $this->context->methods($target)->insertGraph,
+            CompiledDml::UPDATE => $this->context->methods($target)->updateGraph,
+            CompiledDml::DELETE => $this->context->methods($target)->deleteGraph,
             default => throw new \LogicException("Unknown owned write '{$kind}'"),
         };
         $lines[] = "{$pad}\$this->{$method}({$child});";
@@ -495,7 +493,7 @@ PHP;
         $relation = $step->relation;
         $target = $step->target;
         $detach = $label === 'detach' && $target !== null && $target->getIdProperties() !== [];
-        $client = $step->statement->getClient();
+        $client = $this->context->mapping->dml($step->statementId)->client;
         if (!$step->needsChild) {
             $lines = $this->renderRelationStatementCall($mapper, $step, $ownerMap, $ownerVar);
             if ($detach) {
@@ -589,7 +587,7 @@ PHP;
                 $variables[$name] = $value;
             }
         }
-        $parameters = $this->context->parameters[$step->statement->getId()];
+        $parameters = $this->context->parameters($this->context->mapping->dml($step->statementId));
         [$perCall, $args] = $parameters->graphArguments($this->state->scope, $variables, $expressions);
         return [$setup, $perCall, $args];
     }

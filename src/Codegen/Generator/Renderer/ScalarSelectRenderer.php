@@ -6,7 +6,8 @@ namespace Archetype\Codegen\Generator\Renderer;
 use Archetype\Codegen\Generator\GeneratorContext;
 use Archetype\Codegen\Generator\MethodScope;
 use Archetype\Codegen\Generator\StatementParameters;
-use Archetype\Codegen\Ir\StatementIr;
+use Archetype\Codegen\Planning\CompiledSelect;
+use Archetype\Codegen\Planning\SelectResult;
 
 /** @internal SELECTs returning values or raw rows, including nullable results. */
 final readonly class ScalarSelectRenderer
@@ -14,24 +15,21 @@ final readonly class ScalarSelectRenderer
     public function __construct(private GeneratorContext $context) {}
 
     public function render(
-        StatementIr $statement,
+        CompiledSelect $statement,
         StatementParameters $parameters,
         string $returnDecl,
-        bool $isStream,
     ): string {
-        $methodName = $statement->getId();
+        $methodName = $statement->id;
         $signature = $parameters->declaration;
         $args = $parameters->arguments;
-        $returnType = $statement->getReturnType() ?? 'mixed';
-        $returnAllowsNull = $statement->returnAllowsNull();
-        $resultType = $statement->getSelectResultType() ?? 'mixed';
-
-        if ($returnType === 'void') {
+        $isStream = $statement->options->stream;
+        $returnAllowsNull = $statement->allowsNull;
+        $resultType = $statement->options->resultType ?? 'mixed';
+        if ($statement->result === SelectResult::Rows) {
             return <<<PHP
     public function {$methodName}({$signature}){$returnDecl}
     {
-        \$this->dataAccess->{$methodName}({$args});
-        return;
+        return \$this->dataAccess->{$methodName}({$args});
     }
 PHP;
         }
@@ -58,20 +56,8 @@ PHP;
             );
         }
 
-        $isCollection = $returnType === 'array' || $returnType === 'iterable';
-        if ($resultType === 'array' && $returnType === 'mixed') {
-            $isCollection = true;
-        }
         $row = $scope->fresh('row');
-        if ($isCollection) {
-            if ($resultType === 'array') {
-                return <<<PHP
-    public function {$methodName}({$signature}){$returnDecl}
-    {
-        return \$this->dataAccess->{$methodName}({$args});
-    }
-PHP;
-            }
+        if ($statement->result === SelectResult::Values) {
             $items = $scope->fresh('items');
             return <<<PHP
     public function {$methodName}({$signature}){$returnDecl}
@@ -94,18 +80,6 @@ PHP;
         $nullBlock = $returnAllowsNull
             ? "        if ({$row} === null) {\n            return null;\n        }"
             : "        if ({$row} === null) {\n            throw new \\RuntimeException('No rows returned for {$methodName}');\n        }";
-
-        if ($resultType === 'array') {
-            return <<<PHP
-    public function {$methodName}({$signature}){$returnDecl}
-    {
-        {$data} = \$this->dataAccess->{$methodName}({$args});
-        {$row} = {$data}[0] ?? null;
-{$nullBlock}
-        return {$row};
-    }
-PHP;
-        }
 
         $nullValueBlock = $returnAllowsNull
             ? "        if ({$value} === null) {\n            return null;\n        }"

@@ -5,7 +5,7 @@ namespace Archetype\Codegen\Generator\Renderer;
 
 use Archetype\Codegen\Generator\ParamContext;
 use Archetype\Codegen\Generator\PhpLiteral;
-use Archetype\Codegen\Ir\StatementIr;
+use Archetype\Codegen\Planning\CompiledStatement;
 use Archetype\Codegen\Planning\SqlPlan;
 use Archetype\Codegen\Planning\SqlVariant;
 
@@ -15,7 +15,7 @@ final readonly class SqlPlanRenderer
     public function __construct(private ParameterRenderer $parameters) {}
 
     /** @return array{list<string>, string} SQL setup and an expression for its bindings. */
-    public function render(StatementIr $statement, SqlPlan $plan, ParamContext $context): array
+    public function render(CompiledStatement $statement, SqlPlan $plan, ParamContext $context): array
     {
         $lines = [];
         if ($plan->alternatives !== [] || $plan->useClientSyntax) {
@@ -75,7 +75,7 @@ final readonly class SqlPlanRenderer
     /** @param list<string> $lines */
     private function emitBranch(
         array &$lines,
-        StatementIr $statement,
+        CompiledStatement $statement,
         SqlVariant $variant,
         ParamContext $context,
         bool $useClientSyntax,
@@ -91,28 +91,30 @@ final readonly class SqlPlanRenderer
 
     /** @return array{list<string>, string} */
     private function renderVariant(
-        StatementIr $statement,
+        CompiledStatement $statement,
         SqlVariant $variant,
         ParamContext $context,
         bool $useClientSyntax,
     ): array {
         $mode = $useClientSyntax ? $context->syntax : ($variant->lexerMode === 'portable' ? null : var_export($variant->lexerMode, true));
-        $renderer = new SqlNodeRenderer($this->parameters, $variant, $context, $statement, $mode);
+        $renderer = new SqlNodeRenderer(
+            $this->parameters, $variant, $context, $statement->id, $statement->textSubstitution, $mode,
+        );
         if ($variant->nodes !== null) {
             return [$renderer->renderDynamicSqlLines(), $context->bind];
         }
 
         $lines = ["{$context->sql} = " . PhpLiteral::renderSqlNowdoc($variant->sql) . ';'];
         $bind = $this->renderBindings($variant, $context);
-        if ($variant->textParams !== [] && $statement->getTextSubstitution() !== null) {
+        if ($variant->textParams !== [] && $statement->textSubstitution !== null) {
             $lines[] = "{$context->bind} = " . ($bind === 'null' ? '[]' : $bind) . ';';
             $textMap = $this->parameters->renderTextParamMap($variant->textParams, $context);
             $dialect = $mode === null ? '' : ', dialect: ' . $mode;
-            $substitution = var_export($statement->getTextSubstitution(), true);
+            $substitution = var_export($statement->textSubstitution, true);
             $lines[] = "{$context->sql} = \\Archetype\\Codegen\\Runtime\\SqlParameters::replaceTextParams({$context->sql}, {$textMap}, {$substitution}, {$context->bind}{$dialect});";
             $bind = $context->bind;
         }
-        array_push($lines, ...$renderer->renderStatementPolicies());
+        array_push($lines, ...$renderer->renderDeferred());
         array_push($lines, ...$renderer->renderFilters());
         return [$lines, $bind];
     }

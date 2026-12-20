@@ -257,6 +257,12 @@ use Archetype\Database\SqlDialect;
 
 $compiler = new MappingCompiler();
 $mapping = $compiler->compileFile(__DIR__ . '/posts.xml', dialect: SqlDialect::PgSql);
+$read = $mapping->select('getPostsByUser');
+$arguments = $read->parameterOrder;          // ['user']
+$variant = $read->sql->primary;
+$bindings = $variant->bindings;             // ['user__id' => 'user.id']
+$shape = $read->result->value;              // 'entities'
+
 $generator = new StubGenerator();
 $phpByPath = $generator->generate($mapping);
 $written = $generator->write($mapping, __DIR__ . '/var/generated');
@@ -267,12 +273,21 @@ Use `generate()` for in-memory output keyed by relative path or `write()` to gen
 | Field | Contents |
 |---|---|
 | `mapper` | Checked definitions for the selected profiles |
-| `bindings[$id]` | Paths, method parameters, local scopes, property reads and value conversions |
-| `sql[$id]` | SQL variants, binding sources, filters, lock clauses and the optional `selectKey` plan |
-| `reads` | Result maps, criteria, projection and pagination arguments, relation loading, streaming, identity and lookup decisions |
-| `cache` | Regions, row sources for cached IDs and invalidation indexes |
-| `writeGraph` | The helper methods and dependency order used during name validation |
-| `writes` | That same graph, write operations and collection cache updates |
+| `dialect` | The fixed target or `null` for automatic selection |
+| `symbols` | Generated class names, method names and interfaces |
+| `objects` | Constructors, property access and hydration for each map |
+| `statements` | One `CompiledSelect` or `CompiledDml` per selected ID in declaration order |
+| `lazy` | Proxy and loader plans shared by all reads of an owner and property |
+| `cache` | Query, entity and collection regions and row sources for cached IDs |
+| `writes` | The shared `graph` and `operations` for each result map |
+
+Use `$mapping->statement($id)` for either kind of method. The typed lookups `select($id)` and `dml($id)` also check the operation. Each method has a client, profile, signature, parameter order, `bindings` and `sql`. The interface sets the argument order. SQL variants carry their own active bindings. A key query belongs to `$mapping->dml($id)->sql->selectKey` and has no separate entry in `statements`.
+
+For a read, `result` distinguishes one value, a list of values, raw rows, one entity and a list of entities. A `SELECT` with `resultType="array"` and a `mixed` return type returns a list of rows, including an empty list when nothing matches. An `INSERT` with `returning="*"`, no result map and a `?array` return type returns one row or `null`. The write plan also specifies the key source, assignments and cache effects.
+
+`StatementIr::getSql()` leaves the `returning` directive separate. For a static insert, read the complete SQL from `$mapping->dml($id)->sql->primary->sql`. The compiler can also append `RETURNING` to a template such as `INSERT INTO tags (${columns}) VALUES (#{id})` when `columns` is a validated identifier list and no insert policy changes that list.
+
+When the insertion point depends on a dynamic branch, a `raw` substitution or a runtime policy, `$variant->deferred->returning` holds the columns to append after assembling the SQL and applying the insert policies. A second top-level `RETURNING` raises an error before execution. The `upsert` directive still requires static SQL.
 
 `WriteOperationPlanner` orders calls and assigns arguments, field masks, version checks and snapshot changes. `RelationWritePlanner` schedules reads and checks for all replacement collections before the first `unlinkByOwner` call. For direct statements, the L2 contract check returns a `DirectWritePlan` with the sources of the collection keys. A direct update that moves a child removes the obsolete snapshot. A graph write can replace the snapshot or merge just the written fields. Generated code performs these actions without loading the planners.
 

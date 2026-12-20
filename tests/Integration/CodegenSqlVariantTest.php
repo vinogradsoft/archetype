@@ -46,10 +46,10 @@ final class CodegenSqlVariantTest extends TestCase
   </insert>
 </mapper>
 XML, dialect: SqlDialect::PgSql);
-        $plan = $mapping->sql['find'];
+        $plan = $mapping->statement('find')->sql;
         self::assertSame('standard', $plan->primary->lexerMode);
         self::assertSame(['scope__active' => 'scope.active', 'tenant' => 'tenant'], $plan->primary->bindings);
-        self::assertSame(['n' => 'n'], $mapping->sql['add']->selectKey->primary->bindings);
+        self::assertSame(['n' => 'n'], $mapping->statement('add')->sql->selectKey->primary->bindings);
         foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
             require_once $file;
         }
@@ -63,7 +63,7 @@ XML, dialect: SqlDialect::PgSql);
         $tail = 'tenant_id = :tenant';
         $order = ' ORDER BY s.offset';
         self::assertSame([$head . $tail . $order, ['tenant' => 2]], $this->calls[0]);
-        self::assertSame($this->calls[0][0], StatementSql::staticSql($mapping->sql['read'], 'read', SqlDialect::PgSql));
+        self::assertSame($this->calls[0][0], StatementSql::staticSql($mapping->statement('read')->sql, 'read', SqlDialect::PgSql));
         $filter = ' AND active /* a /* b */ :id ${x} OR */ = :scope__active';
         foreach ([null, 5] as $threshold) {
             $access->find(tenant: 2, threshold: $threshold, scope: (object)['active' => 1]);
@@ -191,7 +191,7 @@ XML;
   <select id="read" resultType="array" lock="share">SELECT 5 --2 + #{p}</select>
 </mapper>
 XML);
-        $plan = $mapping->sql['read'];
+        $plan = $mapping->statement('read')->sql;
         self::assertNotSame($plan->primary, $plan->forDialect(SqlDialect::MySql));
         self::assertSame($plan->primary, $plan->forDialect(null));
         self::assertSame('FOR SHARE', $plan->lockFor(null));
@@ -206,9 +206,10 @@ XML);
         $fixed = $compiler->compileXml(self::XML, dialect: $target);
         self::assertSame($target, $fixed->dialect);
         $expected = $actual = [];
-        foreach ($automatic->sql as $id => $plan) {
+        foreach ($automatic->statements as $id => $statement) {
+            $plan = $statement->sql;
             $expected[$id] = [$plan->keys, $plan->forDialect($target), [], $plan->selectKey?->forDialect($target), $plan->selectKey === null ? null : []];
-            $chosen = $fixed->sql[$id];
+            $chosen = $fixed->statement($id)->sql;
             $actual[$id] = [$chosen->keys, $chosen->primary, $chosen->alternatives, $chosen->selectKey?->primary, $chosen->selectKey?->alternatives];
         }
         self::assertEquals($expected, $actual);
@@ -494,7 +495,7 @@ XML;
   <select id="backslash" resultType="array">SELECT 'a\' --2 + ' + #{p}</select>
 </mapper>
 XML);
-        self::assertSame(['p' => 'p'], $mapping->sql['backslash']->keys);
+        self::assertSame(['p' => 'p'], $mapping->statement('backslash')->sql->keys);
         foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
             require_once $file;
         }

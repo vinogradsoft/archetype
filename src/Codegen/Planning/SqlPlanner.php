@@ -5,7 +5,6 @@ namespace Archetype\Codegen\Planning;
 
 use Archetype\Codegen\Analysis\SqlTree;
 use Archetype\Codegen\Dialect\SqlGrammar;
-use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\SelectKeyIr;
 use Archetype\Codegen\Ir\Sql\SqlNode;
 use Archetype\Codegen\Ir\StatementIr;
@@ -17,23 +16,13 @@ use Archetype\Database\SqlDialect;
 /** @internal Plan only selected profiles. No PHP variable or property access expressions here. */
 final class SqlPlanner
 {
-    /**
-     * @param array<string, ParameterBindingPlan> $bindings
-     * @return array<string, SqlPlan>
-     */
-    public static function forMapper(MapperIr $mapper, array $bindings, ?SqlDialect $target): array
+    public static function forStatement(StatementIr $statement, ParameterBindingPlan $bindings, ?SqlDialect $target): SqlPlan
     {
-        $plans = [];
-        foreach ($mapper->getStatements() as $statement) {
-            try {
-                $plans[$statement->getId()] = self::plan(
-                    $statement, $target, $bindings[$statement->getId()], $statement->getTextSubstitution() === 'raw',
-                );
-            } catch (\RuntimeException $error) {
-                throw new StatementPlanException($statement, $error->getMessage() . " in '{$statement->getId()}'", $error);
-            }
+        try {
+            return self::plan($statement, $target, $bindings, $statement->getTextSubstitution() === 'raw');
+        } catch (\RuntimeException $error) {
+            throw new StatementPlanException($statement, $error->getMessage() . " in '{$statement->getId()}'", $error);
         }
-        return $plans;
     }
 
     private static function plan(
@@ -169,9 +158,7 @@ final class SqlPlanner
         }
         $deferred = null;
         $filters = [];
-        if ($statement !== null && ($statement->getTenantParam() !== null || $statement->getGlobalFilters() !== []
-            || $statement->getSoftDeleteColumn() !== null || $statement->getInsertPolicyValues() !== []
-            || $statement->getAuditUpdateAssignments() !== [])) {
+        if ($statement !== null && SqlPolicyPlan::needed($statement)) {
             [$sql, $deferred, $filters] = SqlPolicyPlan::prepare(
                 $statement, $sql, $replacements, $dialect, $nodes === null && $textParams === [],
             );
@@ -207,7 +194,7 @@ final class SqlPlanner
             $bindings = array_intersect_key($bindings, $active);
         }
         $mode = 'portable';
-        $runtime = $statement?->hasRuntimeSelectOptions() || $statement?->getReturning() !== null;
+        $runtime = $statement?->hasRuntimeSelectOptions();
         if ($raw && $fixed) {
             $mode = $dialect->lexerMode();
         } elseif (($specialize || ($fixed && $dialect === SqlDialect::PgSql))

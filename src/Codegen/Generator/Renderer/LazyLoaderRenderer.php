@@ -7,13 +7,11 @@ use Archetype\Codegen\Generator\CodeWriter;
 use Archetype\Codegen\Generator\GeneratorContext;
 use Archetype\Codegen\Generator\MethodScope;
 use Archetype\Codegen\Planning\LazyRelationPlan;
-use Archetype\Codegen\Planning\MapperReadPlan;
 
 final class LazyLoaderRenderer
 {
     public function __construct(
         private readonly GeneratorContext $context,
-        private readonly MapperReadPlan $reads,
         private readonly IdentityMapRenderer $identityMapRenderer,
     ) {}
 
@@ -33,12 +31,12 @@ final class LazyLoaderRenderer
     private function renderLazyLoader(LazyRelationPlan $plan): string
     {
         $scope = new MethodScope(['obj', 'params', 'parent']);
-        $relations = new RelationCodeRenderer($this->context, $this->reads, $this->identityMapRenderer, $scope);
+        $relations = new RelationCodeRenderer($this->context, $this->identityMapRenderer, $scope);
         $query = $plan->query;
-        $statement = $query->select;
+        $statement = $this->context->mapping->select($query->selectId);
         $loaderMethod = $plan->loaderMethod;
         $lazyClassExpr = '\\' . $plan->proxyClass;
-        $methodName = $statement->getId();
+        $methodName = $statement->id;
         $hydrator = $this->context->methods($plan->target)->hydrate;
         $backref = $query->backref;
         $backrefAssignAccess = $query->backrefAssignAccess;
@@ -53,7 +51,7 @@ final class LazyLoaderRenderer
                 ));
             } else {
                 $lines[] = "\$items = \$this->{$methodName}(...\$params);";
-                if ($statement->isStream()) {
+                if ($statement->options->stream) {
                     $lines[] = '$items = iterator_to_array($items, false);';
                 }
             }
@@ -79,7 +77,7 @@ final class LazyLoaderRenderer
             }
         }
 
-        $lines[] = $this->identityMapRenderer->scopeCheck($scope, $statement->getLockMode() !== null);
+        $lines[] = $this->identityMapRenderer->scopeCheck($scope, $statement->sql->lock !== null);
         // A proxy can have been assigned long before the transaction that first reads it.
         $lines[] = "if ({$tx} instanceof \\Archetype\\Database\\TransactionHookExecutor) {";
         $lines[] = "    {$tx}->addAfterRollbackCallback(fn() => \$obj->__lazyInit(\$this, \$params, \$parent));";

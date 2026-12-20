@@ -69,7 +69,7 @@ final class DiagnosticsTool
             ? SqlDiagnostics::validate($mappings, $registry, $options->strict)
             : [];
         $schema = $registry !== null && $schemaSkipReason === null
-            ? SchemaDiagnostics::validate(array_column($mappings, 'mapper'), $registry, $options->strict)
+            ? SchemaDiagnostics::validate($mappings, $registry, $options->strict)
             : [];
 
         return new DiagnosticsResult(

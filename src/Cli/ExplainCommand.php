@@ -60,6 +60,8 @@ final class ExplainCommand extends MappingCommand
             "Source  {$source['type']}  {$source['file']}",
             "Client  {$report['client']}    Dialect  {$report['dialect']}    Profile  {$profile}"
                 . ($report['fetchProfile'] === null ? '' : '    Fetch  ' . $report['fetchProfile']),
+            "Result  {$report['result']}    Return type  " . ($report['returnType'] ?? 'implicit')
+                . ($report['allowsNull'] ? ' (nullable)' : ''),
         ];
         foreach ($report['warnings'] as $warning) {
             $lines[] = 'Warning  ' . $this->sanitizeConsoleMessage($warning);

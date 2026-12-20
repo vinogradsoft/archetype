@@ -755,7 +755,7 @@ SQL;
   </select>
 </mapper>
 XML, dialect: $target);
-        self::assertSame(['user__id' => 'user.id'], $mapping->sql['read']->primary->bindings);
+        self::assertSame(['user__id' => 'user.id'], $mapping->statement('read')->sql->primary->bindings);
         self::assertSame(['errors' => [], 'warnings' => []], SqlDiagnostics::validate([$mapping], $clients, true));
         foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $path) {
             require_once $path;
@@ -852,7 +852,7 @@ XML);
         self::assertSame($mysql ? ['SELECT 5 --2 + :p', ['p' => 10]] : ['SELECT 5', null], $calls[1]);
         self::assertSame($mysql ? ['SELECT 5', null] : ['SELECT 5 # 2 + :p', ['p' => 10]], $calls[2]);
         self::assertSame(['SELECT 5', null], $calls[3]);
-        self::assertSame($mapping->sql['insertUser']->primary->sql, $calls[4][0]);
+        self::assertSame($mapping->statement('insertUser')->sql->primary->sql, $calls[4][0]);
         self::assertSame([(array)$user], $client->select('SELECT * FROM users'));
     }
 

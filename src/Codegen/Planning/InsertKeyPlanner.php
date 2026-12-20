@@ -12,26 +12,24 @@ use Archetype\Mapper\MappedProperty;
 /** @internal Choose a reversible key assignment before emitting any INSERT code. */
 final class InsertKeyPlanner
 {
-    /** @return array<string, list<InsertKeyPlan>> Only statements that assign a key need a plan. */
-    public static function forStatements(MapperIr $mapper): array
+    /** @return list<InsertKeyPlan> */
+    public static function forStatement(MapperIr $mapper, StatementIr $statement): array
     {
         $keys = [];
-        foreach ($mapper->getStatements() as $id => $statement) {
-            $key = $statement->getSelectKey();
-            $property = $key?->getKeyProperty();
-            if ($statement->getReturning() === '*') {
-                $mapId = $statement->getResultMapId();
-                if ($statement->getAssignToParam() !== null && $mapId !== null) {
-                    $map = $mapper->getResultMap($mapId);
-                    foreach ($map->getIdProperties() as $idProperty) {
-                        $keys[$id][] = self::forTarget($mapper, $statement, $map, $map->getType(), $idProperty, true);
-                    }
+        $key = $statement->getSelectKey();
+        $property = $key?->getKeyProperty();
+        if ($statement->getReturning() === '*') {
+            $mapId = $statement->getResultMapId();
+            if ($statement->getAssignToParam() !== null && $mapId !== null) {
+                $map = $mapper->getResultMap($mapId);
+                foreach ($map->getIdProperties() as $idProperty) {
+                    $keys[] = self::forTarget($mapper, $statement, $map, $map->getType(), $idProperty, true);
                 }
-            } elseif ($property !== null && $key->getKeyParam() !== null) {
-                $type = $key->getKeyParamType()
-                    ?? throw new StatementPlanException($statement, "Missing key target type for {$id}");
-                $keys[$id][] = self::forTarget($mapper, $statement, $mapper->findResultMapByType($type), $type, $property, false);
             }
+        } elseif ($property !== null && $key->getKeyParam() !== null) {
+            $type = $key->getKeyParamType()
+                ?? throw new StatementPlanException($statement, "Missing key target type for {$statement->getId()}");
+            $keys[] = self::forTarget($mapper, $statement, $mapper->findResultMapByType($type), $type, $property, false);
         }
         return $keys;
     }

@@ -5,11 +5,13 @@ namespace Test\E2E;
 
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
+use Archetype\Codegen\MappingException;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\MySqlPdoAccess;
 use Archetype\Database\PdoClient;
 use Archetype\Database\PgSqlPdoAccess;
 use Archetype\Database\SqlDialect;
+use Archetype\Diagnostics\SchemaDiagnostics;
 use PHPUnit\Framework\TestCase;
 use Test\Support\SqliteAccess;
 
@@ -78,6 +80,80 @@ XML);
         }
         self::assertSame($db->select($read, ['tenant' => 2]), $access->repeated(tenant: 2, p: 9));
         self::assertSame($driver === 'MYSQL' ? 14 : 5, (int)array_values($access->dash(7)[0])[0]);
+    }
+
+    /** @dataProvider engines */
+    public function testReturningAfterBindingTheInsertPolicy(string $driver, bool $fixed): void
+    {
+        $db = $this->client($driver);
+        $dialect = $db->providerCapabilities()->dialect;
+        $db->update('CREATE TEMPORARY TABLE notes (id INT PRIMARY KEY, tenant_id INT NOT NULL, title VARCHAR(20))');
+        $name = 'ReturnNotes' . $driver . ($fixed ? 'Fixed' : 'Auto');
+        $xml = <<<XML
+<mapper namespace="Test\\Generated\\{$name}" tenantColumn="tenant_id" tenantParam="tenant">
+  <insert id="plain" returning="id">INSERT INTO notes (id) VALUES (#{id});</insert>
+  <insert id="optional" returning="id">
+    INSERT INTO notes (id<if test="title != null">, title</if>)
+    VALUES (#{id}<if test="title != null">, #{title}</if>);
+  </insert>
+  <insert id="column" returning="id" textSubstitution="identifier">
+    INSERT INTO notes (\${field}) VALUES (#{id});
+  </insert>
+</mapper>
+XML;
+        if ($dialect === SqlDialect::MySql && $fixed) {
+            $this->expectException(MappingException::class);
+            $this->expectExceptionMessage('does not support RETURNING');
+        }
+        $access = $this->access($db, $fixed ? $dialect : null, $xml);
+        $calls = [];
+        $db->setLogger(static function (string $kind, string $sql, ?array $bindings) use (&$calls): void {
+            $calls[] = [$sql, $bindings];
+        });
+        if ($dialect === SqlDialect::MySql) {
+            try {
+                $access->column(id: 1, field: 'id', tenant: 7);
+                self::fail('Expected a provider capability error');
+            } catch (\RuntimeException $error) {
+                self::assertStringContainsString("feature 'returning'", $error->getMessage());
+            }
+            self::assertSame([], $calls);
+            return;
+        }
+        $results = [
+            $access->plain(id: 1, tenant: 7),
+            $access->optional(id: 2, title: 'new', tenant: 8),
+            $access->optional(id: 3, title: null, tenant: 9),
+            $access->column(id: 4, field: 'id', tenant: 10),
+        ];
+        self::assertCount(4, $calls);
+        foreach ($results as $i => $result) {
+            self::assertSame($i + 1, (int)$result['rows'][0]['id']);
+            self::assertSame(1, substr_count($calls[$i][0], 'RETURNING id'));
+            self::assertSame(7 + $i, $calls[$i][1]['tenant']);
+        }
+        $rows = $db->select('SELECT tenant_id, title FROM notes ORDER BY id');
+        self::assertSame([7, 8, 9, 10], array_map('intval', array_column($rows, 'tenant_id')));
+        self::assertSame([null, 'new', null, null], array_column($rows, 'title'));
+    }
+
+    public function testSchemaCheckSeesTheColumnAddedByTheSelectedInsertPlan(): void
+    {
+        $db = $this->client('PG');
+        $db->update('CREATE TEMPORARY TABLE notes (id INT PRIMARY KEY)');
+        $schema = $db->select('SELECT nspname FROM pg_namespace WHERE oid = pg_my_temp_schema()')[0]['nspname'];
+        $clients = new ClientRegistry();
+        $clients->register('default', static fn() => $db);
+        $mapping = (new MappingCompiler())->compileXml(<<<XML
+<mapper namespace="Test\\Schema" tenantColumn="tenant_id" tenantParam="tenant">
+  <insert id="add" returning="id">INSERT INTO {$schema}.notes (id) VALUES (#{id})</insert>
+</mapper>
+XML, dialect: SqlDialect::PgSql);
+        $report = SchemaDiagnostics::validate([$mapping], $clients, strict: true);
+        self::assertSame(["[Test\\Schema] insert add: unknown column 'tenant_id' in {$schema}.notes"], $report['errors']);
+        $db->update('ALTER TABLE notes ADD COLUMN tenant_id INT');
+        self::assertSame(['errors' => [], 'warnings' => []], SchemaDiagnostics::validate([$mapping], $clients, strict: true));
+        self::assertSame([], $db->select('SELECT * FROM notes'));
     }
 
     public function testPostgresNestedCommentsAcrossPlanningAndExecution(): void

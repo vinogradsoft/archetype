@@ -50,8 +50,8 @@ XML;
         $compiler = new MappingCompiler();
         $pg = $compiler->compileXml($xml);
         $my = $compiler->compileXml($xml, profile: 'archive');
-        self::assertSame('INSERT INTO tags (id) VALUES (1) ON CONFLICT (id) DO NOTHING RETURNING id', $pg->mapper->getStatement('put')->getSql());
-        self::assertSame('INSERT INTO tags (id,org) VALUES (1,2) ON DUPLICATE KEY UPDATE id = id;', $my->mapper->getStatement('put')->getSql());
+        self::assertSame('INSERT INTO tags (id) VALUES (1) ON CONFLICT (id) DO NOTHING RETURNING id', $pg->statement('put')->sql->primary->sql);
+        self::assertSame('INSERT INTO tags (id,org) VALUES (1,2) ON DUPLICATE KEY UPDATE id = id;', $my->statement('put')->sql->primary->sql);
     }
 
     public static function comments(): iterable
@@ -88,13 +88,13 @@ XML);
 </mapper>
 XML);
         foreach (['writePg', 'writeMy'] as $id) {
-            $plan = $compiled->sql[$id];
+            $plan = $compiled->statement($id)->sql;
             self::assertSame([], $plan->alternatives);
             self::assertSame(['id' => 'id'], $plan->primary->bindings);
             self::assertStringNotContainsString('hidden', $plan->primary->sql);
         }
-        self::assertStringEndsWith('DO NOTHING RETURNING id', $compiled->sql['writePg']->primary->sql);
-        self::assertStringEndsWith('ON DUPLICATE KEY UPDATE id = id', $compiled->sql['writeMy']->primary->sql);
+        self::assertStringEndsWith('DO NOTHING RETURNING id', $compiled->statement('writePg')->sql->primary->sql);
+        self::assertStringEndsWith('ON DUPLICATE KEY UPDATE id = id', $compiled->statement('writeMy')->sql->primary->sql);
     }
 
     public function testExplicitReturningFollowsTheGeneratedConflictClause(): void
@@ -148,11 +148,11 @@ XML);
 </mapper>
 XML);
         foreach (['store', 'path'] as $id) {
-            self::assertSame(['id' => 'id'], $compiled->sql[$id]->primary->bindings);
+            self::assertSame(['id' => 'id'], $compiled->statement($id)->sql->primary->bindings);
             self::assertSame(['id'], $compiled->mapper->getStatement($id)->getParamOrder());
-            self::assertSame([], $compiled->sql[$id]->alternatives);
+            self::assertSame([], $compiled->statement($id)->sql->alternatives);
         }
-        self::assertStringContainsString("'it\\'s #{ignored}', :id) ON DUPLICATE", $compiled->sql['store']->primary->sql);
-        self::assertStringContainsString("'C:\\', :id) ON CONFLICT", $compiled->sql['path']->primary->sql);
+        self::assertStringContainsString("'it\\'s #{ignored}', :id) ON DUPLICATE", $compiled->statement('store')->sql->primary->sql);
+        self::assertStringContainsString("'C:\\', :id) ON CONFLICT", $compiled->statement('path')->sql->primary->sql);
     }
 }

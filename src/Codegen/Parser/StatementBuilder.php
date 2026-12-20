@@ -331,12 +331,6 @@ final class StatementBuilder
             throw new MappingException("projection '{$projectionId}' requires /*projection*/ placeholder in SQL for '{$id}'");
         }
 
-        if ($insert?->returning !== null && !$hasDynamic) {
-            $sql = SqlClauses::appendReturningClause(
-                $sql, $insert->returning, $upsert?->syntax->lexerMode() ?? $this->sql->dialect?->lexerMode() ?? 'portable',
-            );
-        }
-
         // Text substitution guard
         if ($inputs['hasText'] && ($effectiveTextSubstitution === null || $effectiveTextSubstitution === 'none')) {
             throw new MappingException("Text substitution requires textSubstitution for <{$tag} id=\"{$id}\">");

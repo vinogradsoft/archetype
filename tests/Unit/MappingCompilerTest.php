@@ -94,7 +94,7 @@ final class MappingCompilerTest extends TestCase
         $xml = file_get_contents(self::XML . 'e2e/e2e-user-projects.xml');
         $compiler = new MappingCompiler();
         $compiled = $compiler->compileXml($xml);
-        $graph = $compiled->writeGraph;
+        $graph = $compiled->writes->graph;
         $update = $compiled->mapper->getStatement('updateUser');
         self::assertSame(['user', 'fields'], $update->getParamOrder());
         self::assertSame(['UserMap' => true], $graph->partialRelationUpdates);
@@ -108,7 +108,7 @@ final class MappingCompilerTest extends TestCase
         $generator = new StubGenerator();
         $php = implode("\n", $generator->generate($compiled));
         self::assertSame(1, substr_count($php, 'function updateUserGraphFields('));
-        self::assertNotSame($graph, $compiler->compileXml($xml)->writeGraph);
+        self::assertNotSame($graph, $compiler->compileXml($xml)->writes->graph);
     }
 
     public function testGraphHelperNamesAndOrphanPathsMatchTheEmittedMethods(): void
@@ -116,15 +116,15 @@ final class MappingCompilerTest extends TestCase
         $compiler = new MappingCompiler();
         $generator = new StubGenerator();
         $lookup = $compiler->compileXml(file_get_contents(self::XML . 'codegen/codegen-user-entity-cache-readwrite.xml'));
-        self::assertSame(['insertUser' => 'executeInsertUserDml'], $lookup->writeGraph->dmlHelpers);
+        self::assertSame(['insertUser' => 'executeInsertUserDml'], $lookup->writes->graph->dmlHelpers);
         $source = implode("\n", $generator->generate($lookup));
         self::assertSame(1, substr_count($source, 'function executeInsertUserDml('));
 
         $orphan = $compiler->compileXml(file_get_contents(
             self::XML . 'codegen/codegen-relation-orphan-removal-by-owner-collection-cache.xml',
         ));
-        self::assertSame([], $orphan->writeGraph->orphanItems);
-        self::assertSame('projects', $orphan->writeGraph->orphanOwners['UserMap'][0]->getProperty());
+        self::assertSame([], $orphan->writes->graph->orphanItems);
+        self::assertSame('projects', $orphan->writes->graph->orphanOwners['UserMap'][0]->getProperty());
         $source = implode("\n", $generator->generate($orphan));
         self::assertSame(1, substr_count($source, 'function deleteUserProjectsOrphansByOwner('));
     }
@@ -174,15 +174,13 @@ final class MappingCompilerTest extends TestCase
     {
         $compiler = new MappingCompiler();
         $combined = $compiler->compileXml(file_get_contents(self::XML . 'e2e/e2e-pessimistic-lock.xml'));
-        $page = $combined->reads->statements['pageForShare'];
-        self::assertSame(['criteria' => 'criteria', 'pagination' => 'page'], $page->modifiers);
-        self::assertSame($combined->bindings['pageForShare']->modifiers, $page->modifiers);
+        $page = $combined->select('pageForShare');
+        self::assertSame(['criteria' => 'criteria', 'pagination' => 'page'], $page->bindings->modifiers);
         self::assertTrue($page->pageWithCriteria);
 
         $projection = $compiler->compileXml(file_get_contents(self::XML . 'codegen/codegen-projection.xml'));
-        $stats = $projection->reads->statements['findUserStats'];
-        self::assertSame(['projection' => 'projection'], $stats->modifiers);
-        self::assertSame($projection->bindings['findUserStats']->modifiers, $stats->modifiers);
+        $stats = $projection->select('findUserStats');
+        self::assertSame(['projection' => 'projection'], $stats->bindings->modifiers);
         self::assertFalse($stats->pageWithCriteria);
     }
 
@@ -201,20 +199,20 @@ XML);
     public function testReadPlansRespectStreamsIdentityAndFetchProfiles(): void
     {
         $compiler = new MappingCompiler();
-        $stream = $compiler->compileXml(file_get_contents(self::XML . 'codegen/codegen-user-stream.xml'))->reads;
-        self::assertTrue($stream->statements['streamUsers']->stream);
-        self::assertFalse($stream->statements['streamUsers']->tracksIdentity);
-        self::assertTrue($stream->statements['streamManagedUsers']->rowTransaction);
-        self::assertNull($stream->statements['streamUsernames']->map);
+        $stream = $compiler->compileXml(file_get_contents(self::XML . 'codegen/codegen-user-stream.xml'));
+        self::assertTrue($stream->select('streamUsers')->options->stream);
+        self::assertFalse($stream->select('streamUsers')->tracksIdentity);
+        self::assertTrue($stream->select('streamManagedUsers')->rowTransaction);
+        self::assertNull($stream->select('streamUsernames')->map);
         $xml = file_get_contents(self::XML . 'codegen/codegen-fetch-profile.xml');
-        $detail = $compiler->compileXml($xml, fetchProfile: 'detail')->reads->statements['getUser'];
-        $default = $compiler->compileXml($xml)->reads->statements['getUser'];
+        $detail = $compiler->compileXml($xml, fetchProfile: 'detail')->select('getUser');
+        $default = $compiler->compileXml($xml)->select('getUser');
         self::assertNull($default->relations);
-        self::assertSame('getProfileByUserId', $detail->relations->selects[0]->query->select->getId());
+        self::assertSame('getProfileByUserId', $detail->relations->selects[0]->query->selectId);
         self::assertFalse($detail->cursor);
         self::assertFalse($detail->rowTransaction);
         $joined = $compiler->compileXml(file_get_contents(self::XML . 'codegen/codegen-post-nested.xml'));
-        $read = $joined->reads->statements['findPostsByUser'];
+        $read = $joined->select('findPostsByUser');
         self::assertTrue($read->cursor);
         self::assertSame([0, 1, 2], array_column($read->relations->deferred, 'id'));
         self::assertStringNotContainsString('$relIndex', serialize($read));

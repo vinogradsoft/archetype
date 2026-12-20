@@ -3,7 +3,6 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Generator;
 
-use Archetype\Codegen\CompiledMapping;
 use Archetype\Codegen\Generator\Renderer\CacheApiRenderer;
 use Archetype\Codegen\Generator\Renderer\CacheDependencies;
 use Archetype\Codegen\Generator\Renderer\CacheRegionRenderer;
@@ -27,19 +26,16 @@ final class MapperGenerator
         private readonly GeneratorContext $context,
         private readonly PhpClassWriter $classes,
         private readonly CollectionCacheRenderer $collections,
-        private readonly CompiledMapping $mapping,
         MappedStateRenderer $access,
     ) {
-        $reads = $mapping->reads;
-        $writes = $mapping->writes;
         $this->identityMapRenderer = new IdentityMapRenderer($this->context, $access);
         $l2CacheSyncRenderer = new \Archetype\Codegen\Generator\Renderer\L2CacheSyncRenderer();
         $this->methodRenderer = new MapperMethodRenderer(
-            $this->context, $access, $reads, $writes,
+            $this->context, $access,
             $l2CacheSyncRenderer, $this->identityMapRenderer,
         );
-        $this->lazyLoaderRenderer = new LazyLoaderRenderer($this->context, $reads, $this->identityMapRenderer);
-        $this->writeGraphRenderer = new WriteGraphRenderer($this->context, $access, $l2CacheSyncRenderer, $writes, $reads);
+        $this->lazyLoaderRenderer = new LazyLoaderRenderer($this->context, $this->identityMapRenderer);
+        $this->writeGraphRenderer = new WriteGraphRenderer($this->context, $access, $l2CacheSyncRenderer, $context->mapping->writes);
     }
 
     public function render(
@@ -47,24 +43,19 @@ final class MapperGenerator
         string $dataAccessClass,
         string $objectConstructorClass,
     ): string {
-        $mapper = $this->mapping->mapper;
-        $cache = $this->mapping->cache;
+        $mapping = $this->context->mapping;
+        $mapper = $mapping->mapper;
+        $cache = $mapping->cache;
         $namespace = GeneratedNames::namespaceOf($mapperClass);
         $class = GeneratedNames::shortClass($mapperClass);
         $dataAccessShort = GeneratedNames::shortClass($dataAccessClass);
         $objectConstructorShort = GeneratedNames::shortClass($objectConstructorClass);
-        $graph = $this->mapping->writes->graph;
+        $graph = $mapping->writes->graph;
         $methods = [];
-        foreach ($mapper->getStatements() as $statement) {
-            $methods[] = $this->methodRenderer->render(
-                $statement,
-                $mapper,
-                $this->mapping->reads->statements[$statement->getId()] ?? null,
-                $objectConstructorShort,
-                $graph,
-            );
+        foreach ($mapping->statements as $statement) {
+            $methods[] = $this->methodRenderer->render($statement, $objectConstructorShort);
         }
-        $lazyMethods = $this->lazyLoaderRenderer->render($this->mapping->reads->lazy);
+        $lazyMethods = $this->lazyLoaderRenderer->render($mapping->lazy);
         foreach ($lazyMethods as $method) {
             $methods[] = $method;
         }

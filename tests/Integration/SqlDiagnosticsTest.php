@@ -37,7 +37,7 @@ XML;
         $mapping = (new MappingCompiler())->compileXml($xml);
         self::assertSame(['errors' => [], 'warnings' => []], SqlDiagnostics::validate([$mapping], $this->clients));
         self::assertSame([], $this->db->select('SELECT * FROM users'));
-        $prepared = $mapping->sql['read']->primary;
+        $prepared = $mapping->statement('read')->sql->primary;
         self::assertSame('SELECT :user__id_1 AS one, :user__id AS two', $prepared->sql);
         self::assertSame(['user__id_1' => 'user.id', 'user__id' => 'user__id'], $prepared->bindings);
         foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $path) {
@@ -52,7 +52,7 @@ XML;
         self::assertSame([['one' => 7, 'two' => 8]], $access->read($user, 8));
         $access->insertUser($user);
         self::assertSame([$prepared->sql, ['user__id_1' => 7, 'user__id' => 8]], $queries[0]);
-        self::assertSame($mapping->sql['insertUser']->primary->sql, $queries[1][0]);
+        self::assertSame($mapping->statement('insertUser')->sql->primary->sql, $queries[1][0]);
         self::assertSame([(array)$user], $this->db->select('SELECT * FROM users'));
     }
 

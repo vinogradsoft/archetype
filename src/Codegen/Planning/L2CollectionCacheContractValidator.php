@@ -19,31 +19,29 @@ final readonly class L2CollectionCacheContractValidator
         private CollectionCacheMutationPlanner $mutations,
     ) {}
 
-    public function assertStatementContracts(MapperIr $mapper, CollectionCachePlan $cache): DirectWritePlan
+    public function forStatement(MapperIr $mapper, StatementIr $statement, CollectionCachePlan $cache): DirectWritePlan
     {
-        $owners = $this->crud($mapper, $cache, CrudSide::OWNER);
-        $relations = [];
-        foreach ($cache->mutationsByStatement as $statementId => $bindings) {
-            $statement = $this->requireStatement($mapper, $statementId);
-            foreach ($bindings as $binding) {
-                $relations[$statementId][] = $this->relation($mapper, $statement, $binding);
-            }
+        if ($cache->relations === []) {
+            static $empty = new DirectWritePlan([], [], []);
+            return $empty;
         }
-        return new DirectWritePlan($owners, $relations, $this->crud($mapper, $cache, CrudSide::TARGET));
+        $owners = $this->crud($mapper, $statement, $cache, CrudSide::OWNER);
+        $relations = [];
+        foreach ($cache->mutationsByStatement[$statement->getId()] ?? [] as $binding) {
+            $relations[] = $this->relation($mapper, $statement, $binding);
+        }
+        return new DirectWritePlan($owners, $relations, $this->crud($mapper, $statement, $cache, CrudSide::TARGET));
     }
 
-    /** @return array<string, list<CrudEvictionPlan>> */
-    private function crud(MapperIr $mapper, CollectionCachePlan $cache, CrudSide $side): array
+    /** @return list<CrudEvictionPlan> */
+    private function crud(MapperIr $mapper, StatementIr $statement, CollectionCachePlan $cache, CrudSide $side): array
     {
         $statements = $side === CrudSide::OWNER ? $cache->ownerCrudByStatement : $cache->targetCrudByStatement;
         $plans = [];
-        foreach ($statements as $statementId => $bindings) {
-            $statement = $this->requireStatement($mapper, $statementId);
-            foreach ($bindings as ['relationId' => $relationId, 'mapId' => $mapId]) {
-                $map = $mapper->getResultMap($mapId)
-                    ?? throw new \RuntimeException("Unknown {$side->value} resultMap id: {$mapId}");
-                $plans[$statementId][] = $this->eviction($mapper, $statement, $map, $side, $cache->relations[$relationId]);
-            }
+        foreach ($statements[$statement->getId()] ?? [] as ['relationId' => $relationId, 'mapId' => $mapId]) {
+            $map = $mapper->getResultMap($mapId)
+                ?? throw new \RuntimeException("Unknown {$side->value} resultMap id: {$mapId}");
+            $plans[] = $this->eviction($mapper, $statement, $map, $side, $cache->relations[$relationId]);
         }
         return $plans;
     }
@@ -179,11 +177,6 @@ final readonly class L2CollectionCacheContractValidator
             $mapper, $statement, $target, $binding, $current !== null, $lookup !== null, $kind,
         );
         return new BatchEvictionPlan($binding['relationId'], $target, $order, $param, $kind, $emission->path, $current, $lookup);
-    }
-
-    private function requireStatement(MapperIr $mapper, string $statementId): StatementIr
-    {
-        return $mapper->getStatement($statementId) ?? throw new \RuntimeException("Missing statement '{$statementId}'");
     }
 
     private function failCollectionCacheMutation(StatementIr $statement, string $relationId, string $context): never

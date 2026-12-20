@@ -4,16 +4,26 @@ declare(strict_types=1);
 namespace Archetype\Codegen;
 
 use Archetype\Codegen\Ir\MapperIr;
+use Archetype\Codegen\Ir\StatementIr;
 use Archetype\Codegen\Parser\AttributeParser;
 use Archetype\Codegen\Parser\MapperDraft;
 use Archetype\Codegen\Parser\MapperXmlDocument;
 use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\Planning\CollectionCacheMutationPlanner;
+use Archetype\Codegen\Planning\CollectionKeyResolver;
+use Archetype\Codegen\Planning\CompiledDml;
+use Archetype\Codegen\Planning\CompiledSelect;
 use Archetype\Codegen\Planning\HydrationPlanner;
+use Archetype\Codegen\Planning\InsertKeyPlanner;
+use Archetype\Codegen\Planning\L2CollectionCacheContractValidator;
+use Archetype\Codegen\Planning\L2CollectionCachePlanner;
 use Archetype\Codegen\Planning\MapperCachePlan;
-use Archetype\Codegen\Planning\MapperReadPlan;
 use Archetype\Codegen\Planning\MapperWritePlan;
+use Archetype\Codegen\Planning\RelationPlanner;
 use Archetype\Codegen\Planning\SqlPlanner;
 use Archetype\Codegen\Planning\StatementPlanException;
+use Archetype\Codegen\Planning\WriteOperationPlanner;
+use Archetype\Codegen\Validation\LinkedMapping;
 use Archetype\Codegen\Validation\MapperValidator;
 use Archetype\Codegen\Validation\NameCollisionValidator;
 use Archetype\Database\SqlDialect;
@@ -73,16 +83,7 @@ final class MappingCompiler
         $target = $draft->dialect;
         try {
             $linked = (new MapperValidator($target))->validate($mapper, $draft->lookups(), complete: true);
-            $sql = SqlPlanner::forMapper($mapper, $linked->bindings, $target);
-            $cache = new MapperCachePlan($mapper, $linked->features->queryRegions);
-            $reads = new MapperReadPlan($mapper, $linked->queries, $linked->bindings, $linked->features);
-            (new NameCollisionValidator())->validateOutput($mapper, $linked->symbols, $reads, $cache);
-            return new CompiledMapping(
-                $mapper, $target, $linked->symbols, $linked->graph, $linked->bindings, $sql, $cache,
-                new MapperWritePlan($mapper, $linked->graph, $linked->bindings, $cache->collections),
-                $reads,
-                HydrationPlanner::forMapper($mapper),
-            );
+            return $this->plan($mapper, $linked, $target);
         } catch (MappingException $error) {
             $kind = $error->definitionKind;
             $id = $error->definitionId;
@@ -98,6 +99,36 @@ final class MappingCompiler
                 xmlLine: $draft->lineOf($error->statement),
             );
         }
+    }
+
+    private function plan(MapperIr $mapper, LinkedMapping $linked, ?SqlDialect $target): CompiledMapping
+    {
+        $collections = (new L2CollectionCachePlanner())->plan($mapper);
+        $cache = new MapperCachePlan($mapper, $linked->features->queryRegions, $collections);
+        $relations = new RelationPlanner($mapper, $linked->queries);
+        (new NameCollisionValidator())->validateOutput($mapper, $linked->symbols, $relations->lazy, $cache);
+
+        $mutations = new CollectionCacheMutationPlanner(new CollectionKeyResolver($linked->bindings));
+        $direct = new L2CollectionCacheContractValidator($mutations);
+        $statements = [];
+        foreach ($mapper->getStatements() as $id => $statement) {
+            $bindings = $linked->bindings[$id];
+            $sql = SqlPlanner::forStatement($statement, $bindings, $target);
+            $statements[$id] = $statement->getKind() === StatementIr::KIND_SELECT
+                ? new CompiledSelect(
+                    $statement, $bindings, $sql, $mapper, $linked->features, $relations->forStatement($statement),
+                )
+                : new CompiledDml(
+                    $statement, $bindings, $sql, $mapper, $linked->graph, $cache,
+                    InsertKeyPlanner::forStatement($mapper, $statement),
+                    $direct->forStatement($mapper, $statement, $collections),
+                );
+        }
+        $operations = (new WriteOperationPlanner($mutations))->plan($mapper, $linked->graph, $collections);
+        return new CompiledMapping(
+            $mapper, $target, $linked->symbols, $statements, $cache,
+            new MapperWritePlan($linked->graph, $operations), $relations->lazy, HydrationPlanner::forMapper($mapper),
+        );
     }
 
     /** Check a partial input (e.g. a schema). Only complete compilation seals the mapper. */

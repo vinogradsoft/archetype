@@ -3,8 +3,6 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Planning;
 
-use Archetype\Codegen\Ir\StatementIr;
-
 /** @internal A statement in signature order. Both UPDATE modes share its inputs. */
 final readonly class GraphWriteStep
 {
@@ -13,7 +11,7 @@ final readonly class GraphWriteStep
      * @param array<string, true>|null $mask
      */
     public function __construct(
-        public StatementIr $statement,
+        public string $statementId,
         public bool $viaMapper,
         public string $method,
         public array $arguments,

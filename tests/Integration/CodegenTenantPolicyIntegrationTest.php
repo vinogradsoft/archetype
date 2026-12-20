@@ -50,7 +50,7 @@ XML, SamplesRepository::class, dialect: $target);
             }
             $samples = $mapping->symbols->registry::create($clients);
             $sql = 'SELECT s.offset FROM samples s WHERE tenant_id = :tenant';
-            self::assertSame($sql, StatementSql::staticSql($mapping->sql['read'], 'read', SqlDialect::Sqlite));
+            self::assertSame($sql, StatementSql::staticSql($mapping->statement('read')->sql, 'read', SqlDialect::Sqlite));
             foreach ([2 => [8], 3 => [11], 4 => []] as $tenant => $expected) {
                 $reference = $db->select($sql, ['tenant' => $tenant]);
                 self::assertSame($expected, array_column($reference, 'offset'));

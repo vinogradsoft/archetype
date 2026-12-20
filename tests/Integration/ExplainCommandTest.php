@@ -85,8 +85,25 @@ XML);
         self::assertSame(['.', '..', 'mapping.xml'], scandir($this->input));
         $text = $this->runCommand(['--in' => [$input], '--statement' => 'read', '--dialect' => 'mysql']);
         self::assertStringContainsString('App\Weather::read(user, user__id)', $text);
+        self::assertStringContainsString('Result  rows    Return type  array', $text);
         self::assertStringContainsString(':user__id_1 <- user.id', $text);
         self::assertStringNotContainsString('LOCK IN SHARE MODE', $text);
+    }
+
+    public function testExplainDistinguishesTheKeySourceFromTheDeferredSqlClause(): void
+    {
+        $input = $this->mapping(<<<'XML'
+<insert id="add" textSubstitution="raw" returning="id">
+  INSERT INTO stations (name) VALUES (#{name}) ${tail}
+</insert>
+XML);
+        $report = $this->report([$input], 'add');
+        self::assertSame('returningKey', $report['result']);
+        self::assertSame('id', $report['variants']['default']['deferred']['returning']);
+        $text = $this->runCommand(['--in' => [$input], '--statement' => 'add']);
+        self::assertStringContainsString('Result  returningKey    Return type  implicit', $text);
+        self::assertStringContainsString('deferred', $text);
+        self::assertStringContainsString('returning', $text);
     }
 
     public function testNestedCommentsReportTheChosenSqlOrTheMissingTarget(): void

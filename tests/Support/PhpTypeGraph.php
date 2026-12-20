@@ -21,6 +21,8 @@ final class PhpTypeGraph extends NodeVisitorAbstract
     private array $edges = [];
     /** @var array<string,array<string,string>> Class => literal static method => first location. */
     private array $calls = [];
+    /** @var array<string,array<string,string>> Caller => literal instance method => first location. */
+    private array $methods = [];
 
     public function __construct()
     {
@@ -62,6 +64,11 @@ final class PhpTypeGraph extends NodeVisitorAbstract
             && $node->name instanceof Node\Identifier
         ) {
             $this->calls[$node->class->toString()][$node->name->toString()] ??= $this->file . ':' . $node->getStartLine();
+        } elseif (($node instanceof Node\Expr\MethodCall || $node instanceof Node\Expr\NullsafeMethodCall)
+            && $node->name instanceof Node\Identifier
+        ) {
+            $owner = $this->owners[array_key_last($this->owners)];
+            $this->methods[$owner][$node->name->toLowerString()] ??= $this->file . ':' . $node->getStartLine();
         }
         return null;
     }
@@ -70,6 +77,12 @@ final class PhpTypeGraph extends NodeVisitorAbstract
     public function staticCalls(): array
     {
         return $this->calls;
+    }
+
+    /** @return array<string,array<string,string>> */
+    public function methodCalls(): array
+    {
+        return $this->methods;
     }
 
     /** @return array<string,array<string,string>> */

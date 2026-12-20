@@ -10,8 +10,8 @@ use Archetype\Codegen\MappingException;
 use Archetype\Codegen\Php\ClassPaths;
 use Archetype\Codegen\Php\GeneratedNames;
 use Archetype\Codegen\Php\MapperSymbols;
+use Archetype\Codegen\Planning\LazyRelationPlan;
 use Archetype\Codegen\Planning\MapperCachePlan;
-use Archetype\Codegen\Planning\MapperReadPlan;
 use Archetype\Codegen\Planning\WriteGraphPlan;
 
 final class NameCollisionValidator
@@ -71,11 +71,14 @@ final class NameCollisionValidator
         $this->validateQueryMethods($mapper);
     }
 
-    /** Only complete inputs have a concrete set of proxies and cache helpers. */
+    /**
+     * Only complete inputs have a concrete set of proxies and cache helpers.
+     * @param array<string, LazyRelationPlan> $lazy
+     */
     public function validateOutput(
         MapperIr $mapper,
         MapperSymbols $symbols,
-        MapperReadPlan $reads,
+        array $lazy,
         MapperCachePlan $cache,
     ): void {
         $paths = new ClassPaths();
@@ -95,7 +98,7 @@ final class NameCollisionValidator
                 $paths->claim(GeneratedNames::psr0Path($class), $kind);
             }
         }
-        foreach ($reads->lazy as $proxy) {
+        foreach ($lazy as $proxy) {
             $paths->claim(GeneratedNames::psr0Path($proxy->proxyClass), 'lazy relation');
         }
         $paths->checkMappedTypes([$symbols->mapper => $mapper]);

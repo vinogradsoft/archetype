@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Test\Unit;
 
+use Archetype\Codegen\Generator\GeneratorContext;
 use Archetype\Codegen\Generator\StatementParameters;
 use Archetype\Codegen\Ir\ParamIr;
 use Archetype\Codegen\MappingCompiler;
@@ -135,20 +136,20 @@ final class CodegenInterfaceValidationTest extends TestCase
     {
         $parser = new MappingCompiler();
         $xml = '<mapper namespace="Test\Demo"><select id="all" resultType="array">SELECT #{key}</select></mapper>';
-        $first = $parser->validateXml($xml, NumericKeys::class);
-        $second = $parser->validateXml($xml, TextKeys::class);
+        $first = $parser->compileXml($xml, NumericKeys::class);
+        $second = $parser->compileXml($xml, TextKeys::class);
         $plain = $parser->validateXml($xml);
         $statement = $plain->getStatement('all');
 
-        $numeric = new StatementParameters($first->getStatement('all'));
-        $implicit = new StatementParameters($statement);
-        $text = new StatementParameters($second->getStatement('all'));
+        $numeric = (new GeneratorContext($first))->parameters($first->select('all'));
+        $implicit = new StatementParameters($statement->getParamOrder(), $statement->getMethodSignature());
+        $text = (new GeneratorContext($second))->parameters($second->select('all'));
         self::assertSame('int $key', $numeric->declaration);
         self::assertSame('mixed $key', $implicit->declaration);
         self::assertSame('string $key', $text->declaration);
         self::assertSame('$key', $numeric->arguments);
         $statement->addParam(new ParamIr('limit', 2));
-        $updated = new StatementParameters($statement);
+        $updated = new StatementParameters($statement->getParamOrder(), $statement->getMethodSignature());
         self::assertSame('mixed $key, mixed $limit', $updated->declaration);
         self::assertSame('$key, $limit', $updated->arguments);
         self::assertSame('$key', $implicit->arguments);

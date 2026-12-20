@@ -15,7 +15,6 @@ use Archetype\Codegen\Ir\Sql\SqlSetNode;
 use Archetype\Codegen\Ir\Sql\SqlTextNode;
 use Archetype\Codegen\Ir\Sql\SqlTrimNode;
 use Archetype\Codegen\Ir\Sql\SqlWhereNode;
-use Archetype\Codegen\Ir\StatementIr;
 use Archetype\Codegen\Planning\FieldSetPlan;
 use Archetype\Codegen\Planning\SqlParameterNames;
 use Archetype\Codegen\Planning\SqlVariant;
@@ -38,7 +37,8 @@ final class SqlNodeRenderer extends SqlVisitor
         private readonly ParameterRenderer $parameters,
         private readonly SqlVariant $variant,
         private readonly ParamContext $context,
-        private readonly StatementIr $statement,
+        private readonly string $id,
+        private readonly ?string $textSubstitution,
         ?string $mode,
     ) {
         $this->dialectArg = $mode === null ? '' : ', ' . $mode;
@@ -49,12 +49,11 @@ final class SqlNodeRenderer extends SqlVisitor
      */
     public function renderDynamicSqlLines(): array
     {
-        $statement = $this->statement;
         $context = $this->context;
         $variant = $this->variant;
         $nodes = $variant->nodes;
         if ($nodes === null) {
-            throw new \RuntimeException("Dynamic SQL nodes missing for {$statement->getId()}");
+            throw new \RuntimeException("Dynamic SQL nodes missing for {$this->id}");
         }
 
         $parts = $context->scope->local('parts');
@@ -66,16 +65,12 @@ final class SqlNodeRenderer extends SqlVisitor
             $lines = array_merge($lines, $this->renderSqlNodes($nodes, $this->scope));
             $lines[] = "{$sql} = \\Archetype\\Codegen\\Runtime\\SqlFragments::normalizeSql(implode('', {$parts}){$this->dialectArg});";
             $lines[] = "if ({$sql} === '') {";
-            $lines[] = "    throw new \\RuntimeException('Empty SQL for {$statement->getId()}');";
+            $lines[] = "    throw new \\RuntimeException('Empty SQL for {$this->id}');";
             $lines[] = "}";
         } else {
             $lines = array_merge($lines, $this->renderFieldUpdate($update, $context));
         }
-        array_push($lines, ...$this->renderStatementPolicies());
-        if ($statement->getReturning() !== null) {
-            $columns = var_export($statement->getReturning(), true);
-            $lines[] = "{$sql} = \\Archetype\\Codegen\\Runtime\\SqlClauses::appendReturningClause({$sql}, {$columns}{$this->dialectArg});";
-        }
+        array_push($lines, ...$this->renderDeferred());
         $this->appendBindings($lines, array_values($variant->bindings), $context);
         array_push($lines, ...$this->renderFilters());
         return $lines;
@@ -94,13 +89,13 @@ final class SqlNodeRenderer extends SqlVisitor
     }
 
     /** @return string[] */
-    public function renderStatementPolicies(): array
+    public function renderDeferred(): array
     {
         $sql = $this->context->sql;
         $lines = [];
         if ($this->variant->checkRawBoundaries) {
             $lines[] = "if ({$this->context->syntax} === 'portable') {";
-            $lines[] = "    \\Archetype\\Codegen\\Runtime\\SqlBoundaries::assertPortable({$sql}, '{$this->statement->getId()}');";
+            $lines[] = "    \\Archetype\\Codegen\\Runtime\\SqlBoundaries::assertPortable({$sql}, '{$this->id}');";
             $lines[] = '}';
         }
         $policy = $this->variant->deferred;
@@ -110,7 +105,6 @@ final class SqlNodeRenderer extends SqlVisitor
         if ($policy->insert !== []) {
             $lines[] = "{$sql} = \\Archetype\\Codegen\\Runtime\\SqlClauses::applyInsertPolicy({$sql}, "
                 . PhpLiteral::renderArrayLiteral($policy->insert, 8) . $this->dialectArg . ');';
-            return $lines;
         }
         foreach ($policy->assignments as $assignment) {
             $assignmentExpr = var_export($assignment, true);
@@ -119,6 +113,10 @@ final class SqlNodeRenderer extends SqlVisitor
         foreach ($policy->conditions as $condition) {
             $clause = var_export($condition, true);
             $lines[] = "{$sql} = \\Archetype\\Codegen\\Runtime\\SqlClauses::appendWhereClause({$sql}, {$clause}{$this->dialectArg});";
+        }
+        if ($policy->returning !== null) {
+            $columns = var_export($policy->returning, true);
+            $lines[] = "{$sql} = \\Archetype\\Codegen\\Runtime\\SqlClauses::appendReturningClause({$sql}, {$columns}{$this->dialectArg});";
         }
         return $lines;
     }
@@ -157,7 +155,7 @@ final class SqlNodeRenderer extends SqlVisitor
         $bindVar = $scope->bind;
         $partsVar = $scope->parts;
         $pad = str_repeat(' ', $scope->indent);
-        $textMode = $this->statement->getTextSubstitution();
+        $textMode = $this->textSubstitution;
         $lines = [];
         $localParams = [];
         $regularParams = [];

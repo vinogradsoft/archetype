@@ -3,10 +3,10 @@ declare(strict_types=1);
 
 namespace Test\Unit;
 
+use Archetype\Codegen\CompiledMapping;
 use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\Planning\BatchEmissionPath;
 use Archetype\Codegen\Planning\CrudEmissionPath;
-use Archetype\Codegen\Planning\DirectWritePlan;
 use Archetype\Codegen\Planning\GraphArgument;
 use Archetype\Codegen\Planning\KeySourceKind;
 use Archetype\Codegen\Planning\LinkAction;
@@ -77,7 +77,7 @@ final class WriteOperationPlannerTest extends TestCase
     public function testDirectMoveDropsTheSnapshotWhileTheGraphReplacesIt(): void
     {
         $fixture = 'codegen/codegen-post-select-collection-cache-quoted';
-        $direct = $this->direct($fixture)->targets['updateComment'][0];
+        $direct = $this->compile($fixture)->dml('updateComment')->direct->targets[0];
         $graph = $this->plan($fixture, 'CommentMap')->update;
         self::assertSame(SnapshotAction::REMOVE_IF_KEY_CHANGED, $direct->snapshot);
         self::assertSame(SnapshotAction::REPLACE, $graph->snapshot);
@@ -95,7 +95,7 @@ final class WriteOperationPlannerTest extends TestCase
     public function testDirectAndGraphRecoveryOnlyNeedTheLookupOnSnapshotMiss(): void
     {
         $fixture = 'codegen/codegen-post-select-collection-cache-graph-fields';
-        $direct = $this->direct($fixture)->targets['updateComment'][0];
+        $direct = $this->compile($fixture)->dml('updateComment')->direct->targets[0];
         $graph = $this->plan($fixture, 'CommentMap')->update;
         self::assertSame(CrudEmissionPath::UPDATE_SNAPSHOT_DUAL_FALLBACK_LOOKUP, $direct->emission->path);
         self::assertSame(WriteGraphEmissionPath::SNAPSHOT_MISS_LOOKUP_DUAL, $graph->evictions[0]->path);
@@ -109,10 +109,10 @@ final class WriteOperationPlannerTest extends TestCase
 
     public function testStableOwnerAndDeleteOnlyUseTheRequiredSources(): void
     {
-        $plan = $this->direct('codegen/codegen-post-select-collection-cache');
-        self::assertSame(SnapshotAction::NONE, $plan->owners['updatePost'][0]->snapshot);
-        self::assertSame(SnapshotAction::REMOVE, $plan->owners['deletePost'][0]->snapshot);
-        $delete = $plan->targets['deleteComment'][0];
+        $plan = $this->compile('codegen/codegen-post-select-collection-cache');
+        self::assertSame(SnapshotAction::NONE, $plan->dml('updatePost')->direct->owners[0]->snapshot);
+        self::assertSame(SnapshotAction::REMOVE, $plan->dml('deletePost')->direct->owners[0]->snapshot);
+        $delete = $plan->dml('deleteComment')->direct->targets[0];
         self::assertSame(SnapshotAction::REMOVE, $delete->snapshot);
         self::assertSame(CrudEmissionPath::DELETE_LOOKUP_ONLY, $delete->emission->path);
         self::assertNull($delete->current);
@@ -122,14 +122,14 @@ final class WriteOperationPlannerTest extends TestCase
 
     public function testLinkUsesOwnerAndBatchMoveNeedsBothKeys(): void
     {
-        $links = $this->direct('codegen/codegen-relation-link-collection-cache');
-        $link = $links->relations['linkUserProject'][0];
+        $links = $this->compile('codegen/codegen-relation-link-collection-cache');
+        $link = $links->dml('linkUserProject')->direct->relations[0];
         self::assertSame(RelationMutationEmissionPath::OWNER_CURRENT, $link->path);
         self::assertSame('user', $link->arguments->paramSources[0]['sourceParam']);
         self::assertNull($link->lookup);
 
-        $batches = $this->direct('codegen/codegen-relation-update-batch-collection-cache');
-        $move = $batches->relations['updateProjectsBatch'][0];
+        $batches = $this->compile('codegen/codegen-relation-update-batch-collection-cache');
+        $move = $batches->dml('updateProjectsBatch')->direct->relations[0];
         self::assertSame(BatchEmissionPath::UPDATE_DUAL, $move->path);
         self::assertSame('items', $move->batchParam);
         self::assertSame(['userId' => 'userId'], $move->current->paramProperties);
@@ -146,7 +146,7 @@ final class WriteOperationPlannerTest extends TestCase
             'project' => ['child' => true, 'property' => null],
         ], $link['link']->arguments);
         self::assertFalse($link['unlinkByOwner']->needsChild);
-        self::assertSame('unlinkUserProjects', $link['unlinkByOwner']->statement->getId());
+        self::assertSame('unlinkUserProjects', $link['unlinkByOwner']->statementId);
         self::assertNull($link['unlink']);
     }
 
@@ -162,7 +162,7 @@ final class WriteOperationPlannerTest extends TestCase
         $xml = preg_replace_callback('~<collection\b.*?/>~s', static fn(array $match): string =>
             $match[0] . str_replace(['"projects"', 'users.projects'], ['"backup"', 'users.backup'], $match[0]), $xml);
         $mapping = (new MappingCompiler())->compileXml($xml);
-        self::assertSame($mapping->writeGraph, $mapping->writes->graph);
+        self::assertTrue($mapping->writes->graph->enabled);
         $updates = $mapping->writes->operations['UserMap']->relations->linkUpdates;
         self::assertSame([
             LinkAction::ReadAndValidate, LinkAction::ReadAndValidate,
@@ -175,15 +175,14 @@ final class WriteOperationPlannerTest extends TestCase
         self::assertSame($updates[1]->operation, $updates[5]->operation);
     }
 
-    private function direct(string $fixture): DirectWritePlan
+    private function compile(string $fixture): CompiledMapping
     {
         $xml = file_get_contents(__DIR__ . '/../fixtures/xml/' . $fixture . '.xml');
-        return (new MappingCompiler())->compileXml($xml)->writes->direct;
+        return (new MappingCompiler())->compileXml($xml);
     }
 
     private function plan(string $fixture, string $id): MapWritePlan
     {
-        $xml = file_get_contents(__DIR__ . '/../fixtures/xml/' . $fixture . '.xml');
-        return (new MappingCompiler())->compileXml($xml)->writes->operations[$id];
+        return $this->compile($fixture)->writes->operations[$id];
     }
 }

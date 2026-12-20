@@ -237,6 +237,10 @@ final class SqlClauses
     /** @param 'portable'|'standard'|'mysql'|'sqlite' $dialect */
     public static function appendReturningClause(string $sql, string $columns, string $dialect = 'portable'): string
     {
+        // A text substitution or a dynamic branch can introduce a clause after parsing.
+        if (self::hasTopLevelReturning($sql, $dialect)) {
+            throw new \RuntimeException('returning attribute is not allowed when SQL already contains RETURNING');
+        }
         return SqlBoundaries::beforeClause($sql, ' ', $dialect) . 'RETURNING ' . $columns;
     }
 

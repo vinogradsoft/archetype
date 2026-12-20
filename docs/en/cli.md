@@ -88,7 +88,9 @@ Use the same ordered inputs, SQL profile, fetch profile and target as `codegen`.
 
 In JSON, `source` identifies the winning XML definition or PHP method. Compare `requestedProfile` with `profile` to spot a fallback. Check `inputs` for each path, its source, root, declared type and access strategy. A loop-local name also has a `scope`. For `user.id`, a selected getter appears under `method`. Each entry in `variants` gives the SQL and binding sources. When the final shape depends on the call, `sql` is `null`. Check `runtime` and the template or dynamic nodes. Loop placeholders depend on the actual items. The report also covers policies, identity tracking, relation loading, caches, write order and any separate `selectKey`. Lazy relations include the proxy class, loader and collection reset strategy when applicable.
 
-The command writes no classes and opens no database connection. It shows the mapper compiler's decisions. Use `diagnostics` for driver checks and the database's own tools for execution plans.
+Check `result` alongside `returnType` and `allowsNull`. For example, `rows` means a list of raw rows and `returningKey` means the first column of the returned row supplies the key. If the final clause depends on the arguments, `deferred.returning` in the variant shows which columns will be requested after the SQL is assembled.
+
+The command writes no classes and opens no database connection. It shows the mapper compiler's decisions. Use `diagnostics` for driver checks and the database's own tools for execution plans. The optional `--schema` check uses the selected static SQL, including columns added by insert policies.
 
 ## Inspect an XML merge
 

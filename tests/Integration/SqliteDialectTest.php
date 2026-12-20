@@ -107,7 +107,7 @@ XML;
   <select id="read" resultType="array">SELECT [#{value}] --2 + #{extra}</select>
 </mapper>
 XML);
-        $plan = $mapping->sql['read'];
+        $plan = $mapping->statement('read')->sql;
         self::assertSame(['value' => 'value'], $plan->forDialect(SqlDialect::PgSql)->bindings);
         self::assertSame(['value' => 'value', 'extra' => 'extra'], $plan->forDialect(SqlDialect::MySql)->bindings);
         self::assertSame([], $plan->forDialect(SqlDialect::Sqlite)->bindings);
@@ -154,7 +154,7 @@ XML, dialect: SqlDialect::Sqlite);
   <select id="item" resultType="array">SELECT (ARRAY[#{value}])[#{index}]</select>
 </mapper>
 XML, dialect: SqlDialect::PgSql);
-        $variant = $mapping->sql['item']->primary;
+        $variant = $mapping->statement('item')->sql->primary;
         self::assertSame('SELECT (ARRAY[:value])[:index]', $variant->sql);
         self::assertSame(['value' => 'value', 'index' => 'index'], $variant->bindings);
     }

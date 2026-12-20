@@ -5,24 +5,29 @@ namespace Archetype\Codegen\Generator;
 
 use Archetype\Codegen\CompiledMapping;
 use Archetype\Codegen\Ir\ResultMapIr;
-use Archetype\Codegen\Ir\StatementIr;
 use Archetype\Codegen\Php\MapperSymbols;
 use Archetype\Codegen\Php\ResultMapMethods;
+use Archetype\Codegen\Planning\CompiledStatement;
 
 final readonly class GeneratorContext
 {
     public MapperSymbols $symbols;
     /** @var array<string, StatementParameters> */
-    public array $parameters;
+    private array $parameters;
 
-    public function __construct(CompiledMapping $mapping)
+    public function __construct(public CompiledMapping $mapping)
     {
         $this->symbols = $mapping->symbols;
         $parameters = [];
-        foreach ($mapping->mapper->getStatements() as $statement) {
-            $parameters[$statement->getId()] = new StatementParameters($statement);
+        foreach ($mapping->statements as $statement) {
+            $parameters[$statement->id] = new StatementParameters($statement->parameterOrder, $statement->signature);
         }
         $this->parameters = $parameters;
+    }
+
+    public function parameters(CompiledStatement $statement): StatementParameters
+    {
+        return $this->parameters[$statement->id];
     }
 
     public function methods(ResultMapIr $map): ResultMapMethods
@@ -113,11 +118,11 @@ final readonly class GeneratorContext
         };
     }
 
-    public function renderReturnDecl(StatementIr $statement): string
+    public function renderReturnDecl(CompiledStatement $statement): string
     {
-        $type = $statement->getReturnType() ?? 'mixed';
-        $nullable = $statement->returnAllowsNull() && $type !== 'mixed' && $type !== 'null';
-        $qualifier = $statement->getMethodSignature()?->returnType->className() === null ? '' : '\\';
+        $type = $statement->returnType ?? 'mixed';
+        $nullable = $statement->allowsNull && $type !== 'mixed' && $type !== 'null';
+        $qualifier = $statement->signature?->returnType->className() === null ? '' : '\\';
         return ': ' . ($nullable ? '?' : '') . $qualifier . $type;
     }
 }

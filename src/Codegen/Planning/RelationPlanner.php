@@ -14,69 +14,64 @@ final class RelationPlanner
     private int $selectRelationIndex = 0;
     /** @var array<string, RelationNode> */
     private array $roots = [];
-    /** @var array<string, RelationPlan> */
-    private array $plans = [];
+    /** @var array<string, true> */
+    private readonly array $secondary;
+    /** @var array<string, LazyRelationPlan> Includes owners without a root SELECT. */
+    public readonly array $lazy;
 
-    /**
-     * @param array<string, RelationQuery> $queries
-     * @param array<string, LazyRelationPlan> $lazy
-     */
+    /** @param array<string, RelationQuery> $queries */
     public function __construct(
         private readonly MapperIr $mapper,
         private readonly array $queries,
-        private readonly array $lazy,
     ) {
         // Secondary loaders can consume the DataAccess rows directly, including by offset.
-        $secondary = [];
-        foreach ($queries as $query) {
-            $secondary[$query->select->getId()] = true;
-            if ($query->batchSelect !== null) {
-                $secondary[$query->batchSelect->getId()] = true;
+        $secondary = $lazy = [];
+        foreach ($queries as $key => $query) {
+            $secondary[$query->selectId] = true;
+            if ($query->batchSelectId !== null) {
+                $secondary[$query->batchSelectId] = true;
+            }
+            if ($query->relation->isLazy()) {
+                $lazy[$key] = LazyRelationPlanner::plan($mapper, $query);
             }
         }
-
-        foreach ($mapper->getStatements() as $statement) {
-            $id = $statement->getResultMapId();
-            if ($statement->getKind() !== StatementIr::KIND_SELECT || $id === null || $statement->getReturnType() === 'void') {
-                continue;
-            }
-            $map = $mapper->getResultMap($id);
-            if (!$map?->hasRelations()) {
-                continue;
-            }
-            $root = $this->root($map);
-            $joined = $selects = [];
-            $this->collect($root, $joined, $selects);
-            $method = $statement->getId();
-            // Finish fetching all locked rows before refreshing any managed instance.
-            $refresh = $statement->getLockMode() !== null;
-            if ($refresh || $joined === [] || $selects !== [] || $statement->getResultCacheTtl() !== null || isset($secondary[$method])) {
-                $this->plans[$method] = new RelationPlan($root, $joined, $selects, [], [], $refresh, $statement->getClient());
-                continue;
-            }
-
-            // Until the final fetch, paths of the same type share objects through their local indexes.
-            $deferred = [];
-            $indexes = [];
-            foreach ([$root, ...$joined] as $node) {
-                if ($node->idColumns !== []) {
-                    $deferred[] = $node;
-                    $indexes[ltrim($node->resultMap->getIdentityType(), '\\')][] = $node->id;
-                }
-            }
-            $peers = [];
-            foreach ($indexes as $paths) {
-                foreach ($paths as $nodeId) {
-                    $peers[$nodeId] = array_values(array_diff($paths, [$nodeId]));
-                }
-            }
-            $this->plans[$method] = new RelationPlan($root, $joined, $selects, $deferred, $peers, false, $statement->getClient());
-        }
+        $this->secondary = $secondary;
+        $this->lazy = $lazy;
     }
 
     public function forStatement(StatementIr $statement): ?RelationPlan
     {
-        return $this->plans[$statement->getId()] ?? null;
+        $id = $statement->getResultMapId();
+        $map = $id === null ? null : $this->mapper->getResultMap($id);
+        if (!$map?->hasRelations()) {
+            return null;
+        }
+        $root = $this->root($map);
+        $joined = $selects = [];
+        $this->collect($root, $joined, $selects);
+        $method = $statement->getId();
+        // Finish fetching all locked rows before refreshing any managed instance.
+        $refresh = $statement->getLockMode() !== null;
+        if ($refresh || $joined === [] || $selects !== [] || $statement->getResultCacheTtl() !== null || isset($this->secondary[$method])) {
+            return new RelationPlan($root, $joined, $selects, [], [], $refresh, $statement->getClient());
+        }
+
+        // Until the final fetch, paths of the same type share objects through their local indexes.
+        $deferred = [];
+        $indexes = [];
+        foreach ([$root, ...$joined] as $node) {
+            if ($node->idColumns !== []) {
+                $deferred[] = $node;
+                $indexes[ltrim($node->resultMap->getIdentityType(), '\\')][] = $node->id;
+            }
+        }
+        $peers = [];
+        foreach ($indexes as $paths) {
+            foreach ($paths as $nodeId) {
+                $peers[$nodeId] = array_values(array_diff($paths, [$nodeId]));
+            }
+        }
+        return new RelationPlan($root, $joined, $selects, $deferred, $peers, false, $statement->getClient());
     }
 
     private function root(ResultMapIr $resultMap): RelationNode

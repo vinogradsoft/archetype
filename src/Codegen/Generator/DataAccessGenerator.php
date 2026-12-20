@@ -3,16 +3,16 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Generator;
 
-use Archetype\Codegen\CompiledMapping;
 use Archetype\Codegen\Generator\Renderer\CacheDependencies;
 use Archetype\Codegen\Generator\Renderer\ParameterRenderer;
 use Archetype\Codegen\Generator\Renderer\PropertyAccessRenderer;
 use Archetype\Codegen\Generator\Renderer\SqlPlanRenderer;
-use Archetype\Codegen\Ir\SelectKeyIr;
-use Archetype\Codegen\Ir\StatementIr;
 use Archetype\Codegen\Php\GeneratedNames;
+use Archetype\Codegen\Planning\CompiledDml;
+use Archetype\Codegen\Planning\CompiledSelect;
+use Archetype\Codegen\Planning\CompiledStatement;
+use Archetype\Codegen\Planning\DmlResult;
 use Archetype\Codegen\Planning\SqlPlan;
-use Archetype\Codegen\Planning\StatementReadPlan;
 use Archetype\Database\ClientRegistryInterface;
 
 final class DataAccessGenerator
@@ -23,7 +23,6 @@ final class DataAccessGenerator
     public function __construct(
         private readonly GeneratorContext $context,
         private readonly PhpClassWriter $classes,
-        private readonly CompiledMapping $mapping,
     ) {
         $this->propertyAccess = new PropertyAccessRenderer($this->context);
         $this->sql = new SqlPlanRenderer(new ParameterRenderer($this->propertyAccess));
@@ -31,30 +30,27 @@ final class DataAccessGenerator
 
     public function render(string $dataAccessClass): string
     {
-        $mapper = $this->mapping->mapper;
+        $mapper = $this->context->mapping->mapper;
         $namespace = GeneratedNames::namespaceOf($dataAccessClass);
         $class = GeneratedNames::shortClass($dataAccessClass);
 
         $this->propertyAccess->reset();
 
         $methods = [];
-        foreach ($mapper->getStatements() as $statement) {
-            $plan = $this->mapping->sql[$statement->getId()];
-            $methods[] = $this->renderDataAccessMethod($statement, $plan);
-
-            if ($plan->selectKey !== null) {
-                $selectKeyName = GeneratedNames::selectKey($statement->getId());
-                $methods[] = $this->renderSelectKeyMethod($statement, $selectKeyName, $plan->selectKey);
+        foreach ($this->context->mapping->statements as $statement) {
+            $methods[] = $this->renderDataAccessMethod($statement);
+            if ($statement instanceof CompiledDml && $statement->sql->selectKey !== null) {
+                $methods[] = $this->renderSelectKeyMethod($statement, $statement->sql->selectKey);
             }
         }
 
         $bodyWriter = new CodeWriter();
         $hasBody = false;
-        if ($this->mapping->cache->needsQueryCache()) {
+        if ($this->context->mapping->cache->needsQueryCache()) {
             $bodyWriter->addBlock($this->renderResultCacheSupport(), 0);
             $hasBody = true;
         }
-        if ($this->mapping->symbols->transactionAccess) {
+        if ($this->context->mapping->symbols->transactionAccess) {
             $bodyWriter->addBlock($this->renderTransactionAccess(), $hasBody ? 2 : 0);
             $hasBody = true;
         }
@@ -66,7 +62,7 @@ final class DataAccessGenerator
             $bodyWriter->addBlock($this->propertyAccess->renderPropertyHelpers($mapper), $hasBody ? 2 : 0);
             $hasBody = true;
         }
-        $cacheParameters = CacheDependencies::parameters($this->mapping->cache->needsQueryCache(), promote: true);
+        $cacheParameters = CacheDependencies::parameters($this->context->mapping->cache->needsQueryCache(), promote: true);
         $body = $bodyWriter->toString();
 
         $body = <<<PHP
@@ -79,49 +75,41 @@ PHP;
         return $this->classes->render($namespace, $class, $body, imports: [ClientRegistryInterface::class]);
     }
 
-    private function renderClientCall(StatementIr|SelectKeyIr $statement, ParamContext $context, string $bind): string
+    private function renderClientCall(CompiledStatement $statement, ParamContext $context, string $bind): string
     {
-        $kind = $statement instanceof SelectKeyIr ? StatementIr::KIND_SELECT : $statement->getKind();
         $client = $context->client;
         $arguments = $bind === 'null' ? $context->sql : "{$context->sql}, {$bind}";
-        $read = $statement instanceof StatementIr ? ($this->mapping->reads->statements[$statement->getId()] ?? null) : null;
-        if ($read?->stream) {
-            if ($kind !== StatementIr::KIND_SELECT) {
-                throw new \RuntimeException('Streaming is supported only for select statements');
-            }
-            if ($statement->getResultMapId() === null) {
+        if ($statement instanceof CompiledSelect && $statement->options->stream) {
+            if ($statement->map === null) {
                 $arguments .= ', firstColumn: true';
             }
             return "{$client}->selectStream({$arguments})";
         }
 
-        if ($read?->cursor) {
+        if ($statement instanceof CompiledSelect && $statement->cursor) {
             return "{$client} instanceof \\Archetype\\Database\\ProviderCapabilitiesProvider"
                 . " && !{$client}->providerCapabilities()->supports(\\Archetype\\Database\\ProviderCapabilities::FEATURE_STREAM)\n"
                 . "            ? {$client}->select({$arguments})\n"
                 . "            : {$client}->selectStream({$arguments})";
         }
 
-        return match ($kind) {
-            StatementIr::KIND_SELECT, StatementIr::KIND_INSERT, StatementIr::KIND_UPDATE, StatementIr::KIND_DELETE =>
-                "{$client}->{$kind}({$arguments})",
-            default => throw new \RuntimeException("Unsupported statement kind: {$kind}"),
-        };
+        return "{$client}->{$statement->kind}({$arguments})";
     }
 
-    private function renderDataAccessMethod(StatementIr $statement, SqlPlan $plan): string
+    private function renderDataAccessMethod(CompiledStatement $statement): string
     {
-        $read = $this->mapping->reads->statements[$statement->getId()] ?? null;
-        $returnType = $read?->stream || $read?->cursor ? 'iterable' : 'array';
-        $methodName = $statement->getId();
-        $parameters = $this->context->parameters[$methodName];
+        $plan = $statement->sql;
+        $returnType = $statement instanceof CompiledSelect && ($statement->options->stream || $statement->cursor)
+            ? 'iterable' : 'array';
+        $methodName = $statement->id;
+        $parameters = $this->context->parameters($statement);
         $context = new ParamContext(
-            $parameters->scope($statement->getBindNames()), $this->mapping->bindings[$methodName], $plan->keys,
+            $parameters->scope($statement->bindNames), $statement->bindings, $plan->keys,
         );
-        $client = var_export($statement->getClient(), true);
+        $client = var_export($statement->client, true);
         $lines = ["{$context->client} = \$this->clientRegistry->get({$client});"];
         array_push($lines, ...$this->renderCapabilityGuardLines($statement, $context));
-        if ($statement->getLockMode() !== null) {
+        if ($plan->lock !== null) {
             // Binding a property or applying a policy can run application code.
             $lock = $context->scope->local('__lockScope');
             $lines[] = "{$lock} = new \\Archetype\\Database\\TransactionScope({$context->client}->getTransactionManager());";
@@ -129,10 +117,11 @@ PHP;
 
         [$setup, $bind] = $this->sql->render($statement, $plan, $context);
         array_push($lines, ...$setup);
-        $dialect = $read !== null && $statement->hasRuntimeSelectOptions() ? $this->sql->optionDialect($plan, $context) : '';
-        if ($read !== null) {
+        $dialect = '';
+        if ($statement instanceof CompiledSelect && $statement->runtimeOptions) {
+            $dialect = $this->sql->optionDialect($plan, $context);
             array_push($lines, ...$this->renderSoftDeleteOption($statement, $context, $dialect));
-            $options = $this->renderSelectOptions($read, $statement->getPolicyScopeParam(), $context, $dialect);
+            $options = $this->renderSelectOptions($statement, $context, $dialect);
             if ($options !== [] && $bind !== $context->bind) {
                 // A dialect-specific expression can yield null, while options require an array.
                 $values = $bind === 'null' ? '[]' : ($plan->alternatives === [] ? $bind : $bind . ' ?? []');
@@ -141,9 +130,9 @@ PHP;
             }
             array_push($lines, ...$options);
         }
-        $execution = $statement->isBulk()
+        $execution = $statement instanceof CompiledDml && $statement->bulkParam !== null
             ? $this->renderBulkExecution($statement, $context, $bind)
-            : $this->renderExecutionLines($statement, $context, $bind, $plan, $dialect);
+            : $this->renderExecutionLines($statement, $context, $bind, $dialect);
         $body = CodeWriter::fromLines([...$lines, ...$execution], 8);
 
         return <<<PHP
@@ -156,15 +145,15 @@ PHP;
 
     /** @return list<string> */
     private function renderSelectOptions(
-        StatementReadPlan $read,
-        ?string $policyScopeParam,
+        CompiledSelect $read,
         ParamContext $context,
         string $dialect,
     ): array {
-        if ($read->modifiers === [] && $policyScopeParam === null) {
+        $policyScopeParam = $read->options->policyScopeParam;
+        if ($read->bindings->modifiers === [] && $policyScopeParam === null) {
             return [];
         }
-        $options = array_map(static fn(string $name): string => '$' . $name, $read->modifiers);
+        $options = array_map(static fn(string $name): string => '$' . $name, $read->bindings->modifiers);
         $criteriaParam = $options['criteria'] ?? null;
         $projectionParam = $options['projection'] ?? null;
         $paginationParam = $options['pagination'] ?? null;
@@ -216,21 +205,16 @@ PHP;
     }
 
     /** @return list<string> */
-    private function renderBulkExecution(StatementIr $statement, ParamContext $context, string $bindExpr): array
+    private function renderBulkExecution(CompiledDml $statement, ParamContext $context, string $bindExpr): array
     {
-        $kind = $statement->getKind();
-        if ($kind !== StatementIr::KIND_INSERT && $kind !== StatementIr::KIND_UPDATE && $kind !== StatementIr::KIND_DELETE) {
-            throw new \RuntimeException("bulkParam is supported only for DML statements: {$statement->getId()}");
-        }
-
-        $bulkParam = $statement->getBulkParam()
-            ?? throw new \LogicException("Missing bulkParam for bulk statement: {$statement->getId()}");
+        $kind = $statement->kind;
+        $bulkParam = $statement->bulkParam;
         $item = $context->scope->local('__bulkItem');
         $total = $context->scope->fresh('__totalRowCount');
         $lastId = $context->scope->fresh('__lastInsertId');
         $result = $context->scope->fresh('__result');
         $lines = ["{$total} = 0;"];
-        if ($kind === StatementIr::KIND_INSERT) {
+        if ($kind === CompiledDml::INSERT) {
             $lines[] = "{$lastId} = null;";
         }
         $loop = ["foreach (\${$bulkParam} as {$item}) {"];
@@ -242,13 +226,13 @@ PHP;
         }
         $loop[] = "    {$result} = {$context->client}->{$kind}({$arguments});";
         $loop[] = "    {$total} += (int)({$result}['rowCount'] ?? 0);";
-        if ($kind === StatementIr::KIND_INSERT) {
+        if ($kind === CompiledDml::INSERT) {
             $loop[] = "    if (array_key_exists('lastInsertId', {$result}) && {$result}['lastInsertId'] !== null) {";
             $loop[] = "        {$lastId} = (string){$result}['lastInsertId'];";
             $loop[] = "    }";
         }
         $loop[] = "}";
-        if ($this->invalidatesQueries($statement)) {
+        if ($statement->invalidateQueries !== null) {
             // Outside a transaction earlier rows may already be committed when a later item fails.
             $lines[] = 'try {';
             foreach ($loop as $line) {
@@ -262,7 +246,7 @@ PHP;
         } else {
             array_push($lines, ...$loop);
         }
-        if ($kind === StatementIr::KIND_INSERT) {
+        if ($kind === CompiledDml::INSERT) {
             $lines[] = "return ['lastInsertId' => {$lastId}, 'rowCount' => {$total}, 'rows' => []];";
         } else {
             $lines[] = "return ['rowCount' => {$total}];";
@@ -272,17 +256,16 @@ PHP;
 
     /** @return list<string> */
     private function renderExecutionLines(
-        StatementIr $statement,
+        CompiledStatement $statement,
         ParamContext $context,
         string $bindVar,
-        SqlPlan $plan,
         string $dialect,
     ): array {
         $lines = [];
         $client = $context->client;
         $sql = $context->sql;
         $bind = $context->bind;
-        $resultCacheTtl = $statement->getResultCacheTtl();
+        $plan = $statement->sql;
         if ($plan->lock !== null) {
             $lock = $context->scope->local('__lockScope');
             $clauses = var_export($plan->lock, true);
@@ -293,34 +276,32 @@ PHP;
                 $lines[] = "{$bind} = {$bindVar};";
                 $bindVar = $bind;
             }
-            $label = var_export('select ' . $statement->getId(), true);
+            $label = var_export('select ' . $statement->id, true);
             $lines[] = "{$sql} = \\Archetype\\Codegen\\Runtime\\SqlExecution::appendLock({$client}, {$lock}, {$sql}, {$label}, {$clauses}{$dialect});";
         }
         if ($bindVar === $bind) {
             $lines[] = "{$bind} = {$bind} !== [] ? {$bind} : null;";
         }
-        if ($statement->getLockMode() !== null) {
+        if ($statement instanceof CompiledSelect && $plan->lock !== null) {
             $lock = $context->scope->local('__lockScope');
             $rows = $context->scope->fresh('__rows');
             $lines[] = "{$rows} = " . $this->renderClientCall($statement, $context, $bindVar) . ';';
             $lines[] = "{$lock}->assertLock();";
-            $lines[] = $this->mapping->reads->select($statement)->stream
+            $lines[] = $statement->options->stream
                 ? "return {$lock}->guardLockedRows({$rows});"
                 : "return {$rows};";
-        } elseif ($statement->getKind() === StatementIr::KIND_SELECT && $resultCacheTtl !== null) {
-            $region = var_export($statement->getResultCacheRegion(), true);
-            $source = var_export($statement->getClient(), true);
-            [$read, $ttl] = match ($statement->getResultCacheMode()) {
-                StatementIr::RESULT_CACHE_MODE_NORMAL => ['true', $resultCacheTtl],
-                StatementIr::RESULT_CACHE_MODE_GET => ['true', 'null'],
-                StatementIr::RESULT_CACHE_MODE_PUT, StatementIr::RESULT_CACHE_MODE_REFRESH => ['false', $resultCacheTtl],
-            };
+        } elseif ($statement instanceof CompiledSelect && $statement->queryCache !== null) {
+            $cache = $statement->queryCache;
+            $region = var_export($cache->region, true);
+            $source = var_export($statement->client, true);
+            $read = $cache->read ? 'true' : 'false';
+            $ttl = $cache->writeTtl ?? 'null';
             if ($bindVar !== $bind) {
                 $lines[] = "{$bind} = {$bindVar};";
                 $lines[] = "{$bind} = {$bind} !== [] ? {$bind} : null;";
             }
             $lines[] = "return \$this->queryCache()->select({$client}, {$source}, {$sql}, {$bind}, {$region}, read: {$read}, ttl: {$ttl});";
-        } elseif ($this->invalidatesQueries($statement)) {
+        } elseif ($statement instanceof CompiledDml && $statement->invalidateQueries !== null) {
             $result = $context->scope->fresh('__result');
             $lines[] = "{$result} = " . $this->renderClientCall($statement, $context, $bindVar) . ';';
             $lines[] = $this->renderResultCacheInvalidationCall($statement, $context);
@@ -331,27 +312,21 @@ PHP;
         return $lines;
     }
 
-    private function renderSelectKeyMethod(
-        StatementIr $statement,
-        string $methodName,
-        SqlPlan $plan,
-    ): string {
-        $selectKey = $statement->getSelectKey();
-        if ($selectKey === null) {
-            throw new \RuntimeException("Missing selectKey for method {$statement->getId()}");
-        }
-        $id = $statement->getId();
-        $parameters = $this->context->parameters[$id];
+    private function renderSelectKeyMethod(CompiledDml $statement, SqlPlan $plan): string
+    {
+        $methodName = GeneratedNames::selectKey($statement->id);
+        $parameters = $this->context->parameters($statement);
         $context = new ParamContext(
-            $parameters->scope($statement->getBindNames()), $this->mapping->bindings[$id], $plan->keys,
+            $parameters->scope($statement->bindNames), $statement->bindings, $plan->keys,
         );
         [$lines, $bind] = $this->sql->render($statement, $plan, $context);
-        $client = var_export($statement->getClient(), true);
+        $client = var_export($statement->client, true);
         array_unshift($lines, "{$context->client} = \$this->clientRegistry->get({$client});");
         if ($bind === $context->bind) {
             $bind = "{$bind} !== [] ? {$bind} : null";
         }
-        $lines[] = 'return ' . $this->renderClientCall($selectKey, $context, $bind) . ';';
+        $arguments = $bind === 'null' ? $context->sql : "{$context->sql}, {$bind}";
+        $lines[] = "return {$context->client}->select({$arguments});";
         $body = CodeWriter::fromLines($lines, 8);
 
         return <<<PHP
@@ -365,13 +340,13 @@ PHP;
     /**
      * @return string[]
      */
-    private function renderCapabilityGuardLines(StatementIr $statement, ParamContext $context): array
+    private function renderCapabilityGuardLines(CompiledStatement $statement, ParamContext $context): array
     {
         $client = $context->client;
-        $contextExpr = var_export($statement->getKind() . ' ' . $statement->getId(), true);
+        $contextExpr = var_export($statement->kind . ' ' . $statement->id, true);
         $lines = [];
 
-        if ($this->invalidatesQueries($statement)) {
+        if ($statement instanceof CompiledDml && $statement->invalidateQueries !== null) {
             $tx = $context->scope->local('__cacheTx');
             $lines[] = "{$tx} = {$client}->getTransactionManager();";
             $lines[] = "if ({$tx}->getLevel() === 0) {";
@@ -380,19 +355,22 @@ PHP;
             $lines[] = "    throw new \\LogicException('Query cache invalidation requires transaction hooks.');";
             $lines[] = '}';
         }
-        if ($this->mapping->reads->statements[$statement->getId()]->stream ?? false) {
+        if ($statement instanceof CompiledSelect && $statement->options->stream) {
             $lines[] = "\\Archetype\\Codegen\\Runtime\\SqlExecution::assertClientFeature({$client}, \\Archetype\\Database\\ProviderCapabilities::FEATURE_STREAM, {$contextExpr});";
         }
-        if ($statement->isBulk()) {
+        if (!$statement instanceof CompiledDml) {
+            return $lines;
+        }
+        if ($statement->bulkParam !== null) {
             $lines[] = "\\Archetype\\Codegen\\Runtime\\SqlExecution::assertClientFeature({$client}, \\Archetype\\Database\\ProviderCapabilities::FEATURE_BULK, {$contextExpr});";
         }
-        if ($statement->getUpsertDialect() !== null) {
+        if ($statement->insert?->upsertDialect !== null) {
             $lines[] = "\\Archetype\\Codegen\\Runtime\\SqlExecution::assertClientFeature({$client}, \\Archetype\\Database\\ProviderCapabilities::FEATURE_UPSERT, {$contextExpr});";
         }
-        if ($statement->getKind() === StatementIr::KIND_INSERT && $statement->getReturning() !== null) {
+        if ($statement->insert?->returning !== null) {
             $lines[] = "\\Archetype\\Codegen\\Runtime\\SqlExecution::assertClientFeature({$client}, \\Archetype\\Database\\ProviderCapabilities::FEATURE_RETURNING, {$contextExpr});";
-        } elseif ($statement->requiresLastInsertId()) {
-            $hint = var_export("insert {$statement->getId()}, specify returning or selectKey for the key", true);
+        } elseif ($statement->result === DmlResult::LastInsertId) {
+            $hint = var_export("insert {$statement->id}, specify returning or selectKey for the key", true);
             $lines[] = "\\Archetype\\Codegen\\Runtime\\SqlExecution::assertClientFeature({$client}, \\Archetype\\Database\\ProviderCapabilities::FEATURE_LAST_INSERT_ID, {$hint});";
         }
 
@@ -400,11 +378,11 @@ PHP;
     }
 
     /** @return string[] */
-    private function renderSoftDeleteOption(StatementIr $statement, ParamContext $context, string $dialect): array
+    private function renderSoftDeleteOption(CompiledSelect $statement, ParamContext $context, string $dialect): array
     {
         $lines = [];
-        $softDeleteColumn = $statement->getSoftDeleteColumn();
-        $withDeletedParam = $statement->getWithDeletedParam();
+        $softDeleteColumn = $statement->options->softDeleteColumn;
+        $withDeletedParam = $statement->options->withDeletedParam;
         if ($softDeleteColumn !== null && $withDeletedParam !== null) {
             $clauseExpr = var_export($softDeleteColumn . ' IS NULL', true);
             $sql = $context->sql;
@@ -415,17 +393,10 @@ PHP;
         return $lines;
     }
 
-    private function invalidatesQueries(StatementIr $statement): bool
-    {
-        return $this->mapping->cache->needsQueryCache()
-            && $statement->getKind() !== StatementIr::KIND_SELECT
-            && $statement->isResultCacheEvictEnabled();
-    }
-
-    private function renderResultCacheInvalidationCall(StatementIr $statement, ParamContext $context): string
+    private function renderResultCacheInvalidationCall(CompiledDml $statement, ParamContext $context): string
     {
         $tx = $context->scope->local('__cacheTx');
-        $regions = $statement->getResultCacheEvictRegions();
+        $regions = $statement->invalidateQueries;
         if ($regions === []) {
             return "\$this->queryCache()->invalidate({$tx});";
         }
@@ -436,7 +407,7 @@ PHP;
 
     private function renderResultCacheSupport(): string
     {
-        $regions = PhpLiteral::renderStringList($this->mapping->cache->queryRegions);
+        $regions = PhpLiteral::renderStringList($this->context->mapping->cache->queryRegions);
         return <<<PHP
     private ?\\Archetype\\Cache\\QueryResultCache \$queryCache = null;
 

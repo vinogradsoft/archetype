@@ -19,7 +19,7 @@ final class CodegenSqlIncludeTest extends TestCase
 </mapper>
 XML;
         $compiler = new MappingCompiler();
-        $variant = $compiler->compileXml($xml, dialect: SqlDialect::PgSql)->sql['find']->primary;
+        $variant = $compiler->compileXml($xml, dialect: SqlDialect::PgSql)->statement('find')->sql->primary;
         self::assertSame('SELECT 5 /* outer /* inner */ #{ghost} */ + :n', $variant->sql);
         self::assertSame(['n' => 'n'], $variant->bindings);
         $this->expectException(MappingException::class);

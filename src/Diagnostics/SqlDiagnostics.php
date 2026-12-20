@@ -21,10 +21,10 @@ final class SqlDiagnostics
         foreach ($mappers as $input) {
             $mapper = $input->mapper;
             $target = $input->dialect;
-            foreach ($mapper->getStatements() as $statement) {
-                $label = "[{$mapper->getNamespace()}] {$statement->getKind()} {$statement->getId()}: ";
+            foreach ($input->statements as $statement) {
+                $label = "[{$mapper->getNamespace()}] {$statement->kind} {$statement->id}: ";
                 try {
-                    $plan = $input->sql[$statement->getId()];
+                    $plan = $statement->sql;
                     $skip = StatementSql::runtimeShape($statement);
                     if ($skip !== null) {
                         $warnings[] = $label . $skip . ' skipped';
@@ -32,7 +32,7 @@ final class SqlDiagnostics
                             continue;
                         }
                     }
-                    $name = $statement->getClient();
+                    $name = $statement->client;
                     if (!$registry->has($name)) {
                         $warnings[] = $label . "client '{$name}' not registered";
                         continue;
@@ -63,7 +63,7 @@ final class SqlDiagnostics
                         continue;
                     }
                     try {
-                        $sql = StatementSql::staticSql($query, $statement->getId(), $client->providerCapabilities()->dialect);
+                        $sql = StatementSql::staticSql($query, $statement->id, $client->providerCapabilities()->dialect);
                         if ($sql === null) {
                             $warnings[] = $label . $part . 'text substitution skipped';
                             continue;

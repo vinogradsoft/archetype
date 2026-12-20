@@ -70,10 +70,10 @@ XML;
 SELECT 'C:\' AS path, #{id} AS n
 SQL, 'WindowsPath');
         $mapping = (new MappingCompiler())->compileXml($xml, dialect: SqlDialect::Sqlite);
-        $plan = $mapping->sql['find']->primary;
+        $plan = $mapping->statement('find')->sql->primary;
         self::assertSame(['id' => 'id'], $plan->bindings);
         self::assertStringContainsString(':id', $plan->sql);
-        $description = StatementExplanation::describe($mapping, $mapping->mapper->getStatement('find'));
+        $description = StatementExplanation::describe($mapping, 'find');
         self::assertSame(['id'], $description['parameters']);
         self::assertSame($plan->sql, $description['variants']['sqlite']['sql']);
         self::assertSame([['key' => 'id', 'source' => 'id']], $description['variants']['sqlite']['bindings']);

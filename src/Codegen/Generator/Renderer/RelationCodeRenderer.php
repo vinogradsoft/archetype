@@ -7,9 +7,8 @@ use Archetype\Codegen\Generator\GeneratorContext;
 use Archetype\Codegen\Generator\MethodScope;
 use Archetype\Codegen\Generator\PhpLiteral;
 use Archetype\Codegen\Ir\RelationMapIr;
-use Archetype\Codegen\Ir\StatementIr;
 use Archetype\Codegen\Php\GeneratedNames;
-use Archetype\Codegen\Planning\MapperReadPlan;
+use Archetype\Codegen\Planning\CompiledSelect;
 use Archetype\Codegen\Planning\RelationNode;
 use Archetype\Codegen\Planning\RelationPlan;
 use Archetype\Codegen\Planning\RelationQuery;
@@ -19,7 +18,6 @@ final class RelationCodeRenderer
 {
     public function __construct(
         private readonly GeneratorContext $context,
-        private readonly MapperReadPlan $reads,
         private readonly IdentityMapRenderer $identityMapRenderer,
         private readonly MethodScope $scope,
     ) {}
@@ -39,7 +37,7 @@ final class RelationCodeRenderer
     }
 
     public function renderSelectWithRelations(
-        StatementIr $statement,
+        CompiledSelect $statement,
         RelationPlan $plan,
         string $header,
         bool $indexed,
@@ -53,10 +51,9 @@ final class RelationCodeRenderer
         $key = $this->scope->local('key');
         $entity = $this->scope->local('entity');
         $item = $this->scope->local('item');
-        $methodName = $statement->getId();
-        $returnType = $statement->getReturnType();
-        $returnAllowsNull = $statement->returnAllowsNull();
-        $isCollection = $returnType === 'array' || $returnType === 'iterable';
+        $methodName = $statement->id;
+        $returnAllowsNull = $statement->allowsNull;
+        $isCollection = $statement->result->isCollection();
 
         $relationRoot = $plan->root;
         $rootKeyExpr = $this->context->renderInlineKeyExpr($row, $relationRoot->idColumns, '');
@@ -274,7 +271,7 @@ PHP;
             foreach ($values as $name => $value) {
                 $type = $relation->argumentTypes[$name] ?? null;
                 if ($type === 'int') {
-                    $error = var_export("Expected integer key for {$relation->select->getId()}({$name})", true);
+                    $error = var_export("Expected integer key for {$relation->selectId}({$name})", true);
                     $lines[] = "{$pad}    if (!is_int({$value})) {";
                     $lines[] = "{$pad}        if (!is_string({$value}) || (string)(int){$value} !== {$value}) {";
                     $lines[] = "{$pad}            throw new \\UnexpectedValueException({$error});";
@@ -295,7 +292,7 @@ PHP;
                 array_push($lines, ...$this->renderAssignment(
                     $objVar, $relation->property, $value, $relation->parentAssignAccess, $indent + 4,
                 ));
-            } elseif ($relation->batchSelect !== null) {
+            } elseif ($relation->batchSelectId !== null) {
                 $keyData = $relation->composite ? $params : reset($values);
                 $lines[] = "{$pad}    {$key} = " . $this->ownerKey($values) . ';';
                 $lines[] = "{$pad}    {$this->scope->local('__relKeys' . $id)}[{$key}] = {$keyData};";
@@ -303,16 +300,17 @@ PHP;
             } else {
                 $cache = $this->scope->local('__relCache' . $id);
                 $args = implode(', ', $values);
-                $method = $relation->select->getId();
+                $statement = $this->context->mapping->select($relation->selectId);
+                $method = $statement->id;
                 $lines[] = "{$pad}    {$key} = " . $this->ownerKey($values) . ';';
                 $lines[] = "{$pad}    if (!array_key_exists({$key}, {$cache})) {";
                 if ($relation->cacheId !== null) {
                     array_push($lines, ...$this->renderCachedCollectionSelectLoad(
-                        $relation->cacheId, $relation->select, $args, $params, "{$cache}[{$key}]", $indent + 8,
+                        $relation->cacheId, $statement, $args, $params, "{$cache}[{$key}]", $indent + 8,
                     ));
                 } else {
                     $lines[] = "{$pad}        {$cache}[{$key}] = \$this->{$method}({$args});";
-                    if ($this->reads->select($relation->select)->stream) {
+                    if ($statement->options->stream) {
                         $lines[] = "{$pad}        {$cache}[{$key}] = iterator_to_array({$cache}[{$key}], false);";
                     }
                 }
@@ -378,7 +376,7 @@ PHP;
     /** @return string[] */
     public function renderCachedCollectionSelectLoad(
         string $cacheId,
-        StatementIr $statement,
+        CompiledSelect $statement,
         string $args,
         string $params,
         string $result,
@@ -388,7 +386,7 @@ PHP;
         $data = $this->scope->local('__relData');
         $pad = str_repeat(' ', $indent);
         $relation = var_export($cacheId, true);
-        $method = $statement->getId();
+        $method = $statement->id;
         return [
             "{$pad}{$cacheKey} = \$this->l2CollectionCacheKey({$relation}, {$params});",
             "{$pad}{$data} = \$this->l2CollectionCacheLoadRows({$relation}, {$cacheKey});",
@@ -401,16 +399,16 @@ PHP;
     }
 
     /** @return list<string> */
-    public function renderHydrateRows(StatementIr $statement, string $source, string $result, int $indent): array
+    public function renderHydrateRows(CompiledSelect $statement, string $source, string $result, int $indent): array
     {
         $itemRow = $this->scope->local('__itemRow');
         $relTx = $this->scope->local('__relTx');
-        $hydrate = GeneratedNames::relationHydrator($statement->getId());
+        $hydrate = GeneratedNames::relationHydrator($statement->id);
         $pad = str_repeat(' ', $indent);
-        if ($this->reads->select($statement)->relations !== null) {
+        if ($statement->relations !== null) {
             return ["{$pad}{$result} = array_values(\$this->{$hydrate}({$source}));"];
         }
-        $managed = $this->reads->select($statement)->rowTransaction;
+        $managed = $statement->rowTransaction;
         $args = $managed ? "{$itemRow}, {$relTx}" : $itemRow;
         $lines = $managed ? $this->identityMapRenderer->renderReadTransaction($statement, $relTx, $indent) : [];
         $lines[] = "{$pad}{$result} = [];";
@@ -423,7 +421,7 @@ PHP;
     /** @return string[] */
     private function renderSelectBatchRelations(RelationPlan $parentPlan, int $indent): array
     {
-        if (!array_any($parentPlan->selects, static fn(RelationSelect $path): bool => $path->query->batchSelect !== null)) {
+        if (!array_any($parentPlan->selects, static fn(RelationSelect $path): bool => $path->query->batchSelectId !== null)) {
             return [];
         }
         $groups = $this->scope->local('__groups');
@@ -444,12 +442,12 @@ PHP;
         $pad = str_repeat(' ', $indent);
         foreach ($parentPlan->selects as $path) {
             $relation = $path->query;
-            $statement = $relation->batchSelect;
-            if ($statement === null) {
+            if ($relation->batchSelectId === null) {
                 continue;
             }
-            $method = $statement->getId();
-            $plan = $this->reads->select($statement)->relations;
+            $statement = $this->context->mapping->select($relation->batchSelectId);
+            $method = $statement->id;
+            $plan = $statement->relations;
             $keys = $this->scope->local('__relKeys' . $path->id);
             $objects = $this->scope->local('__relObjects' . $path->id);
             $lines[] = "{$pad}if ({$keys} !== []) {";
@@ -459,7 +457,7 @@ PHP;
                 $lines[] = "{$pad}    {$batchRows} = [];";
             } else {
                 $args = $batchRow;
-                if ($this->reads->select($statement)->rowTransaction) {
+                if ($statement->rowTransaction) {
                     array_push($lines, ...$this->identityMapRenderer->renderReadTransaction($statement, $batchTx, $indent + 4));
                     $args .= ", {$batchTx}";
                 }
@@ -670,7 +668,7 @@ PHP;
             if ($path->lazy !== null) {
                 continue;
             }
-            if ($relation->batchSelect !== null) {
+            if ($relation->batchSelectId !== null) {
                 $objectsVar = $this->scope->local('__relObjects' . $path->id);
                 $keysVar = $this->scope->local('__relKeys' . $path->id);
                 $lines[] = "{$pad}{$objectsVar} = [];";

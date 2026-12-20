@@ -11,6 +11,9 @@ use Archetype\Codegen\Ir\StatementIr;
 /** @internal One linked secondary read, independent of the path used to reach its owner. */
 final readonly class RelationQuery
 {
+    public string $selectId;
+    public ?string $batchSelectId;
+    public string $client;
     public string $property;
     public string $kind;
     public ?string $collectionClass;
@@ -28,11 +31,14 @@ final readonly class RelationQuery
         MapperIr $mapper,
         public ResultMapIr $parent,
         public RelationMapIr $relation,
-        public StatementIr $select,
-        public ?StatementIr $batchSelect,
+        StatementIr $select,
+        ?StatementIr $batchSelect,
         public ?ResultMapIr $target,
         public array $columns,
     ) {
+        $this->selectId = $select->getId();
+        $this->batchSelectId = $batchSelect?->getId();
+        $this->client = ($batchSelect ?? $select)->getClient();
         $this->kind = $relation->getKind();
         $this->property = $relation->getProperty();
         $this->collectionClass = $relation->getCollectionClass();

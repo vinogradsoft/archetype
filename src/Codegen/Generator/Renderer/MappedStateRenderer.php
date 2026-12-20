@@ -6,8 +6,8 @@ namespace Archetype\Codegen\Generator\Renderer;
 use Archetype\Codegen\Generator\GeneratorContext;
 use Archetype\Codegen\Ir\EmbeddableMapIr;
 use Archetype\Codegen\Ir\ResultMapIr;
-use Archetype\Codegen\Ir\StatementIr;
 use Archetype\Codegen\Php\GeneratedNames;
+use Archetype\Codegen\Planning\CompiledDml;
 use Archetype\Codegen\Planning\InsertKeyPlan;
 use Archetype\Codegen\Planning\MapperObjectPlan;
 
@@ -39,7 +39,7 @@ final readonly class MappedStateRenderer
      * @return list<string>
      */
     public function renderKeyAssignment(
-        StatementIr $statement,
+        CompiledDml $statement,
         InsertKeyPlan $plan,
         string $object,
         ?string $value,
@@ -47,7 +47,7 @@ final readonly class MappedStateRenderer
         $property = $plan->property;
         $map = $plan->map;
         $setter = $plan->setter;
-        $client = var_export($statement->getClient(), true);
+        $client = var_export($statement->client, true);
         $name = var_export($property, true);
         $helper = '\\Archetype\\Codegen\\Runtime\\MapperHelper';
         $args = "\$this->dataAccess->transactionExecutor({$client}), {$object}, {$name}";

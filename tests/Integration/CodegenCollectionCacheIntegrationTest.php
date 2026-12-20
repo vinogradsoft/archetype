@@ -39,8 +39,9 @@ final class CodegenCollectionCacheIntegrationTest extends TestCase
             'l2CollectionCacheOwnerRelationIds', 'l2CollectionCacheTargetRelationIds'] as $unused) {
             self::assertStringNotContainsString($unused, $mapperCode);
         }
-        self::assertTrue($mapping->cache->collections->affectsType(\Archetype\Codegen\Post\ExampleNestedCache\Post::class));
-        self::assertTrue($mapping->cache->collections->affectsType(\Archetype\Codegen\Post\ExampleNestedCache\Comment::class));
+        $relation = \Archetype\Codegen\Post\ExampleNestedCache\Post::class . '::comments';
+        self::assertSame($relation, $mapping->dml('updatePost')->direct->owners[0]->relationId);
+        self::assertSame($relation, $mapping->dml('updateComment')->direct->targets[0]->relationId);
         self::assertStringContainsString('private function l2CollectionCacheEvict(string $relationId, ?string $key): void', $mapperCode);
         $this->assertStringContainsString(
             'public function transactionExecutor(string $client): \\Archetype\\Database\\TransactionExecutor',

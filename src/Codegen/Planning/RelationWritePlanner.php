@@ -161,7 +161,7 @@ final readonly class RelationWritePlanner
             $needsChild = $needsChild || $child;
         }
         return new RelationWriteStep(
-            $relation, $target, $statement, $this->graph->dmlMethod($id), $arguments, $needsChild,
+            $relation, $target, $id, $this->graph->dmlMethod($id), $arguments, $needsChild,
         );
     }
 }

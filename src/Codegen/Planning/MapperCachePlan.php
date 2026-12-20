@@ -22,15 +22,13 @@ final readonly class MapperCachePlan
     public array $entityRegions;
     /** @var list<string> */
     public array $collectionRegions;
-    public CollectionCachePlan $collections;
     public CollectionCacheReadPlan $collectionReads;
 
     /** @param list<string> $queryRegions */
-    public function __construct(MapperIr $mapper, public array $queryRegions)
+    public function __construct(MapperIr $mapper, public array $queryRegions, CollectionCachePlan $collections)
     {
         $this->entities = $this->buildEntityCacheConfig($mapper);
-        $this->collections = (new L2CollectionCachePlanner())->plan($mapper);
-        $this->collectionReads = new CollectionCacheReadPlan($this->collections, array_keys($this->entities));
+        $this->collectionReads = new CollectionCacheReadPlan($collections, array_keys($this->entities));
         $this->entityRegions = self::regions($this->entities);
         $this->collectionRegions = self::regions($this->collectionReads->config);
     }

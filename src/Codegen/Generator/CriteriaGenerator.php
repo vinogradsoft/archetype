@@ -3,9 +3,10 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Generator;
 
+use Archetype\Codegen\CompiledMapping;
 use Archetype\Codegen\Ir\CriteriaIr;
-use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Php\GeneratedNames;
+use Archetype\Codegen\Planning\CompiledSelect;
 
 final class CriteriaGenerator
 {
@@ -16,13 +17,13 @@ final class CriteriaGenerator
     /**
      * @return array<string, string> path => contents
      */
-    public function render(MapperIr $mapper): array
+    public function render(CompiledMapping $mapping): array
     {
+        $mapper = $mapping->mapper;
         $pages = [];
-        foreach ($mapper->getStatements() as $statement) {
-            $page = $mapper->getCriteriaPage($statement);
-            if ($page !== null) {
-                $pages[$statement->getCriteriaId()][$page->getId()] = true;
+        foreach ($mapping->statements as $statement) {
+            if ($statement instanceof CompiledSelect && $statement->pageWithCriteria) {
+                $pages[$statement->options->criteriaId][$statement->options->paginationId] = true;
             }
         }
 

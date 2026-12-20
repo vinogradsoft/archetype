@@ -279,8 +279,8 @@ final class CodegenLazyReloadTest extends TestCase
     public function testTheProxyAndTheLoaderShareOneSerializableRelationPlan(): void
     {
         $mapping = (new MappingCompiler())->compileXml(self::XML);
-        $plan = $mapping->reads->lazy['Shelf.items'];
-        $access = $mapping->reads->statements['shelf']->relations->selects[1];
+        $plan = $mapping->lazy['Shelf.items'];
+        $access = $mapping->select('shelf')->relations->selects[1];
         self::assertSame($plan, $access->lazy);
         self::assertSame($plan->query, $access->query);
         self::assertSame(['shelfId' => 'id'], $access->query->columns);
@@ -289,7 +289,7 @@ final class CodegenLazyReloadTest extends TestCase
         self::assertSame('Item', $plan->target->getId());
         self::assertSame(ShelfItems::class, $plan->baseClass);
         self::assertSame($this->shelf()[1]->items::class, $plan->proxyClass);
-        $report = StatementExplanation::describe($mapping, $mapping->mapper->getStatement('shelf'));
+        $report = StatementExplanation::describe($mapping, 'shelf');
         self::assertSame($plan->proxyClass, $report['read']['relations'][1]['proxy']);
         self::assertSame('loadItems', $report['read']['relations'][1]['loader']);
         $generator = new StubGenerator();

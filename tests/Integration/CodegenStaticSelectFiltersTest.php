@@ -78,7 +78,7 @@ SQL);
   </select>
 </mapper>
 XML);
-        $variant = $mapping->sql['filtered']->primary;
+        $variant = $mapping->statement('filtered')->sql->primary;
         self::assertSame(['(active = 1 OR active = 2) AND (id = :one OR id = :two)'], $variant->deferred->conditions);
         self::assertSame(['one' => 'one', 'two' => 'two'], $variant->bindings);
         self::assertSame([], $variant->filters);

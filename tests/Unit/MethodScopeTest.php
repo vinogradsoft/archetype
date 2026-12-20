@@ -5,7 +5,6 @@ namespace Test\Unit;
 
 use Archetype\Codegen\Generator\MethodScope;
 use Archetype\Codegen\Generator\StatementParameters;
-use Archetype\Codegen\Ir\StatementIr;
 use Archetype\Codegen\Parser\InterfaceSignatureReader;
 use PHPUnit\Framework\TestCase;
 
@@ -30,9 +29,8 @@ final class MethodScopeTest extends TestCase
 
     public function testComputedReferencesKeepEvaluationOrderAndForwardVariadicInputs(): void
     {
-        $statement = new StatementIr(StatementIr::KIND_INSERT, 'save', '');
-        $statement->setMethodSignature((new InterfaceSignatureReader())->read(ScopeWrite::class)->methods['save']);
-        $parameters = new StatementParameters($statement);
+        $signature = (new InterfaceSignatureReader())->read(ScopeWrite::class)->methods['save'];
+        $parameters = new StatementParameters(array_keys($signature->parameters), $signature);
         [$setup, $arguments] = $parameters->graphArguments(
             new MethodScope(['__arg_label', 'keys']),
             ['ids' => '$keys'],

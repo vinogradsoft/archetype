@@ -117,12 +117,34 @@ namespace Archetype\Codegen\Planning;
 class BackReference { public \Archetype\Codegen\Parser\SqlNodeBuilder $parser; }
 namespace Archetype\Codegen\Parser;
 class EarlyPlanning { public \Archetype\Codegen\Planning\SqlPlan $plan; }
+namespace Archetype\Codegen\Generator;
+class Unplanned { public \Archetype\Codegen\Ir\StatementIr $query; }
+namespace Archetype\Codegen\Ir;
+class Reversed { public \Archetype\Codegen\Planning\CompiledSelect $select; }
 PHP);
         $errors = $this->violations($graph);
-        self::assertCount(8, $errors);
-        foreach ([4, 6, 9, 11, 14, 15, 18, 20] as $index => $line) {
+        self::assertCount(10, $errors);
+        foreach ([4, 6, 9, 11, 14, 15, 18, 20, 22, 24] as $index => $line) {
             self::assertStringContainsString("bad.php:{$line} ", $errors[$index]);
         }
+    }
+
+    public function testIndirectStatementLookupsCannotBypassTheIndex(): void
+    {
+        $graph = new PhpTypeGraph();
+        $graph->add('lookup.php', <<<'PHP'
+<?php
+namespace Archetype\Diagnostics;
+class Repeat { public function read($source) { return $source?->getStatements(); } }
+namespace Archetype\Codegen\Generator;
+class Repeat { public function read($source) { return $source->getStatement('id'); } }
+namespace Archetype\Codegen\Planning;
+class Allowed { public function read($source) { return $source->getStatements(); } }
+PHP);
+        $errors = $this->violations($graph);
+        self::assertCount(2, $errors);
+        self::assertStringContainsString('lookup.php:3 Archetype\Diagnostics\Repeat', $errors[0]);
+        self::assertStringContainsString('lookup.php:5 Archetype\Codegen\Generator\Repeat', $errors[1]);
     }
 
     public function testFunctionsConstantsStringsCommentsAndUnusedImportsAreNotTypeReferences(): void
@@ -174,7 +196,25 @@ PHP);
                 }
             }
         }
+        // Inferred variables can reach MapperIr through CompiledMapping without naming StatementIr.
+        foreach ($graph->methodCalls() as $owner => $methods) {
+            if (!$this->consumesStatements(strtolower($owner))) {
+                continue;
+            }
+            foreach (['getstatement', 'getstatements', 'repositorystatements'] as $method) {
+                if (isset($methods[$method])) {
+                    $errors[] = "{$methods[$method]} {$owner} bypasses the compiled statement index via {$method}";
+                }
+            }
+        }
         return $errors;
+    }
+
+    private function consumesStatements(string $owner): bool
+    {
+        return str_starts_with($owner, 'archetype\\codegen\\generator\\')
+            || str_starts_with($owner, 'archetype\\diagnostics\\')
+            || $owner === 'archetype\\tool\\explaintool';
     }
 
     private function forbidden(string $owner, string $target): ?string
@@ -184,6 +224,9 @@ PHP);
         $isPlan = str_starts_with($owner, $codegen . 'planning\\');
         $isParser = str_starts_with($owner, $codegen . 'parser\\');
         $isValidator = str_starts_with($owner, $codegen . 'validation\\');
+        if ($this->consumesStatements($owner) && $target === $codegen . 'ir\\statementir') {
+            return 'Generation or diagnostics depends on an unplanned statement';
+        }
         if (($isGenerator || $owner === $codegen . 'compiledmapping' || str_starts_with($owner, 'archetype\\diagnostics\\'))
             && (str_ends_with($target, 'planner') || ($isGenerator && str_starts_with($target, 'reflection'))
                 || str_starts_with($target, $codegen . 'parser\\') || str_starts_with($target, $codegen . 'validation\\')

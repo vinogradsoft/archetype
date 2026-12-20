@@ -32,7 +32,7 @@ final class CodegenPropertyMapIntegrationTest extends TestCase
 
         self::assertStringNotContainsString('PROPERTY_MAPS', $code);
         self::assertStringContainsString('ResultMapHelper::castValue(', $code);
-        $read = $mapping->bindings['selectByUser']->input('uuid')->read;
+        $read = $mapping->statement('selectByUser')->bindings->input('uuid')->read;
         self::assertSame('UserProps', $read->mapId);
         self::assertSame('class:' . Uuid::class . '::from', $read->field->getCast());
 

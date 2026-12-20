@@ -280,8 +280,8 @@ XML, self::XML);
             $xml, $compiler->compileAttributes(AttributeQueries::class),
             $compiler->compileXml($open . '</mapper>', AttributeQueries::class, hybrid: $definition),
         ] as $mapping) {
-            self::assertEquals($xml->bindings, $mapping->bindings);
-            $report = StatementExplanation::describe($mapping, $mapping->mapper->getStatement('byAccount'));
+            self::assertEquals($xml->select('byAccount')->bindings, $mapping->select('byAccount')->bindings);
+            $report = StatementExplanation::describe($mapping, 'byAccount');
             self::assertSame('id', $report['inputs'][0]['path']);
             self::assertSame('user', $report['inputs'][0]['root']);
             self::assertSame('getId', $report['inputs'][0]['method']);
@@ -292,7 +292,7 @@ XML, self::XML);
         $properties = '<propertyMap id="Props" type="' . ComputedAccount::class . '">'
             . '<property name="id" access="method" method="number"/></propertyMap>';
         $hybrid = $compiler->compileXml($open . $properties . '</mapper>', AttributeQueries::class, hybrid: $definition);
-        self::assertSame('number', $hybrid->bindings['byAccount']->input('id')->read->method);
+        self::assertSame('number', $hybrid->statement('byAccount')->bindings->input('id')->read->method);
         self::assertStringContainsString('$user->number()', implode('', (new StubGenerator())->generate($hybrid)));
     }
 

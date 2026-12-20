@@ -43,7 +43,7 @@ final class UpdateFieldPlanner
                 $properties[$field->getProperty()] = $field->getProperty();
             }
         }
-        return new UpdateFieldPlan($statements, $properties, $masks, $allowlist, $optimistic, $fullOnlyStatement);
+        return new UpdateFieldPlan($properties, $masks, $allowlist, $optimistic?->getVersionProperty(), $fullOnlyStatement);
     }
 
     /** @return array<string, string> */

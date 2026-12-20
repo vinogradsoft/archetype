@@ -3,9 +3,10 @@ declare(strict_types=1);
 
 namespace Archetype\Diagnostics;
 
+use Archetype\Codegen\CompiledMapping;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\ResultMapIr;
-use Archetype\Codegen\Ir\StatementIr;
+use Archetype\Codegen\Planning\CompiledStatement;
 use Archetype\Codegen\Runtime\SqlFragments;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
@@ -13,7 +14,7 @@ use Archetype\Database\PdoClient;
 final class SchemaDiagnostics
 {
     /**
-     * @param MapperIr[] $mappers
+     * @param CompiledMapping[] $mappers
      * @return array{errors: string[], warnings: string[], stopped?: bool}
      */
     public static function validate(array $mappers, ClientRegistry $registry, bool $strict = false): array
@@ -23,13 +24,16 @@ final class SchemaDiagnostics
         $cache = [];
         $defaultSchema = [];
 
-        foreach ($mappers as $mapper) {
-            foreach ($mapper->getStatements() as $statement) {
-                if ($statement->isDynamic()) {
-                    $warnings[] = self::label($mapper, $statement, 'dynamic SQL skipped (schema check)');
+        foreach ($mappers as $mapping) {
+            $mapper = $mapping->mapper;
+            $tables = [];
+            foreach ($mapping->statements as $statement) {
+                $runtime = StatementSql::runtimeShape($statement);
+                if ($runtime !== null) {
+                    $warnings[] = self::label($mapper, $statement, $runtime . ' skipped (schema check)');
                     continue;
                 }
-                $clientName = $statement->getClient();
+                $clientName = $statement->client;
                 if (!$registry->has($clientName)) {
                     $warnings[] = self::label($mapper, $statement, "client '{$clientName}' not registered");
                     continue;
@@ -39,11 +43,18 @@ final class SchemaDiagnostics
                     $warnings[] = self::label($mapper, $statement, "client '{$clientName}' is not PDO; skipped");
                     continue;
                 }
-                $info = self::parseStatement($statement->getSql());
+                $dialect = $mapping->dialect ?? $client->providerCapabilities()->dialect;
+                $sql = StatementSql::staticSql($statement->sql, $statement->id, $dialect);
+                if ($sql === null) {
+                    $warnings[] = self::label($mapper, $statement, 'text substitution skipped (schema check)');
+                    continue;
+                }
+                $info = self::parseStatement($sql);
                 if ($info === null) {
                     $warnings[] = self::label($mapper, $statement, 'schema check skipped (unsupported SQL)');
                     continue;
                 }
+                $tables[$statement->id] = [$clientName, $info['table']];
                 [$schema, $table] = self::splitTable($info['table'], self::getDefaultSchema($client, $defaultSchema));
                 if ($schema === null || $table === null) {
                     $warnings[] = self::label($mapper, $statement, 'schema check skipped (table not resolved)');
@@ -72,7 +83,7 @@ final class SchemaDiagnostics
             }
 
             foreach ($mapper->getResultMaps() as $resultMap) {
-                $tableInfo = self::resolveResultMapTable($mapper, $resultMap);
+                $tableInfo = self::resolveResultMapTable($tables, $resultMap);
                 if ($tableInfo === null) {
                     continue;
                 }
@@ -277,29 +288,25 @@ final class SchemaDiagnostics
     }
 
     /**
+     * @param array<string, array{string, string}> $sources Client and table for each resolved statement.
      * @return array{0:string,1:string}|null
      */
-    private static function resolveResultMapTable(MapperIr $mapper, ResultMapIr $resultMap): ?array
+    private static function resolveResultMapTable(array $sources, ResultMapIr $resultMap): ?array
     {
         $tables = [];
         $clientName = null;
         $ids = array_merge($resultMap->getInsertIds(), $resultMap->getUpdateIds(), $resultMap->getDeleteIds());
         foreach ($ids as $id) {
-            $statement = $mapper->getStatement($id);
-            if ($statement === null || $statement->isDynamic()) {
+            if (!isset($sources[$id])) {
                 continue;
             }
-            $info = self::parseStatement($statement->getSql());
-            if ($info === null) {
-                continue;
-            }
-            $client = $statement->getClient();
+            [$client, $table] = $sources[$id];
             if ($clientName === null) {
                 $clientName = $client;
             } elseif ($clientName !== $client) {
                 return null;
             }
-            $tables[strtolower($info['table'])] = $info['table'];
+            $tables[strtolower($table)] = $table;
         }
         if (count($tables) !== 1) {
             return null;
@@ -307,11 +314,11 @@ final class SchemaDiagnostics
         return [$clientName, array_values($tables)[0]];
     }
 
-    private static function label(MapperIr $mapper, StatementIr $statement, string $message): string
+    private static function label(MapperIr $mapper, CompiledStatement $statement, string $message): string
     {
         $ns = $mapper->getNamespace();
-        $id = $statement->getId();
-        $kind = $statement->getKind();
+        $id = $statement->id;
+        $kind = $statement->kind;
         return "[{$ns}] {$kind} {$id}: {$message}";
     }
 
