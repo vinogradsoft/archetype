@@ -9,13 +9,13 @@ use Archetype\Codegen\MappingException;
 use Archetype\Database\Client;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
-use Archetype\Database\SqlDialect;
 use Archetype\Diagnostics\StatementSql;
 use Archetype\Mapping\Delete;
 use Archetype\Mapping\Insert;
 use Archetype\Mapping\Mapper;
 use Archetype\Mapping\Select;
 use Archetype\Mapping\Update;
+use Archetype\Sql\SqlDialect;
 use PHPUnit\Framework\TestCase;
 use Test\Support\SqliteAccess;
 

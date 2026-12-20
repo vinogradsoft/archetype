@@ -3,9 +3,9 @@ declare(strict_types=1);
 
 namespace Archetype\Policy;
 
-use Archetype\Codegen\Runtime\SqlLexer;
-use Archetype\Codegen\Runtime\SqlLexicalRules;
-use Archetype\Codegen\Runtime\SqlScan;
+use Archetype\Sql\SqlLexer;
+use Archetype\Sql\SqlLexicalRules;
+use Archetype\Sql\SqlScan;
 
 final class SqlPolicyScope
 {

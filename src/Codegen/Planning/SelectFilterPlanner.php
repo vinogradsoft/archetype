@@ -5,8 +5,8 @@ namespace Archetype\Codegen\Planning;
 
 use Archetype\Codegen\Dialect\SqlGrammar;
 use Archetype\Codegen\Ir\StatementIr;
-use Archetype\Codegen\Runtime\SqlParameters;
-use Archetype\Database\SqlDialect;
+use Archetype\Sql\SqlDialect;
+use Archetype\Sql\SqlParameters;
 
 /** @internal Global filters follow the tenant condition and precede the optional scope. */
 final class SelectFilterPlanner

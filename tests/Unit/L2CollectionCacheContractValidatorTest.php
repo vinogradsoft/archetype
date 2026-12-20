@@ -5,7 +5,7 @@ namespace Test\Unit;
 
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
-use Archetype\Database\SqlDialect;
+use Archetype\Sql\SqlDialect;
 use PHPUnit\Framework\TestCase;
 
 final class L2CollectionCacheContractValidatorTest extends TestCase

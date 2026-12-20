@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 
-namespace Archetype\Codegen\Runtime;
+namespace Archetype\Sql;
 
 /** @internal One profile per SQL syntax. SqlScan selects the output independently. */
 final readonly class SqlLexicalRules

@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 
-namespace Archetype\Codegen\Runtime;
+namespace Archetype\Sql;
 
 /** @internal Byte offsets and boundaries of SQL code, excluding quoted text and comments. */
 final class SqlBoundaries

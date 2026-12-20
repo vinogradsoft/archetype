@@ -332,7 +332,7 @@
 ```
 
 ```php
-use Archetype\Codegen\Runtime\SqlIdentifiers;
+use Archetype\Sql\SqlIdentifiers;
 
 $sort = 'email';
 $orderBy = SqlIdentifiers::identifierFromAllowlist($sort, [

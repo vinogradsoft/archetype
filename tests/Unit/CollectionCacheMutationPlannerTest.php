@@ -33,7 +33,7 @@ use Archetype\Codegen\Planning\SqlParameterNames;
 use Archetype\Codegen\Planning\StatementKeyPlanner;
 use Archetype\Codegen\Planning\WriteGraphEmissionPath;
 use Archetype\Codegen\Planning\WriteGraphEvictionPlan;
-use Archetype\Database\SqlDialect;
+use Archetype\Sql\SqlDialect;
 use PHPUnit\Framework\TestCase;
 
 final class CollectionCacheMutationPlannerTest extends TestCase

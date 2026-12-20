@@ -6,8 +6,8 @@ namespace Archetype\Codegen\Parser;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\StatementIr;
 use Archetype\Codegen\MappingException;
-use Archetype\Database\SqlDialect;
 use Archetype\Schema\Ir\MapperSchemaIr;
+use Archetype\Sql\SqlDialect;
 use DOMElement;
 
 final readonly class MapperXmlParser

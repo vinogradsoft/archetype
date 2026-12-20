@@ -8,10 +8,10 @@ use Archetype\Codegen\Dialect\SqlGrammar;
 use Archetype\Codegen\Ir\SelectKeyIr;
 use Archetype\Codegen\Ir\Sql\SqlNode;
 use Archetype\Codegen\Ir\StatementIr;
-use Archetype\Codegen\Runtime\SqlLexer;
-use Archetype\Codegen\Runtime\SqlLexicalRules;
-use Archetype\Codegen\Runtime\SqlParameters;
-use Archetype\Database\SqlDialect;
+use Archetype\Sql\SqlDialect;
+use Archetype\Sql\SqlLexer;
+use Archetype\Sql\SqlLexicalRules;
+use Archetype\Sql\SqlParameters;
 
 /** @internal Plan only selected profiles. No PHP variable or property access expressions here. */
 final class SqlPlanner

@@ -3,9 +3,9 @@ declare(strict_types=1);
 
 namespace Archetype\Query;
 
-use Archetype\Codegen\Runtime\SqlClauses;
-use Archetype\Codegen\Runtime\SqlFragments;
 use Archetype\Database\Client;
+use Archetype\Sql\SqlClauses;
+use Archetype\Sql\SqlFragments;
 
 final class Query implements BindableQuery
 {

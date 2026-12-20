@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Dialect;
 
-use Archetype\Database\SqlDialect;
+use Archetype\Sql\SqlDialect;
 
 /** @internal Resolve aliases once per INSERT, before parsing its SQL. */
 final class UpsertDialectResolver

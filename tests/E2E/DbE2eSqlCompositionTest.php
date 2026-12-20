@@ -10,8 +10,8 @@ use Archetype\Database\ClientRegistry;
 use Archetype\Database\MySqlPdoAccess;
 use Archetype\Database\PdoClient;
 use Archetype\Database\PgSqlPdoAccess;
-use Archetype\Database\SqlDialect;
 use Archetype\Diagnostics\SchemaDiagnostics;
+use Archetype\Sql\SqlDialect;
 use PHPUnit\Framework\TestCase;
 use Test\Support\SqliteAccess;
 

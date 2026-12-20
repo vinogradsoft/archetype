@@ -15,8 +15,8 @@ use Archetype\Codegen\Ir\Sql\SqlTextNode;
 use Archetype\Codegen\Ir\Sql\SqlTrimNode;
 use Archetype\Codegen\Ir\Sql\SqlWhenNode;
 use Archetype\Codegen\Ir\Sql\SqlWhereNode;
-use Archetype\Codegen\Runtime\SqlLexicalRules;
-use Archetype\Database\SqlDialect;
+use Archetype\Sql\SqlDialect;
+use Archetype\Sql\SqlLexicalRules;
 
 /**
  * @internal Specialize dynamic SQL without enumerating combinations of conditions.

@@ -29,6 +29,24 @@ final class PhpTypeGraph extends NodeVisitorAbstract
         $this->parser = (new ParserFactory())->createForNewestSupportedVersion();
     }
 
+    /** Add a project-relative directory recursively and return the number of PHP files read. */
+    public function addDirectory(string $directory): int
+    {
+        $root = dirname(__DIR__, 2) . '/';
+        $files = new \RecursiveIteratorIterator(
+            new \RecursiveDirectoryIterator($root . $directory, \FilesystemIterator::SKIP_DOTS)
+        );
+        $count = 0;
+        foreach ($files as $file) {
+            if ($file->getExtension() === 'php') {
+                $path = $file->getPathname();
+                $this->add(substr($path, strlen($root)), file_get_contents($path));
+                ++$count;
+            }
+        }
+        return $count;
+    }
+
     public function add(string $file, string $source): void
     {
         $this->file = $file;

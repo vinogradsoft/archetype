@@ -3,8 +3,8 @@ declare(strict_types=1);
 
 namespace Test\Unit;
 
-use Archetype\Codegen\Runtime\SqlClauses;
-use Archetype\Codegen\Runtime\SqlFragments;
+use Archetype\Sql\SqlClauses;
+use Archetype\Sql\SqlFragments;
 use PHPUnit\Framework\TestCase;
 
 final class SqlFragmentsTest extends TestCase

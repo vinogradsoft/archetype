@@ -3,6 +3,8 @@ declare(strict_types=1);
 
 namespace Archetype\Database;
 
+use Archetype\Sql\SqlDialect;
+
 /**
  * @internal
  * Experimental internal contract. No BC guarantees until v2.

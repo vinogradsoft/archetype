@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Dialect;
 
-use Archetype\Database\SqlDialect;
+use Archetype\Sql\SqlDialect;
 
 /** @internal MySQL and MariaDB use the unique indexes of the target table. */
 final readonly class MySqlUpsert extends UpsertDialect

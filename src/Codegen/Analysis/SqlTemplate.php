@@ -12,7 +12,7 @@ use Archetype\Codegen\Ir\Sql\SqlSetNode;
 use Archetype\Codegen\Ir\Sql\SqlTextNode;
 use Archetype\Codegen\Ir\Sql\SqlTrimNode;
 use Archetype\Codegen\Ir\Sql\SqlWhereNode;
-use Archetype\Codegen\Runtime\SqlFragments;
+use Archetype\Sql\SqlFragments;
 
 /**
  * @internal Static SQL stops at the first dynamic instruction. Validation retains all branches.

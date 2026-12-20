@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 
-namespace Archetype\Codegen\Runtime;
+namespace Archetype\Sql;
 
 final class SqlParameters
 {

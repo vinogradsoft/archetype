@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 
-namespace Archetype\Codegen\Runtime;
+namespace Archetype\Sql;
 
 /** @internal Shared lexical rules for generated SQL helpers and compile-time analysis. */
 final class SqlLexer

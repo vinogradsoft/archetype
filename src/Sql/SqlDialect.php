@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 
-namespace Archetype\Database;
+namespace Archetype\Sql;
 
 /** SQL syntax understood by a provider. Server feature checks remain connection-specific. */
 enum SqlDialect: string

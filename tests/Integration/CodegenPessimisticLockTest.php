@@ -17,8 +17,8 @@ use Archetype\Database\PdoClient;
 use Archetype\Database\PdoTransactionExecutor;
 use Archetype\Database\ProviderCapabilities;
 use Archetype\Database\ProviderCapabilitiesProvider;
-use Archetype\Database\SqlDialect;
 use Archetype\Database\TransactionExecutor;
+use Archetype\Sql\SqlDialect;
 use PHPUnit\Framework\TestCase;
 use Test\Support\SqliteAccess;
 

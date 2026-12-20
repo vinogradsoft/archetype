@@ -7,8 +7,8 @@ use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\PaginationIr;
 use Archetype\Codegen\Ir\StatementIr;
 use Archetype\Codegen\MappingException;
-use Archetype\Codegen\Runtime\SqlClauses;
-use Archetype\Database\SqlDialect;
+use Archetype\Sql\SqlClauses;
+use Archetype\Sql\SqlDialect;
 
 /** @internal Match SELECT modifiers, result types and loading modes to the complete mapper. */
 final class SelectContractValidator

@@ -11,7 +11,7 @@ use Archetype\Codegen\Planning\LazyRelationPlan;
 use Archetype\Codegen\Planning\MapperCachePlan;
 use Archetype\Codegen\Planning\MapperObjectPlan;
 use Archetype\Codegen\Planning\MapperWritePlan;
-use Archetype\Database\SqlDialect;
+use Archetype\Sql\SqlDialect;
 
 /** A sealed mapper and reusable plans for its selected SQL and fetch profiles. */
 final readonly class CompiledMapping

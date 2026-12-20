@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 namespace Test\Unit;
 
-use Archetype\Codegen\Runtime\SqlParameters;
+use Archetype\Sql\SqlParameters;
 use PHPUnit\Framework\TestCase;
 
 final class SqlParametersTest extends TestCase

@@ -6,11 +6,11 @@ namespace Archetype\Codegen\Parser;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\SelectOptionsIr;
 use Archetype\Codegen\MappingException;
-use Archetype\Codegen\Runtime\SqlClauses;
-use Archetype\Codegen\Runtime\SqlFragments;
-use Archetype\Codegen\Runtime\SqlLexer;
-use Archetype\Codegen\Runtime\SqlLexicalRules;
-use Archetype\Database\SqlDialect;
+use Archetype\Sql\SqlClauses;
+use Archetype\Sql\SqlDialect;
+use Archetype\Sql\SqlFragments;
+use Archetype\Sql\SqlLexer;
+use Archetype\Sql\SqlLexicalRules;
 use DOMElement;
 
 /** @internal */

@@ -4,11 +4,11 @@ declare(strict_types=1);
 namespace Archetype\Codegen\Planning;
 
 use Archetype\Codegen\Ir\StatementIr;
-use Archetype\Codegen\Runtime\SqlFragments;
-use Archetype\Codegen\Runtime\SqlLexer;
-use Archetype\Codegen\Runtime\SqlParameters;
-use Archetype\Codegen\Runtime\SqlScan;
-use Archetype\Database\SqlDialect;
+use Archetype\Sql\SqlDialect;
+use Archetype\Sql\SqlFragments;
+use Archetype\Sql\SqlLexer;
+use Archetype\Sql\SqlParameters;
+use Archetype\Sql\SqlScan;
 
 /** @internal Assign stable SQL names before specializing the query for a connection. */
 final class SqlParameterNames

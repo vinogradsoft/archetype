@@ -169,7 +169,7 @@ PHP;
             $lines[] = "{$scope} = \${$policyScopeParam}->providePolicyScope();";
             $lines[] = "{$where} = {$scope}->getWhereClause();";
             $lines[] = "if ({$where} !== '') {";
-            $lines[] = "    {$sql} = \\Archetype\\Codegen\\Runtime\\SqlClauses::appendWhereClause({$sql}, {$where}{$dialect});";
+            $lines[] = "    {$sql} = \\Archetype\\Sql\\SqlClauses::appendWhereClause({$sql}, {$where}{$dialect});";
             $lines[] = "}";
             $lines[] = "{$values} = {$scope}->getBindings();";
             $lines[] = "if ({$values} !== []) {";
@@ -387,7 +387,7 @@ PHP;
             $clauseExpr = var_export($softDeleteColumn . ' IS NULL', true);
             $sql = $context->sql;
             $lines[] = "if (\${$withDeletedParam} !== true) {";
-            $lines[] = "    {$sql} = \\Archetype\\Codegen\\Runtime\\SqlClauses::appendWhereClause({$sql}, {$clauseExpr}{$dialect});";
+            $lines[] = "    {$sql} = \\Archetype\\Sql\\SqlClauses::appendWhereClause({$sql}, {$clauseExpr}{$dialect});";
             $lines[] = "}";
         }
         return $lines;

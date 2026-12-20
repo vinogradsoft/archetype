@@ -27,8 +27,8 @@ use Archetype\Codegen\Planning\WriteOperationPlanner;
 use Archetype\Codegen\Validation\LinkedMapping;
 use Archetype\Codegen\Validation\MapperValidator;
 use Archetype\Codegen\Validation\NameCollisionValidator;
-use Archetype\Database\SqlDialect;
 use Archetype\Mapping\Mapper;
+use Archetype\Sql\SqlDialect;
 
 /** Compile one complete mapping. Input discovery, output files and live DB checks belong to the caller. */
 final class MappingCompiler

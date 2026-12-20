@@ -14,7 +14,7 @@ use Archetype\Codegen\Ir\Sql\SqlTrimNode;
 use Archetype\Codegen\Ir\Sql\SqlWhenNode;
 use Archetype\Codegen\Ir\Sql\SqlWhereNode;
 use Archetype\Codegen\MappingException;
-use Archetype\Database\SqlDialect;
+use Archetype\Sql\SqlDialect;
 use DOMElement;
 
 final class SqlNodeBuilder

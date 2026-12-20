@@ -12,7 +12,7 @@ use Archetype\Codegen\Ir\WriteMapIr;
 use Archetype\Codegen\MappingException;
 use Archetype\Codegen\Php\MapperSymbols;
 use Archetype\Codegen\Planning\WriteGraphPlan;
-use Archetype\Database\SqlDialect;
+use Archetype\Sql\SqlDialect;
 
 final class MapperValidator
 {

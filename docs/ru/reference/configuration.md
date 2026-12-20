@@ -123,7 +123,7 @@ echo $clients->get('reports')->select('SELECT amount FROM totals')[0]['amount'],
 
 Если один провайдер регистрирует несколько клиентов, реализуйте `ClientProviderInterface`. Метод `register(ClientRegistrationInterface $registry, string $name, array $params): void` получает доступ к регистрации фабрик, встроенных клиентов и пары для чтения и записи через `registerReadWrite()`. Если достаточно `register()`, в реализации можно указать `ClientRegistrarInterface`. Встроенные провайдеры используют `BuiltInClientRegistrarInterface`.
 
-Если собственный клиент реализует `ProviderCapabilitiesProvider`, передайте значение `Archetype\Database\SqlDialect` в аргумент `dialect` при создании `ProviderCapabilities`. Например, `SqlDialect::MariaDb` выбирает комментарии MySQL и синтаксис разделяемой блокировки MariaDB. Доступность конкретных операций задавайте по возможностям подключения. Если диалект неизвестен, автоматическая сборка использует основной вариант SQL.
+Если собственный клиент реализует `ProviderCapabilitiesProvider`, передайте значение `Archetype\Sql\SqlDialect` в аргумент `dialect` при создании `ProviderCapabilities`. Например, `SqlDialect::MariaDb` выбирает комментарии MySQL и синтаксис разделяемой блокировки MariaDB. Доступность конкретных операций задавайте по возможностям подключения. Если диалект неизвестен, автоматическая сборка использует основной вариант SQL.
 
 ## Чтение с реплики
 

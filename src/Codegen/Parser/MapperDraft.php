@@ -5,8 +5,8 @@ namespace Archetype\Codegen\Parser;
 
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\StatementIr;
-use Archetype\Database\SqlDialect;
 use Archetype\Schema\Ir\MapperSchemaIr;
+use Archetype\Sql\SqlDialect;
 
 /** @internal A partial mapping can refer to statements in a source that has not been read yet. */
 final class MapperDraft

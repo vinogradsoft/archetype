@@ -6,7 +6,7 @@ namespace Archetype\Codegen\Analysis;
 use Archetype\Codegen\Ir\Sql\SqlIfNode;
 use Archetype\Codegen\Ir\Sql\SqlSetNode;
 use Archetype\Codegen\Ir\Sql\SqlTextNode;
-use Archetype\Codegen\Runtime\SqlFragments;
+use Archetype\Sql\SqlFragments;
 
 /**
  * @internal The same direct fields tests drive emitted SQL and collection-key checks.

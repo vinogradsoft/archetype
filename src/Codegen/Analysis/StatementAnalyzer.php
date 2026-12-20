@@ -7,9 +7,9 @@ use Archetype\Codegen\Ir\Sql\SqlNode;
 use Archetype\Codegen\Ir\Sql\SqlSetNode;
 use Archetype\Codegen\Ir\Sql\SqlTextNode;
 use Archetype\Codegen\Ir\StatementIr;
-use Archetype\Codegen\Runtime\SqlFragments;
-use Archetype\Codegen\Runtime\SqlLexer;
-use Archetype\Codegen\Runtime\SqlScan;
+use Archetype\Sql\SqlFragments;
+use Archetype\Sql\SqlLexer;
+use Archetype\Sql\SqlScan;
 
 /** @internal One analyzer per mapper generation. Statements not used by a cached write cost nothing. */
 final class StatementAnalyzer

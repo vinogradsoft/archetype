@@ -7,6 +7,7 @@ use Archetype\Database\Client;
 use Archetype\Database\ProviderCapabilities;
 use Archetype\Database\ProviderCapabilitiesProvider;
 use Archetype\Database\TransactionScope;
+use Archetype\Sql\SqlClauses;
 
 final class SqlExecution
 {

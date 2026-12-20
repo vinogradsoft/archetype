@@ -7,9 +7,9 @@ use Archetype\Codegen\CompiledMapping;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\ResultMapIr;
 use Archetype\Codegen\Planning\CompiledStatement;
-use Archetype\Codegen\Runtime\SqlFragments;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
+use Archetype\Sql\SqlFragments;
 
 final class SchemaDiagnostics
 {

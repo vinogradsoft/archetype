@@ -8,9 +8,9 @@ use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\MappingException;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
-use Archetype\Database\SqlDialect;
 use Archetype\Diagnostics\SqlDiagnostics;
 use Archetype\Diagnostics\StatementExplanation;
+use Archetype\Sql\SqlDialect;
 use PHPUnit\Framework\TestCase;
 use Test\Support\SqliteAccess;
 

@@ -4,7 +4,7 @@ declare(strict_types=1);
 namespace Archetype\Tool;
 
 use Archetype\Codegen\MappingException;
-use Archetype\Database\SqlDialect;
+use Archetype\Sql\SqlDialect;
 use Archetype\XmlMerge\XmlMergeResult;
 use Archetype\XmlMerge\XmlMergeService;
 

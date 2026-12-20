@@ -331,7 +331,7 @@ echo $clients->get('reports')->select('SELECT amount FROM totals')[0]['amount'],
 
 A provider that installs several factories can implement `ClientProviderInterface`. Its `register()` method takes a `ClientRegistrationInterface` which includes `registerReadWrite()`. If the implementation only needs to register a factory, it can accept the narrower set of operations in `ClientRegistrarInterface`. Built-in providers accept `BuiltInClientRegistrarInterface` for PostgreSQL, MySQL and HTTP registration. Generated code retrieves clients through `ClientRegistryInterface::get()`.
 
-For a custom client that implements `ProviderCapabilitiesProvider`, set the `dialect` argument of `ProviderCapabilities` to an `Archetype\Database\SqlDialect` case. For example, `SqlDialect::MariaDb` selects MySQL comment syntax and the MariaDB shared lock clause. Set feature flags according to the actual connection. When the dialect is unknown, automatic selection falls back to the primary SQL variant.
+For a custom client that implements `ProviderCapabilitiesProvider`, set the `dialect` argument of `ProviderCapabilities` to an `Archetype\Sql\SqlDialect` case. For example, `SqlDialect::MariaDb` selects MySQL comment syntax and the MariaDB shared lock clause. Set feature flags according to the actual connection. When the dialect is unknown, automatic selection falls back to the primary SQL variant.
 
 ## Implement a custom mapper or transaction executor
 

@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Analysis;
 
-use Archetype\Codegen\Runtime\SqlLexer;
+use Archetype\Sql\SqlLexer;
 
 /** @internal Recognize only equalities that actually constrain the target row. */
 final class WhereBindings

@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Dialect;
 
-use Archetype\Database\SqlDialect;
+use Archetype\Sql\SqlDialect;
 
 /** @internal */
 final readonly class PostgresUpsert extends UpsertDialect

@@ -13,7 +13,7 @@ use Archetype\Codegen\Ir\ProjectionAggregateIr;
 use Archetype\Codegen\Ir\ProjectionFieldIr;
 use Archetype\Codegen\Ir\ProjectionIr;
 use Archetype\Codegen\MappingException;
-use Archetype\Codegen\Runtime\SqlIdentifiers;
+use Archetype\Sql\SqlIdentifiers;
 use DOMElement;
 
 /** @internal */

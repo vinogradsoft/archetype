@@ -14,7 +14,7 @@ use Archetype\Codegen\Ir\Sql\InputSource;
 use Archetype\Codegen\Ir\Sql\SqlNode;
 use Archetype\Codegen\Ir\StatementIr;
 use Archetype\Codegen\MappingException;
-use Archetype\Codegen\Runtime\SqlClauses;
+use Archetype\Sql\SqlClauses;
 use DOMElement;
 
 /** @internal Assemble a complete statement before adding it to the draft. */

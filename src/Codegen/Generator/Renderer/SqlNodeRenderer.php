@@ -18,7 +18,7 @@ use Archetype\Codegen\Ir\Sql\SqlWhereNode;
 use Archetype\Codegen\Planning\FieldSetPlan;
 use Archetype\Codegen\Planning\SqlParameterNames;
 use Archetype\Codegen\Planning\SqlVariant;
-use Archetype\Codegen\Runtime\SqlParameters;
+use Archetype\Sql\SqlParameters;
 
 /**
  * @phpstan-import-type FieldPart from FieldSetPlan
@@ -63,7 +63,7 @@ final class SqlNodeRenderer extends SqlVisitor
         $update = $variant->fields?->update;
         if ($update === null) {
             $lines = array_merge($lines, $this->renderSqlNodes($nodes, $this->scope));
-            $lines[] = "{$sql} = \\Archetype\\Codegen\\Runtime\\SqlFragments::normalizeSql(implode('', {$parts}){$this->dialectArg});";
+            $lines[] = "{$sql} = \\Archetype\\Sql\\SqlFragments::normalizeSql(implode('', {$parts}){$this->dialectArg});";
             $lines[] = "if ({$sql} === '') {";
             $lines[] = "    throw new \\RuntimeException('Empty SQL for {$this->id}');";
             $lines[] = "}";
@@ -83,7 +83,7 @@ final class SqlNodeRenderer extends SqlVisitor
         $lines = [];
         foreach ($this->variant->filters as $filter) {
             $clause = var_export($filter, true);
-            $lines[] = "{$sql} = \\Archetype\\Codegen\\Runtime\\SqlClauses::appendWhereClause({$sql}, {$clause}{$this->dialectArg});";
+            $lines[] = "{$sql} = \\Archetype\\Sql\\SqlClauses::appendWhereClause({$sql}, {$clause}{$this->dialectArg});";
         }
         return $lines;
     }
@@ -95,7 +95,7 @@ final class SqlNodeRenderer extends SqlVisitor
         $lines = [];
         if ($this->variant->checkRawBoundaries) {
             $lines[] = "if ({$this->context->syntax} === 'portable') {";
-            $lines[] = "    \\Archetype\\Codegen\\Runtime\\SqlBoundaries::assertPortable({$sql}, '{$this->id}');";
+            $lines[] = "    \\Archetype\\Sql\\SqlBoundaries::assertPortable({$sql}, '{$this->id}');";
             $lines[] = '}';
         }
         $policy = $this->variant->deferred;
@@ -103,20 +103,20 @@ final class SqlNodeRenderer extends SqlVisitor
             return $lines;
         }
         if ($policy->insert !== []) {
-            $lines[] = "{$sql} = \\Archetype\\Codegen\\Runtime\\SqlClauses::applyInsertPolicy({$sql}, "
+            $lines[] = "{$sql} = \\Archetype\\Sql\\SqlClauses::applyInsertPolicy({$sql}, "
                 . PhpLiteral::renderArrayLiteral($policy->insert, 8) . $this->dialectArg . ');';
         }
         foreach ($policy->assignments as $assignment) {
             $assignmentExpr = var_export($assignment, true);
-            $lines[] = "{$sql} = \\Archetype\\Codegen\\Runtime\\SqlClauses::appendSetAssignment({$sql}, {$assignmentExpr}{$this->dialectArg});";
+            $lines[] = "{$sql} = \\Archetype\\Sql\\SqlClauses::appendSetAssignment({$sql}, {$assignmentExpr}{$this->dialectArg});";
         }
         foreach ($policy->conditions as $condition) {
             $clause = var_export($condition, true);
-            $lines[] = "{$sql} = \\Archetype\\Codegen\\Runtime\\SqlClauses::appendWhereClause({$sql}, {$clause}{$this->dialectArg});";
+            $lines[] = "{$sql} = \\Archetype\\Sql\\SqlClauses::appendWhereClause({$sql}, {$clause}{$this->dialectArg});";
         }
         if ($policy->returning !== null) {
             $columns = var_export($policy->returning, true);
-            $lines[] = "{$sql} = \\Archetype\\Codegen\\Runtime\\SqlClauses::appendReturningClause({$sql}, {$columns}{$this->dialectArg});";
+            $lines[] = "{$sql} = \\Archetype\\Sql\\SqlClauses::appendReturningClause({$sql}, {$columns}{$this->dialectArg});";
         }
         return $lines;
     }
@@ -202,7 +202,7 @@ final class SqlNodeRenderer extends SqlVisitor
                 $lines[] = $pad . "{$bindVar}[{$keyVar}] = {$value};";
             }
             $map = $this->renderExprMap($keys);
-            $lines[] = $pad . "{$sqlVar} = \\Archetype\\Codegen\\Runtime\\SqlParameters::replaceParamKeys({$sqlVar}, {$map}{$this->dialectArg});";
+            $lines[] = $pad . "{$sqlVar} = \\Archetype\\Sql\\SqlParameters::replaceParamKeys({$sqlVar}, {$map}{$this->dialectArg});";
         }
         $this->appendBindings($lines, $regularParams, $context, $bindVar, $pad);
         if ($textValues !== [] && $textMode !== null) {
@@ -301,7 +301,7 @@ final class SqlNodeRenderer extends SqlVisitor
         $lines = array_merge($lines, $parts === null
             ? $this->renderSqlNodes($node->getChildren(), $scope->clause($localParts, $localBind))
             : $this->renderFieldParts($parts, $context, $localParts, $localBind, $pad));
-        $lines[] = $pad . "{$localSql} = \\Archetype\\Codegen\\Runtime\\SqlFragments::normalizeSql(implode('', {$localParts}){$this->dialectArg});";
+        $lines[] = $pad . "{$localSql} = \\Archetype\\Sql\\SqlFragments::normalizeSql(implode('', {$localParts}){$this->dialectArg});";
         if ($node instanceof SqlTrimNode) {
             $prefix = var_export($node->getPrefix(), true);
             $suffix = var_export($node->getSuffix(), true);
@@ -312,7 +312,7 @@ final class SqlNodeRenderer extends SqlVisitor
             $call = $node instanceof SqlWhereNode
                 ? "applyWhere({$localSql}{$this->dialectArg})" : "applySet({$localSql}{$this->dialectArg})";
         }
-        $lines[] = $pad . "{$localSql} = \\Archetype\\Codegen\\Runtime\\SqlFragments::{$call};";
+        $lines[] = $pad . "{$localSql} = \\Archetype\\Sql\\SqlFragments::{$call};";
         $lines[] = $pad . "if ({$localSql} !== '') {";
         $lines[] = $pad . "    {$partsVar}[] = {$localSql};";
         $lines[] = $pad . "    foreach ({$localBind} as {$key} => {$value}) {";
@@ -443,7 +443,7 @@ final class SqlNodeRenderer extends SqlVisitor
 
         $iteration = $scope->iteration($node, $innerParts, $innerBind, $iterVar, $itemVar, $indexVar);
         array_push($lines, ...$this->renderSqlNodes($node->getChildren(), $iteration));
-        $lines[] = $pad . "    {$innerSql} = \\Archetype\\Codegen\\Runtime\\SqlFragments::normalizeSql(implode('', {$innerParts}){$this->dialectArg});";
+        $lines[] = $pad . "    {$innerSql} = \\Archetype\\Sql\\SqlFragments::normalizeSql(implode('', {$innerParts}){$this->dialectArg});";
         $lines[] = $pad . "    if ({$innerSql} === '') {";
         $lines[] = $pad . "        continue;";
         $lines[] = $pad . "    }";

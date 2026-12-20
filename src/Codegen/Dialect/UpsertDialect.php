@@ -3,8 +3,8 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Dialect;
 
-use Archetype\Codegen\Runtime\SqlClauses;
-use Archetype\Database\SqlDialect;
+use Archetype\Sql\SqlClauses;
+use Archetype\Sql\SqlDialect;
 
 /** @internal Selected by the statement directive, independently of the connection provider. */
 abstract readonly class UpsertDialect

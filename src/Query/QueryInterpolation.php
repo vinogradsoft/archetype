@@ -3,10 +3,10 @@ declare(strict_types=1);
 
 namespace Archetype\Query;
 
-use Archetype\Codegen\Runtime\SqlBoundaries;
-use Archetype\Codegen\Runtime\SqlFragments;
-use Archetype\Codegen\Runtime\SqlIdentifiers;
-use Archetype\Codegen\Runtime\SqlParameters;
+use Archetype\Sql\SqlBoundaries;
+use Archetype\Sql\SqlFragments;
+use Archetype\Sql\SqlIdentifiers;
+use Archetype\Sql\SqlParameters;
 
 /** @internal Embeds query objects and their bindings for the query builder and generated SQL. */
 final class QueryInterpolation

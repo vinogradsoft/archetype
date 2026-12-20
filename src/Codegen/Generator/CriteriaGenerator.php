@@ -196,10 +196,10 @@ PHP;
         $bounds = $canPage ? <<<PHP
 
         if (\$this->limit !== null) {
-            \$sql = \\Archetype\\Codegen\\Runtime\\SqlClauses::appendLimitClause(\$sql, \$this->limit, \$dialect);
+            \$sql = \\Archetype\\Sql\\SqlClauses::appendLimitClause(\$sql, \$this->limit, \$dialect);
         }
         if (\$this->offset !== null) {
-            \$sql = \\Archetype\\Codegen\\Runtime\\SqlClauses::appendOffsetClause(\$sql, \$this->offset, \$dialect);
+            \$sql = \\Archetype\\Sql\\SqlClauses::appendOffsetClause(\$sql, \$this->offset, \$dialect);
         }
 PHP : '';
 
@@ -234,7 +234,7 @@ PHP : '';
                 }
                 \$placeholders = [];
                 foreach (\$values as \$value) {
-                    \$param = \\Archetype\\Codegen\\Runtime\\SqlParameters::availableParamName('__crit' . ++\$counter, \$bind);
+                    \$param = \\Archetype\\Sql\\SqlParameters::availableParamName('__crit' . ++\$counter, \$bind);
                     \$bind[\$param] = \$value;
                     \$placeholders[] = ':' . \$param;
                 }
@@ -242,15 +242,15 @@ PHP : '';
                 continue;
             }
             if (\$op === 'between') {
-                \$fromParam = \\Archetype\\Codegen\\Runtime\\SqlParameters::availableParamName('__crit' . ++\$counter, \$bind);
+                \$fromParam = \\Archetype\\Sql\\SqlParameters::availableParamName('__crit' . ++\$counter, \$bind);
                 \$bind[\$fromParam] = \$values[0] ?? null;
-                \$toParam = \\Archetype\\Codegen\\Runtime\\SqlParameters::availableParamName('__crit' . ++\$counter, \$bind);
+                \$toParam = \\Archetype\\Sql\\SqlParameters::availableParamName('__crit' . ++\$counter, \$bind);
                 \$bind[\$toParam] = \$values[1] ?? null;
                 \$clauses[] = "{\$column} BETWEEN :{\$fromParam} AND :{\$toParam}";
                 continue;
             }
 
-            \$param = \\Archetype\\Codegen\\Runtime\\SqlParameters::availableParamName('__crit' . ++\$counter, \$bind);
+            \$param = \\Archetype\\Sql\\SqlParameters::availableParamName('__crit' . ++\$counter, \$bind);
             \$bind[\$param] = \$values[0] ?? null;
             \$operator = match (\$op) {
                 'eq' => '=',
@@ -266,10 +266,10 @@ PHP : '';
         }
 
         if (\$clauses !== []) {
-            \$sql = \\Archetype\\Codegen\\Runtime\\SqlClauses::appendWhereClause(\$sql, implode(' AND ', \$clauses), \$dialect);
+            \$sql = \\Archetype\\Sql\\SqlClauses::appendWhereClause(\$sql, implode(' AND ', \$clauses), \$dialect);
         }
         if (\$this->orders !== []) {
-            \$sql = \\Archetype\\Codegen\\Runtime\\SqlClauses::appendOrderByClauses(\$sql, \$this->orders, \$dialect);
+            \$sql = \\Archetype\\Sql\\SqlClauses::appendOrderByClauses(\$sql, \$this->orders, \$dialect);
         }{$combined}{$bounds}
 
         return ['sql' => \$sql, 'bind' => \$bind];

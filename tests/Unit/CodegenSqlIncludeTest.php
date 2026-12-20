@@ -5,7 +5,7 @@ namespace Test\Unit;
 
 use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\MappingException;
-use Archetype\Database\SqlDialect;
+use Archetype\Sql\SqlDialect;
 use PHPUnit\Framework\TestCase;
 
 final class CodegenSqlIncludeTest extends TestCase

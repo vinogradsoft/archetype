@@ -32,8 +32,8 @@ final class CodegenCriteriaSafetyTest extends TestCase
         // LIMIT/OFFSET are int-only in generated API (strict_types=1).
         $this->assertStringContainsString('public function limit(int $limit): self', $code);
         $this->assertStringContainsString('public function offset(int $offset): self', $code);
-        $this->assertStringContainsString('\\Archetype\\Codegen\\Runtime\\SqlClauses::appendLimitClause($sql, $this->limit, $dialect)', $code);
-        $this->assertStringContainsString('\\Archetype\\Codegen\\Runtime\\SqlClauses::appendOffsetClause($sql, $this->offset, $dialect)', $code);
+        $this->assertStringContainsString('\\Archetype\\Sql\\SqlClauses::appendLimitClause($sql, $this->limit, $dialect)', $code);
+        $this->assertStringContainsString('\\Archetype\\Sql\\SqlClauses::appendOffsetClause($sql, $this->offset, $dialect)', $code);
 
         // IN list expands to placeholders and bind values; empty IN is safe (returns no rows).
         $this->assertStringContainsString("\$clauses[] = '1=0';", $code);
@@ -42,8 +42,8 @@ final class CodegenCriteriaSafetyTest extends TestCase
         $this->assertStringContainsString(' IN (', $code);
 
         // SQL clause stitching uses top-level aware helper methods.
-        $this->assertStringContainsString('\\Archetype\\Codegen\\Runtime\\SqlClauses::appendWhereClause(', $code);
-        $this->assertStringContainsString('\\Archetype\\Codegen\\Runtime\\SqlClauses::appendOrderByClauses($sql, $this->orders, $dialect)', $code);
+        $this->assertStringContainsString('\\Archetype\\Sql\\SqlClauses::appendWhereClause(', $code);
+        $this->assertStringContainsString('\\Archetype\\Sql\\SqlClauses::appendOrderByClauses($sql, $this->orders, $dialect)', $code);
 
         // LIKE uses bind placeholders (no string concat of user input into SQL).
         $this->assertStringContainsString("'like' => 'LIKE'", $code);

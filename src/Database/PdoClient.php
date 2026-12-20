@@ -3,8 +3,9 @@ declare(strict_types=1);
 
 namespace Archetype\Database;
 
-use Archetype\Codegen\Runtime\SqlClauses;
-use Archetype\Codegen\Runtime\SqlParameters;
+use Archetype\Sql\SqlClauses;
+use Archetype\Sql\SqlDialect;
+use Archetype\Sql\SqlParameters;
 use PDO;
 use PDOException;
 use PDOStatement;

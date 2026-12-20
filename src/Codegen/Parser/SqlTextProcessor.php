@@ -6,10 +6,10 @@ namespace Archetype\Codegen\Parser;
 use Archetype\Codegen\Analysis\PropertyPath;
 use Archetype\Codegen\Ir\Sql\SqlTextNode;
 use Archetype\Codegen\MappingException;
-use Archetype\Codegen\Runtime\SqlLexer;
-use Archetype\Codegen\Runtime\SqlLexicalRules;
-use Archetype\Codegen\Runtime\SqlScan;
-use Archetype\Database\SqlDialect;
+use Archetype\Sql\SqlDialect;
+use Archetype\Sql\SqlLexer;
+use Archetype\Sql\SqlLexicalRules;
+use Archetype\Sql\SqlScan;
 
 final class SqlTextProcessor
 {

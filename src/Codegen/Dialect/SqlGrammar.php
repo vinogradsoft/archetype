@@ -4,10 +4,10 @@ declare(strict_types=1);
 namespace Archetype\Codegen\Dialect;
 
 use Archetype\Codegen\Ir\StatementIr;
-use Archetype\Codegen\Runtime\SqlClauses;
-use Archetype\Codegen\Runtime\SqlLexer;
-use Archetype\Codegen\Runtime\SqlScan;
-use Archetype\Database\SqlDialect;
+use Archetype\Sql\SqlClauses;
+use Archetype\Sql\SqlDialect;
+use Archetype\Sql\SqlLexer;
+use Archetype\Sql\SqlScan;
 
 /** @internal Compilation rules. The provider only needs the dialect and its live capabilities. */
 final readonly class SqlGrammar

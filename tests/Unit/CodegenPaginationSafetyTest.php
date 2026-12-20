@@ -44,8 +44,8 @@ final class CodegenPaginationSafetyTest extends TestCase
 
         $this->assertStringContainsString('public function limit(int $limit): self', $code);
         $this->assertStringContainsString('public function offset(int $offset): self', $code);
-        $this->assertStringContainsString('\\Archetype\\Codegen\\Runtime\\SqlClauses::appendLimitClause($sql, $this->limit, $dialect)', $code);
-        $this->assertStringContainsString('\\Archetype\\Codegen\\Runtime\\SqlClauses::appendOffsetClause($sql, $this->offset, $dialect)', $code);
+        $this->assertStringContainsString('\\Archetype\\Sql\\SqlClauses::appendLimitClause($sql, $this->limit, $dialect)', $code);
+        $this->assertStringContainsString('\\Archetype\\Sql\\SqlClauses::appendOffsetClause($sql, $this->offset, $dialect)', $code);
     }
 
     public function testKeysetPaginationUsesBindValuesForCursor(): void
@@ -69,10 +69,10 @@ final class CodegenPaginationSafetyTest extends TestCase
         $this->assertStringContainsString("\$bind[\$param] = \$this->cursor[", $code);
 
         // ORDER BY columns/dirs are metadata-derived.
-        $this->assertStringContainsString('\\Archetype\\Codegen\\Runtime\\SqlClauses::appendOrderByClauses($sql, [', $code);
+        $this->assertStringContainsString('\\Archetype\\Sql\\SqlClauses::appendOrderByClauses($sql, [', $code);
         $this->assertStringContainsString("'created_at DESC'", $code);
         $this->assertStringContainsString("'id DESC'", $code);
-        $this->assertStringContainsString('\\Archetype\\Codegen\\Runtime\\SqlClauses::appendWhereClause($sql, implode(', $code);
+        $this->assertStringContainsString('\\Archetype\\Sql\\SqlClauses::appendWhereClause($sql, implode(', $code);
     }
 
     private function rootPath(string $relative): string

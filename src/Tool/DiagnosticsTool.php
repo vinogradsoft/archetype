@@ -8,11 +8,11 @@ use Archetype\Database\ClientRegistry;
 use Archetype\Database\ProviderCapabilities;
 use Archetype\Database\ProviderCapabilitiesProvider;
 use Archetype\Database\ReturningCapabilityProvider;
-use Archetype\Database\SqlDialect;
 use Archetype\Database\StatementCacheStatsProvider;
 use Archetype\Database\TransactionCapabilitiesProvider;
 use Archetype\Diagnostics\SchemaDiagnostics;
 use Archetype\Diagnostics\SqlDiagnostics;
+use Archetype\Sql\SqlDialect;
 
 final class DiagnosticsTool
 {

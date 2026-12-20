@@ -120,10 +120,10 @@ PHP;
     {
         \$bind = \$bind ?? [];
         if (\$this->limit !== null) {
-            \$sql = \\Archetype\\Codegen\\Runtime\\SqlClauses::appendLimitClause(\$sql, \$this->limit, \$dialect);
+            \$sql = \\Archetype\\Sql\\SqlClauses::appendLimitClause(\$sql, \$this->limit, \$dialect);
         }
         if (\$this->offset !== null) {
-            \$sql = \\Archetype\\Codegen\\Runtime\\SqlClauses::appendOffsetClause(\$sql, \$this->offset, \$dialect);
+            \$sql = \\Archetype\\Sql\\SqlClauses::appendOffsetClause(\$sql, \$this->offset, \$dialect);
         }
         return ['sql' => \$sql, 'bind' => \$bind];
     }
@@ -145,7 +145,7 @@ PHP;
                 $operator = $j < $i ? '=' : ($field->getDir() === 'ASC' ? '>' : '<');
                 $comparison = var_export($field->getColumn() . ' ' . $operator . ' :', true);
                 $param = '__page' . $counter++;
-                $parts[] = "\$param = \\Archetype\\Codegen\\Runtime\\SqlParameters::availableParamName('{$param}', \$bind);";
+                $parts[] = "\$param = \\Archetype\\Sql\\SqlParameters::availableParamName('{$param}', \$bind);";
                 $parts[] = "\$bind[\$param] = \$this->cursor[{$nameKey}];";
                 $parts[] = "\$andParts[] = {$comparison} . \$param;";
             }
@@ -169,7 +169,7 @@ PHP;
     public function apply(string \$sql, ?array \$bind = null, string \$dialect = 'portable'): array
     {
         \$bind = \$bind ?? [];
-        \\Archetype\\Codegen\\Runtime\\SqlClauses::assertKeysetSource(\$sql, \$dialect);
+        \\Archetype\\Sql\\SqlClauses::assertKeysetSource(\$sql, \$dialect);
         if (\$this->cursor !== []) {
             \$required = {$fieldNamesExport};
             foreach (\$required as \$name) {
@@ -179,12 +179,12 @@ PHP;
             }
             \$orParts = [];
 {$clausesBlock}
-            \$sql = \\Archetype\\Codegen\\Runtime\\SqlClauses::appendWhereClause(\$sql, implode(' OR ', \$orParts), \$dialect);
+            \$sql = \\Archetype\\Sql\\SqlClauses::appendWhereClause(\$sql, implode(' OR ', \$orParts), \$dialect);
         }
 
-        \$sql = \\Archetype\\Codegen\\Runtime\\SqlClauses::appendOrderByClauses(\$sql, {$orderBlock}, \$dialect);
+        \$sql = \\Archetype\\Sql\\SqlClauses::appendOrderByClauses(\$sql, {$orderBlock}, \$dialect);
         if (\$this->limit !== null) {
-            \$sql = \\Archetype\\Codegen\\Runtime\\SqlClauses::appendLimitClause(\$sql, \$this->limit, \$dialect);
+            \$sql = \\Archetype\\Sql\\SqlClauses::appendLimitClause(\$sql, \$this->limit, \$dialect);
         }
 
         return ['sql' => \$sql, 'bind' => \$bind];

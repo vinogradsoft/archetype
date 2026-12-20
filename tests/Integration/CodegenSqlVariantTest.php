@@ -12,9 +12,9 @@ use Archetype\Database\ClientRegistryInterface;
 use Archetype\Database\PdoClient;
 use Archetype\Database\ProviderCapabilities;
 use Archetype\Database\ProviderCapabilitiesProvider;
-use Archetype\Database\SqlDialect;
 use Archetype\Diagnostics\StatementSql;
 use Archetype\Query\RawExpression;
+use Archetype\Sql\SqlDialect;
 use PHPUnit\Framework\TestCase;
 use Test\Generated\Variants\VariantsDataAccess;
 use Test\Generated\Variants\VariantsRegistry;
@@ -184,7 +184,20 @@ XML;
         }
     }
 
-    public function testUnknownDialectUsesThePrimaryQueryAndLock(): void
+    public function testClientsWithoutDialectInformationExecuteOnlyThePrimaryQuery(): void
+    {
+        $legacy = $this->createMock(Client::class);
+        $unknown = $this->createMock(VariantClient::class);
+        $unknown->expects(self::once())->method('providerCapabilities')->willReturn(ProviderCapabilities::allEnabled());
+        foreach ([$legacy, $unknown] as $client) {
+            $client->expects(self::once())->method('select')
+                ->with(self::callback(static fn(string $sql): bool => trim($sql) === 'SELECT 5'), null)
+                ->willReturn([['value' => 5]]);
+            self::assertSame([['value' => 5]], $this->access($client)->dash(7));
+        }
+    }
+
+    public function testSharedLexicalRulesDoNotImplyTheSameLockSyntax(): void
     {
         $mapping = (new MappingCompiler())->compileXml(<<<'XML'
 <mapper namespace="Test\Generated\UnknownDialect">
@@ -195,6 +208,8 @@ XML);
         self::assertNotSame($plan->primary, $plan->forDialect(SqlDialect::MySql));
         self::assertSame($plan->primary, $plan->forDialect(null));
         self::assertSame('FOR SHARE', $plan->lockFor(null));
+        self::assertSame($plan->forDialect(SqlDialect::MySql), $plan->forDialect(SqlDialect::MariaDb));
+        self::assertSame('FOR SHARE', $plan->lockFor(SqlDialect::MySql));
         self::assertSame('LOCK IN SHARE MODE', $plan->lockFor(SqlDialect::MariaDb));
     }
 

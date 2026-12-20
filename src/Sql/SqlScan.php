@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 
-namespace Archetype\Codegen\Runtime;
+namespace Archetype\Sql;
 
 /** @internal Select the view of the same SQL source that a consumer needs. */
 enum SqlScan

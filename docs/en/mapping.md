@@ -265,9 +265,9 @@ For a direct insert that can skip a row, declare a nullable key result. To assig
 
 ## Choose an UPSERT dialect
 
-Set `upsert="pg"` for PostgreSQL or `upsert="mysql"` for MySQL and MariaDB on a static `<insert>`. Each statement selects its own dialect. Use profiles for alternate versions of one method. The runtime capability check does not translate the generated SQL.
+Set `upsert="pg"` for PostgreSQL and SQLite or `upsert="mysql"` for MySQL and MariaDB on a static `<insert>`. Each statement selects its own conflict syntax. Use profiles for alternate versions of one method. The runtime capability check does not translate the generated SQL.
 
-Supply the conflict columns in `upsertConflict` and the columns to update in `upsertUpdate`. Omit `upsertUpdate` or set it to `""` to keep existing values on conflict. PostgreSQL uses `DO NOTHING`. MySQL and MariaDB assign the first conflict column to itself, which can still fire update triggers. Those servers use their unique indexes to detect conflicts.
+Supply the conflict columns in `upsertConflict` and the columns to update in `upsertUpdate`. Omit `upsertUpdate` or set it to `""` to keep existing values on conflict. PostgreSQL and SQLite use `DO NOTHING`. MySQL and MariaDB assign the first conflict column to itself, which can still fire update triggers. Those servers use their unique indexes to detect conflicts.
 
 Use `returning="id"` with `pg` to retrieve the affected key. A skipped row needs a nullable return type. Keep dynamic nodes, `${...}`, `selectKey`, `keyProperty`, `keyFromParam` and explicit conflict clauses out of inserts using the directive. Write the complete SQL yourself when you need different behavior.
 
@@ -280,7 +280,7 @@ For partial composition, call `MapperXmlParser::parseDraft()` or `AttributeParse
 ```php
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
-use Archetype\Database\SqlDialect;
+use Archetype\Sql\SqlDialect;
 
 $compiler = new MappingCompiler();
 $mapping = $compiler->compileFile(__DIR__ . '/posts.xml', dialect: SqlDialect::PgSql);
@@ -296,6 +296,8 @@ $written = $generator->write($mapping, __DIR__ . '/var/generated');
 ```
 
 Use `generate()` for in-memory output keyed by relative path or `write()` to generate and publish files. Use [`codegen`](cli.md) for merged XML, attributes across multiple inputs and aggregate ordering.
+
+The compiler, database clients and query builder share the lexer and clause rules in `Archetype\Sql`. `SqlDialect::lexerMode()` selects quoting and comment rules. For example, MySQL and MariaDB share a lexer mode, but `Codegen\Dialect\SqlGrammar` selects `FOR SHARE` for MySQL and `LOCK IN SHARE MODE` for MariaDB. A fixed target resolves these choices during compilation without opening a connection. The generated method still checks [the capabilities reported by the client](runtime.md#register-a-client-factory).
 
 | Field | Contents |
 |---|---|

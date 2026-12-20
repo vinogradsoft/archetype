@@ -6,8 +6,8 @@ namespace Archetype\Diagnostics;
 use Archetype\Codegen\Planning\CompiledSelect;
 use Archetype\Codegen\Planning\CompiledStatement;
 use Archetype\Codegen\Planning\SqlPlan;
-use Archetype\Codegen\Runtime\SqlClauses;
-use Archetype\Database\SqlDialect;
+use Archetype\Sql\SqlClauses;
+use Archetype\Sql\SqlDialect;
 
 /** @internal Diagnostics and explain use exactly the same SQL when the final shape is known. */
 final class StatementSql

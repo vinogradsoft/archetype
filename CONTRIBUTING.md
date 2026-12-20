@@ -37,7 +37,9 @@ php bin/archetype diagnostics --in tests/fixtures/xml/e2e --strict --no-sql
 
 The architecture and security groups also run in the default suite. The SQL contract suite checks generated statements and query counts. Run it separately with `composer test -- --testsuite sql-contract --fail-on-skipped`.
 
-The architecture tests resolve references to PHP types in `src/` and representative generated mappers. Keep the intermediate representation independent of other project layers. Planners supply data to renderers. Runtime classes and generated PHP must work without the compiler. A cycle within `Archetype\Codegen` reports the type chain and the first source location for each edge. The check ignores comments, string literals, dynamic names and unused imports.
+The architecture tests resolve references to PHP types in `src/` and representative generated mappers. Keep the intermediate representation independent of other project layers. Planners supply data to renderers. Runtime classes and generated PHP must work without the compiler. A cycle within `Archetype` reports the type chain and the first source location for each edge. The check ignores comments, string literals, dynamic names and unused imports.
+
+Keep `Archetype\Sql` independent of all other project namespaces. Both `Database` and `Query` use this layer directly and must work without `Codegen`. Put quoting and token rules in `Sql`, mapper directive checks in `Codegen\Dialect`, and server capability detection in `Database`. `Query\QueryInterpolation` reads nested queries and merges their bindings.
 
 ## Test database behavior
 

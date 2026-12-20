@@ -7,14 +7,14 @@ use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\SignatureTypeIr;
 use Archetype\Codegen\Ir\StatementIr;
 use Archetype\Codegen\MappingException;
-use Archetype\Codegen\Runtime\SqlFragments;
-use Archetype\Database\SqlDialect;
 use Archetype\Mapping\Delete;
 use Archetype\Mapping\Insert;
 use Archetype\Mapping\Mapper;
 use Archetype\Mapping\ResultMap;
 use Archetype\Mapping\Select;
 use Archetype\Mapping\Update;
+use Archetype\Sql\SqlDialect;
+use Archetype\Sql\SqlFragments;
 
 final class AttributeParser
 {

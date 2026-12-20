@@ -13,26 +13,23 @@ final class CompilerArchitectureTest extends TestCase
 {
     public function testSourceRespectsCompilerBoundaries(): void
     {
-        $root = dirname(__DIR__, 2);
-        $files = new \RecursiveIteratorIterator(
-            new \RecursiveDirectoryIterator($root . '/src', \FilesystemIterator::SKIP_DOTS)
-        );
         $graph = new PhpTypeGraph();
-        foreach ($files as $file) {
-            if ($file->getExtension() === 'php') {
-                $path = $file->getPathname();
-                $graph->add(substr($path, strlen($root) + 1), file_get_contents($path));
-            }
-        }
+        $graph->addDirectory('src');
 
         $edges = $graph->edges();
         foreach ([
             'Archetype\Codegen\Ir\MapperIr',
             'Archetype\Codegen\Planning\SqlPlanner',
             'Archetype\Codegen\Generator\Renderer\SqlNodeRenderer',
-            'Archetype\Codegen\Runtime\SqlClauses',
+            'Archetype\Codegen\Runtime\SqlExecution',
             'Archetype\Database\ClientFactoryProvider',
+            'Archetype\Database\PdoClient',
             'Archetype\Mapper\UnitOfWork',
+            'Archetype\Query\Query',
+            'Archetype\Query\QueryInterpolation',
+            'Archetype\Sql\SqlClauses',
+            'Archetype\Sql\SqlDialect',
+            'Archetype\Sql\SqlParameters',
         ] as $owner) {
             self::assertArrayHasKey($owner, $edges);
         }
@@ -127,6 +124,31 @@ PHP);
         foreach ([4, 6, 9, 11, 14, 15, 18, 20, 22, 24] as $index => $line) {
             self::assertStringContainsString("bad.php:{$line} ", $errors[$index]);
         }
+    }
+
+    public function testSqlDependenciesPointTowardsTheSharedKernel(): void
+    {
+        $graph = new PhpTypeGraph();
+        $graph->add('sql.php', <<<'PHP'
+<?php
+namespace Archetype\Sql;
+use Archetype\Query\BindableQuery as Source;
+class Parameters { public Source $query; }
+class Syntax { public \Archetype\Database\Client $client; }
+class Grammar { public \Archetype\Codegen\Ir\StatementIr $statement; }
+namespace Archetype\Database;
+class Client { public const CALL = \Archetype\Codegen\Runtime\SqlExecution::class; }
+namespace Archetype\Query;
+class Query { public const CALL = \Archetype\Codegen\Runtime\SqlClauses::class; }
+class Allowed { public \Archetype\Sql\SqlDialect $dialect; }
+PHP);
+        self::assertSame([
+            'sql.php:4 SQL kernel depends on another layer: Archetype\Sql\Parameters -> Archetype\Query\BindableQuery',
+            'sql.php:5 SQL kernel depends on another layer: Archetype\Sql\Syntax -> Archetype\Database\Client',
+            'sql.php:6 SQL kernel depends on another layer: Archetype\Sql\Grammar -> Archetype\Codegen\Ir\StatementIr',
+            'sql.php:8 Database or query depends on Codegen: Archetype\Database\Client -> Archetype\Codegen\Runtime\SqlExecution',
+            'sql.php:10 Database or query depends on Codegen: Archetype\Query\Query -> Archetype\Codegen\Runtime\SqlClauses',
+        ], $this->violations($graph));
     }
 
     public function testIndirectStatementLookupsCannotBypassTheIndex(): void
@@ -248,7 +270,18 @@ PHP);
         ) {
             return 'Compiler stage depends on a later stage';
         }
+        $sql = 'archetype\\sql\\';
+        if (str_starts_with($owner, $sql) && str_starts_with($target, 'archetype\\')
+            && !str_starts_with($target, $sql)
+        ) {
+            return 'SQL kernel depends on another layer';
+        }
         $database = 'archetype\\database\\';
+        if ((str_starts_with($owner, $database) || str_starts_with($owner, 'archetype\\query\\'))
+            && str_starts_with($target, $codegen)
+        ) {
+            return 'Database or query depends on Codegen';
+        }
         if (str_starts_with($owner, $database)
             && $target === $database . 'clientregistry'
         ) {

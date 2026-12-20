@@ -10,7 +10,7 @@ use Archetype\Codegen\Dialect\UpsertDialectResolver;
 use Archetype\Codegen\Ir\InsertOptionsIr;
 use Archetype\Codegen\Ir\SelectKeyIr;
 use Archetype\Codegen\MappingException;
-use Archetype\Codegen\Runtime\SqlClauses;
+use Archetype\Sql\SqlClauses;
 use DOMElement;
 
 /** @internal */

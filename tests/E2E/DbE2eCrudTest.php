@@ -14,12 +14,12 @@ use Archetype\Codegen\User\ExampleGeneratedId\User as GeneratedUser;
 use Archetype\Codegen\User\ExampleOptimisticFields\User as VersionedUser;
 use Archetype\Database\Client;
 use Archetype\Database\ClientRegistry;
-use Archetype\Database\SqlDialect;
 use Archetype\Diagnostics\SqlDiagnostics;
 use Archetype\E2E\User\User;
 use Archetype\Mapper\MapperRegistry;
 use Archetype\Mapper\OptimisticLockException;
 use Archetype\Mapper\UnitOfWork;
+use Archetype\Sql\SqlDialect;
 use PHPUnit\Framework\TestCase;
 
 final class DbE2eCrudTest extends TestCase
