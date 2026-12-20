@@ -14,11 +14,6 @@ final class MapperXmlDocument
         return $limit > 0 ? $limit : 10_485_760;
     }
 
-    public static function normalizeNamespace(string $value): string
-    {
-        return trim(trim($value), '\\');
-    }
-
     public static function readFile(string $path): string
     {
         $limit = self::maxBytes();

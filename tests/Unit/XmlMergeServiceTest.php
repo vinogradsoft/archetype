@@ -183,7 +183,7 @@ XML);
 </mapper>
 XML);
         $override = $this->writeXml('override.xml', <<<'XML'
-<mapper namespace="\App\Weather">
+<mapper namespace="  \App\Weather\  ">
   <select id="warm" resultType="array">SELECT id FROM stations WHERE <include refid="scope"/></select>
 </mapper>
 XML);
@@ -191,6 +191,18 @@ XML);
         self::assertSame(['App\Weather'], array_keys($result->mergedXml));
         self::assertSame($base, $result->sourceOf('App\Weather', 'sql', 'scope'));
         self::assertSame($override, $result->sourceOf('App\Weather', 'statement', 'warm'));
+    }
+
+    public function testAnIncompleteRootCanStillBeGroupedByInterfaceOrFile(): void
+    {
+        $base = $this->writeXml('base.xml', '<mapper interface="App\Reports"/>');
+        $override = $this->writeXml('override.xml', '<mapper namespace=" \ " interface=" App\Reports "/>');
+        $anonymous = $this->writeXml('anonymous.xml', '<mapper/>');
+        $result = (new XmlMergeService())->mergeFiles([$base, $override, $anonymous]);
+        self::assertSame([
+            $base => 'App\Reports', $override => 'App\Reports', $anonymous => $anonymous,
+        ], $result->mapperKeyByFile);
+        self::assertCount(2, $result->mergedXml);
     }
 
     public function testMergeBuildsOutputForMultipleMappers(): void

@@ -3,7 +3,6 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Parser;
 
-use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\SignatureTypeIr;
 use Archetype\Codegen\Ir\StatementIr;
 use Archetype\Codegen\MappingException;
@@ -41,7 +40,11 @@ final class AttributeParser
         /** @var Mapper $mapperAttr */
         $mapperAttr = $mapperAttrs[0]->newInstance();
 
-        $mapper = new MapperIr($mapperAttr->namespace);
+        try {
+            $mapper = (new MapperFactory())->create($mapperAttr->namespace);
+        } catch (MappingException $error) {
+            throw new MappingException("{$interfaceFqcn} #[Mapper] " . $error->description, previous: $error);
+        }
         $mapper->setInterface($interface);
         $draft = new MapperDraft($mapper, dialect: $dialect);
         $this->collectInto($draft, $interfaceFqcn, $mapperAttr->client);

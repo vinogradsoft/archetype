@@ -1,10 +1,10 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<mapper namespace="App\\Example\\OwnedDeleteBatch" interface="App\\Example\\OwnedDeleteBatch\\Repository">
-  <resultMap id="ProjectMap" type="App\\Example\\OwnedDeleteBatch\\Project" delete="deleteProject">
+<mapper namespace="App\Example\OwnedDeleteBatch" interface="App\Example\OwnedDeleteBatch\Repository">
+  <resultMap id="ProjectMap" type="App\Example\OwnedDeleteBatch\Project" delete="deleteProject">
     <id property="id" column="id"/>
   </resultMap>
 
-  <resultMap id="UserMap" type="App\\Example\\OwnedDeleteBatch\\User" delete="deleteUser">
+  <resultMap id="UserMap" type="App\Example\OwnedDeleteBatch\User" delete="deleteUser">
     <id property="id" column="id"/>
     <collection
       property="projects"

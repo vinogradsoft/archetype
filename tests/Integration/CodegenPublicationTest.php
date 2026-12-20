@@ -93,6 +93,46 @@ final class CodegenPublicationTest extends TestCase
         self::assertSame('handwritten', file_get_contents($this->out . '/Manual.php'));
     }
 
+    public function testInvalidMergedNamespaceReportsItsOriginalRootAndKeepsThePublication(): void
+    {
+        $this->cli('--in in --managed --out out', 0, 'Generated 8 files');
+        $before = $this->snapshot($this->out);
+        file_put_contents($this->alerts, '<mapper namespace="App\Bad-Name"/>');
+        file_put_contents($this->weather, <<<'XML'
+<?xml version="1.0"?>
+<!-- The merger serializes the root on another line. -->
+
+<mapper namespace=" \App\Bad-Name\ "/>
+XML);
+        foreach ([' --dry-run', ''] as $mode) {
+            $this->cli('--in in --managed --out out' . $mode, 1, $this->weather . ":4: Invalid namespace ' \\App\\Bad-Name\\ '");
+            self::assertSame($before, $this->snapshot($this->out));
+        }
+    }
+
+    public function testAnInvalidAttributeNamespaceCannotReplaceAManagedPublication(): void
+    {
+        $this->cli('--in in --managed --out out', 0, 'Generated 8 files');
+        $before = $this->snapshot($this->out);
+        file_put_contents($this->root . '/in/queries.php', <<<'PHP'
+<?php
+namespace App;
+use Archetype\Mapping\Mapper;
+use Archetype\Mapping\Select;
+
+#[Mapper('App\Bad-Name')]
+interface Queries {
+    #[Select('SELECT 1')]
+    public function value(): int;
+}
+PHP);
+        foreach ([' --dry-run', ''] as $mode) {
+            $this->cli('--in in --managed --out out --autoload in/queries.php --autoload-policy any' . $mode,
+                1, "App\\Queries #[Mapper] Invalid namespace 'App\\Bad-Name'");
+            self::assertSame($before, $this->snapshot($this->out));
+        }
+    }
+
     public function testFormattingAnAttributedInterfaceCannotRemoveManagedClasses(): void
     {
         $file = $this->root . '/in/ScalarReturnRepository.php';

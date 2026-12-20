@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Archetype\XmlMerge;
 
 use Archetype\Codegen\MappingException;
+use Archetype\Codegen\Parser\MapperFactory;
 use Archetype\Codegen\Parser\MapperXmlDocument;
 
 /** @phpstan-type ElementIndex array<string, array{type:string, nodes:non-empty-array<string,\DOMElement>}> */
@@ -66,7 +67,9 @@ final class XmlMergeService
             }
 
             $this->copyRootAttributes($root, $states[$mapperKey]['root']);
-            $origins[XmlMergeOrigin::key($mapperKey, 'mapper')] = new XmlMergeOrigin($mapperKey, 'mapper', null, $file);
+            $origins[XmlMergeOrigin::key($mapperKey, 'mapper')] = new XmlMergeOrigin(
+                $mapperKey, 'mapper', null, $file, line: $root->getLineNo(),
+            );
             foreach ($children as $incomingChild) {
                 $this->mergeChildNode(
                     $states[$mapperKey]['doc'],
@@ -168,7 +171,7 @@ final class XmlMergeService
 
     private function mapperKey(\DOMElement $root, string $file): string
     {
-        $namespace = MapperXmlDocument::normalizeNamespace($root->getAttribute('namespace'));
+        $namespace = MapperFactory::normalizeNamespace($root->getAttribute('namespace'));
         if ($namespace !== '') {
             return $namespace;
         }

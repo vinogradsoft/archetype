@@ -4,10 +4,50 @@ declare(strict_types=1);
 namespace Test\Unit;
 
 use Archetype\Codegen\MappingCompiler;
+use Archetype\Codegen\MappingException;
+use Archetype\Codegen\Parser\MapperXmlParser;
 use PHPUnit\Framework\TestCase;
 
 final class CodegenXsdHintTest extends TestCase
 {
+    public static function namespaces(): iterable
+    {
+        yield 'one segment' => ['Reports', 'Reports'];
+        yield 'digits' => ['App_2\Daily3', 'App_2\Daily3'];
+        yield 'outer whitespace and separators' => [' &#9;\\\\App\Reports\\\\&#10; ', 'App\Reports'];
+        yield 'empty' => ['', null];
+        yield 'whitespace' => ['  &#13;', null];
+        yield 'only separators' => ['\\\\', null];
+        yield 'empty segment' => ['App\\\\Reports', null];
+        yield 'hyphen' => ['App\Bad-Name', null];
+        yield 'numeric start' => ['App\2Daily', null];
+        yield 'inner whitespace' => ['App\ Daily', null];
+        yield 'newline before separator' => ['App&#10;\Daily', null];
+        yield 'space inside separators' => ['\ App\Daily\\', null];
+    }
+
+    /** @dataProvider namespaces */
+    public function testNamespaceGrammarAgreesWithTheParser(string $value, ?string $expected): void
+    {
+        // XSD checks the spelling in one document. Only PHP normalizes the generated names
+        // and detects collisions with other inputs, including attributed interfaces.
+        $xml = '<mapper namespace="' . $value . '"/>';
+        $doc = new \DOMDocument();
+        self::assertTrue($doc->loadXML($xml, LIBXML_NONET));
+        $previous = libxml_use_internal_errors(true);
+        try {
+            self::assertSame($expected !== null, $doc->schemaValidate($this->rootPath('resources/xsd/mapper-v1.xsd')));
+        } finally {
+            libxml_clear_errors();
+            libxml_use_internal_errors($previous);
+        }
+        if ($expected === null) {
+            $this->expectException(MappingException::class);
+            $this->expectExceptionMessage('Invalid namespace');
+        }
+        self::assertSame($expected, (new MapperXmlParser())->parseDraft($xml)->mapper->getNamespace());
+    }
+
     public function testControlTagGrammar(): void
     {
         $schema = $this->rootPath('resources/xsd/mapper-v1.xsd');
@@ -68,6 +108,9 @@ final class CodegenXsdHintTest extends TestCase
         yield 'upsert dialects' => ['codegen/codegen-bulk-upsert.xml'];
         yield 'projection' => ['codegen/codegen-projection.xml'];
         yield 'index' => ['schema/schema-basic.xml'];
+        yield 'batch insert' => ['examples/owned-insert-batch.xml'];
+        yield 'batch update' => ['examples/owned-update-batch.xml'];
+        yield 'batch delete' => ['examples/owned-delete-batch.xml'];
     }
 
     public function testSchemaReservesTheWildcardForOtherNamespaces(): void

@@ -45,10 +45,16 @@ final readonly class MapperXmlParser
             'auditUpdatedByColumn',
             'auditActorParam',
         ]);
-        $rawNamespace = $this->requireAttribute($root, 'namespace');
-        $namespace = MapperXmlDocument::normalizeNamespace($rawNamespace);
-        if (!$this->isValidClassName($namespace)) {
-            throw new MappingException("Invalid namespace '{$rawNamespace}' in mapper");
+        try {
+            if (!$root->hasAttribute('namespace')) {
+                throw new MappingException("Missing required attribute 'namespace'");
+            }
+            $mapper = (new MapperFactory())->create($root->getAttribute('namespace'));
+        } catch (MappingException $error) {
+            throw new MappingException(
+                $error->description . ' in <mapper>', previous: $error,
+                xmlLine: $root->getLineNo(), definitionKind: 'mapper',
+            );
         }
         $interfaceFromXml = $root->getAttribute('interface') ?: null;
         $nameFromXml = $this->readOptionalNonEmptyAttribute($root, 'name');
@@ -131,7 +137,6 @@ final readonly class MapperXmlParser
             }
             $interfaceFqcn = $interfaceFromXml;
         }
-        $mapper = new MapperIr($namespace);
         if ($interfaceFqcn !== null) {
             $this->assertValidPhpClassName($interfaceFqcn, 'mapper', 'interface');
             $mapper->setInterface((new InterfaceSignatureReader())->read($interfaceFqcn));
@@ -246,7 +251,7 @@ final readonly class MapperXmlParser
 
     private function assertValidClassPrefix(string $value): void
     {
-        if (!preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/', $value)) {
+        if (!$this->isValidIdentifier($value)) {
             throw new MappingException("Invalid mapper name/classPrefix: {$value}");
         }
     }

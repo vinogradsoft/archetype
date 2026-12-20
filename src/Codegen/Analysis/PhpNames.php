@@ -8,7 +8,17 @@ trait PhpNames
 {
     private function isValidIdentifier(string $value): bool
     {
-        return (bool)preg_match('/^[a-zA-Z_][a-zA-Z0-9_]*$/', $value);
+        return preg_match('/\A[A-Za-z_][A-Za-z0-9_]*\z/', $value) === 1;
+    }
+
+    private function isValidClassName(string $class): bool
+    {
+        foreach (explode('\\', $this->normalizeClassName($class)) as $part) {
+            if (!$this->isValidIdentifier($part)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private function isBuiltinType(string $type): bool

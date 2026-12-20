@@ -39,18 +39,6 @@ trait MapperParserHelpers
         return str_contains($property, '.') || str_contains($property, '[') || str_contains($property, ']');
     }
 
-    private function isValidClassName(string $class): bool
-    {
-        $class = ltrim($class, '\\');
-        $parts = explode('\\', $class);
-        foreach ($parts as $part) {
-            if ($part === '' || !$this->isValidIdentifier($part)) {
-                return false;
-            }
-        }
-        return true;
-    }
-
     /**
      * @param string[] $allowed
      */

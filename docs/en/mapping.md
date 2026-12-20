@@ -170,6 +170,8 @@ A required object raises an exception when there is no matching row. A nullable 
 
 Sometimes a caller only needs a number. Add one method to the [tutorial application](getting-started.md) to read the stored temperature directly. The method uses the same table and connection as the XML mapper.
 
+XML `<mapper>` and PHP `#[Mapper]` require a non-empty `namespace`. Use one backslash between segments, as in `App_2\Daily3`. Each segment starts with an ASCII letter or `_` and continues with ASCII letters, digits or `_`. The parser trims outer whitespace first, then outer backslashes. Both `App\Bad-Name` and `App\\Daily` fail while parsing the draft, before PHP generation. The error identifies the XML root or the interface declaring `#[Mapper]`.
+
 ### `src/Stats/Readings.php`
 
 ```php
