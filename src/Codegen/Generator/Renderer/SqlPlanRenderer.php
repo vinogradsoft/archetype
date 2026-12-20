@@ -19,42 +19,43 @@ final readonly class SqlPlanRenderer
     {
         $lines = [];
         if ($plan->alternatives !== [] || $plan->useClientSyntax) {
-            $lines[] = '$__syntax = $client instanceof \Archetype\Database\ProviderCapabilitiesProvider'
-                . ' ? $client->providerCapabilities()->lexerMode : \'portable\';';
+            $lines[] = "{$context->syntax} = {$context->client} instanceof \\Archetype\\Database\\ProviderCapabilitiesProvider"
+                . " ? {$context->client}->providerCapabilities()->lexerMode : 'portable';";
         }
         if ($plan->alternatives === []) {
             [$setup, $bind] = $this->renderVariant($statement, $plan->primary, $context, $plan->useClientSyntax);
             return [[...$lines, ...$setup], $bind];
         }
         if ($plan->primary->isLiteral() && array_all($plan->alternatives, static fn(SqlVariant $v): bool => $v->isLiteral())) {
-            $lines[] = '$sql = ' . $this->choice($plan, static fn(SqlVariant $v): string => var_export($v->sql, true)) . ';';
+            $sql = $this->choice($plan, $context->syntax, static fn(SqlVariant $v): string => var_export($v->sql, true));
+            $lines[] = "{$context->sql} = {$sql};";
             // A bulk row only exists inside the loop. Keep binding expressions lazy.
-            return [$lines, $this->choice($plan, fn(SqlVariant $v): string => $this->renderBindings($v, $context))];
+            return [$lines, $this->choice($plan, $context->syntax, fn(SqlVariant $v): string => $this->renderBindings($v, $context))];
         }
 
         $branch = 'if';
         foreach ($plan->alternatives as $mode => $variant) {
-            $lines[] = "{$branch} (\$__syntax === '{$mode}') {";
+            $lines[] = "{$branch} ({$context->syntax} === '{$mode}') {";
             $this->emitBranch($lines, $statement, $variant, $context, $plan->useClientSyntax);
             $branch = '} elseif';
         }
         $lines[] = '} else {';
         $this->emitBranch($lines, $statement, $plan->primary, $context, $plan->useClientSyntax);
         $lines[] = '}';
-        return [$lines, '$bind'];
+        return [$lines, $context->bind];
     }
 
-    public function optionDialect(SqlPlan $plan): string
+    public function optionDialect(SqlPlan $plan, ParamContext $context): string
     {
         if ($plan->useClientSyntax) {
-            return ', dialect: $__syntax';
+            return ', dialect: ' . $context->syntax;
         }
-        $expr = $this->choice($plan, static fn(SqlVariant $v): string => var_export($v->lexerMode, true));
+        $expr = $this->choice($plan, $context->syntax, static fn(SqlVariant $v): string => var_export($v->lexerMode, true));
         return $expr === "'portable'" ? '' : ', dialect: ' . $expr;
     }
 
     /** @param callable(SqlVariant):string $expression */
-    private function choice(SqlPlan $plan, callable $expression): string
+    private function choice(SqlPlan $plan, string $syntax, callable $expression): string
     {
         $primary = $expression($plan->primary);
         $cases = [];
@@ -68,7 +69,7 @@ final readonly class SqlPlanRenderer
             return $primary;
         }
         $cases[] = 'default => ' . $primary;
-        return 'match ($__syntax) { ' . implode(', ', $cases) . ' }';
+        return "match ({$syntax}) { " . implode(', ', $cases) . ' }';
     }
 
     /** @param list<string> $lines */
@@ -83,8 +84,8 @@ final readonly class SqlPlanRenderer
         foreach ($setup as $line) {
             $lines[] = '    ' . $line;
         }
-        if ($bind !== '$bind') {
-            $lines[] = '    $bind = ' . ($bind === 'null' ? '[]' : $bind) . ';';
+        if ($bind !== $context->bind) {
+            $lines[] = "    {$context->bind} = " . ($bind === 'null' ? '[]' : $bind) . ';';
         }
     }
 
@@ -95,21 +96,21 @@ final readonly class SqlPlanRenderer
         ParamContext $context,
         bool $useClientSyntax,
     ): array {
-        $mode = $useClientSyntax ? '$__syntax' : ($variant->lexerMode === 'portable' ? null : var_export($variant->lexerMode, true));
+        $mode = $useClientSyntax ? $context->syntax : ($variant->lexerMode === 'portable' ? null : var_export($variant->lexerMode, true));
         $renderer = new SqlNodeRenderer($this->parameters, $variant, $context, $statement, $mode);
         if ($variant->nodes !== null) {
-            return [$renderer->renderDynamicSqlLines(), '$bind'];
+            return [$renderer->renderDynamicSqlLines(), $context->bind];
         }
 
-        $lines = ['$sql = ' . PhpLiteral::renderSqlNowdoc($variant->sql) . ';'];
+        $lines = ["{$context->sql} = " . PhpLiteral::renderSqlNowdoc($variant->sql) . ';'];
         $bind = $this->renderBindings($variant, $context);
         if ($variant->textParams !== [] && $statement->getTextSubstitution() !== null) {
-            $lines[] = '$bind = ' . ($bind === 'null' ? '[]' : $bind) . ';';
+            $lines[] = "{$context->bind} = " . ($bind === 'null' ? '[]' : $bind) . ';';
             $textMap = $this->parameters->renderTextParamMap($variant->textParams, $context);
             $dialect = $mode === null ? '' : ', dialect: ' . $mode;
             $substitution = var_export($statement->getTextSubstitution(), true);
-            $lines[] = "\$sql = \\Archetype\\Codegen\\Runtime\\SqlParameters::replaceTextParams(\$sql, {$textMap}, {$substitution}, \$bind{$dialect});";
-            $bind = '$bind';
+            $lines[] = "{$context->sql} = \\Archetype\\Codegen\\Runtime\\SqlParameters::replaceTextParams({$context->sql}, {$textMap}, {$substitution}, {$context->bind}{$dialect});";
+            $bind = $context->bind;
         }
         array_push($lines, ...$renderer->renderStatementPolicies());
         array_push($lines, ...$renderer->renderFilters());

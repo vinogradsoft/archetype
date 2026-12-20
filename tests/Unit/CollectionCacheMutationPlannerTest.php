@@ -543,7 +543,7 @@ final class CollectionCacheMutationPlannerTest extends TestCase
         $statement->setMethodSignature(new MethodSignatureIr(
             ['entity' => new SignatureTypeIr($map->getType(), false, false)],
             new SignatureTypeIr('int', false, true),
-            ['object $entity', '$entity'],
+            'object $entity',
         ));
         $statement->setWriteMapId('item');
         $statement->setWriteParam('entity');
@@ -576,7 +576,7 @@ final class CollectionCacheMutationPlannerTest extends TestCase
                     $parameters['fields'] = new SignatureTypeIr('array', false, true);
                 }
             }
-            $statement->setMethodSignature(new MethodSignatureIr($parameters, new SignatureTypeIr('int', false, true), ['', '']));
+            $statement->setMethodSignature(new MethodSignatureIr($parameters, new SignatureTypeIr('int', false, true), ''));
             $mapper->addStatement($statement);
         }
 

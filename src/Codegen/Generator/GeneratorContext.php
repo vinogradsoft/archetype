@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Generator;
 
+use Archetype\Codegen\CompiledMapping;
 use Archetype\Codegen\Ir\ResultMapIr;
 use Archetype\Codegen\Ir\StatementIr;
 use Archetype\Codegen\Php\MapperSymbols;
@@ -10,28 +11,23 @@ use Archetype\Codegen\Php\ResultMapMethods;
 
 final readonly class GeneratorContext
 {
-    public function __construct(public MapperSymbols $symbols) {}
+    public MapperSymbols $symbols;
+    /** @var array<string, StatementParameters> */
+    public array $parameters;
+
+    public function __construct(CompiledMapping $mapping)
+    {
+        $this->symbols = $mapping->symbols;
+        $parameters = [];
+        foreach ($mapping->mapper->getStatements() as $statement) {
+            $parameters[$statement->getId()] = new StatementParameters($statement);
+        }
+        $this->parameters = $parameters;
+    }
 
     public function methods(ResultMapIr $map): ResultMapMethods
     {
         return $this->symbols->methods($map);
-    }
-
-    /** @return array{string, string} Parameter declarations and corresponding call arguments. */
-    public static function renderStatementParameters(StatementIr $statement): array
-    {
-        $signature = $statement->getMethodSignature();
-        if ($signature !== null) {
-            return $signature->syntax;
-        }
-
-        $parameters = [];
-        $arguments = [];
-        foreach ($statement->getParamOrder() as $name) {
-            $parameters[] = 'mixed $' . $name;
-            $arguments[] = '$' . $name;
-        }
-        return [implode(', ', $parameters), implode(', ', $arguments)];
     }
 
     public function identityTypeLiteral(ResultMapIr $resultMap): string

@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 namespace Test\Unit;
 
-use Archetype\Codegen\Generator\GeneratorContext;
+use Archetype\Codegen\Generator\StatementParameters;
 use Archetype\Codegen\Ir\ParamIr;
 use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\MappingException;
@@ -140,12 +140,19 @@ final class CodegenInterfaceValidationTest extends TestCase
         $plain = $parser->validateXml($xml);
         $statement = $plain->getStatement('all');
 
-        self::assertSame(['int $key', '$key'], GeneratorContext::renderStatementParameters($first->getStatement('all')));
-        self::assertSame(['mixed $key', '$key'], GeneratorContext::renderStatementParameters($statement));
-        self::assertSame(['string $key', '$key'], GeneratorContext::renderStatementParameters($second->getStatement('all')));
-        self::assertSame(['int $key', '$key'], GeneratorContext::renderStatementParameters($first->getStatement('all')));
+        $numeric = new StatementParameters($first->getStatement('all'));
+        $implicit = new StatementParameters($statement);
+        $text = new StatementParameters($second->getStatement('all'));
+        self::assertSame('int $key', $numeric->declaration);
+        self::assertSame('mixed $key', $implicit->declaration);
+        self::assertSame('string $key', $text->declaration);
+        self::assertSame('$key', $numeric->arguments);
         $statement->addParam(new ParamIr('limit', 2));
-        self::assertSame(['mixed $key, mixed $limit', '$key, $limit'], GeneratorContext::renderStatementParameters($statement));
+        $updated = new StatementParameters($statement);
+        self::assertSame('mixed $key, mixed $limit', $updated->declaration);
+        self::assertSame('$key, $limit', $updated->arguments);
+        self::assertSame('$key', $implicit->arguments);
+        self::assertSame('$key', $text->arguments);
     }
 
     public static function unsupportedDefaults(): iterable

@@ -5,6 +5,7 @@ namespace Archetype\Codegen\Generator\Renderer;
 
 use Archetype\Codegen\Generator\CodeWriter;
 use Archetype\Codegen\Generator\GeneratorContext;
+use Archetype\Codegen\Generator\MethodScope;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\ResultMapIr;
 use Archetype\Codegen\Ir\StatementIr;
@@ -17,7 +18,7 @@ final class IdentityMapRenderer
     ) {}
 
     /** @return list<string> Resolve the statement's connection once for the whole result. */
-    public function renderReadTransaction(StatementIr $statement, string $variable = '$__readTx', int $indent = 0): array
+    public function renderReadTransaction(StatementIr $statement, string $variable, int $indent = 0): array
     {
         $client = var_export($statement->getClient(), true);
         $pad = str_repeat(' ', $indent);
@@ -34,9 +35,10 @@ final class IdentityMapRenderer
         return "{$transaction} === null ? null : new \\Archetype\\Database\\TransactionScope({$transaction})";
     }
 
-    public function scopeCheck(bool $locked): string
+    public function scopeCheck(MethodScope $scope, bool $locked): string
     {
-        return $locked ? '$__scope->assertLock();' : '$__scope?->assertCurrent();';
+        $guard = $scope->local('__scope');
+        return $locked ? "{$guard}->assertLock();" : "{$guard}?->assertCurrent();";
     }
 
     /** @return list<string> */
@@ -46,7 +48,7 @@ final class IdentityMapRenderer
         string $entity,
         string $key,
         int $indent,
-        ?string $transaction = '$__readTx',
+        ?MethodScope $scope,
         bool $locked = false,
     ): array {
         $pad = str_repeat(' ', $indent);
@@ -55,12 +57,13 @@ final class IdentityMapRenderer
         // A mapped getter can throw. Never publish a new identity before its snapshot exists.
         $value = "{$mapper}->{$snapshot}({$entity})";
         $checks = [];
-        if ($transaction !== null) {
-            $checks[] = "{$pad}\$__newSnapshot = {$value};";
-            $checks[] = $pad . $this->scopeCheck($locked);
-            $value = '$__newSnapshot';
+        if ($scope !== null) {
+            $newSnapshot = $scope->local('__newSnapshot');
+            $checks[] = "{$pad}{$newSnapshot} = {$value};";
+            $checks[] = $pad . $this->scopeCheck($scope, $locked);
+            $value = $newSnapshot;
         }
-        $transaction ??= 'null';
+        $transaction = $scope?->local('__readTx') ?? 'null';
         return [
             ...$checks,
             "{$pad}{$mapper}->snapshotStore->put({$type}, {$key}, {$value}, null, {$transaction});",
@@ -74,33 +77,40 @@ final class IdentityMapRenderer
         string $mapper,
         string $entity,
         string $key,
+        MethodScope $scope,
         string $prefix = "''",
     ): array {
         $type = $this->context->identityTypeLiteral($map);
         $snapshot = $this->context->methods($map)->snapshot;
         $hydrate = $this->context->methods($map)->hydrate;
+        $before = $scope->local('__beforeRefresh');
+        $after = $scope->local('__afterRefresh');
+        $failure = $scope->local('__failure');
+        $guard = $scope->local('__scope');
+        $tx = $scope->local('__readTx');
+        $row = $scope->local('row');
         return [
-            "\$__beforeRefresh = {$mapper}->{$snapshot}({$entity});",
-            "if ({$mapper}->snapshotStore->get({$type}, {$key}) !== \$__beforeRefresh) {",
+            "{$before} = {$mapper}->{$snapshot}({$entity});",
+            "if ({$mapper}->snapshotStore->get({$type}, {$key}) !== {$before}) {",
             "    throw new \\LogicException('Cannot refresh a locked ' . {$type} . ' with unsaved changes or a missing snapshot.');",
             "}",
             "try {",
-            "    {$mapper}->objectConstructor->{$hydrate}({$entity}, \$row, {$prefix});",
-            "    \$__afterRefresh = {$mapper}->{$snapshot}({$entity});",
-            '    $__scope->assertLock();',
-            "} catch (\\Throwable \$__failure) {",
+            "    {$mapper}->objectConstructor->{$hydrate}({$entity}, {$row}, {$prefix});",
+            "    {$after} = {$mapper}->{$snapshot}({$entity});",
+            "    {$guard}->assertLock();",
+            "} catch (\\Throwable {$failure}) {",
             "    if ({$mapper}->identityStore->get({$type}, {$key}) === {$entity}) {",
             "        {$mapper}->snapshotStore->discard({$type}, {$key});",
             "    }",
             "    {$mapper}->identityStore->discard({$type}, {$key}, {$entity});",
-            "    throw \$__failure;",
+            "    throw {$failure};",
             "}",
-            "if (\$__afterRefresh !== \$__beforeRefresh) {",
-            "    if (\$__readTx !== null) {",
-            "        {$mapper}->identityStore->discard({$type}, {$key}, {$entity}, \$__readTx);",
-            "        {$mapper}->snapshotStore->discard({$type}, {$key}, \$__readTx);",
+            "if ({$after} !== {$before}) {",
+            "    if ({$tx} !== null) {",
+            "        {$mapper}->identityStore->discard({$type}, {$key}, {$entity}, {$tx});",
+            "        {$mapper}->snapshotStore->discard({$type}, {$key}, {$tx});",
             "    }",
-            "    {$mapper}->snapshotStore->put({$type}, {$key}, \$__afterRefresh);",
+            "    {$mapper}->snapshotStore->put({$type}, {$key}, {$after});",
             "}",
         ];
     }

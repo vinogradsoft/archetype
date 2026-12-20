@@ -5,6 +5,7 @@ namespace Archetype\Codegen\Generator\Renderer;
 
 use Archetype\Codegen\Generator\CodeWriter;
 use Archetype\Codegen\Generator\GeneratorContext;
+use Archetype\Codegen\Generator\MethodScope;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\RelationMapIr;
 use Archetype\Codegen\Php\GeneratedNames;
@@ -16,7 +17,7 @@ final readonly class WriteGraphInterfaceRenderer
 {
     public function __construct(
         private GeneratorContext $context,
-        private WriteStateRenderer $state,
+        private MappedStateRenderer $access,
         private MapperWritePlan $plan,
     ) {}
 
@@ -159,15 +160,17 @@ PHP;
             }
             $entityClass = ltrim($resultMap->getType(), '\\');
             $lines[] = '    ' . var_export($entityClass, true) . ' => static function(object $entity): mixed {';
+            $scope = new MethodScope(['entity']);
+            $paths = new MappedPathRenderer($this->context, $this->access, $scope);
             if (count($idProperties) === 1) {
                 $idProperty = $idProperties[0];
-                $readExpr = $this->state->renderReadExpr($mapper, $resultMap, '$entity', $idProperty);
+                $readExpr = $paths->render($mapper, $resultMap, '$entity', $idProperty);
                 $lines[] = "        return {$readExpr};";
             } else {
                 $parts = [];
                 foreach ($idProperties as $index => $idProperty) {
-                    $var = '$id' . $index;
-                    $readExpr = $this->state->renderReadExpr($mapper, $resultMap, '$entity', $idProperty);
+                    $var = $scope->fresh('id' . $index);
+                    $readExpr = $paths->render($mapper, $resultMap, '$entity', $idProperty);
                     $lines[] = "        {$var} = {$readExpr};";
                     $lines[] = "        if ({$var} === null || {$var} === '' || {$var} === 0) {";
                         $lines[] = "            return null;";
@@ -305,7 +308,7 @@ PHP;
                 continue;
             }
             $entityClass = ltrim($resultMap->getType(), '\\');
-            $literal = $this->state->renderFieldMask($this->plan->operations[$resultMap->getId()]->fields->allowlist);
+            $literal = WriteStateRenderer::renderFieldMask($this->plan->operations[$resultMap->getId()]->fields->allowlist);
             $lines[] = '    ' . var_export($entityClass, true) . ' => ' . $literal . ',';
         }
         $lines[] = '];';

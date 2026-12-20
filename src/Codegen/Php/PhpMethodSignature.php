@@ -25,13 +25,27 @@ final readonly class PhpMethodSignature
     /** @return array{string, string} */
     public static function parameters(\ReflectionMethod $method): array
     {
-        $parameters = [];
+        $names = array_map(static fn(\ReflectionParameter $p): string => $p->getName(), $method->getParameters());
+        return [self::declaration($method), self::arguments($names, $method->isVariadic())];
+    }
+
+    public static function declaration(\ReflectionMethod $method): string
+    {
+        return implode(', ', array_map(self::renderReflectionParam(...), $method->getParameters()));
+    }
+
+    /**
+     * @param string[] $names In declaration order.
+     * @param array<string, string> $variables Local variables to forward in place of particular inputs.
+     */
+    public static function arguments(array $names, bool $variadic, array $variables = []): string
+    {
         $arguments = [];
-        foreach ($method->getParameters() as $parameter) {
-            $parameters[] = self::renderReflectionParam($parameter);
-            $arguments[] = ($parameter->isVariadic() ? '...$' : '$') . $parameter->getName();
+        $last = $variadic ? array_key_last($names) : null;
+        foreach ($names as $index => $name) {
+            $arguments[] = ($index === $last ? '...' : '') . ($variables[$name] ?? '$' . $name);
         }
-        return [implode(', ', $parameters), implode(', ', $arguments)];
+        return implode(', ', $arguments);
     }
 
     private static function returnType(\ReflectionMethod $method): string

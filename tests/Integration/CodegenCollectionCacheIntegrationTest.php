@@ -77,10 +77,10 @@ final class CodegenCollectionCacheIntegrationTest extends TestCase
         );
 
         $directUpdatePostBlock = $this->extractMethodBlock($mapperCode, 'updatePost');
-        $this->assertStringContainsString('$__targetSnapshot1501 = $__targetKey1501 !== null ? $this->snapshotStore->get(\'Archetype\\\\Codegen\\\\Post\\\\ExampleNestedCache\\\\Post\', $__targetKey1501) : null;', $directUpdatePostBlock);
-        $this->assertStringContainsString('$__colCacheOwnerArg1501_0 = ($post->id ?? null);', $directUpdatePostBlock);
+        $this->assertStringContainsString('$__targetSnapshot1 = $__targetKey1 !== null ? $this->snapshotStore->get(\'Archetype\\\\Codegen\\\\Post\\\\ExampleNestedCache\\\\Post\', $__targetKey1) : null;', $directUpdatePostBlock);
+        $this->assertStringContainsString('$__colCacheOwnerArg1_0 = ($post->id ?? null);', $directUpdatePostBlock);
         $this->assertStringContainsString(
-            '$this->l2CollectionCacheEvict(\'Archetype\\\\Codegen\\\\Post\\\\ExampleNestedCache\\\\Post::comments\', $__colCacheKey1501);',
+            '$this->l2CollectionCacheEvict(\'Archetype\\\\Codegen\\\\Post\\\\ExampleNestedCache\\\\Post::comments\', $__colCacheKey1);',
             $directUpdatePostBlock
         );
         $this->assertStringNotContainsString('l2CollectionCacheEvictRelationRegion(', $directUpdatePostBlock);
@@ -89,33 +89,33 @@ final class CodegenCollectionCacheIntegrationTest extends TestCase
         $this->assertStringContainsString('$__cacheTx = $this->dataAccess->transactionExecutor(\'default\');', $updateCommentBlock);
         $this->assertStringContainsString('$__collectionSnapshot = $this->snapshotStore->get(\'Archetype\\\\Codegen\\\\Post\\\\ExampleNestedCache\\\\Comment\', $__key);', $updateCommentBlock);
         $this->assertStringContainsString(
-            '$this->l2CollectionCacheEvict(\'Archetype\\\\Codegen\\\\Post\\\\ExampleNestedCache\\\\Post::comments\', $__colCacheKey1001);',
+            '$this->l2CollectionCacheEvict(\'Archetype\\\\Codegen\\\\Post\\\\ExampleNestedCache\\\\Post::comments\', $__colCacheKey1);',
             $updateCommentBlock
         );
         $this->assertStringNotContainsString('l2CollectionCacheEvictTargetRegions(', $updateCommentBlock);
 
         $directUpdateCommentBlock = $this->extractMethodBlock($mapperCode, 'updateComment');
-        $this->assertStringContainsString('$__targetSnapshot2001 = $__targetKey2001 !== null ? $this->snapshotStore->get(\'Archetype\\\\Codegen\\\\Post\\\\ExampleNestedCache\\\\Comment\', $__targetKey2001) : null;', $directUpdateCommentBlock);
-        $this->assertStringContainsString('$__colCacheTargetArg2001_0 = ($comment->postId ?? null);', $directUpdateCommentBlock);
-        $this->assertStringContainsString('$__colCacheTargetOldArg2001_0 = (is_array($__targetSnapshot2001) && array_key_exists(\'postId\', $__targetSnapshot2001) ? $__targetSnapshot2001[\'postId\'] : (is_array($__targetSnapshot2001) && array_key_exists(\'post_id\', $__targetSnapshot2001) ? $__targetSnapshot2001[\'post_id\'] : null));', $directUpdateCommentBlock);
+        $this->assertStringContainsString('$__targetSnapshot1 = $__targetKey1 !== null ? $this->snapshotStore->get(\'Archetype\\\\Codegen\\\\Post\\\\ExampleNestedCache\\\\Comment\', $__targetKey1) : null;', $directUpdateCommentBlock);
+        $this->assertStringContainsString('$__colCacheTargetArg1_0 = ($comment->postId ?? null);', $directUpdateCommentBlock);
+        $this->assertStringContainsString('$__colCacheTargetOldArg1_0 = (is_array($__targetSnapshot1) && array_key_exists(\'postId\', $__targetSnapshot1) ? $__targetSnapshot1[\'postId\'] : (is_array($__targetSnapshot1) && array_key_exists(\'post_id\', $__targetSnapshot1) ? $__targetSnapshot1[\'post_id\'] : null));', $directUpdateCommentBlock);
         $this->assertStringContainsString(
-            '$this->l2CollectionCacheEvict(\'Archetype\\\\Codegen\\\\Post\\\\ExampleNestedCache\\\\Post::comments\', $__colCacheKey2001);',
+            '$this->l2CollectionCacheEvict(\'Archetype\\\\Codegen\\\\Post\\\\ExampleNestedCache\\\\Post::comments\', $__colCacheKey1);',
             $directUpdateCommentBlock
         );
         $this->assertStringNotContainsString('l2CollectionCacheEvictTargetRegions(', $directUpdateCommentBlock);
 
         $deleteCommentBlock = $this->extractMethodBlock($mapperCode, 'deleteCommentGraph');
         $this->assertStringContainsString(
-            '$this->l2CollectionCacheEvict(\'Archetype\\\\Codegen\\\\Post\\\\ExampleNestedCache\\\\Post::comments\', $__colCacheKey1001);',
+            '$this->l2CollectionCacheEvict(\'Archetype\\\\Codegen\\\\Post\\\\ExampleNestedCache\\\\Post::comments\', $__colCacheKey1);',
             $deleteCommentBlock
         );
         $this->assertStringNotContainsString('l2CollectionCacheEvictTargetRegions(', $deleteCommentBlock);
 
         $directDeleteCommentBlock = $this->extractMethodBlock($mapperCode, 'deleteComment');
-        $this->assertStringNotContainsString('$__targetSnapshot2001', $directDeleteCommentBlock);
-        $this->assertStringContainsString('$__colCacheTargetLookupOldArg2001_0 = ', $directDeleteCommentBlock);
+        $this->assertStringNotContainsString('$__targetSnapshot1', $directDeleteCommentBlock);
+        $this->assertStringContainsString('$__colCacheTargetLookupOldArg1_0 = ', $directDeleteCommentBlock);
         $this->assertStringContainsString(
-            '$this->l2CollectionCacheEvict(\'Archetype\\\\Codegen\\\\Post\\\\ExampleNestedCache\\\\Post::comments\', $__colCacheKey2001);',
+            '$this->l2CollectionCacheEvict(\'Archetype\\\\Codegen\\\\Post\\\\ExampleNestedCache\\\\Post::comments\', $__colCacheKey1);',
             $directDeleteCommentBlock
         );
         $this->assertStringNotContainsString('l2CollectionCacheEvictTargetRegions(', $directDeleteCommentBlock);
@@ -128,9 +128,9 @@ final class CodegenCollectionCacheIntegrationTest extends TestCase
         $this->assertStringNotContainsString('l2CollectionCacheEvictOwnerRegions(', $deletePostBlock);
 
         $directDeletePostBlock = $this->extractMethodBlock($mapperCode, 'deletePost');
-        $this->assertStringContainsString('$__colCacheOwnerArg1501_0 = $id;', $directDeletePostBlock);
+        $this->assertStringContainsString('$__colCacheOwnerArg1_0 = $id;', $directDeletePostBlock);
         $this->assertStringContainsString(
-            '$this->l2CollectionCacheEvict(\'Archetype\\\\Codegen\\\\Post\\\\ExampleNestedCache\\\\Post::comments\', $__colCacheKey1501);',
+            '$this->l2CollectionCacheEvict(\'Archetype\\\\Codegen\\\\Post\\\\ExampleNestedCache\\\\Post::comments\', $__colCacheKey1);',
             $directDeletePostBlock
         );
 
@@ -229,42 +229,42 @@ final class CodegenCollectionCacheIntegrationTest extends TestCase
         $mapperCode = $files[$mapperPath];
 
         $insertBlock = $this->extractMethodBlock($mapperCode, 'insertComment');
-        $this->assertStringContainsString('$__colCacheTargetArg2001_0 = \\Archetype\\Codegen\\Runtime\\MapperHelper::readKey($comment, \'postId\');', $insertBlock);
+        $this->assertStringContainsString('$__colCacheTargetArg1_0 = \\Archetype\\Codegen\\Runtime\\MapperHelper::readKey($comment, \'postId\');', $insertBlock);
         $this->assertStringContainsString(
-            '$this->l2CollectionCacheEvict(\'Archetype\\\\Codegen\\\\Post\\\\ExampleWriteMapCache\\\\Post::comments\', $__colCacheKey2001);',
+            '$this->l2CollectionCacheEvict(\'Archetype\\\\Codegen\\\\Post\\\\ExampleWriteMapCache\\\\Post::comments\', $__colCacheKey1);',
             $insertBlock
         );
         $this->assertStringNotContainsString('l2CollectionCacheEvictRelationRegion(', $insertBlock);
 
         $updateBlock = $this->extractMethodBlock($mapperCode, 'updateComment');
-        $this->assertStringContainsString('$__colCacheTargetArg2001_0 = \\Archetype\\Codegen\\Runtime\\MapperHelper::readKey($comment, \'postId\');', $updateBlock);
+        $this->assertStringContainsString('$__colCacheTargetArg1_0 = \\Archetype\\Codegen\\Runtime\\MapperHelper::readKey($comment, \'postId\');', $updateBlock);
         $this->assertStringContainsString(
-            '$this->l2CollectionCacheEvict(\'Archetype\\\\Codegen\\\\Post\\\\ExampleWriteMapCache\\\\Post::comments\', $__colCacheKey2001);',
+            '$this->l2CollectionCacheEvict(\'Archetype\\\\Codegen\\\\Post\\\\ExampleWriteMapCache\\\\Post::comments\', $__colCacheKey1);',
             $updateBlock
         );
         $this->assertStringNotContainsString('l2CollectionCacheEvictRelationRegion(', $updateBlock);
 
         $deleteBlock = $this->extractMethodBlock($mapperCode, 'deleteComment');
-        $this->assertStringContainsString('$__colCacheTargetArg2001_0 = \\Archetype\\Codegen\\Runtime\\MapperHelper::readKey($comment, \'postId\');', $deleteBlock);
+        $this->assertStringContainsString('$__colCacheTargetArg1_0 = \\Archetype\\Codegen\\Runtime\\MapperHelper::readKey($comment, \'postId\');', $deleteBlock);
         $this->assertStringContainsString(
-            '$this->l2CollectionCacheEvict(\'Archetype\\\\Codegen\\\\Post\\\\ExampleWriteMapCache\\\\Post::comments\', $__colCacheKey2001);',
+            '$this->l2CollectionCacheEvict(\'Archetype\\\\Codegen\\\\Post\\\\ExampleWriteMapCache\\\\Post::comments\', $__colCacheKey1);',
             $deleteBlock
         );
         $this->assertStringNotContainsString('l2CollectionCacheEvictRelationRegion(', $deleteBlock);
 
         $updateSelfBlock = $this->extractMethodBlock($mapperCode, 'updateCommentSelf');
         $this->assertStringNotContainsString('$__collectionSnapshot', $updateSelfBlock);
-        $this->assertStringContainsString('$__colCacheTargetArg1001_0 = \\Archetype\\Codegen\\Runtime\\MapperHelper::readKey($entity, \'postId\');', $updateSelfBlock);
+        $this->assertStringContainsString('$__colCacheTargetArg1_0 = \\Archetype\\Codegen\\Runtime\\MapperHelper::readKey($entity, \'postId\');', $updateSelfBlock);
         $this->assertStringContainsString(
-            '$this->l2CollectionCacheEvict(\'Archetype\\\\Codegen\\\\Post\\\\ExampleWriteMapCache\\\\Post::comments\', $__colCacheKey1001);',
+            '$this->l2CollectionCacheEvict(\'Archetype\\\\Codegen\\\\Post\\\\ExampleWriteMapCache\\\\Post::comments\', $__colCacheKey1);',
             $updateSelfBlock
         );
         $this->assertStringNotContainsString('l2CollectionCacheEvictRelationRegion(', $updateSelfBlock);
 
         $deleteGraphBlock = $this->extractMethodBlock($mapperCode, 'deleteCommentGraph');
-        $this->assertStringContainsString('$__colCacheTargetArg1001_0 = \\Archetype\\Codegen\\Runtime\\MapperHelper::readKey($entity, \'postId\');', $deleteGraphBlock);
+        $this->assertStringContainsString('$__colCacheTargetArg1_0 = \\Archetype\\Codegen\\Runtime\\MapperHelper::readKey($entity, \'postId\');', $deleteGraphBlock);
         $this->assertStringContainsString(
-            '$this->l2CollectionCacheEvict(\'Archetype\\\\Codegen\\\\Post\\\\ExampleWriteMapCache\\\\Post::comments\', $__colCacheKey1001);',
+            '$this->l2CollectionCacheEvict(\'Archetype\\\\Codegen\\\\Post\\\\ExampleWriteMapCache\\\\Post::comments\', $__colCacheKey1);',
             $deleteGraphBlock
         );
         $this->assertStringNotContainsString('l2CollectionCacheEvictRelationRegion(', $deleteGraphBlock);
@@ -286,18 +286,18 @@ final class CodegenCollectionCacheIntegrationTest extends TestCase
 
         $updateBlock = $this->extractMethodBlock($mapperCode, 'updateComment');
         $this->assertStringContainsString(
-            '$__colCacheTargetArg2001_0 = \\Archetype\\Codegen\\Runtime\\MapperHelper::readKey($comment, \'postId\');',
+            '$__colCacheTargetArg1_0 = \\Archetype\\Codegen\\Runtime\\MapperHelper::readKey($comment, \'postId\');',
             $updateBlock
         );
         $this->assertStringContainsString(
-            '$__targetLookupRows2001 = $this->dataAccess->findCommentById($__targetLookupArg2001_0);',
+            '$__targetLookupRows1 = $this->dataAccess->findCommentById($__targetLookupArg1_0);',
             $updateBlock
         );
         $this->assertStringContainsString(
-            '$__colCacheTargetLookupOldArg2001_0 = is_array($__targetLookupRow2001) && array_key_exists(\'post_id\', $__targetLookupRow2001) ? $__targetLookupRow2001[\'post_id\'] : (null);',
+            '$__colCacheTargetLookupOldArg1_0 = is_array($__targetLookupRow1) && array_key_exists(\'post_id\', $__targetLookupRow1) ? $__targetLookupRow1[\'post_id\'] : (null);',
             $updateBlock
         );
-        $this->assertStringNotContainsString('$__targetSnapshot2001', $updateBlock);
+        $this->assertStringNotContainsString('$__targetSnapshot1', $updateBlock);
         $this->assertStringNotContainsString('l2CollectionCacheEvictRelationRegion(', $updateBlock);
     }
 
@@ -316,7 +316,7 @@ final class CodegenCollectionCacheIntegrationTest extends TestCase
         $mapperCode = $files[$mapperPath];
 
         $updateBlock = $this->extractMethodBlock($mapperCode, 'updateComment');
-        $this->assertStringNotContainsString('$__targetSnapshot2001', $updateBlock);
+        $this->assertStringNotContainsString('$__targetSnapshot1', $updateBlock);
         $this->assertStringContainsString(
             "array_key_exists('postId', \$fields) || array_key_exists('post_id', \$fields)",
             $updateBlock
@@ -344,18 +344,18 @@ final class CodegenCollectionCacheIntegrationTest extends TestCase
 
         $updateFieldsBlock = $this->extractMethodBlock($mapperCode, 'updateCommentFields');
         $this->assertStringContainsString(
-            '$__colCacheTargetArg1001_0 = ($entity->postId ?? null);',
+            '$__colCacheTargetArg1_0 = ($entity->postId ?? null);',
             $updateFieldsBlock
         );
         $this->assertStringContainsString(
-            '$__targetLookupRows1001 = $this->dataAccess->findCommentById($__targetLookupArg1001_0);',
+            '$__targetLookupRows1 = $this->dataAccess->findCommentById($__targetLookupArg1_0);',
             $updateFieldsBlock
         );
         $this->assertStringContainsString(
-            '$__colCacheTargetLookupOldArg1001_0 = is_array($__targetLookupRow1001) && array_key_exists(\'post_id\', $__targetLookupRow1001) ? $__targetLookupRow1001[\'post_id\'] : (null);',
+            '$__colCacheTargetLookupOldArg1_0 = is_array($__targetLookupRow1) && array_key_exists(\'post_id\', $__targetLookupRow1) ? $__targetLookupRow1[\'post_id\'] : (null);',
             $updateFieldsBlock
         );
-        $this->assertStringContainsString('if ($__colCacheTargetOldArg1001_0 === null) {', $updateFieldsBlock);
+        $this->assertStringContainsString('if ($__colCacheTargetOldArg1_0 === null) {', $updateFieldsBlock);
         $this->assertStringNotContainsString('l2CollectionCacheEvictRelationRegion(', $updateFieldsBlock);
     }
 
@@ -375,14 +375,14 @@ final class CodegenCollectionCacheIntegrationTest extends TestCase
 
         $updateBlock = $this->extractMethodBlock($mapperCode, 'updatePost');
         $this->assertStringContainsString(
-            '$__targetLookupRows1501 = $this->dataAccess->findPostById($__targetLookupArg1501_0);',
+            '$__targetLookupRows1 = $this->dataAccess->findPostById($__targetLookupArg1_0);',
             $updateBlock
         );
         $this->assertStringContainsString(
-            '$__colCacheOwnerLookupOldArg1501_0 = is_array($__targetLookupRow1501) && array_key_exists(\'post_slug\', $__targetLookupRow1501) ? $__targetLookupRow1501[\'post_slug\'] : (null);',
+            '$__colCacheOwnerLookupOldArg1_0 = is_array($__targetLookupRow1) && array_key_exists(\'post_slug\', $__targetLookupRow1) ? $__targetLookupRow1[\'post_slug\'] : (null);',
             $updateBlock
         );
-        $this->assertStringContainsString('if ($__colCacheOwnerOldArg1501_0 === null) {', $updateBlock);
+        $this->assertStringContainsString('if ($__colCacheOwnerOldArg1_0 === null) {', $updateBlock);
         $this->assertStringNotContainsString('l2CollectionCacheEvictRelationRegion(', $updateBlock);
 
         $updateFieldsBlock = $this->extractMethodBlock($mapperCode, 'updatePostFields');
@@ -414,7 +414,7 @@ final class CodegenCollectionCacheIntegrationTest extends TestCase
 
         $updateBlock = $this->extractMethodBlock($mapperCode, 'updatePost');
         $this->assertStringContainsString(
-            "is_array(\$__targetSnapshot1501) && (array_key_exists('post_slug', \$__targetSnapshot1501)",
+            "is_array(\$__targetSnapshot1) && (array_key_exists('post_slug', \$__targetSnapshot1)",
             $updateBlock
         );
         $this->assertStringContainsString(
@@ -444,7 +444,7 @@ final class CodegenCollectionCacheIntegrationTest extends TestCase
 
         $updateBlock = $this->extractMethodBlock($mapperCode, 'updatePost');
         $this->assertStringContainsString(
-            '$__colCacheOwnerWhereArg1501_0 = \\Archetype\\Codegen\\Runtime\\MapperHelper::readKey($post, \'oldSlug\');',
+            '$__colCacheOwnerWhereArg1_0 = \\Archetype\\Codegen\\Runtime\\MapperHelper::readKey($post, \'oldSlug\');',
             $updateBlock
         );
         $this->assertStringNotContainsString('findPostById(', $updateBlock);
@@ -475,7 +475,7 @@ final class CodegenCollectionCacheIntegrationTest extends TestCase
 
         $updateBlock = $this->extractMethodBlock($mapperCode, 'updatePost');
         $this->assertStringContainsString(
-            '$__colCacheOwnerArg1501_0 = \\Archetype\\Codegen\\Runtime\\MapperHelper::readKey($post, \'slug\');',
+            '$__colCacheOwnerArg1_0 = \\Archetype\\Codegen\\Runtime\\MapperHelper::readKey($post, \'slug\');',
             $updateBlock
         );
         $this->assertStringNotContainsString('l2CollectionCacheEvictRelationRegion(', $updateBlock);
@@ -533,30 +533,30 @@ final class CodegenCollectionCacheIntegrationTest extends TestCase
         $mapperCode = $files[$mapperPath];
 
         $updateBlock = $this->extractMethodBlock($mapperCode, 'updateComment');
-        $this->assertStringContainsString('$__targetLookupRow2001 = null;', $updateBlock);
-        $this->assertStringContainsString('$__targetLookupRows2001 = $this->dataAccess->findCommentById($__targetLookupArg2001_0);', $updateBlock);
-        $this->assertStringContainsString('$__colCacheTargetLookupOldArg2001_0 = is_array($__targetLookupRow2001) && array_key_exists(\'post_id\', $__targetLookupRow2001) ? $__targetLookupRow2001[\'post_id\'] : (null);', $updateBlock);
-        $this->assertStringNotContainsString('$__targetSnapshot2001', $updateBlock);
+        $this->assertStringContainsString('$__targetLookupRow1 = null;', $updateBlock);
+        $this->assertStringContainsString('$__targetLookupRows1 = $this->dataAccess->findCommentById($__targetLookupArg1_0);', $updateBlock);
+        $this->assertStringContainsString('$__colCacheTargetLookupOldArg1_0 = is_array($__targetLookupRow1) && array_key_exists(\'post_id\', $__targetLookupRow1) ? $__targetLookupRow1[\'post_id\'] : (null);', $updateBlock);
+        $this->assertStringNotContainsString('$__targetSnapshot1', $updateBlock);
         $this->assertStringNotContainsString('l2CollectionCacheEvictRelationRegion(', $updateBlock);
 
         $deleteBlock = $this->extractMethodBlock($mapperCode, 'deleteComment');
-        $this->assertStringContainsString('$__targetLookupRow2001 = null;', $deleteBlock);
-        $this->assertStringContainsString('$__targetLookupRows2001 = $this->dataAccess->findCommentById($__targetLookupArg2001_0);', $deleteBlock);
-        $this->assertStringContainsString('$__colCacheTargetLookupOldArg2001_0 = is_array($__targetLookupRow2001) && array_key_exists(\'post_id\', $__targetLookupRow2001) ? $__targetLookupRow2001[\'post_id\'] : (null);', $deleteBlock);
-        $this->assertStringNotContainsString('$__targetSnapshot2001', $deleteBlock);
+        $this->assertStringContainsString('$__targetLookupRow1 = null;', $deleteBlock);
+        $this->assertStringContainsString('$__targetLookupRows1 = $this->dataAccess->findCommentById($__targetLookupArg1_0);', $deleteBlock);
+        $this->assertStringContainsString('$__colCacheTargetLookupOldArg1_0 = is_array($__targetLookupRow1) && array_key_exists(\'post_id\', $__targetLookupRow1) ? $__targetLookupRow1[\'post_id\'] : (null);', $deleteBlock);
+        $this->assertStringNotContainsString('$__targetSnapshot1', $deleteBlock);
         $this->assertStringNotContainsString('l2CollectionCacheEvictRelationRegion(', $deleteBlock);
 
         $updateSelfBlock = $this->extractMethodBlock($mapperCode, 'updateCommentSelf');
-        $this->assertStringContainsString('$__targetLookupRow1001 = null;', $updateSelfBlock);
-        $this->assertStringContainsString('$__targetLookupRows1001 = $this->dataAccess->findCommentById($__targetLookupArg1001_0);', $updateSelfBlock);
-        $this->assertStringContainsString('$__colCacheTargetLookupOldArg1001_0 = is_array($__targetLookupRow1001) && array_key_exists(\'post_id\', $__targetLookupRow1001) ? $__targetLookupRow1001[\'post_id\'] : (null);', $updateSelfBlock);
+        $this->assertStringContainsString('$__targetLookupRow1 = null;', $updateSelfBlock);
+        $this->assertStringContainsString('$__targetLookupRows1 = $this->dataAccess->findCommentById($__targetLookupArg1_0);', $updateSelfBlock);
+        $this->assertStringContainsString('$__colCacheTargetLookupOldArg1_0 = is_array($__targetLookupRow1) && array_key_exists(\'post_id\', $__targetLookupRow1) ? $__targetLookupRow1[\'post_id\'] : (null);', $updateSelfBlock);
         $this->assertStringNotContainsString('$__collectionSnapshot', $updateSelfBlock);
         $this->assertStringNotContainsString('l2CollectionCacheEvictRelationRegion(', $updateSelfBlock);
 
         $deleteGraphBlock = $this->extractMethodBlock($mapperCode, 'deleteCommentGraph');
-        $this->assertStringContainsString('$__targetLookupRow1001 = null;', $deleteGraphBlock);
-        $this->assertStringContainsString('$__targetLookupRows1001 = $this->dataAccess->findCommentById($__targetLookupArg1001_0);', $deleteGraphBlock);
-        $this->assertStringContainsString('$__colCacheTargetLookupOldArg1001_0 = is_array($__targetLookupRow1001) && array_key_exists(\'post_id\', $__targetLookupRow1001) ? $__targetLookupRow1001[\'post_id\'] : (null);', $deleteGraphBlock);
+        $this->assertStringContainsString('$__targetLookupRow1 = null;', $deleteGraphBlock);
+        $this->assertStringContainsString('$__targetLookupRows1 = $this->dataAccess->findCommentById($__targetLookupArg1_0);', $deleteGraphBlock);
+        $this->assertStringContainsString('$__colCacheTargetLookupOldArg1_0 = is_array($__targetLookupRow1) && array_key_exists(\'post_id\', $__targetLookupRow1) ? $__targetLookupRow1[\'post_id\'] : (null);', $deleteGraphBlock);
         $this->assertStringNotContainsString('l2CollectionCacheEvictRelationRegion(', $deleteGraphBlock);
     }
 
@@ -575,17 +575,17 @@ final class CodegenCollectionCacheIntegrationTest extends TestCase
         $mapperCode = $files[$mapperPath];
 
         $updateBlock = $this->extractMethodBlock($mapperCode, 'updateComment');
-        $this->assertStringContainsString('$__targetLookupRows2001 = $this->dataAccess->findCommentById($__targetLookupArg2001_0);', $updateBlock);
+        $this->assertStringContainsString('$__targetLookupRows1 = $this->dataAccess->findCommentById($__targetLookupArg1_0);', $updateBlock);
         $this->assertStringContainsString(
-            '$__colCacheTargetLookupOldArg2001_0 = is_array($__targetLookupRow2001) && array_key_exists(\'post_owner_ref\', $__targetLookupRow2001) ? $__targetLookupRow2001[\'post_owner_ref\'] : (is_array($__targetLookupRow2001) && array_key_exists(\'post_id\', $__targetLookupRow2001) ? $__targetLookupRow2001[\'post_id\'] : (null));',
+            '$__colCacheTargetLookupOldArg1_0 = is_array($__targetLookupRow1) && array_key_exists(\'post_owner_ref\', $__targetLookupRow1) ? $__targetLookupRow1[\'post_owner_ref\'] : (is_array($__targetLookupRow1) && array_key_exists(\'post_id\', $__targetLookupRow1) ? $__targetLookupRow1[\'post_id\'] : (null));',
             $updateBlock
         );
         $this->assertStringNotContainsString('l2CollectionCacheEvictRelationRegion(', $updateBlock);
 
         $updateSelfBlock = $this->extractMethodBlock($mapperCode, 'updateCommentSelf');
-        $this->assertStringContainsString('$__targetLookupRows1001 = $this->dataAccess->findCommentById($__targetLookupArg1001_0);', $updateSelfBlock);
+        $this->assertStringContainsString('$__targetLookupRows1 = $this->dataAccess->findCommentById($__targetLookupArg1_0);', $updateSelfBlock);
         $this->assertStringContainsString(
-            '$__colCacheTargetLookupOldArg1001_0 = is_array($__targetLookupRow1001) && array_key_exists(\'post_owner_ref\', $__targetLookupRow1001) ? $__targetLookupRow1001[\'post_owner_ref\'] : (is_array($__targetLookupRow1001) && array_key_exists(\'post_id\', $__targetLookupRow1001) ? $__targetLookupRow1001[\'post_id\'] : (null));',
+            '$__colCacheTargetLookupOldArg1_0 = is_array($__targetLookupRow1) && array_key_exists(\'post_owner_ref\', $__targetLookupRow1) ? $__targetLookupRow1[\'post_owner_ref\'] : (is_array($__targetLookupRow1) && array_key_exists(\'post_id\', $__targetLookupRow1) ? $__targetLookupRow1[\'post_id\'] : (null));',
             $updateSelfBlock
         );
         $this->assertStringNotContainsString('l2CollectionCacheEvictRelationRegion(', $updateSelfBlock);
@@ -606,20 +606,20 @@ final class CodegenCollectionCacheIntegrationTest extends TestCase
         $mapperCode = $files[$mapperPath];
 
         $updateBlock = $this->extractMethodBlock($mapperCode, 'updateComment');
-        $this->assertStringContainsString('$__targetSnapshot2001 = $__targetKey2001 !== null ? $this->snapshotStore->get(\'Archetype\\\\Codegen\\\\Post\\\\ExampleReparentParamCache\\\\Comment\', $__targetKey2001) : null;', $updateBlock);
-        $this->assertStringContainsString('$__colCacheTargetArg2001_0 = \\Archetype\\Codegen\\Runtime\\MapperHelper::readKey($comment, \'postId\');', $updateBlock);
-        $this->assertStringContainsString('$__colCacheTargetWhereArg2001_0 = \\Archetype\\Codegen\\Runtime\\MapperHelper::readKey($comment, \'oldPostId\');', $updateBlock);
+        $this->assertStringContainsString('$__targetSnapshot1 = $__targetKey1 !== null ? $this->snapshotStore->get(\'Archetype\\\\Codegen\\\\Post\\\\ExampleReparentParamCache\\\\Comment\', $__targetKey1) : null;', $updateBlock);
+        $this->assertStringContainsString('$__colCacheTargetArg1_0 = \\Archetype\\Codegen\\Runtime\\MapperHelper::readKey($comment, \'postId\');', $updateBlock);
+        $this->assertStringContainsString('$__colCacheTargetWhereArg1_0 = \\Archetype\\Codegen\\Runtime\\MapperHelper::readKey($comment, \'oldPostId\');', $updateBlock);
         $this->assertStringContainsString(
-            '$this->l2CollectionCacheEvict(\'Archetype\\\\Codegen\\\\Post\\\\ExampleReparentParamCache\\\\Post::comments\', $__colCacheOldKey2001);',
+            '$this->l2CollectionCacheEvict(\'Archetype\\\\Codegen\\\\Post\\\\ExampleReparentParamCache\\\\Post::comments\', $__colCacheOldKey1);',
             $updateBlock
         );
         $this->assertStringNotContainsString('l2CollectionCacheEvictRelationRegion(', $updateBlock);
 
         $updateSelfBlock = $this->extractMethodBlock($mapperCode, 'updateCommentSelf');
         $this->assertStringContainsString('$__collectionSnapshot = $this->snapshotStore->get(\'Archetype\\\\Codegen\\\\Post\\\\ExampleReparentParamCache\\\\Comment\', $__key);', $updateSelfBlock);
-        $this->assertStringContainsString('$__colCacheTargetWhereArg1001_0 = \\Archetype\\Codegen\\Runtime\\MapperHelper::readKey($entity, \'oldPostId\');', $updateSelfBlock);
+        $this->assertStringContainsString('$__colCacheTargetWhereArg1_0 = \\Archetype\\Codegen\\Runtime\\MapperHelper::readKey($entity, \'oldPostId\');', $updateSelfBlock);
         $this->assertStringContainsString(
-            '$this->l2CollectionCacheEvict(\'Archetype\\\\Codegen\\\\Post\\\\ExampleReparentParamCache\\\\Post::comments\', $__colCacheOldKey1001);',
+            '$this->l2CollectionCacheEvict(\'Archetype\\\\Codegen\\\\Post\\\\ExampleReparentParamCache\\\\Post::comments\', $__colCacheOldKey1);',
             $updateSelfBlock
         );
         $this->assertStringNotContainsString('l2CollectionCacheEvictRelationRegion(', $updateSelfBlock);
@@ -640,12 +640,12 @@ final class CodegenCollectionCacheIntegrationTest extends TestCase
         $mapperCode = $files[$mapperPath];
 
         $updateBlock = $this->extractMethodBlock($mapperCode, 'updateComment');
-        $this->assertStringContainsString('$__targetSnapshot2001 = $__targetKey2001 !== null ? $this->snapshotStore->get(\'Archetype\\\\Codegen\\\\Post\\\\ExampleEmbeddableKeyCache\\\\Comment\', $__targetKey2001) : null;', $updateBlock);
+        $this->assertStringContainsString('$__targetSnapshot1 = $__targetKey1 !== null ? $this->snapshotStore->get(\'Archetype\\\\Codegen\\\\Post\\\\ExampleEmbeddableKeyCache\\\\Comment\', $__targetKey1) : null;', $updateBlock);
         $this->assertStringContainsString("MapperHelper::readKey(\$comment, 'ownerKey')", $updateBlock);
-        $this->assertStringContainsString("array_key_exists('tenant_id', \$__targetSnapshot2001)", $updateBlock);
-        $this->assertStringContainsString("array_key_exists('post_id', \$__targetSnapshot2001)", $updateBlock);
+        $this->assertStringContainsString("array_key_exists('tenant_id', \$__targetSnapshot1)", $updateBlock);
+        $this->assertStringContainsString("array_key_exists('post_id', \$__targetSnapshot1)", $updateBlock);
         $this->assertStringContainsString(
-            '$this->l2CollectionCacheEvict(\'Archetype\\\\Codegen\\\\Post\\\\ExampleEmbeddableKeyCache\\\\Post::comments\', $__colCacheOldKey2001);',
+            '$this->l2CollectionCacheEvict(\'Archetype\\\\Codegen\\\\Post\\\\ExampleEmbeddableKeyCache\\\\Post::comments\', $__colCacheOldKey1);',
             $updateBlock
         );
 
@@ -655,7 +655,7 @@ final class CodegenCollectionCacheIntegrationTest extends TestCase
         $this->assertStringContainsString("array_key_exists('tenant_id', \$__collectionSnapshot)", $updateSelfBlock);
         $this->assertStringContainsString("array_key_exists('post_id', \$__collectionSnapshot)", $updateSelfBlock);
         $this->assertStringContainsString(
-            '$this->l2CollectionCacheEvict(\'Archetype\\\\Codegen\\\\Post\\\\ExampleEmbeddableKeyCache\\\\Post::comments\', $__colCacheOldKey1001);',
+            '$this->l2CollectionCacheEvict(\'Archetype\\\\Codegen\\\\Post\\\\ExampleEmbeddableKeyCache\\\\Post::comments\', $__colCacheOldKey1);',
             $updateSelfBlock
         );
     }
@@ -675,18 +675,18 @@ final class CodegenCollectionCacheIntegrationTest extends TestCase
         $mapperCode = $files[$mapperPath];
 
         $updateBlock = $this->extractMethodBlock($mapperCode, 'updateComment');
-        $this->assertStringContainsString('$__colCacheTargetArg2001_0 = \\Archetype\\Codegen\\Runtime\\MapperHelper::readKey($comment, \'postId\');', $updateBlock);
-        $this->assertStringContainsString('$__colCacheTargetWhereArg2001_0 = \\Archetype\\Codegen\\Runtime\\MapperHelper::readKey($comment, \'oldPostId\');', $updateBlock);
+        $this->assertStringContainsString('$__colCacheTargetArg1_0 = \\Archetype\\Codegen\\Runtime\\MapperHelper::readKey($comment, \'postId\');', $updateBlock);
+        $this->assertStringContainsString('$__colCacheTargetWhereArg1_0 = \\Archetype\\Codegen\\Runtime\\MapperHelper::readKey($comment, \'oldPostId\');', $updateBlock);
         $this->assertStringContainsString(
-            '$this->l2CollectionCacheEvict(\'Archetype\\\\Codegen\\\\Post\\\\ExampleReparentWriteMapWhereCache\\\\Post::comments\', $__colCacheOldKey2001);',
+            '$this->l2CollectionCacheEvict(\'Archetype\\\\Codegen\\\\Post\\\\ExampleReparentWriteMapWhereCache\\\\Post::comments\', $__colCacheOldKey1);',
             $updateBlock
         );
 
         $updateSelfBlock = $this->extractMethodBlock($mapperCode, 'updateCommentSelf');
-        $this->assertStringContainsString('$__colCacheTargetArg1001_0 = \\Archetype\\Codegen\\Runtime\\MapperHelper::readKey($entity, \'postId\');', $updateSelfBlock);
-        $this->assertStringContainsString('$__colCacheTargetWhereArg1001_0 = \\Archetype\\Codegen\\Runtime\\MapperHelper::readKey($entity, \'oldPostId\');', $updateSelfBlock);
+        $this->assertStringContainsString('$__colCacheTargetArg1_0 = \\Archetype\\Codegen\\Runtime\\MapperHelper::readKey($entity, \'postId\');', $updateSelfBlock);
+        $this->assertStringContainsString('$__colCacheTargetWhereArg1_0 = \\Archetype\\Codegen\\Runtime\\MapperHelper::readKey($entity, \'oldPostId\');', $updateSelfBlock);
         $this->assertStringContainsString(
-            '$this->l2CollectionCacheEvict(\'Archetype\\\\Codegen\\\\Post\\\\ExampleReparentWriteMapWhereCache\\\\Post::comments\', $__colCacheOldKey1001);',
+            '$this->l2CollectionCacheEvict(\'Archetype\\\\Codegen\\\\Post\\\\ExampleReparentWriteMapWhereCache\\\\Post::comments\', $__colCacheOldKey1);',
             $updateSelfBlock
         );
     }
@@ -706,19 +706,19 @@ final class CodegenCollectionCacheIntegrationTest extends TestCase
         $mapperCode = $files[$mapperPath];
 
         $updateBlock = $this->extractMethodBlock($mapperCode, 'updateComment');
-        $this->assertStringContainsString('$__colCacheTargetArg2001_0 = ($comment->postId ?? null);', $updateBlock);
-        $this->assertStringContainsString('$__colCacheTargetWhereArg2001_0 = \\Archetype\\Codegen\\Runtime\\MapperHelper::readKey($comment, \'oldPostId\');', $updateBlock);
+        $this->assertStringContainsString('$__colCacheTargetArg1_0 = ($comment->postId ?? null);', $updateBlock);
+        $this->assertStringContainsString('$__colCacheTargetWhereArg1_0 = \\Archetype\\Codegen\\Runtime\\MapperHelper::readKey($comment, \'oldPostId\');', $updateBlock);
         $this->assertStringContainsString(
-            '$this->l2CollectionCacheEvict(\'Archetype\\\\Codegen\\\\Post\\\\ExampleWriteMapAliasWhereCache\\\\Post::comments\', $__colCacheOldKey2001);',
+            '$this->l2CollectionCacheEvict(\'Archetype\\\\Codegen\\\\Post\\\\ExampleWriteMapAliasWhereCache\\\\Post::comments\', $__colCacheOldKey1);',
             $updateBlock
         );
         $this->assertStringNotContainsString('l2CollectionCacheEvictRelationRegion(', $updateBlock);
 
         $updateSelfBlock = $this->extractMethodBlock($mapperCode, 'updateCommentSelf');
-        $this->assertStringContainsString('$__colCacheTargetArg1001_0 = ($entity->postId ?? null);', $updateSelfBlock);
-        $this->assertStringContainsString('$__colCacheTargetWhereArg1001_0 = \\Archetype\\Codegen\\Runtime\\MapperHelper::readKey($entity, \'oldPostId\');', $updateSelfBlock);
+        $this->assertStringContainsString('$__colCacheTargetArg1_0 = ($entity->postId ?? null);', $updateSelfBlock);
+        $this->assertStringContainsString('$__colCacheTargetWhereArg1_0 = \\Archetype\\Codegen\\Runtime\\MapperHelper::readKey($entity, \'oldPostId\');', $updateSelfBlock);
         $this->assertStringContainsString(
-            '$this->l2CollectionCacheEvict(\'Archetype\\\\Codegen\\\\Post\\\\ExampleWriteMapAliasWhereCache\\\\Post::comments\', $__colCacheOldKey1001);',
+            '$this->l2CollectionCacheEvict(\'Archetype\\\\Codegen\\\\Post\\\\ExampleWriteMapAliasWhereCache\\\\Post::comments\', $__colCacheOldKey1);',
             $updateSelfBlock
         );
         $this->assertStringNotContainsString('l2CollectionCacheEvictRelationRegion(', $updateSelfBlock);
@@ -765,21 +765,21 @@ final class CodegenCollectionCacheIntegrationTest extends TestCase
         $mapperCode = $files[$mapperPath];
 
         $updateBlock = $this->extractMethodBlock($mapperCode, 'updateComment');
-        $this->assertStringContainsString('$__colCacheTargetArg2001_0 = ($comment->postId ?? null);', $updateBlock);
-        $this->assertStringContainsString('$__colCacheTargetWhereArg2001_0 = \\Archetype\\Codegen\\Runtime\\MapperHelper::readKey($comment, \'oldPostId\');', $updateBlock);
+        $this->assertStringContainsString('$__colCacheTargetArg1_0 = ($comment->postId ?? null);', $updateBlock);
+        $this->assertStringContainsString('$__colCacheTargetWhereArg1_0 = \\Archetype\\Codegen\\Runtime\\MapperHelper::readKey($comment, \'oldPostId\');', $updateBlock);
         $this->assertStringNotContainsString("MapperHelper::readKey(\$comment, 'old_post_id')", $updateBlock);
         $this->assertStringContainsString(
-            '$this->l2CollectionCacheEvict(\'Archetype\\\\Codegen\\\\Post\\\\ExampleWriteMapObjectWhereCache\\\\Post::comments\', $__colCacheOldKey2001);',
+            '$this->l2CollectionCacheEvict(\'Archetype\\\\Codegen\\\\Post\\\\ExampleWriteMapObjectWhereCache\\\\Post::comments\', $__colCacheOldKey1);',
             $updateBlock
         );
         $this->assertStringNotContainsString('l2CollectionCacheEvictRelationRegion(', $updateBlock);
 
         $updateSelfBlock = $this->extractMethodBlock($mapperCode, 'updateCommentSelf');
-        $this->assertStringContainsString('$__colCacheTargetArg1001_0 = ($entity->postId ?? null);', $updateSelfBlock);
-        $this->assertStringContainsString('$__colCacheTargetWhereArg1001_0 = \\Archetype\\Codegen\\Runtime\\MapperHelper::readKey($entity, \'oldPostId\');', $updateSelfBlock);
+        $this->assertStringContainsString('$__colCacheTargetArg1_0 = ($entity->postId ?? null);', $updateSelfBlock);
+        $this->assertStringContainsString('$__colCacheTargetWhereArg1_0 = \\Archetype\\Codegen\\Runtime\\MapperHelper::readKey($entity, \'oldPostId\');', $updateSelfBlock);
         $this->assertStringNotContainsString("MapperHelper::readKey(\$entity, 'old_post_id')", $updateSelfBlock);
         $this->assertStringContainsString(
-            '$this->l2CollectionCacheEvict(\'Archetype\\\\Codegen\\\\Post\\\\ExampleWriteMapObjectWhereCache\\\\Post::comments\', $__colCacheOldKey1001);',
+            '$this->l2CollectionCacheEvict(\'Archetype\\\\Codegen\\\\Post\\\\ExampleWriteMapObjectWhereCache\\\\Post::comments\', $__colCacheOldKey1);',
             $updateSelfBlock
         );
         $this->assertStringNotContainsString('l2CollectionCacheEvictRelationRegion(', $updateSelfBlock);
@@ -801,14 +801,14 @@ final class CodegenCollectionCacheIntegrationTest extends TestCase
 
         $updateBlock = $this->extractMethodBlock($mapperCode, 'updateComment');
         $this->assertStringContainsString(
-            '$__colCacheTargetArg2001_0 = \\Archetype\\Codegen\\Runtime\\MapperHelper::readKey($comment, \'postId\');',
+            '$__colCacheTargetArg1_0 = \\Archetype\\Codegen\\Runtime\\MapperHelper::readKey($comment, \'postId\');',
             $updateBlock
         );
         $this->assertStringNotContainsString('l2CollectionCacheEvictRelationRegion(', $updateBlock);
 
         $updateSelfBlock = $this->extractMethodBlock($mapperCode, 'updateCommentSelf');
         $this->assertStringContainsString(
-            '$__colCacheTargetArg1001_0 = \\Archetype\\Codegen\\Runtime\\MapperHelper::readKey($entity, \'postId\');',
+            '$__colCacheTargetArg1_0 = \\Archetype\\Codegen\\Runtime\\MapperHelper::readKey($entity, \'postId\');',
             $updateSelfBlock
         );
         $this->assertStringNotContainsString('l2CollectionCacheEvictRelationRegion(', $updateSelfBlock);
@@ -943,8 +943,9 @@ final class CodegenCollectionCacheIntegrationTest extends TestCase
 
         $detachBatchBlock = $this->extractMethodBlock($mapperCode, 'detachProjectsBatch');
         $this->assertStringContainsString('$__colCacheBatchItems1 = [];', $detachBatchBlock);
-        $this->assertStringContainsString('$items = $__colCacheBatchItems1;', $detachBatchBlock);
-        $this->assertStringContainsString('foreach ($items as $__colCacheBatchItem1) {', $detachBatchBlock);
+        $this->assertStringNotContainsString('$items =', $detachBatchBlock);
+        $this->assertStringContainsString('foreach ($__colCacheBatchItems1 as $__colCacheBatchItem1) {', $detachBatchBlock);
+        $this->assertStringContainsString('$this->dataAccess->detachProjectsBatch($__colCacheBatchItems1)', $detachBatchBlock);
         $this->assertStringContainsString('$__targetLookupRows1 = $this->dataAccess->findProjectById($__targetLookupArg1_0);', $detachBatchBlock);
         $this->assertStringContainsString('$__colCacheBatchTargetLookupArg1_0 = is_array($__targetLookupRow1) && array_key_exists(\'user_id\', $__targetLookupRow1) ? $__targetLookupRow1[\'user_id\'] : (null);', $detachBatchBlock);
         $this->assertStringContainsString('$__colCacheBatchKeys1 = [];', $detachBatchBlock);
@@ -972,8 +973,9 @@ final class CodegenCollectionCacheIntegrationTest extends TestCase
 
         $deleteBatchBlock = $this->extractMethodBlock($mapperCode, 'deleteProjectsBatch');
         $this->assertStringContainsString('$__colCacheBatchItems1 = [];', $deleteBatchBlock);
-        $this->assertStringContainsString('$items = $__colCacheBatchItems1;', $deleteBatchBlock);
-        $this->assertStringContainsString('foreach ($items as $__colCacheBatchItem1) {', $deleteBatchBlock);
+        $this->assertStringNotContainsString('$items =', $deleteBatchBlock);
+        $this->assertStringContainsString('foreach ($__colCacheBatchItems1 as $__colCacheBatchItem1) {', $deleteBatchBlock);
+        $this->assertStringContainsString('$this->dataAccess->deleteProjectsBatch($__colCacheBatchItems1)', $deleteBatchBlock);
         $this->assertStringContainsString('$__targetLookupRows1 = $this->dataAccess->findProjectById($__targetLookupArg1_0);', $deleteBatchBlock);
         $this->assertStringContainsString('$__colCacheBatchTargetLookupArg1_0 = is_array($__targetLookupRow1) && array_key_exists(\'user_id\', $__targetLookupRow1) ? $__targetLookupRow1[\'user_id\'] : (null);', $deleteBatchBlock);
         $this->assertStringContainsString('$__colCacheBatchKeys1 = [];', $deleteBatchBlock);
@@ -1001,14 +1003,16 @@ final class CodegenCollectionCacheIntegrationTest extends TestCase
 
         $updateBatchBlock = $this->extractMethodBlock($mapperCode, 'updateProjectsBatch');
         $this->assertStringContainsString('$__colCacheBatchItems1 = [];', $updateBatchBlock);
-        $this->assertStringContainsString('foreach ($items as $__colCacheBatchItem1) {', $updateBatchBlock);
+        $this->assertStringNotContainsString('$items =', $updateBatchBlock);
+        $this->assertStringContainsString('foreach ($__colCacheBatchItems1 as $__colCacheBatchItem1) {', $updateBatchBlock);
+        $this->assertStringContainsString('$this->dataAccess->updateProjectsBatch($__colCacheBatchItems1)', $updateBatchBlock);
         $this->assertStringContainsString('$__colCacheBatchTargetArg1_0 = is_object($__colCacheBatchItem1) ? (\\Archetype\\Codegen\\Runtime\\MapperHelper::readKey($__colCacheBatchItem1, \'userId\')) : null;', $updateBatchBlock);
         $this->assertStringContainsString('$__targetLookupRows1 = $this->dataAccess->findProjectById($__targetLookupArg1_0);', $updateBatchBlock);
         $this->assertStringContainsString('$__colCacheBatchTargetLookupArg1_0 = is_array($__targetLookupRow1) && array_key_exists(\'user_id\', $__targetLookupRow1) ? $__targetLookupRow1[\'user_id\'] : (null);', $updateBatchBlock);
         $this->assertStringContainsString('$__colCacheBatchKeys1 = [];', $updateBatchBlock);
         $this->assertStringContainsString('$__colCacheBatchOldKeys1 = [];', $updateBatchBlock);
         $this->assertStringContainsString('$__colCacheBatchResolvedKey1 = $this->l2CollectionCacheKey(\'Archetype\\\\Codegen\\\\Relations\\\\ExampleUpdateBatchCache\\\\User::projects\', $__colCacheParams1);', $updateBatchBlock);
-        $this->assertStringContainsString('$__colCacheBatchResolvedOldKey1 = $this->l2CollectionCacheKey(\'Archetype\\\\Codegen\\\\Relations\\\\ExampleUpdateBatchCache\\\\User::projects\', $__colCacheParams10001);', $updateBatchBlock);
+        $this->assertStringContainsString('$__colCacheBatchResolvedOldKey1 = $this->l2CollectionCacheKey(\'Archetype\\\\Codegen\\\\Relations\\\\ExampleUpdateBatchCache\\\\User::projects\', $__colCacheOldParams1);', $updateBatchBlock);
         $this->assertStringContainsString('foreach (array_keys($__colCacheBatchOldKeys1) as $__colCacheBatchResolvedOldKey1) {', $updateBatchBlock);
         $this->assertStringContainsString('if (!isset($__colCacheBatchKeys1[$__colCacheBatchResolvedOldKey1])) {', $updateBatchBlock);
         $this->assertStringContainsString(
@@ -1033,7 +1037,9 @@ final class CodegenCollectionCacheIntegrationTest extends TestCase
 
         $insertBatchBlock = $this->extractMethodBlock($mapperCode, 'insertProjectsBatch');
         $this->assertStringContainsString('$__colCacheBatchItems1 = [];', $insertBatchBlock);
-        $this->assertStringContainsString('foreach ($items as $__colCacheBatchItem1) {', $insertBatchBlock);
+        $this->assertStringNotContainsString('$items =', $insertBatchBlock);
+        $this->assertStringContainsString('foreach ($__colCacheBatchItems1 as $__colCacheBatchItem1) {', $insertBatchBlock);
+        $this->assertStringContainsString('$this->dataAccess->insertProjectsBatch($__colCacheBatchItems1)', $insertBatchBlock);
         $this->assertStringContainsString('$__colCacheBatchTargetArg1_0 = is_object($__colCacheBatchItem1) ? (\\Archetype\\Codegen\\Runtime\\MapperHelper::readKey($__colCacheBatchItem1, \'userId\')) : null;', $insertBatchBlock);
         $this->assertStringContainsString('$__colCacheBatchKeys1 = [];', $insertBatchBlock);
         $this->assertStringContainsString('$__colCacheBatchResolvedKey1 = $this->l2CollectionCacheKey(\'Archetype\\\\Codegen\\\\Relations\\\\ExampleInsertBatchCache\\\\User::projects\', $__colCacheParams1);', $insertBatchBlock);

@@ -29,7 +29,14 @@ final class CodegenCollectionCacheInsertBatchRuntimeTest extends TestCase
         self::ensureGenerated();
     }
 
-    public function testInsertBatchUsesCurrentItemOwnerKeyForCollectionEviction(): void
+    public static function batchInputs(): iterable
+    {
+        yield 'array' => [false];
+        yield 'one-shot iterator' => [true];
+    }
+
+    /** @dataProvider batchInputs */
+    public function testInsertBatchUsesCurrentItemOwnerKeyForCollectionEviction(bool $iterator): void
     {
         $client = new InsertBatchCollectionCacheTestClient(new NoopTransactionExecutor('default'));
         $client->seed();
@@ -49,7 +56,13 @@ final class CodegenCollectionCacheInsertBatchRuntimeTest extends TestCase
         $project->userId = 7;
         $project->name = 'new';
 
-        self::assertSame(0, $mapper->insertProjectsBatch([$project]));
+        // Both eviction and SQL need the item. Preserve the caller's keys or iterator.
+        $original = $iterator ? (static function () use ($project): \Generator {
+            yield $project;
+        })() : ['new' => $project];
+        $items = $original;
+        self::assertSame(0, $mapper->insertProjectsBatch($items));
+        self::assertSame($original, $items);
 
         self::assertSame(1, $client->insertBatchCount());
         self::assertArrayNotHasKey($userSevenKey, $collectionRegion->items());

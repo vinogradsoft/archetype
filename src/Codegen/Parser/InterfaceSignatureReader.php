@@ -33,17 +33,20 @@ final class InterfaceSignatureReader
                 throw new MappingException("Return by reference in {$target}(). Return the value directly.");
             }
 
-            $parameters = [];
+            $parameters = $references = [];
             foreach ($method->getParameters() as $param) {
                 $parameters[$param->getName()] = $this->readType($method, $target, $param);
+                if ($param->isPassedByReference()) {
+                    $references[$param->getName()] = true;
+                }
             }
             $return = $this->readType($method, $target);
             try {
-                $syntax = PhpMethodSignature::parameters($method);
+                $declaration = PhpMethodSignature::declaration($method);
             } catch (\Throwable $error) {
                 throw new MappingException("Invalid signature for {$target}(): " . $error->getMessage(), previous: $error);
             }
-            $methods[$name] = new MethodSignatureIr($parameters, $return, $syntax);
+            $methods[$name] = new MethodSignatureIr($parameters, $return, $declaration, $method->isVariadic(), $references);
         }
 
         return new InterfaceIr($interface, $methods);

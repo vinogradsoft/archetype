@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Archetype\Codegen\Generator\Renderer;
 
 use Archetype\Codegen\Generator\GeneratorContext;
+use Archetype\Codegen\Generator\MethodScope;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\ResultMapIr;
 use Archetype\Codegen\Ir\StatementIr;
@@ -30,12 +31,13 @@ final readonly class CollectionMutationRenderer
         MappedStateRenderer $access,
         private DirectWritePlan $writes,
         private L2CacheSyncRenderer $l2CacheSyncRenderer,
+        private MethodScope $scope,
     ) {
-        $this->paths = new MappedPathRenderer($context, $access);
+        $this->paths = new MappedPathRenderer($context, $access, $scope);
     }
 
     /**
-     * @return array{0:string[],1:string[]}
+     * @return array{string[], string[], array<string, string>} Setup, cache actions and batch inputs to forward.
      */
     public function render(StatementIr $statement, MapperIr $mapper): array
     {
@@ -44,7 +46,7 @@ final readonly class CollectionMutationRenderer
             $mapper,
             CrudSide::OWNER,
         );
-        [$relationSetup, $relationAction, $relationCaptureVars] = $this->renderRelationMutationCollectionCacheActions(
+        [$relationSetup, $relationAction, $relationCaptureVars, $snapshots] = $this->renderRelationMutationCollectionCacheActions(
             $statement,
             $mapper
         );
@@ -59,7 +61,7 @@ final readonly class CollectionMutationRenderer
         $captureVars = array_merge($ownerCaptureVars, $relationCaptureVars, $targetCaptureVars);
 
         if ($action === []) {
-            return [[], []];
+            return [[], [], []];
         }
 
         $immediate = [...$ownerChanges, ...$targetChanges];
@@ -67,7 +69,10 @@ final readonly class CollectionMutationRenderer
 
         return [
             $setup,
-            $this->l2CacheSyncRenderer->renderSyncAction($immediate, $action, $captures, $statement->getClient()),
+            $this->l2CacheSyncRenderer->renderSyncAction(
+                $immediate, $action, $captures, $statement->getClient(), $this->scope->local('__cacheTx'),
+            ),
+            $snapshots,
         ];
     }
 
@@ -81,8 +86,8 @@ final readonly class CollectionMutationRenderer
             ? ($this->writes->owners[$statement->getId()] ?? [])
             : ($this->writes->targets[$statement->getId()] ?? []);
         $setup = $action = $captureVars = $changes = [];
-        $prefix = $owner ? '$__colCacheOwner' : '$__colCacheTarget';
-        $counter = $owner ? 1500 : 2000;
+        $prefix = $owner ? '__colCacheOwner' : '__colCacheTarget';
+        $counter = 0;
         foreach ($plans as $plan) {
             $counter++;
             $map = $plan->map;
@@ -90,16 +95,16 @@ final readonly class CollectionMutationRenderer
                 $plan->current, $mapper, $map, $prefix . 'Arg', $counter,
             );
             $old = null;
-            $key = '$__targetKey' . $counter;
-            $snapshot = '$__targetSnapshot' . $counter;
+            $key = $this->scope->fresh('__targetKey' . $counter);
+            $snapshot = $this->scope->fresh('__targetSnapshot' . $counter);
             $type = $this->context->identityTypeLiteral($map);
             if ($plan->identity !== null) {
-                [$parts, $values] = $this->renderKeyArguments($plan->identity, $mapper, $map, '$__targetKeyPart', $counter);
+                [$parts, $values] = $this->renderKeyArguments($plan->identity, $mapper, $map, '__targetKeyPart', $counter);
                 array_push($setup, ...$parts);
                 $setup[] = "{$key} = " . $this->context->renderKeyExpr(array_values($values)) . ';';
                 if ($plan->snapshotFields !== null) {
                     $old = $this->l2CacheSyncRenderer->renderSnapshotKey(
-                        $plan->snapshotFields, $snapshot, $prefix . 'OldArg', $counter,
+                        $this->scope, $plan->snapshotFields, $snapshot, $prefix . 'OldArg', $counter,
                     );
                     $read = "{$snapshot} = {$key} !== null ? \$this->snapshotStore->get({$type}, {$key}) : null;";
                     array_unshift($old[0], $read);
@@ -118,7 +123,7 @@ final readonly class CollectionMutationRenderer
             }
 
             [$prepare, $evict, $captures, $changed] = $this->l2CacheSyncRenderer->renderCrudEviction(
-                $plan->emission, $plan->relationId, $plan->order, $counter, $current, $old, $where, $lookup,
+                $this->scope, $plan->emission, $plan->relationId, $plan->order, $counter, $current, $old, $where, $lookup,
             );
             array_push($setup, ...$prepare);
             array_push($action, ...$evict);
@@ -127,7 +132,7 @@ final readonly class CollectionMutationRenderer
             if ($plan->snapshot === SnapshotAction::NONE) {
                 continue;
             }
-            $remove = "\$this->snapshotStore->remove({$type}, {$key}, \$__cacheTx);";
+            $remove = "\$this->snapshotStore->remove({$type}, {$key}, {$this->scope->local('__cacheTx')});";
             if ($plan->snapshot === SnapshotAction::REMOVE) {
                 $changes[] = $remove;
             } elseif ($plan->snapshot === SnapshotAction::REMOVE_IF_KEY_CHANGED) {
@@ -141,34 +146,36 @@ final readonly class CollectionMutationRenderer
     }
 
     /**
-     * @return array{0:string[],1:string[],2:string[]}
+     * @return array{string[], string[], string[], array<string, string>}
      */
     private function renderRelationMutationCollectionCacheActions(StatementIr $statement, MapperIr $mapper): array
     {
         $plans = $this->writes->relations[$statement->getId()] ?? [];
         $setup = $action = $captureVars = [];
-        $normalizedBatchParams = [];
+        $snapshots = [];
         foreach ($plans as $index => $plan) {
             $counter = $index + 1;
             if ($plan instanceof BatchEvictionPlan) {
-                if (!isset($normalizedBatchParams[$plan->batchParam])) {
-                    array_push($setup, ...$this->renderIterableParamSnapshotSetup($plan->batchParam, $counter));
-                    $normalizedBatchParams[$plan->batchParam] = true;
+                $name = $plan->batchParam;
+                if (!isset($snapshots[$name])) {
+                    // A one-shot input must be read once for both cache keys and the SQL call.
+                    $snapshots[$name] = $this->scope->fresh('__colCacheBatchItems' . $counter);
+                    array_push($setup, ...$this->renderIterableParamSnapshotSetup($name, $snapshots[$name], $counter));
                 }
                 [$prepare, $evict, $captures] = $this->renderBatchRelationMutationCollectionCacheAction(
-                    $mapper, $plan, $counter,
+                    $mapper, $plan, $snapshots[$name], $counter,
                 );
             } else {
                 $prefix = match ($plan->path) {
-                    RelationMutationEmissionPath::OWNER_CURRENT => '$__colCacheArg',
-                    RelationMutationEmissionPath::TARGET_CURRENT => '$__colCacheTargetArg',
-                    RelationMutationEmissionPath::TARGET_LOOKUP => '$__colCacheTargetLookupOldArg',
+                    RelationMutationEmissionPath::OWNER_CURRENT => '__colCacheArg',
+                    RelationMutationEmissionPath::TARGET_CURRENT => '__colCacheTargetArg',
+                    RelationMutationEmissionPath::TARGET_LOOKUP => '__colCacheTargetLookupOldArg',
                 };
                 $resolved = $this->renderKeyArguments(
                     $plan->arguments, $mapper, $plan->map, $prefix, $counter, $plan->lookup,
                 );
                 [$prepare, $evict, $captures] = $this->l2CacheSyncRenderer->renderKeyEviction(
-                    $plan->relationId, $plan->order, $counter, $resolved,
+                    $this->scope, $plan->relationId, $plan->order, $counter, $resolved,
                 );
             }
             array_push($setup, ...$prepare);
@@ -176,15 +183,16 @@ final readonly class CollectionMutationRenderer
             array_push($captureVars, ...$captures);
         }
 
-        return [$setup, $action, $captureVars];
+        return [$setup, $action, $captureVars, $snapshots];
     }
 
     /**
-     * @return array{0:string[],1:string[],2:string[]}
+     * @return array{string[], string[], string[]}
      */
     private function renderBatchRelationMutationCollectionCacheAction(
         MapperIr $mapper,
         BatchEvictionPlan $batchPlan,
+        string $batchParamVar,
         int $counter
     ): array {
         $relationId = $batchPlan->relationId;
@@ -192,19 +200,18 @@ final readonly class CollectionMutationRenderer
         $targetMap = $batchPlan->map;
         $paramOrder = $batchPlan->order;
         $mutationType = $batchPlan->mutationType;
-        $batchParamVar = '$' . $batchPlan->batchParam;
-        $itemVar = '$__colCacheBatchItem' . $counter;
-        $fallbackVar = '$__colCacheBatchFallback' . $counter;
-        $itemHasNullVar = '$__colCacheBatchHasNull' . $counter;
-        $keysVar = '$__colCacheBatchKeys' . $counter;
-        $oldKeysVar = '$__colCacheBatchOldKeys' . $counter;
-        $resolvedKeyVar = '$__colCacheBatchResolvedKey' . $counter;
-        $resolvedOldKeyVar = '$__colCacheBatchResolvedOldKey' . $counter;
+        $itemVar = $this->scope->fresh('__colCacheBatchItem' . $counter);
+        $fallbackVar = $this->scope->fresh('__colCacheBatchFallback' . $counter);
+        $itemHasNullVar = $this->scope->fresh('__colCacheBatchHasNull' . $counter);
+        $keysVar = $this->scope->fresh('__colCacheBatchKeys' . $counter);
+        $oldKeysVar = $this->scope->fresh('__colCacheBatchOldKeys' . $counter);
+        $resolvedKeyVar = $this->scope->fresh('__colCacheBatchResolvedKey' . $counter);
+        $resolvedOldKeyVar = $this->scope->fresh('__colCacheBatchResolvedOldKey' . $counter);
         $currentResolved = $batchPlan->current === null ? null : $this->renderBatchCurrentKey(
-            $batchPlan->current, $mapper, $targetMap, $itemVar, '$__colCacheBatchTargetArg', $counter,
+            $batchPlan->current, $mapper, $targetMap, $itemVar, '__colCacheBatchTargetArg', $counter,
         );
         $lookupResolved = $batchPlan->lookup === null ? null : $this->renderBatchLookupKey(
-            $batchPlan->lookup, $mapper, $targetMap, $itemVar, '$__colCacheBatchTargetLookupArg', $counter,
+            $batchPlan->lookup, $mapper, $targetMap, $itemVar, '__colCacheBatchTargetLookupArg', $counter,
         );
 
         $setup = [];
@@ -256,7 +263,7 @@ final readonly class CollectionMutationRenderer
                 }
                 foreach ($this->renderBatchCollectionCacheKeySetCaptureSetup(
                     $relationIdLiteral, $oldKeysVar, $resolvedOldKeyVar,
-                    $paramOrder, $lookupArgVars, $counter + 10000, 4,
+                    $paramOrder, $lookupArgVars, $counter, 4, old: true,
                 ) as $line) {
                     $setup[] = $line;
                 }
@@ -350,11 +357,10 @@ final readonly class CollectionMutationRenderer
     /**
      * @return string[]
      */
-    private function renderIterableParamSnapshotSetup(string $paramName, int $counter): array
+    private function renderIterableParamSnapshotSetup(string $paramName, string $snapshotVar, int $counter): array
     {
         $paramVar = '$' . $paramName;
-        $snapshotVar = '$__colCacheBatchItems' . $counter;
-        $sourceVar = '$__colCacheBatchSource' . $counter;
+        $sourceVar = $this->scope->fresh('__colCacheBatchSource' . $counter);
 
         return [
             "{$snapshotVar} = [];",
@@ -363,7 +369,6 @@ final readonly class CollectionMutationRenderer
             "        {$snapshotVar}[] = {$sourceVar};",
             '    }',
             '}',
-            "{$paramVar} = {$snapshotVar};",
         ];
     }
 
@@ -379,10 +384,11 @@ final readonly class CollectionMutationRenderer
         array $paramOrder,
         array $argVars,
         int $counter,
-        int $indent = 0
+        int $indent = 0,
+        bool $old = false,
     ): array {
         $pad = str_repeat(' ', $indent);
-        $paramsVar = '$__colCacheParams' . $counter;
+        $paramsVar = $this->scope->fresh(($old ? '__colCacheOldParams' : '__colCacheParams') . $counter);
         $lines = [];
         $lines[] = "{$pad}{$paramsVar} = [];";
         foreach ($paramOrder as $paramName) {
@@ -413,7 +419,7 @@ final readonly class CollectionMutationRenderer
             $expressions[] = "is_object({$objectVar}) ? ({$expr}) : null";
         }
 
-        return $this->l2CacheSyncRenderer->renderLookupKey($plan, $expressions, $varPrefix, $counter);
+        return $this->l2CacheSyncRenderer->renderLookupKey($this->scope, $plan, $expressions, $varPrefix, $counter);
     }
 
     /** @return ResolvedKey */
@@ -437,12 +443,12 @@ final readonly class CollectionMutationRenderer
             };
         }
         if ($lookup !== null) {
-            return $this->l2CacheSyncRenderer->renderLookupKey($lookup, $expressions, $varPrefix, $counter);
+            return $this->l2CacheSyncRenderer->renderLookupKey($this->scope, $lookup, $expressions, $varPrefix, $counter);
         }
 
         $setup = $argVars = [];
         foreach ($expressions as $index => $expr) {
-            $argVar = $varPrefix . $counter . '_' . $index;
+            $argVar = $this->scope->fresh($varPrefix . $counter . '_' . $index);
             $setup[] = "{$argVar} = {$expr};";
             $argVars[$plan->paramSources[$index]['paramName']] = $argVar;
         }
@@ -466,7 +472,7 @@ final readonly class CollectionMutationRenderer
 
             $expr = $this->paths->render($mapper, $resultMap, $objectVar, $property, typeKnown: false);
 
-            $argVar = $varPrefix . $counter . '_' . $idx;
+            $argVar = $this->scope->fresh($varPrefix . $counter . '_' . $idx);
             $setup[] = "{$argVar} = is_object({$objectVar}) ? ({$expr}) : null;";
             $argVars[$paramName] = $argVar;
         }

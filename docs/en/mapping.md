@@ -23,7 +23,9 @@ Declare instance methods that return by value. An inherited method follows the s
 
 For a method that reads an object, return the type in the result map. A method cannot return its own declaring interface, whether written as `self` or by name. The return types `static` and `never` are also unsupported.
 
-The repository preserves parameter references, defaults and variadic arguments. For example, a call to `readMany('MSK-01', 'MSK-02')` passes two values to `readMany(string ...$codes)`. PHP collects them into an array. Use `<foreach collection="codes" item="code">` and bind each `#{code}` separately.
+The repository preserves parameter names, references, defaults and variadic arguments. For example, a call to `readMany('MSK-01', 'MSK-02')` passes two values to `readMany(string ...$codes)`. PHP collects them into an array. Use `<foreach collection="codes" item="code">` and bind each `#{code}` separately.
+
+Names such as `sql`, `client` and `value` are valid parameters. With `increment(int &$sql): int` mapped to `SELECT #{sql} + 1`, calling `$repo->increment(sql: $number)` with `$number = 7` returns `8` and leaves `$number` equal to `7`. The generator chooses separate names for its local variables. A write can still set a generated key on the supplied object, and reading an iterator still consumes it.
 
 Use bound values for data. Keep identifiers such as table names in the SQL. For a sort order selected by a user, translate each supported choice to a fixed SQL fragment. See [dynamic SQL](../ru/reference/dynamic-sql-reference.md) for conditional clauses and lists.
 

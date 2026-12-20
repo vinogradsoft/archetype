@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Archetype\Codegen\Generator\Renderer;
 
 use Archetype\Codegen\Generator\GeneratorContext;
+use Archetype\Codegen\Generator\MethodScope;
 use Archetype\Codegen\Generator\PhpLiteral;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Planning\ParameterBinding;
@@ -26,7 +27,7 @@ final class PropertyAccessRenderer
         return $this->needsPropertyHelpers;
     }
 
-    public function render(string $value, ParameterBinding $binding): string
+    public function render(string $value, ParameterBinding $binding, MethodScope $scope): string
     {
         if ($binding->read === null) {
             return $value;
@@ -36,8 +37,9 @@ final class PropertyAccessRenderer
             $read = "({$value} === null ? null : {$read})";
         }
         if ($binding->embedded !== null) {
-            $child = $this->read('$__embedded', $binding->embedded);
-            $read = "((\$__embedded = {$read}) === null ? null : {$child})";
+            $embedded = $scope->local('__embedded');
+            $child = $this->read($embedded, $binding->embedded);
+            $read = "(({$embedded} = {$read}) === null ? null : {$child})";
         }
         return $read;
     }

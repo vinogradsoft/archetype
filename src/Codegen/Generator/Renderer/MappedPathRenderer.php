@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Archetype\Codegen\Generator\Renderer;
 
 use Archetype\Codegen\Generator\GeneratorContext;
+use Archetype\Codegen\Generator\MethodScope;
 use Archetype\Codegen\Ir\EmbeddableMapIr;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\ResultMapIr;
@@ -16,6 +17,7 @@ final class MappedPathRenderer
     public function __construct(
         private readonly GeneratorContext $context,
         private readonly MappedStateRenderer $access,
+        private readonly MethodScope $scope,
     ) {}
 
     public function render(
@@ -40,7 +42,7 @@ final class MappedPathRenderer
                 ?? throw new \LogicException("Missing planned embeddable map '{$embedded->getMapId()}'");
         }
 
-        $temp = '$__emb' . $this->next++;
+        $temp = $this->scope->fresh('__emb' . $this->next++);
         $child = $this->render($mapper, $map, $temp, $parts[1], $typeKnown);
         return "(($temp = {$value}) === null ? null : {$child})";
     }

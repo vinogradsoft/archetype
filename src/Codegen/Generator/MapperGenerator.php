@@ -13,13 +13,11 @@ use Archetype\Codegen\Generator\Renderer\IdentityMapRenderer;
 use Archetype\Codegen\Generator\Renderer\LazyLoaderRenderer;
 use Archetype\Codegen\Generator\Renderer\MappedStateRenderer;
 use Archetype\Codegen\Generator\Renderer\MapperMethodRenderer;
-use Archetype\Codegen\Generator\Renderer\RelationCodeRenderer;
 use Archetype\Codegen\Generator\Renderer\WriteGraphRenderer;
 use Archetype\Codegen\Php\GeneratedNames;
 
 final class MapperGenerator
 {
-    private RelationCodeRenderer $relationRenderer;
     private MapperMethodRenderer $methodRenderer;
     private LazyLoaderRenderer $lazyLoaderRenderer;
     private WriteGraphRenderer $writeGraphRenderer;
@@ -35,13 +33,12 @@ final class MapperGenerator
         $reads = $mapping->reads;
         $writes = $mapping->writes;
         $this->identityMapRenderer = new IdentityMapRenderer($this->context, $access);
-        $this->relationRenderer = new RelationCodeRenderer($this->context, $reads, $this->identityMapRenderer);
         $l2CacheSyncRenderer = new \Archetype\Codegen\Generator\Renderer\L2CacheSyncRenderer();
         $this->methodRenderer = new MapperMethodRenderer(
-            $this->context, $access, $this->relationRenderer, $writes,
+            $this->context, $access, $reads, $writes,
             $l2CacheSyncRenderer, $this->identityMapRenderer,
         );
-        $this->lazyLoaderRenderer = new LazyLoaderRenderer($this->context, $this->relationRenderer, $this->identityMapRenderer);
+        $this->lazyLoaderRenderer = new LazyLoaderRenderer($this->context, $reads, $this->identityMapRenderer);
         $this->writeGraphRenderer = new WriteGraphRenderer($this->context, $access, $l2CacheSyncRenderer, $writes, $reads);
     }
 

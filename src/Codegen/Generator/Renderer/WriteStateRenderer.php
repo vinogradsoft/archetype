@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Archetype\Codegen\Generator\Renderer;
 
 use Archetype\Codegen\Generator\GeneratorContext;
+use Archetype\Codegen\Generator\MethodScope;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\ResultMapIr;
 use Archetype\Codegen\Planning\CrudSide;
@@ -13,7 +14,7 @@ use Archetype\Codegen\Planning\WriteGraphEmissionPath;
 use Archetype\Codegen\Planning\WriteGraphEvictionPlan;
 
 /**
- * @internal Shared identity checks, snapshot updates and cache effects for one mapper.
+ * @internal Shared identity checks, snapshot updates and cache effects for one graph method.
  * @phpstan-import-type ResolvedKey from L2CacheSyncRenderer
  */
 final class WriteStateRenderer
@@ -25,8 +26,16 @@ final class WriteStateRenderer
         private readonly MappedStateRenderer $access,
         private readonly MapperWritePlan $plan,
         private readonly L2CacheSyncRenderer $l2CacheSyncRenderer,
+        public readonly MethodScope $scope,
     ) {
-        $this->paths = new MappedPathRenderer($context, $access);
+        $this->paths = new MappedPathRenderer($context, $access, $scope);
+    }
+
+    public function forClosure(string ...$parameters): self
+    {
+        return new self(
+            $this->context, $this->access, $this->plan, $this->l2CacheSyncRenderer, new MethodScope($parameters),
+        );
     }
 
     /** @return string[] */
@@ -66,7 +75,9 @@ final class WriteStateRenderer
             $evict = $key === null
                 ? "\$this->l2EntityCacheEvictTypeRegion({$type});"
                 : "\$this->l2EntityCacheEvict({$type}, {$key});";
-            array_push($lines, ...$this->l2CacheSyncRenderer->renderSyncAction([], [$evict], $key === null ? [] : [$key], $client));
+            array_push($lines, ...$this->l2CacheSyncRenderer->renderSyncAction(
+                [], [$evict], $key === null ? [] : [$key], $client, $this->scope->local('__cacheTx'),
+            ));
         }
         return $lines;
     }
@@ -124,7 +135,7 @@ final class WriteStateRenderer
     }
 
     /** @param array<string, true> $fields */
-    public function renderFieldMask(array $fields): string
+    public static function renderFieldMask(array $fields): string
     {
         $items = [];
         foreach ($fields as $field => $_) {
@@ -179,7 +190,7 @@ final class WriteStateRenderer
         if ($refreshPlan !== null) {
             $argVars = [];
             foreach ($refreshPlan->paramPropertyMap as $idx => $entry) {
-                $argVar = '$__cacheArg' . $idx;
+                $argVar = $this->scope->fresh('__cacheArg' . $idx);
                 $setup[] = "{$argVar} = " . $this->renderReadExpr($mapper, $resultMap, $entityVar, $entry['property']) . ';';
                 $argVars[] = $argVar;
             }
@@ -201,7 +212,9 @@ final class WriteStateRenderer
             $captureVars = array_merge($captureVars, $argVars);
         }
 
-        return [...$setup, ...$this->l2CacheSyncRenderer->renderSyncAction([], $action, $captureVars, $writeClient)];
+        return [...$setup, ...$this->l2CacheSyncRenderer->renderSyncAction(
+            [], $action, $captureVars, $writeClient, $this->scope->local('__cacheTx'),
+        )];
     }
 
     /**
@@ -220,6 +233,7 @@ final class WriteStateRenderer
             return [[], []];
         }
 
+        $scope = $this->scope;
         $setup = $action = $captures = [];
         if (array_any($plans, static fn(WriteGraphEvictionPlan $plan): bool => $plan->snapshotFields !== null)) {
             $type = $this->context->identityTypeLiteral($map);
@@ -228,10 +242,6 @@ final class WriteStateRenderer
         $counter = 0;
         foreach ($plans as $plan) {
             $owner = $plan->side === CrudSide::OWNER;
-            if (!$owner) {
-                // Lookup temporaries share a namespace across both sides of a self-relation.
-                $counter = max(1000, $counter);
-            }
             $counter++;
             $order = array_keys($plan->currentProperties);
             $recovery = match ($plan->path) {
@@ -246,18 +256,18 @@ final class WriteStateRenderer
                 ),
             };
 
-            $prefix = $owner ? '$__colCache' : '$__colCacheTarget';
+            $prefix = $owner ? '__colCache' : '__colCacheTarget';
             $currentSetup = $current = [];
             foreach ($order as $idx => $name) {
-                $arg = $prefix . 'Arg' . $counter . '_' . $idx;
+                $arg = $scope->fresh($prefix . 'Arg' . $counter . '_' . $idx);
                 $currentSetup[] = "{$arg} = " . $this->renderReadExpr($mapper, $map, $entityVar, $plan->currentProperties[$name]) . ';';
                 $current[$name] = $arg;
             }
             $previous = $plan->snapshotFields === null ? null : $this->l2CacheSyncRenderer->renderSnapshotKey(
-                $plan->snapshotFields, '$__collectionSnapshot', $prefix . 'OldArg', $counter,
+                $scope, $plan->snapshotFields, '$__collectionSnapshot', $prefix . 'OldArg', $counter,
             );
             [$prepare, $evict, $vars] = $this->l2CacheSyncRenderer->renderKeyEviction(
-                $plan->relationId, $order, $counter, [$currentSetup, $current],
+                $scope, $plan->relationId, $order, $counter, [$currentSetup, $current],
                 $previous, $recovery, $plan->maskFields, $fieldsVar,
             );
             array_push($setup, ...$prepare);
@@ -265,7 +275,7 @@ final class WriteStateRenderer
             array_push($action, ...$evict);
         }
 
-        return [$setup, $this->l2CacheSyncRenderer->renderSyncAction([], $action, $captures, $writeClient)];
+        return [$setup, $this->l2CacheSyncRenderer->renderSyncAction([], $action, $captures, $writeClient, $scope->local('__cacheTx'))];
     }
 
     /** @return ResolvedKey */
@@ -276,10 +286,10 @@ final class WriteStateRenderer
         string $entityVar,
         int $counter,
     ): array {
-        $prefix = $plan->side === CrudSide::OWNER ? '$__colCacheOwnerWhereArg' : '$__colCacheTargetWhereArg';
+        $prefix = $plan->side === CrudSide::OWNER ? '__colCacheOwnerWhereArg' : '__colCacheTargetWhereArg';
         $setup = $args = [];
         foreach (array_keys($plan->currentProperties) as $idx => $name) {
-            $arg = $prefix . $counter . '_' . $idx;
+            $arg = $this->scope->fresh($prefix . $counter . '_' . $idx);
             $setup[] = "{$arg} = " . $this->renderReadExpr($mapper, $map, $entityVar, $plan->whereProperties[$name]) . ';';
             $args[$name] = $arg;
         }
@@ -299,7 +309,7 @@ final class WriteStateRenderer
             $expressions[] = $this->renderReadExpr($mapper, $resultMap, $entityVar, $arg['property']);
         }
 
-        return $this->l2CacheSyncRenderer->renderLookupKey($plan, $expressions, '$__colCacheTargetLookupOldArg', $counter);
+        return $this->l2CacheSyncRenderer->renderLookupKey($this->scope, $plan, $expressions, '__colCacheTargetLookupOldArg', $counter);
     }
 
     public function transactionExpr(?string $client): string

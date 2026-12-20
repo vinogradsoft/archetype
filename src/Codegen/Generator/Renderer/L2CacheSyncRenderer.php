@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Generator\Renderer;
 
+use Archetype\Codegen\Generator\MethodScope;
 use Archetype\Codegen\Planning\CrudEmissionPlan;
 use Archetype\Codegen\Planning\LookupOldKeyPlan;
 
@@ -14,6 +15,9 @@ use Archetype\Codegen\Planning\LookupOldKeyPlan;
 final class L2CacheSyncRenderer
 {
     /**
+     * The same action also runs inline. Its locals and captures have already been
+     * allocated together in the enclosing method. The callback adds no variables.
+     *
      * @param string[] $immediate Local changes applied as soon as the write succeeds.
      * @param string[] $action
      * @param string[] $captureVars
@@ -23,7 +27,8 @@ final class L2CacheSyncRenderer
         array $immediate,
         array $action,
         array $captureVars,
-        ?string $writeClient
+        ?string $writeClient,
+        string $transaction,
     ): array {
         if ($writeClient === null || $writeClient === '') {
             return array_merge($immediate, $action);
@@ -36,9 +41,9 @@ final class L2CacheSyncRenderer
         }
         $closureSignature .= ': void {';
 
-        $lines = ["\$__cacheTx = \$this->dataAccess->transactionExecutor({$clientExpr});", ...$immediate];
-        $lines[] = 'if ($__cacheTx instanceof \Archetype\Database\TransactionHookExecutor && $__cacheTx->getLevel() > 0) {';
-        $lines[] = "    \$__cacheTx->addAfterCommitCallback({$closureSignature}";
+        $lines = ["{$transaction} = \$this->dataAccess->transactionExecutor({$clientExpr});", ...$immediate];
+        $lines[] = "if ({$transaction} instanceof \\Archetype\\Database\\TransactionHookExecutor && {$transaction}->getLevel() > 0) {";
+        $lines[] = "    {$transaction}->addAfterCommitCallback({$closureSignature}";
         foreach ($action as $line) {
             $lines[] = '        ' . $line;
         }
@@ -61,6 +66,7 @@ final class L2CacheSyncRenderer
      * @return array{string[], string[], string[], ?string} Preparation, eviction, captures and snapshot change condition.
      */
     public function renderCrudEviction(
+        MethodScope $scope,
         CrudEmissionPlan $plan,
         string $relationId,
         array $paramOrder,
@@ -78,7 +84,7 @@ final class L2CacheSyncRenderer
         };
 
         [$setup, $action, $captures] = $this->renderKeyEviction(
-            $relationId, $paramOrder, $counter, $current, $previous, $recovery,
+            $scope, $relationId, $paramOrder, $counter, $current, $previous, $recovery,
             $plan->maskFields, '$fields',
         );
 
@@ -109,6 +115,7 @@ final class L2CacheSyncRenderer
      * @return array{string[], string[], string[]} Preparation before SQL, eviction and captured values.
      */
     public function renderKeyEviction(
+        MethodScope $scope,
         string $relationId,
         array $paramOrder,
         int $counter,
@@ -145,7 +152,7 @@ final class L2CacheSyncRenderer
             $known = null;
             if ($recovery === null) {
                 if ($previous !== null) {
-                    $known = '$__colCacheKnown' . $counter;
+                    $known = $scope->fresh('__colCacheKnown' . $counter);
                     $setup[] = "{$known} = {$previous['known']};";
                 }
                 $guard = $this->maskIncludesKey(array_unique(array_merge(...array_values($maskFields))), $fieldsVar);
@@ -170,7 +177,7 @@ final class L2CacheSyncRenderer
         // Resolve the same normalized keys for the local snapshot and the deferred callback.
         $literal = var_export($relationId, true);
         $primary = $current[1] ?? $old ?? throw new \LogicException("Missing eviction key for {$relationId}.");
-        $key = '$__colCacheKey' . $counter;
+        $key = $scope->fresh('__colCacheKey' . $counter);
         $setup[] = "{$key} = " . $this->keyExpression($literal, $paramOrder, $primary) . ';';
         $captures = [$key];
         $action = [
@@ -180,7 +187,7 @@ final class L2CacheSyncRenderer
         ];
 
         if ($current !== null && $old !== null) {
-            $oldKey = '$__colCacheOldKey' . $counter;
+            $oldKey = $scope->fresh('__colCacheOldKey' . $counter);
             $different = [];
             foreach ($paramOrder as $name) {
                 $different[] = "{$old[$name]} !== {$primary[$name]}";
@@ -201,17 +208,17 @@ final class L2CacheSyncRenderer
      * @param list<string> $expressions ID expressions in lookup statement order.
      * @return ResolvedKey
      */
-    public function renderLookupKey(LookupOldKeyPlan $plan, array $expressions, string $prefix, int $counter): array
+    public function renderLookupKey(MethodScope $scope, LookupOldKeyPlan $plan, array $expressions, string $prefix, int $counter): array
     {
         $setup = $args = [];
         foreach ($expressions as $idx => $expression) {
-            $arg = '$__targetLookupArg' . $counter . '_' . $idx;
+            $arg = $scope->fresh('__targetLookupArg' . $counter . '_' . $idx);
             $setup[] = "{$arg} = {$expression};";
             $args[] = $arg;
         }
 
-        $rows = '$__targetLookupRows' . $counter;
-        $row = '$__targetLookupRow' . $counter;
+        $rows = $scope->fresh('__targetLookupRows' . $counter);
+        $row = $scope->fresh('__targetLookupRow' . $counter);
         $setup[] = "{$row} = null;";
         $setup[] = 'if (' . $this->completeKey($args) . ') {';
         $setup[] = "    {$rows} = \$this->dataAccess->{$plan->statementId}(" . implode(', ', $args) . ');';
@@ -226,7 +233,7 @@ final class L2CacheSyncRenderer
                 $value = "is_array({$row}) && array_key_exists({$column}, {$row}) ? {$row}[{$column}] : ({$value})";
             }
 
-            $arg = $prefix . $counter . '_' . count($key);
+            $arg = $scope->fresh($prefix . $counter . '_' . count($key));
             $setup[] = "{$arg} = {$value};";
             $key[$name] = $arg;
         }
@@ -237,7 +244,7 @@ final class L2CacheSyncRenderer
      * @param array<string, list<string>> $components
      * @return SnapshotKey
      */
-    public function renderSnapshotKey(array $components, string $snapshot, string $prefix, int $counter): array
+    public function renderSnapshotKey(MethodScope $scope, array $components, string $snapshot, string $prefix, int $counter): array
     {
         $setup = $args = [];
         $known = ["is_array({$snapshot})"];
@@ -250,7 +257,7 @@ final class L2CacheSyncRenderer
                 $exists[] = $check;
                 $expr = "(is_array({$snapshot}) && {$check} ? {$snapshot}[{$field}] : {$expr})";
             }
-            $arg = $prefix . $counter . '_' . count($args);
+            $arg = $scope->fresh($prefix . $counter . '_' . count($args));
             $setup[] = "{$arg} = {$expr};";
             $args[$name] = $arg;
             $known[] = '(' . implode(' || ', $exists) . ')';

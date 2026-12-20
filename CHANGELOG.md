@@ -15,6 +15,7 @@
 
 ### Changed
 
+- Custom generators can read `StatementParameters` from `GeneratorContext::$parameters` by statement ID. Use `declaration` for method parameters, `arguments` for forwarding and `scope()` for a fresh method body. `MethodSignatureIr` now exposes `declaration`, `variadic` and `references` in place of the old `syntax` pair.
 - Regenerate all mapper classes together. For nested PostgreSQL block comments, use `--dialect pg` consistently in `diagnostics`, `explain` and `codegen`. Flatten nested comments for `auto`. Remove any method argument that came only from the comment.
 - Keep `SqlPolicyScope` predicates free of comments, including `--note` and MySQL `#` comments. For `raw` substitutions that need dialect-specific quoting or comment rules to apply a filter, set `ProviderCapabilities::$dialect` on custom clients or choose a fixed build target.
 - Pass the result of `MappingCompiler::compileFile()`, `compileXml()` or `compileAttributes()` to `StubGenerator` and SQL diagnostics. Finish partial mappings with `$compiler->compileDraft($draft)`. The generator now takes a `PhpClassWriter` and a `CollectionCacheRenderer` for [output customization](docs/en/mapping.md#integrate-with-the-compiler). File templates and `TemplateRenderer` have been removed.
@@ -75,6 +76,7 @@
 
 ### Fixed
 
+- Regenerate all mapper classes together to keep method arguments such as `&$sql`, `&$client` and `&$value` intact. Cached batch writes preserve the caller's iterable. Graph writes can now pass computed fields to by-reference parameters.
 - PostgreSQL mappings ignore placeholders and clause names throughout nested comments. `PdoClient` protects the same spans during parameter numbering.
 - Regenerate mappers to keep columns such as `s.offset` intact when adding tenant filters, audit assignments, ordering and pagination. Clause composition now checks the entire statement and rejects ambiguous policy placement before execution.
 

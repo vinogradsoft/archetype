@@ -17,8 +17,8 @@ final class ParameterRenderer
     public function renderParamValueExpr(string $path, ParamContext $context): string
     {
         $binding = $context->bindings->input($path);
-        $value = $binding->source === InputSource::BulkItem ? '$__bulkItem' : $context->variable($binding->root);
-        return $this->propertyAccess->render($value, $binding);
+        $value = $binding->source === InputSource::BulkItem ? $context->scope->local('__bulkItem') : '$' . $binding->root;
+        return $this->propertyAccess->render($value, $binding, $context->scope);
     }
 
     /**
@@ -44,7 +44,7 @@ final class ParameterRenderer
             return null;
         }
         $value = $scope->variables[$binding->root] ?? throw new \LogicException("Missing variable for '{$path}'");
-        return $this->propertyAccess->render($value, $binding);
+        return $this->propertyAccess->render($value, $binding, $context->scope);
     }
 
     public function renderExpression(SqlExpression $expr, ParamContext $context, SqlRenderScope $scope): string

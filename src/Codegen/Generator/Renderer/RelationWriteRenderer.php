@@ -45,9 +45,9 @@ final readonly class RelationWriteRenderer
         int $indent = 0
     ): array {
         $pad = str_repeat('    ', $indent);
-        $chunkVar = '$__chunk' . $counter;
-        $countVar = '$__chunkCount' . $counter;
-        $itemVar = '$__chunkItem' . $counter;
+        $chunkVar = $this->state->scope->fresh('__chunk' . $counter);
+        $countVar = $this->state->scope->fresh('__chunkCount' . $counter);
+        $itemVar = $this->state->scope->fresh('__chunkItem' . $counter);
         $lines = [];
         $lines[] = "{$pad}if (is_iterable({$itemsVar})) {";
         $lines[] = "{$pad}    {$chunkVar} = [];";
@@ -97,7 +97,8 @@ final readonly class RelationWriteRenderer
             '    foreach ($__items as $entity) {',
             ...$this->renderChildGuard($mapper, $owner, $relation, '$entity', '        '),
         ];
-        $prepare = $this->state->renderWriteIdentity($mapper, $target, '$entity', forUpdate: $mask !== null);
+        $state = $this->state->forClosure('__items');
+        $prepare = $state->renderWriteIdentity($mapper, $target, '$entity', forUpdate: $mask !== null);
         $tuple = '$__key';
         if ($save) {
             if ($insert) {
@@ -126,14 +127,14 @@ final readonly class RelationWriteRenderer
         $lines[] = "        \$__prepared[\$__key] = [{$tuple}];";
         $lines[] = '    }';
         $lines[] = "    \$this->{$method}(\$__items);";
-        $lines[] = '    $__tx = ' . $this->state->transactionExpr($client) . ';';
+        $lines[] = '    $__tx = ' . $state->transactionExpr($client) . ';';
         $lines[] = "    foreach (\$__prepared as [{$tuple}]) {";
         $sync = $save
             ? array_merge(
-                $this->state->renderWriteKeyCheck($mapper, $target),
-                $this->state->renderStoredIdentity($mapper, $target, $client, $insert, $mask === null ? 'null' : $this->state->renderFieldMask($mask))
+                $state->renderWriteKeyCheck($mapper, $target),
+                $state->renderStoredIdentity($mapper, $target, $client, $insert, $mask === null ? 'null' : WriteStateRenderer::renderFieldMask($mask))
             )
-            : $this->state->renderIdentityEviction($target, $client);
+            : $state->renderIdentityEviction($target, $client);
         foreach ($sync as $line) {
             $lines[] = '        ' . $line;
         }
@@ -226,7 +227,7 @@ PHP;
             $target = $mapper->relationTarget($relation)
                 ?? throw new \LogicException("Missing target for owned relation '{$relation->getProperty()}'");
             $counter = $index + 1;
-            $relVar = '$__rel' . $counter;
+            $relVar = $this->state->scope->fresh('__rel' . $counter);
             $read = $this->state->renderReadExpr($mapper, $owner, '$entity', $relation->getProperty());
             $lines[] = "{$relVar} = {$read};";
             $batch = match ($kind) {
@@ -247,7 +248,7 @@ PHP;
                 $lines[] = '}';
                 continue;
             }
-            $itemVar = '$__item' . $counter;
+            $itemVar = $this->state->scope->fresh('__item' . $counter);
             $lines[] = "if (is_iterable({$relVar})) {";
             $lines[] = "    foreach ({$relVar} as {$itemVar}) {";
             $lines[] = "        if ({$itemVar} === null) {";
@@ -330,7 +331,7 @@ PHP;
             $counter = $index + 1;
             $batch = $relation->getDetachBatchId();
             if ($batch !== null) {
-                $relVar = '$__rel' . $counter;
+                $relVar = $this->state->scope->fresh('__rel' . $counter);
                 $lines[] = $relVar . ' = ' . $this->state->renderReadExpr($mapper, $resultMap, $entityVar, $relation->getProperty()) . ';';
                 array_push($lines, ...$this->renderOwnedBatch($mapper, $resultMap, $relation, $relVar, $batch, $counter));
             } elseif (isset($this->plan->operations[$resultMap->getId()]->relations->detach[$relation->getProperty()])) {
@@ -363,7 +364,7 @@ PHP;
         $prepare = $writes = [];
         foreach ($this->plan->operations[$map->getId()]->relations->linkUpdates as $step) {
             $operation = $step->operation;
-            $input = '$__links' . $step->position;
+            $input = $this->state->scope->local('__links' . $step->position);
             if ($step->action === LinkAction::ReadAndValidate) {
                 $target = $operation->target ?? throw new \LogicException('Missing link target');
                 $read = $this->state->renderReadExpr($mapper, $map, $owner, $operation->relation->getProperty());
@@ -506,11 +507,12 @@ PHP;
         if ($target === null) {
             throw new \LogicException('Missing target for a planned relation argument');
         }
-        $relVar = '$__rel' . $counter;
+        $relVar = $this->state->scope->fresh('__rel' . $counter);
         $single = $input === null && $relation->getKind() === RelationMapIr::KIND_ASSOCIATION;
-        $childVar = $single ? $relVar : '$__item' . $counter;
-        [$lines, $args] = $this->renderRelationArguments($mapper, $step, $ownerMap, $ownerVar, $childVar, $counter);
-        $argsList = implode(', ', $args);
+        $childVar = $single ? $relVar : $this->state->scope->fresh('__item' . $counter);
+        [$lines, $perChild, $argsList] = $this->renderRelationArguments(
+            $mapper, $step, $ownerMap, $ownerVar, $childVar, $counter,
+        );
         $method = $step->method;
         $call = [];
         if ($input !== null) {
@@ -533,6 +535,7 @@ PHP;
                 $lines[] = '        }';
             }
         }
+        array_push($call, ...$perChild);
         $call[] = "\$this->{$method}({$argsList});";
         if ($detach) {
             $call[] = '$__tx = ' . $this->state->transactionExpr($client) . ';';
@@ -558,12 +561,11 @@ PHP;
         ResultMapIr $owner,
         string $ownerVar,
     ): array {
-        [, $args] = $this->renderRelationArguments($mapper, $step, $owner, $ownerVar);
-        $argsList = implode(', ', $args);
-        return ["\$this->{$step->method}({$argsList});"];
+        [, $setup, $argsList] = $this->renderRelationArguments($mapper, $step, $owner, $ownerVar);
+        return [...$setup, "\$this->{$step->method}({$argsList});"];
     }
 
-    /** @return array{string[],string[]} Prepare owner arguments once outside the child loop. */
+    /** @return array{list<string>,list<string>,string} Before the loop, before each call, and the arguments. */
     private function renderRelationArguments(
         MapperIr $mapper,
         RelationWriteStep $step,
@@ -572,18 +574,23 @@ PHP;
         ?string $childVar = null,
         int $counter = 0,
     ): array {
-        $setup = $args = [];
-        foreach ($step->arguments as ['child' => $child, 'property' => $property]) {
+        $setup = $variables = $expressions = [];
+        foreach ($step->arguments as $name => ['child' => $child, 'property' => $property]) {
             $map = $child ? $step->target : $owner;
             $object = $child ? $childVar : $ownerVar;
             $value = $property === null ? $object : $this->state->renderReadExpr($mapper, $map, $object, $property);
             if (!$child && $childVar !== null) {
-                $var = '$__arg' . $counter . '_' . count($setup);
+                $var = $this->state->scope->fresh('__arg' . $counter . '_' . count($setup));
                 $setup[] = "{$var} = {$value};";
-                $value = $var;
+                $variables[$name] = $var;
+            } elseif ($property !== null) {
+                $expressions[$name] = $value;
+            } else {
+                $variables[$name] = $value;
             }
-            $args[] = $value;
         }
-        return [$setup, $args];
+        $parameters = $this->context->parameters[$step->statement->getId()];
+        [$perCall, $args] = $parameters->graphArguments($this->state->scope, $variables, $expressions);
+        return [$setup, $perCall, $args];
     }
 }

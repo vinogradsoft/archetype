@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Archetype\Codegen\Generator\Renderer;
 
 use Archetype\Codegen\Generator\CodeWriter;
+use Archetype\Codegen\Generator\MethodScope;
 
 /** @internal Generate the cursor lifetime boundary shared by scalar and mapped streams. */
 final class StreamMethodRenderer
@@ -16,6 +17,7 @@ final class StreamMethodRenderer
      * @param array<string, array{string, string}> $dependencies Local name to [type, expression].
      */
     public static function render(
+        MethodScope $scope,
         string $header,
         string $source,
         string $loop,
@@ -25,11 +27,11 @@ final class StreamMethodRenderer
         $parameters = $arguments = $slots = [];
         $locals = new CodeWriter(baseIndent: 12);
         foreach ($inputs as $local => [$type, $expression]) {
-            $slot = '$' . $local . 'Arg';
+            $slot = $scope->fresh($local . 'Arg');
             $parameters[] = $type . ' ' . $slot;
             $arguments[] = $expression;
             $slots[] = $slot;
-            $locals->line("\${$local} = {$slot};");
+            $locals->line("{$scope->local($local)} = {$slot};");
         }
         $locals->line('unset(' . implode(', ', $slots) . ');');
         $setup = $locals->toString();

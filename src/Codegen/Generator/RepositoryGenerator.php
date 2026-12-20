@@ -29,7 +29,7 @@ final class RepositoryGenerator
         $bodyWriter = new CodeWriter();
         $hasBody = false;
         foreach ($mapper->repositoryStatements() as $statement) {
-            $bodyWriter->addBlock($this->renderRepositoryMethod($mapper, $statement), $hasBody ? 2 : 0);
+            $bodyWriter->addBlock($this->renderRepositoryMethod($statement), $hasBody ? 2 : 0);
             $hasBody = true;
         }
         $body = $bodyWriter->toString();
@@ -44,10 +44,12 @@ PHP;
         return $this->classes->render($namespace, $class, $body, interfaces: [$interfaceFqcn]);
     }
 
-    private function renderRepositoryMethod(MapperIr $mapper, StatementIr $statement): string
+    private function renderRepositoryMethod(StatementIr $statement): string
     {
         $methodName = $statement->getId();
-        [$signature, $args] = GeneratorContext::renderStatementParameters($statement);
+        $parameters = $this->context->parameters[$methodName];
+        $signature = $parameters->declaration;
+        $args = $parameters->arguments;
         $returnDecl = $statement->getReturnType() === null ? '' : $this->context->renderReturnDecl($statement);
 
         if ($statement->getReturnType() === 'void') {

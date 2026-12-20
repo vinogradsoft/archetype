@@ -23,7 +23,7 @@ final class StubGenerator
     {
         $mapper = $mapping->mapper;
         $symbols = $mapping->symbols;
-        $context = new GeneratorContext($symbols);
+        $context = new GeneratorContext($mapping);
         $dataAccessClass = $symbols->dataAccess;
         $objectConstructorClass = $symbols->objectConstructor;
         $mapperClass = $symbols->mapper;

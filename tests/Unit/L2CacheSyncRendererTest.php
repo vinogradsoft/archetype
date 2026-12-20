@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Test\Unit;
 
+use Archetype\Codegen\Generator\MethodScope;
 use Archetype\Codegen\Generator\Renderer\L2CacheSyncRenderer;
 use Archetype\Codegen\Planning\CrudEmissionPath;
 use Archetype\Codegen\Planning\CrudEmissionPlan;
@@ -45,7 +46,7 @@ final class L2CacheSyncRendererTest extends TestCase
         $key = static fn(string $var): array => [[$var . ' = 1;'], ['parentId' => $var]];
         // Both recovery sources are available. Only the one chosen by the planner may run.
         [$setup, $action, $captures, $changed] = (new L2CacheSyncRenderer())->renderCrudEviction(
-            $plan, 'App\ParentEntity::items', ['parentId'], 1,
+            new MethodScope(), $plan, 'App\ParentEntity::items', ['parentId'], 1,
             current: in_array('current', $keys, true) ? $key('$current') : null,
             old: $snapshot ? $key('$old') + ['known' => 'is_array($snapshot)'] : null,
             where: $key('$where'),
