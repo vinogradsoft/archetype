@@ -42,7 +42,10 @@ nbproject/
 /.codex/
 /.codex-staging/
 CLAUDE.md
+# Share the root guide and keep checkout-specific instructions local.
 AGENTS.md
+!/AGENTS.md
+/AGENTS.override.md
 /WORK/
 /__*/
 /_data/
