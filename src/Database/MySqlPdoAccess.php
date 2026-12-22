@@ -11,31 +11,14 @@ final class MySqlPdoAccess extends AbstractPdoDatabaseAccess
             return $this->dsnString;
         }
 
-        $esc = static fn(string $v): string => addcslashes($v, ";\\");
-
-        $parts = ['mysql:'];
-        $kv = [];
-
-        if (!empty($this->params['unix_socket'])) {
-            $kv[] = 'unix_socket=' . $esc((string)$this->params['unix_socket']);
-        } else {
-            if (!empty($this->params['host'])) {
-                $kv[] = 'host=' . $esc((string)$this->params['host']);
-            }
-            if (!empty($this->params['port'])) {
-                $kv[] = 'port=' . $esc((string)$this->params['port']);
-            }
-        }
-
+        $socket = (string)($this->params['unix_socket'] ?? '');
+        $parts = $socket === '' ? $this->hostAndPort() : [$this->dsnPart('unix_socket')];
         if (isset($this->params['dbname'])) {
-            $kv[] = 'dbname=' . $esc((string)$this->params['dbname']);
+            $parts[] = $this->dsnPart('dbname');
         }
-
-        if (!empty($this->params['charset'])) {
-            $kv[] = 'charset=' . $esc((string)$this->params['charset']);
+        if ((string)($this->params['charset'] ?? '') !== '') {
+            $parts[] = $this->dsnPart('charset');
         }
-
-        $this->dsnString = implode('', $parts) . implode(';', $kv);
-        return $this->dsnString;
+        return $this->dsnString = 'mysql:' . implode(';', $parts);
     }
 }

@@ -34,8 +34,7 @@ abstract class AbstractPdoDatabaseAccess implements DatabaseAccess
     /** @return array<int, mixed> */
     public function getOptions(): array
     {
-        /** @var array<int,mixed> $opts */
-        $opts = $this->params['db_options'] ?? [];
+        $opts = $this->settings('db_options');
         if (isset($this->params['emulate_prepares'])) {
             $value = filter_var($this->params['emulate_prepares'], FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE);
             if ($value === null) {
@@ -50,17 +49,49 @@ abstract class AbstractPdoDatabaseAccess implements DatabaseAccess
         ];
     }
 
-    /** @return array<int|string, mixed> */
+    /** @return array<int, mixed> */
     public function getAttributes(): array
     {
-        /** @var array<int|string,mixed> $attrs */
-        $attrs = $this->params['db_attributes'] ?? [];
-        return $attrs;
+        return $this->settings('db_attributes');
+    }
+
+    /** @return array<int, mixed> */
+    private function settings(string $name): array
+    {
+        $entries = $this->params[$name] ?? [];
+        if (!is_array($entries)) {
+            throw new \InvalidArgumentException("{$name} must be an array of PDO attributes.");
+        }
+        $settings = [];
+        foreach ($entries as $key => $value) {
+            if (!is_int($key)) {
+                throw new \InvalidArgumentException("{$name} requires integer PDO attribute keys.");
+            }
+            $settings[$key] = $value;
+        }
+        return $settings;
     }
 
     public function getName(): string
     {
         return (string)($this->params['connection_name'] ?? 'default');
+    }
+
+    /** @return list<string> */
+    protected function hostAndPort(): array
+    {
+        $parts = [];
+        foreach (['host', 'port'] as $key) {
+            if ((string)($this->params[$key] ?? '') !== '') {
+                $parts[] = $this->dsnPart($key);
+            }
+        }
+        return $parts;
+    }
+
+    protected function dsnPart(string $key): string
+    {
+        return $key . '=' . addcslashes((string)$this->params[$key], ";\\");
     }
 
     abstract public function getDsn(): string;

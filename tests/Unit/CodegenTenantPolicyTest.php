@@ -6,13 +6,14 @@ namespace Test\Unit;
 use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\MappingException;
 use PHPUnit\Framework\TestCase;
+use Test\Support\ProjectRoot;
 
 final class CodegenTenantPolicyTest extends TestCase
 {
     public function testTenantParamMustExistInInterface(): void
     {
         $parser = new MappingCompiler();
-        $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-tenant-policy-invalid-param.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/codegen/codegen-tenant-policy-invalid-param.xml');
 
         $this->assertFileExists($path);
         $this->expectException(MappingException::class);
@@ -24,7 +25,7 @@ final class CodegenTenantPolicyTest extends TestCase
     public function testTenantParamMustBeScalar(): void
     {
         $parser = new MappingCompiler();
-        $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-tenant-policy-invalid-type.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/codegen/codegen-tenant-policy-invalid-type.xml');
 
         $this->assertFileExists($path);
         $this->expectException(MappingException::class);
@@ -36,18 +37,12 @@ final class CodegenTenantPolicyTest extends TestCase
     public function testTenantConfigMustBeComplete(): void
     {
         $parser = new MappingCompiler();
-        $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-tenant-policy-invalid-config.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/codegen/codegen-tenant-policy-invalid-config.xml');
 
         $this->assertFileExists($path);
         $this->expectException(MappingException::class);
         $this->expectExceptionMessage('tenantColumn and tenantParam must be configured together');
 
         $parser->validateFile($path);
-    }
-
-    private function rootPath(string $relative): string
-    {
-        $root = dirname(__DIR__, 2);
-        return rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $relative;
     }
 }

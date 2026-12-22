@@ -18,6 +18,7 @@ use Archetype\Mapper\SessionContext;
 use Archetype\Mapper\UnitOfWork;
 use PHPUnit\Framework\TestCase;
 use Test\Support\GeneratedClasses;
+use Test\Support\ProjectRoot;
 use Test\Support\SqliteAccess;
 
 interface CompositeLookupRepository
@@ -68,7 +69,7 @@ final class CodegenCompositeIdIntegrationTest extends TestCase
     {
         $compiler = new MappingCompiler();
         $generator = new StubGenerator();
-        $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-composite-id.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/codegen/codegen-composite-id.xml');
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
@@ -85,7 +86,7 @@ final class CodegenCompositeIdIntegrationTest extends TestCase
     /** @requires extension pdo_sqlite */
     public function testObserverCannotSwitchCompositeKeyBoundariesDuringAWrite(): void
     {
-        $draft = (new MapperXmlParser())->parseDraft(file_get_contents($this->rootPath('tests/fixtures/xml/codegen/codegen-composite-id.xml')));
+        $draft = (new MapperXmlParser())->parseDraft(file_get_contents(ProjectRoot::path('tests/fixtures/xml/codegen/codegen-composite-id.xml')));
         $draft->mapper->setClassPrefix('CompositeGuard');
         $mapping = (new MappingCompiler())->compileDraft($draft);
         GeneratedClasses::load((new StubGenerator())->generate($mapping));
@@ -121,7 +122,7 @@ final class CodegenCompositeIdIntegrationTest extends TestCase
     /** @requires extension pdo_sqlite */
     public function testCompositeBoundariesSurviveHydrationFlushAndCacheEviction(): void
     {
-        $xml = $this->rootPath('tests/fixtures/xml/codegen/codegen-composite-id-cache.xml');
+        $xml = ProjectRoot::path('tests/fixtures/xml/codegen/codegen-composite-id-cache.xml');
         $mapping = (new MappingCompiler())->compileFile($xml);
         GeneratedClasses::load((new StubGenerator())->generate($mapping));
 
@@ -155,11 +156,5 @@ final class CodegenCompositeIdIntegrationTest extends TestCase
         $work->flush();
         self::assertFalse($mapper->containsEntity(OrderLine::class, $secondId));
         self::assertSame([10, 20], array_column($db->select('SELECT qty FROM order_lines ORDER BY qty'), 'qty'));
-    }
-
-    private function rootPath(string $relative): string
-    {
-        $root = dirname(__DIR__, 2);
-        return rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $relative;
     }
 }

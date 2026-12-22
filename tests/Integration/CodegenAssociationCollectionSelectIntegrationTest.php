@@ -6,6 +6,7 @@ namespace Test\Integration;
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
 use PHPUnit\Framework\TestCase;
+use Test\Support\ProjectRoot;
 
 final class CodegenAssociationCollectionSelectIntegrationTest extends TestCase
 {
@@ -13,7 +14,7 @@ final class CodegenAssociationCollectionSelectIntegrationTest extends TestCase
     {
         $compiler = new MappingCompiler();
         $generator = new StubGenerator();
-        $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-post-nested-select.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/codegen/codegen-post-nested-select.xml');
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
@@ -26,11 +27,5 @@ final class CodegenAssociationCollectionSelectIntegrationTest extends TestCase
         $this->assertStringContainsString('findUserById', $mapperCode);
         $this->assertStringContainsString('$row[\'comment_user_id\']', $mapperCode);
         $this->assertStringContainsString('$__relCache', $mapperCode);
-    }
-
-    private function rootPath(string $relative): string
-    {
-        $root = dirname(__DIR__, 2);
-        return rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $relative;
     }
 }

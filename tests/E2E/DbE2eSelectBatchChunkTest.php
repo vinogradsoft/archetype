@@ -3,13 +3,13 @@ declare(strict_types=1);
 
 namespace Test\E2E;
 
-use Archetype\Codegen\Generator\StubGenerator;
-use Archetype\Codegen\MappingCompiler;
 use Archetype\Database\ClientRegistry;
 use Archetype\E2E\PostCommentsBatch\Post;
 use Archetype\Mapper\SessionContext;
 use PHPUnit\Framework\TestCase;
 use Test\Support\GeneratedClasses;
+use Test\Support\ProjectRoot;
+use Test\Support\ServerDatabase;
 
 final class DbE2eSelectBatchChunkTest extends TestCase
 {
@@ -17,37 +17,20 @@ final class DbE2eSelectBatchChunkTest extends TestCase
     private const string POST_TABLE = 'archetype_e2e_posts_batch';
     private const string COMMENT_TABLE = 'archetype_e2e_comments_batch';
 
-    private static bool $generated = false;
     private static ?string $registryClass = null;
 
     public function testSelectBatchChunkWithPostgres(): void
     {
-        $params = $this->pgParams();
-        if ($params === null) {
-            $this->markTestSkipped('Set ARCHETYPE_TEST_PG_HOST, ARCHETYPE_TEST_PG_DB, ARCHETYPE_TEST_PG_USER to run Postgres e2e test.');
-        }
-
         $stats = ['user_selects' => 0];
-        $params['logger'] = $this->sqlLogger($stats);
-
-        $registry = new ClientRegistry();
-        $registry->registerPdoPg('default', $params);
+        $registry = ServerDatabase::registry('pgsql', $this->countUserSelects($stats));
 
         $this->runScenario($registry, $stats);
     }
 
     public function testSelectBatchChunkWithMySql(): void
     {
-        $params = $this->mysqlParams();
-        if ($params === null) {
-            $this->markTestSkipped('Set ARCHETYPE_TEST_MYSQL_HOST (or _SOCKET), ARCHETYPE_TEST_MYSQL_DB, ARCHETYPE_TEST_MYSQL_USER to run MySQL e2e test.');
-        }
-
         $stats = ['user_selects' => 0];
-        $params['logger'] = $this->sqlLogger($stats);
-
-        $registry = new ClientRegistry();
-        $registry->registerPdoMy('default', $params);
+        $registry = ServerDatabase::registry('mysql', $this->countUserSelects($stats));
 
         $this->runScenario($registry, $stats);
     }
@@ -85,6 +68,16 @@ final class DbE2eSelectBatchChunkTest extends TestCase
         $this->assertSame(['u10', 'u11', 'u12', 'u13', 'u14'], $usernames);
 
         $this->assertSame(3, $stats['user_selects']);
+
+        $this->assertSame([], $mapper->findUsersByIds([]));
+        $this->assertSame(4, $stats['user_selects']);
+        $authors = array_column($post->comments, 'author', 'userId');
+        $users = $mapper->findUsersByIds([10, 12, 14]);
+        $this->assertSame(5, $stats['user_selects']);
+        $this->assertEqualsCanonicalizing([10, 12, 14], array_column($users, 'id'));
+        foreach ($users as $user) {
+            $this->assertSame($authors[$user->id], $user);
+        }
     }
 
     private function resetTables(ClientRegistry $registry): void
@@ -106,100 +99,13 @@ final class DbE2eSelectBatchChunkTest extends TestCase
 
     private function createMapper(ClientRegistry $registry): object
     {
-        $this->ensureGenerated();
-
-        $registryClass = self::$registryClass;
-        if ($registryClass === null) {
-            throw new \RuntimeException('Generated registry class was not resolved.');
-        }
-
+        $registryClass = self::$registryClass ??= GeneratedClasses::loadXml(
+            ProjectRoot::path('tests/fixtures/xml/e2e/e2e-post-comments-batch.xml')
+        );
         return $registryClass::create($registry, new SessionContext());
     }
 
-    private function ensureGenerated(): void
-    {
-        if (self::$generated) {
-            return;
-        }
-
-        $compiler = new MappingCompiler();
-        $generator = new StubGenerator();
-        $path = $this->rootPath('tests/fixtures/xml/e2e/e2e-post-comments-batch.xml');
-
-        $this->assertFileExists($path);
-        $mapping = $compiler->compileFile($path);
-        GeneratedClasses::load($generator->generate($mapping));
-
-        self::$registryClass = $mapping->symbols->registry;
-        self::$generated = true;
-    }
-
-    private function pgParams(): ?array
-    {
-        $host = getenv('ARCHETYPE_TEST_PG_HOST');
-        $db = getenv('ARCHETYPE_TEST_PG_DB');
-        $user = getenv('ARCHETYPE_TEST_PG_USER');
-        if ($host === false || $db === false || $user === false) {
-            return null;
-        }
-
-        $params = [
-            'host' => $host,
-            'dbname' => $db,
-            'username' => $user,
-            'password' => (string)(getenv('ARCHETYPE_TEST_PG_PASS') ?: ''),
-            'connection_name' => 'default',
-        ];
-
-        $port = getenv('ARCHETYPE_TEST_PG_PORT');
-        if ($port !== false && $port !== '') {
-            $params['port'] = (int)$port;
-        }
-
-        $sslmode = getenv('ARCHETYPE_TEST_PG_SSLMODE');
-        if ($sslmode !== false && $sslmode !== '') {
-            $params['sslmode'] = $sslmode;
-        }
-
-        return $params;
-    }
-
-    private function mysqlParams(): ?array
-    {
-        $db = getenv('ARCHETYPE_TEST_MYSQL_DB');
-        $user = getenv('ARCHETYPE_TEST_MYSQL_USER');
-        $host = getenv('ARCHETYPE_TEST_MYSQL_HOST');
-        $socket = getenv('ARCHETYPE_TEST_MYSQL_SOCKET');
-        if ($db === false || $user === false || ($host === false && $socket === false)) {
-            return null;
-        }
-
-        $params = [
-            'dbname' => $db,
-            'username' => $user,
-            'password' => (string)(getenv('ARCHETYPE_TEST_MYSQL_PASS') ?: ''),
-            'connection_name' => 'default',
-        ];
-
-        if ($socket !== false && $socket !== '') {
-            $params['unix_socket'] = $socket;
-        } else {
-            $params['host'] = $host;
-            $port = getenv('ARCHETYPE_TEST_MYSQL_PORT');
-            if ($port !== false && $port !== '') {
-                $params['port'] = (int)$port;
-            }
-        }
-
-        $charset = getenv('ARCHETYPE_TEST_MYSQL_CHARSET');
-        if ($charset !== false && $charset !== '') {
-            $params['charset'] = $charset;
-        }
-
-        return $params;
-    }
-
-    private function sqlLogger(array &$stats): callable
+    private function countUserSelects(array &$stats): callable
     {
         return static function (
             string $kind,
@@ -212,11 +118,5 @@ final class DbE2eSelectBatchChunkTest extends TestCase
                 $stats['user_selects']++;
             }
         };
-    }
-
-    private function rootPath(string $relative): string
-    {
-        $root = dirname(__DIR__, 2);
-        return rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $relative;
     }
 }

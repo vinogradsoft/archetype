@@ -16,8 +16,30 @@ final class PdoClientStatementCacheStatsTest extends TestCase
         yield 'false' => [false, 0, 'integer'];
         yield 'true' => [true, 1, 'integer'];
         yield 'integer' => [7, 7, 'integer'];
+        yield 'zero' => [0, 0, 'integer'];
+        yield 'zero text' => ['0', '0', 'text'];
+        yield 'empty text' => ['', '', 'text'];
         yield 'text' => ['07', '07', 'text'];
         yield 'null' => [null, null, 'null'];
+    }
+
+    public static function invalidLayouts(): iterable
+    {
+        yield 'sparse' => [[1 => 0]];
+        yield 'mixed' => [['v' => '0', 1 => false]];
+        yield 'unnamed' => [['' => null]];
+    }
+
+    /**
+     * @requires extension pdo_sqlite
+     * @dataProvider invalidLayouts
+     */
+    public function testOnlyListsCanUsePositionalSlots(array $values): void
+    {
+        $client = new PdoClient(new SqliteAccess([]));
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('Named parameter key');
+        $client->select('SELECT :v', $values);
     }
 
     /**

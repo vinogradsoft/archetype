@@ -12,6 +12,7 @@ use Archetype\Codegen\Ir\Sql\SqlWhereNode;
 use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\MappingException;
 use PHPUnit\Framework\TestCase;
+use Test\Support\ProjectRoot;
 
 final class CodegenDynamicSqlTest extends TestCase
 {
@@ -53,7 +54,7 @@ XML;
     public function testDynamicSqlIsParsed(): void
     {
         $parser = new MappingCompiler();
-        $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-user-dynamic.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/codegen/codegen-user-dynamic.xml');
 
         $this->assertFileExists($path);
         $mapper = $parser->validateFile($path);
@@ -81,7 +82,7 @@ XML;
     public function testChooseWithoutWhenIsRejected(): void
     {
         $parser = new MappingCompiler();
-        $path = $this->rootPath('tests/fixtures/xml/dynamic/dynamic-choose-missing-when.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/dynamic/dynamic-choose-missing-when.xml');
 
         $this->assertFileExists($path);
         $this->expectException(MappingException::class);
@@ -91,7 +92,7 @@ XML;
     public function testChooseDuplicateOtherwiseIsRejected(): void
     {
         $parser = new MappingCompiler();
-        $path = $this->rootPath('tests/fixtures/xml/dynamic/dynamic-choose-duplicate-otherwise.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/dynamic/dynamic-choose-duplicate-otherwise.xml');
 
         $this->assertFileExists($path);
         $this->expectException(MappingException::class);
@@ -101,7 +102,7 @@ XML;
     public function testInvalidTestExpressionIsRejected(): void
     {
         $parser = new MappingCompiler();
-        $path = $this->rootPath('tests/fixtures/xml/dynamic/dynamic-invalid-test-syntax.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/dynamic/dynamic-invalid-test-syntax.xml');
 
         $this->assertFileExists($path);
         $this->expectException(MappingException::class);
@@ -111,7 +112,7 @@ XML;
     public function testUnknownTestParamIsRejected(): void
     {
         $parser = new MappingCompiler();
-        $path = $this->rootPath('tests/fixtures/xml/dynamic/dynamic-unknown-test-param.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/dynamic/dynamic-unknown-test-param.xml');
 
         $this->assertFileExists($path);
         $this->expectException(MappingException::class);
@@ -121,7 +122,7 @@ XML;
     public function testForeachAndTrimAreParsed(): void
     {
         $parser = new MappingCompiler();
-        $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-user-foreach.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/codegen/codegen-user-foreach.xml');
 
         $this->assertFileExists($path);
         $mapper = $parser->validateFile($path);
@@ -145,7 +146,7 @@ XML;
     public function testForeachUnknownCollectionIsRejected(): void
     {
         $parser = new MappingCompiler();
-        $path = $this->rootPath('tests/fixtures/xml/dynamic/dynamic-foreach-unknown-collection.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/dynamic/dynamic-foreach-unknown-collection.xml');
 
         $this->assertFileExists($path);
         $this->expectException(MappingException::class);
@@ -155,7 +156,7 @@ XML;
     public function testForeachInvalidItemIsRejected(): void
     {
         $parser = new MappingCompiler();
-        $path = $this->rootPath('tests/fixtures/xml/dynamic/dynamic-foreach-invalid-item.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/dynamic/dynamic-foreach-invalid-item.xml');
 
         $this->assertFileExists($path);
         $this->expectException(MappingException::class);
@@ -165,7 +166,7 @@ XML;
     public function testForeachInvalidTypeIsRejected(): void
     {
         $parser = new MappingCompiler();
-        $path = $this->rootPath('tests/fixtures/xml/dynamic/dynamic-foreach-invalid-type.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/dynamic/dynamic-foreach-invalid-type.xml');
 
         $this->assertFileExists($path);
         $this->expectException(MappingException::class);
@@ -175,7 +176,7 @@ XML;
     public function testForeachKeyValueAliasesAreParsed(): void
     {
         $parser = new MappingCompiler();
-        $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-user-foreach-map.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/codegen/codegen-user-foreach-map.xml');
 
         $this->assertFileExists($path);
         $mapper = $parser->validateFile($path);
@@ -197,7 +198,7 @@ XML;
     public function testForeachEmptyBindIsParsed(): void
     {
         $parser = new MappingCompiler();
-        $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-user-foreach-empty-binds.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/codegen/codegen-user-foreach-empty-binds.xml');
 
         $this->assertFileExists($path);
         $mapper = $parser->validateFile($path);
@@ -326,12 +327,6 @@ XML;
                 putenv('ARCHETYPE_MAPPER_FOREACH_EMPTY_BIND_ONLY=' . $prev);
             }
         }
-    }
-
-    private function rootPath(string $relative): string
-    {
-        $root = dirname(__DIR__, 2);
-        return rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $relative;
     }
 
     /**

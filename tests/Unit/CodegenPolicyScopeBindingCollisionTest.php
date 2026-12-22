@@ -6,13 +6,14 @@ namespace Test\Unit;
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
 use PHPUnit\Framework\TestCase;
+use Test\Support\ProjectRoot;
 
 final class CodegenPolicyScopeBindingCollisionTest extends TestCase
 {
     public function testGeneratedCodeDetectsPolicyBindingKeyCollisions(): void
     {
         $compiler = new MappingCompiler();
-        $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-policy-scope-keyset.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/codegen/codegen-policy-scope-keyset.xml');
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
@@ -32,11 +33,5 @@ final class CodegenPolicyScopeBindingCollisionTest extends TestCase
         }
 
         $this->assertTrue($guardFound, 'Expected generated code to guard against policy bind key collisions');
-    }
-
-    private function rootPath(string $relative): string
-    {
-        $root = dirname(__DIR__, 2);
-        return rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $relative;
     }
 }

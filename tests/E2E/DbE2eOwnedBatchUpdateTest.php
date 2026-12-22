@@ -3,8 +3,6 @@ declare(strict_types=1);
 
 namespace Test\E2E;
 
-use Archetype\Codegen\Generator\StubGenerator;
-use Archetype\Codegen\MappingCompiler;
 use Archetype\Database\ClientRegistry;
 use Archetype\E2E\UserProjects\Project;
 use Archetype\E2E\UserProjects\User;
@@ -13,47 +11,24 @@ use Archetype\Mapper\SessionContext;
 use Archetype\Mapper\UnitOfWork;
 use PHPUnit\Framework\TestCase;
 use Test\Support\GeneratedClasses;
+use Test\Support\ProjectRoot;
+use Test\Support\ServerDatabase;
 
 final class DbE2eOwnedBatchUpdateTest extends TestCase
 {
     private const string USER_TABLE = 'archetype_e2e_users';
     private const string PROJECT_TABLE = 'archetype_e2e_projects';
 
-    private static bool $generated = false;
     private static ?string $registryClass = null;
 
     public function testOwnedBatchUpdateWithPostgres(): void
     {
-        $params = $this->pgParams();
-        if ($params === null) {
-            $this->markTestSkipped('Set ARCHETYPE_TEST_PG_HOST, ARCHETYPE_TEST_PG_DB, ARCHETYPE_TEST_PG_USER to run Postgres e2e test.');
-        }
-
-        $registry = new ClientRegistry();
-        $logger = $this->sqlLogger();
-        if ($logger !== null) {
-            $params['logger'] = $logger;
-        }
-        $registry->registerPdoPg('default', $params);
-
-        $this->runScenario($registry);
+        $this->runScenario(ServerDatabase::registry('pgsql'));
     }
 
     public function testOwnedBatchUpdateWithMySql(): void
     {
-        $params = $this->mysqlParams();
-        if ($params === null) {
-            $this->markTestSkipped('Set ARCHETYPE_TEST_MYSQL_HOST (or _SOCKET), ARCHETYPE_TEST_MYSQL_DB, ARCHETYPE_TEST_MYSQL_USER to run MySQL e2e test.');
-        }
-
-        $registry = new ClientRegistry();
-        $logger = $this->sqlLogger();
-        if ($logger !== null) {
-            $params['logger'] = $logger;
-        }
-        $registry->registerPdoMy('default', $params);
-
-        $this->runScenario($registry);
+        $this->runScenario(ServerDatabase::registry('mysql'));
     }
 
     private function runScenario(ClientRegistry $registry): void
@@ -131,13 +106,9 @@ final class DbE2eOwnedBatchUpdateTest extends TestCase
 
     private function createMapper(ClientRegistry $registry): object
     {
-        $this->ensureGenerated();
-
-        $registryClass = self::$registryClass;
-        if ($registryClass === null) {
-            throw new \RuntimeException('Generated registry class was not resolved.');
-        }
-
+        $registryClass = self::$registryClass ??= GeneratedClasses::loadXml(
+            ProjectRoot::path('tests/fixtures/xml/e2e/e2e-user-projects.xml')
+        );
         return $registryClass::create($registry, new SessionContext());
     }
 
@@ -167,112 +138,5 @@ final class DbE2eOwnedBatchUpdateTest extends TestCase
         }
         sort($names);
         return $names;
-    }
-
-    private function ensureGenerated(): void
-    {
-        if (self::$generated) {
-            return;
-        }
-
-        $compiler = new MappingCompiler();
-        $generator = new StubGenerator();
-        $path = $this->rootPath('tests/fixtures/xml/e2e/e2e-user-projects.xml');
-
-        $this->assertFileExists($path);
-        $mapping = $compiler->compileFile($path);
-        GeneratedClasses::load($generator->generate($mapping));
-
-        self::$registryClass = $mapping->symbols->registry;
-        self::$generated = true;
-    }
-
-    private function pgParams(): ?array
-    {
-        $host = getenv('ARCHETYPE_TEST_PG_HOST');
-        $db = getenv('ARCHETYPE_TEST_PG_DB');
-        $user = getenv('ARCHETYPE_TEST_PG_USER');
-        if ($host === false || $db === false || $user === false) {
-            return null;
-        }
-
-        $params = [
-            'host' => $host,
-            'dbname' => $db,
-            'username' => $user,
-            'password' => (string)(getenv('ARCHETYPE_TEST_PG_PASS') ?: ''),
-            'connection_name' => 'default',
-        ];
-
-        $port = getenv('ARCHETYPE_TEST_PG_PORT');
-        if ($port !== false && $port !== '') {
-            $params['port'] = (int)$port;
-        }
-
-        $sslmode = getenv('ARCHETYPE_TEST_PG_SSLMODE');
-        if ($sslmode !== false && $sslmode !== '') {
-            $params['sslmode'] = $sslmode;
-        }
-
-        return $params;
-    }
-
-    private function mysqlParams(): ?array
-    {
-        $db = getenv('ARCHETYPE_TEST_MYSQL_DB');
-        $user = getenv('ARCHETYPE_TEST_MYSQL_USER');
-        $host = getenv('ARCHETYPE_TEST_MYSQL_HOST');
-        $socket = getenv('ARCHETYPE_TEST_MYSQL_SOCKET');
-        if ($db === false || $user === false || ($host === false && $socket === false)) {
-            return null;
-        }
-
-        $params = [
-            'dbname' => $db,
-            'username' => $user,
-            'password' => (string)(getenv('ARCHETYPE_TEST_MYSQL_PASS') ?: ''),
-            'connection_name' => 'default',
-        ];
-
-        if ($socket !== false && $socket !== '') {
-            $params['unix_socket'] = $socket;
-        } else {
-            $params['host'] = $host;
-            $port = getenv('ARCHETYPE_TEST_MYSQL_PORT');
-            if ($port !== false && $port !== '') {
-                $params['port'] = (int)$port;
-            }
-        }
-
-        $charset = getenv('ARCHETYPE_TEST_MYSQL_CHARSET');
-        if ($charset !== false && $charset !== '') {
-            $params['charset'] = $charset;
-        }
-
-        return $params;
-    }
-
-    private function rootPath(string $relative): string
-    {
-        $root = dirname(__DIR__, 2);
-        return rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $relative;
-    }
-
-    private function sqlLogger(): ?callable
-    {
-        $enabled = getenv('ARCHETYPE_TEST_SQL_LOG');
-        if ($enabled === false || $enabled === '' || $enabled === '0') {
-            return null;
-        }
-        return static function (
-            string $kind,
-            string $sql,
-            ?array $bind,
-            string $conn,
-            ?float $durationMs
-        ): void {
-            $time = $durationMs !== null ? sprintf('%.3fms', $durationMs) : 'n/a';
-            fwrite(STDERR, "[{$conn}] {$kind} {$time} {$sql} " . json_encode($bind) . PHP_EOL);
-        };
     }
 }

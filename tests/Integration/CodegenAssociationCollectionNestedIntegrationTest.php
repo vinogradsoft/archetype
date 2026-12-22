@@ -6,6 +6,7 @@ namespace Test\Integration;
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
 use PHPUnit\Framework\TestCase;
+use Test\Support\ProjectRoot;
 
 final class CodegenAssociationCollectionNestedIntegrationTest extends TestCase
 {
@@ -13,7 +14,7 @@ final class CodegenAssociationCollectionNestedIntegrationTest extends TestCase
     {
         $compiler = new MappingCompiler();
         $generator = new StubGenerator();
-        $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-post-nested-deep.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/codegen/codegen-post-nested-deep.xml');
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
@@ -25,11 +26,5 @@ final class CodegenAssociationCollectionNestedIntegrationTest extends TestCase
 
         $this->assertStringContainsString("'comment_user_'", $mapperCode);
         $this->assertStringContainsString("'author'", $mapperCode);
-    }
-
-    private function rootPath(string $relative): string
-    {
-        $root = dirname(__DIR__, 2);
-        return rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $relative;
     }
 }

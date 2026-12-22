@@ -13,6 +13,7 @@ use Archetype\Mapping\Update;
 use Archetype\Sql\SqlDialect;
 use PHPUnit\Framework\TestCase;
 use Test\Support\GeneratedClasses;
+use Test\Support\ProjectRoot;
 use Test\Support\SqliteAccess;
 
 final class CodegenDynamicSqlIntegrationTest extends TestCase
@@ -171,7 +172,7 @@ XML);
     {
         $compiler = new MappingCompiler();
         $generator = new StubGenerator();
-        $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-user-dynamic.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/codegen/codegen-user-dynamic.xml');
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
@@ -186,12 +187,6 @@ XML);
         $this->assertStringContainsString('applySet', $code);
         $this->assertStringContainsString('$parts = [];', $code);
         $this->assertStringContainsString('$bind = [];', $code);
-    }
-
-    private function rootPath(string $relative): string
-    {
-        $root = dirname(__DIR__, 2);
-        return rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $relative;
     }
 }
 

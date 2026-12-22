@@ -13,6 +13,7 @@ use Archetype\Mapper\SessionContext;
 use Archetype\Query\Query;
 use PHPUnit\Framework\TestCase;
 use Test\Support\GeneratedClasses;
+use Test\Support\ServerDatabase;
 
 final class DbE2eCriteriaPaginationTest extends TestCase
 {
@@ -27,36 +28,12 @@ final class DbE2eCriteriaPaginationTest extends TestCase
 
     public function testCriteriaAndPaginationWithPostgres(): void
     {
-        $params = $this->pgParams();
-        if ($params === null) {
-            $this->markTestSkipped('Set ARCHETYPE_TEST_PG_HOST, ARCHETYPE_TEST_PG_DB, ARCHETYPE_TEST_PG_USER to run Postgres e2e test.');
-        }
-
-        $registry = new ClientRegistry();
-        $logger = $this->sqlLogger();
-        if ($logger !== null) {
-            $params['logger'] = $logger;
-        }
-        $registry->registerPdoPg('default', $params);
-
-        $this->runScenario($registry);
+        $this->runScenario(ServerDatabase::registry('pgsql'));
     }
 
     public function testCriteriaAndPaginationWithMySql(): void
     {
-        $params = $this->mysqlParams();
-        if ($params === null) {
-            $this->markTestSkipped('Set ARCHETYPE_TEST_MYSQL_HOST (or _SOCKET), ARCHETYPE_TEST_MYSQL_DB, ARCHETYPE_TEST_MYSQL_USER to run MySQL e2e test.');
-        }
-
-        $registry = new ClientRegistry();
-        $logger = $this->sqlLogger();
-        if ($logger !== null) {
-            $params['logger'] = $logger;
-        }
-        $registry->registerPdoMy('default', $params);
-
-        $this->runScenario($registry);
+        $this->runScenario(ServerDatabase::registry('mysql'));
     }
 
     private function runScenario(ClientRegistry $registry): void
@@ -107,88 +84,5 @@ final class DbE2eCriteriaPaginationTest extends TestCase
             "(3, 'c@example.com', 'active', '2024-01-03 10:00:00'), " .
             "(4, 'd@example.com', 'active', '2024-01-04 10:00:00')"
         );
-    }
-
-    private function pgParams(): ?array
-    {
-        $host = getenv('ARCHETYPE_TEST_PG_HOST');
-        $db = getenv('ARCHETYPE_TEST_PG_DB');
-        $user = getenv('ARCHETYPE_TEST_PG_USER');
-        if ($host === false || $db === false || $user === false) {
-            return null;
-        }
-
-        $params = [
-            'host' => $host,
-            'dbname' => $db,
-            'username' => $user,
-            'password' => (string)(getenv('ARCHETYPE_TEST_PG_PASS') ?: ''),
-            'connection_name' => 'default',
-        ];
-
-        $port = getenv('ARCHETYPE_TEST_PG_PORT');
-        if ($port !== false && $port !== '') {
-            $params['port'] = (int)$port;
-        }
-
-        $sslmode = getenv('ARCHETYPE_TEST_PG_SSLMODE');
-        if ($sslmode !== false && $sslmode !== '') {
-            $params['sslmode'] = $sslmode;
-        }
-
-        return $params;
-    }
-
-    private function mysqlParams(): ?array
-    {
-        $db = getenv('ARCHETYPE_TEST_MYSQL_DB');
-        $user = getenv('ARCHETYPE_TEST_MYSQL_USER');
-        $host = getenv('ARCHETYPE_TEST_MYSQL_HOST');
-        $socket = getenv('ARCHETYPE_TEST_MYSQL_SOCKET');
-        if ($db === false || $user === false || ($host === false && $socket === false)) {
-            return null;
-        }
-
-        $params = [
-            'dbname' => $db,
-            'username' => $user,
-            'password' => (string)(getenv('ARCHETYPE_TEST_MYSQL_PASS') ?: ''),
-            'connection_name' => 'default',
-        ];
-
-        if ($socket !== false && $socket !== '') {
-            $params['unix_socket'] = $socket;
-        } else {
-            $params['host'] = $host;
-            $port = getenv('ARCHETYPE_TEST_MYSQL_PORT');
-            if ($port !== false && $port !== '') {
-                $params['port'] = (int)$port;
-            }
-        }
-
-        $charset = getenv('ARCHETYPE_TEST_MYSQL_CHARSET');
-        if ($charset !== false && $charset !== '') {
-            $params['charset'] = $charset;
-        }
-
-        return $params;
-    }
-
-    private function sqlLogger(): ?callable
-    {
-        $enabled = getenv('ARCHETYPE_TEST_SQL_LOG');
-        if ($enabled === false || $enabled === '' || $enabled === '0') {
-            return null;
-        }
-        return static function (
-            string $kind,
-            string $sql,
-            ?array $bind,
-            string $conn,
-            ?float $durationMs
-        ): void {
-            $time = $durationMs !== null ? sprintf('%.3fms', $durationMs) : 'n/a';
-            fwrite(STDERR, "[{$conn}] {$kind} {$time} {$sql} " . json_encode($bind) . PHP_EOL);
-        };
     }
 }

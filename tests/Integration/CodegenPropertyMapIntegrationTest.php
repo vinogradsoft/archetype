@@ -13,6 +13,7 @@ use Archetype\Database\Client;
 use Archetype\Database\ClientRegistry;
 use PHPUnit\Framework\TestCase;
 use Test\Support\GeneratedClasses;
+use Test\Support\ProjectRoot;
 
 final class CodegenPropertyMapIntegrationTest extends TestCase
 {
@@ -20,7 +21,7 @@ final class CodegenPropertyMapIntegrationTest extends TestCase
     {
         $compiler = new MappingCompiler();
         $generator = new StubGenerator();
-        $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-user-propertymap.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/codegen/codegen-user-propertymap.xml');
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
@@ -52,11 +53,5 @@ final class CodegenPropertyMapIntegrationTest extends TestCase
         $clients = new ClientRegistry();
         $clients->register('default', static fn() => $db);
         (new ExamplePropertyMapDataAccess($clients))->selectByUser($user);
-    }
-
-    private function rootPath(string $relative): string
-    {
-        $root = dirname(__DIR__, 2);
-        return rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $relative;
     }
 }

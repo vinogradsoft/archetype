@@ -8,13 +8,14 @@ use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\MappingException;
 use PHPUnit\Framework\TestCase;
+use Test\Support\ProjectRoot;
 
 final class CodegenMapperNameTest extends TestCase
 {
     public function testMapperNameOverridesBaseName(): void
     {
         $compiler = new MappingCompiler();
-        $path = $this->rootPath('tests/fixtures/xml/mapper/mapper-name.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/mapper/mapper-name.xml');
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
@@ -33,7 +34,7 @@ final class CodegenMapperNameTest extends TestCase
     public function testMapperNameConflictFails(): void
     {
         $parser = new MappingCompiler();
-        $path = $this->rootPath('tests/fixtures/xml/mapper/mapper-name-conflict.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/mapper/mapper-name-conflict.xml');
 
         $this->assertFileExists($path);
         $this->expectException(MappingException::class);
@@ -80,11 +81,5 @@ XML;
             'First.php' => '<?php',
             '../../tmp/archetype-pwn.php' => '<?php echo 1;',
         ]);
-    }
-
-    private function rootPath(string $relative): string
-    {
-        $root = dirname(__DIR__, 2);
-        return rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $relative;
     }
 }

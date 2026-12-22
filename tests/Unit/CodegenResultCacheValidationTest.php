@@ -6,13 +6,14 @@ namespace Test\Unit;
 use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\MappingException;
 use PHPUnit\Framework\TestCase;
+use Test\Support\ProjectRoot;
 
 final class CodegenResultCacheValidationTest extends TestCase
 {
     public function testCacheTtlIsRejectedForStreamSelect(): void
     {
         $parser = new MappingCompiler();
-        $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-user-cache-invalid-stream.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/codegen/codegen-user-cache-invalid-stream.xml');
 
         $this->expectException(MappingException::class);
         $this->expectExceptionMessage('cacheTtl is not allowed with stream select');
@@ -22,7 +23,7 @@ final class CodegenResultCacheValidationTest extends TestCase
     public function testCacheTtlIsRejectedForLockedSelect(): void
     {
         $parser = new MappingCompiler();
-        $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-user-cache-invalid-lock.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/codegen/codegen-user-cache-invalid-lock.xml');
 
         $this->expectException(MappingException::class);
         $this->expectExceptionMessage('cacheTtl is not allowed with lock select');
@@ -161,11 +162,5 @@ XML;
         $this->expectException(MappingException::class);
         $this->expectExceptionMessage("Unknown cacheEvictRegions region 'users.typo'");
         $parser->validateXml($xml);
-    }
-
-    private function rootPath(string $relative): string
-    {
-        $root = dirname(__DIR__, 2);
-        return rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $relative;
     }
 }

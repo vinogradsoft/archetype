@@ -6,6 +6,7 @@ namespace Test\Unit;
 use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\MappingException;
 use PHPUnit\Framework\TestCase;
+use Test\Support\ProjectRoot;
 
 final class CodegenParamTypeValidationTest extends TestCase
 {
@@ -111,7 +112,7 @@ final class CodegenParamTypeValidationTest extends TestCase
     public function testRejectsUnionParamType(): void
     {
         $parser = new MappingCompiler();
-        $path = $this->rootPath('tests/fixtures/xml/params/invalid-union.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/params/invalid-union.xml');
 
         $this->assertFileExists($path);
         $this->expectException(MappingException::class);
@@ -121,7 +122,7 @@ final class CodegenParamTypeValidationTest extends TestCase
     public function testAllowsNullableParamType(): void
     {
         $parser = new MappingCompiler();
-        $path = $this->rootPath('tests/fixtures/xml/params/nullable-param.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/params/nullable-param.xml');
 
         $this->assertFileExists($path);
         $mapper = $parser->validateFile($path);
@@ -135,12 +136,6 @@ final class CodegenParamTypeValidationTest extends TestCase
         $this->assertNotNull($statement);
         $this->assertSame('Archetype\\Codegen\\User\\ExampleUser\\User', $statement->getReturnType());
         $this->assertTrue($statement->signature->returnType->allowsNull ?? false);
-    }
-
-    private function rootPath(string $relative): string
-    {
-        $root = dirname(__DIR__, 2);
-        return rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $relative;
     }
 }
 

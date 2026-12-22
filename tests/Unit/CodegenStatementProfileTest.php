@@ -5,13 +5,14 @@ namespace Test\Unit;
 
 use Archetype\Codegen\MappingCompiler;
 use PHPUnit\Framework\TestCase;
+use Test\Support\ProjectRoot;
 
 final class CodegenStatementProfileTest extends TestCase
 {
     public function testProfileSelectsStatement(): void
     {
         $parser = new MappingCompiler();
-        $path = $this->rootPath('tests/fixtures/xml/profile/profile-select.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/profile/profile-select.xml');
 
         $this->assertFileExists($path);
 
@@ -25,11 +26,5 @@ final class CodegenStatementProfileTest extends TestCase
         $this->assertNotNull($defaultStatement);
         $this->assertStringContainsString('users', $defaultStatement->sql);
         $this->assertStringNotContainsString('users_pg', $defaultStatement->sql);
-    }
-
-    private function rootPath(string $relative): string
-    {
-        $root = dirname(__DIR__, 2);
-        return rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $relative;
     }
 }

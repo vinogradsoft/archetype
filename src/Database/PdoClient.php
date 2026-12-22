@@ -448,7 +448,11 @@ final class PdoClient implements Client, StatementCacheStatsProvider, ReturningC
         foreach ($bindValues as $key => $raw) {
             $type = $this->bindingType($raw);
             $value = is_array($raw) ? $raw[0] : $raw;
-            if ($named && (!is_string($key) || $key === '')) {
+            if (is_string($key) && $key !== '') {
+                $slot = $key;
+            } elseif (!$named && is_int($key)) {
+                $slot = $key + 1;
+            } else {
                 throw new \InvalidArgumentException('Named parameter key must be a non-empty string');
             }
             if ($type === PDO::PARAM_LOB && is_resource($value)) {
@@ -460,7 +464,6 @@ final class PdoClient implements Client, StatementCacheStatsProvider, ReturningC
                     throw new \RuntimeException('Failed to read a binary PDO parameter.');
                 }
             }
-            $slot = $named ? $key : $key + 1;
             if ($type === PDO::PARAM_LOB) {
                 $entry->lobSlots[] = $slot;
             }

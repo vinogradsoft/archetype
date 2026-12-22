@@ -7,13 +7,14 @@ use Archetype\Codegen\Ir\ResultMapIr;
 use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\MappingException;
 use PHPUnit\Framework\TestCase;
+use Test\Support\ProjectRoot;
 
 final class CodegenResultMapIdStrategyTest extends TestCase
 {
     public function testGeneratedIdStrategyIsParsed(): void
     {
         $parser = new MappingCompiler();
-        $path = $this->rootPath('tests/fixtures/xml/resultmap/resultmap-idstrategy-generated.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/resultmap/resultmap-idstrategy-generated.xml');
 
         $this->assertFileExists($path);
         $mapper = $parser->validateFile($path);
@@ -26,7 +27,7 @@ final class CodegenResultMapIdStrategyTest extends TestCase
     public function testGeneratedIdStrategyRequiresSingleId(): void
     {
         $parser = new MappingCompiler();
-        $path = $this->rootPath('tests/fixtures/xml/resultmap/resultmap-idstrategy-generated-multi-id.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/resultmap/resultmap-idstrategy-generated-multi-id.xml');
 
         $this->assertFileExists($path);
         $this->expectException(MappingException::class);
@@ -46,12 +47,6 @@ final class CodegenResultMapIdStrategyTest extends TestCase
   <insert id="save">INSERT INTO users (email) VALUES (#{user.email})</insert>
 </mapper>
 XML);
-    }
-
-    private function rootPath(string $relative): string
-    {
-        $root = dirname(__DIR__, 2);
-        return rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $relative;
     }
 }
 
