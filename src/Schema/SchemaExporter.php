@@ -7,7 +7,6 @@ use Archetype\Database\PdoClient;
 
 /**
  * @phpstan-import-type Snapshot from SchemaSnapshot
- * @phpstan-import-type ColumnDefinition from SchemaSnapshot
  * @phpstan-import-type IndexDefinition from SchemaSnapshot
  * @phpstan-import-type ForeignKeyDefinition from SchemaSnapshot
  */
@@ -31,17 +30,13 @@ final class SchemaExporter
 
         $postgres = $driver === 'pgsql';
         if ($schema === null || $schema === '') {
-            $query = $postgres ? 'select current_schema() as selected_name' : 'select database() as selected_name';
-            $schema = (string)($client->select($query)[0]['selected_name'] ?? '');
-            if ($schema === '') {
-                throw new \RuntimeException('No schema selected. Provide --schema or select a database schema.');
-            }
+            $schema = SchemaMetadata::currentSchema($client, $driver);
         }
 
         $tables = [];
         foreach ($this->tableNames($client, $schema) as $table) {
             $tables[$table] = [
-                'columns' => $this->columns($client, $schema, $table, $postgres),
+                'columns' => SchemaMetadata::columnDefinitions($client, $driver, $schema, $table),
                 'primaryKey' => $this->primaryKey($client, $schema, $table),
                 'foreignKeys' => $postgres
                     ? $this->pgForeignKeys($client, $schema, $table)
@@ -63,34 +58,6 @@ final class SchemaExporter
             ['schema' => $schema, 'type' => 'BASE TABLE']
         );
         return $this->pluck($rows, 'table_name');
-    }
-
-    /** @return array<string,ColumnDefinition> */
-    private function columns(PdoClient $client, string $schema, string $table, bool $postgres): array
-    {
-        $sql = $postgres
-            ? 'select c.column_name, pg_catalog.format_type(a.atttypid, a.atttypmod) as column_type, ' .
-              'c.is_nullable, c.column_default from information_schema.columns c ' .
-              'join pg_catalog.pg_namespace n on n.nspname = c.table_schema ' .
-              'join pg_catalog.pg_class t on t.relnamespace = n.oid and t.relname = c.table_name ' .
-              'join pg_catalog.pg_attribute a on a.attrelid = t.oid and a.attnum = c.ordinal_position ' .
-              'where c.table_schema = :schema and c.table_name = :table order by c.ordinal_position'
-            : 'select column_name as column_name, column_type as column_type, ' .
-              'is_nullable as is_nullable, ' .
-              // MariaDB quotes string defaults. Its unquoted NULL represents SQL NULL.
-              "case when version() like '%MariaDB%' and column_default = 'NULL' then null " .
-              'else column_default end as column_default from information_schema.columns ' .
-              'where table_schema = :schema and table_name = :table order by ordinal_position';
-
-        $columns = [];
-        foreach ($client->select($sql, ['schema' => $schema, 'table' => $table]) as $row) {
-            $columns[(string)$row['column_name']] = [
-                'type' => (string)$row['column_type'],
-                'nullable' => $row['is_nullable'] === 'YES',
-                'default' => $row['column_default'],
-            ];
-        }
-        return $columns;
     }
 
     /** @return string[] */

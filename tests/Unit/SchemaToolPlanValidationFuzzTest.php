@@ -7,10 +7,13 @@ use Archetype\Tool\SchemaOptions;
 use Archetype\Tool\SchemaTool;
 use Archetype\Tool\ToolException;
 use PHPUnit\Framework\TestCase;
+use Test\Support\SchemaFixtures;
 
 /** @group security */
 final class SchemaToolPlanValidationFuzzTest extends TestCase
 {
+    use SchemaFixtures;
+
     /**
      * @dataProvider invalidPlanMutationProvider
      */
@@ -18,15 +21,11 @@ final class SchemaToolPlanValidationFuzzTest extends TestCase
     {
         $tool = new SchemaTool(dirname(__DIR__, 2));
 
-        [$fromFile, $toFile] = $this->standardSnapshots();
-        if ($case === 'manual_step_bad_id') {
-            [$fromFile, $toFile] = $this->manualSnapshots();
-        }
+        [$fromFile, $toFile] = $case === 'manual_step_bad_id'
+            ? $this->renameCandidateSnapshots('public')
+            : $this->createUsersSnapshots('public');
 
-        $out = tempnam(sys_get_temp_dir(), 'schema_plan_fuzz_');
-        if ($out === false) {
-            $this->fail('Failed to create temp file');
-        }
+        $out = $this->writeFile();
 
         $tool->execute(new SchemaOptions(
             action: 'plan',
@@ -56,7 +55,9 @@ final class SchemaToolPlanValidationFuzzTest extends TestCase
 
     public function testVerifyChainRejectsBranchingGraph(): void
     {
-        [$s0, $s1, $s2, $s3] = $this->chainSnapshots();
+        [$s0, $s1] = $this->createUsersSnapshots('public');
+        $s2 = $this->usersSnapshot('email', 'public');
+        $s3 = $this->usersSnapshot('phone', 'public');
         $dir = $this->makeTempDir();
         $out1 = $dir . '/001-plan.json';
         $out2 = $dir . '/002-plan.json';
@@ -98,7 +99,8 @@ final class SchemaToolPlanValidationFuzzTest extends TestCase
 
     public function testVerifyChainRejectsMultipleBaselines(): void
     {
-        [$s0, $s1, $s2] = $this->chainSnapshots();
+        [$s0, $s1] = $this->createUsersSnapshots('public');
+        $s2 = $this->usersSnapshot('email', 'public');
         $dir = $this->makeTempDir();
         $out1 = $dir . '/001-plan.json';
         $out2 = $dir . '/002-plan.json';
@@ -138,10 +140,16 @@ final class SchemaToolPlanValidationFuzzTest extends TestCase
         yield 'id format' => ['invalid_id', 'Invalid plan id format'];
         yield 'prev format' => ['invalid_prev', 'Invalid plan prev format'];
         yield 'up list shape' => ['up_not_list', 'migration.statements.up must be list'];
+        yield 'up scalar' => ['up_scalar', 'migration.statements.up must be list'];
+        yield 'missing down' => ['missing_down', 'migration.statements.down must be list'];
         yield 'down scalar type' => ['down_not_string', 'migration.statements.down must contain only strings'];
         yield 'manual shape' => ['manual_not_array', 'migration.manual must be array'];
         yield 'rollback policy mode' => ['rollback_mode_invalid', 'Invalid rollbackPolicy.mode'];
         yield 'risk summary values' => ['risk_summary_negative', 'summary values must be >= 0'];
+        yield 'risk belongs to different SQL' => ['risk_statement', 'Invalid risk payload for up'];
+        yield 'downgraded risk' => ['risk_downgraded', 'Invalid risk payload for down'];
+        yield 'wrong idempotency' => ['idempotent', 'idempotent'];
+        yield 'schema is a number' => ['invalid_schema_type', 'migration.schema must be a string'];
         yield 'manual step id format' => ['manual_step_bad_id', 'migration.manualSteps[].id must match manual_<nnn>'];
     }
 
@@ -172,6 +180,12 @@ final class SchemaToolPlanValidationFuzzTest extends TestCase
             case 'up_not_list':
                 $plan['migration']['statements']['up'] = ['k' => 'v'];
                 break;
+            case 'up_scalar':
+                $plan['migration']['statements']['up'] = 'not a list';
+                break;
+            case 'missing_down':
+                unset($plan['migration']['statements']['down']);
+                break;
             case 'down_not_string':
                 $plan['migration']['statements']['down'] = [1, 2];
                 break;
@@ -184,6 +198,20 @@ final class SchemaToolPlanValidationFuzzTest extends TestCase
             case 'risk_summary_negative':
                 $plan['migration']['risk']['up']['summary']['safe'] = -1;
                 break;
+            case 'risk_statement':
+                $plan['migration']['risk']['up']['steps'][0]['statement'] = 'unrelated';
+                break;
+            case 'risk_downgraded':
+                $plan['migration']['risk']['down']['overall'] = 'safe';
+                $plan['migration']['risk']['down']['steps'][0]['level'] = 'safe';
+                $plan['migration']['risk']['down']['summary'] = ['safe' => 1, 'recheck' => 0, 'manual' => 0];
+                break;
+            case 'idempotent':
+                $plan['migration']['idempotent'] = false;
+                break;
+            case 'invalid_schema_type':
+                $plan['migration']['schema'] = 0;
+                break;
             case 'manual_step_bad_id':
                 if (isset($plan['migration']['manualSteps'][0]) && is_array($plan['migration']['manualSteps'][0])) {
                     $plan['migration']['manualSteps'][0]['id'] = 'wrong';
@@ -194,156 +222,5 @@ final class SchemaToolPlanValidationFuzzTest extends TestCase
             default:
                 $this->fail('Unknown mutation case: ' . $case);
         }
-    }
-
-    /**
-     * @return array{0:string,1:string}
-     */
-    private function standardSnapshots(): array
-    {
-        $from = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'schema' => 'public',
-            'tables' => [],
-        ]);
-        $to = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'schema' => 'public',
-            'tables' => [
-                'users' => [
-                    'columns' => [
-                        'id' => ['type' => 'int', 'nullable' => false, 'default' => null],
-                    ],
-                    'primaryKey' => ['id'],
-                    'foreignKeys' => [],
-                    'indexes' => [],
-                ],
-            ],
-        ]);
-
-        return [$from, $to];
-    }
-
-    /**
-     * @return array{0:string,1:string}
-     */
-    private function manualSnapshots(): array
-    {
-        $from = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'schema' => 'public',
-            'tables' => [
-                'users' => [
-                    'columns' => [
-                        'id' => ['type' => 'int', 'nullable' => false, 'default' => null],
-                        'name' => ['type' => 'text', 'nullable' => true, 'default' => null],
-                    ],
-                    'primaryKey' => ['id'],
-                    'foreignKeys' => [],
-                    'indexes' => [],
-                ],
-            ],
-        ]);
-        $to = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'schema' => 'public',
-            'tables' => [
-                'users' => [
-                    'columns' => [
-                        'id' => ['type' => 'int', 'nullable' => false, 'default' => null],
-                        'full_name' => ['type' => 'text', 'nullable' => true, 'default' => null],
-                    ],
-                    'primaryKey' => ['id'],
-                    'foreignKeys' => [],
-                    'indexes' => [],
-                ],
-            ],
-        ]);
-
-        return [$from, $to];
-    }
-
-    /**
-     * @return array{0:string,1:string,2:string,3:string}
-     */
-    private function chainSnapshots(): array
-    {
-        $s0 = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'schema' => 'public',
-            'tables' => [],
-        ]);
-        $s1 = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'schema' => 'public',
-            'tables' => [
-                'users' => [
-                    'columns' => [
-                        'id' => ['type' => 'int', 'nullable' => false, 'default' => null],
-                    ],
-                    'primaryKey' => ['id'],
-                    'foreignKeys' => [],
-                    'indexes' => [],
-                ],
-            ],
-        ]);
-        $s2 = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'schema' => 'public',
-            'tables' => [
-                'users' => [
-                    'columns' => [
-                        'id' => ['type' => 'int', 'nullable' => false, 'default' => null],
-                        'email' => ['type' => 'text', 'nullable' => true, 'default' => null],
-                    ],
-                    'primaryKey' => ['id'],
-                    'foreignKeys' => [],
-                    'indexes' => [],
-                ],
-            ],
-        ]);
-        $s3 = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'schema' => 'public',
-            'tables' => [
-                'users' => [
-                    'columns' => [
-                        'id' => ['type' => 'int', 'nullable' => false, 'default' => null],
-                        'phone' => ['type' => 'text', 'nullable' => true, 'default' => null],
-                    ],
-                    'primaryKey' => ['id'],
-                    'foreignKeys' => [],
-                    'indexes' => [],
-                ],
-            ],
-        ]);
-
-        return [$s0, $s1, $s2, $s3];
-    }
-
-    /**
-     * @param array<string,mixed> $snapshot
-     */
-    private function writeSnapshot(array $snapshot): string
-    {
-        $file = tempnam(sys_get_temp_dir(), 'schema_');
-        if ($file === false) {
-            $this->fail('Failed to create temp file');
-        }
-        if (file_put_contents($file, (string)json_encode($snapshot)) === false) {
-            $this->fail('Failed to write snapshot file');
-        }
-
-        return $file;
-    }
-
-    private function makeTempDir(): string
-    {
-        $dir = sys_get_temp_dir() . '/schema_chain_fuzz_' . bin2hex(random_bytes(6));
-        if (!mkdir($dir, 0777, true) && !is_dir($dir)) {
-            $this->fail('Failed to create temp directory');
-        }
-
-        return $dir;
     }
 }

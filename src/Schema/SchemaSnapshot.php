@@ -47,8 +47,9 @@ final class SchemaSnapshot
     public static function resolveKeys(array $tables): array
     {
         foreach ($tables as $name => $table) {
-            if (!empty($table['primaryKey'])) {
-                self::requireColumns($table, $table['primaryKey'], "tables.{$name}.primaryKey");
+            $primaryKey = $table['primaryKey'] ?? [];
+            if ($primaryKey !== []) {
+                self::requireColumns($table, $primaryKey, "tables.{$name}.primaryKey");
             }
             foreach ($table['indexes'] ?? [] as $id => $index) {
                 self::requireColumns($table, $index['columns'], "tables.{$name}.indexes.{$id}.columns");
@@ -64,13 +65,14 @@ final class SchemaSnapshot
                     throw new InvalidArgumentException("Expected the same number of columns and refColumns at {$path}.");
                 }
                 self::requireColumns($tables[$parent], $key['refColumns'], $path . '.refColumns');
+                $normalized = $key;
                 foreach (['onUpdate' => 'ON UPDATE', 'onDelete' => 'ON DELETE'] as $field => $context) {
                     if (isset($key[$field])) {
-                        $action = self::foreignKeyAction($key[$field], $context, $path);
-                        if ($action !== $key[$field]) {
-                            $tables[$name]['foreignKeys'][$id][$field] = $action;
-                        }
+                        $normalized[$field] = self::foreignKeyAction($key[$field], $context, $path);
                     }
+                }
+                if ($normalized !== $key) {
+                    $tables[$name]['foreignKeys'][$id] = $normalized;
                 }
             }
         }

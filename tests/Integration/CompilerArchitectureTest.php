@@ -40,6 +40,10 @@ final class CompilerArchitectureTest extends TestCase
             'Archetype\Sql\SqlClauses',
             'Archetype\Sql\SqlDialect',
             'Archetype\Sql\SqlParameters',
+            'Archetype\Schema\SchemaSqlGenerator',
+            'Archetype\Tool\SchemaTool',
+            'Archetype\Tool\SchemaMigrationExecutor',
+            'Archetype\Cli\SchemaCommand',
         ] as $owner) {
             self::assertArrayHasKey($owner, $edges);
         }
@@ -231,6 +235,31 @@ PHP);
         ], $this->violations($graph));
     }
 
+    public function testSchemaLogicAndToolsDoNotDependOnTheirCallers(): void
+    {
+        $graph = new PhpTypeGraph();
+        $graph->add('schema.php', <<<'PHP'
+<?php
+namespace Archetype\Schema;
+class Generator { public \Archetype\Tool\SchemaHooks $hooks; }
+class Reader { public const PATH = \Archetype\Util\LocalPath::class; }
+class Reporter { public \Symfony\Component\Console\Output\OutputInterface $output; }
+class Exporter { public \Archetype\Database\Client $client; }
+namespace Archetype\Tool;
+class Planner { public \Archetype\Cli\SchemaCommand $command; }
+class Allowed { public \Archetype\Schema\Generator $generator; }
+namespace Archetype\Mapper;
+class Mapper { public \Archetype\Schema\Generator $generator; }
+PHP);
+        self::assertSame([
+            'schema.php:3 Schema depends on tooling or files: Archetype\Schema\Generator -> Archetype\Tool\SchemaHooks',
+            'schema.php:4 Schema depends on tooling or files: Archetype\Schema\Reader -> Archetype\Util\LocalPath',
+            'schema.php:5 Schema or tool depends on CLI: Archetype\Schema\Reporter -> Symfony\Component\Console\Output\OutputInterface',
+            'schema.php:8 Schema or tool depends on CLI: Archetype\Tool\Planner -> Archetype\Cli\SchemaCommand',
+            'schema.php:11 Runtime depends on build tooling: Archetype\Mapper\Mapper -> Archetype\Schema\Generator',
+        ], $this->violations($graph));
+    }
+
     public function testIndirectStatementLookupsCannotBypassTheIndex(): void
     {
         $graph = new PhpTypeGraph();
@@ -311,6 +340,37 @@ PHP);
         self::assertSame([
             'maps.php:6 Archetype\Codegen\Generator\Renderer\Repeat repeats map resolution via getDiscriminatorCases',
             'maps.php:7 Archetype\Codegen\Generator\Renderer\Repeat repeats map resolution via getResultMap',
+        ], $this->violations($graph));
+    }
+
+    public function testEmbeddedReferencesMustReachGeneratorsAsPlans(): void
+    {
+        $graph = new PhpTypeGraph();
+        $graph->add('embedded.php', <<<'PHP'
+<?php
+namespace Archetype\Codegen\Generator;
+class Builder {
+    public function build($context, $map) {
+        $mapper = $context->mapping->mapper;
+        $refs = $map->getEmbeddables();
+        $ref = $map?->findEmbeddable('price');
+        $id = $ref->getMapId();
+        return $mapper->getEmbeddableMap($id);
+    }
+}
+namespace Archetype\Codegen\Generator\Renderer;
+class Repeat { public function read($mapper) { return [$mapper->getResultMaps(), $mapper->getEmbeddableMaps()]; } }
+class Planned { public function read($plan) { return [$plan->embedded, $plan->paths['price.amount']]; } }
+namespace Archetype\Codegen\Linking;
+class Resolve { public function read($mapper, $ref) { return $mapper->getEmbeddableMap($ref->getMapId()); } }
+PHP);
+        self::assertSame([
+            'embedded.php:6 Archetype\Codegen\Generator\Builder repeats map resolution via getEmbeddables',
+            'embedded.php:7 Archetype\Codegen\Generator\Builder repeats map resolution via findEmbeddable',
+            'embedded.php:8 Archetype\Codegen\Generator\Builder repeats map resolution via getMapId',
+            'embedded.php:9 Archetype\Codegen\Generator\Builder repeats map resolution via getEmbeddableMap',
+            'embedded.php:13 Archetype\Codegen\Generator\Renderer\Repeat repeats map resolution via getResultMaps',
+            'embedded.php:13 Archetype\Codegen\Generator\Renderer\Repeat repeats map resolution via getEmbeddableMaps',
         ], $this->violations($graph));
     }
 
@@ -400,7 +460,11 @@ PHP);
                 }
             }
             if (str_starts_with(strtolower($owner), 'archetype\\codegen\\generator\\')) {
-                foreach (['getDiscriminatorCases', 'getDiscriminatorDefault', 'getResultMap'] as $method) {
+                foreach ([
+                    'getDiscriminatorCases', 'getDiscriminatorDefault', 'getResultMap', 'getResultMaps',
+                    'getWriteMap', 'getWriteMaps',
+                    'getEmbeddables', 'findEmbeddable', 'getMapId', 'getEmbeddableMap', 'getEmbeddableMaps',
+                ] as $method) {
                     $location = $methods[strtolower($method)] ?? null;
                     if ($location !== null) {
                         $errors[] = "{$location} {$owner} repeats map resolution via {$method}";
@@ -501,6 +565,15 @@ PHP);
         ) {
             return 'SQL kernel depends on another layer';
         }
+        $schema = str_starts_with($owner, 'archetype\\schema\\');
+        if ($schema && (str_starts_with($target, 'archetype\\tool\\') || $target === 'archetype\\util\\localpath')) {
+            return 'Schema depends on tooling or files';
+        }
+        if (($schema || str_starts_with($owner, 'archetype\\tool\\'))
+            && (str_starts_with($target, 'archetype\\cli\\') || str_starts_with($target, 'symfony\\component\\console\\'))
+        ) {
+            return 'Schema or tool depends on CLI';
+        }
         $database = 'archetype\\database\\';
         if ((str_starts_with($owner, $database) || str_starts_with($owner, 'archetype\\query\\'))
             && str_starts_with($target, $codegen)
@@ -523,7 +596,7 @@ PHP);
         }
         if (preg_match('~^archetype\\\\(?:cache|database|event|mapper|mapping|policy|query|util|codegen\\\\runtime)\\\\~', $owner)
             && ((str_starts_with($target, $codegen) && !str_starts_with($target, $codegen . 'runtime\\'))
-                || preg_match('~^archetype\\\\(?:cli|tool|diagnostics|xmlmerge)\\\\~', $target))
+                || preg_match('~^archetype\\\\(?:cli|tool|schema|diagnostics|xmlmerge)\\\\~', $target))
         ) {
             return 'Runtime depends on build tooling';
         }

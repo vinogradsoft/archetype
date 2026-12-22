@@ -7,40 +7,15 @@ use Archetype\Tool\SchemaOptions;
 use Archetype\Tool\SchemaTool;
 use Archetype\Tool\ToolException;
 use PHPUnit\Framework\TestCase;
+use Test\Support\SchemaFixtures;
 
 final class SchemaToolPlanTest extends TestCase
 {
+    use SchemaFixtures;
+
     public function testPlanBuildsStableContractPayload(): void
     {
-        $fromFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'schema' => 'public',
-            'tables' => [
-                'users' => [
-                    'columns' => [
-                        'id' => ['type' => 'int', 'nullable' => false, 'default' => null],
-                    ],
-                    'primaryKey' => ['id'],
-                    'foreignKeys' => [],
-                    'indexes' => [],
-                ],
-            ],
-        ]);
-        $toFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'schema' => 'public',
-            'tables' => [
-                'users' => [
-                    'columns' => [
-                        'id' => ['type' => 'int', 'nullable' => false, 'default' => null],
-                        'email' => ['type' => 'text', 'nullable' => true, 'default' => null],
-                    ],
-                    'primaryKey' => ['id'],
-                    'foreignKeys' => [],
-                    'indexes' => [],
-                ],
-            ],
-        ]);
+        [$fromFile, $toFile] = $this->addEmailSnapshots('public');
 
         $tool = new SchemaTool(dirname(__DIR__, 2));
         $result = $tool->execute(new SchemaOptions(
@@ -79,36 +54,7 @@ final class SchemaToolPlanTest extends TestCase
 
     public function testPlanIncludesManualStepsForRenameCandidate(): void
     {
-        $fromFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'schema' => 'public',
-            'tables' => [
-                'users' => [
-                    'columns' => [
-                        'id' => ['type' => 'int', 'nullable' => false, 'default' => null],
-                        'name' => ['type' => 'text', 'nullable' => true, 'default' => null],
-                    ],
-                    'primaryKey' => ['id'],
-                    'foreignKeys' => [],
-                    'indexes' => [],
-                ],
-            ],
-        ]);
-        $toFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'schema' => 'public',
-            'tables' => [
-                'users' => [
-                    'columns' => [
-                        'id' => ['type' => 'int', 'nullable' => false, 'default' => null],
-                        'full_name' => ['type' => 'text', 'nullable' => true, 'default' => null],
-                    ],
-                    'primaryKey' => ['id'],
-                    'foreignKeys' => [],
-                    'indexes' => [],
-                ],
-            ],
-        ]);
+        [$fromFile, $toFile] = $this->renameCandidateSnapshots('public');
 
         $tool = new SchemaTool(dirname(__DIR__, 2));
         $result = $tool->execute(new SchemaOptions(
@@ -145,28 +91,9 @@ final class SchemaToolPlanTest extends TestCase
 
     public function testPlanCanBeWrittenToFile(): void
     {
-        $fromFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [],
-        ]);
-        $toFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [
-                'users' => [
-                    'columns' => [
-                        'id' => ['type' => 'int', 'nullable' => false, 'default' => null],
-                    ],
-                    'primaryKey' => ['id'],
-                    'foreignKeys' => [],
-                    'indexes' => [],
-                ],
-            ],
-        ]);
+        [$fromFile, $toFile] = $this->createUsersSnapshots();
 
-        $out = tempnam(sys_get_temp_dir(), 'schema_plan_');
-        if ($out === false) {
-            $this->fail('Failed to create temp file');
-        }
+        $out = $this->writeFile();
 
         $tool = new SchemaTool(dirname(__DIR__, 2));
         $result = $tool->execute(new SchemaOptions(
@@ -229,30 +156,9 @@ final class SchemaToolPlanTest extends TestCase
 
     public function testPlanVerifyChecksExistingFileAgainstGeneratedPlan(): void
     {
-        $fromFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'schema' => 'public',
-            'tables' => [],
-        ]);
-        $toFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'schema' => 'public',
-            'tables' => [
-                'users' => [
-                    'columns' => [
-                        'id' => ['type' => 'int', 'nullable' => false, 'default' => null],
-                    ],
-                    'primaryKey' => ['id'],
-                    'foreignKeys' => [],
-                    'indexes' => [],
-                ],
-            ],
-        ]);
+        [$fromFile, $toFile] = $this->createUsersSnapshots('public');
 
-        $out = tempnam(sys_get_temp_dir(), 'schema_plan_');
-        if ($out === false) {
-            $this->fail('Failed to create temp file');
-        }
+        $out = $this->writeFile();
 
         $tool = new SchemaTool(dirname(__DIR__, 2));
         $tool->execute(new SchemaOptions(
@@ -278,30 +184,9 @@ final class SchemaToolPlanTest extends TestCase
 
     public function testPlanVerifyFailsOnChecksumMismatch(): void
     {
-        $fromFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'schema' => 'public',
-            'tables' => [],
-        ]);
-        $toFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'schema' => 'public',
-            'tables' => [
-                'users' => [
-                    'columns' => [
-                        'id' => ['type' => 'int', 'nullable' => false, 'default' => null],
-                    ],
-                    'primaryKey' => ['id'],
-                    'foreignKeys' => [],
-                    'indexes' => [],
-                ],
-            ],
-        ]);
+        [$fromFile, $toFile] = $this->createUsersSnapshots('public');
 
-        $out = tempnam(sys_get_temp_dir(), 'schema_plan_');
-        if ($out === false) {
-            $this->fail('Failed to create temp file');
-        }
+        $out = $this->writeFile();
 
         $tool = new SchemaTool(dirname(__DIR__, 2));
         $tool->execute(new SchemaOptions(
@@ -330,23 +215,7 @@ final class SchemaToolPlanTest extends TestCase
 
     public function testPlanIncludesPrevWhenProvided(): void
     {
-        $fromFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [],
-        ]);
-        $toFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [
-                'users' => [
-                    'columns' => [
-                        'id' => ['type' => 'int', 'nullable' => false, 'default' => null],
-                    ],
-                    'primaryKey' => ['id'],
-                    'foreignKeys' => [],
-                    'indexes' => [],
-                ],
-            ],
-        ]);
+        [$fromFile, $toFile] = $this->createUsersSnapshots();
 
         $tool = new SchemaTool(dirname(__DIR__, 2));
         $result = $tool->execute(new SchemaOptions(
@@ -362,40 +231,8 @@ final class SchemaToolPlanTest extends TestCase
 
     public function testVerifyChainPassesForLinearPlanSequence(): void
     {
-        $s0 = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'schema' => 'public',
-            'tables' => [],
-        ]);
-        $s1 = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'schema' => 'public',
-            'tables' => [
-                'users' => [
-                    'columns' => [
-                        'id' => ['type' => 'int', 'nullable' => false, 'default' => null],
-                    ],
-                    'primaryKey' => ['id'],
-                    'foreignKeys' => [],
-                    'indexes' => [],
-                ],
-            ],
-        ]);
-        $s2 = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'schema' => 'public',
-            'tables' => [
-                'users' => [
-                    'columns' => [
-                        'id' => ['type' => 'int', 'nullable' => false, 'default' => null],
-                        'email' => ['type' => 'text', 'nullable' => true, 'default' => null],
-                    ],
-                    'primaryKey' => ['id'],
-                    'foreignKeys' => [],
-                    'indexes' => [],
-                ],
-            ],
-        ]);
+        [$s0, $s1] = $this->createUsersSnapshots('public');
+        $s2 = $this->usersSnapshot('email', 'public');
 
         $dir = $this->makeTempDir();
         $out1 = $dir . '/001-plan.json';
@@ -436,23 +273,7 @@ final class SchemaToolPlanTest extends TestCase
 
     public function testVerifyChainFailsWhenPrevReferenceIsMissing(): void
     {
-        $s0 = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [],
-        ]);
-        $s1 = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [
-                'users' => [
-                    'columns' => [
-                        'id' => ['type' => 'int', 'nullable' => false, 'default' => null],
-                    ],
-                    'primaryKey' => ['id'],
-                    'foreignKeys' => [],
-                    'indexes' => [],
-                ],
-            ],
-        ]);
+        [$s0, $s1] = $this->createUsersSnapshots();
 
         $dir = $this->makeTempDir();
         $out1 = $dir . '/001-plan.json';
@@ -484,23 +305,7 @@ final class SchemaToolPlanTest extends TestCase
 
     public function testVerifyChainFailsWhenMigrationIdsAreDuplicated(): void
     {
-        $s0 = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [],
-        ]);
-        $s1 = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [
-                'users' => [
-                    'columns' => [
-                        'id' => ['type' => 'int', 'nullable' => false, 'default' => null],
-                    ],
-                    'primaryKey' => ['id'],
-                    'foreignKeys' => [],
-                    'indexes' => [],
-                ],
-            ],
-        ]);
+        [$s0, $s1] = $this->createUsersSnapshots();
 
         $dir = $this->makeTempDir();
         $out1 = $dir . '/001-plan.json';
@@ -524,29 +329,5 @@ final class SchemaToolPlanTest extends TestCase
             action: 'plan',
             verifyChain: $dir
         ));
-    }
-
-    /**
-     * @param array<string,mixed> $snapshot
-     */
-    private function writeSnapshot(array $snapshot): string
-    {
-        $file = tempnam(sys_get_temp_dir(), 'schema_');
-        if ($file === false) {
-            $this->fail('Failed to create temp file');
-        }
-        if (file_put_contents($file, (string)json_encode($snapshot)) === false) {
-            $this->fail('Failed to write snapshot file');
-        }
-        return $file;
-    }
-
-    private function makeTempDir(): string
-    {
-        $dir = sys_get_temp_dir() . '/schema_chain_' . bin2hex(random_bytes(6));
-        if (!mkdir($dir, 0777, true) && !is_dir($dir)) {
-            $this->fail('Failed to create temp directory');
-        }
-        return $dir;
     }
 }

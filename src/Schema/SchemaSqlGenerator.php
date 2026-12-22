@@ -3,6 +3,10 @@ declare(strict_types=1);
 
 namespace Archetype\Schema;
 
+use Archetype\Sql\SqlIdentifiers;
+use Archetype\Sql\SqlLexer;
+use Archetype\Sql\SqlScan;
+
 /**
  * @phpstan-import-type Snapshot from SchemaSnapshot
  * @phpstan-import-type ColumnDefinition from SchemaSnapshot
@@ -39,6 +43,21 @@ final class SchemaSqlGenerator
         ?string $driver = null,
         ?string $schema = null,
     ): array {
+        return $this->generateWithChanges($from, $to, $driver, $schema)[0];
+    }
+
+    /**
+     * @internal Reuse the structural comparison when apply also needs a compatibility report.
+     * @param Snapshot $from
+     * @param Snapshot $to
+     * @return array{SqlDiff, array<string, TableChanges>}
+     */
+    public function generateWithChanges(
+        array $from,
+        array $to,
+        ?string $driver = null,
+        ?string $schema = null,
+    ): array {
         $driver = $this->resolveDriver(SchemaSnapshot::declaredDrivers($from, $to, $driver));
         if ($schema === null || $schema === '') {
             $schema = ($to['schema'] ?? '') !== '' ? $to['schema'] : ($from['schema'] ?? '');
@@ -48,17 +67,32 @@ final class SchemaSqlGenerator
         $rollback = $this->generateStatements($driver, array_map(static fn(TableChanges $table) => $table->reversed(), $changes));
         $manual = $this->buildManualZones($changes);
         $rollbackPolicy = $this->buildRollbackPolicy($statements, $rollback, $manual);
-        $risk = $this->classifySqlRisk($statements, $rollback);
-        $idempotency = $this->analyzeIdempotency($statements);
-
-        return [
+        $sql = [
             'driver' => $driver,
             'schema' => $schema,
             'statements' => $statements,
             'rollback' => $rollback,
             'manual' => $manual,
             'rollbackPolicy' => $rollbackPolicy,
-            'risk' => $risk,
+            ...$this->assessStatements($statements, $rollback),
+        ];
+        return [$sql, $changes];
+    }
+
+    /**
+     * @internal Recompute the same assessment when validating a saved migration.
+     * @param list<string> $up
+     * @param list<string> $down
+     * @return array{risk:array{up:DirectionRisk,down:DirectionRisk},idempotent:bool,idempotencyWarnings:list<string>}
+     */
+    public function assessStatements(array $up, array $down): array
+    {
+        $idempotency = $this->analyzeIdempotency($up);
+        return [
+            'risk' => [
+                'up' => $this->classifySqlRiskDirection($up, 'up'),
+                'down' => $this->classifySqlRiskDirection($down, 'down'),
+            ],
             'idempotent' => $idempotency['idempotent'],
             'idempotencyWarnings' => $idempotency['warnings'],
         ];
@@ -179,7 +213,7 @@ final class SchemaSqlGenerator
                 if ($type === '') {
                     throw new \RuntimeException("Invalid column type for '{$name}': empty value");
                 }
-                $this->assertSafeColumnTypeFragment($type, "column type '{$name}'");
+                $this->assertSafeColumnTypeFragment($driver, $type, "column type '{$name}'");
                 $statements[] = 'ALTER TABLE ' . $this->quoteIdent($driver, $table)
                     . ' ALTER COLUMN ' . $this->quoteIdent($driver, $name)
                     . ' TYPE ' . $type;
@@ -242,7 +276,7 @@ final class SchemaSqlGenerator
         $sql = 'ALTER TABLE ' . $this->quoteIdent($driver, $table)
             . ' ADD CONSTRAINT ' . $this->quoteIdent($driver, $name)
             . ' FOREIGN KEY (' . $this->joinColumns($driver, $cols) . ')'
-            . ' REFERENCES ' . $this->quoteIdent($driver, (string)$refTable)
+            . ' REFERENCES ' . $this->quoteIdent($driver, $refTable)
             . ' (' . $this->joinColumns($driver, $refCols) . ')';
         $onUpdate = $fk['onUpdate'] ?? null;
         if ($onUpdate !== null) {
@@ -258,7 +292,7 @@ final class SchemaSqlGenerator
     /** @param IndexDefinition $def */
     private function createIndexSql(string $driver, string $table, string $name, array $def): string
     {
-        $unique = !empty($def['unique']);
+        $unique = $def['unique'] ?? false;
         $cols = $def['columns'];
         $sql = 'CREATE ' . ($unique ? 'UNIQUE ' : '') . 'INDEX '
             . $this->quoteIdent($driver, $name)
@@ -282,7 +316,7 @@ final class SchemaSqlGenerator
         if ($type === '') {
             throw new \RuntimeException("Invalid column type for '{$name}': empty value");
         }
-        $this->assertSafeColumnTypeFragment($type, "column type '{$name}'");
+        $this->assertSafeColumnTypeFragment($driver, $type, "column type '{$name}'");
         $nullable = $col['nullable'];
         $default = $col['default'] ?? null;
         $sql = $this->quoteIdent($driver, $name) . ' ' . $type;
@@ -302,10 +336,7 @@ final class SchemaSqlGenerator
     private function quoteIdent(string $driver, string $name): string
     {
         $this->assertSafeIdentifierName($name);
-        if ($driver === 'mysql') {
-            return '`' . str_replace('`', '``', $name) . '`';
-        }
-        return '"' . str_replace('"', '""', $name) . '"';
+        return SqlIdentifiers::quoteName($driver, $name);
     }
 
     private function formatDefault(string $driver, mixed $default): string
@@ -320,41 +351,24 @@ final class SchemaSqlGenerator
         $this->assertSafeSqlFragment($def, 'column default');
         if ($driver === 'mysql') {
             $upper = strtoupper($def);
-            if ($upper === 'CURRENT_TIMESTAMP' || $upper === 'NOW()' || $upper === 'CURRENT_DATE') {
-                $this->assertSafeDefaultRawFragment($driver, $def, 'column default');
-                return $def;
+            if (!in_array($upper, ['CURRENT_TIMESTAMP', 'NOW()', 'CURRENT_DATE'], true)
+                && !(str_contains($def, '(') && str_contains($def, ')'))
+                && !(str_starts_with($def, "'") && str_ends_with($def, "'"))) {
+                return "'" . str_replace("'", "''", $def) . "'";
             }
-            if (str_contains($def, '(') && str_contains($def, ')')) {
-                $this->assertSafeDefaultRawFragment($driver, $def, 'column default');
-                return $def;
-            }
-            if (str_starts_with($def, "'") && str_ends_with($def, "'")) {
-                $this->assertSafeDefaultRawFragment($driver, $def, 'column default');
-                return $def;
-            }
-            return "'" . str_replace("'", "''", $def) . "'";
         }
-        $this->assertSafeDefaultRawFragment($driver, $def, 'column default');
+        $outer = $this->outerExpression($driver, $def);
+        if ($outer === null || ($driver === 'mysql' && preg_match('/\bON\s+UPDATE\b/i', $outer) === 1)) {
+            throw new \RuntimeException('Unsafe column default in schema snapshot');
+        }
         return $def;
     }
 
-    private function assertSafeColumnTypeFragment(string $value, string $context): void
+    private function assertSafeColumnTypeFragment(string $driver, string $value, string $context): void
     {
         $this->assertSafeSqlFragment($value, $context);
-        if ($this->containsTopLevelComma($value)) {
-            throw new \RuntimeException("Unsafe {$context} in schema snapshot");
-        }
-        if ($this->containsTopLevelKeyword($value, 'USING')) {
-            throw new \RuntimeException("Unsafe {$context} in schema snapshot");
-        }
-    }
-
-    private function assertSafeDefaultRawFragment(string $driver, string $value, string $context): void
-    {
-        if ($this->containsTopLevelComma($value)) {
-            throw new \RuntimeException("Unsafe {$context} in schema snapshot");
-        }
-        if ($driver === 'mysql' && $this->containsTopLevelKeywordSequence($value, ['ON', 'UPDATE'])) {
+        $outer = $this->outerExpression($driver, $value);
+        if ($outer === null || preg_match('/\bUSING\b/i', $outer) === 1) {
             throw new \RuntimeException("Unsafe {$context} in schema snapshot");
         }
     }
@@ -379,128 +393,45 @@ final class SchemaSqlGenerator
         }
     }
 
-    private function containsTopLevelComma(string $value): bool
+    /** DDL accepts one balanced expression. Only PostgreSQL has array bounds and dollar strings. */
+    private function outerExpression(string $driver, string $value): ?string
     {
-        return str_contains($this->extractTopLevelSql($value), ',');
-    }
-
-    private function containsTopLevelKeyword(string $value, string $keyword): bool
-    {
-        return preg_match('/\b' . preg_quote($keyword, '/') . '\b/i', $this->extractTopLevelSql($value)) === 1;
-    }
-
-    /**
-     * @param string[] $keywords
-     */
-    private function containsTopLevelKeywordSequence(string $value, array $keywords): bool
-    {
-        $joined = implode('\s+', array_map(
-            static fn (string $k): string => preg_quote($k, '/'),
-            $keywords
-        ));
-        if ($joined === '') {
-            return false;
+        $mode = $driver === 'pgsql' ? 'standard' : 'mysql';
+        $code = '';
+        $start = 0;
+        foreach (SqlLexer::scan($value, SqlScan::Statement, $mode) as $offset => $span) {
+            if ($span === SqlLexer::AMBIGUOUS || $span[0] === '#'
+                || ($driver === 'mysql' && $span[0] === '$')) {
+                return null;
+            }
+            $code .= substr($value, $start, $offset - $start) . ' ';
+            $start = $offset + strlen($span);
         }
-        return preg_match('/\b' . $joined . '\b/i', $this->extractTopLevelSql($value)) === 1;
-    }
+        $code .= substr($value, $start);
 
-    private function extractTopLevelSql(string $value): string
-    {
-        $length = strlen($value);
-        $out = '';
-        $parenDepth = 0;
-        $bracketDepth = 0;
-        $dollarTag = null;
-
-        for ($i = 0; $i < $length; $i++) {
-            if ($dollarTag !== null) {
-                $tagLen = strlen($dollarTag);
-                if ($tagLen > 0 && substr($value, $i, $tagLen) === $dollarTag) {
-                    $i += $tagLen - 1;
-                    $dollarTag = null;
+        $outer = '';
+        $stack = [];
+        $length = strlen($code);
+        for ($i = 0; $i < $length; ++$i) {
+            $ch = $code[$i];
+            if ($ch === '(' || ($ch === '[' && $driver === 'pgsql')) {
+                $stack[] = $ch === '(' ? ')' : ']';
+            } elseif ($ch === ')' || $ch === ']') {
+                if (array_pop($stack) !== $ch) {
+                    return null;
                 }
-                continue;
-            }
-
-            $ch = $value[$i];
-
-            if ($ch === "'") {
-                $i = $this->skipQuotedLiteral($value, $i, "'", "''");
-                continue;
-            }
-            if ($ch === '"') {
-                $i = $this->skipQuotedLiteral($value, $i, '"', '""');
-                continue;
-            }
-            if ($ch === '`') {
-                $i = $this->skipQuotedLiteral($value, $i, '`', '``');
-                continue;
-            }
-            if ($ch === '$') {
-                $tag = $this->matchDollarQuoteTag($value, $i);
-                if ($tag !== null) {
-                    $dollarTag = $tag;
-                    $i += strlen($tag) - 1;
-                    continue;
+                if ($stack === []) {
+                    // A closing delimiter still separates adjacent keywords from a type or function.
+                    $outer .= ' ';
                 }
-            }
-
-            if ($ch === '(') {
-                $parenDepth++;
-                continue;
-            }
-            if ($ch === ')') {
-                if ($parenDepth > 0) {
-                    $parenDepth--;
+            } elseif ($stack === []) {
+                if ($ch === ',' || $ch === '[') {
+                    return null;
                 }
-                continue;
-            }
-            if ($ch === '[') {
-                $bracketDepth++;
-                continue;
-            }
-            if ($ch === ']') {
-                if ($bracketDepth > 0) {
-                    $bracketDepth--;
-                }
-                continue;
-            }
-
-            if ($parenDepth === 0 && $bracketDepth === 0) {
-                $out .= $ch;
+                $outer .= $ch;
             }
         }
-
-        return $out;
-    }
-
-    private function skipQuotedLiteral(string $value, int $offset, string $quote, string $escapedQuote): int
-    {
-        $length = strlen($value);
-        for ($i = $offset + 1; $i < $length; $i++) {
-            if (substr($value, $i, strlen($escapedQuote)) === $escapedQuote) {
-                $i += strlen($escapedQuote) - 1;
-                continue;
-            }
-            if ($value[$i] === $quote) {
-                return $i;
-            }
-        }
-
-        return $length - 1;
-    }
-
-    private function matchDollarQuoteTag(string $value, int $offset): ?string
-    {
-        if (substr($value, $offset, 2) === '$$') {
-            return '$$';
-        }
-
-        if (preg_match('/^\$[A-Za-z_][A-Za-z0-9_]*\$/', substr($value, $offset), $m) === 1) {
-            return $m[0];
-        }
-
-        return null;
+        return $stack === [] ? $outer : null;
     }
 
     /**
@@ -628,19 +559,6 @@ final class SchemaSqlGenerator
     }
 
     /**
-     * @param string[] $up
-     * @param string[] $down
-     * @return array{up:DirectionRisk,down:DirectionRisk}
-     */
-    private function classifySqlRisk(array $up, array $down): array
-    {
-        return [
-            'up' => $this->classifySqlRiskDirection($up, 'up'),
-            'down' => $this->classifySqlRiskDirection($down, 'down'),
-        ];
-    }
-
-    /**
      * @param list<string> $statements
      * @return DirectionRisk
      */
@@ -652,21 +570,11 @@ final class SchemaSqlGenerator
             'recheck' => 0,
             'manual' => 0,
         ];
-        $overallRank = 0;
-        $rankMap = [
-            'safe' => 0,
-            'recheck' => 1,
-            'manual' => 2,
-        ];
 
         foreach ($statements as $index => $statement) {
             $risk = $this->classifySqlStatementRisk($statement);
             $level = $risk['level'];
             $summary[$level]++;
-            $rank = $rankMap[$level] ?? 0;
-            if ($rank > $overallRank) {
-                $overallRank = $rank;
-            }
             $steps[] = [
                 'index' => $index + 1,
                 'direction' => $direction,
@@ -676,22 +584,15 @@ final class SchemaSqlGenerator
             ];
         }
 
-        $overall = 'safe';
-        if ($overallRank === 2) {
-            $overall = 'manual';
-        } elseif ($overallRank === 1) {
-            $overall = 'recheck';
-        }
-
         return [
-            'overall' => $overall,
+            'overall' => $summary['manual'] > 0 ? 'manual' : ($summary['recheck'] > 0 ? 'recheck' : 'safe'),
             'summary' => $summary,
             'steps' => $steps,
         ];
     }
 
     /**
-     * @return array{level:string,reason:string}
+     * @return array{level:'safe'|'recheck'|'manual',reason:string}
      */
     private function classifySqlStatementRisk(string $statement): array
     {

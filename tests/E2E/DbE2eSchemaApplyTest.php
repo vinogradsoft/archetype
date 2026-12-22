@@ -3,8 +3,7 @@ declare(strict_types=1);
 
 namespace Test\E2E;
 
-use Archetype\Database\ClientRegistry;
-use Archetype\Database\PdoClient;
+use Archetype\Cli\SchemaCommand;
 use Archetype\Schema\SchemaDiffer;
 use Archetype\Schema\SchemaExporter;
 use Archetype\Schema\SchemaSqlGenerator;
@@ -12,34 +11,21 @@ use Archetype\Tool\SchemaOptions;
 use Archetype\Tool\SchemaTool;
 use Archetype\Tool\ToolException;
 use PHPUnit\Framework\TestCase;
+use Symfony\Component\Console\Tester\CommandTester;
+use Test\Support\ProjectRoot;
+use Test\Support\SchemaDatabase;
+use Test\Support\SchemaFixtures;
+use Test\Support\ServerDatabase;
 
 final class DbE2eSchemaApplyTest extends TestCase
 {
-    public static function databaseDrivers(): iterable
-    {
-        yield 'PostgreSQL' => ['pg', 'pgsql'];
-        yield 'MySQL' => ['mysql', 'mysql'];
-    }
+    use SchemaDatabase;
+    use SchemaFixtures;
 
-    private function client(string $db): PdoClient
+    protected function setUp(): void
     {
-        $registry = new ClientRegistry();
-        if ($db === 'pg') {
-            $params = $this->pgParams();
-            if ($params === null) {
-                $this->markTestSkipped('Set ARCHETYPE_TEST_PG_HOST, ARCHETYPE_TEST_PG_DB, ARCHETYPE_TEST_PG_USER to run Postgres e2e test.');
-            }
-            $registry->registerPdoPg('default', $params);
-        } else {
-            $params = $this->mysqlParams();
-            if ($params === null) {
-                $this->markTestSkipped('Set ARCHETYPE_TEST_MYSQL_HOST (or _SOCKET), ARCHETYPE_TEST_MYSQL_DB, ARCHETYPE_TEST_MYSQL_USER to run MySQL e2e test.');
-            }
-            $registry->registerPdoMy('default', $params);
-        }
-        $client = $registry->get('default');
-        self::assertInstanceOf(PdoClient::class, $client);
-        return $client;
+        parent::setUp();
+        ServerDatabase::assertNoSchemaOverrides();
     }
 
     /** @dataProvider databaseDrivers */
@@ -52,7 +38,7 @@ final class DbE2eSchemaApplyTest extends TestCase
         $quoted = $this->quoteIdent($driver, $table);
         $index = $table . '_body';
         $fk = $table . '_fk';
-        $path = tempnam(sys_get_temp_dir(), 'schema_export_');
+        $path = $this->writeFile();
         $tool = new SchemaTool();
         $client->update("CREATE TABLE {$quoted} (
             id integer NOT NULL PRIMARY KEY, body varchar(30) NOT NULL, parent_id integer,
@@ -71,14 +57,302 @@ final class DbE2eSchemaApplyTest extends TestCase
             self::assertSame(['parent_id'], $snapshot['tables'][$table]['foreignKeys'][$fk]['columns']);
             self::assertSame(['id'], $snapshot['tables'][$table]['foreignKeys'][$fk]['refColumns']);
 
+            $command = new CommandTester(new SchemaCommand());
+            self::assertSame(0, $command->execute(['action' => 'export', '--db' => $db, '--out' => $path, '--pretty' => true]));
+            self::assertSame("Exported schema to {$path}\n", $command->getDisplay(true));
+            self::assertSame($snapshot, json_decode(file_get_contents($path), true, flags: JSON_THROW_ON_ERROR));
+
             $result = $tool->execute(new SchemaOptions(action: 'plan', db: $db, from: 'db', to: $path, json: true));
             $migration = $result->plan['migration'];
             self::assertSame($driver, $migration['driver']);
             self::assertSame($schema, $migration['schema']);
             self::assertSame(['up' => [], 'down' => []], $migration['statements']);
+
+            // A dry run still reads the live source, but must leave its table intact.
+            unset($snapshot['tables'][$table]);
+            file_put_contents($path, json_encode($snapshot, JSON_THROW_ON_ERROR));
+            self::assertSame(0, $command->execute([
+                'action' => 'apply', '--db' => $db, '--from' => 'db', '--to' => $path,
+                '--allow-manual' => true, '--dry-run' => true, '--json' => true,
+            ]));
+            $preview = json_decode($command->getDisplay(), true, flags: JSON_THROW_ON_ERROR);
+            self::assertContains("DROP TABLE IF EXISTS {$quoted}", $preview['sqlDiff']['statements']);
+            self::assertSame(0, $preview['apply']['policy']['attempts']);
+            self::assertFalse($preview['apply']['historyRecorded']);
+            self::assertSame([], $client->select("SELECT id FROM {$quoted}"));
         } finally {
             unlink($path);
             $client->update("DROP TABLE IF EXISTS {$quoted}");
+        }
+    }
+
+    /** @dataProvider databaseDrivers */
+    public function testStatusMissingHistoryDoesNotCreateATable(string $db, string $driver): void
+    {
+        $client = $this->client($db);
+        $schema = 'archetype_empty_' . bin2hex(random_bytes(6));
+        $status = (new SchemaTool())->execute(new SchemaOptions('status', db: $db, schema: $schema, statusLimit: 1))->status;
+        self::assertSame([
+            'driver' => $driver, 'schema' => $schema, 'tableExists' => false, 'limit' => 1,
+            'summary' => ['total' => 0, 'success' => 0, 'failed' => 0, 'running' => 0, 'other' => 0, 'lastAppliedAt' => null],
+            'rows' => [],
+        ], $status);
+        $command = new CommandTester(new SchemaCommand());
+        $args = ['action' => 'status', '--db' => $db, '--schema' => $schema, '--limit' => 1];
+        self::assertSame(0, $command->execute($args));
+        self::assertSame("Schema status: driver={$driver} table=missing limit=1\nNo schema_migrations table found.\n", $command->getDisplay(true));
+        self::assertSame(0, $command->execute($args + ['--json' => true]));
+        self::assertSame($status, json_decode($command->getDisplay(), true, flags: JSON_THROW_ON_ERROR));
+        self::assertSame([], $client->select(
+            "SELECT 1 FROM information_schema.tables WHERE table_schema = :schema AND table_name = 'schema_migrations'",
+            ['schema' => $schema]
+        ));
+    }
+
+    public function testStatusReadsOnlyTheSelectedSchemaAndSupportsPartialHistory(): void
+    {
+        $client = $this->client('pg');
+        $schema = 'Tenant "A" ' . bin2hex(random_bytes(6));
+        $name = $this->quoteIdent('pgsql', $schema);
+        $client->update("CREATE SCHEMA {$name}");
+        try {
+            $table = "{$name}.schema_migrations";
+            $client->update("CREATE TABLE {$table} (migration_id text, direction text, status text, applied_at timestamp)");
+            $command = new CommandTester(new SchemaCommand());
+            $args = ['action' => 'status', '--db' => 'pg', '--schema' => $schema, '--limit' => 1];
+            self::assertSame(0, $command->execute($args));
+            self::assertStringContainsString('No migration history entries.', $command->getDisplay());
+            $client->update("INSERT INTO {$table} VALUES
+                ('a', 'down', 'running', NULL),
+                ('b', 'up', 'success', '2026-08-01'),
+                ('c', 'up', 'failed', '2026-08-02'),
+                ('b', 'down', 'custom', '2026-08-02')");
+            self::assertSame(0, $command->execute($args + ['--json' => true]));
+            $limited = json_decode($command->getDisplay(), true, flags: JSON_THROW_ON_ERROR);
+            self::assertSame($schema, $limited['schema']);
+            self::assertSame(['c'], array_column($limited['rows'], 'migrationId'));
+            self::assertSame(1, $limited['summary']['failed']);
+            self::assertSame(0, $limited['summary']['success']);
+            self::assertSame('2026-08-02 00:00:00', $limited['summary']['lastAppliedAt']);
+            self::assertSame(0, $command->execute($args));
+            self::assertStringContainsString('[FAILED] UP migration=c statements=0 actor=- appliedAt=2026-08-02 00:00:00', $command->getDisplay());
+            $all = (new SchemaTool())->execute(new SchemaOptions('status', db: 'pg', schema: $schema))->status;
+            self::assertSame(['failed', 'custom', 'success', 'running'], array_column($all['rows'], 'status'));
+            self::assertSame(['total' => 4, 'success' => 1, 'failed' => 1, 'running' => 1, 'other' => 1,
+                'lastAppliedAt' => '2026-08-02 00:00:00'], $all['summary']);
+            self::assertNull($all['rows'][0]['actor']);
+            self::assertNull($all['rows'][0]['error']);
+        } finally {
+            $client->update("DROP SCHEMA {$name} CASCADE");
+        }
+    }
+
+    /** @dataProvider databaseDrivers */
+    public function testHookFailuresRespectTheCommitBoundary(string $db, string $driver): void
+    {
+        $client = $this->client($db);
+        $name = 'archetype_hook_' . bin2hex(random_bytes(6));
+        $from = $this->writeSnapshot(['driver' => $driver, 'tables' => []]);
+        $to = $this->writeSnapshot(['tables' => [$name => ['columns' => ['id' => ['type' => 'int', 'nullable' => false]]]]]);
+        $report = $from . '.report';
+        $payload = $this->writeFile();
+        $hook = $this->writeHookScript("#!/bin/sh\ncat > " . escapeshellarg($payload) . "\nexit 7\n");
+        $tool = new SchemaTool();
+        $status = new SchemaOptions('status', db: $db);
+        $before = $tool->execute($status)->status;
+        $command = new CommandTester(new SchemaCommand());
+        $args = ['action' => 'apply', '--db' => $db, '--from' => $from, '--to' => $to, '--report-out' => $report, '--json' => true];
+        $id = $tool->execute(new SchemaOptions('apply', db: $db, from: $from, to: $to, dryRun: true))->applyInfo['migrationId'];
+        try {
+            self::assertSame(41, $command->execute($args + ['--pre-hook' => [$hook], '--post-hook' => [$hook]]));
+            $pre = json_decode(file_get_contents($payload), true, flags: JSON_THROW_ON_ERROR);
+            self::assertSame('pre', $pre['stage']);
+            self::assertSame($id, $pre['migrationId']);
+            self::assertFileDoesNotExist($report);
+            self::assertSame($before, $tool->execute($status)->status);
+            $schema = $driver === 'pgsql' ? 'current_schema()' : 'DATABASE()';
+            self::assertSame([], $client->select(
+                "SELECT 1 FROM information_schema.tables WHERE table_schema = {$schema} AND table_name = :name",
+                ['name' => $name]
+            ));
+
+            self::assertSame(41, $command->execute($args + ['--post-hook' => [$hook]]));
+            $post = json_decode(file_get_contents($payload), true, flags: JSON_THROW_ON_ERROR);
+            self::assertSame('post', $post['stage']);
+            self::assertTrue($post['applied']);
+            self::assertTrue($post['historyRecorded']);
+            self::assertFileDoesNotExist($report);
+            self::assertSame([], $client->select("SELECT id FROM {$name}"));
+            self::assertSame([['status' => 'success']], $client->select(
+                'SELECT status FROM schema_migrations WHERE migration_id = :id', ['id' => $id]
+            ));
+            self::assertSame(0, $command->execute($args));
+            $retry = json_decode(file_get_contents($report), true, flags: JSON_THROW_ON_ERROR)['apply'];
+            self::assertTrue($retry['skipped']);
+            self::assertSame(0, $retry['policy']['attempts']);
+        } finally {
+            if (is_file($report)) {
+                unlink($report);
+            }
+            $client->update("DROP TABLE IF EXISTS {$name}");
+            if ($tool->execute($status)->status['tableExists']) {
+                $client->delete('DELETE FROM schema_migrations WHERE migration_id = :id', ['id' => $id]);
+            }
+        }
+    }
+
+    public function testMysqlCannotPromiseTransactionalDdlEvenWithLockTimeoutDisabled(): void
+    {
+        $client = $this->client('mysql');
+        $name = 'archetype_tx_all_' . bin2hex(random_bytes(6));
+        $from = $this->writeSnapshot(['driver' => 'mysql', 'tables' => []]);
+        $to = $this->writeSnapshot(['tables' => [$name => ['columns' => ['id' => ['type' => 'int', 'nullable' => false]]]]]);
+        $tool = new SchemaTool();
+        $id = $tool->execute(new SchemaOptions('apply', from: $from, to: $to, dryRun: true))->applyInfo['migrationId'];
+        try {
+            $before = $tool->execute(new SchemaOptions('status', db: 'mysql'))->status;
+            $empty = $tool->execute(new SchemaOptions('apply', from: $from, to: $from, txScope: 'all'));
+            self::assertTrue($empty->skipped);
+            self::assertFalse($empty->applyInfo['policy']['txEffective']);
+            foreach ([0, 30] as $timeout) {
+                $command = new CommandTester(new SchemaCommand());
+                $args = [
+                    'action' => 'apply', '--from' => $from, '--to' => $to, '--tx-scope' => 'all',
+                    '--lock-timeout' => $timeout, '--retry' => 1, '--json' => true,
+                ];
+                self::assertSame(2, $command->execute($args), $command->getDisplay());
+                $error = json_decode($command->getDisplay(), true, flags: JSON_THROW_ON_ERROR)['error'];
+                self::assertStringContainsString('--tx-scope=all', $error['message']);
+                self::assertSame(0, $command->execute($args + ['--preflight-only' => true]));
+                $preflight = json_decode($command->getDisplay(), true, flags: JSON_THROW_ON_ERROR)['apply']['preflight'];
+                self::assertSame('block', $preflight['decision']);
+                self::assertSame([$error['message']], $preflight['reasons']);
+                self::assertSame([], $client->select(
+                    'SELECT 1 FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = :name',
+                    ['name' => $name]
+                ));
+                self::assertSame($before, $tool->execute(new SchemaOptions('status', db: 'mysql'))->status);
+            }
+        } finally {
+            $client->update("DROP TABLE IF EXISTS {$name}");
+            if ($tool->execute(new SchemaOptions('status', db: 'mysql'))->status['tableExists']) {
+                $client->delete('DELETE FROM schema_migrations WHERE migration_id = :id', ['id' => $id]);
+            }
+            unlink($from);
+            unlink($to);
+        }
+    }
+
+    /** @dataProvider databaseDrivers */
+    public function testContinueOnErrorReportsPartialDdlAndKeepsTheFailedStatement(string $db, string $driver): void
+    {
+        $client = $this->client($db);
+        $name = 'archetype_continue_' . bin2hex(random_bytes(6));
+        $column = ['type' => 'int', 'nullable' => true];
+        $from = $this->writeSnapshot(['driver' => $driver, 'tables' => [
+            $name => ['columns' => ['id' => $column]],
+        ]]);
+        $to = $this->writeSnapshot(['driver' => $driver, 'tables' => [
+            $name => ['columns' => ['id' => $column, 'aa' => $column, 'bb' => $column, 'cc' => $column]],
+        ]]);
+        $report = $from . '.report';
+        $client->update("CREATE TABLE {$name} (id int, bb int)");
+        try {
+            $command = new CommandTester(new SchemaCommand());
+            $args = [
+                'action' => 'apply', '--db' => $db, '--from' => $from, '--to' => $to,
+                '--tx-scope' => 'none', '--continue-on-error' => true, '--report-out' => $report,
+            ];
+            $code = $command->execute($args);
+            $payload = json_decode(file_get_contents($report), true, flags: JSON_THROW_ON_ERROR);
+            $apply = $payload['apply'];
+            $id = $apply['migrationId'];
+            self::assertFalse($apply['applied']);
+            self::assertSame(1, $apply['policy']['attempts']);
+            self::assertSame(1, $apply['failedStatements']);
+            self::assertStringStartsWith('#2 ', $apply['errors'][0]);
+            self::assertSame([], $client->select("SELECT aa, bb, cc FROM {$name}"));
+            $rows = $client->select('SELECT status, error FROM schema_migrations WHERE migration_id = :id', ['id' => $id]);
+            self::assertSame([['status' => 'failed', 'error' => $apply['errors'][0]]], $rows);
+            self::assertSame(ToolException::EXIT_DB, $code, $command->getDisplay());
+            self::assertStringNotContainsString('Applied 3 statement(s)', $command->getDisplay());
+            self::assertStringContainsString('#2 ', $command->getDisplay());
+            self::assertStringContainsString($report, $command->getDisplay());
+
+            // A new explicit run finds all three columns already present.
+            self::assertSame(ToolException::EXIT_DB, $command->execute($args + ['--json' => true]));
+            $json = json_decode($command->getDisplay(), true, flags: JSON_THROW_ON_ERROR);
+            self::assertSame($report, $json['reportPath']);
+            unset($json['reportPath']);
+            self::assertSame($json, json_decode(file_get_contents($report), true, flags: JSON_THROW_ON_ERROR));
+            self::assertSame(3, $json['apply']['failedStatements']);
+            self::assertSame(['#1 ', '#2 ', '#3 '], array_map(static fn(string $error) => substr($error, 0, 3), $json['apply']['errors']));
+            self::assertSame(implode("\n", $json['apply']['errors']), $json['apply']['history']['error']);
+            self::assertSame('failed', $json['apply']['history']['status']);
+        } finally {
+            $client->update("DROP TABLE IF EXISTS {$name}");
+            if (isset($id)) {
+                $client->delete('DELETE FROM schema_migrations WHERE migration_id = :id', ['id' => $id]);
+            }
+            unlink($from);
+            unlink($to);
+            if (is_file($report)) {
+                unlink($report);
+            }
+        }
+    }
+
+    /** @dataProvider databaseDrivers */
+    public function testStatusAfterForcedReapplicationUsesDateBeforeId(string $db, string $driver): void
+    {
+        $client = $this->client($db);
+        $tool = new SchemaTool();
+        $command = new CommandTester(new SchemaCommand());
+        $prefix = 'archetype_repeat_' . bin2hex(random_bytes(6));
+        $empty = $this->writeSnapshot(['driver' => $driver, 'tables' => []]);
+        $files = $ids = [];
+        try {
+            foreach (['a', 'b'] as $suffix) {
+                $files[$suffix] = $this->writeSnapshot(['tables' => [$prefix . $suffix => [
+                    'columns' => ['id' => ['type' => 'integer', 'nullable' => false]],
+                ]]]);
+                $result = $tool->execute(new SchemaOptions('apply', db: $db, from: $empty, to: $files[$suffix]));
+                $ids[$suffix] = $result->applyInfo['migrationId'];
+                self::assertTrue($result->applied);
+            }
+            // Age both rows without relying on the clock crossing a second boundary.
+            $client->update("UPDATE schema_migrations SET applied_at = '2001-01-01 00:00:00' WHERE migration_id IN (:a, :b)", $ids);
+            $lookup = 'SELECT id, applied_at FROM schema_migrations WHERE migration_id = :id';
+            $old = $client->select($lookup, ['id' => $ids['a']])[0];
+            $apply = ['action' => 'apply', '--db' => $db, '--from' => $empty, '--to' => $files['a'], '--json' => true];
+            self::assertSame(0, $command->execute($apply));
+            self::assertTrue(json_decode($command->getDisplay(), true, flags: JSON_THROW_ON_ERROR)['apply']['skipped']);
+            self::assertSame($old, $client->select($lookup, ['id' => $ids['a']])[0]);
+            $scope = $driver === 'pgsql' ? 'all' : 'auto';
+            self::assertSame(0, $command->execute($apply + ['--force' => true, '--tx-scope' => $scope]));
+            $repeated = json_decode($command->getDisplay(), true, flags: JSON_THROW_ON_ERROR)['apply'];
+            self::assertTrue($repeated['applied']);
+            self::assertSame($scope, $repeated['policy']['txScope']);
+            self::assertSame($driver === 'pgsql', $repeated['policy']['txEffective']);
+            self::assertSame($ids['a'], $repeated['migrationId']);
+            $new = $client->select($lookup, ['id' => $ids['a']])[0];
+            self::assertSame($old['id'], $new['id']);
+            self::assertNotSame($old['applied_at'], $new['applied_at']);
+            $status = $tool->execute(new SchemaOptions('status', db: $db, statusLimit: 1))->status;
+            self::assertSame([$ids['a']], array_column($status['rows'], 'migrationId'));
+            self::assertSame($new['applied_at'], $status['summary']['lastAppliedAt']);
+            self::assertSame(1, $status['summary']['success']);
+            self::assertSame(0, $command->execute(['action' => 'status', '--db' => $db, '--limit' => 1, '--json' => true]));
+            self::assertSame($status, json_decode($command->getDisplay(), true, flags: JSON_THROW_ON_ERROR));
+        } finally {
+            foreach ($ids as $id) {
+                $client->delete('DELETE FROM schema_migrations WHERE migration_id = :id', ['id' => $id]);
+            }
+            foreach ($files as $suffix => $file) {
+                $client->update("DROP TABLE IF EXISTS {$prefix}{$suffix}");
+                unlink($file);
+            }
+            unlink($empty);
         }
     }
 
@@ -488,7 +762,7 @@ XML;
             ],
         ]);
 
-        $tool = new SchemaTool($this->rootPath(''));
+        $tool = new SchemaTool(ProjectRoot::path());
         $actor = 'schema-e2e';
 
         try {
@@ -674,94 +948,5 @@ WHERE migration_id = :id AND direction = :direction',
             return '`' . str_replace('`', '``', $name) . '`';
         }
         return '"' . str_replace('"', '""', $name) . '"';
-    }
-
-    /**
-     * @param array<string,mixed> $snapshot
-     */
-    private function writeSnapshot(array $snapshot): string
-    {
-        $file = tempnam(sys_get_temp_dir(), 'schema_');
-        if ($file === false) {
-            $this->fail('Failed to create temp file');
-        }
-        if (file_put_contents($file, (string)json_encode($snapshot)) === false) {
-            $this->fail('Failed to write snapshot file');
-        }
-        return $file;
-    }
-
-    private function pgParams(): ?array
-    {
-        $host = getenv('ARCHETYPE_TEST_PG_HOST');
-        $db = getenv('ARCHETYPE_TEST_PG_DB');
-        $user = getenv('ARCHETYPE_TEST_PG_USER');
-        if ($host === false || $db === false || $user === false) {
-            return null;
-        }
-
-        $params = [
-            'host' => $host,
-            'dbname' => $db,
-            'username' => $user,
-            'password' => (string)(getenv('ARCHETYPE_TEST_PG_PASS') ?: ''),
-            'connection_name' => 'default',
-        ];
-
-        $port = getenv('ARCHETYPE_TEST_PG_PORT');
-        if ($port !== false && $port !== '') {
-            $params['port'] = (int)$port;
-        }
-
-        $sslmode = getenv('ARCHETYPE_TEST_PG_SSLMODE');
-        if ($sslmode !== false && $sslmode !== '') {
-            $params['sslmode'] = $sslmode;
-        }
-
-        return $params;
-    }
-
-    private function mysqlParams(): ?array
-    {
-        $db = getenv('ARCHETYPE_TEST_MYSQL_DB');
-        $user = getenv('ARCHETYPE_TEST_MYSQL_USER');
-        $host = getenv('ARCHETYPE_TEST_MYSQL_HOST');
-        $socket = getenv('ARCHETYPE_TEST_MYSQL_SOCKET');
-        if ($db === false || $user === false || ($host === false && $socket === false)) {
-            return null;
-        }
-
-        $params = [
-            'dbname' => $db,
-            'username' => $user,
-            'password' => (string)(getenv('ARCHETYPE_TEST_MYSQL_PASS') ?: ''),
-            'connection_name' => 'default',
-        ];
-
-        if ($socket !== false && $socket !== '') {
-            $params['unix_socket'] = $socket;
-        } else {
-            $params['host'] = $host;
-            $port = getenv('ARCHETYPE_TEST_MYSQL_PORT');
-            if ($port !== false && $port !== '') {
-                $params['port'] = (int)$port;
-            }
-        }
-
-        $charset = getenv('ARCHETYPE_TEST_MYSQL_CHARSET');
-        if ($charset !== false && $charset !== '') {
-            $params['charset'] = $charset;
-        }
-
-        return $params;
-    }
-
-    private function rootPath(string $relative): string
-    {
-        $root = dirname(__DIR__, 2);
-        if ($relative === '') {
-            return $root;
-        }
-        return rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $relative;
     }
 }

@@ -184,6 +184,7 @@ final readonly class TableChanges
     public function foreignKeyOperations(array $tables): array
     {
         $operations = $this->foreignKeys;
+        $targetKeys = $this->to['foreignKeys'] ?? [];
         foreach ($this->from['foreignKeys'] ?? [] as $name => $fk) {
             $parent = $tables[$fk['refTable']];
             if ($this->to === null) {
@@ -198,7 +199,7 @@ final readonly class TableChanges
                 continue;
             }
             if ($this->disruptsKey($fk['columns'], false) || $parent->disruptsKey($fk['refColumns'], true)) {
-                $operations[$name] = [$fk, $this->to['foreignKeys'][$name]];
+                $operations[$name] = [$fk, $targetKeys[$name]];
             }
         }
         ksort($operations, SORT_STRING);
@@ -252,11 +253,11 @@ final readonly class TableChanges
     private static function indexes(?string $driver, ?array $table): array
     {
         $indexes = $table['indexes'] ?? [];
-        if ($driver !== 'mysql' || empty($table['foreignKeys'])) {
+        $foreignKeys = $table['foreignKeys'] ?? [];
+        if ($driver !== 'mysql' || $foreignKeys === []) {
             return $indexes;
         }
 
-        $foreignKeys = $table['foreignKeys'];
         ksort($foreignKeys, SORT_STRING);
         // A longer key can cover a shorter prefix. Break ties by constraint name.
         uasort($foreignKeys, static fn(array $a, array $b): int => count($b['columns']) <=> count($a['columns']));

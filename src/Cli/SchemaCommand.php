@@ -22,9 +22,9 @@ final class SchemaCommand extends ScriptCommand
             ->setDescription('Schema tooling (export/diff/plan/apply/status)')
             ->addArgument('action', InputArgument::REQUIRED, 'export, diff, apply, plan or status')
             ->addOption('db', null, InputOption::VALUE_REQUIRED, 'Choose pg or mysql for connections and SQL generation. Required for SQL between two mappings.')
-            ->addOption('schema', null, InputOption::VALUE_REQUIRED, 'Override schema/database name')
+            ->addOption('schema', null, InputOption::VALUE_REQUIRED, 'Select the schema for reads and plan metadata. Apply uses the connection for writes.')
             ->addOption('out', null, InputOption::VALUE_REQUIRED, 'Snapshot or migration plan file (export, plan)')
-            ->addOption('limit', null, InputOption::VALUE_REQUIRED, 'For status: max history rows', '100')
+            ->addOption('limit', null, InputOption::VALUE_REQUIRED, 'Limit status rows and summary to the latest 1–5000 entries', '100')
             ->addOption('from', null, InputOption::VALUE_REQUIRED, 'Source snapshot file or db')
             ->addOption('to', null, InputOption::VALUE_REQUIRED, 'Target snapshot file or db')
             ->addOption('prev', null, InputOption::VALUE_REQUIRED, 'For plan: previous migration id (prev link)')
@@ -36,18 +36,18 @@ final class SchemaCommand extends ScriptCommand
             ->addOption('manual-strict', null, InputOption::VALUE_NONE, 'Fail when manual migration zones are detected in SQL diff')
             ->addOption('idempotent-strict', null, InputOption::VALUE_NONE, 'Fail when SQL diff contains non-idempotent statements')
             ->addOption('show-rollback', null, InputOption::VALUE_NONE, 'Print rollback SQL section for --sql mode')
-            ->addOption('dry-run', null, InputOption::VALUE_NONE, 'Do not execute SQL in apply mode')
+            ->addOption('dry-run', null, InputOption::VALUE_NONE, 'Skip migration SQL and history writes. Database inputs, hooks and report output still run.')
             ->addOption('preflight-only', null, InputOption::VALUE_NONE, 'Apply mode: build preflight decision/report without execution or hard-fail')
             ->addOption('rollback', null, InputOption::VALUE_NONE, 'Apply rollback (down) SQL in apply mode')
             ->addOption('allow-manual', null, InputOption::VALUE_NONE, 'Allow apply even when manual migration zones are detected')
             ->addOption('fail-on-unapproved-manual', null, InputOption::VALUE_NONE, 'In apply mode, block execution when manual zones are not explicitly approved in plan')
-            ->addOption('manual-approval-plan', null, InputOption::VALUE_REQUIRED, 'Path to plan.json with approved manualSteps for apply strict mode')
-            ->addOption('force', null, InputOption::VALUE_NONE, 'Force apply even if migration history says already applied')
-            ->addOption('verify', null, InputOption::VALUE_NONE, 'For plan: verify existing plan file against generated checksum/id')
+            ->addOption('manual-approval-plan', null, InputOption::VALUE_REQUIRED, 'Validate a reviewed plan. Pair with --fail-on-unapproved-manual to authorize its approved steps.')
+            ->addOption('force', null, InputOption::VALUE_NONE, 'Reapply after checking the database and any success, running or unknown history entry')
+            ->addOption('verify', null, InputOption::VALUE_NONE, 'Validate the saved plan and compare its checksum and ID with the current diff')
             ->addOption('lock-timeout', null, InputOption::VALUE_REQUIRED, 'Postgres lock timeout in seconds for apply mode', '30')
-            ->addOption('tx-scope', null, InputOption::VALUE_REQUIRED, 'Apply transaction scope: auto|all|none', 'auto')
-            ->addOption('continue-on-error', null, InputOption::VALUE_NONE, 'Apply policy: continue on statement errors (requires --tx-scope=none)')
-            ->addOption('retry', null, InputOption::VALUE_REQUIRED, 'Apply policy: retry attempts for retriable DB errors', '0')
+            ->addOption('tx-scope', null, InputOption::VALUE_REQUIRED, 'Apply transaction scope auto|all|none. Only PostgreSQL supports all for DDL.', 'auto')
+            ->addOption('continue-on-error', null, InputOption::VALUE_NONE, 'Continue after statement errors and return 40 (requires --tx-scope=none)')
+            ->addOption('retry', null, InputOption::VALUE_REQUIRED, 'Retry transient transaction failures after a failed begin or confirmed rollback', '0')
             ->addOption('retry-base-ms', null, InputOption::VALUE_REQUIRED, 'Apply retry base delay in ms', '50')
             ->addOption('retry-max-ms', null, InputOption::VALUE_REQUIRED, 'Apply retry max delay in ms', '1000')
             ->addOption('actor', null, InputOption::VALUE_REQUIRED, 'Migration actor name for history (apply mode)')
@@ -70,6 +70,11 @@ final class SchemaCommand extends ScriptCommand
             return Command::FAILURE;
         }
 
+        // Preserve every path verbatim. MappingInput validates each entry in merge order.
+        /** @var list<string> $fromMapping */
+        $fromMapping = (array)$input->getOption('from-mapping');
+        /** @var list<string> $toMapping */
+        $toMapping = (array)$input->getOption('to-mapping');
         $options = new SchemaOptions(
             action: $action,
             db: $this->optionOrNull($input, 'db'),
@@ -78,7 +83,8 @@ final class SchemaCommand extends ScriptCommand
             from: $this->optionOrNull($input, 'from'),
             to: $this->optionOrNull($input, 'to'),
             prev: $this->optionOrNull($input, 'prev'),
-            verifyChain: $this->optionOrNull($input, 'verify-chain'),
+            // An empty verification path must never turn a check into a write.
+            verifyChain: $input->getOption('verify-chain'),
             pretty: (bool)$input->getOption('pretty'),
             json: (bool)$input->getOption('json'),
             sql: (bool)$input->getOption('sql'),
@@ -91,7 +97,7 @@ final class SchemaCommand extends ScriptCommand
             rollback: (bool)$input->getOption('rollback'),
             allowManual: (bool)$input->getOption('allow-manual'),
             failOnUnapprovedManual: (bool)$input->getOption('fail-on-unapproved-manual'),
-            manualApprovalPlan: $this->optionOrNull($input, 'manual-approval-plan'),
+            manualApprovalPlan: $input->getOption('manual-approval-plan'),
             force: (bool)$input->getOption('force'),
             verify: (bool)$input->getOption('verify'),
             lockTimeoutSeconds: max(0, (int)$input->getOption('lock-timeout')),
@@ -109,8 +115,8 @@ final class SchemaCommand extends ScriptCommand
             hookTimeoutSeconds: max(0, (int)$input->getOption('hook-timeout')),
             reportOut: $this->optionOrNull($input, 'report-out'),
             statusLimit: max(1, (int)$input->getOption('limit')),
-            fromMapping: (array)$input->getOption('from-mapping'),
-            toMapping: (array)$input->getOption('to-mapping'),
+            fromMapping: $fromMapping,
+            toMapping: $toMapping,
         );
 
         try {
@@ -132,220 +138,235 @@ final class SchemaCommand extends ScriptCommand
         }
 
         $this->renderResult($output, $result);
-        return Command::SUCCESS;
+        return $result->hasStatementFailures() ? ToolException::EXIT_DB : Command::SUCCESS;
     }
 
     private function renderResult(OutputInterface $output, SchemaResult $result): void
     {
         if ($result->action === 'status') {
-            $payload = is_array($result->status) ? $result->status : [];
-            if ($result->json) {
-                $this->writeJson($output, $payload, $result->pretty);
-                return;
-            }
-
-            $driver = (string)($payload['driver'] ?? 'unknown');
-            $tableExists = (bool)($payload['tableExists'] ?? false);
-            $limit = (int)($payload['limit'] ?? 0);
-            $summary = is_array($payload['summary'] ?? null) ? $payload['summary'] : [];
-            $rows = is_array($payload['rows'] ?? null) ? $payload['rows'] : [];
-            $output->writeln(sprintf(
-                'Schema status: driver=%s table=%s limit=%d',
-                $driver,
-                $tableExists ? 'present' : 'missing',
-                $limit
-            ));
-            if (!$tableExists) {
-                $output->writeln('No schema_migrations table found.');
-                return;
-            }
-
-            $output->writeln(sprintf(
-                'Summary: total=%d success=%d failed=%d running=%d other=%d',
-                (int)($summary['total'] ?? 0),
-                (int)($summary['success'] ?? 0),
-                (int)($summary['failed'] ?? 0),
-                (int)($summary['running'] ?? 0),
-                (int)($summary['other'] ?? 0)
-            ));
-            $lastAppliedAt = $summary['lastAppliedAt'] ?? null;
-            if (is_string($lastAppliedAt) && $lastAppliedAt !== '') {
-                $output->writeln('Last applied at: ' . $lastAppliedAt);
-            }
-            if ($rows === []) {
-                $output->writeln('No migration history entries.');
-                return;
-            }
-            foreach ($rows as $entry) {
-                if (!is_array($entry)) {
-                    continue;
-                }
-                $status = strtoupper((string)($entry['status'] ?? 'unknown'));
-                $direction = strtoupper((string)($entry['direction'] ?? '-'));
-                $migrationId = (string)($entry['migrationId'] ?? '');
-                $statements = (int)($entry['statementsCount'] ?? 0);
-                $actor = (string)($entry['actor'] ?? '-');
-                $appliedAt = (string)($entry['appliedAt'] ?? '');
-                $output->writeln(sprintf(
-                    '[%s] %s migration=%s statements=%d actor=%s appliedAt=%s',
-                    $status,
-                    $direction,
-                    $migrationId,
-                    $statements,
-                    $actor !== '' ? $actor : '-',
-                    $appliedAt !== '' ? $appliedAt : '-'
-                ));
-                $error = (string)($entry['error'] ?? '');
-                if ($error !== '') {
-                    $output->writeln('  error: ' . $this->sanitizeConsoleMessage($error));
-                }
-            }
+            $this->renderStatus($output, $result);
             return;
         }
-
         if ($result->action === 'export') {
             $output->writeln('Exported schema to ' . (string)$result->outPath);
             return;
         }
-
         if ($result->action === 'plan') {
-            if ($result->json && $result->planInfo !== null) {
-                $payload = [
-                    'planInfo' => $result->planInfo,
-                ];
-                if ($result->plan !== null) {
-                    $payload['plan'] = $result->plan;
+            $this->renderPlan($output, $result);
+            return;
+        }
+        if ($result->sqlDiff === null) {
+            $this->renderStructuralDiff($output, $result);
+            return;
+        }
+
+        if ($result->json) {
+            if ($result->action === 'apply') {
+                $payload = $result->applyReport();
+                if ($result->applyReportPath !== null) {
+                    $payload['reportPath'] = $result->applyReportPath;
                 }
                 $this->writeJson($output, $payload, $result->pretty);
                 return;
             }
-            if ($result->json || $result->outPath === null || $result->outPath === '') {
-                $this->writeJson($output, $result->plan, $result->pretty);
-                return;
+            $this->writeJson($output, $result->sqlDiff, $result->pretty);
+            return;
+        }
+        $sql = $result->sqlDiff;
+        $statements = $result->action === 'apply' && $result->direction === 'down'
+            ? $sql['rollback']
+            : $sql['statements'];
+        foreach ($sql['idempotencyWarnings'] as $warning) {
+            $output->writeln('-- IDEMPOTENCY: ' . $this->sanitizeConsoleMessage($warning));
+        }
+        foreach ($sql['manual'] as $entry) {
+            $message = (string)($entry['message'] ?? 'manual migration zone');
+            $type = (string)($entry['type'] ?? 'manual');
+            $output->writeln('-- MANUAL [' . $this->sanitizeConsoleMessage($type) . ']: ' . $this->sanitizeConsoleMessage($message));
+        }
+        $output->writeln('-- ROLLBACK POLICY: ' . $sql['rollbackPolicy']['mode']);
+        foreach ($sql['rollbackPolicy']['reasons'] as $reason) {
+            $output->writeln('-- ROLLBACK REASON: ' . $this->sanitizeConsoleMessage($reason));
+        }
+        foreach (['up', 'down'] as $dir) {
+            $risk = $sql['risk'][$dir];
+            $output->writeln(sprintf(
+                '-- RISK %s: %s (safe=%d, recheck=%d, manual=%d)',
+                strtoupper($dir),
+                $this->sanitizeConsoleMessage($risk['overall']),
+                $risk['summary']['safe'],
+                $risk['summary']['recheck'],
+                $risk['summary']['manual']
+            ));
+        }
+        $output->writeln('-- IDEMPOTENT: ' . ($sql['idempotent'] ? 'yes' : 'no'));
+        if ($result->action === 'apply' && is_array($result->applyInfo['preflight'] ?? null)) {
+            $preflight = $result->applyInfo['preflight'];
+            $decision = (string)($preflight['decision'] ?? 'apply');
+            $output->writeln('-- PREFLIGHT: ' . $this->sanitizeConsoleMessage($decision));
+            foreach ((array)($preflight['reasons'] ?? []) as $reason) {
+                $output->writeln('-- PREFLIGHT REASON: ' . $this->sanitizeConsoleMessage((string)$reason));
             }
-            if (($result->planInfo['mode'] ?? null) === 'verify') {
-                $output->writeln('Migration plan verified: ' . $result->outPath);
-                return;
+        }
+        foreach ($statements as $statement) {
+            $output->writeln($statement . ';');
+        }
+        if ($result->showRollback) {
+            $rollback = $sql['rollback'];
+            if ($rollback !== []) {
+                $output->writeln('-- ROLLBACK');
+                foreach ($rollback as $statement) {
+                    $output->writeln($statement . ';');
+                }
             }
-            if (($result->planInfo['mode'] ?? null) === 'verify-chain') {
-                $output->writeln(sprintf(
-                    'Migration chain verified: %d file(s), baseline=%s, head=%s',
-                    (int)($result->planInfo['filesTotal'] ?? 0),
-                    (string)($result->planInfo['baseline'] ?? ''),
-                    (string)($result->planInfo['head'] ?? '')
-                ));
-                return;
+        }
+        if ($result->action === 'apply') {
+            $this->renderApplyOutcome($output, $result);
+        }
+    }
+
+    private function renderApplyOutcome(OutputInterface $output, SchemaResult $result): void
+    {
+        $applyMode = (string)($result->applyInfo['mode'] ?? '');
+        if ($applyMode === 'preflight') {
+            $decision = (string)($result->applyInfo['preflight']['decision'] ?? 'apply');
+            $output->writeln(sprintf(
+                'Preflight only: %d statement(s) evaluated for %s (decision: %s).',
+                $result->executedStatements,
+                $result->direction,
+                $decision
+            ));
+        } elseif ($result->hasStatementFailures()) {
+            $this->writeError($output, sprintf(
+                'Failed %d of %d statement(s) (%s).',
+                $result->applyInfo['failedStatements'],
+                $result->executedStatements,
+                $result->direction
+            ));
+            foreach ($result->applyInfo['errors'] as $error) {
+                $this->writeError($output, $error);
             }
-            $output->writeln('Migration plan written to ' . $result->outPath);
+        } elseif ($result->executedStatements === 0) {
+            $output->writeln(sprintf('No statements to apply (%s).', $result->direction));
+        } elseif ($result->skipped) {
+            $output->writeln(sprintf(
+                'Skipped: migration already applied for %s.',
+                $result->direction
+            ));
+        } elseif ($result->dryRun) {
+            $output->writeln(sprintf(
+                'Dry run: %d statement(s) prepared for %s.',
+                $result->executedStatements,
+                $result->direction
+            ));
+        } else {
+            $output->writeln(sprintf(
+                'Applied %d statement(s) (%s).',
+                $result->executedStatements,
+                $result->direction
+            ));
+        }
+        if ($result->applyReportPath !== null) {
+            $output->writeln('Apply report written to ' . $result->applyReportPath);
+        }
+    }
+
+    private function renderStatus(OutputInterface $output, SchemaResult $result): void
+    {
+        $payload = is_array($result->status) ? $result->status : [];
+        if ($result->json) {
+            $this->writeJson($output, $payload, $result->pretty);
             return;
         }
 
-        if ($result->sqlDiff !== null) {
-            if ($result->json) {
-                if ($result->action === 'apply') {
-                    $payload = [
-                        'sqlDiff' => $result->sqlDiff,
-                        'apply' => $result->applyInfo ?? [
-                            'mode' => $result->dryRun ? 'dry-run' : 'execute',
-                            'direction' => $result->direction,
-                            'applied' => $result->applied,
-                            'skipped' => $result->skipped,
-                            'forced' => false,
-                            'statementsTotal' => $result->executedStatements,
-                        ],
-                    ];
-                    if ($result->applyReportPath !== null && $result->applyReportPath !== '') {
-                        $payload['reportPath'] = $result->applyReportPath;
-                    }
-                    $this->writeJson($output, $payload, $result->pretty);
-                    return;
-                }
-                $this->writeJson($output, $result->sqlDiff, $result->pretty);
-                return;
-            }
-            $sql = $result->sqlDiff;
-            $statements = $result->action === 'apply' && $result->direction === 'down'
-                ? $sql['rollback']
-                : $sql['statements'];
-            foreach ($sql['idempotencyWarnings'] as $warning) {
-                $output->writeln('-- IDEMPOTENCY: ' . $this->sanitizeConsoleMessage($warning));
-            }
-            foreach ($sql['manual'] as $entry) {
-                $message = (string)($entry['message'] ?? 'manual migration zone');
-                $type = (string)($entry['type'] ?? 'manual');
-                $output->writeln('-- MANUAL [' . $this->sanitizeConsoleMessage($type) . ']: ' . $this->sanitizeConsoleMessage($message));
-            }
-            $output->writeln('-- ROLLBACK POLICY: ' . $sql['rollbackPolicy']['mode']);
-            foreach ($sql['rollbackPolicy']['reasons'] as $reason) {
-                $output->writeln('-- ROLLBACK REASON: ' . $this->sanitizeConsoleMessage($reason));
-            }
-            foreach (['up', 'down'] as $dir) {
-                $risk = $sql['risk'][$dir];
-                $output->writeln(sprintf(
-                    '-- RISK %s: %s (safe=%d, recheck=%d, manual=%d)',
-                    strtoupper($dir),
-                    $this->sanitizeConsoleMessage($risk['overall']),
-                    $risk['summary']['safe'],
-                    $risk['summary']['recheck'],
-                    $risk['summary']['manual']
-                ));
-            }
-            $output->writeln('-- IDEMPOTENT: ' . ($sql['idempotent'] ? 'yes' : 'no'));
-            if ($result->action === 'apply' && is_array($result->applyInfo['preflight'] ?? null)) {
-                $preflight = $result->applyInfo['preflight'];
-                $decision = (string)($preflight['decision'] ?? 'apply');
-                $output->writeln('-- PREFLIGHT: ' . $this->sanitizeConsoleMessage($decision));
-                foreach ((array)($preflight['reasons'] ?? []) as $reason) {
-                    $output->writeln('-- PREFLIGHT REASON: ' . $this->sanitizeConsoleMessage((string)$reason));
-                }
-            }
-            foreach ($statements as $statement) {
-                $output->writeln($statement . ';');
-            }
-            if ($result->showRollback) {
-                $rollback = $sql['rollback'];
-                if ($rollback !== []) {
-                    $output->writeln('-- ROLLBACK');
-                    foreach ($rollback as $statement) {
-                        $output->writeln($statement . ';');
-                    }
-                }
-            }
-            if ($result->action === 'apply') {
-                $applyMode = (string)($result->applyInfo['mode'] ?? '');
-                if ($applyMode === 'preflight') {
-                    $decision = (string)($result->applyInfo['preflight']['decision'] ?? 'apply');
-                    $output->writeln(sprintf(
-                        'Preflight only: %d statement(s) evaluated for %s (decision: %s).',
-                        $result->executedStatements,
-                        $result->direction,
-                        $decision
-                    ));
-                } elseif ($result->skipped) {
-                    $output->writeln(sprintf(
-                        'Skipped: migration already applied for %s.',
-                        $result->direction
-                    ));
-                } elseif ($result->dryRun) {
-                    $output->writeln(sprintf(
-                        'Dry run: %d statement(s) prepared for %s.',
-                        $result->executedStatements,
-                        $result->direction
-                    ));
-                } else {
-                    $output->writeln(sprintf(
-                        'Applied %d statement(s) (%s).',
-                        $result->executedStatements,
-                        $result->direction
-                    ));
-                }
-                if ($result->applyReportPath !== null && $result->applyReportPath !== '') {
-                    $output->writeln('Apply report written to ' . $result->applyReportPath);
-                }
-            }
+        $driver = (string)($payload['driver'] ?? 'unknown');
+        $tableExists = (bool)($payload['tableExists'] ?? false);
+        $limit = (int)($payload['limit'] ?? 0);
+        $summary = is_array($payload['summary'] ?? null) ? $payload['summary'] : [];
+        $rows = is_array($payload['rows'] ?? null) ? $payload['rows'] : [];
+        $output->writeln(sprintf(
+            'Schema status: driver=%s table=%s limit=%d',
+            $driver,
+            $tableExists ? 'present' : 'missing',
+            $limit
+        ));
+        if (!$tableExists) {
+            $output->writeln('No schema_migrations table found.');
             return;
         }
 
+        $output->writeln(sprintf(
+            'Summary: total=%d success=%d failed=%d running=%d other=%d',
+            (int)($summary['total'] ?? 0),
+            (int)($summary['success'] ?? 0),
+            (int)($summary['failed'] ?? 0),
+            (int)($summary['running'] ?? 0),
+            (int)($summary['other'] ?? 0)
+        ));
+        $lastAppliedAt = $summary['lastAppliedAt'] ?? null;
+        if (is_string($lastAppliedAt) && $lastAppliedAt !== '') {
+            $output->writeln('Last applied at: ' . $lastAppliedAt);
+        }
+        if ($rows === []) {
+            $output->writeln('No migration history entries.');
+            return;
+        }
+        foreach ($rows as $entry) {
+            if (!is_array($entry)) {
+                continue;
+            }
+            $status = strtoupper((string)($entry['status'] ?? 'unknown'));
+            $direction = strtoupper((string)($entry['direction'] ?? '-'));
+            $migrationId = (string)($entry['migrationId'] ?? '');
+            $statements = (int)($entry['statementsCount'] ?? 0);
+            $actor = (string)($entry['actor'] ?? '-');
+            $appliedAt = (string)($entry['appliedAt'] ?? '');
+            $output->writeln(sprintf(
+                '[%s] %s migration=%s statements=%d actor=%s appliedAt=%s',
+                $status,
+                $direction,
+                $migrationId,
+                $statements,
+                $actor !== '' ? $actor : '-',
+                $appliedAt !== '' ? $appliedAt : '-'
+            ));
+            $error = (string)($entry['error'] ?? '');
+            if ($error !== '') {
+                $output->writeln('  error: ' . $this->sanitizeConsoleMessage($error));
+            }
+        }
+    }
+
+    private function renderPlan(OutputInterface $output, SchemaResult $result): void
+    {
+        if ($result->json) {
+            $payload = [
+                'planInfo' => $result->planInfo,
+            ];
+            if ($result->plan !== null) {
+                $payload['plan'] = $result->plan;
+            }
+            $this->writeJson($output, $payload, $result->pretty);
+            return;
+        }
+        if (($result->planInfo['mode'] ?? null) === 'verify') {
+            $output->writeln('Migration plan verified: ' . $result->outPath);
+            return;
+        }
+        if (($result->planInfo['mode'] ?? null) === 'verify-chain') {
+            $output->writeln(sprintf(
+                'Migration chain verified: %d file(s), baseline=%s, head=%s',
+                (int)($result->planInfo['filesTotal'] ?? 0),
+                (string)($result->planInfo['baseline'] ?? ''),
+                (string)($result->planInfo['head'] ?? '')
+            ));
+            return;
+        }
+        $output->writeln('Migration plan written to ' . $result->outPath);
+    }
+
+    private function renderStructuralDiff(OutputInterface $output, SchemaResult $result): void
+    {
         $diff = $result->diff ?? ['changes' => []];
         if ($result->compatibility !== null) {
             $diff['compatibility'] = $result->compatibility;

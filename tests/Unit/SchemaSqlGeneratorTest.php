@@ -48,8 +48,12 @@ final class SchemaSqlGeneratorTest extends TestCase
         $table = static fn(string $type): array => ['notes' => ['columns' => ['id' => ['type' => $type, 'nullable' => false]]]];
         $from = ['driver' => $driver, 'tables' => $table($type)];
         $to = ['tables' => $table('integer')];
-        $diff = (new SchemaDiffer())->diff($from, $to);
-        $sql = (new SchemaSqlGenerator())->generate($from, $to);
+        $differ = new SchemaDiffer();
+        $generator = new SchemaSqlGenerator();
+        $diff = $differ->diff($from, $to);
+        [$sql, $changes] = $generator->generateWithChanges($from, $to);
+        self::assertSame($diff, $differ->describe($changes));
+        self::assertSame($sql, $generator->generate($from, $to));
         self::assertSame($same, $diff['changes'] === []);
         self::assertSame($same, $sql['statements'] === []);
         self::assertSame($same, $sql['rollback'] === []);
