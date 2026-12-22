@@ -1,4 +1,91 @@
+includes:
+    - tests/Support/phpstan-memcached.php
+    - vendor/phpstan/phpstan-strict-rules/rules.neon
+    - vendor/spaze/phpstan-disallowed-calls/extension.neon
+    - vendor/spaze/phpstan-disallowed-calls/disallowed-execution-calls.neon
+    - vendor/spaze/phpstan-disallowed-calls/disallowed-dangerous-calls.neon
+    - vendor/spaze/phpstan-disallowed-calls/disallowed-insecure-calls.neon
+
 parameters:
     level: 6
     paths:
         - src
+
+    strictRules:
+        allRules: false
+        disallowedBacktick: true
+        disallowedImplicitArrayCreation: true
+        overwriteVariablesWithLoop: true
+        requireParentConstructorCall: true
+        strictFunctionCalls: true
+        strictArrayFilter: true
+        dynamicCallOnStaticMethod: true
+        switchConditionsMatchingType: true
+        illegalConstructorMethodCall: true
+        matchingInheritedMethodNames: true
+        closureUsesThis: true
+
+    disallowedFunctionCalls:
+        # Existing cache keys, statement identifiers and the plan v1 format.
+        -
+            function: 'sha1()'
+            message: 'Use SHA-256 for new digests.'
+            allowInMethods:
+                - 'Archetype\Cache\RegionKeySpace::__construct()'
+                - 'Archetype\Cache\RegionKeySpace::entryKey()'
+                - 'Archetype\Cache\RegionKeySpace::lockKey()'
+                - 'Archetype\Codegen\Generator\PhpLiteral::renderSqlNowdoc()'
+                - 'Archetype\Diagnostics\QueryNPlusOneDetector::bindKey()'
+                - 'Archetype\Tool\SchemaMigration::__construct()'
+                - 'Archetype\Tool\SchemaPlan::checksum()'
+        -
+            function: 'realpath()'
+            message: 'Check local names through LocalPath::resolve().'
+            allowInMethods:
+                - 'Archetype\Util\LocalPath::resolve()'
+        -
+            function: ['file()', 'readfile()', 'parse_ini_file()']
+            message: 'Check local input and read through LocalPath::read().'
+        -
+            function: 'file_get_contents()'
+            message: 'Read canonical local files through LocalPath::read().'
+            allowInMethods:
+                - 'Archetype\Util\LocalPath::read()'
+        -
+            function: 'file_put_contents()'
+            message: 'Use the appropriate publisher or SchemaFiles::write().'
+            allowInMethods:
+                - 'Archetype\Tool\SchemaFiles::write()'
+        -
+            function: 'fopen()'
+            message: 'Open only validated hook files, exclusive staging files or private query revision files.'
+            allowInMethods:
+                - 'Archetype\Tool\HookSecurityPolicy::assertHookShebangAllowedForStrictPolicy()'
+                - 'Archetype\Codegen\Output\FilePublication::stage()'
+                - 'Archetype\Cache\FileQueryRevisions::open()'
+        -
+            function: 'proc_open()'
+            message: 'Only schema hooks can start a subprocess.'
+            allowInMethods:
+                - 'Archetype\Tool\SchemaHooks::runScript()'
+        -
+            function: 'simplexml_load_*()'
+            message: 'Use XmlLoader::parse() for mapper XML.'
+    disallowedMethodCalls:
+        -
+            method: 'DOMDocument::loadXML()'
+            message: 'Use XmlLoader::parse() for mapper XML.'
+            allowInMethods:
+                - 'Archetype\Codegen\Parser\XmlLoader::parse()'
+        -
+            method: 'DOMDocument::load()'
+            message: 'Read bounded local input before parsing XML.'
+        -
+            method: 'DOMDocument::xinclude()'
+            message: 'Mapping files cannot load external includes.'
+    disallowedConstants:
+        - {constant: 'LIBXML_NOENT'}
+        - {constant: 'LIBXML_DTDLOAD'}
+        - {constant: 'LIBXML_DTDATTR'}
+        - {constant: 'LIBXML_DTDVALID'}
+        - {constant: 'LIBXML_PARSEHUGE'}

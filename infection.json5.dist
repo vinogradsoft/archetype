@@ -1,0 +1,17 @@
+{
+  "$schema": "vendor/infection/infection/resources/schema.json",
+  "source": {
+    "directories": ["src"]
+  },
+  "threads": 2,
+  "timeout": 10,
+  "timeoutsAsEscaped": true,
+  "maxTimeouts": 0,
+  "logs": {
+    "text": "var/infection/infection.log",
+    "summaryJson": "var/infection/summary.json"
+  },
+  "mutators": {
+    "@default": true
+  }
+}
