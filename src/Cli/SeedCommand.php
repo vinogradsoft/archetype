@@ -23,7 +23,7 @@ final class SeedCommand extends ScriptCommand
             ->addOption('db', null, InputOption::VALUE_REQUIRED, 'Select DB driver (pg|mysql)')
             ->addOption('schema', null, InputOption::VALUE_REQUIRED, 'Override schema/database name')
             ->addOption('pattern', null, InputOption::VALUE_REQUIRED, 'Mask for directory scan (default: *.sql)')
-            ->addOption('truncate', null, InputOption::VALUE_NONE, 'Truncate tables before loading')
+            ->addOption('truncate', null, InputOption::VALUE_NONE, 'Clear application tables in the selected schema or database before loading')
             ->addOption('dry-run', null, InputOption::VALUE_NONE, 'Show files and exit without executing');
     }
 
@@ -38,8 +38,8 @@ final class SeedCommand extends ScriptCommand
         $options = new SeedOptions(
             inputPath: $in,
             db: $this->optionOrNull($input, 'db'),
-            schema: $this->optionOrNull($input, 'schema'),
-            pattern: (string)($input->getOption('pattern') ?: '*.sql'),
+            schema: $input->getOption('schema'),
+            pattern: (string)($input->getOption('pattern') ?? '*.sql'),
             truncate: (bool)$input->getOption('truncate'),
             dryRun: (bool)$input->getOption('dry-run'),
         );
