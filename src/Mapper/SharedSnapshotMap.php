@@ -15,6 +15,100 @@ final class SharedSnapshotMap
     /** @var list<\WeakMap<object, GraphWrite>> */
     private array $writeCaptures = [];
 
+    /** @var \WeakMap<object, array<string, true>>|null Properties actually read, independent of the update mask. */
+    private ?\WeakMap $loaded = null;
+
+    /**
+     * @internal
+     * @param array<string, true> $properties
+     */
+    public function recordLoaded(object $entity, array $properties): void
+    {
+        $this->loaded ??= new \WeakMap();
+        $this->loaded[$entity] = isset($this->loaded[$entity]) ? $properties + $this->loaded[$entity] : $properties;
+    }
+
+    /** @internal Newly constructed and explicitly attached objects are supplied by the application. */
+    public function recordRelation(
+        object $entity,
+        string $property,
+        ?TransactionExecutor $tx,
+        ?TransactionExecutor $source = null,
+    ): void {
+        if (!isset($this->loaded[$entity]) || isset($this->loaded[$entity][$property])) {
+            return;
+        }
+        $this->loaded[$entity][$property] = true;
+        if ($tx === null && $source === null) {
+            return;
+        }
+        $target = \WeakReference::create($entity);
+        $forget = static function (self $store) use ($target, $property): void {
+            $owner = $target->get();
+            if ($owner !== null && isset($store->loaded[$owner])) {
+                $loaded = $store->loaded[$owner];
+                unset($loaded[$property]);
+                $store->loaded[$owner] = $loaded;
+            }
+        };
+        if ($tx !== null) {
+            $this->discardWhen($tx, $forget);
+        }
+        if ($source !== null && $source !== $tx) {
+            $this->discardWhen($source, $forget);
+        }
+    }
+
+    /**
+     * @internal
+     * @param array<string, true> $properties
+     */
+    public function covers(object $entity, array $properties): bool
+    {
+        $loaded = $this->loaded[$entity] ?? null;
+        return $loaded === null || $loaded === $properties || array_diff_key($properties, $loaded) === [];
+    }
+
+    /**
+     * @internal
+     * @param array<string, true> $properties
+     */
+    public function requireLoaded(object $entity, array $properties): void
+    {
+        if (!$this->covers($entity, $properties)) {
+            $missing = array_keys(array_diff_key($properties, $this->loaded[$entity]));
+            throw new \LogicException('Cannot update partially loaded ' . $entity::class . '. Load ' . implode(', ', $missing) . ' first.');
+        }
+    }
+
+    /**
+     * @internal
+     * @return array<string, true>
+     */
+    public function loadedProperties(object $entity): array
+    {
+        return $this->loaded[$entity] ?? [];
+    }
+
+    /**
+     * @internal An identifier is checked separately against the identity key.
+     * @param array<string, mixed> $current
+     * @param array<string, true> $ids
+     */
+    public function matches(string $type, string $key, array $current, array $ids): bool
+    {
+        $previous = $this->get($type, $key);
+        if ($previous === null) {
+            return false;
+        }
+        foreach ($current as $property => $value) {
+            if (!isset($ids[$property]) && (!array_key_exists($property, $previous) || $previous[$property] !== $value)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     /**
      * @internal Track only graph writes in this operation. Reads, attach and snapshot() do not cover pending SQL.
      * @param callable(\WeakMap<object, GraphWrite>):mixed $operation
@@ -60,10 +154,16 @@ final class SharedSnapshotMap
         }
 
         $changed = [];
+        // Two generated maps can track different projections of the same object.
+        // A default value outside the original projection is not an edit.
+        $fromRead = isset($this->loaded[$entity]);
         foreach ($current as $key => $value) {
-            if (!array_key_exists($key, $previous) || $previous[$key] !== $value) {
+            if (array_key_exists($key, $previous) ? $previous[$key] !== $value : !$fromRead) {
                 $changed[$key] = true;
             }
+        }
+        if ($fromRead) {
+            return $changed;
         }
         foreach ($previous as $key => $_) {
             if (!array_key_exists($key, $current)) {

@@ -6,7 +6,7 @@ namespace Archetype\Database;
 /** @internal Pin the original transaction or savepoint across calls to application code. */
 final readonly class TransactionScope
 {
-    private int $level;
+    public int $level;
     private ?int $id;
 
     public function __construct(public TransactionExecutor $executor)

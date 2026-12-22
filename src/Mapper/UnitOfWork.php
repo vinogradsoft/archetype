@@ -10,6 +10,7 @@ use Archetype\Event\EntityEventArgs;
 use Archetype\Event\EventManager;
 use Archetype\Event\Events;
 use Archetype\Event\FlushEventArgs;
+use Archetype\Util\Identifier;
 
 class UnitOfWork implements ChangeTracker
 {
@@ -269,7 +270,7 @@ class UnitOfWork implements ChangeTracker
     #[\Override]
     public function removeOrphans(object $owner, string $relation, iterable $items): void
     {
-        if (!$this->isValidRelationName($relation)) {
+        if (!Identifier::isValid($relation)) {
             throw new \RuntimeException("Invalid relation name: {$relation}");
         }
         $mapper = $this->mapperRegistry->getWriteMapper($owner::class);
@@ -289,7 +290,7 @@ class UnitOfWork implements ChangeTracker
     #[\Override]
     public function removeOrphansByOwner(object $owner, string $relation): void
     {
-        if (!$this->isValidRelationName($relation)) {
+        if (!Identifier::isValid($relation)) {
             throw new \RuntimeException("Invalid relation name: {$relation}");
         }
         $mapper = $this->mapperRegistry->getWriteMapper($owner::class);
@@ -434,11 +435,6 @@ class UnitOfWork implements ChangeTracker
         $eventManager->dispatchEvent($eventName, new EntityEventArgs($this, $entity, $fields));
     }
 
-    private function isValidRelationName(string $relation): bool
-    {
-        return preg_match('/^[a-zA-Z_][a-zA-Z0-9_]*$/', $relation) === 1;
-    }
-
     /**
      * @param array<array-key, mixed> $fields
      * @return array<string, true>
@@ -456,7 +452,7 @@ class UnitOfWork implements ChangeTracker
             } else {
                 $field = null;
             }
-            if ($field === null || $field === '' || !$this->isValidRelationName($field)) {
+            if ($field === null || !Identifier::isValid($field)) {
                 $label = is_string($value) ? $value : (is_string($key) ? $key : '');
                 throw new \RuntimeException("Invalid dirty field name: {$label}");
             }

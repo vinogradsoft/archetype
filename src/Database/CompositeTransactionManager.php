@@ -157,6 +157,6 @@ final class CompositeTransactionManager extends AbstractDbTransactionExecutor
     {
         $childNames = array_map(static fn(TransactionExecutor $tx): string => $tx->getName(), $this->transactions);
         sort($childNames, SORT_STRING);
-        return $this->name . (empty($childNames) ? '' : '_' . implode('_', $childNames));
+        return $this->name . ($childNames === [] ? '' : '_' . implode('_', $childNames));
     }
 }
