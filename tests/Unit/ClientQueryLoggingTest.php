@@ -180,6 +180,46 @@ final class ClientQueryLoggingTest extends TestCase
         self::assertIsFloat($calls[1][4]);
     }
 
+    public function testHttpWritesPreservePathCountPrecedenceAndLogFailuresOnce(): void
+    {
+        foreach (['update', 'delete'] as $operation) {
+            $sql = strtoupper($operation) . ' example';
+            $requests = $events = [];
+            $responses = ['{"rowCount":"0","affected":9}', '{"rowCount":null,"affected":"2"}', '{}', '{'];
+            $transport = $this->createStub(HttpTransportInterface::class);
+            $transport->method('postJson')->willReturnCallback(
+                static function (string $uri, array $headers, string $json) use (&$requests, &$responses): HttpTransportResponse {
+                    $requests[] = [$uri, $json];
+                    return new HttpTransportResponse(200, array_shift($responses));
+                },
+            );
+            $client = new HttpClient(
+                $transport, new SimpleHttpAccess('remote', 'https://example.test/'),
+                logger: static function ($kind, $query, $params, $connection) use (&$events): void {
+                    $events[] = [$kind, $query, $params, $connection];
+                },
+            );
+            self::assertSame(['rowCount' => 0], $client->$operation($sql, ['v' => 1]));
+            self::assertSame(['rowCount' => 2], $client->$operation($sql));
+            self::assertSame(['rowCount' => 0], $client->$operation($sql));
+            try {
+                $client->$operation($sql);
+                self::fail('Malformed JSON must fail');
+            } catch (\RuntimeException $failure) {
+                self::assertInstanceOf(\JsonException::class, $failure->getPrevious());
+            }
+            $url = 'https://example.test/' . $operation;
+            self::assertSame([
+                [$url, '{"query":"' . $sql . '","bind":{"v":1}}'],
+                ...array_fill(0, 3, [$url, '{"query":"' . $sql . '","bind":{}}']),
+            ], $requests);
+            self::assertSame([
+                [$operation, $sql, ['v' => 1], 'remote'],
+                ...array_fill(0, 3, [$operation, $sql, null, 'remote']),
+            ], $events);
+        }
+    }
+
     /** @requires extension pdo_sqlite */
     public function testOverlappingCursorsLogOnCloseWithTheirOwnParameters(): void
     {

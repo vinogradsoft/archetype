@@ -68,29 +68,22 @@ final class NativeHttpTransport implements HttpTransportInterface
         string $body,
         float $timeoutSeconds
     ): HttpTransportResponse {
-        $this->assertHttpUriScheme($uri);
-        $resolveEntries = $this->buildResolveEntries($uri);
+        $endpoint = HttpSecurityValidator::transportEndpoint($uri, 'native');
+        $resolveEntries = $this->buildResolveEntries($endpoint);
         $options = $this->buildCurlOptions($headers, $body, $timeoutSeconds, $resolveEntries);
 
         try {
             $result = ($this->curlPerformer)($uri, $options);
         } catch (\Throwable $error) {
-            $safeUri = ExceptionMessageSanitizer::redactUriForExceptionMessage($uri);
-            $safeMessage = ExceptionMessageSanitizer::sanitizeAndRedactSecrets($error->getMessage(), 512);
-            $safeMessage = str_replace($uri, $safeUri, $safeMessage);
-            throw new \RuntimeException("HTTP request failed ({$safeUri}): {$safeMessage}");
+            throw new \RuntimeException(ExceptionMessageSanitizer::transportError($error->getMessage(), $uri));
         }
 
         return new HttpTransportResponse(
-            statusCode: (int)$result['statusCode'],
-            body: (string)$result['body']
+            statusCode: $result['statusCode'],
+            body: $result['body']
         );
     }
 
-    /**
-     * @param array<string,string> $headers
-     * @return array<int,mixed>
-     */
     /**
      * @param array<string,string> $headers
      * @param list<string> $resolveEntries CURLOPT_RESOLVE entries (e.g. ["host:port:ip1,ip2"])
@@ -99,8 +92,10 @@ final class NativeHttpTransport implements HttpTransportInterface
     private function buildCurlOptions(array $headers, string $body, float $timeoutSeconds, array $resolveEntries = []): array
     {
         $timeoutMs = max(1, (int)ceil($timeoutSeconds * 1000));
-        $headerLines = $this->formatHeaders($headers);
-        $curlHeaders = $headerLines === '' ? [] : explode("\r\n", $headerLines);
+        $curlHeaders = [];
+        foreach ($headers as $name => $value) {
+            $curlHeaders[] = $name . ': ' . HttpHeaders::value($name, $value);
+        }
 
         $options = [
             CURLOPT_POST => true,
@@ -141,31 +136,22 @@ final class NativeHttpTransport implements HttpTransportInterface
     /**
      * Builds CURLOPT_RESOLVE entries from the resolve provider for DNS pinning.
      *
+     * @param array{scheme:string,host:string,port?:int,...} $parts
      * @return list<string> Entries like ["host:port:ip1,ip2"], or empty if pinning is not applicable.
      */
-    private function buildResolveEntries(string $uri): array
+    private function buildResolveEntries(array $parts): array
     {
         if ($this->resolveProvider === null) {
             return [];
         }
 
-        $parts = parse_url($uri);
-        if (!is_array($parts)) {
-            return [];
-        }
-
-        $host = strtolower((string)($parts['host'] ?? ''));
-        if ($host === '') {
-            return [];
-        }
-
+        $host = strtolower($parts['host']);
         // IP literal — no DNS to rebind, skip pinning.
         if (filter_var($host, FILTER_VALIDATE_IP) !== false) {
             return [];
         }
 
-        $scheme = strtolower((string)($parts['scheme'] ?? ''));
-        $port = isset($parts['port']) ? (int)$parts['port'] : ($scheme === 'https' ? 443 : 80);
+        $port = $parts['port'] ?? (strtolower($parts['scheme']) === 'https' ? 443 : 80);
 
         $ips = ($this->resolveProvider)($host, $port);
         if ($ips === []) {
@@ -204,70 +190,8 @@ final class NativeHttpTransport implements HttpTransportInterface
         }
 
         return [
-            'statusCode' => (int)curl_getinfo($handle, CURLINFO_RESPONSE_CODE),
+            'statusCode' => curl_getinfo($handle, CURLINFO_RESPONSE_CODE),
             'body' => $result,
         ];
     }
-
-    private function assertHttpUriScheme(string $uri): void
-    {
-        $parts = parse_url($uri);
-        $scheme = is_array($parts) ? strtolower((string)($parts['scheme'] ?? '')) : '';
-        if ($scheme === 'http' || $scheme === 'https') {
-            return;
-        }
-
-        $safeUri = ExceptionMessageSanitizer::redactUriForExceptionMessage($uri);
-        throw new \RuntimeException(
-            "HTTP request failed ({$safeUri}): native transport supports only absolute http(s) URIs"
-        );
-    }
-
-    /**
-     * @param array<string,string> $headers
-     */
-    private function formatHeaders(array $headers): string
-    {
-        $lines = [];
-        foreach ($headers as $name => $value) {
-            $normalizedName = $this->normalizeHeaderName($name);
-            $normalizedValue = $this->normalizeHeaderValue($value, $normalizedName);
-            $lines[] = $normalizedName . ': ' . $normalizedValue;
-        }
-
-        return implode("\r\n", $lines);
-    }
-
-    private function normalizeHeaderName(mixed $name): string
-    {
-        if (!is_string($name)) {
-            throw new \RuntimeException('HTTP header name must be string.');
-        }
-        if ($name !== trim($name)) {
-            throw new \RuntimeException('HTTP header name must not contain leading/trailing whitespace.');
-        }
-        $normalized = $name;
-        if ($normalized === '') {
-            throw new \RuntimeException('HTTP header name must not be empty.');
-        }
-        if (preg_match('/^[!#$%&*+.^_`|~0-9A-Za-z-]+$/', $normalized) !== 1) {
-            throw new \RuntimeException("HTTP header name '{$normalized}' contains invalid characters.");
-        }
-
-        return $normalized;
-    }
-
-    private function normalizeHeaderValue(mixed $value, string $name): string
-    {
-        if (!is_scalar($value) && $value !== null) {
-            throw new \RuntimeException("HTTP header '{$name}' value must be scalar.");
-        }
-        $normalized = (string)$value;
-        if (preg_match('/[\r\n\x00]/', $normalized) === 1) {
-            throw new \RuntimeException("HTTP header '{$name}' value contains forbidden characters.");
-        }
-
-        return $normalized;
-    }
-
 }

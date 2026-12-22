@@ -9,6 +9,17 @@ use PHPUnit\Framework\TestCase;
 
 final class RetryPolicyTest extends TestCase
 {
+    public function testDriverCodesMatchExactlyAfterTrimmingAndIgnoreZero(): void
+    {
+        $policy = new RetryPolicy(sqlStates: [], driverCodes: [0, '0', '', 1213, ' 1213 ', '01205']);
+        self::assertTrue($policy->isRetriable(new \RuntimeException('deadlock', 1213)));
+        self::assertFalse($policy->isRetriable(new \RuntimeException('no code')));
+        self::assertFalse($policy->isRetriable(new \RuntimeException('different code', 1205)));
+        $exception = new \PDOException();
+        $exception->errorInfo = ['HY000', '01205'];
+        self::assertTrue($policy->isRetriable($exception));
+    }
+
     public function testDetectsSqlStateFromException(): void
     {
         $policy = new RetryPolicy(maxRetries: 1, baseDelayMs: 0, maxDelayMs: 0, jitter: 0.0);

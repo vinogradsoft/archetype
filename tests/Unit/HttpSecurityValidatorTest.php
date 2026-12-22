@@ -6,8 +6,29 @@ namespace Test\Unit;
 use Archetype\Database\HttpSecurityValidator;
 use PHPUnit\Framework\TestCase;
 
+/** @group security */
 final class HttpSecurityValidatorTest extends TestCase
 {
+    public function testMalformedResolverResultCannotBecomeAnEmptyIpList(): void
+    {
+        $validator = new HttpSecurityValidator(static fn() => false);
+        $this->expectException(\TypeError::class);
+        $validator->validateHttpEndpoint('profiles', 'base_uri', 'https://api.example.test', false, false, []);
+    }
+
+    public function testResolverMayReturnSparseKeysButAllAddressesAreChecked(): void
+    {
+        $ips = [2 => ' 8.8.8.8 ', 5 => '8.8.8.8', 9 => '2001:4860:4860::8888'];
+        $validator = new HttpSecurityValidator(static fn(string $host): array => $ips);
+        $endpoint = ['profiles', 'base_uri', 'https://api.example.test', false, true, []];
+        self::assertSame(['8.8.8.8', '2001:4860:4860::8888'], $validator->validateHttpEndpoint(...$endpoint));
+
+        $mixed = new HttpSecurityValidator(static fn(string $host): array => $ips + [15 => '127.0.0.1']);
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage("resolves to private/reserved IP '127.0.0.1'");
+        $mixed->validateHttpEndpoint(...$endpoint);
+    }
+
     public function testValidationRedactsUserinfoAndQueryInExceptionMessage(): void
     {
         $validator = new HttpSecurityValidator();
@@ -49,27 +70,23 @@ final class HttpSecurityValidatorTest extends TestCase
 
     public function testNormalizeHostAllowlistNormalizesCaseAndDropsEmptyEntries(): void
     {
-        $validator = new HttpSecurityValidator();
-
         self::assertSame(
             ['api.example.test', 'auth.example.test'],
-            $validator->normalizeHostAllowlist(['API.EXAMPLE.TEST', '', 'auth.example.test'], 'profiles')
+            HttpSecurityValidator::normalizeHostAllowlist(['API.EXAMPLE.TEST', '', 'auth.example.test'], 'profiles')
         );
     }
 
     public function testNormalizeHostAllowlistRejectsWhitespaceAndControlChars(): void
     {
-        $validator = new HttpSecurityValidator();
-
         try {
-            $validator->normalizeHostAllowlist([' api.example.test'], 'profiles');
+            HttpSecurityValidator::normalizeHostAllowlist([' api.example.test'], 'profiles');
             self::fail('Expected exception.');
         } catch (\RuntimeException $e) {
             self::assertStringContainsString('leading/trailing whitespace', $e->getMessage());
         }
 
         try {
-            $validator->normalizeHostAllowlist(["api.example\n.test"], 'profiles');
+            HttpSecurityValidator::normalizeHostAllowlist(["api.example\n.test"], 'profiles');
             self::fail('Expected exception.');
         } catch (\RuntimeException $e) {
             self::assertStringContainsString('contains control characters', $e->getMessage());

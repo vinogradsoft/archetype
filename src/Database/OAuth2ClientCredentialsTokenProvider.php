@@ -62,9 +62,7 @@ final class OAuth2ClientCredentialsTokenProvider implements TokenProvider
                 5.0
             );
         } catch (\Throwable $e) {
-            $safeMessage = ExceptionMessageSanitizer::sanitizeAndRedactSecrets($e->getMessage(), 512);
-            $safeTokenUrl = ExceptionMessageSanitizer::redactUriForExceptionMessage($this->tokenUrl);
-            $safeMessage = str_replace($this->tokenUrl, $safeTokenUrl, $safeMessage);
+            $safeMessage = ExceptionMessageSanitizer::requestError($e->getMessage(), $this->tokenUrl);
             throw new \RuntimeException("OAuth2 token request failed: {$safeMessage}", (int)$e->getCode(), $e);
         }
 

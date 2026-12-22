@@ -121,7 +121,7 @@ final class HttpOAuth2FlowTest extends TestCase
                 'token_url' => 'https://auth.example.test/oauth/token',
                 'client_id' => 'cid',
                 'client_secret' => 'csecret',
-                'extra_form' => ['scope' => 'profiles.read'],
+                'extra_form' => ['scope' => 'profiles.read', 'audience' => 'profiles'],
             ],
         ]);
 
@@ -138,6 +138,7 @@ final class HttpOAuth2FlowTest extends TestCase
         self::assertSame('cid', $tokenReq['form']['client_id'] ?? null);
         self::assertSame('csecret', $tokenReq['form']['client_secret'] ?? null);
         self::assertSame('profiles.read', $tokenReq['form']['scope'] ?? null);
+        self::assertSame('profiles', $tokenReq['form']['audience'] ?? null);
 
         $selectReq = $transport->calls[1];
         self::assertSame('json', $selectReq['kind']);

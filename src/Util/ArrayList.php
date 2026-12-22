@@ -92,11 +92,9 @@ class ArrayList implements Collection
      */
     public function remove(int|string $index): ?object
     {
-        if ($value = $this->elements[$index] ?? null) {
-            unset($this->elements[$index]);
-            return $value;
-        }
-        return null;
+        $value = $this->elements[$index] ?? null;
+        unset($this->elements[$index]);
+        return $value;
     }
 
     /**
@@ -124,7 +122,7 @@ class ArrayList implements Collection
      */
     public function isEmpty(): bool
     {
-        return empty($this->elements);
+        return $this->elements === [];
     }
 
     /**

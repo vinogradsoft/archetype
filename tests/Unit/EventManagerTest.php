@@ -16,6 +16,21 @@ use Test\Support\RecordingTransactionExecutor;
 
 final class EventManagerTest extends TestCase
 {
+    public function testNamedMethodWinsOverInvocationForAnInvokableListener(): void
+    {
+        $events = new EventManager();
+        $listener = new class {
+            public array $calls = [];
+            public function changed(object $args): void { $this->calls[] = ['method', $args]; }
+            public function __invoke(object $args): void { $this->calls[] = ['invoke', $args]; }
+        };
+        $args = new \stdClass();
+        $events->addEventListener(['changed', 'other'], $listener);
+        $events->dispatchEvent('changed', $args);
+        $events->dispatchEvent('other', $args);
+        self::assertSame([['method', $args], ['invoke', $args]], $listener->calls);
+    }
+
     public function testRejectsNonStringNamesInAListenerList(): void
     {
         $this->expectException(\InvalidArgumentException::class);

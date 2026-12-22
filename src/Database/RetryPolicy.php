@@ -20,8 +20,8 @@ final class RetryPolicy
     private array $driverCodes;
 
     /**
-     * @param string[]|null $sqlStates
-     * @param string[]|null $driverCodes
+     * @param (int|string)[]|null $sqlStates
+     * @param (int|string)[]|null $driverCodes
      */
     public function __construct(
         private readonly int $maxRetries = 0,
@@ -94,10 +94,7 @@ final class RetryPolicy
             if ($current instanceof AfterCommitException || $current instanceof AfterRollbackException) {
                 return [];
             }
-            $code = (string)$current->getCode();
-            if ($code !== '' && $code !== '0') {
-                $codes[] = $code;
-            }
+            $codes[] = $current->getCode();
             if ($current instanceof \PDOException) {
                 $errorInfo = (array)$current->errorInfo;
                 $sqlState = $errorInfo[0] ?? null;
@@ -114,8 +111,8 @@ final class RetryPolicy
     }
 
     /**
-     * @param string[] $codes
-     * @return string[]
+     * @param (int|string)[] $codes
+     * @return list<string>
      */
     private function normalizeCodes(array $codes): array
     {
@@ -125,8 +122,8 @@ final class RetryPolicy
             if ($code === '' || $code === '0') {
                 continue;
             }
-            $out[$code] = true;
+            $out[$code] = $code;
         }
-        return array_keys($out);
+        return array_values($out);
     }
 }

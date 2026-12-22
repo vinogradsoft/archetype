@@ -3,6 +3,8 @@ declare(strict_types=1);
 
 namespace Archetype\Database;
 
+use Archetype\Util\SingleLine;
+
 /**
  * Helpers to keep exception messages safe for logs:
  * - single-line (no CR/LF/NUL, no control chars)
@@ -16,11 +18,12 @@ final class ExceptionMessageSanitizer
 
     public static function sanitizeOneLine(string $value, int $maxLen = 256): string
     {
-        $value = self::normalizeSingleLine($value);
-        if (strlen($value) > $maxLen) {
-            return substr($value, 0, $maxLen) . '...';
-        }
-        return $value;
+        return SingleLine::format($value, $maxLen);
+    }
+
+    public static function policyLabel(string $value): string
+    {
+        return SingleLine::format($value, 128);
     }
 
     /**
@@ -28,12 +31,24 @@ final class ExceptionMessageSanitizer
      */
     public static function sanitizeAndRedactSecrets(string $value, int $maxLen = 512): string
     {
-        $value = self::redactSecrets($value);
-        $value = self::normalizeSingleLine($value);
-        if (strlen($value) > $maxLen) {
-            return substr($value, 0, $maxLen) . '...';
-        }
-        return $value;
+        return self::sanitizeOneLine(self::redactSecrets($value), $maxLen);
+    }
+
+    public static function requestError(string $message, string $uri): string
+    {
+        return self::requestDetail($message, $uri, self::redactUriForExceptionMessage($uri));
+    }
+
+    public static function transportError(string $message, string $uri): string
+    {
+        $safeUri = self::redactUriForExceptionMessage($uri);
+        return "HTTP request failed ({$safeUri}): " . self::requestDetail($message, $uri, $safeUri);
+    }
+
+    private static function requestDetail(string $message, string $uri, string $safeUri): string
+    {
+        // Redacting a token or truncating first can prevent a match and leave userinfo in the message.
+        return self::sanitizeAndRedactSecrets(str_replace($uri, $safeUri, $message));
     }
 
     /**
@@ -48,10 +63,10 @@ final class ExceptionMessageSanitizer
 
         $parts = parse_url($uri);
         if (is_array($parts)) {
-            $scheme = strtolower((string)($parts['scheme'] ?? ''));
-            $host = strtolower((string)($parts['host'] ?? ''));
+            $scheme = strtolower($parts['scheme'] ?? '');
+            $host = strtolower($parts['host'] ?? '');
             $port = $parts['port'] ?? null;
-            $path = (string)($parts['path'] ?? '');
+            $path = $parts['path'] ?? '';
 
             $safe = '';
             if ($scheme !== '') {
@@ -72,7 +87,7 @@ final class ExceptionMessageSanitizer
         }
 
         // Fallback: strip query/fragment and redact userinfo for best-effort safety.
-        $base = (string)(preg_split('/[?#]/', $uri, 2)[0] ?? $uri);
+        $base = preg_split('/[?#]/', $uri, 2)[0] ?? $uri;
         $base = preg_replace('#//[^/]*@#', '//<redacted>@', $base) ?? $base;
         return self::sanitizeOneLine($base);
     }
@@ -106,12 +121,5 @@ final class ExceptionMessageSanitizer
             $value = preg_replace($pattern, $replacement, $value) ?? $value;
         }
         return $value;
-    }
-
-    private static function normalizeSingleLine(string $value): string
-    {
-        // Keep messages single-line to avoid log injection.
-        $value = str_replace(["\r", "\n", "\0"], ['\\r', '\\n', '\\0'], $value);
-        return preg_replace('/[\\x01-\\x08\\x0B\\x0C\\x0E-\\x1F\\x7F]/', '', $value) ?? $value;
     }
 }

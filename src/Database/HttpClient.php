@@ -107,13 +107,7 @@ final class HttpClient implements Client, ProviderCapabilitiesProvider
     #[\Override]
     public function update(string $query, ?array $bindValues = null): array
     {
-        $start = $this->logger?->start();
-        try {
-            $json = $this->postJson(self::DEFAULT_PATHS['update'], ['query' => $query, 'bind' => $bindValues ?? new \stdClass()]);
-            return ['rowCount' => (int)($json['rowCount'] ?? $json['affected'] ?? 0)];
-        } finally {
-            $this->logger?->record('update', $query, $bindValues, $this->access->getName(), $start);
-        }
+        return $this->affect('update', $query, $bindValues);
     }
 
     /**
@@ -123,12 +117,22 @@ final class HttpClient implements Client, ProviderCapabilitiesProvider
     #[\Override]
     public function delete(string $query, ?array $bindValues = null): array
     {
+        return $this->affect('delete', $query, $bindValues);
+    }
+
+    /**
+     * @param 'update'|'delete' $kind
+     * @param DbBindValues|null $bindValues
+     * @return DbAffectResult
+     */
+    private function affect(string $kind, string $query, ?array $bindValues): array
+    {
         $start = $this->logger?->start();
         try {
-            $json = $this->postJson(self::DEFAULT_PATHS['delete'], ['query' => $query, 'bind' => $bindValues ?? new \stdClass()]);
+            $json = $this->postJson(self::DEFAULT_PATHS[$kind], ['query' => $query, 'bind' => $bindValues ?? new \stdClass()]);
             return ['rowCount' => (int)($json['rowCount'] ?? $json['affected'] ?? 0)];
         } finally {
-            $this->logger?->record('delete', $query, $bindValues, $this->access->getName(), $start);
+            $this->logger?->record($kind, $query, $bindValues, $this->access->getName(), $start);
         }
     }
 
@@ -170,11 +174,11 @@ final class HttpClient implements Client, ProviderCapabilitiesProvider
             ];
 
         $tokenProvider = $this->access->getTokenProvider();
-        if ($tokenProvider) {
+        if ($tokenProvider !== null) {
             $headers['Authorization'] = 'Bearer ' . $tokenProvider->getToken();
         }
 
-        $headers = $this->normalizeHeaders($headers);
+        $headers = HttpHeaders::normalize($headers);
         $body = json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
 
         $attempts = 0;
@@ -185,9 +189,9 @@ final class HttpClient implements Client, ProviderCapabilitiesProvider
                 $this->assertEndpointAllowed($uri);
                 $resp = $this->http->postJson($uri, $headers, $body, 10.0);
 
-                if ($resp->statusCode === 401 && $tokenProvider) {
+                if ($resp->statusCode === 401 && $tokenProvider !== null) {
                     $tokenProvider->refresh();
-                    $headers['Authorization'] = 'Bearer ' . $tokenProvider->getToken();
+                    $headers['Authorization'] = HttpHeaders::value('Authorization', 'Bearer ' . $tokenProvider->getToken());
                     $this->assertEndpointAllowed($uri);
                     $resp = $this->http->postJson($uri, $headers, $body, 10.0);
                 }
@@ -201,8 +205,10 @@ final class HttpClient implements Client, ProviderCapabilitiesProvider
 
                 return $this->decodeJson($resp);
 
+            } catch (InvalidHttpInput $e) {
+                throw $e;
             } catch (\JsonException $e) {
-                $safeMessage = ExceptionMessageSanitizer::sanitizeAndRedactSecrets($e->getMessage(), 512);
+                $safeMessage = ExceptionMessageSanitizer::requestError($e->getMessage(), $uri);
                 throw new \RuntimeException('Invalid JSON payload/response: ' . $safeMessage, 0, $e);
             } catch (\Throwable $e) {
                 $lastError = $e;
@@ -211,57 +217,10 @@ final class HttpClient implements Client, ProviderCapabilitiesProvider
             }
         }
         if ($lastError !== null) {
-            $safeUri = ExceptionMessageSanitizer::redactUriForExceptionMessage($uri);
-            $safeMessage = ExceptionMessageSanitizer::sanitizeAndRedactSecrets($lastError->getMessage(), 512);
-            $safeMessage = str_replace($uri, $safeUri, $safeMessage);
+            $safeMessage = ExceptionMessageSanitizer::requestError($lastError->getMessage(), $uri);
             throw new \RuntimeException('HTTP request failed after retries: ' . $safeMessage, 0, $lastError);
         }
         throw new \RuntimeException('HTTP request failed after retries');
-    }
-
-    /**
-     * @param array<string,mixed> $headers
-     * @return array<string,string>
-     */
-    private function normalizeHeaders(array $headers): array
-    {
-        $normalized = [];
-        foreach ($headers as $name => $value) {
-            $normalizedName = $this->normalizeHeaderName($name);
-            $normalizedValue = $this->normalizeHeaderValue($value, $normalizedName);
-            $normalized[$normalizedName] = $normalizedValue;
-        }
-        return $normalized;
-    }
-
-    private function normalizeHeaderName(mixed $name): string
-    {
-        if (!is_string($name)) {
-            throw new \RuntimeException('HTTP header name must be string.');
-        }
-        if ($name !== trim($name)) {
-            throw new \RuntimeException('HTTP header name must not contain leading/trailing whitespace.');
-        }
-        $normalized = $name;
-        if ($normalized === '') {
-            throw new \RuntimeException('HTTP header name must not be empty.');
-        }
-        if (preg_match('/^[!#$%&*+.^_`|~0-9A-Za-z-]+$/', $normalized) !== 1) {
-            throw new \RuntimeException("HTTP header name '{$normalized}' contains invalid characters.");
-        }
-        return $normalized;
-    }
-
-    private function normalizeHeaderValue(mixed $value, string $name): string
-    {
-        if (!is_scalar($value) && $value !== null) {
-            throw new \RuntimeException("HTTP header '{$name}' value must be scalar.");
-        }
-        $normalized = (string)$value;
-        if (preg_match('/[\r\n\x00]/', $normalized) === 1) {
-            throw new \RuntimeException("HTTP header '{$name}' value contains forbidden characters.");
-        }
-        return $normalized;
     }
 
     private function sleepBackoff(int $attempt): void

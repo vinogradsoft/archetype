@@ -99,9 +99,12 @@ final class EventManager
 
     private function invokeListener(string $eventName, callable|object $listener, object $eventArgs): void
     {
-        if (is_object($listener) && is_callable([$listener, $eventName])) {
-            $listener->{$eventName}($eventArgs);
-            return;
+        if (is_object($listener)) {
+            $method = [$listener, $eventName];
+            if (is_callable($method)) {
+                $method($eventArgs);
+                return;
+            }
         }
 
         if (is_callable($listener)) {

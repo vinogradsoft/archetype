@@ -3,11 +3,13 @@ declare(strict_types=1);
 
 namespace Archetype\Diagnostics;
 
+use Archetype\Policy\PolicyLabel;
+
 final class QueryLoggerPolicy
 {
     public static function assertProductionSafe(?callable $logger, string $context = 'default'): void
     {
-        $context = self::validateContextLabel($context);
+        PolicyLabel::validate($context, 'query logger policy context');
 
         $violation = self::productionViolation($logger);
         if ($violation === null) {
@@ -60,31 +62,5 @@ final class QueryLoggerPolicy
         }
 
         return null;
-    }
-
-    private static function validateContextLabel(string $context): string
-    {
-        if ($context === '') {
-            throw new \RuntimeException(
-                'Invalid query logger policy context: must be non-empty printable label'
-            );
-        }
-        if ($context !== trim($context)) {
-            throw new \RuntimeException(
-                'Invalid query logger policy context: leading/trailing whitespace is not allowed'
-            );
-        }
-        if (preg_match('/[\x00-\x1F\x7F]/', $context) === 1) {
-            throw new \RuntimeException(
-                'Invalid query logger policy context: control characters are not allowed'
-            );
-        }
-        if (strlen($context) > 128) {
-            throw new \RuntimeException(
-                'Invalid query logger policy context: length must be <= 128'
-            );
-        }
-
-        return $context;
     }
 }
