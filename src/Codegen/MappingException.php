@@ -25,6 +25,7 @@ final class MappingException extends \RuntimeException
         public readonly ?string $definitionProperty = null,
         public readonly int $definitionOccurrence = 1,
         public readonly ?int $memberIndex = null,
+        private readonly ?string $methodDescription = null,
     ) {
         $this->description = $message;
         parent::__construct($message . ($xmlLine > 0 ? " (XML line {$xmlLine})" : ''), $code, $previous);
@@ -32,6 +33,13 @@ final class MappingException extends \RuntimeException
 
     /** The line in merged XML may differ from the location in the source file. */
     public readonly string $description;
+
+    public static function unknownReference(StatementIr $statement, string $kind, string $id): self
+    {
+        $reason = "Unknown {$kind} id: {$id}";
+        // An attribute gets the same reason qualified by Interface::method() at the input boundary.
+        return new self("{$statement->kind} '{$statement->id}': {$reason}", methodDescription: $reason);
+    }
 
     public function inFile(string $path): self
     {
@@ -49,6 +57,7 @@ final class MappingException extends \RuntimeException
         return new self(
             $this->description, previous: $this, statementId: $statement->id,
             statementProfile: $statement->profile, xmlLine: $this->xmlLine,
+            methodDescription: $this->methodDescription,
         );
     }
 
@@ -56,7 +65,7 @@ final class MappingException extends \RuntimeException
     public function inMethod(string $interface, string $method): self
     {
         return new self(
-            "{$interface}::{$method}() " . $this->description, previous: $this,
+            "{$interface}::{$method}() " . ($this->methodDescription ?? $this->description), previous: $this,
             statementId: $method, statementProfile: $this->statementProfile,
         );
     }

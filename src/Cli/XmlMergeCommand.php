@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Archetype\Cli;
 
+use Archetype\Tool\MappingInput;
 use Archetype\Tool\ToolException;
 use Archetype\Tool\XmlMergeOptions;
 use Archetype\Tool\XmlMergeTool;
@@ -37,15 +38,15 @@ final class XmlMergeCommand extends ScriptCommand
 
         $json = (bool)$input->getOption('json');
         $pretty = (bool)$input->getOption('pretty');
-        $options = new XmlMergeOptions(
-            inputPaths: $paths,
-            outDir: $this->optionOrNull($input, 'out'),
-            reportOut: $this->optionOrNull($input, 'report-out'),
-            pretty: $pretty,
-            strict: (bool)$input->getOption('strict'),
-        );
-
         try {
+            MappingInput::assertPathList($paths);
+            $options = new XmlMergeOptions(
+                inputPaths: $paths,
+                outDir: $this->optionOrNull($input, 'out'),
+                reportOut: $this->optionOrNull($input, 'report-out'),
+                pretty: $pretty,
+                strict: (bool)$input->getOption('strict'),
+            );
             $result = (new XmlMergeTool($this->repoRoot()))->execute($options);
         } catch (ToolException $e) {
             if ($json) {
@@ -57,7 +58,7 @@ final class XmlMergeCommand extends ScriptCommand
                     ],
                 ], $pretty);
             } else {
-                $this->writeError($output, $e->getMessage());
+                $this->writeError($output, ...$e->messages());
             }
             return $e->exitCode();
         }
@@ -67,7 +68,7 @@ final class XmlMergeCommand extends ScriptCommand
             return Command::SUCCESS;
         }
 
-        if ($input->getOption('list')) {
+        if ($input->getOption('list') === true) {
             $output->writeln($result->writtenFiles, OutputInterface::OUTPUT_RAW);
         }
 

@@ -21,6 +21,9 @@ final class GenerationPublisher
         // existing manifest. This also covers custom writers and plain previews.
         foreach ($files as $path => $php) {
             if (!str_ends_with(strtolower($path), '.php')) {
+                if ($managedInputs !== null) {
+                    throw new OutputException("Unexpected file in managed output: {$path}");
+                }
                 continue;
             }
             try {
@@ -52,7 +55,7 @@ final class GenerationPublisher
             $complete = true;
             return $plan;
         } finally {
-            if ($locked && !@rmdir($stage) && $complete) {
+            if ($locked && !OutputDirectory::removeIfEmpty($stage) && $complete) {
                 throw new OutputException("Published files but could not remove staging directory: {$stage}", io: true);
             }
             if (!$complete) {
@@ -63,77 +66,41 @@ final class GenerationPublisher
 
     private static function apply(OutputDirectory $directory, GenerationPlan $plan): void
     {
-        $stage = $directory->stage . DIRECTORY_SEPARATOR;
-        $staged = $backups = $installed = $created = $backupDirs = [];
+        $created = $backupDirs = $backups = [];
         try {
-            foreach ($plan->writes as $path => $contents) {
-                $tmp = $stage . 'new-' . count($staged);
-                $staged[$path] = $tmp;
-                self::stage($tmp, $contents, $path);
+            foreach ($plan->writes as $path => $_) {
                 self::ensureDirectory(dirname($path), $created);
             }
             foreach ($plan->backups as $path => $hash) {
                 // Mirror the original paths so interrupted builds can be inspected without a journal.
-                $backup = $stage . 'old' . substr($path, strlen($directory->root));
+                $backup = $directory->stage . DIRECTORY_SEPARATOR . 'old' . substr($path, strlen($directory->root));
                 self::ensureDirectory(dirname($backup), $backupDirs);
-                self::move($path, $backup);
-                $backups[$path] = $backup;
-                if (OutputDirectory::hash($backup) !== $hash) {
-                    throw new OutputException("Generated file changed during publication: {$path}");
-                }
+                $backups[$path] = [$backup, $hash];
             }
-            foreach ($staged as $path => $tmp) {
-                if (OutputDirectory::exists($path)) {
-                    throw new OutputException("Unexpected file during codegen: {$path}");
-                }
-                self::move($tmp, $path);
-                $installed[] = $path;
-                unset($staged[$path]);
-            }
+            FilePublication::publish($directory->stage, $plan->writes, $backups);
         } catch (\Throwable $failure) {
-            $failed = [];
-            foreach (array_reverse($installed) as $path) {
-                if (!@unlink($path)) {
-                    $failed[] = $path;
-                }
-            }
-            foreach ($backups as $path => $backup) {
-                if (OutputDirectory::exists($path) || !@rename($backup, $path)) {
-                    $failed[] = "{$backup} -> {$path}";
-                }
-            }
             self::removeDirectories($created);
-            self::removeDirectories($backupDirs);
-            if ($failed !== []) {
-                throw new OutputException($failure->getMessage() . '. Incomplete rollback: ' . implode(', ', $failed), io: true);
-            }
             throw $failure;
         } finally {
-            foreach ($staged as $tmp) {
-                @unlink($tmp);
-            }
+            self::removeDirectories($backupDirs);
         }
 
-        foreach ($backups as $path => $backup) {
-            if (!@unlink($backup)) {
-                throw new OutputException("Published files but could not remove backup: {$backup}", io: true);
-            }
+        foreach ($plan->backups as $path => $_) {
             if (!isset($plan->writes[$path])) {
                 // Only empty parents of removed, verified files are eligible for pruning.
                 $dir = dirname($path);
-                while ($dir !== $directory->root && dirname($dir) !== $dir && @rmdir($dir)) {
+                while ($dir !== $directory->root && dirname($dir) !== $dir && OutputDirectory::removeIfEmpty($dir)) {
                     $dir = dirname($dir);
                 }
             }
         }
-        self::removeDirectories($backupDirs);
     }
 
     /** @param list<string> $dirs */
     private static function removeDirectories(array $dirs): void
     {
         foreach (array_reverse($dirs) as $dir) {
-            @rmdir($dir);
+            OutputDirectory::removeIfEmpty($dir);
         }
     }
 
@@ -158,30 +125,5 @@ final class GenerationPublisher
             throw new OutputException("Cannot create output directory: {$dir}", io: true);
         }
         $created[] = $dir;
-    }
-
-    private static function stage(string $tmp, string $contents, string $path): void
-    {
-        $stream = @fopen($tmp, 'xb');
-        if ($stream === false) {
-            throw new OutputException("Cannot stage generated file: {$path}", io: true);
-        }
-        $written = @fwrite($stream, $contents);
-        if (!@fclose($stream) || $written !== strlen($contents)) {
-            throw new OutputException("Incomplete staged file: {$path}", io: true);
-        }
-        if (is_file($path)) {
-            $mode = @fileperms($path);
-            if ($mode === false || !@chmod($tmp, $mode & 0777)) {
-                throw new OutputException("Cannot preserve permissions for: {$path}", io: true);
-            }
-        }
-    }
-
-    private static function move(string $from, string $to): void
-    {
-        if (!@rename($from, $to)) {
-            throw new OutputException("Cannot move generated file from {$from} to {$to}", io: true);
-        }
     }
 }

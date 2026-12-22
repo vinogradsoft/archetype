@@ -11,6 +11,45 @@ final class XmlMergeCommandTest extends TestCase
 {
     private const string FIXTURES = __DIR__ . '/../fixtures/xml/merge';
 
+    public function testMappingInputsRejectInvalidLists(): void
+    {
+        $app = new ArchetypeApplication();
+        foreach (['diagnostics' => 1, 'xml:merge' => 2] as $command => $code) {
+            $tester = new CommandTester($app->find($command));
+            foreach ([
+                [[false], 'Invalid mapping path at position 1'],
+                [[''], 'Invalid mapping path at position 1'],
+                [[2 => self::FIXTURES], 'Expected a non-empty list of mapping paths'],
+            ] as [$paths, $message]) {
+                self::assertSame($code, $tester->execute(['--in' => $paths, '--json' => true]));
+                $output = $tester->getDisplay();
+                $actual = $command === 'xml:merge' ? json_decode($output, true)['error']['message'] : trim($output);
+                self::assertSame($message, $actual);
+            }
+        }
+    }
+
+    public function testZeroIsAValidMappingPathForBothCommands(): void
+    {
+        $app = new ArchetypeApplication();
+        $cwd = getcwd();
+        $dir = sys_get_temp_dir() . '/archetype-zero-input-' . bin2hex(random_bytes(6));
+        mkdir($dir, 0700);
+        try {
+            file_put_contents($dir . '/0', '<mapper namespace="Test\Zero"><select id="one" resultType="int">SELECT 1</select></mapper>');
+            self::assertTrue(chdir($dir));
+            foreach (['diagnostics' => ['--no-sql' => true], 'xml:merge' => []] as $command => $options) {
+                $tester = new CommandTester($app->find($command));
+                self::assertSame(0, $tester->execute(['--in' => ['0']] + $options), $tester->getDisplay());
+                self::assertStringContainsString('1 mapper', $tester->getDisplay());
+            }
+        } finally {
+            chdir($cwd);
+            unlink($dir . '/0');
+            rmdir($dir);
+        }
+    }
+
     public function testJsonOutputContainsMergedSummary(): void
     {
         $tester = new CommandTester((new ArchetypeApplication())->find('xml:merge'));

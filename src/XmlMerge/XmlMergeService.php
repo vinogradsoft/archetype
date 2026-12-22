@@ -6,6 +6,7 @@ namespace Archetype\XmlMerge;
 use Archetype\Codegen\MappingException;
 use Archetype\Codegen\Parser\MapperFactory;
 use Archetype\Codegen\Parser\MapperXmlDocument;
+use Archetype\Util\LocalPath;
 
 /** @phpstan-type ElementIndex array<string, array{type:string, nodes:non-empty-array<string,\DOMElement>}> */
 final class XmlMergeService
@@ -30,7 +31,7 @@ final class XmlMergeService
         $maxBytes = MapperXmlDocument::maxBytes();
         $fileSignatures = $this->captureXmlFileSignatures($files, $maxBytes);
 
-        /** @var array<string, array{doc:\DOMDocument, root:\DOMElement, index:ElementIndex}> $states */
+        /** @var array<array-key, array{doc:\DOMDocument, root:\DOMElement, index:ElementIndex}> $states */
         $states = [];
         $mapperKeyByFile = [];
         /** @var array<string, XmlMergeOrigin> $origins */
@@ -46,7 +47,7 @@ final class XmlMergeService
                 $root = MapperXmlDocument::root($xml, preserveCdata: true);
                 $children = MapperXmlDocument::elements($root);
             } catch (MappingException $error) {
-                throw new \RuntimeException("{$file}: " . $error->getMessage(), 0, $error);
+                throw new XmlInputException($file, $xml, $error);
             }
 
             $mapperKey = $this->mapperKey($root, $file);
@@ -151,13 +152,16 @@ final class XmlMergeService
     /** @return array{dev:int,ino:int} */
     private function fileIdentity(string $file, string $phase, int $maxBytes): array
     {
+        if (!LocalPath::isLocal($file)) {
+            throw new \RuntimeException("Expected a local XML file ({$phase})");
+        }
         clearstatcache(true, $file);
 
         if (!is_file($file) || !is_readable($file)) {
             throw new \RuntimeException("XML file is not readable ({$phase}): {$file}");
         }
 
-        $real = realpath($file);
+        $real = LocalPath::resolve($file);
         if ($real === false || !is_file($real) || $real !== $file) {
             throw new \RuntimeException("XML file changed after validation: {$file}");
         }

@@ -7,6 +7,7 @@ use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\MappingException;
 use Archetype\Codegen\Parser\AttributeParser;
 use Archetype\Mapping\Mapper;
+use Archetype\Util\LocalPath;
 
 /** @internal Mapping discovery and compilation for offline tools. */
 final readonly class MappingLoader
@@ -24,7 +25,7 @@ final readonly class MappingLoader
         if ($options->fetchProfile !== null && $options->fetchProfile === '') {
             $this->fail('fetchProfile must not be empty');
         }
-        $autoloadPolicy = $this->normalizeAutoloadPolicy($options->autoloadPolicy);
+        $autoloadPolicy = PhpFilePolicy::parse($options->autoloadPolicy, '--autoload-policy', ToolException::EXIT_GENERIC);
         $this->requireAutoload($options->autoloadPath, $autoloadPolicy);
         return new MappingInput($options->inputPaths, ToolException::EXIT_GENERIC, $includePhp);
     }
@@ -57,7 +58,8 @@ final readonly class MappingLoader
                 $bindings[$key] ??= null;
             }
 
-            foreach ($bindings as $key => $hybrid) {
+            foreach ($bindings as $mapperKey => $hybrid) {
+                $key = (string)$mapperKey;
                 try {
                     $mapping = $compiler->compileXml(
                         $merged->mergedXml[$key],
@@ -73,7 +75,7 @@ final readonly class MappingLoader
                 $source = $hybrid !== null ? 'hybrid:' . $hybrid : $merged->sourceOf($key) . ' (' . $key . ')';
                 $seenNamespaces[$mapping->mapper->getNamespace()] = $source;
                 $mappers[$source] = $mapping;
-                $xmlKeys[$mapping->mapper->getNamespace()] = (string)$key;
+                $xmlKeys[$mapping->mapper->getNamespace()] = $key;
             }
         }
 
@@ -131,42 +133,26 @@ final readonly class MappingLoader
         throw new ToolException($message, $code);
     }
 
-    private function requireAutoload(?string $autoloadPath, string $autoloadPolicy): void
+    private function requireAutoload(?string $autoloadPath, PhpFilePolicy $autoloadPolicy): void
     {
-        $path = $autoloadPath ?: ($this->repoRoot . DIRECTORY_SEPARATOR . 'vendor' . DIRECTORY_SEPARATOR . 'autoload.php');
+        $path = $autoloadPath !== null && $autoloadPath !== ''
+            ? $autoloadPath
+            : $this->repoRoot . DIRECTORY_SEPARATOR . 'vendor' . DIRECTORY_SEPARATOR . 'autoload.php';
+        if (!LocalPath::isLocal($path)) {
+            $this->fail('Expected a local autoload file', ToolException::EXIT_INVALID_INPUT);
+        }
         if (!is_file($path)) {
             return;
         }
 
-        $real = realpath($path);
+        $real = LocalPath::resolve($path);
         if ($real === false || !is_file($real)) {
             $this->fail('Failed to resolve autoload file: ' . $path);
         }
-        if ($autoloadPolicy === 'repo' && !$this->isPathInsideRepoRoot($real)) {
+        if (!$autoloadPolicy->allows($real, $this->repoRoot, ToolException::EXIT_GENERIC)) {
             $this->fail("Autoload file escapes repository root under policy 'repo': " . $path);
         }
 
         require_once $real;
-    }
-
-    private function normalizeAutoloadPolicy(string $raw): string
-    {
-        $policy = strtolower(trim($raw));
-        if ($policy === 'repo' || $policy === 'any') {
-            return $policy;
-        }
-        $this->fail("Invalid --autoload-policy, expected repo|any (got '{$raw}')");
-    }
-
-    private function isPathInsideRepoRoot(string $path): bool
-    {
-        $root = realpath($this->repoRoot);
-        if ($root === false || !is_dir($root)) {
-            $this->fail('Repository root could not be resolved: ' . $this->repoRoot);
-        }
-        $root = rtrim($root, DIRECTORY_SEPARATOR);
-        $prefix = $root . DIRECTORY_SEPARATOR;
-
-        return $path === $root || str_starts_with($path, $prefix);
     }
 }

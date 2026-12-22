@@ -33,6 +33,6 @@ final readonly class LoadedMappings
         }
         $interface = $mapping->mapper->getInterface()?->name;
         $file = $interface === null ? null : (new \ReflectionMethod($interface, $statement->id))->getFileName();
-        return ['type' => 'attribute', 'file' => $file ?: null];
+        return ['type' => 'attribute', 'file' => $file === false ? null : $file];
     }
 }

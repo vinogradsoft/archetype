@@ -3,6 +3,8 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Parser;
 
+use Archetype\Codegen\MappingException;
+
 /** @internal libxml stores only 16 bits for an element line, even with LIBXML_BIGLINES. */
 final class LargeXmlElement extends \DOMElement
 {
@@ -31,8 +33,9 @@ final class LargeXmlElement extends \DOMElement
         // BIGLINES keeps the full line at the end of text nodes. Give every opening
         // tag an adjacent text node, even in compact XML. Keep character references
         // from adding decoded newlines to that text.
-        $copy = new \DOMDocument();
-        if (!@$copy->loadXML(self::markText($xml), LIBXML_NONET | LIBXML_BIGLINES)) {
+        try {
+            $copy = XmlLoader::parse(self::markText($xml), preserveCdata: true, bigLines: true);
+        } catch (MappingException) {
             // A failure in the optional line index must never reject a valid document.
             return;
         }
@@ -70,7 +73,7 @@ final class LargeXmlElement extends \DOMElement
             str_starts_with($xml, "\xFF\xFE"), str_starts_with($xml, "<\0") => 'v*',
             default => 'C*',
         };
-        $bytes = static fn(string $text): string => pack($unit, ...unpack('C*', $text));
+        $bytes = static fn(string $text): string => pack($unit, ...array_map(ord(...), str_split($text)));
         return str_replace([$bytes('&#'), $bytes('>')], [$bytes('__'), $bytes('> ')], $xml);
     }
 }

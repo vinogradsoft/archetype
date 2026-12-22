@@ -37,7 +37,7 @@ final class CodegenCommand extends MappingCommand
             $options = new CodegenOptions(...$arguments);
             $result = (new CodegenTool($this->repoRoot()))->execute($options);
         } catch (ToolException $e) {
-            $this->writeError($output, $e->getMessage());
+            $this->writeError($output, ...$e->messages());
             return $e->exitCode();
         }
 

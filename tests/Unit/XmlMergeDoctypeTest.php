@@ -6,6 +6,7 @@ namespace Test\Unit;
 use Archetype\XmlMerge\XmlMergeService;
 use PHPUnit\Framework\TestCase;
 
+/** @group security */
 final class XmlMergeDoctypeTest extends TestCase
 {
     public function testMergeRejectsDoctype(): void
@@ -16,7 +17,7 @@ final class XmlMergeDoctypeTest extends TestCase
         $xml = <<<'XML'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper [
-  <!ENTITY xxe SYSTEM "file:///etc/passwd">
+  <!ENTITY sample SYSTEM "urn:archetype:sample">
 ]>
 <mapper namespace="App\Audit\DoctypeMerge">
   <select id="noop">SELECT 1</select>

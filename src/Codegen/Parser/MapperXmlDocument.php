@@ -4,10 +4,12 @@ declare(strict_types=1);
 namespace Archetype\Codegen\Parser;
 
 use Archetype\Codegen\MappingException;
+use Archetype\Util\LocalPath;
 
 /** @internal XML input rules shared by the merger and the mapping parser. */
 final class MapperXmlDocument
 {
+    /** @return positive-int */
     public static function maxBytes(): int
     {
         $limit = (int)getenv('ARCHETYPE_MAPPER_MAX_XML_BYTES');
@@ -16,14 +18,21 @@ final class MapperXmlDocument
 
     public static function readFile(string $path): string
     {
+        $file = LocalPath::resolve($path);
+        if ($file === false || !is_file($file)) {
+            throw new MappingException("Failed to read XML file: {$path}");
+        }
         $limit = self::maxBytes();
-        $size = @filesize($path);
+        $size = @filesize($file);
         if ($size !== false && $size > $limit) {
             throw new MappingException("Mapper XML exceeds max size ({$size} bytes > {$limit} bytes): {$path}");
         }
-        $xml = @file_get_contents($path, length: min($limit, PHP_INT_MAX - 1) + 1);
+        $xml = LocalPath::read($file, min($limit, PHP_INT_MAX - 1) + 1);
         if ($xml === false) {
             throw new MappingException("Failed to read XML file: {$path}");
+        }
+        if (strlen($xml) > $limit) {
+            throw new MappingException("Mapper XML exceeds max size ({$limit} bytes): {$path}");
         }
         return $xml;
     }
@@ -35,29 +44,8 @@ final class MapperXmlDocument
         if ($size > $limit) {
             throw new MappingException("Mapper XML exceeds max size ({$size} bytes > {$limit} bytes)");
         }
-        if ($xml === '') {
-            throw new MappingException('Invalid XML: empty document');
-        }
-
         // Whitespace-only nodes can separate SQL fragments, including inside a literal.
-        $doc = new \DOMDocument();
-        $doc->resolveExternals = false;
-        $doc->substituteEntities = false;
-        $doc->validateOnParse = false;
-        $previous = libxml_use_internal_errors(true);
-        try {
-            libxml_clear_errors();
-            if (!$doc->loadXML($xml, LIBXML_NONET | ($preserveCdata ? 0 : LIBXML_NOCDATA))) {
-                $message = trim(libxml_get_errors()[0]->message ?? 'Unknown XML parse error');
-                throw new MappingException("Invalid XML: {$message}");
-            }
-        } finally {
-            libxml_clear_errors();
-            libxml_use_internal_errors($previous);
-        }
-        if ($doc->doctype !== null) {
-            throw new MappingException('DOCTYPE is not allowed in mapper XML');
-        }
+        $doc = XmlLoader::parse($xml, $preserveCdata);
         if (strlen($xml) >= 65_535 && LargeXmlElement::needsIndex($doc)) {
             $doc->registerNodeClass(\DOMElement::class, LargeXmlElement::class);
         }
@@ -83,6 +71,18 @@ final class MapperXmlDocument
             }
         }
         return $elements;
+    }
+
+    /** @return \Generator<int, \DOMElement> Direct children keyed by their position in the merged source map. */
+    public static function members(\DOMElement $parent): \Generator
+    {
+        $index = 0;
+        foreach (self::elements($parent) as $child) {
+            yield $index++ => $child;
+            if ($child->childElementCount > 0) {
+                $index += $child->getElementsByTagName('*')->length;
+            }
+        }
     }
 
     /** Zero-based position among all descendants of the top-level definition, including nested elements. */

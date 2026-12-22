@@ -7,7 +7,7 @@ final readonly class XmlMergeResult
 {
     /**
      * @param array<string,string> $mapperKeyByFile All input files, including fully overridden ones, in merge order.
-     * @param array<string,string> $mergedXml
+     * @param array<array-key,string> $mergedXml Numeric namespaces become integer keys before validation.
      * @param array<string,XmlMergeOrigin> $origins
      * @param list<XmlMergeConflict> $conflicts
      * @param array<string,list<XmlMergeOrigin>> $repeatedOrigins Only declarations retained more than once.

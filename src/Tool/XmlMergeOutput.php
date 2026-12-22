@@ -3,6 +3,10 @@ declare(strict_types=1);
 
 namespace Archetype\Tool;
 
+use Archetype\Codegen\Output\FilePublication;
+use Archetype\Codegen\Output\OutputDirectory;
+use Archetype\Util\LocalPath;
+
 /** @internal Publishes one complete XML export and its optional report. */
 final readonly class XmlMergeOutput
 {
@@ -13,9 +17,12 @@ final readonly class XmlMergeOutput
     /** @var array<string,string> File name => XML. */
     private array $files;
 
-    /** @param array<string,string> $mergedXml */
+    /** @param array<array-key,string> $mergedXml */
     public function __construct(?string $directory, private ?string $report, array $mergedXml)
     {
+        if (($directory !== null && !LocalPath::isLocal($directory)) || ($report !== null && !LocalPath::isLocal($report))) {
+            throw new ToolException('Expected a local XML output path', ToolException::EXIT_INVALID_INPUT);
+        }
         $this->directory = $directory === null ? null : self::directory($directory);
         $files = [];
         if ($this->directory !== null) {
@@ -47,9 +54,8 @@ final readonly class XmlMergeOutput
 
         $outRoot = rtrim($dir, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR;
         foreach ($result->inputPaths as $path) {
-            $input = realpath($path);
-            $inRoot = rtrim((string)$input, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR;
-            if ($input === false || str_starts_with($outRoot, $inRoot) || str_starts_with($inRoot, $outRoot)) {
+            $input = LocalPath::resolve($path);
+            if ($input === false || LocalPath::contains($dir, $input) || LocalPath::contains($input, $dir)) {
                 throw new ToolException("Use separate XML input and output paths: {$path} and {$dir}", ToolException::EXIT_INVALID_INPUT);
             }
         }
@@ -59,6 +65,7 @@ final readonly class XmlMergeOutput
         if (!@mkdir($stage, 0700)) {
             throw new ToolException("Cannot start XML export, check for an unfinished export: {$stage}", ToolException::EXIT_IO);
         }
+        $complete = false;
         try {
             $previous = self::verifiedFiles($dir);
             $contents = $this->files;
@@ -69,8 +76,11 @@ final readonly class XmlMergeOutput
             $remove = array_diff_assoc($previous, $next);
             $writes = array_intersect_key($contents, array_diff_assoc($next, $previous));
             $this->publish($writes, $remove, $report);
+            $complete = true;
         } finally {
-            @rmdir($stage);
+            if (!OutputDirectory::removeIfEmpty($stage) && $complete) {
+                throw new ToolException("Published files but could not remove staging directory: {$stage}", ToolException::EXIT_IO);
+            }
         }
     }
 
@@ -82,7 +92,7 @@ final readonly class XmlMergeOutput
         if (!is_dir($path) && !@mkdir($path, 0775, true) && !is_dir($path)) {
             throw new ToolException("Cannot create XML merge directory: {$path}", ToolException::EXIT_IO);
         }
-        $dir = realpath($path);
+        $dir = LocalPath::resolve($path);
         if ($dir === false) {
             throw new ToolException("Cannot resolve XML merge directory: {$path}", ToolException::EXIT_IO);
         }
@@ -94,8 +104,8 @@ final readonly class XmlMergeOutput
         $parts = explode(DIRECTORY_SEPARATOR, strtolower($path));
         if (strtolower(pathinfo($path, PATHINFO_EXTENSION)) === 'xml'
             || array_intersect($parts, [self::MANIFEST, self::STAGING]) !== []
-            || is_link($path) || (is_file($path) && !self::isRegularFile($path))
-            || in_array(realpath($path), $result->files, true)
+            || is_link($path) || (is_file($path) && !OutputDirectory::isRegularFile($path))
+            || in_array(LocalPath::resolve($path), $result->files, true)
         ) {
             throw new ToolException("Unsafe XML merge report path: {$path}", ToolException::EXIT_INVALID_INPUT);
         }
@@ -130,14 +140,14 @@ final readonly class XmlMergeOutput
         $files = [];
         foreach ($paths as $path) {
             $name = basename($path);
-            if (!preg_match('/^\d{4,}-[A-Za-z0-9_.-]+\.xml\z/', $name)) {
+            if (preg_match('/^\d{4,}-[A-Za-z0-9_.-]+\.xml\z/', $name) !== 1) {
                 throw new ToolException("Unmanaged XML file: {$path}", ToolException::EXIT_INVALID_INPUT);
             }
-            $files[$name] = self::fileHash($path);
+            $files[$name] = OutputDirectory::hash($path);
         }
         $expected = self::manifest($files);
-        $actual = self::isRegularFile($manifest)
-            ? @file_get_contents($manifest, false, null, 0, strlen($expected) + 1)
+        $actual = OutputDirectory::isRegularFile($manifest)
+            ? LocalPath::read($manifest, strlen($expected) + 1)
             : false;
         if ($files !== [] && $actual === $expected) {
             $files[self::MANIFEST] = hash('sha256', $actual);
@@ -171,7 +181,7 @@ final readonly class XmlMergeOutput
                     continue;
                 }
                 $path = $entry->getPathname();
-                if ($entries->getDepth() !== 0 || !self::isRegularFile($path)) {
+                if ($entries->getDepth() !== 0 || !OutputDirectory::isRegularFile($path)) {
                     throw new ToolException("Unexpected XML export path: {$path}", ToolException::EXIT_INVALID_INPUT);
                 }
                 $paths[] = $path;
@@ -183,21 +193,6 @@ final readonly class XmlMergeOutput
         return $paths;
     }
 
-    private static function isRegularFile(string $path): bool
-    {
-        $stat = @lstat($path);
-        return $stat !== false && $stat['nlink'] === 1 && !is_link($path) && is_file($path);
-    }
-
-    private static function fileHash(string $path): string
-    {
-        $hash = self::isRegularFile($path) ? @hash_file('sha256', $path) : false;
-        if ($hash === false) {
-            throw new ToolException("Cannot verify XML export file: {$path}", ToolException::EXIT_IO);
-        }
-        return $hash;
-    }
-
     /**
      * Stage all writes before replacing verified files. Publish the report last, on its own filesystem.
      * @param array<string,string> $writes File name => new contents.
@@ -206,72 +201,23 @@ final readonly class XmlMergeOutput
     private function publish(array $writes, array $remove, ?string $report): void
     {
         $root = $this->directory . DIRECTORY_SEPARATOR;
-        $stage = $root . self::STAGING . DIRECTORY_SEPARATOR;
-        $staged = $backups = $installed = [];
-        try {
-            foreach ($writes as $name => $contents) {
-                $path = $root . $name;
-                $tmp = $stage . 'new-' . count($staged);
-                self::stage($tmp, $contents, $path);
-                $staged[$path] = $tmp;
-            }
-            if ($report !== null && $this->report !== null) {
-                $tmp = dirname($this->report) . DIRECTORY_SEPARATOR . '.archetype-report-' . bin2hex(random_bytes(10));
-                self::stage($tmp, $report, $this->report);
-                $staged[$this->report] = $tmp;
-            }
-            foreach ($remove as $name => $hash) {
-                $path = $root . $name;
-                $backup = $stage . 'old-' . count($backups);
-                self::move($path, $backup);
-                $backups[$path] = $backup;
-                if (self::fileHash($backup) !== $hash) {
-                    throw new ToolException("XML export changed during rebuild: {$path}", ToolException::EXIT_INVALID_INPUT);
-                }
-            }
-            foreach ($staged as $path => $tmp) {
-                if ($path !== $this->report && (file_exists($path) || is_link($path))) {
-                    throw new ToolException("Unexpected file during XML export: {$path}", ToolException::EXIT_INVALID_INPUT);
-                }
-                self::move($tmp, $path);
-                $installed[] = $path;
-                unset($staged[$path]);
-            }
-        } catch (ToolException $e) {
-            foreach ($installed as $path) {
-                @unlink($path);
-            }
-            foreach ($backups as $path => $backup) {
-                self::move($backup, $path);
-            }
-            throw $e;
-        } finally {
-            foreach ($staged as $tmp) {
-                @unlink($tmp);
-            }
+        $stage = $root . self::STAGING;
+        $files = $backups = [];
+        foreach ($writes as $name => $contents) {
+            $files[$root . $name] = $contents;
         }
-        foreach ($backups as $backup) {
-            @unlink($backup);
+        foreach ($remove as $name => $hash) {
+            $backup = $stage . DIRECTORY_SEPARATOR . 'old-' . count($backups);
+            $backups[$root . $name] = [$backup, $hash];
         }
-    }
-
-    private static function stage(string $tmp, string $contents, string $path): void
-    {
-        $stream = @fopen($tmp, 'xb');
-        if ($stream === false) {
-            throw new ToolException("Cannot create temporary file for XML merge output: {$path}", ToolException::EXIT_IO);
+        $last = null;
+        if ($report !== null && $this->report !== null) {
+            $last = [
+                'path' => $this->report,
+                'tmp' => dirname($this->report) . DIRECTORY_SEPARATOR . '.archetype-report-' . bin2hex(random_bytes(10)),
+                'contents' => $report,
+            ];
         }
-        $written = @fwrite($stream, $contents);
-        if (!@fclose($stream) || $written !== strlen($contents)) {
-            @unlink($tmp);
-            throw new ToolException("Cannot stage XML merge output: {$path}", ToolException::EXIT_IO);
-        }
-    }
-
-    private static function move(string $from, string $to): void
-    {
-        if (!@rename($from, $to)) {
-            throw new ToolException("Cannot move XML merge output from {$from} to {$to}", ToolException::EXIT_IO);
-        }
+        FilePublication::publish($stage, $files, $backups, $last);
     }
 }

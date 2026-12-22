@@ -53,7 +53,7 @@ final class CodegenTool
                 $options->managed ? $options->inputPaths : null
             );
         } catch (OutputException $error) {
-            throw new ToolException($error->getMessage(), $error->io ? ToolException::EXIT_IO : ToolException::EXIT_INVALID_INPUT);
+            throw ToolException::output($error);
         }
         $allWritten = $plan->paths;
         $listedPaths = [];
