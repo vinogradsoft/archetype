@@ -11,7 +11,7 @@ final class SqlDiagnostics
 {
     /**
      * @param array<CompiledMapping> $mappers
-     * @return array{errors: string[], warnings: string[], stopped?: bool}
+     * @return array{errors: list<string>, warnings: list<string>, stopped?: bool}
      */
     public static function validate(array $mappers, ClientRegistryInterface $registry, bool $strict = false): array
     {
@@ -42,14 +42,7 @@ final class SqlDiagnostics
                         $warnings[] = $label . "client '{$name}' is not PDO; skipped";
                         continue;
                     }
-                    if ($target !== null) {
-                        $driver = $client->driverName() ?? 'unknown';
-                        $actual = $client->providerCapabilities()->dialect;
-                        if ($actual !== $target) {
-                            $found = $actual->value ?? $driver;
-                            throw new \RuntimeException("Expected dialect '{$target->value}' for client '{$name}', found '{$found}'");
-                        }
-                    }
+                    $dialect = StatementSql::clientDialect($client, $name, $target);
                 } catch (\Throwable $error) {
                     $errors[] = $label . $error->getMessage();
                     if ($strict) {
@@ -63,7 +56,7 @@ final class SqlDiagnostics
                         continue;
                     }
                     try {
-                        $sql = StatementSql::staticSql($query, $statement->id, $client->providerCapabilities()->dialect);
+                        $sql = StatementSql::staticSql($query, $statement->id, $dialect);
                         if ($sql === null) {
                             $warnings[] = $label . $part . 'text substitution skipped';
                             continue;

@@ -6,12 +6,23 @@ namespace Archetype\Diagnostics;
 use Archetype\Codegen\Planning\CompiledSelect;
 use Archetype\Codegen\Planning\CompiledStatement;
 use Archetype\Codegen\Planning\SqlPlan;
+use Archetype\Database\PdoClient;
 use Archetype\Sql\SqlClauses;
 use Archetype\Sql\SqlDialect;
 
 /** @internal Diagnostics and explain use exactly the same SQL when the final shape is known. */
 final class StatementSql
 {
+    public static function clientDialect(PdoClient $client, string $name, ?SqlDialect $target): ?SqlDialect
+    {
+        $actual = $client->providerCapabilities()->dialect;
+        if ($target !== null && $actual !== $target) {
+            $found = $actual->value ?? $client->driverName() ?? 'unknown';
+            throw new \RuntimeException("Expected dialect '{$target->value}' for client '{$name}', found '{$found}'");
+        }
+        return $actual;
+    }
+
     public static function staticSql(SqlPlan $plan, string $id, ?SqlDialect $dialect): ?string
     {
         $variant = $plan->forDialect($dialect);
