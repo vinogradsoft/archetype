@@ -4,10 +4,13 @@ declare(strict_types=1);
 namespace Archetype\Codegen\Linking;
 
 use Archetype\Codegen\Analysis\Discriminator;
+use Archetype\Codegen\Analysis\EmbeddedMapping;
+use Archetype\Codegen\Analysis\MapColumns;
 use Archetype\Codegen\Analysis\MapperFeatures;
 use Archetype\Codegen\Analysis\WriteGraph;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\ResultMapIr;
+use Archetype\Codegen\Ir\WriteMapIr;
 use Archetype\Codegen\MappingException;
 use Archetype\Codegen\Php\MapperSymbols;
 use Archetype\Sql\SqlDialect;
@@ -22,16 +25,47 @@ final class MapperLinker
         }
         try {
             $discriminators = $this->linkDiscriminators($mapper);
-            $statements = (new StatementLinker($discriminators))->link($mapper);
+            $results = $this->columns($mapper, $mapper->getResultMaps());
+            $writes = $this->columns($mapper, $mapper->getWriteMaps());
+            $statements = (new StatementLinker($results, $writes))->link($mapper);
         } finally {
             $mapper->seal();
         }
 
         $queries = (new RelationLinker())->link($mapper, $statements);
-        $features = new MapperFeatures($mapper, $queries);
+        $lookups = (new PrimaryKeyLookupLinker($results, $queries))->link($mapper, $statements, $discriminators);
+        $features = new MapperFeatures($mapper, $queries, $discriminators);
         $graph = new WriteGraph($mapper, $features->lookupWriteTargets, $discriminators);
         $symbols = new MapperSymbols($mapper, $graph->enabled, $features);
-        return new LinkedMapping($mapper, $dialect, $features, $symbols, $graph, $statements, $queries, $discriminators);
+        return new LinkedMapping(
+            $mapper, $dialect, $features, $symbols, $graph, $statements, $queries, $lookups, $discriminators, $results, $writes,
+        );
+    }
+
+    /**
+     * @template T of ResultMapIr|WriteMapIr
+     * @param array<string, T> $maps
+     * @return array<string, MapColumns<T>>
+     */
+    private function columns(MapperIr $mapper, array $maps): array
+    {
+        $columns = [];
+        foreach ($maps as $id => $map) {
+            $embedded = [];
+            foreach ($map->getEmbeddables() as $ref) {
+                $property = $ref->getProperty();
+                $target = $mapper->getEmbeddableMap($ref->getMapId());
+                if ($target === null) {
+                    $kind = $map instanceof ResultMapIr ? 'resultMap' : 'writeMap';
+                    throw (new MappingException(
+                        "Unknown embeddableMap id: {$ref->getMapId()} in {$kind} '{$id}.{$property}'"
+                    ))->inDefinition($kind, $id, property: $property);
+                }
+                $embedded[$property] = new EmbeddedMapping($ref, $target);
+            }
+            $columns[$id] = new MapColumns($map, $embedded);
+        }
+        return $columns;
     }
 
     /** @return array<string, Discriminator> */

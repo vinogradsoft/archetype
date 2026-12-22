@@ -5,6 +5,7 @@ namespace Archetype\Codegen\Generator;
 
 use Archetype\Codegen\CompiledMapping;
 use Archetype\Codegen\Ir\ResultMapIr;
+use Archetype\Codegen\Ir\ScalarType;
 use Archetype\Codegen\Php\MapperSymbols;
 use Archetype\Codegen\Php\ResultMapMethods;
 use Archetype\Codegen\Planning\CompiledStatement;
@@ -107,15 +108,9 @@ final readonly class GeneratorContext
         return "({$present} && {$part} !== '' && {$part} !== 0) ? ((string){$part}) : {$absent}";
     }
 
-    public function renderScalarCastExpr(string $valueExpr, string $type): string
+    public function renderScalarCastExpr(string $valueExpr, ?ScalarType $type): string
     {
-        return match ($type) {
-            'int' => "(int)({$valueExpr})",
-            'float' => "(float)({$valueExpr})",
-            'string' => "(string)({$valueExpr})",
-            'bool' => "(bool)({$valueExpr})",
-            default => $valueExpr,
-        };
+        return $type === null ? $valueExpr : "({$type->value})({$valueExpr})";
     }
 
     public function renderReturnDecl(CompiledStatement $statement): string

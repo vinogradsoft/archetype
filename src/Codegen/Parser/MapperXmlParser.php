@@ -9,6 +9,7 @@ use Archetype\Codegen\Ir\StatementIr;
 use Archetype\Codegen\MappingException;
 use Archetype\Schema\Ir\MapperSchemaIr;
 use Archetype\Sql\SqlDialect;
+use Archetype\Util\Identifier;
 use DOMElement;
 
 final readonly class MapperXmlParser
@@ -56,7 +57,7 @@ final readonly class MapperXmlParser
                 xmlLine: $root->getLineNo(), definitionKind: 'mapper',
             );
         }
-        $interfaceFromXml = $root->getAttribute('interface') ?: null;
+        $interfaceFromXml = $root->getAttribute('interface');
         $nameFromXml = $this->readOptionalNonEmptyAttribute($root, 'name');
         $classPrefixFromXml = $this->readOptionalNonEmptyAttribute($root, 'classPrefix');
         $readAccess = $this->readOptionalNonEmptyAttribute($root, 'readAccess');
@@ -98,7 +99,7 @@ final readonly class MapperXmlParser
         if ($tenantColumn !== null) {
             $this->assertPolicyColumn($tenantColumn, 'mapper', 'tenantColumn');
         }
-        if ($tenantParam !== null && !$this->isValidIdentifier($tenantParam)) {
+        if ($tenantParam !== null && !Identifier::isValid($tenantParam)) {
             throw new MappingException("Invalid tenantParam '{$tenantParam}' in mapper");
         }
         if ($secretConverter !== null) {
@@ -116,7 +117,7 @@ final readonly class MapperXmlParser
         if ($auditUpdatedByColumn !== null) {
             $this->assertPolicyColumn($auditUpdatedByColumn, 'mapper', 'auditUpdatedByColumn');
         }
-        if ($auditActorParam !== null && !$this->isValidIdentifier($auditActorParam)) {
+        if ($auditActorParam !== null && !Identifier::isValid($auditActorParam)) {
             throw new MappingException("Invalid auditActorParam '{$auditActorParam}' in mapper");
         }
 
@@ -128,7 +129,7 @@ final readonly class MapperXmlParser
             $this->assertValidClassPrefix($classPrefix);
         }
 
-        if ($interfaceFromXml !== null && (!$interfaceOverride || $interfaceFqcn === null)) {
+        if ($interfaceFromXml !== '' && (!$interfaceOverride || $interfaceFqcn === null)) {
             if ($interfaceFqcn !== null && $interfaceFqcn !== $interfaceFromXml) {
                 trigger_error(
                     'Interface mismatch: XML attribute and parser argument differ; using XML value',
@@ -188,7 +189,7 @@ final readonly class MapperXmlParser
                     'resultMap' => $propertyLines[$tag][$id] = $maps->parseResultMap($node, $mapper),
                     'embeddableMap' => $propertyLines[$tag][$id] = $maps->parseEmbeddableMap($node, $mapper),
                     'propertyMap' => $fields->parsePropertyMap($node, $mapper),
-                    'writeMap' => $writes->parse($node, $mapper),
+                    'writeMap' => $propertyLines[$tag][$id] = $writes->parse($node, $mapper),
                     'criteria' => $queries->parseCriteria($node, $mapper),
                     'projection' => $queries->parseProjection($node, $mapper),
                     'pagination' => $queries->parsePagination($node, $mapper),
@@ -225,7 +226,10 @@ final readonly class MapperXmlParser
         try {
             $statement = $statements->build($node, $mapper);
         } catch (MappingException $error) {
-            $id = $node->getAttribute('id') ?: '?';
+            $id = $node->getAttribute('id');
+            if ($id === '') {
+                $id = '?';
+            }
             $message = $error->description;
             $label = "<{$node->nodeName} id=\"{$id}\">";
             if (!str_contains($message, $label)) {
@@ -251,7 +255,7 @@ final readonly class MapperXmlParser
 
     private function assertValidClassPrefix(string $value): void
     {
-        if (!$this->isValidIdentifier($value)) {
+        if (!Identifier::isValid($value)) {
             throw new MappingException("Invalid mapper name/classPrefix: {$value}");
         }
     }

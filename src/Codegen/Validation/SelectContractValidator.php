@@ -4,8 +4,8 @@ declare(strict_types=1);
 namespace Archetype\Codegen\Validation;
 
 use Archetype\Codegen\Analysis\MapperFeatures;
-use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\PaginationIr;
+use Archetype\Codegen\Linking\LinkedMapping;
 use Archetype\Codegen\Linking\LinkedStatement;
 use Archetype\Codegen\MappingException;
 use Archetype\Sql\SqlClauses;
@@ -16,8 +16,9 @@ final class SelectContractValidator
 {
     public function __construct(private readonly ?SqlDialect $dialect = null) {}
 
-    public function validateDefinitions(MapperIr $mapper): void
+    public function validateDefinitions(LinkedMapping $linked): void
     {
+        $mapper = $linked->mapper;
         foreach ($mapper->getCriteriaList() as $criteria) {
             $resultMapId = $criteria->getResultMapId();
             if ($mapper->getResultMap($resultMapId) === null) {
@@ -30,9 +31,8 @@ final class SelectContractValidator
             if ($resultMapId === null) {
                 continue;
             }
-            $resultMap = $mapper->getResultMap($resultMapId)
+            $columns = $linked->resultColumns[$resultMapId]->properties
                 ?? throw new MappingException("Unknown resultMap id: {$resultMapId}");
-            $columns = array_flip($mapper->resultMapColumns($resultMap));
             foreach ($projection->getFields() as $field) {
                 $alias = $field->getName();
                 if (!isset($columns[$alias])) {
@@ -103,7 +103,7 @@ final class SelectContractValidator
             }
             return;
         }
-        if (!$resultMap->hasRelations()) {
+        if (!isset($features->relationMaps[$resultMap->getId()])) {
             return;
         }
         if ($linked->pagination !== null && !$features->canPage($resultMap->getId())) {

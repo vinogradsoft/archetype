@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Archetype\Cache;
 
 use Archetype\Database\Client;
+use Archetype\Database\TransactionExecutor;
 use Archetype\Database\TransactionHookExecutor;
 
 /**
@@ -15,10 +16,10 @@ final class QueryResultCache
 {
     private readonly L2CacheFactory $factory;
     private readonly ?CacheEvents $events;
-    private ?TimestampRegion $timestamps = null;
+    private readonly QueryRevisions $revisions;
     /** @var array<string, Region> */
     private array $stores = [];
-    /** @var \WeakMap<TransactionHookExecutor, \ArrayObject<string, \WeakReference<\Closure>>> */
+    /** @var \WeakMap<TransactionHookExecutor, array<array-key, array{scope: int, callback: \WeakReference<\Closure>}>> */
     private \WeakMap $pending;
 
     /** @param list<string> $regions */
@@ -28,6 +29,7 @@ final class QueryResultCache
         ?L2CacheLogger $logger,
     ) {
         $this->factory = $factory ?? new ArrayL2CacheFactory(new RegionsConfiguration());
+        $this->revisions = $this->factory->getQueryRevisions();
         $this->events = $logger === null ? null : new CacheEvents($logger);
         $this->pending = new \WeakMap();
     }
@@ -52,12 +54,7 @@ final class QueryResultCache
         // Capture the revision before SELECT. A write that finishes while the query
         // is running must also invalidate its late result.
         try {
-            $timestamps = $this->timestamps ??= $this->factory->getTimestampRegion();
-            $stamp = $timestamps->getTimestamp($region);
-            if ($stamp === null) {
-                $timestamps->update($region);
-                $stamp = $timestamps->getTimestamp($region);
-            }
+            $stamp = $this->revisions->current($region);
             $store = $this->stores[$region] ??= $this->factory->getQueryRegion($region);
         } catch (\Throwable) {
             $stamp = null;
@@ -87,8 +84,8 @@ final class QueryResultCache
                     $store->evict($key);
                     return $rows;
                 }
-                $lifetime = $this->factory->getRegionsConfiguration()->getLifetime($region) ?: $ttl;
-                $store->put($key, ['stamp' => $stamp, 'rows' => $rows], $lifetime);
+                $lifetime = $this->factory->getRegionsConfiguration()->getLifetime($region);
+                $store->put($key, ['stamp' => $stamp, 'rows' => $rows], $lifetime === 0 ? $ttl : $lifetime);
             } catch (\Throwable) {
                 return $rows;
             }
@@ -98,49 +95,72 @@ final class QueryResultCache
     }
 
     /** @param list<string>|null $regions */
-    public function invalidate(?TransactionHookExecutor $transaction = null, ?array $regions = null): void
+    public function invalidate(?array $regions = null): void
     {
         $targets = $this->regions;
         if ($regions !== null && $regions !== []) {
             $targets = array_intersect($targets, array_map(trim(...), $regions));
         }
-        if ($transaction === null) {
-            foreach ($targets as $region) {
-                $this->invalidateRegion($region);
-            }
-            return;
-        }
-
-        // The executor owns the only strong reference. Rollback drops callbacks
-        // for its level, while a released savepoint passes them to its parent.
-        $pending = $this->pending[$transaction] ??= new \ArrayObject();
         foreach ($targets as $region) {
-            if (isset($pending[$region]) && $pending[$region]->get() !== null) {
-                continue;
-            }
-            $invalidate = function () use ($region, $pending): void {
-                unset($pending[$region]);
-                $this->invalidateRegion($region);
-            };
-            $transaction->addAfterCommitCallback($invalidate, synchronize: true);
-            $pending[$region] = \WeakReference::create($invalidate);
+            $this->invalidateRegion($region, $this->revisions->beginInvalidation($region));
         }
     }
 
-    private function invalidateRegion(string $region): void
+    /**
+     * Reserve the compiler-selected regions before SQL. The caller finishes an
+     * autocommit write. A transaction owns its reservations through the outer commit.
+     *
+     * @param list<string> $regions
+     * @return (\Closure():void)|null
+     */
+    public function beforeWrite(TransactionExecutor $transaction, array $regions = []): ?\Closure
+    {
+        $targets = $regions === [] ? $this->regions : $regions;
+        if ($transaction->getLevel() === 0) {
+            $reserved = [];
+            foreach ($targets as $region) {
+                $reserved[$region] = $this->revisions->beginInvalidation($region);
+            }
+            return function () use ($targets, $reserved): void {
+                foreach ($targets as $region) {
+                    $this->invalidateRegion($region, $reserved[$region]);
+                }
+            };
+        }
+        if (!$transaction instanceof TransactionHookExecutor) {
+            throw new \LogicException('Query cache invalidation requires transaction hooks.');
+        }
+
+        // A synchronization callback may already have opened another transaction
+        // on this executor. Within one root scope a callback survives a released
+        // savepoint, but disappears when the savepoint is rolled back.
+        $scope = $transaction->getScopeId(1) ?? throw new \LogicException('Missing outer transaction scope.');
+        $this->pending[$transaction] ??= [];
+        foreach ($targets as $region) {
+            $pending = $this->pending[$transaction][$region] ?? null;
+            if ($pending !== null && $pending['scope'] === $scope && $pending['callback']->get() !== null) {
+                continue;
+            }
+            $release = $this->revisions->beginInvalidation($region);
+            $invalidate = fn() => $this->invalidateRegion($region, $release);
+            $transaction->addAfterCommitCallback($invalidate, synchronize: true);
+            $transaction->addAfterRollbackCallback(static fn() => $release(false));
+            $this->pending[$transaction][$region] = ['scope' => $scope, 'callback' => \WeakReference::create($invalidate)];
+        }
+        return null;
+    }
+
+    /** @param \Closure(bool):void $release */
+    private function invalidateRegion(string $region, \Closure $release): void
     {
         try {
-            ($this->timestamps ??= $this->factory->getTimestampRegion())->update($region);
-            // Array entries only expire when read. A worker may never request the old keys again.
-            $clearEntries = $this->factory instanceof ArrayL2CacheFactory;
+            $release(true);
         } catch (\Throwable) {
-            $clearEntries = true;
-        }
-        if ($clearEntries) {
             try {
                 ($this->stores[$region] ??= $this->factory->getQueryRegion($region))->evictAll();
             } catch (\Throwable) {
-                // Cache backend failures cannot roll back a committed write.
+                // Both operations failed. Do not report an eviction or retry the database write.
+                return;
             }
         }
         $this->events?->evict($region);

@@ -42,7 +42,7 @@ interface SingleLinkRepository
 {
     public function getFolder(int $id): Folder;
     public function featured(int $folderId): Tag;
-    public function unlink(Folder $folder): void;
+    public function unlink(int $id): void;
     public function link(Folder $folder, Tag $tag): void;
 }
 
@@ -115,7 +115,7 @@ final class CodegenLinkReplacementTest extends TestCase
         return array_column($this->db->select("SELECT tag_id FROM links WHERE folder_id = $folder ORDER BY tag_id"), 'tag_id');
     }
 
-    public function testSingleLazyLinkLoadsItsKeyBeforeUnlinking(): void
+    public function testSingleLazyLinkLoadsItsKeyBeforeUnlinkingByTheOwnersScalarId(): void
     {
         $mapping = (new MappingCompiler())->compileXml(<<<'XML'
             <mapper namespace="Test\Integration\LinkReplacement" classPrefix="SingleLink"
@@ -130,7 +130,7 @@ final class CodegenLinkReplacementTest extends TestCase
               </resultMap>
               <select id="getFolder" resultMap="Folder">SELECT id FROM folders WHERE id = #{id}</select>
               <select id="featured" resultMap="Tag">SELECT tag_id AS id FROM links WHERE folder_id = #{folderId}</select>
-              <delete id="unlink">DELETE FROM links WHERE folder_id = #{folder.id}</delete>
+              <delete id="unlink">DELETE FROM links WHERE folder_id = #{id}</delete>
               <insert id="link">INSERT INTO links VALUES (#{folder.id}, #{tag.id})</insert>
             </mapper>
             XML);
@@ -141,6 +141,12 @@ final class CodegenLinkReplacementTest extends TestCase
         $folder = $mapper->getFolder(2);
         self::assertInstanceOf(FeaturedLazy::class, $folder->featured);
         self::assertFalse(isset($folder->featured->id));
+        $unlinked = [];
+        $this->db->setLogger(static function (string $kind, string $sql, ?array $args) use (&$unlinked): void {
+            if ($kind === 'delete') {
+                $unlinked[] = $args;
+            }
+        });
         $mapper->updateGraph($folder);
         self::assertSame([51], $this->ids(2));
         self::assertSame(51, $folder->featured->number());
@@ -148,6 +154,7 @@ final class CodegenLinkReplacementTest extends TestCase
         $mapper->updateGraph($folder);
         self::assertSame([], $this->ids(2));
         self::assertSame([41, 42], $this->ids(1));
+        self::assertSame([['id' => 2], ['id' => 2]], $unlinked);
     }
 
     public function testDirtyCheckingPreservesAnUnopenedLazyCollection(): void

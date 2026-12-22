@@ -15,9 +15,9 @@ final class ResultMapIr
     public const string DISCRIMINATOR_DEFAULT_ERROR = 'error';
     public const string DISCRIMINATOR_DEFAULT_BASE = 'base';
 
-    /** @var FieldMapIr[] */
+    /** @var list<FieldMapIr> */
     private array $fields = [];
-    /** @var array<string, string> ID property => column in mapping order. */
+    /** @var array<string, string> ID property => column in canonical property order across mappers. */
     private array $idColumns = [];
     /** @var RelationMapIr[] */
     private array $associations = [];
@@ -276,6 +276,10 @@ final class ResultMapIr
         $this->fields[] = $field;
         if ($field->getKind() === FieldMapIr::KIND_ID) {
             $this->idColumns[$property] = $column;
+            // All mappers sharing a type must encode the same tuple, regardless of declaration order.
+            if (count($this->idColumns) > 1) {
+                ksort($this->idColumns, SORT_STRING);
+            }
         }
     }
 
@@ -321,7 +325,7 @@ final class ResultMapIr
         return $entry instanceof FieldMapIr ? $entry : null;
     }
 
-    /** @return FieldMapIr[] */
+    /** @return list<FieldMapIr> */
     public function getFields(): array
     {
         return $this->fields;

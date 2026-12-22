@@ -8,7 +8,7 @@ use Archetype\Cache\L2CacheFactory;
 use Archetype\Cache\Lock;
 use Archetype\Cache\Region;
 use Archetype\Cache\RegionsConfiguration;
-use Archetype\Cache\TimestampRegion;
+use Archetype\Cache\QueryRevisions;
 
 class L2FailureRegion implements Region
 {
@@ -126,32 +126,36 @@ final class L2FailureConcurrentRegion extends L2FailureRegion implements Concurr
     }
 }
 
-final class L2FailureTimestampRegion extends L2FailureRegion implements TimestampRegion
+final class L2FailureQueryRevisions implements QueryRevisions
 {
-    public int $getTimestampCalls = 0;
-    public int $updateCalls = 0;
+    public int $reads = 0;
+    public bool $failRead = false;
+    public bool $failUpdate = false;
+    private array $stamps = [];
 
     #[\Override]
-    public function update(string $key): void
+    public function current(string $region): string
     {
-        $this->updateCalls++;
-        if ($this->shouldFail('update')) {
-            throw new \RuntimeException('timestamp update failed');
+        $this->reads++;
+        if ($this->failRead) {
+            throw new \RuntimeException('revision read failed');
         }
 
-        parent::put($key, time(), 0);
+        return (string)($this->stamps[$region] ??= 1);
     }
 
     #[\Override]
-    public function getTimestamp(string $key): ?int
+    public function beginInvalidation(string $region): \Closure
     {
-        $this->getTimestampCalls++;
-        if ($this->shouldFail('getTimestamp')) {
-            throw new \RuntimeException('timestamp get failed');
-        }
-
-        $value = parent::get($key);
-        return is_int($value) ? $value : null;
+        return function (bool $committed) use ($region): void {
+            if (!$committed) {
+                return;
+            }
+            if ($this->failUpdate) {
+                throw new \RuntimeException('revision update failed');
+            }
+            $this->stamps[$region] = ($this->stamps[$region] ?? 0) + 1;
+        };
     }
 }
 
@@ -165,7 +169,7 @@ final class L2FailureFactory implements L2CacheFactory
         private array $entityRegions = [],
         private array $collectionRegions = [],
         private array $queryRegions = [],
-        private readonly ?TimestampRegion $timestampRegion = null
+        private readonly QueryRevisions $revisions = new L2FailureQueryRevisions()
     ) {
     }
 
@@ -194,13 +198,9 @@ final class L2FailureFactory implements L2CacheFactory
     }
 
     #[\Override]
-    public function getTimestampRegion(string $regionName = 'timestamps'): TimestampRegion
+    public function getQueryRevisions(): QueryRevisions
     {
-        if ($this->timestampRegion !== null) {
-            return $this->timestampRegion;
-        }
-
-        return new L2FailureTimestampRegion($regionName);
+        return $this->revisions;
     }
 
     /**

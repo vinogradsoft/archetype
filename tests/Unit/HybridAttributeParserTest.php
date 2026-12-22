@@ -58,6 +58,16 @@ interface MissingSqlArgument
     public function read(): int;
 }
 
+#[Mapper('App\HybridChecks')]
+interface HybridChecks
+{
+    #[Select('SELECT COUNT(*) FROM words WHERE code<trim (label)')]
+    public function countWords(): int;
+
+    #[Select('SELECT 20')]
+    public function existing(): int;
+}
+
 final class HybridAttributeParserTest extends TestCase
 {
     private const string XML_PATH = __DIR__ . '/../fixtures/xml/hybrid/hybrid-order-mapper.xml';
@@ -197,6 +207,27 @@ final class HybridAttributeParserTest extends TestCase
         $statements = $mapper->getStatements();
         // Only 3 statements: search (XML) + countAll + create (attributes)
         $this->assertCount(3, $statements);
+    }
+
+    public function testAttributeGroupCannotLeaveTheDraftHalfMerged(): void
+    {
+        $draft = (new MapperXmlParser())->parseDraft(
+            '<mapper namespace="App\HybridChecks"><select id="existing" resultType="int">SELECT 77</select></mapper>',
+        );
+        $statements = $draft->mapper->getStatements();
+        $parser = new AttributeParser();
+        foreach ([1, 2] as $attempt) {
+            try {
+                $parser->collectInto($draft, HybridChecks::class);
+                self::fail('Conflicting group merged.');
+            } catch (MappingException $error) {
+                self::assertStringContainsString("Statement 'existing' is already defined in XML", $error->getMessage());
+            }
+            self::assertNull($draft->mapper->getInterface());
+            self::assertSame($statements, $draft->mapper->getStatements());
+        }
+        $mapping = (new MappingCompiler())->compileAttributes(HybridChecks::class);
+        self::assertSame('SELECT COUNT(*) FROM words WHERE code<trim (label)', $mapping->select('countWords')->sql->primary->sql);
     }
 
     public function testHybridReturnTypesApplied(): void

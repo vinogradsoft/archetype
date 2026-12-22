@@ -46,6 +46,13 @@ final class InsertKeyPlannerTest extends TestCase
         );
     }
 
+    public function testUnknownTargetNamesTheInsertKeyThatNeedsToBeRestored(): void
+    {
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('App\MissingOrder::number');
+        InsertKeyPlanner::plan(new MapperIr('App\Orders'), null, 'App\MissingOrder', 'number', false);
+    }
+
     public function testAccessorRollbackMustAcceptThePreviousNullKey(): void
     {
         $mapper = new MapperIr('App\Orders');

@@ -7,7 +7,6 @@ use Archetype\Codegen\CompiledMapping;
 use Archetype\Codegen\Planning\BatchSelectPlan;
 use Archetype\Codegen\Planning\CompiledDml;
 use Archetype\Codegen\Planning\CompiledSelect;
-use Archetype\Codegen\Planning\CrudEvictionPlan;
 use Archetype\Codegen\Planning\DmlResult;
 use Archetype\Codegen\Planning\GraphWriteStep;
 use Archetype\Codegen\Planning\LazyRelationPlan;
@@ -120,7 +119,11 @@ final class StatementExplanation
             'type' => $map?->getType() ?? $read->options->resultType,
             'idColumns' => $map?->getIdColumns(),
             'tracksIdentity' => $read->tracksIdentity,
-            'primaryKeyLookup' => $read->lookup,
+            'primaryKeyLookup' => $read->reuseIdentity ? $read->lookup->bindings : null,
+            'cacheLookup' => $read->lookup === null ? null : [
+                'table' => $read->lookup->table, 'columns' => $read->lookup->columns ?? '*',
+                'arguments' => $read->lookup->arguments,
+            ],
             'stream' => $read->options->stream,
             'cursor' => $read->cursor,
             'sharedRows' => $read->shareRows,
@@ -180,10 +183,10 @@ final class StatementExplanation
         $evictions = [];
         foreach (['owner' => $direct->owners, 'relation' => $direct->relations, 'target' => $direct->targets] as $side => $plans) {
             foreach ($plans as $plan) {
-                $path = $plan instanceof CrudEvictionPlan ? $plan->emission->path : $plan->path;
                 $evictions[] = self::present([
-                    'relation' => $plan->relationId, 'side' => $side, 'path' => $path->value,
-                    'key' => $plan->order, 'lookup' => $plan->lookup?->statementId,
+                    'relation' => $plan->relationId, 'side' => $side, 'path' => $plan->path->value,
+                    'key' => $plan->order, 'lookup' => $plan->lookup?->source->statementId,
+                    'lookupClient' => $plan->lookup?->source->client, 'oldKeyColumns' => $plan->lookup?->rowColumns,
                 ]);
             }
         }
@@ -203,9 +206,17 @@ final class StatementExplanation
             }
         }
         $regions = $mapping->cache->queryRegions;
+        $update = $statement->singleRow;
         return self::present([
             'writeMap' => $statement->writeMap,
             'writeParam' => $statement->writeParam,
+            'singleRowUpdate' => $update === null ? null : [
+                'resultMap' => $update->map->getId(),
+                'argument' => $update->argument,
+                'keyBindings' => $update->keyBindings,
+                'fields' => $update->fields,
+                'masked' => $update->masked,
+            ],
             'bulkParam' => $statement->bulkParam,
             'upsert' => $statement->insert?->upsertDialect,
             'returning' => $statement->insert?->returning,

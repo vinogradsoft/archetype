@@ -11,6 +11,8 @@ use Archetype\Database\ClientRegistry;
 use Archetype\Mapper\SessionContext;
 use PHPUnit\Framework\TestCase;
 use Test\Support\GeneratedClasses;
+use Test\Support\GeneratedClassSource;
+use Test\Support\ProjectRoot;
 
 final class CodegenUpdateFieldsAllowlistTest extends TestCase
 {
@@ -88,7 +90,7 @@ final class CodegenUpdateFieldsAllowlistTest extends TestCase
     {
         $compiler = new MappingCompiler();
         $generator = new StubGenerator();
-        $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-update-allowlist.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/codegen/codegen-update-allowlist.xml');
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
@@ -96,32 +98,12 @@ final class CodegenUpdateFieldsAllowlistTest extends TestCase
 
         $mapperPath = 'Archetype/Codegen/Allowlist/ExampleAllowlist/ExampleAllowlistMapper.php';
         $this->assertArrayHasKey($mapperPath, $files);
-        $code = $files[$mapperPath];
+        $mapper = new GeneratedClassSource($files[$mapperPath], $mapping->symbols->mapper);
 
-        $block = $this->extractMethodBlock($code, 'updateUserFieldsAllowlist');
+        $block = $mapper->publicMethod('updateUserFieldsAllowlist');
         $this->assertStringContainsString("'name' => true", $block);
         $this->assertStringContainsString("'email' => true", $block);
         $this->assertStringNotContainsString('status', $block);
         $this->assertStringNotContainsString("'id' => true", $block);
-    }
-
-    private function extractMethodBlock(string $code, string $method): string
-    {
-        $needle = "public function {$method}";
-        $start = strpos($code, $needle);
-        if ($start === false) {
-            $this->fail("Method not found: {$method}");
-        }
-        $next = strpos($code, "\n    public function ", $start + strlen($needle));
-        if ($next === false) {
-            return substr($code, $start);
-        }
-        return substr($code, $start, $next - $start);
-    }
-
-    private function rootPath(string $relative): string
-    {
-        $root = dirname(__DIR__, 2);
-        return rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $relative;
     }
 }

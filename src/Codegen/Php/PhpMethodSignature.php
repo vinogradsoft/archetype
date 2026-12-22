@@ -87,6 +87,9 @@ final readonly class PhpMethodSignature
             if (str_contains($constant, '::')) {
                 [$class, $member] = explode('::', $constant, 2);
                 $class = self::resolveClassName($class, $scope);
+                if (!class_exists($class) && !interface_exists($class, false)) {
+                    throw new \RuntimeException("Unknown class or interface for default constant {$class}::{$member}");
+                }
                 $ref = new \ReflectionClassConstant($class, $member);
                 if ($ref->isPrivate()) {
                     throw new \RuntimeException("Cannot reference private default constant {$class}::{$member} in generated code");
@@ -126,7 +129,7 @@ final readonly class PhpMethodSignature
         if ($scope !== null && strtolower($name) === 'self') {
             return $scope->getName();
         }
-        if ($scope !== null && strtolower($name) === 'parent' && ($parent = $scope->getParentClass())) {
+        if ($scope !== null && strtolower($name) === 'parent' && ($parent = $scope->getParentClass()) !== false) {
             return $parent->getName();
         }
         return ltrim($name, '\\');

@@ -15,6 +15,7 @@ use Archetype\Codegen\Ir\ProjectionFieldIr;
 use Archetype\Codegen\Ir\ProjectionIr;
 use Archetype\Codegen\MappingException;
 use Archetype\Sql\SqlIdentifiers;
+use Archetype\Util\Identifier;
 use DOMElement;
 
 /** @internal */
@@ -25,7 +26,7 @@ final class QueryModelParser
     private function queryClassId(DOMElement $node): string
     {
         $id = $this->requireAttribute($node, 'id');
-        if (!$this->isValidIdentifier($id) || $this->isReservedPhpIdentifier($id)) {
+        if (!Identifier::isValid($id) || $this->isReservedPhpIdentifier($id)) {
             throw new MappingException("Invalid {$node->nodeName} id: {$id}");
         }
         return $id;
@@ -42,7 +43,7 @@ final class QueryModelParser
             if ($child->nodeName === 'field') {
                 $this->assertLeaf($child, ['name', 'column', 'ops']);
                 $name = $this->requireAttribute($child, 'name');
-                if (!$this->isValidIdentifier($name)) {
+                if (!Identifier::isValid($name)) {
                     throw new MappingException("Invalid criteria field name: {$name}");
                 }
                 $column = $this->requireAttribute($child, 'column');
@@ -83,7 +84,7 @@ final class QueryModelParser
             if ($child->nodeName === 'sort') {
                 $this->assertLeaf($child, ['name', 'column']);
                 $name = $this->requireAttribute($child, 'name');
-                if (!$this->isValidIdentifier($name)) {
+                if (!Identifier::isValid($name)) {
                     throw new MappingException("Invalid criteria sort name: {$name}");
                 }
                 $column = $this->requireAttribute($child, 'column');
@@ -119,7 +120,7 @@ final class QueryModelParser
             $this->assertLeaf($child, ['name', 'column']);
             $kind = $tag === 'field' ? 'field' : 'aggregate';
             $name = $this->requireAttribute($child, 'name');
-            if (!$this->isValidIdentifier($name)) {
+            if (!Identifier::isValid($name)) {
                 throw new MappingException("Invalid projection {$kind} name: {$name}");
             }
             if (isset($fields[$name]) || isset($aggregates[$name])) {
@@ -166,7 +167,7 @@ final class QueryModelParser
             }
             $this->assertLeaf($child, ['name', 'column', 'dir']);
             $name = $this->requireAttribute($child, 'name');
-            if (!$this->isValidIdentifier($name)) {
+            if (!Identifier::isValid($name)) {
                 throw new MappingException("Invalid pagination field name: {$name}");
             }
             if (isset($fields[$name])) {

@@ -152,15 +152,18 @@ trait MapperParserHelpers
 
     private function assertValidPhpClassName(string $value, string $context, string $name = 'type'): void
     {
+        if (!$this->isValidPhpClassName($value)) {
+            throw new MappingException("Invalid {$name} '{$value}' in {$context}");
+        }
+    }
+
+    private function isValidPhpClassName(string $value): bool
+    {
         if (!$this->isValidClassName($value)) {
-            throw new MappingException("Invalid {$name} '{$value}' in {$context}");
+            return false;
         }
-        $normalized = ltrim($value, '\\');
-        $parts = explode('\\', $normalized);
-        $short = end($parts) ?: '';
-        if ($short === '' || $this->isReservedPhpIdentifier($short)) {
-            throw new MappingException("Invalid {$name} '{$value}' in {$context}");
-        }
+        $parts = explode('\\', $value);
+        return !$this->isReservedPhpIdentifier($parts[array_key_last($parts)]);
     }
 
     private function isReservedPhpIdentifier(string $identifier): bool

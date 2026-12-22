@@ -73,8 +73,8 @@ final class CodegenMixedCollectionCacheTest extends TestCase
   <select id="posts" resultMap="Post">SELECT 11 AS id WHERE #{owner} = 1 /* posts */</select>
   <select id="tags" resultMap="Tag">SELECT 22 AS id WHERE #{owner} = 1 /* tags */</select>
   <select id="links" resultMap="Link">SELECT 33 AS id WHERE #{owner} = 1 /* links */</select>
-  <select id="postById" resultMap="Post">SELECT #{id} AS id /* postById */</select>
-  <select id="tagById" resultMap="Tag">SELECT #{id} AS id /* tagById */</select>
+  <select id="postById" resultMap="Post" lookup="cache">SELECT id FROM posts WHERE id = #{id} /* postById */</select>
+  <select id="tagById" resultMap="Tag" lookup="cache">SELECT id FROM tags WHERE id = #{id} /* tagById */</select>
 </mapper>
 XML);
         GeneratedClasses::load((new StubGenerator())->generate($mapping));
@@ -83,6 +83,10 @@ XML);
     public function testOnlyTheAvailableSourcesAreUsedForEachCollection(): void
     {
         $db = new PdoClient(new SqliteAccess([]));
+        $db->update('CREATE TABLE posts (id INTEGER PRIMARY KEY)');
+        $db->update('CREATE TABLE tags (id INTEGER PRIMARY KEY)');
+        $db->insert('INSERT INTO posts VALUES (11)');
+        $db->insert('INSERT INTO tags VALUES (22)');
         $clients = new ClientRegistry();
         $clients->register('default', static fn() => $db);
         $calls = $evictions = [];

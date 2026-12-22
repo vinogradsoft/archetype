@@ -26,7 +26,7 @@ class MemcachedRegion implements Region
     public function get(string $key): mixed
     {
         $version = $this->currentVersion();
-        return $this->decode($this->memcached->get($this->keySpace->entryKey($version, $key)));
+        return RegionCodec::decode($this->memcached->get($this->keySpace->entryKey($version, $key)));
     }
 
     #[\Override]
@@ -35,7 +35,7 @@ class MemcachedRegion implements Region
         $version = $this->currentVersion();
         if (!$this->memcached->set(
             $this->keySpace->entryKey($version, $key),
-            $this->encode($value),
+            RegionCodec::encode($value),
             $this->expiration($lifetime),
         )) {
             throw new \RuntimeException("Failed to store Memcached entry in '{$this->name}'.");
@@ -78,24 +78,5 @@ class MemcachedRegion implements Region
             throw new \RuntimeException("Missing Memcached region version for '{$this->name}'.");
         }
         return $version;
-    }
-
-    protected function encode(mixed $value): string
-    {
-        return serialize(['v' => $value]);
-    }
-
-    protected function decode(mixed $payload): mixed
-    {
-        if (!is_string($payload) || $payload === '') {
-            return null;
-        }
-
-        $decoded = @unserialize($payload, ['allowed_classes' => false]);
-        if (!is_array($decoded) || !array_key_exists('v', $decoded)) {
-            return null;
-        }
-
-        return $decoded['v'];
     }
 }

@@ -6,6 +6,7 @@ namespace Test\Integration;
 require_once __DIR__ . '/Support/L2CacheFailureDoubles.php';
 
 use Archetype\Cache\RegionsConfiguration;
+use Archetype\Cache\StatisticsCacheLogger;
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
 use Archetype\Database\Client;
@@ -16,8 +17,9 @@ use Archetype\Mapper\SessionContext;
 use PHPUnit\Framework\TestCase;
 use Test\Integration\Support\L2FailureFactory;
 use Test\Integration\Support\L2FailureRegion;
-use Test\Integration\Support\L2FailureTimestampRegion;
+use Test\Integration\Support\L2FailureQueryRevisions;
 use Test\Support\GeneratedClasses;
+use Test\Support\ProjectRoot;
 
 final class CodegenResultCacheFailureModeTest extends TestCase
 {
@@ -44,7 +46,7 @@ final class CodegenResultCacheFailureModeTest extends TestCase
             $client,
             $defaultRegion,
             new L2FailureRegion(self::LIST_REGION),
-            new L2FailureTimestampRegion('timestamps')
+            new L2FailureQueryRevisions()
         );
 
         $rows = $mapper->getUserCached(1);
@@ -68,7 +70,7 @@ final class CodegenResultCacheFailureModeTest extends TestCase
             $client,
             $defaultRegion,
             new L2FailureRegion(self::LIST_REGION),
-            new L2FailureTimestampRegion('timestamps')
+            new L2FailureQueryRevisions()
         );
 
         $rows = $mapper->getUserCached(1);
@@ -82,47 +84,47 @@ final class CodegenResultCacheFailureModeTest extends TestCase
             $client,
             $defaultRegion,
             new L2FailureRegion(self::LIST_REGION),
-            new L2FailureTimestampRegion('timestamps')
+            new L2FailureQueryRevisions()
         );
         $secondMapper->getUserCached(1);
 
         self::assertSame(2, $client->selectCount());
     }
 
-    public function testReadPathFallsBackToDbWhenTimestampReadThrows(): void
+    public function testReadPathFallsBackToDbWhenRevisionReadThrows(): void
     {
         $tx = new NoopTransactionExecutor('default');
         $client = new ResultCacheFailureTestClient($tx);
         $client->setUser(1, 'seed', 'uuid-1');
 
         $defaultRegion = new L2FailureRegion(self::DEFAULT_REGION);
-        $timestampRegion = new L2FailureTimestampRegion('timestamps');
+        $revisions = new L2FailureQueryRevisions();
 
         $mapper = $this->createMapper(
             $client,
             $defaultRegion,
             new L2FailureRegion(self::LIST_REGION),
-            $timestampRegion
+            $revisions
         );
         $mapper->getUserCached(1);
 
         $client->setUser(1, 'db-new', 'uuid-1');
-        $timestampRegion->setFail('getTimestamp');
+        $revisions->failRead = true;
 
         $rows = $this->createMapper(
             $client,
             $defaultRegion,
             new L2FailureRegion(self::LIST_REGION),
-            $timestampRegion
+            $revisions
         )->getUserCached(1);
 
         self::assertSame('db-new', $rows[0]['username'] ?? null);
         self::assertSame(2, $client->selectCount());
         self::assertSame(1, $defaultRegion->putCalls);
-        self::assertSame(3, $timestampRegion->getTimestampCalls);
+        self::assertSame(2, $revisions->reads);
     }
 
-    public function testWritePathStillCommitsWhenTimestampUpdateThrows(): void
+    public function testWritePathStillCommitsWhenRevisionUpdateThrows(): void
     {
         $tx = new NoopTransactionExecutor('default');
         $client = new ResultCacheFailureTestClient($tx);
@@ -130,15 +132,15 @@ final class CodegenResultCacheFailureModeTest extends TestCase
 
         $defaultRegion = new L2FailureRegion(self::DEFAULT_REGION);
         $listRegion = new L2FailureRegion(self::LIST_REGION);
-        $timestampRegion = new L2FailureTimestampRegion('timestamps');
-        $mapper = $this->createMapper($client, $defaultRegion, $listRegion, $timestampRegion);
+        $revisions = new L2FailureQueryRevisions();
+        $mapper = $this->createMapper($client, $defaultRegion, $listRegion, $revisions);
 
         $mapper->getUserCached(1);
         $mapper->findUsersCached('seed');
         self::assertFalse($defaultRegion->isEmpty());
         self::assertFalse($listRegion->isEmpty());
 
-        $timestampRegion->setFail('update');
+        $revisions->failUpdate = true;
 
         self::assertTrue($tx->beginTransaction());
         $mapper->renameUser(1, 'app-new');
@@ -155,11 +157,35 @@ final class CodegenResultCacheFailureModeTest extends TestCase
         self::assertSame(3, $client->selectCount());
     }
 
+    public function testFailedInvalidationDoesNotReportSuccessOrSkipTheNextRegion(): void
+    {
+        $tx = new NoopTransactionExecutor('default');
+        $client = new ResultCacheFailureTestClient($tx);
+        $client->setUser(1, 'seed', 'uuid-1');
+        $log = new StatisticsCacheLogger();
+        $first = new L2FailureRegion(self::DEFAULT_REGION);
+        $first->setFail('evictAll');
+        $second = new L2FailureRegion(self::LIST_REGION);
+        $revisions = new L2FailureQueryRevisions();
+        $revisions->failUpdate = true;
+        $mapper = $this->createMapper($client, $first, $second, $revisions, $log);
+
+        $tx->beginTransaction();
+        $mapper->renameUser(1, 'updated');
+        self::assertTrue($tx->commit());
+        self::assertSame(1, $client->updateCount());
+        self::assertSame(1, $first->evictAllCalls);
+        self::assertSame(1, $second->evictAllCalls);
+        self::assertSame(0, $log->regionSummary(self::DEFAULT_REGION)['regionEvictions']);
+        self::assertSame(1, $log->regionSummary(self::LIST_REGION)['regionEvictions']);
+    }
+
     private function createMapper(
         ResultCacheFailureTestClient $client,
         L2FailureRegion $defaultRegion,
         L2FailureRegion $listRegion,
-        L2FailureTimestampRegion $timestampRegion
+        L2FailureQueryRevisions $revisions,
+        ?StatisticsCacheLogger $log = null,
     ): object {
         $registry = new ClientRegistry();
         $registry->register('default', static fn(): Client => $client);
@@ -175,8 +201,9 @@ final class CodegenResultCacheFailureModeTest extends TestCase
                     self::DEFAULT_REGION => $defaultRegion,
                     self::LIST_REGION => $listRegion,
                 ],
-                $timestampRegion
-            )
+                $revisions
+            ),
+            $log,
         );
     }
 
@@ -189,16 +216,10 @@ final class CodegenResultCacheFailureModeTest extends TestCase
         $compiler = new MappingCompiler();
         $generator = new StubGenerator();
 
-        $mapping = $compiler->compileFile(self::rootPath('tests/fixtures/xml/codegen/codegen-user-cache.xml'));
+        $mapping = $compiler->compileFile(ProjectRoot::path('tests/fixtures/xml/codegen/codegen-user-cache.xml'));
         GeneratedClasses::load($generator->generate($mapping));
 
         self::$generated = true;
-    }
-
-    private static function rootPath(string $relative): string
-    {
-        $root = dirname(__DIR__, 2);
-        return rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $relative;
     }
 }
 

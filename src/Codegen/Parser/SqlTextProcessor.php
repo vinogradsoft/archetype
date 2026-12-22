@@ -6,6 +6,7 @@ namespace Archetype\Codegen\Parser;
 use Archetype\Codegen\Analysis\PropertyPath;
 use Archetype\Codegen\Ir\Sql\SqlTextNode;
 use Archetype\Codegen\MappingException;
+use Archetype\Sql\SqlBoundaries;
 use Archetype\Sql\SqlDialect;
 use Archetype\Sql\SqlLexer;
 use Archetype\Sql\SqlLexicalRules;
@@ -17,6 +18,8 @@ final class SqlTextProcessor
     private array $params = [];
     /** @var array<int, string> */
     private array $textParams = [];
+    /** @var array<int, array{string, bool}> Token and whether the boundary matters only on SQLite. */
+    private array $ambiguousParams = [];
     private int $offset = 0;
 
     /**
@@ -31,7 +34,25 @@ final class SqlTextProcessor
         ?SqlDialect $dialect = null,
         ?array $modes = null,
     ): SqlTextNode {
-        $bounded = $bounded || $beforeDynamicTag;
+        // Report a broken placeholder such as #{id}$suffix before interpreting
+        // the suffix as a second input. Both checks need the original text.
+        $node = self::parsePlaceholders($sql, $sources, $bounded || $beforeDynamicTag, $beforeDynamicTag, $dialect, $modes);
+        self::assertNoDriverParameters($sql, $dialect, $modes, $sources);
+        return $node;
+    }
+
+    /**
+     * @param array<int, ?string> $sources
+     * @param non-empty-list<'standard'|'mysql'|'sqlite'>|null $modes
+     */
+    private static function parsePlaceholders(
+        string $sql,
+        array $sources,
+        bool $bounded,
+        bool $beforeDynamicTag,
+        ?SqlDialect $dialect,
+        ?array $modes,
+    ): SqlTextNode {
         $placeholders = str_contains($sql, '#{') || str_contains($sql, '${');
         // No delimited text or comments. Keep the common path out of the lexer.
         $plain = strpbrk($sql, "'\"`/$-[") === false;
@@ -52,11 +73,11 @@ final class SqlTextProcessor
             if ($modes !== null) {
                 // The directive limits the possible readers. A placeholder may be
                 // part of a quoted name in another mode, so keep the original bytes.
-                $modes = SqlLexicalRules::distinctModes($sql, $modes);
-                foreach ($modes as $mode) {
+                $readers = SqlLexicalRules::distinctModes($sql, $modes);
+                foreach ($readers as $mode) {
                     $reader->read($sql, SqlLexer::scan($sql, SqlScan::Fragments, $mode), $beforeDynamicTag, $bounded);
                 }
-                if (count($modes) > 1) {
+                if (count($readers) > 1) {
                     $reader->orderInputs();
                 }
                 $result = $sql;
@@ -75,17 +96,108 @@ final class SqlTextProcessor
                 $spans = SqlLexer::scan($sql, $bounded || $pgBlocks ? SqlScan::Fragments : SqlScan::Spans);
                 $result = $reader->read($sql, $spans, $beforeDynamicTag, $bounded);
             }
-        } catch (MappingException $error) {
-            $fragment = null;
-            foreach ($sources as $at => $id) {
-                if ($at > $reader->offset) {
-                    break;
-                }
-                $fragment = $id;
+            if ($reader->ambiguousParams !== []) {
+                $reader->assertBoundaries($sql, $dialect, $modes);
             }
-            throw $fragment === null ? $error : $error->inFragment($fragment);
+        } catch (MappingException $error) {
+            throw self::locate($error, $sources, $reader->offset);
         }
         return new SqlTextNode($result, array_values($reader->params), array_values($reader->textParams));
+    }
+
+    /** @param non-empty-list<'standard'|'mysql'|'sqlite'>|null $modes */
+    private function assertBoundaries(string $sql, ?SqlDialect $dialect, ?array $modes): void
+    {
+        $modes ??= $dialect === null ? SqlLexicalRules::MODES : [$dialect->lexerMode()];
+        $masks = [];
+        foreach ($this->ambiguousParams as $at => [$token, $sqliteOnly]) {
+            if ($sqliteOnly && !in_array('sqlite', $modes, true)) {
+                continue;
+            }
+            // A shared signature can include names inside a comment of the selected dialect.
+            $mode = $sqliteOnly ? 'sqlite' : $dialect?->lexerMode();
+            if ($mode !== null) {
+                $masks[$mode] ??= SqlBoundaries::codeMask($sql, $mode);
+                if ($masks[$mode][$at] !== '#') {
+                    continue;
+                }
+            }
+            $this->offset = $at;
+            throw $sqliteOnly
+                ? self::sqliteSuffixError($token, count($modes) > 1)
+                : new MappingException("Separate SQL placeholder '{$token}' from adjacent identifiers or a preceding colon");
+        }
+    }
+
+    /**
+     * Only the original mapper text distinguishes a literal :name from a compiled #{name}.
+     * @param non-empty-list<'standard'|'mysql'|'sqlite'>|null $modes
+     * @param array<int, ?string> $sources
+     */
+    public static function assertNoDriverParameters(
+        string $sql,
+        ?SqlDialect $dialect,
+        ?array $modes = null,
+        array $sources = [],
+        string $context = 'Mapper SQL',
+    ): void {
+        $positional = str_contains($sql, '?');
+        $colon = str_contains($sql, ':');
+        $sqlite = SqlLexicalRules::mayHaveSqliteParameters($sql);
+        if (!$colon && !$sqlite && !$positional) {
+            return;
+        }
+        $modes ??= $dialect === null ? SqlLexicalRules::MODES : [$dialect->lexerMode()];
+        $auto = count($modes) > 1;
+        if (!$positional && !$colon) {
+            $modes = in_array('sqlite', $modes, true) ? ['sqlite'] : [];
+        } elseif (!$positional && !$sqlite) {
+            $modes = SqlLexicalRules::distinctModes($sql, $modes);
+        }
+        foreach ($modes as $mode) {
+            foreach (SqlLexer::scan($sql, SqlScan::MapperParameters, $mode) as $at => $name) {
+                throw self::locate(self::driverParameterError($sql[$at] . $name, $auto, $context), $sources, $at);
+            }
+        }
+    }
+
+    public static function driverParameterError(string $marker, bool $auto, string $context = 'Mapper SQL'): MappingException
+    {
+        $name = substr($marker, 1);
+        $input = preg_match('/^' . SqlLexer::PLACEHOLDER_NAME . '$/D', $name) === 1 ? $name : 'value';
+        $message = "{$context} uses '{$marker}' directly. Declare the input as '#{{$input}}' in the SQL body";
+        if ($marker[0] === '?') {
+            return new MappingException($message . ". For PostgreSQL operators use '??' with --dialect pg");
+        }
+        $hint = match ($marker[0]) {
+            '@' => 'For session variables select --dialect mysql or --dialect mariadb',
+            '#' => 'For hash comments select --dialect mysql or --dialect mariadb',
+            '$' => 'For PostgreSQL dollar quoting select --dialect pg',
+            default => null,
+        };
+        if ($auto && $hint !== null) {
+            $message .= ". In auto mode SQLite treats this as a parameter. {$hint}";
+        }
+        return new MappingException($message);
+    }
+
+    public static function sqliteSuffixError(string $token, bool $auto): MappingException
+    {
+        $message = "SQLite reads the suffix after '{$token}' as part of the parameter name. Use CAST({$token} AS INTEGER)";
+        return new MappingException($auto ? $message . ' or select --dialect pg for PostgreSQL casts' : $message);
+    }
+
+    /** @param array<int, ?string> $sources */
+    private static function locate(MappingException $error, array $sources, int $offset): MappingException
+    {
+        $fragment = null;
+        foreach ($sources as $at => $id) {
+            if ($at > $offset) {
+                break;
+            }
+            $fragment = $id;
+        }
+        return $fragment === null ? $error : $error->inFragment($fragment);
     }
 
     public static function nestedCommentError(): MappingException
@@ -196,9 +308,15 @@ final class SqlTextProcessor
                 $this->textParams[$this->offset] = $name;
                 continue;
             }
+            $end = $at + strlen($token);
+            if (!SqlLexer::hasParameterBoundaries($code, $at, $end)) {
+                $this->ambiguousParams[$this->offset] = [$token, false];
+            } elseif (SqlLexer::sqliteParameterSuffix($code, $end)) {
+                $this->ambiguousParams[$this->offset] = [$token, true];
+            }
             $this->params[$this->offset] = $name;
             $result .= substr($code, $start, $at - $start) . ':' . $name;
-            $start = $at + strlen($token);
+            $start = $end;
         }
         return $start === 0 ? $code : $result . substr($code, $start);
     }

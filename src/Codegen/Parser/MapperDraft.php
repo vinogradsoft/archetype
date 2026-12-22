@@ -13,7 +13,7 @@ final readonly class MapperDraft
 {
     /**
      * @param array<string, array<string, int>> $definitions Map kind and ID in the source document.
-     * @param array<string, array<string, array<string, int>>> $propertyLines Kind, map ID and property.
+     * @param array<string, array<string, MapMemberLocations>> $propertyLines Indexed by kind and map ID.
      * @param array<string, array<string, int>> $lines Statement and profile in the source document.
      */
     public function __construct(
@@ -36,6 +36,7 @@ final readonly class MapperDraft
     public function locate(MappingException $error): MappingException
     {
         $id = $error->statementId;
+        $member = $error->memberIndex;
         $kind = $error->definitionKind;
         $definition = $error->definitionId;
         if ($id !== null) {
@@ -50,7 +51,9 @@ final readonly class MapperDraft
         } elseif ($kind !== null && $definition !== null) {
             $profile = $this->mapper->getProfile();
             $start = $this->definitions[$kind][$definition] ?? null;
-            $line = $this->propertyLines[$kind][$definition][$error->definitionProperty ?? ''] ?? $start;
+            $locations = $this->propertyLines[$kind][$definition] ?? null;
+            $member ??= $locations->indexes[$error->definitionProperty ?? ''] ?? null;
+            $line = $member === null ? $start : ($locations->lines[$member] ?? $start);
             $offset = $start === null ? 0 : max(0, ($error->xmlLine ?? $line) - $start);
         } else {
             return $error;
@@ -59,6 +62,7 @@ final readonly class MapperDraft
             $error->description . ($profile === null ? '' : " (profile '{$profile}')"), previous: $error,
             statementId: $id, statementProfile: $profile, xmlLine: $error->xmlLine ?? $line,
             definitionKind: $kind, definitionId: $definition, lineOffset: $offset, definitionProperty: $error->definitionProperty,
+            definitionOccurrence: $error->definitionOccurrence, memberIndex: $member,
         );
     }
 }

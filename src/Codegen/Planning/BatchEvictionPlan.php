@@ -19,4 +19,10 @@ final readonly class BatchEvictionPlan
         public ?CurrentKeyPlan $current,
         public ?LookupOldKeyPlan $lookup,
     ) {}
+
+    /** A current value alone cannot establish that an existing row had no owner. */
+    public function requiresCurrentOwner(): bool
+    {
+        return $this->lookup === null && $this->mutationType !== 'insert_batch';
+    }
 }

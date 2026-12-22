@@ -6,6 +6,7 @@ namespace Archetype\Codegen\Parser;
 use Archetype\Codegen\Ir\RelationMapIr;
 use Archetype\Codegen\Ir\ResultMapIr;
 use Archetype\Codegen\MappingException;
+use Archetype\Util\Identifier;
 use DOMElement;
 
 /** @internal Parse one relation. Cross-references are checked after all maps are known. */
@@ -101,7 +102,7 @@ final readonly class RelationMapParser
             'detachBatchParam' => $detachBatchParam,
             'backref' => $backref,
         ] as $name => $value) {
-            if ($value !== null && !$this->isValidIdentifier($value)) {
+            if ($value !== null && !Identifier::isValid($value)) {
                 throw new MappingException("Invalid {$name} name: {$value}");
             }
         }
@@ -118,7 +119,7 @@ final readonly class RelationMapParser
         if ($this->isNestedProperty($property)) {
             throw new MappingException("Nested property paths are not allowed: {$property}");
         }
-        if (!$this->isValidIdentifier($property)) {
+        if (!Identifier::isValid($property)) {
             throw new MappingException("Invalid relation property '{$property}'");
         }
         if ($cacheRegion !== null && $cacheUsage === null) {
@@ -179,7 +180,7 @@ final readonly class RelationMapParser
             throw new MappingException("Invalid fetchProfile value: {$raw}");
         }
         foreach ($profiles as $profile) {
-            if (!$this->isValidIdentifier($profile)) {
+            if (!Identifier::isValid($profile)) {
                 throw new MappingException("Invalid fetchProfile value: {$profile}");
             }
         }
@@ -333,7 +334,7 @@ final readonly class RelationMapParser
                 throw new MappingException('association/collection with select requires column');
             }
             if ($column !== null) {
-                if (!$this->isValidIdentifier($column)) {
+                if (!Identifier::isValid($column)) {
                     throw new MappingException("Invalid association/collection column: {$column}");
                 }
             }
@@ -383,7 +384,7 @@ final readonly class RelationMapParser
                 throw new MappingException("Invalid column mapping pair '{$pair}' in <{$node->nodeName}>");
             }
             [$param, $column] = $parts;
-            if (!$this->isValidIdentifier($param) || !$this->isValidIdentifier($column)) {
+            if (!Identifier::isValid($param) || !Identifier::isValid($column)) {
                 throw new MappingException("Invalid column mapping pair '{$pair}' in <{$node->nodeName}>");
             }
             if (isset($map[$param])) {

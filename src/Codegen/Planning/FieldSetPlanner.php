@@ -30,7 +30,7 @@ final class FieldSetPlanner
         if ($statement->textSubstitution !== null || ($bindings->inputs['fields']->type->name ?? null) !== 'array') {
             return null;
         }
-        if ($statement->kind === StatementIr::KIND_UPDATE && count($nodes) === 3) {
+        if ($statement->kind === StatementIr::KIND_UPDATE) {
             $update = self::update($nodes, $dialect);
             if ($update !== null) {
                 return new FieldSetPlan($update, []);
@@ -78,21 +78,16 @@ final class FieldSetPlanner
      */
     private static function update(array $nodes, SqlDialect $dialect): ?array
     {
-        [$head, $set, $tail] = array_values($nodes);
-        if (!$head instanceof SqlTextNode || !$set instanceof SqlSetNode || !$tail instanceof SqlTextNode
-            || $head->getTextParams() !== [] || $tail->getTextParams() !== []) {
+        $update = FieldAssignments::update($nodes);
+        if ($update === null) {
             return null;
         }
+        [$head, $parts, $tail] = $update;
         // A quoted span may cross a dynamic boundary. Only fold independent fragments.
         if (strpbrk($head->getSql(), "'\"`\0") !== false || rtrim($head->getSql()) === $head->getSql()
             || ltrim($tail->getSql()) === $tail->getSql()) {
             return null;
         }
-        $parts = FieldAssignments::parts($set);
-        if ($parts === null) {
-            return null;
-        }
-
         $padding = null;
         foreach ($parts as $i => $part) {
             $raw = $part['sql'];

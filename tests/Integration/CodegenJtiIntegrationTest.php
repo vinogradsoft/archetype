@@ -15,6 +15,8 @@ use Archetype\Mapper\SessionContext;
 use Archetype\Mapper\UnitOfWork;
 use PHPUnit\Framework\TestCase;
 use Test\Support\GeneratedClasses;
+use Test\Support\GeneratedClassSource;
+use Test\Support\ProjectRoot;
 use Test\Support\SqliteAccess;
 
 final class CodegenJtiIntegrationTest extends TestCase
@@ -34,7 +36,7 @@ final class CodegenJtiIntegrationTest extends TestCase
      */
     public function testJoinedWriteRejectsMixedInputsBeforeTheSecondStatement(string $action, string $property): void
     {
-        $mapping = (new MappingCompiler())->compileFile($this->rootPath('tests/fixtures/xml/codegen/codegen-jti.xml'));
+        $mapping = (new MappingCompiler())->compileFile(ProjectRoot::path('tests/fixtures/xml/codegen/codegen-jti.xml'));
         GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $db = new PdoClient(new SqliteAccess([]));
         $db->update('CREATE TABLE animals (id INTEGER PRIMARY KEY, type TEXT, name TEXT)');
@@ -79,7 +81,7 @@ final class CodegenJtiIntegrationTest extends TestCase
     {
         $compiler = new MappingCompiler();
         $generator = new StubGenerator();
-        $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-jti.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/codegen/codegen-jti.xml');
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
@@ -87,16 +89,16 @@ final class CodegenJtiIntegrationTest extends TestCase
 
         $mapperPath = 'Archetype/Codegen/Jti/ExampleJti/ExampleJtiMapper.php';
         $this->assertArrayHasKey($mapperPath, $files);
-        $mapperCode = $files[$mapperPath];
+        $mapper = new GeneratedClassSource($files[$mapperPath], $mapping->symbols->mapper);
 
-        $insertBlock = $this->extractMethodBlock($mapperCode, 'insertDogGraph');
-        $this->assertCallOrder($insertBlock, '$this->insertAnimal(', '$this->insertDog(');
+        $insertBlock = $mapper->publicMethod('insertDogGraph');
+        $this->assertCallOrder($insertBlock, '$this->executeInsertAnimalDml(', '$this->executeInsertDogDml(');
 
-        $updateBlock = $this->extractMethodBlock($mapperCode, 'updateDogSelf');
-        $this->assertCallOrder($updateBlock, '$this->updateAnimal(', '$this->updateDog(');
+        $updateBlock = $mapper->publicMethod('updateDogSelf');
+        $this->assertCallOrder($updateBlock, '$this->executeUpdateAnimalDml(', '$this->executeUpdateDogDml(');
 
-        $deleteBlock = $this->extractMethodBlock($mapperCode, 'deleteDogGraph');
-        $this->assertCallOrder($deleteBlock, '$this->deleteDog(', '$this->deleteAnimal(');
+        $deleteBlock = $mapper->publicMethod('deleteDogGraph');
+        $this->assertCallOrder($deleteBlock, '$this->executeDeleteDogDml(', '$this->executeDeleteAnimalDml(');
     }
 
     private function assertCallOrder(string $block, string $first, string $second): void
@@ -108,25 +110,5 @@ final class CodegenJtiIntegrationTest extends TestCase
         $this->assertNotFalse($firstPos);
         $this->assertNotFalse($secondPos);
         $this->assertLessThan($secondPos, $firstPos);
-    }
-
-    private function extractMethodBlock(string $code, string $method): string
-    {
-        $needle = "public function {$method}";
-        $start = strpos($code, $needle);
-        if ($start === false) {
-            $this->fail("Method not found: {$method}");
-        }
-        $next = strpos($code, "\n    public function ", $start + strlen($needle));
-        if ($next === false) {
-            return substr($code, $start);
-        }
-        return substr($code, $start, $next - $start);
-    }
-
-    private function rootPath(string $relative): string
-    {
-        $root = dirname(__DIR__, 2);
-        return rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $relative;
     }
 }

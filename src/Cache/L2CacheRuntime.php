@@ -5,11 +5,11 @@ namespace Archetype\Cache;
 
 final class L2CacheRuntime implements L2CacheApi
 {
-    /** @var array<string, L2CacheApi> */
+    /** @var array<array-key, L2CacheApi> */
     private array $caches;
 
     /**
-     * @param array<string, L2CacheApi> $caches
+     * @param array<array-key, L2CacheApi> $caches
      */
     public function __construct(
         array $caches,
@@ -38,11 +38,11 @@ final class L2CacheRuntime implements L2CacheApi
      */
     public function names(): array
     {
-        return array_keys($this->caches);
+        return array_map(strval(...), array_keys($this->caches));
     }
 
     /**
-     * @return array<string, L2CacheApi>
+     * @return array<array-key, L2CacheApi>
      */
     public function caches(): array
     {
@@ -113,18 +113,7 @@ final class L2CacheRuntime implements L2CacheApi
 
     public function entityCacheRegions(): array
     {
-        $regions = [];
-        foreach ($this->caches as $cache) {
-            foreach ($cache->entityCacheRegions() as $region) {
-                if ($region !== '') {
-                    $regions[$region] = true;
-                }
-            }
-        }
-
-        $list = array_keys($regions);
-        sort($list, SORT_STRING);
-        return $list;
+        return $this->regions(static fn(L2CacheApi $cache): array => $cache->entityCacheRegions());
     }
 
     public function containsCollection(string $relationId, array $params): bool
@@ -154,34 +143,31 @@ final class L2CacheRuntime implements L2CacheApi
 
     public function collectionCacheRegions(): array
     {
-        $regions = [];
-        foreach ($this->caches as $cache) {
-            foreach ($cache->collectionCacheRegions() as $region) {
-                if ($region !== '') {
-                    $regions[$region] = true;
-                }
-            }
-        }
-
-        $list = array_keys($regions);
-        sort($list, SORT_STRING);
-        return $list;
+        return $this->regions(static fn(L2CacheApi $cache): array => $cache->collectionCacheRegions());
     }
 
     public function queryCacheRegions(): array
     {
+        return $this->regions(static fn(L2CacheApi $cache): array => $cache->queryCacheRegions());
+    }
+
+    /**
+     * @param callable(L2CacheApi): list<string> $declared
+     * @return list<string>
+     */
+    private function regions(callable $declared): array
+    {
         $regions = [];
         foreach ($this->caches as $cache) {
-            foreach ($cache->queryCacheRegions() as $region) {
-                if ($region !== '') {
-                    $regions[$region] = true;
+            foreach ($declared($cache) as $region) {
+                $name = RegionKeySpace::declaredName($region);
+                if ($name !== null) {
+                    $regions[$name] = $name;
                 }
             }
         }
-
-        $list = array_keys($regions);
-        sort($list, SORT_STRING);
-        return $list;
+        sort($regions, SORT_STRING);
+        return $regions;
     }
 
     public function evictQueryRegions(?array $regions = null): void

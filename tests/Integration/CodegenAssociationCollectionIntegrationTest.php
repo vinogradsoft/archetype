@@ -23,6 +23,8 @@ use Archetype\Mapper\IdentityKey;
 use Archetype\Mapper\SessionContext;
 use PHPUnit\Framework\TestCase;
 use Test\Support\GeneratedClasses;
+use Test\Support\GeneratedClassSource;
+use Test\Support\ProjectRoot;
 
 interface JoinClient extends Client, ProviderCapabilitiesProvider {}
 
@@ -30,7 +32,7 @@ final class CodegenAssociationCollectionIntegrationTest extends TestCase
 {
     public function testPessimisticLockRefreshesManagedJoinAndPrefixedChildren(): void
     {
-        $xml = file_get_contents($this->rootPath('tests/fixtures/xml/codegen/codegen-post-nested.xml'));
+        $xml = file_get_contents(ProjectRoot::path('tests/fixtures/xml/codegen/codegen-post-nested.xml'));
         $mapping = (new MappingCompiler())->compileXml(str_replace(
             ['<mapper ', '<select ', 'LEFT JOIN'],
             ['<mapper classPrefix="JoinedLocked" ', '<select lock="update" ', 'JOIN'],
@@ -78,7 +80,7 @@ final class CodegenAssociationCollectionIntegrationTest extends TestCase
 
     public function testJoinedObjectsShareIdentityWithoutSharingCollectionMembership(): void
     {
-        $mapping = (new MappingCompiler())->compileFile($this->rootPath('tests/fixtures/xml/codegen/codegen-post-nested.xml'));
+        $mapping = (new MappingCompiler())->compileFile(ProjectRoot::path('tests/fixtures/xml/codegen/codegen-post-nested.xml'));
         GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $first = ['post_id' => 1, 'post_title' => 'First', 'user_id' => 7, 'user_username' => 'Alice',
             'comment_id' => 4, 'comment_body' => 'Initial'];
@@ -170,7 +172,7 @@ XML);
         MapperHelper::assignKey($author, 'tenantId', 10);
         MapperHelper::assignKey($author, 'id', 7);
         MapperHelper::assignKey($author, 'username', 'Local');
-        $identity->put(User::class, IdentityKey::encode([10, 7]), $author);
+        $identity->put(User::class, IdentityKey::encode([7, 10]), $author);
         $comments = MapperHelper::readKey($mapper->findPostsByUser(7)[0], 'comments');
         self::assertSame($author, MapperHelper::readKey($comments[0], 'author'));
         self::assertSame($author, MapperHelper::readKey($comments[2], 'author'));
@@ -179,12 +181,12 @@ XML);
         self::assertNotSame($author, $other);
         self::assertSame(20, MapperHelper::readKey($other, 'tenantId'));
         self::assertNull(MapperHelper::readKey($comments[3], 'author'));
-        self::assertSame($other, $identity->get(User::class, IdentityKey::encode([20, 7])));
+        self::assertSame($other, $identity->get(User::class, IdentityKey::encode([7, 20])));
     }
 
     public function testFailedCursorDoesNotPublishAPartialGraphOrDiscardManagedState(): void
     {
-        $mapping = (new MappingCompiler())->compileFile($this->rootPath('tests/fixtures/xml/codegen/codegen-post-nested.xml'));
+        $mapping = (new MappingCompiler())->compileFile(ProjectRoot::path('tests/fixtures/xml/codegen/codegen-post-nested.xml'));
         GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $client = $this->createMock(Client::class);
         $client->expects(self::never())->method('select');
@@ -300,7 +302,7 @@ XML);
     {
         $compiler = new MappingCompiler();
         $generator = new StubGenerator();
-        $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-post-nested');
+        $path = ProjectRoot::path('tests/fixtures/xml/codegen/codegen-post-nested');
         $xml = file_get_contents($path . '.xml');
         $cached = str_replace('id="findPostsByUser"', 'id="findPostsByUser" cacheTtl="30"', $xml);
         $secondary = $compiler->compileXml(<<<'XML'
@@ -328,9 +330,13 @@ XML);
             $secondary,
         ] as $mapping) {
             $files = $generator->generate($mapping)->all();
-            $access = $files['Archetype/Codegen/Post/ExampleNested/ExampleNestedDataAccess.php'];
-            self::assertStringContainsString('function findPostsByUser(int $userId): array', $access);
-            self::assertStringNotContainsString('selectStream(', $access);
+            $code = $files['Archetype/Codegen/Post/ExampleNested/ExampleNestedDataAccess.php'];
+            $access = new GeneratedClassSource($code, $mapping->symbols->dataAccess);
+            self::assertStringStartsWith(
+                'public function findPostsByUser(int $userId): array',
+                $access->publicMethod('findPostsByUser')
+            );
+            self::assertStringNotContainsString('selectStream(', $code);
         }
     }
 
@@ -338,7 +344,7 @@ XML);
     {
         $compiler = new MappingCompiler();
         $generator = new StubGenerator();
-        $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-post-nested.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/codegen/codegen-post-nested.xml');
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
@@ -347,24 +353,21 @@ XML);
         $mapperPath = 'Archetype/Codegen/Post/ExampleNested/ExampleNestedMapper.php';
         $this->assertArrayHasKey($mapperPath, $files);
         $mapperCode = $files[$mapperPath];
+        $mapper = new GeneratedClassSource($mapperCode, $mapping->symbols->mapper);
+        $posts = $mapper->publicMethod('findPostsByUser');
 
         $this->assertStringNotContainsString('buildKey', $mapperCode);
-        $this->assertStringContainsString("isset(\$row['", $mapperCode);
+        self::assertStringContainsString("isset(\$row['post_id'])", $posts);
         $this->assertStringNotContainsString('rowHasAnyValue', $mapperCode);
-        $this->assertStringContainsString('collectionBuckets', $mapperCode);
-        $this->assertStringContainsString("assignKey(\$root, 'comments'", $mapperCode);
+        self::assertStringContainsString('collectionBuckets', $posts);
+        self::assertStringContainsString("assignKey(\$root, 'comments'", $posts);
 
         $constructorPath = 'Archetype/Codegen/Post/ExampleNested/ExampleNestedObjectConstructor.php';
         $this->assertArrayHasKey($constructorPath, $files);
-        $constructorCode = $files[$constructorPath];
-
-        $this->assertStringContainsString('function buildForPost(array $row, string $prefix = \'\')', $constructorCode);
-        $this->assertStringContainsString('$key = $prefix .', $constructorCode);
-    }
-
-    private function rootPath(string $relative): string
-    {
-        $root = dirname(__DIR__, 2);
-        return rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $relative;
+        $constructor = new GeneratedClassSource($files[$constructorPath], $mapping->symbols->objectConstructor);
+        $build = $constructor->publicMethod('buildForPost');
+        self::assertStringStartsWith('public function buildForPost(array $row, string $prefix = \'\')', $build);
+        self::assertStringContainsString('($this->hydratorPost())($obj, $row, $prefix);', $build);
+        self::assertStringContainsString("\$key = \$prefix . 'post_id';", $constructor->privateMethod('hydratorPost'));
     }
 }

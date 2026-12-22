@@ -21,6 +21,10 @@
     UPDATE users SET name = #{user.name} WHERE id = #{user.id}
   </update>
 
+  <update id="updateVisibleUser">
+    UPDATE users SET name = #{user.name} WHERE id = #{user.id} AND visible = 1
+  </update>
+
   <delete id="deleteUser">
     DELETE FROM users WHERE id = #{id}
   </delete>

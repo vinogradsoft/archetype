@@ -26,7 +26,7 @@ class RedisRegion implements Region
     public function get(string $key): mixed
     {
         $version = $this->currentVersion();
-        return $this->decode($this->redis->get($this->keySpace->entryKey($version, $key)));
+        return RegionCodec::decode($this->redis->get($this->keySpace->entryKey($version, $key)));
     }
 
     #[\Override]
@@ -34,10 +34,10 @@ class RedisRegion implements Region
     {
         $version = $this->currentVersion();
         $entryKey = $this->keySpace->entryKey($version, $key);
-        $payload = $this->encode($value);
+        $payload = RegionCodec::encode($value);
 
         $stored = $lifetime > 0
-            ? $this->redis->setEx($entryKey, $lifetime, $payload)
+            ? $this->redis->setex($entryKey, $lifetime, $payload)
             : $this->redis->set($entryKey, $payload);
         if (!$stored) {
             throw new \RuntimeException("Failed to store Redis entry in '{$this->name}'.");
@@ -76,24 +76,5 @@ class RedisRegion implements Region
             throw new \RuntimeException("Missing Redis region version for '{$this->name}'.");
         }
         return $version;
-    }
-
-    protected function encode(mixed $value): string
-    {
-        return serialize(['v' => $value]);
-    }
-
-    protected function decode(mixed $payload): mixed
-    {
-        if (!is_string($payload) || $payload === '') {
-            return null;
-        }
-
-        $decoded = @unserialize($payload, ['allowed_classes' => false]);
-        if (!is_array($decoded) || !array_key_exists('v', $decoded)) {
-            return null;
-        }
-
-        return $decoded['v'];
     }
 }

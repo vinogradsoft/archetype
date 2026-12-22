@@ -25,8 +25,7 @@ final readonly class PropertyReadPlanner
         $mapped = $resultMap?->findField($property);
         $access = $propertyMap !== null
             ? $field?->getAccess() ?? $propertyMap->getAccess()
-            : $mapped?->getReadAccess() ?? $resultMap?->getReadAccess()
-                ?? ($resultMap !== null ? $this->mapper->getReadAccess() : null);
+            : ($resultMap === null ? null : PropertyAccessPlanner::readAccess($this->mapper, $resultMap, $mapped));
         $id = $propertyMap?->getId();
         $dynamic = static fn() => new PropertyRead($property, PropertyReadKind::Dynamic, mapId: $id, field: $field);
         if ($type === null || (!class_exists($type) && !interface_exists($type))) {

@@ -27,6 +27,32 @@ final class SqliteDialectTest extends TestCase
     }
 
     /** @dataProvider modes */
+    public function testSqliteKeepsQuotedMarkersAndDollarInIdentifiers(?SqlDialect $dialect, string $name): void
+    {
+        $xml = <<<'XML'
+<mapper namespace="Test\Generated\MarkersNAME">
+  <select id="pick" resultType="array">
+    SELECT #{id} AS a, #{extra} + #{id} AS b, price$usd AS c, [@name] AS d, [$name] AS e
+    FROM amounts /* @inComment $inComment */ -- @tail $tail
+  </select>
+  <select id="literal" resultType="array" textSubstitution="raw">SELECT ${expr} AS v</select>
+</mapper>
+XML;
+        $mapping = (new MappingCompiler())->compileXml(str_replace('NAME', $name, $xml), dialect: $dialect);
+        $db = new PdoClient(new SqliteAccess([]));
+        $db->update('CREATE TABLE amounts (price$usd INT, [@name] INT, [$name] INT)');
+        $db->insert('INSERT INTO amounts VALUES (3, 4, 5)');
+        $clients = new ClientRegistry();
+        $clients->register('default', static fn() => $db);
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
+        $access = new ($mapping->symbols->dataAccess)($clients);
+        self::assertSame([['a' => 7, 'b' => 9, 'c' => 3, 'd' => 4, 'e' => 5]], $access->pick(id: 7, extra: 2));
+        self::assertSame([['v' => '@name $name']], $access->literal("'@name \$name' /* @tail */"));
+        $expression = new RawExpression('(SELECT price$usd + :n FROM amounts WHERE [@name] = 4)', ['n' => 2]);
+        self::assertSame([['v' => 5]], $access->literal($expression));
+    }
+
+    /** @dataProvider modes */
     public function testBracketedKeywordsAndPlaceholdersSurviveCompilationAndExecution(?SqlDialect $dialect, string $name): void
     {
         $xml = <<<'XML'
@@ -42,7 +68,7 @@ final class SqliteDialectTest extends TestCase
     SELECT [${column}] AS v, ${column} AS x FROM budgets
   </select>
   <select id="property" resultType="array">
-    SELECT [:source.id] AS v FROM budgets WHERE id = #{source.id}
+    SELECT [#{source.id}] AS v FROM budgets WHERE id = #{source.id}
   </select>
   <select id="spaces" resultType="array">SELECT [two  words] AS v FROM budgets</select>
 </mapper>
@@ -51,7 +77,7 @@ XML;
         $client = new PdoClient(new SqliteAccess([]));
         $client->update(<<<'SQL'
 CREATE TABLE budgets (id INTEGER, [order by] INTEGER, [limit] INTEGER, [where] TEXT,
-    [#{id}] TEXT, [${column}] TEXT, [:source.id] TEXT, [two  words] TEXT, deleted_at TEXT)
+    [#{id}] TEXT, [${column}] TEXT, [#{source.id}] TEXT, [two  words] TEXT, deleted_at TEXT)
 SQL);
         $client->insert("INSERT INTO budgets VALUES (1, 5, 42, 'a', 'b', 'c', 'd', 'e', NULL), (2, 5, 99, 'z', 'z', 'z', 'z', 'z', 'deleted')");
         $registry = new ClientRegistry();
@@ -68,6 +94,31 @@ SQL);
         self::assertSame([['v' => 'd']], $access->property((object)['id' => 1]));
         self::assertSame([['v' => 'e']], $access->spaces());
         self::assertSame([], SqlDiagnostics::validate([$mapping], $registry, strict: true)['errors']);
+    }
+
+    public function testOnlySqliteTreatsADriverParameterInBracketsAsAQuotedName(): void
+    {
+        $xml = <<<'XML'
+<mapper namespace="Test\Generated\BracketParameter">
+  <select id="property" resultType="array">
+    SELECT [:source.id] AS v FROM budgets WHERE id = #{source.id}
+  </select>
+</mapper>
+XML;
+        $compiler = new MappingCompiler();
+        $fixed = $compiler->compileXml($xml, dialect: SqlDialect::Sqlite);
+        $client = new PdoClient(new SqliteAccess([]));
+        $client->update('CREATE TABLE budgets (id INTEGER, [:source.id] TEXT)');
+        $client->insert("INSERT INTO budgets VALUES (1, 'd')");
+        $clients = new ClientRegistry();
+        $clients->register('default', static fn() => $client);
+        GeneratedClasses::load((new StubGenerator())->generate($fixed));
+        $access = new ($fixed->symbols->dataAccess)($clients);
+        self::assertSame([['v' => 'd']], $access->property((object)['id' => 1]));
+
+        $this->expectException(MappingException::class);
+        $this->expectExceptionMessage(':source.id');
+        $compiler->compileXml($xml);
     }
 
     /** @dataProvider modes */

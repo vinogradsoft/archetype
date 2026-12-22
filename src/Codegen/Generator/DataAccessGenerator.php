@@ -117,6 +117,27 @@ PHP;
 
         [$setup, $bind] = $this->sql->render($statement, $plan, $context);
         array_push($lines, ...$setup);
+        $declaration = $parameters->declaration;
+        if ($statement instanceof CompiledDml && $statement->singleRow !== null) {
+            // Direct and graph calls share the exact values sent to the client.
+            $declaration .= ", ?array &{$context->bind} = null";
+            if ($bind !== $context->bind) {
+                $lines[] = "{$context->bind} = {$bind};";
+                $bind = $context->bind;
+            }
+            // A lazy client factory can run application code between the identity check and binding.
+            $changed = [];
+            foreach ($statement->singleRow->keyBindings as $i => $key) {
+                $expected = $context->scope->fresh('__expectedId' . $i);
+                $declaration .= ", mixed {$expected} = null";
+                $changed[] = "{$bind}['{$key}'] !== {$expected}";
+            }
+            // DataAccess can also be used without managed state. A supplied ID can itself be null.
+            $arity = count($statement->parameterOrder);
+            $lines[] = "if (func_num_args() > {$arity} && (" . implode(' || ', $changed) . ')) {';
+            $lines[] = "    throw new \\RuntimeException('Entity identifier changed before executing {$methodName}.');";
+            $lines[] = '}';
+        }
         $dialect = '';
         if ($statement instanceof CompiledSelect && $statement->runtimeOptions) {
             $dialect = $this->sql->optionDialect($plan, $context);
@@ -136,7 +157,7 @@ PHP;
         $body = CodeWriter::fromLines([...$lines, ...$execution], 8);
 
         return <<<PHP
-    public function {$methodName}({$parameters->declaration}): {$returnType}
+    public function {$methodName}({$declaration}): {$returnType}
     {
 {$body}
     }
@@ -232,20 +253,7 @@ PHP;
             $loop[] = "    }";
         }
         $loop[] = "}";
-        if ($statement->invalidateQueries !== null) {
-            // Outside a transaction earlier rows may already be committed when a later item fails.
-            $lines[] = 'try {';
-            foreach ($loop as $line) {
-                $lines[] = '    ' . $line;
-            }
-            $lines[] = '} finally {';
-            $lines[] = "    if ({$total} > 0) {";
-            $lines[] = '        ' . $this->renderResultCacheInvalidationCall($statement, $context);
-            $lines[] = '    }';
-            $lines[] = '}';
-        } else {
-            array_push($lines, ...$loop);
-        }
+        array_push($lines, ...$this->withQueryInvalidation($statement, $context, $loop));
         if ($kind === CompiledDml::INSERT) {
             $lines[] = "return ['lastInsertId' => {$lastId}, 'rowCount' => {$total}, 'rows' => []];";
         } else {
@@ -279,7 +287,7 @@ PHP;
             $label = var_export('select ' . $statement->id, true);
             $lines[] = "{$sql} = \\Archetype\\Codegen\\Runtime\\SqlExecution::appendLock({$client}, {$lock}, {$sql}, {$label}, {$clauses}{$dialect});";
         }
-        if ($bindVar === $bind) {
+        if ($bindVar === $bind && !($statement instanceof CompiledDml && $statement->singleRow !== null)) {
             $lines[] = "{$bind} = {$bind} !== [] ? {$bind} : null;";
         }
         if ($statement instanceof CompiledSelect && $plan->lock !== null) {
@@ -301,13 +309,11 @@ PHP;
                 $lines[] = "{$bind} = {$bind} !== [] ? {$bind} : null;";
             }
             $lines[] = "return \$this->queryCache()->select({$client}, {$source}, {$sql}, {$bind}, {$region}, read: {$read}, ttl: {$ttl});";
-        } elseif ($statement instanceof CompiledDml && $statement->invalidateQueries !== null) {
-            $result = $context->scope->fresh('__result');
-            $lines[] = "{$result} = " . $this->renderClientCall($statement, $context, $bindVar) . ';';
-            $lines[] = $this->renderResultCacheInvalidationCall($statement, $context);
-            $lines[] = "return {$result};";
         } else {
-            $lines[] = 'return ' . $this->renderClientCall($statement, $context, $bindVar) . ';';
+            $call = ['return ' . $this->renderClientCall($statement, $context, $bindVar) . ';'];
+            array_push($lines, ...($statement instanceof CompiledDml
+                ? $this->withQueryInvalidation($statement, $context, $call)
+                : $call));
         }
         return $lines;
     }
@@ -346,15 +352,6 @@ PHP;
         $contextExpr = var_export($statement->kind . ' ' . $statement->id, true);
         $lines = [];
 
-        if ($statement instanceof CompiledDml && $statement->invalidateQueries !== null) {
-            $tx = $context->scope->local('__cacheTx');
-            $lines[] = "{$tx} = {$client}->getTransactionManager();";
-            $lines[] = "if ({$tx}->getLevel() === 0) {";
-            $lines[] = "    {$tx} = null;";
-            $lines[] = "} elseif (!{$tx} instanceof \\Archetype\\Database\\TransactionHookExecutor) {";
-            $lines[] = "    throw new \\LogicException('Query cache invalidation requires transaction hooks.');";
-            $lines[] = '}';
-        }
         if ($statement instanceof CompiledSelect && $statement->options->stream) {
             $lines[] = "\\Archetype\\Codegen\\Runtime\\SqlExecution::assertClientFeature({$client}, \\Archetype\\Database\\ProviderCapabilities::FEATURE_STREAM, {$contextExpr});";
         }
@@ -393,16 +390,31 @@ PHP;
         return $lines;
     }
 
-    private function renderResultCacheInvalidationCall(CompiledDml $statement, ParamContext $context): string
+    /**
+     * @param list<string> $execution
+     * @return list<string>
+     */
+    private function withQueryInvalidation(CompiledDml $statement, ParamContext $context, array $execution): array
     {
-        $tx = $context->scope->local('__cacheTx');
         $regions = $statement->invalidateQueries;
-        if ($regions === []) {
-            return "\$this->queryCache()->invalidate({$tx});";
+        if ($regions === null) {
+            return $execution;
         }
-
-        $regionsExpr = PhpLiteral::renderStringList($regions);
-        return "\$this->queryCache()->invalidate({$tx}, {$regionsExpr});";
+        $arguments = "{$context->client}->getTransactionManager()";
+        if ($regions !== []) {
+            $arguments .= ', ' . PhpLiteral::renderStringList($regions);
+        }
+        $finish = $context->scope->fresh('__finishInvalidation');
+        $guard = $statement->bulkParam === null ? '' : "\${$statement->bulkParam} === [] ? null : ";
+        $lines = ["{$finish} = {$guard}\$this->queryCache()->beforeWrite({$arguments});", 'try {'];
+        foreach ($execution as $line) {
+            $lines[] = '    ' . $line;
+        }
+        // A client can lose the reply after commit. A failed batch may already have committed earlier rows.
+        $lines[] = '} finally {';
+        $lines[] = "    {$finish}?->__invoke();";
+        $lines[] = '}';
+        return $lines;
     }
 
     private function renderResultCacheSupport(): string

@@ -1,0 +1,216 @@
+<?php
+declare(strict_types=1);
+
+namespace Test\Unit;
+
+use Archetype\Cache\FileQueryRevisions;
+use PHPUnit\Framework\TestCase;
+
+final class FileQueryRevisionsTest extends TestCase
+{
+    private string $dir;
+    private FileQueryRevisions $writer;
+    private FileQueryRevisions $reader;
+
+    protected function setUp(): void
+    {
+        $this->dir = sys_get_temp_dir() . '/archetype-revisions-' . bin2hex(random_bytes(8));
+        mkdir($this->dir, 0700);
+        $this->writer = new FileQueryRevisions($this->dir, ' app ');
+        $this->reader = new FileQueryRevisions($this->dir, 'app');
+    }
+
+    protected function tearDown(): void
+    {
+        foreach (glob($this->dir . '/*') as $file) {
+            unlink($file);
+        }
+        rmdir($this->dir);
+    }
+
+    public function testReadersBypassOnlyThePendingRegionAndRollbackCanRestoreIt(): void
+    {
+        $other = new FileQueryRevisions($this->dir, 'other');
+        $stamp = $this->reader->current('0');
+        $untouched = $this->reader->current('01');
+        $isolated = $other->current('0');
+        $release = $this->writer->beginInvalidation(' 0 ');
+        self::assertNull($this->reader->current('0'));
+        self::assertSame($untouched, $this->reader->current('01'));
+        self::assertSame($isolated, $other->current('0'));
+        $release(false);
+        self::assertSame($stamp, $this->reader->current('0'));
+    }
+
+    public function testColdReadWhileWritingCannotPublishDataFromBeforeCommit(): void
+    {
+        $release = $this->writer->beginInvalidation('0');
+        self::assertNull($this->reader->current('0'));
+        $release(true);
+        $next = $this->reader->current('0');
+        self::assertIsString($next);
+        self::assertSame($next, $this->writer->current('0'));
+    }
+
+    public function testAReaderBypassesAnExclusivePublisherWithoutChangingItsVersion(): void
+    {
+        $stamp = $this->reader->current('users');
+        $file = fopen($this->revisionFile(), 'r+b');
+        try {
+            self::assertTrue(flock($file, LOCK_EX | LOCK_NB));
+            self::assertNull($this->reader->current('users'));
+        } finally {
+            fclose($file);
+        }
+        self::assertSame($stamp, $this->reader->current('users'));
+    }
+
+    public function testRollbackCannotTruncateADifferentMarkerAtTheSameOffset(): void
+    {
+        $stamp = $this->reader->current('users');
+        $release = $this->writer->beginInvalidation('users');
+        // A lock upgrade can release the shared lock. Simulate a replacement
+        // of the tail before the rolling-back writer gets exclusive access.
+        $file = fopen($this->revisionFile(), 'r+b');
+        try {
+            fseek($file, -1, SEEK_END);
+            fwrite($file, 'x');
+        } finally {
+            fclose($file);
+        }
+        $release(false);
+        $replacement = $this->reader->current('users');
+        self::assertIsString($replacement);
+        self::assertNotSame($stamp, $replacement);
+    }
+
+    public function testARegularFileIsNotARevisionDirectory(): void
+    {
+        $this->reader->current('users');
+        $revisions = new FileQueryRevisions($this->revisionFile(), 'app');
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('directory is unavailable');
+        $revisions->beginInvalidation('users');
+    }
+
+    public static function commitOrder(): iterable
+    {
+        yield 'commit finishes first' => [true];
+        yield 'rollback finishes first' => [false];
+    }
+
+    /** @dataProvider commitOrder */
+    public function testRollbackCannotCancelAnotherWritersCommit(bool $commitFirst): void
+    {
+        $stamp = $this->reader->current('users');
+        $first = $this->writer->beginInvalidation('users');
+        $second = $this->reader->beginInvalidation('users');
+        $first($commitFirst);
+        self::assertNull($this->reader->current('users'));
+        $second(!$commitFirst);
+        $next = $this->reader->current('users');
+        self::assertIsString($next);
+        self::assertNotSame($stamp, $next);
+        self::assertSame($next, $this->writer->current('users'));
+    }
+
+    public function testRepeatedWritesWithoutReadsKeepOneBoundedFile(): void
+    {
+        $stamp = $this->reader->current('users');
+        for ($i = 0; $i < 200; $i++) {
+            $this->writer->beginInvalidation('users')(true);
+        }
+        $path = $this->revisionFile();
+        self::assertLessThan(4096, filesize($path));
+        self::assertNotSame($stamp, $this->reader->current('users'));
+    }
+
+    public function testCompactionNeverRestoresAnOldToken(): void
+    {
+        $seen = [];
+        for ($i = 0; $i < 100; $i++) {
+            $stamp = $this->reader->current('users');
+            self::assertIsString($stamp);
+            self::assertArrayNotHasKey($stamp, $seen);
+            $seen[$stamp] = true;
+            $this->writer->beginInvalidation('users')(true);
+        }
+        self::assertLessThan(4096, filesize($this->revisionFile()));
+    }
+
+    public function testMissingOrIncompleteMetadataNeverReusesARevision(): void
+    {
+        $stamp = $this->reader->current('users');
+        $path = $this->revisionFile();
+        file_put_contents($path, 'broken');
+        $replacement = $this->reader->current('users');
+        self::assertIsString($replacement);
+        self::assertNotSame($stamp, $replacement);
+        file_put_contents($path, 'R' . str_repeat('x', strlen($replacement)));
+        self::assertMatchesRegularExpression('/^[0-9a-f]{32}$/D', $this->reader->current('users'));
+        unlink($path);
+        self::assertNotSame($replacement, $this->reader->current('users'));
+    }
+
+    /** @group security */
+    public function testRegionNamesNeverBecomePaths(): void
+    {
+        $name = '../users/list';
+        self::assertIsString($this->reader->current($name));
+        self::assertMatchesRegularExpression('/^[a-f0-9]{64}\.revision$/D', basename($this->revisionFile()));
+    }
+
+    public static function invalidDirectories(): iterable
+    {
+        yield 'stream' => ['php://memory'];
+        yield 'working directory dependent' => ['var/revisions'];
+        yield 'current drive dependent' => ['\relative\revisions'];
+        if (DIRECTORY_SEPARATOR === '/') {
+            yield 'Windows drive on Unix' => ['C:/relative/revisions'];
+        }
+    }
+
+    /**
+     * @group security
+     * @dataProvider invalidDirectories
+     */
+    public function testDirectoryMustBeAbsoluteAndLocal(string $directory): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        new FileQueryRevisions($directory, 'app');
+    }
+
+    public static function links(): iterable
+    {
+        yield 'symbolic link' => [true];
+        yield 'hard link' => [false];
+    }
+
+    /**
+     * @group security
+     * @dataProvider links
+     */
+    public function testAnExistingLinkCannotRedirectWrites(bool $symbolic): void
+    {
+        $this->reader->current('users');
+        $path = $this->revisionFile();
+        unlink($path);
+        $target = $this->dir . '/target';
+        file_put_contents($target, 'unchanged');
+        self::assertTrue($symbolic ? symlink($target, $path) : link($target, $path));
+        try {
+            $this->writer->beginInvalidation('users');
+            self::fail('Unsafe revision file accepted');
+        } catch (\RuntimeException $error) {
+            self::assertStringContainsString('regular', $error->getMessage());
+        }
+        self::assertSame('unchanged', file_get_contents($target));
+    }
+
+    private function revisionFile(): string
+    {
+        $files = glob($this->dir . '/*.revision');
+        self::assertCount(1, $files);
+        return $files[0];
+    }
+}

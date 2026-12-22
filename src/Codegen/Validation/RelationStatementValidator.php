@@ -3,7 +3,6 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Validation;
 
-use Archetype\Codegen\Analysis\PhpNames;
 use Archetype\Codegen\Analysis\PropertyPath;
 use Archetype\Codegen\Analysis\RelationQuery;
 use Archetype\Codegen\Ir\MapperIr;
@@ -15,24 +14,26 @@ use Archetype\Codegen\MappingException;
 
 final class RelationStatementValidator
 {
-    use PhpNames;
-
     public function validate(LinkedMapping $linked): void
     {
-        $mapper = $linked->mapper;
         foreach ($linked->queries as $query) {
             try {
+                if ($query->relation->getKind() === RelationMapIr::KIND_ASSOCIATION
+                    && $query->batchSelect !== $query->select
+                    && isset($linked->features->collectionSelects[$query->select->id])) {
+                    throw new MappingException("Relation select '{$query->select->id}' cannot return both one object and a collection");
+                }
                 if ($query->cacheId !== null) {
                     $this->validateCachedCollection($query);
                 }
-                $this->validateQuery($mapper, $query);
+                $this->validateQuery($linked, $query);
             } catch (MappingException $error) {
                 throw $error->inDefinition('resultMap', $query->parent->getId(), property: $query->property);
             }
         }
         $this->validateRelationBatchStatements($linked);
-        $this->validateRelationOrphanRemovalByOwnerStatements($mapper);
-        $this->validateRelationUnlinkByOwnerStatements($mapper);
+        $this->validateRelationOrphanRemovalByOwnerStatements($linked);
+        $this->validateRelationUnlinkByOwnerStatements($linked);
     }
 
     private function validateCachedCollection(RelationQuery $query): void
@@ -68,7 +69,7 @@ final class RelationStatementValidator
         }
     }
 
-    private function validateQuery(MapperIr $mapper, RelationQuery $query): void
+    private function validateQuery(LinkedMapping $linked, RelationQuery $query): void
     {
         $statement = $query->select;
         $id = $statement->id;
@@ -79,7 +80,7 @@ final class RelationStatementValidator
             $this->validateSelectKey($statement);
         }
         if ($query->batchSelect !== null) {
-            $this->validateBatchSelect($mapper, $query);
+            $this->validateBatchSelect($linked, $query);
         } else {
             if ($relation->isLazy()) {
                 $this->validateLazyTarget($relation, $target);
@@ -129,13 +130,13 @@ final class RelationStatementValidator
         }
     }
 
-    private function validateBatchSelect(MapperIr $mapper, RelationQuery $query): void
+    private function validateBatchSelect(LinkedMapping $linked, RelationQuery $query): void
     {
         $batch = $query->batchSelect;
         $id = $batch->id;
         $relation = $query->relation;
         $columns = $query->columns;
-        $param = $this->validateBatchParameter($mapper, $batch, $relation->getBatchParam(), 'Relation batch select');
+        $param = $this->validateBatchParameter($linked->mapper, $batch, $relation->getBatchParam(), 'Relation batch select');
         foreach ($batch->inputs->foreachCollections[$param] ?? [] as $path => $member) {
             if (count($columns) === 1 && $member !== null) {
                 throw new MappingException(
@@ -159,9 +160,9 @@ final class RelationStatementValidator
             throw new MappingException("Relation batch select '{$id}' requires a resultMap to map the key column");
         }
         $mapId = $target->getId();
-        $available = $mapper->resultMapColumns($target);
+        $available = $linked->resultColumns[$mapId]->properties;
         foreach ($columns as $column) {
-            if (!in_array($column, $available, true)) {
+            if (!isset($available[$column])) {
                 throw new MappingException("Relation batch select '{$id}' requires column '{$column}' in resultMap '{$mapId}'");
             }
         }
@@ -228,97 +229,40 @@ final class RelationStatementValidator
         $signature = $statement->signature;
         if ($signature !== null && !$signature->parameters[$param]->acceptsCollection()) {
             $interface = $mapper->getInterface()?->name;
-            $suffix = $interface ? " in {$interface}" : '';
+        $suffix = $interface === null ? '' : " in {$interface}";
             throw new MappingException("{$operation} '{$id}' parameter '{$param}' must be array/iterable{$suffix}");
         }
 
         return $param;
     }
 
-    private function validateRelationOrphanRemovalByOwnerStatements(MapperIr $mapper): void
+    private function validateRelationOrphanRemovalByOwnerStatements(LinkedMapping $linked): void
     {
-        foreach ($mapper->getResultMaps() as $resultMap) {
+        foreach ($linked->mapper->getResultMaps() as $resultMap) {
             foreach ($resultMap->getCollections() as $relation) {
                 $deleteByOwnerId = $relation->getOrphanRemovalByOwnerId();
                 if ($deleteByOwnerId === null) {
                     continue;
                 }
-                $statement = $mapper->getStatement($deleteByOwnerId);
+                $statement = $linked->statements[$deleteByOwnerId]->statement ?? null;
                 if ($statement === null) {
-                    throw new MappingException(
+                    throw (new MappingException(
                         "Unknown orphanRemovalByOwner statement for relation '{$relation->getProperty()}': {$deleteByOwnerId}"
-                    );
+                    ))->inDefinition('resultMap', $resultMap->getId(), property: $relation->getProperty());
                 }
                 if ($statement->kind !== StatementIr::KIND_DELETE) {
-                    throw new MappingException(
+                    throw (new MappingException(
                         "orphanRemovalByOwner statement '{$deleteByOwnerId}' must reference a <delete> statement"
-                    );
+                    ))->inStatement($statement);
                 }
-                $objectParams = $statement->signature?->objectParameters() ?? [];
-                $ownerType = $this->normalizeClassName($resultMap->getType());
-                $ownerFields = [];
-                foreach ($resultMap->getFields() as $field) {
-                    $ownerFields[$field->getProperty()] = true;
-                }
-                $writeMapColumns = [];
-                $writeMapId = $statement->write?->writeMapId;
-                if ($writeMapId !== null) {
-                    $writeMap = $mapper->getWriteMap($writeMapId);
-                    if ($writeMap !== null && $this->normalizeClassName($writeMap->getType()) === $ownerType) {
-                        foreach ($writeMap->getFields() as $field) {
-                            $writeMapColumns[$field->getColumn()] = true;
-                        }
-                    }
-                }
-                $usedParams = $this->ownerArgumentPaths($statement);
-                foreach ($usedParams as $param) {
-                    [$root, $property] = PropertyPath::split($param, 'orphanRemovalByOwner');
-                    if (array_key_exists($root, $objectParams)) {
-                        $rootType = $objectParams[$root];
-                        if ($rootType !== $ownerType) {
-                            throw new MappingException(
-                                "orphanRemovalByOwner statement '{$deleteByOwnerId}' must not use child parameter '{$root}' ({$rootType})"
-                            );
-                        }
-                        if ($property !== null && !isset($ownerFields[$property])) {
-                            throw new MappingException(
-                                "orphanRemovalByOwner statement '{$deleteByOwnerId}' uses unknown owner property '{$property}'"
-                            );
-                        }
-                        if ($property === null) {
-                            throw new MappingException(
-                                "orphanRemovalByOwner statement '{$deleteByOwnerId}' must use owner property for '{$root}'"
-                            );
-                        }
-                        continue;
-                    }
-                    if ($property !== null && $objectParams === []) {
-                        if (!isset($ownerFields[$property])) {
-                            throw new MappingException(
-                                "orphanRemovalByOwner statement '{$deleteByOwnerId}' uses unknown owner property '{$property}'"
-                            );
-                        }
-                        continue;
-                    }
-                    if ($property !== null) {
-                        throw new MappingException(
-                            "orphanRemovalByOwner statement '{$deleteByOwnerId}' must reference owner parameter '{$root}'"
-                        );
-                    }
-                    if (isset($ownerFields[$root]) || isset($writeMapColumns[$root])) {
-                        continue;
-                    }
-                    throw new MappingException(
-                        "orphanRemovalByOwner statement '{$deleteByOwnerId}' uses unsupported parameter '{$root}'"
-                    );
-                }
+                $this->validateOwnerArguments($linked, $resultMap, $statement, 'orphanRemovalByOwner');
             }
         }
     }
 
-    private function validateRelationUnlinkByOwnerStatements(MapperIr $mapper): void
+    private function validateRelationUnlinkByOwnerStatements(LinkedMapping $linked): void
     {
-        foreach ($mapper->getResultMaps() as $resultMap) {
+        foreach ($linked->mapper->getResultMaps() as $resultMap) {
             $relations = array_merge($resultMap->getAssociations(), $resultMap->getCollections());
             foreach ($relations as $relation) {
                 if ($relation->getOwnership() !== RelationMapIr::OWNERSHIP_LINK) {
@@ -328,77 +272,61 @@ final class RelationStatementValidator
                 if ($unlinkByOwnerId === null) {
                     continue;
                 }
-                $statement = $mapper->getStatement($unlinkByOwnerId);
+                $statement = $linked->statements[$unlinkByOwnerId]->statement ?? null;
                 if ($statement === null) {
-                    throw new MappingException(
+                    throw (new MappingException(
                         "Unknown unlinkByOwner statement for relation '{$relation->getProperty()}': {$unlinkByOwnerId}"
-                    );
+                    ))->inDefinition('resultMap', $resultMap->getId(), property: $relation->getProperty());
                 }
                 $kind = $statement->kind;
                 if (!in_array($kind, [StatementIr::KIND_UPDATE, StatementIr::KIND_DELETE], true)) {
-                    throw new MappingException(
+                    throw (new MappingException(
                         "unlinkByOwner statement '{$unlinkByOwnerId}' must reference an <update> or <delete> statement"
-                    );
+                    ))->inStatement($statement);
                 }
-                $objectParams = $statement->signature?->objectParameters() ?? [];
-                $ownerType = $this->normalizeClassName($resultMap->getType());
-                $ownerFields = [];
-                foreach ($resultMap->getFields() as $field) {
-                    $ownerFields[$field->getProperty()] = true;
+                $this->validateOwnerArguments($linked, $resultMap, $statement, 'unlinkByOwner');
+            }
+        }
+    }
+
+    private function validateOwnerArguments(
+        LinkedMapping $linked,
+        ResultMapIr $owner,
+        StatementIr $statement,
+        string $operation,
+    ): void {
+        $context = "{$operation} statement '{$statement->id}'";
+        $objects = $statement->signature?->objectParameters() ?? [];
+        $type = $linked->resultColumns[$owner->getId()]->type;
+        $write = $linked->writeFor($statement->id, $owner);
+        try {
+            foreach ($this->ownerArgumentPaths($statement) as $param) {
+                [$root, $property] = PropertyPath::split($param, $context);
+                if (isset($objects[$root])) {
+                    if ($objects[$root] !== $type) {
+                        throw new MappingException("{$context} must not use child parameter '{$root}' ({$objects[$root]})");
+                    }
+                    if ($property === null) {
+                        throw new MappingException("{$context} must use owner property for '{$root}'");
+                    }
+                } elseif ($property !== null && $objects !== []) {
+                    throw new MappingException("{$context} must reference owner parameter '{$root}'");
                 }
-                $writeMapColumns = [];
-                $writeMapId = $statement->write?->writeMapId;
-                if ($writeMapId !== null) {
-                    $writeMap = $mapper->getWriteMap($writeMapId);
-                    if ($writeMap !== null && $this->normalizeClassName($writeMap->getType()) === $ownerType) {
-                        foreach ($writeMap->getFields() as $field) {
-                            $writeMapColumns[$field->getColumn()] = true;
-                        }
+
+                if ($property !== null) {
+                    if ($owner->findField($property) === null) {
+                        throw new MappingException("{$context} uses unknown owner property '{$property}'");
                     }
+                    continue;
                 }
-                $usedParams = $this->ownerArgumentPaths($statement);
-                foreach ($usedParams as $param) {
-                    [$root, $property] = PropertyPath::split($param, 'unlinkByOwner');
-                    if (array_key_exists($root, $objectParams)) {
-                        $rootType = $objectParams[$root];
-                        if ($rootType !== $ownerType) {
-                            throw new MappingException(
-                                "unlinkByOwner statement '{$unlinkByOwnerId}' must not use child parameter '{$root}' ({$rootType})"
-                            );
-                        }
-                        if ($property !== null && !isset($ownerFields[$property])) {
-                            throw new MappingException(
-                                "unlinkByOwner statement '{$unlinkByOwnerId}' uses unknown owner property '{$property}'"
-                            );
-                        }
-                        if ($property === null) {
-                            throw new MappingException(
-                                "unlinkByOwner statement '{$unlinkByOwnerId}' must use owner property for '{$root}'"
-                            );
-                        }
-                        continue;
-                    }
-                    if ($property !== null && $objectParams === []) {
-                        if (!isset($ownerFields[$property])) {
-                            throw new MappingException(
-                                "unlinkByOwner statement '{$unlinkByOwnerId}' uses unknown owner property '{$property}'"
-                            );
-                        }
-                        continue;
-                    }
-                    if ($property !== null) {
-                        throw new MappingException(
-                            "unlinkByOwner statement '{$unlinkByOwnerId}' must reference owner parameter '{$root}'"
-                        );
-                    }
-                    if (isset($ownerFields[$root]) || isset($writeMapColumns[$root])) {
-                        continue;
-                    }
-                    throw new MappingException(
-                        "unlinkByOwner statement '{$unlinkByOwnerId}' uses unsupported parameter '{$root}'"
-                    );
+                // Bare names may be direct write columns. A nested path cannot stand in for an owner field.
+                $path = $write->properties[$root] ?? null;
+                if ($owner->findField($root) === null && ($path === null || isset($write->nested[$path]))) {
+                    throw new MappingException("{$context} uses unsupported parameter '{$root}'");
                 }
             }
+        } catch (MappingException $error) {
+            throw $error->inStatement($statement);
         }
     }
 

@@ -14,6 +14,7 @@ use Archetype\Codegen\Generator\Renderer\MappedStateRenderer;
 use Archetype\Codegen\Generator\Renderer\MapperMethodRenderer;
 use Archetype\Codegen\Generator\Renderer\WriteGraphRenderer;
 use Archetype\Codegen\Php\GeneratedNames;
+use Archetype\Codegen\Planning\CompiledSelect;
 
 final class MapperGenerator
 {
@@ -44,30 +45,33 @@ final class MapperGenerator
         string $objectConstructorClass,
     ): string {
         $mapping = $this->context->mapping;
-        $mapper = $mapping->mapper;
         $cache = $mapping->cache;
         $namespace = GeneratedNames::namespaceOf($mapperClass);
         $class = GeneratedNames::shortClass($mapperClass);
         $dataAccessShort = GeneratedNames::shortClass($dataAccessClass);
         $objectConstructorShort = GeneratedNames::shortClass($objectConstructorClass);
-        $graph = $mapping->writes->graph;
+        $lookups = [];
         $methods = [];
         foreach ($mapping->statements as $statement) {
             $methods[] = $this->methodRenderer->render($statement, $objectConstructorShort);
+            if ($statement instanceof CompiledSelect && $statement->reuseIdentity && $statement->map !== null) {
+                $type = $this->context->identityTypeLiteral($statement->map);
+                $lookups[$type] = "\n        \$context->registerLookup({$type});";
+            }
+        }
+        $registrations = implode('', $lookups);
+        foreach (array_keys($cache->entities) as $name) {
+            $type = var_export($name, true);
+            $registrations .= "\n        \$context->registerEntityCache({$type}, \$this, \$this->l2EntityCacheEvict(...));";
         }
         $lazyMethods = $this->lazyLoaderRenderer->render($mapping->lazy);
         foreach ($lazyMethods as $method) {
             $methods[] = $method;
         }
-        $identityMethods = $this->identityMapRenderer->render($mapper, $graph->lookupWriteTargets);
-        foreach ($identityMethods as $method) {
+        foreach ($this->identityMapRenderer->render() as $method) {
             $methods[] = $method;
         }
-        $identityInterfaceMethods = $this->identityMapRenderer->renderInterfaceMethods($mapper);
-        foreach ($identityInterfaceMethods as $method) {
-            $methods[] = $method;
-        }
-        foreach ($this->writeGraphRenderer->render($mapper) as $method) {
+        foreach ($this->writeGraphRenderer->render() as $method) {
             $methods[] = $method;
         }
 
@@ -107,7 +111,7 @@ final class MapperGenerator
         private readonly \\Archetype\\Mapper\\SessionContext \$context{$cacheParameters}
     ) {
         \$this->identityStore = \$context->identityMap;
-        \$this->snapshotStore = \$context->snapshotMap;
+        \$this->snapshotStore = \$context->snapshotMap;{$registrations}
     }
 
     public function sessionContext(): \\Archetype\\Mapper\\SessionContext

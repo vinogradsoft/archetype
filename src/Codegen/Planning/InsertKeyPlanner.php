@@ -35,15 +35,41 @@ final class InsertKeyPlanner
         return $keys;
     }
 
-    public static function forGraph(MapperIr $mapper, ResultMapIr $map, StatementIr $first): ?InsertKeyPlan
-    {
-        if ($map->getIdStrategy() !== ResultMapIr::ID_STRATEGY_GENERATED || $first->insert?->assignToParam !== null) {
-            return null;
+    /** @param non-empty-list<StatementIr> $statements */
+    public static function forGraph(
+        MapperIr $mapper,
+        ResultMapIr $map,
+        array $statements,
+        UpdateFieldPlan $fields,
+    ): GraphInsertPlan {
+        $ids = $map->getIdProperties();
+        $generated = $map->getIdStrategy() === ResultMapIr::ID_STRATEGY_GENERATED ? $ids[0] : null;
+        $first = $statements[0];
+        $hydrate = $first->insert?->assignToParam !== null;
+        $property = $first->insert?->selectKey?->keyProperty;
+        $capture = $generated !== null && !$hydrate && $property !== $generated
+            ? self::forTarget($mapper, $first, $map, $map->getType(), $generated, false) : null;
+
+        // Without a returned row, preserve the values bound before observers could change the object.
+        $patch = $hydrate || $ids === [] ? [] : array_filter(
+            $fields->properties, static fn(string $path): bool => $path === $generated || $path === $property,
+        );
+        $assigned = $generated === null ? [] : [$generated];
+        foreach ($statements as $statement) {
+            if ($statement->insert?->assignToParam !== null) {
+                $assigned = null;
+                break;
+            }
+            $name = $statement->insert?->selectKey?->keyProperty;
+            if ($name !== null && $name !== $generated) {
+                $assigned[] = $name;
+            }
         }
-        $property = $map->getIdProperties()[0];
-        return $first->insert?->selectKey?->keyProperty === $property
-            ? null
-            : self::forTarget($mapper, $first, $map, $map->getType(), $property, false);
+
+        return new GraphInsertPlan(
+            $generated, $capture, $generated !== null || $hydrate || in_array($property, $ids, true),
+            $hydrate && $ids !== [], $patch, $assigned,
+        );
     }
 
     private static function forTarget(
@@ -72,6 +98,9 @@ final class InsertKeyPlanner
         $assignment = $hydrate && $map !== null
             ? PropertyAccessPlanner::field($mapper, $map, $property)
             : PropertyAccessPlanner::assignment($mapper, $map, $property, keyType: $type);
+        if (!class_exists($type) && !interface_exists($type, false)) {
+            throw new \RuntimeException("Cannot plan rollback for insert key {$type}::{$property} on an unknown type");
+        }
         $owner = new \ReflectionClass($type);
         $slot = MappedProperty::find($owner, $property);
         $setter = $assignment->setter;
@@ -91,7 +120,7 @@ final class InsertKeyPlanner
                 if ($slot->hasHooks() && !$slot->hasDefaultValue()) {
                     throw new \RuntimeException("Insert key {$type}::{$property} with property hooks requires a default value for rollback");
                 }
-                $read = $field?->getReadAccess() ?? $map?->getReadAccess() ?? $mapper->getReadAccess();
+                $read = PropertyAccessPlanner::readAccess($mapper, $map, $field);
                 return new InsertKeyPlan(
                     $assignment, $map, null,
                     $setter !== null || $slot->hasHooks() || $read === 'getter',

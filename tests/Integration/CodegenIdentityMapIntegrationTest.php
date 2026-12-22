@@ -14,6 +14,8 @@ use PHPUnit\Framework\TestCase;
 use Test\Generated\ManagedStations\ManagedStationsRegistry;
 use Test\Generated\ManagedStations\ManagedStationsRepository;
 use Test\Support\GeneratedClasses;
+use Test\Support\GeneratedClassSource;
+use Test\Support\ProjectRoot;
 use Test\Support\SqliteAccess;
 use Test\Support\WeatherStation;
 
@@ -160,7 +162,7 @@ final class CodegenIdentityMapIntegrationTest extends TestCase
     {
         $compiler = new MappingCompiler();
         $generator = new StubGenerator();
-        $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-user.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/codegen/codegen-user.xml');
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
@@ -168,35 +170,16 @@ final class CodegenIdentityMapIntegrationTest extends TestCase
 
         $mapperPath = 'Archetype/Codegen/User/ExampleUser/ExampleUserMapper.php';
         $this->assertArrayHasKey($mapperPath, $files);
-        $mapperCode = $files[$mapperPath];
+        $mapper = new GeneratedClassSource($files[$mapperPath], $mapping->symbols->mapper);
+        $constructor = $mapper->publicMethod('__construct');
+        self::assertStringContainsString('$this->identityStore = $context->identityMap;', $constructor);
+        self::assertStringContainsString('$this->snapshotStore = $context->snapshotMap;', $constructor);
 
-        $methodBlock = $this->extractMethodBlock($mapperCode, 'getUser');
+        $methodBlock = $mapper->publicMethod('getUser');
         $this->assertStringContainsString('identityStore->get', $methodBlock);
         $this->assertStringContainsString('identityStore->put', $methodBlock);
         $this->assertStringNotContainsString('MapperHelper::buildKey', $methodBlock);
         $this->assertStringContainsString("isset(\$row['id'])", $methodBlock);
-        $this->assertStringContainsString('$this->identityStore = $context->identityMap;', $mapperCode);
-        $this->assertStringContainsString('$this->snapshotStore = $context->snapshotMap;', $mapperCode);
         $this->assertStringNotContainsString('sessionContext(', $methodBlock);
-    }
-
-    private function extractMethodBlock(string $code, string $method): string
-    {
-        $needle = "public function {$method}";
-        $start = strpos($code, $needle);
-        if ($start === false) {
-            $this->fail("Method not found: {$method}");
-        }
-        $next = strpos($code, "\n    public function ", $start + strlen($needle));
-        if ($next === false) {
-            return substr($code, $start);
-        }
-        return substr($code, $start, $next - $start);
-    }
-
-    private function rootPath(string $relative): string
-    {
-        $root = dirname(__DIR__, 2);
-        return rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $relative;
     }
 }

@@ -16,6 +16,8 @@ use Archetype\Mapper\SessionContext;
 use Archetype\Mapper\UnitOfWork;
 use PHPUnit\Framework\TestCase;
 use Test\Support\GeneratedClasses;
+use Test\Support\GeneratedClassSource;
+use Test\Support\ProjectRoot;
 use Test\Support\SqliteAccess;
 
 /** @requires extension pdo_sqlite */
@@ -27,7 +29,7 @@ final class CodegenWriteGraphGeneratedIdTest extends TestCase
 
     protected function setUp(): void
     {
-        $mapping = (new MappingCompiler())->compileFile($this->rootPath('tests/fixtures/xml/write-graph/write-graph-generated-id.xml'));
+        $mapping = (new MappingCompiler())->compileFile(ProjectRoot::path('tests/fixtures/xml/write-graph/write-graph-generated-id.xml'));
         GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $clients = new ClientRegistry();
         $clients->register('default', fn() => new PdoClient(new SqliteAccess([])));
@@ -177,7 +179,7 @@ XML);
     {
         $compiler = new MappingCompiler();
         $generator = new StubGenerator();
-        $path = $this->rootPath('tests/fixtures/xml/write-graph/write-graph-generated-id.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/write-graph/write-graph-generated-id.xml');
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
@@ -185,38 +187,18 @@ XML);
 
         $mapperPath = 'Archetype/Codegen/User/ExampleGeneratedId/ExampleGeneratedIdMapper.php';
         $this->assertArrayHasKey($mapperPath, $files);
-        $mapperCode = $files[$mapperPath];
+        $mapper = new GeneratedClassSource($files[$mapperPath], $mapping->symbols->mapper);
 
-        $insertBlock = $this->extractMethodBlock($mapperCode, 'insertUserGraph');
-        $this->assertStringContainsString('$__insertResult = $this->insertUser(', $insertBlock);
+        $insertBlock = $mapper->publicMethod('insertUserGraph');
+        $this->assertStringContainsString('$__insertResult = $this->executeInsertUserDml(', $insertBlock);
         $this->assertStringContainsString(
             "\\Archetype\\Codegen\\Runtime\\MapperHelper::assignKey(\$entity, 'id', \$__insertResult);",
             $insertBlock
         );
         $this->assertStringContainsString('identityStore->put', $insertBlock);
 
-        $this->assertStringContainsString('function updateUserFields', $mapperCode);
-        $this->assertStringContainsString('function persistUserMissingId', $mapperCode);
-    }
-
-    private function extractMethodBlock(string $code, string $method): string
-    {
-        $needle = "public function {$method}";
-        $start = strpos($code, $needle);
-        if ($start === false) {
-            $this->fail("Method not found: {$method}");
-        }
-        $next = strpos($code, "\n    public function ", $start + strlen($needle));
-        if ($next === false) {
-            return substr($code, $start);
-        }
-        return substr($code, $start, $next - $start);
-    }
-
-    private function rootPath(string $relative): string
-    {
-        $root = dirname(__DIR__, 2);
-        return rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $relative;
+        self::assertStringContainsString('array $fields): array', $mapper->publicMethod('updateUserFields'));
+        self::assertStringContainsString("return 'insert';", $mapper->publicMethod('persistUserMissingId'));
     }
 }
 

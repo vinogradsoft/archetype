@@ -23,7 +23,8 @@ enum SqlInstruction: string
         if (!str_contains($sql, '<')) {
             return false;
         }
-        static $pattern = '~<(?:' . implode('|', array_column(self::cases(), 'value')) . ')(?=[\s/>])~';
+        // A comparison such as code<trim (label) is a SQL function call.
+        static $pattern = '~<(?:' . implode('|', array_column(self::cases(), 'value')) . ')(?=[\s/>])(?!\s*\()~';
         $found = false;
         SqlFragments::mapSqlCode($sql, static function (string $part) use (&$found, $pattern): string {
             $found = $found || preg_match($pattern, $part) === 1;

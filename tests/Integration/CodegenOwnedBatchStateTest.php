@@ -6,6 +6,7 @@ namespace Test\Integration\OwnedBatch;
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\MappingException;
+use Archetype\Codegen\Planning\PropertyReadKind;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
 use Archetype\Mapper\MapperRegistry;
@@ -108,7 +109,10 @@ final class CodegenOwnedBatchStateTest extends TestCase
         $xml = str_replace('insert="addTeam"', 'insert="addTeam" assign="setter"', self::XML);
         $compiler = new MappingCompiler();
         $mapping = $compiler->compileXml($xml);
-        self::assertSame(['members' => null], $mapping->objects->results['Team']->additionalReads);
+        $team = $mapping->objects->results['Team'];
+        self::assertSame(['members'], array_keys(array_diff_key($team->paths, $team->properties)));
+        self::assertSame(PropertyReadKind::Property, $team->paths['members']->kind);
+        self::assertSame(PropertyReadKind::Reflection, $team->paths['members']->access(typeKnown: false));
 
         $this->expectException(MappingException::class);
         $this->expectExceptionMessage('Team::getMembers()');
@@ -326,6 +330,25 @@ final class CodegenOwnedBatchStateTest extends TestCase
         self::assertSame('stored', $this->db->select('SELECT name FROM members WHERE id = 1')[0]['name']);
         (new UnitOfWork($this->registry, $this->db->getTransactionManager()))->flush();
         self::assertSame('pending', $this->db->select('SELECT name FROM members WHERE id = 1')[0]['name']);
+    }
+
+    public function testAChunkWithoutAllChildIdentifiersIsRejectedBeforeItsStatement(): void
+    {
+        $member = $this->member(2);
+        unset($member->id);
+        $calls = [];
+        $this->db->setLogger(static function (string $kind) use (&$calls): void {
+            $calls[] = $kind;
+        });
+        try {
+            $this->mapper->updateGraph(new Team(10, [$this->member(1), $member]));
+            self::fail('Missing child key');
+        } catch (\RuntimeException $error) {
+            self::assertStringContainsString('Missing child identifier for renameMembers', $error->getMessage());
+        }
+        self::assertSame([], $calls);
+        self::assertSame([], $this->registry->getIdentityMap()->getAll());
+        self::assertNull($this->registry->getSnapshotMap()->get(Member::class, '1'));
     }
 
     public function testConflictingIdsCannotWriteOneValueAndRememberAnother(): void

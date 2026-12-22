@@ -5,6 +5,7 @@ namespace Archetype\Codegen\Php;
 
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\MappingException;
+use Archetype\Util\LocalPath;
 
 /** @internal PSR-0 destinations also identify classes on case-insensitive filesystems. */
 final class ClassPaths
@@ -14,15 +15,28 @@ final class ClassPaths
 
     public function claim(string $relative, string $source): string
     {
-        $path = $this->normalizeRelativePath($relative);
-        $key = strtolower($path);
-        if (isset($this->owners[$key])) {
-            throw new MappingException(
-                "Generation collision: {$relative} from {$source} conflicts with {$this->owners[$key]}"
-            );
+        return $this->claimAll([$relative], $source)[$relative];
+    }
+
+    /**
+     * @param list<string> $paths
+     * @return array<string, string> Original paths to normalized paths.
+     */
+    public function claimAll(array $paths, string $source): array
+    {
+        $claims = $normalized = [];
+        foreach ($paths as $relative) {
+            $path = $this->normalizeRelativePath($relative);
+            $key = strtolower($path);
+            $owner = $this->owners[$key] ?? $claims[$key] ?? null;
+            if ($owner !== null) {
+                throw new MappingException("Generation collision: {$relative} from {$source} conflicts with {$owner}");
+            }
+            $claims[$key] = "{$relative} from {$source}";
+            $normalized[$relative] = $path;
         }
-        $this->owners[$key] = "{$relative} from {$source}";
-        return $path;
+        $this->owners += $claims;
+        return $normalized;
     }
 
     /** @param array<string, MapperIr> $mappers keyed by input source */
@@ -58,14 +72,7 @@ final class ClassPaths
 
     private function normalizeRelativePath(string $relativePath): string
     {
-        if ($relativePath === '' || str_contains($relativePath, "\0")) {
-            throw new MappingException("Unsafe output path: {$relativePath}");
-        }
-        if (
-            $relativePath[0] === '/'
-            || $relativePath[0] === '\\'
-            || preg_match('/^[A-Za-z]:[\\\\\\/]/', $relativePath) === 1
-        ) {
+        if (!LocalPath::isRelative($relativePath)) {
             throw new MappingException("Unsafe output path: {$relativePath}");
         }
 

@@ -4,30 +4,27 @@ declare(strict_types=1);
 namespace Archetype\Codegen\Planning;
 
 use Archetype\Codegen\Analysis\RelationQuery;
-use Archetype\Codegen\Analysis\WriteGraph;
-use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\RelationMapIr;
 use Archetype\Codegen\Ir\ResultMapIr;
 use Archetype\Codegen\Ir\StatementIr;
+use Archetype\Codegen\Linking\LinkedMapping;
 use Archetype\Codegen\Php\GeneratedNames;
-use Archetype\Codegen\Php\MapperSymbols;
 
-/** @internal Bind parameters before deciding whether a relation write needs to read the child objects. */
+/**
+ * @internal Bind parameters before deciding whether a relation write needs to read the child objects.
+ * @phpstan-import-type Step from RelationWritePlan
+ */
 final readonly class RelationWritePlanner
 {
     /** @param array<string, UpdateFieldPlan> $fields */
-    public function __construct(
-        private MapperIr $mapper,
-        private WriteGraph $graph,
-        private MapperSymbols $symbols,
-        private array $fields,
-    ) {}
+    public function __construct(private LinkedMapping $linked, private array $fields) {}
 
-    public function plan(ResultMapIr $owner): RelationWritePlan
+    public function plan(ResultMapIr $owner, ?GraphInsertPlan $insert): RelationWritePlan
     {
         $id = $owner->getId();
         $deletes = $owner->getDeleteIds() !== [];
-        $links = $targets = $detach = $orphanOwners = $orphanItems = [];
+        $keyed = $owner->getIdProperties() !== [];
+        $links = $unlinks = $targets = $detach = $orphanOwners = $orphanItems = [];
         $reads = $changes = [];
         foreach ([...$owner->getAssociations(), ...$owner->getCollections()] as $relation) {
             if ($relation->getOwnership() === RelationMapIr::OWNERSHIP_OWNED) {
@@ -41,16 +38,14 @@ final readonly class RelationWritePlanner
             $link = $this->step($owner, $relation, $target, (string)$relation->getLinkId(), StatementIr::KIND_INSERT);
             $byOwner = $unlink = null;
             if (($remove = $relation->getUnlinkByOwnerId()) !== null) {
-                $byOwner = $this->step($owner, $relation, $target, $remove);
-                if ($byOwner->needsChild) {
-                    throw new \RuntimeException(
-                        "unlinkByOwner statement '{$remove}' requires relation '{$relation->getProperty()}' to avoid child params"
-                    );
-                }
+                $byOwner = $this->step($owner, $relation, $target, $remove, ownerOnly: true);
             } elseif ($deletes && ($remove = $relation->getUnlinkId()) !== null) {
                 $unlink = $this->step($owner, $relation, $target, $remove);
             }
-            $links[] = ['link' => $link, 'unlinkByOwner' => $byOwner, 'unlink' => $unlink];
+            $links[] = $link;
+            if ($deletes && ($byOwner ?? $unlink) !== null) {
+                $unlinks[] = $byOwner ?? $unlink;
+            }
             $position = count($links);
             // A lazy collection may read the very rows another unlink is about to delete.
             $prepare = $byOwner !== null && $target !== null && $link->needsChild;
@@ -59,12 +54,15 @@ final readonly class RelationWritePlanner
             }
             if ($byOwner !== null) {
                 $changes[] = new LinkUpdateStep(LinkAction::UnlinkByOwner, $byOwner, $position);
+                if ($keyed) {
+                    $changes[] = CascadeGuard::CheckOwnerKey;
+                }
             }
             $changes[] = new LinkUpdateStep(LinkAction::Link, $link, $position, $prepare);
         }
 
-        $owned = $this->graph->owned[$id];
-        $inserts = $owner->getInsertIds() !== [];
+        $owned = $this->linked->graph->owned[$id];
+        $inserts = $insert !== null;
         if ($deletes) {
             foreach ($owned['detach'] as $relation) {
                 $target = $targets[$relation->getProperty()];
@@ -75,7 +73,7 @@ final readonly class RelationWritePlanner
                 }
             }
         }
-        foreach ($this->graph->orphanOwners[$id] ?? [] as $relation) {
+        foreach ($this->linked->graph->orphanOwners[$id] ?? [] as $relation) {
             $property = $relation->getProperty();
             $method = GeneratedNames::orphanRemoval($owner->getType(), $property, byOwner: true);
             $orphanOwners[$method] = $this->step(
@@ -85,36 +83,65 @@ final readonly class RelationWritePlanner
         }
         $deleteBefore = $deletes ? $this->owned($owned['delete_before'], $targets, OwnedAction::Delete) : [];
         $deleteAfter = $deletes ? $this->owned($owned['delete_after'], $targets, OwnedAction::Delete) : [];
-        if (isset($this->graph->orphanItems[$id])) {
+        if (isset($this->linked->graph->orphanItems[$id])) {
             // Orphans can also be removed without a delete statement on the owner.
             $cascade = [];
             foreach ([...$deleteBefore, ...$deleteAfter] as $step) {
                 $cascade[$step->relation->getProperty()] = $step;
             }
-            foreach ($this->graph->orphanItems[$id] as $relation) {
+            foreach ($this->linked->graph->orphanItems[$id] as $relation) {
                 $property = $relation->getProperty();
                 $method = GeneratedNames::orphanRemoval($owner->getType(), $property);
                 $orphanItems[$method] = $cascade[$property] ?? $this->child($relation, $targets[$property], OwnedAction::Delete);
             }
         }
+        $insertBefore = $inserts ? $this->owned($owned['insert_before'], $targets, OwnedAction::Insert) : [];
+        $insertAfter = $inserts ? $this->owned($owned['insert_after'], $targets, OwnedAction::Insert) : [];
+        $updateBefore = $this->owned($owned['update_before'], $targets, OwnedAction::Update);
+        $updateAfter = $this->owned($owned['update_after'], $targets, OwnedAction::Update);
+
+        // Full writes must reject a partial owner before the first child is changed.
+        $guards = [];
+        $self = $owner->getUpdateIds() !== [];
+        if ($self && $updateBefore !== []) {
+            $guards[] = CascadeGuard::RequireFullUpdateFields;
+        }
+        if ($keyed && isset($this->linked->graph->relationUpdates[$id]) && (!$self || $changes !== [] || $updateBefore !== [])) {
+            $guards[] = CascadeGuard::ReadOwnerKey;
+        }
+
         return new RelationWritePlan(
-            links: $links,
-            linkUpdates: [...$reads, ...$changes],
-            detach: $detach,
+            insertBefore: self::checked($insertBefore, $keyed && $insert?->generatedProperty === null),
+            insertAfter: $inserts ? [...$insertAfter, ...$links] : [],
+            updateBefore: [...$guards, ...self::checked($reads, $keyed), ...self::checked($updateBefore, $keyed)],
+            updateAfter: [...self::checked($updateAfter, $keyed && $changes !== []), ...$changes],
+            deleteBefore: [
+                ...self::checked($deleteBefore, $keyed),
+                ...self::checked($unlinks, $keyed),
+                ...self::checked($detach, $keyed),
+            ],
+            deleteAfter: $deleteAfter,
             orphanOwners: $orphanOwners,
             orphanItems: $orphanItems,
-            insertBefore: $inserts ? $this->owned($owned['insert_before'], $targets, OwnedAction::Insert) : [],
-            insertAfter: $inserts ? $this->owned($owned['insert_after'], $targets, OwnedAction::Insert) : [],
-            updateBefore: $this->owned($owned['update_before'], $targets, OwnedAction::Update),
-            updateAfter: $this->owned($owned['update_after'], $targets, OwnedAction::Update),
-            deleteBefore: $deleteBefore,
-            deleteAfter: $deleteAfter,
         );
+    }
+
+    /**
+     * A child statement can run application code before the next group uses the owner's ID.
+     * @param list<Step> $steps
+     * @return list<Step>
+     */
+    private static function checked(array $steps, bool $check): array
+    {
+        if ($check && $steps !== []) {
+            $steps[] = CascadeGuard::CheckOwnerKey;
+        }
+        return $steps;
     }
 
     private function target(ResultMapIr $owner, RelationMapIr $relation): ?RelationWriteTarget
     {
-        $maps = $this->graph->targets($owner, $relation);
+        $maps = $this->linked->graph->targets($owner, $relation);
         if ($maps === []) {
             return null;
         }
@@ -154,7 +181,7 @@ final readonly class RelationWritePlanner
         if ($batch !== null) {
             return $this->batch($relation, $target, $action, $batch);
         }
-        $methods = $this->symbols->methods($target->map);
+        $methods = $this->linked->symbols->methods($target->map);
         $dispatch = $target->map->hasDiscriminator();
         $method = match ($action) {
             OwnedAction::Insert => $dispatch ? 'insertGraph' : $methods->insertGraph,
@@ -181,12 +208,13 @@ final readonly class RelationWritePlanner
         };
         return OwnedBatchPlanner::plan(
             $relation, $target, $action, $this->statement($id, $kind), $this->fields[$target->map->getId()],
+            $this->linked->graph->dmlMethod($id),
         );
     }
 
     private function statement(string $id, ?string $kind): StatementIr
     {
-        $statement = $this->mapper->getStatement($id) ?? throw new \RuntimeException("Missing statement '{$id}'");
+        $statement = $this->linked->statements[$id]->statement ?? throw new \RuntimeException("Missing statement '{$id}'");
         if ($kind !== null && $statement->kind !== $kind) {
             throw new \RuntimeException("Statement '{$id}' must be <{$kind}>");
         }
@@ -208,10 +236,10 @@ final readonly class RelationWritePlanner
         $statement = $this->statement($id, $kind);
         $signature = $statement->signature
             ?? throw new \RuntimeException("CRUD graph requires interface method for statement '{$id}'");
-        $ownerType = ltrim($owner->getType(), '\\');
+        $ownerType = $this->linked->resultColumns[$owner->getId()]->type;
         // An owner-only predicate still needs its target for eviction, never for argument binding.
         $childMap = $ownerOnly ? null : $target?->map;
-        $childType = $childMap !== null ? ltrim($childMap->getType(), '\\') : null;
+        $childType = $childMap !== null ? $this->linked->resultColumns[$childMap->getId()]->type : null;
         $ownerParam = $childParam = null;
         foreach ($signature->parameters as $name => $type) {
             $class = $type->className();
@@ -233,13 +261,12 @@ final readonly class RelationWritePlanner
             }
         }
 
-        $writeId = $statement->write?->writeMapId;
-        $write = $writeId !== null ? $this->mapper->getWriteMap($writeId) : null;
-        $columns = WriteMapColumnPlanner::properties($this->mapper, $write);
-        $writeType = $write === null ? null : ltrim($write->getType(), '\\');
-        $writeOwner = $writeType === $ownerType;
-        $writeChild = $writeType !== null && $writeType === $childType;
-        if ($writeOwner && $writeChild) {
+        $write = $this->linked->statements[$id]->writeMap;
+        $columns = $write->properties ?? [];
+        $writeOwner = $this->linked->writeFor($statement->id, $owner) !== null;
+        $writeChild = $childMap !== null && $this->linked->writeFor($statement->id, $childMap) !== null;
+        $shared = $writeOwner && $writeChild;
+        if ($shared) {
             $writeOwner = $statement->write->writeParam === $ownerParam;
             $writeChild = !$writeOwner && $statement->write->writeParam === $childParam;
         }
@@ -259,8 +286,8 @@ final readonly class RelationWritePlanner
                 } elseif (isset($columns[$param]) && ($writeOwner || $writeChild)) {
                     $child = $writeChild;
                     $property = $columns[$param];
-                } elseif (isset($columns[$param]) && $writeType === $ownerType && $writeType === $childType) {
-                    throw new \RuntimeException("writeMap '{$writeId}' is ambiguous for statement '{$id}'");
+                } elseif (isset($columns[$param]) && $shared) {
+                    throw new \RuntimeException("writeMap '{$write->map->getId()}' is ambiguous for statement '{$id}'");
                 } elseif ($onOwner) {
                     throw new \RuntimeException("Ambiguous param '{$param}' for statement '{$id}'");
                 } else {
@@ -276,7 +303,7 @@ final readonly class RelationWritePlanner
             default => SnapshotAction::EVICT_TYPE,
         };
         return new RelationWriteStep(
-            $relation, $target, $id, $this->graph->dmlMethod($id), $arguments, $needsChild, $snapshot,
+            $relation, $target, $id, $this->linked->graph->dmlMethod($id), $arguments, $needsChild, $snapshot,
         );
     }
 }

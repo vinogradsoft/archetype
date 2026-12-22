@@ -8,6 +8,8 @@ use Archetype\Codegen\Ir\ResultMapIr;
 /** @internal A link, unlink or other single-item relation write. */
 final readonly class RelationEvictionPlan
 {
+    public ?LookupOldKeyPlan $lookup;
+
     /** @param string[] $order */
     public function __construct(
         public string $relationId,
@@ -15,6 +17,7 @@ final readonly class RelationEvictionPlan
         public array $order,
         public RelationMutationEmissionPath $path,
         public StatementKeyPlan $arguments,
-        public ?LookupOldKeyPlan $lookup = null,
-    ) {}
+    ) {
+        $this->lookup = $arguments->lookup;
+    }
 }

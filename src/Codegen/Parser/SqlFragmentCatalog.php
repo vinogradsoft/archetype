@@ -11,9 +11,9 @@ final class SqlFragmentCatalog
 {
     use MapperParserHelpers;
 
-    /** @var array<string, DOMElement> */
+    /** @var array<array-key, DOMElement> Numeric fragment IDs become integer keys in PHP arrays. */
     private array $fragments = [];
-    /** @var array<string, true> */
+    /** @var array<array-key, true> */
     private array $expanded = [];
 
     /** @param list<DOMElement> $children */

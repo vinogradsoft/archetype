@@ -42,7 +42,7 @@ interface Queries
     public function add(Entry &$sql, string &$label): int;
     public function rename(string &$__tx, int &$result): int;
     public function cached(int &$bind): string;
-    public function bulk(array &$__bulkItem, int &$__totalRowCount, int &$__cacheTx): int;
+    public function bulk(array &$__bulkItem, int &$__totalRowCount, int &$__finishInvalidation): int;
 }
 
 final class GeneratedReadWriteScopeTest extends TestCase
@@ -88,7 +88,7 @@ final class GeneratedReadWriteScopeTest extends TestCase
   <select id="cached" resultType="string" cacheTtl="30">SELECT label FROM entries WHERE id = #{bind}</select>
   <update id="bulk" bulkParam="__bulkItem">
     UPDATE entries SET label = #{__bulkItem.label}
-    WHERE id = #{__bulkItem.id} AND id BETWEEN #{__totalRowCount} AND #{__cacheTx}
+    WHERE id = #{__bulkItem.id} AND id BETWEEN #{__totalRowCount} AND #{__finishInvalidation}
   </update>
 </mapper>
 XML;

@@ -33,6 +33,9 @@ final class UpsertDialectResolver
                 $modes[$dialect->lexerMode()] = true;
             }
         }
-        return array_keys($modes) ?: throw new \LogicException("No SQL dialect supports upsert '{$upsert}'");
+        if ($modes === []) {
+            throw new \LogicException("No SQL dialect supports upsert '{$upsert}'");
+        }
+        return array_keys($modes);
     }
 }

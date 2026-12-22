@@ -14,32 +14,47 @@ final readonly class WriteOperationPlanner
 {
     public function __construct(
         private CollectionCacheMutationPlanner $mutations,
-        private EntityCacheRefreshPlanner $refresh = new EntityCacheRefreshPlanner(),
+        private SingleRowUpdatePlanner $updates,
     ) {}
 
     /** @return array<string, MapWritePlan> */
     public function plan(LinkedMapping $linked, CollectionCachePlan $cache): array
     {
         $mapper = $linked->mapper;
-        $graph = $linked->graph;
         // An owner may be declared before the child whose snapshot mask it needs.
         $plans = $fields = $updates = [];
         foreach ($mapper->getResultMaps() as $id => $map) {
             $updates[$id] = $this->statements($mapper, $map->getUpdateIds(), StatementIr::KIND_UPDATE);
-            $fields[$id] = UpdateFieldPlanner::plan($mapper, $map, $updates[$id]);
+            $fields[$id] = UpdateFieldPlanner::plan($linked, $map, $updates[$id]);
         }
-        $relations = new RelationWritePlanner($mapper, $graph, $linked->symbols, $fields);
+        $relations = new RelationWritePlanner($linked, $fields);
         foreach ($mapper->getResultMaps() as $id => $map) {
             $inserts = $this->statements($mapper, $map->getInsertIds(), StatementIr::KIND_INSERT);
             $deletes = $this->statements($mapper, $map->getDeleteIds(), StatementIr::KIND_DELETE);
+            $refresh = null;
+            if ($linked->graph->enabled && $map->getCacheUsage() === ResultMapIr::CACHE_USAGE_READ_WRITE) {
+                $refresh = $linked->lookups[$map->getDiscriminatorRootId() ?? $id] ?? null;
+                foreach ([...$inserts, ...$updates[$id]] as $write) {
+                    if ($refresh?->client !== $write->client) {
+                        $refresh = null;
+                        break;
+                    }
+                }
+            }
+            $insert = $inserts === [] ? null : InsertKeyPlanner::forGraph($mapper, $map, $inserts, $fields[$id]);
+            $methods = $linked->symbols->methods($map);
+            $update = $this->operation($linked, $map, $cache, $updates[$id], $fields[$id]);
             $plans[$id] = new MapWritePlan(
-                $fields[$id],
-                $relations->plan($map),
-                $this->operation($mapper, $map, $graph, $cache, $inserts),
-                $this->operation($mapper, $map, $graph, $cache, $updates[$id], $fields[$id]),
-                $this->operation($mapper, $map, $graph, $cache, $deletes),
-                $graph->enabled && $map->getCacheUsage() === ResultMapIr::CACHE_USAGE_READ_WRITE
-                    ? $this->refresh->plan($mapper, $map) : null,
+                $map, $fields[$id],
+                $relations->plan($map, $insert),
+                $this->operation($linked, $map, $cache, $inserts, insert: $insert),
+                $update,
+                $this->operation($linked, $map, $cache, $deletes),
+                $refresh,
+                fullUpdateMethod: isset($linked->graph->relationUpdates[$id])
+                    ? $methods->updateGraph : ($update === null ? null : $methods->updateSelf),
+                partialUpdateMethod: isset($linked->graph->partialRelationUpdates[$id])
+                    ? $methods->updateGraphFields : ($update === null ? null : $methods->updateFields),
             );
         }
         return $plans;
@@ -64,16 +79,17 @@ final readonly class WriteOperationPlanner
 
     /** @param list<StatementIr> $statements */
     private function operation(
-        MapperIr $mapper,
+        LinkedMapping $linked,
         ResultMapIr $map,
-        WriteGraph $graph,
         CollectionCachePlan $cache,
         array $statements,
         ?UpdateFieldPlan $fields = null,
+        ?GraphInsertPlan $insert = null,
     ): ?WriteOperationPlan {
         if ($statements === []) {
             return null;
         }
+        $mapper = $linked->mapper;
         $kind = $statements[0]->kind;
         $client = $statements[0]->client;
         $tracksIdentity = $map->getIdProperties() !== [];
@@ -92,38 +108,38 @@ final readonly class WriteOperationPlanner
                 (new PropertyAccessPlanner($map))->checkWrite($version, mutable: true);
             }
             $steps[] = new GraphWriteStep(
-                $id, $viaMapper, $viaMapper ? $graph->dmlMethod($id) : $id,
-                $this->arguments($mapper, $map, $statement, $mask !== null),
+                $id, $viaMapper, $viaMapper ? $linked->graph->dmlMethod($id) : $id,
+                $this->arguments($linked, $map, $statement, $mask !== null),
                 $mask,
-                restrictPartialMask: $mask !== null && $mask != $fields->allowlist,
+                // The allowlist is the union of all statement masks, regardless of order.
+                restrictPartialMask: $mask !== null && count($mask) !== count($fields->allowlist),
                 checkSnapshot: $tracksIdentity && $index > 0 && $kind !== StatementIr::KIND_DELETE,
                 checkRowCount: $statement->update->optimisticLock ?? false,
                 version: $version,
             );
         }
-        $evictions = $this->mutations->planWriteGraphEmission($mapper, $map, $cache, $kind);
+        $evictions = $this->mutations->planWriteGraphEmission($map, $cache, $statements, $insert);
         $collectionMask = $evictions !== [] && $fields !== null && $fields->masks !== []
             ? array_replace([], ...array_values($fields->masks)) : null;
-        $snapshot = match (true) {
-            !$tracksIdentity => SnapshotAction::NONE,
-            $kind === StatementIr::KIND_DELETE => SnapshotAction::EVICT,
-            default => SnapshotAction::REPLACE,
-        };
+        $singleRow = $tracksIdentity && $fields !== null && count($steps) === 1
+            ? $this->updates->plan($map, $fields, $steps[0]) : null;
+        $snapshot = $tracksIdentity && $kind === StatementIr::KIND_DELETE
+            ? SnapshotAction::EVICT : SnapshotAction::forWrite($tracksIdentity, partial: $singleRow !== null);
         $partial = $fields !== null && $fields->fullOnlyStatement === null;
         return new WriteOperationPlan(
             $steps, $client, $snapshot,
-            $partial ? ($tracksIdentity ? SnapshotAction::MERGE : SnapshotAction::NONE) : null,
+            $partial ? SnapshotAction::forWrite($tracksIdentity, partial: true) : null,
             $evictions, $collectionMask, $partial ? $fields->optimisticVersion : null,
-            $kind === StatementIr::KIND_INSERT ? InsertKeyPlanner::forGraph($mapper, $map, $statements[0]) : null,
+            $insert, $singleRow,
         );
     }
 
     /** @return array<string, GraphArgument|string> */
-    private function arguments(MapperIr $mapper, ResultMapIr $map, StatementIr $statement, bool $masked): array
+    private function arguments(LinkedMapping $linked, ResultMapIr $map, StatementIr $statement, bool $masked): array
     {
         $signature = $statement->signature
             ?? throw new \RuntimeException("CRUD graph requires interface method for statement '{$statement->id}'");
-        $entityClass = ltrim($map->getType(), '\\');
+        $entityClass = $linked->resultColumns[$map->getId()]->type;
         $entityParam = null;
         foreach ($signature->parameters as $name => $type) {
             $typeName = $type->className();
@@ -139,11 +155,7 @@ final readonly class WriteOperationPlanner
             $entityParam = $name;
         }
 
-        $id = $statement->write?->writeMapId;
-        $write = $id === null ? null : $mapper->getWriteMap($id);
-        $columns = $write !== null && ltrim($write->getType(), '\\') === $entityClass
-            ? WriteMapColumnPlanner::properties($mapper, $write) : [];
-
+        $columns = $linked->writeFor($statement->id, $map)->properties ?? [];
         $arguments = [];
         foreach ($statement->getParamOrder() as $name) {
             $arguments[$name] = match (true) {

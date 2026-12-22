@@ -8,9 +8,9 @@ use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\ResultMapIr;
 use Archetype\Codegen\Ir\StatementIr;
+use Archetype\Codegen\Linking\MapperLinker;
 use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\Planning\CollectionCacheMutationPlanner;
-use Archetype\Codegen\Planning\CollectionKeyResolver;
 use PHPUnit\Framework\TestCase;
 
 final class StatementAnalyzerTest extends TestCase
@@ -34,11 +34,80 @@ final class StatementAnalyzerTest extends TestCase
         self::assertSame($result, $analyzer->analyze($statement));
         self::assertSame(strpos($statement->sql, 'SET '), $result->setOffset);
         self::assertSame(strpos($statement->sql, 'WHERE c.'), $result->whereOffset);
-        self::assertSame(['BODY' => true, 'POST_ID' => true], $result->assignments);
+        self::assertSame(['BODY' => false, 'POST_ID' => 'currentId'], $result->assignments);
         self::assertTrue($result->writesAny(['post_id']));
         self::assertFalse($result->writesAny(['tenant_id']));
         self::assertSame(['POST_ID' => ['oldPostId'], 'TENANT_ID' => ['tenantId'], 'ID' => ['id']], $result->predicates);
         self::assertSame(['other', 'currentId', 'oldPostId', 'tenantId', 'id'], $result->parameters);
+    }
+
+    public function testTheDialectDeterminesThePhysicalTableForAnUpdateWithModifiers(): void
+    {
+        $statement = $this->statement('UPDATE LOW_PRIORITY IGNORE events AS e SET owner = #{next} WHERE e.id = #{id}');
+        $mysql = (new StatementAnalyzer('mysql'))->analyze($statement);
+        self::assertSame('events', $mysql->table);
+        self::assertSame(['OWNER' => 'next'], $mysql->assignments);
+        self::assertSame(['ID' => ['id']], $mysql->predicates);
+        self::assertNull((new StatementAnalyzer())->analyze($statement)->table);
+    }
+
+    public static function assignments(): iterable
+    {
+        yield 'literal equality' => ["note = 'color=red'", ['NOTE' => false]];
+        yield 'literal where' => ["note = 'ok where needed', tag = 7", ['NOTE' => false, 'TAG' => false]];
+        yield 'plain literal' => ["note = 'standard'", ['NOTE' => false]];
+        yield 'literal returning' => ["note = 'ok returning value', tag = 7", ['NOTE' => false, 'TAG' => false]];
+        yield 'case equality' => ["note = CASE WHEN id = 1 THEN 'ok' ELSE 'bad' END", ['NOTE' => false]];
+        yield 'comment' => ["note = 'x' /* color=red */", ['NOTE' => false]];
+        yield 'function and subquery' => [
+            'note = COALESCE((SELECT v FROM log WHERE k = 1), :value), tag = :row.tag',
+            ['NOTE' => false, 'TAG' => 'row.tag'],
+        ];
+        yield 'distinct from' => ['note = id IS DISTINCT FROM :other, tag = :v', ['NOTE' => false, 'TAG' => 'v']];
+        yield 'returning without where' => ['note = :row.note RETURNING id, note', ['NOTE' => 'row.note']];
+        yield 'order and limit without where' => ['note = :v ORDER BY id LIMIT 1', ['NOTE' => 'v']];
+        yield 'comma inside returning' => ['note = :v WHERE id = :id RETURNING id, note', ['NOTE' => 'v']];
+        yield 'duplicate target' => ['note = :a, NOTE = :b', ['NOTE' => false]];
+        yield 'trailing comma' => ['note = :v,', null];
+        yield 'tuple is not a scalar target' => ['(note, tag) = (:v, :t)', null];
+        yield 'joined update' => ['note = :v', null, 'UPDATE t JOIN x ON t.id = x.id SET '];
+    }
+
+    /** @dataProvider assignments */
+    public function testOnlyCompleteOuterAssignmentsCanProveTheSource(
+        string $set, ?array $expected, string $head = 'UPDATE t SET ',
+    ): void {
+        $result = (new StatementAnalyzer())->analyze(new StatementIr('update', 'write', $head . $set));
+        self::assertSame($expected, $result->assignments);
+        self::assertSame($expected === null ? null : isset($expected['TAG']), $result->writesAny(['tag']));
+    }
+
+    public function testAQualifiedMemberIsNotAClauseBoundary(): void
+    {
+        $sql = 'UPDATE t SET t.note = :v, t.returning = :tag WHERE t.limit = :old AND t.id = :id ORDER BY id';
+        $result = (new StatementAnalyzer('mysql'))->analyze(new StatementIr('update', 'write', $sql));
+        self::assertSame(['NOTE' => 'v', 'RETURNING' => 'tag'], $result->assignments);
+        self::assertSame(['LIMIT' => ['old'], 'ID' => ['id']], $result->predicates);
+    }
+
+    public function testAnAliasCanAlsoNameACompositeColumn(): void
+    {
+        $write = new StatementIr('update', 'change', 'UPDATE t AS details SET details.note = :v WHERE details.id = :id');
+        foreach (['portable', 'standard'] as $mode) {
+            $result = (new StatementAnalyzer($mode))->analyze($write);
+            self::assertNull($result->writesAny(['details']));
+            self::assertNull($result->writesAny(['note']));
+        }
+        self::assertSame(['NOTE' => 'v'], (new StatementAnalyzer('mysql'))->analyze($write)->assignments);
+    }
+
+    public function testPostgresArrayElementsAreNotIndependentWherePredicates(): void
+    {
+        $write = new StatementIr('update', 'change', <<<'SQL'
+            UPDATE t SET note = :v
+            WHERE ARRAY[TRUE AND owner = :owner AND FALSE] IS NOT NULL AND id = :id
+            SQL);
+        self::assertSame(['ID' => ['id']], (new StatementAnalyzer('standard'))->analyze($write)->predicates);
     }
 
     public function testMutuallyExclusiveBranchesDoNotProveACompositeKey(): void
@@ -54,8 +123,13 @@ final class StatementAnalyzerTest extends TestCase
             </where>
             XML);
         self::assertSame(['ID' => ['id']], (new StatementAnalyzer())->analyze($statement)->predicates);
-        self::assertNull((new CollectionCacheMutationPlanner(new CollectionKeyResolver([])))->planCrudWhereOldRecovery(
-            new MapperIr('App\Example'), $statement, new ResultMapIr('Comment', 'App\Comment'),
+        $mapper = new MapperIr('App\Example');
+        $map = new ResultMapIr('Comment', 'App\Comment');
+        $mapper->addStatement($statement);
+        $mapper->addResultMap($map);
+        $linked = (new MapperLinker())->link($mapper);
+        self::assertNull((new CollectionCacheMutationPlanner($linked, []))->planCrudWhereOldRecovery(
+            $statement, $map,
             ['post', 'tenant'], ['post' => 'post_id', 'tenant' => 'tenant_id'],
             ['post' => 'postId', 'tenant' => 'tenantId'],
         ));
@@ -81,7 +155,24 @@ final class StatementAnalyzerTest extends TestCase
         $result = (new StatementAnalyzer())->analyze($statement);
         self::assertTrue($result->writesAny(['post_id']));
         self::assertTrue($result->writesAny(['body']));
+        self::assertEquals(['POST_ID' => false, 'BODY' => false], $result->assignmentGuards);
         self::assertSame(['POST_ID' => ['oldPost']], $result->predicates);
+    }
+
+    public function testAnAssignmentNeedsTheSameBindingWheneverItsTargetIsWritten(): void
+    {
+        $statement = $this->statement(<<<'XML'
+            UPDATE comments SET
+            <choose>
+                <when test="move">body = #{comment.body}, post_id = #{comment.postId}</when>
+                <otherwise>body = #{comment.body}, post_id = #{comment.otherId}</otherwise>
+            </choose>
+            WHERE id = #{comment.id}
+            XML);
+        $facts = (new StatementAnalyzer())->analyze($statement);
+        self::assertSame([], $facts->assignmentGuards);
+        self::assertSame(['BODY' => 'comment.body', 'POST_ID' => false], $facts->assignments);
+        self::assertTrue($facts->writesAny(['post_id']));
     }
 
     public function testLocalBindingsDoNotBecomePreviousKeyParameters(): void
@@ -109,8 +200,9 @@ final class StatementAnalyzerTest extends TestCase
         }
         $statement = $this->statement('UPDATE comments <set>' . $fields . '</set> WHERE id = #{id}');
         $result = (new StatementAnalyzer())->analyze($statement);
-        self::assertCount(64, $result->fieldColumns);
-        self::assertSame(['F63' => true], $result->fieldColumns['f63']);
+        self::assertCount(64, $result->assignmentGuards);
+        self::assertSame('f63', $result->assignmentGuards['F63']);
+        self::assertSame('value', $result->assignments['F63']);
         self::assertFalse($result->writesAny(['post_id']));
         self::assertSame(['ID' => ['id']], $result->predicates);
     }

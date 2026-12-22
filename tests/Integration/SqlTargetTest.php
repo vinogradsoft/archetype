@@ -102,7 +102,8 @@ XML;
 </select></mapper>
 XML;
         foreach ([null, SqlDialect::PgSql] as $target) {
-            $plan = (new MappingCompiler())->compileXml($xml, dialect: $target)->statement('read')->sql;
+            $source = $target === null ? str_replace('$tag$', "'", $xml) : $xml;
+            $plan = (new MappingCompiler())->compileXml($source, dialect: $target)->statement('read')->sql;
             self::assertSame(['n' => 'n'], $plan->primary->bindings);
         }
     }

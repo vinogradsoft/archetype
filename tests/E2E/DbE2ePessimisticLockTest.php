@@ -21,6 +21,7 @@ use Archetype\Tool\DiagnosticsOptions;
 use Archetype\Tool\DiagnosticsTool;
 use PHPUnit\Framework\TestCase;
 use Test\Support\GeneratedClasses;
+use Test\Support\ServerDatabase;
 
 abstract class Review
 {
@@ -48,6 +49,24 @@ interface ReviewRepository
     public function setScore(int $id, ReviewScore $score): void;
 }
 
+final class LockRecord
+{
+    public int $id;
+    public string $name;
+    public string $status;
+}
+
+interface LockRecordReader
+{
+    public function read(int $id): LockRecord;
+}
+
+interface LockRecordWriter extends LockRecordReader
+{
+    public function hold(int $id): LockRecord;
+    public function save(LockRecord $record): void;
+}
+
 final class DbE2ePessimisticLockTest extends TestCase
 {
     private const string TABLE = 'archetype_e2e_lock_users';
@@ -72,17 +91,8 @@ final class DbE2ePessimisticLockTest extends TestCase
 
     private function connect(string $driver): void
     {
-        $params = ($driver === 'pgsql' ? $this->pgParams() : $this->mysqlParams())
-            ?? self::markTestSkipped("Set ARCHETYPE_TEST_* for {$driver} to run locking tests.");
-        $this->first = new ClientRegistry();
-        $this->second = new ClientRegistry();
-        foreach ([$this->first, $this->second] as $clients) {
-            if ($driver === 'pgsql') {
-                $clients->registerPdoPg('default', $params);
-            } else {
-                $clients->registerPdoMy('default', $params);
-            }
-        }
+        $this->first = ServerDatabase::registry($driver);
+        $this->second = ServerDatabase::registry($driver);
         $this->owner = PessimisticLockRegistry::create($this->first, new SessionContext());
         $this->contender = PessimisticLockRegistry::create($this->second, new SessionContext());
         $a = $this->first->get('default');
@@ -411,7 +421,7 @@ PHP;
         $rolledBack = false;
         try {
             stream_set_timeout($pipes[1], 10);
-            fwrite($pipes[0], json_encode([$this->mysqlParams(), self::TABLE], JSON_THROW_ON_ERROR) . "\n");
+            fwrite($pipes[0], json_encode([ServerDatabase::parameters('mysql'), self::TABLE], JSON_THROW_ON_ERROR) . "\n");
             self::assertSame("ready\n", fgets($pipes[1]));
             $tx->beginTransaction();
             $tx->addAfterRollbackCallback(static function () use (&$rolledBack): void {
@@ -449,6 +459,71 @@ PHP;
         self::assertSame(0, $status);
         self::assertTrue($rolledBack);
         self::assertSame('u1', $client->select('SELECT name FROM ' . self::TABLE . ' WHERE id = 1')[0]['name']);
+    }
+
+    /** @dataProvider engines */
+    public function testCrossMapperLockChecksTheKeyAndDiscardsUntrackedRefreshesOnRollback(string $driver): void
+    {
+        $this->connect($driver);
+        $context = new SessionContext();
+        $fields = '<id property="id" column="id" cast="int"/><result property="name" column="name"/>';
+        $status = '<result property="status" column="status"/>';
+        $sql = 'SELECT id,name,status FROM archetype_e2e_lock_users WHERE id=#{id}';
+        $compiler = new MappingCompiler();
+        $generator = new StubGenerator();
+        GeneratedClasses::load($generator->generate($compiler->compileXml(<<<XML
+            <mapper namespace="Test\E2E" classPrefix="ReadRecord" interface="Test\E2E\LockRecordReader">
+              <resultMap id="User" type="Test\E2E\LockRecord">{$status}{$fields}</resultMap>
+              <select id="read" resultMap="User">{$sql}</select>
+            </mapper>
+            XML)));
+        GeneratedClasses::load($generator->generate($compiler->compileXml(<<<XML
+            <mapper namespace="Test\E2E" classPrefix="WriteRecord" interface="Test\E2E\LockRecordWriter">
+              <resultMap id="User" type="Test\E2E\LockRecord" update="save">{$fields}{$status}</resultMap>
+              <writeMap id="Writable" type="Test\E2E\LockRecord">
+                <field property="id" column="id" write="never"/>
+                <field property="name" column="name" write="update"/>
+                <field property="status" column="status" write="never"/>
+              </writeMap>
+              <select id="read" resultMap="User">{$sql}</select>
+              <select id="hold" resultMap="User" lock="update">{$sql}</select>
+              <update id="save" writeMap="Writable" writeParam="record">
+                UPDATE archetype_e2e_lock_users SET name=#{name} WHERE id=#{id}
+              </update>
+            </mapper>
+            XML)));
+        $reader = ReadRecordRegistry::create($this->first, $context);
+        $writer = WriteRecordRegistry::create($this->first, $context);
+        $client = $this->first->get('default');
+        $tx = $client->getTransactionManager();
+        foreach ([false, true] as $savepoint) {
+            $original = $reader->read(1);
+            if ($savepoint) {
+                $tx->beginTransaction();
+            }
+            $tx->beginTransaction();
+            $client->update("UPDATE " . self::TABLE . " SET status = 'temporary' WHERE id = 1");
+            self::assertSame($original, $writer->hold(1));
+            self::assertSame('temporary', $original->status);
+            $tx->rollBack();
+            self::assertSame($savepoint ? 1 : 0, $tx->getLevel());
+            self::assertNull($context->snapshotMap->get(LockRecord::class, '1'));
+            $fresh = $writer->read(1);
+            self::assertNotSame($original, $fresh);
+            self::assertSame('active', $fresh->status);
+            if ($savepoint) {
+                $tx->rollBack();
+            }
+        }
+        $record = $reader->read(1);
+        $record->id = 2;
+        try {
+            $this->first->withTransaction(['default'], fn() => $writer->hold(1));
+            self::fail('A refresh must not replace an edited identifier.');
+        } catch (\LogicException $error) {
+            self::assertStringContainsString('identifier changed', $error->getMessage());
+        }
+        self::assertSame(2, $record->id);
     }
 
     /** @dataProvider engines */
@@ -669,70 +744,5 @@ PHP;
     {
         $rows = $this->second->withTransaction(['default'], fn() => $this->contender->getNowait(1));
         self::assertSame(1, (int)$rows[0]['id']);
-    }
-
-    private function pgParams(): ?array
-    {
-        $host = getenv('ARCHETYPE_TEST_PG_HOST');
-        $db = getenv('ARCHETYPE_TEST_PG_DB');
-        $user = getenv('ARCHETYPE_TEST_PG_USER');
-        if ($host === false || $db === false || $user === false) {
-            return null;
-        }
-
-        $params = [
-            'host' => $host,
-            'dbname' => $db,
-            'username' => $user,
-            'password' => (string)(getenv('ARCHETYPE_TEST_PG_PASS') ?: ''),
-            'connection_name' => 'default',
-        ];
-
-        $port = getenv('ARCHETYPE_TEST_PG_PORT');
-        if ($port !== false && $port !== '') {
-            $params['port'] = (int)$port;
-        }
-
-        $sslmode = getenv('ARCHETYPE_TEST_PG_SSLMODE');
-        if ($sslmode !== false && $sslmode !== '') {
-            $params['sslmode'] = $sslmode;
-        }
-
-        return $params;
-    }
-
-    private function mysqlParams(): ?array
-    {
-        $db = getenv('ARCHETYPE_TEST_MYSQL_DB');
-        $user = getenv('ARCHETYPE_TEST_MYSQL_USER');
-        $host = getenv('ARCHETYPE_TEST_MYSQL_HOST');
-        $socket = getenv('ARCHETYPE_TEST_MYSQL_SOCKET');
-        if ($db === false || $user === false || ($host === false && $socket === false)) {
-            return null;
-        }
-
-        $params = [
-            'dbname' => $db,
-            'username' => $user,
-            'password' => (string)(getenv('ARCHETYPE_TEST_MYSQL_PASS') ?: ''),
-            'connection_name' => 'default',
-        ];
-
-        if ($socket !== false && $socket !== '') {
-            $params['unix_socket'] = $socket;
-        } else {
-            $params['host'] = $host;
-            $port = getenv('ARCHETYPE_TEST_MYSQL_PORT');
-            if ($port !== false && $port !== '') {
-                $params['port'] = (int)$port;
-            }
-        }
-
-        $charset = getenv('ARCHETYPE_TEST_MYSQL_CHARSET');
-        if ($charset !== false && $charset !== '') {
-            $params['charset'] = $charset;
-        }
-
-        return $params;
     }
 }

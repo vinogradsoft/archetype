@@ -17,7 +17,7 @@ final readonly class RelationNode
         public int $id,
         public ?string $kind,
         public ?PropertyAssignment $assignment,
-        public ?string $collectionClass,
+        public ?CollectionPlan $collection,
         public ?PropertyAssignment $backref,
         public ResultMapIr $resultMap,
         public string $prefix,
@@ -25,5 +25,6 @@ final readonly class RelationNode
         public array $idColumns,
         public array $selectRelations,
         public array $children,
+        public ?string $ownerType,
     ) {}
 }

@@ -160,6 +160,7 @@ final class CodegenInterfaceValidationTest extends TestCase
         yield 'constructor' => ['options', 'SignatureCollection::options($options)'];
         yield 'nested constructor' => ['definitions', 'SignatureCollection::definitions($items)'];
         yield 'private class constant' => ['privateValue', 'SignatureCollection::HIDDEN'];
+        yield 'unavailable declaring class' => ['unknownValue', 'Unknown class or interface for default constant Test\Unit\MissingDefaults::START'];
     }
 
     /** @dataProvider unsupportedDefaults */
@@ -319,6 +320,7 @@ class SignatureCollection extends SignatureBase
     public function options(\stdClass $options = new \stdClass()): void {}
     public function definitions(array $items = [['entry' => new \stdClass()]]): void {}
     public function privateValue(int $initial = self::HIDDEN): void {}
+    public function unknownValue(int $initial = MissingDefaults::START): void {}
 }
 
 final class SignatureProxy extends SignatureCollection {}

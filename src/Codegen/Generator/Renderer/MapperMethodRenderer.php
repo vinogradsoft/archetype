@@ -6,6 +6,7 @@ namespace Archetype\Codegen\Generator\Renderer;
 use Archetype\Codegen\Generator\CodeWriter;
 use Archetype\Codegen\Generator\GeneratorContext;
 use Archetype\Codegen\Generator\MethodScope;
+use Archetype\Codegen\Generator\PhpLiteral;
 use Archetype\Codegen\Generator\StatementParameters;
 use Archetype\Codegen\Php\GeneratedNames;
 use Archetype\Codegen\Planning\CompiledDml;
@@ -41,6 +42,14 @@ final readonly class MapperMethodRenderer
         $signature = $parameters->declaration;
         $scope = $parameters->scope();
         $body = $this->renderDmlBody($statement, $parameters, $scope);
+        $guards = '';
+        foreach ($statement->requiredProperties as $argument => $properties) {
+            $mask = WriteStateRenderer::renderFieldMask($properties);
+            $require = "\$this->snapshotStore->requireLoaded(\${$argument}, {$mask});";
+            $guards .= $statement->signature->parameters[$argument]->allowsNull
+                ? "        if (\${$argument} !== null) {\n            {$require}\n        }\n"
+                : "        {$require}\n";
+        }
         if ($statement->invalidatesLookups) {
             $inner = '';
             $helper = $statement->helper;
@@ -57,20 +66,20 @@ PHP;
                 $body = "        {$return}\$this->{$helper}({$parameters->arguments});";
                 $scope = $parameters->scope();
             }
-            $tx = $scope->fresh('__tx');
+            $invalidate = $scope->fresh('__invalidate');
+            $targets = PhpLiteral::renderStringList(array_keys($this->context->mapping->writes->graph->lookupWriteTargets));
             $client = var_export($statement->client, true);
             $body = '    ' . str_replace("\n", "\n    ", $body);
             return <<<PHP
     public function {$methodName}({$signature}){$returnDecl}
     {
-        {$tx} = \$this->dataAccess->transactionExecutor({$client});
-        if ({$tx}->getLevel() > 0 && !{$tx} instanceof \\Archetype\\Database\\TransactionHookExecutor) {
-            throw new \\LogicException('Direct writes with primary key lookup require transaction hooks.');
-        }
+{$guards}        {$invalidate} = \$this->context->prepareInvalidation({$targets}, \$this->dataAccess->transactionExecutor({$client}));
         try {
 {$body}
         } finally {
-            \$this->invalidateLookups({$tx});
+            if ({$invalidate} !== null) {
+                {$invalidate}();
+            }
         }
     }{$inner}
 PHP;
@@ -78,7 +87,7 @@ PHP;
         return <<<PHP
     public function {$methodName}({$signature}){$returnDecl}
     {
-{$body}
+{$guards}{$body}
     }
 PHP;
     }
@@ -90,23 +99,43 @@ PHP;
     ): string {
         $result = $scope->fresh('result');
         $evictions = new CollectionMutationRenderer(
-            $this->context, $this->access, $statement->direct, $this->l2CacheSyncRenderer, $scope,
+            $this->context, $this->access, $this->l2CacheSyncRenderer, $scope,
         );
-        [$before, $after, $snapshots] = $evictions->render($statement->client, $this->context->mapping->mapper);
+        [$before, $after, $snapshots] = $evictions->renderDirect($statement);
         $args = $snapshots === [] ? $parameters->arguments : $parameters->forward($snapshots);
         $writer = new CodeWriter(baseIndent: 8);
         $parameter = $statement->insert?->selectKey?->keyFromParam;
         $provided = $parameter === null ? null : $this->renderScalarKey($writer, $scope, $statement, '$' . $parameter);
+        $singleRow = [];
+        if ($statement->singleRow !== null) {
+            $state = new WriteStateRenderer(
+                $this->context, $this->access, $this->context->mapping->writes, $this->l2CacheSyncRenderer, $scope,
+            );
+            [$prepare, $arguments, $singleRow] = $state->renderDirectUpdate($statement->singleRow, $statement->client, $result);
+            $writer->addLines($prepare);
+            $args .= ', ' . $arguments;
+        }
         $writer->addLines($before);
         $assign = $statement->result === DmlResult::Void && !$statement->checkRowCount ? '' : "{$result} = ";
-        $writer->line("{$assign}\$this->dataAccess->{$statement->id}({$args});");
-        if ($statement->checkRowCount) {
+        $call = "{$assign}\$this->dataAccess->{$statement->id}({$args});";
+        if ($statement->singleRow === null) {
+            $writer->line($call);
+        } else {
+            $type = $this->context->identityTypeLiteral($statement->singleRow->map);
+            $writer->line('try {');
+            $writer->line("    {$call}");
+            $writer->line('} finally {');
+            $writer->line("    \$this->context->checkUpdateScope({$type}, {$scope->local('__key')}, {$scope->local('__writeScope')});");
+            $writer->line('}');
+        }
+        if ($statement->checkRowCount && $after !== []) {
             $writer->line("if ({$result}['rowCount'] > 0) {");
             $writer->indent(static fn(CodeWriter $writer) => $writer->addLines($after));
             $writer->line('}');
         } else {
             $writer->addLines($after);
         }
+        $writer->addLines($singleRow);
 
         match ($statement->result) {
             DmlResult::Row, DmlResult::Rows, DmlResult::Entity, DmlResult::Entities, DmlResult::Assign =>

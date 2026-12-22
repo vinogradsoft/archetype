@@ -11,6 +11,7 @@ use Archetype\Codegen\Ir\InsertOptionsIr;
 use Archetype\Codegen\Ir\SelectKeyIr;
 use Archetype\Codegen\MappingException;
 use Archetype\Sql\SqlClauses;
+use Archetype\Util\Identifier;
 use DOMElement;
 
 /** @internal */
@@ -62,9 +63,9 @@ final class InsertOptionsParser
             throw new MappingException("upsertConflict/upsertUpdate require upsert for <insert id=\"{$id}\">");
         }
 
-        $insertKeyProperty = trim($node->getAttribute('keyProperty')) ?: null;
-        $insertKeyFromParam = trim($node->getAttribute('keyFromParam')) ?: null;
-        $insertReturning = trim($node->getAttribute('returning')) ?: null;
+        $insertKeyProperty = $this->readOptionalAttribute($node, 'keyProperty');
+        $insertKeyFromParam = $this->readOptionalAttribute($node, 'keyFromParam');
+        $insertReturning = $this->readOptionalAttribute($node, 'returning');
         if ($selectKeyNode !== null && ($insertKeyFromParam !== null || $insertKeyProperty !== null || $insertReturning !== null)) {
             throw new MappingException('selectKey attributes on <insert> are not allowed when <selectKey> exists');
         }
@@ -100,7 +101,7 @@ final class InsertOptionsParser
         $seen = [];
         $result = [];
         foreach ($items as $item) {
-            if (!$this->isValidIdentifier($item)) {
+            if (!Identifier::isValid($item)) {
                 throw new MappingException("Invalid identifier '{$item}' in {$attribute}");
             }
             if (isset($seen[$item])) {
@@ -119,7 +120,7 @@ final class InsertOptionsParser
         }
         $parts = explode('.', $value);
         foreach ($parts as $part) {
-            if ($part === '' || !$this->isValidIdentifier($part)) {
+            if ($part === '' || !Identifier::isValid($part)) {
                 throw new MappingException("Invalid returning value: {$value}");
             }
         }
@@ -143,18 +144,18 @@ final class InsertOptionsParser
     private function parseSelectKey(DOMElement $node, ?string $textSubstitution): SelectKeyIr
     {
         $this->assertAllowedAttributes($node, ['order', 'resultType', 'keyProperty', 'keyFromParam']);
-        $order = strtoupper($node->getAttribute('order') ?: SelectKeyIr::ORDER_AFTER);
+        $order = strtoupper($this->readOptionalAttribute($node, 'order') ?? SelectKeyIr::ORDER_AFTER);
         if ($order !== SelectKeyIr::ORDER_AFTER) {
             throw new MappingException("Unsupported selectKey order: {$order}");
         }
 
-        $resultType = trim($node->getAttribute('resultType')) ?: null;
+        $resultType = $this->readOptionalAttribute($node, 'resultType');
         if ($resultType !== null && !in_array($resultType, ['int', 'string'], true)) {
             throw new MappingException("Unsupported selectKey resultType: {$resultType}");
         }
 
-        $keyProperty = trim($node->getAttribute('keyProperty')) ?: null;
-        $keyFromParam = trim($node->getAttribute('keyFromParam')) ?: null;
+        $keyProperty = $this->readOptionalAttribute($node, 'keyProperty');
+        $keyFromParam = $this->readOptionalAttribute($node, 'keyFromParam');
 
         $skNodes = $this->sql->buildSqlNodes($node, allowDynamic: false);
         $sql = SqlTemplate::staticSql($skNodes, $this->sql->dialect?->lexerMode())

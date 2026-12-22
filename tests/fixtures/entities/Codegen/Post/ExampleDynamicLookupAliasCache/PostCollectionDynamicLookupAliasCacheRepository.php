@@ -15,10 +15,7 @@ interface PostCollectionDynamicLookupAliasCacheRepository
      */
     public function findCommentsByPost(int $postId): array;
 
-    /**
-     * @return list<Comment>
-     */
-    public function findCommentById(int $id): array;
+    public function findCommentById(int $id): ?Comment;
 
     public function updateComment(Comment $comment, array $fields = []): void;
 }

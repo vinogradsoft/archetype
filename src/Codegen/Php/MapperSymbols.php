@@ -19,6 +19,8 @@ final readonly class MapperSymbols
     public string $mapper;
     public string $registry;
     public ?string $repository;
+    /** @var array<string, ResultMapIr> Maps with typed attach and merge methods, in declaration order. */
+    public array $identityMaps;
     public bool $attachMerge;
     public bool $transactionAccess;
     /** @var list<class-string> */
@@ -42,14 +44,16 @@ final readonly class MapperSymbols
             ? 'RepositoryImpl' : 'Repository';
         $this->repository = $interface === null ? null : $prefix . $suffix;
 
-        $methods = [];
-        $identity = false;
+        $methods = $identity = [];
         foreach ($mapper->getResultMaps() as $map) {
             $methods[$map->getId()] = new ResultMapMethods($map->getType());
-            $identity = $identity || $map->getIdColumns() !== [];
+            if ($map->getIdColumns() !== []) {
+                $identity[$map->getId()] = $map;
+            }
         }
         $this->methods = $methods;
-        $this->attachMerge = $identity && $mapper->getStatement('attach') === null && $mapper->getStatement('merge') === null;
+        $this->identityMaps = $identity;
+        $this->attachMerge = $identity !== [] && $mapper->getStatement('attach') === null && $mapper->getStatement('merge') === null;
         $interfaces = [ManagedMapper::class];
         if ($this->attachMerge) {
             $interfaces[] = AttachMergeMapper::class;

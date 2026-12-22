@@ -337,26 +337,6 @@ final class MapperIr
         return $id === null ? null : $this->getResultMap($id);
     }
 
-    /** @return list<string> Local column aliases including prefixed embeddable fields. */
-    public function resultMapColumns(ResultMapIr $map): array
-    {
-        $columns = [];
-        foreach ($map->getFields() as $field) {
-            $columns[] = $field->getColumn();
-        }
-        foreach ($map->getEmbeddables() as $embeddable) {
-            $embeddableMap = $this->getEmbeddableMap($embeddable->getMapId());
-            if ($embeddableMap === null) {
-                continue;
-            }
-            $prefix = $embeddable->getColumnPrefix() ?? '';
-            foreach ($embeddableMap->getFields() as $field) {
-                $columns[] = $prefix . $field->getColumn();
-            }
-        }
-        return $columns;
-    }
-
     public function findResultMapByType(string $type): ?ResultMapIr
     {
         $needle = ltrim($type, '\\');

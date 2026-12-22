@@ -8,7 +8,7 @@ use Archetype\Cache\L2CacheFactory;
 use Archetype\Cache\Lock;
 use Archetype\Cache\Region;
 use Archetype\Cache\RegionsConfiguration;
-use Archetype\Cache\TimestampRegion;
+use Archetype\Cache\QueryRevisions;
 use Archetype\Codegen\Generator\GeneratedFiles;
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
@@ -26,6 +26,7 @@ use Archetype\Mapper\SessionContext;
 use Archetype\Mapper\UnitOfWork;
 use PHPUnit\Framework\TestCase;
 use Test\Support\GeneratedClasses;
+use Test\Support\ProjectRoot;
 
 final class CodegenEntityCacheTransactionSemanticsTest extends TestCase
 {
@@ -84,7 +85,7 @@ final class CodegenEntityCacheTransactionSemanticsTest extends TestCase
             $seen = MapperHelper::readKey($mapper->getUser(1), 'name');
         });
         $tx->beginTransaction();
-        $mapper->updateUser($user);
+        $mapper->updateVisibleUser($user);
         $client->setRow('1', ['id' => 1, 'name' => 'committed']);
         $tx->commit();
         self::assertNull($seen);
@@ -94,7 +95,33 @@ final class CodegenEntityCacheTransactionSemanticsTest extends TestCase
     }
 
     /** @dataProvider cacheModes */
-    public function testDirectMutationInvalidatesOnWriteAndAgainOnRollback(bool $cached): void
+    public function testConfirmedUpdateKeepsTheInstanceAndEvictsBeforeApplicationCallbacks(bool $cached): void
+    {
+        [$mapper, $client, $registry, $work, $region] = $this->lookupContext($cached);
+        $tx = $client->getTransactionManager();
+        $user = $mapper->getUser(1);
+        MapperHelper::assignKey($user, 'name', 'committed');
+        $tx->beginTransaction();
+        $seen = null;
+        $tx->addAfterCommitCallback(static function () use ($mapper, $region, &$seen): void {
+            $seen = [$region->get('1'), $mapper->getUser(1)];
+        });
+        self::assertSame(1, $mapper->updateUser($user));
+        $client->setRow('1', ['id' => 1, 'name' => 'committed']);
+        self::assertSame(['name' => 'committed'], $registry->getSnapshotMap()->get(User::class, '1'));
+        if ($cached) {
+            self::assertSame('original', $region->get('1')['row']['name']);
+        }
+        $tx->commit();
+        $work->flush();
+        self::assertSame([null, $user], $seen);
+        self::assertSame(1, $client->selectCount());
+        self::assertSame($cached ? 1 : 0, $region->evictCount());
+        self::assertSame(0, $region->evictAllCount());
+    }
+
+    /** @dataProvider cacheModes */
+    public function testFilteredMutationInvalidatesOnWriteAndAgainOnRollback(bool $cached): void
     {
         [$mapper, $client, $registry, $work, $region] = $this->lookupContext($cached);
         $tx = $client->getTransactionManager();
@@ -103,7 +130,7 @@ final class CodegenEntityCacheTransactionSemanticsTest extends TestCase
         $registry->getIdentityMap()->put('Other', '1', $other);
         $tx->beginTransaction();
         $tx->beginTransaction();
-        $mapper->updateUser($user);
+        $mapper->updateVisibleUser($user);
         $client->setRow('1', ['id' => 1, 'name' => 'uncommitted']);
         self::assertNull($registry->getIdentityMap()->get(User::class, '1'));
         self::assertNull($registry->getSnapshotMap()->get(User::class, '1'));
@@ -397,7 +424,7 @@ final class CodegenEntityCacheTransactionSemanticsTest extends TestCase
             new RegionsConfiguration(0),
             $region,
             new EntityCacheMemoryRegion('query.region'),
-            new EntityCacheTimestampMemoryRegion('timestamps')
+            $this->createStub(QueryRevisions::class)
         );
 
         return \Archetype\Codegen\User\ExampleCrudRw\ExampleCrudRwRegistry::create(
@@ -414,7 +441,7 @@ final class CodegenEntityCacheTransactionSemanticsTest extends TestCase
             new RegionsConfiguration(0),
             $region,
             new EntityCacheMemoryRegion('query.region'),
-            new EntityCacheTimestampMemoryRegion('timestamps')
+            $this->createStub(QueryRevisions::class)
         );
 
         return \Archetype\Codegen\User\ExampleCrud\ExampleCrudRegistry::create(
@@ -436,7 +463,7 @@ final class CodegenEntityCacheTransactionSemanticsTest extends TestCase
             'tests/fixtures/xml/codegen/codegen-user-entity-cache.xml',
             'tests/fixtures/xml/codegen/codegen-user-entity-cache-readwrite.xml',
         ] as $relative) {
-            $path = self::rootPath($relative);
+            $path = ProjectRoot::path($relative);
             if (!is_file($path)) {
                 throw new \RuntimeException("Fixture not found: {$relative}");
             }
@@ -444,7 +471,7 @@ final class CodegenEntityCacheTransactionSemanticsTest extends TestCase
             $output->add($mapping->symbols->mapper, $generator->generate($mapping)->all());
         }
 
-        $xml = file_get_contents(self::rootPath('tests/fixtures/xml/codegen/codegen-user-entity-cache-readwrite.xml'));
+        $xml = file_get_contents(ProjectRoot::path('tests/fixtures/xml/codegen/codegen-user-entity-cache-readwrite.xml'));
         $draft = (new MapperXmlParser())->parseDraft(preg_replace('/\s+cache(Usage|Region)="[^"]+"/', '', $xml));
         $draft->mapper->setClassPrefix('IdentityOnly');
         $mapping = (new MappingCompiler())->compileDraft($draft);
@@ -453,12 +480,6 @@ final class CodegenEntityCacheTransactionSemanticsTest extends TestCase
         GeneratedClasses::load($output);
 
         self::$generated = true;
-    }
-
-    private static function rootPath(string $relative): string
-    {
-        $root = dirname(__DIR__, 2);
-        return rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $relative;
     }
 }
 
@@ -640,29 +661,13 @@ final class EntityCacheConcurrentMemoryRegion extends EntityCacheMemoryRegion im
     }
 }
 
-final class EntityCacheTimestampMemoryRegion extends EntityCacheMemoryRegion implements TimestampRegion
-{
-    #[\Override]
-    public function update(string $key): void
-    {
-        $this->put($key, time(), 0);
-    }
-
-    #[\Override]
-    public function getTimestamp(string $key): ?int
-    {
-        $value = $this->get($key);
-        return is_int($value) ? $value : null;
-    }
-}
-
 final class EntityCacheTestFactory implements L2CacheFactory
 {
     public function __construct(
         private readonly RegionsConfiguration $regionsConfiguration,
         private readonly Region $entityRegion,
         private readonly Region $queryRegion,
-        private readonly TimestampRegion $timestampRegion
+        private readonly QueryRevisions $queryRevisions
     ) {
     }
 
@@ -691,9 +696,9 @@ final class EntityCacheTestFactory implements L2CacheFactory
     }
 
     #[\Override]
-    public function getTimestampRegion(string $regionName = 'timestamps'): TimestampRegion
+    public function getQueryRevisions(): QueryRevisions
     {
-        return $this->timestampRegion;
+        return $this->queryRevisions;
     }
 }
 

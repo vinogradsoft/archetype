@@ -10,6 +10,7 @@ use Archetype\Codegen\MappingException;
 use Archetype\Codegen\Output\GenerationPublisher;
 use Archetype\Codegen\Parser\AttributeParser;
 use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\Planning\StatementPlanException;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
 use Archetype\Mapper\MapperRegistry;
@@ -35,6 +36,7 @@ use Test\Generated\Weather\WeatherRegistry;
 use Test\Support\GeneratedClasses;
 use Test\Support\Interfaces\HybridClientRepository;
 use Test\Support\Interfaces\HybridWeatherRepository;
+use Test\Support\Interfaces\StaticCommentMove;
 use Test\Support\SqliteAccess;
 use Test\Support\WeatherStation;
 
@@ -52,6 +54,18 @@ interface LazyReportContract
 {
     public function read(): array;
     public function children(int $id): array;
+}
+
+interface TagLinks
+{
+    public function tags(int $folderId): array;
+    public function attach(int $wrong): int;
+}
+
+interface TagBatch
+{
+    public function tags(int $folderId): array;
+    public function attach(array $items): int;
 }
 
 interface InheritedCountRepository extends \Countable
@@ -283,31 +297,75 @@ XML;
     public function testAnUnknownResultMapIdentifiesTheOriginalStatementAcrossCommands(): void
     {
         $input = $this->dir . '/input';
+        $out = $this->dir . '/out';
         mkdir($input);
-        file_put_contents($input . '/package.xml', <<<'XML'
+        $package = <<<'XML'
+<mapper namespace="Weather" interface="Test\Integration\LazyReportContract">
+  <select id="children" resultType="array">SELECT #{id}</select><select id="read" resultMap="Unknown">SELECT 1 AS id</select>
+</mapper>
+XML;
+        file_put_contents($input . '/package.xml', $package);
+        file_put_contents($input . '/scope.xml', <<<'XML'
 <mapper namespace="Weather">
-  <select id="read" resultMap="Missing">SELECT 1</select>
+  <resultMap id="Station" type="Test\Support\WeatherStation"><id property="id" column="id" cast="int"/></resultMap>
 </mapper>
 XML);
-        file_put_contents($input . '/scope.xml', '<mapper namespace="Weather"><sql id="scope">1 = 1</sql></mapper>');
         file_put_contents($input . '/unused.xml', '<mapper namespace="History"/>');
 
-        $diag = (new DiagnosticsTool())->execute(new DiagnosticsOptions([$input], noSql: true));
-        $message = "{$input}/package.xml:2: Unknown resultMap id: Missing";
-        self::assertSame(['[parse] ' . $message], $diag->parseErrors);
-        try {
-            (new CodegenTool())->execute(new CodegenOptions([$input], dryRun: true));
-            self::fail('Code generation should have rejected the unknown map');
-        } catch (ToolException $error) {
-            self::assertSame($message, $error->getMessage());
+        $message = "{$input}/package.xml:2: select 'read': Unknown resultMap id: Unknown";
+        $args = ['--in', $input];
+        $diag = ['diagnostics', ...$args, '--strict', '--no-sql'];
+        $report = json_decode($this->runCli([...$diag, '--json'], 2), true, flags: JSON_THROW_ON_ERROR);
+        self::assertSame(['[parse] ' . $message], $report['parse']['errors']);
+        self::assertTrue($report['strictStopped']);
+        self::assertStringContainsString($message, $this->runCli($diag, 2));
+        self::assertStringContainsString($message, $this->runCli(['codegen', ...$args, '--out', $out], 1));
+        self::assertStringContainsString($message, $this->runCli(['explain', ...$args, '--statement', 'read'], 1));
+        self::assertStringContainsString($message, $this->runCli([
+            'schema', 'diff', '--from-mapping', $input, '--to-mapping', self::WEATHER,
+        ], 2));
+        self::assertDirectoryDoesNotExist($out);
+
+        file_put_contents($input . '/package.xml', str_replace('resultMap="Unknown"', 'resultMap="Station"', $package));
+        $this->runCli($diag);
+        $generated = (new CodegenTool())->execute(new CodegenOptions([$input], $out));
+        foreach ($generated->generatedPaths as $path) {
+            require_once $path;
         }
-        $this->expectException(ToolException::class);
-        $this->expectExceptionMessage($message);
-        (new SchemaTool())->execute(new SchemaOptions('diff', fromMapping: [$input], toMapping: [self::WEATHER]));
+        $clients = new ClientRegistry();
+        $clients->register('default', static fn() => new PdoClient(new SqliteAccess([])));
+        self::assertSame([['id' => 1]], (new \Weather\WeatherDataAccess($clients))->read());
+    }
+
+    public function testUnknownResultMapKeepsTheSelectedStatementProfile(): void
+    {
+        $xml = <<<'XML'
+<mapper namespace="Weather">
+  <select id="read" resultType="int">SELECT 1</select>
+  <select id="read" profile="pg" resultMap="Unknown">SELECT 1</select>
+</mapper>
+XML;
+        try {
+            (new MappingCompiler())->compileXml($xml, profile: 'pg');
+            self::fail('Expected the reference in the selected profile to fail.');
+        } catch (MappingException $error) {
+            self::assertSame('read', $error->statementId);
+            self::assertSame('pg', $error->statementProfile);
+            self::assertSame(3, $error->xmlLine);
+            self::assertSame("select 'read': Unknown resultMap id: Unknown (profile 'pg')", $error->description);
+        }
     }
 
     public static function missingReferences(): iterable
     {
+        foreach (['resultMap', 'writeMap'] as $kind) {
+            yield $kind . ' embedded target' => [
+                '<' . $kind . ' id="Item" type="App\Item">',
+                '<embeddable property="price" map="Missing"/>', '</' . $kind . '>',
+                '<select id="read" resultType="array">SELECT 1</select>',
+                'Unknown embeddableMap id: Missing',
+            ];
+        }
         yield 'nested include' => [
             '<sql id="columns">', '<include refid="missing"/>', '</sql>',
             '<select id="read" resultType="array">SELECT <include refid="columns"/></select>',
@@ -339,6 +397,29 @@ XML);
         $report = (new DiagnosticsTool())->execute(new DiagnosticsOptions([$statement, $source], noSql: true, strict: true));
         self::assertCount(1, $report->parseErrors);
         self::assertStringContainsString("{$source}:4: {$reason}", $report->parseErrors[0]);
+    }
+
+    public function testEmbeddedReferenceAfterNestedAndMultilineMembersKeepsItsSourceLine(): void
+    {
+        $module = $this->dir . '/module.xml';
+        $other = $this->dir . '/app.xml';
+        file_put_contents($module, <<<'XML'
+            <mapper namespace="App\Prices">
+              <resultMap id="Item" type="App\Item" constructor="explicit">
+                <constructor><arg property="id"/></constructor>
+                <id property="id"
+                    column="item_id"/>
+                <embeddable property="price"
+                            map="Missing"/>
+              </resultMap>
+            </mapper>
+            XML);
+        file_put_contents($other, '<mapper namespace="App\Prices"><select id="read" resultMap="Item">SELECT 1</select></mapper>');
+        $report = (new DiagnosticsTool())->execute(new DiagnosticsOptions([$other, $module], noSql: true, strict: true));
+        self::assertCount(1, $report->parseErrors);
+        foreach ([$module . ':7:', 'Missing', 'Item', 'price'] as $part) {
+            self::assertStringContainsString($part, $report->parseErrors[0]);
+        }
     }
 
     public function testAnUnlocatedMapperErrorListsOnlyItsOwnSourcesInMergeOrder(): void
@@ -425,6 +506,8 @@ XML);
     {
         yield 'field' => ["<id property=\"id\"\n column=\"id\"/>\n<result property=\"temperature\"\n column=\"id\"/>",
             'Duplicate resultMap column: id (Station.temperature)'];
+        yield 'cast' => ["<id property=\"id\" column=\"id\"/>\n<result property=\"temperature\"\n column=\"t\" cast=\"integer\"/>",
+            "Unsupported cast 'integer' in resultMap 'Station.temperature'"];
         yield 'nested argument' => ["<constructor><arg\n property=\"id\"/><arg\n property=\"id\"/></constructor>",
             "Duplicate constructor property 'id' in resultMap 'Station'"];
         yield 'unknown attribute' => ["<id property=\"id\" column=\"id\"/><result\n property=\"temperature\"\n spelling=\"1\"/>",
@@ -592,6 +675,48 @@ XML);
         }
     }
 
+    public function testParameterErrorsUseTheSourceOfTheMarkerOrOfTheDynamicJoin(): void
+    {
+        $fragment = $this->dir . '/fragment.xml';
+        $statement = $this->dir . '/statement.xml';
+        $out = $this->dir . '/out';
+        $args = ['--in', $fragment, '--in', $statement];
+        $write = static function (string $parameter, string $suffix) use ($fragment, $statement): void {
+            file_put_contents($fragment, <<<XML
+<mapper namespace="Test\Generated\MergedParameters">
+  <sql id="value">{$parameter}</sql>
+</mapper>
+XML);
+            file_put_contents($statement, <<<XML
+<mapper namespace="Test\Generated\MergedParameters">
+  <select id="other" resultType="int">SELECT 1</select>
+  <select id="pick" resultType="array">
+    SELECT #{id} AS a, <include refid="value"/><if test="id != null">{$suffix}</if> AS b
+  </select>
+</mapper>
+XML);
+        };
+        foreach ([
+            [':extra', "{$fragment}:2:", ':extra', '#{extra}'],
+            ['#{id}', "{$statement}:3:", '#{id}', 'boundary'],
+        ] as [$parameter, $source, $name, $reason]) {
+            $write($parameter, 'suffix');
+            $report = json_decode($this->runCli(['diagnostics', ...$args, '--strict', '--no-sql', '--json'], 2), true, flags: JSON_THROW_ON_ERROR);
+            $error = substr($report['parse']['errors'][0], strlen('[parse] '));
+            foreach ([$source, 'id="pick"', $name, $reason] as $detail) {
+                self::assertStringContainsString($detail, $error);
+            }
+            self::assertStringContainsString($error, $this->runCli(['explain', ...$args, '--statement', 'pick'], 1));
+            self::assertStringContainsString($error, $this->runCli(['codegen', ...$args, '--out', $out], 1));
+            self::assertDirectoryDoesNotExist($out);
+        }
+
+        $write('#{extra}', ' + 1');
+        $this->runCli(['diagnostics', ...$args, '--strict', '--no-sql']);
+        $this->runCli(['codegen', ...$args, '--out', $out]);
+        self::assertFileExists($out . '/Test/Generated/MergedParameters/MergedParametersDataAccess.php');
+    }
+
     public function testMergedAndInlineLiteralsKeepTheSameBytesAndSignature(): void
     {
         $head = '<mapper namespace="Test\Generated\SplitLiteral">';
@@ -669,6 +794,105 @@ XML);
         self::assertStringContainsString($error, $this->runCli(['codegen', ...$args, '--dry-run', '--out', $out], 1));
         self::assertStringContainsString($error, $this->runCli(['explain', ...$args, '--statement', 'read'], 1));
         self::assertDirectoryDoesNotExist($out);
+    }
+
+    public static function relationMutations(): iterable
+    {
+        yield 'one' => [TagLinks::class, 'ownership="link" link="attach"', '(#{wrong})', 'link'];
+        yield 'batch' => [
+            TagBatch::class, 'ownership="owned" resultMap="Tag" insertBatch="attach"',
+            '<foreach collection="items" item="item" separator=",">(#{item.id})</foreach>', 'insert_batch',
+        ];
+    }
+
+    /** @dataProvider relationMutations */
+    public function testRelationMutationKeepsTheSelectedStatementAndItsOriginalSource(
+        string $interface, string $mutation, string $values, string $operation,
+    ): void {
+        $base = $this->dir . '/base.xml';
+        $pg = $this->dir . '/pg.xml';
+        $out = $this->dir . '/out';
+        $maps = <<<XML
+            <mapper namespace="App\Links" interface="{$interface}">
+              <resultMap id="Owner" type="App\Folder">
+                <id property="id" column="folder_id"/>
+                <collection property="tags" select="tags" column="folder_id" cacheUsage="read_only"
+                            cacheRegion="folders" {$mutation}/>
+              </resultMap>
+              <resultMap id="Tag" type="App\Tag"><id property="id" column="tag_id"/></resultMap>
+              <select id="tags" resultMap="Tag">SELECT tag_id FROM links WHERE folder_id = #{folderId}</select>
+            XML;
+        $statement = '<insert id="attach" profile="pg">INSERT INTO links VALUES ' . $values . '</insert>';
+        $draft = (new MapperXmlParser())->parseDraft($maps . "\n" . $statement . '</mapper>', profile: 'pg');
+        try {
+            (new MappingCompiler())->compileDraft($draft);
+            self::fail('The selected statement has no source for the collection key');
+        } catch (MappingException $error) {
+            self::assertSame('attach', $error->statementId);
+            self::assertSame('pg', $error->statementProfile);
+            self::assertSame(9, $error->xmlLine);
+            $cause = $error;
+            while ($cause instanceof MappingException) {
+                $cause = $cause->getPrevious();
+            }
+            self::assertInstanceOf(StatementPlanException::class, $cause);
+            self::assertSame($draft->mapper->getStatement('attach'), $cause->statement);
+        }
+        file_put_contents($base, $maps . '</mapper>');
+        file_put_contents($pg, "<mapper namespace=\"App\Links\">\n\n{$statement}</mapper>");
+        $args = ['--in', $base, '--in', $pg, '--profile', 'pg'];
+        $report = json_decode($this->runCli(['diagnostics', ...$args, '--strict', '--no-sql', '--json'], 2), true, flags: JSON_THROW_ON_ERROR);
+        $message = substr($report['parse']['errors'][0], strlen('[parse] '));
+        foreach ([$pg . ':3:', "'attach'", "profile 'pg'", 'App\Folder::tags', $operation] as $part) {
+            self::assertStringContainsString($part, $message);
+        }
+        self::assertStringContainsString($message, $this->runCli(['codegen', ...$args, '--out', $out], 1));
+        self::assertStringContainsString($message, $this->runCli(['explain', ...$args, '--statement', 'attach'], 1));
+        self::assertDirectoryDoesNotExist($out);
+    }
+
+    public function testBadKeySelectAndMissingOwnerKeepTheirOwnLocationsAfterMerging(): void
+    {
+        $base = $this->dir . '/base.xml';
+        $reads = $this->dir . '/reads.xml';
+        $writes = $this->dir . '/writes.xml';
+        $xml = file_get_contents(dirname(__DIR__) . '/fixtures/xml/codegen/codegen-post-select-collection-cache-dynamic-lookup.xml');
+        $maps = strstr($xml, '<select id="findCommentById"', true);
+        $maps = preg_replace('~interface="[^"]+"~', 'interface="' . StaticCommentMove::class . '"', $maps);
+        preg_match('~<mapper namespace="([^"]+)"~', $maps, $namespace);
+        $open = '<mapper namespace="' . $namespace[1] . '">';
+        file_put_contents($base, $maps . '</mapper>');
+        $write = <<<'XML'
+            <update id="updateComment" writeMap="CommentWrite" writeParam="comment" profile="custom">
+              UPDATE comments SET post_id = #{comment.postId} WHERE id = #{comment.id}
+            </update>
+            <delete id="deleteComment" writeMap="CommentWrite" writeParam="comment">
+              DELETE FROM comments WHERE id = #{comment.id}
+            </delete>
+            XML;
+        file_put_contents($writes, "{$open}\n\n\n{$write}\n</mapper>");
+        $read = <<<'XML'
+            <select id="findCommentById" resultMap="CommentMap" lookup="cache" profile="custom">
+              SELECT id, body FROM comments WHERE post_id = #{id}
+            </select>
+            XML;
+        $args = ['--in', $base, '--in', $reads, '--in', $writes, '--profile', 'custom'];
+        $check = function (string $source, array $expected) use ($open, $reads, $args): void {
+            file_put_contents($reads, "{$open}\n\n{$source}\n</mapper>");
+            $error = $this->runCli(['codegen', ...$args, '--dry-run'], 1);
+            foreach ($expected as $part) {
+                self::assertStringContainsString($part, $error);
+            }
+            self::assertStringContainsString("profile 'custom'", $error);
+        };
+        $check($read, [$reads . ':3:', "'findCommentById'", 'ID column']);
+        $read = str_replace('WHERE post_id', 'WHERE id', $read);
+        $check($read, [$writes . ':4:', "'updateComment'", '::comments', 'post_id']);
+        $read = str_replace('SELECT id, body', 'SELECT id, body, post_id AS previousOwner', $read);
+        file_put_contents($reads, "{$open}\n\n{$read}\n</mapper>");
+        $this->runCli(['codegen', ...$args, '--dry-run']);
+        $plan = $this->runCli(['explain', ...$args, '--statement', 'updateComment', '--json']);
+        self::assertStringContainsString('previousOwner', $plan);
     }
 
     public function testCompletedPlansCanBeReusedAcrossGenerationAndPublication(): void
@@ -974,10 +1198,63 @@ XML);
         self::assertSame($station, $mapper->readStation(1));
         self::assertSame(['select'], $queries, 'The XML primaryKey lookup must survive the attribute merge.');
         $station->temperature = 15;
+        $mapper->changeTemperature($station);
+        self::assertSame(['temperature' => 15], $context->snapshotMap->get(WeatherStation::class, '1'));
+        $work->flush();
+        self::assertSame($station, $mapper->readStation(1));
+        self::assertSame(['select', 'update'], $queries);
+        $station->temperature = 16;
         $work->flush();
         $work->clearManagedState();
-        self::assertSame(15, $mapper->readStation(1)->temperature);
-        self::assertSame(['select', 'update', 'select'], $queries);
+        self::assertSame(16, $mapper->readStation(1)->temperature);
+        self::assertSame(['select', 'update', 'update', 'select'], $queries);
+    }
+
+    public function testCorrectedUpdateInAnotherXmlFileUsesTheMergedMapAndBindings(): void
+    {
+        $base = $this->dir . '/stations.xml';
+        $write = $this->dir . '/write.xml';
+        $xml = file_get_contents(__DIR__ . '/../fixtures/xml/codegen/codegen-managed-stations.xml');
+        [$read, $update] = explode('<update ', $xml);
+        file_put_contents($base, str_replace('<mapper ', '<mapper classPrefix="MergedStations" ', $read) . '</mapper>');
+        $sql = '<mapper namespace="Test\Generated\ManagedStations">' . "\n  <update " . $update;
+        file_put_contents($write, str_replace('station.temperature', 'station.typo', $sql));
+        $options = new DiagnosticsOptions([$base, $write], noSql: true, strict: true);
+        $report = (new DiagnosticsTool())->execute($options);
+        self::assertCount(1, $report->parseErrors);
+        foreach ([$write . ':2:', 'changeTemperature', 'station.typo'] as $part) {
+            self::assertStringContainsString($part, $report->parseErrors[0]);
+        }
+        file_put_contents($write, $sql);
+        self::assertSame([], (new DiagnosticsTool())->execute($options)->parseErrors);
+        $result = (new CodegenTool())->execute(new CodegenOptions([$base, $write], $this->dir . '/generated'));
+        foreach ($result->generatedPaths as $path) {
+            require_once $path;
+        }
+
+        $db = new PdoClient(new SqliteAccess([]));
+        $db->update('CREATE TABLE stations (id INTEGER PRIMARY KEY, degrees_c INTEGER)');
+        $db->insert('INSERT INTO stations VALUES (1, 12)');
+        $clients = new ClientRegistry();
+        $clients->register('default', static fn() => $db);
+        $context = new SessionContext();
+        $mapper = \Test\Generated\ManagedStations\MergedStationsRegistry::create($clients, $context);
+        $work = new UnitOfWork(new MapperRegistry([WeatherStation::class => $mapper], $context), $db->getTransactionManager());
+        $calls = [];
+        $db->setLogger(static function (string $kind, string $sql, ?array $bindings) use (&$calls): void {
+            $calls[] = [$kind, $bindings];
+        });
+        $station = $mapper->readStation(1);
+        $station->temperature = 15;
+        $mapper->changeTemperature($station);
+        $work->flush();
+        self::assertSame([
+            ['select', ['id' => 1]],
+            ['update', ['station__temperature' => 15, 'station__id' => 1]],
+        ], $calls);
+        self::assertSame(15, $db->select('SELECT degrees_c FROM stations')[0]['degrees_c']);
+        self::assertSame($station, $mapper->readStation(1));
+        self::assertSame(['temperature' => 15], $context->snapshotMap->get(WeatherStation::class, '1'));
     }
 
     public static function invalidHybridLinks(): iterable

@@ -15,6 +15,7 @@ use Archetype\Codegen\Ir\Sql\SqlWhenNode;
 use Archetype\Codegen\Ir\Sql\SqlWhereNode;
 use Archetype\Codegen\MappingException;
 use Archetype\Sql\SqlDialect;
+use Archetype\Util\Identifier;
 use DOMElement;
 
 final class SqlNodeBuilder
@@ -32,7 +33,7 @@ final class SqlNodeBuilder
      * @param string[] $ignoreTags
      * @param list<string> $stack
      * @param non-empty-list<'standard'|'mysql'|'sqlite'>|null $modes Lexers allowed by a static statement directive.
-     * @return SqlNode[]
+     * @return list<SqlNode>
      */
     public function buildSqlNodes(
         DOMElement $node,
@@ -230,7 +231,7 @@ final class SqlNodeBuilder
             'empty',
         ]);
         $collection = $this->requireAttribute($node, 'collection');
-        if (!$this->isValidIdentifier($collection)) {
+        if (!Identifier::isValid($collection)) {
             throw new MappingException("Invalid foreach collection: {$collection}");
         }
 
@@ -240,7 +241,7 @@ final class SqlNodeBuilder
             throw new MappingException('foreach attributes index and key cannot be used together');
         }
         $index = $key ?? $index;
-        if ($index !== null && !$this->isValidIdentifier($index)) {
+        if ($index !== null && !Identifier::isValid($index)) {
             throw new MappingException("Invalid foreach index name: {$index}");
         }
 
@@ -250,7 +251,7 @@ final class SqlNodeBuilder
             throw new MappingException('foreach attributes item and value cannot be used together');
         }
         $item = $value ?? $item ?? 'item';
-        if ($item === '' || !$this->isValidIdentifier($item)) {
+        if ($item === '' || !Identifier::isValid($item)) {
             throw new MappingException("Invalid foreach item name: {$item}");
         }
         if ($item === $index) {
@@ -296,7 +297,7 @@ final class SqlNodeBuilder
     {
         $this->assertLeaf($node, ['name', 'value']);
         $name = $this->requireAttribute($node, 'name');
-        if (!$this->isValidIdentifier($name)) {
+        if (!Identifier::isValid($name)) {
             throw new MappingException("Invalid bind name: {$name}");
         }
         $value = $this->requireAttribute($node, 'value');
@@ -339,6 +340,7 @@ final class SqlNodeBuilder
                 "Placeholder syntax is not supported in {$nodeContext} attribute '{$attribute}'; use literal SQL token"
             );
         }
+        SqlTextProcessor::assertNoDriverParameters($value, $this->dialect, context: "{$nodeContext} attribute '{$attribute}'");
     }
 
     private function isForeachEmptyBindOnly(): bool

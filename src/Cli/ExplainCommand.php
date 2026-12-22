@@ -36,7 +36,7 @@ final class ExplainCommand extends MappingCommand
             $this->writeError($output, $error->getMessage());
             return $error->exitCode();
         }
-        if ($input->getOption('json')) {
+        if ($input->getOption('json') === true) {
             $this->writeJson($output, $report, true);
         } else {
             $output->writeln($this->formatReport($report), OutputInterface::OUTPUT_RAW);
@@ -61,7 +61,7 @@ final class ExplainCommand extends MappingCommand
             "Client  {$report['client']}    Dialect  {$report['dialect']}    Profile  {$profile}"
                 . ($report['fetchProfile'] === null ? '' : '    Fetch  ' . $report['fetchProfile']),
             "Result  {$report['result']}    Return type  " . ($report['returnType'] ?? 'implicit')
-                . ($report['allowsNull'] ? ' (nullable)' : ''),
+                . ($report['allowsNull'] === true ? ' (nullable)' : ''),
         ];
         foreach ($report['warnings'] as $warning) {
             $lines[] = 'Warning  ' . $this->sanitizeConsoleMessage($warning);
@@ -110,7 +110,7 @@ final class ExplainCommand extends MappingCommand
             if ($value === null || $value === [] || $value === '' || ($value === false && $key !== 'tracksIdentity')) {
                 continue;
             }
-            $label = is_int($key) ? '-' : (string)$key;
+            $label = is_int($key) ? '-' : $key;
             if (is_array($value)) {
                 if (array_is_list($value) && array_all($value, static fn(mixed $item): bool => is_string($item))) {
                     $lines[] = "{$indent}{$label}  " . implode(', ', $value);

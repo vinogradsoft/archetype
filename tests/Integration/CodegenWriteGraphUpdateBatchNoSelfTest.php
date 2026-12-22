@@ -15,6 +15,8 @@ use Archetype\Mapper\MapperRegistry;
 use Archetype\Mapper\SessionContext;
 use PHPUnit\Framework\TestCase;
 use Test\Support\GeneratedClasses;
+use Test\Support\GeneratedClassSource;
+use Test\Support\ProjectRoot;
 use Test\Support\SqliteAccess;
 
 final class CodegenWriteGraphUpdateBatchNoSelfTest extends TestCase
@@ -23,7 +25,7 @@ final class CodegenWriteGraphUpdateBatchNoSelfTest extends TestCase
     {
         $compiler = new MappingCompiler();
         $generator = new StubGenerator();
-        $path = $this->rootPath('tests/fixtures/xml/write-graph/write-graph-update-batch-no-self.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/write-graph/write-graph-update-batch-no-self.xml');
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
@@ -31,18 +33,18 @@ final class CodegenWriteGraphUpdateBatchNoSelfTest extends TestCase
 
         $mapperPath = 'Archetype/Codegen/Relations/ExampleUpdateBatch/ExampleUpdateBatchMapper.php';
         $this->assertArrayHasKey($mapperPath, $files);
-        $mapperCode = $files[$mapperPath];
+        $mapper = new GeneratedClassSource($files[$mapperPath], $mapping->symbols->mapper);
 
-        $updateBlock = $this->extractMethodBlock($mapperCode, 'updateUserGraph');
-        $this->assertStringContainsString('$this->updateProjectsBatch(', $updateBlock);
+        $updateBlock = $mapper->publicMethod('updateUserGraph');
+        $this->assertStringContainsString('$this->executeUpdateProjectsBatchDml(', $updateBlock);
         $this->assertStringNotContainsString('updateUserSelf', $updateBlock);
-        $this->assertStringNotContainsString('function updateUserSelf', $mapperCode);
+        self::assertFalse($mapper->hasMethod('updateUserSelf'));
     }
 
     /** @requires extension pdo_sqlite */
     public function testOnlyChildBatchUsesTheStatementTransaction(): void
     {
-        $draft = (new MapperXmlParser())->parseDraft(file_get_contents($this->rootPath('tests/fixtures/xml/write-graph/write-graph-update-batch-no-self.xml')));
+        $draft = (new MapperXmlParser())->parseDraft(file_get_contents(ProjectRoot::path('tests/fixtures/xml/write-graph/write-graph-update-batch-no-self.xml')));
         $draft->mapper->setClassPrefix('ChildrenOnly');
         $mapping = (new MappingCompiler())->compileDraft($draft);
         GeneratedClasses::load((new StubGenerator())->generate($mapping));
@@ -71,25 +73,5 @@ final class CodegenWriteGraphUpdateBatchNoSelfTest extends TestCase
         }
         self::assertNull($registry->getSnapshotMap()->get(Project::class, '2'));
         self::assertSame('before', $db->select('SELECT name FROM projects')[0]['name']);
-    }
-
-    private function extractMethodBlock(string $code, string $method): string
-    {
-        $needle = "public function {$method}";
-        $start = strpos($code, $needle);
-        if ($start === false) {
-            $this->fail("Method not found: {$method}");
-        }
-        $next = strpos($code, "\n    public function ", $start + strlen($needle));
-        if ($next === false) {
-            return substr($code, $start);
-        }
-        return substr($code, $start, $next - $start);
-    }
-
-    private function rootPath(string $relative): string
-    {
-        $root = dirname(__DIR__, 2);
-        return rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $relative;
     }
 }

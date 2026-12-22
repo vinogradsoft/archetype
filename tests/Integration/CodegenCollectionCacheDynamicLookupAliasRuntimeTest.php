@@ -5,33 +5,26 @@ namespace Test\Integration;
 
 require_once __DIR__ . '/Support/L2CacheFailureDoubles.php';
 
-use Archetype\Cache\RegionsConfiguration;
-use Archetype\Codegen\Generator\StubGenerator;
-use Archetype\Codegen\MappingCompiler;
 use Archetype\Database\Client;
-use Archetype\Database\ClientRegistry;
 use Archetype\Database\NoopTransactionExecutor;
 use Archetype\Database\TransactionExecutor;
-use Archetype\Mapper\SessionContext;
 use PHPUnit\Framework\TestCase;
-use Test\Integration\Support\L2FailureFactory;
+use Test\Integration\Support\CollectionCacheFixture;
 use Test\Integration\Support\L2FailureRegion;
-use Test\Integration\Support\L2FailureTimestampRegion;
 use Test\Support\GeneratedClasses;
+use Test\Support\ProjectRoot;
 
 final class CodegenCollectionCacheDynamicLookupAliasRuntimeTest extends TestCase
 {
     private const COLLECTION_REGION = 'posts.comments.dynamic-lookup-alias';
     private const RELATION_ID = 'Archetype\\Codegen\\Post\\ExampleDynamicLookupAliasCache\\Post::comments';
 
-    private static bool $generated = false;
-
     public static function setUpBeforeClass(): void
     {
-        self::ensureGenerated();
+        GeneratedClasses::loadXml(ProjectRoot::path('tests/fixtures/xml/codegen/codegen-post-select-collection-cache-dynamic-lookup-alias.xml'));
     }
 
-    public function testDetachedDynamicUpdateUsesLookupRowPhysicalColumnAcrossAliasMismatch(): void
+    public function testDetachedDynamicUpdateUsesTheDeclaredAliasOfThePhysicalOwner(): void
     {
         $client = new DynamicLookupAliasCollectionCacheTestClient(new NoopTransactionExecutor('default'));
         $client->seed();
@@ -64,7 +57,7 @@ final class CodegenCollectionCacheDynamicLookupAliasRuntimeTest extends TestCase
         self::assertSame(0, $collectionRegion->evictAllCalls);
     }
 
-    public function testWriteGraphUpdateUsesLookupRowPhysicalColumnAcrossAliasMismatch(): void
+    public function testWriteGraphUpdateUsesTheDeclaredAliasOfThePhysicalOwner(): void
     {
         $client = new DynamicLookupAliasCollectionCacheTestClient(new NoopTransactionExecutor('default'));
         $client->seed();
@@ -101,50 +94,15 @@ final class CodegenCollectionCacheDynamicLookupAliasRuntimeTest extends TestCase
         DynamicLookupAliasCollectionCacheTestClient $client,
         L2FailureRegion $collectionRegion
     ): object {
-        $registry = new ClientRegistry();
-        $registry->register('default', static fn(): Client => $client);
-
-        return \Archetype\Codegen\Post\ExampleDynamicLookupAliasCache\ExampleDynamicLookupAliasCacheRegistry::create(
-            $registry,
-            new SessionContext(),
-            new L2FailureFactory(
-                new RegionsConfiguration(0, [
-                    self::COLLECTION_REGION => 0,
-                ]),
-                [],
-                [self::COLLECTION_REGION => $collectionRegion],
-                [],
-                new L2FailureTimestampRegion('timestamps')
-            )
+        return CollectionCacheFixture::mapper(
+            \Archetype\Codegen\Post\ExampleDynamicLookupAliasCache\ExampleDynamicLookupAliasCacheRegistry::create(...),
+            $client, $collectionRegion,
         );
     }
 
     private static function collectionKey(array $params): string
     {
         return md5(self::RELATION_ID . "\0" . serialize($params));
-    }
-
-    private static function ensureGenerated(): void
-    {
-        if (self::$generated) {
-            return;
-        }
-
-        $compiler = new MappingCompiler();
-        $generator = new StubGenerator();
-
-        $mapping = $compiler->compileFile(
-            self::rootPath('tests/fixtures/xml/codegen/codegen-post-select-collection-cache-dynamic-lookup-alias.xml')
-        );
-        GeneratedClasses::load($generator->generate($mapping));
-
-        self::$generated = true;
-    }
-
-    private static function rootPath(string $relative): string
-    {
-        $root = dirname(__DIR__, 2);
-        return rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $relative;
     }
 }
 
@@ -182,7 +140,7 @@ final class DynamicLookupAliasCollectionCacheTestClient implements Client
             ],
         ];
         $this->commentsById = [
-            10 => ['id' => 10, 'post_id' => 1, 'body' => 'A'],
+            10 => ['id' => 10, 'post_owner_ref' => 1, 'body' => 'A'],
         ];
         $this->commentByIdSelectCount = 0;
         $this->updateCount = 0;

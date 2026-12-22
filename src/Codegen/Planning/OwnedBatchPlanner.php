@@ -22,6 +22,7 @@ final class OwnedBatchPlanner
         OwnedAction $action,
         StatementIr $statement,
         UpdateFieldPlan $fields,
+        string $method,
     ): OwnedBatchWriteStep {
         $keyed = $target->map->getIdProperties() !== [];
         $mask = $keyed && $action === OwnedAction::Update ? self::updateMask($statement, $target->map, $fields) : null;
@@ -32,7 +33,7 @@ final class OwnedBatchPlanner
             default => SnapshotAction::EVICT,
         };
         return new OwnedBatchWriteStep(
-            $relation, $target, $action, $statement->id, $relation->getBatchChunk() ?? self::DEFAULT_CHUNK,
+            $relation, $target, $action, $statement->id, $method, $relation->getBatchChunk() ?? self::DEFAULT_CHUNK,
             $keyed && $statement->kind !== StatementIr::KIND_DELETE, $snapshot, $mask,
         );
     }
@@ -55,9 +56,9 @@ final class OwnedBatchPlanner
         [$head, $set, $where, $keys] = array_values($nodes);
         $column = preg_quote($target->getIdColumns()[0], '/');
         $id = $target->getIdProperties()[0];
-        if (!$head instanceof SqlTextNode || !preg_match('/^\s*UPDATE\s+[\w.]+\s*$/iD', $head->getSql())
+        if (!$head instanceof SqlTextNode || preg_match('/^\s*UPDATE\s+[\w.]+\s*$/iD', $head->getSql()) !== 1
             || !$set instanceof SqlSetNode || !$where instanceof SqlTextNode
-            || !preg_match('/^\s*WHERE\s+' . $column . '\s+IN\s*$/iD', $where->getSql())
+            || preg_match('/^\s*WHERE\s+' . $column . '\s+IN\s*$/iD', $where->getSql()) !== 1
             || !$keys instanceof SqlForeachNode || trim((string)$keys->getOpen()) !== '('
             || trim((string)$keys->getClose()) !== ')' || trim((string)$keys->getSeparator()) !== ','
             || self::body($keys) !== ':' . $keys->getItem() . '.' . $id) {
@@ -73,21 +74,23 @@ final class OwnedBatchPlanner
         $parts = array_values($set->getChildren());
         $mask = [];
         $prefix = '';
-        for ($i = 0; $i + 1 < count($parts); $i += 2) {
+        $i = 0;
+        $count = count($parts);
+        while ($i + 1 < $count) {
             $text = $parts[$i];
             $loop = $parts[$i + 1];
             if (!$text instanceof SqlTextNode || !$loop instanceof SqlForeachNode
                 || $keys->getCollection() !== $loop->getCollection()
                 || trim((string)$loop->getOpen() . $loop->getClose() . $loop->getSeparator()) !== ''
-                || !preg_match('/^\s*' . $prefix . '(\w+)\s*=\s*CASE\s+' . $column . '\s*$/iD', $text->getSql(), $match)) {
+                || preg_match('/^\s*' . $prefix . '(\w+)\s*=\s*CASE\s+' . $column . '\s*$/iD', $text->getSql(), $match) !== 1) {
                 return null;
             }
             $property = $columns[$match[1]] ?? null;
             $item = preg_quote(':' . $loop->getItem() . '.', '/');
-            if ($property === null || !preg_match(
+            if ($property === null || preg_match(
                 '/^(?i:WHEN)\s+' . $item . preg_quote($id, '/') . '\s+(?i:THEN)\s+' . $item . preg_quote($property, '/') . '$/D',
                 self::body($loop)
-            )) {
+            ) !== 1) {
                 return null;
             }
             $key = array_search($property, $plan->properties, true);
@@ -96,9 +99,10 @@ final class OwnedBatchPlanner
             }
             $mask[$key] = true;
             $prefix = 'END\s*,\s*';
+            $i += 2;
         }
         $tail = $parts[$i] ?? null;
-        return $mask !== [] && $tail instanceof SqlTextNode && preg_match('/^\s*END\s*,?\s*$/iD', $tail->getSql())
+        return $mask !== [] && $tail instanceof SqlTextNode && preg_match('/^\s*END\s*,?\s*$/iD', $tail->getSql()) === 1
             ? $mask : null;
     }
 

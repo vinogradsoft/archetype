@@ -119,6 +119,13 @@ interface ReviewPersonRepo
     public function read(int $id): ?ReviewPerson;
 }
 
+final class ReportFailure extends \Exception {}
+
+interface FailureRepo
+{
+    public function read(): array;
+}
+
 interface ValidReviewPersonRepo
 {
     public function read(int $id): ?ValidReviewPerson;
@@ -213,6 +220,55 @@ final class CodegenPropertyAccessTest extends TestCase
         self::assertSame(1, $person->calls);
     }
 
+    public static function inaccessibleInternalProperties(): iterable
+    {
+        yield 'protected write with public getter' => [\Exception::class, 'message', 'none', 'readAccess="getter"', 'write'];
+        yield 'protected read after construction' => [\Exception::class, 'message', 'explicit', '', 'read'];
+        yield 'public readonly property' => [\Deprecated::class, 'message', 'none', '', 'write'];
+        yield 'private parent property' => [ReportFailure::class, 'previous', 'none', 'readAccess="getter"', 'write'];
+    }
+
+    /** @dataProvider inaccessibleInternalProperties */
+    public function testInternalPropertyNeedsPublicAccess(
+        string $type, string $property, string $mode, string $access, string $operation,
+    ): void {
+        try {
+            (new MappingCompiler())->compileXml($this->failureXml($type, $property, $mode, $access));
+            self::fail('A closure cannot access this internal property');
+        } catch (MappingException $error) {
+            self::assertSame('Failure', $error->definitionId);
+            self::assertSame($property, $error->definitionProperty);
+            self::assertSame(4, $error->xmlLine);
+            self::assertStringContainsString("Cannot {$operation} instance property {$type}::\${$property}", $error->getMessage());
+        }
+    }
+
+    /** @requires extension pdo_sqlite */
+    public function testInternalConstructorAndBoundSubclassCanUseTheSamePublicGetter(): void
+    {
+        $db = new PdoClient(new SqliteAccess([]));
+        foreach (['explicit' => \Exception::class, 'none' => ReportFailure::class] as $mode => $type) {
+            $xml = $this->failureXml($type, 'message', $mode, 'readAccess="getter"');
+            $failure = $this->mapper($xml, $db)->read()[0];
+            self::assertSame($type, $failure::class);
+            self::assertSame('failed', $failure->getMessage());
+        }
+    }
+
+    private function failureXml(string $type, string $property, string $mode, string $access): string
+    {
+        $constructor = $mode === 'explicit' ? '<constructor><arg property="message"/></constructor>' : '';
+        return <<<XML
+            <mapper namespace="Test\Access" classPrefix="Internal{$mode}" interface="Test\Integration\FailureRepo">
+              <resultMap id="Failure" type="{$type}" constructor="{$mode}">
+                {$constructor}
+                <id property="{$property}" column="message" {$access}/>
+              </resultMap>
+              <select id="read" resultMap="Failure">SELECT 'failed' AS message</select>
+            </mapper>
+            XML;
+    }
+
     public function testSetterAfterConstructionNeedsPublicAccess(): void
     {
         $this->expectException(MappingException::class);
@@ -278,6 +334,8 @@ final class CodegenPropertyAccessTest extends TestCase
     {
         yield 'bound setter' => ['BySetter', '', 'writeAccess="setter"'];
         yield 'constructor' => ['ByConstructor', 'constructor="auto"', ''];
+        yield 'cast then bound setter' => ['CastBySetter', '', 'cast="int" writeAccess="setter"'];
+        yield 'cast then constructor' => ['CastByConstructor', 'constructor="auto"', 'cast="int"'];
     }
 
     /** @dataProvider referenceCalls */
@@ -288,6 +346,9 @@ final class CodegenPropertyAccessTest extends TestCase
             ['classPrefix="' . $prefix . '"', 'property="id" ' . $id, ''],
             $this->xml(ReferencedPerson::class, $map),
         );
+        if (str_contains($id, 'cast=')) {
+            $xml = str_replace('#{id} AS id', 'CAST(#{id} AS TEXT) AS id', $xml);
+        }
         $mapper = $this->mapper($xml, new PdoClient(new SqliteAccess([])));
         $registry = new MapperRegistry([ReferencedPerson::class => $mapper], $mapper->sessionContext());
         try {

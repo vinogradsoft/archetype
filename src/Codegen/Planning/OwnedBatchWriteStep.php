@@ -14,6 +14,7 @@ final readonly class OwnedBatchWriteStep
         public RelationWriteTarget $target,
         public OwnedAction $action,
         public string $statementId,
+        public string $method,
         public int $chunkSize,
         public bool $checkDuplicateIds,
         public SnapshotAction $snapshot,

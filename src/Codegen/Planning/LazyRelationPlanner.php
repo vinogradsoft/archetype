@@ -7,6 +7,7 @@ use Archetype\Codegen\Analysis\RelationQuery;
 use Archetype\Codegen\Ir\RelationMapIr;
 use Archetype\Codegen\Php\GeneratedNames;
 use Archetype\Codegen\Php\PhpMethodSignature;
+use Archetype\Mapper\MappedProperty;
 
 /** @internal Resolve PHP proxy requirements only when all mapping inputs have been collected. */
 final class LazyRelationPlanner
@@ -31,8 +32,17 @@ final class LazyRelationPlanner
             if ($class->isFinal() || $class->isAbstract() || $class->isReadOnly() || strcasecmp($class->name, $proxy) === 0) {
                 throw new \RuntimeException("Lazy target must be an extensible, concrete, non-readonly class: {$base}");
             }
-            if ($collection && (!$class->isInstantiable() || $class->getConstructor()?->getNumberOfRequiredParameters() > 0)) {
-                throw new \RuntimeException("Lazy collection must be constructible without arguments: {$base}");
+            if (!$collection) {
+                $fields = [...$target->getFields(), ...$target->getEmbeddables()];
+                $properties = array_map(static fn($field): string => $field->getProperty(), $fields);
+                if ($backref !== null) {
+                    $properties[] = $backref->property;
+                }
+                foreach ($properties as $name) {
+                    if (MappedProperty::find($class, $name)?->isReadOnly()) {
+                        throw new \RuntimeException("Cannot reload readonly property {$base}::\${$name} after rollback");
+                    }
+                }
             }
             foreach (['__lazyCreate', '__lazyInit', '__lazyLoad'] as $name) {
                 if ($class->hasMethod($name)) {

@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Archetype\Codegen\Validation;
 
 use Archetype\Codegen\Analysis\Discriminator;
+use Archetype\Codegen\Analysis\MapColumns;
 use Archetype\Codegen\Analysis\WriteGraph;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\RelationMapIr;
@@ -20,7 +21,7 @@ final class MapperValidator
         $mapper = $linked->mapper;
         foreach ($linked->discriminators as $discriminator) {
             try {
-                $this->validateDiscriminator($mapper, $discriminator);
+                $this->validateDiscriminator($linked, $discriminator);
             } catch (MappingException $error) {
                 throw $error->inDefinition('resultMap', $discriminator->base->getId());
             }
@@ -52,7 +53,7 @@ final class MapperValidator
         foreach ($linked->statements as $method) {
             $statement = $method->statement;
             $otherClient = $otherClient || $statement->client !== 'default';
-            if ($statement->primaryKeyBindings === []) {
+            if ($statement->select?->lookup === null || !$linked->lookups[$statement->resultMapId]->reuseIdentity) {
                 continue;
             }
             $map = $method->resultMap;
@@ -73,7 +74,7 @@ final class MapperValidator
         $policies = new MapperPolicyValidator();
         $policies->validateConfiguration($mapper);
         $selects = new SelectContractValidator($linked->dialect);
-        $selects->validateDefinitions($mapper);
+        $selects->validateDefinitions($linked);
 
         foreach ($mapper->getWriteMaps() as $writeMap) {
             $propertyMapId = $writeMap->getPropertyMapId();
@@ -82,7 +83,12 @@ final class MapperValidator
             }
         }
 
-        $this->validateEmbeddables($mapper);
+        foreach ($linked->resultColumns as $columns) {
+            $this->validateColumns($columns);
+        }
+        foreach ($linked->writeColumns as $columns) {
+            $this->validateColumns($columns);
+        }
 
         foreach ($linked->statements as $method) {
             try {
@@ -97,11 +103,13 @@ final class MapperValidator
             }
         }
         $policies->validateResultCacheEvictRegions($mapper, $linked->features->queryRegions);
-        $this->validateResultMaps($mapper, $linked->graph);
+        $this->validateResultMaps($linked);
     }
 
-    private function validateResultMaps(MapperIr $mapper, WriteGraph $graph): void
+    private function validateResultMaps(LinkedMapping $linked): void
     {
+        $mapper = $linked->mapper;
+        $graph = $linked->graph;
         foreach ($mapper->getResultMaps() as $resultMap) {
             $this->validateResultMapCrudLinks($mapper, $resultMap);
             $idColumns = $resultMap->getIdColumns();
@@ -141,9 +149,9 @@ final class MapperValidator
                 }
                 $prefix = $relation->getColumnPrefix();
                 if ($prefix === null && $relation->getSelectId() === null) {
-                    $dup = array_intersect(
-                        $mapper->resultMapColumns($resultMap),
-                        $mapper->resultMapColumns($target)
+                    $dup = array_intersect_key(
+                        $linked->resultColumns[$resultMap->getId()]->properties,
+                        $linked->resultColumns[$resultMapId]->properties,
                     );
                     if ($dup !== []) {
                         throw new MappingException(
@@ -158,7 +166,7 @@ final class MapperValidator
         $this->validateRelationLinkStatements($mapper, $graph);
         $this->validateOwnedRelationGraph($mapper, $graph);
         $this->validateRelationGraph($mapper);
-        $this->validateRelationColumnCollisions($mapper);
+        $this->validateRelationColumnCollisions($linked);
     }
 
     private function isNonConcreteType(string $type): bool
@@ -168,7 +176,7 @@ final class MapperValidator
             || (class_exists($type) && (new \ReflectionClass($type))->isAbstract());
     }
 
-    private function validateDiscriminator(MapperIr $mapper, Discriminator $discriminator): void
+    private function validateDiscriminator(LinkedMapping $linked, Discriminator $discriminator): void
     {
         $resultMap = $discriminator->base;
         $baseId = $resultMap->getId();
@@ -184,7 +192,7 @@ final class MapperValidator
             );
         }
         $column = $discriminator->column;
-        if (!in_array($column, $mapper->resultMapColumns($resultMap), true)) {
+        if (!isset($linked->resultColumns[$baseId]->properties[$column])) {
             throw new MappingException(
                 "discriminator column '{$column}' must be mapped in resultMap '{$baseId}'"
             );
@@ -213,63 +221,23 @@ final class MapperValidator
         }
     }
 
-    private function validateEmbeddables(MapperIr $mapper): void
+    /** @param MapColumns<ResultMapIr>|MapColumns<WriteMapIr> $columns */
+    private function validateColumns(MapColumns $columns): void
     {
-        foreach ($mapper->getResultMaps() as $resultMap) {
-            foreach ($resultMap->getEmbeddables() as $embeddable) {
-                if ($mapper->getEmbeddableMap($embeddable->getMapId()) === null) {
-                    throw new MappingException("Unknown embeddableMap id: {$embeddable->getMapId()}");
-                }
-            }
-            $this->validateResultMapEmbeddableColumns($mapper, $resultMap);
+        if (count($columns->properties) === count($columns->byPath)) {
+            return;
         }
-
-        foreach ($mapper->getWriteMaps() as $writeMap) {
-            foreach ($writeMap->getEmbeddables() as $embeddable) {
-                if ($mapper->getEmbeddableMap($embeddable->getMapId()) === null) {
-                    throw new MappingException("Unknown embeddableMap id: {$embeddable->getMapId()}");
-                }
-            }
-            $this->validateWriteMapEmbeddableColumns($mapper, $writeMap);
-        }
-    }
-
-    private function validateResultMapEmbeddableColumns(MapperIr $mapper, ResultMapIr $resultMap): void
-    {
         $seen = [];
-        foreach ($mapper->resultMapColumns($resultMap) as $column) {
-            if (isset($seen[$column])) {
-                throw new MappingException(
-                    "Duplicate column '{$column}' in resultMap '{$resultMap->getId()}'"
-                );
+        foreach ($columns->byPath as $path => $name) {
+            if (isset($seen[$name])) {
+                $id = $columns->map->getId();
+                $write = $columns->map instanceof WriteMapIr;
+                $property = $columns->root($path);
+                $context = $write ? "Duplicate writeMap column '{$name}'" : "Duplicate column '{$name}' in resultMap '{$id}'";
+                throw (new MappingException("{$context} ({$id}.{$path})"))
+                    ->inDefinition($write ? 'writeMap' : 'resultMap', $id, property: $property);
             }
-            $seen[$column] = true;
-        }
-    }
-
-    private function validateWriteMapEmbeddableColumns(MapperIr $mapper, WriteMapIr $writeMap): void
-    {
-        $seen = [];
-        foreach ($writeMap->getFields() as $field) {
-            $column = $field->getColumn();
-            if (isset($seen[$column])) {
-                throw new MappingException("Duplicate writeMap column '{$column}'");
-            }
-            $seen[$column] = true;
-        }
-        foreach ($writeMap->getEmbeddables() as $embeddable) {
-            $map = $mapper->getEmbeddableMap($embeddable->getMapId());
-            if ($map === null) {
-                continue;
-            }
-            $prefix = $embeddable->getColumnPrefix() ?? '';
-            foreach ($map->getFields() as $field) {
-                $column = $prefix . $field->getColumn();
-                if (isset($seen[$column])) {
-                    throw new MappingException("Duplicate writeMap column '{$column}'");
-                }
-                $seen[$column] = true;
-            }
+            $seen[$name] = true;
         }
     }
 
@@ -379,21 +347,6 @@ final class MapperValidator
                         );
                     }
                 }
-                $unlinkByOwnerId = $relation->getUnlinkByOwnerId();
-                if ($unlinkByOwnerId !== null) {
-                    $unlinkByOwner = $mapper->getStatement($unlinkByOwnerId);
-                    if ($unlinkByOwner === null) {
-                        throw new MappingException(
-                            "relation '{$relation->getProperty()}' unlinkByOwner references unknown statement '{$unlinkByOwnerId}'"
-                        );
-                    }
-                    $kind = $unlinkByOwner->kind;
-                    if (!in_array($kind, [StatementIr::KIND_UPDATE, StatementIr::KIND_DELETE], true)) {
-                        throw new MappingException(
-                            "relation '{$relation->getProperty()}' unlinkByOwner must reference <update> or <delete> statement '{$unlinkByOwnerId}'"
-                        );
-                    }
-                }
             }
         }
     }
@@ -434,6 +387,18 @@ final class MapperValidator
         }
     }
 
+    /** @return \Generator<int, array{RelationMapIr, ResultMapIr}> */
+    private function joinedRelations(MapperIr $mapper, ResultMapIr $map): \Generator
+    {
+        foreach ([...$map->getAssociations(), ...$map->getCollections()] as $relation) {
+            $id = $relation->getJoinedResultMapId();
+            if ($id !== null) {
+                // Explicit references were checked before either graph traversal.
+                yield [$relation, $mapper->getResultMap($id) ?? throw new \LogicException("Missing joined map '{$id}'")];
+            }
+        }
+    }
+
     /**
      * @param string[] $path
      */
@@ -446,15 +411,7 @@ final class MapperValidator
         }
 
         $path[] = $id;
-        foreach (array_merge($resultMap->getAssociations(), $resultMap->getCollections()) as $relation) {
-            $resultMapId = $relation->getJoinedResultMapId();
-            if ($resultMapId === null) {
-                continue;
-            }
-            $target = $mapper->getResultMap($resultMapId);
-            if ($target === null) {
-                continue;
-            }
+        foreach ($this->joinedRelations($mapper, $resultMap) as [, $target]) {
             $this->validateRelationGraphRecursive($mapper, $target, $path);
         }
     }
@@ -481,23 +438,18 @@ final class MapperValidator
         }
     }
 
-    private function validateRelationColumnCollisions(MapperIr $mapper): void
+    private function validateRelationColumnCollisions(LinkedMapping $linked): void
     {
         $roots = [];
-        foreach ($mapper->getStatements() as $statement) {
-            $id = $statement->resultMapId;
-            if ($id === null) {
-                continue;
-            }
-            $root = $mapper->getResultMap($id);
-            if ($root !== null) {
-                $roots[$id] = $root;
+        foreach ($linked->statements as $statement) {
+            if ($statement->resultMap !== null) {
+                $roots[$statement->resultMap->getId()] = $statement->resultMap;
             }
         }
 
         foreach ($roots as $root) {
             $used = [];
-            $this->collectEffectiveColumns($mapper, $root, '', $used, [$root->getId()]);
+            $this->collectEffectiveColumns($linked, $root, '', $used, [$root->getId()]);
         }
     }
 
@@ -506,13 +458,13 @@ final class MapperValidator
      * @param string[] $path
      */
     private function collectEffectiveColumns(
-        MapperIr $mapper,
+        LinkedMapping $linked,
         ResultMapIr $resultMap,
         string $prefix,
         array &$used,
         array $path
     ): void {
-        foreach ($mapper->resultMapColumns($resultMap) as $column) {
+        foreach ($linked->resultColumns[$resultMap->getId()]->properties as $column => $_) {
             $effective = $prefix . $column;
             if (isset($used[$effective])) {
                 $current = implode(' -> ', $path);
@@ -523,18 +475,10 @@ final class MapperValidator
             $used[$effective] = implode(' -> ', $path);
         }
 
-        foreach (array_merge($resultMap->getAssociations(), $resultMap->getCollections()) as $relation) {
-            $resultMapId = $relation->getJoinedResultMapId();
-            if ($resultMapId === null) {
-                continue;
-            }
-            $target = $mapper->getResultMap($resultMapId);
-            if ($target === null) {
-                continue;
-            }
+        foreach ($this->joinedRelations($linked->mapper, $resultMap) as [$relation, $target]) {
             $childPrefix = $prefix . ($relation->getColumnPrefix() ?? '');
             $nextPath = [...$path, $relation->getProperty() . '(' . $target->getId() . ')'];
-            $this->collectEffectiveColumns($mapper, $target, $childPrefix, $used, $nextPath);
+            $this->collectEffectiveColumns($linked, $target, $childPrefix, $used, $nextPath);
         }
     }
 }

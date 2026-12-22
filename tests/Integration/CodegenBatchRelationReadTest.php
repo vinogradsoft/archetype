@@ -185,6 +185,18 @@ XML;
         $bindings = [];
         $this->mapper()->parents();
         self::assertSame($chunks, $bindings);
+
+        $this->mapper()->evictCollection(BatchReadParent::class . '::cached', ['owner' => 1, 'slot' => '01']);
+        $bindings = [];
+        $session = new SessionContext();
+        $parents = BatchReadRegistry::create($this->clients, $session, $this->cache)->parents();
+        self::assertSame([...$chunks, [1, '01']], $bindings);
+        self::assertSame([[10], [11], [20], [10], [], []], array_map(
+            static fn($parent) => array_column($parent->cached, 'id'), $parents,
+        ));
+        self::assertSame($parents[0]->cached[0], $parents[3]->cached[0]);
+        self::assertSame($parents[1]->children[0], $parents[1]->cached[0]);
+        self::assertSame(['id' => true, 'children' => true, 'cached' => true], $session->snapshotMap->loadedProperties($parents[0]));
     }
 
     public static function relationLoads(): iterable
@@ -275,6 +287,43 @@ XML;
         ));
     }
 
+    public function testMixedCollectionKeepsAllRowsAndValidatesBooleanArguments(): void
+    {
+        $warnings = [];
+        set_error_handler(static function (int $type, string $message) use (&$warnings): bool {
+            if ($type !== E_USER_WARNING || !str_starts_with($message, "Return type 'mixed'")) {
+                return false;
+            }
+            $warnings[] = $message;
+            return true;
+        });
+        try {
+            $mapping = (new MappingCompiler())->compileXml(<<<'XML'
+                <mapper namespace="Test\Integration" classPrefix="Flagged" interface="Test\Integration\FlaggedQueries">
+                  <resultMap id="Owner" type="Test\Integration\BatchSingleParent">
+                    <id property="id" column="id" cast="int"/>
+                    <collection property="children" column="flag" select="children"/>
+                  </resultMap>
+                  <resultMap id="Item" type="Test\Integration\BatchReadNote">
+                    <id property="id" column="id" cast="int"/>
+                  </resultMap>
+                  <select id="owner" resultMap="Owner">SELECT 1 AS id, CAST(#{flag} AS INTEGER) AS flag</select>
+                  <select id="children" resultMap="Item">SELECT id FROM children WHERE owner_id=#{flag} ORDER BY id</select>
+                </mapper>
+                XML);
+        } finally {
+            restore_error_handler();
+        }
+        self::assertCount(1, $warnings);
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
+        $mapper = FlaggedRegistry::create($this->clients, new SessionContext());
+        self::assertSame([10, 11], array_column($mapper->owner(1)->children, 'id'));
+        self::assertSame([], $mapper->owner(0)->children);
+        $this->expectException(\UnexpectedValueException::class);
+        $this->expectExceptionMessage('Expected boolean key');
+        $mapper->owner(2);
+    }
+
     public function testJoinedBatchDeduplicatesChildRowsWithinEachOwner(): void
     {
         $mapper = $this->mapper();
@@ -321,6 +370,12 @@ XML;
         self::assertSame($edited, $parents[0]->children[0]);
         self::assertSame($edited, iterator_to_array($mapper->streamChildren([1]))[0]);
     }
+}
+
+interface FlaggedQueries
+{
+    public function owner(int $flag): BatchSingleParent;
+    public function children(bool $flag): mixed;
 }
 
 interface BatchReadRepository

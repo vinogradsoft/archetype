@@ -242,6 +242,48 @@ PHP);
         self::assertSame(946684800, filemtime($paths[2]));
     }
 
+    public function testRejectedGroupCanBeRetriedAndClonesHaveIndependentClaims(): void
+    {
+        $output = new GeneratedFiles();
+        $output->add('mapper', ['Weather.php' => 'first']);
+        foreach (['weather.PHP', 'model.php'] as $collision) {
+            try {
+                $output->add('plugin', ['Model.php' => 'model', $collision => 'invalid']);
+                self::fail('The entire group must be rejected.');
+            } catch (MappingException $error) {
+                self::assertStringContainsString('Generation collision', $error->getMessage());
+            }
+            self::assertSame(['Weather.php' => 'first'], $output->all());
+        }
+        $copy = clone $output;
+        $copy->add('other', ['Model.php' => 'variant']);
+        $output->add('plugin', ['Model.php' => 'model', 'Other.php' => 'other']);
+        self::assertSame('variant', $copy->all()['Model.php']);
+        self::assertSame('model', $output->all()['Model.php']);
+        self::assertCount(3, $output->all());
+    }
+
+    public function testManagedOutputChecksExtensionsBeforeTheFirstPublicationAndOnRebuild(): void
+    {
+        $output = new GeneratedFiles();
+        $output->add('custom', ['Config.PHP' => '<?php return [];']);
+        $invalid = clone $output;
+        $invalid->add('custom', ['names.json' => '[]']);
+        foreach ([true, false] as $preview) {
+            try {
+                GenerationPublisher::publish($invalid, $this->out, $preview, [$this->weather]);
+                self::fail('Non-PHP file accepted into a managed generation.');
+            } catch (OutputException $error) {
+                self::assertStringContainsString('names.json', $error->getMessage());
+            }
+            self::assertDirectoryDoesNotExist($this->out);
+        }
+        $published = GenerationPublisher::publish($output, $this->out, managedInputs: [$this->weather]);
+        $repeat = GenerationPublisher::publish($output, $this->out, managedInputs: [$this->weather]);
+        self::assertSame($published->paths, $repeat->paths);
+        self::assertSame([], $repeat->writes);
+    }
+
     public function testConcurrentFirstBuildsLeaveOneCompletePublication(): void
     {
         $worker = <<<'PHP'

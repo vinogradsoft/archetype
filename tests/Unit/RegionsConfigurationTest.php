@@ -35,6 +35,39 @@ final class RegionsConfigurationTest extends TestCase
         $this->assertSame(15, $next->getLifetime('users'));
     }
 
+    public function testZeroLifetimeAndRemovingAnOverridePreservePreviousConfigurations(): void
+    {
+        $empty = new RegionsConfiguration();
+        self::assertSame(0, $empty->getDefaultLifetime());
+        $override = $empty->withRegionLifetime(' 0 ', 0)->withDefaultLifetime(20);
+        self::assertSame(['0' => 0], $override->all());
+        self::assertTrue($override->hasLifetime('0'));
+        self::assertSame(0, $override->getLifetime('0'));
+        $removed = $override->withoutRegionLifetime('0');
+        self::assertSame([], $removed->all());
+        self::assertSame(20, $removed->getLifetime('0'));
+        self::assertFalse($removed->hasLifetime('0'));
+        self::assertSame(0, $override->withDefaultLifetime(0)->getDefaultLifetime());
+        self::assertSame(20, $override->getDefaultLifetime());
+    }
+
+    public function testNegativeLifetimesAreRejectedForEveryConfigurationPath(): void
+    {
+        $config = new RegionsConfiguration();
+        foreach ([
+            fn() => new RegionsConfiguration(0, ['users' => -1]),
+            fn() => $config->withDefaultLifetime(-1),
+            fn() => $config->withRegionLifetime('users', -1),
+        ] as $change) {
+            try {
+                $change();
+                self::fail('Expected a negative lifetime to be rejected');
+            } catch (\RuntimeException $error) {
+                self::assertStringContainsString('must be >= 0', $error->getMessage());
+            }
+        }
+    }
+
     public function testNegativeDefaultLifetimeIsRejected(): void
     {
         $this->expectException(\RuntimeException::class);

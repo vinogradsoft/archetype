@@ -40,12 +40,12 @@ final class L2CacheCommand extends ScriptCommand
         $options = new L2CacheOptions(
             bootstrapPath: $bootstrap,
             bootstrapPolicy: (string)$input->getOption('bootstrap-policy'),
-            mappers: $this->normalizeStringList($input->getOption('mapper')),
+            mappers: $input->getOption('mapper'),
             list: (bool)$input->getOption('list'),
             evictAll: (bool)$input->getOption('evict-all'),
-            evictEntityRegions: $this->normalizeStringList($input->getOption('evict-entity-region')),
-            evictCollectionRegions: $this->normalizeStringList($input->getOption('evict-collection-region')),
-            evictQueryRegions: $this->normalizeStringList($input->getOption('evict-query-region')),
+            evictEntityRegions: $input->getOption('evict-entity-region'),
+            evictCollectionRegions: $input->getOption('evict-collection-region'),
+            evictQueryRegions: $input->getOption('evict-query-region'),
         );
         $json = (bool)$input->getOption('json');
 
@@ -57,18 +57,22 @@ final class L2CacheCommand extends ScriptCommand
         }
 
         if ($json) {
-            $this->writeJson($output, $result->toReportArray(), pretty: true);
+            // PHP otherwise encodes an empty map or consecutive numeric keys as a JSON list.
+            $report = $result->toReportArray();
+            $report['summary']['regions'] = (object)$result->summary['regions'];
+            $this->writeJson($output, $report, pretty: true);
             return Command::SUCCESS;
         }
 
         $output->writeln('L2 cache:');
-        $output->writeln('  Bootstrap: ' . $this->sanitizeConsoleMessage($result->bootstrapPath));
-        $output->writeln('  Selected caches: ' . implode(', ', $result->selectedCaches));
+        $output->writeln('  Bootstrap: ' . $this->sanitizeConsoleMessage($result->bootstrapPath), OutputInterface::OUTPUT_RAW);
+        $names = array_map($this->sanitizeConsoleMessage(...), $result->selectedCaches);
+        $output->writeln('  Selected caches: ' . implode(', ', $names), OutputInterface::OUTPUT_RAW);
 
         if ($options->list) {
             $output->writeln('  Cache entries:');
-            foreach ($result->selectedCaches as $name) {
-                $output->writeln('    - ' . $name);
+            foreach ($names as $name) {
+                $output->writeln('    - ' . $name, OutputInterface::OUTPUT_RAW);
             }
         }
 
@@ -77,38 +81,13 @@ final class L2CacheCommand extends ScriptCommand
             foreach ($result->actions as $action) {
                 $kind = $this->sanitizeConsoleMessage($action['kind']);
                 $target = $this->sanitizeConsoleMessage($action['target']);
-                $output->writeln("    - {$kind}: {$target}");
+                $output->writeln("    - {$kind}: {$target}", OutputInterface::OUTPUT_RAW);
             }
         }
 
         $this->writeSummary($output, $result->summary);
 
         return Command::SUCCESS;
-    }
-
-    /**
-     * @param mixed $value
-     * @return list<string>
-     */
-    private function normalizeStringList(mixed $value): array
-    {
-        if (!is_array($value)) {
-            return [];
-        }
-
-        $normalized = [];
-        foreach ($value as $item) {
-            if (!is_string($item)) {
-                continue;
-            }
-            $name = trim($item);
-            if ($name === '') {
-                continue;
-            }
-            $normalized[$name] = true;
-        }
-
-        return array_keys($normalized);
     }
 
     /**
@@ -130,15 +109,7 @@ final class L2CacheCommand extends ScriptCommand
 
         if (is_array($totals)) {
             $output->writeln('  Totals:');
-            $output->writeln(sprintf(
-                '    - hits=%d, misses=%d, puts=%d, evictions=%d, regionEvictions=%d, hitRate=%s',
-                (int)($totals['hits'] ?? 0),
-                (int)($totals['misses'] ?? 0),
-                (int)($totals['puts'] ?? 0),
-                (int)($totals['evictions'] ?? 0),
-                (int)($totals['regionEvictions'] ?? 0),
-                number_format((float)($totals['hitRate'] ?? 0.0), 3, '.', '')
-            ));
+            $output->writeln('    - ' . self::counters($totals));
         }
 
         if (!is_array($regions) || $regions === []) {
@@ -153,18 +124,27 @@ final class L2CacheCommand extends ScriptCommand
             $kinds = $region['kinds'] ?? [];
             $kindList = is_array($kinds) ? implode(',', array_map('strval', $kinds)) : '';
             $output->writeln(sprintf(
-                '    - %s: kinds=%s, lifetime=%d, explicit=%s, hits=%d, misses=%d, puts=%d, evictions=%d, regionEvictions=%d, hitRate=%s',
+                '    - %s: kinds=%s, lifetime=%d, explicit=%s, %s',
                 $this->sanitizeConsoleMessage((string)$regionName),
                 $this->sanitizeConsoleMessage($kindList),
                 (int)($region['lifetime'] ?? 0),
-                !empty($region['explicitLifetime']) ? 'true' : 'false',
-                (int)($region['hits'] ?? 0),
-                (int)($region['misses'] ?? 0),
-                (int)($region['puts'] ?? 0),
-                (int)($region['evictions'] ?? 0),
-                (int)($region['regionEvictions'] ?? 0),
-                number_format((float)($region['hitRate'] ?? 0.0), 3, '.', '')
-            ));
+                ($region['explicitLifetime'] ?? false) === true ? 'true' : 'false',
+                self::counters($region),
+            ), OutputInterface::OUTPUT_RAW);
         }
+    }
+
+    /** @param array<string,mixed> $counts */
+    private static function counters(array $counts): string
+    {
+        return sprintf(
+            'hits=%d, misses=%d, puts=%d, evictions=%d, regionEvictions=%d, hitRate=%s',
+            (int)($counts['hits'] ?? 0),
+            (int)($counts['misses'] ?? 0),
+            (int)($counts['puts'] ?? 0),
+            (int)($counts['evictions'] ?? 0),
+            (int)($counts['regionEvictions'] ?? 0),
+            number_format((float)($counts['hitRate'] ?? 0.0), 3, '.', ''),
+        );
     }
 }

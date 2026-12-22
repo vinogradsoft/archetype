@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Archetype\Codegen\Analysis;
 
 use Archetype\Codegen\MappingException;
+use Archetype\Util\Identifier;
 
 /** @internal One parameter and at most one mapped member. */
 final class PropertyPath
@@ -19,7 +20,7 @@ final class PropertyPath
             throw new MappingException("Property path is too deep for {$context}: {$raw}");
         }
         foreach ($parts as $part) {
-            if ($part === '' || !preg_match('/^[a-zA-Z_][a-zA-Z0-9_]*$/', $part)) {
+            if (!Identifier::isValid($part)) {
                 throw new MappingException("Invalid {$context} parameter '{$raw}'");
             }
         }

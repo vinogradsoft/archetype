@@ -6,7 +6,6 @@ namespace Archetype\Codegen\Generator\Renderer;
 use Archetype\Codegen\Generator\CodeWriter;
 use Archetype\Codegen\Generator\GeneratorContext;
 use Archetype\Codegen\Generator\MethodScope;
-use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\ResultMapIr;
 use Archetype\Codegen\Planning\CompiledSelect;
 
@@ -41,6 +40,64 @@ final class IdentityMapRenderer
         return $locked ? "{$guard}->assertLock();" : "{$guard}?->assertCurrent();";
     }
 
+    public function readProperties(ResultMapIr $map, string $entity): string
+    {
+        $objects = $this->context->mapping->objects;
+        $mask = static fn(ResultMapIr $target): string => WriteStateRenderer::renderFieldMask($objects->results[$target->getId()]->loaded);
+        $base = $mask($map);
+        $cases = [];
+        foreach ($objects->discriminators[$map->getId()]->targets ?? [] as $target) {
+            $type = '\\' . ltrim($target->getType(), '\\');
+            $cases[] = "{$type}::class => " . $mask($target);
+        }
+        return $cases === [] ? $base : "match ({$entity}::class) { " . implode(', ', $cases) . ", default => {$base} }";
+    }
+
+    /** @return list<string> */
+    public function renderTypeCheck(ResultMapIr $map, string $mapper, string $entity, string $row, string $prefix): array
+    {
+        if ($map->hasDiscriminator()) {
+            $check = $this->context->methods($map)->assertType;
+            return ["{$mapper}->objectConstructor->{$check}({$entity}, {$row}, {$prefix});"];
+        }
+        if ($map->getDiscriminatorRootId() === null) {
+            return [];
+        }
+        $type = '\\' . ltrim($map->getType(), '\\');
+        return [
+            "if (!{$entity} instanceof {$type}) {",
+            "    throw new \\LogicException('Incompatible discriminator type ' . {$entity}::class . ', expected ' . {$type}::class);",
+            "}",
+        ];
+    }
+
+    /** @return list<string> */
+    public function renderExisting(
+        ResultMapIr $map,
+        string $mapper,
+        string $entity,
+        string $key,
+        MethodScope $scope,
+        bool $locked,
+        string $prefix = "''",
+    ): array {
+        $row = $scope->local('row');
+        $checks = $this->renderTypeCheck($map, $mapper, $entity, $row, $prefix);
+        if ($locked) {
+            return [...$checks, ...$this->renderLockedRefresh($map, $mapper, $entity, $key, $scope, $prefix)];
+        }
+        $type = $this->context->identityTypeLiteral($map);
+        $properties = $this->readProperties($map, $entity);
+        $methods = $this->context->methods($map);
+        return [
+            ...$checks,
+            "if (!{$mapper}->snapshotStore->covers({$entity}, {$properties})) {",
+            "    {$mapper}->context->completeRead({$type}, {$key}, {$entity}, {$properties}, {$row}, {$prefix},",
+            "        {$mapper}->objectConstructor->{$methods->hydrate}(...), {$mapper}->{$methods->snapshot}(...), {$scope->local('__scope')});",
+            "}",
+        ];
+    }
+
     /** @return list<string> */
     public function renderRegistration(
         ResultMapIr $map,
@@ -50,6 +107,7 @@ final class IdentityMapRenderer
         int $indent,
         ?MethodScope $scope,
         bool $locked = false,
+        bool $attached = false,
     ): array {
         $pad = str_repeat(' ', $indent);
         $type = $this->context->identityTypeLiteral($map);
@@ -64,6 +122,10 @@ final class IdentityMapRenderer
             $value = $newSnapshot;
         }
         $transaction = $scope?->local('__readTx') ?? 'null';
+        if (!$attached) {
+            $properties = $this->readProperties($map, $entity);
+            $checks[] = "{$pad}{$mapper}->snapshotStore->recordLoaded({$entity}, {$properties});";
+        }
         return [
             ...$checks,
             "{$pad}{$mapper}->snapshotStore->put({$type}, {$key}, {$value}, null, {$transaction});",
@@ -72,7 +134,7 @@ final class IdentityMapRenderer
     }
 
     /** @return list<string> */
-    public function renderLockedRefresh(
+    private function renderLockedRefresh(
         ResultMapIr $map,
         string $mapper,
         string $entity,
@@ -89,9 +151,20 @@ final class IdentityMapRenderer
         $guard = $scope->local('__scope');
         $tx = $scope->local('__readTx');
         $row = $scope->local('row');
+        $ids = WriteStateRenderer::renderFieldMask(array_fill_keys($map->getIdProperties(), true));
+        $parts = [];
+        foreach ($map->getIdProperties() as $property) {
+            $parts[] = $this->access->renderIdentityRead($map, $entity, $property);
+        }
+        $actual = '\\Archetype\\Mapper\\IdentityKey::encode([' . implode(', ', $parts) . '])';
+        $incomplete = isset($this->context->mapping->objects->untrackedRefresh[$map->getId()]);
+        $discard = $incomplete ? "{$tx} !== null" : "{$tx} !== null && {$after} !== {$before}";
         return [
+            "if ({$actual} !== {$key}) {",
+            "    throw new \\LogicException('Managed entity identifier changed for ' . {$entity}::class);",
+            "}",
             "{$before} = {$mapper}->{$snapshot}({$entity});",
-            "if ({$mapper}->snapshotStore->get({$type}, {$key}) !== {$before}) {",
+            "if (!{$mapper}->snapshotStore->matches({$type}, {$key}, {$before}, {$ids})) {",
             "    throw new \\LogicException('Cannot refresh a locked ' . {$type} . ' with unsaved changes or a missing snapshot.');",
             "}",
             "try {",
@@ -105,96 +178,34 @@ final class IdentityMapRenderer
             "    {$mapper}->identityStore->discard({$type}, {$key}, {$entity});",
             "    throw {$failure};",
             "}",
+            "{$mapper}->snapshotStore->recordLoaded({$entity}, {$this->readProperties($map, $entity)});",
+            "if ({$discard}) {",
+            "    {$mapper}->identityStore->discard({$type}, {$key}, {$entity}, {$tx});",
+            "    {$mapper}->snapshotStore->discard({$type}, {$key}, {$tx});",
+            "}",
             "if ({$after} !== {$before}) {",
-            "    if ({$tx} !== null) {",
-            "        {$mapper}->identityStore->discard({$type}, {$key}, {$entity}, {$tx});",
-            "        {$mapper}->snapshotStore->discard({$type}, {$key}, {$tx});",
-            "    }",
-            "    {$mapper}->snapshotStore->put({$type}, {$key}, {$after});",
+            "    {$mapper}->snapshotStore->put({$type}, {$key}, {$after}, array_fill_keys(array_keys({$after}), true));",
             "}",
         ];
     }
 
-    /**
-     * @param array<string, ResultMapIr> $targets
-     * @return string[]
-     */
-    public function render(MapperIr $mapper, array $targets): array
+    /** @return list<string> */
+    public function render(): array
     {
         $methods = [];
-        if ($targets !== []) {
-            $methods[] = $this->renderLookupInvalidation($targets);
+        foreach ($this->context->symbols->identityMaps as $map) {
+            $methods[] = $this->renderIdentityMethod($map, 'attach');
+            $methods[] = $this->renderIdentityMethod($map, 'merge');
         }
-        foreach ($mapper->getResultMaps() as $resultMap) {
-            if ($resultMap->getIdColumns() === []) {
-                continue;
-            }
-            $methods[] = $this->renderIdentityMethod($mapper, $resultMap, 'attach');
-            $methods[] = $this->renderIdentityMethod($mapper, $resultMap, 'merge');
+        if ($this->context->symbols->attachMerge) {
+            $methods[] = $this->renderDispatch('attach');
+            $methods[] = $this->renderDispatch('merge');
         }
         return $methods;
     }
 
-    /**
-     * @return string[]
-     */
-    public function renderInterfaceMethods(MapperIr $mapper): array
-    {
-        if (!$this->context->symbols->attachMerge) {
-            return [];
-        }
-        return [
-            $this->renderDispatch($mapper, 'attach'),
-            $this->renderDispatch($mapper, 'merge'),
-        ];
-    }
-
-    /** @param array<string,ResultMapIr> $targets */
-    private function renderLookupInvalidation(array $targets): string
-    {
-        $local = [];
-        $regions = [];
-        foreach ($targets as $target) {
-            $type = $this->context->identityTypeLiteral($target);
-            $local[] = "            \$this->identityStore->removeType({$type});";
-            $local[] = "            \$this->snapshotStore->removeType({$type});";
-            if ($target->hasCache()) {
-                $regions[] = "            \$this->l2EntityCacheEvictTypeRegion({$type});";
-            }
-        }
-        $clear = implode("\n", $local);
-        $sync = '';
-        if ($regions !== []) {
-            $evict = implode("\n", $regions);
-            $sync = <<<PHP
-
-        \$evict = function (): void {
-{$evict}
-        };
-        if (\$active) {
-            \$tx->addAfterCommitCallback(\$evict, synchronize: true);
-        } else {
-            \$evict();
-        }
-PHP;
-        }
-        return <<<PHP
-    private function invalidateLookups(\\Archetype\\Database\\TransactionExecutor \$tx): void
-    {
-        \$clear = function (): void {
-{$clear}
-        };
-        \$clear();
-        \$active = \$tx instanceof \\Archetype\\Database\\TransactionHookExecutor && \$tx->getLevel() > 0;
-        if (\$active) {
-            \$tx->addAfterRollbackCallback(\$clear);
-        }{$sync}
-    }
-PHP;
-    }
-
     /** @param 'attach'|'merge' $operation */
-    private function renderIdentityMethod(MapperIr $mapper, ResultMapIr $resultMap, string $operation): string
+    private function renderIdentityMethod(ResultMapIr $resultMap, string $operation): string
     {
         $entityType = '\\' . ltrim($resultMap->getType(), '\\');
         $method = $this->context->methods($resultMap)->{$operation};
@@ -215,7 +226,7 @@ PHP;
             $lines[] = '    return;';
         }
         $lines[] = '}';
-        array_push($lines, ...$this->renderRegistration($resultMap, '$this', '$entity', '$__key', 0, null));
+        array_push($lines, ...$this->renderRegistration($resultMap, '$this', '$entity', '$__key', 0, null, attached: true));
         if ($operation === 'merge') {
             $lines[] = 'return $entity;';
         }
@@ -230,14 +241,11 @@ PHP;
     }
 
     /** @param 'attach'|'merge' $operation */
-    private function renderDispatch(MapperIr $mapper, string $operation): string
+    private function renderDispatch(string $operation): string
     {
         $returnType = $operation === 'merge' ? 'object' : 'void';
         $lines = [];
-        foreach ($mapper->getResultMaps() as $resultMap) {
-            if ($resultMap->getIdColumns() === []) {
-                continue;
-            }
+        foreach ($this->context->symbols->identityMaps as $resultMap) {
             $entityType = '\\' . ltrim($resultMap->getType(), '\\');
             $method = $this->context->methods($resultMap)->{$operation};
             $lines[] = "if (\$entity::class === {$entityType}::class) {";

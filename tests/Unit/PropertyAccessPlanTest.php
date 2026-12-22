@@ -6,11 +6,17 @@ namespace Test\Unit;
 use Archetype\Codegen\CompiledMapping;
 use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\MappingException;
+use Archetype\Codegen\Planning\PropertyReadKind;
 use PHPUnit\Framework\TestCase;
 
 interface AccessRows
 {
     public function rows(): array;
+}
+
+interface AccessInputs
+{
+    public function values(AccessRow $known, \Application\ExternalRow $other): array;
 }
 
 class AccessParent
@@ -83,14 +89,14 @@ final class PropertyAccessPlanTest extends TestCase
         $mapper = 'readAccess="getter" writeAccess="setter"';
         $plan = $this->compile('property="value"', mapper: $mapper)->objects->results['Row'];
         self::assertSame('setValue', $plan->properties['value']->setter);
-        self::assertSame('getValue', $plan->properties['value']->getter);
+        self::assertSame('getValue', $plan->paths['value']->method);
         self::assertNull($plan->properties['id']->setter);
-        self::assertNull($plan->properties['id']->getter);
+        self::assertNull($plan->paths['id']->method);
 
         $reflection = 'readAccess="reflection" writeAccess="reflection"';
         $plan = $this->compile('property="value"', $reflection, $mapper)->objects->results['Row'];
         self::assertNull($plan->properties['value']->setter);
-        self::assertNull($plan->properties['value']->getter);
+        self::assertNull($plan->paths['value']->method);
     }
 
     public function testUnknownTypeKeepsItsExplicitMethods(): void
@@ -99,8 +105,31 @@ final class PropertyAccessPlanTest extends TestCase
             'property="value" readAccess="getter" getter="read" writeAccess="setter" setter="record"',
             type: 'Application\ExternalRow',
         )->objects->results['Row'];
-        self::assertSame('read', $plan->properties['value']->getter);
+        self::assertSame('read', $plan->paths['value']->method);
         self::assertSame('record', $plan->properties['value']->setter);
+    }
+
+    public function testSqlInferenceAndUnknownArgumentsKeepTheirOwnAccessRules(): void
+    {
+        $compiled = (new MappingCompiler())->compileXml(<<<'XML'
+            <mapper namespace="Test\Access" interface="Test\Unit\AccessInputs">
+              <resultMap id="Known" type="Test\Unit\AccessRow">
+                <result property="value" column="v"/>
+              </resultMap>
+              <resultMap id="Other" type="Application\ExternalRow">
+                <result property="value" column="v" readAccess="getter" getter="read"/>
+              </resultMap>
+              <select id="values" resultMap="Known">SELECT #{known.value} AS v WHERE #{other.value} IS NOT NULL</select>
+            </mapper>
+            XML);
+        $inputs = $compiled->select('values')->bindings->inputs;
+        $plans = $compiled->objects->results;
+        self::assertSame('getValue', $inputs['known.value']->read->method);
+        self::assertSame(PropertyReadKind::Property, $plans['Known']->paths['value']->kind);
+        self::assertSame(PropertyReadKind::Reflection, $plans['Known']->paths['value']->access(typeKnown: false));
+        self::assertSame(PropertyReadKind::Dynamic, $inputs['other.value']->read->kind);
+        self::assertSame('read', $plans['Other']->paths['value']->method);
+        self::assertSame(PropertyReadKind::Getter, $plans['Other']->paths['value']->access(typeKnown: false));
     }
 
     public function testEmbeddedBuilderCallsItsSetterOutsideTheClass(): void
@@ -128,6 +157,8 @@ final class PropertyAccessPlanTest extends TestCase
             self::assertStringContainsString('AccessRow::setValue()', $error->getMessage());
         }
         $unusedGetter = str_replace('writeAccess="setter"', 'readAccess="getter" getter="absent"', $xml);
-        self::assertNull($compiler->compileXml($unusedGetter)->objects->embedded['Nested']->properties['value']->setter);
+        $plan = $compiler->compileXml($unusedGetter)->objects->embedded['Nested'];
+        self::assertNull($plan->properties['value']->setter);
+        self::assertSame([], $plan->paths);
     }
 }

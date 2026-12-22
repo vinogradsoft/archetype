@@ -5,7 +5,6 @@ namespace Archetype\Codegen\Planning;
 
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\RelationMapIr;
-use Archetype\Codegen\Ir\ResultMapIr;
 
 /** @internal Cross-aggregate ordering belongs to the entire input set. */
 final readonly class AggregateOrderPlan
@@ -41,7 +40,7 @@ final readonly class AggregateOrderPlan
                     if ($relation->getOwnership() !== RelationMapIr::OWNERSHIP_OWNED) {
                         continue;
                     }
-                    $targetMap = $this->resolveRelationTarget($mapper, $relation);
+                    $targetMap = $mapper->relationTarget($relation);
                     if ($targetMap !== null) {
                         $owned[ltrim($targetMap->getType(), '\\')] = true;
                     }
@@ -98,7 +97,7 @@ final readonly class AggregateOrderPlan
                     if ($relation->getOwnership() !== RelationMapIr::OWNERSHIP_REFERENCE) {
                         continue;
                     }
-                    $targetMap = $this->resolveRelationTarget($mapper, $relation);
+                    $targetMap = $mapper->relationTarget($relation);
                     if ($targetMap === null) {
                         continue;
                     }
@@ -170,27 +169,6 @@ final readonly class AggregateOrderPlan
         }
 
         return $order;
-    }
-
-    private function resolveRelationTarget(MapperIr $mapper, RelationMapIr $relation): ?ResultMapIr
-    {
-        $id = $relation->getResultMapId();
-        if ($id !== null) {
-            return $mapper->getResultMap($id);
-        }
-        $selectId = $relation->getSelectId();
-        if ($selectId === null) {
-            return null;
-        }
-        $statement = $mapper->getStatement($selectId);
-        if ($statement === null) {
-            return null;
-        }
-        $resultMapId = $statement->resultMapId;
-        if ($resultMapId === null) {
-            return null;
-        }
-        return $mapper->getResultMap($resultMapId);
     }
 
     /**

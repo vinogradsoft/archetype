@@ -37,9 +37,6 @@ final class NameCollisionValidator
         foreach ($symbols->interfaces as $interface) {
             $methods->register($interface, ...get_class_methods($interface));
         }
-        if ($graph->invalidatesLookups) {
-            $methods->register('mapper infrastructure', 'invalidateLookups');
-        }
 
         foreach ($mapper->getStatements() as $statement) {
             $id = $statement->id;
@@ -83,17 +80,20 @@ final class NameCollisionValidator
             $id = $map->getId();
             $names = $symbols->methods($map);
             $mode = $map->getConstructorMode() ?? $mapper->getConstructorMode() ?? 'none';
-            $constructor->register(
-                "resultMap '{$id}'", $names->build, $names->hydrate, $names->hydrator,
-                $mode === 'none' ? $names->ref : $names->builder,
-            );
+            $constructor->register("resultMap '{$id}'", $names->build, $names->hydrate, $names->hydrator);
+            if ($mode !== 'none') {
+                $constructor->register("resultMap '{$id}'", $names->builder);
+            }
+            if ($map->hasDiscriminator()) {
+                $constructor->register("resultMap '{$id}'", $names->assertType);
+            }
             foreach ([...$map->getAssociations(), ...$map->getCollections()] as $relation) {
                 if ($relation->isLazy()) {
                     $property = $relation->getProperty();
                     $methods->register("lazy loader for relation '{$id}.{$property}'", GeneratedNames::lazyLoader($property));
                 }
             }
-            if ($map->getIdColumns() !== []) {
+            if (isset($symbols->identityMaps[$id])) {
                 $methods->register("identity-map method for resultMap '{$id}'", $names->attach, $names->merge);
             }
             $origin = "write-graph method for resultMap '{$id}'";

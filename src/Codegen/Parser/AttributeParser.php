@@ -27,7 +27,7 @@ final class AttributeParser
     public function parseDraft(string $interfaceFqcn, ?SqlDialect $dialect = null): MapperDraft
     {
         $interface = (new InterfaceSignatureReader())->read($interfaceFqcn);
-        $definition = self::mapperAttribute($interfaceFqcn)
+        $definition = self::mapperAttribute($interface->name)
             ?? throw new MappingException("Missing #[Mapper] attribute on interface {$interfaceFqcn}");
         try {
             $mapper = (new MapperFactory())->create($definition->namespace);
@@ -39,7 +39,10 @@ final class AttributeParser
         return $draft;
     }
 
-    /** @internal Discovery needs the XML path before the inputs can be merged. */
+    /**
+     * @internal Discovery needs the XML path before the inputs can be merged.
+     * @param class-string $interfaceFqcn
+     */
     public static function mapperAttribute(string $interfaceFqcn): ?Mapper
     {
         $attributes = (new \ReflectionClass($interfaceFqcn))->getAttributes(Mapper::class);
@@ -66,7 +69,7 @@ final class AttributeParser
             $interface = (new InterfaceSignatureReader())->read($interfaceFqcn);
         }
         // XML owns the class names. A supplied #[Mapper] still has to be valid.
-        $definition ??= self::mapperAttribute($interfaceFqcn);
+        $definition ??= self::mapperAttribute($interface->name);
         if ($definition !== null) {
             try {
                 (new MapperFactory())->validateNamespace($definition->namespace);
@@ -80,7 +83,7 @@ final class AttributeParser
     private function addStatements(MapperDraft $draft, InterfaceIr $interface, string $defaultClient): void
     {
         $mapper = $draft->mapper;
-        $mapper->setInterface($interface);
+        $statements = [];
         $interfaceFqcn = $interface->name;
         $ref = new \ReflectionClass($interfaceFqcn);
 
@@ -99,6 +102,11 @@ final class AttributeParser
             } catch (MappingException $error) {
                 throw $error->inMethod($interfaceFqcn, $name);
             }
+            $statements[] = $statement;
+        }
+        // No changes to the caller's draft until every method has been checked.
+        $mapper->setInterface($interface);
+        foreach ($statements as $statement) {
             $mapper->addStatement($statement);
         }
     }
@@ -135,23 +143,16 @@ final class AttributeParser
             return null;
         }
 
-        $doc = new \DOMDocument();
         if (SqlInstruction::hasMarkup($stmtAttr->sql, $dialect)) {
-            $previous = libxml_use_internal_errors(true);
             try {
-                libxml_clear_errors();
-                $loaded = $doc->loadXML("<{$stmtKind}>{$stmtAttr->sql}</{$stmtKind}>", LIBXML_NONET | LIBXML_NOCDATA);
-                if (!$loaded || $doc->documentElement === null) {
-                    $detail = trim(libxml_get_errors()[0]->message ?? 'Invalid markup');
-                    throw new MappingException("Failed to parse dynamic SQL ({$detail})");
-                }
-                $node = $doc->documentElement;
-            } finally {
-                libxml_clear_errors();
-                libxml_use_internal_errors($previous);
+                $doc = XmlLoader::parse("<{$stmtKind}>{$stmtAttr->sql}</{$stmtKind}>");
+            } catch (MappingException $error) {
+                throw new MappingException("Failed to parse dynamic SQL ({$error->description})", previous: $error);
             }
+            $node = $doc->documentElement;
         } else {
             // Static SQL may contain literal < or & without XML escaping.
+            $doc = new \DOMDocument();
             $node = $doc->createElement($stmtKind);
             $doc->appendChild($node);
             $node->appendChild($doc->createTextNode($stmtAttr->sql));

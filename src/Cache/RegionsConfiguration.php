@@ -5,11 +5,11 @@ namespace Archetype\Cache;
 
 final class RegionsConfiguration
 {
-    /** @var array<string, int> */
+    /** @var array<array-key, int> */
     private array $lifetimes;
 
     /**
-     * @param array<string, int> $lifetimes
+     * @param array<array-key, int> $lifetimes PHP stores decimal string keys as integers.
      */
     public function __construct(
         private readonly int $defaultLifetime = 0,
@@ -21,7 +21,7 @@ final class RegionsConfiguration
 
         $normalized = [];
         foreach ($lifetimes as $regionName => $lifetime) {
-            $name = $this->normalizeRegionName($regionName);
+            $name = RegionKeySpace::requireName((string)$regionName);
             if ($lifetime < 0) {
                 throw new \RuntimeException("Region lifetime for '{$name}' must be >= 0.");
             }
@@ -37,13 +37,13 @@ final class RegionsConfiguration
 
     public function getLifetime(string $regionName): int
     {
-        $name = $this->normalizeRegionName($regionName);
+        $name = RegionKeySpace::requireName($regionName);
         return $this->lifetimes[$name] ?? $this->defaultLifetime;
     }
 
     public function hasLifetime(string $regionName): bool
     {
-        $name = $this->normalizeRegionName($regionName);
+        $name = RegionKeySpace::requireName($regionName);
         return array_key_exists($name, $this->lifetimes);
     }
 
@@ -60,7 +60,7 @@ final class RegionsConfiguration
         if ($lifetime < 0) {
             throw new \RuntimeException('Region lifetime must be >= 0.');
         }
-        $name = $this->normalizeRegionName($regionName);
+        $name = RegionKeySpace::requireName($regionName);
         $lifetimes = $this->lifetimes;
         $lifetimes[$name] = $lifetime;
         return new self($this->defaultLifetime, $lifetimes);
@@ -68,26 +68,17 @@ final class RegionsConfiguration
 
     public function withoutRegionLifetime(string $regionName): self
     {
-        $name = $this->normalizeRegionName($regionName);
+        $name = RegionKeySpace::requireName($regionName);
         $lifetimes = $this->lifetimes;
         unset($lifetimes[$name]);
         return new self($this->defaultLifetime, $lifetimes);
     }
 
     /**
-     * @return array<string, int>
+     * @return array<array-key, int>
      */
     public function all(): array
     {
         return $this->lifetimes;
-    }
-
-    private function normalizeRegionName(string $regionName): string
-    {
-        $name = trim($regionName);
-        if ($name === '') {
-            throw new \RuntimeException('Region name must not be empty.');
-        }
-        return $name;
     }
 }

@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Archetype\Codegen\Planning;
 
 use Archetype\Codegen\Ir\EmbeddableMapIr;
+use Archetype\Codegen\Ir\FieldMapIr;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\ResultMapIr;
 use Archetype\Codegen\Php\GeneratedNames;
@@ -14,11 +15,21 @@ final readonly class PropertyAccessPlanner
 {
     /** @var \ReflectionClass<object>|null */
     public ?\ReflectionClass $class;
+    private bool $plain;
 
     public function __construct(private ResultMapIr|EmbeddableMapIr $map)
     {
         $type = ltrim($map->getType(), '\\');
         $this->class = class_exists($type) || interface_exists($type, false) ? new \ReflectionClass($type) : null;
+        $this->plain = $this->class !== null && !$this->class->hasMethod('__isset') && !$this->class->hasMethod('__get');
+    }
+
+    public static function readAccess(
+        MapperIr $mapper,
+        ResultMapIr|EmbeddableMapIr|null $map,
+        ?FieldMapIr $field = null,
+    ): ?string {
+        return $field?->getReadAccess() ?? $map?->getReadAccess() ?? $mapper->getReadAccess();
     }
 
     public static function field(
@@ -58,11 +69,37 @@ final readonly class PropertyAccessPlanner
             return false;
         }
         $params = $method->getParameters();
-        $param = $params[$position] ?? ($method->isVariadic() ? end($params) : null);
-        return $param !== null && $param->isPassedByReference();
+        if ($method->isVariadic()) {
+            $position = min($position, count($params) - 1);
+        }
+        return isset($params[$position]) && $params[$position]->isPassedByReference();
     }
 
-    public function checkRead(
+    public function mappedRead(
+        MapperIr $mapper,
+        string $property,
+        ?\ReflectionProperty $slot,
+        ?FieldMapIr $field = null,
+        bool $alsoBound = false,
+    ): MappedPath {
+        $mode = self::readAccess($mapper, $this->map, $field);
+        $getter = $mode === 'getter' ? GeneratedNames::getter($property, $field?->getGetter()) : null;
+        $this->checkRead($property, $getter, $slot);
+        if ($alsoBound && $getter !== null) {
+            // A non-public method inside the bound hydrator can take precedence over __call.
+            $this->checkRead($property, $getter, $slot, bound: true);
+        }
+        $kind = match (true) {
+            $getter !== null => PropertyReadKind::Getter,
+            // A final owner can expose a relation or write-only key outside its read map.
+            $this->plain && ($field !== null || $this->class?->isFinal()) && $mode !== 'reflection'
+                && $slot?->isPublic() && !$slot->isStatic() && !$slot->hasHooks() => PropertyReadKind::Property,
+            default => PropertyReadKind::Reflection,
+        };
+        return new MappedPath($this->map, $field, $property, $kind, $getter);
+    }
+
+    private function checkRead(
         string $property,
         ?string $getter,
         ?\ReflectionProperty $slot,
@@ -80,7 +117,8 @@ final readonly class PropertyAccessPlanner
             }
             return;
         }
-        if ($slot !== null && !MappedProperty::readable($slot)) {
+        if ($slot !== null && (!MappedProperty::readable($slot)
+            || (!$slot->isPublic() && MappedProperty::bindingScope($slot->getDeclaringClass()) === null))) {
             throw new PropertyPlanException($this->map, $property, "Cannot read instance property {$type}::\${$property}");
         }
     }
@@ -112,7 +150,9 @@ final readonly class PropertyAccessPlanner
             }
             throw new PropertyPlanException($this->map, $property, "Unknown property {$type}::\${$property}");
         }
+        $needsDeclaringScope = !$bound && (!$slot->isPublic() || $slot->isPrivateSet() || $slot->isProtectedSet());
         if ($slot->isStatic() || ($slot->isVirtual() && !$slot->hasHook(\PropertyHookType::Set))
+            || ($needsDeclaringScope && MappedProperty::bindingScope($slot->getDeclaringClass()) === null)
             || ($mutable && $slot->isReadOnly())) {
             throw new PropertyPlanException($this->map, $property, "Cannot write instance property {$type}::\${$property}");
         }

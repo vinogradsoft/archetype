@@ -13,15 +13,14 @@ final class InterfaceSignatureReader
 {
     public function read(string $interface): InterfaceIr
     {
-        try {
-            $ref = new \ReflectionClass($interface);
-        } catch (\ReflectionException) {
+        if (!interface_exists($interface)) {
+            if (class_exists($interface, false) || trait_exists($interface, false)) {
+                throw new MappingException("Not an interface: {$interface}");
+            }
             throw new MappingException("Interface not found: {$interface}");
         }
-        if (!$ref->isInterface()) {
-            throw new MappingException("Not an interface: {$interface}");
-        }
 
+        $ref = new \ReflectionClass($interface);
         $methods = [];
         foreach ($ref->getMethods() as $method) {
             $name = $method->getName();

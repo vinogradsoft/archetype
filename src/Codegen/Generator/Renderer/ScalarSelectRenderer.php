@@ -24,7 +24,6 @@ final readonly class ScalarSelectRenderer
         $args = $parameters->arguments;
         $isStream = $statement->options->stream;
         $returnAllowsNull = $statement->allowsNull;
-        $resultType = $statement->options->resultType ?? 'mixed';
         if ($statement->result === SelectResult::Rows) {
             return <<<PHP
     public function {$methodName}({$signature}){$returnDecl}
@@ -37,7 +36,7 @@ PHP;
         $scope = $isStream ? new MethodScope() : $parameters->scope();
         $data = $isStream ? $scope->local('data') : $scope->fresh('data');
         $value = $scope->fresh('value');
-        $castExpr = $this->context->renderScalarCastExpr($value, $resultType);
+        $castExpr = $this->context->renderScalarCastExpr($value, $statement->scalarCast);
         if ($isStream) {
             $nullValueBlock = $returnAllowsNull
                 ? "                if ({$value} === null) {\n                    yield null;\n                    continue;\n                }"

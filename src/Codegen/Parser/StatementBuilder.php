@@ -15,6 +15,7 @@ use Archetype\Codegen\Ir\UpdateOptionsIr;
 use Archetype\Codegen\Ir\WriteOptionsIr;
 use Archetype\Codegen\MappingException;
 use Archetype\Sql\SqlClauses;
+use Archetype\Util\Identifier;
 use DOMElement;
 
 /** @internal Assemble a complete statement before adding it to the draft. */
@@ -55,13 +56,16 @@ final class StatementBuilder
         $allowed = self::ATTRIBUTES[$tag] ?? throw new MappingException("Unsupported statement: <{$tag}>");
         $this->assertAllowedAttributes($node, $allowed);
         $id = $this->requireAttribute($node, 'id');
-        if (!$this->isValidIdentifier($id)) {
+        if (!Identifier::isValid($id)) {
             throw new MappingException("Invalid {$tag} id: {$id}");
         }
         $applyTenantScope = $this->readOptionalBoolAttribute($node, 'applyTenantScope') ?? true;
-        $client = $node->getAttribute('client') ?: 'default';
+        $client = $node->getAttribute('client');
+        if ($client === '') {
+            $client = 'default';
+        }
         $profile = $this->readOptionalNonEmptyAttribute($node, 'profile');
-        if ($profile !== null && !$this->isValidIdentifier($profile)) {
+        if ($profile !== null && !Identifier::isValid($profile)) {
             throw new MappingException("Invalid profile name: {$profile}");
         }
         $textSubstitution = $this->readOptionalNonEmptyAttribute($node, 'textSubstitution');
@@ -82,12 +86,13 @@ final class StatementBuilder
         };
         $staticSql = SqlTemplate::staticSql($nodes, $mode);
         $rawSql = $staticSql ?? SqlTemplate::forValidation($nodes);
+        SqlParameterBoundaries::validate($nodes, $rawSql, $this->sql->dialect);
 
         $select = $tag === StatementIr::KIND_SELECT
             ? $this->select->parse($node, $mapper, $resultMapId, $rawSql, $tenantParam !== null)
             : null;
         $bulkParam = $this->readOptionalNonEmptyAttribute($node, 'bulkParam');
-        if ($bulkParam !== null && !$this->isValidIdentifier($bulkParam)) {
+        if ($bulkParam !== null && !Identifier::isValid($bulkParam)) {
             throw new MappingException("Invalid bulkParam name: {$bulkParam}");
         }
         [$policy, $actor] = $this->writePolicy($mapper, $tag, $id, $tenantColumn, $tenantParam);
@@ -151,7 +156,7 @@ final class StatementBuilder
     private function updateOptions(DOMElement $node, array $policy): UpdateOptionsIr
     {
         $property = $this->readOptionalNonEmptyAttribute($node, 'versionProperty');
-        if ($property !== null && !$this->isValidIdentifier($property)) {
+        if ($property !== null && !Identifier::isValid($property)) {
             throw new MappingException("Invalid versionProperty name: {$property}");
         }
         $assignments = [];
@@ -171,7 +176,7 @@ final class StatementBuilder
         }
     }
 
-    /** @return string[] */
+    /** @return list<string> */
     private function parseRegionList(?string $raw, string $attribute, string $context): array
     {
         if ($raw === null) {

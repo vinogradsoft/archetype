@@ -10,6 +10,8 @@ use Archetype\Database\PdoClient;
 use Archetype\Mapper\SessionContext;
 use PHPUnit\Framework\TestCase;
 use Test\Support\GeneratedClasses;
+use Test\Support\GeneratedClassSource;
+use Test\Support\ProjectRoot;
 use Test\Support\SqliteAccess;
 
 final class CodegenInsertReturningIntegrationTest extends TestCase
@@ -44,7 +46,7 @@ XML);
     {
         $compiler = new MappingCompiler();
         $generator = new StubGenerator();
-        $path = $this->rootPath('tests/fixtures/xml/insert/insert-returning.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/insert/insert-returning.xml');
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
@@ -56,26 +58,21 @@ XML);
         $this->assertArrayHasKey($mapperPath, $files);
         $this->assertArrayHasKey($dataAccessPath, $files);
 
-        $mapperCode = $files[$mapperPath];
-        $dataAccessCode = $files[$dataAccessPath];
+        $mapper = new GeneratedClassSource($files[$mapperPath], $mapping->symbols->mapper);
+        $dataAccess = new GeneratedClassSource($files[$dataAccessPath], $mapping->symbols->dataAccess);
+        $insert = $mapper->publicMethod('insertUser');
 
-        $this->assertStringContainsString('function insertUser', $mapperCode);
-        $this->assertStringContainsString('$result = $this->dataAccess->insertUser', $mapperCode);
-        $this->assertStringContainsString("\$row = \$result['rows'][0] ?? null;", $mapperCode);
+        self::assertStringContainsString('$result = $this->dataAccess->insertUser($user, $username, $uuid)', $insert);
+        self::assertStringContainsString("\$row = \$result['rows'][0] ?? null;", $insert);
         $this->assertStringContainsString(
             '\\Archetype\\Codegen\\Runtime\\MapperHelper::assignKey($user, \'id\', $cast);',
-            $mapperCode
+            $insert
         );
-        $this->assertStringNotContainsString('lastInsertId', $mapperCode);
+        self::assertStringNotContainsString('lastInsertId', $insert);
 
-        $this->assertStringContainsString('RETURNING id', $dataAccessCode);
-        $this->assertStringNotContainsString('__selectKeyForInsertUser', $dataAccessCode);
-    }
-
-    private function rootPath(string $relative): string
-    {
-        $root = dirname(__DIR__, 2);
-        return rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $relative;
+        self::assertStringContainsString('RETURNING id', $dataAccess->publicMethod('insertUser'));
+        self::assertFalse($dataAccess->hasMethod('__selectKeyForInsertUser'));
+        self::assertStringNotContainsString('__selectKeyForInsertUser(', $dataAccess->publicMethod('insertUser'));
     }
 }
 

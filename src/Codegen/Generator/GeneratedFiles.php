@@ -19,12 +19,16 @@ final class GeneratedFiles
         $this->paths = new ClassPaths();
     }
 
+    public function __clone(): void
+    {
+        $this->paths = clone $this->paths;
+    }
+
     /** @param array<string, string> $files */
     public function add(string $source, array $files): void
     {
-        foreach ($files as $relative => $contents) {
-            $path = $this->paths->claim($relative, $source);
-            $this->files[$path] = $contents;
+        foreach ($this->paths->claimAll(array_keys($files), $source) as $relative => $path) {
+            $this->files[$path] = $files[$relative];
         }
     }
 

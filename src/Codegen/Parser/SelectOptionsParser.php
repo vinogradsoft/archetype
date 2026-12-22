@@ -11,6 +11,7 @@ use Archetype\Sql\SqlDialect;
 use Archetype\Sql\SqlFragments;
 use Archetype\Sql\SqlLexer;
 use Archetype\Sql\SqlLexicalRules;
+use Archetype\Util\Identifier;
 use DOMElement;
 
 /** @internal */
@@ -34,7 +35,7 @@ final class SelectOptionsParser
         bool $tenantScoped,
     ): SelectOptionsIr {
         $id = $node->getAttribute('id');
-        $selectResultType = trim($node->getAttribute('resultType')) ?: null;
+        $selectResultType = $this->readOptionalAttribute($node, 'resultType');
         [$lockMode, $lockWait] = $this->lock($node, $id);
         $stream = $this->readOptionalBoolAttribute($node, 'stream') ?? false;
         $readOnly = $this->readOptionalBoolAttribute($node, 'readOnly') ?? false;
@@ -173,7 +174,7 @@ final class SelectOptionsParser
     private function optionalIdentifier(DOMElement $node, string $name): ?string
     {
         $value = $this->readOptionalNonEmptyAttribute($node, $name);
-        if ($value !== null && !$this->isValidIdentifier($value)) {
+        if ($value !== null && !Identifier::isValid($value)) {
             throw new MappingException("Invalid {$name} name: {$value}");
         }
         return $value;
@@ -207,6 +208,7 @@ final class SelectOptionsParser
         if ($syntax === null && SqlLexer::nestedCommentOffset($clause) !== null) {
             throw SqlTextProcessor::nestedCommentError();
         }
+        SqlTextProcessor::assertNoDriverParameters($clause, $syntax, context: "globalFilter in {$context}");
         if (SqlLexicalRules::hasVariableSpans($clause) || SqlLexicalRules::mayNest($clause)) {
             $modes = $syntax === null ? SqlLexicalRules::MODES : [$syntax->lexerMode()];
             foreach ($modes as $dialect) {
@@ -231,11 +233,6 @@ final class SelectOptionsParser
             }
             if (str_contains($part, '${')) {
                 throw new MappingException('globalFilter does not support text substitution ${...} in ' . $context);
-            }
-            if (preg_match('/(?<!:):([a-zA-Z_][a-zA-Z0-9_]*)\\b/', $part) === 1) {
-                throw new MappingException(
-                    "globalFilter uses ':param' placeholder in {$context}; use '#{param}' so bindings are generated"
-                );
             }
             return $part;
         }, $dialect);

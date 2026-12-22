@@ -3,21 +3,26 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Linking;
 
-use Archetype\Codegen\Analysis\Discriminator;
-use Archetype\Codegen\Analysis\PhpNames;
+use Archetype\Codegen\Analysis\MapColumns;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\MethodSignatureIr;
+use Archetype\Codegen\Ir\ResultMapIr;
 use Archetype\Codegen\Ir\StatementIr;
 use Archetype\Codegen\Ir\WriteMapIr;
 use Archetype\Codegen\MappingException;
+use Archetype\Util\Identifier;
 
 /** @internal Resolve the active methods before any consumer inspects parameter order or cache eligibility. */
 final class StatementLinker
 {
-    use PhpNames;
-
-    /** @param array<string, Discriminator> $discriminators */
-    public function __construct(private readonly array $discriminators) {}
+    /**
+     * @param array<string, MapColumns<ResultMapIr>> $results
+     * @param array<string, MapColumns<WriteMapIr>> $writes
+     */
+    public function __construct(
+        private readonly array $results,
+        private readonly array $writes,
+    ) {}
 
     /** @return array<string, LinkedStatement> */
     public function link(MapperIr $mapper): array
@@ -36,20 +41,20 @@ final class StatementLinker
     private function resolve(MapperIr $mapper, StatementIr $statement): LinkedStatement
     {
         $resultId = $statement->resultMapId;
-        $resultMap = $resultId === null ? null : $mapper->getResultMap($resultId)
-            ?? throw new MappingException("Unknown resultMap id: {$resultId}");
+        $resultMap = $resultId === null ? null : $this->results[$resultId]->map
+            ?? throw MappingException::unknownReference($statement, 'resultMap', $resultId);
         $writeId = $statement->write?->writeMapId;
-        $writeMap = $writeId === null ? null : $mapper->getWriteMap($writeId)
-            ?? throw new MappingException("Unknown writeMap id: {$writeId}");
+        $writeMap = $writeId === null ? null : $this->writes[$writeId]
+            ?? throw MappingException::unknownReference($statement, 'writeMap', $writeId);
         $criteriaId = $statement->select?->criteriaId;
         $criteria = $criteriaId === null ? null : $mapper->getCriteria($criteriaId)
-            ?? throw new MappingException("Unknown criteria id: {$criteriaId}");
+            ?? throw MappingException::unknownReference($statement, 'criteria', $criteriaId);
         $projectionId = $statement->select?->projectionId;
         $projection = $projectionId === null ? null : $mapper->getProjection($projectionId)
-            ?? throw new MappingException("Unknown projection id: {$projectionId}");
+            ?? throw MappingException::unknownReference($statement, 'projection', $projectionId);
         $paginationId = $statement->select?->paginationId;
         $pagination = $paginationId === null ? null : $mapper->getPagination($paginationId)
-            ?? throw new MappingException("Unknown pagination id: {$paginationId}");
+            ?? throw MappingException::unknownReference($statement, 'pagination', $paginationId);
 
         // A missing method is a contract error. Check it in declaration order after name collisions.
         $signature = $mapper->getInterface()->methods[$statement->id] ?? null;
@@ -61,9 +66,6 @@ final class StatementLinker
             if ($writeMap !== null && $statement->write->writeParam === null) {
                 $this->linkWrite($writeMap, $statement, $signature);
             }
-        }
-        if ($statement->select?->lookup !== null) {
-            (new PrimaryKeyLookupLinker())->link($mapper, $statement, $resultMap, $this->discriminators[$resultId] ?? null);
         }
 
         $params = new ParameterLinker($mapper, $statement);
@@ -97,7 +99,7 @@ final class StatementLinker
             throw new MappingException("Unsupported keyProperty path: {$raw}");
         }
         foreach ($parts as $part) {
-            if (!$this->isValidIdentifier($part)) {
+            if (!Identifier::isValid($part)) {
                 throw new MappingException("Invalid keyProperty: {$raw}");
             }
         }
@@ -127,13 +129,14 @@ final class StatementLinker
         return [$name, $property];
     }
 
-    private function linkWrite(WriteMapIr $map, StatementIr $statement, MethodSignatureIr $signature): void
+    /** @param MapColumns<WriteMapIr> $columns */
+    private function linkWrite(MapColumns $columns, StatementIr $statement, MethodSignatureIr $signature): void
     {
+        $map = $columns->map;
         $id = $map->getId();
-        $target = $this->normalizeClassName($map->getType());
         $name = null;
         foreach ($signature->parameters as $candidate => $type) {
-            if ($type->className() !== $target) {
+            if ($type->className() !== $columns->type) {
                 continue;
             }
             if ($name !== null) {

@@ -12,6 +12,7 @@ use Archetype\Codegen\Ir\RelationMapIr;
 use Archetype\Codegen\Ir\ResultMapIr;
 use Archetype\Codegen\MappingException;
 use Archetype\Schema\Ir\MapperSchemaIr;
+use Archetype\Util\Identifier;
 use DOMElement;
 
 final readonly class ResultMapParser
@@ -24,8 +25,7 @@ final readonly class ResultMapParser
         private FieldMappingParser $fields,
     ) {}
 
-    /** @return array<string, int> Source line by property. */
-    public function parseResultMap(DOMElement $node, MapperIr $mapper): array
+    public function parseResultMap(DOMElement $node, MapperIr $mapper): MapMemberLocations
     {
         $this->assertAllowedAttributes($node, [
             'id',
@@ -44,7 +44,7 @@ final readonly class ResultMapParser
             'cacheRegion',
         ]);
         $id = $this->requireAttribute($node, 'id');
-        if (!$this->isValidIdentifier($id)) {
+        if (!Identifier::isValid($id)) {
             throw new MappingException("Invalid resultMap id: {$id}");
         }
         $type = $this->requireAttribute($node, 'type');
@@ -109,11 +109,11 @@ final readonly class ResultMapParser
             $deleteId
         );
         $map->setCache($cacheUsage, $cacheRegion);
-        $lines = [];
+        $locations = new MapMemberLocations();
         $constructorArgs = null;
         $discriminator = null;
 
-        foreach (MapperXmlDocument::elements($node) as $child) {
+        foreach (MapperXmlDocument::members($node) as $index => $child) {
             $tag = $child->nodeName;
             if ($tag === 'constructor') {
                 if ($constructorArgs !== null) {
@@ -131,7 +131,7 @@ final readonly class ResultMapParser
             }
             if ($tag === FieldMapIr::KIND_ID || $tag === FieldMapIr::KIND_RESULT) {
                 $property = $this->addField($child, $mapper, $map);
-                $lines[$property] = $child->getLineNo();
+                $locations->record($property, $index, $child);
                 continue;
             }
 
@@ -150,14 +150,14 @@ final readonly class ResultMapParser
                 } catch (DuplicateDeclarationException $error) {
                     throw $this->duplicateMember($child, $id, $property, $error);
                 }
-                $lines[$property] = $child->getLineNo();
+                $locations->record($property, $index, $child);
                 continue;
             }
 
             if ($tag === 'embeddable') {
                 $this->assertLeaf($child, ['property', 'map', 'columnPrefix']);
                 $property = $this->requireAttribute($child, 'property');
-                if (!$this->isValidIdentifier($property) || $this->isNestedProperty($property)) {
+                if (!Identifier::isValid($property) || $this->isNestedProperty($property)) {
                     throw new MappingException("Invalid embeddable property '{$property}' in resultMap '{$id}'");
                 }
                 $mapId = $this->requireAttribute($child, 'map');
@@ -167,7 +167,7 @@ final readonly class ResultMapParser
                 } catch (DuplicateDeclarationException $error) {
                     throw $this->duplicateMember($child, $id, $property, $error);
                 }
-                $lines[$property] = $child->getLineNo();
+                $locations->record($property, $index, $child);
                 continue;
             }
 
@@ -215,11 +215,10 @@ final readonly class ResultMapParser
                 $this->schema->addTable($table);
             }
         }
-        return $lines;
+        return $locations;
     }
 
-    /** @return array<string, int> Source line by property. */
-    public function parseEmbeddableMap(DOMElement $node, MapperIr $mapper): array
+    public function parseEmbeddableMap(DOMElement $node, MapperIr $mapper): MapMemberLocations
     {
         $this->assertAllowedAttributes($node, [
             'id',
@@ -231,7 +230,7 @@ final readonly class ResultMapParser
             'nullIfAny',
         ]);
         $id = $this->requireAttribute($node, 'id');
-        if (!$this->isValidIdentifier($id)) {
+        if (!Identifier::isValid($id)) {
             throw new MappingException("Invalid embeddableMap id: {$id}");
         }
         $type = $this->requireAttribute($node, 'type');
@@ -264,9 +263,9 @@ final readonly class ResultMapParser
             $nullIfAny
         );
 
-        $lines = [];
+        $locations = new MapMemberLocations();
         $constructorArgs = null;
-        foreach (MapperXmlDocument::elements($node) as $child) {
+        foreach (MapperXmlDocument::members($node) as $index => $child) {
             $tag = $child->nodeName;
             if ($tag === 'constructor') {
                 if ($constructorArgs !== null) {
@@ -277,7 +276,7 @@ final readonly class ResultMapParser
             }
             if ($tag === FieldMapIr::KIND_RESULT) {
                 $property = $this->addField($child, $mapper, $map);
-                $lines[$property] = $child->getLineNo();
+                $locations->record($property, $index, $child);
                 continue;
             }
 
@@ -300,7 +299,7 @@ final readonly class ResultMapParser
         }
 
         $mapper->addEmbeddableMap($map);
-        return $lines;
+        return $locations;
     }
 
     private function addField(DOMElement $child, MapperIr $mapper, ResultMapIr|EmbeddableMapIr $map): string
@@ -321,7 +320,7 @@ final readonly class ResultMapParser
     {
         $this->assertAllowedAttributes($node, ['column', 'default']);
         $column = $this->requireAttribute($node, 'column');
-        if (!$this->isValidIdentifier($column)) {
+        if (!Identifier::isValid($column)) {
             throw new MappingException("Invalid discriminator column '{$column}' in resultMap '{$resultMapId}'");
         }
         $default = $this->readOptionalNonEmptyAttribute($node, 'default')
@@ -346,7 +345,7 @@ final readonly class ResultMapParser
                 throw new MappingException("Empty discriminator case value in resultMap '{$resultMapId}'");
             }
             $target = $this->requireAttribute($child, 'resultMap');
-            if (!$this->isValidIdentifier($target)) {
+            if (!Identifier::isValid($target)) {
                 throw new MappingException("Invalid discriminator resultMap '{$target}' in '{$resultMapId}'");
             }
             if (isset($cases[$value])) {
@@ -377,7 +376,7 @@ final readonly class ResultMapParser
             }
             $this->assertLeaf($argNode, ['property']);
             $property = $this->requireAttribute($argNode, 'property');
-            if (!$this->isValidIdentifier($property) || $this->isNestedProperty($property)) {
+            if (!Identifier::isValid($property) || $this->isNestedProperty($property)) {
                 throw new MappingException("Invalid constructor property '{$property}' in {$context}");
             }
             if (isset($seenArgs[$property])) {

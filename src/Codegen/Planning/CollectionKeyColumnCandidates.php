@@ -3,105 +3,64 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Planning;
 
-use Archetype\Codegen\Ir\MapperIr;
+use Archetype\Codegen\Analysis\MapColumns;
 use Archetype\Codegen\Ir\ResultMapIr;
+use Archetype\Codegen\Linking\LinkedMapping;
 
+/** @internal Read aliases and physical write columns serve different purposes in key recovery. */
 final class CollectionKeyColumnCandidates
 {
     /**
-     * @param array<string, mixed> $writeMapColumns
-     * @return string[]
+     * @param string[] $ids
+     * @return array<string, string>
      */
-    public static function forProperty(
-        MapperIr $mapper,
-        ResultMapIr $resultMap,
-        string $column,
-        ?string $property = null,
-        array $writeMapColumns = []
-    ): array {
-        $candidates = [];
-        if ($column !== '') {
-            $candidates[$column] = true;
-        }
-
-        if (is_string($property) && $property !== '') {
-            foreach (self::resultMapColumnsForProperty($mapper, $resultMap, $property) as $candidate) {
-                if ($candidate !== '') {
-                    $candidates[$candidate] = true;
-                }
-            }
-
-            foreach (WriteMapPropertyMatcher::columnsForProperty($writeMapColumns, $property) as $candidate) {
-                if ($candidate !== '') {
-                    $candidates[$candidate] = true;
-                }
+    public static function forWrites(LinkedMapping $linked, ResultMapIr $map, array $ids): array
+    {
+        $sets = [];
+        foreach ($ids as $id) {
+            $write = $linked->writeFor($id, $map);
+            if ($write !== null) {
+                $sets[] = $write->properties;
             }
         }
-
-        return array_keys($candidates);
+        return self::combine(...$sets);
     }
 
     /**
+     * Keep an ambiguous column excluded for the entire group, even if its first path recurs.
+     * @param array<string, string> ...$sets
+     * @return array<string, string>
+     */
+    public static function combine(array ...$sets): array
+    {
+        $paths = [];
+        foreach ($sets as $set) {
+            foreach ($set as $column => $path) {
+                $paths[$column] = !array_key_exists($column, $paths) || $paths[$column] === $path ? $path : null;
+            }
+        }
+        return array_filter($paths, static fn(?string $path): bool => $path !== null);
+    }
+
+    /**
+     * @param MapColumns<ResultMapIr> $read
      * @param string[] $order
      * @param array<string, string> $columns
      * @param array<string, string> $properties
      * @return array<string, list<string>>|null Snapshot names per parameter, in lookup order.
      */
-    public static function forSnapshot(
-        MapperIr $mapper,
-        ResultMapIr $map,
-        array $order,
-        array $columns,
-        array $properties,
-    ): ?array {
+    public static function forSnapshot(MapColumns $read, array $order, array $columns, array $properties): ?array
+    {
         $fields = [];
         foreach ($order as $name) {
             $property = $properties[$name] ?? '';
             $column = $columns[$name] ?? '';
             // A write-only property can still hold its PHP default after hydration.
-            if ($property === '' || $column === '' || self::resultMapColumnsForProperty($mapper, $map, $property) === []) {
+            if ($column === '' || !isset($read->byPath[$property])) {
                 return null;
             }
-            $fields[$name] = $property !== $column && !str_contains($property, '.') ? [$property, $column] : [$column];
+            $fields[$name] = $property !== $column && !isset($read->nested[$property]) ? [$property, $column] : [$column];
         }
         return $fields;
-    }
-
-    /**
-     * @return string[]
-     */
-    private static function resultMapColumnsForProperty(MapperIr $mapper, ResultMapIr $resultMap, string $property): array
-    {
-        if (!str_contains($property, '.')) {
-            $columns = [];
-            foreach ($resultMap->getFields() as $field) {
-                if ($field->getProperty() === $property && $field->getColumn() !== '') {
-                    $columns[] = $field->getColumn();
-                }
-            }
-
-            return $columns;
-        }
-
-        [$root, $tail] = explode('.', $property, 2);
-        $embeddable = $resultMap->findEmbeddable($root);
-        if ($embeddable === null || $tail === '') {
-            return [];
-        }
-
-        $embeddableMap = $mapper->getEmbeddableMap($embeddable->getMapId());
-        if ($embeddableMap === null) {
-            return [];
-        }
-
-        $prefix = $embeddable->getColumnPrefix() ?? '';
-        $columns = [];
-        foreach ($embeddableMap->getFields() as $field) {
-            if ($field->getProperty() === $tail && $field->getColumn() !== '') {
-                $columns[] = $prefix . $field->getColumn();
-            }
-        }
-
-        return $columns;
     }
 }

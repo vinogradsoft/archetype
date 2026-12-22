@@ -3,8 +3,9 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Planning;
 
-use Archetype\Codegen\Ir\MapperIr;
+use Archetype\Codegen\Analysis\EmbeddedColumn;
 use Archetype\Codegen\Ir\ResultMapIr;
+use Archetype\Codegen\Linking\LinkedMapping;
 
 /** @internal The paths read from an entity can differ from both its columns and its SQL bindings. */
 final class MappedReads
@@ -13,11 +14,13 @@ final class MappedReads
     public array $results = [];
     /** @var array<string, array<string, true>> */
     public array $embedded = [];
+    /** @var array<string, array<string, EmbeddedColumn>> Required nested reads by result map and full path. */
+    public array $nested = [];
 
     /** @param array<string, CompiledSelect|CompiledDml> $statements */
-    public function __construct(MapperIr $mapper, MapperWritePlan $writes, array $statements)
+    public function __construct(private readonly LinkedMapping $linked, MapperWritePlan $writes, array $statements)
     {
-        foreach ($mapper->getResultMaps() as $id => $map) {
+        foreach ($linked->mapper->getResultMaps() as $id => $map) {
             $plan = $writes->operations[$id];
             if (!$writes->graph->enabled) {
                 // Without a write graph the snapshot contains every field, including the ID.
@@ -32,7 +35,7 @@ final class MappedReads
                     $this->operation($map, $write);
                 }
             }
-            foreach ($plan->refresh->paramPropertyMap ?? [] as $argument) {
+            foreach ($plan->refresh->arguments ?? [] as $argument) {
                 $this->add($map, $argument['property']);
             }
             if ($map->hasRelations()) {
@@ -48,14 +51,21 @@ final class MappedReads
 
     private function add(ResultMapIr $map, string $path): void
     {
-        if (str_contains($path, '.')) {
-            $parts = explode('.', $path, 2);
-            $ref = $map->findEmbeddable($parts[0])
-                ?? throw new \LogicException("Missing embeddable for '{$path}' in '{$map->getId()}'");
-            $this->embedded[$ref->getMapId()][$parts[1]] = true;
-            $path = $parts[0];
+        $id = $map->getId();
+        if (isset($this->results[$id][$path]) || isset($this->nested[$id][$path])) {
+            return;
         }
-        $this->results[$map->getId()][$path] = true;
+        $dot = strpos($path, '.');
+        if ($dot !== false) {
+            $column = $this->linked->resultColumns[$id]->nested[$path] ?? null;
+            if ($column === null) {
+                throw new PropertyPlanException($map, substr($path, 0, $dot), "Unknown embedded path '{$path}'");
+            }
+            $this->nested[$id][$path] = $column;
+            $this->embedded[$column->embedded->target->getId()][$column->field->getProperty()] = true;
+            $path = $column->embedded->property;
+        }
+        $this->results[$id][$path] = true;
     }
 
     private function operation(ResultMapIr $map, WriteOperationPlan $write): void
@@ -68,11 +78,15 @@ final class MappedReads
             }
         }
         foreach ($write->evictions as $eviction) {
-            foreach ([...array_values($eviction->currentProperties), ...array_values($eviction->whereProperties)] as $path) {
-                $this->add($map, $path);
-            }
-            foreach ($eviction->lookup->lookupArgs ?? [] as $argument) {
-                $this->add($map, $argument['property']);
+            $this->crud($eviction);
+        }
+    }
+
+    private function crud(CrudEvictionPlan $eviction): void
+    {
+        foreach ([$eviction->current, $eviction->identity, $eviction->recovery] as $key) {
+            if ($key !== null) {
+                $this->key($eviction->map, $key);
             }
         }
     }
@@ -80,33 +94,27 @@ final class MappedReads
     private function relations(ResultMapIr $map, RelationWritePlan $relations): void
     {
         foreach ([
-            $relations->updateBefore, $relations->updateAfter,
             $relations->insertBefore, $relations->insertAfter,
+            $relations->updateBefore, $relations->updateAfter,
             $relations->deleteBefore, $relations->deleteAfter,
-        ] as $children) {
-            foreach ($children as $child) {
-                $this->add($map, $child->relation->getProperty());
-            }
-        }
-        $steps = [...$relations->detach, ...$relations->orphanOwners];
-        foreach ($relations->links as $link) {
-            foreach ($link as $step) {
-                if ($step !== null) {
-                    $steps[] = $step;
+            $relations->orphanOwners,
+        ] as $group) {
+            foreach ($group as $step) {
+                if ($step instanceof CascadeGuard) {
+                    continue;
                 }
-            }
-        }
-        foreach ($steps as $step) {
-            if ($step instanceof OwnedBatchWriteStep) {
-                $this->add($map, $step->relation->getProperty());
-                continue;
-            }
-            if ($step->needsChild) {
-                $this->add($map, $step->relation->getProperty());
-            }
-            foreach ($step->arguments as $argument) {
-                if ($argument['property'] !== null) {
-                    $this->add($argument['child'] ? $step->target->map : $map, $argument['property']);
+                if ($step instanceof LinkUpdateStep) {
+                    $step = $step->operation;
+                }
+                if (!$step instanceof RelationWriteStep || $step->needsChild) {
+                    $this->add($map, $step->relation->getProperty());
+                }
+                if ($step instanceof RelationWriteStep) {
+                    foreach ($step->arguments as $argument) {
+                        if ($argument['property'] !== null) {
+                            $this->add($argument['child'] ? $step->target->map : $map, $argument['property']);
+                        }
+                    }
                 }
             }
         }
@@ -115,11 +123,7 @@ final class MappedReads
     private function direct(DirectWritePlan $plan): void
     {
         foreach ([...$plan->owners, ...$plan->targets] as $eviction) {
-            foreach ([$eviction->current, $eviction->identity, $eviction->recovery] as $key) {
-                if ($key !== null) {
-                    $this->key($eviction->map, $key);
-                }
-            }
+            $this->crud($eviction);
         }
         foreach ($plan->relations as $eviction) {
             if ($eviction instanceof RelationEvictionPlan) {
@@ -129,7 +133,7 @@ final class MappedReads
             foreach ($eviction->current->paramProperties ?? [] as $path) {
                 $this->add($eviction->map, $path);
             }
-            foreach ($eviction->lookup->lookupArgs ?? [] as $argument) {
+            foreach ($eviction->lookup->source->arguments ?? [] as $argument) {
                 $this->add($eviction->map, $argument['property']);
             }
         }

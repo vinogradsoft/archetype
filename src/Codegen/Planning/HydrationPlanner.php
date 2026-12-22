@@ -3,13 +3,15 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Planning;
 
+use Archetype\Codegen\Analysis\EmbeddedMapping;
+use Archetype\Codegen\Analysis\MapColumns;
 use Archetype\Codegen\Ir\EmbeddableMapIr;
 use Archetype\Codegen\Ir\FieldMapIr;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\ResultMapIr;
+use Archetype\Codegen\Ir\ScalarType;
 use Archetype\Codegen\Linking\LinkedMapping;
 use Archetype\Codegen\MappingException;
-use Archetype\Codegen\Php\GeneratedNames;
 use Archetype\Mapper\MappedProperty;
 
 /** @internal Reflect once per map. The renderer receives only immutable PHP-independent decisions. */
@@ -26,94 +28,123 @@ final class HydrationPlanner
         array $lazy,
     ): MapperObjectPlan {
         $mapper = $linked->mapper;
-        $targets = new HydrationTargets($linked->discriminators, $statements, $lazy);
-        $reads = new MappedReads($mapper, $writes, $statements);
-        $results = $embedded = [];
-        foreach ($mapper->getResultMaps() as $id => $map) {
-            $results[$id] = self::plan(
-                $mapper, $map, $reads->results[$id] ?? [], isset($targets->build[$id]), isset($targets->refresh[$id]),
-            );
-        }
+        $targets = new HydrationTargets($linked, $statements, $lazy);
+        $reads = new MappedReads($linked, $writes, $statements);
+        $results = $embedded = $untracked = [];
         foreach ($mapper->getEmbeddableMaps() as $id => $map) {
-            $embedded[$id] = self::plan($mapper, $map, $reads->embedded[$id] ?? [], isset($targets->embedded[$id]), false);
+            $embedded[$id] = self::plan($mapper, $map, $reads, $targets);
         }
-        return new MapperObjectPlan($results, $embedded, $linked->discriminators);
+        foreach ($linked->resultColumns as $id => $columns) {
+            $map = $columns->map;
+            $results[$id] = self::plan($mapper, $map, $reads, $targets, $columns, $embedded);
+            $tracked = $writes->operations[$id]->fields->properties;
+            if (array_diff(array_keys($results[$id]->loaded), $map->getIdProperties(), $tracked) !== []) {
+                $untracked[$id] = true;
+            }
+        }
+        foreach ($linked->discriminators as $id => $discriminator) {
+            foreach ($discriminator->targets as $target) {
+                if (isset($untracked[$target->getId()])) {
+                    $untracked[$id] = true;
+                    break;
+                }
+            }
+        }
+        return new MapperObjectPlan($results, $embedded, $linked->discriminators, $untracked);
     }
 
-    /** @param array<string, true> $reads */
+    /**
+     * @template T of ResultMapIr|EmbeddableMapIr
+     * @param T $map
+     * @param MapColumns<ResultMapIr>|null $columns
+     * @param array<string, HydrationPlan<EmbeddableMapIr>> $values
+     * @return HydrationPlan<T>
+     */
     private static function plan(
         MapperIr $mapper,
         ResultMapIr|EmbeddableMapIr $map,
-        array $reads,
-        bool $build,
-        bool $refresh,
+        MappedReads $required,
+        HydrationTargets $targets,
+        ?MapColumns $columns = null,
+        array $values = [],
     ): HydrationPlan {
+        $mapId = $map->getId();
+        $reads = $columns === null ? ($required->embedded[$mapId] ?? []) : ($required->results[$mapId] ?? []);
+        $build = $columns === null ? isset($targets->embedded[$mapId]) : isset($targets->build[$mapId]);
+        $refresh = $columns !== null && isset($targets->refresh[$mapId]);
+        $embedded = $columns->embedded ?? [];
         $access = new PropertyAccessPlanner($map);
         $class = $access->class;
-        $constructor = self::constructor($mapper, $map, $class);
-        $plain = $class !== null && !$class->hasMethod('__isset') && !$class->hasMethod('__get');
+        $constructor = self::constructor($mapper, $map, $class, $embedded);
+        // Allocation is independent of the hydrator's scope. getConstructor() includes inherited constructors.
+        $allocateWithReflection = $constructor === null && ($class === null || !$class->isUserDefined()
+            || !$class->isInstantiable() || $class->getConstructor() !== null);
+        $bindHydrator = $columns !== null && ($class === null || MappedProperty::bindingScope($class) !== null);
         $parameters = array_flip($constructor ?? []);
-        $properties = [];
+        $properties = $paths = [];
         $fields = $map->getFields();
-        if ($map instanceof ResultMapIr) {
-            $fields = [...$fields, ...$map->getEmbeddables()];
-        }
-        foreach ($fields as $member) {
-            $property = $member->getProperty();
+        foreach ([...$fields, ...$embedded] as $member) {
+            $property = $member instanceof EmbeddedMapping ? $member->property : $member->getProperty();
             $field = $member instanceof FieldMapIr ? $member : null;
-            $read = $field?->getReadAccess() ?? $map->getReadAccess() ?? $mapper->getReadAccess();
             $slot = $class === null ? null : MappedProperty::find($class, $property);
             $owner = $slot?->getDeclaringClass()->getName();
-            $getter = $read === 'getter' ? GeneratedNames::getter($property, $field?->getGetter()) : null;
             $write = PropertyAccessPlanner::field($mapper, $map, $property);
+            $privateParent = $write->setter === null && $owner !== $class?->getName()
+                && ($slot?->isPrivate() || $slot?->isPrivateSet());
             $position = $parameters[$property] ?? null;
             $afterConstruction = $build && $position === null;
             if ($afterConstruction || $refresh) {
-                // Only the row hydrator is bound to the entity. Both builders call setters from outside.
-                $public = $afterConstruction && ($constructor !== null || $map instanceof EmbeddableMapIr);
-                $access->checkWrite($write, bound: !$public, slot: $slot);
-            }
-            if (isset($reads[$property])) {
-                $access->checkRead($property, $getter, $slot);
+                // Builders and writes to private parent slots happen outside the hydrator's scope.
+                $bound = $bindHydrator && !$privateParent && (!$afterConstruction || $constructor === null);
+                $access->checkWrite($write, bound: $bound, slot: $slot);
             }
             $id = $field?->getKind() === FieldMapIr::KIND_ID;
-            if ($id && $getter !== null && ($refresh || ($build && $constructor === null))) {
-                // Inside the hydrator a non-public method can take precedence over __call.
-                $access->checkRead($property, $getter, $slot, bound: true);
+            if (isset($reads[$property]) || $id) {
+                $paths[$property] = $access->mappedRead(
+                    $mapper, $property, $slot, $field,
+                    alsoBound: $bindHydrator && $id && ($refresh || ($build && $constructor === null)),
+                );
             }
             $preserve = $id && ($write->byReference
                 || ($position !== null && PropertyAccessPlanner::byReference($class?->getConstructor(), $position)));
             $properties[$property] = new HydratedProperty(
-                $getter,
-                $plain && $field !== null && $read !== 'reflection' && $getter === null
-                    && $slot?->isPublic() && !$slot->isStatic() && !$slot->hasHooks(),
                 $write->setter,
-                $owner !== $class?->getName() && ($slot?->isPrivate() || $slot?->isPrivateSet()),
+                $privateParent,
                 $slot?->isReadOnly() ? $owner : null,
-                $id && ($getter !== null || $write->setter !== null || $slot?->hasHooks()),
+                $id && ($paths[$property]->method !== null || $write->setter !== null || $slot?->hasHooks()),
                 $preserve,
+                ScalarType::tryFrom($field?->getCast() ?? ''),
             );
         }
 
-        $getters = ($map->getReadAccess() ?? $mapper->getReadAccess()) === 'getter';
-        $additionalReads = [];
         foreach (array_diff_key($reads, $properties) as $property => $_) {
-            $getter = $getters ? GeneratedNames::getter($property) : null;
             $slot = $class === null ? null : MappedProperty::find($class, $property);
-            $access->checkRead($property, $getter, $slot);
-            $additionalReads[$property] = $getter;
+            $paths[$property] = $access->mappedRead($mapper, $property, $slot);
         }
-        return new HydrationPlan($constructor, $properties, $additionalReads);
+        if ($columns !== null) {
+            foreach ($required->nested[$mapId] ?? [] as $path => $column) {
+                $ref = $column->embedded;
+                $root = $paths[$ref->property];
+                $leaf = $values[$ref->target->getId()]->paths[$column->field->getProperty()];
+                $paths[$path] = $root->withLeaf($leaf);
+            }
+        }
+        $aliases = $columns?->names() ?? array_map(static fn(FieldMapIr $field): string => $field->getColumn(), $fields);
+        return new HydrationPlan(
+            $map, $embedded, $aliases, $constructor, $allocateWithReflection, $bindHydrator, $properties, $paths,
+        );
     }
 
     /**
      * @param \ReflectionClass<object>|null $class
+     * @param array<string, EmbeddedMapping> $embedded
      * @return list<string>|null
      */
     private static function constructor(
         MapperIr $mapper,
         ResultMapIr|EmbeddableMapIr $map,
         ?\ReflectionClass $class,
+        array $embedded,
     ): ?array {
         $mode = $map->getConstructorMode() ?? $mapper->getConstructorMode();
         if ($mode === null || $mode === 'none') {
@@ -124,7 +155,7 @@ final class HydrationPlanner
             if ($class === null || $class->isInterface()) {
                 throw new MappingException('Constructor mode requires existing class: ' . ltrim($map->getType(), '\\'));
             }
-            return self::arguments($map, $class, $mode, $kind);
+            return self::arguments($map, $class, $mode, $kind, $embedded);
         } catch (MappingException $error) {
             throw $error->inDefinition($kind, $map->getId());
         }
@@ -132,6 +163,7 @@ final class HydrationPlanner
 
     /**
      * @param \ReflectionClass<object> $class
+     * @param array<string, EmbeddedMapping> $embedded
      * @return list<string>
      */
     private static function arguments(
@@ -139,6 +171,7 @@ final class HydrationPlanner
         \ReflectionClass $class,
         string $mode,
         string $kind,
+        array $embedded,
     ): array {
         $type = $class->getName();
         $constructor = $class->getConstructor();
@@ -156,7 +189,7 @@ final class HydrationPlanner
             $args = [];
             foreach ($parameters as $param) {
                 $name = $param->getName();
-                if ($map->findField($name) === null && !($map instanceof ResultMapIr && $map->findEmbeddable($name) !== null)) {
+                if ($map->findField($name) === null && !isset($embedded[$name])) {
                     throw new MappingException("Constructor param '{$name}' not found in {$kind} '{$map->getId()}'");
                 }
                 $args[] = $name;

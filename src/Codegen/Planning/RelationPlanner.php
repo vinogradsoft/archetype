@@ -4,9 +4,9 @@ declare(strict_types=1);
 namespace Archetype\Codegen\Planning;
 
 use Archetype\Codegen\Analysis\RelationQuery;
-use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\RelationMapIr;
 use Archetype\Codegen\Ir\ResultMapIr;
+use Archetype\Codegen\Linking\LinkedMapping;
 use Archetype\Codegen\Linking\LinkedStatement;
 
 final class RelationPlanner
@@ -24,14 +24,11 @@ final class RelationPlanner
     /** @var array<string, LazyRelationPlan> Includes owners without a root SELECT. */
     public readonly array $lazy;
 
-    /** @param array<string, RelationQuery> $queries */
-    public function __construct(
-        private readonly MapperIr $mapper,
-        private readonly array $queries,
-    ) {
+    public function __construct(private readonly LinkedMapping $mapping)
+    {
         // Secondary loaders can consume the DataAccess rows directly, including by offset.
         $secondary = $lazy = [];
-        foreach ($queries as $key => $query) {
+        foreach ($mapping->queries as $key => $query) {
             $secondary[$query->select->id] = true;
             if ($query->batchSelect !== null) {
                 $secondary[$query->batchSelect->id] = true;
@@ -50,7 +47,7 @@ final class RelationPlanner
     {
         $statement = $linked->statement;
         $map = $linked->resultMap;
-        if (!$map?->hasRelations()) {
+        if ($map === null || !isset($this->mapping->features->relationMaps[$map->getId()])) {
             return null;
         }
         $root = $this->root($map);
@@ -85,7 +82,7 @@ final class RelationPlanner
     {
         $this->relationNodeIndex = 0;
         $this->selectRelationIndex = 0;
-        return $this->roots[$resultMap->getId()] ??= $this->buildRelationNode($this->mapper, $resultMap, '', [], null);
+        return $this->roots[$resultMap->getId()] ??= $this->buildRelationNode($resultMap, '', [], null);
     }
 
     /**
@@ -107,20 +104,20 @@ final class RelationPlanner
      * @param string[] $path
      */
     private function buildRelationNode(
-        MapperIr $mapper,
         ResultMapIr $resultMap,
         string $prefix,
         array $path,
         ?RelationMapIr $relation,
         ?ResultMapIr $parent = null,
+        ?string $ownerType = null,
     ): RelationNode {
         $id = $relation === null ? 0 : ++$this->relationNodeIndex;
         $kind = $relation?->getKind();
-        $collectionClass = $relation?->getCollectionClass();
-        $assignment = $backref = null;
+        $assignment = $backref = $collection = null;
         if ($relation !== null && $parent !== null) {
             $assignment = $this->assignment($parent, $relation);
             $backref = $this->backref($parent, $relation, $resultMap);
+            $collection = CollectionPlan::forRelation($parent, $relation);
         }
 
         $currentId = $resultMap->getId();
@@ -132,38 +129,39 @@ final class RelationPlanner
 
         $selectRelations = [];
         $children = [];
-        foreach (array_merge($resultMap->getAssociations(), $resultMap->getCollections()) as $childRelation) {
-            if ($childRelation->getSelectId() !== null) {
-                $key = RelationQuery::key($resultMap, $childRelation);
-                $property = $this->assignment($resultMap, $childRelation);
-                $load = $this->loads[$key] ??= $this->eagerLoad($this->queries[$key]);
-                $selectRelations[] = new RelationSelect(++$this->selectRelationIndex, $prefix, $load, $property);
-                continue;
+        foreach ($this->mapping->features->relationMaps[$currentId] ?? [] as $owner) {
+            $case = $owner === $resultMap ? null : $owner->getType();
+            foreach ([...$owner->getAssociations(), ...$owner->getCollections()] as $childRelation) {
+                if ($childRelation->getSelectId() !== null) {
+                    $key = RelationQuery::key($owner, $childRelation);
+                    $property = $this->assignment($owner, $childRelation);
+                    $load = $this->loads[$key] ??= $this->eagerLoad($this->mapping->queries[$key]);
+                    $selectRelations[] = new RelationSelect(++$this->selectRelationIndex, $prefix, $load, $property, $case);
+                    continue;
+                }
+                $resultMapId = $childRelation->getJoinedResultMapId();
+                if ($resultMapId === null) {
+                    continue;
+                }
+                $target = $this->mapping->resultColumns[$resultMapId]->map;
+                $childPrefix = $prefix . ($childRelation->getColumnPrefix() ?? '');
+                $children[] = $this->buildRelationNode($target, $childPrefix, $path, $childRelation, $owner, $case);
             }
-            $resultMapId = $childRelation->getResultMapId();
-            if ($resultMapId === null) {
-                continue;
-            }
-            $target = $mapper->getResultMap($resultMapId);
-            if ($target === null) {
-                throw new \RuntimeException("Unknown resultMap id: {$resultMapId}");
-            }
-            $childPrefix = $prefix . ($childRelation->getColumnPrefix() ?? '');
-            $children[] = $this->buildRelationNode($mapper, $target, $childPrefix, $path, $childRelation, $resultMap);
         }
 
         return new RelationNode(
             $id,
             $kind,
             $assignment,
-            $collectionClass,
+            $collection,
             $backref,
             $resultMap,
             $prefix,
-            $mapper->resultMapColumns($resultMap),
+            $this->mapping->resultColumns[$currentId]->names(),
             $resultMap->getIdColumns(),
             $selectRelations,
             $children,
+            $ownerType,
         );
     }
 
@@ -183,7 +181,7 @@ final class RelationPlanner
         if (isset($this->assignments[$id][$property])) {
             return $this->assignments[$id][$property];
         }
-        $assignment = PropertyAccessPlanner::assignment($this->mapper, $parent, $property);
+        $assignment = PropertyAccessPlanner::assignment($this->mapping->mapper, $parent, $property);
         (new PropertyAccessPlanner($parent))->checkWrite($assignment);
         return $this->assignments[$id][$property] = $assignment;
     }
@@ -197,7 +195,7 @@ final class RelationPlanner
         if ($name === null) {
             return null;
         }
-        $backref = PropertyAccessPlanner::assignment($this->mapper, $target, $name);
+        $backref = PropertyAccessPlanner::assignment($this->mapping->mapper, $target, $name);
         try {
             if ($target !== null) {
                 (new PropertyAccessPlanner($target))->checkWrite($backref);

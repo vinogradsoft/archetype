@@ -7,13 +7,15 @@ use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\MappingException;
 use PHPUnit\Framework\TestCase;
+use Test\Support\GeneratedClassSource;
+use Test\Support\ProjectRoot;
 
 final class CodegenSelectResultTypeTest extends TestCase
 {
     public function testSelectResultTypeGeneratesScalarMapping(): void
     {
         $compiler = new MappingCompiler();
-        $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-user-scalar.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/codegen/codegen-user-scalar.xml');
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
@@ -27,18 +29,21 @@ final class CodegenSelectResultTypeTest extends TestCase
         $mapperPath = 'Archetype/Codegen/User/ExampleUser/ExampleUserMapper.php';
 
         $this->assertArrayHasKey($mapperPath, $files);
-        $code = $files[$mapperPath];
-        $this->assertStringContainsString('function countUsers', $code);
-        $this->assertStringContainsString('reset($row)', $code);
-        $this->assertStringContainsString('(int)($value)', $code);
-        $this->assertStringContainsString('function listUserIds', $code);
-        $this->assertStringContainsString('foreach ($data as $row)', $code);
+        $mapper = new GeneratedClassSource($files[$mapperPath], $mapping->symbols->mapper);
+        $count = $mapper->publicMethod('countUsers');
+        self::assertStringContainsString('reset($row)', $count);
+        self::assertStringContainsString('return (int)($value);', $count);
+
+        $ids = $mapper->publicMethod('listUserIds');
+        self::assertStringContainsString('foreach ($data as $row)', $ids);
+        self::assertStringContainsString('reset($row)', $ids);
+        self::assertStringContainsString('$items[] = (int)($value);', $ids);
     }
 
     public function testSelectResultTypeArrayReturnsRawRows(): void
     {
         $compiler = new MappingCompiler();
-        $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-user-raw.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/codegen/codegen-user-raw.xml');
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
@@ -52,15 +57,14 @@ final class CodegenSelectResultTypeTest extends TestCase
         $mapperPath = 'Archetype/Codegen/User/ExampleUser/ExampleUserMapper.php';
 
         $this->assertArrayHasKey($mapperPath, $files);
-        $code = $files[$mapperPath];
-        $this->assertStringContainsString('function listUsers', $code);
-        $this->assertStringContainsString('return $this->dataAccess->listUsers', $code);
+        $mapper = new GeneratedClassSource($files[$mapperPath], $mapping->symbols->mapper);
+        self::assertStringContainsString('return $this->dataAccess->listUsers();', $mapper->publicMethod('listUsers'));
     }
 
     public function testSelectResultTypeMismatchFails(): void
     {
         $parser = new MappingCompiler();
-        $path = $this->rootPath('tests/fixtures/xml/select/select-resulttype-mismatch.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/select/select-resulttype-mismatch.xml');
 
         $this->assertFileExists($path);
         $this->expectException(MappingException::class);
@@ -70,7 +74,7 @@ final class CodegenSelectResultTypeTest extends TestCase
     public function testSelectResultTypeWithResultMapFails(): void
     {
         $parser = new MappingCompiler();
-        $path = $this->rootPath('tests/fixtures/xml/select/select-resulttype-with-resultmap.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/select/select-resulttype-with-resultmap.xml');
 
         $this->assertFileExists($path);
         $this->expectException(MappingException::class);
@@ -80,7 +84,7 @@ final class CodegenSelectResultTypeTest extends TestCase
     public function testSelectResultTypeInvalidFails(): void
     {
         $parser = new MappingCompiler();
-        $path = $this->rootPath('tests/fixtures/xml/select/select-resulttype-invalid.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/select/select-resulttype-invalid.xml');
 
         $this->assertFileExists($path);
         $this->expectException(MappingException::class);
@@ -90,16 +94,10 @@ final class CodegenSelectResultTypeTest extends TestCase
     public function testSelectResultTypeArrayWithScalarReturnFails(): void
     {
         $parser = new MappingCompiler();
-        $path = $this->rootPath('tests/fixtures/xml/select/select-resulttype-array-invalid-return.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/select/select-resulttype-array-invalid-return.xml');
 
         $this->assertFileExists($path);
         $this->expectException(MappingException::class);
         $parser->validateFile($path);
-    }
-
-    private function rootPath(string $relative): string
-    {
-        $root = dirname(__DIR__, 2);
-        return rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $relative;
     }
 }

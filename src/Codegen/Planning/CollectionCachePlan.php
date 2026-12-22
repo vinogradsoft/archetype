@@ -3,21 +3,22 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Planning;
 
+use Archetype\Codegen\Analysis\PrimaryKeyLookup;
+
 /**
  * @internal Immutable indexes for one mapper generation.
  *
- * @phpstan-type ResultMapLookup array{statementId:string, paramOrder:string[], paramColumns:array<string,string>}
  * @phpstan-type RelationConfig array{
  *     relationId:string, usage:string, region:string, client:string, idColumns:string[], ownerType:string, targetType:string,
  *     paramOrder:string[], paramColumns:array<string,string>,
- *     ownerProperties:?array<string,string>, ownerLookup:?ResultMapLookup,
- *     targetProperties:?array<string,string>, targetLookup:?ResultMapLookup
+ *     ownerProperties:?array<string,string>, ownerLookup:?PrimaryKeyLookup,
+ *     targetProperties:?array<string,string>, targetLookup:?PrimaryKeyLookup, targetColumns:list<string>
  * }
  * @phpstan-type CrudBinding array{relationId:string, mapId:string}
  * @phpstan-type RelationMutation array{
  *     relationId:string, ownerMapId:string, targetMapId:string, mutationType:string, batchParam:?string,
  *     paramOrder:string[], paramColumns:array<string,string>, ownerProperties:?array<string,string>,
- *     targetProperties:?array<string,string>, targetLookup:?ResultMapLookup
+ *     targetProperties:?array<string,string>, targetLookup:?PrimaryKeyLookup
  * }
  */
 final readonly class CollectionCachePlan

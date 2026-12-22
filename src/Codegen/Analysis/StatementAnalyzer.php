@@ -7,15 +7,19 @@ use Archetype\Codegen\Ir\Sql\SqlNode;
 use Archetype\Codegen\Ir\Sql\SqlSetNode;
 use Archetype\Codegen\Ir\Sql\SqlTextNode;
 use Archetype\Codegen\Ir\StatementIr;
+use Archetype\Sql\SqlDml;
 use Archetype\Sql\SqlFragments;
+use Archetype\Sql\SqlIdentifiers;
 use Archetype\Sql\SqlLexer;
-use Archetype\Sql\SqlScan;
 
 /** @internal One analyzer per mapper generation. Statements not used by a cached write cost nothing. */
 final class StatementAnalyzer
 {
     /** @var \WeakMap<StatementIr, StatementAnalysis> */
     private \WeakMap $results;
+
+    /** @param 'portable'|'standard'|'mysql'|'sqlite' $mode */
+    public function __construct(private readonly string $mode = 'portable') {}
 
     public function analyze(StatementIr $statement): StatementAnalysis
     {
@@ -37,24 +41,41 @@ final class StatementAnalyzer
         if ($fields !== null) {
             return $fields;
         }
-        $variants = SqlAlternatives::expand($nodes);
+        $variants = SqlAlternatives::expand($nodes, $this->mode);
         if ($variants === null) {
-            return new StatementAnalysis(null, [], $parameters);
+            // A foreach obscures the predicate but can leave a complete, literal write target.
+            $head = $nodes[0] ?? null;
+            $prefix = $head instanceof SqlTextNode ? $this->sql($head->getSql(), []) : null;
+            $fixed = $prefix?->whereOffset !== null || $prefix?->setOffset !== null || ($nodes[1] ?? null) instanceof SqlSetNode;
+            return new StatementAnalysis(null, [], $parameters, table: $fixed ? $prefix?->table : null);
         }
-        $predicates = null;
+        $tables = [];
+        $predicates = $required = null;
         $assignments = [];
         foreach ($variants as $sql) {
             $result = $this->sql($sql, $parameters);
-            $assignments = $assignments === null || $result->assignments === null
-                ? null : $assignments + $result->assignments;
+            $tables[$result->table ?? ''] = true;
+            if ($assignments !== null && $result->assignments !== null) {
+                $required = $required === null ? $result->assignments : array_intersect_key($required, $result->assignments);
+                foreach ($result->assignments as $column => $path) {
+                    $assignments[$column] = ($assignments[$column] ?? $path) === $path ? $path : false;
+                }
+            } else {
+                $assignments = null;
+            }
             $predicates ??= $result->predicates;
             foreach ($predicates as $column => $names) {
-                if (($result->predicates[$column] ?? null) !== $names || array_intersect($names, $statement->inputs->bindNames)) {
+                if (($result->predicates[$column] ?? null) !== $names || array_intersect($names, $statement->inputs->bindNames) !== []) {
                     unset($predicates[$column]);
                 }
             }
         }
-        return new StatementAnalysis($assignments, $predicates ?? [], $parameters);
+        $table = count($tables) === 1 && !isset($tables['']) ? array_key_first($tables) : null;
+        return new StatementAnalysis(
+            $assignments, $predicates ?? [], $parameters,
+            assignmentGuards: array_fill_keys(array_keys(array_diff_key($assignments ?? [], $required ?? [])), false),
+            table: $table,
+        );
     }
 
     /**
@@ -65,18 +86,11 @@ final class StatementAnalyzer
      */
     private function maskedUpdate(array $nodes, array $parameters): ?StatementAnalysis
     {
-        if (count($nodes) !== 3) {
+        $update = FieldAssignments::update($nodes);
+        if ($update === null) {
             return null;
         }
-        [$head, $set, $tail] = array_values($nodes);
-        if (!$head instanceof SqlTextNode || !$set instanceof SqlSetNode || !$tail instanceof SqlTextNode
-            || $head->getTextParams() !== [] || $tail->getTextParams() !== []) {
-            return null;
-        }
-        $parts = FieldAssignments::parts($set);
-        if ($parts === null) {
-            return null;
-        }
+        [$head, $parts, $tail] = $update;
 
         $columns = $fields = [];
         $body = '';
@@ -85,143 +99,71 @@ final class StatementAnalyzer
             if (($i !== array_key_last($parts) && !str_ends_with($sql, ',')) || str_contains($sql, '--')) {
                 return null;
             }
-            $result = $this->sql('UPDATE t ' . SqlFragments::applySet($sql), []);
+            $result = $this->sql('UPDATE t ' . SqlFragments::applySet($sql, $this->mode), []);
             if ($result->assignments === null || $result->whereOffset !== null) {
                 return null;
             }
             $body .= $part['sql'];
             $columns += $result->assignments;
-            $fields[$part['field']] = ($fields[$part['field']] ?? []) + $result->assignments;
+            foreach ($result->assignments as $column => $_) {
+                $fields[$column] = $part['field'];
+            }
         }
-        $prefix = $head->getSql() . SqlFragments::applySet($body);
+        $prefix = $head->getSql() . SqlFragments::applySet($body, $this->mode);
         $full = $this->sql($prefix . $tail->getSql(), $parameters);
         if ($full->assignments !== $columns || $full->whereOffset === null
             || $full->whereOffset < strlen($prefix)) {
             return null;
         }
-        return new StatementAnalysis($columns, $full->predicates, $parameters, fieldColumns: $fields);
+        return new StatementAnalysis($columns, $full->predicates, $parameters, assignmentGuards: $fields, table: $full->table);
     }
 
     /** @param list<string> $parameters */
     private function sql(string $sql, array $parameters): StatementAnalysis
     {
-        $set = $where = null;
-        $header = $targets = $predicate = [];
-        $depth = 0;
-        $inSet = $inWhere = $done = false;
-        foreach (SqlLexer::scan($sql, SqlScan::Dml) as $offset => $token) {
-            if ($done || $token === SqlLexer::AMBIGUOUS) {
-                return new StatementAnalysis(null, [], $parameters);
-            }
-            if ($depth === 0) {
-                if ($token === ';') {
-                    $done = true;
-                    continue;
-                }
-                if ($token === 'SET' && $set === null && $where === null) {
-                    $set = $offset;
-                    $inSet = true;
-                    continue;
-                }
-                if ($token === 'WHERE') {
-                    $where = $offset;
-                    $inWhere = true;
-                    $inSet = false;
-                    continue;
-                }
-                if ($inSet && $token === 'FROM' && end($targets) !== 'DISTINCT') {
-                    $inSet = false;
-                }
-                if ($inWhere && in_array($token, ['ORDER', 'LIMIT', 'RETURNING'], true)) {
-                    $inWhere = false;
-                }
-            }
-            if ($token === '(') {
-                $depth++;
-            } elseif ($token === ')' && --$depth < 0) {
-                return new StatementAnalysis(null, [], $parameters);
-            }
-
-            if ($inWhere) {
-                $predicate[] = $token;
-            } elseif ($inSet) {
-                if ($depth === 0 || ($depth === 1 && $token === '(')) {
-                    $targets[] = $token;
-                }
-            } elseif ($set === null && $where === null && $depth === 0) {
-                $header[] = $token;
-            }
-        }
-        if ($depth !== 0) {
+        $write = SqlDml::parse($sql, $this->mode);
+        if ($write === null || $write->kind === 'INSERT') {
             return new StatementAnalysis(null, [], $parameters);
         }
+        $table = self::table($write);
+        $alias = SqlLexer::identifier(strtoupper($write->alias ?? $write->table));
         return new StatementAnalysis(
-            $this->assignments($targets),
-            WhereBindings::resolve($predicate, $this->targetAlias($header)),
-            $parameters, $set, $where,
+            $write->kind === 'UPDATE' ? self::assignments($write) : null,
+            WhereBindings::resolve($write->where, $alias),
+            $parameters, $write->setOffset, $write->whereOffset, table: $table,
         );
     }
 
-    /** @param list<string> $header Tokens before SET or the DELETE predicate. */
-    private function targetAlias(array $header): ?string
+    // A physical lookup can only address the simple names accepted by the read planner.
+    private static function table(SqlDml $write): ?string
     {
-        // A joined table or a USING source cannot establish the previous owner.
-        $start = 0;
-        if (($header[0] ?? '') === 'WITH') {
-            // Subquery tokens are omitted from the header.
-            $start = array_find_key($header, static fn(string $token): bool => $token === 'UPDATE' || $token === 'DELETE') ?? 0;
-        }
-        $index = match ($header[$start] ?? '') {
-            'UPDATE' => $start + 1,
-            'DELETE' => ($header[$start + 1] ?? '') === 'FROM' ? $start + 2 : null,
-            default => null,
-        };
-        if ($index === null) {
-            return null;
-        }
-        if (($header[$index] ?? '') === 'ONLY') {
-            $index++;
-        }
-        while (($header[$index + 1] ?? '') === '.') {
-            $index += 2;
-        }
-        $name = SqlLexer::identifier($header[$index] ?? '');
-        $next = $header[++$index] ?? null;
-        if ($next === null || $next === 'USING') {
-            return $name;
-        }
-        if ($next === 'AS') {
-            $index++;
-        }
-        if (isset($header[$index + 1]) && $header[$index + 1] !== 'USING') {
-            return null;
-        }
-        return SqlLexer::identifier($header[$index] ?? '');
-    }
-
-    /**
-     * Inspect the left side of each top-level assignment. Nested commas are already discarded.
-     * @param list<string> $tokens
-     * @return array<string, true>|null
-     */
-    private function assignments(array $tokens): ?array
-    {
-        $columns = [];
-        $count = count($tokens);
-        for ($i = 0; $i < $count; $i++) {
-            $name = SqlLexer::identifier($tokens[$i]);
-            while ($name !== null && ($tokens[$i + 1] ?? '') === '.') {
-                $i += 2;
-                $name = SqlLexer::identifier($tokens[$i] ?? '');
+        $parts = [];
+        foreach ([$write->schema, $write->table] as $name) {
+            if ($name === null) {
+                continue;
             }
-            if ($name === null || ($tokens[$i + 1] ?? '') !== '=' || ($tokens[$i + 2] ?? ',') === ',') {
+            if (SqlLexer::identifier(strtoupper($name)) === null) {
                 return null;
             }
-            $columns[$name] = true;
-            while ($i < $count && $tokens[$i] !== ',') {
-                $i++;
-            }
+            $parts[] = SqlIdentifiers::unquoteName($name);
         }
-        return $columns === [] ? null : $columns;
+        return implode('.', $parts);
+    }
+
+    /** @return array<string, string|false>|null */
+    private static function assignments(SqlDml $write): ?array
+    {
+        if ($write->columns === null) {
+            return null;
+        }
+        $columns = [];
+        foreach ($write->columns as $raw => $path) {
+            $name = SqlLexer::identifier(strtoupper($raw));
+            if ($name === null) {
+                return null;
+            }
+            $columns[$name] = isset($columns[$name]) ? false : $path;
+        }
+        return $columns;
     }
 }

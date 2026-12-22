@@ -9,7 +9,7 @@ final class GeneratedNames
     public static function shortClass(string $type): string
     {
         $parts = explode('\\', trim($type, '\\'));
-        return end($parts) ?: '';
+        return $parts[array_key_last($parts)];
     }
 
     public static function namespaceOf(string $fqcn): string
@@ -28,7 +28,7 @@ final class GeneratedNames
         $parts = explode('\\', $fqcn);
         $class = array_pop($parts);
         $classPath = str_replace('_', '/', $class);
-        $nsPath = $parts ? implode('/', $parts) : '';
+        $nsPath = implode('/', $parts);
         $path = $nsPath !== '' ? $nsPath . '/' . $classPath : $classPath;
         return $path . '.php';
     }

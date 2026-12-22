@@ -236,8 +236,8 @@ final class InterfaceParamValidator
 
     private function validateWriteMap(): void
     {
-        $map = $this->linked->writeMap;
-        $target = $this->normalizeClassName($map->getType());
+        $map = $this->linked->writeMap->map;
+        $target = $this->linked->writeMap->type;
         $name = $this->statement->write->writeParam ?? throw new \LogicException("Unlinked writeMap '{$map->getId()}'");
         if ($this->useParameter($name, 'writeMap')->className() !== $target) {
             throw new MappingException("writeParam '{$name}' does not match writeMap type '{$map->getType()}'");

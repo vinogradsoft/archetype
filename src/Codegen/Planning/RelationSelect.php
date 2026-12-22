@@ -11,5 +11,6 @@ final readonly class RelationSelect
         public string $prefix,
         public DirectSelectPlan|BatchSelectPlan|LazyRelationPlan $load,
         public PropertyAssignment $assignment,
+        public ?string $ownerType,
     ) {}
 }

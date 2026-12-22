@@ -5,17 +5,15 @@ namespace Archetype\Codegen\Generator\Renderer;
 
 use Archetype\Codegen\Generator\GeneratorContext;
 use Archetype\Codegen\Generator\MethodScope;
-use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\ResultMapIr;
-use Archetype\Codegen\Planning\CrudSide;
-use Archetype\Codegen\Planning\LookupOldKeyPlan;
 use Archetype\Codegen\Planning\MapperWritePlan;
-use Archetype\Codegen\Planning\WriteGraphEmissionPath;
-use Archetype\Codegen\Planning\WriteGraphEvictionPlan;
+use Archetype\Codegen\Planning\SingleRowUpdatePlan;
+use Archetype\Codegen\Planning\SnapshotAction;
+use Archetype\Codegen\Planning\UpdateFieldPlan;
+use Archetype\Codegen\Planning\WriteOperationPlan;
 
 /**
- * @internal Shared identity checks, snapshot updates and cache effects for one graph method.
- * @phpstan-import-type ResolvedKey from L2CacheSyncRenderer
+ * @internal Identity checks, snapshot updates and cache effects for one write method.
  */
 final class WriteStateRenderer
 {
@@ -28,7 +26,7 @@ final class WriteStateRenderer
         private readonly L2CacheSyncRenderer $l2CacheSyncRenderer,
         public readonly MethodScope $scope,
     ) {
-        $this->paths = new MappedPathRenderer($context, $access, $scope);
+        $this->paths = new MappedPathRenderer($access, $scope);
     }
 
     public function forClosure(string ...$parameters): self
@@ -40,7 +38,6 @@ final class WriteStateRenderer
 
     /** @return string[] */
     public function renderStoredIdentity(
-        MapperIr $mapper,
         ResultMapIr $map,
         ?string $client,
         bool $insert,
@@ -56,7 +53,7 @@ final class WriteStateRenderer
             ];
         $lines[] = "\$this->snapshotStore->put({$type}, \$__key, \$__writeSnapshot, {$mask}, \$__tx, \$entity);";
         if ($map->hasCache()) {
-            array_push($lines, ...$this->renderEntityCacheSyncAfterWrite($mapper, $map, '$entity', '$__key', $client));
+            array_push($lines, ...$this->renderEntityCacheSyncAfterWrite($map, '$entity', '$__key', $client));
         }
         return $lines;
     }
@@ -82,42 +79,107 @@ final class WriteStateRenderer
         return $lines;
     }
 
-    /** @return string[] */
-    public function renderWriteIdentity(MapperIr $mapper, ResultMapIr $map, string $entity, bool $forUpdate = false): array
+    /** @return list<string> */
+    public function renderWriteIdentity(ResultMapIr $map, string $entity, bool $forUpdate = false): array
     {
-        $lines = $this->access->renderIdentityKeyLines($map, $entity);
-        if ($lines !== []) {
-            $type = $this->context->identityTypeLiteral($map);
-            $target = $forUpdate ? '$__managed = ' : '';
-            $lines[] = "{$target}\$this->identityStore->managedForWrite({$type}, \$__key, {$entity});";
-            if ($forUpdate) {
-                $snapshot = $this->context->methods($map)->snapshot;
-                $lines[] = "\$__writeSnapshot = \$this->{$snapshot}({$entity});";
-            }
+        $lines = $this->renderManagedIdentity($map, $entity, $forUpdate);
+        if ($forUpdate && $lines !== []) {
+            $snapshot = $this->context->methods($map)->snapshot;
+            $lines[] = "\$__writeSnapshot = \$this->{$snapshot}({$entity});";
         }
         return $lines;
     }
 
     /** @return list<string> */
-    public function renderWriteKeyCheck(MapperIr $mapper, ResultMapIr $map): array
+    public function renderManagedIdentity(ResultMapIr $map, string $entity, bool $remember): array
+    {
+        $lines = $this->access->renderIdentityKeyLines($map, $entity, $this->scope);
+        if ($lines !== []) {
+            $type = $this->context->identityTypeLiteral($map);
+            $target = $remember ? $this->scope->local('__managed') . ' = ' : '';
+            $key = $this->scope->local('__key');
+            $lines[] = "{$target}\$this->identityStore->managedForWrite({$type}, {$key}, {$entity});";
+        }
+        return $lines;
+    }
+
+    /** @return list<string> */
+    public function renderWriteKeyCheck(ResultMapIr $map, string $entity = '$entity'): array
+    {
+        if ($map->getIdProperties() === []) {
+            return [];
+        }
+        $changed = $this->keyChanged($map, $entity);
+        return [
+            "if ({$changed}) {",
+            "    throw new \\RuntimeException('Entity identifier changed during write for ' . {$entity}::class);",
+            '}',
+        ];
+    }
+
+    private function keyChanged(ResultMapIr $map, string $entity): string
     {
         $parts = [];
         foreach ($map->getIdProperties() as $property) {
-            $parts[] = $this->access->renderMappedRead($map, '$entity', $property);
+            $parts[] = $this->access->renderIdentityRead($map, $entity, $property);
         }
-        if ($parts === []) {
-            return [];
-        }
+        $key = $this->scope->local('__key');
+        $current = $this->scope->local('__currentKey');
+        $first = $this->scope->local('__keyPart0');
         // Re-encode a scalar only when its raw value changed (e.g. int to numeric string).
-        $changed = count($parts) === 1
-            ? "(\$__currentKey = {$parts[0]}) !== \$__keyPart0 && "
-            : '';
-        $value = count($parts) === 1 ? '$__currentKey' : '[' . implode(', ', $parts) . ']';
-        return [
-            "if ({$changed}\$__key !== \\Archetype\\Mapper\\IdentityKey::encode({$value})) {",
-            "    throw new \\RuntimeException('Entity identifier changed during write for ' . \$entity::class);",
-            '}',
+        $changed = count($parts) === 1 ? "({$current} = {$parts[0]}) !== {$first} && " : '';
+        $value = count($parts) === 1 ? $current : '[' . implode(', ', $parts) . ']';
+        return "{$changed}{$key} !== \\Archetype\\Mapper\\IdentityKey::encode({$value})";
+    }
+
+    /** Forward the binding output and the raw ID components in the mapper's identity order. */
+    public function updateArguments(SingleRowUpdatePlan $plan): string
+    {
+        $parts = [$this->scope->local('__bound')];
+        foreach ($plan->keyBindings as $i => $_) {
+            $parts[] = $this->scope->local('__keyPart' . $i);
+        }
+        return implode(', ', $parts);
+    }
+
+    /** @return array{list<string>, string, list<string>} Setup, data access arguments and confirmation. */
+    public function renderDirectUpdate(SingleRowUpdatePlan $plan, string $client, string $result): array
+    {
+        $entity = '$' . $plan->argument;
+        $type = $this->context->identityTypeLiteral($plan->map);
+        $before = $this->renderManagedIdentity($plan->map, $entity, true);
+        $key = $this->scope->local('__key');
+        $managed = $this->scope->local('__managed');
+        $original = $this->scope->local('__original');
+        $scope = $this->scope->local('__writeScope');
+        $bound = $this->scope->local('__bound');
+        $before[] = "{$original} = \$this->snapshotStore->get({$type}, {$key});";
+        $before[] = "{$scope} = \$this->context->directWriteScope({$type}, {$key}, " . $this->transactionExpr($client) . ');';
+        $test = $this->keyChanged($plan->map, $entity);
+        // A public caller may include arbitrary keys. Only the planned SET branches count.
+        $selected = $plan->masked ? 'array_intersect_key(' . self::renderFieldMask($plan->fields) . ', $fields)' : null;
+        [$snapshot, $mask] = self::boundSnapshot($plan, $bound, $selected);
+        // Only graph calls may cover pending graph operations. A direct statement covers fields.
+        $after = [
+            '$this->context->completeUpdate(',
+            "    {$type}, {$key}, {$managed} === {$entity} && {$original} !== null ? {$entity} : null,",
+            "    {$result}['rowCount'], {$scope},",
+            "    {$test},",
+            "    {$snapshot}, {$mask},",
+            ');',
         ];
+        return [$before, $this->updateArguments($plan), $after];
+    }
+
+    /** @return array{string, string} Snapshot values and the actual write mask. */
+    private static function boundSnapshot(SingleRowUpdatePlan $plan, string $bound, ?string $selected): array
+    {
+        $values = [];
+        foreach ($plan->fields as $property => $binding) {
+            $value = "{$bound}['{$binding}']";
+            $values[] = "'{$property}' => " . ($selected !== null ? "{$value} ?? null" : $value);
+        }
+        return ['[' . implode(', ', $values) . ']', $selected ?? self::renderFieldMask($plan->fields)];
     }
 
     /** @return list<string> */
@@ -134,7 +196,12 @@ final class WriteStateRenderer
         ];
     }
 
-    /** @param array<string, true> $fields */
+    public static function requireLoaded(UpdateFieldPlan $plan): string
+    {
+        return '$this->snapshotStore->requireLoaded($entity, ' . self::renderFieldMask($plan->required) . ');';
+    }
+
+    /** @param array<string, mixed> $fields */
     public static function renderFieldMask(array $fields): string
     {
         $items = [];
@@ -145,27 +212,56 @@ final class WriteStateRenderer
     }
 
     public function renderReadExpr(
-        MapperIr $mapper,
         ResultMapIr $resultMap,
         string $entityVar,
         string $property
     ): string {
-        return $this->paths->render($mapper, $resultMap, $entityVar, $property);
+        return $this->paths->render($this->context->mapping->objects->path($resultMap, $property), $entityVar);
     }
 
     /** @return string[] */
-    public function renderUpdateCacheSync(
-        MapperIr $mapper,
+    public function renderGraphUpdate(
         ResultMapIr $map,
-        ?string $client,
-        string $written
+        WriteOperationPlan $operation,
+        bool $partial,
     ): array {
-        $lines = [
-            'if ($__key !== null) {',
-            '    $__tx = ' . $this->transactionExpr($client) . ';',
-        ];
-        foreach ($this->renderStoredIdentity($mapper, $map, $client, false, $written) as $line) {
+        $effect = $partial ? $operation->partialSnapshot : $operation->snapshot;
+        if ($effect === SnapshotAction::NONE) {
+            return [];
+        }
+        $type = $this->context->identityTypeLiteral($map);
+        $client = $operation->client;
+        $tx = '$__tx = ' . $this->transactionExpr($client) . ';';
+        $plan = $operation->singleRow;
+        if ($plan !== null) {
+            $statement = var_export($operation->steps[0]->statementId, true);
+            $changed = $this->keyChanged($map, '$entity');
+            $bound = $this->scope->local('__bound');
+            // The graph already filtered this mask. Share it with the queue and rollback capture.
+            [$values, $written] = self::boundSnapshot($plan, $bound, $partial ? '$fields' : null);
+            $lines = [
+                $tx,
+                'if ($this->context->acceptUpdate(',
+                "    {$type}, \$__key, \$__managed, \$__affected,",
+                "    {$changed}, \$__tx, {$statement},",
+                ')) {',
+                "    \$__writeSnapshot = {$values};",
+                "    unset({$bound});",
+            ];
+        } else {
+            $written = $effect === SnapshotAction::MERGE ? '$fields' : 'null';
+            $lines = ['if ($__key !== null) {', '    ' . $tx];
+        }
+        if ($client !== null) {
+            $writer = $map->hasCache() ? ', $this' : '';
+            $lines[] = "    \$this->context->entityCaches?->evictAfterCommit({$type}, \$__key, \$__tx{$writer});";
+        }
+        foreach ($this->renderStoredIdentity($map, $client, false, $written) as $line) {
             $lines[] = '    ' . $line;
+        }
+        if ($plan !== null && ($partial || $operation->evictions !== [])) {
+            $lines[] = '} elseif ($__affected === 0) {';
+            $lines[] = $partial ? '    return [];' : '    return;';
         }
         $lines[] = '}';
         return $lines;
@@ -175,7 +271,6 @@ final class WriteStateRenderer
      * @return string[]
      */
     private function renderEntityCacheSyncAfterWrite(
-        MapperIr $mapper,
         ResultMapIr $resultMap,
         string $entityVar,
         string $keyExpr,
@@ -188,19 +283,26 @@ final class WriteStateRenderer
 
         $refreshPlan = $this->plan->operations[$resultMap->getId()]->refresh;
         if ($refreshPlan !== null) {
-            $argVars = [];
-            foreach ($refreshPlan->paramPropertyMap as $idx => $entry) {
+            $argVars = $normalize = [];
+            foreach ($refreshPlan->arguments as $idx => $entry) {
                 $argVar = $this->scope->fresh('__cacheArg' . $idx);
-                $setup[] = "{$argVar} = " . $this->renderReadExpr($mapper, $resultMap, $entityVar, $entry['property']) . ';';
+                $setup[] = "{$argVar} = " . $this->renderReadExpr($resultMap, $entityVar, $entry['property']) . ';';
                 $argVars[] = $argVar;
+                foreach (LookupRowRenderer::argument(
+                    $entry['type'], $argVar, "throw new \\UnexpectedValueException('Invalid ID for cache refresh');",
+                ) as $line) {
+                    $normalize[] = '    ' . $line;
+                }
             }
             $argsList = implode(', ', $argVars);
             $methodName = $refreshPlan->statementId;
+            $valid = LookupRowRenderer::canHydrate($refreshPlan, '$__cacheRefreshRows', '$__cacheRefreshRow', $argVars);
             $action = [
                 'try {',
+                ...$normalize,
                 "    \$__cacheRefreshRows = \$this->dataAccess->{$methodName}({$argsList});",
-                '    $__cacheRefreshRow = is_array($__cacheRefreshRows) ? ($__cacheRefreshRows[0] ?? null) : null;',
-                '    if (is_array($__cacheRefreshRow)) {',
+                '    $__cacheRefreshRow = $__cacheRefreshRows[0] ?? null;',
+                "    if ({$valid}) {",
                 "        \$this->l2EntityCacheStoreRow({$identityTypeLiteral}, {$keyExpr}, \$__cacheRefreshRow);",
                 '    } else {',
                 "        \$this->l2EntityCacheEvict({$identityTypeLiteral}, {$keyExpr});",
@@ -215,101 +317,6 @@ final class WriteStateRenderer
         return [...$setup, ...$this->l2CacheSyncRenderer->renderSyncAction(
             [], $action, $captureVars, $writeClient, $this->scope->local('__cacheTx'),
         )];
-    }
-
-    /**
-     * @param list<WriteGraphEvictionPlan> $plans
-     * @return array{string[], string[]}
-     */
-    public function renderCollectionEvictions(
-        MapperIr $mapper,
-        ResultMapIr $map,
-        array $plans,
-        string $entityVar,
-        ?string $writeClient,
-        ?string $fieldsVar = null,
-    ): array {
-        if ($plans === []) {
-            return [[], []];
-        }
-
-        $scope = $this->scope;
-        $setup = $action = $captures = [];
-        if (array_any($plans, static fn(WriteGraphEvictionPlan $plan): bool => $plan->snapshotFields !== null)) {
-            $type = $this->context->identityTypeLiteral($map);
-            $setup[] = "\$__collectionSnapshot = \$this->snapshotStore->get({$type}, \$__key);";
-        }
-        $counter = 0;
-        foreach ($plans as $plan) {
-            $owner = $plan->side === CrudSide::OWNER;
-            $counter++;
-            $order = array_keys($plan->currentProperties);
-            $recovery = match ($plan->path) {
-                WriteGraphEmissionPath::NO_SNAPSHOT_EVICT_CURRENT,
-                WriteGraphEmissionPath::SNAPSHOT_MISS_GUARDED => null,
-                WriteGraphEmissionPath::SNAPSHOT_MISS_WHERE_DUAL => $this->renderWhereKey(
-                    $plan, $mapper, $map, $entityVar, $counter,
-                ),
-                WriteGraphEmissionPath::SNAPSHOT_MISS_LOOKUP_DUAL,
-                WriteGraphEmissionPath::NO_SNAPSHOT_DELETE_LOOKUP_DUAL => $this->renderLookupKey(
-                    $plan->lookup, $mapper, $map, $entityVar, $counter,
-                ),
-            };
-
-            $prefix = $owner ? '__colCache' : '__colCacheTarget';
-            $currentSetup = $current = [];
-            foreach ($order as $idx => $name) {
-                $arg = $scope->fresh($prefix . 'Arg' . $counter . '_' . $idx);
-                $currentSetup[] = "{$arg} = " . $this->renderReadExpr($mapper, $map, $entityVar, $plan->currentProperties[$name]) . ';';
-                $current[$name] = $arg;
-            }
-            $previous = $plan->snapshotFields === null ? null : $this->l2CacheSyncRenderer->renderSnapshotKey(
-                $scope, $plan->snapshotFields, '$__collectionSnapshot', $prefix . 'OldArg', $counter,
-            );
-            [$prepare, $evict, $vars] = $this->l2CacheSyncRenderer->renderKeyEviction(
-                $scope, $plan->relationId, $order, $counter, [$currentSetup, $current],
-                $previous, $recovery, $plan->maskFields, $fieldsVar,
-            );
-            array_push($setup, ...$prepare);
-            array_push($captures, ...$vars);
-            array_push($action, ...$evict);
-        }
-
-        return [$setup, $this->l2CacheSyncRenderer->renderSyncAction([], $action, $captures, $writeClient, $scope->local('__cacheTx'))];
-    }
-
-    /** @return ResolvedKey */
-    private function renderWhereKey(
-        WriteGraphEvictionPlan $plan,
-        MapperIr $mapper,
-        ResultMapIr $map,
-        string $entityVar,
-        int $counter,
-    ): array {
-        $prefix = $plan->side === CrudSide::OWNER ? '__colCacheOwnerWhereArg' : '__colCacheTargetWhereArg';
-        $setup = $args = [];
-        foreach (array_keys($plan->currentProperties) as $idx => $name) {
-            $arg = $this->scope->fresh($prefix . $counter . '_' . $idx);
-            $setup[] = "{$arg} = " . $this->renderReadExpr($mapper, $map, $entityVar, $plan->whereProperties[$name]) . ';';
-            $args[$name] = $arg;
-        }
-        return [$setup, $args];
-    }
-
-    /** @return ResolvedKey */
-    private function renderLookupKey(
-        LookupOldKeyPlan $plan,
-        MapperIr $mapper,
-        ResultMapIr $resultMap,
-        string $entityVar,
-        int $counter,
-    ): array {
-        $expressions = [];
-        foreach ($plan->lookupArgs as $arg) {
-            $expressions[] = $this->renderReadExpr($mapper, $resultMap, $entityVar, $arg['property']);
-        }
-
-        return $this->l2CacheSyncRenderer->renderLookupKey($this->scope, $plan, $expressions, '__colCacheTargetLookupOldArg', $counter);
     }
 
     public function transactionExpr(?string $client): string

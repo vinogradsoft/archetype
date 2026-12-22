@@ -7,23 +7,24 @@ use Archetype\Codegen\Generator\GeneratorContext;
 use Archetype\Codegen\Generator\MethodScope;
 use Archetype\Codegen\Generator\PhpLiteral;
 use Archetype\Codegen\Ir\RelationMapIr;
-use Archetype\Codegen\Php\GeneratedNames;
-use Archetype\Codegen\Planning\BatchSelectPlan;
 use Archetype\Codegen\Planning\CompiledSelect;
-use Archetype\Codegen\Planning\DirectSelectPlan;
-use Archetype\Codegen\Planning\LazyRelationPlan;
-use Archetype\Codegen\Planning\PropertyAssignment;
 use Archetype\Codegen\Planning\RelationNode;
 use Archetype\Codegen\Planning\RelationPlan;
-use Archetype\Codegen\Planning\RelationSelect;
 
-final class RelationCodeRenderer
+/** @internal Assemble the root and joined paths in row order before publishing links. */
+final readonly class RelationCodeRenderer
 {
+    private RelationAssignmentRenderer $assignments;
+    private RelationSelectRenderer $selects;
+
     public function __construct(
-        private readonly GeneratorContext $context,
-        private readonly IdentityMapRenderer $identityMapRenderer,
-        private readonly MethodScope $scope,
-    ) {}
+        private GeneratorContext $context,
+        private IdentityMapRenderer $identityMapRenderer,
+        private MethodScope $scope,
+    ) {
+        $this->assignments = new RelationAssignmentRenderer($scope);
+        $this->selects = new RelationSelectRenderer($context, $identityMapRenderer, $scope);
+    }
 
     private function index(int $id): string
     {
@@ -70,21 +71,17 @@ final class RelationCodeRenderer
             $lines[] = $this->index($node->id) . ' = [];';
             $lines[] = $this->bucket($node) . ' = [];';
         }
-        $lines = array_merge($lines, $this->renderSelectRelationStateInit($selectRelations, 0));
+        array_push($lines, ...$this->selects->renderState($selectRelations, 0));
         foreach ($plan->deferred as $node) {
             $lines[] = "{$this->scope->local('newKeys' . $node->id)} = [];";
         }
         $lines[] = "foreach ({$data} as {$row}) {";
         $lines[] = "    {$rootKey} = {$rootKeyExpr};";
         $lines[] = "    if ({$rootKey} === null) {";
-        $lines[] = "        continue;";
+        $lines[] = "        throw new \\UnexpectedValueException('Incomplete root identity for {$methodName}');";
         $lines[] = "    }";
-        $lines[] = "    if (!isset({$rootIndex}[{$rootKey}])) {";
-        array_push($lines, ...$this->renderJoinedObject($relationRoot, $root, $rootKey, $row, 8, $plan));
-        $lines[] = "        {$rootIndex}[{$rootKey}] = {$root};";
-        $lines = array_merge($lines, $this->renderSelectRelations($relationRoot, $root, $row, 8, $plan));
-        $lines[] = "    }";
-        $lines = array_merge($lines, $this->renderRelationRowProcessing($relationRoot, $row, $rootKey, 4, $plan));
+        array_push($lines, ...$this->renderIndexedObject($relationRoot, $root, $rootKey, $row, 4, $plan));
+        array_push($lines, ...$this->renderRelationRowProcessing($relationRoot, $row, $rootKey, 4, $plan));
         $lines[] = "}";
         // The indexes already hold the objects. Publish only newly constructed ones after the last fetch.
         foreach ($plan->deferred as $node) {
@@ -96,8 +93,15 @@ final class RelationCodeRenderer
             $lines[] = "}";
             $lines[] = "unset({$keys});";
         }
-        $lines = array_merge($lines, $this->renderRelationAssignmentLoops($relationRoot, true, 0));
-        $lines = array_merge($lines, $this->renderSelectBatchRelations($plan, 0));
+        foreach ([$relationRoot, ...$relationNodes] as $parent) {
+            if ($parent->children !== []) {
+                array_push($lines, ...$this->renderJoinedLinks($parent));
+            }
+        }
+        if ($selectRelations !== []) {
+            $batches = new BatchSelectRenderer($this->context, $this->identityMapRenderer, $this->scope);
+            array_push($lines, ...$batches->render($plan, 0));
+        }
         $lines[] = $this->identityMapRenderer->scopeCheck($this->scope, $plan->refreshManaged);
 
         if ($indexed) {
@@ -108,7 +112,7 @@ final class RelationCodeRenderer
             $nullBlock = $returnAllowsNull
                 ? "if ({$item} === null) {\n            return null;\n        }"
                 : "if ({$item} === null) {\n            throw new \\RuntimeException('No rows returned for {$methodName}');\n        }";
-            $lines[] = "{$item} = {$rootIndex}[array_key_first({$rootIndex})] ?? null;";
+            $lines[] = "{$item} = {$rootIndex} === [] ? null : {$rootIndex}[array_key_first({$rootIndex})];";
             $lines[] = $nullBlock;
             $lines[] = "return {$item};";
         }
@@ -135,11 +139,36 @@ PHP;
     ): array {
         $lines = [];
         foreach ($node->children as $child) {
-            $lines = array_merge(
-                $lines,
-                $this->renderRelationRowNode($child, $rowVar, $parentKeyVar, $indent, $plan)
-            );
+            $owner = $this->index($node->id) . "[{$parentKeyVar}]";
+            $block = $this->renderRelationRowNode($child, $rowVar, $parentKeyVar, $indent, $plan);
+            array_push($lines, ...RelationAssignmentRenderer::forOwner($block, $child->ownerType, $owner, $indent));
         }
+        return $lines;
+    }
+
+    /** @return string[] */
+    private function renderIndexedObject(
+        RelationNode $node,
+        string $object,
+        string $key,
+        string $row,
+        int $indent,
+        RelationPlan $plan,
+    ): array {
+        $pad = str_repeat(' ', $indent);
+        $entry = $this->index($node->id) . "[{$key}]";
+        $lines = ["{$pad}if (!isset({$entry})) {"];
+        array_push($lines, ...$this->renderJoinedObject($node, $object, $key, $row, $indent + 4, $plan));
+        $lines[] = "{$pad}    {$entry} = {$object};";
+        array_push($lines, ...$this->selects->renderForOwner($node, $object, $row, $indent + 4, $plan));
+        if ($node->resultMap->hasDiscriminator()) {
+            $lines[] = "{$pad}} else {";
+            $prefix = var_export($node->prefix, true);
+            foreach ($this->identityMapRenderer->renderTypeCheck($node->resultMap, '$this', $entry, $row, $prefix) as $check) {
+                $lines[] = "{$pad}    {$check}";
+            }
+        }
+        $lines[] = "{$pad}}";
         return $lines;
     }
 
@@ -189,11 +218,9 @@ PHP;
                 $node->resultMap, '$this', $object, $key, $indent + 4, $this->scope, locked: $plan->refreshManaged,
             ));
         }
-        if ($plan->refreshManaged) {
-            $lines[] = "{$pad}} else {";
-            foreach ($this->identityMapRenderer->renderLockedRefresh($node->resultMap, '$this', $object, $key, $this->scope, $prefix) as $line) {
-                $lines[] = "{$pad}    {$line}";
-            }
+        $lines[] = "{$pad}} else {";
+        foreach ($this->identityMapRenderer->renderExisting($node->resultMap, '$this', $object, $key, $this->scope, $plan->refreshManaged, $prefix) as $line) {
+            $lines[] = "{$pad}    {$line}";
         }
         $lines[] = "{$pad}}";
         return $lines;
@@ -228,11 +255,7 @@ PHP;
 
         // Load each target once per path. Membership belongs to the parent, even on an index hit.
         $inside = str_repeat(' ', $inner);
-        $lines[] = "{$inside}if (!isset({$index}[{$key}])) {";
-        array_push($lines, ...$this->renderJoinedObject($node, $child, $key, $rowVar, $inner + 4, $plan));
-        $lines[] = "{$inside}    {$index}[{$key}] = {$child};";
-        array_push($lines, ...$this->renderSelectRelations($node, $child, $rowVar, $inner + 4, $plan));
-        $lines[] = "{$inside}}";
+        array_push($lines, ...$this->renderIndexedObject($node, $child, $key, $rowVar, $inner, $plan));
         $slot = $node->kind === RelationMapIr::KIND_COLLECTION ? "[{$key}]" : '';
         $lines[] = "{$inside}{$bucket}[{$parentKeyVar}]{$slot} = {$index}[{$key}];";
         array_push($lines, ...$this->renderRelationRowProcessing($node, $rowVar, $key, $inner, $plan));
@@ -242,472 +265,28 @@ PHP;
     }
 
     /** @return string[] */
-    private function renderSelectRelations(
-        RelationNode $node,
-        string $objVar,
-        string $rowVar,
-        int $indent,
-        RelationPlan $plan,
-    ): array {
-        $pad = str_repeat(' ', $indent);
-        $lines = [];
-        foreach ($node->selectRelations as $path) {
-            $relation = $path->load;
-            $id = $path->id;
-            $values = $arguments = $nulls = [];
-            foreach ($relation->columns as $name => $column) {
-                $source = var_export($path->prefix . $column, true);
-                $value = $this->scope->fresh('__relVal' . $id . '_' . count($values));
-                $lines[] = "{$pad}if (!array_key_exists({$source}, {$rowVar})) {";
-                $lines[] = "{$pad}    throw new \\RuntimeException('Missing column: ' . {$source});";
-                $lines[] = "{$pad}}";
-                $lines[] = "{$pad}{$value} = {$rowVar}[{$source}];";
-                $values[$name] = $value;
-                $arguments[] = var_export($name, true) . " => {$value}";
-                $nulls[] = "{$value} === null";
-            }
-            $params = '[' . implode(', ', $arguments) . ']';
-            $empty = $relation->kind === RelationMapIr::KIND_COLLECTION ? '[]' : 'null';
-            $lines[] = "{$pad}if (" . implode(' || ', $nulls) . ") {";
-            array_push($lines, ...$this->renderSelectionAssignment($path, $objVar, $empty, $indent + 4, false));
-            $lines[] = "{$pad}} else {";
-            foreach ($values as $name => $value) {
-                $type = $relation->argumentTypes[$name] ?? null;
-                if ($type === 'int') {
-                    $error = var_export("Expected integer key for {$relation->selectId}({$name})", true);
-                    $lines[] = "{$pad}    if (!is_int({$value})) {";
-                    $lines[] = "{$pad}        if (!is_string({$value}) || (string)(int){$value} !== {$value}) {";
-                    $lines[] = "{$pad}            throw new \\UnexpectedValueException({$error});";
-                    $lines[] = "{$pad}        }";
-                    $lines[] = "{$pad}        {$value} = (int){$value};";
-                    $lines[] = "{$pad}    }";
-                } elseif ($type === 'string') {
-                    $lines[] = "{$pad}    {$value} = (string){$value};";
-                }
-            }
-
-            $key = $this->scope->local('__relKey' . $id);
-            $value = $this->scope->local('__relValue' . $id);
-            if ($relation instanceof LazyRelationPlan) {
-                $class = '\\' . $relation->proxyClass;
-                $lines[] = "{$pad}    {$value} = {$class}::__lazyCreate();";
-                $lines[] = "{$pad}    {$value}->__lazyInit(\$this, {$params}, {$objVar});";
-                array_push($lines, ...$this->renderAssignment(
-                    $objVar, $path->assignment, $value, $indent + 4,
-                ));
-            } elseif ($relation instanceof BatchSelectPlan) {
-                $keyData = $relation->composite ? $params : reset($values);
-                $lines[] = "{$pad}    {$key} = " . $this->ownerKey($values) . ';';
-                $lines[] = "{$pad}    {$this->scope->local('__relKeys' . $id)}[{$key}] = {$keyData};";
-                $lines[] = "{$pad}    {$this->scope->local('__relObjects' . $id)}[{$key}][] = {$objVar};";
-            } elseif ($relation instanceof DirectSelectPlan) {
-                $cache = $this->scope->local('__relCache' . $id);
-                $args = implode(', ', $values);
-                $statement = $this->context->mapping->select($relation->selectId);
-                $method = $statement->id;
-                $lines[] = "{$pad}    {$key} = " . $this->ownerKey($values) . ';';
-                $lines[] = "{$pad}    if (!array_key_exists({$key}, {$cache})) {";
-                if ($relation->cacheId !== null) {
-                    array_push($lines, ...$this->renderCachedCollectionSelectLoad(
-                        $relation->cacheId, $statement, $args, $params, "{$cache}[{$key}]", $indent + 8,
-                    ));
-                } else {
-                    $lines[] = "{$pad}        {$cache}[{$key}] = \$this->{$method}({$args});";
-                    if ($statement->options->stream) {
-                        $lines[] = "{$pad}        {$cache}[{$key}] = iterator_to_array({$cache}[{$key}], false);";
-                    }
-                }
-                $lines[] = "{$pad}    }";
-                $lines[] = "{$pad}    {$value} = {$cache}[{$key}];";
-                array_push($lines, ...$this->renderSelectionAssignment(
-                    $path, $objVar, $value, $indent + 4, secondaryClient: $plan->secondaryClient($relation),
-                ));
-            }
-            $lines[] = "{$pad}}";
-        }
-        return $lines;
-    }
-
-    /** @param array<string, string> $values SQL expressions in single-select parameter order. */
-    private function ownerKey(array $values): string
+    private function renderJoinedLinks(RelationNode $node): array
     {
-        $parts = array_map(static fn(string $v): string => "(string)({$v})", $values);
-        return count($parts) === 1 ? reset($parts) : 'serialize([' . implode(', ', $parts) . '])';
-    }
-
-    /** @return string[] */
-    private function renderSelectionAssignment(
-        RelationSelect $path,
-        string $owner,
-        string $value,
-        int $indent,
-        bool $withBackref = true,
-        ?string $secondaryClient = null,
-    ): array {
-        $relation = $path->load;
-        $pad = str_repeat(' ', $indent);
-        $lines = [];
-        $source = null;
-        if ($secondaryClient !== null) {
-            $source = $this->scope->local('__sourceTx' . $path->id);
-            $client = var_export($secondaryClient, true);
-            $lines[] = "{$pad}{$source} ??= \$this->dataAccess->transactionExecutor({$client});";
-        }
-        $collection = $relation->kind === RelationMapIr::KIND_COLLECTION;
-        if ($withBackref && $relation->backref !== null) {
-            $item = $collection ? $this->scope->local('__relItem' . $path->id) : $value;
-            $lines[] = $collection
-                ? "{$pad}foreach ({$value} as {$item}) {"
-                : "{$pad}if ({$value} !== null) {";
-            array_push($lines, ...$this->renderAssignment(
-                $item, $relation->backref, $owner, $indent + 4, $source,
-            ));
-            $lines[] = "{$pad}}";
-        }
-        if ($collection && $relation->collectionClass !== null) {
-            $class = var_export($relation->collectionClass, true);
-            $collectionVar = $this->scope->local('__collection');
-            $lines[] = "{$pad}{$collectionVar} = \\Archetype\\Codegen\\Runtime\\CollectionHelper::build({$class}, {$value});";
-            $value = $collectionVar;
-        }
-        array_push($lines, ...$this->renderAssignment(
-            $owner, $path->assignment, $value, $indent, $source,
-        ));
-        return $lines;
-    }
-
-    /** @return string[] */
-    public function renderCachedCollectionSelectLoad(
-        string $cacheId,
-        CompiledSelect $statement,
-        string $args,
-        string $params,
-        string $result,
-        int $indent,
-    ): array {
-        $cacheKey = $this->scope->local('__relCacheKey');
-        $data = $this->scope->local('__relData');
-        $pad = str_repeat(' ', $indent);
-        $relation = var_export($cacheId, true);
-        $method = $statement->id;
-        return [
-            "{$pad}{$cacheKey} = \$this->l2CollectionCacheKey({$relation}, {$params});",
-            "{$pad}{$data} = \$this->l2CollectionCacheLoadRows({$relation}, {$cacheKey});",
-            "{$pad}if ({$data} === null) {",
-            "{$pad}    {$data} = \$this->dataAccess->{$method}({$args});",
-            "{$pad}    \$this->l2CollectionCacheStoreRows({$relation}, {$cacheKey}, {$data});",
-            "{$pad}}",
-            ...$this->renderHydrateRows($statement, $data, $result, $indent),
-        ];
-    }
-
-    /** @return list<string> */
-    public function renderHydrateRows(CompiledSelect $statement, string $source, string $result, int $indent): array
-    {
-        $itemRow = $this->scope->local('__itemRow');
-        $relTx = $this->scope->local('__relTx');
-        $hydrate = GeneratedNames::relationHydrator($statement->id);
-        $pad = str_repeat(' ', $indent);
-        if ($statement->relations !== null) {
-            return ["{$pad}{$result} = array_values(\$this->{$hydrate}({$source}));"];
-        }
-        $managed = $statement->rowTransaction;
-        $args = $managed ? "{$itemRow}, {$relTx}" : $itemRow;
-        $lines = $managed ? $this->identityMapRenderer->renderReadTransaction($statement, $relTx, $indent) : [];
-        $lines[] = "{$pad}{$result} = [];";
-        $lines[] = "{$pad}foreach ({$source} as {$itemRow}) {";
-        $lines[] = "{$pad}    {$result}[] = \$this->{$hydrate}({$args});";
-        $lines[] = "{$pad}}";
-        return $lines;
-    }
-
-    /** @return string[] */
-    private function renderSelectBatchRelations(RelationPlan $parentPlan, int $indent): array
-    {
-        $batches = array_filter($parentPlan->selects, static fn(RelationSelect $path): bool => $path->load instanceof BatchSelectPlan);
-        if ($batches === []) {
-            return [];
-        }
-        $groups = $this->scope->local('__groups');
-        $batchRows = $this->scope->local('__batchRows');
-        $batchTx = $this->scope->local('__batchTx');
-        $chunk = $this->scope->local('__chunk');
-        $batchRow = $this->scope->local('__row');
-        $items = $this->scope->local('__items');
-        $batchKey = $this->scope->local('__entityKey');
-        $cacheKeys = $this->scope->local('__cacheKeys');
-        $owner = $this->scope->local('__owner');
-        $key = $this->scope->local('__key');
-        $storeRows = $this->scope->local('__storeRows');
-        $parents = $this->scope->local('__parents');
-        $parent = $this->scope->local('__parent');
-        $value = $this->scope->local('__value');
-        $lines = [];
-        $pad = str_repeat(' ', $indent);
-        foreach ($batches as $path) {
-            $relation = $path->load;
-            $statement = $this->context->mapping->select($relation->batchSelectId);
-            $method = $statement->id;
-            $plan = $statement->relations;
-            $keys = $this->scope->local('__relKeys' . $path->id);
-            $objects = $this->scope->local('__relObjects' . $path->id);
-            $lines[] = "{$pad}if ({$keys} !== []) {";
-            $lines[] = "{$pad}    {$groups} = [];";
-            $row = null;
-            if ($plan !== null) {
-                $lines[] = "{$pad}    {$batchRows} = [];";
-            } else {
-                $args = $batchRow;
-                if ($statement->rowTransaction) {
-                    array_push($lines, ...$this->identityMapRenderer->renderReadTransaction($statement, $batchTx, $indent + 4));
-                    $args .= ", {$batchTx}";
-                }
-                $row = '$this->' . GeneratedNames::relationHydrator($method) . "({$args})";
-            }
-            $cache = $relation->cacheId;
-            if ($cache !== null) {
-                $literal = var_export($cache, true);
-                array_push($lines, ...$this->renderBatchCacheHits($relation, $row, $literal, $keys, $pad . '    '));
-            }
-            $chunks = $relation->batchChunk !== null
-                ? "array_chunk({$keys}, {$relation->batchChunk})"
-                : "({$keys} === [] ? [] : [array_values({$keys})])";
-            $lines[] = "{$pad}    foreach ({$chunks} as {$chunk}) {";
-            $lines[] = "{$pad}        foreach (\$this->dataAccess->{$method}({$chunk}) as {$batchRow}) {";
-            if ($plan === null) {
-                array_push($lines, ...$this->renderBatchGrouping($relation, $method, $row, $pad . '            '));
-                $lines[] = "{$pad}        }";
-                $lines[] = "{$pad}    }";
-            } else {
-                // Nested relations use one index across all chunks and hits to coalesce joined rows.
-                $hydrate = GeneratedNames::relationHydrator($method);
-                $lines[] = "{$pad}            {$batchRows}[] = {$batchRow};";
-                $lines[] = "{$pad}        }";
-                $lines[] = "{$pad}    }";
-                $entityKey = $this->context->renderInlineKeyExpr($batchRow, $plan->root->idColumns, '');
-                $lines[] = "{$pad}    {$items} = \$this->{$hydrate}({$batchRows});";
-                $lines[] = "{$pad}    foreach ({$batchRows} as {$batchRow}) {";
-                $lines[] = "{$pad}        {$batchKey} = {$entityKey};";
-                $lines[] = "{$pad}        if ({$batchKey} === null) {";
-                $lines[] = "{$pad}            continue;";
-                $lines[] = "{$pad}        }";
-                array_push($lines, ...$this->renderBatchGrouping($relation, $method, null, $pad . '        '));
-                $lines[] = "{$pad}    }";
-                $lines[] = "{$pad}    unset({$batchRows}, {$items});";
-            }
-            if ($cache !== null) {
-                $lines[] = "{$pad}    foreach ({$cacheKeys} as {$owner} => {$key}) {";
-                $lines[] = "{$pad}        \$this->l2CollectionCacheStoreRows({$literal}, {$key}, {$storeRows}[{$owner}] ?? []);";
-                $lines[] = "{$pad}    }";
-                $lines[] = "{$pad}    unset({$storeRows}, {$cacheKeys});";
-            }
-            $lines[] = "{$pad}    foreach ({$objects} as {$owner} => {$parents}) {";
-            $group = "{$groups}[{$owner}] ?? []";
-            if ($plan !== null) {
-                $group = "array_values({$group})";
-            }
-            $lines[] = "{$pad}        {$value} = {$group};";
-            if ($relation->kind === RelationMapIr::KIND_ASSOCIATION) {
-                $lines[] = "{$pad}        {$value} = {$value}[0] ?? null;";
-            }
-            $lines[] = "{$pad}        foreach ({$parents} as {$parent}) {";
-            array_push($lines, ...$this->renderSelectionAssignment(
-                $path, $parent, $value, $indent + 12, secondaryClient: $parentPlan->secondaryClient($relation),
-            ));
-            $lines[] = "{$pad}        }";
-            $lines[] = "{$pad}    }";
-            $lines[] = "{$pad}}";
-        }
-        return $lines;
-    }
-
-    /** @return string[] */
-    private function renderBatchCacheHits(
-        BatchSelectPlan $relation,
-        ?string $row,
-        string $literal,
-        string $keys,
-        string $pad,
-    ): array {
-        $parameters = $this->scope->local('__params');
-        $cacheKeys = $this->scope->local('__cacheKeys');
-        $storeRows = $this->scope->local('__storeRows');
-        $owner = $this->scope->local('__owner');
-        $key = $this->scope->local('__key');
-        $hit = $this->scope->local('__hit');
-        $batchRow = $this->scope->local('__row');
-        $batchRows = $this->scope->local('__batchRows');
-        $groups = $this->scope->local('__groups');
-        $params = $relation->composite
-            ? $parameters
-            : '[' . var_export(array_key_first($relation->columns), true) . " => {$parameters}]";
-        $lines = [
-            "{$pad}{$cacheKeys} = {$storeRows} = [];",
-            "{$pad}if (\$this->l2CollectionCacheReadPersister({$literal}) !== null) {",
-            "{$pad}    foreach ({$keys} as {$owner} => {$parameters}) {",
-            "{$pad}        {$key} = \$this->l2CollectionCacheKey({$literal}, {$params});",
-            "{$pad}        {$hit} = \$this->l2CollectionCacheLoadRows({$literal}, {$key});",
-            "{$pad}        if ({$hit} === null) {",
-            "{$pad}            {$cacheKeys}[{$owner}] = {$key};",
-            "{$pad}            continue;",
-            "{$pad}        }",
-            "{$pad}        unset({$keys}[{$owner}]);",
-        ];
-        $lines[] = "{$pad}        foreach ({$hit} as {$batchRow}) {";
-        $lines[] = $row === null
-            ? "{$pad}            {$batchRows}[] = {$batchRow};"
-            : "{$pad}            {$groups}[{$owner}][] = {$row};";
-        $lines[] = "{$pad}        }";
-        $lines[] = "{$pad}    }";
-        $lines[] = "{$pad}    unset({$hit});";
-        $lines[] = "{$pad}}";
-        return $lines;
-    }
-
-    /** @return string[] */
-    private function renderBatchGrouping(BatchSelectPlan $relation, string $method, ?string $hydrate, string $pad): array
-    {
-        $batchRow = $this->scope->local('__row');
-        $owner = $this->scope->local('__owner');
-        $groups = $this->scope->local('__groups');
-        $entityKey = $this->scope->local('__entityKey');
-        $items = $this->scope->local('__items');
-        $cacheKeys = $this->scope->local('__cacheKeys');
-        $storeRows = $this->scope->local('__storeRows');
-        // A managed entity may already have a pending foreign-key edit. SQL owns membership.
-        $parts = [];
-        foreach ($relation->columns as $param => $column) {
-            $source = var_export($column, true);
-            $error = var_export("Missing batch key column '{$column}' in '{$method}'", true);
-            $parts[$param] = "{$batchRow}[{$source}] ?? throw new \\RuntimeException({$error})";
-        }
-        $lines = ["{$pad}{$owner} = " . $this->ownerKey($parts) . ';'];
-        $lines[] = $hydrate !== null
-            ? "{$pad}{$groups}[{$owner}][] = {$hydrate};"
-            : "{$pad}{$groups}[{$owner}][{$entityKey}] = {$items}[{$entityKey}];";
-        if ($relation->cacheId !== null) {
-            $lines[] = "{$pad}if (isset({$cacheKeys}[{$owner}])) {";
-            $lines[] = "{$pad}    {$storeRows}[{$owner}][] = {$batchRow};";
-            $lines[] = "{$pad}}";
-        }
-        return $lines;
-    }
-
-    /** @return string[] */
-    private function renderRelationAssignmentLoops(RelationNode $node, bool $isRoot, int $indent): array
-    {
-        $lines = [];
-        if ($node->children !== []) {
-            $indexVar = $this->index($node->id);
-            $keyVar = $isRoot ? $this->scope->local('rootKey') : $this->scope->local('relKey' . $node->id);
-            $objVar = $isRoot ? $this->scope->local('root') : $this->scope->local('rel' . $node->id);
-
-            $pad = str_repeat(' ', $indent);
-            $lines[] = "{$pad}foreach ({$indexVar} as {$keyVar} => {$objVar}) {";
-            $innerIndent = $indent + 4;
-            $padInner = str_repeat(' ', $innerIndent);
-
-            foreach ($node->children as $child) {
-                $assignment = $child->assignment;
-                $bucketVar = $this->bucket($child);
-                $collectionClass = $child->collectionClass;
-                $collectionClassExpr = $collectionClass !== null ? var_export($collectionClass, true) : null;
-                $backref = $child->backref;
-                if ($child->kind === RelationMapIr::KIND_ASSOCIATION) {
-                    $childVar = $this->scope->local('relChild' . $child->id);
-                    $lines[] = "{$padInner}{$childVar} = {$bucketVar}[{$keyVar}] ?? null;";
-                    if ($backref !== null) {
-                        $lines[] = "{$padInner}if ({$childVar} !== null) {";
-                        array_push($lines, ...$this->renderAssignment($childVar, $backref, $objVar, $innerIndent + 4));
-                        $lines[] = "{$padInner}}";
-                    }
-                    array_push($lines, ...$this->renderAssignment($objVar, $assignment, $childVar, $innerIndent));
-                } else {
-                    $listVar = $this->scope->local('list' . $child->id);
-                    $lines[] = "{$padInner}{$listVar} = array_values({$bucketVar}[{$keyVar}] ?? []);";
-                    $lines[] = "{$padInner}unset({$bucketVar}[{$keyVar}]);";
-                    if ($backref !== null) {
-                        $itemVar = $this->scope->local('relItem' . $child->id);
-                        $lines[] = "{$padInner}foreach ({$listVar} as {$itemVar}) {";
-                        array_push($lines, ...$this->renderAssignment($itemVar, $backref, $objVar, $innerIndent + 4));
-                        $lines[] = "{$padInner}}";
-                    }
-                    if ($collectionClassExpr !== null) {
-                        $valueVar = $this->scope->local('relValue' . $child->id);
-                        $lines[] = "{$padInner}{$valueVar} = \\Archetype\\Codegen\\Runtime\\CollectionHelper::build({$collectionClassExpr}, {$listVar});";
-                    } else {
-                        $valueVar = $listVar;
-                    }
-                    array_push($lines, ...$this->renderAssignment($objVar, $assignment, $valueVar, $innerIndent));
-                }
-            }
-
-            $lines[] = "{$pad}}";
-        }
-
+        $index = $this->index($node->id);
+        $key = $this->scope->local($node->id === 0 ? 'rootKey' : 'relKey' . $node->id);
+        $owner = $this->scope->local($node->id === 0 ? 'root' : 'rel' . $node->id);
+        $lines = ["foreach ({$index} as {$key} => {$owner}) {"];
         foreach ($node->children as $child) {
-            if ($child->children !== []) {
-                $lines = array_merge($lines, $this->renderRelationAssignmentLoops($child, false, $indent));
+            $bucket = $this->bucket($child);
+            if ($child->kind === RelationMapIr::KIND_ASSOCIATION) {
+                $value = $this->scope->local('relChild' . $child->id);
+                $block = ["    {$value} = {$bucket}[{$key}] ?? null;"];
+            } else {
+                $value = $this->scope->local('list' . $child->id);
+                $block = [
+                    "    {$value} = array_values({$bucket}[{$key}] ?? []);",
+                    "    unset({$bucket}[{$key}]);",
+                ];
             }
+            array_push($block, ...$this->assignments->renderLink($child, $owner, $value, 4));
+            array_push($lines, ...RelationAssignmentRenderer::forOwner($block, $child->ownerType, $owner, 4));
         }
-
-        return $lines;
-    }
-
-    /**
-     * @param RelationSelect[] $selectRelations
-     * @return string[]
-     */
-    private function renderSelectRelationStateInit(array $selectRelations, int $indent): array
-    {
-        $pad = str_repeat(' ', $indent);
-        $lines = [];
-        foreach ($selectRelations as $path) {
-            $relation = $path->load;
-            if ($relation instanceof LazyRelationPlan) {
-                continue;
-            }
-            if ($relation instanceof BatchSelectPlan) {
-                $objectsVar = $this->scope->local('__relObjects' . $path->id);
-                $keysVar = $this->scope->local('__relKeys' . $path->id);
-                $lines[] = "{$pad}{$objectsVar} = [];";
-                $lines[] = "{$pad}{$keysVar} = [];";
-                continue;
-            }
-
-            $cacheVar = $this->scope->local('__relCache' . $path->id);
-            $lines[] = "{$pad}{$cacheVar} = [];";
-        }
-
-        return $lines;
-    }
-
-    /** @return list<string> */
-    public function renderAssignment(
-        string $objVar,
-        PropertyAssignment $assignment,
-        string $valueExpr,
-        int $indent,
-        ?string $source = null,
-        bool $lazyLoad = false,
-    ): array {
-        $pad = str_repeat(' ', $indent);
-        $propExpr = var_export($assignment->property, true);
-        $readTx = $this->scope->local('__readTx');
-        $transactions = [$readTx => "{$readTx} !== null"];
-        if (!$lazyLoad) {
-            $transactions[$readTx] .= " && !isset({$this->scope->local('__newOwners')}[spl_object_id({$objVar})])";
-        }
-        if ($source !== null) {
-            $transactions[$source] = "{$source} !== {$readTx}";
-        }
-        $lines = [];
-        foreach ($transactions as $tx => $condition) {
-            $lines[] = "{$pad}if ({$condition}) {";
-            $lines[] = "{$pad}    \$this->identityStore->trackRelation({$tx}, {$objVar}, {$propExpr}, {$valueExpr});";
-            $lines[] = "{$pad}}";
-        }
-        array_push($lines, ...MappedStateRenderer::renderAssignment($this->scope, $assignment, $objVar, $valueExpr, $pad));
+        $lines[] = '}';
         return $lines;
     }
 }

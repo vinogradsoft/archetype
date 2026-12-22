@@ -3,8 +3,8 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Planning;
 
-use Archetype\Codegen\Analysis\Discriminator;
 use Archetype\Codegen\Ir\ResultMapIr;
+use Archetype\Codegen\Linking\LinkedMapping;
 
 /** @internal Only selected methods can require a new object or refill an existing one. */
 final class HydrationTargets
@@ -17,11 +17,10 @@ final class HydrationTargets
     public array $embedded = [];
 
     /**
-     * @param array<string, Discriminator> $discriminators
      * @param array<string, CompiledSelect|CompiledDml> $statements
      * @param array<string, LazyRelationPlan> $lazy
      */
-    public function __construct(private readonly array $discriminators, array $statements, array $lazy)
+    public function __construct(private readonly LinkedMapping $linked, array $statements, array $lazy)
     {
         foreach ($statements as $statement) {
             $map = $statement->map;
@@ -56,7 +55,7 @@ final class HydrationTargets
         if ((!$build || isset($this->build[$id])) && (!$refresh || isset($this->refresh[$id]))) {
             return;
         }
-        $discriminator = $this->discriminators[$id] ?? null;
+        $discriminator = $this->linked->discriminators[$id] ?? null;
         if ($discriminator !== null) {
             foreach ($discriminator->targets as $target) {
                 $this->record($target, $build, $refresh);
@@ -71,8 +70,8 @@ final class HydrationTargets
         if ($refresh) {
             $this->refresh[$id] = true;
         }
-        foreach ($map->getEmbeddables() as $ref) {
-            $this->embedded[$ref->getMapId()] = true;
+        foreach ($this->linked->resultColumns[$id]->embedded as $ref) {
+            $this->embedded[$ref->target->getId()] = true;
         }
     }
 }

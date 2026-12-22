@@ -12,9 +12,59 @@
     </xs:restriction>
   </xs:simpleType>
 
+  <xs:simpleType name="mapperInterfaceType">
+    <xs:restriction base="xs:string">
+      <xs:pattern value="(\\*[A-Za-z_][A-Za-z0-9_]*(\\[A-Za-z_][A-Za-z0-9_]*)*)?"/>
+    </xs:restriction>
+  </xs:simpleType>
+
   <xs:simpleType name="upsertDialectType">
     <xs:restriction base="xs:token">
       <xs:pattern value="[pP][gG]|[pP][oO][sS][tT][gG][rR][eE][sS]([qQ][lL])?|[mM][yY][sS][qQ][lL]|[mM][aA][rR][iI][aA][dD][bB]"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <xs:simpleType name="returningType">
+    <xs:restriction base="xs:token">
+      <xs:pattern value="(\*|[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*)?"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <xs:simpleType name="selectKeyOrderType">
+    <xs:restriction base="xs:token">
+      <xs:pattern value="([aA][fF][tT][eE][rR])?"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <xs:simpleType name="selectLookupType">
+    <xs:restriction base="xs:string">
+      <xs:enumeration value="primaryKey"/>
+      <xs:enumeration value="cache"/>
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:simpleType name="selectResultType">
+    <xs:restriction base="xs:token">
+      <xs:pattern value="(int|float|string|bool|array)?"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <xs:simpleType name="fieldCastType">
+    <xs:restriction base="xs:token">
+      <xs:pattern value="(strict:)?(int|float|string|bool)|(enum|class):\\*[A-Za-z_][A-Za-z0-9_]*(\\[A-Za-z_][A-Za-z0-9_]*)*(::[A-Za-z_][A-Za-z0-9_]*)?"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <xs:simpleType name="constructorModeType">
+    <xs:restriction base="xs:token">
+      <xs:enumeration value="none"/>
+      <xs:enumeration value="auto"/>
+      <xs:enumeration value="explicit"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <xs:simpleType name="selectKeyResultType">
+    <xs:restriction base="xs:token">
+      <xs:pattern value="(int|string)?"/>
     </xs:restriction>
   </xs:simpleType>
 
@@ -60,9 +110,10 @@
         <xs:any namespace="##other" processContents="lax"/>
       </xs:choice>
       <xs:attribute name="namespace" type="mapperNamespaceType" use="required"/>
-      <xs:attribute name="interface" type="xs:string"/>
+      <xs:attribute name="interface" type="mapperInterfaceType"/>
       <xs:attribute name="name" type="identifierType"/>
       <xs:attribute name="classPrefix" type="identifierType"/>
+      <xs:attribute name="constructor" type="constructorModeType"/>
       <xs:attribute name="globalFilter" type="xs:string"/>
       <xs:attribute name="tenantColumn" type="xs:string"/>
       <xs:attribute name="tenantParam" type="identifierType"/>
@@ -99,6 +150,7 @@
       <xs:attribute name="id" type="identifierType" use="required"/>
       <xs:attribute name="type" type="xs:string" use="required"/>
       <xs:attribute name="idStrategy" type="xs:string"/>
+      <xs:attribute name="constructor" type="constructorModeType"/>
       <xs:attribute name="insert" type="xs:string"/>
       <xs:attribute name="update" type="xs:string"/>
       <xs:attribute name="delete" type="xs:string"/>
@@ -115,7 +167,7 @@
       </xs:choice>
       <xs:attribute name="id" type="identifierType" use="required"/>
       <xs:attribute name="type" type="xs:string" use="required"/>
-      <xs:attribute name="constructor" type="xs:string"/>
+      <xs:attribute name="constructor" type="constructorModeType"/>
       <xs:attribute name="nullIfAll" type="boolTextType"/>
       <xs:attribute name="nullIfAny" type="boolTextType"/>
       <xs:anyAttribute processContents="lax"/>
@@ -131,7 +183,7 @@
             <xs:attribute name="access" type="xs:string"/>
             <xs:attribute name="method" type="identifierType"/>
             <xs:attribute name="converter" type="xs:string"/>
-            <xs:attribute name="cast" type="xs:string"/>
+            <xs:attribute name="cast" type="fieldCastType"/>
             <xs:attribute name="secret" type="xs:boolean"/>
           </xs:complexType>
         </xs:element>
@@ -206,7 +258,8 @@
         <xs:extension base="LooseNodeType">
           <xs:attribute name="id" type="identifierType" use="required"/>
           <xs:attribute name="resultMap" type="identifierType"/>
-          <xs:attribute name="resultType" type="xs:string"/>
+          <xs:attribute name="resultType" type="selectResultType"/>
+          <xs:attribute name="lookup" type="selectLookupType"/>
           <xs:attribute name="criteria" type="identifierType"/>
           <xs:attribute name="projection" type="identifierType"/>
           <xs:attribute name="pagination" type="identifierType"/>
@@ -230,7 +283,7 @@
           <xs:attribute name="upsert" type="upsertDialectType"/>
           <xs:attribute name="upsertConflict" type="xs:string"/>
           <xs:attribute name="upsertUpdate" type="xs:string"/>
-          <xs:attribute name="returning" type="xs:string"/>
+          <xs:attribute name="returning" type="returningType"/>
           <xs:anyAttribute processContents="lax"/>
         </xs:extension>
       </xs:complexContent>
@@ -276,7 +329,7 @@
     <xs:complexType>
       <xs:attribute name="property" type="identifierType" use="required"/>
       <xs:attribute name="column" type="xs:string" use="required"/>
-      <xs:attribute name="cast" type="xs:string"/>
+      <xs:attribute name="cast" type="fieldCastType"/>
       <xs:attribute name="converter" type="xs:string"/>
       <xs:anyAttribute processContents="lax"/>
     </xs:complexType>
@@ -286,7 +339,7 @@
     <xs:complexType>
       <xs:attribute name="property" type="identifierType" use="required"/>
       <xs:attribute name="column" type="xs:string" use="required"/>
-      <xs:attribute name="cast" type="xs:string"/>
+      <xs:attribute name="cast" type="fieldCastType"/>
       <xs:attribute name="converter" type="xs:string"/>
       <xs:attribute name="required" type="boolTextType"/>
       <xs:anyAttribute processContents="lax"/>
@@ -479,8 +532,8 @@
       <xs:complexContent>
         <xs:extension base="LooseNodeType">
           <xs:attribute name="keyProperty" type="xs:string"/>
-          <xs:attribute name="resultType" type="xs:string"/>
-          <xs:attribute name="order" type="xs:string"/>
+          <xs:attribute name="resultType" type="selectKeyResultType"/>
+          <xs:attribute name="order" type="selectKeyOrderType"/>
           <xs:anyAttribute processContents="lax"/>
         </xs:extension>
       </xs:complexContent>

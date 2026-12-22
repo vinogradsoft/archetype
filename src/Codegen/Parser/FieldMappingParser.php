@@ -7,7 +7,9 @@ use Archetype\Codegen\Ir\FieldMapIr;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\PropertyMapFieldIr;
 use Archetype\Codegen\Ir\PropertyMapIr;
+use Archetype\Codegen\Ir\ScalarType;
 use Archetype\Codegen\MappingException;
+use Archetype\Util\Identifier;
 use DOMElement;
 
 /** @internal */
@@ -54,10 +56,10 @@ final class FieldMappingParser
         $fieldWriteAccess ??= $fieldAssignAccess;
         $getter = $this->readOptionalNonEmptyAttribute($child, 'getter');
         $setter = $this->readOptionalNonEmptyAttribute($child, 'setter');
-        if ($getter !== null && !$this->isValidIdentifier($getter)) {
+        if ($getter !== null && !Identifier::isValid($getter)) {
             throw new MappingException("Invalid getter '{$getter}' in {$context} '{$id}' field '{$property}'");
         }
-        if ($setter !== null && !$this->isValidIdentifier($setter)) {
+        if ($setter !== null && !Identifier::isValid($setter)) {
             throw new MappingException("Invalid setter '{$setter}' in {$context} '{$id}' field '{$property}'");
         }
         if ($fieldReadAccess !== null) {
@@ -76,13 +78,13 @@ final class FieldMappingParser
             throw new MappingException("{$context} field cannot define both converter and cast");
         }
         if ($cast !== null && !$this->isSupportedCast($cast)) {
-            throw new MappingException("Unsupported cast '{$cast}' in {$context}");
+            throw $this->elementError($child, "Unsupported cast '{$cast}' in {$context} '{$id}.{$property}'", $property);
         }
 
         if ($this->isNestedProperty($property)) {
             throw new MappingException("Nested property paths are not allowed: {$property}");
         }
-        if (!$this->isValidIdentifier($property)) {
+        if (!Identifier::isValid($property)) {
             throw new MappingException("Invalid field property '{$property}' in {$context} '{$id}'");
         }
 
@@ -104,7 +106,7 @@ final class FieldMappingParser
     {
         $this->assertAllowedAttributes($node, ['id', 'type', 'access']);
         $id = $this->requireAttribute($node, 'id');
-        if (!$this->isValidIdentifier($id)) {
+        if (!Identifier::isValid($id)) {
             throw new MappingException("Invalid propertyMap id: {$id}");
         }
         $type = $this->requireAttribute($node, 'type');
@@ -121,7 +123,7 @@ final class FieldMappingParser
             }
             $this->assertLeaf($child, ['name', 'access', 'method', 'converter', 'cast', 'secret']);
             $name = $this->requireAttribute($child, 'name');
-            if (!$this->isValidIdentifier($name) || $this->isNestedProperty($name)) {
+            if (!Identifier::isValid($name) || $this->isNestedProperty($name)) {
                 throw new MappingException("Invalid property name '{$name}' in <propertyMap>");
             }
             if (isset($seen[$name])) {
@@ -134,7 +136,7 @@ final class FieldMappingParser
                 $this->assertPropertyAccess($propAccess, 'property');
             }
             $method = $this->readOptionalNonEmptyAttribute($child, 'method');
-            if ($method !== null && !$this->isValidIdentifier($method)) {
+            if ($method !== null && !Identifier::isValid($method)) {
                 throw new MappingException("Invalid property method '{$method}' for '{$name}' in <propertyMap>");
             }
             if ($propAccess === PropertyMapIr::ACCESS_METHOD && $method === null) {
@@ -159,7 +161,7 @@ final class FieldMappingParser
                 throw new MappingException("property cannot define both converter and cast in <propertyMap>");
             }
             if ($cast !== null && !$this->isSupportedCast($cast)) {
-                throw new MappingException("Unsupported cast '{$cast}' in <propertyMap>");
+                throw $this->elementError($child, "Unsupported cast '{$cast}' in <propertyMap> '{$id}.{$name}'", $name);
             }
 
             $map->addProperty(new PropertyMapFieldIr($name, $propAccess, $method, $converter, $cast));
@@ -170,44 +172,13 @@ final class FieldMappingParser
 
     private function isSupportedCast(string $cast): bool
     {
-        if (in_array($cast, ['int', 'float', 'string', 'bool'], true)) {
-            return true;
-        }
-        if ($this->isStrictCast($cast)) {
-            return true;
-        }
         if (!str_starts_with($cast, 'class:') && !str_starts_with($cast, 'enum:')) {
-            return false;
+            $type = str_starts_with($cast, 'strict:') ? substr($cast, strlen('strict:')) : $cast;
+            return ScalarType::tryFrom($type) !== null;
         }
-        $spec = substr($cast, strpos($cast, ':') + 1);
-        if ($spec === '') {
-            return false;
-        }
+        [, $spec] = explode(':', $cast, 2);
         $parts = explode('::', $spec, 2);
-        $class = $parts[0];
-        if (!$this->isValidClassName($class)) {
-            return false;
-        }
-        $normalized = ltrim($class, '\\');
-        $classParts = explode('\\', $normalized);
-        $short = end($classParts) ?: '';
-        if ($short === '' || $this->isReservedPhpIdentifier($short)) {
-            return false;
-        }
-        if (isset($parts[1])) {
-            $method = $parts[1];
-            return $method !== '' && $this->isValidIdentifier($method);
-        }
-        return true;
-    }
-
-    private function isStrictCast(string $cast): bool
-    {
-        if (!str_starts_with($cast, 'strict:')) {
-            return false;
-        }
-        $type = substr($cast, strlen('strict:'));
-        return in_array($type, ['int', 'float', 'string', 'bool'], true);
+        return $this->isValidPhpClassName($parts[0]) && (!isset($parts[1]) || Identifier::isValid($parts[1]));
     }
 
     private function assertPropertyAccess(string $access, string $context): void

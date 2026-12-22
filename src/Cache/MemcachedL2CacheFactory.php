@@ -14,8 +14,7 @@ final class MemcachedL2CacheFactory implements L2CacheFactory
     /** @var array<string, Region> */
     private array $queryRegions = [];
 
-    /** @var array<string, TimestampRegion> */
-    private array $timestampRegions = [];
+    private ?QueryRevisions $queryRevisions = null;
 
     public function __construct(
         private readonly \Memcached $memcached,
@@ -23,7 +22,8 @@ final class MemcachedL2CacheFactory implements L2CacheFactory
         private readonly string $namespace = 'archetype:l2',
         private readonly int $lockLifetime = 5,
         private readonly int $lockWaitTimeoutMs = 1000,
-        private readonly int $lockRetryDelayUs = 1000
+        private readonly int $lockRetryDelayUs = 1000,
+        private readonly ?string $queryRevisionDirectory = null,
     ) {
     }
 
@@ -73,13 +73,11 @@ final class MemcachedL2CacheFactory implements L2CacheFactory
     }
 
     #[\Override]
-    public function getTimestampRegion(string $regionName = 'timestamps'): TimestampRegion
+    public function getQueryRevisions(): QueryRevisions
     {
-        return $this->timestampRegions[$regionName] ??= new MemcachedTimestampRegion(
-            $this->memcached,
-            $regionName,
-            'timestamp',
-            $this->namespace
+        return $this->queryRevisions ??= new FileQueryRevisions(
+            $this->queryRevisionDirectory ?? throw new \LogicException('Shared query caching requires queryRevisionDirectory.'),
+            $this->namespace,
         );
     }
 }

@@ -8,6 +8,7 @@ use Archetype\Codegen\Ir\WriteEmbeddableIr;
 use Archetype\Codegen\Ir\WriteFieldIr;
 use Archetype\Codegen\Ir\WriteMapIr;
 use Archetype\Codegen\MappingException;
+use Archetype\Util\Identifier;
 use DOMElement;
 
 /** @internal */
@@ -15,11 +16,11 @@ final class WriteMapParser
 {
     use MapperParserHelpers;
 
-    public function parse(DOMElement $node, MapperIr $mapper): void
+    public function parse(DOMElement $node, MapperIr $mapper): MapMemberLocations
     {
         $this->assertAllowedAttributes($node, ['id', 'type', 'propertyMap']);
         $id = $this->requireAttribute($node, 'id');
-        if (!$this->isValidIdentifier($id)) {
+        if (!Identifier::isValid($id)) {
             throw new MappingException("Invalid writeMap id: {$id}");
         }
         $type = $this->requireAttribute($node, 'type');
@@ -28,26 +29,26 @@ final class WriteMapParser
 
         $map = new WriteMapIr($id, $type, $propertyMapId);
 
-        $seenProperties = [];
+        $locations = new MapMemberLocations();
         $seenColumns = [];
-        foreach (MapperXmlDocument::elements($node) as $child) {
+        foreach (MapperXmlDocument::members($node) as $index => $child) {
             if ($child->nodeName === 'field') {
                 $this->assertLeaf($child, ['property', 'column', 'write']);
                 $property = $this->requireAttribute($child, 'property');
                 $column = $this->requireAttribute($child, 'column');
-                if (!$this->isValidIdentifier($property) || $this->isNestedProperty($property)) {
+                if (!Identifier::isValid($property) || $this->isNestedProperty($property)) {
                     throw new MappingException("Invalid writeMap property '{$property}'");
                 }
-                if (!$this->isValidIdentifier($column)) {
+                if (!Identifier::isValid($column)) {
                     throw new MappingException("Invalid writeMap column '{$column}'");
                 }
-                if (isset($seenProperties[$property])) {
+                if (isset($locations->indexes[$property])) {
                     throw $this->elementError($child, "Duplicate writeMap property '{$property}' in '{$id}'", $property);
                 }
                 if (isset($seenColumns[$column])) {
                     throw $this->elementError($child, "Duplicate writeMap column '{$column}' ({$id}.{$property})", $property);
                 }
-                $seenProperties[$property] = true;
+                $locations->record($property, $index, $child);
                 $seenColumns[$column] = true;
 
                 $write = $this->readOptionalNonEmptyAttribute($child, 'write') ?? WriteFieldIr::WRITE_BOTH;
@@ -62,13 +63,13 @@ final class WriteMapParser
             if ($child->nodeName === 'embeddable') {
                 $this->assertLeaf($child, ['property', 'map', 'columnPrefix', 'write']);
                 $property = $this->requireAttribute($child, 'property');
-                if (!$this->isValidIdentifier($property) || $this->isNestedProperty($property)) {
+                if (!Identifier::isValid($property) || $this->isNestedProperty($property)) {
                     throw new MappingException("Invalid writeMap property '{$property}'");
                 }
-                if (isset($seenProperties[$property])) {
+                if (isset($locations->indexes[$property])) {
                     throw $this->elementError($child, "Duplicate writeMap property '{$property}' in '{$id}'", $property);
                 }
-                $seenProperties[$property] = true;
+                $locations->record($property, $index, $child);
                 $mapId = $this->requireAttribute($child, 'map');
                 $columnPrefix = $this->readOptionalAttribute($child, 'columnPrefix');
                 $write = $this->readOptionalNonEmptyAttribute($child, 'write') ?? WriteFieldIr::WRITE_BOTH;
@@ -83,6 +84,7 @@ final class WriteMapParser
         }
 
         $mapper->addWriteMap($map);
+        return $locations;
     }
 
     private function isSupportedWriteMode(string $mode): bool

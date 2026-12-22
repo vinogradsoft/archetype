@@ -17,6 +17,14 @@ use PHPUnit\Framework\TestCase;
 use Test\Support\GeneratedClasses;
 use Test\Support\SqliteAccess;
 
+interface NumericClientWrites
+{
+    #[Update('UPDATE counters SET n = n + 10', client: '0')]
+    public function addTen(): int;
+
+    public function addOne(): int;
+}
+
 #[Mapper('Test\Generated\Readings', client: 'primary')]
 interface ReadingQueries
 {
@@ -151,6 +159,28 @@ XML;
         self::assertNull($actual->sql->primary->nodes);
         self::assertSame(['id' => 'id'], $actual->sql->primary->bindings);
         self::assertEquals($expected->sql, $actual->sql);
+    }
+
+    public function testZeroClientNameIsRetainedForXmlAndAttributeWrites(): void
+    {
+        $mapping = (new MappingCompiler())->compileXml(
+            '<mapper namespace="Test\Generated\NumericClient"><update id="addOne" client="0">UPDATE counters SET n = n + 1</update></mapper>',
+            NumericClientWrites::class,
+            hybrid: new Mapper('Test\Generated\NumericClient'),
+        );
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
+        $clients = new ClientRegistry();
+        foreach (['default', '0'] as $name) {
+            $db = new PdoClient(new SqliteAccess([]));
+            $db->update('CREATE TABLE counters(n INTEGER)');
+            $db->insert('INSERT INTO counters VALUES (0)');
+            $clients->register($name, static fn() => $db);
+        }
+        $mapper = $mapping->symbols->registry::create($clients, new SessionContext());
+        self::assertSame(1, $mapper->addOne());
+        self::assertSame(1, $mapper->addTen());
+        self::assertSame(0, $clients->get('default')->select('SELECT n FROM counters')[0]['n']);
+        self::assertSame(11, $clients->get('0')->select('SELECT n FROM counters')[0]['n']);
     }
 
     public function testBothGeneratedRepositoriesExecuteTheSameSqlAndBindings(): void

@@ -4,17 +4,17 @@ declare(strict_types=1);
 namespace Archetype\Codegen\Planning;
 
 use Archetype\Codegen\Ir\FieldMapIr;
-use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\ResultMapIr;
 use Archetype\Codegen\Ir\StatementIr;
 use Archetype\Codegen\Ir\WriteFieldIr;
+use Archetype\Codegen\Linking\LinkedMapping;
 
 /** @internal Compiles one update chain for snapshotting, change detection and writes. */
 final class UpdateFieldPlanner
 {
     /** @param list<StatementIr> $statements */
     public static function plan(
-        MapperIr $mapper,
+        LinkedMapping $linked,
         ResultMapIr $map,
         array $statements
     ): UpdateFieldPlan {
@@ -27,7 +27,7 @@ final class UpdateFieldPlanner
                 }
                 $optimistic = $statement;
             }
-            $fields = self::properties($mapper, $map, $statement);
+            $fields = self::properties($linked, $map, $statement);
             $properties += $fields;
             $keys = array_fill_keys(array_keys($fields), true);
             if (in_array('fields', $statement->getParamOrder(), true)) {
@@ -43,28 +43,41 @@ final class UpdateFieldPlanner
                 $properties[$field->getProperty()] = $field->getProperty();
             }
         }
-        return new UpdateFieldPlan($properties, $masks, $allowlist, $optimistic?->update?->versionProperty, $fullOnlyStatement);
+        $required = [];
+        $columns = $linked->resultColumns[$map->getId()];
+        foreach ($properties as $path) {
+            $required[$columns->root($path)] = true;
+        }
+        return new UpdateFieldPlan(
+            $properties, $masks, $allowlist, $required, $optimistic?->update?->versionProperty, $fullOnlyStatement,
+        );
     }
 
     /** @return array<string, string> */
-    private static function properties(MapperIr $mapper, ResultMapIr $map, StatementIr $statement): array
+    private static function properties(LinkedMapping $linked, ResultMapIr $map, StatementIr $statement): array
     {
         $properties = [];
-        $writeMapId = $statement->write?->writeMapId;
-        if ($writeMapId === null) {
+        $write = $linked->writeFor($statement->id, $map);
+        if ($write === null) {
             foreach ($map->getFields() as $field) {
                 if ($field->getKind() !== FieldMapIr::KIND_ID) {
                     $properties[$field->getProperty()] = $field->getProperty();
                 }
             }
         } else {
-            $writeMap = $mapper->getWriteMap($writeMapId)
-                ?? throw new \LogicException("Unknown writeMap id: {$writeMapId}");
-            foreach (WriteMapColumnPlanner::plan($mapper, $writeMap) as $column => $field) {
-                if ($field['write'] === WriteFieldIr::WRITE_UPDATE || $field['write'] === WriteFieldIr::WRITE_BOTH) {
-                    $key = isset($field['embeddable']) ? $column : $field['property'];
-                    $properties[$key] = $field['property'];
+            $result = $linked->resultColumns[$map->getId()];
+            foreach ($write->writeDeclarations as $path => $declaration) {
+                $mode = $declaration->getWrite();
+                if ($mode !== WriteFieldIr::WRITE_UPDATE && $mode !== WriteFieldIr::WRITE_BOTH) {
+                    continue;
                 }
+                if (!$result->canReadPath($path)) {
+                    throw new PropertyPlanException(
+                        $write->map, $declaration->getProperty(),
+                        "Cannot read '{$path}' from resultMap '{$map->getId()}' for update '{$statement->id}'",
+                    );
+                }
+                $properties[isset($write->nested[$path]) ? $write->byPath[$path] : $path] = $path;
             }
         }
         $version = $statement->update?->versionProperty;

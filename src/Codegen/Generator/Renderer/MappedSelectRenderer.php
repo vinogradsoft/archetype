@@ -65,7 +65,7 @@ PHP;
                 $header = StreamMethodRenderer::render($scope, $header, $source, $loop, $dependencies);
             } else {
                 $items = $scope->fresh('items');
-                $renderer = new RelationCodeRenderer($this->context, $this->identityMapRenderer, $scope);
+                $renderer = new RelationSelectRenderer($this->context, $this->identityMapRenderer, $scope);
                 $header .= "\n        {$data} = {$source};\n";
                 $header .= CodeWriter::fromLines($renderer->renderHydrateRows($statement, $data, $items, 8));
                 $header .= "\n        return {$items};\n    }";
@@ -98,7 +98,7 @@ PHP;
         $stream = !$shareRows && $statement->options->stream;
         $refresh = '';
         $isCollection = !$shareRows && $statement->result->isCollection();
-        $bindings = $statement->lookup;
+        $bindings = $statement->reuseIdentity ? $statement->lookup->bindings : [];
         $register = $readTx = '';
         $locked = $statement->sql->lock !== null;
         if ($identityEnabled) {
@@ -113,11 +113,11 @@ PHP;
                 $readTx .= "        {$readScope} = " . $this->identityMapRenderer->readScope($transaction) . ";\n";
             }
         }
-        if ($identityEnabled && $locked) {
+        if ($identityEnabled) {
             $indent = $stream ? 24 : ($isCollection ? 20 : 16);
             $writer = new CodeWriter(baseIndent: $indent);
-            $writer->addLines($this->identityMapRenderer->renderLockedRefresh(
-                $resultMap, $stream ? $mapper : '$this', $existing, $key, $scope,
+            $writer->addLines($this->identityMapRenderer->renderExisting(
+                $resultMap, $stream ? $mapper : '$this', $existing, $key, $scope, $locked,
             ));
             $refresh = $writer->toString() . "\n";
         }
@@ -228,11 +228,24 @@ PHP;
             $parts = array_map(static fn(string $name): string => '$' . $name, array_keys($bindings));
             $lookupKey = $scope->fresh('__lookupKey');
             $keyExprForLookup = $this->context->renderKeyExpr($parts);
+            $properties = $this->identityMapRenderer->readProperties($resultMap, $existing);
+            $compatible = '';
+            $discriminator = $this->context->mapping->objects->discriminators[$resultMap->getId()] ?? null;
+            if ($discriminator !== null) {
+                $classes = [];
+                foreach ($discriminator->targets as $target) {
+                    $classes[] = '\\' . ltrim($target->getType(), '\\') . '::class';
+                }
+                if ($discriminator->useBase) {
+                    $classes[] = '\\' . ltrim($resultMap->getType(), '\\') . '::class';
+                }
+                $compatible = " && in_array({$existing}::class, [" . implode(', ', $classes) . "], true)";
+            }
             $lookup = <<<PHP
         {$lookupKey} = {$keyExprForLookup};
         if ({$lookupKey} !== null) {
             {$existing} = \$this->identityStore->get({$typeLiteral}, {$lookupKey});
-            if ({$existing} !== null) {
+            if ({$existing} !== null{$compatible} && \$this->snapshotStore->covers({$existing}, {$properties})) {
                 return {$existing};
             }
         }
@@ -246,7 +259,7 @@ PHP;
                     $resultMap, '$this', $entity, $lookupKey, 16, null,
                 ));
                 $lookup .= <<<PHP
-        if ({$transaction} === null && {$lookupKey} !== null) {
+        if ({$transaction} === null && {$lookupKey} !== null && {$existing} === null) {
             {$cached} = \$this->l2EntityCacheLoadRow({$typeLiteral}, {$lookupKey});
             if ({$cached} !== null) {
                 {$entity} = \$this->objectConstructor->{$builder}({$cached});
@@ -265,10 +278,7 @@ PHP;
             }
         }
         $readTx .= "        {$readScope} = " . $this->identityMapRenderer->readScope($transaction) . ";\n";
-        if ($refresh !== '') {
-            $read .= $readTx;
-            $readTx = '';
-        }
+        $read .= $readTx;
         return <<<PHP
 {$header}
 {$lookup}{$read}        {$key} = {$keyExpr};
@@ -278,7 +288,7 @@ PHP;
 {$refresh}                return {$existing};
             }
         }
-{$readTx}        {$entity} = \$this->objectConstructor->{$builder}({$row});
+        {$entity} = \$this->objectConstructor->{$builder}({$row});
 {$register}
 {$store}        return {$entity};
     }

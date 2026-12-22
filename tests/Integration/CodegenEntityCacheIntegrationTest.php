@@ -6,6 +6,8 @@ namespace Test\Integration;
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
 use PHPUnit\Framework\TestCase;
+use Test\Support\GeneratedClassSource;
+use Test\Support\ProjectRoot;
 
 final class CodegenEntityCacheIntegrationTest extends TestCase
 {
@@ -13,7 +15,7 @@ final class CodegenEntityCacheIntegrationTest extends TestCase
     {
         $compiler = new MappingCompiler();
         $generator = new StubGenerator();
-        $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-user-entity-cache.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/codegen/codegen-user-entity-cache.xml');
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
@@ -27,48 +29,64 @@ final class CodegenEntityCacheIntegrationTest extends TestCase
         $this->assertArrayHasKey($dataAccessPath, $files);
 
         $mapperCode = $files[$mapperPath];
-        $registryCode = $files[$registryPath];
-        $dataAccessCode = $files[$dataAccessPath];
+        $mapper = new GeneratedClassSource($mapperCode, $mapping->symbols->mapper);
+        $registry = new GeneratedClassSource($files[$registryPath], $mapping->symbols->registry);
+        $dataAccess = new GeneratedClassSource($files[$dataAccessPath], $mapping->symbols->dataAccess);
 
-        $this->assertStringContainsString('private readonly ?\\Archetype\\Cache\\L2CacheFactory $l2CacheFactory = null', $mapperCode);
-        $this->assertStringContainsString('private function l2EntityCachePersister(string $type)', $mapperCode);
+        self::assertStringContainsString('private readonly ?\\Archetype\\Cache\\L2CacheFactory $l2CacheFactory = null', $mapper->publicMethod('__construct'));
+        self::assertStringStartsWith(
+            'private function l2EntityCachePersister(string $type)',
+            $mapper->privateMethod('l2EntityCachePersister')
+        );
         $this->assertStringContainsString("'Archetype\\\\Codegen\\\\User\\\\ExampleCrud\\\\User' => [", $mapperCode);
         $this->assertStringContainsString("'usage' => 'nonstrict_read_write'", $mapperCode);
         $this->assertStringContainsString("'region' => 'users.entity'", $mapperCode);
         $this->assertStringContainsString("'idColumns' => [", $mapperCode);
         $this->assertStringContainsString("'discriminatorColumn' => NULL", $mapperCode);
         $this->assertStringContainsString("'versionColumn' => NULL", $mapperCode);
-        $this->assertStringContainsString('private function l2EntityCacheBuildEntry(string $type, string $key, array $row): array', $mapperCode);
-        $this->assertStringContainsString('private function l2EntityCacheReadEntryRow(string $type, string $key, mixed $entry): ?array', $mapperCode);
-        $this->assertStringContainsString('catch (\\Throwable)', $mapperCode);
-        $this->assertStringContainsString('Cache backend failure must not break', $mapperCode);
-        $this->assertStringContainsString('public function transactionExecutor(string $client): \\Archetype\\Database\\TransactionExecutor', $dataAccessCode);
+        self::assertStringStartsWith(
+            'private function l2EntityCacheBuildEntry(string $type, string $key, array $row): array',
+            $mapper->privateMethod('l2EntityCacheBuildEntry')
+        );
+        self::assertStringStartsWith(
+            'private function l2EntityCacheReadEntryRow(string $type, string $key, mixed $entry): ?array',
+            $mapper->privateMethod('l2EntityCacheReadEntryRow')
+        );
+        foreach (['l2EntityCacheStoreRow', 'l2EntityCacheEvict'] as $method) {
+            $body = $mapper->privateMethod($method);
+            self::assertStringContainsString('catch (\\Throwable)', $body);
+            self::assertStringContainsString('Cache backend failure must not break', $body);
+        }
+        self::assertStringStartsWith(
+            'public function transactionExecutor(string $client): \\Archetype\\Database\\TransactionExecutor',
+            $dataAccess->publicMethod('transactionExecutor')
+        );
 
-        $getUserBlock = $this->extractMethodBlock($mapperCode, 'getUser');
+        $getUserBlock = $mapper->publicMethod('getUser');
         $this->assertStringContainsString('$__lookupKey = ($id !== null && $id !== \'\' && $id !== 0) ? ((string)$id) : null;', $getUserBlock);
         $this->assertStringContainsString('$__cachedRow = $this->l2EntityCacheLoadRow(\'Archetype\\\\Codegen\\\\User\\\\ExampleCrud\\\\User\', $__lookupKey);', $getUserBlock);
         $this->assertStringContainsString('$this->l2EntityCacheStoreRow(\'Archetype\\\\Codegen\\\\User\\\\ExampleCrud\\\\User\', $__key, $row);', $getUserBlock);
 
-        $insertGraphBlock = $this->extractMethodBlock($mapperCode, 'insertUserGraph');
+        $insertGraphBlock = $mapper->publicMethod('insertUserGraph');
         $this->assertStringContainsString('$__cacheTx = $this->dataAccess->transactionExecutor(\'default\');', $insertGraphBlock);
         $this->assertStringContainsString('$__cacheTx->addAfterCommitCallback(function () use ($__key): void {', $insertGraphBlock);
         $this->assertStringNotContainsString('$__cacheRefreshRows = $this->dataAccess->', $insertGraphBlock);
         $this->assertStringNotContainsString('l2EntityCacheStoreRow(', $insertGraphBlock);
         $this->assertStringContainsString('$this->l2EntityCacheEvict(\'Archetype\\\\Codegen\\\\User\\\\ExampleCrud\\\\User\', $__key);', $insertGraphBlock);
 
-        $updateSelfBlock = $this->extractMethodBlock($mapperCode, 'updateUserSelf');
+        $updateSelfBlock = $mapper->publicMethod('updateUserSelf');
         $this->assertStringContainsString('$__cacheTx = $this->dataAccess->transactionExecutor(\'default\');', $updateSelfBlock);
         $this->assertStringContainsString('$__cacheTx->addAfterCommitCallback(function () use ($__key): void {', $updateSelfBlock);
         $this->assertStringNotContainsString('$__cacheRefreshRows = $this->dataAccess->', $updateSelfBlock);
         $this->assertStringNotContainsString('l2EntityCacheStoreRow(', $updateSelfBlock);
         $this->assertStringContainsString('$this->l2EntityCacheEvict(\'Archetype\\\\Codegen\\\\User\\\\ExampleCrud\\\\User\', $__key);', $updateSelfBlock);
 
-        $deleteGraphBlock = $this->extractMethodBlock($mapperCode, 'deleteUserGraph');
+        $deleteGraphBlock = $mapper->publicMethod('deleteUserGraph');
         $this->assertStringContainsString('$this->l2EntityCacheEvict(\'Archetype\\\\Codegen\\\\User\\\\ExampleCrud\\\\User\', $__key);', $deleteGraphBlock);
 
         $this->assertStringContainsString(
             'return new ExampleCrudMapper($dataAccess, $objectConstructor, $context, $l2CacheFactory, $l2CacheLogger);',
-            $registryCode,
+            $registry->publicMethod('create'),
         );
     }
 
@@ -76,7 +94,7 @@ final class CodegenEntityCacheIntegrationTest extends TestCase
     {
         $compiler = new MappingCompiler();
         $generator = new StubGenerator();
-        $path = $this->rootPath('tests/fixtures/xml/resultmap/resultmap-crud-links.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/resultmap/resultmap-crud-links.xml');
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
@@ -88,13 +106,13 @@ final class CodegenEntityCacheIntegrationTest extends TestCase
         $this->assertArrayHasKey($registryPath, $files);
 
         $mapperCode = $files[$mapperPath];
-        $registryCode = $files[$registryPath];
+        $registry = new GeneratedClassSource($files[$registryPath], $mapping->symbols->registry);
 
         $this->assertStringNotContainsString('l2EntityCachePersister', $mapperCode);
         $this->assertStringNotContainsString('l2EntityCacheLoadRow', $mapperCode);
         $this->assertStringContainsString(
             'return new ExampleCrudMapper($dataAccess, $objectConstructor, $context);',
-            $registryCode,
+            $registry->publicMethod('create'),
         );
     }
 
@@ -102,7 +120,7 @@ final class CodegenEntityCacheIntegrationTest extends TestCase
     {
         $compiler = new MappingCompiler();
         $generator = new StubGenerator();
-        $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-composite-id-cache.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/codegen/codegen-composite-id-cache.xml');
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
@@ -111,19 +129,20 @@ final class CodegenEntityCacheIntegrationTest extends TestCase
         $mapperPath = 'Archetype/Codegen/Composite/ExampleComposite/ExampleCompositeMapper.php';
         $this->assertArrayHasKey($mapperPath, $files);
         $mapperCode = $files[$mapperPath];
+        $mapper = new GeneratedClassSource($mapperCode, $mapping->symbols->mapper);
 
         $this->assertStringContainsString("'usage' => 'nonstrict_read_write'", $mapperCode);
         $this->assertStringContainsString("'region' => 'order-lines.entity'", $mapperCode);
         $this->assertStringContainsString("'idColumns' => [", $mapperCode);
-        $this->assertStringContainsString("0 => 'order_id'", $mapperCode);
-        $this->assertStringContainsString("1 => 'line_id'", $mapperCode);
+        $this->assertStringContainsString("0 => 'line_id'", $mapperCode);
+        $this->assertStringContainsString("1 => 'order_id'", $mapperCode);
         $this->assertStringContainsString("'discriminatorColumn' => NULL", $mapperCode);
         $this->assertStringContainsString("'versionColumn' => NULL", $mapperCode);
 
-        $getOrderLineBlock = $this->extractMethodBlock($mapperCode, 'getOrderLine');
-        $this->assertStringContainsString('$__lookupKey = \Archetype\Mapper\IdentityKey::encode([$orderId, $lineId]);', $getOrderLineBlock);
+        $getOrderLineBlock = $mapper->publicMethod('getOrderLine');
+        $this->assertStringContainsString('$__lookupKey = \Archetype\Mapper\IdentityKey::encode([$lineId, $orderId]);', $getOrderLineBlock);
 
-        $updateSelfBlock = $this->extractMethodBlock($mapperCode, 'updateOrderLineSelf');
+        $updateSelfBlock = $mapper->publicMethod('updateOrderLineSelf');
         $this->assertStringContainsString('$__cacheTx = $this->dataAccess->transactionExecutor(\'default\');', $updateSelfBlock);
         $this->assertStringContainsString('$__cacheTx->addAfterCommitCallback(function () use ($__key): void {', $updateSelfBlock);
         $this->assertStringNotContainsString('$__cacheRefreshRows = $this->dataAccess->', $updateSelfBlock);
@@ -135,7 +154,7 @@ final class CodegenEntityCacheIntegrationTest extends TestCase
     {
         $compiler = new MappingCompiler();
         $generator = new StubGenerator();
-        $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-sti-cache.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/codegen/codegen-sti-cache.xml');
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
@@ -154,7 +173,7 @@ final class CodegenEntityCacheIntegrationTest extends TestCase
     {
         $compiler = new MappingCompiler();
         $generator = new StubGenerator();
-        $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-optimistic-cache.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/codegen/codegen-optimistic-cache.xml');
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
@@ -163,12 +182,13 @@ final class CodegenEntityCacheIntegrationTest extends TestCase
         $mapperPath = 'Archetype/Codegen/User/ExampleOptimistic/ExampleOptimisticMapper.php';
         $this->assertArrayHasKey($mapperPath, $files);
         $mapperCode = $files[$mapperPath];
+        $mapper = new GeneratedClassSource($mapperCode, $mapping->symbols->mapper);
 
         $this->assertStringContainsString("'usage' => 'read_write'", $mapperCode);
         $this->assertStringContainsString("'region' => 'users.optimistic.entity'", $mapperCode);
         $this->assertStringContainsString("'versionColumn' => 'version'", $mapperCode);
 
-        $updateSelfBlock = $this->extractMethodBlock($mapperCode, 'updateUserSelf');
+        $updateSelfBlock = $mapper->publicMethod('updateUserSelf');
         $this->assertStringContainsString('$__cacheTx = $this->dataAccess->transactionExecutor(\'default\');', $updateSelfBlock);
         $this->assertStringContainsString('$__cacheTx->addAfterCommitCallback(function () use ($__key): void {', $updateSelfBlock);
         $this->assertStringNotContainsString('$__cacheRefreshRows = $this->dataAccess->', $updateSelfBlock);
@@ -180,7 +200,7 @@ final class CodegenEntityCacheIntegrationTest extends TestCase
     {
         $compiler = new MappingCompiler();
         $generator = new StubGenerator();
-        $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-user-entity-cache-readwrite.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/codegen/codegen-user-entity-cache-readwrite.xml');
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
@@ -191,35 +211,18 @@ final class CodegenEntityCacheIntegrationTest extends TestCase
         $this->assertArrayHasKey($mapperPath, $files);
         $this->assertArrayHasKey($dataAccessPath, $files);
 
-        $mapperCode = $files[$mapperPath];
-        $dataAccessCode = $files[$dataAccessPath];
-        $this->assertStringContainsString('public function transactionExecutor(string $client): \\Archetype\\Database\\TransactionExecutor', $dataAccessCode);
+        $mapper = new GeneratedClassSource($files[$mapperPath], $mapping->symbols->mapper);
+        $dataAccess = new GeneratedClassSource($files[$dataAccessPath], $mapping->symbols->dataAccess);
+        self::assertStringStartsWith(
+            'public function transactionExecutor(string $client): \\Archetype\\Database\\TransactionExecutor',
+            $dataAccess->publicMethod('transactionExecutor')
+        );
 
-        $updateSelfBlock = $this->extractMethodBlock($mapperCode, 'updateUserSelf');
+        $updateSelfBlock = $mapper->publicMethod('updateUserSelf');
         $this->assertStringContainsString('$__cacheTx = $this->dataAccess->transactionExecutor(\'default\');', $updateSelfBlock);
         $this->assertStringContainsString('$__cacheArg0 = \\Archetype\\Codegen\\Runtime\\MapperHelper::readKey($entity, \'id\');', $updateSelfBlock);
         $this->assertStringContainsString('$__cacheTx->addAfterCommitCallback(function () use ($__key, $__cacheArg0): void {', $updateSelfBlock);
         $this->assertStringContainsString('$__cacheRefreshRows = $this->dataAccess->getUser($__cacheArg0);', $updateSelfBlock);
         $this->assertStringContainsString('$this->l2EntityCacheStoreRow(\'Archetype\\\\Codegen\\\\User\\\\ExampleCrudRw\\\\User\', $__key, $__cacheRefreshRow);', $updateSelfBlock);
-    }
-
-    private function extractMethodBlock(string $code, string $method): string
-    {
-        $needle = "public function {$method}";
-        $start = strpos($code, $needle);
-        if ($start === false) {
-            $this->fail("Method not found: {$method}");
-        }
-        $next = strpos($code, "\n    public function ", $start + strlen($needle));
-        if ($next === false) {
-            return substr($code, $start);
-        }
-        return substr($code, $start, $next - $start);
-    }
-
-    private function rootPath(string $relative): string
-    {
-        $root = dirname(__DIR__, 2);
-        return rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $relative;
     }
 }

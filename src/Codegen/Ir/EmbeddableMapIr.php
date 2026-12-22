@@ -7,7 +7,7 @@ final class EmbeddableMapIr
 {
     use SealableIr;
 
-    /** @var FieldMapIr[] */
+    /** @var list<FieldMapIr> */
     private array $fields = [];
 
     /** @var array<string, FieldMapIr> */
@@ -104,7 +104,7 @@ final class EmbeddableMapIr
         return $this->propertyIndex[$property] ?? null;
     }
 
-    /** @return FieldMapIr[] */
+    /** @return list<FieldMapIr> */
     public function getFields(): array
     {
         return $this->fields;

@@ -4,8 +4,9 @@ declare(strict_types=1);
 namespace Archetype\Codegen\Generator\Renderer;
 
 use Archetype\Codegen\Generator\MethodScope;
-use Archetype\Codegen\Planning\CrudEmissionPlan;
+use Archetype\Codegen\Planning\CrudEvictionPlan;
 use Archetype\Codegen\Planning\LookupOldKeyPlan;
+use Archetype\Codegen\Planning\RelationEvictionPlan;
 
 /**
  * @internal
@@ -57,46 +58,6 @@ final class L2CacheSyncRenderer
         return $lines;
     }
 
-    /**
-     * @param string[] $paramOrder
-     * @param ResolvedKey|null $current
-     * @param SnapshotKey|null $old
-     * @param ResolvedKey|null $where
-     * @param ResolvedKey|null $lookup
-     * @return array{string[], string[], string[], ?string} Preparation, eviction, captures and snapshot change condition.
-     */
-    public function renderCrudEviction(
-        MethodScope $scope,
-        CrudEmissionPlan $plan,
-        string $relationId,
-        array $paramOrder,
-        int $counter,
-        ?array $current,
-        ?array $old,
-        ?array $where,
-        ?array $lookup,
-    ): array {
-        $previous = $plan->path->usesSnapshot() ? $old : null;
-        $recovery = match (true) {
-            $plan->path->usesWhere() => $where,
-            $plan->path->usesLookup() => $lookup,
-            default => null,
-        };
-
-        [$setup, $action, $captures] = $this->renderKeyEviction(
-            $scope, $relationId, $paramOrder, $counter, $current, $previous, $recovery,
-            $plan->maskFields, '$fields',
-        );
-
-        $changed = null;
-        if ($plan->removesChangedSnapshot()) {
-            [$currentKey, $oldKey] = $captures;
-            $changed = "{$oldKey} !== {$currentKey}";
-        }
-
-        return [$setup, $action, $captures, $changed];
-    }
-
     /** @param string[] $fields */
     private function maskIncludesKey(array $fields, string $fieldsVar): string
     {
@@ -107,57 +68,60 @@ final class L2CacheSyncRenderer
     }
 
     /**
-     * @param string[] $paramOrder
      * @param ResolvedKey|null $current
+     * @param string[] $reads
      * @param SnapshotKey|null $previous
      * @param ResolvedKey|null $recovery
-     * @param array<string, list<string>> $maskFields
      * @return array{string[], string[], string[]} Preparation before SQL, eviction and captured values.
      */
     public function renderKeyEviction(
         MethodScope $scope,
-        string $relationId,
-        array $paramOrder,
+        CrudEvictionPlan|RelationEvictionPlan $plan,
         int $counter,
         ?array $current,
+        array &$reads,
         ?array $previous = null,
         ?array $recovery = null,
-        array $maskFields = [],
         ?string $fieldsVar = null,
     ): array {
-        $setup = array_merge($current[0] ?? [], $previous[0] ?? []);
+        $relationId = $plan->relationId;
+        $paramOrder = $plan->order;
+        array_push($reads, ...($previous[0] ?? []));
         $old = $previous[1] ?? null;
         if ($recovery !== null) {
             if ($old === null) {
-                array_push($setup, ...$recovery[0]);
+                array_push($reads, ...$recovery[0]);
                 $old = $recovery[1];
             } else {
                 // Recover the entire tuple from one source. A snapshot may omit the foreign key.
-                $missing = implode(' || ', array_map(static fn(string $arg): string => "{$arg} === null", $old));
-                $setup[] = "if ({$missing}) {";
+                $reads[] = "if (!({$previous['known']})) {";
                 foreach ($recovery[0] as $line) {
-                    $setup[] = '    ' . $line;
+                    $reads[] = '    ' . $line;
                 }
                 foreach ($paramOrder as $name) {
-                    $setup[] = "    {$old[$name]} = {$recovery[1][$name]};";
+                    $reads[] = "    {$old[$name]} = {$recovery[1][$name]};";
                 }
-                $setup[] = '}';
+                $reads[] = '}';
             }
         }
 
-        if ($maskFields !== []) {
+        // Any lookup can invoke a SQL observer that edits the entity before binding.
+        $setup = $current[0] ?? [];
+        $known = null;
+        if ($plan instanceof CrudEvictionPlan && $plan->maskFields !== []) {
             if ($fieldsVar === null) {
                 throw new \LogicException("Missing field mask for {$relationId}.");
             }
-            $known = null;
-            if ($recovery === null) {
+            if ($plan->guardFields !== []) {
                 if ($previous !== null) {
                     $known = $scope->fresh('__colCacheKnown' . $counter);
                     $setup[] = "{$known} = {$previous['known']};";
                 }
-                $guard = $this->maskIncludesKey(array_unique(array_merge(...array_values($maskFields))), $fieldsVar);
+                $guard = $this->maskIncludesKey($plan->guardFields, $fieldsVar);
                 $absent = $known === null ? '' : "!{$known} && ";
-                $message = "Cached collection relation '{$relationId}' requires deterministic old-key source when dynamic fields mutate collection key.";
+                $keys = implode(', ', $plan->guardFields);
+                $columns = implode(', ', $plan->columns);
+                $message = "Cached collection relation '{$relationId}' requires deterministic old-key source when dynamic fields mutate collection key. Fields [{$keys}]. Required columns [{$columns}].";
                 $setup[] = "if ({$absent}({$guard})) {";
                 $setup[] = '    throw new \RuntimeException(' . var_export($message, true) . ');';
                 $setup[] = '}';
@@ -165,9 +129,21 @@ final class L2CacheSyncRenderer
             // An unselected field can have an unsaved value on the PHP object.
             if ($old !== null && $current !== null) {
                 $available = $known === null ? '' : "{$known} && ";
-                foreach ($maskFields as $name => $fields) {
+                foreach ($plan->maskFields as $name => $fields) {
                     $selected = $this->maskIncludesKey($fields, $fieldsVar);
                     $setup[] = "if ({$available}!({$selected})) {";
+                    $setup[] = "    {$current[1][$name]} = {$old[$name]};";
+                    $setup[] = '}';
+                }
+            }
+        }
+
+        if ($plan instanceof CrudEvictionPlan && $old !== null && $current !== null) {
+            foreach ($plan->unchanged as $name) {
+                if ($known === null) {
+                    $current[1][$name] = $old[$name];
+                } else {
+                    $setup[] = "if ({$known}) {";
                     $setup[] = "    {$current[1][$name]} = {$old[$name]};";
                     $setup[] = '}';
                 }
@@ -190,7 +166,9 @@ final class L2CacheSyncRenderer
             $oldKey = $scope->fresh('__colCacheOldKey' . $counter);
             $different = [];
             foreach ($paramOrder as $name) {
-                $different[] = "{$old[$name]} !== {$primary[$name]}";
+                if ($old[$name] !== $primary[$name]) {
+                    $different[] = "{$old[$name]} !== {$primary[$name]}";
+                }
             }
             $setup[] = "{$oldKey} = {$key};";
             $setup[] = 'if (' . implode(' || ', $different) . ') {';
@@ -219,22 +197,36 @@ final class L2CacheSyncRenderer
 
         $rows = $scope->fresh('__targetLookupRows' . $counter);
         $row = $scope->fresh('__targetLookupRow' . $counter);
-        $setup[] = "{$row} = null;";
-        $setup[] = 'if (' . $this->completeKey($args) . ') {';
-        $setup[] = "    {$rows} = \$this->dataAccess->{$plan->statementId}(" . implode(', ', $args) . ');';
-        $setup[] = "    {$row} = is_array({$rows}) ? ({$rows}[0] ?? null) : null;";
+        $method = $plan->source->statementId;
+        $error = static fn(string $reason): string => 'throw new \UnexpectedValueException('
+            . var_export("Lookup '{$method}' cannot recover the previous collection key, {$reason}.", true) . ');';
+        foreach ($args as $idx => $arg) {
+            $type = $plan->source->arguments[$idx]['type'];
+            array_push($setup, ...LookupRowRenderer::argument(
+                $type, $arg, $error("missing ID or invalid {$type} value"),
+            ));
+        }
+        $setup[] = "{$rows} = \$this->dataAccess->{$method}(" . implode(', ', $args) . ');';
+        $setup[] = "if (!is_array({$rows}) || {$rows} === []) {";
+        $setup[] = '    ' . $error('no row');
+        $setup[] = '}';
+        $setup[] = "if (count({$rows}) !== 1) {";
+        $setup[] = '    ' . $error('multiple rows');
+        $setup[] = '}';
+        $setup[] = "{$row} = {$rows}[0] ?? null;";
+        $matches = LookupRowRenderer::matchesId($plan->source, $row, $args);
+        $setup[] = "if (!is_array({$row}) || !({$matches})) {";
+        $setup[] = '    ' . $error('missing or mismatched ID');
         $setup[] = '}';
 
         $key = [];
-        foreach ($plan->rowCandidates as $name => $candidates) {
-            $value = 'null';
-            foreach (array_reverse($candidates) as $candidate) {
-                $column = var_export($candidate, true);
-                $value = "is_array({$row}) && array_key_exists({$column}, {$row}) ? {$row}[{$column}] : ({$value})";
-            }
-
+        foreach ($plan->rowColumns as $name => $output) {
+            $column = var_export($output, true);
             $arg = $scope->fresh($prefix . $counter . '_' . count($key));
-            $setup[] = "{$arg} = {$value};";
+            $setup[] = "{$arg} = {$row}[{$column}] ?? null;";
+            $setup[] = "if (!is_scalar({$arg}) && ({$arg} !== null || !array_key_exists({$column}, {$row}))) {";
+            $setup[] = '    ' . $error("missing or invalid column '{$output}'");
+            $setup[] = '}';
             $key[$name] = $arg;
         }
         return [$setup, $key];
@@ -277,7 +269,7 @@ final class L2CacheSyncRenderer
      * @param string[] $paramOrder
      * @param array<string, string> $args
      */
-    private function keyExpression(string $relation, array $paramOrder, array $args): string
+    public function keyExpression(string $relation, array $paramOrder, array $args): string
     {
         $params = [];
         foreach ($paramOrder as $name) {

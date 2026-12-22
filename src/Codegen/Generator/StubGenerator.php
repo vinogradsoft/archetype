@@ -31,7 +31,7 @@ final class StubGenerator
         $criteriaGenerator = new CriteriaGenerator($this->classes);
         $projectionGenerator = new ProjectionGenerator($this->classes);
         $paginationGenerator = new PaginationGenerator($this->classes);
-        $access = new MappedStateRenderer($context, $mapping->objects);
+        $access = new MappedStateRenderer($context);
         $objectConstructorGenerator = new ObjectConstructorGenerator($context, $this->classes, $access);
         $mapperGenerator = new MapperGenerator($context, $this->classes, $this->collections, $access);
         $registryGenerator = new RegistryGenerator($this->classes);
@@ -41,7 +41,7 @@ final class StubGenerator
         $files = new GeneratedFiles();
         $files->add('mapper ' . $mapperClass, [
             GeneratedNames::psr0Path($dataAccessClass) => $dataAccessGenerator->render($dataAccessClass),
-            GeneratedNames::psr0Path($objectConstructorClass) => $objectConstructorGenerator->render($mapper, $mapping->objects, $objectConstructorClass),
+            GeneratedNames::psr0Path($objectConstructorClass) => $objectConstructorGenerator->render($mapping->objects, $objectConstructorClass),
             GeneratedNames::psr0Path($mapperClass) => $mapperGenerator->render($mapperClass, $dataAccessClass, $objectConstructorClass),
             GeneratedNames::psr0Path($registryClass) => $registryGenerator->render(
                 $registryClass,

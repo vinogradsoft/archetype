@@ -34,10 +34,57 @@ final class MappingCompilerTest extends TestCase
 {
     private const string XML = __DIR__ . '/../fixtures/xml/';
 
+    public function testInvalidZeroIdIsDistinctFromMissingIdInDiagnostics(): void
+    {
+        foreach ([['id="0"', '0'], ['', '?']] as [$attribute, $expected]) {
+            try {
+                (new MapperXmlParser())->parseDraft(
+                    '<mapper namespace="Weather"><select ' . $attribute . '>SELECT 1</select></mapper>'
+                );
+                self::fail('Expected an invalid statement id.');
+            } catch (MappingException $error) {
+                self::assertSame($expected, $error->statementId);
+                self::assertStringContainsString('<select id="' . $expected . '">', $error->getMessage());
+            }
+        }
+    }
+
+    public function testLinkerNamesTheStatementBeforeInputLocationsAreAttached(): void
+    {
+        foreach ([
+            'resultMap' => '<select id="read" profile="pg" resultMap="Unknown">SELECT id FROM station</select>',
+            'criteria' => '<select id="read" profile="pg" resultMap="Station" criteria="Unknown">SELECT id FROM station</select>',
+            'projection' => '<select id="read" profile="pg" projection="Unknown">SELECT /*projection*/ FROM station</select>',
+            'pagination' => '<select id="read" profile="pg" resultMap="Station" pagination="Unknown">SELECT id FROM station</select>',
+            'writeMap' => '<update id="read" profile="pg" writeMap="Unknown">UPDATE station SET id = 1</update>',
+        ] as $reference => $statement) {
+            $kind = $reference === 'writeMap' ? 'update' : 'select';
+            $xml = <<<XML
+<mapper namespace="Weather">
+  <resultMap id="Station" type="Test\Support\WeatherStation"><id property="id" column="id"/></resultMap>
+  {$statement}
+</mapper>
+XML;
+            $draft = (new MapperXmlParser())->parseDraft($xml, profile: 'pg');
+            try {
+                (new MapperLinker())->link($draft->mapper);
+                self::fail("Expected an unknown {$reference}.");
+            } catch (MappingException $error) {
+                self::assertSame('read', $error->statementId);
+                self::assertSame('pg', $error->statementProfile);
+                self::assertSame("{$kind} 'read': Unknown {$reference} id: Unknown", $error->getMessage());
+            }
+        }
+    }
+
     public static function compositionSources(): iterable
     {
         yield 'explicit key recipient' => ['codegen/codegen-user-keyproperty-param.xml'];
+        yield 'embedded write fields' => ['codegen/codegen-embeddable.xml'];
+        yield 'embedded collection key' => ['codegen/codegen-post-select-collection-cache-embeddable-key.xml'];
         yield 'inferred write argument' => ['codegen/codegen-post-select-collection-cache-write-map-object-where.xml'];
+        yield 'direct managed update' => ['codegen/codegen-managed-stations.xml'];
+        yield 'masked managed update and collection cache' => ['codegen/codegen-post-select-collection-cache-graph-fields.xml'];
         yield 'shared identity and primary key' => ['codegen/codegen-sti-cache.xml'];
         yield 'default profile' => ['profile/profile-select.xml'];
         yield 'selected profile' => ['profile/profile-select.xml', 'pg'];
@@ -201,7 +248,7 @@ XML;
                 self::assertSame('AnimalMap', $dog->getDiscriminatorRootId());
                 self::assertSame($root->getType(), $dog->getIdentityType());
                 self::assertSame('animals.entity', $dog->getCacheRegion());
-                self::assertSame(['id' => 'id'], $mapper->getStatement('getAnimal')->primaryKeyBindings);
+                self::assertSame(['id' => 'id'], $linked->lookups['AnimalMap']->bindings);
             } elseif ($case === 'user-keyproperty-param') {
                 self::assertSame('user', $mapper->getStatement('insertUser')->insert?->selectKey->keyParam);
             } else {
@@ -671,6 +718,175 @@ XML;
         self::assertNotEmpty($nodes);
         self::assertSame($nodes, $view->getStatement('updateProduct')->sqlNodes);
         self::assertSame($source, $compiler->compileDraft($draft)->mapper);
+    }
+
+    public static function embeddedReferences(): iterable
+    {
+        yield 'read' => ['resultMap'];
+        yield 'write' => ['writeMap'];
+    }
+
+    /** @dataProvider embeddedReferences */
+    public function testMissingEmbeddedTargetIdentifiesTheReferenceAndLeavesTheDraftRepairable(string $kind): void
+    {
+        $parser = new MapperXmlParser();
+        $compiler = new MappingCompiler();
+        $xml = <<<XML
+            <mapper namespace="App\Catalog">
+              <{$kind} id="Product" type="App\Product">
+                <embeddable property="price" map="Money" columnPrefix="price_"/>
+              </{$kind}>
+            </mapper>
+            XML;
+        $draft = $parser->parseDraft($xml);
+        foreach (['validateDraft' => $draft, 'compileDraft' => $parser->parseDraft($xml)] as $method => $input) {
+            try {
+                $compiler->$method($input);
+                self::fail('An embedded value must reference an existing map');
+            } catch (MappingException $error) {
+                self::assertSame($kind, $error->definitionKind);
+                self::assertSame('Product', $error->definitionId);
+                self::assertSame('price', $error->definitionProperty);
+                self::assertSame(3, $error->xmlLine);
+                foreach (['Money', 'Product', 'price'] as $part) {
+                    self::assertStringContainsString($part, $error->description);
+                }
+            }
+        }
+        $money = $parser->parseDraft(<<<'XML'
+            <mapper namespace="App\Catalog">
+              <embeddableMap id="Money" type="App\Money"><result property="amount" column="amount"/></embeddableMap>
+            </mapper>
+            XML)->mapper->getEmbeddableMap('Money');
+        $draft->mapper->addEmbeddableMap($money);
+        $view = $compiler->validateDraft($draft);
+        self::assertNotSame($money, $view->getEmbeddableMap('Money'));
+        self::assertSame($money, $compiler->compileDraft($draft)->mapper->getEmbeddableMap('Money'));
+    }
+
+    /** @dataProvider embeddedReferences */
+    public function testPrefixedColumnCollisionKeepsBothDeclarationsUntilValidation(string $kind): void
+    {
+        $field = $kind === 'resultMap' ? 'result' : 'field';
+        $xml = <<<XML
+            <mapper namespace="App\Catalog">
+              <embeddableMap id="Money" type="App\Money"><result property="amount" column="amount"/></embeddableMap>
+              <{$kind} id="Product" type="App\Product">
+                <{$field} property="discount" column="price_amount"/>
+                <embeddable property="price" map="Money" columnPrefix="price_"/>
+              </{$kind}>
+            </mapper>
+            XML;
+        $draft = (new MapperXmlParser())->parseDraft($xml);
+        $compiler = new MappingCompiler();
+        foreach (['validateDraft', 'compileDraft'] as $method) {
+            try {
+                $compiler->$method($draft);
+                self::fail('The effective column must be unique');
+            } catch (MappingException $error) {
+                self::assertStringContainsString('price_amount', $error->getMessage());
+                self::assertSame($kind, $error->definitionKind);
+                self::assertSame('Product', $error->definitionId);
+                self::assertSame('price', $error->definitionProperty);
+                self::assertSame(5, $error->xmlLine);
+            }
+        }
+        $this->assertConsumed($draft);
+    }
+
+    public static function invalidEmbeddedInputs(): iterable
+    {
+        yield 'root' => ['typo', 'amount', 'writeMap', 'Changes', 9];
+        yield 'leaf' => ['price', 'typo', 'embeddableMap', 'Money', 3];
+    }
+
+    /** @dataProvider invalidEmbeddedInputs */
+    public function testInvalidEmbeddedSqlReadIdentifiesTheMappedField(
+        string $root, string $leaf, string $kind, string $id, int $line,
+    ): void
+    {
+        $xml = <<<XML
+            <mapper namespace="App\Catalog" interface="Archetype\Codegen\Embeddable\ExampleEmbeddable\Repository">
+              <embeddableMap id="Money" type="Archetype\Codegen\Embeddable\ExampleEmbeddable\Money">
+                <result property="{$leaf}" column="amount"/>
+              </embeddableMap>
+              <resultMap id="Product" type="Archetype\Codegen\Embeddable\ExampleEmbeddable\Product">
+                <id property="id" column="id"/>
+              </resultMap>
+              <writeMap id="Changes" type="Archetype\Codegen\Embeddable\ExampleEmbeddable\Product">
+                <embeddable property="{$root}" map="Money" columnPrefix="price_"/>
+              </writeMap>
+              <select id="getProduct" resultMap="Product">SELECT id FROM products WHERE id = #{id}</select>
+              <update id="updateProduct" writeMap="Changes">
+                UPDATE products <set><if test="fields.price_amount">price_amount = #{price_amount}</if></set> WHERE id = #{id}
+              </update>
+            </mapper>
+            XML;
+        // A standalone SQL binding can use an embedded field that the result map omits.
+        $compiler = new MappingCompiler();
+        $valid = $compiler->compileXml(str_replace('typo', $root === 'typo' ? 'price' : 'amount', $xml));
+        self::assertSame('price.amount', $valid->dml('updateProduct')->bindings->inputs['price_amount']->property());
+        self::assertArrayNotHasKey('price.amount', $valid->objects->results['Product']->paths);
+        try {
+            $compiler->compileXml($xml);
+            self::fail('The SQL binding reads a missing property');
+        } catch (MappingException $error) {
+            self::assertSame($kind, $error->definitionKind);
+            self::assertSame($id, $error->definitionId);
+            self::assertSame('typo', $error->definitionProperty);
+            self::assertSame($line, $error->xmlLine);
+            foreach (["{$root}.{$leaf}", 'price_amount', 'updateProduct', 'Unknown property'] as $part) {
+                self::assertStringContainsString($part, $error->description);
+            }
+        }
+    }
+
+    public static function missingSnapshotSegments(): iterable
+    {
+        yield 'root' => ['', 'amount'];
+        yield 'leaf' => ['<embeddable property="price" map="Money" columnPrefix="price_"/>', 'minor'];
+    }
+
+    /** @dataProvider missingSnapshotSegments */
+    public function testEmbeddedSnapshotRequiresTheWholePathOnTheReadMap(string $reference, string $leaf): void
+    {
+        $xml = <<<XML
+            <mapper namespace="App\Catalog" interface="Archetype\Codegen\Embeddable\ExampleEmbeddable\Repository">
+              <embeddableMap id="Money" type="Archetype\Codegen\Embeddable\ExampleEmbeddable\Money">
+                <result property="amount" column="amount"/>
+              </embeddableMap>
+              <embeddableMap id="Payment" type="App\Payment">
+                <result property="{$leaf}" column="amount"/>
+              </embeddableMap>
+              <resultMap id="Product" type="Archetype\Codegen\Embeddable\ExampleEmbeddable\Product" update="updateProduct">
+                <id property="id" column="id"/>
+                {$reference}
+              </resultMap>
+              <writeMap id="Changes" type="Archetype\Codegen\Embeddable\ExampleEmbeddable\Product">
+                <embeddable property="price" map="Payment" columnPrefix="price_"/>
+              </writeMap>
+              <select id="getProduct" resultMap="Product">SELECT id, price_amount FROM products WHERE id = #{id}</select>
+              <update id="updateProduct" writeMap="Changes">
+                UPDATE products <set><if test="fields.price_amount">price_amount = #{price_amount}</if></set> WHERE id = #{id}
+              </update>
+            </mapper>
+            XML;
+        $draft = (new MapperXmlParser())->parseDraft($xml);
+        $compiler = new MappingCompiler();
+        $compiler->validateDraft($draft);
+        try {
+            $compiler->compileDraft($draft);
+            self::fail('An invalid path must fail before PHP generation');
+        } catch (MappingException $error) {
+            self::assertSame('writeMap', $error->definitionKind);
+            self::assertSame('Changes', $error->definitionId);
+            self::assertSame('price', $error->definitionProperty);
+            self::assertSame(13, $error->xmlLine);
+            foreach (["price.{$leaf}", 'Product', 'Changes', 'updateProduct'] as $part) {
+                self::assertStringContainsString($part, $error->description);
+            }
+        }
+        $this->assertConsumed($draft);
     }
 
     public function testReadPlansResolveModifierArgumentsBeforeRendering(): void

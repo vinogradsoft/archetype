@@ -3,7 +3,6 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Runtime;
 
-use Archetype\Database\TransactionExecutor;
 use Archetype\Database\TransactionHookExecutor;
 use Archetype\Mapper\IdentityKey;
 use Archetype\Mapper\MappedProperty;
@@ -15,23 +14,12 @@ final class MapperHelper
     /** @var array<string, array<string, \Closure>> */
     private static array $keyReaders = [];
 
-    /** @internal Capture the key immediately before an INSERT assigns it. */
-    public static function trackKey(
-        TransactionExecutor $tx,
-        object $target,
-        string $property,
-        ?string $getter = null,
-        ?string $setter = null
-    ): void {
-        if (!$tx instanceof TransactionHookExecutor || $tx->getLevel() === 0) {
-            return;
-        }
-        if ($getter !== null && $setter !== null) {
-            $previous = $target->{$getter}();
-            $tx->addAfterRollbackCallback(static fn() => $target->{$setter}($previous));
-            return;
-        }
-
+    /**
+     * @internal Capture a backed key immediately before an INSERT assigns it.
+     * @param literal-string $property
+     */
+    public static function trackKeyProperty(TransactionHookExecutor $tx, object $target, string $property): void
+    {
         $slot = MappedProperty::find(new \ReflectionClass($target), $property)
             ?? throw new \LogicException('Missing insert key property ' . $target::class . '::' . $property);
         if ($slot->isInitialized($target)) {
@@ -39,9 +27,10 @@ final class MapperHelper
             $tx->addAfterRollbackCallback(static fn() => $slot->setRawValue($target, $previous));
             return;
         }
-        $tx->addAfterRollbackCallback(static fn() => MappedProperty::uninitialize($target, $slot));
+        $tx->addAfterRollbackCallback(static fn() => MappedProperty::uninitialize($target, $slot->getDeclaringClass(), $property));
     }
 
+    /** @param literal-string $property */
     public static function assignKey(object $obj, string $property, mixed $value): void
     {
         $class = $obj::class;
@@ -61,6 +50,7 @@ final class MapperHelper
         $setter($obj, $value);
     }
 
+    /** @param literal-string $property */
     public static function readKey(object $obj, string $property): mixed
     {
         $class = $obj::class;
@@ -80,11 +70,12 @@ final class MapperHelper
         return $getter($obj);
     }
 
+    /** @return class-string|null */
     private static function propertyScope(object $obj, string $property): ?string
     {
         $type = new \ReflectionClass($obj);
         $scope = MappedProperty::find($type, $property)?->getDeclaringClass() ?? $type;
-        return $scope->isInternal() ? null : $scope->getName();
+        return MappedProperty::bindingScope($scope);
     }
 
     /**

@@ -40,7 +40,7 @@ final class PhpLiteral
         $innerPad = str_repeat(' ', $indent + 4);
         $lines = ['['];
         foreach ($value as $key => $val) {
-            $keyExpr = is_int($key) ? (string)$key : var_export((string)$key, true);
+            $keyExpr = is_int($key) ? (string)$key : var_export($key, true);
             if (is_array($val)) {
                 $valExpr = self::renderArrayLiteral($val, $indent + 4);
             } else {

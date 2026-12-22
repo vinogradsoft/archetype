@@ -6,6 +6,8 @@ namespace Test\Integration;
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
 use PHPUnit\Framework\TestCase;
+use Test\Support\GeneratedClassSource;
+use Test\Support\ProjectRoot;
 
 final class CodegenInsertReturningRawIterableIntegrationTest extends TestCase
 {
@@ -13,7 +15,7 @@ final class CodegenInsertReturningRawIterableIntegrationTest extends TestCase
     {
         $compiler = new MappingCompiler();
         $generator = new StubGenerator();
-        $path = $this->rootPath('tests/fixtures/xml/insert/insert-returning-star-nomap-iterable.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/insert/insert-returning-star-nomap-iterable.xml');
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
@@ -25,21 +27,16 @@ final class CodegenInsertReturningRawIterableIntegrationTest extends TestCase
         $this->assertArrayHasKey($mapperPath, $files);
         $this->assertArrayHasKey($dataAccessPath, $files);
 
-        $mapperCode = $files[$mapperPath];
-        $dataAccessCode = $files[$dataAccessPath];
+        $mapper = new GeneratedClassSource($files[$mapperPath], $mapping->symbols->mapper);
+        $dataAccess = new GeneratedClassSource($files[$dataAccessPath], $mapping->symbols->dataAccess);
+        $insert = $mapper->publicMethod('insertUser');
 
-        $this->assertStringContainsString('function insertUser', $mapperCode);
-        $this->assertStringContainsString(': iterable', $mapperCode);
-        $this->assertStringContainsString("\$rows = \$result['rows'];", $mapperCode);
-        $this->assertStringContainsString('return $rows;', $mapperCode);
-        $this->assertStringNotContainsString('buildForUser', $mapperCode);
+        self::assertStringContainsString('$this->dataAccess->insertUser($username, $uuid)', $insert);
+        self::assertStringContainsString('): iterable', $insert);
+        self::assertStringContainsString("\$rows = \$result['rows'];", $insert);
+        self::assertStringContainsString('return $rows;', $insert);
+        self::assertStringNotContainsString('buildForUser(', $insert);
 
-        $this->assertStringContainsString('RETURNING *', $dataAccessCode);
-    }
-
-    private function rootPath(string $relative): string
-    {
-        $root = dirname(__DIR__, 2);
-        return rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $relative;
+        self::assertStringContainsString('RETURNING *', $dataAccess->publicMethod('insertUser'));
     }
 }

@@ -14,6 +14,7 @@ use Archetype\Diagnostics\SchemaDiagnostics;
 use Archetype\Sql\SqlDialect;
 use PHPUnit\Framework\TestCase;
 use Test\Support\GeneratedClasses;
+use Test\Support\ServerDatabase;
 use Test\Support\SqliteAccess;
 
 final class DbE2eSqlCompositionTest extends TestCase
@@ -182,6 +183,68 @@ XML, dialect: SqlDialect::PgSql);
         self::assertSame([], $db->select('SELECT * FROM notes'));
     }
 
+    public function testPostgresSliceKeepsTheTenantFilterAndDollarQuotedText(): void
+    {
+        $db = $this->client('PG');
+        $db->update('CREATE TEMPORARY TABLE samples (id INT, tenant_id INT)');
+        $db->insert('INSERT INTO samples VALUES (7, 2), (7, 3)');
+        $access = $this->access($db, SqlDialect::PgSql, <<<'XML'
+<mapper namespace="Test\Generated\PgSlice" tenantColumn="tenant_id" tenantParam="tenant">
+  <select id="read" resultType="array">
+    SELECT (ARRAY[1,2,3])[1:array_length(ARRAY[7],1)] AS a, $tag$@x $y$tag$ AS label FROM samples WHERE id = #{id}
+  </select>
+</mapper>
+XML);
+        $calls = [];
+        $db->setLogger(static function (string $kind, string $sql, ?array $bindings) use (&$calls): void {
+            $calls[] = [$sql, $bindings];
+        });
+        self::assertSame([['a' => '{1}', 'label' => '@x $y']], $access->read(id: 7, tenant: 2));
+        self::assertSame([], $access->read(id: 7, tenant: 4));
+        self::assertCount(2, $calls);
+        self::assertStringEndsWith('FROM samples WHERE id = :id AND tenant_id = :tenant', $calls[0][0]);
+        self::assertSame(['id' => 7, 'tenant' => 2], $calls[0][1]);
+        self::assertSame(['id' => 7, 'tenant' => 4], $calls[1][1]);
+    }
+
+    public function testPostgresCastsAndEscapedJsonOperatorsKeepTheirBindings(): void
+    {
+        $db = $this->client('PG');
+        $access = $this->access($db, SqlDialect::PgSql, <<<'XML'
+<mapper namespace="Test\Generated\PgJson" textSubstitution="raw">
+  <select id="read" resultType="array">
+    SELECT #{v}::int AS n, ('{"a":1}'::jsonb ?? #{key})::int AS found,
+           ('{"b":2}'::jsonb ??| ARRAY[#{key},'b'])::int AS any_key, #{v}${cast} AS again
+  </select>
+</mapper>
+XML);
+        self::assertSame([['n' => 7, 'found' => 1, 'any_key' => 1, 'again' => 7]], $access->read(v: 7, key: 'a', cast: '::int'));
+        self::assertSame([['n' => 8, 'found' => 0, 'any_key' => 1, 'again' => 8]], $access->read(v: 8, key: 'c', cast: '::int'));
+    }
+
+    public function testSessionVariablesRemainAvailableOnMySqlAndMariaDb(): void
+    {
+        $db = $this->client('MYSQL');
+        $db->update('SET @example = 2');
+        $target = $db->providerCapabilities()->dialect;
+        $access = $this->access($db, $target, <<<'XML'
+<mapper namespace="Test\Generated\SessionVariables">
+  <select id="read" resultType="array">SELECT @example + #{id} AS a, @@session.autocommit AS b</select>
+  <select id="variable" resultType="array" textSubstitution="raw">SELECT @${name} + #{id} AS a</select>
+</mapper>
+XML);
+        $row = $access->read(id: 7)[0];
+        self::assertSame(9, (int)$row['a']);
+        self::assertSame((int)$db->select('SELECT @@session.autocommit AS b')[0]['b'], (int)$row['b']);
+        self::assertSame(9, (int)$access->variable(name: 'example', id: 7)[0]['a']);
+        $auto = $this->access($db, null, <<<'XML'
+<mapper namespace="Test\Generated\SessionExpression">
+  <select id="read" resultType="array" textSubstitution="raw">SELECT ${expression} + #{id} AS a</select>
+</mapper>
+XML);
+        self::assertSame(9, (int)$auto->read(expression: '@example', id: 7)[0]['a']);
+    }
+
     public function testPostgresNestedCommentsAcrossPlanningAndExecution(): void
     {
         $db = $this->client('PG');
@@ -223,15 +286,7 @@ XML);
         if ($driver === 'SQLITE') {
             return new PdoClient(new SqliteAccess([]));
         }
-        $env = static fn(string $key) => getenv("ARCHETYPE_TEST_{$driver}_{$key}");
-        $params = array_filter([
-            'host' => $env('HOST'), 'port' => $env('PORT'), 'dbname' => $env('DB'),
-            'username' => $env('USER'), 'password' => $env('PASS'), 'sslmode' => $env('SSLMODE'),
-            'charset' => $env('CHARSET'), 'unix_socket' => $env('SOCKET'),
-        ], static fn($value) => $value !== false && $value !== '');
-        if (!isset($params['dbname'], $params['username']) || (!isset($params['host']) && !isset($params['unix_socket']))) {
-            self::markTestSkipped("{$driver} connection required");
-        }
+        $params = ServerDatabase::parameters($driver === 'PG' ? 'pgsql' : 'mysql');
         return new PdoClient($driver === 'PG' ? new PgSqlPdoAccess($params) : new MySqlPdoAccess($params));
     }
 }

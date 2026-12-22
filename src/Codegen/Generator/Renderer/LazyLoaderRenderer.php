@@ -31,7 +31,7 @@ final class LazyLoaderRenderer
     private function renderLazyLoader(LazyRelationPlan $plan): string
     {
         $scope = new MethodScope(['obj', 'params', 'parent']);
-        $relations = new RelationCodeRenderer($this->context, $this->identityMapRenderer, $scope);
+        $assignments = new RelationAssignmentRenderer($scope);
         $statement = $this->context->mapping->select($plan->selectId);
         $loaderMethod = $plan->loaderMethod;
         $lazyClassExpr = '\\' . $plan->proxyClass;
@@ -41,8 +41,9 @@ final class LazyLoaderRenderer
         $tx = $scope->local('__readTx');
         $lines = $this->identityMapRenderer->renderReadTransaction($statement, $tx);
         $lines[] = $scope->local('__scope') . ' = ' . $this->identityMapRenderer->readScope($tx) . ';';
-        if ($plan->reset !== null) {
+        if ($plan->collection !== null) {
             if ($plan->cacheId !== null) {
+                $relations = new RelationSelectRenderer($this->context, $this->identityMapRenderer, $scope);
                 array_push($lines, ...$relations->renderCachedCollectionSelectLoad(
                     $plan->cacheId,
                     $statement, '...$params', '$params', '$items', 0,
@@ -56,11 +57,11 @@ final class LazyLoaderRenderer
             if ($backref !== null) {
                 $lines[] = 'if ($parent !== null) {';
                 $lines[] = '    foreach ($items as $item) {';
-                array_push($lines, ...$relations->renderAssignment('$item', $backref, '$parent', 8, lazyLoad: true));
+                array_push($lines, ...$assignments->renderAssignment('$item', $backref, '$parent', 8, lazyLoad: true));
                 $lines[] = '    }';
                 $lines[] = '}';
             }
-            $lines[] = '\\Archetype\\Codegen\\Runtime\\CollectionHelper::fill($obj, $items);';
+            array_push($lines, ...$assignments->renderCollectionFill($plan->collection, '$obj', '$items'));
         } else {
             $rowVar = '$__lazyRow';
             $lines[] = "{$rowVar} = \$this->dataAccess->{$methodName}(...\$params)[0] ?? null;";
@@ -70,7 +71,7 @@ final class LazyLoaderRenderer
             $lines[] = "\$this->objectConstructor->{$hydrator}(\$obj, {$rowVar});";
             if ($backref !== null) {
                 $lines[] = "if (\$parent !== null) {";
-                array_push($lines, ...$relations->renderAssignment('$obj', $backref, '$parent', 4, lazyLoad: true));
+                array_push($lines, ...$assignments->renderAssignment('$obj', $backref, '$parent', 4, lazyLoad: true));
                 $lines[] = "}";
             }
         }

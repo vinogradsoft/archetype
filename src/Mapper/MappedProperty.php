@@ -22,6 +22,16 @@ final class MappedProperty
     }
 
     /**
+     * PHP cannot bind a closure to an internal class. Null grants only public access.
+     * @param \ReflectionClass<object> $class
+     * @return class-string|null
+     */
+    public static function bindingScope(\ReflectionClass $class): ?string
+    {
+        return $class->isInternal() ? null : $class->getName();
+    }
+
+    /**
      * Null means a valid call or one deferred to a concrete implementation or __call.
      * @param \ReflectionClass<object> $class
      */
@@ -49,7 +59,11 @@ final class MappedProperty
         }
         if ($method->getNumberOfRequiredParameters() > $arguments
             || (!$method->isVariadic() && $method->getNumberOfParameters() < $arguments)) {
-            return $arguments === 0 ? 'must be callable without arguments' : 'must accept one argument';
+            return match ($arguments) {
+                0 => 'must be callable without arguments',
+                1 => 'must accept one argument',
+                default => "must accept {$arguments} arguments",
+            };
         }
         return null;
     }
@@ -85,16 +99,20 @@ final class MappedProperty
         return false;
     }
 
-    /** A typed property without a default cannot be restored by assigning null. */
-    public static function uninitialize(object $target, \ReflectionProperty $property): void
+    /**
+     * A typed property without a default cannot be restored by assigning null.
+     * @param \ReflectionClass<object> $scope
+     * @param literal-string $name
+     */
+    public static function uninitialize(object $target, \ReflectionClass $scope, string $name): void
     {
         $unset = \Closure::bind(
-            static function (object $object, string $name): void {
+            static function (object $object) use ($name): void {
                 unset($object->{$name});
             },
             null,
-            $property->getDeclaringClass()->getName()
+            self::bindingScope($scope)
         );
-        $unset($target, $property->getName());
+        $unset($target);
     }
 }

@@ -35,9 +35,9 @@ final class WhereBindings
         $last = array_key_last($tokens);
         $or = $and = [];
         foreach ($tokens as $i => $token) {
-            if ($token === '(') {
+            if ($token === '(' || $token === '[') {
                 $depth++;
-            } elseif ($token === ')') {
+            } elseif ($token === ')' || $token === ']') {
                 // "(a AND b) = (0)" has two groups, not one outer pair.
                 if (--$depth === 0 && $i !== $last) {
                     $wrapped = false;
@@ -51,7 +51,9 @@ final class WhereBindings
         if ($or !== [] || $and !== []) {
             $offset = 0;
             $result = null;
-            foreach ([...($or ?: $and), count($tokens)] as $end) {
+            $ends = $or !== [] ? $or : $and;
+            $ends[] = count($tokens);
+            foreach ($ends as $end) {
                 $branch = self::expression(array_slice($tokens, $offset, $end - $offset), $target, $level + 1);
                 $offset = $end + 1;
                 if ($result === null) {

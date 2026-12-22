@@ -7,22 +7,20 @@ use Archetype\Cache\ArrayL2CacheFactory;
 use Archetype\Cache\RegionsConfiguration;
 use Archetype\Cache\StatisticsCacheLogger;
 use Archetype\Codegen\Generator\StubGenerator;
+use Archetype\Codegen\MappingException;
 use Archetype\Codegen\MappingCompiler;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
 use Archetype\Mapper\SessionContext;
 use PHPUnit\Framework\TestCase;
-use Test\Generated\PartialKey\PartialKeyRegistry;
 use Test\Support\GeneratedClasses;
 use Test\Support\SqliteAccess;
 
 /** @requires extension pdo_sqlite */
 final class CodegenCollectionCachePartialKeyTest extends TestCase
 {
-    public static function setUpBeforeClass(): void
-    {
-        $mapping = (new MappingCompiler())->compileXml(<<<'XML'
-<mapper namespace="Test\Generated\PartialKey" interface="Test\Integration\PartialKeyRepository">
+    private const string XML = <<<'XML'
+<mapper namespace="Test\Generated\PartialKey" classPrefix="%s" interface="%s">
   <resultMap id="Post" type="Test\Integration\PartialKeyPost">
     <id property="tenantId" column="tenant_id"/>
     <id property="id" column="post_id"/>
@@ -38,31 +36,75 @@ final class CodegenCollectionCachePartialKeyTest extends TestCase
   <select id="comments" resultMap="Comment">
     SELECT id, tenant_id, post_id FROM comments WHERE tenant_id = #{tenantId} AND post_id = #{postId}
   </select>
-  <select id="findComment" resultMap="Comment">SELECT id, tenant_id, post_id FROM comments WHERE id = #{id}</select>
+  <select id="findComment" resultMap="Comment" lookup="cache">SELECT id, tenant_id, post_id FROM comments WHERE id = #{id}</select>
   <update id="updateComment">
     UPDATE comments
-    <set>
-      <if test="fields.tenantId">tenant_id = #{comment.tenantId},</if>
-      <if test="fields.postId">post_id = #{comment.postId},</if>
-    </set>
+    %s
     WHERE id = #{comment.id}
   </update>
 </mapper>
-XML);
-        GeneratedClasses::load((new StubGenerator())->generate($mapping));
+XML;
+
+    private const string MASKED = <<<'XML'
+        <set>
+          <if test="fields.tenantId">tenant_id = #{comment.tenantId},</if>
+          <if test="fields.postId">post_id = #{comment.postId},</if>
+        </set>
+        XML;
+
+    /** @var array<string, class-string> */
+    private static array $registries;
+
+    public static function setUpBeforeClass(): void
+    {
+        foreach ([
+            'Masked' => self::MASKED,
+            'PostOnly' => '<set><if test="fields.postId">post_id = #{comment.postId},</if></set>',
+            'StaticMove' => 'SET post_id = #{comment.postId}',
+        ] as $prefix => $set) {
+            $interface = $prefix === 'StaticMove' ? StaticPartialKeyRepository::class : PartialKeyRepository::class;
+            $mapping = (new MappingCompiler())->compileXml(sprintf(self::XML, $prefix, $interface, $set));
+            GeneratedClasses::load((new StubGenerator())->generate($mapping));
+            self::$registries[$prefix] = $mapping->symbols->registry;
+        }
+    }
+
+    public function testIndependentConditionsCannotProveWhichCompositeKeyWasWritten(): void
+    {
+        $set = <<<'XML'
+            SET post_id = #{comment.postId}
+            <if test="comment.tenantId == 9">, tenant_id = #{comment.tenantId}</if>
+            XML;
+        $this->expectException(MappingException::class);
+        $this->expectExceptionMessageMatches('/tenant_id.*fields\..*updateComment/');
+        (new MappingCompiler())->compileXml(sprintf(self::XML, 'Conditional', StaticPartialKeyRepository::class, $set));
     }
 
     public static function writes(): iterable
     {
-        yield 'graph with snapshot' => [true, true];
-        yield 'graph with lookup' => [true, false];
-        yield 'statement with snapshot' => [false, true];
-        yield 'statement with lookup' => [false, false];
+        foreach ([
+            'partial' => ['Masked', ['postId' => true]],
+            'column alias is not a field' => ['Masked', ['postId' => true, 'tenant_id' => true]],
+            'field without assignment' => ['PostOnly', ['postId' => true, 'tenantId' => true]],
+            'static subset' => ['StaticMove', null],
+        ] as $name => [$variant, $mask]) {
+            foreach (['graph', 'statement'] as $mode) {
+                foreach (['snapshot', 'lookup'] as $source) {
+                    yield "{$name} {$mode} with {$source}" => [$variant, $mask, $mode === 'graph', $source === 'snapshot'];
+                }
+            }
+        }
     }
 
     /** @dataProvider writes */
-    public function testOnlyWrittenComponentsContributeToTheNewCollectionKey(bool $graph, bool $managed): void
-    {
+    public function testOnlyWrittenComponentsContributeToTheNewCollectionKey(
+        string $variant,
+        ?array $mask,
+        bool $graph,
+        bool $managed,
+    ): void {
+        $registry = self::$registries[$variant];
+        $args = $mask === null ? [] : [$mask];
         $db = new PdoClient(new SqliteAccess([]));
         $db->update('CREATE TABLE posts (tenant_id INTEGER, post_id INTEGER, PRIMARY KEY (tenant_id, post_id))');
         $db->update('CREATE TABLE comments (id INTEGER PRIMARY KEY, tenant_id INTEGER, post_id INTEGER)');
@@ -72,8 +114,8 @@ XML);
         $clients->register('default', static fn() => $db);
         $cache = new ArrayL2CacheFactory(new RegionsConfiguration());
         $logger = new StatisticsCacheLogger();
-        $reader = PartialKeyRegistry::create($clients, new SessionContext(), $cache);
-        $writer = PartialKeyRegistry::create($clients, new SessionContext(), $cache, $logger);
+        $reader = $registry::create($clients, new SessionContext(), $cache);
+        $writer = $registry::create($clients, new SessionContext(), $cache, $logger);
         $reader->posts();
         $relation = PartialKeyPost::class . '::comments';
         $old = ['tenantId' => 7, 'postId' => 1];
@@ -92,21 +134,25 @@ XML);
             $sql[] = $kind;
         });
         if ($graph) {
-            $writer->updateGraph($comment, ['postId' => true]);
+            $writer->updateGraph($comment, ...$args);
         } else {
-            $writer->updateComment($comment, ['postId' => true]);
+            $writer->updateComment($comment, ...$args);
         }
         self::assertSame($managed ? ['update'] : ['select', 'update'], $sql);
         self::assertSame([['tenant_id' => 7, 'post_id' => 2]], $db->select('SELECT tenant_id, post_id FROM comments'));
         self::assertSame(8, $comment->tenantId);
+        $snapshot = $writer->sessionContext()->snapshotMap->get(PartialKeyComment::class, '10');
+        self::assertSame($managed ? ['tenantId' => 7, 'postId' => 2] : ($graph ? ['postId' => 2] : null), $snapshot);
         self::assertSame(2, $logger->summary()['evictions']);
         self::assertFalse($reader->containsCollection($relation, $old));
         self::assertFalse($reader->containsCollection($relation, $new));
         self::assertTrue($reader->containsCollection($relation, $unsaved));
+        $fresh = $registry::create($clients, new SessionContext(), $cache);
+        self::assertSame([[], [10], []], array_map(static fn($post) => array_column($post->comments, 'id'), $fresh->posts()));
     }
 }
 
-interface PartialKeyRepository
+interface PartialKeyReads
 {
     /** @return PartialKeyPost[] */
     public function posts(): array;
@@ -115,7 +161,15 @@ interface PartialKeyRepository
     public function comments(int $tenantId, int $postId): array;
 
     public function findComment(int $id): ?PartialKeyComment;
+}
 
+interface StaticPartialKeyRepository extends PartialKeyReads
+{
+    public function updateComment(PartialKeyComment $comment): int;
+}
+
+interface PartialKeyRepository extends PartialKeyReads
+{
     public function updateComment(PartialKeyComment $comment, array $fields): int;
 }
 

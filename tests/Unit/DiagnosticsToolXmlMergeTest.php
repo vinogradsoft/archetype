@@ -91,6 +91,40 @@ final class DiagnosticsToolXmlMergeTest extends TestCase
         self::assertStringContainsString("Invalid namespace '123'", $result->parseErrors[0]);
     }
 
+    public function testAutomaticDialectExplainsWhyAnArraySlicePreventsTenantScoping(): void
+    {
+        $dir = $this->mkdirPath('mappers');
+        file_put_contents($dir . '/10.xml', '<mapper namespace="Test\Slice" tenantColumn="tenant_id" tenantParam="tenant"/>');
+        $file = $dir . '/20.xml';
+        file_put_contents($file, <<<'XML'
+<mapper namespace="Test\Slice">
+  <select id="read" resultType="array">
+    SELECT (ARRAY[1,2,3])[1:array_length(ARRAY[7],1)] AS a FROM samples WHERE id = #{id}
+  </select>
+</mapper>
+XML);
+        $tool = new DiagnosticsTool();
+        foreach (['auto', 'sqlite', 'pg'] as $dialect) {
+            $result = $tool->execute(new DiagnosticsOptions([$dir], noSql: true, strict: true, dialect: $dialect));
+            if ($dialect === 'pg') {
+                self::assertSame([], $result->parseErrors);
+                self::assertSame(1, $result->parsedCount);
+                continue;
+            }
+            self::assertTrue($result->strictStopped);
+            self::assertCount(1, $result->parseErrors);
+            $message = $result->parseErrors[0];
+            self::assertStringContainsString($file . ':2:', $message);
+            self::assertStringContainsString("Cannot locate WHERE in ambiguous sqlite SQL at byte 47 in 'read'", $message);
+            if ($dialect === 'auto') {
+                self::assertStringContainsString('auto', $message);
+                self::assertStringContainsString('--dialect pg', $message);
+            } else {
+                self::assertStringNotContainsString('--dialect', $message);
+            }
+        }
+    }
+
     public function testInterfaceOnlyFragmentDoesNotMoveTheInvalidNamespace(): void
     {
         $dir = $this->mkdirPath('mappers');

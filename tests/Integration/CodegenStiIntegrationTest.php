@@ -7,15 +7,22 @@ use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\MappingException;
 use Archetype\Codegen\Output\GenerationPublisher;
+use Archetype\Codegen\Sti\ExampleSti\Animal;
 use Archetype\Codegen\Sti\ExampleSti\Cat;
 use Archetype\Codegen\Sti\ExampleSti\Dog;
 use PHPUnit\Framework\TestCase;
+use Test\Support\GeneratedClasses;
+use Test\Support\GeneratedClassSource;
+use Test\Support\ProjectRoot;
 
-abstract class AbstractAnimal extends \Archetype\Codegen\Sti\ExampleSti\Animal {}
+abstract class AbstractAnimal extends Animal {}
 
-class ProtectedAnimal extends \Archetype\Codegen\Sti\ExampleSti\Animal
+class ProtectedAnimal extends Animal
 {
-    protected function __construct() {}
+    protected function __construct()
+    {
+        throw new \LogicException('The inherited constructor must be bypassed.');
+    }
 }
 
 final class Pet extends ProtectedAnimal {}
@@ -29,14 +36,14 @@ final class CodegenStiIntegrationTest extends TestCase
 {
     public function testNumericDiscriminatorsKeepLeadingZeroesAcrossDriverTypes(): void
     {
-        $xml = file_get_contents($this->rootPath('tests/fixtures/xml/codegen/codegen-sti.xml'));
+        $xml = file_get_contents(ProjectRoot::path('tests/fixtures/xml/codegen/codegen-sti.xml'));
         $mapping = (new MappingCompiler())->compileXml(str_replace(
             ['<mapper ', 'value="dog"', 'value="cat"', 'property="type" column="type"'],
             ['<mapper classPrefix="NumericAnimal" ', 'value="1"', 'value="01"', 'property="type" column="type" cast="string"'],
             $xml
         ));
         $generated = (new StubGenerator())->generate($mapping);
-        foreach (GenerationPublisher::publish($generated, $this->rootPath('var/generated'))->paths as $file) {
+        foreach (GenerationPublisher::publish($generated, ProjectRoot::path('var/generated'))->paths as $file) {
             if (str_ends_with($file, 'ObjectConstructor.php')) {
                 require_once $file;
             }
@@ -63,14 +70,14 @@ final class CodegenStiIntegrationTest extends TestCase
     /** @dataProvider invalidTargets */
     public function testDiscriminatorCannotSelectAnIncompatibleTarget(string $from, string $to, string $message): void
     {
-        $xml = file_get_contents($this->rootPath('tests/fixtures/xml/codegen/codegen-sti.xml'));
+        $xml = file_get_contents(ProjectRoot::path('tests/fixtures/xml/codegen/codegen-sti.xml'));
         [$base, $children] = explode('<resultMap id="DogMap"', $xml, 2);
         $this->assertInvalidDiscriminator($base . '<resultMap id="DogMap"' . str_replace($from, $to, $children), $message);
     }
 
     public function testInvalidDiscriminatorReferencesPointToTheDeclaringMap(): void
     {
-        $xml = file_get_contents($this->rootPath('tests/fixtures/xml/codegen/codegen-sti.xml'));
+        $xml = file_get_contents(ProjectRoot::path('tests/fixtures/xml/codegen/codegen-sti.xml'));
         $this->assertInvalidDiscriminator(
             str_replace('resultMap="DogMap"', 'resultMap="Missing"', $xml),
             "case 'dog' references unknown resultMap 'Missing'",
@@ -105,7 +112,7 @@ final class CodegenStiIntegrationTest extends TestCase
 
     public function testAliasesDispatchToTheSameClassAndShareOneReadOnlySnapshot(): void
     {
-        $xml = file_get_contents($this->rootPath('tests/fixtures/xml/codegen/codegen-sti.xml'));
+        $xml = file_get_contents(ProjectRoot::path('tests/fixtures/xml/codegen/codegen-sti.xml'));
         $mapping = (new MappingCompiler())->compileXml(str_replace(
             ['<mapper ', '</discriminator>'],
             ['<mapper classPrefix="AliasAnimal" ', '<case value="hound" resultMap="DogMap"/></discriminator>'],
@@ -121,10 +128,10 @@ final class CodegenStiIntegrationTest extends TestCase
         $generator = new StubGenerator();
         $generated = $generator->generate($mapping);
         $files = $generated->all();
-        $mapper = $files['Archetype/Codegen/Sti/ExampleSti/AliasAnimalMapper.php'];
-        $snapshot = $this->extractMethodBlock($mapper, 'snapshotAnimal');
+        $mapper = new GeneratedClassSource($files['Archetype/Codegen/Sti/ExampleSti/AliasAnimalMapper.php'], $mapping->symbols->mapper);
+        $snapshot = $mapper->publicMethod('snapshotAnimal');
         self::assertSame(1, substr_count($snapshot, 'return $this->snapshotDog($entity);'));
-        foreach (GenerationPublisher::publish($generated, $this->rootPath('var/generated'))->paths as $file) {
+        foreach (GenerationPublisher::publish($generated, ProjectRoot::path('var/generated'))->paths as $file) {
             if (str_ends_with($file, 'ObjectConstructor.php')) {
                 require_once $file;
             }
@@ -169,7 +176,7 @@ final class CodegenStiIntegrationTest extends TestCase
     {
         $mapping = (new MappingCompiler())->compileXml($this->baseMapping(ProtectedAnimal::class));
         $generated = (new StubGenerator())->generate($mapping);
-        foreach (GenerationPublisher::publish($generated, $this->rootPath('var/generated'))->paths as $file) {
+        foreach (GenerationPublisher::publish($generated, ProjectRoot::path('var/generated'))->paths as $file) {
             if (str_ends_with($file, 'ObjectConstructor.php')) {
                 require_once $file;
             }
@@ -179,11 +186,28 @@ final class CodegenStiIntegrationTest extends TestCase
         self::assertSame(Pet::class, $builder->buildForProtectedAnimal(['id' => 2, 'type' => 'pet'])::class);
     }
 
+    public function testAllocationDependsOnTheConcreteDiscriminatorTarget(): void
+    {
+        $xml = str_replace('classPrefix="Adoption"', 'classPrefix="Shelter"', $this->baseMapping(Animal::class));
+        $mapping = (new MappingCompiler())->compileXml($xml);
+        $output = (new StubGenerator())->generate($mapping);
+        $source = new GeneratedClassSource(
+            $output->all()['Test/Integration/ShelterObjectConstructor.php'], $mapping->symbols->objectConstructor,
+        );
+        self::assertStringContainsString('new \\' . Animal::class . '()', $source->publicMethod('buildForAnimal'));
+        self::assertStringContainsString('newInstanceWithoutConstructor()', $source->publicMethod('buildForPet'));
+
+        GeneratedClasses::load($output);
+        $builder = new ShelterObjectConstructor();
+        self::assertSame(Animal::class, $builder->buildForAnimal(['id' => 1, 'type' => 'other'])::class);
+        self::assertSame(Pet::class, $builder->buildForAnimal(['id' => 2, 'type' => 'pet'])::class);
+    }
+
     public function testDiscriminatorRoutesAndIdentityTypeUsesBase(): void
     {
         $compiler = new MappingCompiler();
         $generator = new StubGenerator();
-        $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-sti.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/codegen/codegen-sti.xml');
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
@@ -191,9 +215,9 @@ final class CodegenStiIntegrationTest extends TestCase
 
         $objectConstructorPath = 'Archetype/Codegen/Sti/ExampleSti/ExampleStiObjectConstructor.php';
         $this->assertArrayHasKey($objectConstructorPath, $files);
-        $constructorCode = $files[$objectConstructorPath];
+        $objectConstructor = new GeneratedClassSource($files[$objectConstructorPath], $mapping->symbols->objectConstructor);
 
-        $block = $this->extractMethodBlock($constructorCode, 'buildForAnimal');
+        $block = $objectConstructor->publicMethod('buildForAnimal');
         $this->assertStringContainsString("if (\$__disc === 'dog') {", $block);
         $this->assertStringContainsString('return $this->buildForDog(', $block);
         $this->assertStringContainsString("if (\$__disc === 'cat') {", $block);
@@ -201,32 +225,12 @@ final class CodegenStiIntegrationTest extends TestCase
 
         $mapperPath = 'Archetype/Codegen/Sti/ExampleSti/ExampleStiMapper.php';
         $this->assertArrayHasKey($mapperPath, $files);
-        $mapperCode = $files[$mapperPath];
+        $mapper = new GeneratedClassSource($files[$mapperPath], $mapping->symbols->mapper);
 
-        $attachDog = $this->extractMethodBlock($mapperCode, 'attachDog');
+        $attachDog = $mapper->publicMethod('attachDog');
         $this->assertStringContainsString("'Archetype\\\\Codegen\\\\Sti\\\\ExampleSti\\\\Animal'", $attachDog);
 
-        $attachCat = $this->extractMethodBlock($mapperCode, 'attachCat');
+        $attachCat = $mapper->publicMethod('attachCat');
         $this->assertStringContainsString("'Archetype\\\\Codegen\\\\Sti\\\\ExampleSti\\\\Animal'", $attachCat);
-    }
-
-    private function extractMethodBlock(string $code, string $method): string
-    {
-        $needle = "public function {$method}";
-        $start = strpos($code, $needle);
-        if ($start === false) {
-            $this->fail("Method not found: {$method}");
-        }
-        $next = strpos($code, "\n    public function ", $start + strlen($needle));
-        if ($next === false) {
-            return substr($code, $start);
-        }
-        return substr($code, $start, $next - $start);
-    }
-
-    private function rootPath(string $relative): string
-    {
-        $root = dirname(__DIR__, 2);
-        return rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $relative;
     }
 }

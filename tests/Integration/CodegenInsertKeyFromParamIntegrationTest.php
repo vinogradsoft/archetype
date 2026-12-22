@@ -6,6 +6,8 @@ namespace Test\Integration;
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
 use PHPUnit\Framework\TestCase;
+use Test\Support\GeneratedClassSource;
+use Test\Support\ProjectRoot;
 
 final class CodegenInsertKeyFromParamIntegrationTest extends TestCase
 {
@@ -13,7 +15,7 @@ final class CodegenInsertKeyFromParamIntegrationTest extends TestCase
     {
         $compiler = new MappingCompiler();
         $generator = new StubGenerator();
-        $path = $this->rootPath('tests/fixtures/xml/insert/insert-keyfromparam-attr.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/insert/insert-keyfromparam-attr.xml');
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
@@ -25,26 +27,21 @@ final class CodegenInsertKeyFromParamIntegrationTest extends TestCase
         $this->assertArrayHasKey($mapperPath, $files);
         $this->assertArrayHasKey($dataAccessPath, $files);
 
-        $mapperCode = $files[$mapperPath];
-        $dataAccessCode = $files[$dataAccessPath];
+        $mapper = new GeneratedClassSource($files[$mapperPath], $mapping->symbols->mapper);
+        $dataAccess = new GeneratedClassSource($files[$dataAccessPath], $mapping->symbols->dataAccess);
+        $insert = $mapper->publicMethod('insertUser');
 
-        $this->assertStringContainsString('function insertUser', $mapperCode);
-        $this->assertStringContainsString(': string', $mapperCode);
-        $this->assertStringContainsString('$this->dataAccess->insertUser', $mapperCode);
-        $this->assertStringContainsString('$value = $uuid;', $mapperCode);
-        $this->assertStringContainsString('$cast = (string)$value;', $mapperCode);
+        self::assertStringContainsString('): string', $insert);
+        self::assertStringContainsString('$this->dataAccess->insertUser($user, $username, $uuid)', $insert);
+        self::assertStringContainsString('$value = $uuid;', $insert);
+        self::assertStringContainsString('$cast = (string)$value;', $insert);
         $this->assertStringContainsString(
             '\\Archetype\\Codegen\\Runtime\\MapperHelper::assignKey($user, \'uuid\', $cast);',
-            $mapperCode
+            $insert
         );
-        $this->assertStringNotContainsString('lastInsertId', $mapperCode);
+        self::assertStringNotContainsString('lastInsertId', $insert);
 
-        $this->assertStringNotContainsString('__selectKeyForInsertUser', $dataAccessCode);
-    }
-
-    private function rootPath(string $relative): string
-    {
-        $root = dirname(__DIR__, 2);
-        return rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $relative;
+        self::assertFalse($dataAccess->hasMethod('__selectKeyForInsertUser'));
+        self::assertStringNotContainsString('__selectKeyForInsertUser(', $dataAccess->publicMethod('insertUser'));
     }
 }

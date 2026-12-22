@@ -14,6 +14,8 @@ use Archetype\Database\PdoClient;
 use Archetype\Mapper\SessionContext;
 use PHPUnit\Framework\TestCase;
 use Test\Support\GeneratedClasses;
+use Test\Support\GeneratedClassSource;
+use Test\Support\ProjectRoot;
 use Test\Support\SqliteAccess;
 
 final class CodegenWriteGraphUpdateBatchTest extends TestCase
@@ -22,7 +24,7 @@ final class CodegenWriteGraphUpdateBatchTest extends TestCase
     {
         $compiler = new MappingCompiler();
         $generator = new StubGenerator();
-        $path = $this->rootPath('tests/fixtures/xml/write-graph/write-graph-update-batch.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/write-graph/write-graph-update-batch.xml');
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
@@ -30,26 +32,26 @@ final class CodegenWriteGraphUpdateBatchTest extends TestCase
 
         $mapperPath = 'Archetype/Codegen/Relations/ExampleUpdateBatch/ExampleUpdateBatchMapper.php';
         $this->assertArrayHasKey($mapperPath, $files);
-        $mapperCode = $files[$mapperPath];
+        $mapper = new GeneratedClassSource($files[$mapperPath], $mapping->symbols->mapper);
 
-        $updateBlock = $this->extractMethodBlock($mapperCode, 'updateUserGraph');
-        $this->assertStringContainsString('$this->updateProjectsBatch(', $updateBlock);
+        $updateBlock = $mapper->publicMethod('updateUserGraph');
+        $this->assertStringContainsString('$this->executeUpdateProjectsBatchDml(', $updateBlock);
         $this->assertStringContainsString('$this->updateUserSelf(', $updateBlock);
         $this->assertMatchesRegularExpression('/\\bforeach\\s*\\(\\$__rel\\d+\\s+as\\s+\\$__chunkItem\\d+\\b/', $updateBlock);
 
-        $batchPos = strpos($updateBlock, '$this->updateProjectsBatch(');
+        $batchPos = strpos($updateBlock, '$this->executeUpdateProjectsBatchDml(');
         $selfPos = strpos($updateBlock, '$this->updateUserSelf(');
         $this->assertNotFalse($batchPos);
         $this->assertNotFalse($selfPos);
         $this->assertLessThan($selfPos, $batchPos);
 
-        self::assertStringNotContainsString('function updateUserGraphFields(', $mapperCode);
+        self::assertFalse($mapper->hasMethod('updateUserGraphFields'));
     }
 
     /** @requires extension pdo_sqlite */
     public function testUnsupportedFieldUpdateCannotWriteOwnedChildrenFirst(): void
     {
-        $mapping = (new MappingCompiler())->compileFile($this->rootPath('tests/fixtures/xml/write-graph/write-graph-update-batch.xml'));
+        $mapping = (new MappingCompiler())->compileFile(ProjectRoot::path('tests/fixtures/xml/write-graph/write-graph-update-batch.xml'));
         GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $db = new PdoClient(new SqliteAccess([]));
         $db->update('CREATE TABLE users (id INTEGER PRIMARY KEY)');
@@ -74,25 +76,5 @@ final class CodegenWriteGraphUpdateBatchTest extends TestCase
         self::assertSame('saved', $db->select('SELECT name FROM projects')[0]['name']);
         $mapper->updateGraph($user);
         self::assertSame('changed', $db->select('SELECT name FROM projects')[0]['name']);
-    }
-
-    private function extractMethodBlock(string $code, string $method): string
-    {
-        $needle = "public function {$method}";
-        $start = strpos($code, $needle);
-        if ($start === false) {
-            $this->fail("Method not found: {$method}");
-        }
-        $next = strpos($code, "\n    public function ", $start + strlen($needle));
-        if ($next === false) {
-            return substr($code, $start);
-        }
-        return substr($code, $start, $next - $start);
-    }
-
-    private function rootPath(string $relative): string
-    {
-        $root = dirname(__DIR__, 2);
-        return rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $relative;
     }
 }

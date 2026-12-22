@@ -5,7 +5,11 @@ namespace Test\Integration;
 
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
+use Archetype\Codegen\User\ExampleResultMap\ExampleResultMapObjectConstructor;
 use PHPUnit\Framework\TestCase;
+use Test\Support\GeneratedClasses;
+use Test\Support\GeneratedClassSource;
+use Test\Support\ProjectRoot;
 
 final class CodegenResultMapClassCastIntegrationTest extends TestCase
 {
@@ -13,30 +17,32 @@ final class CodegenResultMapClassCastIntegrationTest extends TestCase
     {
         $compiler = new MappingCompiler();
         $generator = new StubGenerator();
-        $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-user-resultmap-class-cast.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/codegen/codegen-user-resultmap-class-cast.xml');
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
-        $files = $generator->generate($mapping)->all();
+        $generated = $generator->generate($mapping);
+        $files = $generated->all();
 
         $constructorPath = 'Archetype/Codegen/User/ExampleResultMap/ExampleResultMapObjectConstructor.php';
         $this->assertArrayHasKey($constructorPath, $files);
 
-        $code = $files[$constructorPath];
+        $source = new GeneratedClassSource($files[$constructorPath], $mapping->symbols->objectConstructor);
+        $code = $source->privateMethod('hydratorUser');
 
         $this->assertStringContainsString(
             "\\Archetype\\Codegen\\Runtime\\ResultMapHelper::castValue(\$val_uuid, 'class:Archetype\\\\Codegen\\\\User\\\\ExampleResultMap\\\\Uuid::from');",
             $code
         );
-        $this->assertStringContainsString(
-            "\\Archetype\\Codegen\\Runtime\\ResultMapHelper::castValue(\$val_active, 'bool');",
-            $code
-        );
-    }
+        self::assertStringContainsString('$val_active = (bool)($val_active);', $code);
 
-    private function rootPath(string $relative): string
-    {
-        $root = dirname(__DIR__, 2);
-        return rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $relative;
+        GeneratedClasses::load($generated);
+        $builder = new ExampleResultMapObjectConstructor();
+        $user = $builder->buildForUser(['id' => 1, 'uuid' => 'key', 'active' => '0']);
+        self::assertSame('key', $user->uuid->value);
+        self::assertFalse($user->active);
+        $builder->hydrateForUser($user, ['id' => 1, 'uuid' => null, 'active' => 'false']);
+        self::assertNull($user->uuid);
+        self::assertTrue($user->active);
     }
 }

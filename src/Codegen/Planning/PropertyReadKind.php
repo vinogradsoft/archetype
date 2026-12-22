@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Planning;
 
-/** @internal Read policy for one step of a SQL input path. */
+/** @internal Access to one segment of an object or SQL input path. */
 enum PropertyReadKind: string
 {
     case Property = 'property';

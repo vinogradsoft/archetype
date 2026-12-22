@@ -6,6 +6,7 @@ namespace Archetype\Codegen\Validation;
 use Archetype\Codegen\Analysis\PhpNames;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\ResultMapIr;
+use Archetype\Codegen\Ir\ScalarType;
 use Archetype\Codegen\Ir\SelectKeyIr;
 use Archetype\Codegen\Ir\StatementIr;
 use Archetype\Codegen\Linking\LinkedMapping;
@@ -86,7 +87,7 @@ final class ReturnTypeValidator
         }
 
         if ($selectResultType !== null) {
-            if (!in_array($selectResultType, ['int', 'float', 'string', 'bool', 'array'], true)) {
+            if ($selectResultType !== 'array' && ScalarType::tryFrom($selectResultType) === null) {
                 throw new MappingException(
                     "Unsupported select resultType: {$selectResultType} in '{$statement->id}'. "
                     . 'Use int, float, string, bool or array. Map objects with a resultMap.'

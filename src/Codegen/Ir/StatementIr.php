@@ -20,8 +20,6 @@ final class StatementIr
     public private(set) ?InsertOptionsIr $insert;
     public private(set) ?WriteOptionsIr $write;
     public private(set) ?MethodSignatureIr $signature = null;
-    /** @var array<string, string> Parameter => property in resultMap ID order. */
-    public private(set) array $primaryKeyBindings = [];
 
     /** @param list<SqlNode>|null $sqlNodes */
     public function __construct(
@@ -97,16 +95,6 @@ final class StatementIr
         $this->assertMutable();
         $write = $this->write ?? throw new \LogicException("Missing write options in '{$this->id}'");
         $this->write = $write->withWriteParam($argument);
-    }
-
-    /** @param array<string, string> $bindings */
-    public function bindPrimaryKey(array $bindings): void
-    {
-        $this->assertMutable();
-        if ($this->select?->lookup !== 'primaryKey') {
-            throw new \LogicException("Missing primary key lookup in '{$this->id}'");
-        }
-        $this->primaryKeyBindings = $bindings;
     }
 
     public function isDynamic(): bool

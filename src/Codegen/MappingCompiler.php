@@ -12,7 +12,6 @@ use Archetype\Codegen\Parser\MapperDraft;
 use Archetype\Codegen\Parser\MapperXmlDocument;
 use Archetype\Codegen\Parser\MapperXmlParser;
 use Archetype\Codegen\Planning\CollectionCacheMutationPlanner;
-use Archetype\Codegen\Planning\CollectionKeyResolver;
 use Archetype\Codegen\Planning\CompiledDml;
 use Archetype\Codegen\Planning\CompiledSelect;
 use Archetype\Codegen\Planning\CriteriaPlan;
@@ -26,6 +25,7 @@ use Archetype\Codegen\Planning\OutputNameValidator;
 use Archetype\Codegen\Planning\ParameterBindingPlanner;
 use Archetype\Codegen\Planning\PropertyPlanException;
 use Archetype\Codegen\Planning\RelationPlanner;
+use Archetype\Codegen\Planning\SingleRowUpdatePlanner;
 use Archetype\Codegen\Planning\SqlPlanner;
 use Archetype\Codegen\Planning\StatementPlanException;
 use Archetype\Codegen\Planning\WriteOperationPlanner;
@@ -126,28 +126,37 @@ final class MappingCompiler
         }
         $collections = (new L2CollectionCachePlanner())->plan($linked);
         $cache = new MapperCachePlan($linked, $collections);
-        $relations = new RelationPlanner($mapper, $linked->queries);
+        $relations = new RelationPlanner($linked);
         (new OutputNameValidator())->validate($mapper, $linked->symbols, $relations->lazy, $cache);
 
-        $mutations = new CollectionCacheMutationPlanner(new CollectionKeyResolver($parameters));
-        $direct = new L2CollectionCacheContractValidator($mutations);
+        $mutations = new CollectionCacheMutationPlanner($linked, $parameters);
+        $direct = new L2CollectionCacheContractValidator($linked, $mutations);
+        $queries = $evictions = [];
+        foreach ($linked->statements as $id => $method) {
+            $queries[$id] = SqlPlanner::forStatement($method->statement, $parameters[$id], $target);
+            if ($method->statement->kind !== StatementIr::KIND_SELECT) {
+                $evictions[$id] = $direct->forStatement($method->statement, $collections);
+            }
+        }
+        $updates = new SingleRowUpdatePlanner($linked, $parameters, $queries);
+        $operations = (new WriteOperationPlanner($mutations, $updates))->plan($linked, $collections);
+        $writes = new MapperWritePlan($linked->graph, $operations);
         $statements = [];
         foreach ($linked->statements as $id => $method) {
             $statement = $method->statement;
             $bindings = $parameters[$id];
-            $sql = SqlPlanner::forStatement($statement, $bindings, $target);
+            $sql = $queries[$id];
             $statements[$id] = $statement->kind === StatementIr::KIND_SELECT
                 ? new CompiledSelect(
                     $method, $bindings, $sql, $linked->features, $relations->forStatement($method),
+                    $statement->select->lookup === null ? null : $linked->lookups[$statement->resultMapId],
                 )
                 : new CompiledDml(
                     $method, $bindings, $sql, $linked->graph, $cache,
                     InsertKeyPlanner::forStatement($mapper, $method),
-                    $direct->forStatement($mapper, $statement, $collections),
+                    $evictions[$id], $writes->updates[$id] ?? null,
                 );
         }
-        $operations = (new WriteOperationPlanner($mutations))->plan($linked, $collections);
-        $writes = new MapperWritePlan($linked->graph, $operations);
         return new CompiledMapping(
             $mapper, $target, $linked->symbols, $statements, CriteriaPlan::forMapper($linked, $statements), $cache,
             $writes, $relations->lazy, HydrationPlanner::forMapper($linked, $writes, $statements, $relations->lazy),
@@ -160,9 +169,9 @@ final class MappingCompiler
         return $this->linkAndValidate($draft, complete: false)->mapper;
     }
 
-    public function validateAttributes(string $interface): MapperIr
+    public function validateAttributes(string $interface, ?SqlDialect $dialect = null): MapperIr
     {
-        return $this->validateDraft($this->attributes->parseDraft($interface));
+        return $this->validateDraft($this->attributes->parseDraft($interface, $dialect));
     }
 
     public function validateFile(
@@ -170,12 +179,12 @@ final class MappingCompiler
         ?string $interfaceFqcn = null,
         bool $interfaceOverride = false,
         ?string $profile = null,
-        ?string $fetchProfile = null
-    ): MapperIr
-    {
+        ?string $fetchProfile = null,
+        ?SqlDialect $dialect = null,
+    ): MapperIr {
         $xml = MapperXmlDocument::readFile($path);
         try {
-            return $this->validateXml($xml, $interfaceFqcn, $interfaceOverride, $profile, $fetchProfile);
+            return $this->validateXml($xml, $interfaceFqcn, $interfaceOverride, $profile, $fetchProfile, $dialect);
         } catch (MappingException $error) {
             throw $error->inFile($path);
         }
@@ -186,10 +195,10 @@ final class MappingCompiler
         ?string $interfaceFqcn = null,
         bool $interfaceOverride = false,
         ?string $profile = null,
-        ?string $fetchProfile = null
-    ): MapperIr
-    {
-        $draft = $this->xml->parseDraft($xml, $interfaceFqcn, $interfaceOverride, $profile, $fetchProfile);
+        ?string $fetchProfile = null,
+        ?SqlDialect $dialect = null,
+    ): MapperIr {
+        $draft = $this->xml->parseDraft($xml, $interfaceFqcn, $interfaceOverride, $profile, $fetchProfile, $dialect);
         return $this->validateDraft($draft);
     }
 }

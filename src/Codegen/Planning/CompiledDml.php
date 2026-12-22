@@ -34,6 +34,8 @@ final readonly class CompiledDml extends CompiledStatement
     public array $insertValues;
     /** @var string[] */
     public array $auditAssignments;
+    /** @var array<string, array<string, true>> Object properties bound by a direct full update. */
+    public array $requiredProperties;
 
     /**
      * @internal
@@ -47,6 +49,7 @@ final readonly class CompiledDml extends CompiledStatement
         MapperCachePlan $cache,
         public array $keys,
         public DirectWritePlan $direct,
+        public ?SingleRowUpdatePlan $singleRow,
     ) {
         $statement = $linked->statement;
         if (!in_array($statement->kind, [self::INSERT, self::UPDATE, self::DELETE], true)) {
@@ -64,8 +67,8 @@ final readonly class CompiledDml extends CompiledStatement
         };
         $write = $statement->write;
         $this->bulkParam = $write->bulkParam;
-        $this->checkRowCount = $this->kind !== self::INSERT && !$direct->isEmpty();
-        $this->invalidatesLookups = $graph->invalidatesLookups;
+        $this->checkRowCount = $singleRow !== null || ($this->kind !== self::INSERT && !$direct->isEmpty());
+        $this->invalidatesLookups = $singleRow === null && $graph->invalidatesLookups;
         $this->helper = $graph->dmlHelpers[$this->id] ?? null;
         $this->invalidateQueries = $cache->needsQueryCache() && $write->cacheEvict ? $write->cacheEvictRegions : null;
         $this->writeMap = $write->writeMapId;
@@ -74,6 +77,26 @@ final readonly class CompiledDml extends CompiledStatement
         $this->versionProperty = $statement->update?->versionProperty;
         $this->insertValues = $statement->insert->policyValues ?? [];
         $this->auditAssignments = $statement->update->auditAssignments ?? [];
+        $required = [];
+        if ($this->kind === self::UPDATE && !in_array('fields', $this->parameterOrder, true)) {
+            foreach ($bindings->inputs as $binding) {
+                if ($binding->read !== null && $this->signature?->parameterClass($binding->root) !== null) {
+                    $required[$binding->root][$binding->read->property] = true;
+                }
+            }
+        }
+        $this->requiredProperties = $required;
+    }
+
+    /** A confirmed update already maintains the snapshot used to recover the old owner. */
+    public function collectionSnapshot(CrudEvictionPlan $eviction): SnapshotAction
+    {
+        return match (true) {
+            $eviction->identity === null || $this->singleRow !== null => SnapshotAction::NONE,
+            $this->kind === self::DELETE => SnapshotAction::REMOVE,
+            $eviction->removesChangedSnapshot() => SnapshotAction::REMOVE_IF_KEY_CHANGED,
+            default => SnapshotAction::NONE,
+        };
     }
 
     private function resolveResult(StatementIr $statement): DmlResult

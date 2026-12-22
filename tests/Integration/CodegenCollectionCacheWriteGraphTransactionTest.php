@@ -4,8 +4,6 @@ declare(strict_types=1);
 namespace Test\Integration;
 
 use Archetype\Cache\ArrayL2CacheFactory;
-use Archetype\Cache\RegionsConfiguration;
-use Archetype\Cache\StatisticsCacheLogger;
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\Post\ExampleDynamicFieldsGuardedCache\ExampleDynamicFieldsGuardedCacheRegistry;
@@ -19,6 +17,7 @@ use Archetype\Codegen\Post\ExampleGraphFieldsGuardedCache\Comment as GuardedComm
 use Archetype\Codegen\Post\ExampleGraphFieldsGuardedCache\ExampleGraphFieldsGuardedCacheRegistry;
 use Archetype\Codegen\Post\ExampleNestedCache\Comment;
 use Archetype\Codegen\Post\ExampleNestedCache\ExampleNestedCacheRegistry;
+use Archetype\Codegen\Post\ExampleNestedCache\LookupCommentsRegistry;
 use Archetype\Codegen\Post\ExampleNestedCache\Post;
 use Archetype\Codegen\Post\ExampleOwnerDynamicGuardedCache\ExampleOwnerDynamicGuardedCacheRegistry;
 use Archetype\Codegen\Post\ExampleOwnerDynamicGuardedCache\Post as GuardedPost;
@@ -32,23 +31,19 @@ use Archetype\Codegen\Relations\ExampleLinkCache\User;
 use Archetype\Codegen\Relations\ExampleOrphanRemovalByOwnerCache\ExampleOrphanRemovalByOwnerCacheRegistry;
 use Archetype\Codegen\Relations\ExampleOrphanRemovalByOwnerCache\User as ProjectOwner;
 use Archetype\Codegen\Runtime\MapperHelper;
-use Archetype\Database\ClientRegistry;
-use Archetype\Database\PdoClient;
 use Archetype\Mapper\FlushOptions;
 use Archetype\Mapper\MapperRegistry;
 use Archetype\Mapper\SessionContext;
 use Archetype\Mapper\UnitOfWork;
 use PHPUnit\Framework\TestCase;
+use Test\Integration\Support\SqliteCacheFixture;
 use Test\Support\GeneratedClasses;
-use Test\Support\SqliteAccess;
 
 /** @requires extension pdo_sqlite */
 final class CodegenCollectionCacheWriteGraphTransactionTest extends TestCase
 {
-    private PdoClient $db;
-    private ClientRegistry $clients;
-    private ArrayL2CacheFactory $cache;
-    private StatisticsCacheLogger $logger;
+    use SqliteCacheFixture;
+
     /** @var list<string> */
     private array $sql = [];
 
@@ -70,15 +65,20 @@ final class CodegenCollectionCacheWriteGraphTransactionTest extends TestCase
             $mapping = (new MappingCompiler())->compileFile($root . "/tests/fixtures/xml/codegen/codegen-{$fixture}.xml");
             GeneratedClasses::load((new StubGenerator())->generate($mapping));
         }
+        $xml = file_get_contents($root . '/tests/fixtures/xml/codegen/codegen-post-select-collection-cache.xml');
+        $lookup = str_replace(
+            ['<mapper ', 'lookup="cache"'],
+            ['<mapper classPrefix="LookupComments" ', 'lookup="primaryKey"'],
+            $xml,
+        );
+        $mapping = (new MappingCompiler())->compileXml($lookup);
+        self::assertSame('findCommentById', $mapping->cache->collectionReads->lookups[Post::class . '::comments']->statementId);
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
     }
 
     protected function setUp(): void
     {
-        $this->db = new PdoClient(new SqliteAccess([]));
-        $this->clients = new ClientRegistry();
-        $this->clients->register('default', fn() => $this->db);
-        $this->cache = new ArrayL2CacheFactory(new RegionsConfiguration());
-        $this->logger = new StatisticsCacheLogger();
+        $this->setUpCache();
     }
 
     private function seedPosts(): void
@@ -190,6 +190,7 @@ final class CodegenCollectionCacheWriteGraphTransactionTest extends TestCase
     {
         yield 'reparent with snapshot' => ['update', true];
         yield 'reparent with lookup' => ['update', false];
+        yield 'delete with snapshot' => ['delete', true];
         yield 'delete with lookup' => ['delete', false];
     }
 
@@ -287,7 +288,7 @@ final class CodegenCollectionCacheWriteGraphTransactionTest extends TestCase
         } else {
             $writer->updateGraph($comment);
         }
-        self::assertSame($managed ? ['update'] : ['select', $operation], $this->sql);
+        self::assertSame($managed ? [$operation] : ['select', $operation], $this->sql);
         $comment->postId = 3;
         self::assertTrue($tx->commit());
         self::assertSame(0, $this->logger->summary()['evictions']);
@@ -327,7 +328,196 @@ final class CodegenCollectionCacheWriteGraphTransactionTest extends TestCase
         self::assertTrue($reader->containsCollection($relation, ['postId' => 1]));
     }
 
-    public function testDirectMoveDiscardsOnlyTheChangedSnapshotAndRollbackRestoresIt(): void
+    public static function commentReaders(): iterable
+    {
+        yield 'technical' => [ExampleNestedCacheRegistry::class];
+        yield 'public' => [LookupCommentsRegistry::class];
+    }
+
+    public function testDirectParentWriteLeavesTheOwnedChildForFlush(): void
+    {
+        $this->seedPosts();
+        $mapping = (new MappingCompiler())->compileXml(<<<'XML'
+            <mapper namespace="Test\Generated\DirectParent" interface="Test\Integration\DirectParentWriter">
+              <resultMap id="Comment" type="Archetype\Codegen\Post\ExampleNestedCache\Comment" update="editComment">
+                <id property="id" column="id"/>
+                <result property="body" column="body"/>
+              </resultMap>
+              <resultMap id="Post" type="Archetype\Codegen\Post\ExampleNestedCache\Post" update="editPost">
+                <id property="id" column="id"/>
+                <result property="title" column="title"/>
+                <collection property="comments" select="comments" column="id" resultMap="Comment" ownership="owned"/>
+              </resultMap>
+              <select id="post" resultMap="Post">SELECT id, title FROM posts WHERE id=#{id}</select>
+              <select id="comments" resultMap="Comment">SELECT id, body FROM comments WHERE post_id=#{postId}</select>
+              <update id="editPost">UPDATE posts SET title=#{post.title} WHERE id=#{post.id}</update>
+              <update id="editComment">UPDATE comments SET body=#{comment.body} WHERE id=#{comment.id}</update>
+            </mapper>
+            XML);
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
+        $context = new SessionContext();
+        $mapper = $mapping->symbols->registry::create($this->clients, $context);
+        $registry = new MapperRegistry([Post::class => $mapper, Comment::class => $mapper], $context);
+        $work = new UnitOfWork($registry, $this->db->getTransactionManager());
+        $post = $mapper->post(1);
+        $post->title = 'new';
+        $post->comments[0]->body = 'pending';
+        $this->recordSql();
+        $mapper->editPost($post);
+        self::assertSame(['update'], $this->sql);
+        self::assertSame(['title' => 'new'], $context->snapshotMap->get(Post::class, '1'));
+        self::assertSame(['body' => 'first'], $context->snapshotMap->get(Comment::class, '10'));
+        $work->flush();
+        $work->flush();
+        self::assertSame(['update', 'update'], $this->sql);
+        self::assertSame('pending', $this->db->select('SELECT body FROM comments WHERE id=10')[0]['body']);
+        $post->comments[0]->body = 'cascade';
+        $mapper->updateGraph($post);
+        self::assertSame('cascade', $this->db->select('SELECT body FROM comments WHERE id=10')[0]['body']);
+    }
+
+    public static function commentUpdates(): iterable
+    {
+        foreach (self::commentReaders() as $mode => [$factory]) {
+            foreach (['flush', 'twice', 'graph', 'direct'] as $operation) {
+                yield "$mode $operation" => [$factory, $operation];
+            }
+        }
+    }
+
+    /** @dataProvider writes */
+    public function testLookupAndUpdateObserversCannotRedirectTheEvictionAwayFromTheBoundOwner(bool $graph): void
+    {
+        $this->seedPosts();
+        $context = new SessionContext();
+        $mapper = ExampleNestedCacheRegistry::create($this->clients, $context, $this->cache);
+        $comment = $mapper->findPostsByUser(7)[0]->comments[0];
+        $context->snapshotMap->put(Comment::class, '10', ['body' => $comment->body]);
+        $comment->postId = 2;
+        $this->db->setLogger(function (string $kind) use ($comment): void {
+            $this->sql[] = $kind;
+            $comment->postId = $kind === 'select' ? 3 : 2;
+        });
+        if ($graph) {
+            $mapper->updateGraph($comment);
+        } else {
+            $mapper->updateComment($comment);
+        }
+        $this->db->setLogger(null);
+        self::assertSame(['select', 'update'], $this->sql);
+        self::assertSame(3, $this->db->select('SELECT post_id FROM comments WHERE id=10')[0]['post_id']);
+        self::assertSame(3, $context->snapshotMap->get(Comment::class, '10')['postId'] ?? null);
+        self::assertSame(2, $comment->postId);
+        $relation = Post::class . '::comments';
+        self::assertFalse($mapper->containsCollection($relation, ['postId' => 1]));
+        self::assertTrue($mapper->containsCollection($relation, ['postId' => 2]));
+        self::assertFalse($mapper->containsCollection($relation, ['postId' => 3]));
+        $fresh = ExampleNestedCacheRegistry::create($this->clients, new SessionContext(), $this->cache);
+        self::assertSame([10, 30], array_column($fresh->findPostsByUser(7)[2]->comments, 'id'));
+    }
+
+    /** @dataProvider writes */
+    public function testAnOwnerLookupCannotRedirectTheUpdateToAnotherId(bool $graph): void
+    {
+        $this->seedPosts();
+        $context = new SessionContext();
+        $mapper = ExampleNestedCacheRegistry::create($this->clients, $context, $this->cache);
+        $comment = $mapper->findPostsByUser(7)[0]->comments[0];
+        $context->snapshotMap->put(Comment::class, '10', ['body' => $comment->body]);
+        $this->db->setLogger(function (string $kind) use ($comment): void {
+            $this->sql[] = $kind;
+            $comment->id = 20;
+        });
+        try {
+            $graph ? $mapper->updateGraph($comment) : $mapper->updateComment($comment);
+            self::fail('The owner lookup redirected a write to a different ID.');
+        } catch (\RuntimeException $error) {
+            self::assertStringContainsString('identifier changed', $error->getMessage());
+        }
+        $this->db->setLogger(null);
+        self::assertSame(['select'], $this->sql);
+        self::assertSame('second', $this->db->select('SELECT body FROM comments WHERE id=20')[0]['body']);
+    }
+
+    /** @dataProvider commentReaders */
+    public function testOldOwnerReadGoesToSqlOnceAndLeavesAnotherPendingEditIntact(string $factory): void
+    {
+        $this->seedPosts();
+        $context = new SessionContext();
+        $mapper = $factory::create($this->clients, $context, $this->cache);
+        $work = new UnitOfWork(new MapperRegistry([Comment::class => $mapper], $context), $this->db->getTransactionManager());
+        $posts = $mapper->findPostsByUser(7);
+        $comment = $posts[0]->comments[0];
+        $other = $posts[1]->comments[0];
+        $other->body = 'pending';
+        // The instance is in L1, but its snapshot cannot prove the previous owner.
+        $context->snapshotMap->put(Comment::class, '10', ['body' => $comment->body]);
+        $comment->postId = 2;
+        $this->recordSql();
+        self::assertSame(1, $mapper->updateComment($comment));
+        self::assertSame(['select', 'update'], $this->sql);
+        self::assertSame($comment, $context->identityMap->get(Comment::class, '10'));
+        self::assertSame(['body' => 'first', 'postId' => 2], $context->snapshotMap->get(Comment::class, '10'));
+        self::assertSame($other, $context->identityMap->get(Comment::class, '20'));
+        self::assertNotSame('pending', $context->snapshotMap->get(Comment::class, '20')['body']);
+        $comment->postId = 3;
+        $mapper->updateComment($comment);
+        $work->flush();
+        $work->flush();
+        self::assertSame(['select', 'update', 'update', 'update'], $this->sql);
+        self::assertSame(3, $this->db->select('SELECT post_id FROM comments WHERE id=10')[0]['post_id']);
+        self::assertSame('pending', $this->db->select('SELECT body FROM comments WHERE id=20')[0]['body']);
+    }
+
+    /** @dataProvider commentUpdates */
+    public function testCollectionLookupDoesNotDecideWhetherToTrackAWrite(string $factory, string $operation): void
+    {
+        $this->seedPosts();
+        $context = new SessionContext();
+        $mapper = $factory::create($this->clients, $context, $this->cache);
+        $work = new UnitOfWork(new MapperRegistry([Comment::class => $mapper], $context), $this->db->getTransactionManager());
+        $posts = $mapper->findPostsByUser(7);
+        $comment = $posts[0]->comments[0];
+        $other = $posts[1]->comments[0];
+        $before = ['postId' => 1, 'body' => 'first'];
+        self::assertSame($before, $context->snapshotMap->get(Comment::class, '10'));
+        $comment->postId = 2;
+        $this->recordSql();
+        match ($operation) {
+            'graph' => $mapper->updateGraph($comment),
+            'direct' => $mapper->updateComment($comment),
+            default => $work->flush(),
+        };
+        $moved = ['postId' => 2, 'body' => 'first'];
+        self::assertSame($moved, $context->snapshotMap->get(Comment::class, '10'));
+        self::assertSame($comment, $context->identityMap->get(Comment::class, '10'));
+        if ($operation !== 'flush') {
+            $work->flush();
+        }
+        self::assertSame(['update'], $this->sql);
+        self::assertSame($moved, $context->snapshotMap->get(Comment::class, '10'));
+        $relation = Post::class . '::comments';
+        self::assertFalse($mapper->containsCollection($relation, ['postId' => 1]));
+        self::assertFalse($mapper->containsCollection($relation, ['postId' => 2]));
+        self::assertTrue($mapper->containsCollection($relation, ['postId' => 3]));
+
+        // Checking the untouched collection loads its row by ID.
+        self::assertSame(['update', 'select'], $this->sql);
+        $this->sql = [];
+        $other->body = 'pending';
+        $comment->body = 'next';
+        $work->flush();
+        $work->flush();
+        self::assertSame(['update', 'update'], $this->sql);
+        self::assertSame($other, $context->identityMap->get(Comment::class, '20'));
+        self::assertSame(['postId' => 2, 'body' => 'next'], $context->snapshotMap->get(Comment::class, '10'));
+        self::assertSame([2, 2, 3], array_column($this->db->select('SELECT post_id FROM comments ORDER BY id'), 'post_id'));
+        $fresh = $factory::create($this->clients, new SessionContext(), $this->cache)->findPostsByUser(7);
+        self::assertSame([], $fresh[0]->comments);
+        self::assertSame(['next', 'pending'], array_column($fresh[1]->comments, 'body'));
+    }
+
+    public function testDirectMoveUpdatesOnlyTheChangedSnapshotAndRollbackRestoresIt(): void
     {
         $this->seedPosts();
         $mapper = ExampleNestedCacheRegistry::create($this->clients, new SessionContext(), $this->cache, $this->logger);
@@ -343,7 +533,7 @@ final class CodegenCollectionCacheWriteGraphTransactionTest extends TestCase
         $tx->beginTransaction();
         $comment->postId = 2;
         self::assertSame(1, $mapper->updateComment($comment));
-        self::assertNull($snapshots->get(Comment::class, '10'));
+        self::assertSame(['postId' => 2, 'body' => 'first'], $snapshots->get(Comment::class, '10'));
         self::assertSame($other, $snapshots->get(Comment::class, '20'));
         self::assertTrue($tx->rollBack());
         self::assertSame($before, $snapshots->get(Comment::class, '10'));
@@ -442,6 +632,7 @@ final class CodegenCollectionCacheWriteGraphTransactionTest extends TestCase
             $mapper->updateGraph($comment, ['body' => true]);
         } else {
             $mapper->updateComment($comment, ['body' => true]);
+            self::assertSame(['postId' => null], $snapshots->get(GuardedComment::class, '10'));
         }
         self::assertSame(0, $this->logger->summary()['evictions']);
 
@@ -501,9 +692,10 @@ final class CodegenCollectionCacheWriteGraphTransactionTest extends TestCase
         $snapshots = $mapper->sessionContext()->snapshotMap;
         $comment = $mapper->findPostsByUser(7)[0]->comments[0];
         $comment->postId = 2;
-        $comment->body = 'edited';
-        self::assertSame(1, $mapper->updateComment($comment, ['body' => true]));
-        self::assertSame(1, $snapshots->get(GuardedComment::class, '10')['postId']);
+        $comment->body = null;
+        self::assertSame(1, $mapper->updateComment($comment, ['body' => false]));
+        self::assertSame(['postId' => 1, 'body' => null], $snapshots->get(GuardedComment::class, '10'));
+        self::assertSame(['post_id' => 1, 'body' => null], $this->db->select('SELECT post_id, body FROM comments WHERE id=10')[0]);
         self::assertSame(1, $mapper->updateComment($comment, ['postId' => true]));
         self::assertSame(2, $this->db->select('SELECT post_id FROM comments WHERE id = 10')[0]['post_id']);
     }
@@ -518,7 +710,9 @@ final class CodegenCollectionCacheWriteGraphTransactionTest extends TestCase
         self::assertSame(1, $before['postId']);
         $tx = $this->db->getTransactionManager();
         $tx->beginTransaction();
+        $this->recordSql();
         self::assertSame(1, $mapper->deleteComment(10));
+        self::assertSame(['delete'], $this->sql);
         self::assertNull($snapshots->get(Comment::class, '10'));
         self::assertTrue($tx->rollBack());
         self::assertSame($before, $snapshots->get(Comment::class, '10'));
@@ -641,4 +835,16 @@ interface CollectionInsertWriter
     public function comments(int $postId): array;
 
     public function insertPost(Post $post): int;
+}
+
+interface DirectParentWriter
+{
+    public function post(int $id): Post;
+
+    /** @return Comment[] */
+    public function comments(int $postId): array;
+
+    public function editPost(Post $post): void;
+
+    public function editComment(Comment $comment): void;
 }

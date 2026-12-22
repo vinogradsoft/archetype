@@ -29,7 +29,6 @@ final readonly class ParameterBindingPlanner
             }
         }
         $writeMap = $linked->writeMap;
-        $columns = WriteMapColumnPlanner::plan($this->mapper, $writeMap);
         $writeParam = $statement->write?->writeParam;
         $inputs = [];
         foreach ($linked->paths as $path => [$root, $token]) {
@@ -49,25 +48,33 @@ final readonly class ParameterBindingPlanner
                 continue;
             }
 
-            $column = $root === $writeParam ? ($columns[$token] ?? null) : null;
-            $property = $column['property'] ?? $token;
+            $mapped = $root === $writeParam ? ($writeMap->properties[$token] ?? null) : null;
+            $column = $mapped === null ? null : ($writeMap->nested[$mapped] ?? null);
+            $property = $column->embedded->property ?? $mapped ?? $token;
             $owner = $type?->className();
-            $mapId = $root === $writeParam ? $writeMap?->getPropertyMapId() : null;
+            $mapId = $root === $writeParam ? $writeMap?->map->getPropertyMapId() : null;
             $mapId ??= $owner !== null ? ($this->mapper->defaultPropertyMapIds()[$owner] ?? null) : null;
             $map = $mapId !== null ? $this->mapper->getPropertyMap($mapId) : null;
             $result = $map === null && $owner !== null ? $this->mapper->findResultMapByType($owner) : null;
             $embedded = null;
             try {
-                if (isset($column['embeddable'])) {
-                    [$property, $child] = explode('.', $property, 2);
-                    $nested = $column['embeddable'];
-                    $embedded = $this->reads->plan($child, $nested->getType(), null, $nested);
-                }
                 $read = $this->reads->plan($property, $owner, $map, $result);
             } catch (\RuntimeException $error) {
+                if ($column !== null) {
+                    throw PropertyPlanException::input($writeMap->map, $property, $statement, $path, $mapped, $error);
+                }
                 throw new StatementPlanException(
                     $statement, "Invalid input '{$path}' for '{$statement->id}': " . $error->getMessage(), $error,
                 );
+            }
+            if ($column !== null) {
+                $nested = $column->embedded->target;
+                $child = $column->field->getProperty();
+                try {
+                    $embedded = $this->reads->plan($child, $nested->getType(), null, $nested);
+                } catch (\RuntimeException $error) {
+                    throw PropertyPlanException::input($nested, $child, $statement, $path, $mapped, $error);
+                }
             }
             $inputs[$path] = new ParameterBinding($path, InputSource::Argument, $root, $type, $read, $embedded);
         }

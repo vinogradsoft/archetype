@@ -5,20 +5,14 @@ namespace Test\Integration;
 
 require_once __DIR__ . '/Support/L2CacheFailureDoubles.php';
 
-use Archetype\Cache\RegionsConfiguration;
-use Archetype\Codegen\Generator\GeneratedFiles;
-use Archetype\Codegen\Generator\StubGenerator;
-use Archetype\Codegen\MappingCompiler;
 use Archetype\Database\Client;
-use Archetype\Database\ClientRegistry;
 use Archetype\Database\NoopTransactionExecutor;
 use Archetype\Database\TransactionExecutor;
-use Archetype\Mapper\SessionContext;
 use PHPUnit\Framework\TestCase;
-use Test\Integration\Support\L2FailureFactory;
+use Test\Integration\Support\CollectionCacheFixture;
 use Test\Integration\Support\L2FailureRegion;
-use Test\Integration\Support\L2FailureTimestampRegion;
 use Test\Support\GeneratedClasses;
+use Test\Support\ProjectRoot;
 
 final class CodegenCollectionCacheDynamicFieldsGuardRuntimeTest extends TestCase
 {
@@ -27,11 +21,12 @@ final class CodegenCollectionCacheDynamicFieldsGuardRuntimeTest extends TestCase
     private const GRAPH_COLLECTION_REGION = 'posts.comments.graph-fields-guarded';
     private const GRAPH_RELATION_ID = 'Archetype\\Codegen\\Post\\ExampleGraphFieldsGuardedCache\\Post::comments';
 
-    private static bool $generated = false;
-
     public static function setUpBeforeClass(): void
     {
-        self::ensureGenerated();
+        GeneratedClasses::loadXml(
+            ProjectRoot::path('tests/fixtures/xml/codegen/codegen-post-select-collection-cache-dynamic-fields-guarded.xml'),
+            ProjectRoot::path('tests/fixtures/xml/codegen/codegen-post-select-collection-cache-graph-fields-guarded.xml'),
+        );
     }
 
     public function testDirectDynamicFieldsGuardEvictsCurrentKeyWhenKeyFieldIsNotMutated(): void
@@ -152,21 +147,9 @@ final class CodegenCollectionCacheDynamicFieldsGuardRuntimeTest extends TestCase
         GuardedDynamicFieldsCollectionCacheTestClient $client,
         L2FailureRegion $collectionRegion
     ): object {
-        $registry = new ClientRegistry();
-        $registry->register('default', static fn(): Client => $client);
-
-        return \Archetype\Codegen\Post\ExampleDynamicFieldsGuardedCache\ExampleDynamicFieldsGuardedCacheRegistry::create(
-            $registry,
-            new SessionContext(),
-            new L2FailureFactory(
-                new RegionsConfiguration(0, [
-                    self::DIRECT_COLLECTION_REGION => 0,
-                ]),
-                [],
-                [self::DIRECT_COLLECTION_REGION => $collectionRegion],
-                [],
-                new L2FailureTimestampRegion('timestamps')
-            )
+        return CollectionCacheFixture::mapper(
+            \Archetype\Codegen\Post\ExampleDynamicFieldsGuardedCache\ExampleDynamicFieldsGuardedCacheRegistry::create(...),
+            $client, $collectionRegion,
         );
     }
 
@@ -174,56 +157,15 @@ final class CodegenCollectionCacheDynamicFieldsGuardRuntimeTest extends TestCase
         GuardedDynamicFieldsCollectionCacheTestClient $client,
         L2FailureRegion $collectionRegion
     ): object {
-        $registry = new ClientRegistry();
-        $registry->register('default', static fn(): Client => $client);
-
-        return \Archetype\Codegen\Post\ExampleGraphFieldsGuardedCache\ExampleGraphFieldsGuardedCacheRegistry::create(
-            $registry,
-            new SessionContext(),
-            new L2FailureFactory(
-                new RegionsConfiguration(0, [
-                    self::GRAPH_COLLECTION_REGION => 0,
-                ]),
-                [],
-                [self::GRAPH_COLLECTION_REGION => $collectionRegion],
-                [],
-                new L2FailureTimestampRegion('timestamps')
-            )
+        return CollectionCacheFixture::mapper(
+            \Archetype\Codegen\Post\ExampleGraphFieldsGuardedCache\ExampleGraphFieldsGuardedCacheRegistry::create(...),
+            $client, $collectionRegion,
         );
     }
 
     private static function collectionKey(string $relationId, array $params): string
     {
         return md5($relationId . "\0" . serialize($params));
-    }
-
-    private static function ensureGenerated(): void
-    {
-        if (self::$generated) {
-            return;
-        }
-
-        $compiler = new MappingCompiler();
-        $generator = new StubGenerator();
-        $output = new GeneratedFiles();
-
-        foreach ([
-            'tests/fixtures/xml/codegen/codegen-post-select-collection-cache-dynamic-fields-guarded.xml',
-            'tests/fixtures/xml/codegen/codegen-post-select-collection-cache-graph-fields-guarded.xml',
-        ] as $relativePath) {
-            $mapping = $compiler->compileFile(self::rootPath($relativePath));
-            $output->add($mapping->symbols->mapper, $generator->generate($mapping)->all());
-        }
-
-        GeneratedClasses::load($output);
-
-        self::$generated = true;
-    }
-
-    private static function rootPath(string $relative): string
-    {
-        $root = dirname(__DIR__, 2);
-        return rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $relative;
     }
 }
 

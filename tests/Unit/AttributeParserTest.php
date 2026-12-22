@@ -105,10 +105,14 @@ final class AttributeParserTest extends TestCase
 
     public function testStandaloneAttributesRejectUnknownResultMap(): void
     {
-        $this->expectException(MappingException::class);
-        $this->expectExceptionMessage(UnknownAttributeMap::class . '::read() Unknown resultMap id: UserMap');
-
-        $this->compiler->validateAttributes(UnknownAttributeMap::class);
+        try {
+            $this->compiler->validateAttributes(UnknownAttributeMap::class);
+            self::fail('Expected a missing result map.');
+        } catch (MappingException $error) {
+            self::assertSame(UnknownAttributeMap::class . '::read() Unknown resultMap id: UserMap', $error->getMessage());
+            self::assertSame('read', $error->statementId);
+            self::assertNull($error->xmlLine);
+        }
     }
 
     public function testClassNameIsNotAScalarResultType(): void

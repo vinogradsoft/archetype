@@ -5,7 +5,10 @@ namespace Archetype\Codegen\Ir;
 
 final readonly class InterfaceIr
 {
-    /** @param array<string, MethodSignatureIr> $methods Includes inherited methods in declaration order. */
+    /**
+     * @param class-string $name
+     * @param array<string, MethodSignatureIr> $methods Includes inherited methods in declaration order.
+     */
     public function __construct(
         public string $name,
         public array $methods,

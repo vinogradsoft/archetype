@@ -8,7 +8,7 @@ final readonly class ResultMapMethods
 {
     public string $build;
     public string $hydrate;
-    public string $ref;
+    public string $assertType;
     public string $builder;
     public string $hydrator;
     public string $attach;
@@ -29,7 +29,7 @@ final readonly class ResultMapMethods
         $short = GeneratedNames::shortClass($type);
         $this->build = 'buildFor' . $short;
         $this->hydrate = 'hydrateFor' . $short;
-        $this->ref = 'ref' . $short;
+        $this->assertType = 'assertTypeFor' . $short;
         $this->builder = 'builder' . $short;
         $this->hydrator = 'hydrator' . $short;
         $this->attach = 'attach' . $short;
