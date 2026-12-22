@@ -6,6 +6,8 @@ namespace Test\Integration;
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
 use PHPUnit\Framework\TestCase;
+use Test\Support\GeneratedClassSource;
+use Test\Support\ProjectRoot;
 
 final class CodegenWriteGraphInsertOrderTest extends TestCase
 {
@@ -13,22 +15,22 @@ final class CodegenWriteGraphInsertOrderTest extends TestCase
     {
         $compiler = new MappingCompiler();
         $generator = new StubGenerator();
-        $path = $this->rootPath('tests/fixtures/xml/write-graph/write-graph-insert-order.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/write-graph/write-graph-insert-order.xml');
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
-        $files = $generator->generate($mapping);
+        $files = $generator->generate($mapping)->all();
 
         $mapperPath = 'Archetype/Codegen/Relations/ExampleInsertOrder/ExampleInsertOrderMapper.php';
         $this->assertArrayHasKey($mapperPath, $files);
-        $mapperCode = $files[$mapperPath];
+        $mapper = new GeneratedClassSource($files[$mapperPath], $mapping->symbols->mapper);
 
-        $insertBlock = $this->extractMethodBlock($mapperCode, 'insertParentEntityGraph');
+        $insertBlock = $mapper->publicMethod('insertParentEntityGraph');
         $this->assertStringContainsString('$this->insertChildGraph(', $insertBlock);
         $this->assertStringContainsString('$this->insertAfterChildGraph(', $insertBlock);
-        $this->assertStringContainsString('$this->insertParent(', $insertBlock);
+        $this->assertStringContainsString('$this->executeInsertParentDml(', $insertBlock);
         $childPos = strpos($insertBlock, '$this->insertChildGraph(');
-        $parentPos = strpos($insertBlock, '$this->insertParent(');
+        $parentPos = strpos($insertBlock, '$this->executeInsertParentDml(');
         $afterPos = strpos($insertBlock, '$this->insertAfterChildGraph(');
         $this->assertNotFalse($childPos);
         $this->assertNotFalse($parentPos);
@@ -36,7 +38,7 @@ final class CodegenWriteGraphInsertOrderTest extends TestCase
         $this->assertLessThan($parentPos, $childPos);
         $this->assertGreaterThan($parentPos, $afterPos);
 
-        $updateBlock = $this->extractMethodBlock($mapperCode, 'updateParentEntityGraph');
+        $updateBlock = $mapper->publicMethod('updateParentEntityGraph');
         $this->assertStringContainsString('$this->updateChildGraph(', $updateBlock);
         $this->assertStringContainsString('$this->updateAfterChildGraph(', $updateBlock);
         $this->assertStringContainsString('$this->updateParentEntitySelf(', $updateBlock);
@@ -49,7 +51,7 @@ final class CodegenWriteGraphInsertOrderTest extends TestCase
         $this->assertLessThan($updateParentPos, $updateChildPos);
         $this->assertGreaterThan($updateParentPos, $updateAfterPos);
 
-        $deleteBlock = $this->extractMethodBlock($mapperCode, 'deleteParentEntityGraph');
+        $deleteBlock = $mapper->publicMethod('deleteParentEntityGraph');
         $this->assertStringContainsString('$this->deleteChildGraph(', $deleteBlock);
         $this->assertStringContainsString('$this->deleteAfterChildGraph(', $deleteBlock);
         $this->assertStringContainsString('$this->dataAccess->deleteParent(', $deleteBlock);
@@ -60,25 +62,5 @@ final class CodegenWriteGraphInsertOrderTest extends TestCase
         $this->assertNotFalse($parentDeletePos);
         $this->assertNotFalse($afterDeletePos);
         $this->assertLessThan($parentDeletePos, $afterDeletePos);
-    }
-
-    private function extractMethodBlock(string $code, string $method): string
-    {
-        $needle = "public function {$method}";
-        $start = strpos($code, $needle);
-        if ($start === false) {
-            $this->fail("Method not found: {$method}");
-        }
-        $next = strpos($code, "\n    public function ", $start + strlen($needle));
-        if ($next === false) {
-            return substr($code, $start);
-        }
-        return substr($code, $start, $next - $start);
-    }
-
-    private function rootPath(string $relative): string
-    {
-        $root = dirname(__DIR__, 2);
-        return rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $relative;
     }
 }

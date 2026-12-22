@@ -38,7 +38,7 @@ final class WriteMapIr
         $this->assertMutable();
         $property = $field->getProperty();
         if (isset($this->fields[$property]) || isset($this->embeddables[$property])) {
-            throw new \RuntimeException("Duplicate writeMap property: {$property}");
+            throw new DuplicateDeclarationException('writeMap', 'property', $property);
         }
         $this->fields[$property] = $field;
     }
@@ -48,7 +48,7 @@ final class WriteMapIr
         $this->assertMutable();
         $property = $embeddable->getProperty();
         if (isset($this->fields[$property]) || isset($this->embeddables[$property])) {
-            throw new \RuntimeException("Duplicate writeMap property: {$property}");
+            throw new DuplicateDeclarationException('writeMap', 'property', $property);
         }
         $this->embeddables[$property] = $embeddable;
     }

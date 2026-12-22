@@ -9,6 +9,38 @@ use PHPUnit\Framework\TestCase;
 
 final class CodegenPropertyAndConverterValidationTest extends TestCase
 {
+    public static function invalidCasts(): iterable
+    {
+        yield 'unknown scalar' => ['resultMap', 'integer'];
+        yield 'nested strict' => ['embeddableMap', 'strict:strict:int'];
+        yield 'reserved class' => ['propertyMap', 'class:App\int'];
+        yield 'empty method' => ['resultMap', 'enum:App\State::'];
+        yield 'invalid method' => ['embeddableMap', 'class:App\State::from-db'];
+    }
+
+    /** @dataProvider invalidCasts */
+    public function testInvalidCastPointsToTheField(string $map, string $cast): void
+    {
+        $member = $map === 'propertyMap' ? 'property name="state"' : 'result column="status" property="state"';
+        $xml = <<<XML
+            <mapper namespace="App\Audit">
+              <{$map} id="Record" type="App\Entity\Record">
+                <{$member} cast="{$cast}"/>
+              </{$map}>
+            </mapper>
+            XML;
+        try {
+            (new MappingCompiler())->validateXml($xml);
+            self::fail('Invalid cast accepted');
+        } catch (MappingException $error) {
+            self::assertStringContainsString("Unsupported cast '{$cast}'", $error->getMessage());
+            self::assertSame([$map, 'Record', 'state', 3], [
+                $error->definitionKind, $error->definitionId, $error->definitionProperty, $error->xmlLine,
+            ]);
+            self::assertStringContainsString('Record.state', $error->getMessage());
+        }
+    }
+
     public function testInvalidResultMapFieldPropertyFailsFast(): void
     {
         $parser = new MappingCompiler();

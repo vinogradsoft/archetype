@@ -3,9 +3,9 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Generator;
 
-use Archetype\Codegen\Ir\CriteriaIr;
-use Archetype\Codegen\Ir\MapperIr;
+use Archetype\Codegen\CompiledMapping;
 use Archetype\Codegen\Php\GeneratedNames;
+use Archetype\Codegen\Planning\CriteriaPlan;
 
 final class CriteriaGenerator
 {
@@ -16,32 +16,19 @@ final class CriteriaGenerator
     /**
      * @return array<string, string> path => contents
      */
-    public function render(MapperIr $mapper): array
+    public function render(CompiledMapping $mapping): array
     {
-        $pages = [];
-        foreach ($mapper->getStatements() as $statement) {
-            $page = $mapper->getCriteriaPage($statement);
-            if ($page !== null) {
-                $pages[$statement->getCriteriaId()][$page->getId()] = true;
-            }
-        }
-
         $files = [];
-        foreach ($mapper->getCriteriaList() as $criteria) {
-            $class = GeneratedNames::queryClass($mapper->getNamespace(), $criteria->getId());
-            $canPage = !$mapper->hasJoinedCollection($criteria->getResultMapId());
-            $files[GeneratedNames::psr0Path($class)] = $this->renderCriteria(
-                $criteria,
-                $class,
-                $canPage,
-                implode('|', array_keys($pages[$criteria->getId()] ?? []))
-            );
+        foreach ($mapping->criteria as $id => $plan) {
+            $class = GeneratedNames::queryClass($mapping->mapper->getNamespace(), $id);
+            $files[GeneratedNames::psr0Path($class)] = $this->renderCriteria($plan, $class);
         }
         return $files;
     }
 
-    private function renderCriteria(CriteriaIr $criteria, string $classFqcn, bool $canPage, string $pageTypes): string
+    private function renderCriteria(CriteriaPlan $plan, string $classFqcn): string
     {
+        $criteria = $plan->criteria;
         $namespace = GeneratedNames::namespaceOf($classFqcn);
         $class = GeneratedNames::shortClass($classFqcn);
 
@@ -59,16 +46,16 @@ final class CriteriaGenerator
         }
 
         $bounds = '';
-        if ($canPage) {
+        if ($plan->canPage) {
             $bounds = <<<'PHP'
 
     private ?int $limit = null;
     private ?int $offset = null;
 PHP;
-            $methods[] = $this->renderLimitMethod();
-            $methods[] = $this->renderOffsetMethod();
+            $methods[] = PaginationGenerator::LIMIT_METHOD;
+            $methods[] = PaginationGenerator::OFFSET_METHOD;
         }
-        $methods[] = $this->renderApplyMethod($canPage, $pageTypes);
+        $methods[] = $this->renderApplyMethod($plan->canPage, implode('|', $plan->pageTypes));
 
         $bodyWriter = new CodeWriter();
         $hasBody = false;
@@ -147,28 +134,6 @@ PHP;
 PHP;
     }
 
-    private function renderLimitMethod(): string
-    {
-        return <<<PHP
-    public function limit(int \$limit): self
-    {
-        \$this->limit = max(0, \$limit);
-        return \$this;
-    }
-PHP;
-    }
-
-    private function renderOffsetMethod(): string
-    {
-        return <<<PHP
-    public function offset(int \$offset): self
-    {
-        \$this->offset = max(0, \$offset);
-        return \$this;
-    }
-PHP;
-    }
-
     private function renderApplyMethod(bool $canPage, string $pageTypes): string
     {
         $argument = '';
@@ -192,15 +157,7 @@ PHP;
         }
 PHP;
         }
-        $bounds = $canPage ? <<<PHP
-
-        if (\$this->limit !== null) {
-            \$sql = \\Archetype\\Codegen\\Runtime\\SqlClauses::appendLimitClause(\$sql, \$this->limit, \$dialect);
-        }
-        if (\$this->offset !== null) {
-            \$sql = \\Archetype\\Codegen\\Runtime\\SqlClauses::appendOffsetClause(\$sql, \$this->offset, \$dialect);
-        }
-PHP : '';
+        $bounds = $canPage ? PaginationGenerator::APPLY_BOUNDS : '';
 
         return <<<PHP
     /**
@@ -233,7 +190,7 @@ PHP : '';
                 }
                 \$placeholders = [];
                 foreach (\$values as \$value) {
-                    \$param = \\Archetype\\Codegen\\Runtime\\SqlParameters::availableParamName('__crit' . ++\$counter, \$bind);
+                    \$param = \\Archetype\\Sql\\SqlParameters::availableParamName('__crit' . ++\$counter, \$bind);
                     \$bind[\$param] = \$value;
                     \$placeholders[] = ':' . \$param;
                 }
@@ -241,15 +198,15 @@ PHP : '';
                 continue;
             }
             if (\$op === 'between') {
-                \$fromParam = \\Archetype\\Codegen\\Runtime\\SqlParameters::availableParamName('__crit' . ++\$counter, \$bind);
+                \$fromParam = \\Archetype\\Sql\\SqlParameters::availableParamName('__crit' . ++\$counter, \$bind);
                 \$bind[\$fromParam] = \$values[0] ?? null;
-                \$toParam = \\Archetype\\Codegen\\Runtime\\SqlParameters::availableParamName('__crit' . ++\$counter, \$bind);
+                \$toParam = \\Archetype\\Sql\\SqlParameters::availableParamName('__crit' . ++\$counter, \$bind);
                 \$bind[\$toParam] = \$values[1] ?? null;
                 \$clauses[] = "{\$column} BETWEEN :{\$fromParam} AND :{\$toParam}";
                 continue;
             }
 
-            \$param = \\Archetype\\Codegen\\Runtime\\SqlParameters::availableParamName('__crit' . ++\$counter, \$bind);
+            \$param = \\Archetype\\Sql\\SqlParameters::availableParamName('__crit' . ++\$counter, \$bind);
             \$bind[\$param] = \$values[0] ?? null;
             \$operator = match (\$op) {
                 'eq' => '=',
@@ -265,10 +222,10 @@ PHP : '';
         }
 
         if (\$clauses !== []) {
-            \$sql = \\Archetype\\Codegen\\Runtime\\SqlClauses::appendWhereClause(\$sql, implode(' AND ', \$clauses), \$dialect);
+            \$sql = \\Archetype\\Sql\\SqlClauses::appendWhereClause(\$sql, implode(' AND ', \$clauses), \$dialect);
         }
         if (\$this->orders !== []) {
-            \$sql = \\Archetype\\Codegen\\Runtime\\SqlClauses::appendOrderByClauses(\$sql, \$this->orders, \$dialect);
+            \$sql = \\Archetype\\Sql\\SqlClauses::appendOrderByClauses(\$sql, \$this->orders, \$dialect);
         }{$combined}{$bounds}
 
         return ['sql' => \$sql, 'bind' => \$bind];

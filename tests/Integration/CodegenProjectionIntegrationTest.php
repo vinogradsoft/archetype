@@ -6,11 +6,16 @@ namespace Test\Integration;
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\MappingException;
+use Archetype\Codegen\Php\GeneratedNames;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
+use Archetype\Mapper\SessionContext;
 use PHPUnit\Framework\TestCase;
 use Test\Generated\Totals\SaleProjection;
 use Test\Generated\Totals\TotalsRegistry;
+use Test\Support\GeneratedClasses;
+use Test\Support\GeneratedClassSource;
+use Test\Support\ProjectRoot;
 use Test\Support\SqliteAccess;
 
 final class CodegenProjectionIntegrationTest extends TestCase
@@ -36,9 +41,7 @@ final class CodegenProjectionIntegrationTest extends TestCase
   </select>
 </mapper>
 XML);
-        foreach ((new StubGenerator())->write($map, dirname(__DIR__, 2) . '/var/generated') as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($map));
     }
 
     private function sales(): SaleQueries
@@ -48,7 +51,7 @@ XML);
         $db->update("INSERT INTO sales VALUES (1,'a',2,1), (1,'a',7,1), (1,'b',3,1), (1,'b',9,0), (2,'a',8,1)");
         $clients = new ClientRegistry();
         $clients->register('default', static fn() => $db);
-        return new \Test\Generated\Totals\TotalsRepository(TotalsRegistry::create($clients));
+        return new \Test\Generated\Totals\TotalsRepository(TotalsRegistry::create($clients, new SessionContext()));
     }
 
     public function testStaticPoliciesFilterBeforeGrouping(): void
@@ -158,46 +161,27 @@ XML);
     {
         $compiler = new MappingCompiler();
         $generator = new StubGenerator();
-        $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-projection.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/codegen/codegen-projection.xml');
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
-        $files = $generator->generate($mapping);
+        $files = $generator->generate($mapping)->all();
 
         $projectionPath = 'Archetype/Codegen/Projection/ExampleProjection/UserStatsProjection.php';
         $this->assertArrayHasKey($projectionPath, $files);
         $projectionCode = $files[$projectionPath];
         $this->assertStringContainsString('final class UserStatsProjection', $projectionCode);
-        $this->assertStringContainsString('function selectStatus', $projectionCode);
-        $this->assertStringContainsString('function selectTotal', $projectionCode);
-        $this->assertStringContainsString('function groupByStatus', $projectionCode);
-        $this->assertStringContainsString('function apply', $projectionCode);
+        $projectionClass = GeneratedNames::queryClass($mapping->mapper->getNamespace(), 'UserStatsProjection');
+        $projection = new GeneratedClassSource($projectionCode, $projectionClass);
+        foreach (['selectStatus', 'selectTotal', 'groupByStatus', 'apply'] as $method) {
+            self::assertTrue($projection->hasMethod($method), $projectionClass . '::' . $method);
+        }
 
         $dataAccessPath = 'Archetype/Codegen/Projection/ExampleProjection/ExampleProjectionDataAccess.php';
         $this->assertArrayHasKey($dataAccessPath, $files);
-        $dataAccessCode = $files[$dataAccessPath];
-        $methodBlock = $this->extractMethodBlock($dataAccessCode, 'findUserStats');
+        $dataAccess = new GeneratedClassSource($files[$dataAccessPath], $mapping->symbols->dataAccess);
+        $methodBlock = $dataAccess->publicMethod('findUserStats');
         $this->assertStringContainsString('->apply($sql)', $methodBlock);
-    }
-
-    private function extractMethodBlock(string $code, string $method): string
-    {
-        $needle = "public function {$method}";
-        $start = strpos($code, $needle);
-        if ($start === false) {
-            $this->fail("Method not found: {$method}");
-        }
-        $next = strpos($code, "\n    public function ", $start + strlen($needle));
-        if ($next === false) {
-            return substr($code, $start);
-        }
-        return substr($code, $start, $next - $start);
-    }
-
-    private function rootPath(string $relative): string
-    {
-        $root = dirname(__DIR__, 2);
-        return rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $relative;
     }
 }
 

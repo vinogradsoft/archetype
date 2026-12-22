@@ -3,7 +3,6 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Generator;
 
-use Archetype\Codegen\CompiledMapping;
 use Archetype\Codegen\Generator\Renderer\CacheApiRenderer;
 use Archetype\Codegen\Generator\Renderer\CacheDependencies;
 use Archetype\Codegen\Generator\Renderer\CacheRegionRenderer;
@@ -13,13 +12,12 @@ use Archetype\Codegen\Generator\Renderer\IdentityMapRenderer;
 use Archetype\Codegen\Generator\Renderer\LazyLoaderRenderer;
 use Archetype\Codegen\Generator\Renderer\MappedStateRenderer;
 use Archetype\Codegen\Generator\Renderer\MapperMethodRenderer;
-use Archetype\Codegen\Generator\Renderer\RelationCodeRenderer;
 use Archetype\Codegen\Generator\Renderer\WriteGraphRenderer;
 use Archetype\Codegen\Php\GeneratedNames;
+use Archetype\Codegen\Planning\CompiledSelect;
 
 final class MapperGenerator
 {
-    private RelationCodeRenderer $relationRenderer;
     private MapperMethodRenderer $methodRenderer;
     private LazyLoaderRenderer $lazyLoaderRenderer;
     private WriteGraphRenderer $writeGraphRenderer;
@@ -29,20 +27,16 @@ final class MapperGenerator
         private readonly GeneratorContext $context,
         private readonly PhpClassWriter $classes,
         private readonly CollectionCacheRenderer $collections,
-        private readonly CompiledMapping $mapping,
         MappedStateRenderer $access,
     ) {
-        $reads = $mapping->reads;
-        $writes = $mapping->writes;
         $this->identityMapRenderer = new IdentityMapRenderer($this->context, $access);
-        $this->relationRenderer = new RelationCodeRenderer($this->context, $reads, $this->identityMapRenderer);
         $l2CacheSyncRenderer = new \Archetype\Codegen\Generator\Renderer\L2CacheSyncRenderer();
         $this->methodRenderer = new MapperMethodRenderer(
-            $this->context, $access, $this->relationRenderer, $writes,
+            $this->context, $access,
             $l2CacheSyncRenderer, $this->identityMapRenderer,
         );
-        $this->lazyLoaderRenderer = new LazyLoaderRenderer($this->context, $this->relationRenderer, $this->identityMapRenderer);
-        $this->writeGraphRenderer = new WriteGraphRenderer($this->context, $access, $l2CacheSyncRenderer, $writes, $reads);
+        $this->lazyLoaderRenderer = new LazyLoaderRenderer($this->context, $this->identityMapRenderer);
+        $this->writeGraphRenderer = new WriteGraphRenderer($this->context, $access, $l2CacheSyncRenderer, $context->mapping->writes);
     }
 
     public function render(
@@ -50,36 +44,34 @@ final class MapperGenerator
         string $dataAccessClass,
         string $objectConstructorClass,
     ): string {
-        $mapper = $this->mapping->mapper;
-        $cache = $this->mapping->cache;
+        $mapping = $this->context->mapping;
+        $cache = $mapping->cache;
         $namespace = GeneratedNames::namespaceOf($mapperClass);
         $class = GeneratedNames::shortClass($mapperClass);
         $dataAccessShort = GeneratedNames::shortClass($dataAccessClass);
         $objectConstructorShort = GeneratedNames::shortClass($objectConstructorClass);
-        $graph = $this->mapping->writes->graph;
+        $lookups = [];
         $methods = [];
-        foreach ($mapper->getStatements() as $statement) {
-            $methods[] = $this->methodRenderer->render(
-                $statement,
-                $mapper,
-                $this->mapping->reads->statements[$statement->getId()] ?? null,
-                $objectConstructorShort,
-                $graph,
-            );
+        foreach ($mapping->statements as $statement) {
+            $methods[] = $this->methodRenderer->render($statement, $objectConstructorShort);
+            if ($statement instanceof CompiledSelect && $statement->reuseIdentity && $statement->map !== null) {
+                $type = $this->context->identityTypeLiteral($statement->map);
+                $lookups[$type] = "\n        \$context->registerLookup({$type});";
+            }
         }
-        $lazyMethods = $this->lazyLoaderRenderer->render($this->mapping->reads->lazy);
+        $registrations = implode('', $lookups);
+        foreach (array_keys($cache->entities) as $name) {
+            $type = var_export($name, true);
+            $registrations .= "\n        \$context->registerEntityCache({$type}, \$this, \$this->l2EntityCacheEvict(...));";
+        }
+        $lazyMethods = $this->lazyLoaderRenderer->render($mapping->lazy);
         foreach ($lazyMethods as $method) {
             $methods[] = $method;
         }
-        $identityMethods = $this->identityMapRenderer->render($mapper, $graph->lookupWriteTargets);
-        foreach ($identityMethods as $method) {
+        foreach ($this->identityMapRenderer->render() as $method) {
             $methods[] = $method;
         }
-        $identityInterfaceMethods = $this->identityMapRenderer->renderInterfaceMethods($mapper);
-        foreach ($identityInterfaceMethods as $method) {
-            $methods[] = $method;
-        }
-        foreach ($this->writeGraphRenderer->render($mapper) as $method) {
+        foreach ($this->writeGraphRenderer->render() as $method) {
             $methods[] = $method;
         }
 
@@ -110,25 +102,21 @@ final class MapperGenerator
         }
 
         $body = <<<PHP
-    private \\Archetype\\Mapper\\SharedIdentityMap \$identityStore;
-    private \\Archetype\\Mapper\\SharedSnapshotMap \$snapshotStore;{$mapperL2Properties}
+    private readonly \\Archetype\\Mapper\\SharedIdentityMap \$identityStore;
+    private readonly \\Archetype\\Mapper\\SharedSnapshotMap \$snapshotStore;{$mapperL2Properties}
 
     public function __construct(
         private readonly {$dataAccessShort} \$dataAccess,
-        private readonly {$objectConstructorShort} \$objectConstructor{$cacheParameters}
+        private readonly {$objectConstructorShort} \$objectConstructor,
+        private readonly \\Archetype\\Mapper\\SessionContext \$context{$cacheParameters}
     ) {
-        \$this->identityStore = new \\Archetype\\Mapper\\SharedIdentityMap();
-        \$this->snapshotStore = new \\Archetype\\Mapper\\SharedSnapshotMap();
+        \$this->identityStore = \$context->identityMap;
+        \$this->snapshotStore = \$context->snapshotMap;{$registrations}
     }
 
-    public function setIdentityMap(\\Archetype\\Mapper\\SharedIdentityMap \$identityMap): void
+    public function sessionContext(): \\Archetype\\Mapper\\SessionContext
     {
-        \$this->identityStore = \$identityMap;
-    }
-
-    public function setSnapshotMap(\\Archetype\\Mapper\\SharedSnapshotMap \$snapshotMap): void
-    {
-        \$this->snapshotStore = \$snapshotMap;
+        return \$this->context;
     }{$l2Support}
 
 {$body}

@@ -8,6 +8,7 @@ final class HttpSecurityValidator
     /** @var null|callable(string):array<int,string> */
     private $dnsResolver;
 
+    /** @param null|callable(string):array<int,string> $dnsResolver */
     public function __construct(?callable $dnsResolver = null)
     {
         $this->dnsResolver = $dnsResolver;
@@ -29,16 +30,16 @@ final class HttpSecurityValidator
         array $hostAllowlist
     ): array {
         $parts = parse_url($uri);
-        $safeUri = ExceptionMessageSanitizer::redactUriForExceptionMessage($uri);
         if (!is_array($parts)) {
+            $safeUri = ExceptionMessageSanitizer::redactUriForExceptionMessage($uri);
             throw new \RuntimeException("Http client '{$clientName}' {$endpointName} is invalid URI: {$safeUri}");
         }
-        $scheme = strtolower((string)($parts['scheme'] ?? ''));
-        $host = strtolower((string)($parts['host'] ?? ''));
-        if (!in_array($scheme, ['http', 'https'], true) || $host === '') {
+        if (!self::isAbsoluteHttpUri($parts)) {
+            $safeUri = ExceptionMessageSanitizer::redactUriForExceptionMessage($uri);
             throw new \RuntimeException("Http client '{$clientName}' {$endpointName} must be absolute http(s) URI: {$safeUri}");
         }
-        if (!$this->isValidHost($host)) {
+        $host = strtolower($parts['host']);
+        if (!self::isValidHost($host)) {
             $safeHost = ExceptionMessageSanitizer::sanitizeOneLine($host);
             throw new \RuntimeException(
                 "Http client '{$clientName}' {$endpointName} host '{$safeHost}' is invalid"
@@ -46,8 +47,9 @@ final class HttpSecurityValidator
         }
 
         if ($hostAllowlist !== [] && !in_array($host, $hostAllowlist, true)) {
+            $safeHost = ExceptionMessageSanitizer::sanitizeOneLine($host);
             throw new \RuntimeException(
-                "Http client '{$clientName}' {$endpointName} host '{$host}' is not in host_allowlist"
+                "Http client '{$clientName}' {$endpointName} host '{$safeHost}' is not in host_allowlist"
             );
         }
 
@@ -109,56 +111,139 @@ final class HttpSecurityValidator
     }
 
     /**
-     * @return list<string>
+     * @param array{scheme?:string,host?:string} $parts
+     * @phpstan-assert-if-true array{scheme:string,host:non-empty-string,...} $parts
      */
-    public function normalizeHostAllowlist(mixed $raw, string $clientName): array
+    private static function isAbsoluteHttpUri(array $parts): bool
+    {
+        return ($parts['host'] ?? '') !== '' && in_array(strtolower($parts['scheme'] ?? ''), ['http', 'https'], true);
+    }
+
+    /** @return array{scheme:string,host:string,port?:int,...} */
+    public static function transportEndpoint(string $uri, string $transport): array
+    {
+        $parts = parse_url($uri);
+        if ($parts === false || !self::isAbsoluteHttpUri($parts)) {
+            $safeUri = ExceptionMessageSanitizer::redactUriForExceptionMessage($uri);
+            throw new \RuntimeException(
+                "HTTP request failed ({$safeUri}): {$transport} transport supports only absolute http(s) URIs"
+            );
+        }
+        return $parts;
+    }
+
+    /** @return list<string> */
+    public static function normalizeHostAllowlist(mixed $raw, string $clientName = 'default'): array
     {
         if (is_string($raw)) {
             $raw = explode(',', $raw);
         }
         if (!is_array($raw)) {
-            throw new \RuntimeException("Http client '{$clientName}' host_allowlist must be array<string> or comma-separated string");
+            throw InvalidHttpInput::option($clientName, 'host_allowlist must be array<string> or comma-separated string');
         }
 
         $allowlist = [];
         foreach ($raw as $value) {
             if (!is_string($value)) {
-                throw new \RuntimeException("Http client '{$clientName}' host_allowlist must contain only strings");
+                throw new InvalidHttpInput(
+                    "Http client '{$clientName}' host_allowlist must contain only strings",
+                    'host_allowlist must contain only strings in production',
+                );
             }
             if ($value === '') {
                 continue;
             }
             if ($value !== trim($value)) {
-                throw new \RuntimeException(
-                    "Http client '{$clientName}' host_allowlist entries must not contain leading/trailing whitespace"
+                throw new InvalidHttpInput(
+                    "Http client '{$clientName}' host_allowlist entries must not contain leading/trailing whitespace",
+                    'host_allowlist entries must not contain leading/trailing whitespace in production',
                 );
             }
             if (preg_match('/[\x00-\x1F\x7F]/', $value) === 1) {
                 $safeValue = ExceptionMessageSanitizer::sanitizeOneLine($value);
-                throw new \RuntimeException(
-                    "Http client '{$clientName}' host_allowlist entry '{$safeValue}' contains control characters"
+                throw new InvalidHttpInput(
+                    "Http client '{$clientName}' host_allowlist entry '{$safeValue}' contains control characters",
+                    'host_allowlist entries must not contain control characters in production',
                 );
             }
             $host = strtolower($value);
-            if (!$this->isValidHost($host)) {
+            if (!self::isValidHost($host)) {
                 $safeValue = ExceptionMessageSanitizer::sanitizeOneLine($value);
-                throw new \RuntimeException("Http client '{$clientName}' host_allowlist contains invalid host '{$safeValue}'");
+                $short = ExceptionMessageSanitizer::policyLabel($host);
+                throw new InvalidHttpInput(
+                    "Http client '{$clientName}' host_allowlist contains invalid host '{$safeValue}'",
+                    "host_allowlist contains invalid host '{$short}'",
+                );
             }
-            $allowlist[$host] = true;
+            $allowlist[$host] = $host;
         }
-
-        return array_keys($allowlist);
+        return array_values($allowlist);
     }
 
-    private function isValidHost(string $host): bool
+    public static function isValidHost(string $host): bool
     {
-        if ($host === '') {
-            return false;
+        return filter_var($host, FILTER_VALIDATE_IP) !== false || preg_match('/^[a-z0-9.-]+\z/', $host) === 1;
+    }
+
+    /** Validate the shape without echoing endpoint or credential values. */
+    public static function requiredString(mixed $value, string $field, string $clientName = 'default'): string
+    {
+        if (!is_string($value) || $value === '') {
+            $prefix = $field === 'base_uri' ? 'misconfigured: ' : '';
+            throw new InvalidHttpInput("Http client '{$clientName}' {$prefix}{$field} is required", "{$field} is required");
         }
-        if (filter_var($host, FILTER_VALIDATE_IP) !== false) {
-            return true;
+        if ($value !== trim($value)) {
+            $reason = 'must not contain leading/trailing whitespace';
+        } elseif (preg_match('/[\x00-\x1F\x7F]/', $value) === 1) {
+            $reason = 'contains control characters';
+        } else {
+            return $value;
         }
-        return preg_match('/^[a-z0-9.-]+$/', $host) === 1;
+
+        throw new InvalidHttpInput("Http client '{$clientName}' {$field} {$reason}", "{$field} {$reason} in production");
+    }
+
+    /** @param array<string,mixed> $config */
+    public static function strictDnsResolution(array $config, string $clientName = 'default'): bool
+    {
+        return self::flag(
+            $config['strict_dns_resolution'] ?? $config['strictDnsResolution'] ?? null,
+            'strict_dns_resolution',
+            $clientName,
+        );
+    }
+
+    public static function flag(mixed $raw, string $field, string $clientName = 'default'): bool
+    {
+        return match (is_string($raw) ? strtolower(trim($raw)) : $raw) {
+            true, 1, 1.0, '1', 'true', 'yes', 'on' => true,
+            false, 0, 0.0, '0', 'false', 'no', 'off', null => false,
+            default => throw InvalidHttpInput::option(
+                $clientName, "{$field} must be boolean or boolean-like string (1,0,true,false,yes,no,on,off)",
+            ),
+        };
+    }
+
+    /** @return array<string,mixed> */
+    public static function oauth(mixed $raw, string $clientName = 'default'): array
+    {
+        if (!is_array($raw)) {
+            throw InvalidHttpInput::option($clientName, 'oauth must be object/array when provided');
+        }
+        return $raw;
+    }
+
+    /**
+     * @param array<string,mixed> $oauth
+     * @return array<string,mixed>
+     */
+    public static function oauthExtraForm(array $oauth, string $clientName = 'default'): array
+    {
+        $form = $oauth['extra_form'] ?? [];
+        if (!is_array($form)) {
+            throw InvalidHttpInput::option($clientName, 'oauth.extra_form must be array when provided');
+        }
+        return $form;
     }
 
     private function isLoopbackHost(string $host): bool
@@ -194,12 +279,11 @@ final class HttpSecurityValidator
             return [$numericIpv4];
         }
 
-        $resolved = [];
         if ($this->dnsResolver !== null) {
-            $resolved = (array)($this->dnsResolver)($host);
-            return $this->normalizeResolvedIps($resolved);
+            return $this->normalizeResolvedIps(($this->dnsResolver)($host));
         }
 
+        $resolved = [];
         $aRecords = gethostbynamel($host);
         if (is_array($aRecords)) {
             $resolved = [...$resolved, ...$aRecords];
@@ -278,10 +362,10 @@ final class HttpSecurityValidator
             $ipLong = ($values[0] << 24) | ($values[1] << 16) | ($values[2] << 8) | $values[3];
         }
 
-        $a = (int)(($ipLong >> 24) & 0xFF);
-        $b = (int)(($ipLong >> 16) & 0xFF);
-        $c = (int)(($ipLong >> 8) & 0xFF);
-        $d = (int)($ipLong & 0xFF);
+        $a = ($ipLong >> 24) & 0xFF;
+        $b = ($ipLong >> 16) & 0xFF;
+        $c = ($ipLong >> 8) & 0xFF;
+        $d = $ipLong & 0xFF;
         return "{$a}.{$b}.{$c}.{$d}";
     }
 
@@ -333,14 +417,14 @@ final class HttpSecurityValidator
     }
 
     /**
-     * @param list<string> $ips
+     * @param array<int,string> $ips
      * @return list<string>
      */
     private function normalizeResolvedIps(array $ips): array
     {
         $out = [];
         foreach ($ips as $ip) {
-            $normalized = strtolower(trim((string)$ip));
+            $normalized = strtolower(trim($ip));
             if ($normalized === '' || filter_var($normalized, FILTER_VALIDATE_IP) === false) {
                 continue;
             }

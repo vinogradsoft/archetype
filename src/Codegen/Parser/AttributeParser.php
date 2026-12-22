@@ -3,18 +3,17 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Parser;
 
-use Archetype\Codegen\Ir\MapperIr;
+use Archetype\Codegen\Ir\InterfaceIr;
 use Archetype\Codegen\Ir\SignatureTypeIr;
 use Archetype\Codegen\Ir\StatementIr;
 use Archetype\Codegen\MappingException;
-use Archetype\Codegen\Runtime\SqlFragments;
-use Archetype\Database\SqlDialect;
 use Archetype\Mapping\Delete;
 use Archetype\Mapping\Insert;
 use Archetype\Mapping\Mapper;
 use Archetype\Mapping\ResultMap;
 use Archetype\Mapping\Select;
 use Archetype\Mapping\Update;
+use Archetype\Sql\SqlDialect;
 
 final class AttributeParser
 {
@@ -25,62 +24,90 @@ final class AttributeParser
         Delete::class => StatementIr::KIND_DELETE,
     ];
 
-    private const string DYNAMIC_TAG_PATTERN = '/<(?:if|choose|where|set|trim|foreach|bind)(?=[\s\/>])/';
-
     public function parseDraft(string $interfaceFqcn, ?SqlDialect $dialect = null): MapperDraft
     {
         $interface = (new InterfaceSignatureReader())->read($interfaceFqcn);
-        $ref = new \ReflectionClass($interfaceFqcn);
-        $mapperAttrs = $ref->getAttributes(Mapper::class);
-        if ($mapperAttrs === []) {
-            throw new MappingException(
-                "Missing #[Mapper] attribute on interface {$interfaceFqcn}"
-            );
+        $definition = self::mapperAttribute($interface->name)
+            ?? throw new MappingException("Missing #[Mapper] attribute on interface {$interfaceFqcn}");
+        try {
+            $mapper = (new MapperFactory())->create($definition->namespace);
+        } catch (MappingException $error) {
+            throw self::mapperError($interfaceFqcn, $error);
         }
-
-        /** @var Mapper $mapperAttr */
-        $mapperAttr = $mapperAttrs[0]->newInstance();
-
-        $mapper = new MapperIr($mapperAttr->namespace);
-        $mapper->setInterface($interface);
         $draft = new MapperDraft($mapper, dialect: $dialect);
-        $this->collectInto($draft, $interfaceFqcn, $mapperAttr->client);
+        $this->addStatements($draft, $interface, $definition->client);
         return $draft;
+    }
+
+    /**
+     * @internal Discovery needs the XML path before the inputs can be merged.
+     * @param class-string $interfaceFqcn
+     */
+    public static function mapperAttribute(string $interfaceFqcn): ?Mapper
+    {
+        $attributes = (new \ReflectionClass($interfaceFqcn))->getAttributes(Mapper::class);
+        try {
+            return $attributes === [] ? null : $attributes[0]->newInstance();
+        } catch (\Error $error) {
+            throw self::mapperError($interfaceFqcn, $error);
+        }
+    }
+
+    private static function mapperError(string $interface, \Throwable $error): MappingException
+    {
+        return new MappingException("{$interface} #[Mapper] " . $error->getMessage(), previous: $error);
     }
 
     public function collectInto(
         MapperDraft $draft,
         string $interfaceFqcn,
-        string $defaultClient = 'default',
+        ?Mapper $definition = null,
     ): void {
-        $mapper = $draft->mapper;
-        $interface = $mapper->getInterface();
+        $draft->assertOpen();
+        $interface = $draft->mapper->getInterface();
         if ($interface === null || $interface->name !== $interfaceFqcn) {
             $interface = (new InterfaceSignatureReader())->read($interfaceFqcn);
-            $mapper->setInterface($interface);
         }
+        // XML owns the class names. A supplied #[Mapper] still has to be valid.
+        $definition ??= self::mapperAttribute($interface->name);
+        if ($definition !== null) {
+            try {
+                (new MapperFactory())->validateNamespace($definition->namespace);
+            } catch (MappingException $error) {
+                throw self::mapperError($interfaceFqcn, $error);
+            }
+        }
+        $this->addStatements($draft, $interface, $definition->client ?? 'default');
+    }
 
+    private function addStatements(MapperDraft $draft, InterfaceIr $interface, string $defaultClient): void
+    {
+        $mapper = $draft->mapper;
+        $statements = [];
+        $interfaceFqcn = $interface->name;
         $ref = new \ReflectionClass($interfaceFqcn);
 
         $builder = new StatementBuilder(new SqlNodeBuilder(dialect: $draft->dialect));
         foreach ($ref->getMethods() as $method) {
             $name = $method->getName();
-            $node = $this->statementNode($method, $defaultClient, $interface->methods[$name]->returnType, $draft->dialect);
-            if ($node === null) {
-                continue;
-            }
-            if ($mapper->getStatement($name) !== null) {
-                throw new MappingException("Statement '{$name}' is already defined in XML, cannot redefine via attribute");
-            }
             try {
+                $node = $this->statementNode($method, $defaultClient, $interface->methods[$name]->returnType, $draft->dialect);
+                if ($node === null) {
+                    continue;
+                }
+                if ($mapper->getStatement($name) !== null) {
+                    throw new MappingException("Statement '{$name}' is already defined in XML, cannot redefine via attribute");
+                }
                 $statement = $builder->build($node, $mapper);
             } catch (MappingException $error) {
-                throw new MappingException("{$interfaceFqcn}::{$name}() " . $error->getMessage(), 0, $error);
+                throw $error->inMethod($interfaceFqcn, $name);
             }
+            $statements[] = $statement;
+        }
+        // No changes to the caller's draft until every method has been checked.
+        $mapper->setInterface($interface);
+        foreach ($statements as $statement) {
             $mapper->addStatement($statement);
-            if ($node->hasAttribute('lookup')) {
-                $draft->addLookup($statement, $node->getAttribute('lookup'));
-            }
         }
     }
 
@@ -96,48 +123,36 @@ final class AttributeParser
         foreach (self::STATEMENT_ATTRIBUTES as $attrClass => $kind) {
             $attrs = $method->getAttributes($attrClass);
             if ($attrs !== []) {
-                if ($stmtAttr !== null) {
-                    throw new MappingException(
-                        "Method {$method->getName()} has multiple statement attributes"
-                    );
+                if ($stmtAttr !== null || count($attrs) > 1) {
+                    throw new MappingException('Method has multiple statement attributes');
                 }
-                $stmtAttr = $attrs[0]->newInstance();
+                $stmtAttr = self::methodAttribute($attrs[0]);
                 $stmtKind = $kind;
             }
         }
 
-        // Check for ResultMap without a statement attribute
         $resultMapAttrs = $method->getAttributes(ResultMap::class);
+        if (count($resultMapAttrs) > 1) {
+            throw new MappingException('Method has multiple #[ResultMap] attributes');
+        }
         if ($resultMapAttrs !== [] && $stmtKind !== StatementIr::KIND_SELECT) {
-            if ($stmtAttr === null) {
-                throw new MappingException(
-                    "#[ResultMap] on method {$method->getName()} requires a #[Select] attribute"
-                );
-            }
-            throw new MappingException(
-                "#[ResultMap] on method {$method->getName()} is only allowed with #[Select]"
-            );
+            throw new MappingException('#[ResultMap] requires a #[Select] attribute');
         }
 
         if ($stmtAttr === null || $stmtKind === null) {
             return null;
         }
 
-        $doc = new \DOMDocument();
-        if (self::hasDynamicTags($stmtAttr->sql, $dialect)) {
-            $previous = libxml_use_internal_errors(true);
+        if (SqlInstruction::hasMarkup($stmtAttr->sql, $dialect)) {
             try {
-                $loaded = $doc->loadXML("<{$stmtKind}>{$stmtAttr->sql}</{$stmtKind}>", LIBXML_NONET | LIBXML_NOCDATA);
-                if (!$loaded || $doc->documentElement === null) {
-                    throw new MappingException("Failed to parse dynamic SQL for {$method->getName()}");
-                }
-                $node = $doc->documentElement;
-            } finally {
-                libxml_clear_errors();
-                libxml_use_internal_errors($previous);
+                $doc = XmlLoader::parse("<{$stmtKind}>{$stmtAttr->sql}</{$stmtKind}>");
+            } catch (MappingException $error) {
+                throw new MappingException("Failed to parse dynamic SQL ({$error->description})", previous: $error);
             }
+            $node = $doc->documentElement;
         } else {
             // Static SQL may contain literal < or & without XML escaping.
+            $doc = new \DOMDocument();
             $node = $doc->createElement($stmtKind);
             $doc->appendChild($node);
             $node->appendChild($doc->createTextNode($stmtAttr->sql));
@@ -147,7 +162,7 @@ final class AttributeParser
         $node->setAttribute('client', $stmtAttr->client ?? $defaultClient);
         if ($stmtAttr instanceof Select) {
             if ($resultMapAttrs !== []) {
-                $node->setAttribute('resultMap', $resultMapAttrs[0]->newInstance()->id);
+                $node->setAttribute('resultMap', self::methodAttribute($resultMapAttrs[0])->id);
             }
             $resultType = $stmtAttr->resultType;
             if ($resultType === null && $resultMapAttrs === [] && $return->builtin) {
@@ -163,16 +178,17 @@ final class AttributeParser
         return $node;
     }
 
-    private static function hasDynamicTags(string $sql, ?SqlDialect $dialect): bool
+    /**
+     * @template T of object
+     * @param \ReflectionAttribute<T> $attribute
+     * @return T
+     */
+    private static function methodAttribute(\ReflectionAttribute $attribute): object
     {
-        if (!str_contains($sql, '<')) {
-            return false;
+        try {
+            return $attribute->newInstance();
+        } catch (\Error $error) {
+            throw new MappingException($error->getMessage(), previous: $error);
         }
-        $found = false;
-        SqlFragments::mapSqlCode($sql, static function (string $part) use (&$found): string {
-            $found = $found || preg_match(self::DYNAMIC_TAG_PATTERN, $part) === 1;
-            return $part;
-        }, $dialect?->lexerMode() ?? 'portable');
-        return $found;
     }
 }

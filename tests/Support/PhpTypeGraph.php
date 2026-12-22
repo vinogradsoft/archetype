@@ -21,10 +21,30 @@ final class PhpTypeGraph extends NodeVisitorAbstract
     private array $edges = [];
     /** @var array<string,array<string,string>> Class => literal static method => first location. */
     private array $calls = [];
+    /** @var array<string,array<string,string>> Caller => literal instance method => first location. */
+    private array $methods = [];
 
     public function __construct()
     {
         $this->parser = (new ParserFactory())->createForNewestSupportedVersion();
+    }
+
+    /** Add a project-relative directory recursively and return the number of PHP files read. */
+    public function addDirectory(string $directory): int
+    {
+        $root = dirname(__DIR__, 2) . '/';
+        $files = new \RecursiveIteratorIterator(
+            new \RecursiveDirectoryIterator($root . $directory, \FilesystemIterator::SKIP_DOTS)
+        );
+        $count = 0;
+        foreach ($files as $file) {
+            if ($file->getExtension() === 'php') {
+                $path = $file->getPathname();
+                $this->add(substr($path, strlen($root)), file_get_contents($path));
+                ++$count;
+            }
+        }
+        return $count;
     }
 
     public function add(string $file, string $source): void
@@ -62,6 +82,11 @@ final class PhpTypeGraph extends NodeVisitorAbstract
             && $node->name instanceof Node\Identifier
         ) {
             $this->calls[$node->class->toString()][$node->name->toString()] ??= $this->file . ':' . $node->getStartLine();
+        } elseif (($node instanceof Node\Expr\MethodCall || $node instanceof Node\Expr\NullsafeMethodCall)
+            && $node->name instanceof Node\Identifier
+        ) {
+            $owner = $this->owners[array_key_last($this->owners)];
+            $this->methods[$owner][$node->name->toLowerString()] ??= $this->file . ':' . $node->getStartLine();
         }
         return null;
     }
@@ -70,6 +95,12 @@ final class PhpTypeGraph extends NodeVisitorAbstract
     public function staticCalls(): array
     {
         return $this->calls;
+    }
+
+    /** @return array<string,array<string,string>> */
+    public function methodCalls(): array
+    {
+        return $this->methods;
     }
 
     /** @return array<string,array<string,string>> */

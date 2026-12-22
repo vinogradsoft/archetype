@@ -13,8 +13,11 @@ use Archetype\E2E\PolicyScopeKeyset\PostKeyset;
 use Archetype\E2E\PolicyScopeKeyset\PostScope;
 use Archetype\E2E\PolicyScopeKeyset\PostSummary;
 use Archetype\E2E\PolicyScopeKeyset\Repository;
+use Archetype\Mapper\SessionContext;
 use Archetype\Query\Query;
 use PHPUnit\Framework\TestCase;
+use Test\Support\GeneratedClasses;
+use Test\Support\ServerDatabase;
 
 final class DbE2ePolicyScopeKeysetTest extends TestCase
 {
@@ -26,9 +29,7 @@ final class DbE2ePolicyScopeKeysetTest extends TestCase
     {
         $root = dirname(__DIR__, 2);
         $mapping = (new MappingCompiler())->compileFile($root . '/tests/fixtures/xml/e2e/e2e-policy-scope-keyset.xml');
-        foreach ((new StubGenerator())->write($mapping, $root . '/var/generated') as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
     }
 
     protected function tearDown(): void
@@ -44,16 +45,11 @@ final class DbE2ePolicyScopeKeysetTest extends TestCase
 
     private function repository(string $driver): Repository
     {
-        $this->registry = new ClientRegistry();
-        if ($driver === 'pgsql') {
-            $this->registry->registerPdoPg('default', $this->pgParams() ?? self::markTestSkipped('PostgreSQL connection required'));
-        } else {
-            $this->registry->registerPdoMy('default', $this->mysqlParams() ?? self::markTestSkipped('MySQL connection required'));
-        }
+        $this->registry = ServerDatabase::registry($driver);
         $this->resetTable($this->registry);
         $this->seedRows($this->registry);
 
-        return new PolicyScopeKeysetRepository(PolicyScopeKeysetRegistry::create($this->registry));
+        return new PolicyScopeKeysetRepository(PolicyScopeKeysetRegistry::create($this->registry, new SessionContext()));
     }
 
     /** @dataProvider engines */
@@ -283,70 +279,5 @@ final class DbE2ePolicyScopeKeysetTest extends TestCase
             $ids[] = (int)$row->id;
         }
         return $ids;
-    }
-
-    private function pgParams(): ?array
-    {
-        $host = getenv('ARCHETYPE_TEST_PG_HOST');
-        $db = getenv('ARCHETYPE_TEST_PG_DB');
-        $user = getenv('ARCHETYPE_TEST_PG_USER');
-        if ($host === false || $db === false || $user === false) {
-            return null;
-        }
-
-        $params = [
-            'host' => $host,
-            'dbname' => $db,
-            'username' => $user,
-            'password' => (string)(getenv('ARCHETYPE_TEST_PG_PASS') ?: ''),
-            'connection_name' => 'default',
-        ];
-
-        $port = getenv('ARCHETYPE_TEST_PG_PORT');
-        if ($port !== false && $port !== '') {
-            $params['port'] = (int)$port;
-        }
-
-        $sslmode = getenv('ARCHETYPE_TEST_PG_SSLMODE');
-        if ($sslmode !== false && $sslmode !== '') {
-            $params['sslmode'] = $sslmode;
-        }
-
-        return $params;
-    }
-
-    private function mysqlParams(): ?array
-    {
-        $db = getenv('ARCHETYPE_TEST_MYSQL_DB');
-        $user = getenv('ARCHETYPE_TEST_MYSQL_USER');
-        $host = getenv('ARCHETYPE_TEST_MYSQL_HOST');
-        $socket = getenv('ARCHETYPE_TEST_MYSQL_SOCKET');
-        if ($db === false || $user === false || ($host === false && $socket === false)) {
-            return null;
-        }
-
-        $params = [
-            'dbname' => $db,
-            'username' => $user,
-            'password' => (string)(getenv('ARCHETYPE_TEST_MYSQL_PASS') ?: ''),
-            'connection_name' => 'default',
-        ];
-
-        if ($socket !== false && $socket !== '') {
-            $params['unix_socket'] = $socket;
-        } else {
-            $params['host'] = $host;
-            $port = getenv('ARCHETYPE_TEST_MYSQL_PORT');
-            if ($port !== false && $port !== '') {
-                $params['port'] = (int)$port;
-            }
-        }
-
-        $charset = getenv('ARCHETYPE_TEST_MYSQL_CHARSET');
-        if ($charset !== false && $charset !== '') {
-            $params['charset'] = $charset;
-        }
-
-        return $params;
     }
 }

@@ -85,8 +85,41 @@ XML);
         self::assertSame(['.', '..', 'mapping.xml'], scandir($this->input));
         $text = $this->runCommand(['--in' => [$input], '--statement' => 'read', '--dialect' => 'mysql']);
         self::assertStringContainsString('App\Weather::read(user, user__id)', $text);
+        self::assertStringContainsString('Result  rows    Return type  array', $text);
         self::assertStringContainsString(':user__id_1 <- user.id', $text);
         self::assertStringNotContainsString('LOCK IN SHARE MODE', $text);
+    }
+
+    public function testExplainDistinguishesTheKeySourceFromTheDeferredSqlClause(): void
+    {
+        $input = $this->mapping(<<<'XML'
+<insert id="add" textSubstitution="raw" returning="id">
+  INSERT INTO stations (name) VALUES (#{name}) ${tail}
+</insert>
+XML);
+        $report = $this->report([$input], 'add');
+        self::assertSame('returningKey', $report['result']);
+        self::assertSame('id', $report['variants']['default']['deferred']['returning']);
+        $text = $this->runCommand(['--in' => [$input], '--statement' => 'add']);
+        self::assertStringContainsString('Result  returningKey    Return type  implicit', $text);
+        self::assertStringContainsString('deferred', $text);
+        self::assertStringContainsString('returning', $text);
+    }
+
+    public function testNestedCommentsReportTheChosenSqlOrTheMissingTarget(): void
+    {
+        $file = $this->mapping(<<<'XML'
+<select id="read" resultType="array" globalFilter="tenant_id = #{tenant}">
+  SELECT s.offset FROM samples s /* a /* b */ ORDER BY #{ghost} */ ORDER BY s.offset
+</select>
+XML);
+        $failure = $this->runCommand(['--in' => [$file], '--statement' => 'read'], 1);
+        self::assertStringContainsString('--dialect pg', $failure);
+        $report = $this->report([$file], 'read', ['--dialect' => 'pg']);
+        self::assertSame(['tenant'], $report['parameters']);
+        self::assertSame('SELECT s.offset FROM samples s /* a /* b */ ORDER BY #{ghost} */ WHERE tenant_id = :tenant ORDER BY s.offset',
+            $report['variants']['pg']['sql']);
+        self::assertSame([['key' => 'tenant', 'source' => 'tenant']], $report['variants']['pg']['bindings']);
     }
 
     public function testDynamicTreeIncludesBindChooseLoopAndEmptyPathWithoutInventingAQuery(): void
@@ -97,7 +130,7 @@ XML);
   SELECT * FROM stations
   <where>
     <choose>
-      <when test="name != null">name = #{label}</when>
+      <when test="null != name and !(ids == ((null)))">name = #{label}</when>
       <otherwise>id IN <foreach collection="ids" item="item" open="(" close=")" separator="," empty="(NULL)">#{item}</foreach></otherwise>
     </choose>
   </where>
@@ -113,7 +146,8 @@ XML);
         self::assertSame('trim(name)', $nodes['bind']['expression']);
         $choice = $nodes['where']['children'][0];
         self::assertSame('choose', $choice['kind']);
-        self::assertStringContainsString('name != null', $choice['when'][0]['test']);
+        self::assertSame('name != null and !(ids == null)', $choice['when'][0]['test']);
+        self::assertSame(['name', 'ids'], $choice['when'][0]['inputs']);
         self::assertSame(['label'], $choice['when'][0]['children'][0]['inputs']);
         $loop = array_column($choice['otherwise'], null, 'kind')['foreach'];
         self::assertSame('ids', $loop['collection']);
@@ -148,6 +182,24 @@ XML);
         self::assertStringContainsString('${sort}', $sort['variants']['default']['template']);
     }
 
+    public function testSingleRowUpdateIdentifiesTheBindingsThatCanAdvanceASnapshot(): void
+    {
+        $xml = self::FIXTURES . 'codegen/codegen-managed-stations.xml';
+        $update = $this->report([$xml], 'changeTemperature')['write'];
+        self::assertSame([
+            'resultMap' => 'Station',
+            'argument' => 'station',
+            'keyBindings' => ['station__id'],
+            'fields' => ['temperature' => 'station__temperature'],
+            'masked' => false,
+        ], $update['singleRowUpdate']);
+        self::assertSame('MERGE', $update['writeGraph'][0]['snapshot']);
+
+        $input = $this->input . '/computed.xml';
+        file_put_contents($input, str_replace('= #{station.temperature}', '= 1 + #{station.temperature}', file_get_contents($xml)));
+        self::assertArrayNotHasKey('singleRowUpdate', $this->report([$input], 'changeTemperature')['write']);
+    }
+
     public function testReadAndWriteReportsIncludeRelationsCacheAndGraphDecisions(): void
     {
         $xml = self::FIXTURES . 'codegen/codegen-post-';
@@ -163,6 +215,12 @@ XML);
         $write = $this->report([$xml . 'select-collection-cache-dynamic-lookup.xml'], 'updateComment');
         self::assertSame('findCommentById', $write['write']['collectionEvictions'][0]['lookup']);
         self::assertSame('update_lookup_dual', $write['write']['collectionEvictions'][0]['path']);
+        self::assertSame('default', $write['write']['collectionEvictions'][0]['lookupClient']);
+        self::assertSame(['postId' => 'post_id'], $write['write']['collectionEvictions'][0]['oldKeyColumns']);
+        $lookup = $this->report([$xml . 'select-collection-cache-dynamic-lookup-alias.xml'], 'findCommentById');
+        self::assertArrayNotHasKey('primaryKeyLookup', $lookup['read']);
+        self::assertSame('post_id', $lookup['read']['cacheLookup']['columns']['post_owner_ref']);
+        self::assertSame('id', $lookup['read']['cacheLookup']['arguments'][0]['paramName']);
         self::assertSame(['updateComment'], $write['write']['writeGraph'][0]['order']);
     }
 

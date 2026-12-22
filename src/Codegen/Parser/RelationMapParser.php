@@ -6,6 +6,7 @@ namespace Archetype\Codegen\Parser;
 use Archetype\Codegen\Ir\RelationMapIr;
 use Archetype\Codegen\Ir\ResultMapIr;
 use Archetype\Codegen\MappingException;
+use Archetype\Util\Identifier;
 use DOMElement;
 
 /** @internal Parse one relation. Cross-references are checked after all maps are known. */
@@ -101,7 +102,7 @@ final readonly class RelationMapParser
             'detachBatchParam' => $detachBatchParam,
             'backref' => $backref,
         ] as $name => $value) {
-            if ($value !== null && !$this->isValidIdentifier($value)) {
+            if ($value !== null && !Identifier::isValid($value)) {
                 throw new MappingException("Invalid {$name} name: {$value}");
             }
         }
@@ -110,7 +111,7 @@ final readonly class RelationMapParser
         }
         $selectParamMap = null;
         if ($column !== null && $this->looksLikeColumnMap($column)) {
-            $selectParamMap = $this->parseColumnMap($column, $node);
+            $selectParamMap = $this->parseColumnMap($column, $node, $ownerMap->getId(), $property);
             $column = null;
         }
         $selectBatch = $this->readOptionalBoolAttribute($node, 'batch') ?? false;
@@ -118,7 +119,7 @@ final readonly class RelationMapParser
         if ($this->isNestedProperty($property)) {
             throw new MappingException("Nested property paths are not allowed: {$property}");
         }
-        if (!$this->isValidIdentifier($property)) {
+        if (!Identifier::isValid($property)) {
             throw new MappingException("Invalid relation property '{$property}'");
         }
         if ($cacheRegion !== null && $cacheUsage === null) {
@@ -179,7 +180,7 @@ final readonly class RelationMapParser
             throw new MappingException("Invalid fetchProfile value: {$raw}");
         }
         foreach ($profiles as $profile) {
-            if (!$this->isValidIdentifier($profile)) {
+            if (!Identifier::isValid($profile)) {
                 throw new MappingException("Invalid fetchProfile value: {$profile}");
             }
         }
@@ -231,9 +232,6 @@ final readonly class RelationMapParser
         }
         if ($relation->isLazy() && $selectId === null) {
             throw new MappingException('lazy is only allowed for association/collection with select');
-        }
-        if ($relation->isLazy() && $selectBatch) {
-            throw new MappingException('lazy is not allowed when batch="true"');
         }
         if ($relation->getCollectionClass() !== null && $kind !== RelationMapIr::KIND_COLLECTION) {
             throw new MappingException('collectionClass is only allowed for <collection>');
@@ -336,7 +334,7 @@ final readonly class RelationMapParser
                 throw new MappingException('association/collection with select requires column');
             }
             if ($column !== null) {
-                if (!$this->isValidIdentifier($column)) {
+                if (!Identifier::isValid($column)) {
                     throw new MappingException("Invalid association/collection column: {$column}");
                 }
             }
@@ -363,7 +361,7 @@ final readonly class RelationMapParser
     /**
      * @return array<string, string>
      */
-    private function parseColumnMap(string $raw, DOMElement $node): array
+    private function parseColumnMap(string $raw, DOMElement $node, string $mapId, string $property): array
     {
         $raw = trim($raw);
         if (!str_starts_with($raw, '{') || !str_ends_with($raw, '}')) {
@@ -386,11 +384,13 @@ final readonly class RelationMapParser
                 throw new MappingException("Invalid column mapping pair '{$pair}' in <{$node->nodeName}>");
             }
             [$param, $column] = $parts;
-            if (!$this->isValidIdentifier($param) || !$this->isValidIdentifier($column)) {
+            if (!Identifier::isValid($param) || !Identifier::isValid($column)) {
                 throw new MappingException("Invalid column mapping pair '{$pair}' in <{$node->nodeName}>");
             }
             if (isset($map[$param])) {
-                throw new MappingException("Duplicate column mapping param '{$param}' in <{$node->nodeName}>");
+                throw $this->elementError(
+                    $node, "Duplicate column mapping param '{$param}' in <{$node->nodeName}> ({$mapId}.{$property})", $property,
+                );
             }
             $map[$param] = $column;
         }

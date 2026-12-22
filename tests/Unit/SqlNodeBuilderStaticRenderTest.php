@@ -129,9 +129,9 @@ final class SqlNodeBuilderStaticRenderTest extends TestCase
             trim(preg_replace('/\s+/', ' ', SqlTemplate::forValidation($nodes))),
         );
         $inputs = SqlInputCollector::collect($nodes);
-        self::assertSame(['name'], $inputs['params']);
-        self::assertSame(['byName'], $inputs['testParams']);
-        self::assertSame(['ids' => ['item' => null]], $inputs['foreachCollections']);
+        self::assertSame(['name'], $inputs->params);
+        self::assertSame(['byName'], $inputs->testParams);
+        self::assertSame(['ids' => ['item' => null]], $inputs->foreachCollections);
     }
 
     public function testAnUnknownNestedNodeCannotDisappearDuringValidation(): void

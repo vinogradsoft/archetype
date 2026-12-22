@@ -3,21 +3,30 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Planning;
 
-/** @internal Reuse the same relation steps for insert, replacement and deletion. */
+/**
+ * @internal Ordered operations on either side of the owner's own statements.
+ * @phpstan-type Step OwnedBatchWriteStep|OwnedChildWriteStep|RelationWriteStep|LinkUpdateStep|CascadeGuard
+ */
 final readonly class RelationWritePlan
 {
     /**
-     * @param list<array{link:RelationWriteStep, unlinkByOwner:?RelationWriteStep, unlink:?RelationWriteStep}> $links
-     * @param list<LinkUpdateStep> $linkUpdates All replacement reads precede the first unlink.
-     * @param array<string, RelationWriteStep> $detach By property.
-     * @param list<RelationWriteStep> $orphanOwners
-     * @param array<string, array<string, true>|null> $updateMasks By relation property. Null means invalidate the snapshot.
+     * @param list<Step> $insertBefore
+     * @param list<Step> $insertAfter
+     * @param list<Step> $updateBefore
+     * @param list<Step> $updateAfter
+     * @param list<Step> $deleteBefore
+     * @param list<Step> $deleteAfter
+     * @param array<string, RelationWriteStep> $orphanOwners By generated removal method.
+     * @param array<string, OwnedBatchWriteStep|OwnedChildWriteStep> $orphanItems By generated removal method.
      */
     public function __construct(
-        public array $links,
-        public array $linkUpdates,
-        public array $detach,
+        public array $insertBefore,
+        public array $insertAfter,
+        public array $updateBefore,
+        public array $updateAfter,
+        public array $deleteBefore,
+        public array $deleteAfter,
         public array $orphanOwners,
-        public array $updateMasks,
+        public array $orphanItems,
     ) {}
 }

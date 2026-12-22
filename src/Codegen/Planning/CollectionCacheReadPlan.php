@@ -3,19 +3,20 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Planning;
 
+use Archetype\Codegen\Analysis\PrimaryKeyLookup;
+
 /**
  * @internal A collection entry stores ordered IDs. Only its declared primary key
  * select or a cached target can supply the rows for those IDs.
- * @phpstan-import-type ResultMapLookup from CollectionCachePlan
  * @phpstan-type CollectionConfig array{
- *     usage:string, region:string, client:string, idColumns:string[], paramOrder:string[], targetType?:string
+ *     usage:string, region:string, client:string, idColumns:string[], paramOrder:string[], targetType?:string, required?:array<string,true>
  * }
  */
 final readonly class CollectionCacheReadPlan
 {
     /** @var array<string, CollectionConfig> */
     public array $config;
-    /** @var array<string, ResultMapLookup> */
+    /** @var array<string, PrimaryKeyLookup> */
     public array $lookups;
     public bool $hasCachedTargets;
     public bool $allTargetsCached;
@@ -36,9 +37,10 @@ final readonly class CollectionCacheReadPlan
             ];
             if (isset($types[$relation['targetType']])) {
                 $config[$id]['targetType'] = $relation['targetType'];
+                $config[$id]['required'] = array_fill_keys($relation['targetColumns'], true);
                 ++$cached;
             }
-            if ($relation['targetLookup'] !== null) {
+            if ($relation['targetLookup']?->client === $relation['client']) {
                 $lookups[$id] = $relation['targetLookup'];
             }
         }

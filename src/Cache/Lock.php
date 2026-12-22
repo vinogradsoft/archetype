@@ -19,6 +19,13 @@ final class Lock
         return $this->value;
     }
 
+    /** @internal External stores prefix the lock owner with the original region version. */
+    public function regionVersion(): ?string
+    {
+        $end = strpos($this->value, ':');
+        return $end === false || $end === 0 ? null : substr($this->value, 0, $end);
+    }
+
     public function getLifetime(): int
     {
         return $this->lifetime;

@@ -17,9 +17,11 @@ use Archetype\Database\PdoClient;
 use Archetype\Database\PdoTransactionExecutor;
 use Archetype\Database\ProviderCapabilities;
 use Archetype\Database\ProviderCapabilitiesProvider;
-use Archetype\Database\SqlDialect;
 use Archetype\Database\TransactionExecutor;
+use Archetype\Mapper\SessionContext;
+use Archetype\Sql\SqlDialect;
 use PHPUnit\Framework\TestCase;
+use Test\Support\GeneratedClasses;
 use Test\Support\SqliteAccess;
 
 interface LockingClient extends Client, ProviderCapabilitiesProvider {}
@@ -78,9 +80,7 @@ final class CodegenPessimisticLockTest extends TestCase
     {
         $root = dirname(__DIR__, 2);
         $mapping = (new MappingCompiler())->compileFile($root . '/tests/fixtures/xml/examples/pessimistic-lock.xml');
-        foreach ((new StubGenerator())->write($mapping, $root . '/var/generated') as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $mapping = (new MappingCompiler())->compileXml(<<<'XML'
             <mapper namespace="Test\Integration" classPrefix="LockScope" interface="Test\Integration\LockScopeRepository">
               <resultMap id="Document" type="Test\Integration\ScopedDocument">
@@ -106,9 +106,7 @@ final class CodegenPessimisticLockTest extends TestCase
               </select>
             </mapper>
             XML);
-        foreach ((new StubGenerator())->write($mapping, $root . '/var/generated') as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
     }
 
     private function lockScopeMapper(Client $client, TransactionExecutor $tx): LockScopeMapper
@@ -116,7 +114,7 @@ final class CodegenPessimisticLockTest extends TestCase
         $client->method('getTransactionManager')->willReturn($tx);
         $clients = new ClientRegistry();
         $clients->register('default', static fn() => $client);
-        return LockScopeRegistry::create($clients);
+        return LockScopeRegistry::create($clients, new SessionContext());
     }
 
     /** @requires extension pdo_sqlite */
@@ -182,8 +180,7 @@ final class CodegenPessimisticLockTest extends TestCase
         $client->method('select')->willReturn([['id' => 1]]);
         $client->method('selectStream')->willReturn([['id' => 1]]);
         $mapper = $this->lockScopeMapper($client, $tx);
-        $identities = new \Archetype\Mapper\SharedIdentityMap();
-        $mapper->setIdentityMap($identities);
+        $identities = $mapper->sessionContext()->identityMap;
         $tx->beginTransaction();
         ScopedDocument::$duringLoad = static function () use ($tx): void {
             $tx->rollBack();
@@ -265,7 +262,7 @@ final class CodegenPessimisticLockTest extends TestCase
         $clients->register('primary', fn() => $primary);
         $clients->register('replica', fn() => $replica);
         $clients->registerReadWrite('default', 'primary', 'replica', 0);
-        $mapper = ExamplePessimisticRegistry::create($clients);
+        $mapper = ExamplePessimisticRegistry::create($clients, new SessionContext());
         $mapper->getUser(1);
         $mapper->getUserNowait(2);
         $mapper->findUsers(null);
@@ -295,7 +292,7 @@ final class CodegenPessimisticLockTest extends TestCase
         $clients->registerReadWrite('default', 'primary', 'replica', 0);
         $this->expectException(\LogicException::class);
         $this->expectExceptionMessage('active transaction');
-        ExamplePessimisticRegistry::create($clients)->getUser(1);
+        ExamplePessimisticRegistry::create($clients, new SessionContext())->getUser(1);
     }
 
     public function testNoopTransactionCannotLockRowsEvenAtPositiveDepth(): void
@@ -309,7 +306,7 @@ final class CodegenPessimisticLockTest extends TestCase
         $clients->register('default', fn() => $client);
         $this->expectException(\LogicException::class);
         $this->expectExceptionMessage('select findUsers');
-        ExamplePessimisticRegistry::create($clients)->findUsers(null);
+        ExamplePessimisticRegistry::create($clients, new SessionContext())->findUsers(null);
     }
 
     /** @requires extension pdo_sqlite */
@@ -350,7 +347,7 @@ final class CodegenPessimisticLockTest extends TestCase
         $this->expectException(\LogicException::class);
         $this->expectExceptionMessage('active transaction');
         try {
-            ExamplePessimisticRegistry::create($clients)->getUser(1);
+            ExamplePessimisticRegistry::create($clients, new SessionContext())->getUser(1);
         } finally {
             self::assertFalse($tx->rollBack());
             self::assertSame(0, $tx->getLevel());
@@ -365,7 +362,7 @@ final class CodegenPessimisticLockTest extends TestCase
         $clients->register('default', fn() => new PdoClient(new SqliteAccess([])));
         $this->expectException(\RuntimeException::class);
         $this->expectExceptionMessage("feature 'locks' (select getUser)");
-        ExamplePessimisticRegistry::create($clients)->getUser(1);
+        ExamplePessimisticRegistry::create($clients, new SessionContext())->getUser(1);
     }
 
     public static function collectionLoaders(): iterable
@@ -425,7 +422,7 @@ XML);
   </select>
 </mapper>
 XML);
-        self::assertSame('skip_locked', $ir->getStatement('load')->getLockWait());
+        self::assertSame('skip_locked', $ir->getStatement('load')->select?->lockWait);
     }
 
     public function testPrimaryKeyLookupCannotBypassRowLock(): void
@@ -452,15 +449,13 @@ XML);
   </select>
 </mapper>
 XML);
-        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $row = ['id' => 1, 'title' => 'first', 'tag' => null];
         $mapper = LockedDocumentRegistry::create($this->clientsReturningRows(
             [$row],
             [['title' => 'second'] + $row],
             [['title' => 'third', 'tag' => 'new'] + $row],
-        ));
+        ), new SessionContext());
         $document = $mapper->load(1);
         self::assertSame($document, $mapper->load(1));
         self::assertSame('second', $document->title);
@@ -482,15 +477,13 @@ XML);
             ['<mapper classPrefix="LockedAnimal" ', '<select lock="update" id="getAnimal"'],
             $xml
         ));
-        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $dog = ['id' => 1, 'type' => 'dog', 'name' => 'Rex', 'barks' => true, 'lives' => null];
         $mapper = LockedAnimalRegistry::create($this->clientsReturningRows(
             [$dog],
             [['barks' => false] + $dog],
             [['name' => 'Max', 'type' => 'cat', 'lives' => 9] + $dog],
-        ));
+        ), new SessionContext());
         $animal = $mapper->getAnimals()[0];
         self::assertInstanceOf(Dog::class, $animal);
         self::assertSame($animal, $mapper->getAnimal(1));

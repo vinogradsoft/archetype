@@ -6,6 +6,8 @@ namespace Test\Integration;
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
 use PHPUnit\Framework\TestCase;
+use Test\Support\GeneratedClassSource;
+use Test\Support\ProjectRoot;
 
 final class CodegenWriteGraphIntegrationTest extends TestCase
 {
@@ -13,36 +15,33 @@ final class CodegenWriteGraphIntegrationTest extends TestCase
     {
         $compiler = new MappingCompiler();
         $generator = new StubGenerator();
-        $path = $this->rootPath('tests/fixtures/xml/resultmap/resultmap-crud-links.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/resultmap/resultmap-crud-links.xml');
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
-        $files = $generator->generate($mapping);
+        $files = $generator->generate($mapping)->all();
 
         $mapperPath = 'Archetype/Codegen/User/ExampleCrud/ExampleCrudMapper.php';
         $this->assertArrayHasKey($mapperPath, $files);
-        $mapperCode = $files[$mapperPath];
+        $mapper = new GeneratedClassSource($files[$mapperPath], $mapping->symbols->mapper);
 
-        $this->assertStringContainsString('function insertUserGraph', $mapperCode);
-        $this->assertStringContainsString('function updateUserSelf', $mapperCode);
-        $this->assertStringContainsString('function deleteUserGraph', $mapperCode);
-
-        // New interface methods
-        $this->assertStringContainsString('function insertGraph(object $entity)', $mapperCode);
-        $this->assertStringContainsString('function updateGraph(object $entity, ?array $fields = null)', $mapperCode);
-        $this->assertStringContainsString('function deleteGraph(object $entity)', $mapperCode);
-        $this->assertStringContainsString('function removeOrphans(object $owner, string $relation, iterable $items)', $mapperCode);
-        $this->assertStringContainsString('function removeOrphansByOwner(object $owner, string $relation)', $mapperCode);
-        $this->assertStringContainsString('function extractId(object $entity)', $mapperCode);
-        $this->assertStringContainsString('function persistMissingIdPolicy(object $entity)', $mapperCode);
-        $this->assertStringContainsString('function snapshotEntity(object $entity)', $mapperCode);
-        $this->assertStringContainsString('function supportsFieldUpdate(object $entity)', $mapperCode);
-        $this->assertStringContainsString('function updateFieldsAllowlist(object $entity)', $mapperCode);
-    }
-
-    private function rootPath(string $relative): string
-    {
-        $root = dirname(__DIR__, 2);
-        return rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $relative;
+        $user = '\Archetype\Codegen\User\ExampleCrud\User $entity';
+        foreach ([
+            'insertUserGraph' => $user,
+            'updateUserSelf' => $user,
+            'deleteUserGraph' => $user,
+            'insertGraph' => 'object $entity',
+            'updateGraph' => 'object $entity, ?array $fields = null',
+            'deleteGraph' => 'object $entity',
+            'removeOrphans' => 'object $owner, string $relation, iterable $items',
+            'removeOrphansByOwner' => 'object $owner, string $relation',
+            'extractId' => 'object $entity',
+            'persistMissingIdPolicy' => 'object $entity',
+            'snapshotEntity' => 'object $entity',
+            'supportsFieldUpdate' => 'object $entity',
+            'updateFieldsAllowlist' => 'object $entity',
+        ] as $method => $parameters) {
+            self::assertStringStartsWith("public function $method($parameters)", $mapper->publicMethod($method));
+        }
     }
 }

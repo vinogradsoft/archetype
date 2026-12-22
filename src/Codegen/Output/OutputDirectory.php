@@ -3,6 +3,8 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Output;
 
+use Archetype\Util\LocalPath;
+
 /** @internal Filesystem checks shared by the dry run and publication. */
 final readonly class OutputDirectory
 {
@@ -24,7 +26,7 @@ final readonly class OutputDirectory
             $root = rtrim(substr($root, 0, -2), DIRECTORY_SEPARATOR);
         }
         $this->root = $root;
-        if ($this->root === '' || str_contains($directory, "\0") || str_contains($directory, '://')
+        if ($this->root === '' || !LocalPath::isLocal($directory) || str_contains($directory, '://')
             || is_link($this->root)
         ) {
             throw new OutputException("Unsafe codegen output directory: {$directory}");
@@ -37,8 +39,8 @@ final readonly class OutputDirectory
         $resolved = $this->resolveDirectory();
         if ($managedInputs !== null) {
             foreach ($managedInputs as $input) {
-                $source = realpath($input);
-                if ($source === false || self::contains($source, $resolved) || self::contains($resolved, $source)) {
+                $source = LocalPath::resolve($input);
+                if ($source === false || LocalPath::contains($source, $resolved) || LocalPath::contains($resolved, $source)) {
                     throw new OutputException("Managed --out must be separate from --in: {$input}");
                 }
             }
@@ -55,10 +57,25 @@ final readonly class OutputDirectory
         return file_exists($path) || is_link($path);
     }
 
-    public static function checkFile(string $path): void
+    public static function removeIfEmpty(string $path): bool
+    {
+        try {
+            return @rmdir($path);
+        } catch (\Throwable) {
+            // An error handler may throw for a nonempty backup directory during rollback.
+            return false;
+        }
+    }
+
+    public static function isRegularFile(string $path): bool
     {
         $stat = @lstat($path);
-        if ($stat === false || $stat['nlink'] !== 1 || is_link($path) || !is_file($path)) {
+        return $stat !== false && $stat['nlink'] === 1 && !is_link($path) && is_file($path);
+    }
+
+    public static function checkFile(string $path): void
+    {
+        if (!self::isRegularFile($path)) {
             throw new OutputException("Expected a regular, unlinked output file: {$path}");
         }
         if (!is_readable($path)) {
@@ -119,7 +136,7 @@ final readonly class OutputDirectory
             $suffix = DIRECTORY_SEPARATOR . $part . $suffix;
             $dir = dirname($dir);
         }
-        $resolved = realpath($dir);
+        $resolved = LocalPath::resolve($dir);
         if ($resolved === false || !is_dir($dir)) {
             throw new OutputException("Expected an output directory: {$dir}");
         }
@@ -135,14 +152,5 @@ final readonly class OutputDirectory
             }
         }
         return $root;
-    }
-
-    private static function contains(string $root, string $path): bool
-    {
-        $root = rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR;
-        $path = rtrim($path, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR;
-        return DIRECTORY_SEPARATOR === '\\'
-            ? str_starts_with(strtolower($path), strtolower($root))
-            : str_starts_with($path, $root);
     }
 }

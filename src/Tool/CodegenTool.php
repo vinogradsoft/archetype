@@ -39,7 +39,7 @@ final class CodegenTool
         $generator = new StubGenerator($this->classes, $this->collections);
         $output = new GeneratedFiles();
         foreach ($compiled as $source => $mapping) {
-            $output->add($source, $generator->generate($mapping));
+            $output->add($source, $generator->generate($mapping)->all());
             $mappers[$source] = $mapping->mapper;
         }
         $aggregate = new AggregateOrderGenerator($this->classes);
@@ -53,7 +53,7 @@ final class CodegenTool
                 $options->managed ? $options->inputPaths : null
             );
         } catch (OutputException $error) {
-            throw new ToolException($error->getMessage(), $error->io ? ToolException::EXIT_IO : ToolException::EXIT_INVALID_INPUT);
+            throw ToolException::output($error);
         }
         $allWritten = $plan->paths;
         $listedPaths = [];

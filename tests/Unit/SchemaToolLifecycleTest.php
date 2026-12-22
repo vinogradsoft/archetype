@@ -7,39 +7,15 @@ use Archetype\Tool\SchemaOptions;
 use Archetype\Tool\SchemaTool;
 use Archetype\Tool\ToolException;
 use PHPUnit\Framework\TestCase;
+use Test\Support\SchemaFixtures;
 
 final class SchemaToolLifecycleTest extends TestCase
 {
+    use SchemaFixtures;
+
     public function testManualStrictFailsForRenameCandidate(): void
     {
-        $fromFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [
-                'users' => [
-                    'columns' => [
-                        'id' => ['type' => 'int', 'nullable' => false, 'default' => null],
-                        'name' => ['type' => 'text', 'nullable' => true, 'default' => null],
-                    ],
-                    'primaryKey' => ['id'],
-                    'foreignKeys' => [],
-                    'indexes' => [],
-                ],
-            ],
-        ]);
-        $toFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [
-                'users' => [
-                    'columns' => [
-                        'id' => ['type' => 'int', 'nullable' => false, 'default' => null],
-                        'full_name' => ['type' => 'text', 'nullable' => true, 'default' => null],
-                    ],
-                    'primaryKey' => ['id'],
-                    'foreignKeys' => [],
-                    'indexes' => [],
-                ],
-            ],
-        ]);
+        [$fromFile, $toFile] = $this->renameCandidateSnapshots();
 
         $tool = new SchemaTool(dirname(__DIR__, 2));
 
@@ -57,33 +33,7 @@ final class SchemaToolLifecycleTest extends TestCase
 
     public function testIdempotentStrictFailsForNonIdempotentDiff(): void
     {
-        $fromFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [
-                'users' => [
-                    'columns' => [
-                        'id' => ['type' => 'int', 'nullable' => false, 'default' => null],
-                    ],
-                    'primaryKey' => ['id'],
-                    'foreignKeys' => [],
-                    'indexes' => [],
-                ],
-            ],
-        ]);
-        $toFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [
-                'users' => [
-                    'columns' => [
-                        'id' => ['type' => 'int', 'nullable' => false, 'default' => null],
-                        'email' => ['type' => 'text', 'nullable' => true, 'default' => null],
-                    ],
-                    'primaryKey' => ['id'],
-                    'foreignKeys' => [],
-                    'indexes' => [],
-                ],
-            ],
-        ]);
+        [$fromFile, $toFile] = $this->addEmailSnapshots();
 
         $tool = new SchemaTool(dirname(__DIR__, 2));
 
@@ -97,20 +47,5 @@ final class SchemaToolLifecycleTest extends TestCase
             sql: true,
             idempotentStrict: true
         ));
-    }
-
-    /**
-     * @param array<string,mixed> $snapshot
-     */
-    private function writeSnapshot(array $snapshot): string
-    {
-        $file = tempnam(sys_get_temp_dir(), 'schema_');
-        if ($file === false) {
-            $this->fail('Failed to create temp file');
-        }
-        if (file_put_contents($file, (string)json_encode($snapshot)) === false) {
-            $this->fail('Failed to write snapshot file');
-        }
-        return $file;
     }
 }

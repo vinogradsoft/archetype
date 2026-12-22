@@ -6,6 +6,7 @@ namespace Archetype\Tool;
 use Archetype\Cache\L2CacheApi;
 use Archetype\Cache\L2CacheDiagnostics;
 use Archetype\Cache\L2CacheRuntime;
+use Archetype\Util\LocalPath;
 
 final class L2CacheTool
 {
@@ -22,12 +23,14 @@ final class L2CacheTool
             $this->fail('Missing required bootstrap path');
         }
 
-        $bootstrapPolicy = $this->normalizeBootstrapPolicy($options->bootstrapPolicy);
+        // An absent selector targets every mapper. A blank selector must never do that.
+        $mappers = $this->normalizeNames($options->mappers, '--mapper');
+        $bootstrapPolicy = PhpFilePolicy::parse($options->bootstrapPolicy, '--bootstrap-policy', ToolException::EXIT_INVALID_INPUT);
         $bootstrapPath = $this->requireBootstrap($options->bootstrapPath, $bootstrapPolicy);
         $runtime = $this->loadRuntime($bootstrapPath);
 
         $availableCaches = $runtime->names();
-        $selectedRuntime = $runtime->subset($options->mappers);
+        $selectedRuntime = $runtime->subset($mappers);
         $actions = $this->applyActions($selectedRuntime, $options);
         $summary = (new L2CacheDiagnostics(
             $selectedRuntime,
@@ -49,6 +52,9 @@ final class L2CacheTool
      */
     private function applyActions(L2CacheRuntime $runtime, L2CacheOptions $options): array
     {
+        $entities = $this->normalizeNames($options->evictEntityRegions, '--evict-entity-region');
+        $collections = $this->normalizeNames($options->evictCollectionRegions, '--evict-collection-region');
+        $queryRegions = $this->normalizeNames($options->evictQueryRegions, '--evict-query-region');
         $actions = [];
 
         if ($options->evictAll) {
@@ -56,17 +62,16 @@ final class L2CacheTool
             $actions[] = ['kind' => 'all', 'target' => '*'];
         }
 
-        foreach ($this->normalizeNames($options->evictEntityRegions) as $type) {
+        foreach ($entities as $type) {
             $runtime->evictEntityRegion($type);
             $actions[] = ['kind' => 'entity-region', 'target' => $type];
         }
 
-        foreach ($this->normalizeNames($options->evictCollectionRegions) as $relationId) {
+        foreach ($collections as $relationId) {
             $runtime->evictCollectionRegion($relationId);
             $actions[] = ['kind' => 'collection-region', 'target' => $relationId];
         }
 
-        $queryRegions = $this->normalizeNames($options->evictQueryRegions);
         if ($queryRegions !== []) {
             $runtime->evictQueryRegions($queryRegions);
             foreach ($queryRegions as $region) {
@@ -81,21 +86,18 @@ final class L2CacheTool
      * @param list<mixed> $values
      * @return list<string>
      */
-    private function normalizeNames(array $values): array
+    private function normalizeNames(array $values, string $option): array
     {
         $normalized = [];
         foreach ($values as $value) {
-            if (!is_string($value)) {
-                continue;
+            if (!is_string($value) || trim($value) === '') {
+                $this->fail("Expected a non-empty name for {$option}", ToolException::EXIT_INVALID_INPUT);
             }
             $name = trim($value);
-            if ($name === '') {
-                continue;
-            }
-            $normalized[$name] = true;
+            $normalized[$name] = $name;
         }
 
-        return array_keys($normalized);
+        return array_values($normalized);
     }
 
     private function loadRuntime(string $bootstrapPath): L2CacheRuntime
@@ -117,39 +119,17 @@ final class L2CacheTool
         );
     }
 
-    private function normalizeBootstrapPolicy(string $raw): string
+    private function requireBootstrap(string $path, PhpFilePolicy $policy): string
     {
-        $policy = strtolower(trim($raw));
-        if ($policy === 'repo' || $policy === 'any') {
-            return $policy;
-        }
-
-        $this->fail("Invalid --bootstrap-policy, expected repo|any (got '{$raw}')", ToolException::EXIT_INVALID_INPUT);
-    }
-
-    private function requireBootstrap(string $path, string $policy): string
-    {
-        $real = realpath($path);
+        $real = LocalPath::resolve($path);
         if ($real === false || !is_file($real)) {
             $this->fail('Failed to resolve bootstrap file: ' . $path, ToolException::EXIT_INVALID_INPUT);
         }
-        if ($policy === 'repo' && !$this->isPathInsideRepoRoot($real)) {
+        if (!$policy->allows($real, $this->repoRoot, ToolException::EXIT_IO)) {
             $this->fail("Bootstrap file escapes repoRoot: {$path}", ToolException::EXIT_INVALID_INPUT);
         }
 
         return $real;
-    }
-
-    private function isPathInsideRepoRoot(string $path): bool
-    {
-        $root = realpath($this->repoRoot);
-        if ($root === false || !is_dir($root)) {
-            $this->fail('Repository root could not be resolved: ' . $this->repoRoot, ToolException::EXIT_IO);
-        }
-
-        $root = rtrim($root, DIRECTORY_SEPARATOR);
-        $path = rtrim($path, DIRECTORY_SEPARATOR);
-        return $path === $root || str_starts_with($path, $root . DIRECTORY_SEPARATOR);
     }
 
     private function fail(string $message, int $code = ToolException::EXIT_GENERIC): never

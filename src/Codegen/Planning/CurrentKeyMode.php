@@ -7,5 +7,5 @@ enum CurrentKeyMode: string
 {
     case STABLE = 'stable';
     case GUARDED = 'guarded';
-    case UNAVAILABLE = 'unavailable';
+    case REQUIRES_RECOVERY = 'requires_recovery';
 }

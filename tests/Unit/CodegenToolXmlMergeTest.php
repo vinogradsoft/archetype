@@ -3,10 +3,12 @@ declare(strict_types=1);
 
 namespace Test\Unit;
 
+use Archetype\Cli\ArchetypeApplication;
 use Archetype\Tool\CodegenOptions;
 use Archetype\Tool\CodegenTool;
 use Archetype\Tool\ToolException;
 use PHPUnit\Framework\TestCase;
+use Symfony\Component\Console\Tester\CommandTester;
 
 final class CodegenToolXmlMergeTest extends TestCase
 {
@@ -19,6 +21,73 @@ final class CodegenToolXmlMergeTest extends TestCase
             $this->deleteDir($this->tmpDir);
         }
         $this->tmpDir = null;
+    }
+
+    public static function phpInputs(): iterable
+    {
+        yield 'codegen' => ['codegen', ['--dry-run' => true], 1, true];
+        yield 'explain' => ['explain', ['--statement' => 'countUsers'], 1, true];
+        yield 'diagnostics' => ['diagnostics', ['--strict' => true, '--no-sql' => true], 1, false];
+        yield 'xml:merge' => ['xml:merge', ['--json' => true], 2, false];
+        yield 'schema' => ['schema', ['action' => 'diff', '--to-mapping' => [self::FIXTURES . '/ok']], 2, false];
+    }
+
+    /** @dataProvider phpInputs */
+    public function testExplicitPhpFileGetsAnActionableHintWithoutExecutingIt(
+        string $command, array $options, int $code, bool $attributes,
+    ): void {
+        $dir = $this->mkdirPath('inputs');
+        $file = $dir . '/Stats.PHP';
+        file_put_contents($file, "\xEF\xBB\xBF<?php\ntouch(__DIR__ . '/ran');");
+        $tester = new CommandTester((new ArchetypeApplication())->find($command));
+        $input = $command === 'schema' ? '--from-mapping' : '--in';
+        self::assertSame($code, $tester->execute([$input => [self::FIXTURES . '/ok', $file]] + $options));
+        self::assertFileDoesNotExist($dir . '/ran');
+        $message = $tester->getDisplay();
+        if ($command === 'xml:merge') {
+            $result = json_decode($message, true, flags: JSON_THROW_ON_ERROR);
+            self::assertSame(2, $result['error']['code']);
+            $message = $result['error']['message'];
+        }
+        self::assertStringContainsString($file, $message);
+        self::assertStringContainsString('PHP', $message);
+        if ($attributes) {
+            self::assertStringContainsString('directory', $message);
+            self::assertStringContainsString('--in', $message);
+            self::assertStringContainsString('autoload', $message);
+        } else {
+            self::assertStringContainsString('XML mappings only', $message);
+            self::assertStringNotContainsString('--in', $message);
+        }
+    }
+
+    public function testDirectoryHintWorksForAnAutoloadableMapper(): void
+    {
+        $dir = $this->mkdirPath('contracts');
+        $name = 'ScalarReturnRepository.php';
+        copy(__DIR__ . '/../Support/Interfaces/' . $name, $dir . '/' . $name);
+        $cli = new ArchetypeApplication();
+        $codegen = new CommandTester($cli->find('codegen'));
+        self::assertSame(0, $codegen->execute(['--in' => [$dir], '--dry-run' => true, '--list' => true]));
+        self::assertStringContainsString('StatsDataAccess.php', $codegen->getDisplay());
+        $explain = new CommandTester($cli->find('explain'));
+        self::assertSame(0, $explain->execute(['--in' => [$dir], '--statement' => 'countUsers', '--json' => true]));
+        $report = json_decode($explain->getDisplay(), true, flags: JSON_THROW_ON_ERROR);
+        self::assertSame('attribute', $report['source']['type']);
+        self::assertSame('countUsers', $report['statement']);
+    }
+
+    public function testExplicitXmlWithPhpExtensionStillUsesXmlRules(): void
+    {
+        $path = $this->mkdirPath('input') . '/mapping.php';
+        $tester = new CommandTester((new ArchetypeApplication())->find('codegen'));
+        $args = ['--in' => [$path], '--dry-run' => true];
+        file_put_contents($path, '<mapper namespace="App\Demo"><select id="one" resultType="int">SELECT 1</select></mapper>');
+        self::assertSame(0, $tester->execute($args), $tester->getDisplay());
+        file_put_contents($path, '<mapper namespace="App\Demo">');
+        self::assertSame(1, $tester->execute($args));
+        self::assertStringContainsString('Invalid XML', $tester->getDisplay());
+        self::assertStringNotContainsString('PHP attributes', $tester->getDisplay());
     }
 
     public function testCodegenUsesMergedOverrideForSameMapper(): void

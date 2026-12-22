@@ -18,10 +18,19 @@ final class SchemaDiffer
     {
         $drivers = SchemaSnapshot::declaredDrivers($from, $to, $driver);
         $driver = count($drivers) === 1 ? $drivers[0] : null;
+        return $this->describe(TableChanges::between($driver, $from['tables'], $to['tables']));
+    }
+
+    /**
+     * @internal
+     * @param array<string, TableChanges> $tables
+     * @return array{changes:string[],details:array<int,array<string,mixed>>}
+     */
+    public function describe(array $tables): array
+    {
         $changes = [];
         $details = [];
 
-        $tables = TableChanges::between($driver, $from['tables'], $to['tables']);
         foreach ($tables as $table => $change) {
             if ($change->from === null) {
                 $changes[] = "+ table {$table}";

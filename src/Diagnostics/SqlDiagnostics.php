@@ -11,7 +11,7 @@ final class SqlDiagnostics
 {
     /**
      * @param array<CompiledMapping> $mappers
-     * @return array{errors: string[], warnings: string[], stopped?: bool}
+     * @return array{errors: list<string>, warnings: list<string>, stopped?: bool}
      */
     public static function validate(array $mappers, ClientRegistryInterface $registry, bool $strict = false): array
     {
@@ -21,10 +21,10 @@ final class SqlDiagnostics
         foreach ($mappers as $input) {
             $mapper = $input->mapper;
             $target = $input->dialect;
-            foreach ($mapper->getStatements() as $statement) {
-                $label = "[{$mapper->getNamespace()}] {$statement->getKind()} {$statement->getId()}: ";
+            foreach ($input->statements as $statement) {
+                $label = "[{$mapper->getNamespace()}] {$statement->kind} {$statement->id}: ";
                 try {
-                    $plan = $input->sql[$statement->getId()];
+                    $plan = $statement->sql;
                     $skip = StatementSql::runtimeShape($statement);
                     if ($skip !== null) {
                         $warnings[] = $label . $skip . ' skipped';
@@ -32,7 +32,7 @@ final class SqlDiagnostics
                             continue;
                         }
                     }
-                    $name = $statement->getClient();
+                    $name = $statement->client;
                     if (!$registry->has($name)) {
                         $warnings[] = $label . "client '{$name}' not registered";
                         continue;
@@ -42,14 +42,7 @@ final class SqlDiagnostics
                         $warnings[] = $label . "client '{$name}' is not PDO; skipped";
                         continue;
                     }
-                    if ($target !== null) {
-                        $driver = $client->driverName() ?? 'unknown';
-                        $actual = $client->providerCapabilities()->dialect;
-                        if ($actual !== $target) {
-                            $found = $actual->value ?? $driver;
-                            throw new \RuntimeException("Expected dialect '{$target->value}' for client '{$name}', found '{$found}'");
-                        }
-                    }
+                    $dialect = StatementSql::clientDialect($client, $name, $target);
                 } catch (\Throwable $error) {
                     $errors[] = $label . $error->getMessage();
                     if ($strict) {
@@ -63,7 +56,7 @@ final class SqlDiagnostics
                         continue;
                     }
                     try {
-                        $sql = StatementSql::staticSql($query, $statement->getId(), $client->providerCapabilities()->dialect);
+                        $sql = StatementSql::staticSql($query, $statement->id, $dialect);
                         if ($sql === null) {
                             $warnings[] = $label . $part . 'text substitution skipped';
                             continue;

@@ -9,7 +9,8 @@ final readonly class RelationSelect
     public function __construct(
         public int $id,
         public string $prefix,
-        public RelationQuery $query,
-        public ?LazyRelationPlan $lazy,
+        public DirectSelectPlan|BatchSelectPlan|LazyRelationPlan $load,
+        public PropertyAssignment $assignment,
+        public ?string $ownerType,
     ) {}
 }

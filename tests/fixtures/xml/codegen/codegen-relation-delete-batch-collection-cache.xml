@@ -33,7 +33,7 @@
     ORDER BY p.id
   </select>
 
-  <select id="findProjectById" resultMap="ProjectMap">
+  <select id="findProjectById" lookup="cache" resultMap="ProjectMap">
     SELECT p.id, p.user_id
     FROM projects p
     WHERE p.id = #{id}

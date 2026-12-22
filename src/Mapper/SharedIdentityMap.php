@@ -45,6 +45,7 @@ final class SharedIdentityMap
 
     /**
      * @internal A read can replace a link on an existing object without changing its scalar snapshot.
+     * @param literal-string $property
      */
     public function trackRelation(TransactionExecutor $tx, object $owner, string $property, mixed $assigned): void
     {
@@ -54,13 +55,19 @@ final class SharedIdentityMap
         $slot = self::$relationSlots[$owner::class][$property] ?? null;
         if ($slot === null) {
             $slot = MappedProperty::find(new \ReflectionClass($owner), $property);
-            if ($slot === null || $slot->isStatic() || $slot->isVirtual() || $slot->isReadOnly()) {
-                return;
+            if ($slot !== null) {
+                if ($slot->isStatic() || $slot->isVirtual() || $slot->isReadOnly()) {
+                    return;
+                }
+                self::$relationSlots[$owner::class][$property] = $slot;
             }
-            self::$relationSlots[$owner::class][$property] = $slot;
         }
-        $initialized = $slot->isInitialized($owner);
-        if (!$initialized && $slot->hasHooks()) {
+        // A dynamic property belongs only to this instance. Never cache it by class.
+        if ($slot === null && property_exists($owner, $property)) {
+            $slot = new \ReflectionProperty($owner, $property);
+        }
+        $initialized = $slot?->isInitialized($owner) ?? false;
+        if (!$initialized && $slot?->hasHooks() === true) {
             return; // PHP cannot unset a hooked property.
         }
         $previous = $initialized ? $slot->getRawValue($owner) : null;
@@ -70,16 +77,25 @@ final class SharedIdentityMap
         $map = \WeakReference::create($this);
         $generation = $this->generation;
         $target = \WeakReference::create($owner);
-        $tx->addAfterRollbackCallback(static function () use ($map, $generation, $target, $slot, $initialized, $previous, $assigned): void {
+        $tx->addAfterRollbackCallback(static function () use ($map, $generation, $target, $slot, $property, $initialized, $previous, $assigned): void {
             $object = $target->get();
-            if ($map->get()?->generation !== $generation || $object === null
-                || !$slot->isInitialized($object) || $slot->getRawValue($object) !== $assigned) {
+            if ($map->get()?->generation !== $generation || $object === null) {
+                return;
+            }
+            if ($slot === null) {
+                // A missing field may have been created by hydration, or handled by __set.
+                if (!property_exists($object, $property)) {
+                    return;
+                }
+                $slot = new \ReflectionProperty($object, $property);
+            }
+            if (!$slot->isInitialized($object) || $slot->getRawValue($object) !== $assigned) {
                 return;
             }
             if ($initialized) {
                 $slot->setRawValue($object, $previous);
             } else {
-                MappedProperty::uninitialize($object, $slot);
+                MappedProperty::uninitialize($object, $slot->getDeclaringClass(), $property);
             }
         });
     }

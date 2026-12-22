@@ -6,6 +6,7 @@ namespace Test\Unit;
 use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\MappingException;
 use PHPUnit\Framework\TestCase;
+use Test\Support\ProjectRoot;
 
 final class CodegenReturningTest extends TestCase
 {
@@ -24,7 +25,7 @@ XML);
 
     public function testInsertClausesAreAttachedBeforeTheStatementTerminator(): void
     {
-        $mapper = (new MappingCompiler())->validateXml(<<<'XML'
+        $mapping = (new MappingCompiler())->compileXml(<<<'XML'
 <mapper namespace="Test\Tags">
   <insert id="put" upsert="pg" upsertConflict="id" returning="id">
     INSERT INTO tags (id, name) VALUES (#{id}, 'tag');
@@ -32,19 +33,19 @@ XML);
 </mapper>
 XML);
         self::assertSame("INSERT INTO tags (id, name) VALUES (:id, 'tag') ON CONFLICT (id) DO NOTHING RETURNING id",
-            $mapper->getStatement('put')->getSql());
+            $mapping->statement('put')->sql->primary->sql);
     }
 
     public function testInsertRecognizesOnlyActualTrailingClauses(): void
     {
-        $mapper = (new MappingCompiler())->validateXml(<<<'XML'
+        $mapping = (new MappingCompiler())->compileXml(<<<'XML'
 <mapper namespace="Test\Tags">
   <insert id="put" upsert="pg" upsertConflict="id" returning="id">
     INSERT INTO tags (id, name) VALUES (#{id}, 'on conflict') /* RETURNING ignored */
   </insert>
 </mapper>
 XML);
-        self::assertStringEndsWith('ON CONFLICT (id) DO NOTHING RETURNING id', $mapper->getStatement('put')->getSql());
+        self::assertStringEndsWith('ON CONFLICT (id) DO NOTHING RETURNING id', $mapping->statement('put')->sql->primary->sql);
     }
 
     public function testUpsertRejectsASecondConflictClauseEvenWithAnInterveningComment(): void
@@ -63,21 +64,22 @@ XML);
     public function testInsertReturningIsParsed(): void
     {
         $parser = new MappingCompiler();
-        $path = $this->rootPath('tests/fixtures/xml/insert/insert-returning.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/insert/insert-returning.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->validateFile($path);
+        $mapping = $parser->compileFile($path);
 
-        $statement = $mapper->getStatement('insertUser');
+        $statement = $mapping->mapper->getStatement('insertUser');
         $this->assertNotNull($statement);
-        $this->assertSame('id', $statement->getReturning());
-        $this->assertStringContainsString('RETURNING id', $statement->getSql());
+        $this->assertSame('id', $statement->insert?->returning);
+        $this->assertStringNotContainsString('RETURNING', $statement->sql);
+        $this->assertStringEndsWith('RETURNING id', $mapping->statement('insertUser')->sql->primary->sql);
     }
 
     public function testInsertReturningWithSelectKeyIsRejected(): void
     {
         $parser = new MappingCompiler();
-        $path = $this->rootPath('tests/fixtures/xml/insert/insert-returning-selectkey.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/insert/insert-returning-selectkey.xml');
 
         $this->assertFileExists($path);
         $this->expectException(MappingException::class);
@@ -87,52 +89,55 @@ XML);
     public function testInsertReturningStarWithResultMapIsParsed(): void
     {
         $parser = new MappingCompiler();
-        $path = $this->rootPath('tests/fixtures/xml/insert/insert-returning-object.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/insert/insert-returning-object.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->validateFile($path);
+        $mapping = $parser->compileFile($path);
 
-        $statement = $mapper->getStatement('insertUser');
+        $statement = $mapping->mapper->getStatement('insertUser');
         $this->assertNotNull($statement);
-        $this->assertSame('*', $statement->getReturning());
-        $this->assertSame('UserMap', $statement->getResultMapId());
-        $this->assertStringContainsString('RETURNING *', $statement->getSql());
+        $this->assertSame('*', $statement->insert?->returning);
+        $this->assertSame('UserMap', $statement->resultMapId);
+        $this->assertStringNotContainsString('RETURNING', $statement->sql);
+        $this->assertStringEndsWith('RETURNING *', $mapping->statement('insertUser')->sql->primary->sql);
     }
 
-    public function testInsertReturningStarWithoutResultMapIsRejected(): void
+    public function testInsertReturningStarWithoutResultMapIsParsed(): void
     {
         $parser = new MappingCompiler();
-        $path = $this->rootPath('tests/fixtures/xml/insert/insert-returning-star-nomap.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/insert/insert-returning-star-nomap.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->validateFile($path);
+        $mapping = $parser->compileFile($path);
 
-        $statement = $mapper->getStatement('insertUser');
+        $statement = $mapping->mapper->getStatement('insertUser');
         $this->assertNotNull($statement);
-        $this->assertSame('*', $statement->getReturning());
-        $this->assertNull($statement->getResultMapId());
-        $this->assertStringContainsString('RETURNING *', $statement->getSql());
+        $this->assertSame('*', $statement->insert?->returning);
+        $this->assertNull($statement->resultMapId);
+        $this->assertStringNotContainsString('RETURNING', $statement->sql);
+        $this->assertStringEndsWith('RETURNING *', $mapping->statement('insertUser')->sql->primary->sql);
     }
 
     public function testInsertReturningStarIterableWithoutResultMapIsAllowed(): void
     {
         $parser = new MappingCompiler();
-        $path = $this->rootPath('tests/fixtures/xml/insert/insert-returning-star-nomap-iterable.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/insert/insert-returning-star-nomap-iterable.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->validateFile($path);
+        $mapping = $parser->compileFile($path);
 
-        $statement = $mapper->getStatement('insertUser');
+        $statement = $mapping->mapper->getStatement('insertUser');
         $this->assertNotNull($statement);
-        $this->assertSame('*', $statement->getReturning());
-        $this->assertNull($statement->getResultMapId());
-        $this->assertStringContainsString('RETURNING *', $statement->getSql());
+        $this->assertSame('*', $statement->insert?->returning);
+        $this->assertNull($statement->resultMapId);
+        $this->assertStringNotContainsString('RETURNING', $statement->sql);
+        $this->assertStringEndsWith('RETURNING *', $mapping->statement('insertUser')->sql->primary->sql);
     }
 
     public function testInsertReturningResultMapWithoutStarIsRejected(): void
     {
         $parser = new MappingCompiler();
-        $path = $this->rootPath('tests/fixtures/xml/insert/insert-returning-resultmap-nonstar.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/insert/insert-returning-resultmap-nonstar.xml');
 
         $this->assertFileExists($path);
         $this->expectException(MappingException::class);
@@ -142,7 +147,7 @@ XML);
     public function testInsertReturningStarWithKeyPropertyIsRejected(): void
     {
         $parser = new MappingCompiler();
-        $path = $this->rootPath('tests/fixtures/xml/insert/insert-returning-star-keyproperty.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/insert/insert-returning-star-keyproperty.xml');
 
         $this->assertFileExists($path);
         $this->expectException(MappingException::class);
@@ -152,7 +157,7 @@ XML);
     public function testInsertReturningStarWithInvalidReturnTypeIsRejected(): void
     {
         $parser = new MappingCompiler();
-        $path = $this->rootPath('tests/fixtures/xml/insert/insert-returning-star-invalid-type.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/insert/insert-returning-star-invalid-type.xml');
 
         $this->assertFileExists($path);
         $this->expectException(MappingException::class);
@@ -162,21 +167,16 @@ XML);
     public function testInsertReturningStarWithResultMapIterableIsParsed(): void
     {
         $parser = new MappingCompiler();
-        $path = $this->rootPath('tests/fixtures/xml/insert/insert-returning-object-iterable.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/insert/insert-returning-object-iterable.xml');
 
         $this->assertFileExists($path);
-        $mapper = $parser->validateFile($path);
+        $mapping = $parser->compileFile($path);
 
-        $statement = $mapper->getStatement('insertUser');
+        $statement = $mapping->mapper->getStatement('insertUser');
         $this->assertNotNull($statement);
-        $this->assertSame('*', $statement->getReturning());
-        $this->assertSame('UserMap', $statement->getResultMapId());
-        $this->assertStringContainsString('RETURNING *', $statement->getSql());
-    }
-
-    private function rootPath(string $relative): string
-    {
-        $root = dirname(__DIR__, 2);
-        return rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $relative;
+        $this->assertSame('*', $statement->insert?->returning);
+        $this->assertSame('UserMap', $statement->resultMapId);
+        $this->assertStringNotContainsString('RETURNING', $statement->sql);
+        $this->assertStringEndsWith('RETURNING *', $mapping->statement('insertUser')->sql->primary->sql);
     }
 }

@@ -3,10 +3,11 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Planning;
 
-use Archetype\Codegen\Ir\MapperIr;
+use Archetype\Codegen\Analysis\RelationQuery;
 use Archetype\Codegen\Ir\RelationMapIr;
 use Archetype\Codegen\Ir\ResultMapIr;
-use Archetype\Codegen\Ir\StatementIr;
+use Archetype\Codegen\Linking\LinkedMapping;
+use Archetype\Codegen\Linking\LinkedStatement;
 
 final class RelationPlanner
 {
@@ -14,76 +15,74 @@ final class RelationPlanner
     private int $selectRelationIndex = 0;
     /** @var array<string, RelationNode> */
     private array $roots = [];
-    /** @var array<string, RelationPlan> */
-    private array $plans = [];
+    /** @var array<string, true> */
+    private readonly array $secondary;
+    /** @var array<string, DirectSelectPlan|BatchSelectPlan|LazyRelationPlan> */
+    private array $loads;
+    /** @var array<string, array<string, PropertyAssignment>> */
+    private array $assignments = [];
+    /** @var array<string, LazyRelationPlan> Includes owners without a root SELECT. */
+    public readonly array $lazy;
 
-    /**
-     * @param array<string, RelationQuery> $queries
-     * @param array<string, LazyRelationPlan> $lazy
-     */
-    public function __construct(
-        private readonly MapperIr $mapper,
-        private readonly array $queries,
-        private readonly array $lazy,
-    ) {
+    public function __construct(private readonly LinkedMapping $mapping)
+    {
         // Secondary loaders can consume the DataAccess rows directly, including by offset.
-        $secondary = [];
-        foreach ($queries as $query) {
-            $secondary[$query->select->getId()] = true;
+        $secondary = $lazy = [];
+        foreach ($mapping->queries as $key => $query) {
+            $secondary[$query->select->id] = true;
             if ($query->batchSelect !== null) {
-                $secondary[$query->batchSelect->getId()] = true;
+                $secondary[$query->batchSelect->id] = true;
+            }
+            if ($query->relation->isLazy()) {
+                $backref = $this->backref($query->parent, $query->relation, $query->target);
+                $lazy[$key] = LazyRelationPlanner::plan($query, $backref);
             }
         }
-
-        foreach ($mapper->getStatements() as $statement) {
-            $id = $statement->getResultMapId();
-            if ($statement->getKind() !== StatementIr::KIND_SELECT || $id === null || $statement->getReturnType() === 'void') {
-                continue;
-            }
-            $map = $mapper->getResultMap($id);
-            if (!$map?->hasRelations()) {
-                continue;
-            }
-            $root = $this->root($map);
-            $joined = $selects = [];
-            $this->collect($root, $joined, $selects);
-            $method = $statement->getId();
-            // Finish fetching all locked rows before refreshing any managed instance.
-            $refresh = $statement->getLockMode() !== null;
-            if ($refresh || $joined === [] || $selects !== [] || $statement->getResultCacheTtl() !== null || isset($secondary[$method])) {
-                $this->plans[$method] = new RelationPlan($root, $joined, $selects, [], [], $refresh, $statement->getClient());
-                continue;
-            }
-
-            // Until the final fetch, paths of the same type share objects through their local indexes.
-            $deferred = [];
-            $indexes = [];
-            foreach ([$root, ...$joined] as $node) {
-                if ($node->idColumns !== []) {
-                    $deferred[] = $node;
-                    $indexes[ltrim($node->resultMap->getIdentityType(), '\\')][] = $node->id;
-                }
-            }
-            $peers = [];
-            foreach ($indexes as $paths) {
-                foreach ($paths as $nodeId) {
-                    $peers[$nodeId] = array_values(array_diff($paths, [$nodeId]));
-                }
-            }
-            $this->plans[$method] = new RelationPlan($root, $joined, $selects, $deferred, $peers, false, $statement->getClient());
-        }
+        $this->secondary = $secondary;
+        $this->loads = $lazy;
+        $this->lazy = $lazy;
     }
 
-    public function forStatement(StatementIr $statement): ?RelationPlan
+    public function forStatement(LinkedStatement $linked): ?RelationPlan
     {
-        return $this->plans[$statement->getId()] ?? null;
+        $statement = $linked->statement;
+        $map = $linked->resultMap;
+        if ($map === null || !isset($this->mapping->features->relationMaps[$map->getId()])) {
+            return null;
+        }
+        $root = $this->root($map);
+        $joined = $selects = [];
+        $this->collect($root, $joined, $selects);
+        $method = $statement->id;
+        // Finish fetching all locked rows before refreshing any managed instance.
+        $refresh = $statement->select?->lockMode !== null;
+        if ($refresh || $joined === [] || $selects !== [] || $statement->select?->resultCacheTtl !== null || isset($this->secondary[$method])) {
+            return new RelationPlan($root, $joined, $selects, [], [], $refresh, $statement->client);
+        }
+
+        // Until the final fetch, paths of the same type share objects through their local indexes.
+        $deferred = [];
+        $indexes = [];
+        foreach ([$root, ...$joined] as $node) {
+            if ($node->idColumns !== []) {
+                $deferred[] = $node;
+                $indexes[ltrim($node->resultMap->getIdentityType(), '\\')][] = $node->id;
+            }
+        }
+        $peers = [];
+        foreach ($indexes as $paths) {
+            foreach ($paths as $nodeId) {
+                $peers[$nodeId] = array_values(array_diff($paths, [$nodeId]));
+            }
+        }
+        return new RelationPlan($root, $joined, $selects, $deferred, $peers, false, $statement->client);
     }
 
     private function root(ResultMapIr $resultMap): RelationNode
     {
         $this->relationNodeIndex = 0;
         $this->selectRelationIndex = 0;
-        return $this->roots[$resultMap->getId()] ??= $this->buildRelationNode($this->mapper, $resultMap, '', [], null);
+        return $this->roots[$resultMap->getId()] ??= $this->buildRelationNode($resultMap, '', [], null);
     }
 
     /**
@@ -105,18 +104,21 @@ final class RelationPlanner
      * @param string[] $path
      */
     private function buildRelationNode(
-        MapperIr $mapper,
         ResultMapIr $resultMap,
         string $prefix,
         array $path,
-        ?RelationMapIr $relation
+        ?RelationMapIr $relation,
+        ?ResultMapIr $parent = null,
+        ?string $ownerType = null,
     ): RelationNode {
         $id = $relation === null ? 0 : ++$this->relationNodeIndex;
         $kind = $relation?->getKind();
-        $property = $relation?->getProperty();
-        $collectionClass = $relation?->getCollectionClass();
-        $backref = $relation?->getBackref();
-        $assignAccess = RelationQuery::assignAccess($mapper, $resultMap);
+        $assignment = $backref = $collection = null;
+        if ($relation !== null && $parent !== null) {
+            $assignment = $this->assignment($parent, $relation);
+            $backref = $this->backref($parent, $relation, $resultMap);
+            $collection = CollectionPlan::forRelation($parent, $relation);
+        }
 
         $currentId = $resultMap->getId();
         if (in_array($currentId, $path, true)) {
@@ -127,39 +129,81 @@ final class RelationPlanner
 
         $selectRelations = [];
         $children = [];
-        foreach (array_merge($resultMap->getAssociations(), $resultMap->getCollections()) as $childRelation) {
-            if ($childRelation->getSelectId() !== null) {
-                $key = RelationQuery::key($resultMap, $childRelation);
-                $selectRelations[] = new RelationSelect(
-                    ++$this->selectRelationIndex, $prefix, $this->queries[$key], $this->lazy[$key] ?? null,
-                );
-                continue;
+        foreach ($this->mapping->features->relationMaps[$currentId] ?? [] as $owner) {
+            $case = $owner === $resultMap ? null : $owner->getType();
+            foreach ([...$owner->getAssociations(), ...$owner->getCollections()] as $childRelation) {
+                if ($childRelation->getSelectId() !== null) {
+                    $key = RelationQuery::key($owner, $childRelation);
+                    $property = $this->assignment($owner, $childRelation);
+                    $load = $this->loads[$key] ??= $this->eagerLoad($this->mapping->queries[$key]);
+                    $selectRelations[] = new RelationSelect(++$this->selectRelationIndex, $prefix, $load, $property, $case);
+                    continue;
+                }
+                $resultMapId = $childRelation->getJoinedResultMapId();
+                if ($resultMapId === null) {
+                    continue;
+                }
+                $target = $this->mapping->resultColumns[$resultMapId]->map;
+                $childPrefix = $prefix . ($childRelation->getColumnPrefix() ?? '');
+                $children[] = $this->buildRelationNode($target, $childPrefix, $path, $childRelation, $owner, $case);
             }
-            $resultMapId = $childRelation->getResultMapId();
-            if ($resultMapId === null) {
-                continue;
-            }
-            $target = $mapper->getResultMap($resultMapId);
-            if ($target === null) {
-                throw new \RuntimeException("Unknown resultMap id: {$resultMapId}");
-            }
-            $childPrefix = $prefix . ($childRelation->getColumnPrefix() ?? '');
-            $children[] = $this->buildRelationNode($mapper, $target, $childPrefix, $path, $childRelation);
         }
 
         return new RelationNode(
             $id,
             $kind,
-            $property,
-            $collectionClass,
+            $assignment,
+            $collection,
             $backref,
-            $assignAccess,
             $resultMap,
             $prefix,
-            $mapper->resultMapColumns($resultMap),
+            $this->mapping->resultColumns[$currentId]->names(),
             $resultMap->getIdColumns(),
             $selectRelations,
             $children,
+            $ownerType,
         );
+    }
+
+    private function eagerLoad(RelationQuery $query): DirectSelectPlan|BatchSelectPlan
+    {
+        $backref = $this->backref($query->parent, $query->relation, $query->target);
+        return $query->batchSelect === null
+            ? new DirectSelectPlan($query, $backref)
+            : new BatchSelectPlan($query, $backref);
+    }
+
+    /** Only check a writable property when a read actually hydrates its owner. */
+    private function assignment(ResultMapIr $parent, RelationMapIr $relation): PropertyAssignment
+    {
+        $id = $parent->getId();
+        $property = $relation->getProperty();
+        if (isset($this->assignments[$id][$property])) {
+            return $this->assignments[$id][$property];
+        }
+        $assignment = PropertyAccessPlanner::assignment($this->mapping->mapper, $parent, $property);
+        (new PropertyAccessPlanner($parent))->checkWrite($assignment);
+        return $this->assignments[$id][$property] = $assignment;
+    }
+
+    private function backref(
+        ResultMapIr $parent,
+        RelationMapIr $relation,
+        ?ResultMapIr $target,
+    ): ?PropertyAssignment {
+        $name = $relation->getBackref();
+        if ($name === null) {
+            return null;
+        }
+        $backref = PropertyAccessPlanner::assignment($this->mapping->mapper, $target, $name);
+        try {
+            if ($target !== null) {
+                (new PropertyAccessPlanner($target))->checkWrite($backref);
+            }
+        } catch (PropertyPlanException $error) {
+            // The backref is declared on the owner's relation, even when the target has no such field.
+            throw new PropertyPlanException($parent, $relation->getProperty(), 'Invalid backref to ' . $error->getMessage());
+        }
+        return $backref;
     }
 }

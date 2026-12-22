@@ -9,6 +9,7 @@ use Archetype\Codegen\Ir\ResultMapIr;
 use Archetype\Codegen\Php\GeneratedNames;
 use Archetype\Codegen\Planning\InsertKeyPlan;
 use Archetype\Codegen\Planning\InsertKeyPlanner;
+use Archetype\Codegen\Planning\PropertyAssignment;
 use PHPUnit\Framework\TestCase;
 
 final class InsertKeyPlannerTest extends TestCase
@@ -32,17 +33,42 @@ final class InsertKeyPlannerTest extends TestCase
             getter: 'getOrderId', setter: 'setOrderId',
         ));
         self::assertEquals(
-            new InsertKeyPlan('order_id', $map, 'setOrderId', 'getOrderId', true),
+            new InsertKeyPlan(new PropertyAssignment('order_id', 'setOrderId'), $map, 'getOrderId', true),
             InsertKeyPlanner::plan($mapper, $map, InsertKeyTarget::class, 'order_id', false),
         );
         self::assertEquals(
-            new InsertKeyPlan('external_id', $map, 'setOrderId', 'getOrderId', true),
+            new InsertKeyPlan(new PropertyAssignment('external_id', 'setOrderId'), $map, 'getOrderId', true),
             InsertKeyPlanner::plan($mapper, $map, InsertKeyTarget::class, 'external_id', true),
         );
         self::assertEquals(
-            new InsertKeyPlan('id', null, null, null, false),
+            new InsertKeyPlan(new PropertyAssignment('id', null), null, null, false),
             InsertKeyPlanner::plan($mapper, null, InsertKeyTarget::class, 'id', false),
         );
+    }
+
+    public function testUnknownTargetNamesTheInsertKeyThatNeedsToBeRestored(): void
+    {
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('App\MissingOrder::number');
+        InsertKeyPlanner::plan(new MapperIr('App\Orders'), null, 'App\MissingOrder', 'number', false);
+    }
+
+    public function testAccessorRollbackMustAcceptThePreviousNullKey(): void
+    {
+        $mapper = new MapperIr('App\Orders');
+        $mapper->setAssignAccess('setter');
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('setAlias cannot restore a null key');
+        InsertKeyPlanner::plan($mapper, null, InsertKeyTarget::class, 'alias', false);
+    }
+
+    public function testMagicDispatchAloneCannotGuaranteeRollbackOfAnUnbackedKey(): void
+    {
+        $mapper = new MapperIr('App\Orders');
+        $mapper->setAssignAccess('setter');
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('setMissing()');
+        InsertKeyPlanner::plan($mapper, null, InsertKeyTarget::class, 'missing', false);
     }
 }
 
@@ -58,5 +84,20 @@ final class InsertKeyTarget
     public function setOrderId(?int $value): void
     {
         $this->id = $value;
+    }
+
+    public function getAlias(): ?int
+    {
+        return $this->id;
+    }
+
+    public function setAlias(int $value): void
+    {
+        $this->id = $value;
+    }
+
+    public function __call(string $name, array $args): mixed
+    {
+        throw new \LogicException('Planning must never call the application');
     }
 }

@@ -7,7 +7,7 @@ final class EmbeddableMapIr
 {
     use SealableIr;
 
-    /** @var FieldMapIr[] */
+    /** @var list<FieldMapIr> */
     private array $fields = [];
 
     /** @var array<string, FieldMapIr> */
@@ -86,12 +86,12 @@ final class EmbeddableMapIr
         $this->assertMutable();
         $property = $field->getProperty();
         if (isset($this->propertyIndex[$property])) {
-            throw new \RuntimeException("Duplicate embeddableMap property: {$property}");
+            throw new DuplicateDeclarationException('embeddableMap', 'property', $property);
         }
 
         $column = $field->getColumn();
         if (isset($this->columnIndex[$column])) {
-            throw new \RuntimeException("Duplicate embeddableMap column: {$column}");
+            throw new DuplicateDeclarationException('embeddableMap', 'column', $column);
         }
 
         $this->propertyIndex[$property] = $field;
@@ -104,7 +104,7 @@ final class EmbeddableMapIr
         return $this->propertyIndex[$property] ?? null;
     }
 
-    /** @return FieldMapIr[] */
+    /** @return list<FieldMapIr> */
     public function getFields(): array
     {
         return $this->fields;

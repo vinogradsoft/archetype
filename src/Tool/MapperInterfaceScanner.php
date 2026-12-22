@@ -3,13 +3,15 @@ declare(strict_types=1);
 
 namespace Archetype\Tool;
 
+use Archetype\Util\LocalPath;
+
 /** @internal Find attributed declarations without executing the input or resolving attribute aliases. */
 final class MapperInterfaceScanner
 {
     /** @return list<string> Fully qualified names in declaration order. */
     public static function candidates(string $file, bool $requireCompleteInputs): array
     {
-        $source = @file_get_contents($file);
+        $source = LocalPath::read($file);
         if ($source === false) {
             throw new ToolException("Cannot read PHP mapping input: {$file}", ToolException::EXIT_IO);
         }

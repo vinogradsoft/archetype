@@ -6,9 +6,11 @@ namespace Test\Integration\BlogParams;
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\MappingException;
+use Archetype\Codegen\Output\GenerationPublisher;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
 use Archetype\Diagnostics\StatementExplanation;
+use Archetype\Mapper\SessionContext;
 use Archetype\Mapping\Mapper;
 use Archetype\Mapping\Select;
 use PHPUnit\Framework\TestCase;
@@ -77,7 +79,14 @@ final class HookedAccount
     }
 }
 
-final class ComputedAccount
+interface AccountContract {}
+
+interface ContractQueries
+{
+    public function read(AccountContract $user): array;
+}
+
+final class ComputedAccount implements AccountContract
 {
     public static int $calls = 0;
 
@@ -174,7 +183,8 @@ XML;
     {
         $mapping = (new MappingCompiler())->compileXml(str_replace('Generated\BlogParams', 'Generated\\' . $name, $xml));
         $generator = new StubGenerator();
-        foreach ($generator->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
+        $generated = $generator->generate($mapping);
+        foreach (GenerationPublisher::publish($generated, dirname(__DIR__, 2) . '/var/generated')->paths as $file) {
             if (str_ends_with($file, 'DataAccess.php')) {
                 $this->dataAccess = file_get_contents($file);
             }
@@ -190,7 +200,7 @@ XML;
         $clients = new ClientRegistry();
         $clients->register('default', static fn() => $db);
         $registry = 'Test\Generated\\' . $name . '\\' . $name . 'Registry';
-        return $registry::create($clients);
+        return $registry::create($clients, new SessionContext());
     }
 
     public function testObjectArgumentIsReadOnEachCall(): void
@@ -280,20 +290,20 @@ XML, self::XML);
             $xml, $compiler->compileAttributes(AttributeQueries::class),
             $compiler->compileXml($open . '</mapper>', AttributeQueries::class, hybrid: $definition),
         ] as $mapping) {
-            self::assertEquals($xml->bindings, $mapping->bindings);
-            $report = StatementExplanation::describe($mapping, $mapping->mapper->getStatement('byAccount'));
+            self::assertEquals($xml->select('byAccount')->bindings, $mapping->select('byAccount')->bindings);
+            $report = StatementExplanation::describe($mapping, 'byAccount');
             self::assertSame('id', $report['inputs'][0]['path']);
             self::assertSame('user', $report['inputs'][0]['root']);
             self::assertSame('getId', $report['inputs'][0]['method']);
-            self::assertStringContainsString('$user->getId()', implode('', (new StubGenerator())->generate($mapping)));
+            self::assertStringContainsString('$user->getId()', implode('', (new StubGenerator())->generate($mapping)->all()));
         }
         self::assertSame(0, ComputedAccount::$calls);
 
         $properties = '<propertyMap id="Props" type="' . ComputedAccount::class . '">'
             . '<property name="id" access="method" method="number"/></propertyMap>';
         $hybrid = $compiler->compileXml($open . $properties . '</mapper>', AttributeQueries::class, hybrid: $definition);
-        self::assertSame('number', $hybrid->bindings['byAccount']->input('id')->read->method);
-        self::assertStringContainsString('$user->number()', implode('', (new StubGenerator())->generate($hybrid)));
+        self::assertSame('number', $hybrid->statement('byAccount')->bindings->input('id')->read->method);
+        self::assertStringContainsString('$user->number()', implode('', (new StubGenerator())->generate($hybrid)->all()));
     }
 
     public static function invalidGetters(): iterable
@@ -374,6 +384,20 @@ XML, self::XML);
         $this->expectException(MappingException::class);
         $this->expectExceptionMessage("Relation select 'getPostsByUser' parameter 'user' must accept a scalar column");
         (new MappingCompiler())->compileXml($xml);
+    }
+
+    public function testInterfaceCanLeaveAnExplicitMethodToItsImplementation(): void
+    {
+        $mapper = $this->mapper('ContractGetter', <<<'XML'
+<mapper namespace="Test\Generated\BlogParams" interface="Test\Integration\BlogParams\ContractQueries">
+  <propertyMap id="Account" type="Test\Integration\BlogParams\AccountContract">
+    <property name="id" access="method" method="number"/>
+  </propertyMap>
+  <select id="read" resultType="array">SELECT #{user.id} AS n</select>
+</mapper>
+XML);
+        self::assertSame(19, $mapper->read(new ComputedAccount())[0]['n']);
+        self::assertStringContainsString('$user->number()', $this->dataAccess);
     }
 
     public function testExplicitGetterKeepsItsNameWhenHandledByMagicCall(): void

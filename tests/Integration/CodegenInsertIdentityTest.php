@@ -5,22 +5,37 @@ namespace Test\Integration\InsertIdentity;
 
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
+use Archetype\Codegen\MappingException;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
 use Archetype\Mapper\MapperRegistry;
+use Archetype\Mapper\SessionContext;
 use Archetype\Mapper\UnitOfWork;
 use PHPUnit\Framework\TestCase;
+use Test\Support\GeneratedClasses;
 use Test\Support\SqliteAccess;
 
 final class Entry
 {
     public ?int $id = null;
+    public int $hydrations = 0;
 
     public function __construct(public string $code, private bool $changeKey = false) {}
 
     public function setId(int $id): void
     {
         $this->id = $this->changeKey ? $id + 1 : $id;
+    }
+
+    private function hydrateId(int $id): void
+    {
+        ++$this->hydrations;
+        $this->setId($id);
+    }
+
+    public function rewriteId(int &$id): void
+    {
+        $this->id = ++$id;
     }
 }
 
@@ -78,13 +93,12 @@ final class CodegenInsertIdentityTest extends TestCase
     private function generate(string $xml): object
     {
         $mapping = (new MappingCompiler())->compileXml($xml);
-        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $clients = new ClientRegistry();
         $clients->register('default', fn() => $this->db);
         $class = __NAMESPACE__ . '\\' . $mapping->mapper->getClassPrefix() . 'Registry';
-        $this->registry = new MapperRegistry([Entry::class => $class::create($clients)]);
+        $context = new SessionContext();
+        $this->registry = new MapperRegistry([Entry::class => $class::create($clients, $context)], $context);
         return $this->registry->getMapper(Entry::class);
     }
 
@@ -143,6 +157,48 @@ final class CodegenInsertIdentityTest extends TestCase
         $entry = new Entry('001');
         $this->assertRejectedInsert($entry);
         self::assertSame([['id' => '1', 'code' => 'original']], $this->db->select('SELECT * FROM entries'));
+    }
+
+    public function testReturningRowCanUseAPrivateSetterAndRollbackViaTheBackingProperty(): void
+    {
+        $mapper = $this->generate(str_replace(
+            ['classPrefix="Entries"', 'assign="setter"', 'cast="int"'],
+            ['classPrefix="BoundKeys"', 'assign="reflection"', 'cast="int" writeAccess="setter" setter="hydrateId"'],
+            self::XML,
+        ));
+        $entry = new Entry('42');
+        $tx = $this->db->getTransactionManager();
+        $tx->beginTransaction();
+        self::assertSame($entry, $mapper->byRow($entry));
+        self::assertSame(42, $entry->id);
+        self::assertSame(1, $entry->hydrations);
+        $tx->rollBack();
+        self::assertNull($entry->id);
+        self::assertSame(1, $entry->hydrations);
+        self::assertSame([], $this->db->select('SELECT id FROM entries'));
+        self::assertSame(42, $mapper->byReturning($entry));
+        self::assertSame(42, $entry->id);
+        self::assertSame(1, $entry->hydrations);
+    }
+
+    public function testSeparateKeyAssignmentCannotCallTheSamePrivateSetter(): void
+    {
+        $this->expectException(MappingException::class);
+        $this->expectExceptionMessage('Entry::hydrateId()');
+        (new MappingCompiler())->compileXml(str_replace(
+            'cast="int"', 'cast="int" writeAccess="setter" setter="hydrateId"', self::XML,
+        ));
+    }
+
+    public function testSetterCannotChangeBothTheInsertedKeyAndItsReferenceValue(): void
+    {
+        $this->generate(str_replace(
+            ['classPrefix="Entries"', 'cast="int"'],
+            ['classPrefix="ByReference"', 'cast="int" writeAccess="setter" setter="rewriteId"'],
+            self::XML,
+        ));
+        $this->assertRejectedInsert(new Entry('12'));
+        self::assertSame([], $this->db->select('SELECT id FROM entries'));
     }
 
     public function testSetterCannotChangeTheKeyAssignedByTheStatement(): void

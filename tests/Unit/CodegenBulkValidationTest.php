@@ -6,6 +6,7 @@ namespace Test\Unit;
 use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\MappingException;
 use PHPUnit\Framework\TestCase;
+use Test\Support\ProjectRoot;
 
 final class CodegenBulkValidationTest extends TestCase
 {
@@ -60,17 +61,11 @@ XML);
     public function testBulkPlaceholderMustBeMethodParamOrItemField(): void
     {
         $parser = new MappingCompiler();
-        $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-bulk-invalid-placeholder.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/codegen/codegen-bulk-invalid-placeholder.xml');
 
         $this->expectException(MappingException::class);
         $this->expectExceptionMessage('must reference method parameter or bulk item field');
         $parser->validateFile($path);
-    }
-
-    private function rootPath(string $relative): string
-    {
-        $root = dirname(__DIR__, 2);
-        return rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $relative;
     }
 }
 

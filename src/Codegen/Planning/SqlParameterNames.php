@@ -4,11 +4,10 @@ declare(strict_types=1);
 namespace Archetype\Codegen\Planning;
 
 use Archetype\Codegen\Ir\StatementIr;
-use Archetype\Codegen\Runtime\SqlFragments;
-use Archetype\Codegen\Runtime\SqlLexer;
-use Archetype\Codegen\Runtime\SqlParameters;
-use Archetype\Codegen\Runtime\SqlScan;
-use Archetype\Database\SqlDialect;
+use Archetype\Sql\SqlDialect;
+use Archetype\Sql\SqlLexer;
+use Archetype\Sql\SqlParameters;
+use Archetype\Sql\SqlScan;
 
 /** @internal Assign stable SQL names before specializing the query for a connection. */
 final class SqlParameterNames
@@ -19,25 +18,19 @@ final class SqlParameterNames
      */
     public static function sources(StatementIr $statement): array
     {
-        $params = $statement->getParamNames();
-        $tenant = $statement->getTenantParam();
-        $audit = $statement->getAuditBindParams();
-        if ($tenant === null && $audit === []) {
+        $params = $statement->inputs->params;
+        $tenant = $statement->tenantParam;
+        $audit = $statement->write?->auditActorParam;
+        if ($tenant === null && $audit === null) {
             return $params;
         }
         if ($tenant !== null) {
             $params[] = $tenant;
         }
-        return array_values(array_unique([...$params, ...$audit]));
-    }
-
-    public static function root(string $name): string
-    {
-        $pos = strpos($name, '.');
-        if ($pos === false) {
-            return $name;
+        if ($audit !== null) {
+            $params[] = $audit;
         }
-        return substr($name, 0, $pos);
+        return array_values(array_unique($params));
     }
 
     /**
@@ -110,13 +103,9 @@ final class SqlParameterNames
             return [];
         }
         $active = [];
-        SqlFragments::mapSqlCode($sql, static function (string $code) use (&$active): string {
-            if (preg_match_all('/\$\{(' . SqlLexer::PLACEHOLDER_NAME . ')\}/', $code, $matches) === false) {
-                throw new \RuntimeException('Cannot read text placeholders: ' . preg_last_error_msg());
-            }
-            $active += array_fill_keys($matches[1], true);
-            return $code;
-        }, $dialect->lexerMode());
+        foreach (SqlLexer::scan($sql, SqlScan::TextParameters, $dialect->lexerMode()) as $name) {
+            $active[$name] = true;
+        }
         return array_values(array_filter($inputs, static fn(string $name): bool => isset($active[$name])));
     }
 }

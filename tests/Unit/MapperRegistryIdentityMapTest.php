@@ -3,11 +3,9 @@ declare(strict_types=1);
 
 namespace Test\Unit;
 
-use Archetype\Mapper\IdentityMapAware;
+use Archetype\Mapper\ManagedMapper;
 use Archetype\Mapper\MapperRegistry;
-use Archetype\Mapper\SharedIdentityMap;
-use Archetype\Mapper\SharedSnapshotMap;
-use Archetype\Mapper\SnapshotAware;
+use Archetype\Mapper\SessionContext;
 use PHPUnit\Framework\TestCase;
 
 final class MapperRegistryIdentityMapTest extends TestCase
@@ -30,23 +28,17 @@ final class MapperRegistryIdentityMapTest extends TestCase
 
     public function testFactoryReturningCallableMapperIsResolvedOnce(): void
     {
-        $mapper = new class implements SnapshotAware {
-            public int $injections = 0;
-
-            public function setSnapshotMap(SharedSnapshotMap $snapshotMap): void
-            {
-                ++$this->injections;
-            }
-
-            public function __invoke(): never
-            {
-                throw new \LogicException('Invoked the resolved mapper as a factory');
-            }
-        };
-        $registry = new MapperRegistry(['Item' => static fn() => $mapper]);
+        $calls = 0;
+        $registry = new MapperRegistry(['Item' => static function (SessionContext $context) use (&$calls): object {
+            ++$calls;
+            return new TestManagedMapper($context);
+        }]);
+        self::assertSame(0, $calls);
+        $mapper = $registry->getMapper('Item');
         self::assertSame($mapper, $registry->getMapper('Item'));
-        self::assertSame($mapper, $registry->getMapper('Item'));
-        self::assertSame(1, $mapper->injections);
+        self::assertSame(1, $calls);
+        self::assertSame($registry->getIdentityMap(), $mapper->sessionContext()->identityMap);
+        self::assertSame($registry->getSnapshotMap(), $mapper->sessionContext()->snapshotMap);
     }
 
     public function testDirectInvokableObjectIsTheMapperAndFirstClassCallableIsAFactory(): void
@@ -62,20 +54,34 @@ final class MapperRegistryIdentityMapTest extends TestCase
         self::assertInstanceOf(\stdClass::class, $registry->getMapper('B'));
     }
 
-    public function testUnrelatedPrivateMethodDoesNotOptIntoIdentityMapInjection(): void
+    public function testUnrelatedPrivateMethodDoesNotOptIntoSessionManagement(): void
     {
         $mapper = new class {
-            private function setIdentityMap(): void {}
+            private function sessionContext(): void {}
         };
         $registry = new MapperRegistry(['Item' => $mapper]);
         self::assertSame($mapper, $registry->getMapper('Item'));
     }
 
+    public function testNamedAndArrayFactoriesReceiveTheRegistryContext(): void
+    {
+        $context = new SessionContext();
+        $registry = new MapperRegistry([
+            'Named' => TestManagedMapper::class . '::create',
+            'Array' => [TestManagedMapper::class, 'create'],
+        ], $context);
+        foreach (['Named', 'Array'] as $class) {
+            $mapper = $registry->getMapper($class);
+            self::assertSame($context, $mapper->sessionContext());
+            self::assertSame($mapper, $registry->getMapper($class));
+        }
+    }
+
     public function testInvalidFactoryResultCanBeRetriedWithoutRebuildingTheRegistry(): void
     {
         $calls = 0;
-        $registry = new MapperRegistry(['Item' => static function () use (&$calls): ?object {
-            return ++$calls === 1 ? null : new TestIdentityMapAwareMapper();
+        $registry = new MapperRegistry(['Item' => static function (SessionContext $context) use (&$calls): ?object {
+            return ++$calls === 1 ? null : new TestManagedMapper($context);
         }]);
         try {
             $registry->getMapper('Item');
@@ -85,8 +91,8 @@ final class MapperRegistryIdentityMapTest extends TestCase
         }
 
         $mapper = $registry->getMapper('Item');
-        self::assertInstanceOf(TestIdentityMapAwareMapper::class, $mapper);
-        self::assertSame($registry->getIdentityMap(), $mapper->identityMap);
+        self::assertInstanceOf(TestManagedMapper::class, $mapper);
+        self::assertSame($registry->getIdentityMap(), $mapper->sessionContext()->identityMap);
         self::assertSame(2, $calls);
     }
 
@@ -112,25 +118,74 @@ final class MapperRegistryIdentityMapTest extends TestCase
         self::assertSame($registry->getMapper('A'), $registry->getMapper('B'));
     }
 
-    public function testSharedIdentityMapIsInjected(): void
+    public function testReadyMapperAndFactoriesCanExplicitlyShareAContextAcrossRegistries(): void
     {
-        $shared = new SharedIdentityMap();
-        $mapper = new TestIdentityMapAwareMapper();
-        $registry = new MapperRegistry(['Test' => $mapper], $shared);
+        $context = new SessionContext();
+        $mapper = new TestManagedMapper($context);
+        $first = new MapperRegistry(['Test' => $mapper], $context);
+        $second = new MapperRegistry([
+            'Test' => static fn(SessionContext $owner) => new TestManagedMapper($owner),
+        ], $context);
+        self::assertSame($mapper, $first->getMapper('Test'));
+        self::assertSame($context, $second->getMapper('Test')->sessionContext());
+        self::assertSame($first->getIdentityMap(), $second->getIdentityMap());
+        self::assertSame($first->getSnapshotMap(), $second->getSnapshotMap());
+    }
 
-        $resolved = $registry->getMapper('Test');
+    public function testReadyMapperCannotChooseTheRegistryContext(): void
+    {
+        $context = new SessionContext();
+        $mapper = new TestManagedMapper($context);
+        foreach ([[], [new SessionContext()]] as $arguments) {
+            try {
+                new MapperRegistry(['Item' => $mapper], ...$arguments);
+                self::fail('A ready mapper from another session was registered.');
+            } catch (\InvalidArgumentException $error) {
+                self::assertStringContainsString(TestManagedMapper::class, $error->getMessage());
+                self::assertStringContainsString('Pass the same context', $error->getMessage());
+                self::assertSame($context, $mapper->sessionContext());
+            }
+        }
+    }
 
-        $this->assertSame($mapper, $resolved);
-        $this->assertSame($shared, $mapper->identityMap);
+    public function testForeignFactoryResultIsRejectedBeforeCachingAndCanBeRetried(): void
+    {
+        $foreign = new TestManagedMapper(new SessionContext());
+        $calls = [];
+        $registry = new MapperRegistry(['Item' => static function (SessionContext $context) use (&$calls, $foreign): object {
+            $calls[] = $context;
+            return count($calls) === 1 ? $foreign : new TestManagedMapper($context);
+        }]);
+        try {
+            $registry->getMapper('Item');
+            self::fail('The foreign mapper was accepted.');
+        } catch (\InvalidArgumentException $error) {
+            self::assertStringContainsString(TestManagedMapper::class, $error->getMessage());
+            self::assertStringContainsString('factory', $error->getMessage());
+        }
+        $resolved = $registry->getMapper('Item');
+        self::assertSame($resolved, $registry->getMapper('Item'));
+        self::assertSame([$resolved->sessionContext(), $resolved->sessionContext()], $calls);
+        self::assertNotSame($resolved->sessionContext(), $foreign->sessionContext());
     }
 }
 
-final class TestIdentityMapAwareMapper implements IdentityMapAware
+final readonly class TestManagedMapper implements ManagedMapper
 {
-    public ?SharedIdentityMap $identityMap = null;
+    public function __construct(private SessionContext $context) {}
 
-    public function setIdentityMap(SharedIdentityMap $identityMap): void
+    public static function create(SessionContext $context): self
     {
-        $this->identityMap = $identityMap;
+        return new self($context);
+    }
+
+    public function sessionContext(): SessionContext
+    {
+        return $this->context;
+    }
+
+    public function __invoke(): never
+    {
+        throw new \LogicException('Invoked the managed mapper as a factory');
     }
 }

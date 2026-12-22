@@ -3,11 +3,35 @@ declare(strict_types=1);
 
 namespace Archetype\Tool;
 
+use Archetype\Policy\PolicyLabel;
+
 final class SchemaApplyPolicy
 {
+    /** @internal Validate the command's execution settings independently of the opt-in production profile. */
+    public static function transactionScope(SchemaOptions $options): string
+    {
+        $scope = strtolower(trim($options->txScope));
+        if ($scope === '') {
+            $scope = 'auto';
+        }
+        if (!in_array($scope, ['auto', 'all', 'none'], true)) {
+            throw new ToolException('Invalid --tx-scope, expected auto|all|none', ToolException::EXIT_INVALID_INPUT);
+        }
+        if (!$options->stopOnError && $scope !== 'none') {
+            throw new ToolException('--continue-on-error requires --tx-scope=none', ToolException::EXIT_INVALID_INPUT);
+        }
+        if (!$options->stopOnError && $options->retryAttempts > 0) {
+            throw new ToolException('--retry requires stop-on-error policy', ToolException::EXIT_INVALID_INPUT);
+        }
+        if ($options->retryMaxDelayMs > 0 && $options->retryBaseDelayMs > $options->retryMaxDelayMs) {
+            throw new ToolException('--retry-base-ms cannot be greater than --retry-max-ms', ToolException::EXIT_INVALID_INPUT);
+        }
+        return $scope;
+    }
+
     public static function assertProductionSafe(SchemaOptions $options, string $target = 'default'): void
     {
-        $target = self::validateTargetLabel($target);
+        PolicyLabel::validate($target, 'schema apply policy target');
 
         $violation = self::productionViolation($options);
         if ($violation === null) {
@@ -110,31 +134,5 @@ final class SchemaApplyPolicy
         }
 
         return null;
-    }
-
-    private static function validateTargetLabel(string $target): string
-    {
-        if ($target === '') {
-            throw new \RuntimeException(
-                'Invalid schema apply policy target: must be non-empty printable label'
-            );
-        }
-        if ($target !== trim($target)) {
-            throw new \RuntimeException(
-                'Invalid schema apply policy target: leading/trailing whitespace is not allowed'
-            );
-        }
-        if (preg_match('/[\x00-\x1F\x7F]/', $target) === 1) {
-            throw new \RuntimeException(
-                'Invalid schema apply policy target: control characters are not allowed'
-            );
-        }
-        if (strlen($target) > 128) {
-            throw new \RuntimeException(
-                'Invalid schema apply policy target: length must be <= 128'
-            );
-        }
-
-        return $target;
     }
 }

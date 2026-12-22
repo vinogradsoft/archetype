@@ -5,6 +5,7 @@ namespace Archetype\Codegen\Planning;
 
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\ResultMapIr;
+use Archetype\Codegen\Linking\LinkedMapping;
 use Archetype\Codegen\MappingException;
 
 /**
@@ -22,15 +23,15 @@ final readonly class MapperCachePlan
     public array $entityRegions;
     /** @var list<string> */
     public array $collectionRegions;
-    public CollectionCachePlan $collections;
+    /** @var list<string> */
+    public array $queryRegions;
     public CollectionCacheReadPlan $collectionReads;
 
-    /** @param list<string> $queryRegions */
-    public function __construct(MapperIr $mapper, public array $queryRegions)
+    public function __construct(LinkedMapping $linked, CollectionCachePlan $collections)
     {
-        $this->entities = $this->buildEntityCacheConfig($mapper);
-        $this->collections = (new L2CollectionCachePlanner())->plan($mapper);
-        $this->collectionReads = new CollectionCacheReadPlan($this->collections, array_keys($this->entities));
+        $this->queryRegions = $linked->features->queryRegions;
+        $this->entities = $this->buildEntityCacheConfig($linked);
+        $this->collectionReads = new CollectionCacheReadPlan($collections, array_keys($this->entities));
         $this->entityRegions = self::regions($this->entities);
         $this->collectionRegions = self::regions($this->collectionReads->config);
     }
@@ -62,8 +63,9 @@ final readonly class MapperCachePlan
     }
 
     /** @return array<string, EntityConfig> */
-    private function buildEntityCacheConfig(MapperIr $mapper): array
+    private function buildEntityCacheConfig(LinkedMapping $linked): array
     {
+        $mapper = $linked->mapper;
         $config = [];
         foreach ($mapper->getResultMaps() as $resultMap) {
             if (!$resultMap->hasCache()) {
@@ -79,21 +81,14 @@ final readonly class MapperCachePlan
                 continue;
             }
             $idColumns = $resultMap->getIdColumns();
-            $discriminatorColumn = $resultMap->getDiscriminatorColumn();
-            if ($discriminatorColumn === null) {
-                $rootId = $resultMap->getDiscriminatorRootId();
-                if ($rootId !== null) {
-                    $rootMap = $mapper->getResultMap($rootId);
-                    $discriminatorColumn = $rootMap?->getDiscriminatorColumn();
-                }
-            }
+            $rootId = $resultMap->getDiscriminatorRootId() ?? $resultMap->getId();
             $versionColumn = $this->resolveResultMapVersionColumn($mapper, $resultMap);
 
             $next = [
                 'usage' => $usage,
                 'region' => $region,
                 'idColumns' => $idColumns,
-                'discriminatorColumn' => $discriminatorColumn,
+                'discriminatorColumn' => $linked->discriminators[$rootId]->column ?? null,
                 'versionColumn' => $versionColumn,
             ];
             $existing = $config[$type] ?? null;
@@ -147,10 +142,10 @@ final readonly class MapperCachePlan
         $versionProperty = null;
         foreach ($resultMap->getUpdateIds() as $statementId) {
             $statement = $mapper->getStatement($statementId);
-            if ($statement === null || !$statement->isOptimisticLock()) {
+            if ($statement === null || !$statement->update?->optimisticLock) {
                 continue;
             }
-            $candidate = $statement->getVersionProperty();
+            $candidate = $statement->update->versionProperty;
             if ($candidate === null) {
                 continue;
             }

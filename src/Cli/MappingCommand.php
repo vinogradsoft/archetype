@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Archetype\Cli;
 
+use Archetype\Tool\MappingInput;
 use Archetype\Tool\ToolException;
 use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Input\InputOption;
@@ -33,6 +34,7 @@ abstract class MappingCommand extends ScriptCommand
         if ($paths === []) {
             throw new ToolException('Missing required option --in');
         }
+        MappingInput::assertPathList($paths, ToolException::EXIT_GENERIC);
         return [
             'inputPaths' => $paths,
             'autoloadPath' => $this->optionOrNull($input, 'autoload'),

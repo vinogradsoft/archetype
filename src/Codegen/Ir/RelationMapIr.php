@@ -69,6 +69,12 @@ final class RelationMapIr
         return $this->resultMapId;
     }
 
+    /** A secondary select can also declare a resultMap for writes. */
+    public function getJoinedResultMapId(): ?string
+    {
+        return $this->selectId === null ? $this->resultMapId : null;
+    }
+
     public function getColumnPrefix(): ?string
     {
         return $this->columnPrefix;
@@ -90,25 +96,6 @@ final class RelationMapIr
     public function getSelectParamMap(): ?array
     {
         return $this->selectParamMap;
-    }
-
-    /** @return array<string, string> SQL columns in the argument order of the single-owner select. */
-    public function selectColumns(StatementIr $select): array
-    {
-        $order = $select->getParamOrder();
-        if ($this->selectParamMap === null) {
-            if ($this->selectColumn === null || count($order) !== 1) {
-                throw new \LogicException("Relation '{$this->property}' requires one select argument");
-            }
-            return [$order[0] => $this->selectColumn];
-        }
-        $columns = [];
-        foreach ($order as $param) {
-            if (isset($this->selectParamMap[$param])) {
-                $columns[$param] = $this->selectParamMap[$param];
-            }
-        }
-        return $columns;
     }
 
     public function isSelectBatch(): bool

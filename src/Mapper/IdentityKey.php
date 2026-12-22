@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 namespace Archetype\Mapper;
 
-/** @internal Encodes ID components in mapping order. */
+/** @internal Encodes ID components in the order supplied by the mapper. */
 final class IdentityKey
 {
     public static function encode(mixed $id): ?string

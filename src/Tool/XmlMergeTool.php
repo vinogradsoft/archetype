@@ -3,6 +3,8 @@ declare(strict_types=1);
 
 namespace Archetype\Tool;
 
+use Archetype\Codegen\Output\OutputException;
+use Archetype\Util\LocalPath;
 use Archetype\XmlMerge\XmlMergeException;
 
 final class XmlMergeTool
@@ -47,7 +49,11 @@ final class XmlMergeTool
             reportOut: $options->reportOut,
         );
 
-        $output->write($result, $options->pretty);
+        try {
+            $output->write($result, $options->pretty);
+        } catch (OutputException $error) {
+            throw ToolException::output($error);
+        }
         if ($blocked) {
             throw new ToolException((new XmlMergeException($merged->conflicts))->getMessage(), ToolException::EXIT_INVALID_INPUT);
         }
@@ -60,10 +66,10 @@ final class XmlMergeTool
         if ($path === null || $path === '') {
             return null;
         }
-        if (str_starts_with($path, DIRECTORY_SEPARATOR)) {
-            return $path;
+        if (!LocalPath::isLocal($path)) {
+            throw new ToolException('Expected a local XML output path', ToolException::EXIT_INVALID_INPUT);
         }
-        if (preg_match('/^[A-Za-z]:\\\\/', $path) === 1) {
+        if (!LocalPath::isRelative($path)) {
             return $path;
         }
         return $this->repoRoot . DIRECTORY_SEPARATOR . $path;

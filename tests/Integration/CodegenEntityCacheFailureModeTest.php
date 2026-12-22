@@ -8,7 +8,8 @@ use Archetype\Cache\L2CacheFactory;
 use Archetype\Cache\Lock;
 use Archetype\Cache\Region;
 use Archetype\Cache\RegionsConfiguration;
-use Archetype\Cache\TimestampRegion;
+use Archetype\Cache\QueryRevisions;
+use Archetype\Codegen\Generator\GeneratedFiles;
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\Runtime\MapperHelper;
@@ -16,7 +17,10 @@ use Archetype\Database\Client;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\NoopTransactionExecutor;
 use Archetype\Database\TransactionExecutor;
+use Archetype\Mapper\SessionContext;
 use PHPUnit\Framework\TestCase;
+use Test\Support\GeneratedClasses;
+use Test\Support\ProjectRoot;
 
 final class CodegenEntityCacheFailureModeTest extends TestCase
 {
@@ -118,11 +122,12 @@ final class CodegenEntityCacheFailureModeTest extends TestCase
 
         return \Archetype\Codegen\User\ExampleCrudRw\ExampleCrudRwRegistry::create(
             $registry,
+            new SessionContext(),
             new EntityCacheFailureFactory(
                 new RegionsConfiguration(0),
                 $region,
                 new EntityCacheFailureRegion('query.region'),
-                new EntityCacheFailureTimestampRegion('timestamps')
+                $this->createStub(QueryRevisions::class)
             )
         );
     }
@@ -134,11 +139,12 @@ final class CodegenEntityCacheFailureModeTest extends TestCase
 
         return \Archetype\Codegen\User\ExampleCrud\ExampleCrudRegistry::create(
             $registry,
+            new SessionContext(),
             new EntityCacheFailureFactory(
                 new RegionsConfiguration(0),
                 $region,
                 new EntityCacheFailureRegion('query.region'),
-                new EntityCacheFailureTimestampRegion('timestamps')
+                $this->createStub(QueryRevisions::class)
             )
         );
     }
@@ -151,34 +157,23 @@ final class CodegenEntityCacheFailureModeTest extends TestCase
 
         $compiler = new MappingCompiler();
         $generator = new StubGenerator();
-        $outDir = self::rootPath('var/generated');
-        $files = [];
+        $output = new GeneratedFiles();
 
         foreach ([
             'tests/fixtures/xml/codegen/codegen-user-entity-cache.xml',
             'tests/fixtures/xml/codegen/codegen-user-entity-cache-readwrite.xml',
         ] as $relative) {
-            $path = self::rootPath($relative);
+            $path = ProjectRoot::path($relative);
             if (!is_file($path)) {
                 throw new \RuntimeException("Fixture not found: {$relative}");
             }
             $mapping = $compiler->compileFile($path);
-            foreach ($generator->write($mapping, $outDir) as $file) {
-                $files[$file] = true;
-            }
+            $output->add($mapping->symbols->mapper, $generator->generate($mapping)->all());
         }
 
-        foreach (array_keys($files) as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load($output);
 
         self::$generated = true;
-    }
-
-    private static function rootPath(string $relative): string
-    {
-        $root = dirname(__DIR__, 2);
-        return rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $relative;
     }
 }
 
@@ -393,29 +388,13 @@ final class EntityCacheFailureConcurrentRegion extends EntityCacheFailureRegion 
     }
 }
 
-final class EntityCacheFailureTimestampRegion extends EntityCacheFailureRegion implements TimestampRegion
-{
-    #[\Override]
-    public function update(string $key): void
-    {
-        $this->put($key, time(), 0);
-    }
-
-    #[\Override]
-    public function getTimestamp(string $key): ?int
-    {
-        $value = $this->get($key);
-        return is_int($value) ? $value : null;
-    }
-}
-
 final class EntityCacheFailureFactory implements L2CacheFactory
 {
     public function __construct(
         private readonly RegionsConfiguration $configuration,
         private readonly Region $entityRegion,
         private readonly Region $queryRegion,
-        private readonly TimestampRegion $timestampRegion
+        private readonly QueryRevisions $queryRevisions
     ) {
     }
 
@@ -444,8 +423,8 @@ final class EntityCacheFailureFactory implements L2CacheFactory
     }
 
     #[\Override]
-    public function getTimestampRegion(string $regionName = 'timestamps'): TimestampRegion
+    public function getQueryRevisions(): QueryRevisions
     {
-        return $this->timestampRegion;
+        return $this->queryRevisions;
     }
 }

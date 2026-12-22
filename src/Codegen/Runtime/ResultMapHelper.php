@@ -39,11 +39,7 @@ final class ResultMapHelper
 
     public static function convertValue(string $class, mixed $value): mixed
     {
-        $converter = self::$converterCache[$class] ?? null;
-        if ($converter === null) {
-            $converter = new $class();
-            self::$converterCache[$class] = $converter;
-        }
+        $converter = self::$converterCache[$class] ??= new $class();
         if (is_callable([$converter, 'from'])) {
             return $converter->from($value);
         }
@@ -60,62 +56,54 @@ final class ResultMapHelper
             return self::castStrict($value, $type);
         }
         if (str_starts_with($cast, 'enum:')) {
-            $spec = ltrim(substr($cast, strlen('enum:')), '\\');
-            if ($spec === '') {
-                throw new \RuntimeException('Enum cast requires class name');
+            $kind = 'Enum';
+            $start = strlen('enum:');
+        } elseif (str_starts_with($cast, 'class:')) {
+            $kind = 'Class';
+            $start = strlen('class:');
+        } else {
+            return match ($cast) {
+                'int' => (int)$value,
+                'float' => (float)$value,
+                'string' => (string)$value,
+                'bool' => (bool)$value,
+                default => $value,
+            };
+        }
+
+        $separator = strpos($cast, '::', $start);
+        $class = $separator === false ? substr($cast, $start) : substr($cast, $start, $separator - $start);
+        $class = ltrim($class, '\\');
+        $method = $separator === false ? '' : substr($cast, $separator + 2);
+        if ($class === '') {
+            throw new \RuntimeException("{$kind} cast requires class name");
+        }
+        if ($kind === 'Enum' ? !enum_exists($class) : !class_exists($class)) {
+            throw new \RuntimeException("{$kind} '{$class}' not found for cast");
+        }
+        if ($method === '') {
+            if ($kind === 'Class') {
+                return new $class($value);
             }
-            $parts = explode('::', $spec, 2);
-            $class = $parts[0];
-            $method = $parts[1] ?? null;
-            if ($class === '') {
-                throw new \RuntimeException('Enum cast requires class name');
-            }
-            $fqcn = '\\' . $class;
-            if (!enum_exists($fqcn)) {
-                throw new \RuntimeException("Enum '{$class}' not found for cast");
-            }
-            if ($method !== null && $method !== '') {
-                if (!is_callable([$fqcn, $method])) {
-                    throw new \RuntimeException("Enum '{$class}' does not support cast method '{$method}'");
-                }
-                return $fqcn::$method($value);
-            }
-            if (!is_subclass_of($fqcn, \BackedEnum::class)) {
+            if (!is_subclass_of($class, \BackedEnum::class)) {
                 throw new \RuntimeException("Enum '{$class}' is not backed; specify cast method");
             }
-            /** @var class-string<\BackedEnum> $fqcn */
-            return $fqcn::from($value);
+        } else {
+            $factory = [$class, $method];
+            if (!is_callable($factory)) {
+                throw new \RuntimeException("{$kind} '{$class}' does not support cast method '{$method}'");
+            }
         }
-        if (str_starts_with($cast, 'class:')) {
-            $spec = ltrim(substr($cast, strlen('class:')), '\\');
-            if ($spec === '') {
-                throw new \RuntimeException('Class cast requires class name');
+
+        try {
+            return isset($factory) ? $factory($value) : $class::from($value);
+        } catch (\ValueError $error) {
+            // Redact only PHP's built-in from(). Application factories own their errors.
+            if ($method !== '' && (strcasecmp($method, 'from') !== 0 || !is_subclass_of($class, \BackedEnum::class))) {
+                throw $error;
             }
-            $parts = explode('::', $spec, 2);
-            $class = $parts[0];
-            $method = $parts[1] ?? null;
-            if ($class === '') {
-                throw new \RuntimeException('Class cast requires class name');
-            }
-            $fqcn = '\\' . $class;
-            if (!class_exists($fqcn)) {
-                throw new \RuntimeException("Class '{$class}' not found for cast");
-            }
-            if ($method !== null && $method !== '') {
-                if (!is_callable([$fqcn, $method])) {
-                    throw new \RuntimeException("Class '{$class}' does not support cast method '{$method}'");
-                }
-                return $fqcn::$method($value);
-            }
-            return new $fqcn($value);
+            throw new \ValueError(self::describeValueForException($value) . " is not a valid backing value for enum {$class}");
         }
-        return match ($cast) {
-            'int' => (int)$value,
-            'float' => (float)$value,
-            'string' => (string)$value,
-            'bool' => (bool)$value,
-            default => $value,
-        };
     }
 
     private static function castStrict(mixed $value, string $type): mixed

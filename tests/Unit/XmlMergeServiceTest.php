@@ -87,6 +87,32 @@ XML
         self::assertSame(1, substr_count($result->mergedXml['App'], '<criteria '));
     }
 
+    public function testOnlyReplaceableDeclarationsDiscardEarlierOrigins(): void
+    {
+        $files = [];
+        foreach (['one', 'two', 'three'] as $name) {
+            $files[] = $this->writeXml($name . '.xml', <<<XML
+                <mapper namespace="App">
+                  <sql id="columns">{$name}</sql>
+                  <resultMap id="Map" type="Station"/>
+                  <select id="read" profile="pg">SELECT {$name}</select>
+                  <pagination id="Page"/>
+                </mapper>
+                XML);
+        }
+        $merge = (new XmlMergeService())->mergeFiles($files);
+        foreach ([['sql', 'columns', null], ['resultMap', 'Map', null], ['statement', 'read', 'pg']] as [$kind, $id, $profile]) {
+            self::assertSame($files[2], $merge->sourceOf('App', $kind, $id, $profile));
+            self::assertNull($merge->origin('App', $kind, $id, $profile, occurrence: 2));
+        }
+        foreach ($files as $i => $file) {
+            $origin = $merge->origin('App', 'pagination', 'Page', occurrence: $i + 1);
+            self::assertSame($file, $origin->sourceFile);
+            self::assertSame(5, $origin->line);
+        }
+        self::assertNull($merge->origin('App', 'pagination', 'Page', occurrence: 4));
+    }
+
     public function testMergeCollectsConflictWhenStatementTypeDiffers(): void
     {
         $base = $this->writeXml(
@@ -157,7 +183,7 @@ XML);
 </mapper>
 XML);
         $override = $this->writeXml('override.xml', <<<'XML'
-<mapper namespace="\App\Weather">
+<mapper namespace="  \App\Weather\  ">
   <select id="warm" resultType="array">SELECT id FROM stations WHERE <include refid="scope"/></select>
 </mapper>
 XML);
@@ -165,6 +191,18 @@ XML);
         self::assertSame(['App\Weather'], array_keys($result->mergedXml));
         self::assertSame($base, $result->sourceOf('App\Weather', 'sql', 'scope'));
         self::assertSame($override, $result->sourceOf('App\Weather', 'statement', 'warm'));
+    }
+
+    public function testAnIncompleteRootCanStillBeGroupedByInterfaceOrFile(): void
+    {
+        $base = $this->writeXml('base.xml', '<mapper interface="App\Reports"/>');
+        $override = $this->writeXml('override.xml', '<mapper namespace=" \ " interface=" App\Reports "/>');
+        $anonymous = $this->writeXml('anonymous.xml', '<mapper/>');
+        $result = (new XmlMergeService())->mergeFiles([$base, $override, $anonymous]);
+        self::assertSame([
+            $base => 'App\Reports', $override => 'App\Reports', $anonymous => $anonymous,
+        ], $result->mapperKeyByFile);
+        self::assertCount(2, $result->mergedXml);
     }
 
     public function testMergeBuildsOutputForMultipleMappers(): void

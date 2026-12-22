@@ -10,8 +10,8 @@ final class SqlRenderScope
 {
     /** @param array<string, string> $variables */
     public function __construct(
-        public readonly string $parts = '$parts',
-        public readonly string $bind = '$bind',
+        public readonly string $parts,
+        public readonly string $bind,
         public readonly int $indent = 0,
         public readonly int $loop = 0,
         public readonly string $suffix = '',

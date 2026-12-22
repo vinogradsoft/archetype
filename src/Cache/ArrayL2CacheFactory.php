@@ -11,11 +11,7 @@ final class ArrayL2CacheFactory implements L2CacheFactory
     /** @var array<string, ConcurrentRegion> */
     private array $collectionRegions = [];
 
-    /** @var array<string, Region> */
-    private array $queryRegions = [];
-
-    /** @var array<string, TimestampRegion> */
-    private array $timestampRegions = [];
+    private ?ArrayQueryCache $queries = null;
 
     private readonly ArrayCacheStore $store;
 
@@ -67,22 +63,12 @@ final class ArrayL2CacheFactory implements L2CacheFactory
     #[\Override]
     public function getQueryRegion(string $regionName): Region
     {
-        return $this->queryRegions[$regionName] ??= new ArrayRegion(
-            $this->store,
-            $regionName,
-            'query',
-            $this->namespace
-        );
+        return $this->getQueryRevisions()->region($regionName);
     }
 
     #[\Override]
-    public function getTimestampRegion(string $regionName = 'timestamps'): TimestampRegion
+    public function getQueryRevisions(): ArrayQueryCache
     {
-        return $this->timestampRegions[$regionName] ??= new ArrayTimestampRegion(
-            $this->store,
-            $regionName,
-            'timestamp',
-            $this->namespace
-        );
+        return $this->queries ??= new ArrayQueryCache($this->store, $this->namespace);
     }
 }

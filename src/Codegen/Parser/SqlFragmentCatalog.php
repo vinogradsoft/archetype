@@ -11,9 +11,9 @@ final class SqlFragmentCatalog
 {
     use MapperParserHelpers;
 
-    /** @var array<string, DOMElement> */
+    /** @var array<array-key, DOMElement> Numeric fragment IDs become integer keys in PHP arrays. */
     private array $fragments = [];
-    /** @var array<string, true> */
+    /** @var array<array-key, true> */
     private array $expanded = [];
 
     /** @param list<DOMElement> $children */
@@ -31,7 +31,8 @@ final class SqlFragmentCatalog
                     throw new MappingException("Duplicate <sql> id: {$id}");
                 }
             } catch (MappingException $error) {
-                throw $error->inDefinition('sql', $id, $node->getLineNo());
+                $occurrence = isset($this->fragments[$id]) ? 2 : 1;
+                throw $error->inDefinition('sql', $id, $node->getLineNo(), occurrence: $occurrence);
             }
             $this->fragments[$id] = $node;
         }
@@ -81,11 +82,11 @@ final class SqlFragmentCatalog
             $this->assertLeaf($child, ['refid']);
             $refid = $this->requireAttribute($child, 'refid');
             if (!isset($this->fragments[$refid])) {
-                throw new MappingException("Unknown <sql> fragment id: {$refid}");
+                throw new MappingException("Unknown <sql> fragment id: {$refid}", xmlLine: $child->getLineNo());
             }
             if (in_array($refid, $stack, true)) {
                 $path = implode(' -> ', [...$stack, $refid]);
-                throw new MappingException("Circular <include> reference: {$path}");
+                throw new MappingException("Circular <include> reference: {$path}", xmlLine: $child->getLineNo());
             }
             $this->expanded[$refid] = true;
             try {

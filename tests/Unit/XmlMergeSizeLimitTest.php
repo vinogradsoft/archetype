@@ -6,6 +6,7 @@ namespace Test\Unit;
 use Archetype\XmlMerge\XmlMergeService;
 use PHPUnit\Framework\TestCase;
 
+/** @group security */
 final class XmlMergeSizeLimitTest extends TestCase
 {
     public function testMergeRejectsOversizedMapperXml(): void

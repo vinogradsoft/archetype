@@ -18,10 +18,10 @@ final class DiagnosticsCommand extends MappingCommand
         $this
             ->setName('diagnostics')
             ->setDescription('Validate XML mappings and SQL')
-            ->addOption('no-sql', null, InputOption::VALUE_NONE, 'Skip SQL validation step')
-            ->addOption('schema', null, InputOption::VALUE_NONE, 'Validate schema using DB metadata (best-effort)')
+            ->addOption('no-sql', null, InputOption::VALUE_NONE, 'Skip driver preparation, keeping any requested schema check')
+            ->addOption('schema', null, InputOption::VALUE_NONE, 'Check static write targets and columns against database metadata')
             ->addOption('list', null, InputOption::VALUE_NONE, 'Print input XML files')
-            ->addOption('strict', null, InputOption::VALUE_NONE, 'Stop on first error')
+            ->addOption('strict', null, InputOption::VALUE_NONE, 'Stop on a parse error or at the first error in each database check')
             ->addOption('json', null, InputOption::VALUE_NONE, 'Emit JSON report to stdout');
     }
 
@@ -159,12 +159,12 @@ final class DiagnosticsCommand extends MappingCommand
                 $line = sprintf(
                     '    - %s: tx=%s, locks=%s, upsert=%s, returning=%s, stream=%s, bulk=%s',
                     $name,
-                    !empty($cap['transactions']) ? 'on' : 'off',
-                    !empty($cap['locks']) ? 'on' : 'off',
-                    !empty($cap['upsert']) ? 'on' : 'off',
-                    !empty($cap['returning']) ? 'on' : 'off',
-                    !empty($cap['stream']) ? 'on' : 'off',
-                    !empty($cap['bulk']) ? 'on' : 'off'
+                    ($cap['transactions'] ?? false) === true ? 'on' : 'off',
+                    ($cap['locks'] ?? false) === true ? 'on' : 'off',
+                    ($cap['upsert'] ?? false) === true ? 'on' : 'off',
+                    ($cap['returning'] ?? false) === true ? 'on' : 'off',
+                    ($cap['stream'] ?? false) === true ? 'on' : 'off',
+                    ($cap['bulk'] ?? false) === true ? 'on' : 'off'
                 );
                 $output->writeln($line);
             }

@@ -39,8 +39,8 @@ final class AttributeParserTest extends TestCase
 
         $stmt = $mapper->getStatement('getById');
         $this->assertNotNull($stmt);
-        $this->assertSame(StatementIr::KIND_SELECT, $stmt->getKind());
-        $this->assertSame('SELECT * FROM users WHERE id = :id', $stmt->getSql());
+        $this->assertSame(StatementIr::KIND_SELECT, $stmt->kind);
+        $this->assertSame('SELECT * FROM users WHERE id = :id', $stmt->sql);
     }
 
     public function testParsesInsertUpdateDelete(): void
@@ -49,15 +49,15 @@ final class AttributeParserTest extends TestCase
 
         $insert = $mapper->getStatement('create');
         $this->assertNotNull($insert);
-        $this->assertSame(StatementIr::KIND_INSERT, $insert->getKind());
+        $this->assertSame(StatementIr::KIND_INSERT, $insert->kind);
 
         $update = $mapper->getStatement('updateName');
         $this->assertNotNull($update);
-        $this->assertSame(StatementIr::KIND_UPDATE, $update->getKind());
+        $this->assertSame(StatementIr::KIND_UPDATE, $update->kind);
 
         $delete = $mapper->getStatement('delete');
         $this->assertNotNull($delete);
-        $this->assertSame(StatementIr::KIND_DELETE, $delete->getKind());
+        $this->assertSame(StatementIr::KIND_DELETE, $delete->kind);
     }
 
     public function testExtractsParamsFromSql(): void
@@ -66,7 +66,7 @@ final class AttributeParserTest extends TestCase
 
         $stmt = $mapper->getStatement('create');
         $this->assertNotNull($stmt);
-        $paramNames = $stmt->getParamNames();
+        $paramNames = $stmt->inputs->params;
         $this->assertContains('name', $paramNames);
         $this->assertContains('email', $paramNames);
     }
@@ -85,9 +85,9 @@ final class AttributeParserTest extends TestCase
         $mapper = $this->compiler->validateDraft($draft);
         $stmt = $mapper->getStatement('getById');
         $this->assertNotNull($stmt);
-        self::assertSame('identifier', $stmt->getTextSubstitution());
-        $this->assertContains('tableName', $stmt->getTextParams());
-        $this->assertContains('id', $stmt->getParamNames());
+        self::assertSame('identifier', $stmt->textSubstitution);
+        $this->assertContains('tableName', $stmt->inputs->textParams);
+        $this->assertContains('id', $stmt->inputs->params);
     }
 
     public function testClientOverrideOnStatement(): void
@@ -96,19 +96,23 @@ final class AttributeParserTest extends TestCase
 
         $defaultStmt = $mapper->getStatement('getByIdDefault');
         $this->assertNotNull($defaultStmt);
-        $this->assertSame('primary', $defaultStmt->getClient());
+        $this->assertSame('primary', $defaultStmt->client);
 
         $replicaStmt = $mapper->getStatement('getByIdReplica');
         $this->assertNotNull($replicaStmt);
-        $this->assertSame('replica', $replicaStmt->getClient());
+        $this->assertSame('replica', $replicaStmt->client);
     }
 
     public function testStandaloneAttributesRejectUnknownResultMap(): void
     {
-        $this->expectException(MappingException::class);
-        $this->expectExceptionMessage('Unknown resultMap id: UserMap');
-
-        $this->compiler->validateAttributes(UnknownAttributeMap::class);
+        try {
+            $this->compiler->validateAttributes(UnknownAttributeMap::class);
+            self::fail('Expected a missing result map.');
+        } catch (MappingException $error) {
+            self::assertSame(UnknownAttributeMap::class . '::read() Unknown resultMap id: UserMap', $error->getMessage());
+            self::assertSame('read', $error->statementId);
+            self::assertNull($error->xmlLine);
+        }
     }
 
     public function testClassNameIsNotAScalarResultType(): void
@@ -130,7 +134,7 @@ final class AttributeParserTest extends TestCase
     public function testAttributeResultMustMatchMethodReturnType(): void
     {
         $this->expectException(MappingException::class);
-        $this->expectExceptionMessage('resultType');
+        $this->expectExceptionMessage(InvalidAttributeResult::class . '::read() Select resultType');
 
         $this->compiler->validateAttributes(InvalidAttributeResult::class);
     }
@@ -149,7 +153,7 @@ final class AttributeParserTest extends TestCase
 
         $stmt = $mapper->getStatement('findByEmail');
         $this->assertNotNull($stmt);
-        $this->assertSame('int', $stmt->getSelectResultType());
+        $this->assertSame('int', $stmt->select?->resultType);
     }
 
     public function testReturnTypeFromInterface(): void
@@ -175,7 +179,7 @@ final class AttributeParserTest extends TestCase
 
         $stmt = $mapper->getStatement('findByEmail');
         $this->assertNotNull($stmt);
-        $this->assertTrue($stmt->returnAllowsNull());
+        $this->assertTrue($stmt->signature->returnType->allowsNull ?? false);
     }
 
     public function testResultMapOnNonSelectThrows(): void
@@ -202,6 +206,13 @@ final class AttributeParserTest extends TestCase
         $this->compiler->validateAttributes(NoMapperRepository::class);
     }
 
+    public function testMissingMapperArgumentIsReportedAtTheDeclaringInterface(): void
+    {
+        $this->expectException(MappingException::class);
+        $this->expectExceptionMessage(MissingMapperName::class . ' #[Mapper]');
+        $this->compiler->validateAttributes(MissingMapperName::class);
+    }
+
     public function testMethodWithoutAttributeSkipped(): void
     {
         $mapper = $this->compiler->validateAttributes(SimpleUserRepository::class);
@@ -216,15 +227,15 @@ final class AttributeParserTest extends TestCase
         $stmt = $mapper->getStatement('search');
         $this->assertNotNull($stmt);
         $this->assertTrue($stmt->isDynamic());
-        $this->assertNotNull($stmt->getSqlNodes());
-        $this->assertNotEmpty($stmt->getSqlNodes());
-        self::assertSame(['name', 'email'], $stmt->getParamNames());
+        $this->assertNotNull($stmt->sqlNodes);
+        $this->assertNotEmpty($stmt->sqlNodes);
+        self::assertSame(['name', 'email'], $stmt->inputs->params);
     }
 
     public function testStaticAttributeSqlKeepsXmlMetacharactersAndNativeOperators(): void
     {
         $statement = $this->compiler->validateAttributes(ComparisonQuery::class)->getStatement('find');
-        self::assertSame("SELECT '<if> & two' FROM posts /* <where> */ WHERE id < :id AND mask & 1 = 1", $statement->getSql());
+        self::assertSame("SELECT '<if> & two' FROM posts /* <where> */ WHERE id < :id AND mask & 1 = 1", $statement->sql);
     }
 
     public function testDefaultClient(): void
@@ -233,7 +244,7 @@ final class AttributeParserTest extends TestCase
 
         $stmt = $mapper->getStatement('getById');
         $this->assertNotNull($stmt);
-        $this->assertSame('default', $stmt->getClient());
+        $this->assertSame('default', $stmt->client);
     }
 
     public function testInvalidControlTagIdentifiesTheMethod(): void
@@ -242,6 +253,29 @@ final class AttributeParserTest extends TestCase
         $this->expectExceptionMessage(InvalidAttributeChoose::class . '::find() SQL text in <choose>');
         $this->compiler->validateAttributes(InvalidAttributeChoose::class);
     }
+
+    public function testUnescapedDynamicSqlIdentifiesTheMethodWithoutInventingAnXmlLocation(): void
+    {
+        try {
+            (new AttributeParser())->parseDraft(UnescapedDynamicSql::class);
+            self::fail('Dynamic markup must follow XML escaping rules.');
+        } catch (MappingException $error) {
+            self::assertStringContainsString(UnescapedDynamicSql::class . '::read()', $error->description);
+            self::assertStringContainsString('Failed to parse dynamic SQL', $error->description);
+            self::assertSame('read', $error->statementId);
+            self::assertNull($error->xmlLine);
+        }
+    }
+}
+
+#[Mapper]
+interface MissingMapperName {}
+
+#[Mapper('App\Unescaped')]
+interface UnescapedDynamicSql
+{
+    #[Select('SELECT 1 <if test="active">WHERE 1 < 2</if>')]
+    public function read(bool $active): int;
 }
 
 #[Mapper(namespace: 'App\InvalidChoose')]

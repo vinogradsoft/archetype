@@ -4,15 +4,13 @@ declare(strict_types=1);
 namespace Archetype\Codegen\Validation;
 
 use Archetype\Codegen\Analysis\MapperFeatures;
+use Archetype\Codegen\Analysis\WriteGraph;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\PaginationIr;
 use Archetype\Codegen\MappingException;
-use Archetype\Codegen\Php\ClassPaths;
 use Archetype\Codegen\Php\GeneratedNames;
 use Archetype\Codegen\Php\MapperSymbols;
-use Archetype\Codegen\Planning\MapperCachePlan;
-use Archetype\Codegen\Planning\MapperReadPlan;
-use Archetype\Codegen\Planning\WriteGraphPlan;
+use Archetype\Codegen\Php\MethodTable;
 
 final class NameCollisionValidator
 {
@@ -22,7 +20,7 @@ final class NameCollisionValidator
 
     public function validate(
         MapperIr $mapper,
-        WriteGraphPlan $graph,
+        WriteGraph $graph,
         MapperSymbols $symbols,
         MapperFeatures $features,
     ): void {
@@ -39,13 +37,10 @@ final class NameCollisionValidator
         foreach ($symbols->interfaces as $interface) {
             $methods->register($interface, ...get_class_methods($interface));
         }
-        if ($graph->invalidatesLookups) {
-            $methods->register('mapper infrastructure', 'invalidateLookups');
-        }
 
         foreach ($mapper->getStatements() as $statement) {
-            $id = $statement->getId();
-            $variables = $statement->getBindNames();
+            $id = $statement->id;
+            $variables = $statement->inputs->bindNames;
             if ($mapper->getInterface() === null) {
                 $variables = [...$variables, ...$statement->getParamOrder()];
             }
@@ -55,8 +50,8 @@ final class NameCollisionValidator
                 }
             }
             $access->register("statement '{$id}'", $id);
-            $selectKey = $statement->getSelectKey();
-            if ($selectKey !== null && $selectKey->getKeyFromParam() === null && $selectKey->getSql() !== '') {
+            $selectKey = $statement->insert?->selectKey;
+            if ($selectKey !== null && $selectKey->keyFromParam === null && $selectKey->sql !== '') {
                 $access->register("selectKey helper for statement '{$id}'", GeneratedNames::selectKey($id));
             }
             $methods->register("statement '{$id}'", $id);
@@ -71,71 +66,10 @@ final class NameCollisionValidator
         $this->validateQueryMethods($mapper);
     }
 
-    /** Only complete inputs have a concrete set of proxies and cache helpers. */
-    public function validateOutput(
-        MapperIr $mapper,
-        MapperSymbols $symbols,
-        MapperReadPlan $reads,
-        MapperCachePlan $cache,
-    ): void {
-        $paths = new ClassPaths();
-        foreach ([$symbols->mapper, $symbols->dataAccess, $symbols->objectConstructor, $symbols->registry] as $class) {
-            $paths->claim(GeneratedNames::psr0Path($class), 'mapper ' . $symbols->mapper);
-        }
-        if ($symbols->repository !== null) {
-            $paths->claim(GeneratedNames::psr0Path($symbols->repository), 'repository');
-        }
-        foreach ([
-            'criteria' => $mapper->getCriteriaList(),
-            'projection' => $mapper->getProjectionList(),
-            'pagination' => $mapper->getPaginationList(),
-        ] as $kind => $definitions) {
-            foreach ($definitions as $definition) {
-                $class = GeneratedNames::queryClass($mapper->getNamespace(), $definition->getId());
-                $paths->claim(GeneratedNames::psr0Path($class), $kind);
-            }
-        }
-        foreach ($reads->lazy as $proxy) {
-            $paths->claim(GeneratedNames::psr0Path($proxy->proxyClass), 'lazy relation');
-        }
-        $paths->checkMappedTypes([$symbols->mapper => $mapper]);
-        if ($cache->needsMapperCache()) {
-            $this->validateCacheHelpers($mapper, $cache);
-        }
-    }
-
-    private function validateCacheHelpers(MapperIr $mapper, MapperCachePlan $cache): void
-    {
-        $methods = new MethodTable('mapper');
-        if ($cache->entities !== []) {
-            $methods->register(
-                'entity cache', 'l2EntityCacheNormalizeKey', 'l2EntityCachePersister', 'l2EntityCacheEvict',
-                'l2EntityCacheEvictTypeRegion', 'l2EntityCacheEvictAllRegions', 'l2EntityCacheBuildEntry',
-                'l2EntityCacheReadEntryRow', 'l2EntityCacheLoadRow', 'l2EntityCacheStoreRow',
-            );
-        }
-        if ($cache->collectionRegions !== []) {
-            $methods->register(
-                'collection cache', 'l2CollectionCacheNormalizeKey', 'l2CollectionCachePersister', 'l2CollectionCacheEvict',
-                'l2CollectionCacheEvictRelationRegion', 'l2CollectionCacheEvictAllRegions', 'l2CollectionCacheReadEntryIds',
-                'l2CollectionCacheKey', 'l2CollectionCacheReadPersister', 'l2CollectionCacheLoadRows', 'l2CollectionCacheStoreRows',
-            );
-            if ($cache->collectionReads->lookups !== []) {
-                $methods->register('collection cache', 'l2CollectionCacheLoadTargetRow');
-            }
-            if ($cache->collectionReads->canHydrate()) {
-                $methods->register('collection cache', 'l2CollectionCacheHydrateRows');
-            }
-        }
-        foreach ($mapper->getStatements() as $statement) {
-            $methods->register("statement '{$statement->getId()}'", $statement->getId());
-        }
-    }
-
     private function validateMapMethods(
         MethodTable $methods,
         MapperIr $mapper,
-        WriteGraphPlan $graph,
+        WriteGraph $graph,
         MapperSymbols $symbols,
     ): void {
         $constructor = new MethodTable('object-constructor');
@@ -146,17 +80,20 @@ final class NameCollisionValidator
             $id = $map->getId();
             $names = $symbols->methods($map);
             $mode = $map->getConstructorMode() ?? $mapper->getConstructorMode() ?? 'none';
-            $constructor->register(
-                "resultMap '{$id}'", $names->build, $names->hydrate, $names->hydrator,
-                $mode === 'none' ? $names->ref : $names->builder,
-            );
+            $constructor->register("resultMap '{$id}'", $names->build, $names->hydrate, $names->hydrator);
+            if ($mode !== 'none') {
+                $constructor->register("resultMap '{$id}'", $names->builder);
+            }
+            if ($map->hasDiscriminator()) {
+                $constructor->register("resultMap '{$id}'", $names->assertType);
+            }
             foreach ([...$map->getAssociations(), ...$map->getCollections()] as $relation) {
                 if ($relation->isLazy()) {
                     $property = $relation->getProperty();
                     $methods->register("lazy loader for relation '{$id}.{$property}'", GeneratedNames::lazyLoader($property));
                 }
             }
-            if ($map->getIdColumns() !== []) {
+            if (isset($symbols->identityMaps[$id])) {
                 $methods->register("identity-map method for resultMap '{$id}'", $names->attach, $names->merge);
             }
             $origin = "write-graph method for resultMap '{$id}'";

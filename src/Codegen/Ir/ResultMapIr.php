@@ -15,9 +15,9 @@ final class ResultMapIr
     public const string DISCRIMINATOR_DEFAULT_ERROR = 'error';
     public const string DISCRIMINATOR_DEFAULT_BASE = 'base';
 
-    /** @var FieldMapIr[] */
+    /** @var list<FieldMapIr> */
     private array $fields = [];
-    /** @var array<string, string> ID property => column in mapping order. */
+    /** @var array<string, string> ID property => column in canonical property order across mappers. */
     private array $idColumns = [];
     /** @var RelationMapIr[] */
     private array $associations = [];
@@ -66,10 +66,15 @@ final class ResultMapIr
         return $this->type;
     }
 
-    public function setIdentityType(?string $type): void
+    /** @internal Discriminator cases share the root's identity and inherit its cache by default. */
+    public function inheritIdentity(self $root): void
     {
         $this->assertMutable();
-        $this->identityType = $type;
+        $this->discriminatorRootId = $root->id;
+        $this->identityType = $root->type;
+        if (!$this->hasCache() && $root->hasCache()) {
+            $this->setCache($root->cacheUsage, $root->cacheRegion);
+        }
     }
 
     public function getIdentityType(): string
@@ -138,12 +143,6 @@ final class ResultMapIr
     public function getDiscriminatorDefault(): string
     {
         return $this->discriminatorDefault;
-    }
-
-    public function setDiscriminatorRootId(?string $id): void
-    {
-        $this->assertMutable();
-        $this->discriminatorRootId = $id;
     }
 
     public function getDiscriminatorRootId(): ?string
@@ -264,12 +263,12 @@ final class ResultMapIr
         $this->assertMutable();
         $property = $field->getProperty();
         if (isset($this->propertyIndex[$property])) {
-            throw new \RuntimeException("Duplicate resultMap property: {$property}");
+            throw new DuplicateDeclarationException('resultMap', 'property', $property);
         }
 
         $column = $field->getColumn();
         if (isset($this->columnIndex[$column])) {
-            throw new \RuntimeException("Duplicate resultMap column: {$column}");
+            throw new DuplicateDeclarationException('resultMap', 'column', $column);
         }
 
         $this->propertyIndex[$property] = $field;
@@ -277,6 +276,10 @@ final class ResultMapIr
         $this->fields[] = $field;
         if ($field->getKind() === FieldMapIr::KIND_ID) {
             $this->idColumns[$property] = $column;
+            // All mappers sharing a type must encode the same tuple, regardless of declaration order.
+            if (count($this->idColumns) > 1) {
+                ksort($this->idColumns, SORT_STRING);
+            }
         }
     }
 
@@ -297,7 +300,7 @@ final class ResultMapIr
         $this->assertMutable();
         $property = $embeddable->getProperty();
         if (isset($this->propertyIndex[$property])) {
-            throw new \RuntimeException("Duplicate resultMap property: {$property}");
+            throw new DuplicateDeclarationException('resultMap', 'property', $property);
         }
         $this->propertyIndex[$property] = $embeddable;
         $this->embeddables[] = $embeddable;
@@ -310,7 +313,7 @@ final class ResultMapIr
     {
         $property = $relation->getProperty();
         if (isset($this->propertyIndex[$property])) {
-            throw new \RuntimeException("Duplicate resultMap property: {$property}");
+            throw new DuplicateDeclarationException('resultMap', 'property', $property);
         }
         $this->propertyIndex[$property] = $relation;
         $target[] = $relation;
@@ -322,7 +325,7 @@ final class ResultMapIr
         return $entry instanceof FieldMapIr ? $entry : null;
     }
 
-    /** @return FieldMapIr[] */
+    /** @return list<FieldMapIr> */
     public function getFields(): array
     {
         return $this->fields;

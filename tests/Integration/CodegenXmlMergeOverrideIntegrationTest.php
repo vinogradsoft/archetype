@@ -7,11 +7,13 @@ use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
+use Archetype\Mapper\SessionContext;
 use Archetype\Tool\ToolException;
 use Archetype\Tool\XmlMergeOptions;
 use Archetype\Tool\XmlMergeTool;
 use Archetype\XmlMerge\XmlMergeService;
 use PHPUnit\Framework\TestCase;
+use Test\Support\GeneratedClasses;
 use Test\Support\SqliteAccess;
 
 final class CodegenXmlMergeOverrideIntegrationTest extends TestCase
@@ -50,13 +52,11 @@ XML);
             }
         }
         $mapping = (new MappingCompiler())->compileXml($xml);
-        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $clients = new ClientRegistry();
         $clients->register('default', static fn() => new PdoClient(new SqliteAccess([])));
         $registry = $mapping->mapper->getNamespace() . '\\Space' . $mode . 'Registry';
-        $queries = $registry::create($clients);
+        $queries = $registry::create($clients, new SessionContext());
         $expected = [['spaced' => 'A  B', 'tight' => 'AB']];
         self::assertSame($expected, $queries->words(null, null));
         self::assertSame($expected, $queries->words(1, 2));
@@ -71,7 +71,7 @@ XML);
         self::assertCount(2, $files);
         $merge = (new XmlMergeService())->mergeFiles(array_map('realpath', $files));
         $mapping = (new MappingCompiler())->compileXml($merge->mergedXml['Archetype\Codegen\User\ExampleUser']);
-        $output = (new StubGenerator())->generate($mapping);
+        $output = (new StubGenerator())->generate($mapping)->all();
 
         $path = 'Archetype/Codegen/User/ExampleUser/ExampleUserDataAccess.php';
         self::assertArrayHasKey($path, $output);

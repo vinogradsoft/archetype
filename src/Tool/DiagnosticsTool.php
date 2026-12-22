@@ -8,11 +8,11 @@ use Archetype\Database\ClientRegistry;
 use Archetype\Database\ProviderCapabilities;
 use Archetype\Database\ProviderCapabilitiesProvider;
 use Archetype\Database\ReturningCapabilityProvider;
-use Archetype\Database\SqlDialect;
 use Archetype\Database\StatementCacheStatsProvider;
 use Archetype\Database\TransactionCapabilitiesProvider;
 use Archetype\Diagnostics\SchemaDiagnostics;
 use Archetype\Diagnostics\SqlDiagnostics;
+use Archetype\Sql\SqlDialect;
 
 final class DiagnosticsTool
 {
@@ -62,6 +62,9 @@ final class DiagnosticsTool
                 $registry = null;
                 $sqlSkipReason = 'no-db';
                 $schemaSkipReason ??= 'no-db';
+            } else {
+                // The SQL and schema checks and runtime metrics all need the same connection.
+                DatabaseConnector::openDefault($registry);
             }
         }
 
@@ -69,7 +72,7 @@ final class DiagnosticsTool
             ? SqlDiagnostics::validate($mappings, $registry, $options->strict)
             : [];
         $schema = $registry !== null && $schemaSkipReason === null
-            ? SchemaDiagnostics::validate(array_column($mappings, 'mapper'), $registry, $options->strict)
+            ? SchemaDiagnostics::validate($mappings, $registry, $options->strict)
             : [];
 
         return new DiagnosticsResult(
@@ -90,7 +93,7 @@ final class DiagnosticsTool
             noSqlRequested: $options->noSql,
             schemaRequested: $options->schema,
             strict: $options->strict,
-            strictStopped: $strictStopped || !empty($sql['stopped']) || !empty($schema['stopped']),
+            strictStopped: $strictStopped || ($sql['stopped'] ?? false) || ($schema['stopped'] ?? false),
             runtimeMetrics: $registry === null ? [] : $this->collectRuntimeMetrics($registry),
             dialect: $dialect?->value,
         );
@@ -98,60 +101,15 @@ final class DiagnosticsTool
 
     private function registerDiagDb(ClientRegistry $registry, ?SqlDialect $dialect): bool
     {
-        $pgHost = getenv('ARCHETYPE_TEST_PG_HOST');
-        $pgDb = getenv('ARCHETYPE_TEST_PG_DB');
-        $pgUser = getenv('ARCHETYPE_TEST_PG_USER');
-        if (($dialect === null || $dialect === SqlDialect::PgSql) && $pgHost && $pgDb && $pgUser) {
-            $params = [
-                'host' => $pgHost,
-                'dbname' => $pgDb,
-                'username' => $pgUser,
-                'password' => (string)(getenv('ARCHETYPE_TEST_PG_PASS') ?: ''),
-                'connection_name' => 'default',
-            ];
-            $port = getenv('ARCHETYPE_TEST_PG_PORT');
-            if ($port) {
-                $params['port'] = (int)$port;
-            }
-            $sslmode = getenv('ARCHETYPE_TEST_PG_SSLMODE');
-            if ($sslmode) {
-                $params['sslmode'] = $sslmode;
-            }
-            $registry->registerPdoPg('default', $params);
-            return true;
+        if ($dialect === SqlDialect::Sqlite) {
+            return false;
         }
-
-        $myHost = getenv('ARCHETYPE_TEST_MYSQL_HOST');
-        $mySocket = getenv('ARCHETYPE_TEST_MYSQL_SOCKET');
-        $myDb = getenv('ARCHETYPE_TEST_MYSQL_DB');
-        $myUser = getenv('ARCHETYPE_TEST_MYSQL_USER');
-        if (($dialect === null || $dialect === SqlDialect::MySql || $dialect === SqlDialect::MariaDb)
-            && ($myHost || $mySocket) && $myDb && $myUser
-        ) {
-            $params = [
-                'dbname' => $myDb,
-                'username' => $myUser,
-                'password' => (string)(getenv('ARCHETYPE_TEST_MYSQL_PASS') ?: ''),
-                'connection_name' => 'default',
-            ];
-            if ($mySocket) {
-                $params['unix_socket'] = $mySocket;
-            } else {
-                $params['host'] = $myHost;
-                $port = getenv('ARCHETYPE_TEST_MYSQL_PORT');
-                if ($port) {
-                    $params['port'] = (int)$port;
-                }
-            }
-            $charset = getenv('ARCHETYPE_TEST_MYSQL_CHARSET');
-            if ($charset) {
-                $params['charset'] = $charset;
-            }
-            $registry->registerPdoMy('default', $params);
-            return true;
-        }
-
-        return false;
+        $driver = match ($dialect) {
+            SqlDialect::PgSql => 'pgsql',
+            SqlDialect::MySql, SqlDialect::MariaDb => 'mysql',
+            null => null,
+        };
+        return DatabaseEnvironment::Test->register($registry, $driver) !== null;
     }
 
     /**

@@ -8,16 +8,18 @@ use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\MappingException;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
-use Archetype\Database\SqlDialect;
 use Archetype\Diagnostics\SqlDiagnostics;
+use Archetype\Mapper\SessionContext;
 use Archetype\Mapping\Mapper;
 use Archetype\Mapping\Select;
+use Archetype\Sql\SqlDialect;
 use Archetype\Tool\CodegenOptions;
 use Archetype\Tool\CodegenTool;
 use Archetype\Tool\DiagnosticsOptions;
 use Archetype\Tool\DiagnosticsTool;
 use Archetype\Tool\ToolException;
 use PHPUnit\Framework\TestCase;
+use Test\Support\GeneratedClasses;
 use Test\Support\SqliteAccess;
 
 #[Mapper(namespace: 'Test\Generated\AnnotatedTarget')]
@@ -41,8 +43,85 @@ interface LocalTagWrites
     public function save(int $id, string $title): array;
 }
 
+#[Mapper(namespace: 'Test\Generated\NestedAttribute')]
+interface NestedRead
+{
+    #[Select('SELECT 5 /* a /* b */ #{ghost} */ + #{n}')]
+    public function read(int $n): int;
+}
+
 final class SqlTargetTest extends TestCase
 {
+    public function testNestedBlockIsHiddenBeforeCheckingTheInterface(): void
+    {
+        $compiler = new MappingCompiler();
+        $xml = <<<'XML'
+<mapper namespace="Test\Generated\NestedXml">
+  <select id="read" resultType="int">SELECT 5 /* a /* b */ #{ghost} */ + #{n}</select>
+</mapper>
+XML;
+        foreach ([
+            $compiler->compileXml($xml, NestedRead::class, dialect: SqlDialect::PgSql),
+            $compiler->compileAttributes(NestedRead::class, SqlDialect::PgSql),
+            $compiler->compileXml('<mapper namespace="Test\Generated\NestedHybrid"/>', NestedRead::class,
+                hybrid: new Mapper('Test\Generated\NestedHybrid'), dialect: SqlDialect::PgSql),
+        ] as $mapping) {
+            self::assertSame(['n'], $mapping->mapper->getStatement('read')->inputs->params);
+            self::assertSame(['n' => 'n'], $mapping->statement('read')->sql->primary->bindings);
+            self::assertSame([], $mapping->statement('read')->sql->alternatives);
+        }
+        try {
+            $compiler->compileXml($xml, NestedRead::class);
+            self::fail('Expected a dialect diagnostic');
+        } catch (MappingException $error) {
+            self::assertSame(2, $error->xmlLine);
+            self::assertSame('read', $error->statementId);
+            self::assertStringContainsString('--dialect pg', $error->getMessage());
+            self::assertStringNotContainsString('ghost', $error->getMessage());
+        }
+    }
+
+    public function testPostgresChecksAnUnfinishedBlockWithoutAnyPlaceholders(): void
+    {
+        $sql = 'SELECT 5 /* outer /* inner */';
+        $xml = '<mapper namespace="Test\Nested"><select id="read" resultType="int">' . $sql . '</select></mapper>';
+        $compiler = new MappingCompiler();
+        foreach ([SqlDialect::MySql, SqlDialect::MariaDb, SqlDialect::Sqlite] as $dialect) {
+            self::assertSame($sql, $compiler->compileXml($xml, dialect: $dialect)->statement('read')->sql->primary->sql);
+        }
+        $this->expectException(MappingException::class);
+        $this->expectExceptionMessage('Unclosed SQL');
+        $compiler->compileXml($xml, dialect: SqlDialect::PgSql);
+    }
+
+    public function testCommentDelimitersInLiteralsAndLineCommentsAreData(): void
+    {
+        $xml = <<<'XML'
+<mapper namespace="Test\Nested"><select id="read" resultType="array">
+  SELECT '/* a /* b */', $tag$/* a /* b */$tag$, #{n} -- /* outer /* inner */ #{ghost}
+</select></mapper>
+XML;
+        foreach ([null, SqlDialect::PgSql] as $target) {
+            $source = $target === null ? str_replace('$tag$', "'", $xml) : $xml;
+            $plan = (new MappingCompiler())->compileXml($source, dialect: $target)->statement('read')->sql;
+            self::assertSame(['n' => 'n'], $plan->primary->bindings);
+        }
+    }
+
+    public function testSeparateBlocksDoNotChangeTheSignatureOfADashExpression(): void
+    {
+        $xml = <<<'XML'
+<mapper namespace="Test\Adjacent">
+  <select id="read" resultType="int">SELECT /* a */ 5 /* b */ --2 + #{n}</select>
+  <select id="line" resultType="int">SELECT 5 --note /* ignored</select>
+</mapper>
+XML;
+        $mapping = (new MappingCompiler())->compileXml($xml, dialect: SqlDialect::PgSql);
+        self::assertSame(['n'], $mapping->mapper->getStatement('read')->inputs->params);
+        self::assertSame([], $mapping->statement('read')->sql->primary->bindings);
+        self::assertSame('SELECT 5', trim($mapping->statement('line')->sql->primary->sql));
+    }
+
     public static function incompatibleStatements(): iterable
     {
         $pg = '<insert id="write" upsert="pg" upsertConflict="id">INSERT INTO t(id) VALUES(1)</insert>';
@@ -83,9 +162,9 @@ final class SqlTargetTest extends TestCase
 XML;
         $compiler = new MappingCompiler();
         $portable = $compiler->compileXml($xml, dialect: SqlDialect::Sqlite);
-        self::assertStringContainsString('ON CONFLICT (id) DO NOTHING RETURNING id', $portable->sql['put']->primary->sql);
+        self::assertStringContainsString('ON CONFLICT (id) DO NOTHING RETURNING id', $portable->statement('put')->sql->primary->sql);
         $archive = $compiler->compileXml($xml, profile: 'archive', dialect: SqlDialect::MariaDb);
-        self::assertStringContainsString('ON DUPLICATE KEY UPDATE', $archive->sql['put']->primary->sql);
+        self::assertStringContainsString('ON DUPLICATE KEY UPDATE', $archive->statement('put')->sql->primary->sql);
         $this->expectExceptionMessage('upsert="mysql"');
         $compiler->compileXml($xml, dialect: SqlDialect::MySql);
     }
@@ -100,9 +179,9 @@ XML;
 XML;
         $generator = new StubGenerator();
         $compiler = new MappingCompiler();
-        $expected = $generator->generate($compiler->compileXml($xml));
+        $expected = $generator->generate($compiler->compileXml($xml))->all();
         foreach (SqlDialect::cases() as $dialect) {
-            self::assertSame($expected, $generator->generate($compiler->compileXml($xml, dialect: $dialect)));
+            self::assertSame($expected, $generator->generate($compiler->compileXml($xml, dialect: $dialect))->all());
         }
     }
 
@@ -110,16 +189,16 @@ XML;
     {
         $compiler = new MappingCompiler();
         $attribute = $compiler->compileAttributes(AnnotatedTarget::class, SqlDialect::PgSql);
-        self::assertSame([], $attribute->sql['read']->primary->bindings);
-        self::assertSame([], $attribute->sql['read']->alternatives);
+        self::assertSame([], $attribute->statement('read')->sql->primary->bindings);
+        self::assertSame([], $attribute->statement('read')->sql->alternatives);
         $hybrid = $compiler->compileXml(
             '<mapper namespace="Test\Generated\AnnotatedTarget"/>',
             interface: AnnotatedTarget::class,
             hybrid: new Mapper('Test\Generated\AnnotatedTarget'),
             dialect: SqlDialect::MySql,
         );
-        self::assertSame(['n' => 'n'], $hybrid->sql['read']->primary->bindings);
-        self::assertSame([], $hybrid->sql['read']->alternatives);
+        self::assertSame(['n' => 'n'], $hybrid->statement('read')->sql->primary->bindings);
+        self::assertSame([], $hybrid->statement('read')->sql->alternatives);
     }
 
     public function testSqliteExecutesTheConflictClauseAndReturnsTheUpdatedRow(): void
@@ -132,9 +211,7 @@ XML;
 </mapper>
 XML;
         $mapping = (new MappingCompiler())->compileXml($sql, dialect: SqlDialect::Sqlite);
-        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $registry = new ClientRegistry();
         $registry->register('default', static fn() => new PdoClient(new SqliteAccess([])));
         $registry->get('default')->update('CREATE TABLE tags (id INTEGER PRIMARY KEY, title TEXT)');
@@ -196,7 +273,7 @@ SQL;
             };
             $mapping = $compiler->compileXml('<mapper namespace="Test\Quote">'
                 . '<select id="read" resultType="array">' . $sql . '</select></mapper>', dialect: $target);
-            $plan = $mapping->sql['read'];
+            $plan = $mapping->statement('read')->sql;
             self::assertSame([], $plan->alternatives);
             self::assertSame(['user.id' => 'user__id'], $plan->keys);
             self::assertSame(['user__id' => 'user.id'], $plan->primary->bindings);
@@ -238,14 +315,12 @@ XML;
             hybrid: new Mapper('Test\Generated\AttributeQuotes'),
             dialect: SqlDialect::Sqlite,
         );
-        self::assertEquals($mapping->sql, $hybrid->sql);
-        self::assertNotNull($mapping->sql['quoted']->primary->nodes);
-        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
-            require_once $file;
-        }
+        self::assertEquals($mapping->statements, $hybrid->statements);
+        self::assertNotNull($mapping->statement('quoted')->sql->primary->nodes);
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $clients = new ClientRegistry();
         $clients->register('default', static fn() => new PdoClient(new SqliteAccess([])));
-        $mapper = \Test\Generated\AttributeQuotes\AttributeQuotesRegistry::create($clients);
+        $mapper = \Test\Generated\AttributeQuotes\AttributeQuotesRegistry::create($clients, new SessionContext());
         self::assertSame(['path' => 'C:\\'], $mapper->quoted(false, 7)[0]);
         self::assertSame(7, (int)$mapper->quoted(true, 7)[0]['n']);
     }

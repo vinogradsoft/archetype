@@ -10,8 +10,8 @@ use Archetype\Codegen\Ir\Sql\SqlSetNode;
 use Archetype\Codegen\Ir\Sql\SqlTextNode;
 use Archetype\Codegen\Ir\Sql\SqlWhereNode;
 use Archetype\Codegen\Ir\StatementIr;
-use Archetype\Codegen\Runtime\SqlFragments;
-use Archetype\Database\SqlDialect;
+use Archetype\Sql\SqlDialect;
+use Archetype\Sql\SqlFragments;
 
 /**
  * @internal
@@ -27,10 +27,10 @@ final class FieldSetPlanner
         array $nodes,
         SqlDialect $dialect,
     ): ?FieldSetPlan {
-        if ($statement->getTextSubstitution() !== null || ($bindings->inputs['fields']->type->name ?? null) !== 'array') {
+        if ($statement->textSubstitution !== null || ($bindings->inputs['fields']->type->name ?? null) !== 'array') {
             return null;
         }
-        if ($statement->getKind() === StatementIr::KIND_UPDATE && count($nodes) === 3) {
+        if ($statement->kind === StatementIr::KIND_UPDATE) {
             $update = self::update($nodes, $dialect);
             if ($update !== null) {
                 return new FieldSetPlan($update, []);
@@ -49,11 +49,11 @@ final class FieldSetPlanner
     /** @return array<string, true>|null Fixed field keys of a single, unconditional SET. */
     public static function assignmentKeys(StatementIr $statement): ?array
     {
-        if ($statement->getTextSubstitution() !== null) {
+        if ($statement->textSubstitution !== null) {
             return null;
         }
         $keys = null;
-        foreach ($statement->getSqlNodes() ?? [] as $node) {
+        foreach ($statement->sqlNodes ?? [] as $node) {
             if ($node instanceof SqlTextNode || $node instanceof SqlWhereNode) {
                 continue;
             }
@@ -78,21 +78,16 @@ final class FieldSetPlanner
      */
     private static function update(array $nodes, SqlDialect $dialect): ?array
     {
-        [$head, $set, $tail] = array_values($nodes);
-        if (!$head instanceof SqlTextNode || !$set instanceof SqlSetNode || !$tail instanceof SqlTextNode
-            || $head->getTextParams() !== [] || $tail->getTextParams() !== []) {
+        $update = FieldAssignments::update($nodes);
+        if ($update === null) {
             return null;
         }
+        [$head, $parts, $tail] = $update;
         // A quoted span may cross a dynamic boundary. Only fold independent fragments.
         if (strpbrk($head->getSql(), "'\"`\0") !== false || rtrim($head->getSql()) === $head->getSql()
             || ltrim($tail->getSql()) === $tail->getSql()) {
             return null;
         }
-        $parts = FieldAssignments::parts($set);
-        if ($parts === null) {
-            return null;
-        }
-
         $padding = null;
         foreach ($parts as $i => $part) {
             $raw = $part['sql'];

@@ -7,6 +7,8 @@ final class MapperIr
 {
     use SealableIr;
 
+    private const array MUTABLE_MAPS = ['resultMaps', 'embeddableMaps', 'propertyMaps', 'writeMaps', 'criteria'];
+
     /** @var array<string, ResultMapIr> */
     private array $resultMaps = [];
 
@@ -57,14 +59,34 @@ final class MapperIr
         private readonly string $namespace
     ) {}
 
+    /** @internal Isolate a partial check. Only mutable containers and the selected variants need a copy. */
+    public function snapshot(): self
+    {
+        $this->assertMutable();
+        $copy = clone $this;
+        foreach (self::MUTABLE_MAPS as $group) {
+            foreach ($copy->$group as $id => $item) {
+                $copy->{$group}[$id] = clone $item;
+            }
+        }
+        // Resolve on the copy so even the original profile's statement cache stays untouched.
+        $selected = $copy->getStatements();
+        $copy->statementVariants = [];
+        $copy->activeStatements = null;
+        foreach ($selected as $statement) {
+            $copy->addStatement(clone $statement);
+        }
+        return $copy;
+    }
+
     /** @internal Freeze every variant, including inactive profiles held by a draft. */
     public function seal(): void
     {
         if ($this->sealed) {
             return;
         }
-        foreach ([$this->resultMaps, $this->embeddableMaps, $this->propertyMaps, $this->writeMaps, $this->criteria] as $maps) {
-            foreach ($maps as $map) {
+        foreach (self::MUTABLE_MAPS as $group) {
+            foreach ($this->$group as $map) {
                 $map->seal();
             }
         }
@@ -288,7 +310,7 @@ final class MapperIr
         $this->assertMutable();
         $id = $map->getId();
         if (isset($this->resultMaps[$id])) {
-            throw new \RuntimeException("Duplicate resultMap id: {$id}");
+            throw new DuplicateDeclarationException('resultMap', 'id', $id);
         }
         $this->resultMaps[$id] = $map;
     }
@@ -304,79 +326,15 @@ final class MapperIr
         return $this->resultMaps;
     }
 
-    /** Row limits would truncate a collection assembled from this same result set. */
-    public function hasJoinedCollection(string $resultMapId): bool
-    {
-        $pending = [$resultMapId];
-        $seen = [];
-        while ($pending !== []) {
-            $id = array_pop($pending);
-            if (isset($seen[$id])) {
-                continue;
-            }
-            $seen[$id] = true;
-            $map = $this->getResultMap($id);
-            if ($map === null) {
-                continue; // The parser reports unknown targets with the relation name.
-            }
-            foreach ($map->getCollections() as $collection) {
-                if ($collection->getResultMapId() !== null) {
-                    return true;
-                }
-            }
-            foreach ($map->getAssociations() as $association) {
-                $target = $association->getResultMapId();
-                if ($target !== null) {
-                    $pending[] = $target;
-                }
-            }
-        }
-        return false;
-    }
-
     /** The target may be joined inline or selected by a secondary statement. */
     public function relationTarget(RelationMapIr $relation): ?ResultMapIr
     {
         $id = $relation->getResultMapId();
         $select = $relation->getSelectId();
         if ($id === null && $select !== null) {
-            $id = $this->getStatement($select)?->getResultMapId();
+            $id = $this->getStatement($select)?->resultMapId;
         }
         return $id === null ? null : $this->getResultMap($id);
-    }
-
-    /** @return list<ResultMapIr> The declared target and its explicit discriminator cases. */
-    public function relationTargets(RelationMapIr $relation): array
-    {
-        $target = $this->relationTarget($relation);
-        if ($target === null) {
-            return [];
-        }
-        $maps = [$target];
-        foreach (array_unique($target->getDiscriminatorCases()) as $id) {
-            $maps[] = $this->getResultMap($id) ?? throw new \LogicException("Unknown discriminator case '{$id}'");
-        }
-        return $maps;
-    }
-
-    /** @return list<string> Local column aliases including prefixed embeddable fields. */
-    public function resultMapColumns(ResultMapIr $map): array
-    {
-        $columns = [];
-        foreach ($map->getFields() as $field) {
-            $columns[] = $field->getColumn();
-        }
-        foreach ($map->getEmbeddables() as $embeddable) {
-            $embeddableMap = $this->getEmbeddableMap($embeddable->getMapId());
-            if ($embeddableMap === null) {
-                continue;
-            }
-            $prefix = $embeddable->getColumnPrefix() ?? '';
-            foreach ($embeddableMap->getFields() as $field) {
-                $columns[] = $prefix . $field->getColumn();
-            }
-        }
-        return $columns;
     }
 
     public function findResultMapByType(string $type): ?ResultMapIr
@@ -395,7 +353,7 @@ final class MapperIr
         $this->assertMutable();
         $id = $map->getId();
         if (isset($this->embeddableMaps[$id])) {
-            throw new \RuntimeException("Duplicate embeddableMap id: {$id}");
+            throw new DuplicateDeclarationException('embeddableMap', 'id', $id);
         }
         $this->embeddableMaps[$id] = $map;
     }
@@ -416,7 +374,7 @@ final class MapperIr
         $this->assertMutable();
         $id = $map->getId();
         if (isset($this->propertyMaps[$id])) {
-            throw new \RuntimeException("Duplicate propertyMap id: {$id}");
+            throw new DuplicateDeclarationException('propertyMap', 'id', $id);
         }
         $this->propertyMaps[$id] = $map;
         $this->defaultPropertyMapIds[ltrim($map->getType(), '\\')] ??= $id;
@@ -444,7 +402,7 @@ final class MapperIr
         $this->assertMutable();
         $id = $map->getId();
         if (isset($this->writeMaps[$id])) {
-            throw new \RuntimeException("Duplicate writeMap id: {$id}");
+            throw new DuplicateDeclarationException('writeMap', 'id', $id);
         }
         $this->writeMaps[$id] = $map;
     }
@@ -465,7 +423,7 @@ final class MapperIr
         $this->assertMutable();
         $id = $criteria->getId();
         if (isset($this->criteria[$id])) {
-            throw new \RuntimeException("Duplicate criteria id: {$id}");
+            throw new DuplicateDeclarationException('criteria', 'id', $id);
         }
         $this->criteria[$id] = $criteria;
     }
@@ -486,7 +444,7 @@ final class MapperIr
         $this->assertMutable();
         $id = $projection->getId();
         if (isset($this->projections[$id])) {
-            throw new \RuntimeException("Duplicate projection id: {$id}");
+            throw new DuplicateDeclarationException('projection', 'id', $id);
         }
         $this->projections[$id] = $projection;
     }
@@ -507,7 +465,7 @@ final class MapperIr
         $this->assertMutable();
         $id = $pagination->getId();
         if (isset($this->paginations[$id])) {
-            throw new \RuntimeException("Duplicate pagination id: {$id}");
+            throw new DuplicateDeclarationException('pagination', 'id', $id);
         }
         $this->paginations[$id] = $pagination;
     }
@@ -515,16 +473,6 @@ final class MapperIr
     public function getPagination(string $id): ?PaginationIr
     {
         return $this->paginations[$id] ?? null;
-    }
-
-    public function getCriteriaPage(StatementIr $statement): ?PaginationIr
-    {
-        $id = $statement->getPaginationId();
-        if ($statement->getCriteriaId() === null || $id === null) {
-            return null;
-        }
-        $page = $this->getPagination($id);
-        return $page?->getMode() === PaginationIr::MODE_OFFSET ? $page : null;
     }
 
     /** @return array<string, PaginationIr> */
@@ -536,31 +484,16 @@ final class MapperIr
     public function addStatement(StatementIr $statement): void
     {
         $this->assertMutable();
-        $id = $statement->getId();
-        $profileKey = $statement->getProfile() ?? '';
+        $id = $statement->id;
+        $profileKey = $statement->profile ?? '';
         if (!isset($this->statementVariants[$id])) {
             $this->statementVariants[$id] = [];
         }
         if (isset($this->statementVariants[$id][$profileKey])) {
-            $profileLabel = $statement->getProfile() ?? 'fallback';
-            throw new \RuntimeException("Duplicate statement id: {$id} (profile {$profileLabel})");
+            throw new DuplicateDeclarationException('statement', 'id', $id, $statement->profile);
         }
         $this->statementVariants[$id][$profileKey] = $statement;
         $this->activeStatements = null;
-    }
-
-    /** @return array<string, StatementIr> Selected statements in interface declaration order. */
-    public function repositoryStatements(): array
-    {
-        if ($this->interface === null) {
-            return [];
-        }
-        $statements = [];
-        foreach ($this->interface->methods as $name => $_) {
-            $statements[$name] = $this->getStatement($name)
-                ?? throw new \RuntimeException("Interface method has no statement: {$this->interface->name}::{$name}()");
-        }
-        return $statements;
     }
 
     public function getStatement(string $id): ?StatementIr

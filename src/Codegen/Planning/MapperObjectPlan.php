@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Planning;
 
+use Archetype\Codegen\Analysis\Discriminator;
 use Archetype\Codegen\Ir\EmbeddableMapIr;
 use Archetype\Codegen\Ir\ResultMapIr;
 
@@ -10,16 +11,21 @@ use Archetype\Codegen\Ir\ResultMapIr;
 final readonly class MapperObjectPlan
 {
     /**
-     * @param array<string, HydrationPlan> $results
-     * @param array<string, HydrationPlan> $embedded
+     * @param array<string, HydrationPlan<ResultMapIr>> $results
+     * @param array<string, HydrationPlan<EmbeddableMapIr>> $embedded
+     * @param array<string, Discriminator> $discriminators
+     * @param array<string, true> $untrackedRefresh Maps that can refresh properties outside their snapshots.
      */
     public function __construct(
         public array $results,
         public array $embedded,
+        public array $discriminators,
+        public array $untrackedRefresh,
     ) {}
 
-    public function forMap(ResultMapIr|EmbeddableMapIr $map): HydrationPlan
+    public function path(ResultMapIr $map, string $path): MappedPath
     {
-        return $map instanceof ResultMapIr ? $this->results[$map->getId()] : $this->embedded[$map->getId()];
+        return $this->results[$map->getId()]->paths[$path]
+            ?? throw new \LogicException("Unplanned property read '{$map->getId()}.{$path}'");
     }
 }

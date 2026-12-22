@@ -3,8 +3,9 @@ declare(strict_types=1);
 
 namespace Archetype\Database;
 
-use Archetype\Codegen\Runtime\SqlClauses;
-use Archetype\Codegen\Runtime\SqlParameters;
+use Archetype\Sql\SqlClauses;
+use Archetype\Sql\SqlDialect;
+use Archetype\Sql\SqlParameters;
 use PDO;
 use PDOException;
 use PDOStatement;
@@ -364,9 +365,12 @@ final class PdoClient implements Client, StatementCacheStatsProvider, ReturningC
 
         $sql = $query;
         $bindings = [];
-        if ($this->getDriverName() === 'mysql' && substr_count($query, ':') > 1) {
+        $driver = $this->getDriverName();
+        if ($driver === 'mysql' && substr_count($query, ':') > 1) {
             // Native MySQL prepares need a distinct name for each occurrence.
             ['sql' => $sql, 'bindings' => $bindings] = SqlParameters::planNamedPlaceholders($query);
+        } elseif ($driver === 'pgsql') {
+            $sql = SqlParameters::forPostgresPrepare($query);
         }
         $stmt = $this->connection->prepare($sql);
         if ($stmt === false) {
@@ -444,7 +448,11 @@ final class PdoClient implements Client, StatementCacheStatsProvider, ReturningC
         foreach ($bindValues as $key => $raw) {
             $type = $this->bindingType($raw);
             $value = is_array($raw) ? $raw[0] : $raw;
-            if ($named && (!is_string($key) || $key === '')) {
+            if (is_string($key) && $key !== '') {
+                $slot = $key;
+            } elseif (!$named && is_int($key)) {
+                $slot = $key + 1;
+            } else {
                 throw new \InvalidArgumentException('Named parameter key must be a non-empty string');
             }
             if ($type === PDO::PARAM_LOB && is_resource($value)) {
@@ -456,7 +464,6 @@ final class PdoClient implements Client, StatementCacheStatsProvider, ReturningC
                     throw new \RuntimeException('Failed to read a binary PDO parameter.');
                 }
             }
-            $slot = $named ? $key : $key + 1;
             if ($type === PDO::PARAM_LOB) {
                 $entry->lobSlots[] = $slot;
             }

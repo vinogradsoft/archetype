@@ -5,28 +5,33 @@ namespace Test\Integration;
 
 require_once __DIR__ . '/Support/L2CacheFailureDoubles.php';
 
-use Archetype\Cache\RegionsConfiguration;
-use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
+use Archetype\Codegen\MappingException;
 use Archetype\Database\Client;
-use Archetype\Database\ClientRegistry;
 use Archetype\Database\NoopTransactionExecutor;
 use Archetype\Database\TransactionExecutor;
 use PHPUnit\Framework\TestCase;
-use Test\Integration\Support\L2FailureFactory;
+use Test\Integration\Support\CollectionCacheFixture;
 use Test\Integration\Support\L2FailureRegion;
-use Test\Integration\Support\L2FailureTimestampRegion;
+use Test\Support\GeneratedClasses;
 
 final class CodegenCollectionCacheDetachLookupRuntimeTest extends TestCase
 {
+    private const string FIXTURE = __DIR__ . '/../fixtures/xml/codegen/codegen-relation-detach-collection-cache-lookup.xml';
     private const COLLECTION_REGION = 'users.projects.detach.lookup';
     private const RELATION_ID = 'Archetype\\Codegen\\Relations\\ExampleDetachLookupCache\\User::projects';
 
-    private static bool $generated = false;
-
     public static function setUpBeforeClass(): void
     {
-        self::ensureGenerated();
+        GeneratedClasses::loadXml(self::FIXTURE);
+    }
+
+    public function testDetachCannotReadTheOwnerOfAnotherChild(): void
+    {
+        $xml = str_replace('id = #{project.id}', 'id = #{project.id} + 1', file_get_contents(self::FIXTURE));
+        $this->expectException(MappingException::class);
+        $this->expectExceptionMessageMatches("/::projects.*WHERE.*'id'.*detachProjectByLookup/");
+        (new MappingCompiler())->compileXml($xml);
     }
 
     public function testDetachByChildIdUsesLookupToEvictOwnerCollectionKey(): void
@@ -90,57 +95,15 @@ final class CodegenCollectionCacheDetachLookupRuntimeTest extends TestCase
         DetachLookupCollectionCacheTestClient $client,
         L2FailureRegion $collectionRegion
     ): object {
-        $registry = new ClientRegistry();
-        $registry->register('default', static fn(): Client => $client);
-
-        return \Archetype\Codegen\Relations\ExampleDetachLookupCache\ExampleDetachLookupCacheRegistry::create(
-            $registry,
-            new L2FailureFactory(
-                new RegionsConfiguration(0, [
-                    self::COLLECTION_REGION => 0,
-                ]),
-                [],
-                [self::COLLECTION_REGION => $collectionRegion],
-                [],
-                new L2FailureTimestampRegion('timestamps')
-            )
+        return CollectionCacheFixture::mapper(
+            \Archetype\Codegen\Relations\ExampleDetachLookupCache\ExampleDetachLookupCacheRegistry::create(...),
+            $client, $collectionRegion,
         );
     }
 
     private static function collectionKey(array $params): string
     {
         return md5(self::RELATION_ID . "\0" . serialize($params));
-    }
-
-    private static function ensureGenerated(): void
-    {
-        if (self::$generated) {
-            return;
-        }
-
-        $compiler = new MappingCompiler();
-        $generator = new StubGenerator();
-        $outDir = self::rootPath('var/generated');
-        $files = [];
-
-        $mapping = $compiler->compileFile(
-            self::rootPath('tests/fixtures/xml/codegen/codegen-relation-detach-collection-cache-lookup.xml')
-        );
-        foreach ($generator->write($mapping, $outDir) as $file) {
-            $files[$file] = true;
-        }
-
-        foreach (array_keys($files) as $file) {
-            require_once $file;
-        }
-
-        self::$generated = true;
-    }
-
-    private static function rootPath(string $relative): string
-    {
-        $root = dirname(__DIR__, 2);
-        return rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $relative;
     }
 }
 

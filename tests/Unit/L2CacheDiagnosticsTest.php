@@ -3,17 +3,41 @@ declare(strict_types=1);
 
 namespace Test\Unit;
 
+use Archetype\Cache\ArrayL2CacheFactory;
 use Archetype\Cache\L2CacheApi;
 use Archetype\Cache\L2CacheDiagnostics;
-use Archetype\Cache\L2CacheFactory;
-use Archetype\Cache\Region;
 use Archetype\Cache\RegionsConfiguration;
 use Archetype\Cache\StatisticsCacheLogger;
-use Archetype\Cache\TimestampRegion;
 use PHPUnit\Framework\TestCase;
 
 final class L2CacheDiagnosticsTest extends TestCase
 {
+    public function testDecimalRegionNamesUseTheSameLexicalOrderAsTheRuntime(): void
+    {
+        $cache = $this->createStub(L2CacheApi::class);
+        $cache->method('queryCacheRegions')->willReturn(['2', '10', '0']);
+        self::assertSame([0, 10, 2], array_keys((new L2CacheDiagnostics($cache))->summary()['regions']));
+    }
+
+    public function testSummaryWithoutFactoryOrStatisticsHasSortedUniqueRegionsAndZeroCounters(): void
+    {
+        $api = $this->createStub(L2CacheApi::class);
+        $api->method('entityCacheRegions')->willReturn([' users ', 'users', '  ']);
+        $api->method('collectionCacheRegions')->willReturn(['posts', 'users']);
+        $api->method('queryCacheRegions')->willReturn(['0']);
+        $summary = (new L2CacheDiagnostics($api))->summary();
+        $zeros = [
+            'hits' => 0, 'misses' => 0, 'puts' => 0, 'evictions' => 0, 'regionEvictions' => 0, 'hitRate' => 0.0,
+        ];
+        self::assertSame(['defaultLifetime' => 0], $summary['configuration']);
+        self::assertSame($zeros, $summary['totals']);
+        self::assertSame([0, 'posts', 'users'], array_keys($summary['regions']));
+        self::assertSame([
+            'kinds' => ['collection', 'entity'], 'lifetime' => 0, 'explicitLifetime' => false,
+        ] + $zeros, $summary['regions']['users']);
+        self::assertSame(['query'], $summary['regions']['0']['kinds']);
+    }
+
     public function testSummaryMergesDeclaredRegionsWithStatsAndLifetimes(): void
     {
         $cacheApi = new class () implements L2CacheApi {
@@ -67,96 +91,7 @@ final class L2CacheDiagnosticsTest extends TestCase
             }
         };
 
-        $region = new class () implements Region {
-            public function getName(): string
-            {
-                return 'memory';
-            }
-
-            public function get(string $key): mixed
-            {
-                return null;
-            }
-
-            public function put(string $key, mixed $value, int $lifetime): void
-            {
-            }
-
-            public function evict(string $key): void
-            {
-            }
-
-            public function evictAll(): void
-            {
-            }
-        };
-
-        $timestampRegion = new class () implements TimestampRegion {
-            public function getName(): string
-            {
-                return 'timestamps';
-            }
-
-            public function get(string $key): mixed
-            {
-                return null;
-            }
-
-            public function put(string $key, mixed $value, int $lifetime): void
-            {
-            }
-
-            public function evict(string $key): void
-            {
-            }
-
-            public function evictAll(): void
-            {
-            }
-
-            public function getTimestamp(string $key): ?int
-            {
-                return null;
-            }
-
-            public function update(string $key): void
-            {
-            }
-        };
-
-        $factory = new class (new RegionsConfiguration(30, ['users.entity' => 60, 'users.list' => 15]), $region, $timestampRegion) implements L2CacheFactory {
-            public function __construct(
-                private readonly RegionsConfiguration $config,
-                private readonly Region $region,
-                private readonly TimestampRegion $timestampRegion
-            ) {}
-
-            public function getRegionsConfiguration(): RegionsConfiguration
-            {
-                return $this->config;
-            }
-
-            public function getEntityRegion(string $regionName): Region
-            {
-                return $this->region;
-            }
-
-            public function getCollectionRegion(string $regionName): Region
-            {
-                return $this->region;
-            }
-
-            public function getQueryRegion(string $regionName): Region
-            {
-                return $this->region;
-            }
-
-            public function getTimestampRegion(string $regionName = 'timestamps'): TimestampRegion
-            {
-                return $this->timestampRegion;
-            }
-        };
-
+        $factory = new ArrayL2CacheFactory(new RegionsConfiguration(30, ['users.entity' => 60, 'users.list' => 15]));
         $logger = new StatisticsCacheLogger();
         $logger->hit('users.entity', 'u:1');
         $logger->miss('users.entity', 'u:2');

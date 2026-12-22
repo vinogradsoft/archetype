@@ -12,6 +12,7 @@ use Archetype\Codegen\Ir\Sql\SqlWhereNode;
 use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\MappingException;
 use PHPUnit\Framework\TestCase;
+use Test\Support\ProjectRoot;
 
 final class CodegenDynamicSqlTest extends TestCase
 {
@@ -53,7 +54,7 @@ XML;
     public function testDynamicSqlIsParsed(): void
     {
         $parser = new MappingCompiler();
-        $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-user-dynamic.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/codegen/codegen-user-dynamic.xml');
 
         $this->assertFileExists($path);
         $mapper = $parser->validateFile($path);
@@ -61,27 +62,27 @@ XML;
         $findUsers = $mapper->getStatement('findUsers');
         $this->assertNotNull($findUsers);
         $this->assertTrue($findUsers->isDynamic());
-        $this->assertContains('username', $findUsers->getTestParams());
-        $this->assertContains('uuid', $findUsers->getTestParams());
-        $this->assertContains('username', $findUsers->getParamNames());
-        $this->assertContains('uuid', $findUsers->getParamNames());
+        $this->assertContains('username', $findUsers->inputs->testParams);
+        $this->assertContains('uuid', $findUsers->inputs->testParams);
+        $this->assertContains('username', $findUsers->inputs->params);
+        $this->assertContains('uuid', $findUsers->inputs->params);
 
         $findByStatus = $mapper->getStatement('findByStatus');
         $this->assertNotNull($findByStatus);
         $this->assertTrue($findByStatus->isDynamic());
-        $this->assertContains('status', $findByStatus->getTestParams());
-        $this->assertNotContains('status', $findByStatus->getParamNames());
+        $this->assertContains('status', $findByStatus->inputs->testParams);
+        $this->assertNotContains('status', $findByStatus->inputs->params);
 
         $updateUser = $mapper->getStatement('updateUser');
         $this->assertNotNull($updateUser);
         $this->assertTrue($updateUser->isDynamic());
-        $this->assertContains('id', $updateUser->getParamNames());
+        $this->assertContains('id', $updateUser->inputs->params);
     }
 
     public function testChooseWithoutWhenIsRejected(): void
     {
         $parser = new MappingCompiler();
-        $path = $this->rootPath('tests/fixtures/xml/dynamic/dynamic-choose-missing-when.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/dynamic/dynamic-choose-missing-when.xml');
 
         $this->assertFileExists($path);
         $this->expectException(MappingException::class);
@@ -91,7 +92,7 @@ XML;
     public function testChooseDuplicateOtherwiseIsRejected(): void
     {
         $parser = new MappingCompiler();
-        $path = $this->rootPath('tests/fixtures/xml/dynamic/dynamic-choose-duplicate-otherwise.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/dynamic/dynamic-choose-duplicate-otherwise.xml');
 
         $this->assertFileExists($path);
         $this->expectException(MappingException::class);
@@ -101,7 +102,7 @@ XML;
     public function testInvalidTestExpressionIsRejected(): void
     {
         $parser = new MappingCompiler();
-        $path = $this->rootPath('tests/fixtures/xml/dynamic/dynamic-invalid-test-syntax.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/dynamic/dynamic-invalid-test-syntax.xml');
 
         $this->assertFileExists($path);
         $this->expectException(MappingException::class);
@@ -111,7 +112,7 @@ XML;
     public function testUnknownTestParamIsRejected(): void
     {
         $parser = new MappingCompiler();
-        $path = $this->rootPath('tests/fixtures/xml/dynamic/dynamic-unknown-test-param.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/dynamic/dynamic-unknown-test-param.xml');
 
         $this->assertFileExists($path);
         $this->expectException(MappingException::class);
@@ -121,7 +122,7 @@ XML;
     public function testForeachAndTrimAreParsed(): void
     {
         $parser = new MappingCompiler();
-        $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-user-foreach.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/codegen/codegen-user-foreach.xml');
 
         $this->assertFileExists($path);
         $mapper = $parser->validateFile($path);
@@ -129,13 +130,13 @@ XML;
         $statement = $mapper->getStatement('findByIds');
         $this->assertNotNull($statement);
         $this->assertTrue($statement->isDynamic());
-        $this->assertContains('ids', $statement->getForeachCollections());
-        $this->assertContains('status', $statement->getTestParams());
-        $this->assertContains('ids', $statement->getTestParams());
-        $this->assertContains('status', $statement->getParamNames());
-        $this->assertNotContains('ids', $statement->getParamNames());
+        $this->assertContains('ids', array_keys($statement->inputs->foreachCollections));
+        $this->assertContains('status', $statement->inputs->testParams);
+        $this->assertContains('ids', $statement->inputs->testParams);
+        $this->assertContains('status', $statement->inputs->params);
+        $this->assertNotContains('ids', $statement->inputs->params);
 
-        $nodes = $statement->getSqlNodes();
+        $nodes = $statement->sqlNodes;
         $this->assertNotNull($nodes);
         $foreach = $this->findForeachNode($nodes);
         $this->assertNotNull($foreach);
@@ -145,7 +146,7 @@ XML;
     public function testForeachUnknownCollectionIsRejected(): void
     {
         $parser = new MappingCompiler();
-        $path = $this->rootPath('tests/fixtures/xml/dynamic/dynamic-foreach-unknown-collection.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/dynamic/dynamic-foreach-unknown-collection.xml');
 
         $this->assertFileExists($path);
         $this->expectException(MappingException::class);
@@ -155,7 +156,7 @@ XML;
     public function testForeachInvalidItemIsRejected(): void
     {
         $parser = new MappingCompiler();
-        $path = $this->rootPath('tests/fixtures/xml/dynamic/dynamic-foreach-invalid-item.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/dynamic/dynamic-foreach-invalid-item.xml');
 
         $this->assertFileExists($path);
         $this->expectException(MappingException::class);
@@ -165,7 +166,7 @@ XML;
     public function testForeachInvalidTypeIsRejected(): void
     {
         $parser = new MappingCompiler();
-        $path = $this->rootPath('tests/fixtures/xml/dynamic/dynamic-foreach-invalid-type.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/dynamic/dynamic-foreach-invalid-type.xml');
 
         $this->assertFileExists($path);
         $this->expectException(MappingException::class);
@@ -175,7 +176,7 @@ XML;
     public function testForeachKeyValueAliasesAreParsed(): void
     {
         $parser = new MappingCompiler();
-        $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-user-foreach-map.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/codegen/codegen-user-foreach-map.xml');
 
         $this->assertFileExists($path);
         $mapper = $parser->validateFile($path);
@@ -184,7 +185,7 @@ XML;
         $this->assertNotNull($statement);
         $this->assertTrue($statement->isDynamic());
 
-        $nodes = $statement->getSqlNodes();
+        $nodes = $statement->sqlNodes;
         $this->assertNotNull($nodes);
         $foreach = $this->findForeachNode($nodes);
         $this->assertNotNull($foreach);
@@ -197,7 +198,7 @@ XML;
     public function testForeachEmptyBindIsParsed(): void
     {
         $parser = new MappingCompiler();
-        $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-user-foreach-empty-binds.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/codegen/codegen-user-foreach-empty-binds.xml');
 
         $this->assertFileExists($path);
         $mapper = $parser->validateFile($path);
@@ -206,7 +207,7 @@ XML;
         $this->assertNotNull($statement);
         $this->assertTrue($statement->isDynamic());
 
-        $nodes = $statement->getSqlNodes();
+        $nodes = $statement->sqlNodes;
         $this->assertNotNull($nodes);
         $foreach = $this->findForeachNode($nodes);
         $this->assertNotNull($foreach);
@@ -281,7 +282,7 @@ XML;
 
             $statement = $mapper->getStatement('findByIdsOrFallback');
             $this->assertNotNull($statement);
-            $nodes = $statement->getSqlNodes();
+            $nodes = $statement->sqlNodes;
             $this->assertNotNull($nodes);
             $foreach = $this->findForeachNode($nodes);
             $this->assertNotNull($foreach);
@@ -326,12 +327,6 @@ XML;
                 putenv('ARCHETYPE_MAPPER_FOREACH_EMPTY_BIND_ONLY=' . $prev);
             }
         }
-    }
-
-    private function rootPath(string $relative): string
-    {
-        $root = dirname(__DIR__, 2);
-        return rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $relative;
     }
 
     /**

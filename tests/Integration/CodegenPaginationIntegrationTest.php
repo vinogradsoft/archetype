@@ -5,13 +5,18 @@ namespace Test\Integration;
 
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
+use Archetype\Codegen\Php\GeneratedNames;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
+use Archetype\Mapper\SessionContext;
 use PHPUnit\Framework\TestCase;
 use Test\Generated\Bounds\BoundsRegistry;
 use Test\Generated\Bounds\EntryFilter;
 use Test\Generated\Bounds\OtherPage;
 use Test\Generated\Bounds\Page;
+use Test\Support\GeneratedClasses;
+use Test\Support\GeneratedClassSource;
+use Test\Support\ProjectRoot;
 use Test\Support\SqliteAccess;
 
 final class CodegenPaginationIntegrationTest extends TestCase
@@ -20,25 +25,26 @@ final class CodegenPaginationIntegrationTest extends TestCase
     {
         $compiler = new MappingCompiler();
         $generator = new StubGenerator();
-        $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-pagination.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/codegen/codegen-pagination.xml');
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
-        $files = $generator->generate($mapping);
+        $files = $generator->generate($mapping)->all();
 
         $paginationPath = 'Archetype/Codegen/Pagination/ExamplePagination/UserPage.php';
         $this->assertArrayHasKey($paginationPath, $files);
         $paginationCode = $files[$paginationPath];
         $this->assertStringContainsString('final class UserPage', $paginationCode);
-        $this->assertStringContainsString('function page', $paginationCode);
-        $this->assertStringContainsString('function limit', $paginationCode);
-        $this->assertStringContainsString('function offset', $paginationCode);
-        $this->assertStringContainsString('function apply', $paginationCode);
+        $paginationClass = GeneratedNames::queryClass($mapping->mapper->getNamespace(), 'UserPage');
+        $pagination = new GeneratedClassSource($paginationCode, $paginationClass);
+        foreach (['page', 'limit', 'offset', 'apply'] as $method) {
+            self::assertTrue($pagination->hasMethod($method), $paginationClass . '::' . $method);
+        }
 
         $dataAccessPath = 'Archetype/Codegen/Pagination/ExamplePagination/ExamplePaginationDataAccess.php';
         $this->assertArrayHasKey($dataAccessPath, $files);
-        $dataAccessCode = $files[$dataAccessPath];
-        $methodBlock = $this->extractMethodBlock($dataAccessCode, 'findUsers');
+        $dataAccess = new GeneratedClassSource($files[$dataAccessPath], $mapping->symbols->dataAccess);
+        $methodBlock = $dataAccess->publicMethod('findUsers');
         $this->assertStringContainsString('->apply($sql,', $methodBlock);
     }
 
@@ -62,15 +68,14 @@ final class CodegenPaginationIntegrationTest extends TestCase
   </select>
 </mapper>
 XML);
-        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
-            require_once $file;
-        }
+        self::assertSame(['Page', 'OtherPage'], $mapping->criteria['EntryFilter']->pageTypes);
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $db = new PdoClient(new SqliteAccess([]));
         $db->update('CREATE TABLE entries (id INTEGER PRIMARY KEY)');
         $db->update('INSERT INTO entries VALUES (1),(2),(3),(4),(5)');
         $clients = new ClientRegistry();
         $clients->register('default', static fn() => $db);
-        $repo = BoundsRegistry::create($clients);
+        $repo = BoundsRegistry::create($clients, new SessionContext());
         $page = (new Page())->page(3, 2);
         $filter = (new EntryFilter())->offset(1);
 
@@ -82,26 +87,6 @@ XML);
         self::assertSame([3, 4, 5], array_column($repo->entries($filter, new Page()), 'id'));
         self::assertSame([3], array_column($repo->entries($filter->limit(1), $page), 'id'));
         self::assertSame([2, 3], array_column($repo->entries(new EntryFilter(), $page->offset(1)), 'id'));
-    }
-
-    private function extractMethodBlock(string $code, string $method): string
-    {
-        $needle = "public function {$method}";
-        $start = strpos($code, $needle);
-        if ($start === false) {
-            $this->fail("Method not found: {$method}");
-        }
-        $next = strpos($code, "\n    public function ", $start + strlen($needle));
-        if ($next === false) {
-            return substr($code, $start);
-        }
-        return substr($code, $start, $next - $start);
-    }
-
-    private function rootPath(string $relative): string
-    {
-        $root = dirname(__DIR__, 2);
-        return rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $relative;
     }
 }
 

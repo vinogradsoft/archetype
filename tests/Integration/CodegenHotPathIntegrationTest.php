@@ -6,6 +6,8 @@ namespace Test\Integration;
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
 use PHPUnit\Framework\TestCase;
+use Test\Support\GeneratedClassSource;
+use Test\Support\ProjectRoot;
 
 final class CodegenHotPathIntegrationTest extends TestCase
 {
@@ -13,18 +15,18 @@ final class CodegenHotPathIntegrationTest extends TestCase
     {
         $compiler = new MappingCompiler();
         $generator = new StubGenerator();
-        $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-user.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/codegen/codegen-user.xml');
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
-        $files = $generator->generate($mapping);
+        $files = $generator->generate($mapping)->all();
 
         $dataAccessPath = 'Archetype/Codegen/User/ExampleUser/ExampleUserDataAccess.php';
         $this->assertArrayHasKey($dataAccessPath, $files);
-        $code = $files[$dataAccessPath];
+        $dataAccess = new GeneratedClassSource($files[$dataAccessPath], $mapping->symbols->dataAccess);
 
         foreach (['getUser', 'insertUser', 'renameUser', 'deleteUser'] as $method) {
-            $block = $this->extractMethodBlock($code, $method);
+            $block = $dataAccess->publicMethod($method);
             $this->assertDoesNotMatchRegularExpression('/\\bif\\s*\\(/', $block);
             $this->assertDoesNotMatchRegularExpression('/\\bforeach\\s*\\(/', $block);
             $this->assertStringNotContainsString('normalizeSql', $block);
@@ -37,10 +39,11 @@ final class CodegenHotPathIntegrationTest extends TestCase
 
     public function testDynamicUpdateCompilesKnownPropertyNamesInEveryTextFragment(): void
     {
-        $path = $this->rootPath('tests/fixtures/xml/e2e/e2e-user.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/e2e/e2e-user.xml');
         $mapping = (new MappingCompiler())->compileFile($path);
-        $files = (new StubGenerator())->generate($mapping);
-        $block = $this->extractMethodBlock($files['Archetype/E2E/User/UserDataAccess.php'], 'updateUser');
+        $files = (new StubGenerator())->generate($mapping)->all();
+        $dataAccess = new GeneratedClassSource($files['Archetype/E2E/User/UserDataAccess.php'], $mapping->symbols->dataAccess);
+        $block = $dataAccess->publicMethod('updateUser');
 
         self::assertStringContainsString('WHERE id = :user__id', $block);
         self::assertStringContainsString('name = :user__name', $block);
@@ -51,18 +54,18 @@ final class CodegenHotPathIntegrationTest extends TestCase
     {
         $compiler = new MappingCompiler();
         $generator = new StubGenerator();
-        $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-trim.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/codegen/codegen-trim.xml');
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
-        $files = $generator->generate($mapping);
+        $files = $generator->generate($mapping)->all();
 
         $dataAccessPath = 'Archetype/Codegen/Trim/ExampleTrim/ExampleTrimDataAccess.php';
         $this->assertArrayHasKey($dataAccessPath, $files);
-        $code = $files[$dataAccessPath];
+        $dataAccess = new GeneratedClassSource($files[$dataAccessPath], $mapping->symbols->dataAccess);
 
         foreach (['getUser', 'renameUser'] as $method) {
-            $block = $this->extractMethodBlock($code, $method);
+            $block = $dataAccess->publicMethod($method);
             $this->assertDoesNotMatchRegularExpression('/\\bif\\s*\\(/', $block);
             $this->assertDoesNotMatchRegularExpression('/\\bforeach\\s*\\(/', $block);
             $this->assertStringNotContainsString('normalizeSql', $block);
@@ -70,25 +73,5 @@ final class CodegenHotPathIntegrationTest extends TestCase
             $this->assertStringNotContainsString('applySet', $block);
             $this->assertStringNotContainsString('applyTrim', $block);
         }
-    }
-
-    private function extractMethodBlock(string $code, string $method): string
-    {
-        $needle = "public function {$method}";
-        $start = strpos($code, $needle);
-        if ($start === false) {
-            $this->fail("Method not found: {$method}");
-        }
-        $next = strpos($code, "\n    public function ", $start + strlen($needle));
-        if ($next === false) {
-            return substr($code, $start);
-        }
-        return substr($code, $start, $next - $start);
-    }
-
-    private function rootPath(string $relative): string
-    {
-        $root = dirname(__DIR__, 2);
-        return rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $relative;
     }
 }

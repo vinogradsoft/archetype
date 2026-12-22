@@ -22,7 +22,7 @@ final class L2CacheDiagnostics
      *     regionEvictions:int,
      *     hitRate:float
      *   },
-     *   regions: array<string, array{
+     *   regions: array<array-key, array{
      *     kinds:list<string>,
      *     lifetime:int,
      *     explicitLifetime:bool,
@@ -50,37 +50,30 @@ final class L2CacheDiagnostics
             $this->appendRegionKind($regionKinds, $region, 'query');
         }
 
-        ksort($regionKinds);
+        ksort($regionKinds, SORT_STRING);
 
         $regions = [];
-        foreach ($regionKinds as $region => $kinds) {
+        foreach ($regionKinds as $key => $kinds) {
+            $region = (string)$key;
             sort($kinds, SORT_STRING);
-            $stats = $this->statistics?->regionSummary($region) ?? $this->zeroStats();
+            $stats = $this->statistics?->regionSummary($region) ?? StatisticsCacheLogger::EMPTY_COUNTS;
             $regions[$region] = [
                 'kinds' => $kinds,
                 'lifetime' => $config?->getLifetime($region) ?? 0,
                 'explicitLifetime' => $config?->hasLifetime($region) ?? false,
-                'hits' => $stats['hits'],
-                'misses' => $stats['misses'],
-                'puts' => $stats['puts'],
-                'evictions' => $stats['evictions'],
-                'regionEvictions' => $stats['regionEvictions'],
+                ...$stats,
                 'hitRate' => $this->hitRate($stats['hits'], $stats['misses']),
             ];
         }
 
-        $totals = $this->statistics?->summary() ?? $this->zeroStats();
+        $totals = $this->statistics?->summary() ?? StatisticsCacheLogger::EMPTY_COUNTS;
 
         return [
             'configuration' => [
                 'defaultLifetime' => $config?->getDefaultLifetime() ?? 0,
             ],
             'totals' => [
-                'hits' => $totals['hits'],
-                'misses' => $totals['misses'],
-                'puts' => $totals['puts'],
-                'evictions' => $totals['evictions'],
-                'regionEvictions' => $totals['regionEvictions'],
+                ...$totals,
                 'hitRate' => $this->hitRate($totals['hits'], $totals['misses']),
             ],
             'regions' => $regions,
@@ -88,35 +81,19 @@ final class L2CacheDiagnostics
     }
 
     /**
-     * @param array<string, list<string>> $regionKinds
+     * @param array<array-key, list<string>> $regionKinds
      */
-    private function appendRegionKind(array &$regionKinds, string $regionName, ?string $kind): void
+    private function appendRegionKind(array &$regionKinds, string $regionName, string $kind): void
     {
-        $name = trim($regionName);
-        if ($name === '') {
+        $name = RegionKeySpace::declaredName($regionName);
+        if ($name === null) {
             return;
         }
 
-        if (!isset($regionKinds[$name])) {
-            $regionKinds[$name] = [];
-        }
-        if ($kind !== null && !in_array($kind, $regionKinds[$name], true)) {
+        $regionKinds[$name] ??= [];
+        if (!in_array($kind, $regionKinds[$name], true)) {
             $regionKinds[$name][] = $kind;
         }
-    }
-
-    /**
-     * @return array{hits:int, misses:int, puts:int, evictions:int, regionEvictions:int}
-     */
-    private function zeroStats(): array
-    {
-        return [
-            'hits' => 0,
-            'misses' => 0,
-            'puts' => 0,
-            'evictions' => 0,
-            'regionEvictions' => 0,
-        ];
     }
 
     private function hitRate(int $hits, int $misses): float

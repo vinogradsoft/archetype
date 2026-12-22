@@ -4,7 +4,7 @@
 
 ## ClientRegistry
 
-Сгенерированные `Registry::create()` и конструктор `DataAccess` принимают `ClientRegistryInterface`. Можно передать собственный реестр с методами `get()`, `has()` и `names()`. Встроенный `ClientRegistry` при первом обращении поручает создание подключения `PdoClientFactory`, `HttpClientFactory` или [вашей фабрике](#собственный-провайдер) и сохраняет клиент для следующих вызовов.
+Первый аргумент `Registry::create()` и конструктора `DataAccess` имеет тип `ClientRegistryInterface`. Фабрике маппера также нужен [`SessionContext`](identity-map.md#как-разделить-одну-карту-между-мапперами). Можно передать собственный реестр с методами `get()`, `has()` и `names()`. Встроенный `ClientRegistry` при первом обращении поручает создание подключения `PdoClientFactory`, `HttpClientFactory` или [вашей фабрике](#собственный-провайдер) и сохраняет клиент для следующих вызовов.
 
 ```php
 use Archetype\Database\ClientRegistry;
@@ -53,7 +53,7 @@ $rows = $client->select('SELECT 1 AS connected');
 echo $rows[0]['connected'], PHP_EOL;
 ```
 
-При успешном подключении вы увидите `1`. Теперь можно передать `$clients` в `UserRegistry::create($clients)`. Метод `has('default')` проверяет только наличие регистрации. При ошибке соединения одного `has()` для диагностики недостаточно.
+При успешном подключении вы увидите `1`. Теперь можно создать самостоятельный маппер через `UserRegistry::create($clients, new \Archetype\Mapper\SessionContext())`. Метод `has('default')` проверяет только наличие регистрации. При ошибке соединения одного `has()` для диагностики недостаточно.
 
 ### Методы реестра
 
@@ -123,7 +123,7 @@ echo $clients->get('reports')->select('SELECT amount FROM totals')[0]['amount'],
 
 Если один провайдер регистрирует несколько клиентов, реализуйте `ClientProviderInterface`. Метод `register(ClientRegistrationInterface $registry, string $name, array $params): void` получает доступ к регистрации фабрик, встроенных клиентов и пары для чтения и записи через `registerReadWrite()`. Если достаточно `register()`, в реализации можно указать `ClientRegistrarInterface`. Встроенные провайдеры используют `BuiltInClientRegistrarInterface`.
 
-Если собственный клиент реализует `ProviderCapabilitiesProvider`, передайте значение `Archetype\Database\SqlDialect` в аргумент `dialect` при создании `ProviderCapabilities`. Например, `SqlDialect::MariaDb` выбирает комментарии MySQL и синтаксис разделяемой блокировки MariaDB. Доступность конкретных операций задавайте по возможностям подключения. Если диалект неизвестен, автоматическая сборка использует основной вариант SQL.
+Если собственный клиент реализует `ProviderCapabilitiesProvider`, передайте значение `Archetype\Sql\SqlDialect` в аргумент `dialect` при создании `ProviderCapabilities`. Например, `SqlDialect::MariaDb` выбирает комментарии MySQL и синтаксис разделяемой блокировки MariaDB. Доступность конкретных операций задавайте по возможностям подключения. Если диалект неизвестен, автоматическая сборка использует основной вариант SQL.
 
 ## Чтение с реплики
 
@@ -154,8 +154,10 @@ $clients->registerReadWrite(
 | `emulate_prepares` | `bool\|string` | `false` | Управляет `PDO::ATTR_EMULATE_PREPARES` |
 | `returning_mode` / `returningMode` | `off\|auto\|on` | `auto` | Режим поддержки `RETURNING` |
 | `strict_capabilities` / `strictCapabilities` | `bool` | `true` | Строгая проверка возможностей драйвера |
-| `db_options` | `array` | `[]` | Параметры конструктора PDO |
-| `db_attributes` | `array` | `[]` | Атрибуты после подключения |
+| `db_options` | `array<int, mixed>` | `[]` | Параметры конструктора PDO |
+| `db_attributes` | `array<int, mixed>` | `[]` | Атрибуты после подключения |
+
+Ключами обоих массивов служат целочисленные константы PDO, например `PDO::ATTR_TIMEOUT`. Если передать строковый ключ вроде `'timeout'` или значение другого типа вместо массива, клиент выбросит `InvalidArgumentException` до вызова фабрики соединения. При отсутствии параметра и при `null` используются настройки по умолчанию.
 
 Режим подготовки запросов для PostgreSQL и MySQL выбирается при создании
 соединения. По умолчанию запрос готовит сервер. Значение `emulate_prepares`
@@ -232,6 +234,12 @@ $clients->registerPdoPg('default', $params);
 | `allow_private_network` | Разрешение на обращения к частным и локальным адресам |
 | `strict_dns_resolution` | Требование успешно разрешить имя хоста |
 | `host_allowlist` | Список разрешённых хостов в виде массива или строки с запятыми |
+
+Фабрика принимает пустой или отсутствующий `host_allowlist`. В таком случае список не ограничивает выбор хоста. Для `HttpClientPolicy::assertProductionSafe()` нужен непустой список с хостами шлюза и сервера OAuth, если он используется. Оба адреса должны использовать HTTPS. В строке `api.example.org,auth.example.org` пробелы вокруг имён недопустимы. Регистр не важен, повторы и пустые элементы пропускаются. Управляющие символы и маски с `*` запрещены.
+
+Для логических настроек HTTP допустимы `true`, `false`, числа 1 и 0, строки `1`, `0`, `true`, `false`, `yes`, `no`, `on` и `off` без учёта регистра. Если значение не задано или передано `null`, без других настроек действует `false`. Неизвестное значение вызывает ошибку. Для рабочей среды включите `strict_dns_resolution`, оставьте выключенными `allow_private_network` и `oauth.include_error_body_in_exception`.
+
+Если вы передаёте свой `curlPerformer` в `NativeHttpTransport`, верните массив с целым `statusCode` и строковым `body`. При сбое передачи выбросьте исключение. Пользовательский `dnsResolver` для `HttpSecurityValidator` должен вернуть массив строк с IP-адресами или `[]`, если адресов нет. Значение `false` вместо тела ответа или массива адресов вызовет `TypeError`.
 
 ## withTransaction
 

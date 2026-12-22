@@ -10,7 +10,13 @@ use Archetype\Codegen\MappingException;
 /** @internal One-token lookahead. Bind allows signed numbers and uses a dot for concatenation. */
 final class ExpressionLexer
 {
+    private const int MAX_NESTING = 64;
+    private const string IDENTIFIER = '[A-Za-z_][A-Za-z0-9_]*+';
+    // A dot belongs to a path only when followed by a member name. In bind it can also concatenate.
+    private const string PATH = '/\G' . self::IDENTIFIER . '(?:\.' . self::IDENTIFIER . ')*+/';
+
     private int $cursor = 0;
+    private int $nesting = 0;
     public private(set) int $offset;
     public private(set) string $token;
     private string $name = '';
@@ -35,8 +41,6 @@ final class ExpressionLexer
         } elseif (ctype_digit($ch) || ($this->bind && $ch === '-')) {
             $this->token = 'literal';
             $this->literal = DecimalLiteral::read($this->input, $this->cursor, $this->bind);
-        } elseif (ctype_alpha($ch) || $ch === '_') {
-            $this->identifier();
         } elseif ($ch === '(' || $ch === ')' || ($this->bind && ($ch === '+' || $ch === '.'))) {
             $this->token = $ch;
             ++$this->cursor;
@@ -50,6 +54,8 @@ final class ExpressionLexer
                 throw $this->error('Invalid "="');
             }
             $this->token = $ch;
+        } elseif (preg_match(self::PATH, $this->input, $match, offset: $this->cursor) === 1) {
+            $this->identifier($match[0]);
         } else {
             throw $this->error("Unexpected character '{$ch}'");
         }
@@ -77,6 +83,20 @@ final class ExpressionLexer
         $this->advance();
     }
 
+    /** The XML depth limit does not apply to expressions inside attributes. */
+    public function enterNesting(): void
+    {
+        if ($this->nesting >= self::MAX_NESTING) {
+            throw $this->error('Nesting exceeds ' . self::MAX_NESTING . ' levels');
+        }
+        ++$this->nesting;
+    }
+
+    public function leaveNesting(): void
+    {
+        --$this->nesting;
+    }
+
     public function error(string $message): MappingException
     {
         $kind = $this->bind ? 'bind' : 'test';
@@ -85,35 +105,22 @@ final class ExpressionLexer
 
     private function stringLiteral(): string
     {
-        ++$this->cursor;
-        $value = '';
-        while (($end = strpos($this->input, "'", $this->cursor)) !== false) {
-            $value .= substr($this->input, $this->cursor, $end - $this->cursor);
-            $this->cursor = $end + 1;
-            if (($this->input[$this->cursor] ?? '') !== "'") {
-                return $value;
+        $start = ++$this->cursor;
+        while (($quote = strpos($this->input, "'", $this->cursor)) !== false) {
+            // Each pair escapes an apostrophe. An odd run also ends the literal.
+            $count = strspn($this->input, "'", $quote);
+            $this->cursor = $quote + $count;
+            if ($count % 2 === 1) {
+                $raw = substr($this->input, $start, $this->cursor - $start - 1);
+                return str_replace("''", "'", $raw);
             }
-            $value .= "'";
-            ++$this->cursor;
         }
         throw $this->error('Unterminated string');
     }
 
-    private function identifier(): void
+    private function identifier(string $name): void
     {
-        do {
-            ++$this->cursor;
-            $ch = $this->input[$this->cursor] ?? '';
-            if ($ch === '.') {
-                $next = $this->input[$this->cursor + 1] ?? '';
-                if (ctype_alpha($next) || $next === '_') {
-                    ++$this->cursor;
-                    $ch = $next;
-                }
-            }
-        } while (ctype_alnum($ch) || $ch === '_');
-
-        $name = substr($this->input, $this->offset, $this->cursor - $this->offset);
+        $this->cursor += strlen($name);
         $word = strtolower($name);
         if (!$this->bind && ($word === 'and' || $word === 'or')) {
             $this->token = $word;

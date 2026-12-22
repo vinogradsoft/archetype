@@ -6,13 +6,14 @@ namespace Test\Unit;
 use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\MappingException;
 use PHPUnit\Framework\TestCase;
+use Test\Support\ProjectRoot;
 
 final class CodegenAssociationCollectionTest extends TestCase
 {
     public function testAssociationAndCollectionAreParsed(): void
     {
         $parser = new MappingCompiler();
-        $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-post-nested.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/codegen/codegen-post-nested.xml');
 
         $this->assertFileExists($path);
         $mapper = $parser->validateFile($path);
@@ -36,7 +37,7 @@ final class CodegenAssociationCollectionTest extends TestCase
     public function testCollectionTargetRequiresId(): void
     {
         $parser = new MappingCompiler();
-        $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-post-nested-invalid-collection.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/codegen/codegen-post-nested-invalid-collection.xml');
 
         $this->assertFileExists($path);
         $this->expectException(MappingException::class);
@@ -46,7 +47,7 @@ final class CodegenAssociationCollectionTest extends TestCase
     public function testNestedRelationCycleFails(): void
     {
         $parser = new MappingCompiler();
-        $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-post-nested-cycle.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/codegen/codegen-post-nested-cycle.xml');
 
         $this->assertFileExists($path);
         $this->expectException(MappingException::class);
@@ -56,16 +57,10 @@ final class CodegenAssociationCollectionTest extends TestCase
     public function testNestedPrefixCollisionFails(): void
     {
         $parser = new MappingCompiler();
-        $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-post-nested-prefix-collision.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/codegen/codegen-post-nested-prefix-collision.xml');
 
         $this->assertFileExists($path);
         $this->expectException(MappingException::class);
         $parser->validateFile($path);
-    }
-
-    private function rootPath(string $relative): string
-    {
-        $root = dirname(__DIR__, 2);
-        return rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $relative;
     }
 }

@@ -5,6 +5,9 @@ namespace Archetype\Cache;
 
 final class RegionKeySpace
 {
+    /** @internal Number of random bytes before hexadecimal encoding. */
+    public const int VERSION_BYTES = 16;
+
     private string $token;
 
     public function __construct(
@@ -17,10 +20,7 @@ final class RegionKeySpace
             throw new \RuntimeException('Region kind must not be empty.');
         }
 
-        $regionName = trim($this->regionName);
-        if ($regionName === '') {
-            throw new \RuntimeException('Region name must not be empty.');
-        }
+        $regionName = self::requireName($this->regionName);
 
         $namespace = trim($this->namespace);
         if ($namespace === '') {
@@ -30,10 +30,23 @@ final class RegionKeySpace
         $this->token = sha1($namespace . "\0" . $kind . "\0" . $regionName);
     }
 
+    /** @internal Empty entries in a mapper's list do not declare a region. */
+    public static function declaredName(string $name): ?string
+    {
+        $name = trim($name);
+        return $name === '' ? null : $name;
+    }
+
+    /** @internal Configuration, keys and individual events require a region. */
+    public static function requireName(string $name): string
+    {
+        return self::declaredName($name) ?? throw new \RuntimeException('Region name must not be empty.');
+    }
+
     /** A metadata eviction must never bring an older generation of entries back into use. */
     public static function newVersion(): string
     {
-        return bin2hex(random_bytes(16));
+        return bin2hex(random_bytes(self::VERSION_BYTES));
     }
 
     public function versionKey(): string

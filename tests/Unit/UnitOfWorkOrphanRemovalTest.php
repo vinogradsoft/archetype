@@ -4,7 +4,6 @@ declare(strict_types=1);
 namespace Test\Unit;
 
 use Archetype\Mapper\MapperRegistry;
-use Archetype\Mapper\SharedIdentityMap;
 use Archetype\Mapper\UnitOfWork;
 use Archetype\Mapper\WriteGraphMapper;
 use PHPUnit\Framework\TestCase;
@@ -15,7 +14,7 @@ final class UnitOfWorkOrphanRemovalTest extends TestCase
     public function testOrphanRemovalIsFlushed(): void
     {
         $mapper = new TestOwnerMapper();
-        $registry = new MapperRegistry([TestOwner::class => $mapper], new SharedIdentityMap());
+        $registry = new MapperRegistry([TestOwner::class => $mapper]);
         $tx = new RecordingTransactionExecutor();
         $uow = new UnitOfWork($registry, $tx);
 
@@ -33,7 +32,7 @@ final class UnitOfWorkOrphanRemovalTest extends TestCase
     public function testOrphanRemovalByOwnerIsFlushed(): void
     {
         $mapper = new TestOwnerMapper();
-        $registry = new MapperRegistry([TestOwner::class => $mapper], new SharedIdentityMap());
+        $registry = new MapperRegistry([TestOwner::class => $mapper]);
         $tx = new RecordingTransactionExecutor();
         $uow = new UnitOfWork($registry, $tx);
 
@@ -150,22 +149,41 @@ final class UnitOfWorkOrphanRemovalTest extends TestCase
         self::assertSame([$target], $mapper->orphans);
     }
 
-    public function testRemoveOrphansRejectsInvalidRelationName(): void
+    public static function names(): iterable
+    {
+        foreach (['markDirty', 'removeOrphans', 'removeOrphansByOwner'] as $method) {
+            foreach (['name', 'a.b', "name\n"] as $name) {
+                yield $method . ' ' . json_encode($name) => [$method, $name];
+            }
+        }
+    }
+
+    /** @dataProvider names */
+    public function testOnlyACompleteIdentifierCanEnterTheQueue(string $method, string $name): void
     {
         $mapper = new TestOwnerMapper();
-        $registry = new MapperRegistry([TestOwner::class => $mapper], new SharedIdentityMap());
+        $registry = new MapperRegistry([TestOwner::class => $mapper]);
         $uow = new UnitOfWork($registry, new RecordingTransactionExecutor());
-
-        $this->expectException(\RuntimeException::class);
-        $this->expectExceptionMessage('Invalid relation name: projects.items');
-
-        $uow->removeOrphans(new TestOwner(1), 'projects.items', []);
+        $owner = new TestOwner(1);
+        if ($name !== 'name') {
+            $this->expectException(\RuntimeException::class);
+            $this->expectExceptionMessage($method === 'markDirty' ? 'Invalid dirty field name' : 'Invalid relation name');
+        }
+        try {
+            match ($method) {
+                'markDirty' => $uow->markDirty($owner, [$name]),
+                'removeOrphans' => $uow->removeOrphans($owner, $name, []),
+                'removeOrphansByOwner' => $uow->removeOrphansByOwner($owner, $name),
+            };
+        } finally {
+            self::assertSame($name === 'name' ? 1 : 0, $uow->pendingCount());
+        }
     }
 
     public function testOrphanRemovalUnsupportedRelationThrows(): void
     {
         $mapper = new TestOwnerMapper();
-        $registry = new MapperRegistry([TestOwner::class => $mapper], new SharedIdentityMap());
+        $registry = new MapperRegistry([TestOwner::class => $mapper]);
         $uow = new UnitOfWork($registry, new RecordingTransactionExecutor());
 
         $uow->removeOrphans(new TestOwner(1), 'unknown', [new \stdClass()]);

@@ -27,7 +27,7 @@ XML);
     public static function invalidMultilineFilters(): iterable
     {
         yield 'PostgreSQL text' => ['--note', 'OR value = ${input}', 'does not support text substitution'];
-        yield 'MySQL colon' => ['#', 'OR value = :input', "uses ':param'"];
+        yield 'MySQL colon' => ['#', 'OR value = :input', "uses ':input'"];
         yield 'PostgreSQL separator' => ['--note', ';', "must not contain ';'"];
         yield 'MySQL lock' => ['#', 'FOR UPDATE', 'must not contain a row lock'];
     }

@@ -66,13 +66,14 @@ WHERE (id = :first OR id = :second) AND tenant_id = :tenantId
 declare(strict_types=1);
 
 use App\Tasks\TasksRegistry;
+use Archetype\Mapper\SessionContext;
 
 [$db, $clients] = require __DIR__ . '/users-db.php';
 $db->update('CREATE TABLE tasks (
     tenant_id INTEGER NOT NULL, id INTEGER NOT NULL, title TEXT NOT NULL,
     PRIMARY KEY (tenant_id, id)
 )');
-$tasks = TasksRegistry::create($clients);
+$tasks = TasksRegistry::create($clients, new SessionContext());
 $tasks->addTask(7, 'Draft', 1);
 $tasks->addTask(7, 'Review', 2);
 $tasks->renameTask(7, 'Ready', 1);

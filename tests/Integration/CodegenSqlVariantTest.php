@@ -12,10 +12,14 @@ use Archetype\Database\ClientRegistryInterface;
 use Archetype\Database\PdoClient;
 use Archetype\Database\ProviderCapabilities;
 use Archetype\Database\ProviderCapabilitiesProvider;
-use Archetype\Database\SqlDialect;
+use Archetype\Diagnostics\StatementSql;
+use Archetype\Mapper\SessionContext;
+use Archetype\Query\RawExpression;
+use Archetype\Sql\SqlDialect;
 use PHPUnit\Framework\TestCase;
 use Test\Generated\Variants\VariantsDataAccess;
 use Test\Generated\Variants\VariantsRegistry;
+use Test\Support\GeneratedClasses;
 use Test\Support\SqliteAccess;
 
 interface VariantClient extends Client, ProviderCapabilitiesProvider {}
@@ -30,6 +34,83 @@ interface MysqlOptionsRepository
 
 final class CodegenSqlVariantTest extends TestCase
 {
+    public function testPostgresKeepsNestedSpansThroughStaticAndDeferredFilters(): void
+    {
+        $mapping = (new MappingCompiler())->compileXml(<<<'XML'
+<mapper namespace="Test\Generated\NestedScopes" tenantColumn="tenant_id" tenantParam="tenant">
+  <select id="read" resultType="array">SELECT s.offset FROM samples s /* a /* b */ ORDER   BY fake */ ORDER BY s.offset</select>
+  <select id="find" resultType="array" globalFilter="active /* a /* b */ :id ${x} OR */ = #{scope.active}">
+    SELECT s.offset FROM samples s /* a /* b */ ORDER   BY fake */
+    <where><if test="threshold != null">s.offset &gt; #{threshold}</if></where> ORDER BY s.offset
+  </select>
+  <insert id="add">INSERT INTO samples (v) VALUES (#{n})
+    <selectKey resultType="int">SELECT 5 /* a /* b */ #{ghost} */ + #{n}</selectKey>
+  </insert>
+</mapper>
+XML, dialect: SqlDialect::PgSql);
+        $plan = $mapping->statement('find')->sql;
+        self::assertSame('standard', $plan->primary->lexerMode);
+        self::assertSame(['scope__active' => 'scope.active', 'tenant' => 'tenant'], $plan->primary->bindings);
+        self::assertSame(['n' => 'n'], $mapping->statement('add')->sql->selectKey->primary->bindings);
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
+        $client = $this->recordingClient(false);
+        $client->expects(self::never())->method('providerCapabilities');
+        $registry = new ClientRegistry();
+        $registry->register('default', static fn() => $client);
+        $access = new $mapping->symbols->dataAccess($registry);
+        $access->read(2);
+        $head = 'SELECT s.offset FROM samples s /* a /* b */ ORDER   BY fake */ WHERE ';
+        $tail = 'tenant_id = :tenant';
+        $order = ' ORDER BY s.offset';
+        self::assertSame([$head . $tail . $order, ['tenant' => 2]], $this->calls[0]);
+        self::assertSame($this->calls[0][0], StatementSql::staticSql($mapping->statement('read')->sql, 'read', SqlDialect::PgSql));
+        $filter = ' AND active /* a /* b */ :id ${x} OR */ = :scope__active';
+        foreach ([null, 5] as $threshold) {
+            $access->find(tenant: 2, threshold: $threshold, scope: (object)['active' => 1]);
+            $where = $threshold === null ? '' : 's.offset > :threshold AND ';
+            $args = $threshold === null ? [] : ['threshold' => 5];
+            self::assertSame([$head . $where . $tail . $filter . $order, $args + ['scope__active' => 1, 'tenant' => 2]],
+                end($this->calls));
+        }
+    }
+
+    public function testRawQueryNeedsKnownRulesOnlyWhenThePolicyDependsOnThem(): void
+    {
+        $mapping = (new MappingCompiler())->compileXml(<<<'XML'
+<mapper namespace="Test\Generated\RawScope" tenantColumn="tenant_id" tenantParam="tenant">
+  <select id="read" resultType="array" textSubstitution="raw">SELECT id FROM samples WHERE ${condition}</select>
+</mapper>
+XML);
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
+        $registry = new ClientRegistry();
+        $pg = $this->recordingClient(false, true);
+        $registry->register('default', static fn() => $pg);
+        $condition = new RawExpression('id /* a /* b */ :id ORDER BY fake */ = :id', ['id' => 8]);
+        $access = new $mapping->symbols->dataAccess($registry);
+        $access->read(tenant: 2, condition: $condition);
+        self::assertSame([
+            'SELECT id FROM samples WHERE id /* a /* b */ :id ORDER BY fake */ = :__text_0_0_id AND tenant_id = :tenant',
+            ['tenant' => 2, '__text_0_0_id' => 8],
+        ], $this->calls[0]);
+
+        $unknown = $this->createMock(Client::class);
+        $unknown->expects(self::once())->method('select')
+            ->with('SELECT id FROM samples WHERE id = 8 AND tenant_id = :tenant', ['tenant' => 2])->willReturn([]);
+        $registry = new ClientRegistry();
+        $registry->register('default', static fn() => $unknown);
+        $access = new $mapping->symbols->dataAccess($registry);
+        $access->read(tenant: 2, condition: 'id = 8');
+        foreach ([$condition, 'id = [ORDER BY]', 'id = 8 # ORDER BY fake', 'id = 8 --ORDER BY fake'] as $value) {
+            try {
+                $access->read(tenant: 2, condition: $value);
+                self::fail('Expected an unknown dialect error before calling the client');
+            } catch (\RuntimeException $error) {
+                self::assertStringContainsString('dialect', $error->getMessage());
+                self::assertStringNotContainsString('fake', $error->getMessage());
+            }
+        }
+    }
+
     private const string XML = <<<'XML'
 <mapper namespace="Test\Generated\Variants">
   <select id="dash" resultType="array">SELECT 5 --2 + #{p}</select>
@@ -89,9 +170,7 @@ XML;
     public static function setUpBeforeClass(): void
     {
         $mapping = (new MappingCompiler())->compileXml(self::XML);
-        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
     }
 
     public static function targets(): iterable
@@ -101,17 +180,32 @@ XML;
         }
     }
 
-    public function testUnknownDialectUsesThePrimaryQueryAndLock(): void
+    public function testClientsWithoutDialectInformationExecuteOnlyThePrimaryQuery(): void
+    {
+        $legacy = $this->createMock(Client::class);
+        $unknown = $this->createMock(VariantClient::class);
+        $unknown->expects(self::once())->method('providerCapabilities')->willReturn(ProviderCapabilities::allEnabled());
+        foreach ([$legacy, $unknown] as $client) {
+            $client->expects(self::once())->method('select')
+                ->with(self::callback(static fn(string $sql): bool => trim($sql) === 'SELECT 5'), null)
+                ->willReturn([['value' => 5]]);
+            self::assertSame([['value' => 5]], $this->access($client)->dash(7));
+        }
+    }
+
+    public function testSharedLexicalRulesDoNotImplyTheSameLockSyntax(): void
     {
         $mapping = (new MappingCompiler())->compileXml(<<<'XML'
 <mapper namespace="Test\Generated\UnknownDialect">
   <select id="read" resultType="array" lock="share">SELECT 5 --2 + #{p}</select>
 </mapper>
 XML);
-        $plan = $mapping->sql['read'];
+        $plan = $mapping->statement('read')->sql;
         self::assertNotSame($plan->primary, $plan->forDialect(SqlDialect::MySql));
         self::assertSame($plan->primary, $plan->forDialect(null));
         self::assertSame('FOR SHARE', $plan->lockFor(null));
+        self::assertSame($plan->forDialect(SqlDialect::MySql), $plan->forDialect(SqlDialect::MariaDb));
+        self::assertSame('FOR SHARE', $plan->lockFor(SqlDialect::MySql));
         self::assertSame('LOCK IN SHARE MODE', $plan->lockFor(SqlDialect::MariaDb));
     }
 
@@ -123,15 +217,16 @@ XML);
         $fixed = $compiler->compileXml(self::XML, dialect: $target);
         self::assertSame($target, $fixed->dialect);
         $expected = $actual = [];
-        foreach ($automatic->sql as $id => $plan) {
+        foreach ($automatic->statements as $id => $statement) {
+            $plan = $statement->sql;
             $expected[$id] = [$plan->keys, $plan->forDialect($target), [], $plan->selectKey?->forDialect($target), $plan->selectKey === null ? null : []];
-            $chosen = $fixed->sql[$id];
+            $chosen = $fixed->statement($id)->sql;
             $actual[$id] = [$chosen->keys, $chosen->primary, $chosen->alternatives, $chosen->selectKey?->primary, $chosen->selectKey?->alternatives];
         }
         self::assertEquals($expected, $actual);
         $generator = new StubGenerator();
-        $automaticFiles = $generator->generate($automatic);
-        $fixedFiles = $generator->generate($fixed);
+        $automaticFiles = $generator->generate($automatic)->all();
+        $fixedFiles = $generator->generate($fixed)->all();
         $file = 'Test/Generated/Variants/VariantsDataAccess.php';
         self::assertStringContainsString('->lexerMode', $automaticFiles[$file]);
         self::assertStringNotContainsString('->lexerMode', $fixedFiles[$file]);
@@ -150,9 +245,7 @@ XML);
         $namespace = 'Test\Generated\Known' . $target->name;
         $xml = str_replace('Test\Generated\Variants', $namespace, self::XML);
         $mapping = (new MappingCompiler())->compileXml($xml, dialect: $target);
-        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $client = $this->createMock(VariantClient::class);
         $client->expects(self::never())->method('providerCapabilities');
         $client->method('select')->willReturnCallback(function (string $sql, ?array $params = null): array {
@@ -192,9 +285,7 @@ XML);
   <select id="dynamic" resultType="array">SELECT [#{value}] <if test="flag">+ 1 </if>--2 + #{extra}</select>
 </mapper>
 XML);
-        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $client = $this->createMock(VariantClient::class);
         $client->expects(self::exactly(2))->method('providerCapabilities')->willReturn(
             new ProviderCapabilities(true, true, true, true, true, true, true, dialect: $target)
@@ -224,7 +315,7 @@ XML);
         $client = new PdoClient(new SqliteAccess([]));
         $lookup = $this->createMock(ClientRegistryInterface::class);
         $lookup->expects(self::exactly(2))->method('get')->with('default')->willReturn($client);
-        $mapper = VariantsRegistry::create($lookup);
+        $mapper = VariantsRegistry::create($lookup, new SessionContext());
         self::assertSame(5, array_values($mapper->dash(10)[0])[0]);
         self::assertSame(5, array_values((new VariantsDataAccess($lookup))->dash(10)[0])[0]);
     }
@@ -352,7 +443,15 @@ XML;
     public function testDynamicBranchesSkipInactivePropertiesAndComputedBindings(): void
     {
         $access = $this->access(new PdoClient(new SqliteAccess([])));
-        $empty = new \stdClass();
+        $empty = new class {
+            public int $reads = 0;
+            public int $value {
+                get {
+                    ++$this->reads;
+                    return 9;
+                }
+            }
+        };
         $items = [(object)['id' => 3], (object)['id' => 4]];
         $results = [
             $access->branch(flag: true, input: $empty, p: 9),
@@ -364,6 +463,7 @@ XML;
             self::assertSame([5], array_values($rows[0]));
         }
         self::assertSame([3, 4], array_map('intval', array_values($access->loop(items: $items, fallback: $empty)[0])));
+        self::assertSame(0, $empty->reads);
     }
 
     /** @dataProvider providers */
@@ -402,10 +502,8 @@ XML;
   <select id="backslash" resultType="array">SELECT 'a\' --2 + ' + #{p}</select>
 </mapper>
 XML);
-        self::assertSame(['p' => 'p'], $mapping->sql['backslash']->keys);
-        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
-            require_once $file;
-        }
+        self::assertSame(['p' => 'p'], $mapping->statement('backslash')->sql->keys);
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $clients = new ClientRegistry();
         $clients->register('default', fn() => $this->recordingClient($mysql));
         (new \Test\Generated\AmbiguousSlash\AmbiguousSlashDataAccess($clients))->backslash(7);
@@ -427,9 +525,7 @@ XML);
   </select>
 </mapper>
 XML, dialect: SqlDialect::MySql);
-        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $clients = new ClientRegistry();
         $clients->register('default', fn() => $this->recordingClient(true));
         $access = new \Test\Generated\MysqlEscaped\MysqlEscapedDataAccess($clients);
@@ -452,9 +548,7 @@ XML, dialect: SqlDialect::MySql);
   </select>
 </mapper>
 XML, dialect: SqlDialect::MySql);
-        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $clients = new ClientRegistry();
         $clients->register('default', fn() => $this->recordingClient(true));
         $access = new \Test\Generated\MysqlSoftDelete\MysqlSoftDeleteDataAccess($clients);
@@ -473,9 +567,7 @@ XML, dialect: SqlDialect::MySql);
   </select>
 </mapper>
 XML, dialect: SqlDialect::MySql);
-        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $clients = new ClientRegistry();
         $clients->register('default', fn() => $this->recordingClient(true));
         $access = new \Test\Generated\MysqlOptions\MysqlOptionsDataAccess($clients);
@@ -499,9 +591,7 @@ XML, dialect: SqlDialect::MySql);
   </select>
 </mapper>
 XML);
-        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $clients = new ClientRegistry();
         $client = $this->recordingClient($mysql, expectSingleChoice: true);
         $clients->register('default', static fn() => $client);

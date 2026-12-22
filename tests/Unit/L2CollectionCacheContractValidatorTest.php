@@ -4,11 +4,59 @@ declare(strict_types=1);
 namespace Test\Unit;
 
 use Archetype\Codegen\Generator\StubGenerator;
+use Archetype\Codegen\Linking\MapperLinker;
 use Archetype\Codegen\MappingCompiler;
+use Archetype\Codegen\Parser\MapperXmlParser;
+use Archetype\Codegen\Planning\L2CollectionCachePlanner;
+use Archetype\Sql\SqlDialect;
 use PHPUnit\Framework\TestCase;
 
 final class L2CollectionCacheContractValidatorTest extends TestCase
 {
+    public static function sharedColumns(): iterable
+    {
+        yield 'ambiguous A B A stays ambiguous' => ['first,other,again', '', null];
+        yield 'read map after ambiguous writes' => ['first,other,again', '<result property="readKey" column="region_ref"/>', 'readKey'];
+        yield 'same write through two statements' => ['first,again', '', 'tenant.code'];
+        yield 'unrelated write type is ignored' => ['first,unrelated', '', 'tenant.code'];
+        yield 'read and write disagree' => ['first', '<result property="readKey" column="region_ref"/>', null];
+        yield 'read prefix differs from physical prefix' => [
+            'first', '<embeddable property="tenant" map="Region" columnPrefix="alias_"/>', 'tenant.code',
+        ];
+    }
+
+    /** @dataProvider sharedColumns */
+    public function testCompatibleWritesAreCombinedBeforeTheReadAliases(string $updates, string $read, ?string $path): void
+    {
+        $draft = (new MapperXmlParser())->parseDraft(<<<XML
+            <mapper namespace="App\Regions">
+              <embeddableMap id="Region" type="App\Region"><result property="code" column="ref"/></embeddableMap>
+              <resultMap id="Owner" type="App\Owner">
+                <id property="id" column="region_ref"/>
+                <collection property="items" select="listItems" column="{filter=region_ref}"
+                            cacheUsage="read_only" cacheRegion="items"/>
+              </resultMap>
+              <resultMap id="Item" type="App\Item" update="{$updates}">
+                <id property="id" column="item_id"/>
+                {$read}
+              </resultMap>
+              <writeMap id="A" type="\\App\Item"><embeddable property="tenant" map="Region" columnPrefix="region_"/></writeMap>
+              <writeMap id="B" type="App\Item"><field property="foreignKey" column="region_ref"/></writeMap>
+              <writeMap id="C" type="App\Another"><field property="foreignKey" column="region_ref"/></writeMap>
+              <select id="listItems" resultMap="Item">SELECT item_id FROM items WHERE region_ref = #{filter}</select>
+              <update id="first" writeMap="A">UPDATE items SET region_ref = #{region_ref}</update>
+              <update id="other" writeMap="B">UPDATE items SET region_ref = #{region_ref}</update>
+              <update id="again" writeMap="A">UPDATE items SET region_ref = #{region_ref}</update>
+              <update id="unrelated" writeMap="C">UPDATE items SET region_ref = #{region_ref}</update>
+            </mapper>
+            XML);
+        $linked = (new MapperLinker())->link($draft->mapper);
+        $plan = (new L2CollectionCachePlanner())->plan($linked);
+        $relation = $plan->relations['App\Owner::items'];
+        self::assertSame(['filter' => 'id'], $relation['ownerProperties']);
+        self::assertSame($path === null ? null : ['filter' => $path], $relation['targetProperties']);
+    }
+
     public static function validMappings(): iterable
     {
         yield 'dynamic-fields' => ['dynamic-fields'];
@@ -61,16 +109,16 @@ final class L2CollectionCacheContractValidatorTest extends TestCase
         yield 'misleading keyword' => ['/* where */ post_id'];
         yield 'subquery' => ['body = (SELECT body FROM comments WHERE id = 1), post_id'];
         yield 'quoted case' => ['"POST_ID"'];
-        yield 'dollar string' => ['body = $tag$where$tag$, post_id'];
-        yield 'nested block comment' => ['body = #{body} /* outer /* inner */ WHERE tag */ , post_id'];
+        yield 'dollar string' => ['body = $tag$where$tag$, post_id', SqlDialect::PgSql];
+        yield 'nested block comment' => ['body = #{body} /* outer /* inner */ WHERE tag */ , post_id', SqlDialect::PgSql];
     }
 
     /** @dataProvider ownerAssignments */
-    public function testRejectsEquivalentMovesWithoutAPreviousOwner(string $left): void
+    public function testRejectsEquivalentMovesWithoutAPreviousOwner(string $left, ?SqlDialect $dialect = null): void
     {
         $this->expectException(\RuntimeException::class);
         $this->expectExceptionMessageMatches('/Post::comments.*updateComment/');
-        $this->generateUpdate("{$left} = #{post_id}");
+        $this->generateUpdate("{$left} = #{post_id}", $dialect);
     }
 
     public static function unchangedOwners(): iterable
@@ -114,6 +162,21 @@ final class L2CollectionCacheContractValidatorTest extends TestCase
         (new MappingCompiler())->compileXml($xml);
     }
 
+    public function testTheLinkedProjectionIdentifiesTheWrittenColumnWithoutAWriteMap(): void
+    {
+        $input = file_get_contents(dirname(__DIR__) . '/fixtures/xml/codegen/codegen-post-select-collection-cache-dynamic-lookup-alias.xml');
+        $xml = str_replace(' writeMap="CommentWrite" writeParam="comment"', '', $input);
+        $plan = (new MappingCompiler())->compileXml($xml);
+        foreach ([$plan->dml('updateComment')->direct->targets[0], $plan->writes->operations['CommentMap']->update->evictions[0]] as $move) {
+            self::assertContains('postId', $move->maskFields['postId'] ?? []);
+            self::assertSame(['postId' => 'post_owner_ref'], $move->lookup->rowColumns);
+        }
+
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessageMatches("/Post::comments.*SET.*'post_id'.*updateComment/");
+        (new MappingCompiler())->compileXml(str_replace('post_id = #{comment.postId}', 'post_id = #{comment.body}', $xml));
+    }
+
     public function testFieldNameAloneCannotGuardAnAssignmentToTheOwner(): void
     {
         $source = file_get_contents(dirname(__DIR__) . '/fixtures/xml/codegen/codegen-post-select-collection-cache-dynamic-fields-guarded.xml');
@@ -123,7 +186,7 @@ final class L2CollectionCacheContractValidatorTest extends TestCase
         (new MappingCompiler())->compileXml($xml);
     }
 
-    private function generateUpdate(string $assignments): void
+    private function generateUpdate(string $assignments, ?SqlDialect $dialect = null): void
     {
         $source = file_get_contents(dirname(__DIR__) . '/fixtures/xml/codegen/codegen-post-select-collection-cache-write-map-physical-mutation.xml');
         $xml = str_replace(
@@ -131,7 +194,7 @@ final class L2CollectionCacheContractValidatorTest extends TestCase
             [$assignments, 'cacheUsage="read_write"', 'id="CommentMap" cacheUsage="read_write" cacheRegion="comments.quoted"'],
             $source
         );
-        (new StubGenerator())->generate((new MappingCompiler())->compileXml($xml));
+        (new StubGenerator())->generate((new MappingCompiler())->compileXml($xml, dialect: $dialect));
     }
 
     private function validateFixture(string $fixture): void

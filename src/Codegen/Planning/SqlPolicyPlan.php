@@ -4,9 +4,11 @@ declare(strict_types=1);
 namespace Archetype\Codegen\Planning;
 
 use Archetype\Codegen\Ir\StatementIr;
-use Archetype\Codegen\Runtime\SqlClauses;
-use Archetype\Codegen\Runtime\SqlParameters;
-use Archetype\Database\SqlDialect;
+use Archetype\Sql\SqlClauses;
+use Archetype\Sql\SqlDialect;
+use Archetype\Sql\SqlLexer;
+use Archetype\Sql\SqlParameters;
+use Archetype\Sql\SqlScan;
 
 /** @internal Apply in this order at build time or emit the same operations after dynamic SQL. */
 final readonly class SqlPolicyPlan
@@ -16,11 +18,20 @@ final readonly class SqlPolicyPlan
      * @param string[] $assignments
      * @param string[] $conditions
      */
-    public function __construct(
+    private function __construct(
         public array $insert = [],
         public array $assignments = [],
         public array $conditions = [],
+        public ?string $returning = null,
     ) {}
+
+    public static function needed(StatementIr $statement): bool
+    {
+        return $statement->tenantParam !== null || ($statement->select->globalFilters ?? []) !== []
+            || ($statement->select?->softDeleteColumn !== null && $statement->select->withDeletedParam === null)
+            || ($statement->insert->policyValues ?? []) !== [] || ($statement->update->auditAssignments ?? []) !== []
+            || $statement->insert?->returning !== null;
+    }
 
     /**
      * @param array<string, string> $keys
@@ -35,7 +46,7 @@ final readonly class SqlPolicyPlan
     ): array {
         $policy = self::writeAndTenant($statement, $keys);
         $filters = SelectFilterPlanner::unconditionalClauses($statement, $keys, $dialect);
-        if ($static) {
+        if ($static || $policy->canFinishInsert($statement, $sql, $dialect)) {
             $sql = $policy->apply($sql, $dialect);
             if (SelectFilterPlanner::canPrecompute($statement)) {
                 foreach ($filters as $filter) {
@@ -56,17 +67,40 @@ final readonly class SqlPolicyPlan
         return [$sql, new self(conditions: [$predicate]), []];
     }
 
+    private function canFinishInsert(StatementIr $statement, string $sql, SqlDialect $dialect): bool
+    {
+        if ($this->returning === null || $this->insert !== [] || $statement->isDynamic()
+            || $statement->textSubstitution !== 'identifier'
+        ) {
+            return false;
+        }
+        // Balanced identifier lists inside parentheses cannot introduce a top-level clause.
+        // Keep adjacent substitutions deferred too: an empty list could join two SQL tokens.
+        if (preg_match('/[^\s(,]\$\{/', $sql) !== 0) {
+            return false;
+        }
+        foreach (SqlLexer::scan($sql, SqlScan::Tokens, $dialect->lexerMode()) as $offset => $token) {
+            if ($token === SqlLexer::AMBIGUOUS || ($token === '?' && $sql[$offset] === '$')) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     /** @param array<string, string> $keys */
     private static function writeAndTenant(StatementIr $statement, array $keys): self
     {
         $replace = static fn(string $sql): string => SqlParameters::replaceParamKeys($sql, $keys);
-        if ($statement->getKind() === StatementIr::KIND_INSERT) {
-            return new self(insert: array_map($replace, $statement->getInsertPolicyValues()));
+        if ($statement->kind === StatementIr::KIND_INSERT) {
+            return new self(
+                insert: array_map($replace, $statement->insert->policyValues),
+                returning: $statement->insert?->returning,
+            );
         }
-        $column = $statement->getTenantColumn();
-        $param = $statement->getTenantParam();
+        $column = $statement->tenantColumn;
+        $param = $statement->tenantParam;
         return new self(
-            assignments: array_map($replace, $statement->getAuditUpdateAssignments()),
+            assignments: array_map($replace, $statement->update->auditAssignments ?? []),
             conditions: $column !== null && $param !== null ? [$column . ' = :' . ($keys[$param] ?? $param)] : [],
         );
     }
@@ -74,7 +108,7 @@ final readonly class SqlPolicyPlan
     private function apply(string $sql, SqlDialect $dialect): string
     {
         if ($this->insert !== []) {
-            return SqlClauses::applyInsertPolicy($sql, $this->insert, $dialect->lexerMode());
+            $sql = SqlClauses::applyInsertPolicy($sql, $this->insert, $dialect->lexerMode());
         }
         foreach ($this->assignments as $assignment) {
             $sql = SqlClauses::appendSetAssignment($sql, $assignment, $dialect->lexerMode());
@@ -82,6 +116,9 @@ final readonly class SqlPolicyPlan
         foreach ($this->conditions as $condition) {
             $sql = SqlClauses::appendWhereClause($sql, $condition, $dialect->lexerMode());
         }
-        return $sql;
+        // INSERT policies extend VALUES. Any static UPSERT clause is already part of the SQL.
+        return $this->returning === null
+            ? $sql
+            : SqlClauses::appendReturningClause($sql, $this->returning, $dialect->lexerMode());
     }
 }

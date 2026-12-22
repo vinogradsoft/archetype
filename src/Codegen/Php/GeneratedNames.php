@@ -3,15 +3,13 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Php;
 
-use Archetype\Codegen\Ir\StatementIr;
-
 /** @internal Spelling shared by collision checks, assignment plans and PHP generation. */
 final class GeneratedNames
 {
     public static function shortClass(string $type): string
     {
         $parts = explode('\\', trim($type, '\\'));
-        return end($parts) ?: '';
+        return $parts[array_key_last($parts)];
     }
 
     public static function namespaceOf(string $fqcn): string
@@ -30,7 +28,7 @@ final class GeneratedNames
         $parts = explode('\\', $fqcn);
         $class = array_pop($parts);
         $classPath = str_replace('_', '/', $class);
-        $nsPath = $parts ? implode('/', $parts) : '';
+        $nsPath = implode('/', $parts);
         $path = $nsPath !== '' ? $nsPath . '/' . $classPath : $classPath;
         return $path . '.php';
     }
@@ -107,14 +105,5 @@ final class GeneratedNames
     public static function cursor(string $name): string
     {
         return 'after' . self::studly($name);
-    }
-
-    public static function localVariable(StatementIr $statement, string $name): string
-    {
-        $parameters = $statement->getParamOrder();
-        while (in_array($name, $parameters, true)) {
-            $name = '_' . $name;
-        }
-        return '$' . $name;
     }
 }

@@ -4,66 +4,71 @@ declare(strict_types=1);
 namespace Archetype\Diagnostics;
 
 use Archetype\Codegen\CompiledMapping;
-use Archetype\Codegen\Ir\StatementIr;
-use Archetype\Codegen\Planning\CrudEvictionPlan;
+use Archetype\Codegen\Planning\BatchSelectPlan;
+use Archetype\Codegen\Planning\CompiledDml;
+use Archetype\Codegen\Planning\CompiledSelect;
+use Archetype\Codegen\Planning\DmlResult;
 use Archetype\Codegen\Planning\GraphWriteStep;
+use Archetype\Codegen\Planning\LazyRelationPlan;
 use Archetype\Codegen\Planning\ParameterBinding;
 use Archetype\Codegen\Planning\ParameterBindingPlan;
 use Archetype\Codegen\Planning\RelationNode;
-use Archetype\Codegen\Planning\StatementReadPlan;
 
 /** @internal Project one selected plan into plain data without invoking renderers, clients or user methods. */
 final class StatementExplanation
 {
     /** @return array<string,mixed> */
-    public static function describe(CompiledMapping $mapping, StatementIr $statement): array
+    public static function describe(CompiledMapping $mapping, string $id): array
     {
-        $id = $statement->getId();
-        $plan = $mapping->sql[$id];
-        $read = $mapping->reads->statements[$id] ?? null;
+        $statement = $mapping->statement($id);
+        $plan = $statement->sql;
+        $read = $statement instanceof CompiledSelect ? $statement->options : null;
+        $write = $statement instanceof CompiledDml ? $statement : null;
         $report = [
             'mapper' => $mapping->mapper->getNamespace(),
             'interface' => $mapping->mapper->getInterface()?->name,
             'statement' => $id,
-            'kind' => $statement->getKind(),
-            'client' => $statement->getClient(),
+            'kind' => $statement->kind,
+            'client' => $statement->client,
             'dialect' => $mapping->dialect->value ?? 'auto',
-            'profile' => $statement->getProfile(),
-            'parameters' => $statement->getParamOrder(),
-            'inputs' => self::inputs($mapping->bindings[$id]),
-            'returnType' => $statement->getReturnType(),
-            'textSubstitution' => $statement->getTextSubstitution(),
+            'profile' => $statement->profile,
+            'parameters' => $statement->parameterOrder,
+            'inputs' => self::inputs($statement->bindings),
+            'returnType' => $statement->returnType,
+            'allowsNull' => $statement->allowsNull,
+            'result' => $statement->result->value,
+            'textSubstitution' => $statement->textSubstitution,
             'variants' => StatementSql::variants($plan, $mapping->dialect, $id, StatementSql::runtimeShape($statement)),
             'policies' => self::present([
-                'tenantColumn' => $statement->getTenantColumn(),
-                'tenantParam' => $statement->getTenantParam(),
-                'globalFilters' => $statement->getGlobalFilters(),
-                'softDeleteColumn' => $statement->getSoftDeleteColumn(),
-                'withDeletedParam' => $statement->getWithDeletedParam(),
-                'policyScopeParam' => $statement->getPolicyScopeParam(),
-                'insertValues' => $statement->getInsertPolicyValues(),
-                'auditAssignments' => $statement->getAuditUpdateAssignments(),
+                'tenantColumn' => $statement->tenantColumn,
+                'tenantParam' => $statement->tenantParam,
+                'globalFilters' => $read?->globalFilters,
+                'softDeleteColumn' => $read?->softDeleteColumn,
+                'withDeletedParam' => $read?->withDeletedParam,
+                'policyScopeParam' => $read?->policyScopeParam,
+                'insertValues' => $write?->insertValues,
+                'auditAssignments' => $write?->auditAssignments,
             ]),
         ];
-        if ($statement->isDynamic()) {
+        if ($plan->primary->nodes !== null) {
             $report['parameterAliases'] = array_filter(
                 $plan->keys,
                 static fn(string $key, string $path): bool => $key !== $path,
                 ARRAY_FILTER_USE_BOTH
             );
         }
-        if ($read !== null) {
-            $report['read'] = self::read($statement, $read);
+        if ($statement instanceof CompiledSelect) {
+            $report['read'] = self::read($statement);
         } else {
             $report['write'] = self::write($mapping, $statement);
         }
-        $selectKey = $statement->getSelectKey();
+        $selectKey = $write?->insert?->selectKey;
         if ($selectKey !== null) {
             $report['selectKey'] = self::present([
-                'order' => $selectKey->getOrder(),
-                'property' => $selectKey->getKeyProperty(),
-                'parameter' => $selectKey->getKeyParam(),
-                'fromParam' => $selectKey->getKeyFromParam(),
+                'order' => $selectKey->order,
+                'property' => $selectKey->keyProperty,
+                'parameter' => $selectKey->keyParam,
+                'fromParam' => $selectKey->keyFromParam,
                 'variants' => $plan->selectKey === null ? null
                     : StatementSql::variants($plan->selectKey, $mapping->dialect, $id, null),
             ]);
@@ -106,28 +111,32 @@ final class StatementExplanation
     }
 
     /** @return array<string,mixed> */
-    private static function read(StatementIr $statement, StatementReadPlan $read): array
+    private static function read(CompiledSelect $read): array
     {
         $map = $read->map;
         return self::present([
             'resultMap' => $map?->getId(),
-            'type' => $map?->getType() ?? $statement->getSelectResultType(),
+            'type' => $map?->getType() ?? $read->options->resultType,
             'idColumns' => $map?->getIdColumns(),
             'tracksIdentity' => $read->tracksIdentity,
-            'primaryKeyLookup' => $read->lookup,
-            'stream' => $read->stream,
+            'primaryKeyLookup' => $read->reuseIdentity ? $read->lookup->bindings : null,
+            'cacheLookup' => $read->lookup === null ? null : [
+                'table' => $read->lookup->table, 'columns' => $read->lookup->columns ?? '*',
+                'arguments' => $read->lookup->arguments,
+            ],
+            'stream' => $read->options->stream,
             'cursor' => $read->cursor,
             'sharedRows' => $read->shareRows,
-            'lock' => $statement->getLockMode(),
-            'lockWait' => $statement->getLockWait(),
-            'modifiers' => $read->modifiers,
+            'lock' => $read->options->lockMode,
+            'lockWait' => $read->options->lockWait,
+            'modifiers' => $read->bindings->modifiers,
             'pageWithCriteria' => $read->pageWithCriteria,
             'relations' => $read->relations === null ? [] : self::relations($read->relations->root),
             'entityCache' => $map?->hasCache() ? ['usage' => $map->getCacheUsage(), 'region' => $map->getCacheRegion()] : null,
-            'queryCache' => $statement->getResultCacheTtl() === null ? null : [
-                'mode' => $statement->getResultCacheMode(),
-                'ttl' => $statement->getResultCacheTtl(),
-                'region' => $statement->getResultCacheRegion(),
+            'queryCache' => $read->queryCache === null ? null : [
+                'mode' => $read->queryCache->mode,
+                'ttl' => $read->queryCache->ttl,
+                'region' => $read->queryCache->region,
             ],
         ]);
     }
@@ -137,7 +146,7 @@ final class StatementExplanation
     {
         $relations = [];
         foreach ($node->children as $child) {
-            $property = $path . $child->property;
+            $property = $path . $child->assignment->property;
             $relations[] = [
                 'path' => $property, 'kind' => $child->kind, 'load' => 'join',
                 'resultMap' => $child->resultMap->getId(), 'prefix' => $child->prefix,
@@ -145,18 +154,20 @@ final class StatementExplanation
             array_push($relations, ...self::relations($child, $property . '.'));
         }
         foreach ($node->selectRelations as $source) {
-            $relation = $source->query;
+            $relation = $source->load;
+            $lazy = $relation instanceof LazyRelationPlan ? $relation : null;
+            $batch = $relation instanceof BatchSelectPlan ? $relation : null;
             $relations[] = self::present([
-                'path' => $path . $relation->property,
+                'path' => $path . $source->assignment->property,
                 'kind' => $relation->kind,
-                'load' => $source->lazy !== null ? 'lazy' : ($relation->batchSelect === null ? 'select' : 'batch'),
-                'proxy' => $source->lazy?->proxyClass,
-                'loader' => $source->lazy?->loaderMethod,
-                'reload' => $source->lazy?->reset?->name,
-                'select' => $relation->select->getId(),
-                'batchSelect' => $relation->batchSelect?->getId(),
-                'batchChunk' => $relation->batchChunk,
-                'client' => ($relation->batchSelect ?? $relation->select)->getClient(),
+                'load' => $relation::MODE,
+                'proxy' => $lazy?->proxyClass,
+                'loader' => $lazy?->loaderMethod,
+                'reload' => $lazy?->reset?->name,
+                'select' => $relation->selectId,
+                'batchSelect' => $batch?->batchSelectId,
+                'batchChunk' => $batch?->batchChunk,
+                'client' => $relation->client,
                 'columns' => $relation->columns,
                 'collectionCache' => $relation->cacheId,
             ]);
@@ -165,47 +176,54 @@ final class StatementExplanation
     }
 
     /** @return array<string,mixed> */
-    private static function write(CompiledMapping $mapping, StatementIr $statement): array
+    private static function write(CompiledMapping $mapping, CompiledDml $statement): array
     {
-        $id = $statement->getId();
-        $direct = $mapping->writes->direct;
+        $id = $statement->id;
+        $direct = $statement->direct;
         $evictions = [];
         foreach (['owner' => $direct->owners, 'relation' => $direct->relations, 'target' => $direct->targets] as $side => $plans) {
-            foreach ($plans[$id] ?? [] as $plan) {
-                $path = $plan instanceof CrudEvictionPlan ? $plan->emission->path : $plan->path;
+            foreach ($plans as $plan) {
                 $evictions[] = self::present([
-                    'relation' => $plan->relationId, 'side' => $side, 'path' => $path->value,
-                    'key' => $plan->order, 'lookup' => $plan->lookup?->statementId,
+                    'relation' => $plan->relationId, 'side' => $side, 'path' => $plan->path->value,
+                    'key' => $plan->order, 'lookup' => $plan->lookup?->source->statementId,
+                    'lookupClient' => $plan->lookup?->source->client, 'oldKeyColumns' => $plan->lookup?->rowColumns,
                 ]);
             }
         }
         $graph = [];
-        if ($mapping->writeGraph->enabled) {
+        if ($mapping->writes->graph->enabled) {
             foreach ($mapping->writes->operations as $map => $operations) {
                 foreach (['insert' => $operations->insert, 'update' => $operations->update, 'delete' => $operations->delete] as $kind => $operation) {
-                    if ($operation === null || !array_any($operation->steps, static fn(GraphWriteStep $step) => $step->statement === $statement)) {
+                    if ($operation === null || !array_any($operation->steps, static fn(GraphWriteStep $step) => $step->statementId === $id)) {
                         continue;
                     }
                     $graph[] = [
                         'resultMap' => $map, 'operation' => $kind, 'transactionClient' => $operation->client,
-                        'order' => array_map(static fn(GraphWriteStep $step) => $step->statement->getId(), $operation->steps),
+                        'order' => array_map(static fn(GraphWriteStep $step) => $step->statementId, $operation->steps),
                         'snapshot' => $operation->snapshot->name,
                     ];
                 }
             }
         }
         $regions = $mapping->cache->queryRegions;
+        $update = $statement->singleRow;
         return self::present([
-            'writeMap' => $statement->getWriteMapId(),
-            'writeParam' => $statement->getWriteParam(),
-            'bulkParam' => $statement->getBulkParam(),
-            'upsert' => $statement->getUpsertDialect(),
-            'returning' => $statement->getReturning(),
-            'lastInsertId' => $statement->requiresLastInsertId(),
-            'optimisticLock' => $statement->isOptimisticLock(),
-            'versionProperty' => $statement->getVersionProperty(),
-            'invalidateQueries' => $statement->isResultCacheEvictEnabled() && $regions !== []
-                ? ($statement->getResultCacheEvictRegions() ?: $regions) : null,
+            'writeMap' => $statement->writeMap,
+            'writeParam' => $statement->writeParam,
+            'singleRowUpdate' => $update === null ? null : [
+                'resultMap' => $update->map->getId(),
+                'argument' => $update->argument,
+                'keyBindings' => $update->keyBindings,
+                'fields' => $update->fields,
+                'masked' => $update->masked,
+            ],
+            'bulkParam' => $statement->bulkParam,
+            'upsert' => $statement->insert?->upsertDialect,
+            'returning' => $statement->insert?->returning,
+            'lastInsertId' => $statement->result === DmlResult::LastInsertId,
+            'optimisticLock' => $statement->optimisticLock,
+            'versionProperty' => $statement->versionProperty,
+            'invalidateQueries' => $statement->invalidateQueries === [] ? $regions : $statement->invalidateQueries,
             'collectionEvictions' => $evictions,
             'writeGraph' => $graph,
         ]);

@@ -10,7 +10,7 @@ use Archetype\Codegen\Ir\ResultMapIr;
 use Archetype\Codegen\Php\GeneratedNames;
 use Archetype\Mapper\MappedProperty;
 
-/** @internal SQL reads may infer a getter. Snapshot reads follow MappedReadPlanner instead. */
+/** @internal SQL reads may infer a getter. Snapshot reads follow the declared map access. */
 final readonly class PropertyReadPlanner
 {
     public function __construct(private MapperIr $mapper) {}
@@ -25,8 +25,7 @@ final readonly class PropertyReadPlanner
         $mapped = $resultMap?->findField($property);
         $access = $propertyMap !== null
             ? $field?->getAccess() ?? $propertyMap->getAccess()
-            : $mapped?->getReadAccess() ?? $resultMap?->getReadAccess()
-                ?? ($resultMap !== null ? $this->mapper->getReadAccess() : null);
+            : ($resultMap === null ? null : PropertyAccessPlanner::readAccess($this->mapper, $resultMap, $mapped));
         $id = $propertyMap?->getId();
         $dynamic = static fn() => new PropertyRead($property, PropertyReadKind::Dynamic, mapId: $id, field: $field);
         if ($type === null || (!class_exists($type) && !interface_exists($type))) {
@@ -44,8 +43,9 @@ final readonly class PropertyReadPlanner
             $getter = MappedProperty::getter($class, $property);
         }
         if ($getter !== null) {
-            if (!MappedProperty::callableGetter($class, $getter)) {
-                throw new \RuntimeException("Getter {$type}::{$getter}() must be public, non-static and callable without arguments");
+            $error = MappedProperty::callError($class, $getter, 0);
+            if ($error !== null) {
+                throw new \RuntimeException("Getter {$type}::{$getter}() {$error}");
             }
             return new PropertyRead($property, PropertyReadKind::Getter, $getter, $id, $field);
         }
@@ -53,29 +53,16 @@ final readonly class PropertyReadPlanner
         $slot = MappedProperty::find($class, $property);
         if ($slot === null) {
             if ($class->isInterface() || $class->hasMethod('__get') || $class->hasMethod('__call')
-                || self::allowsDynamicProperties($class)) {
+                || MappedProperty::allowsDynamicProperties($class)) {
                 return $dynamic();
             }
             throw new \RuntimeException("Unknown property '{$property}' on {$type}");
         }
-        if ($slot->isStatic() || ($access === 'property' && !$slot->isPublic())
-            || ($slot->isVirtual() && !$slot->hasHook(\PropertyHookType::Get))) {
+        if (!MappedProperty::readable($slot) || ($access === 'property' && !$slot->isPublic())) {
             throw new \RuntimeException("Cannot read instance property {$type}::\${$property}");
         }
         $kind = $slot->isPublic() && $access !== 'reflection'
             ? PropertyReadKind::Property : PropertyReadKind::Reflection;
         return new PropertyRead($property, $kind, mapId: $id, field: $field);
-    }
-
-    /** @param \ReflectionClass<object> $class */
-    private static function allowsDynamicProperties(\ReflectionClass $class): bool
-    {
-        do {
-            if ($class->getAttributes(\AllowDynamicProperties::class) !== []) {
-                return true;
-            }
-            $class = $class->getParentClass();
-        } while ($class !== false);
-        return false;
     }
 }

@@ -7,10 +7,144 @@ use Archetype\Tool\SchemaOptions;
 use Archetype\Tool\SchemaTool;
 use Archetype\Tool\ToolException;
 use PHPUnit\Framework\TestCase;
+use Test\Support\SchemaFixtures;
 
 /** @group security */
 final class SchemaToolManualApprovalFuzzTest extends TestCase
 {
+    use SchemaFixtures;
+
+    public function testPreflightListsEveryBlockerButExecutionStopsAtTheFirstFailedCheck(): void
+    {
+        [$from, $to] = $this->renameCandidateSnapshots('public');
+        $tool = new SchemaTool();
+        $options = [
+            'from' => $from, 'to' => $to, 'compatStrict' => true, 'manualStrict' => true,
+            'idempotentStrict' => true, 'failOnUnapprovedManual' => true,
+        ];
+        $result = $tool->execute(new SchemaOptions('apply', ...$options, preflightOnly: true));
+        $reasons = $result->applyInfo['preflight']['reasons'];
+        self::assertSame([
+            'Breaking compatibility changes detected (1): Column dropped: users.name',
+            'Non-idempotent SQL diff (1): Statement #1 is not idempotent: ALTER TABLE "users" ADD COLUMN "full_name" text NULL',
+            'Manual migration zones detected (2): Dropping column is destructive; verify data migration or archival.',
+            'Missing --manual-approval-plan for --fail-on-unapproved-manual',
+            'Manual migration zones require explicit --allow-manual (2): Dropping column is destructive; verify data migration or archival.',
+        ], $reasons);
+        foreach ([
+            [20, 0, 'compatStrict', false],
+            [24, 3, 'failOnUnapprovedManual', false],
+            [21, 2, 'manualStrict', false],
+            [21, 4, 'allowManual', true],
+            [22, 1, 'idempotentStrict', false],
+        ] as [$code, $index, $flag, $value]) {
+            try {
+                $tool->execute(new SchemaOptions('apply', ...$options, dryRun: true));
+                self::fail('Expected a policy failure');
+            } catch (ToolException $error) {
+                self::assertSame($code, $error->exitCode());
+                self::assertSame($reasons[$index], $error->getMessage());
+            }
+            $options[$flag] = $value;
+        }
+        $accepted = $tool->execute(new SchemaOptions('apply', ...$options, dryRun: true));
+        self::assertSame('apply', $accepted->applyInfo['preflight']['decision']);
+    }
+
+    public function testApprovalSharesThePlanFieldsButDoesNotRequireTheChainLink(): void
+    {
+        [$from, $to] = $this->renameCandidateSnapshots('public');
+        $tool = new SchemaTool();
+        $plan = $this->writeFile();
+        $current = $tool->execute(new SchemaOptions('plan', from: $from, to: $to, json: true))->plan;
+        self::assertSame('bd666e7a9f69ae299fddd3a6bd8bf1df06b8be49', $current['migration']['checksum']);
+        $prev = 'm_abcdef123456';
+        $linked = $tool->execute(new SchemaOptions('plan', from: $from, to: $to, prev: $prev, json: true))->plan;
+        self::assertSame('1485bb38120667a909a841cc150879e77b5226a8', $linked['migration']['checksum']);
+        $migration = &$linked['migration'];
+        $migration['manual'][1] = array_reverse($migration['manual'][1], true);
+        $migration['rollbackPolicy'] = array_reverse($migration['rollbackPolicy'], true);
+        $migration['manualSteps'][0]['status'] = 'done';
+        $migration['manualSteps'][1]['status'] = 'approved';
+        file_put_contents($plan, json_encode($linked, JSON_THROW_ON_ERROR));
+        $verified = $tool->execute(new SchemaOptions('plan', out: $plan, from: $from, to: $to, prev: $prev, verify: true));
+        self::assertSame($linked, $verified->plan);
+        $result = $tool->execute(new SchemaOptions('apply', from: $from, to: $to, dryRun: true,
+            failOnUnapprovedManual: true, manualApprovalPlan: $plan));
+        self::assertSame(2, $result->applyInfo['manualApproval']['approvedSteps']);
+
+        $this->expectException(ToolException::class);
+        $this->expectExceptionMessage('Plan mismatch for');
+        $tool->execute(new SchemaOptions('plan', out: $plan, from: $from, to: $to, verify: true));
+    }
+
+    /** @dataProvider staleApprovals */
+    public function testStaleApprovalStopsBeforeHooksAndExecution(string $change, string $reason): void
+    {
+        [$from, $to] = $this->renameCandidateSnapshots('public');
+        $tool = new SchemaTool();
+        $plan = $this->writeFile();
+        $document = $tool->execute(new SchemaOptions('plan', from: $from, to: $to, json: true))->plan;
+        foreach ($document['migration']['manualSteps'] as &$step) {
+            $step['status'] = 'approved';
+        }
+        unset($step);
+        if ($change === 'checksum') {
+            $document['migration']['statements']['down'] = [];
+        } elseif ($change === 'sql') {
+            $input = json_decode(file_get_contents($to), true);
+            $input['tables']['users']['columns']['full_name']['type'] = 'varchar(40)';
+            file_put_contents($to, json_encode($input, JSON_THROW_ON_ERROR));
+        } elseif ($change === 'no manual') {
+            $to = $from;
+        } elseif ($change === 'context') {
+            $document['migration']['manualSteps'][0]['context']['column'] = 'unrelated';
+        }
+        file_put_contents($plan, json_encode($document, JSON_THROW_ON_ERROR));
+        $options = ['from' => $from, 'to' => $to, 'schema' => $change === 'schema' ? 'tenant' : null,
+            'manualApprovalPlan' => $plan, 'failOnUnapprovedManual' => true];
+        $preview = $tool->execute(new SchemaOptions('apply', ...$options, preflightOnly: true));
+        self::assertSame('block', $preview->applyInfo['preflight']['decision']);
+        self::assertStringContainsString($reason, $preview->applyInfo['preflight']['reasons'][0]);
+        $this->expectException(ToolException::class);
+        $this->expectExceptionMessage($reason);
+        $tool->execute(new SchemaOptions('apply', ...$options, preHooks: [$plan . '.missing']));
+    }
+
+    public static function staleApprovals(): iterable
+    {
+        yield ['schema', 'schema mismatch'];
+        yield ['sql', 'does not match current schema diff'];
+        yield ['no manual', 'does not match current schema diff'];
+        yield ['checksum', 'Plan checksum mismatch'];
+        yield ['context', 'Manual approval plan must cover all manual steps'];
+    }
+
+    /** @dataProvider incompleteSteps */
+    public function testPlanAndChainRequireExactCoverageBeforeApproval(string $case, bool $chain): void
+    {
+        [$from, $to] = $this->renameCandidateSnapshots('public');
+        $tool = new SchemaTool();
+        $plan = $this->writeFile();
+        $document = $tool->execute(new SchemaOptions('plan', from: $from, to: $to, json: true))->plan;
+        $this->mutateManualStepsByCase($document, $case);
+        file_put_contents($plan, json_encode($document, JSON_THROW_ON_ERROR));
+        $options = $chain
+            ? new SchemaOptions('plan', verifyChain: $plan)
+            : new SchemaOptions('plan', from: $from, to: $to, verify: true, out: $plan);
+        $this->expectException(ToolException::class);
+        $this->expectExceptionMessage('must cover all manual steps');
+        $tool->execute($options);
+    }
+
+    public static function incompleteSteps(): iterable
+    {
+        foreach (['duplicate_id', 'truncated', 'extra_step'] as $case) {
+            yield $case . ' verify' => [$case, false];
+            yield $case . ' verify-chain' => [$case, true];
+        }
+    }
+
     /**
      * @dataProvider invalidManualStepsMutationProvider
      */
@@ -18,12 +152,9 @@ final class SchemaToolManualApprovalFuzzTest extends TestCase
         string $case,
         string $expectedMessage
     ): void {
-        [$fromFile, $toFile] = $this->manualSnapshots();
+        [$fromFile, $toFile] = $this->renameCandidateSnapshots('public');
         $tool = new SchemaTool(dirname(__DIR__, 2));
-        $planFile = tempnam(sys_get_temp_dir(), 'schema_manual_fuzz_');
-        if ($planFile === false) {
-            $this->fail('Failed to create temp file');
-        }
+        $planFile = $this->writeFile();
 
         $tool->execute(new SchemaOptions(
             action: 'plan',
@@ -55,12 +186,9 @@ final class SchemaToolManualApprovalFuzzTest extends TestCase
 
     public function testFailOnUnapprovedManualAcceptsDoneStatuses(): void
     {
-        [$fromFile, $toFile] = $this->manualSnapshots();
+        [$fromFile, $toFile] = $this->renameCandidateSnapshots('public');
         $tool = new SchemaTool(dirname(__DIR__, 2));
-        $planFile = tempnam(sys_get_temp_dir(), 'schema_manual_done_');
-        if ($planFile === false) {
-            $this->fail('Failed to create temp file');
-        }
+        $planFile = $this->writeFile();
 
         $tool->execute(new SchemaOptions(
             action: 'plan',
@@ -162,60 +290,5 @@ final class SchemaToolManualApprovalFuzzTest extends TestCase
         }
 
         $plan['migration']['manualSteps'] = $steps;
-    }
-
-    /**
-     * @return array{0:string,1:string}
-     */
-    private function manualSnapshots(): array
-    {
-        $from = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'schema' => 'public',
-            'tables' => [
-                'users' => [
-                    'columns' => [
-                        'id' => ['type' => 'int', 'nullable' => false, 'default' => null],
-                        'name' => ['type' => 'text', 'nullable' => true, 'default' => null],
-                    ],
-                    'primaryKey' => ['id'],
-                    'foreignKeys' => [],
-                    'indexes' => [],
-                ],
-            ],
-        ]);
-        $to = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'schema' => 'public',
-            'tables' => [
-                'users' => [
-                    'columns' => [
-                        'id' => ['type' => 'int', 'nullable' => false, 'default' => null],
-                        'full_name' => ['type' => 'text', 'nullable' => true, 'default' => null],
-                    ],
-                    'primaryKey' => ['id'],
-                    'foreignKeys' => [],
-                    'indexes' => [],
-                ],
-            ],
-        ]);
-
-        return [$from, $to];
-    }
-
-    /**
-     * @param array<string,mixed> $snapshot
-     */
-    private function writeSnapshot(array $snapshot): string
-    {
-        $file = tempnam(sys_get_temp_dir(), 'schema_');
-        if ($file === false) {
-            $this->fail('Failed to create temp file');
-        }
-        if (file_put_contents($file, (string)json_encode($snapshot)) === false) {
-            $this->fail('Failed to write snapshot file');
-        }
-
-        return $file;
     }
 }

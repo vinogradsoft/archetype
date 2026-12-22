@@ -14,8 +14,11 @@ use Archetype\Codegen\Runtime\MapperHelper;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
 use Archetype\Mapper\MapperRegistry;
+use Archetype\Mapper\SessionContext;
 use Archetype\Mapper\UnitOfWork;
 use PHPUnit\Framework\TestCase;
+use Test\Support\GeneratedClasses;
+use Test\Support\ProjectRoot;
 use Test\Support\SqliteAccess;
 
 interface CompositeLookupRepository
@@ -40,16 +43,16 @@ final class CodegenCompositeIdIntegrationTest extends TestCase
               </select>
             </mapper>
             XML, CompositeLookupRepository::class);
-        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
 
         $db = new PdoClient(new SqliteAccess([]));
         $db->update('CREATE TABLE lines (order_id TEXT, line_id TEXT, qty INT, PRIMARY KEY(order_id, line_id))');
         $db->insert("INSERT INTO lines VALUES ('a', 'b', 42)");
         $clients = new ClientRegistry();
         $clients->register('default', static fn() => $db);
-        $mapper = Generated\CompositeLookup\CompositeLookupRegistry::create($clients, new ArrayL2CacheFactory(new RegionsConfiguration()));
+        $mapper = Generated\CompositeLookup\CompositeLookupRegistry::create(
+            $clients, new SessionContext(), new ArrayL2CacheFactory(new RegionsConfiguration()),
+        );
 
         $tx = $db->getTransactionManager();
         $tx->beginTransaction();
@@ -66,11 +69,11 @@ final class CodegenCompositeIdIntegrationTest extends TestCase
     {
         $compiler = new MappingCompiler();
         $generator = new StubGenerator();
-        $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-composite-id.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/codegen/codegen-composite-id.xml');
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
-        $files = $generator->generate($mapping);
+        $files = $generator->generate($mapping)->all();
 
         $mapperPath = 'Archetype/Codegen/Composite/ExampleComposite/ExampleCompositeMapper.php';
         $this->assertArrayHasKey($mapperPath, $files);
@@ -83,19 +86,17 @@ final class CodegenCompositeIdIntegrationTest extends TestCase
     /** @requires extension pdo_sqlite */
     public function testObserverCannotSwitchCompositeKeyBoundariesDuringAWrite(): void
     {
-        $draft = (new MapperXmlParser())->parseDraft(file_get_contents($this->rootPath('tests/fixtures/xml/codegen/codegen-composite-id.xml')));
+        $draft = (new MapperXmlParser())->parseDraft(file_get_contents(ProjectRoot::path('tests/fixtures/xml/codegen/codegen-composite-id.xml')));
         $draft->mapper->setClassPrefix('CompositeGuard');
         $mapping = (new MappingCompiler())->compileDraft($draft);
-        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $db = new PdoClient(new SqliteAccess([]));
         $db->update('CREATE TABLE order_lines (order_id TEXT, line_id TEXT, qty INT, PRIMARY KEY(order_id, line_id))');
         $db->insert("INSERT INTO order_lines VALUES ('a|b', 'c', 1), ('a', 'b|c', 2)");
         $clients = new ClientRegistry();
         $clients->register('default', static fn() => $db);
-        $mapper = \Archetype\Codegen\Composite\ExampleComposite\CompositeGuardRegistry::create($clients);
-        $registry = new MapperRegistry([OrderLine::class => $mapper]);
+        $mapper = \Archetype\Codegen\Composite\ExampleComposite\CompositeGuardRegistry::create($clients, new SessionContext());
+        $registry = new MapperRegistry([OrderLine::class => $mapper], $mapper->sessionContext());
         $work = new UnitOfWork($registry, $db->getTransactionManager());
         $line = $registry->getMapper(OrderLine::class)->getOrderLine('a|b', 'c');
         $line->qty = 10;
@@ -121,11 +122,9 @@ final class CodegenCompositeIdIntegrationTest extends TestCase
     /** @requires extension pdo_sqlite */
     public function testCompositeBoundariesSurviveHydrationFlushAndCacheEviction(): void
     {
-        $xml = $this->rootPath('tests/fixtures/xml/codegen/codegen-composite-id-cache.xml');
+        $xml = ProjectRoot::path('tests/fixtures/xml/codegen/codegen-composite-id-cache.xml');
         $mapping = (new MappingCompiler())->compileFile($xml);
-        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
 
         $db = new PdoClient(new SqliteAccess([]));
         $db->update('CREATE TABLE order_lines (order_id TEXT, line_id TEXT, qty INT, PRIMARY KEY(order_id, line_id))');
@@ -133,8 +132,8 @@ final class CodegenCompositeIdIntegrationTest extends TestCase
         $clients = new ClientRegistry();
         $clients->register('default', static fn() => $db);
         $cache = new ArrayL2CacheFactory(new RegionsConfiguration(0));
-        $mapper = ExampleCompositeRegistry::create($clients, $cache);
-        $registry = new MapperRegistry([OrderLine::class => $mapper]);
+        $mapper = ExampleCompositeRegistry::create($clients, new SessionContext(), $cache);
+        $registry = new MapperRegistry([OrderLine::class => $mapper], $mapper->sessionContext());
         $work = new UnitOfWork($registry, $db->getTransactionManager());
         $registry->getMapper(OrderLine::class);
 
@@ -157,11 +156,5 @@ final class CodegenCompositeIdIntegrationTest extends TestCase
         $work->flush();
         self::assertFalse($mapper->containsEntity(OrderLine::class, $secondId));
         self::assertSame([10, 20], array_column($db->select('SELECT qty FROM order_lines ORDER BY qty'), 'qty'));
-    }
-
-    private function rootPath(string $relative): string
-    {
-        $root = dirname(__DIR__, 2);
-        return rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $relative;
     }
 }

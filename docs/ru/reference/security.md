@@ -43,7 +43,7 @@
 Если одну и ту же сортировку используют несколько запросов, список допустимых вариантов можно хранить в PHP. Передайте в приложение ключ `email`, а значение SQL возьмите из словаря.
 
 ```php
-use Archetype\Codegen\Runtime\SqlIdentifiers;
+use Archetype\Sql\SqlIdentifiers;
 
 $sort = 'email';
 $orderBy = SqlIdentifiers::identifierFromAllowlist($sort, [

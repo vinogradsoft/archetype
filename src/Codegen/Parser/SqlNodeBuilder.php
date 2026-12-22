@@ -14,7 +14,8 @@ use Archetype\Codegen\Ir\Sql\SqlTrimNode;
 use Archetype\Codegen\Ir\Sql\SqlWhenNode;
 use Archetype\Codegen\Ir\Sql\SqlWhereNode;
 use Archetype\Codegen\MappingException;
-use Archetype\Database\SqlDialect;
+use Archetype\Sql\SqlDialect;
+use Archetype\Util\Identifier;
 use DOMElement;
 
 final class SqlNodeBuilder
@@ -28,21 +29,18 @@ final class SqlNodeBuilder
         public readonly ?SqlDialect $dialect = null,
     ) {}
 
-    public function forDialect(SqlDialect $dialect): self
-    {
-        return $this->dialect === $dialect ? $this : new self($this->fragments, $dialect);
-    }
-
     /**
      * @param string[] $ignoreTags
      * @param list<string> $stack
-     * @return SqlNode[]
+     * @param non-empty-list<'standard'|'mysql'|'sqlite'>|null $modes Lexers allowed by a static statement directive.
+     * @return list<SqlNode>
      */
     public function buildSqlNodes(
         DOMElement $node,
         array $stack = [],
         array $ignoreTags = [],
         bool $allowDynamic = true,
+        ?array $modes = null,
     ): array
     {
         $outer = in_array($node->tagName, ['select', 'insert', 'update', 'delete', 'selectKey'], true);
@@ -54,7 +52,7 @@ final class SqlNodeBuilder
             if ($text === '' || ($trimEdges && trim($text) === '')) {
                 return [];
             }
-            return [SqlTextProcessor::parse($text, bounded: !$outer, dialect: $this->dialect)];
+            return [SqlTextProcessor::parse($text, bounded: !$outer, dialect: $this->dialect, modes: $modes)];
         }
 
         $nodes = [];
@@ -72,7 +70,7 @@ final class SqlNodeBuilder
                 continue;
             }
             if ($text !== '' && !($trimEdges && $nodes === [] && trim($text) === '')) {
-                $nodes[] = SqlTextProcessor::parse($text, $sources, beforeDynamicTag: true, dialect: $this->dialect);
+                $nodes[] = SqlTextProcessor::parse($text, $sources, beforeDynamicTag: true, dialect: $this->dialect, modes: $modes);
             }
             $text = '';
             $sources = [];
@@ -84,7 +82,7 @@ final class SqlNodeBuilder
             $nodes[] = $this->instruction($child, $node, $path);
         }
         if ($text !== '' && !($trimEdges && trim($text) === '')) {
-            $nodes[] = SqlTextProcessor::parse($text, $sources, bounded: !$outer || $nodes !== [], dialect: $this->dialect);
+            $nodes[] = SqlTextProcessor::parse($text, $sources, bounded: !$outer || $nodes !== [], dialect: $this->dialect, modes: $modes);
         }
         return $nodes;
     }
@@ -109,15 +107,15 @@ final class SqlNodeBuilder
     private function instruction(DOMElement $child, DOMElement $parent, array $path): SqlNode
     {
         try {
-            return match ($child->nodeName) {
-                'if' => $this->parseIfNode($child, $path),
-                'choose' => $this->parseChooseNode($child, $path),
-                'where' => $this->parseWhereNode($child, $path),
-                'set' => $this->parseSetNode($child, $path),
-                'trim' => $this->parseTrimNode($child, $path),
-                'foreach' => $this->parseForeachNode($child, $path),
-                'bind' => $this->parseBindNode($child),
-                default => throw new MappingException(
+            return match (SqlInstruction::tryFrom($child->nodeName)) {
+                SqlInstruction::If => $this->parseIfNode($child, $path),
+                SqlInstruction::Choose => $this->parseChooseNode($child, $path),
+                SqlInstruction::Where => $this->parseWhereNode($child, $path),
+                SqlInstruction::Set => $this->parseSetNode($child, $path),
+                SqlInstruction::Trim => $this->parseTrimNode($child, $path),
+                SqlInstruction::Foreach => $this->parseForeachNode($child, $path),
+                SqlInstruction::Bind => $this->parseBindNode($child),
+                null => throw new MappingException(
                     "Nested tag is not allowed inside <{$parent->tagName}>: <{$child->tagName}>",
                     xmlLine: $child->getLineNo(),
                 ),
@@ -233,7 +231,7 @@ final class SqlNodeBuilder
             'empty',
         ]);
         $collection = $this->requireAttribute($node, 'collection');
-        if (!$this->isValidIdentifier($collection)) {
+        if (!Identifier::isValid($collection)) {
             throw new MappingException("Invalid foreach collection: {$collection}");
         }
 
@@ -243,7 +241,7 @@ final class SqlNodeBuilder
             throw new MappingException('foreach attributes index and key cannot be used together');
         }
         $index = $key ?? $index;
-        if ($index !== null && !$this->isValidIdentifier($index)) {
+        if ($index !== null && !Identifier::isValid($index)) {
             throw new MappingException("Invalid foreach index name: {$index}");
         }
 
@@ -253,7 +251,7 @@ final class SqlNodeBuilder
             throw new MappingException('foreach attributes item and value cannot be used together');
         }
         $item = $value ?? $item ?? 'item';
-        if ($item === '' || !$this->isValidIdentifier($item)) {
+        if ($item === '' || !Identifier::isValid($item)) {
             throw new MappingException("Invalid foreach item name: {$item}");
         }
         if ($item === $index) {
@@ -299,7 +297,7 @@ final class SqlNodeBuilder
     {
         $this->assertLeaf($node, ['name', 'value']);
         $name = $this->requireAttribute($node, 'name');
-        if (!$this->isValidIdentifier($name)) {
+        if (!Identifier::isValid($name)) {
             throw new MappingException("Invalid bind name: {$name}");
         }
         $value = $this->requireAttribute($node, 'value');
@@ -342,6 +340,7 @@ final class SqlNodeBuilder
                 "Placeholder syntax is not supported in {$nodeContext} attribute '{$attribute}'; use literal SQL token"
             );
         }
+        SqlTextProcessor::assertNoDriverParameters($value, $this->dialect, context: "{$nodeContext} attribute '{$attribute}'");
     }
 
     private function isForeachEmptyBindOnly(): bool

@@ -5,29 +5,24 @@ namespace Test\Integration;
 
 require_once __DIR__ . '/Support/L2CacheFailureDoubles.php';
 
-use Archetype\Cache\RegionsConfiguration;
-use Archetype\Codegen\Generator\StubGenerator;
-use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\Runtime\MapperHelper;
 use Archetype\Database\Client;
-use Archetype\Database\ClientRegistry;
 use Archetype\Database\NoopTransactionExecutor;
 use Archetype\Database\TransactionExecutor;
 use PHPUnit\Framework\TestCase;
-use Test\Integration\Support\L2FailureFactory;
+use Test\Integration\Support\CollectionCacheFixture;
 use Test\Integration\Support\L2FailureRegion;
-use Test\Integration\Support\L2FailureTimestampRegion;
+use Test\Support\GeneratedClasses;
+use Test\Support\ProjectRoot;
 
 final class CodegenCollectionCacheEntryRuntimeTest extends TestCase
 {
     private const COLLECTION_REGION = 'posts.comments';
     private const ENTITY_REGION = 'comments.entity';
 
-    private static bool $generated = false;
-
     public static function setUpBeforeClass(): void
     {
-        self::ensureGenerated();
+        GeneratedClasses::loadXml(ProjectRoot::path('tests/fixtures/xml/codegen/codegen-post-select-collection-cache-target-entity.xml'));
     }
 
     public function testCollectionRegionStoresOrderedIdsOnly(): void
@@ -109,58 +104,58 @@ final class CodegenCollectionCacheEntryRuntimeTest extends TestCase
         self::assertSame(2, $client->commentByIdSelectCount());
     }
 
+    public static function invalidReads(): iterable
+    {
+        $row = ['id' => 10, 'post_id' => 1, 'body' => 'wrong'];
+        yield 'missing row' => [[]];
+        yield 'multiple rows' => [[$row, $row]];
+        yield 'wrong identity' => [[['id' => 12] + $row]];
+        yield 'incomplete hydration' => [[['id' => 10, 'post_id' => 1]]];
+        yield 'invalid identity' => [[['id' => true] + $row]];
+    }
+
+    /** @dataProvider invalidReads */
+    public function testAnUnusableLookupRowReloadsTheEntireCollection(array $rows): void
+    {
+        $client = new TargetEntityCollectionCacheTestClient(new NoopTransactionExecutor('default'));
+        $client->seed();
+        $collections = new L2FailureRegion(self::COLLECTION_REGION);
+        $entities = new L2FailureRegion(self::ENTITY_REGION);
+        $this->createMapper($client, $collections, $entities)->findPostsByUser(7);
+        $entities->evictAll();
+        $client->lookupResponse = $rows;
+        $post = $this->createMapper($client, $collections, $entities)->findPostsByUser(7)[0];
+        self::assertSame(['A', 'B'], array_column($post->comments, 'body'));
+        self::assertSame(2, $client->commentSelectCount());
+        self::assertSame(1, $client->commentByIdSelectCount());
+    }
+
+    public function testAnEntityEntryMissingAMappedColumnCannotHydrateTheCollection(): void
+    {
+        $client = new TargetEntityCollectionCacheTestClient(new NoopTransactionExecutor('default'));
+        $client->seed();
+        $collections = new L2FailureRegion(self::COLLECTION_REGION);
+        $entities = new L2FailureRegion(self::ENTITY_REGION);
+        $this->createMapper($client, $collections, $entities)->findPostsByUser(7);
+        foreach ($entities->items() as $key => $entry) {
+            unset($entry['row']['body']);
+            $entities->put((string)$key, $entry, 0);
+        }
+        $post = $this->createMapper($client, $collections, $entities)->findPostsByUser(7)[0];
+        self::assertSame(['A', 'B'], array_column($post->comments, 'body'));
+        self::assertSame(2, $client->commentSelectCount());
+        self::assertSame(0, $client->commentByIdSelectCount());
+    }
+
     private function createMapper(
         TargetEntityCollectionCacheTestClient $client,
         L2FailureRegion $collectionRegion,
         L2FailureRegion $entityRegion
     ): object {
-        $registry = new ClientRegistry();
-        $registry->register('default', static fn(): Client => $client);
-
-        return \Archetype\Codegen\Post\ExampleTargetEntityCollectionCache\ExampleTargetEntityCollectionCacheRegistry::create(
-            $registry,
-            new L2FailureFactory(
-                new RegionsConfiguration(0, [
-                    self::COLLECTION_REGION => 0,
-                    self::ENTITY_REGION => 0,
-                ]),
-                [self::ENTITY_REGION => $entityRegion],
-                [self::COLLECTION_REGION => $collectionRegion],
-                [],
-                new L2FailureTimestampRegion('timestamps')
-            )
+        return CollectionCacheFixture::mapper(
+            \Archetype\Codegen\Post\ExampleTargetEntityCollectionCache\ExampleTargetEntityCollectionCacheRegistry::create(...),
+            $client, $collectionRegion, $entityRegion,
         );
-    }
-
-    private static function ensureGenerated(): void
-    {
-        if (self::$generated) {
-            return;
-        }
-
-        $compiler = new MappingCompiler();
-        $generator = new StubGenerator();
-        $outDir = self::rootPath('var/generated');
-        $files = [];
-
-        $mapping = $compiler->compileFile(
-            self::rootPath('tests/fixtures/xml/codegen/codegen-post-select-collection-cache-target-entity.xml')
-        );
-        foreach ($generator->write($mapping, $outDir) as $file) {
-            $files[$file] = true;
-        }
-
-        foreach (array_keys($files) as $file) {
-            require_once $file;
-        }
-
-        self::$generated = true;
-    }
-
-    private static function rootPath(string $relative): string
-    {
-        $root = dirname(__DIR__, 2);
-        return rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $relative;
     }
 }
 
@@ -176,6 +171,7 @@ final class TargetEntityCollectionCacheTestClient implements Client
 
     /** @var array<int, array<string, mixed>> */
     private array $commentsById = [];
+    public ?array $lookupResponse = null;
 
     private int $postSelectCount = 0;
     private int $commentSelectCount = 0;
@@ -250,6 +246,9 @@ final class TargetEntityCollectionCacheTestClient implements Client
 
         if (str_contains($query, 'FROM comments') && str_contains($query, 'WHERE id =')) {
             $this->commentByIdSelectCount++;
+            if ($this->lookupResponse !== null) {
+                return $this->lookupResponse;
+            }
             $commentId = $this->extractFirstScalar($bindValues);
             if (!is_int($commentId) && !is_string($commentId)) {
                 return [];

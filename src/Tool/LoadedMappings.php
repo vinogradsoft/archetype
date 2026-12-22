@@ -4,7 +4,7 @@ declare(strict_types=1);
 namespace Archetype\Tool;
 
 use Archetype\Codegen\CompiledMapping;
-use Archetype\Codegen\Ir\StatementIr;
+use Archetype\Codegen\Planning\CompiledStatement;
 use Archetype\XmlMerge\XmlMergeResult;
 
 /** @internal Keep input provenance out of the compiler and generated classes. */
@@ -21,18 +21,18 @@ final readonly class LoadedMappings
     ) {}
 
     /** @return array{type:string,file:?string} */
-    public function sourceOf(CompiledMapping $mapping, StatementIr $statement): array
+    public function sourceOf(CompiledMapping $mapping, CompiledStatement $statement): array
     {
         $namespace = $mapping->mapper->getNamespace();
         $key = $this->xmlKeys[$namespace] ?? null;
         if ($key !== null) {
-            $path = $this->xml?->sourceOf($key, 'statement', $statement->getId(), $statement->getProfile());
+            $path = $this->xml?->sourceOf($key, 'statement', $statement->id, $statement->profile);
             if ($path !== null) {
                 return ['type' => 'xml', 'file' => $path];
             }
         }
         $interface = $mapping->mapper->getInterface()?->name;
-        $file = $interface === null ? null : (new \ReflectionMethod($interface, $statement->getId()))->getFileName();
-        return ['type' => 'attribute', 'file' => $file ?: null];
+        $file = $interface === null ? null : (new \ReflectionMethod($interface, $statement->id))->getFileName();
+        return ['type' => 'attribute', 'file' => $file === false ? null : $file];
     }
 }

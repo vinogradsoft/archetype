@@ -3,19 +3,23 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Planning;
 
+use Archetype\Codegen\Analysis\RelationQuery;
 use Archetype\Codegen\Ir\RelationMapIr;
 use Archetype\Codegen\Php\GeneratedNames;
 use Archetype\Codegen\Php\PhpMethodSignature;
+use Archetype\Mapper\MappedProperty;
 
 /** @internal Resolve PHP proxy requirements only when all mapping inputs have been collected. */
 final class LazyRelationPlanner
 {
-    public static function plan(RelationQuery $query): LazyRelationPlan
-    {
+    public static function plan(
+        RelationQuery $query,
+        ?PropertyAssignment $backref,
+    ): LazyRelationPlan {
         $target = $query->target ?? throw new \LogicException('Lazy relation has no target');
         $property = $query->property;
-        $collection = $query->kind === RelationMapIr::KIND_COLLECTION;
-        $base = $collection ? $query->collectionClass : $target->getType();
+        $collection = $query->relation->getKind() === RelationMapIr::KIND_COLLECTION;
+        $base = $collection ? $query->relation->getCollectionClass() : $target->getType();
         $proxy = GeneratedNames::lazyClass($query->parent->getType(), $property);
         try {
             if ($base === null) {
@@ -28,8 +32,17 @@ final class LazyRelationPlanner
             if ($class->isFinal() || $class->isAbstract() || $class->isReadOnly() || strcasecmp($class->name, $proxy) === 0) {
                 throw new \RuntimeException("Lazy target must be an extensible, concrete, non-readonly class: {$base}");
             }
-            if ($collection && (!$class->isInstantiable() || $class->getConstructor()?->getNumberOfRequiredParameters() > 0)) {
-                throw new \RuntimeException("Lazy collection must be constructible without arguments: {$base}");
+            if (!$collection) {
+                $fields = [...$target->getFields(), ...$target->getEmbeddables()];
+                $properties = array_map(static fn($field): string => $field->getProperty(), $fields);
+                if ($backref !== null) {
+                    $properties[] = $backref->property;
+                }
+                foreach ($properties as $name) {
+                    if (MappedProperty::find($class, $name)?->isReadOnly()) {
+                        throw new \RuntimeException("Cannot reload readonly property {$base}::\${$name} after rollback");
+                    }
+                }
             }
             foreach (['__lazyCreate', '__lazyInit', '__lazyLoad'] as $name) {
                 if ($class->hasMethod($name)) {
@@ -54,12 +67,13 @@ final class LazyRelationPlanner
                 $methods[] = new PhpMethodSignature($method);
             }
             return new LazyRelationPlan(
-                $query, $target, $base, $proxy, GeneratedNames::lazyLoader($property), $reset, $methods,
+                $query, $backref, $target, $base, $proxy, GeneratedNames::lazyLoader($property), $reset, $methods,
             );
         } catch (\ReflectionException|\RuntimeException $error) {
             $path = RelationQuery::key($query->parent, $query->relation);
             throw new StatementPlanException(
-                $query->select, "Lazy relation '{$path}' via '{$query->select->getId()}': " . $error->getMessage(), $error,
+                $query->select,
+                "Lazy relation '{$path}' via '{$query->select->id}': " . $error->getMessage(), $error,
             );
         }
     }

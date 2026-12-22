@@ -52,7 +52,7 @@ final class RedisConcurrentRegion extends RedisRegion implements ConcurrentRegio
     #[\Override]
     public function unlock(string $key, Lock $lock): void
     {
-        $version = $this->lockVersion($lock);
+        $version = $lock->regionVersion();
         if ($version === null) {
             return;
         }
@@ -66,16 +66,5 @@ return 0
 LUA;
 
         $this->redis->eval($script, [$lockKey, $lock->getValue()], 1);
-    }
-
-    private function lockVersion(Lock $lock): ?string
-    {
-        $value = $lock->getValue();
-        $pos = strpos($value, ':');
-        if ($pos === false || $pos <= 0) {
-            return null;
-        }
-
-        return substr($value, 0, $pos);
     }
 }

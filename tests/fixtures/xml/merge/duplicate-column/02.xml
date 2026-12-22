@@ -1,0 +1,6 @@
+<mapper namespace="Demo">
+  <resultMap id="Station" type="Test\Support\WeatherStation">
+    <id property="id" column="id"/>
+    <result property="temperature" column="id"/>
+  </resultMap>
+</mapper>

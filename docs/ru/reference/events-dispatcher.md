@@ -30,10 +30,13 @@ use Archetype\Event\EventManager;
 use Archetype\Event\Events;
 use Archetype\Event\FlushEventArgs;
 use Archetype\Mapper\MapperRegistry;
+use Archetype\Mapper\SessionContext;
 use Archetype\Mapper\UnitOfWork;
 
 [$db, $clients] = require __DIR__ . '/users-db.php';
-$registry = new MapperRegistry([User::class => UserRegistry::create($clients)]);
+$registry = new MapperRegistry([
+    User::class => static fn(SessionContext $context) => UserRegistry::create($clients, $context),
+]);
 $events = new EventManager();
 
 foreach ([Events::PRE_FLUSH, Events::ON_FLUSH, Events::POST_FLUSH] as $name) {

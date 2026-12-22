@@ -8,8 +8,10 @@ use Archetype\Codegen\MappingCompiler;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
 use Archetype\Mapper\MapperRegistry;
+use Archetype\Mapper\SessionContext;
 use Archetype\Mapper\UnitOfWork;
 use PHPUnit\Framework\TestCase;
+use Test\Support\GeneratedClasses;
 use Test\Support\SqliteAccess;
 
 final class Album
@@ -92,14 +94,14 @@ final class CodegenOrphanDispatchTest extends TestCase
     private function work(string $xml = self::XML): UnitOfWork
     {
         $mapping = (new MappingCompiler())->compileXml($xml);
-        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $clients = new ClientRegistry();
         $clients->register('default', fn() => $this->db);
         $factory = __NAMESPACE__ . '\\' . $mapping->mapper->getClassPrefix() . 'Registry';
-        $mapper = $factory::create($clients);
-        return new UnitOfWork(new MapperRegistry([Playlist::class => $mapper, Album::class => $mapper]), $this->db->getTransactionManager());
+        $context = new SessionContext();
+        $mapper = $factory::create($clients, $context);
+        $registry = new MapperRegistry([Playlist::class => $mapper, Album::class => $mapper], $context);
+        return new UnitOfWork($registry, $this->db->getTransactionManager());
     }
 
     public function testSameRelationNameOnDifferentOwnersUsesTheRightDeleteBatch(): void

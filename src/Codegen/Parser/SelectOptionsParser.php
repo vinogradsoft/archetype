@@ -6,9 +6,12 @@ namespace Archetype\Codegen\Parser;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\SelectOptionsIr;
 use Archetype\Codegen\MappingException;
-use Archetype\Codegen\Runtime\SqlClauses;
-use Archetype\Codegen\Runtime\SqlFragments;
-use Archetype\Database\SqlDialect;
+use Archetype\Sql\SqlClauses;
+use Archetype\Sql\SqlDialect;
+use Archetype\Sql\SqlFragments;
+use Archetype\Sql\SqlLexer;
+use Archetype\Sql\SqlLexicalRules;
+use Archetype\Util\Identifier;
 use DOMElement;
 
 /** @internal */
@@ -32,7 +35,7 @@ final class SelectOptionsParser
         bool $tenantScoped,
     ): SelectOptionsIr {
         $id = $node->getAttribute('id');
-        $selectResultType = trim($node->getAttribute('resultType')) ?: null;
+        $selectResultType = $this->readOptionalAttribute($node, 'resultType');
         [$lockMode, $lockWait] = $this->lock($node, $id);
         $stream = $this->readOptionalBoolAttribute($node, 'stream') ?? false;
         $readOnly = $this->readOptionalBoolAttribute($node, 'readOnly') ?? false;
@@ -48,9 +51,6 @@ final class SelectOptionsParser
         $projectionId = $this->optionalIdentifier($node, 'projection');
         $paginationId = $this->optionalIdentifier($node, 'pagination');
 
-        if ($selectResultType !== null && $resultMapId !== null) {
-            throw new MappingException('resultType cannot be combined with resultMap');
-        }
         if ($stream && $selectResultType === 'array') {
             throw new MappingException('stream select is not allowed with resultType="array"');
         }
@@ -125,6 +125,7 @@ final class SelectOptionsParser
             policyScopeParam: $policyScopeParam,
             globalFilters: $effectiveGlobalFilters,
             globalFilterParams: $effectiveGlobalFilterParams,
+            lookup: $node->hasAttribute('lookup') ? $this->requireAttribute($node, 'lookup') : null,
         );
     }
 
@@ -163,9 +164,7 @@ final class SelectOptionsParser
         foreach ([$applyGlobalFilter ? $mapper->getGlobalFilter() : null, $statementGlobalFilter] as $clause) {
             if ($clause !== null) {
                 $filter = SqlTextProcessor::parse($clause, dialect: $this->dialect);
-                $filters[] = $this->dialect === null && SqlTextProcessor::hasDialectSensitiveSpans($filter->getSql())
-                    ? trim($filter->getSql())
-                    : SqlFragments::normalizeSql($filter->getSql(), $this->dialect?->lexerMode() ?? 'portable');
+                $filters[] = SqlFragments::normalizeTemplate($filter->getSql(), $this->dialect?->lexerMode());
                 array_push($params, ...$filter->getParams());
             }
         }
@@ -175,7 +174,7 @@ final class SelectOptionsParser
     private function optionalIdentifier(DOMElement $node, string $name): ?string
     {
         $value = $this->readOptionalNonEmptyAttribute($node, $name);
-        if ($value !== null && !$this->isValidIdentifier($value)) {
+        if ($value !== null && !Identifier::isValid($value)) {
             throw new MappingException("Invalid {$name} name: {$value}");
         }
         return $value;
@@ -206,8 +205,12 @@ final class SelectOptionsParser
 
     public static function globalFilter(string $clause, string $context, ?SqlDialect $syntax = null): string
     {
-        if (SqlTextProcessor::hasDialectSensitiveSpans($clause)) {
-            $modes = $syntax === null ? ['standard', 'mysql'] : [$syntax->lexerMode()];
+        if ($syntax === null && SqlLexer::nestedCommentOffset($clause) !== null) {
+            throw SqlTextProcessor::nestedCommentError();
+        }
+        SqlTextProcessor::assertNoDriverParameters($clause, $syntax, context: "globalFilter in {$context}");
+        if (SqlLexicalRules::hasVariableSpans($clause) || SqlLexicalRules::mayNest($clause)) {
+            $modes = $syntax === null ? SqlLexicalRules::MODES : [$syntax->lexerMode()];
             foreach ($modes as $dialect) {
                 self::validateFilter(trim(SqlFragments::stripLineComments($clause, $dialect)), $context, $dialect);
             }
@@ -230,11 +233,6 @@ final class SelectOptionsParser
             }
             if (str_contains($part, '${')) {
                 throw new MappingException('globalFilter does not support text substitution ${...} in ' . $context);
-            }
-            if (preg_match('/(?<!:):([a-zA-Z_][a-zA-Z0-9_]*)\\b/', $part) === 1) {
-                throw new MappingException(
-                    "globalFilter uses ':param' placeholder in {$context}; use '#{param}' so bindings are generated"
-                );
             }
             return $part;
         }, $dialect);

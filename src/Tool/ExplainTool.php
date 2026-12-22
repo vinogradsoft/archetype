@@ -39,7 +39,7 @@ final readonly class ExplainTool
             if ($namespace !== null && $name !== ltrim($namespace, '\\')) {
                 continue;
             }
-            $selected = $mapping->mapper->getStatement($statement);
+            $selected = $mapping->statements[$statement] ?? null;
             if ($selected !== null) {
                 $matches[$name] = [$mapping, $selected];
             }
@@ -59,7 +59,7 @@ final readonly class ExplainTool
             'requestedProfile' => $options->profile,
             'fetchProfile' => $options->fetchProfile,
             'warnings' => $warnings,
-            ...StatementExplanation::describe($mapping, $selected),
+            ...StatementExplanation::describe($mapping, $statement),
         ];
     }
 }

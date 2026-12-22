@@ -3,17 +3,15 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Dialect;
 
-use Archetype\Database\SqlDialect;
-
 /** @internal MySQL and MariaDB use the unique indexes of the target table. */
 final readonly class MySqlUpsert extends UpsertDialect
 {
     public function __construct()
     {
-        parent::__construct('mysql', SqlDialect::MySql, supportsReturning: false);
+        parent::__construct('mysql', supportsReturning: false);
     }
 
-    protected function clause(array $conflict, array $updates): string
+    public function clause(array $conflict, array $updates): string
     {
         $assignments = $updates === []
             ? ["{$conflict[0]} = {$conflict[0]}"]

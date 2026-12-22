@@ -3,9 +3,8 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Generator;
 
-use Archetype\Codegen\Ir\MapperIr;
-use Archetype\Codegen\Ir\StatementIr;
 use Archetype\Codegen\Php\GeneratedNames;
+use Archetype\Codegen\Planning\CompiledStatement;
 
 final class RepositoryGenerator
 {
@@ -14,9 +13,10 @@ final class RepositoryGenerator
         private readonly PhpClassWriter $classes
     ) {}
 
-    public function render(MapperIr $mapper, string $repositoryClass, string $mapperClass): string
+    public function render(string $repositoryClass, string $mapperClass): string
     {
-        $interface = $mapper->getInterface();
+        $mapping = $this->context->mapping;
+        $interface = $mapping->mapper->getInterface();
         if ($interface === null) {
             throw new \RuntimeException('Repository generation requires interface');
         }
@@ -28,8 +28,9 @@ final class RepositoryGenerator
 
         $bodyWriter = new CodeWriter();
         $hasBody = false;
-        foreach ($mapper->repositoryStatements() as $statement) {
-            $bodyWriter->addBlock($this->renderRepositoryMethod($mapper, $statement), $hasBody ? 2 : 0);
+        foreach ($interface->methods as $id => $_) {
+            $statement = $mapping->statement($id);
+            $bodyWriter->addBlock($this->renderRepositoryMethod($statement), $hasBody ? 2 : 0);
             $hasBody = true;
         }
         $body = $bodyWriter->toString();
@@ -44,13 +45,15 @@ PHP;
         return $this->classes->render($namespace, $class, $body, interfaces: [$interfaceFqcn]);
     }
 
-    private function renderRepositoryMethod(MapperIr $mapper, StatementIr $statement): string
+    private function renderRepositoryMethod(CompiledStatement $statement): string
     {
-        $methodName = $statement->getId();
-        [$signature, $args] = GeneratorContext::renderStatementParameters($statement);
-        $returnDecl = $statement->getReturnType() === null ? '' : $this->context->renderReturnDecl($statement);
+        $methodName = $statement->id;
+        $parameters = $this->context->parameters($statement);
+        $signature = $parameters->declaration;
+        $args = $parameters->arguments;
+        $returnDecl = $statement->returnType === null ? '' : $this->context->renderReturnDecl($statement);
 
-        if ($statement->getReturnType() === 'void') {
+        if ($statement->returnType === 'void') {
             return <<<PHP
     public function {$methodName}({$signature}){$returnDecl}
     {

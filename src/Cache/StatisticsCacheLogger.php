@@ -3,113 +3,71 @@ declare(strict_types=1);
 
 namespace Archetype\Cache;
 
+/** @phpstan-type Counters array{hits:int, misses:int, puts:int, evictions:int, regionEvictions:int} */
 final class StatisticsCacheLogger implements L2CacheLogger
 {
-    private int $hits = 0;
-    private int $misses = 0;
-    private int $puts = 0;
-    private int $evictions = 0;
-    private int $regionEvictions = 0;
+    /** @internal */
+    public const array EMPTY_COUNTS = [
+        'hits' => 0, 'misses' => 0, 'puts' => 0, 'evictions' => 0, 'regionEvictions' => 0,
+    ];
 
-    /** @var array<string, array{hits:int, misses:int, puts:int, evictions:int, regionEvictions:int}> */
+    /** @var Counters */
+    private array $totals = self::EMPTY_COUNTS;
+    /** @var array<array-key, Counters> */
     private array $regions = [];
 
     public function hit(string $regionName, string $key): void
     {
-        $this->hits++;
-        $this->region($regionName)['hits']++;
+        $this->record($regionName, 'hits');
     }
 
     public function miss(string $regionName, string $key): void
     {
-        $this->misses++;
-        $this->region($regionName)['misses']++;
+        $this->record($regionName, 'misses');
     }
 
     public function put(string $regionName, string $key): void
     {
-        $this->puts++;
-        $this->region($regionName)['puts']++;
+        $this->record($regionName, 'puts');
     }
 
     public function evict(string $regionName, string $key): void
     {
-        $this->evictions++;
-        $this->region($regionName)['evictions']++;
+        $this->record($regionName, 'evictions');
     }
 
     public function evictRegion(string $regionName): void
     {
-        $this->regionEvictions++;
-        $this->region($regionName)['regionEvictions']++;
+        $this->record($regionName, 'regionEvictions');
     }
 
-    /**
-     * @return array{
-     *   hits:int,
-     *   misses:int,
-     *   puts:int,
-     *   evictions:int,
-     *   regionEvictions:int
-     * }
-     */
+    /** @return Counters */
     public function summary(): array
     {
-        return [
-            'hits' => $this->hits,
-            'misses' => $this->misses,
-            'puts' => $this->puts,
-            'evictions' => $this->evictions,
-            'regionEvictions' => $this->regionEvictions,
-        ];
+        return $this->totals;
     }
 
-    /**
-     * @return array{hits:int, misses:int, puts:int, evictions:int, regionEvictions:int}
-     */
+    /** @return Counters */
     public function regionSummary(string $regionName): array
     {
-        return $this->regions[$this->normalizeRegionName($regionName)] ?? [
-            'hits' => 0,
-            'misses' => 0,
-            'puts' => 0,
-            'evictions' => 0,
-            'regionEvictions' => 0,
-        ];
+        return $this->regions[RegionKeySpace::requireName($regionName)] ?? self::EMPTY_COUNTS;
     }
 
-    /**
-     * @return array<string, array{hits:int, misses:int, puts:int, evictions:int, regionEvictions:int}>
-     */
+    /** @return array<array-key, Counters> */
     public function allRegionSummaries(): array
     {
         return $this->regions;
     }
 
-    /**
-     * @return array{hits:int, misses:int, puts:int, evictions:int, regionEvictions:int}
-     */
-    private function &region(string $regionName): array
+    /** @param key-of<self::EMPTY_COUNTS> $counter */
+    private function record(string $regionName, string $counter): void
     {
-        $name = $this->normalizeRegionName($regionName);
-        if (!isset($this->regions[$name])) {
-            $this->regions[$name] = [
-                'hits' => 0,
-                'misses' => 0,
-                'puts' => 0,
-                'evictions' => 0,
-                'regionEvictions' => 0,
-            ];
+        // Only validated names enter this map. Repeated events usually hit it directly.
+        if (!isset($this->regions[$regionName])) {
+            $regionName = RegionKeySpace::requireName($regionName);
+            $this->regions[$regionName] ??= self::EMPTY_COUNTS;
         }
-        return $this->regions[$name];
-    }
-
-    private function normalizeRegionName(string $regionName): string
-    {
-        $name = trim($regionName);
-        if ($name === '') {
-            throw new \RuntimeException('Region name must not be empty.');
-        }
-        return $name;
+        $this->regions[$regionName][$counter]++;
+        $this->totals[$counter]++;
     }
 }

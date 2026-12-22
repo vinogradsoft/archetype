@@ -1,12 +1,12 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<mapper namespace="App\\User" interface="App\\User\\UserRepository">
-  <resultMap id="ProjectMap" type="App\\Project\\Project" update="updateProject">
+<mapper namespace="App\User" interface="App\User\UserRepository">
+  <resultMap id="ProjectMap" type="App\Project\Project" update="updateProject">
     <id property="id" column="id"/>
     <result property="userId" column="user_id"/>
     <result property="name" column="name"/>
   </resultMap>
 
-  <resultMap id="UserMap" type="App\\User\\User" update="updateUser">
+  <resultMap id="UserMap" type="App\User\User" update="updateUser">
     <id property="id" column="id"/>
     <result property="email" column="email"/>
     <collection
@@ -21,6 +21,10 @@
 
   <update id="updateUser">
     UPDATE users SET email = #{user.email} WHERE id = #{user.id}
+  </update>
+
+  <update id="updateProject">
+    UPDATE projects SET name = #{project.name} WHERE id = #{project.id}
   </update>
 
   <update id="updateProjectsBatch">

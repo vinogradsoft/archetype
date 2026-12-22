@@ -3,13 +3,14 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Generator;
 
+use Archetype\Codegen\Analysis\Discriminator;
 use Archetype\Codegen\Generator\Renderer\MappedStateRenderer;
 use Archetype\Codegen\Ir\EmbeddableMapIr;
 use Archetype\Codegen\Ir\FieldMapIr;
-use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\ResultMapIr;
 use Archetype\Codegen\Php\GeneratedNames;
 use Archetype\Codegen\Php\ResultMapMethods;
+use Archetype\Codegen\Planning\EmbeddedNullPolicy;
 use Archetype\Codegen\Planning\HydrationPlan;
 use Archetype\Codegen\Planning\MapperObjectPlan;
 
@@ -22,7 +23,7 @@ final class ObjectConstructorGenerator
         private readonly MappedStateRenderer $access,
     ) {}
 
-    public function render(MapperIr $mapper, MapperObjectPlan $objects, string $objectConstructorClass): string
+    public function render(MapperObjectPlan $objects, string $objectConstructorClass): string
     {
         $namespace = GeneratedNames::namespaceOf($objectConstructorClass);
         $class = GeneratedNames::shortClass($objectConstructorClass);
@@ -30,27 +31,25 @@ final class ObjectConstructorGenerator
         $properties = [];
         $methods = [];
 
-        foreach ($mapper->getEmbeddableMaps() as $map) {
-            $methods[] = $this->renderEmbeddableBuildMethod($map, $objects->forMap($map));
+        foreach ($objects->embedded as $plan) {
+            $methods[] = $this->renderEmbeddableBuildMethod($plan);
         }
 
-        foreach ($mapper->getResultMaps() as $resultMap) {
+        foreach ($objects->results as $plan) {
+            $resultMap = $plan->map;
             $names = $this->context->methods($resultMap);
-            $plan = $objects->forMap($resultMap);
             if ($plan->constructor !== null) {
                 $properties[] = "    private static ?\\Closure \${$names->builder} = null;";
-            } else {
-                $properties[] = "    private static ?\\ReflectionClass \${$names->ref} = null;";
+                $methods[] = $this->renderObjectConstructorBuilderMethod($names, $plan);
             }
             $properties[] = "    private static ?\\Closure \${$names->hydrator} = null;";
-            if ($plan->constructor === null) {
-                $methods[] = $this->renderObjectConstructorRefMethod($resultMap, $names);
-            } else {
-                $methods[] = $this->renderObjectConstructorBuilderMethod($mapper, $resultMap, $names, $plan);
+            $methods[] = $this->renderObjectConstructorHydratorMethod($names, $plan);
+            $discriminator = $objects->discriminators[$resultMap->getId()] ?? null;
+            $methods[] = $this->renderObjectConstructorMethod($discriminator, $names, $plan);
+            $methods[] = $this->renderObjectConstructorHydrateMethod($discriminator, $resultMap, $names);
+            if ($discriminator !== null) {
+                $methods[] = $this->renderDiscriminatorCheck($discriminator, $names);
             }
-            $methods[] = $this->renderObjectConstructorHydratorMethod($mapper, $resultMap, $names, $plan);
-            $methods[] = $this->renderObjectConstructorMethod($mapper, $resultMap, $names, $plan->constructor !== null);
-            $methods[] = $this->renderObjectConstructorHydrateMethod($mapper, $resultMap, $names);
         }
 
         $bodyWriter = new CodeWriter();
@@ -69,46 +68,23 @@ final class ObjectConstructorGenerator
         return $this->classes->render($namespace, $class, $body);
     }
 
+    /** @param HydrationPlan<ResultMapIr> $plan */
     private function renderObjectConstructorMethod(
-        MapperIr $mapper,
-        ResultMapIr $resultMap,
+        ?Discriminator $discriminator,
         ResultMapMethods $names,
-        bool $useBuilder
+        HydrationPlan $plan,
     ): string {
         $methodName = $names->build;
-        $type = '\\' . ltrim($resultMap->getType(), '\\');
-        if (!$resultMap->hasDiscriminator()) {
-            if ($useBuilder) {
-                return <<<PHP
-    public function {$methodName}(array \$row, string \$prefix = ''): {$type}
-    {
-        return (\$this->{$names->builder}())(\$row, \$prefix);
-    }
-PHP;
-            }
-            return <<<PHP
-    public function {$methodName}(array \$row, string \$prefix = ''): {$type}
-    {
-        \$ref = \$this->{$names->ref}();
-        \$obj = \$ref->newInstanceWithoutConstructor();
-        (\$this->{$names->hydrator}())(\$obj, \$row, \$prefix);
-        return \$obj;
-    }
-PHP;
-        }
-
-        $lines = $this->renderDiscriminatorCases($mapper, $resultMap, hydrate: false);
-        if ($resultMap->getDiscriminatorDefault() === ResultMapIr::DISCRIMINATOR_DEFAULT_BASE) {
-            if ($useBuilder) {
-                $lines[] = "return (\$this->{$names->builder}())(\$row, \$prefix);";
-            } else {
-                $lines[] = "\$ref = \$this->{$names->ref}();";
-                $lines[] = "\$obj = \$ref->newInstanceWithoutConstructor();";
-                $lines[] = "(\$this->{$names->hydrator}())(\$obj, \$row, \$prefix);";
-                $lines[] = "return \$obj;";
-            }
-        } else {
+        $type = '\\' . ltrim($plan->map->getType(), '\\');
+        $lines = $discriminator === null ? [] : $this->renderDiscriminatorCases($discriminator, hydrate: false);
+        if ($discriminator !== null && !$discriminator->useBase) {
             $lines[] = "throw new \\RuntimeException('Unknown discriminator value for {$methodName}: ' . (string)\$__disc);";
+        } elseif ($plan->constructor !== null) {
+            $lines[] = "return (\$this->{$names->builder}())(\$row, \$prefix);";
+        } else {
+            array_push($lines, ...$this->renderAllocation($plan, $type));
+            $lines[] = "(\$this->{$names->hydrator}())(\$obj, \$row, \$prefix);";
+            $lines[] = "return \$obj;";
         }
         $body = CodeWriter::fromLines($lines, baseIndent: 8);
         return <<<PHP
@@ -120,33 +96,53 @@ PHP;
     }
 
     private function renderObjectConstructorHydrateMethod(
-        MapperIr $mapper,
+        ?Discriminator $discriminator,
         ResultMapIr $resultMap,
         ResultMapMethods $names
     ): string {
         $type = '\\' . ltrim($resultMap->getType(), '\\');
         $methodName = $names->hydrate;
-        if (!$resultMap->hasDiscriminator()) {
+        if ($discriminator === null) {
             return <<<PHP
-    public function {$methodName}({$type} \$obj, array \$row, string \$prefix = ''): void
+    public function {$methodName}({$type} \$obj, array \$row, string \$prefix = '', array \$loaded = []): void
     {
-        (\$this->{$names->hydrator}())(\$obj, \$row, \$prefix);
+        (\$this->{$names->hydrator}())(\$obj, \$row, \$prefix, \$loaded);
     }
 PHP;
         }
 
-        $lines = $this->renderDiscriminatorCases($mapper, $resultMap, hydrate: true);
-        if ($resultMap->getDiscriminatorDefault() === ResultMapIr::DISCRIMINATOR_DEFAULT_BASE) {
+        $lines = $this->renderDiscriminatorCases($discriminator, hydrate: true);
+        if ($discriminator->useBase) {
             $lines[] = "if (\$obj::class !== {$type}::class) {";
             $lines[] = "    throw new \\LogicException('Cannot change the discriminator type of ' . \$obj::class);";
             $lines[] = "}";
-            $lines[] = "(\$this->{$names->hydrator}())(\$obj, \$row, \$prefix);";
+            $lines[] = "(\$this->{$names->hydrator}())(\$obj, \$row, \$prefix, \$loaded);";
         } else {
             $lines[] = "throw new \\RuntimeException('Unknown discriminator value for {$methodName}: ' . (string)\$__disc);";
         }
         $body = CodeWriter::fromLines($lines, baseIndent: 8);
         return <<<PHP
-    public function {$methodName}({$type} \$obj, array \$row, string \$prefix = ''): void
+    public function {$methodName}({$type} \$obj, array \$row, string \$prefix = '', array \$loaded = []): void
+    {
+{$body}
+    }
+PHP;
+    }
+
+    private function renderDiscriminatorCheck(Discriminator $discriminator, ResultMapMethods $names): string
+    {
+        $lines = $this->renderDiscriminatorCases($discriminator, hydrate: true, checkOnly: true);
+        if ($discriminator->useBase) {
+            $type = '\\' . ltrim($discriminator->base->getType(), '\\');
+            $lines[] = "if (\$obj::class !== {$type}::class) {";
+            $lines[] = "    throw new \\LogicException('Cannot change the discriminator type of ' . \$obj::class);";
+            $lines[] = "}";
+        } else {
+            $lines[] = "throw new \\RuntimeException('Unknown discriminator value for {$names->build}: ' . (string)\$__disc);";
+        }
+        $body = CodeWriter::fromLines($lines, baseIndent: 8);
+        return <<<PHP
+    public function {$names->assertType}(object \$obj, array \$row, string \$prefix = ''): void
     {
 {$body}
     }
@@ -154,9 +150,9 @@ PHP;
     }
 
     /** @return list<string> */
-    private function renderDiscriminatorCases(MapperIr $mapper, ResultMapIr $map, bool $hydrate): array
+    private function renderDiscriminatorCases(Discriminator $discriminator, bool $hydrate, bool $checkOnly = false): array
     {
-        $column = var_export($map->getDiscriminatorColumn(), true);
+        $column = var_export($discriminator->column, true);
         $lines = [
             "\$__discKey = \$prefix . {$column};",
             'if (!array_key_exists($__discKey, $row)) {',
@@ -164,9 +160,7 @@ PHP;
             '}',
             '$__disc = $row[$__discKey];',
         ];
-        foreach ($map->getDiscriminatorCases() as $value => $targetId) {
-            $target = $mapper->getResultMap($targetId)
-                ?? throw new \LogicException("Unknown discriminator resultMap id: {$targetId}");
+        foreach ($discriminator->cases as $value => $target) {
             // PHP converts canonical decimal array keys to integers, PDO may return either form.
             $condition = '$__disc === ' . var_export((string)$value, true);
             if (is_int($value)) {
@@ -179,7 +173,9 @@ PHP;
                 $lines[] = "    if (\$obj::class !== {$type}::class) {";
                 $lines[] = "        throw new \\LogicException('Cannot change the discriminator type of ' . \$obj::class);";
                 $lines[] = "    }";
-                $lines[] = "    \$this->{$method}(\$obj, \$row, \$prefix);";
+                if (!$checkOnly) {
+                    $lines[] = "    \$this->{$method}(\$obj, \$row, \$prefix, \$loaded);";
+                }
                 $lines[] = "    return;";
             } else {
                 $method = $this->context->methods($target)->build;
@@ -190,73 +186,36 @@ PHP;
         return $lines;
     }
 
-    private function renderObjectConstructorRefMethod(ResultMapIr $resultMap, ResultMapMethods $names): string
+    /** @param HydrationPlan<ResultMapIr> $plan */
+    private function renderObjectConstructorBuilderMethod(ResultMapMethods $names, HydrationPlan $plan): string
     {
-        $type = '\\' . ltrim($resultMap->getType(), '\\');
-        return <<<PHP
-    private function {$names->ref}(): \\ReflectionClass
-    {
-        return self::\${$names->ref} ??= new \\ReflectionClass({$type}::class);
-    }
-PHP;
+        $type = '\\' . ltrim($plan->map->getType(), '\\');
+        $lines = $this->renderFieldValues($plan);
+        array_push($lines, ...$this->renderConstruction($plan, $type));
+        array_push($lines, ...$this->renderAssignedIds($plan, constructing: true));
+        $lines[] = 'return $obj;';
+        return $this->renderUnboundClosure(
+            $names->builder, "(array \$row, string \$prefix): {$type}", CodeWriter::fromLines($lines, baseIndent: 12),
+        );
     }
 
-    private function renderObjectConstructorBuilderMethod(
-        MapperIr $mapper,
-        ResultMapIr $resultMap,
-        ResultMapMethods $names,
-        HydrationPlan $plan,
-    ): string {
-        $type = '\\' . ltrim($resultMap->getType(), '\\');
-        $lines = $this->renderFieldValues($resultMap);
-        foreach ($resultMap->getEmbeddables() as $embeddable) {
-            $map = $mapper->getEmbeddableMap($embeddable->getMapId());
-            if ($map === null) {
-                continue;
-            }
-            $property = $embeddable->getProperty();
-            $valueVar = $this->fieldValueVar($property);
-            $method = GeneratedNames::embeddableBuilder($map->getType());
-            $prefixExpr = $this->renderEmbeddablePrefixExpr($embeddable->getColumnPrefix());
-            $lines[] = "{$valueVar} = self::{$method}(\$row, {$prefixExpr});";
-        }
-        array_push($lines, ...$this->renderConstruction($plan, $type));
-        array_push($lines, ...$this->renderAssignedIds($resultMap, $plan, constructing: true));
-        $lines[] = 'return $obj;';
-        $bodyWriter = new CodeWriter(4, 12);
-        $bodyWriter->addLines($lines);
-        $body = $bodyWriter->toString();
-        return <<<PHP
-    private function {$names->builder}(): \\Closure
+    private function renderUnboundClosure(string $name, string $signature, string $body): string
     {
-        return self::\${$names->builder} ??= static function (array \$row, string \$prefix): {$type} {
+        return <<<PHP
+    private function {$name}(): \\Closure
+    {
+        return self::\${$name} ??= static function {$signature} {
 {$body}
         };
     }
 PHP;
     }
 
-    private function renderObjectConstructorHydratorMethod(
-        MapperIr $mapper,
-        ResultMapIr $resultMap,
-        ResultMapMethods $names,
-        HydrationPlan $plan,
-    ): string
+    /** @param HydrationPlan<ResultMapIr> $plan */
+    private function renderObjectConstructorHydratorMethod(ResultMapMethods $names, HydrationPlan $plan): string
     {
-        $type = '\\' . ltrim($resultMap->getType(), '\\');
-        $reads = $this->renderFieldValues($resultMap);
-        $builders = [];
-        foreach ($resultMap->getEmbeddables() as $embeddable) {
-            $map = $mapper->getEmbeddableMap($embeddable->getMapId());
-            if ($map === null) {
-                continue;
-            }
-            $property = $embeddable->getProperty();
-            $method = GeneratedNames::embeddableBuilder($map->getType());
-            $prefixExpr = $this->renderEmbeddablePrefixExpr($embeddable->getColumnPrefix());
-            $builders[$method] = '$' . $method;
-            $reads[] = $this->fieldValueVar($property) . ' = $' . $method . '($row, ' . $prefixExpr . ');';
-        }
+        $builders = $plan->bindHydrator ? [] : null;
+        $reads = $this->renderFieldValues($plan, $builders);
 
         // A late conversion or readonly conflict must not leave a partially refreshed object.
         $readonly = [];
@@ -270,15 +229,17 @@ PHP;
                 default => "\$obj->{$property} = {$value};",
             };
             if ($owner === null) {
-                $assignments[] = $assign;
+                $assignments[] = "if (!isset(\$loaded['{$property}'])) {";
+                $assignments[] = "    {$assign}";
+                $assignments[] = "}";
                 continue;
             }
             $reads[] = "static \$slot_{$property} = new \\ReflectionProperty(\\{$owner}::class, '{$property}');";
             $reads[] = "\$initialized_{$property} = \$slot_{$property}->isInitialized(\$obj);";
-            $reads[] = "if (\$initialized_{$property} && \$slot_{$property}->getValue(\$obj) !== {$value}) {";
+            $reads[] = "if (!isset(\$loaded['{$property}']) && \$initialized_{$property} && \$slot_{$property}->getValue(\$obj) !== {$value}) {";
             $reads[] = "    throw new \\LogicException('Cannot refresh readonly property ' . \$obj::class . '::\${$property}');";
             $reads[] = "}";
-            $readonly[] = "if (!\$initialized_{$property}) {";
+            $readonly[] = "if (!\$initialized_{$property} && !isset(\$loaded['{$property}'])) {";
             $readonly[] = "    {$assign}";
             $readonly[] = "}";
         }
@@ -286,8 +247,13 @@ PHP;
         $writer->addLines($reads);
         $writer->addLines($readonly);
         $writer->addLines($assignments);
-        $writer->addLines($this->renderAssignedIds($resultMap, $plan));
+        $writer->addLines($this->renderAssignedIds($plan));
         $body = $writer->toString();
+        $parameters = '(object $obj, array $row, string $prefix, array $loaded = [])';
+        if ($builders === null) {
+            return $this->renderUnboundClosure($names->hydrator, $parameters . ': void', $body);
+        }
+        $type = '\\' . ltrim($plan->map->getType(), '\\');
         $setup = '';
         $use = '';
         $assignment = '??=';
@@ -304,7 +270,7 @@ PHP;
     private function {$names->hydrator}(): \\Closure
     {
 {$setup}        return self::\${$names->hydrator} {$assignment} \\Closure::bind(
-            static function (object \$obj, array \$row, string \$prefix){$use}: void {
+            static function {$parameters}{$use}: void {
 {$body}
             },
             null,
@@ -314,18 +280,29 @@ PHP;
 PHP;
     }
 
-    /** @return list<string> */
-    private function renderConstruction(HydrationPlan $plan, string $type): array
+    /**
+     * @param HydrationPlan<ResultMapIr>|HydrationPlan<EmbeddableMapIr> $plan
+     * @return list<string>
+     */
+    private function renderAllocation(HydrationPlan $plan, string $type): array
     {
-        if ($plan->constructor === null) {
-            $lines = [
+        if ($plan->allocateWithReflection) {
+            return [
                 "static \$ref = new \\ReflectionClass({$type}::class);",
                 "\$obj = \$ref->newInstanceWithoutConstructor();",
             ];
-        } else {
-            $args = implode(', ', array_map($this->fieldValueVar(...), $plan->constructor));
-            $lines = ["\$obj = new {$type}({$args});"];
         }
+        $args = implode(', ', array_map($this->fieldValueVar(...), $plan->constructor ?? []));
+        return ["\$obj = new {$type}({$args});"];
+    }
+
+    /**
+     * @param HydrationPlan<ResultMapIr>|HydrationPlan<EmbeddableMapIr> $plan
+     * @return list<string>
+     */
+    private function renderConstruction(HydrationPlan $plan, string $type): array
+    {
+        $lines = $this->renderAllocation($plan, $type);
         $constructor = array_fill_keys($plan->constructor ?? [], true);
         foreach ($plan->properties as $property => $access) {
             if (isset($constructor[$property])) {
@@ -339,11 +316,13 @@ PHP;
         return $lines;
     }
 
-    private function renderEmbeddableBuildMethod(EmbeddableMapIr $map, HydrationPlan $plan): string
+    /** @param HydrationPlan<EmbeddableMapIr> $plan */
+    private function renderEmbeddableBuildMethod(HydrationPlan $plan): string
     {
+        $map = $plan->map;
         $type = '\\' . ltrim($map->getType(), '\\');
         $methodName = GeneratedNames::embeddableBuilder($map->getType());
-        $lines = $this->renderFieldValues($map);
+        $lines = $this->renderFieldValues($plan);
         array_push($lines, ...$this->renderConstruction($plan, $type));
         $lines[] = 'return $obj;';
         $bodyWriter = new CodeWriter(4, 8);
@@ -359,12 +338,14 @@ PHP;
     }
 
     /**
+     * @param HydrationPlan<ResultMapIr>|HydrationPlan<EmbeddableMapIr> $plan
+     * @param array<string, string>|null $builders A bound hydrator captures builders outside the entity scope.
      * @return string[]
      */
-    private function renderFieldValues(ResultMapIr|EmbeddableMapIr $map): array
+    private function renderFieldValues(HydrationPlan $plan, ?array &$builders = null): array
     {
         $reads = $conversions = $nulls = [];
-        foreach ($map->getFields() as $field) {
+        foreach ($plan->map->getFields() as $field) {
             $property = $field->getProperty();
             $value = $this->fieldValueVar($property);
             $column = var_export($field->getColumn(), true);
@@ -375,24 +356,33 @@ PHP;
             $reads[] = "{$value} = \$row[\$key];";
             $nulls[] = "{$value} === null";
 
+            $access = $plan->properties[$property];
             $converter = $field->getConverter();
             $cast = $field->getCast();
-            if ($converter !== null || $cast !== null) {
-                $call = $converter !== null
-                    ? 'convertValue(' . var_export($converter, true) . ", {$value})"
-                    : 'castValue(' . $value . ', ' . var_export($cast, true) . ')';
+            $expression = match (true) {
+                $converter !== null => '\\Archetype\\Codegen\\Runtime\\ResultMapHelper::convertValue('
+                    . var_export($converter, true) . ", {$value})",
+                $access->scalarCast !== null => $this->context->renderScalarCastExpr($value, $access->scalarCast),
+                $cast !== null => "\\Archetype\\Codegen\\Runtime\\ResultMapHelper::castValue({$value}, "
+                    . var_export($cast, true) . ')',
+                default => null,
+            };
+            if ($expression !== null) {
                 $conversions[] = "if ({$value} !== null) {";
                 $id = $field->getKind() === FieldMapIr::KIND_ID;
                 if ($id) {
                     $conversions[] = "    \$rawId = {$value};";
                 }
-                $conversions[] = "    {$value} = \\Archetype\\Codegen\\Runtime\\ResultMapHelper::{$call};";
+                $conversions[] = "    {$value} = {$expression};";
                 if ($id) {
                     foreach ($this->context->renderIdentityCheck('$rawId', $value, $property, conversion: true) as $line) {
                         $conversions[] = '    ' . $line;
                     }
                 }
                 $conversions[] = '}';
+            }
+            if ($access->preserveIdentity) {
+                $conversions[] = "\$original_{$property} = {$value};";
             }
             if ($field->isRequired()) {
                 $conversions[] = "if ({$value} === null) {";
@@ -401,30 +391,42 @@ PHP;
             }
         }
         // The NULL policy describes the original row, before any application converter runs.
-        if ($map instanceof EmbeddableMapIr && ($map->isNullIfAll() || $map->isNullIfAny()) && $nulls !== []) {
-            $reads[] = 'if (' . implode($map->isNullIfAll() ? ' && ' : ' || ', $nulls) . ') {';
+        if ($plan->nullPolicy !== EmbeddedNullPolicy::Never && $nulls !== []) {
+            $reads[] = 'if (' . implode($plan->nullPolicy === EmbeddedNullPolicy::All ? ' && ' : ' || ', $nulls) . ') {';
             $reads[] = '    return null;';
             $reads[] = '}';
         }
-        return [...$reads, ...$conversions];
+        $lines = [...$reads, ...$conversions];
+        foreach ($plan->embedded as $property => $embedded) {
+            $method = GeneratedNames::embeddableBuilder($embedded->target->getType());
+            $call = 'self::' . $method;
+            if ($builders !== null) {
+                $call = $builders[$method] = '$' . $method;
+            }
+            $prefix = $this->renderEmbeddablePrefixExpr($embedded->prefix);
+            $lines[] = $this->fieldValueVar($property) . " = {$call}(\$row, {$prefix});";
+        }
+        return $lines;
     }
 
     /**
      * Plain property writes preserve the converted value. Custom accessors and
      * constructors must agree with the key used to index the incoming row.
+     * @param HydrationPlan<ResultMapIr> $plan
      *
      * @return string[]
      */
-    private function renderAssignedIds(ResultMapIr $map, HydrationPlan $plan, bool $constructing = false): array
+    private function renderAssignedIds(HydrationPlan $plan, bool $constructing = false): array
     {
+        $map = $plan->map;
         $lines = [];
         foreach ($map->getIdProperties() as $property) {
             if (!$plan->properties[$property]->checkIdentity
                 && !($constructing && in_array($property, $plan->constructor ?? [], true))) {
                 continue;
             }
-            $value = $this->fieldValueVar($property);
-            $actual = $this->access->renderMappedRead($map, '$obj', $property);
+            $value = $plan->properties[$property]->preserveIdentity ? '$original_' . $property : $this->fieldValueVar($property);
+            $actual = $this->access->renderIdentityRead($map, '$obj', $property);
             array_push($lines, ...$this->context->renderIdentityCheck($value, $actual, $property));
         }
         return $lines;
@@ -435,9 +437,9 @@ PHP;
         return '$val_' . $property;
     }
 
-    private function renderEmbeddablePrefixExpr(?string $prefix): string
+    private function renderEmbeddablePrefixExpr(string $prefix): string
     {
-        if ($prefix === null || $prefix === '') {
+        if ($prefix === '') {
             return '$prefix';
         }
         return '$prefix . ' . var_export($prefix, true);

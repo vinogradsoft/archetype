@@ -16,15 +16,15 @@ final readonly class RelationNode
     public function __construct(
         public int $id,
         public ?string $kind,
-        public ?string $property,
-        public ?string $collectionClass,
-        public ?string $backref,
-        public ?string $assignAccess,
+        public ?PropertyAssignment $assignment,
+        public ?CollectionPlan $collection,
+        public ?PropertyAssignment $backref,
         public ResultMapIr $resultMap,
         public string $prefix,
         public array $columns,
         public array $idColumns,
         public array $selectRelations,
         public array $children,
+        public ?string $ownerType,
     ) {}
 }

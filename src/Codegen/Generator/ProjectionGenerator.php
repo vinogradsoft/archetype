@@ -77,7 +77,7 @@ final class ProjectionGenerator
                 throw new \\RuntimeException('Projection field must be grouped: ' . array_key_first(\$missing));
             }
         }
-        return \\Archetype\\Codegen\\Runtime\\SqlClauses::applyProjection(\$sql, array_values(\$select), array_values(\$group), \$dialect);
+        return \\Archetype\\Sql\\SqlClauses::applyProjection(\$sql, array_values(\$select), array_values(\$group), \$dialect);
     }
 PHP;
         return $this->classes->render($namespace, $class, $body);

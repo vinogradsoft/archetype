@@ -7,6 +7,8 @@ use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\MappingException;
 use PHPUnit\Framework\TestCase;
+use Test\Support\GeneratedClassSource;
+use Test\Support\ProjectRoot;
 
 final class Label
 {
@@ -30,7 +32,7 @@ final class CodegenMapperNameCollisionTest extends TestCase
 {
     private const string XML = <<<'XML'
         <mapper namespace="Test\Unit" classPrefix="Labels" interface="Test\Unit\LabelRepository">
-          <resultMap id="Label" type="Test\Unit\Label" insert="save">
+          <resultMap id="Label" type="Test\Unit\Label">
             <id property="id" column="id" cast="int"/>
           </resultMap>
           <select id="find" resultMap="Label">SELECT id FROM labels WHERE id = #{id}</select>
@@ -95,9 +97,17 @@ XML);
   <resultMap id="Record" type="Example\EmbeddableAddress"><id property="id" column="id"/></resultMap>
 </mapper>
 XML);
-        $code = (new StubGenerator())->generate($mapping)['Example/Read/ReadObjectConstructor.php'];
-        self::assertSame(1, substr_count($code, 'function refEmbeddableAddress('));
-        self::assertStringContainsString('function buildEmbeddableForAddress(', $code);
+        $code = (new StubGenerator())->generate($mapping)->all()['Example/Read/ReadObjectConstructor.php'];
+        $constructor = new GeneratedClassSource($code, $mapping->symbols->objectConstructor);
+        self::assertFalse($constructor->hasMethod('refEmbeddableAddress'));
+        self::assertStringContainsString(
+            'static $ref = new \ReflectionClass(\Example\EmbeddableAddress::class);',
+            $constructor->publicMethod('buildForEmbeddableAddress')
+        );
+        self::assertStringStartsWith(
+            'private static function buildEmbeddableForAddress(',
+            $constructor->privateMethod('buildEmbeddableForAddress')
+        );
     }
 
     public function testOnlyActiveCacheHelperNamesAreReserved(): void
@@ -122,7 +132,7 @@ XML;
   <resultMap id="Record" type="_ExternalRecord"><id property="id" column="id"/></resultMap>
 </mapper>
 XML);
-        $files = (new StubGenerator())->generate($mapping);
+        $files = (new StubGenerator())->generate($mapping)->all();
         self::assertArrayHasKey('Example/Read/ReadMapper.php', $files);
     }
 
@@ -130,7 +140,7 @@ XML);
     {
         $xml = str_replace('classPrefix="Labels"', 'classPrefix="label"', self::XML);
         $mapping = (new MappingCompiler())->compileXml($xml);
-        $files = (new StubGenerator())->generate($mapping);
+        $files = (new StubGenerator())->generate($mapping)->all();
         self::assertArrayHasKey('Test/Unit/labelRepositoryImpl.php', $files);
         self::assertArrayNotHasKey('Test/Unit/labelRepository.php', $files);
     }
@@ -158,12 +168,12 @@ XML);
     public function testTwoMappersSameNamespaceDoNotCollide(): void
     {
         $compiler = new MappingCompiler();
-        $mapperUser = $compiler->compileFile($this->rootPath('tests/fixtures/xml/mapper/mapper-name-same-namespace-user.xml'));
-        $mapperPost = $compiler->compileFile($this->rootPath('tests/fixtures/xml/mapper/mapper-name-same-namespace-post.xml'));
+        $mapperUser = $compiler->compileFile(ProjectRoot::path('tests/fixtures/xml/mapper/mapper-name-same-namespace-user.xml'));
+        $mapperPost = $compiler->compileFile(ProjectRoot::path('tests/fixtures/xml/mapper/mapper-name-same-namespace-post.xml'));
 
         $generator = new StubGenerator();
-        $filesUser = $generator->generate($mapperUser);
-        $filesPost = $generator->generate($mapperPost);
+        $filesUser = $generator->generate($mapperUser)->all();
+        $filesPost = $generator->generate($mapperPost)->all();
 
         $overlap = array_values(array_intersect(array_keys($filesUser), array_keys($filesPost)));
         $this->assertSame([], $overlap);
@@ -174,7 +184,7 @@ XML);
 
     public function testUnderscoredLazyPropertyAndItsGeneratedLoaderCollide(): void
     {
-        $xml = file_get_contents($this->rootPath('tests/fixtures/xml/codegen/codegen-post-select-collection-cache-lazy.xml'));
+        $xml = file_get_contents(ProjectRoot::path('tests/fixtures/xml/codegen/codegen-post-select-collection-cache-lazy.xml'));
         $xml = str_replace(
             ['property="comments"', '</mapper>'],
             ['property="post_comments"', '<select id="loadPostComments" resultType="int">SELECT 1</select></mapper>'],
@@ -188,21 +198,38 @@ XML);
     public function testStatementNameIsAvailableWhenNoPrivateExecutionMethodIsGenerated(): void
     {
         $mapping = (new MappingCompiler())->compileXml(self::XML);
-        $code = (new StubGenerator())->generate($mapping)['Test/Unit/LabelsMapper.php'];
-        self::assertStringContainsString('public function executeSaveDml(', $code);
-        self::assertSame(1, substr_count($code, 'function executeSaveDml('));
+        $code = (new StubGenerator())->generate($mapping)->all()['Test/Unit/LabelsMapper.php'];
+        $mapper = new GeneratedClassSource($code, $mapping->symbols->mapper);
+        $delete = $mapper->publicMethod('executeSaveDml');
+        self::assertStringStartsWith('public function executeSaveDml(int $id): void', $delete);
+        self::assertStringContainsString('$this->dataAccess->executeSaveDml($id);', $delete);
+    }
+
+    public function testOnlyMapsWithIdentityReserveTypedAttachAndMergeMethods(): void
+    {
+        $mapping = (new MappingCompiler())->compileXml(<<<'XML'
+            <mapper namespace="App\Cards">
+              <resultMap id="Summary" type="App\Preview"><result property="title" column="title"/></resultMap>
+              <resultMap id="Record" type="App\Card"><id property="id" column="id"/></resultMap>
+              <select id="attachPreview" resultType="int">SELECT 1</select>
+              <select id="attach" resultType="int">SELECT 2</select>
+            </mapper>
+            XML);
+        self::assertSame(['Record' => $mapping->mapper->getResultMap('Record')], $mapping->symbols->identityMaps);
+        self::assertFalse($mapping->symbols->attachMerge);
+        $files = (new StubGenerator())->generate($mapping)->all();
+        $mapper = new GeneratedClassSource($files['App/Cards/CardsMapper.php'], $mapping->symbols->mapper);
+        self::assertTrue($mapper->hasMethod('attachCard'));
+        self::assertTrue($mapper->hasMethod('mergeCard'));
+        self::assertFalse($mapper->hasMethod('mergePreview'));
+        self::assertFalse($mapper->hasMethod('merge'));
+        self::assertStringContainsString('$this->dataAccess->attachPreview(', $mapper->publicMethod('attachPreview'));
     }
 
     public function testStatementCannotShadowAnActualGraphExecutionMethod(): void
     {
         $this->expectException(MappingException::class);
         $this->expectExceptionMessage("statement execution helper for statement 'save'");
-        (new MappingCompiler())->validateXml(str_replace('id="find"', 'id="find" lookup="primaryKey"', self::XML));
-    }
-
-    private function rootPath(string $relative): string
-    {
-        $root = dirname(__DIR__, 2);
-        return rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $relative;
+        (new MappingCompiler())->validateXml(str_replace('id="Label"', 'id="Label" insert="save"', self::XML));
     }
 }

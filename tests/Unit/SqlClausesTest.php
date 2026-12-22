@@ -3,14 +3,83 @@ declare(strict_types=1);
 
 namespace Test\Unit;
 
-use Archetype\Codegen\Runtime\SqlClauses;
-use Archetype\Codegen\Runtime\SqlFragments;
-use Archetype\Codegen\Runtime\SqlIdentifiers;
-use Archetype\Codegen\Runtime\SqlParameters;
+use Archetype\Sql\SqlBoundaries;
+use Archetype\Sql\SqlClauses;
+use Archetype\Sql\SqlFragments;
+use Archetype\Sql\SqlIdentifiers;
 use PHPUnit\Framework\TestCase;
 
 final class SqlClausesTest extends TestCase
 {
+    public static function pageBounds(): iterable
+    {
+        yield 'both' => ['SELECT id FROM t;', 7, 3, 'SELECT id FROM t LIMIT 7 OFFSET 3', 'sqlite'];
+        yield 'offset alone' => ['SELECT 1', null, 4, 'SELECT 1 LIMIT ' . PHP_INT_MAX . ' OFFSET 4', 'mysql'];
+        yield 'existing limit' => ['SELECT 1 LIMIT 2', 7, 3, 'SELECT 1 LIMIT 2 OFFSET 3', 'standard'];
+        yield 'existing offset' => ['SELECT 1 OFFSET 2', 7, 3, 'SELECT 1 LIMIT 7 OFFSET 2', 'standard'];
+        yield 'explicit bounds' => ['SELECT 1 LIMIT 2, 4', 7, 3, 'SELECT 1 LIMIT 2, 4', 'mysql'];
+        yield 'fetch' => ['SELECT 1 FETCH NEXT 2 ROWS ONLY', 7, 3, 'SELECT 1 OFFSET 3 FETCH NEXT 2 ROWS ONLY', 'standard'];
+        yield 'lock' => ['SELECT 1 FOR UPDATE', -1, -2, 'SELECT 1 LIMIT 0 OFFSET 0 FOR UPDATE', 'standard'];
+        yield 'returning' => ['UPDATE t SET v = 1 RETURNING v', 7, 3, 'UPDATE t SET v = 1 LIMIT 7 OFFSET 3 RETURNING v', 'portable'];
+        yield 'line comment' => ["SELECT 1 # end\n", 1, null, "SELECT 1 # end\nLIMIT 1", 'mysql'];
+        yield 'both after a comment' => [
+            "SELECT id FROM t -- LIMIT 1\nFOR SHARE", 7, 3,
+            "SELECT id FROM t -- LIMIT 1\nLIMIT 7 OFFSET 3 FOR SHARE", 'standard',
+        ];
+        yield 'no bounds' => [" SELECT 1;\n", null, null, " SELECT 1;\n", 'sqlite'];
+    }
+
+    /** @dataProvider pageBounds */
+    public function testPageBoundsPreserveExplicitSql(
+        string $sql, ?int $limit, ?int $offset, string $expected, string $mode,
+    ): void {
+        self::assertSame($expected, SqlClauses::appendPageBounds($sql, $limit, $offset, $mode));
+    }
+
+    public function testOffsetAsANameAndAsAPageBoundary(): void
+    {
+        foreach (['s.offset', 's .offset', "s.\t/* метка */\noffset", 'offset', 'id, offset',
+            'DISTINCT offset', 'id AS offset', 'id + offset', 'CASE WHEN offset > 1 THEN offset END',
+            's.window, s.limit, s.returning, s.union', ':scope.union, :value::int, :limit',
+            'признакwhere', 'ценаoffset + 1', 's.товарlimit', 'limitДней', 'id$offset + 1',
+        ] as $column) {
+            $sql = "SeLeCT {$column} FROM samples s";
+            self::assertNull(SqlBoundaries::clausePositions($sql, 'sqlite')['offset'], $sql);
+            SqlClauses::assertKeysetSource($sql, 'sqlite');
+            self::assertSame($sql . ' WHERE tenant_id = :tenant', SqlClauses::appendWhereClause($sql, 'tenant_id = :tenant', 'sqlite'));
+        }
+        foreach (['SELECT 1', 'SELECT :n', "SELECT 'строка'", 'SELECT * FROM (SELECT id FROM t LIMIT 1 OFFSET 0) s',
+            'SELECT s.offset FROM samples s ORDER /* note */ BY s.offset',
+        ] as $head) {
+            $sql = $head . ' LIMIT 1 OFFSET 0';
+            $pos = SqlBoundaries::clausePositions($sql);
+            self::assertSame(strrpos($sql, 'LIMIT'), $pos['limit']);
+            self::assertSame(strrpos($sql, 'OFFSET'), $pos['offset']);
+        }
+        $sql = 'SELECT id FROM samples WHERE offset > 3 OR id = offset';
+        self::assertSame('SELECT id FROM samples WHERE (offset > 3 OR id = offset) AND tenant_id = :tenant',
+            SqlClauses::appendWhereClause($sql, 'tenant_id = :tenant', 'sqlite'));
+        $sql = 'SELECT 1 LIMIT ALL OFFSET 2';
+        self::assertSame(strpos($sql, 'OFFSET'), SqlBoundaries::clausePositions($sql, 'standard')['offset']);
+    }
+
+    public function testQualifiedNamesDoNotChangeTheOrderOfOperations(): void
+    {
+        $head = 'WITH sample AS (SELECT 1) SELECT s.offset FROM sample s';
+        $sql = $head . ' ORDER BY s.offset FOR NO KEY UPDATE';
+        $sql = SqlClauses::appendOrderByClauses($sql, ['s.limit']);
+        $sql = SqlClauses::appendPageBounds($sql, 3, 1);
+        self::assertSame($head . ' WHERE active ORDER BY s.offset, s.limit LIMIT 3 OFFSET 1 FOR NO KEY UPDATE',
+            SqlClauses::appendWhereClause($sql, 'active'));
+        $update = 'UPDATE samples SET offset = src.offset, v = src.returning';
+        $tail = ' FROM src WHERE samples.id = src.id RETURNING samples.offset';
+        self::assertSame($update . ', actor = :actor' . $tail, SqlClauses::appendSetAssignment($update . $tail, 'actor = :actor'));
+        $insert = 'INSERT INTO samples (id) SELECT s.returning FROM src s';
+        self::assertFalse(SqlClauses::hasTopLevelReturning($insert));
+        self::assertSame($insert . ' ON CONFLICT DO NOTHING RETURNING id',
+            SqlClauses::appendConflictClause($insert . ' RETURNING id', 'ON CONFLICT DO NOTHING'));
+    }
+
     public function testEachPredicateRemainsAUnitWhenAddingFilters(): void
     {
         $sql = SqlClauses::appendWhereClause(
@@ -61,13 +130,46 @@ SQL;
         self::assertSame("WHERE /* one */ label = '/* text */' /* two */", SqlFragments::applyWhere("/* one */ AND label = '/* text */' /* two */"));
         self::assertSame('/*! SQL_NO_CACHE */', SqlFragments::normalizeSql('/*! SQL_NO_CACHE */'));
         self::assertSame('/*M! SQL_NO_CACHE */', SqlFragments::normalizeSql('/*M! SQL_NO_CACHE */'));
+        self::assertSame("SELECT id FROM t #> note\nWHERE active",
+            SqlClauses::appendWhereClause('SELECT id FROM t #> note', 'active', 'mysql'));
+        self::assertSame("WHERE # note\nactive", SqlFragments::applyWhere("# note\nAND active", 'mysql'));
+    }
+
+    public function testARequiredFilterNeedsAnOuterStatement(): void
+    {
+        $this->expectExceptionMessage('Cannot locate WHERE');
+        SqlClauses::appendWhereClause('WITH q AS (SELECT id FROM t) TABLE q', 'active');
     }
 
     public function testClausesCannotAccidentallyApplyToASecondStatement(): void
     {
         $this->expectException(\RuntimeException::class);
         $this->expectExceptionMessage('single statement');
-        SqlClauses::appendLimitClause('SELECT id FROM users; SELECT id FROM notes', 1);
+        SqlClauses::appendPageBounds('SELECT id FROM users; SELECT id FROM notes', 1);
+    }
+
+    public function testStatementGuardAlsoCoversTheTailAfterTheInsertionPoint(): void
+    {
+        $this->expectExceptionMessage('single statement');
+        SqlClauses::appendWhereClause('SELECT id FROM users ORDER BY id; SELECT id FROM notes', 'enabled');
+    }
+
+    public function testInsertPolicyCannotApplyToJustTheFirstStatement(): void
+    {
+        $this->expectExceptionMessage('single statement');
+        SqlClauses::applyInsertPolicy('INSERT INTO t (v) VALUES (1); INSERT INTO t (v) VALUES (2)', ['actor' => ':id']);
+    }
+
+    public function testAuditAssignmentRequiresAnOuterSet(): void
+    {
+        $this->expectExceptionMessage('SET');
+        SqlClauses::appendSetAssignment('UPDATE posts WHERE id = :id', 'actor = :actor');
+    }
+
+    public function testConflictClauseCannotEndUpInsideATrailingComment(): void
+    {
+        $sql = 'INSERT INTO t (id) VALUES (:id) -- note';
+        self::assertSame($sql . "\nON CONFLICT DO NOTHING", SqlClauses::appendConflictClause($sql, 'ON CONFLICT DO NOTHING'));
     }
 
     public function testOrderByAcceptsStringableClausesAndRejectsOtherObjects(): void
@@ -291,8 +393,7 @@ SQL;
         self::assertTrue(SqlClauses::hasTopLevelRowLock($sql));
         $sql = SqlClauses::appendWhereClause($sql, 'active = 1');
         $sql = SqlClauses::appendOrderByClauses($sql, ['u.id']);
-        $sql = SqlClauses::appendLimitClause($sql, 5);
-        $sql = SqlClauses::appendOffsetClause($sql, 2);
+        $sql = SqlClauses::appendPageBounds($sql, 5, 2);
         self::assertSame(
             "SELECT u.id FROM users u WHERE u.id = :id AND active = 1 ORDER BY u.id LIMIT 5 OFFSET 2 {$lock}",
             $sql
@@ -303,7 +404,7 @@ SQL;
     {
         $sql = 'SELECT :where AS x, :limit AS y FROM users WHERE id = :offset FOR UPDATE';
         $sql = SqlClauses::appendWhereClause($sql, 'active = 1');
-        $sql = SqlClauses::appendLimitClause($sql, 3);
+        $sql = SqlClauses::appendPageBounds($sql, 3);
         self::assertSame('SELECT :where AS x, :limit AS y FROM users WHERE id = :offset AND active = 1 LIMIT 3 FOR UPDATE', $sql);
     }
 
@@ -318,15 +419,15 @@ SQL;
     public function testExplicitFetchAndCommaLimitKeepTheirRowBounds(): void
     {
         $sql = 'SELECT id FROM users ORDER BY id FETCH FIRST 5 ROWS ONLY';
-        self::assertSame($sql, SqlClauses::appendLimitClause($sql, 3));
+        self::assertSame($sql, SqlClauses::appendPageBounds($sql, 3));
         self::assertSame(
             'SELECT id FROM users ORDER BY id OFFSET 2 FETCH FIRST 5 ROWS ONLY',
-            SqlClauses::appendOffsetClause($sql, 2)
+            SqlClauses::appendPageBounds($sql, offset: 2)
         );
         $sql = 'SELECT id FROM users ORDER BY id LIMIT :skip, :take';
-        self::assertSame($sql, SqlClauses::appendOffsetClause($sql, 2));
+        self::assertSame($sql, SqlClauses::appendPageBounds($sql, offset: 2));
         $sql = "SELECT id FROM users LIMIT COALESCE(:size, 5) /* , */";
-        self::assertSame($sql . ' OFFSET 2', SqlClauses::appendOffsetClause($sql, 2));
+        self::assertSame($sql . ' OFFSET 2', SqlClauses::appendPageBounds($sql, offset: 2));
     }
 
     public function testAppendOrderByClausesIgnoresOrderByInSubquery(): void
@@ -355,9 +456,9 @@ SQL;
         );
     }
 
-    public function testAppendLimitClauseIgnoresLimitInSubquery(): void
+    public function testPageLimitIgnoresLimitInSubquery(): void
     {
-        $sql = SqlClauses::appendLimitClause(
+        $sql = SqlClauses::appendPageBounds(
             'SELECT * FROM (SELECT id FROM users LIMIT 5) t',
             10
         );
@@ -368,9 +469,9 @@ SQL;
         );
     }
 
-    public function testAppendLimitClauseInsertsBeforeTopLevelOffset(): void
+    public function testPageLimitInsertsBeforeTopLevelOffset(): void
     {
-        $sql = SqlClauses::appendLimitClause(
+        $sql = SqlClauses::appendPageBounds(
             'SELECT id FROM users ORDER BY id OFFSET 20',
             10
         );
@@ -381,11 +482,11 @@ SQL;
         );
     }
 
-    public function testAppendOffsetClauseInsertsBeforeForUpdate(): void
+    public function testPageOffsetInsertsBeforeForUpdate(): void
     {
-        $sql = SqlClauses::appendOffsetClause(
+        $sql = SqlClauses::appendPageBounds(
             'SELECT id FROM users ORDER BY id LIMIT 10 FOR UPDATE',
-            5
+            offset: 5
         );
 
         $this->assertSame(
@@ -394,11 +495,11 @@ SQL;
         );
     }
 
-    public function testAppendOffsetClauseIgnoresOffsetInSubquery(): void
+    public function testPageOffsetIgnoresOffsetInSubquery(): void
     {
-        $sql = SqlClauses::appendOffsetClause(
+        $sql = SqlClauses::appendPageBounds(
             'SELECT * FROM (SELECT id FROM users OFFSET 3) t',
-            7
+            offset: 7
         );
 
         $this->assertSame(
@@ -524,90 +625,5 @@ SQL;
             'INSERT INTO users (id, email, created_at) /* values(x) marker */ VALUES (:id, :email, CURRENT_TIMESTAMP)',
             $sql
         );
-    }
-
-    public function testReplaceParamKeysPrefersFullDottedToken(): void
-    {
-        $sql = SqlParameters::replaceParamKeys(
-            'SELECT * FROM users WHERE owner = :item AND email = :item.id',
-            [
-                'item' => 'item_1',
-                'item.id' => 'item__id',
-            ]
-        );
-
-        $this->assertSame(
-            'SELECT * FROM users WHERE owner = :item_1 AND email = :item__id',
-            $sql
-        );
-    }
-
-    public function testReplaceParamKeysDoesNotPartiallyRewriteDottedToken(): void
-    {
-        $sql = SqlParameters::replaceParamKeys(
-            'SELECT * FROM users WHERE email = :item.id',
-            ['item' => 'item_1']
-        );
-
-        $this->assertSame('SELECT * FROM users WHERE email = :item.id', $sql);
-    }
-
-    public function testReplaceParamKeysSkipsLiteralsCommentsAndPgCasts(): void
-    {
-        $sql = SqlParameters::replaceParamKeys(
-            "SELECT ':item.id' AS lit, profile::text\n" .
-            "FROM users -- :item.id\n" .
-            "WHERE email = :item.id /* :item.id */ AND note = ':item.id'",
-            [
-                'item.id' => 'item__id',
-                'text' => 'text_rewritten',
-            ]
-        );
-
-        $this->assertSame(
-            "SELECT ':item.id' AS lit, profile::text\n" .
-            "FROM users -- :item.id\n" .
-            "WHERE email = :item__id /* :item.id */ AND note = ':item.id'",
-            $sql
-        );
-    }
-
-    public function testReplaceParamKeysSkipsPostgresDollarQuotedStrings(): void
-    {
-        $sql = SqlParameters::replaceParamKeys(
-            "SELECT \$\$ :item.id \$\$ AS a, \$tag\$ :item.id \$tag\$ AS b, :item.id AS c",
-            ['item.id' => 'item__id']
-        );
-
-        $this->assertSame(
-            "SELECT \$\$ :item.id \$\$ AS a, \$tag\$ :item.id \$tag\$ AS b, :item__id AS c",
-            $sql
-        );
-    }
-
-    public function testNamedPlaceholderPlanReservesNamesEvenIfTheyOccurLater(): void
-    {
-        $result = SqlParameters::planNamedPlaceholders(
-            'SELECT :id, :id, :other, :id__dup2, :id, :other'
-        );
-
-        self::assertSame('SELECT :id, :id__dup3, :other, :id__dup2, :id__dup4, :other__dup2', $result['sql']);
-        self::assertSame([
-            'id' => ['id__dup3', 'id__dup4'],
-            'other' => ['other__dup2'],
-            'id__dup2' => [],
-        ], $result['bindings']);
-    }
-
-    public function testNamedPlaceholderPlanIgnoresLiteralsCommentsAndCasts(): void
-    {
-        $sql = <<<'SQL'
-SELECT ':id', ":id", `:id`, $$:id$$, $tag$:id$tag$, :id::id, /* :id */ 1 -- :id
-# :id
-SQL;
-        self::assertSame(['sql' => $sql, 'bindings' => []], SqlParameters::planNamedPlaceholders($sql));
-        $plan = SqlParameters::planNamedPlaceholders($sql . "\n, :id");
-        self::assertSame($sql . "\n, :id__dup2", $plan['sql']);
-        self::assertSame(['id' => ['id__dup2']], $plan['bindings']);
     }
 }

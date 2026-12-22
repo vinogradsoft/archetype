@@ -7,12 +7,14 @@ final readonly class MethodSignatureIr
 {
     /**
      * @param array<string, SignatureTypeIr> $parameters In declaration order.
-     * @param array{string, string} $syntax Parameter declaration and forwarding arguments.
+     * @param array<string, true> $references Parameters requiring a variable at the call site.
      */
     public function __construct(
         public array $parameters,
         public SignatureTypeIr $returnType,
-        public array $syntax,
+        public string $declaration,
+        public bool $variadic = false,
+        public array $references = [],
     ) {}
 
     public function parameterClass(string $name): ?string

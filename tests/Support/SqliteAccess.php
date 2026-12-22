@@ -9,6 +9,6 @@ final class SqliteAccess extends AbstractPdoDatabaseAccess
 {
     public function getDsn(): string
     {
-        return 'sqlite::memory:';
+        return $this->dsnString ?? 'sqlite::memory:';
     }
 }

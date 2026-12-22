@@ -39,4 +39,18 @@ final class SchemaResult
         public readonly ?array $status = null,
     ) {
     }
+
+    public function hasStatementFailures(): bool
+    {
+        return ($this->applyInfo['failedStatements'] ?? 0) > 0;
+    }
+
+    /** @return array{sqlDiff:SqlDiff,apply:array<string,mixed>} */
+    public function applyReport(): array
+    {
+        if ($this->applyInfo === null || $this->sqlDiff === null) {
+            throw new \LogicException('Only schema apply produces an apply report.');
+        }
+        return ['sqlDiff' => $this->sqlDiff, 'apply' => $this->applyInfo];
+    }
 }

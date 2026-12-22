@@ -51,7 +51,7 @@ final class MemcachedConcurrentRegion extends MemcachedRegion implements Concurr
     #[\Override]
     public function unlock(string $key, Lock $lock): void
     {
-        $version = $this->lockVersion($lock);
+        $version = $lock->regionVersion();
         if ($version === null) {
             return;
         }
@@ -73,16 +73,5 @@ final class MemcachedConcurrentRegion extends MemcachedRegion implements Concurr
         if ($this->memcached->cas($cas, $lockKey, '__released__', 1)) {
             $this->memcached->delete($lockKey);
         }
-    }
-
-    private function lockVersion(Lock $lock): ?string
-    {
-        $value = $lock->getValue();
-        $pos = strpos($value, ':');
-        if ($pos === false || $pos <= 0) {
-            return null;
-        }
-
-        return substr($value, 0, $pos);
     }
 }

@@ -3,14 +3,26 @@ declare(strict_types=1);
 
 namespace Archetype\Diagnostics;
 
-use Archetype\Codegen\Ir\StatementIr;
+use Archetype\Codegen\Planning\CompiledSelect;
+use Archetype\Codegen\Planning\CompiledStatement;
 use Archetype\Codegen\Planning\SqlPlan;
-use Archetype\Codegen\Runtime\SqlClauses;
-use Archetype\Database\SqlDialect;
+use Archetype\Database\PdoClient;
+use Archetype\Sql\SqlClauses;
+use Archetype\Sql\SqlDialect;
 
 /** @internal Diagnostics and explain use exactly the same SQL when the final shape is known. */
 final class StatementSql
 {
+    public static function clientDialect(PdoClient $client, string $name, ?SqlDialect $target): ?SqlDialect
+    {
+        $actual = $client->providerCapabilities()->dialect;
+        if ($target !== null && $actual !== $target) {
+            $found = $actual->value ?? $client->driverName() ?? 'unknown';
+            throw new \RuntimeException("Expected dialect '{$target->value}' for client '{$name}', found '{$found}'");
+        }
+        return $actual;
+    }
+
     public static function staticSql(SqlPlan $plan, string $id, ?SqlDialect $dialect): ?string
     {
         $variant = $plan->forDialect($dialect);
@@ -25,15 +37,20 @@ final class StatementSql
         return $lock === null ? $sql : SqlClauses::appendLockClause($sql, $lock, 'select ' . $id, $variant->lexerMode);
     }
 
-    public static function runtimeShape(StatementIr $statement): ?string
+    public static function runtimeShape(CompiledStatement $statement): ?string
     {
+        if ($statement->sql->primary->nodes !== null) {
+            return 'dynamic SQL';
+        }
+        if (!$statement instanceof CompiledSelect) {
+            return null;
+        }
         return match (true) {
-            $statement->isDynamic() => 'dynamic SQL',
-            $statement->getPolicyScopeParam() !== null => 'runtime policy scope',
-            $statement->getWithDeletedParam() !== null => 'optional soft-delete filter',
-            $statement->getProjectionId() !== null => 'runtime projection',
-            $statement->getCriteriaId() !== null => 'runtime criteria',
-            $statement->getPaginationId() !== null => 'runtime pagination',
+            $statement->options->policyScopeParam !== null => 'runtime policy scope',
+            $statement->options->withDeletedParam !== null => 'optional soft-delete filter',
+            $statement->options->projectionId !== null => 'runtime projection',
+            $statement->options->criteriaId !== null => 'runtime criteria',
+            $statement->options->paginationId !== null => 'runtime pagination',
             default => null,
         };
     }
@@ -75,14 +92,15 @@ final class StatementSql
                 }
                 $result['textInputs'] = $variant->textParams;
                 $result['filters'] = $variant->filters;
-                if ($variant->deferred !== null
-                    && ($variant->deferred->insert !== [] || $variant->deferred->assignments !== [] || $variant->deferred->conditions !== [])
-                ) {
+                if ($variant->deferred !== null) {
                     $result['deferred'] = [
                         'insert' => $variant->deferred->insert,
                         'assignments' => $variant->deferred->assignments,
                         'conditions' => $variant->deferred->conditions,
                     ];
+                    if ($variant->deferred->returning !== null) {
+                        $result['deferred']['returning'] = $variant->deferred->returning;
+                    }
                 }
             }
             $variants[$name] = $result;

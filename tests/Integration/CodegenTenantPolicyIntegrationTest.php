@@ -6,18 +6,97 @@ namespace Test\Integration;
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\MappingException;
+use Archetype\Database\Client;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
+use Archetype\Diagnostics\StatementSql;
+use Archetype\Mapper\SessionContext;
 use Archetype\Mapping\Delete;
 use Archetype\Mapping\Insert;
 use Archetype\Mapping\Mapper;
 use Archetype\Mapping\Select;
 use Archetype\Mapping\Update;
+use Archetype\Sql\SqlDialect;
 use PHPUnit\Framework\TestCase;
+use Test\Support\GeneratedClasses;
+use Test\Support\GeneratedClassSource;
+use Test\Support\ProjectRoot;
 use Test\Support\SqliteAccess;
 
 final class CodegenTenantPolicyIntegrationTest extends TestCase
 {
+    public function testOffsetColumnAndPaginationWithATenantFilter(): void
+    {
+        $clients = new ClientRegistry();
+        $calls = [];
+        $db = new PdoClient(new SqliteAccess([]), static function ($kind, $sql, $bind) use (&$calls): void {
+            $calls[] = [$sql, $bind];
+        });
+        $clients->register('default', static fn() => $db);
+        $db->update('CREATE TABLE samples ("offset" INTEGER, tenant_id INTEGER)');
+        $db->update('INSERT INTO samples VALUES (8, 2), (11, 3)');
+        foreach ([null, SqlDialect::Sqlite] as $target) {
+            $name = $target === null ? 'AutoSamples' : 'SqliteSamples';
+            $mapping = (new MappingCompiler())->compileXml(<<<XML
+<mapper namespace="Test\\Generated\\{$name}" tenantColumn="tenant_id" tenantParam="tenant">
+  <select id="read" resultType="array">SELECT s.offset FROM samples s</select>
+  <select id="page" resultType="array">SELECT s.offset FROM samples s ORDER BY s.offset LIMIT 1 OFFSET 0</select>
+  <select id="either" resultType="array">SELECT s.offset FROM samples s WHERE s.offset = 8 OR s.offset = 11 ORDER BY s.offset</select>
+  <select id="unqualified" resultType="array">SELECT tenant_id, offset FROM samples WHERE offset > 3</select>
+  <select id="quoted" resultType="array">SELECT s. /* label */ [offset] FROM samples s</select>
+  <select id="find" resultType="array">SELECT s.offset FROM samples s
+    <if test="threshold != null">WHERE s.offset &gt; #{threshold}</if>
+  </select>
+</mapper>
+XML, SamplesRepository::class, dialect: $target);
+            GeneratedClasses::load((new StubGenerator())->generate($mapping));
+            $samples = $mapping->symbols->registry::create($clients, new SessionContext());
+            $sql = 'SELECT s.offset FROM samples s WHERE tenant_id = :tenant';
+            self::assertSame($sql, StatementSql::staticSql($mapping->statement('read')->sql, 'read', SqlDialect::Sqlite));
+            foreach ([2 => [8], 3 => [11], 4 => []] as $tenant => $expected) {
+                $reference = $db->select($sql, ['tenant' => $tenant]);
+                self::assertSame($expected, array_column($reference, 'offset'));
+                self::assertSame($reference, $samples->read($tenant));
+                self::assertSame([$sql, ['tenant' => $tenant]], end($calls));
+                foreach (['page', 'either', 'unqualified', 'quoted'] as $method) {
+                    self::assertSame($expected, array_column($samples->$method($tenant), 'offset'));
+                }
+            }
+            $calls = [];
+            foreach ([[2, null, [8]], [2, 5, [8]], [2, 9, []], [3, null, [11]]] as [$tenant, $threshold, $expected]) {
+                self::assertSame($expected, array_column($samples->find($tenant, $threshold), 'offset'));
+                self::assertSame($threshold === null
+                    ? [$sql, ['tenant' => $tenant]]
+                    : ['SELECT s.offset FROM samples s WHERE s.offset > :threshold AND tenant_id = :tenant',
+                        ['threshold' => $threshold, 'tenant' => $tenant]], end($calls));
+            }
+            self::assertCount(4, $calls);
+        }
+    }
+
+    public function testInvalidRuntimeBoundaryStopsBeforeTheClient(): void
+    {
+        $mapping = (new MappingCompiler())->compileXml(<<<'XML'
+<mapper namespace="Test\Generated\UnsafeScope" tenantColumn="tenant_id" tenantParam="tenant">
+  <select id="read" textSubstitution="raw" resultType="array">SELECT id FROM samples ${suffix}</select>
+</mapper>
+XML, dialect: SqlDialect::MySql);
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
+        $client = $this->createMock(Client::class);
+        $client->expects(self::never())->method('select');
+        $clients = new ClientRegistry();
+        $clients->register('default', static fn() => $client);
+        $access = new $mapping->symbols->dataAccess($clients);
+        foreach (['WHERE (active', '/* open', '/*! WHERE active */', 'WHERE hidden = 1)'] as $suffix) {
+            try {
+                $access->read(tenant: 2, suffix: $suffix);
+                self::fail('Expected a composition error');
+            } catch (\RuntimeException $error) {
+                self::assertStringContainsString('WHERE', $error->getMessage());
+            }
+        }
+    }
+
     private function textPolicy(ClientRegistry $clients): object
     {
         $mapping = (new MappingCompiler())->compileXml(<<<'XML'
@@ -35,12 +114,10 @@ final class CodegenTenantPolicyIntegrationTest extends TestCase
   </insert>
 </mapper>
 XML);
-        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $clients->register('default', fn() => new PdoClient(new SqliteAccess([])));
         $clients->get('default')->update('CREATE TABLE posts (id INTEGER, title TEXT, tenant_id INTEGER)');
-        return \Test\Generated\TextPolicy\TextPolicyRegistry::create($clients);
+        return \Test\Generated\TextPolicy\TextPolicyRegistry::create($clients, new SessionContext());
     }
 
     public function testTenantPredicateIsAppliedAfterTextSubstitution(): void
@@ -101,14 +178,12 @@ XML);
   </select>
 </mapper>
 XML);
-        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $clients = new ClientRegistry();
         $clients->register('default', fn() => new PdoClient(new SqliteAccess([])));
         $db = $clients->get('default');
         $db->update('CREATE TABLE posts (id INTEGER, label TEXT, tenant_id INTEGER, author_id INTEGER)');
-        $posts = \Test\Generated\PolicyKeys\PolicyKeysRegistry::create($clients);
+        $posts = \Test\Generated\PolicyKeys\PolicyKeysRegistry::create($clients, new SessionContext());
         $posts->add(post: (object)['id' => 7, 'author' => 'A'], post__id: 5, post__author: 11);
         $posts->batch(post: [['id' => 8, 'author' => 'B']], post__id: 5, post__author: 12);
         self::assertSame([
@@ -128,16 +203,14 @@ XML);
         globalFilter="kind = #{kind}" softDeleteColumn="deleted_at"
         auditCreatedByColumn="posts.created_by" auditUpdatedByColumn="posts.updated_by" auditActorParam="actor"/>
 XML, HybridPolicyMethods::class, hybrid: new Mapper('Test\Generated\HybridPolicy'));
-        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $clients = new ClientRegistry();
         $clients->register('default', fn() => new PdoClient(new SqliteAccess([])));
         $db = $clients->get('default');
         $db->update('CREATE TABLE posts (id INTEGER PRIMARY KEY, tenant_id INTEGER NOT NULL, kind TEXT, deleted_at INT, created_by INT, updated_by INT)');
         $db->update("INSERT INTO posts (id, tenant_id, kind, deleted_at) VALUES (1, 5, 'blog', NULL), (2, 6, 'blog', NULL), (3, 5, 'blog', 1), (4, 5, 'news', NULL)");
         $posts = new \Test\Generated\HybridPolicy\HybridPolicyRepository(
-            \Test\Generated\HybridPolicy\HybridPolicyRegistry::create($clients)
+            \Test\Generated\HybridPolicy\HybridPolicyRegistry::create($clients, new SessionContext())
         );
         self::assertSame([1], array_column($posts->find(5, 'blog', null), 'id'));
         self::assertSame([], $posts->find(5, 'blog', 2));
@@ -159,14 +232,12 @@ XML, HybridPolicyMethods::class, hybrid: new Mapper('Test\Generated\HybridPolicy
   <select id="find" resultType="array" withDeletedParam="includeDeleted">SELECT id FROM posts ORDER BY id</select>
 </mapper>
 XML);
-        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $clients = new ClientRegistry();
         $clients->register('default', fn() => new PdoClient(new SqliteAccess([])));
         $db = $clients->get('default');
         $db->update('CREATE TABLE posts (id INTEGER PRIMARY KEY, tenant_id INT NOT NULL, created_by INT NOT NULL, deleted_at INT)');
-        $posts = \Test\Generated\ImplicitPolicy\ImplicitPolicyRegistry::create($clients);
+        $posts = \Test\Generated\ImplicitPolicy\ImplicitPolicyRegistry::create($clients, new SessionContext());
         $posts->add(id: 1, tenantId: 5, actor: 10);
         $posts->add(id: 2, tenantId: 6, actor: 14);
         $db->update('UPDATE posts SET deleted_at = 1 WHERE id = 1');
@@ -191,68 +262,58 @@ XML);
     {
         $compiler = new MappingCompiler();
         $generator = new StubGenerator();
-        $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-tenant-policy.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/codegen/codegen-tenant-policy.xml');
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
-        $files = $generator->generate($mapping);
+        $files = $generator->generate($mapping)->all();
 
         $dataAccessPath = 'Archetype/Codegen/Policy/ExampleTenant/ExampleTenantDataAccess.php';
         $this->assertArrayHasKey($dataAccessPath, $files);
-        $dataAccessCode = $files[$dataAccessPath];
+        $dataAccess = new GeneratedClassSource($files[$dataAccessPath], $mapping->symbols->dataAccess);
 
-        $findUsers = $this->extractMethodBlock($dataAccessCode, 'findUsers');
+        $findUsers = $dataAccess->publicMethod('findUsers');
         $this->assertStringContainsString(
             'SELECT id, email FROM users WHERE tenant_id = :tenantId ORDER BY id',
             $findUsers
         );
         $this->assertStringContainsString("'tenantId' => \$tenantId", $findUsers);
 
-        $findUsersNoTenant = $this->extractMethodBlock($dataAccessCode, 'findUsersNoTenant');
+        $findUsersNoTenant = $dataAccess->publicMethod('findUsersNoTenant');
         $this->assertStringNotContainsString('tenant_id = :tenantId', $findUsersNoTenant);
         $this->assertStringNotContainsString("'tenantId' => \$tenantId", $findUsersNoTenant);
 
-        $insertUser = $this->extractMethodBlock($dataAccessCode, 'insertUser');
+        $insertUser = $dataAccess->publicMethod('insertUser');
         $this->assertStringContainsString(
             'INSERT INTO users (id, email, tenant_id) VALUES (:id, :email, :tenantId)',
             $insertUser
         );
         $this->assertStringContainsString("'tenantId' => \$tenantId", $insertUser);
 
-        $renameUser = $this->extractMethodBlock($dataAccessCode, 'renameUser');
+        $renameUser = $dataAccess->publicMethod('renameUser');
         $this->assertStringContainsString(
             'UPDATE users SET email = :email WHERE id = :id AND tenant_id = :tenantId',
             $renameUser
         );
         $this->assertStringContainsString("'tenantId' => \$tenantId", $renameUser);
 
-        $deleteUser = $this->extractMethodBlock($dataAccessCode, 'deleteUser');
+        $deleteUser = $dataAccess->publicMethod('deleteUser');
         $this->assertStringContainsString(
             'DELETE FROM users WHERE id = :id AND tenant_id = :tenantId',
             $deleteUser
         );
         $this->assertStringContainsString("'tenantId' => \$tenantId", $deleteUser);
     }
+}
 
-    private function extractMethodBlock(string $code, string $method): string
-    {
-        $needle = "public function {$method}";
-        $start = strpos($code, $needle);
-        if ($start === false) {
-            $this->fail("Method not found: {$method}");
-        }
-        $next = strpos($code, "\n    public function ", $start + strlen($needle));
-        if ($next === false) {
-            return substr($code, $start);
-        }
-        return substr($code, $start, $next - $start);
-    }
-
-    private function rootPath(string $relative): string
-    {
-        $root = dirname(__DIR__, 2);
-        return rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $relative;
-    }
+interface SamplesRepository
+{
+    public function read(int $tenant): array;
+    public function page(int $tenant): array;
+    public function either(int $tenant): array;
+    public function unqualified(int $tenant): array;
+    public function quoted(int $tenant): array;
+    public function find(int $tenant, ?int $threshold): array;
 }
 
 interface HybridPolicyMethods

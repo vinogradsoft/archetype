@@ -100,10 +100,11 @@ declare(strict_types=1);
 use App\Import\ImportRegistry;
 use App\User\User;
 use App\User\UserRegistry;
+use Archetype\Mapper\SessionContext;
 
 [$db, $clients] = require __DIR__ . '/users-db.php';
-$import = ImportRegistry::create($clients);
-$users = UserRegistry::create($clients);
+$import = ImportRegistry::create($clients, new SessionContext());
+$users = UserRegistry::create($clients, new SessionContext());
 $show = static function () use ($users): void {
     echo implode(', ', array_column($users->listUsers(), 'name')), PHP_EOL;
 };

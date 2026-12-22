@@ -10,14 +10,32 @@ use Archetype\Database\Client;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
 use Archetype\Mapper\MapperRegistry;
+use Archetype\Mapper\SessionContext;
 use PHPUnit\Framework\TestCase;
+use Test\Support\GeneratedClasses;
 use Test\Support\SqliteAccess;
+
+#[\AllowDynamicProperties]
+final class DynamicShipment
+{
+    public int $id;
+}
 
 final class Shipment
 {
     public int $id;
     public ?Depot $depot;
     public ?Destination $destination;
+    public int $assignments = 0;
+
+    public bool $backrefAtAssignment = false;
+
+    public function setDepot(?Depot $depot): void
+    {
+        ++$this->assignments;
+        $this->backrefAtAssignment = $depot?->shipment === $this;
+        $this->depot = $depot;
+    }
 }
 
 final class Depot
@@ -25,6 +43,13 @@ final class Depot
     public ?Shipment $shipment = null;
     public int $region;
     public int $id;
+    public int $assignments = 0;
+
+    public function setShipment(Shipment $shipment): void
+    {
+        ++$this->assignments;
+        $this->shipment = $shipment;
+    }
 }
 
 final class Destination
@@ -43,9 +68,85 @@ interface ShipmentRepository
     public function all(): array;
 }
 
+interface ShipmentLookup extends ShipmentRepository
+{
+    public function findDepot(int $id): ?Depot;
+}
+
 /** @requires extension pdo_sqlite */
 final class CodegenJoinedAssociationTest extends TestCase
 {
+    private const string ASSIGN = <<<'XML'
+        <mapper namespace="Test\Integration" classPrefix="Assigned" interface="Test\Integration\ShipmentLookup" assign="setter">
+          <resultMap id="Shipment" type="Test\Integration\Shipment" writeAccess="reflection">
+            <id property="id" column="id"/>
+            <association property="depot" select="findDepot" column="id" backref="shipment"/>
+          </resultMap>
+          <resultMap id="Depot" type="Test\Integration\Depot">
+            <id property="id" column="id"/>
+          </resultMap>
+          <select id="all" resultMap="Shipment">SELECT 1 AS id, 10 AS depot_id</select>
+          <select id="findDepot" resultMap="Depot">SELECT #{id} + 9 AS id</select>
+        </mapper>
+        XML;
+
+    public static function assignments(): iterable
+    {
+        yield 'secondary select' => [self::ASSIGN];
+        yield 'join' => [str_replace(
+            ['classPrefix="Assigned"', 'select="findDepot" column="id"'],
+            ['classPrefix="AssignedJoin"', 'resultMap="Depot" columnPrefix="depot_"'],
+            self::ASSIGN,
+        )];
+    }
+
+    /** @dataProvider assignments */
+    public function testAssignControlsTheRelationAndBackrefIndependentlyOfFieldWrites(string $xml): void
+    {
+        $mapping = (new MappingCompiler())->compileXml($xml);
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
+        $clients = new ClientRegistry();
+        $sql = [];
+        $db = new PdoClient(new SqliteAccess([]));
+        $db->setLogger(static function (string $kind, string $statement, ?array $params) use (&$sql): void {
+            $sql[] = [trim($statement), array_values($params ?? [])];
+        });
+        $clients->register('default', static fn() => $db);
+        $registry = $mapping->symbols->registry;
+        [$shipment] = $registry::create($clients, new SessionContext())->all();
+        self::assertSame(10, $shipment->depot->id);
+        self::assertSame($shipment, $shipment->depot->shipment);
+        self::assertSame(1, $shipment->assignments);
+        self::assertSame(1, $shipment->depot->assignments);
+        self::assertTrue($shipment->backrefAtAssignment);
+        $expected = [['SELECT 1 AS id, 10 AS depot_id', []]];
+        if ($xml === self::ASSIGN) {
+            $expected[] = ['SELECT :id + 9 AS id', [1]];
+        }
+        self::assertSame($expected, $sql);
+    }
+
+    /** @dataProvider assignments */
+    public function testMissingBackrefSetterIsReportedAtTheOwnersRelation(string $xml): void
+    {
+        try {
+            (new MappingCompiler())->compileXml(str_replace('backref="shipment"', 'backref="owner"', $xml));
+            self::fail('Missing backref setter');
+        } catch (MappingException $error) {
+            self::assertSame('Shipment', $error->definitionId);
+            self::assertSame(4, $error->xmlLine);
+            self::assertStringContainsString('Depot::setOwner()', $error->getMessage());
+        }
+    }
+
+    /** @dataProvider assignments */
+    public function testMissingOwnerSetterIsRejectedBeforeLoadingTheRelation(string $xml): void
+    {
+        $this->expectException(MappingException::class);
+        $this->expectExceptionMessage('Shipment::setDestination()');
+        (new MappingCompiler())->compileXml(str_replace('property="depot"', 'property="destination"', $xml));
+    }
+
     public static function setUpBeforeClass(): void
     {
         $mapping = (new MappingCompiler())->compileXml(<<<'XML'
@@ -72,16 +173,15 @@ final class CodegenJoinedAssociationTest extends TestCase
               </select>
             </mapper>
             XML);
-        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
     }
 
     private function registry(Client $db): MapperRegistry
     {
         $clients = new ClientRegistry();
         $clients->register('default', static fn() => $db);
-        return new MapperRegistry([Shipment::class => ShipmentRegistry::create($clients)]);
+        $context = new SessionContext();
+        return new MapperRegistry([Shipment::class => ShipmentRegistry::create($clients, $context)], $context);
     }
 
     private function database(): PdoClient
@@ -92,6 +192,167 @@ final class CodegenJoinedAssociationTest extends TestCase
         $db->insert('INSERT INTO shipments VALUES (1, 10), (2, NULL)');
         $db->insert("INSERT INTO depots VALUES (10, 5, 'Port', '01234')");
         return $db;
+    }
+
+    public static function dynamicOwners(): iterable
+    {
+        yield 'stdClass' => [\stdClass::class];
+        yield 'AllowDynamicProperties' => [DynamicShipment::class];
+    }
+
+    private function dynamicMapper(string $type, PdoClient $db, SessionContext $session): object
+    {
+        $prefix = $type === \stdClass::class ? 'GenericShipment' : 'DynamicShipment';
+        $mapping = (new MappingCompiler())->compileXml(<<<XML
+            <mapper namespace="Test\Integration" classPrefix="{$prefix}" interface="Test\Integration\ShipmentRepository">
+              <resultMap id="Depot" type="Test\Integration\Depot">
+                <id property="id" column="id"/>
+              </resultMap>
+              <resultMap id="Shipment" type="{$type}" constructor="auto">
+                <id property="id" column="id"/>
+                <association property="depot" resultMap="Depot" columnPrefix="depot_"/>
+              </resultMap>
+              <select id="all" resultMap="Shipment">
+                SELECT s.id, d.id AS depot_id FROM shipments s LEFT JOIN depots d ON d.id = s.depot_id ORDER BY s.id
+              </select>
+            </mapper>
+            XML);
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
+        $clients = new ClientRegistry();
+        $clients->register('default', static fn() => $db);
+        $registry = $mapping->symbols->registry;
+        return $registry::create($clients, $session);
+    }
+
+    public static function rollbacks(): iterable
+    {
+        foreach (self::dynamicOwners() as $owner => [$type]) {
+            yield $owner . ' outer' => [$type, false];
+            yield $owner . ' savepoint' => [$type, true];
+        }
+    }
+
+    /** @dataProvider rollbacks */
+    public function testDynamicLinksRestoreReferenceNullAndAbsencePerInstance(string $type, bool $savepoint): void
+    {
+        $db = $this->database();
+        $db->insert('INSERT INTO shipments VALUES (3, NULL)');
+        $session = new SessionContext();
+        $mapper = $this->dynamicMapper($type, $db, $session);
+        $reads = [];
+        $db->setLogger(static function (string $kind, string $sql) use (&$reads): void {
+            if (str_contains($sql, 'JOIN depots')) {
+                $reads[] = trim($sql);
+            }
+        });
+        [$first, $second, $third] = $mapper->all();
+        $depot = $first->depot;
+        self::assertSame(10, $depot->id);
+        self::assertArrayHasKey('depot', (array) $second);
+        self::assertNull($second->depot);
+        unset($third->depot);
+        $tx = $db->getTransactionManager();
+        $tx->beginTransaction();
+        $db->update('UPDATE shipments SET depot_id = CASE WHEN id = 1 THEN NULL ELSE 10 END');
+        self::assertSame([$first, $second, $third], $mapper->all());
+        self::assertNull($first->depot);
+        self::assertSame($depot, $second->depot);
+        self::assertSame($depot, $third->depot);
+        if ($savepoint) {
+            $tx->beginTransaction();
+            $db->update('UPDATE shipments SET depot_id = CASE WHEN id = 1 THEN 10 END');
+            $mapper->all();
+            self::assertSame($depot, $first->depot);
+            self::assertNull($second->depot);
+            $tx->rollBack();
+            self::assertNull($first->depot);
+            self::assertSame($depot, $second->depot);
+            self::assertSame($depot, $third->depot);
+        }
+        $tx->rollBack();
+        self::assertSame($first, $session->identityMap->get($type, '1'));
+        self::assertSame($depot, $first->depot);
+        self::assertArrayHasKey('depot', (array) $second);
+        self::assertNull($second->depot);
+        self::assertFalse(property_exists($third, 'depot'));
+        self::assertSame(array_fill(0, $savepoint ? 3 : 2, 'SELECT s.id, d.id AS depot_id FROM shipments s LEFT JOIN depots d ON d.id = s.depot_id ORDER BY s.id'), $reads);
+        self::assertSame(10, $db->select('SELECT depot_id FROM shipments WHERE id = 1')[0]['depot_id']);
+    }
+
+    /** @dataProvider dynamicOwners */
+    public function testDynamicLinksRespectNewGraphsLaterAssignmentsClearAndCommit(string $type): void
+    {
+        $db = $this->database();
+        $session = new SessionContext();
+        $mapper = $this->dynamicMapper($type, $db, $session);
+        $tx = $db->getTransactionManager();
+        $tx->beginTransaction();
+        [$detached] = $mapper->all();
+        $tx->rollBack();
+        self::assertSame([], $session->identityMap->getAll());
+        self::assertSame(10, $detached->depot->id);
+
+        [$first, $second] = $mapper->all();
+        $tx->beginTransaction();
+        $db->update('UPDATE shipments SET depot_id = CASE WHEN id = 2 THEN 10 END');
+        $mapper->all();
+        $manual = new Depot();
+        $first->depot = $manual;
+        unset($second->depot);
+        $tx->rollBack();
+        self::assertSame($manual, $first->depot);
+        self::assertFalse(property_exists($second, 'depot'));
+
+        $tx->beginTransaction();
+        $mapper->all();
+        $session->identityMap->clear();
+        $session->snapshotMap->clear();
+        $tx->rollBack();
+        self::assertSame(10, $first->depot->id);
+        self::assertArrayHasKey('depot', (array) $second);
+        self::assertSame([], $session->identityMap->getAll());
+
+        [$managed] = $mapper->all();
+        $tx->beginTransaction();
+        $db->update('UPDATE shipments SET depot_id = NULL WHERE id = 1');
+        $mapper->all();
+        $tx->commit();
+        self::assertSame($managed, $session->identityMap->get($type, '1'));
+        self::assertArrayHasKey('depot', (array) $managed);
+        self::assertNull($managed->depot);
+    }
+
+    public function testTrackingAnExistingDynamicPropertyDoesNotRetainTheOwner(): void
+    {
+        $tx = $this->database()->getTransactionManager();
+        $map = (new SessionContext())->identityMap;
+        $owner = (object)['depot' => new Depot()];
+        $reference = \WeakReference::create($owner);
+        $tx->beginTransaction();
+        $map->trackRelation($tx, $owner, 'depot', null);
+        $owner->depot = null;
+        unset($owner);
+        self::assertNull($reference->get());
+        self::assertTrue($tx->rollBack());
+    }
+
+    public function testTrackingAMissingRelationDoesNotCallMagicAccessors(): void
+    {
+        $owner = new class {
+            public array $calls = [];
+
+            public function __get(string $name): mixed { $this->calls[] = __FUNCTION__; return null; }
+            public function __isset(string $name): bool { $this->calls[] = __FUNCTION__; return true; }
+            public function __set(string $name, mixed $value): void { $this->calls[] = __FUNCTION__; }
+            public function __unset(string $name): void { $this->calls[] = __FUNCTION__; }
+        };
+        $db = $this->database();
+        $map = (new SessionContext())->identityMap;
+        $tx = $db->getTransactionManager();
+        $tx->beginTransaction();
+        $map->trackRelation($tx, $owner, 'depot', null);
+        $tx->rollBack();
+        self::assertSame([], $owner->calls);
     }
 
     public function testEmptyJoinInitializesNullableProperties(): void

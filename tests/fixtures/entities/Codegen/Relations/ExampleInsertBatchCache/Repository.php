@@ -11,5 +11,5 @@ interface Repository
     /** @return Project[] */
     public function findProjectsByUser(int $userId): array;
 
-    public function insertProjectsBatch(iterable $items): int;
+    public function insertProjectsBatch(iterable &$items): int;
 }

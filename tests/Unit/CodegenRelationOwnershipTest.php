@@ -7,13 +7,14 @@ use Archetype\Codegen\Ir\RelationMapIr;
 use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\MappingException;
 use PHPUnit\Framework\TestCase;
+use Test\Support\ProjectRoot;
 
 final class CodegenRelationOwnershipTest extends TestCase
 {
     public function testOwnershipAndModesAreParsed(): void
     {
         $parser = new MappingCompiler();
-        $path = $this->rootPath('tests/fixtures/xml/ownership/relation-ownership-owned.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/ownership/relation-ownership-owned.xml');
 
         $this->assertFileExists($path);
         $mapper = $parser->validateFile($path);
@@ -40,7 +41,7 @@ final class CodegenRelationOwnershipTest extends TestCase
     public function testDeleteModeRequiresOwned(): void
     {
         $parser = new MappingCompiler();
-        $path = $this->rootPath('tests/fixtures/xml/ownership/relation-ownership-delete-mode-reference.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/ownership/relation-ownership-delete-mode-reference.xml');
 
         $this->assertFileExists($path);
         $this->expectException(MappingException::class);
@@ -50,7 +51,7 @@ final class CodegenRelationOwnershipTest extends TestCase
     public function testOrphanRemovalRequiresCollection(): void
     {
         $parser = new MappingCompiler();
-        $path = $this->rootPath('tests/fixtures/xml/ownership/relation-ownership-orphan-association.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/ownership/relation-ownership-orphan-association.xml');
 
         $this->assertFileExists($path);
         $this->expectException(MappingException::class);
@@ -60,7 +61,7 @@ final class CodegenRelationOwnershipTest extends TestCase
     public function testInsertOrderRequiresOwned(): void
     {
         $parser = new MappingCompiler();
-        $path = $this->rootPath('tests/fixtures/xml/ownership/relation-ownership-insert-order-reference.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/ownership/relation-ownership-insert-order-reference.xml');
 
         $this->assertFileExists($path);
         $this->expectException(MappingException::class);
@@ -70,7 +71,7 @@ final class CodegenRelationOwnershipTest extends TestCase
     public function testDetachRequiresDeleteModeDetach(): void
     {
         $parser = new MappingCompiler();
-        $path = $this->rootPath('tests/fixtures/xml/ownership/relation-ownership-detach-invalid-mode.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/ownership/relation-ownership-detach-invalid-mode.xml');
 
         $this->assertFileExists($path);
         $this->expectException(MappingException::class);
@@ -80,7 +81,7 @@ final class CodegenRelationOwnershipTest extends TestCase
     public function testDetachStatementMustBeUpdateOrDelete(): void
     {
         $parser = new MappingCompiler();
-        $path = $this->rootPath('tests/fixtures/xml/ownership/relation-ownership-detach-invalid-statement.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/ownership/relation-ownership-detach-invalid-statement.xml');
 
         $this->assertFileExists($path);
         $this->expectException(MappingException::class);
@@ -90,7 +91,7 @@ final class CodegenRelationOwnershipTest extends TestCase
     public function testLinkRequiresOwnershipLink(): void
     {
         $parser = new MappingCompiler();
-        $path = $this->rootPath('tests/fixtures/xml/ownership/relation-ownership-link-reference.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/ownership/relation-ownership-link-reference.xml');
 
         $this->assertFileExists($path);
         $this->expectException(MappingException::class);
@@ -100,7 +101,7 @@ final class CodegenRelationOwnershipTest extends TestCase
     public function testLinkRequiresStatement(): void
     {
         $parser = new MappingCompiler();
-        $path = $this->rootPath('tests/fixtures/xml/ownership/relation-ownership-link-missing-link.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/ownership/relation-ownership-link-missing-link.xml');
 
         $this->assertFileExists($path);
         $this->expectException(MappingException::class);
@@ -110,7 +111,7 @@ final class CodegenRelationOwnershipTest extends TestCase
     public function testLinkStatementMustBeInsert(): void
     {
         $parser = new MappingCompiler();
-        $path = $this->rootPath('tests/fixtures/xml/ownership/relation-ownership-link-bad-statement.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/ownership/relation-ownership-link-bad-statement.xml');
 
         $this->assertFileExists($path);
         $this->expectException(MappingException::class);
@@ -120,16 +121,10 @@ final class CodegenRelationOwnershipTest extends TestCase
     public function testUnlinkByOwnerRejectsChildParams(): void
     {
         $parser = new MappingCompiler();
-        $path = $this->rootPath('tests/fixtures/xml/ownership/relation-ownership-unlink-owner-child.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/ownership/relation-ownership-unlink-owner-child.xml');
 
         $this->assertFileExists($path);
         $this->expectException(MappingException::class);
         $parser->validateFile($path);
-    }
-
-    private function rootPath(string $relative): string
-    {
-        $root = dirname(__DIR__, 2);
-        return rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $relative;
     }
 }

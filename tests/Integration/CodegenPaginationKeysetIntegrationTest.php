@@ -7,18 +7,20 @@ use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\MappingException;
 use Archetype\Codegen\Pagination\ExampleKeyset\UserKeyset;
+use Archetype\Codegen\Php\GeneratedNames;
 use Archetype\Database\PdoClient;
 use PHPUnit\Framework\TestCase;
+use Test\Support\GeneratedClasses;
+use Test\Support\GeneratedClassSource;
+use Test\Support\ProjectRoot;
 use Test\Support\SqliteAccess;
 
 final class CodegenPaginationKeysetIntegrationTest extends TestCase
 {
     private function page(): UserKeyset
     {
-        $mapping = (new MappingCompiler())->compileFile($this->rootPath('tests/fixtures/xml/codegen/codegen-pagination-keyset.xml'));
-        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
-            require_once $file;
-        }
+        $mapping = (new MappingCompiler())->compileFile(ProjectRoot::path('tests/fixtures/xml/codegen/codegen-pagination-keyset.xml'));
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         return new UserKeyset();
     }
 
@@ -30,6 +32,14 @@ final class CodegenPaginationKeysetIntegrationTest extends TestCase
         $db->update('INSERT INTO posts VALUES (1, 10), (2, 20), (3, 20), (4, 30)');
         $query = $page->apply($sql, $bind);
         return array_column($db->select($query['sql'], $query['bind']), 'id');
+    }
+
+    public function testCursorAllowsAnOffsetColumnInTheOuterQuery(): void
+    {
+        self::assertSame([3, 2], $this->ids(
+            $this->page()->afterCreatedAt(30)->afterId(4)->limit(2),
+            'SELECT s.offset AS id FROM (SELECT id, id AS "offset", created_at FROM posts) s',
+        ));
     }
 
     public function testCursorReservesExistingPdoNamesIncludingSuffixes(): void
@@ -173,45 +183,26 @@ XML);
     {
         $compiler = new MappingCompiler();
         $generator = new StubGenerator();
-        $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-pagination-keyset.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/codegen/codegen-pagination-keyset.xml');
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
-        $files = $generator->generate($mapping);
+        $files = $generator->generate($mapping)->all();
 
         $paginationPath = 'Archetype/Codegen/Pagination/ExampleKeyset/UserKeyset.php';
         $this->assertArrayHasKey($paginationPath, $files);
         $paginationCode = $files[$paginationPath];
         $this->assertStringContainsString('final class UserKeyset', $paginationCode);
-        $this->assertStringContainsString('function after', $paginationCode);
-        $this->assertStringContainsString('function afterCreatedAt', $paginationCode);
-        $this->assertStringContainsString('function afterId', $paginationCode);
-        $this->assertStringContainsString('function apply', $paginationCode);
+        $paginationClass = GeneratedNames::queryClass($mapping->mapper->getNamespace(), 'UserKeyset');
+        $pagination = new GeneratedClassSource($paginationCode, $paginationClass);
+        foreach (['after', 'afterCreatedAt', 'afterId', 'apply'] as $method) {
+            self::assertTrue($pagination->hasMethod($method), $paginationClass . '::' . $method);
+        }
 
         $dataAccessPath = 'Archetype/Codegen/Pagination/ExampleKeyset/ExampleKeysetDataAccess.php';
         $this->assertArrayHasKey($dataAccessPath, $files);
-        $dataAccessCode = $files[$dataAccessPath];
-        $methodBlock = $this->extractMethodBlock($dataAccessCode, 'findUsers');
+        $dataAccess = new GeneratedClassSource($files[$dataAccessPath], $mapping->symbols->dataAccess);
+        $methodBlock = $dataAccess->publicMethod('findUsers');
         $this->assertStringContainsString('->apply($sql,', $methodBlock);
-    }
-
-    private function extractMethodBlock(string $code, string $method): string
-    {
-        $needle = "public function {$method}";
-        $start = strpos($code, $needle);
-        if ($start === false) {
-            $this->fail("Method not found: {$method}");
-        }
-        $next = strpos($code, "\n    public function ", $start + strlen($needle));
-        if ($next === false) {
-            return substr($code, $start);
-        }
-        return substr($code, $start, $next - $start);
-    }
-
-    private function rootPath(string $relative): string
-    {
-        $root = dirname(__DIR__, 2);
-        return rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $relative;
     }
 }

@@ -13,15 +13,14 @@ final class InterfaceSignatureReader
 {
     public function read(string $interface): InterfaceIr
     {
-        try {
-            $ref = new \ReflectionClass($interface);
-        } catch (\ReflectionException) {
+        if (!interface_exists($interface)) {
+            if (class_exists($interface, false) || trait_exists($interface, false)) {
+                throw new MappingException("Not an interface: {$interface}");
+            }
             throw new MappingException("Interface not found: {$interface}");
         }
-        if (!$ref->isInterface()) {
-            throw new MappingException("Not an interface: {$interface}");
-        }
 
+        $ref = new \ReflectionClass($interface);
         $methods = [];
         foreach ($ref->getMethods() as $method) {
             $name = $method->getName();
@@ -33,17 +32,20 @@ final class InterfaceSignatureReader
                 throw new MappingException("Return by reference in {$target}(). Return the value directly.");
             }
 
-            $parameters = [];
+            $parameters = $references = [];
             foreach ($method->getParameters() as $param) {
                 $parameters[$param->getName()] = $this->readType($method, $target, $param);
+                if ($param->isPassedByReference()) {
+                    $references[$param->getName()] = true;
+                }
             }
             $return = $this->readType($method, $target);
             try {
-                $syntax = PhpMethodSignature::parameters($method);
+                $declaration = PhpMethodSignature::declaration($method);
             } catch (\Throwable $error) {
                 throw new MappingException("Invalid signature for {$target}(): " . $error->getMessage(), previous: $error);
             }
-            $methods[$name] = new MethodSignatureIr($parameters, $return, $syntax);
+            $methods[$name] = new MethodSignatureIr($parameters, $return, $declaration, $method->isVariadic(), $references);
         }
 
         return new InterfaceIr($interface, $methods);

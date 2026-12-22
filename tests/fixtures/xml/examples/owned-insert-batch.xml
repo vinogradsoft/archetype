@@ -1,12 +1,12 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<mapper namespace="App\\Example\\OwnedInsertBatch" interface="App\\Example\\OwnedInsertBatch\\Repository">
-  <resultMap id="ProjectMap" type="App\\Example\\OwnedInsertBatch\\Project" insert="insertProject">
+<mapper namespace="App\Example\OwnedInsertBatch" interface="App\Example\OwnedInsertBatch\Repository">
+  <resultMap id="ProjectMap" type="App\Example\OwnedInsertBatch\Project" insert="insertProject">
     <id property="id" column="id"/>
     <result property="userId" column="user_id"/>
     <result property="name" column="name"/>
   </resultMap>
 
-  <resultMap id="UserMap" type="App\\Example\\OwnedInsertBatch\\User" insert="insertUser">
+  <resultMap id="UserMap" type="App\Example\OwnedInsertBatch\User" insert="insertUser">
     <id property="id" column="id"/>
     <result property="email" column="email"/>
     <collection

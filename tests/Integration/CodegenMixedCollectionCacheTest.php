@@ -12,8 +12,10 @@ use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
+use Archetype\Mapper\SessionContext;
 use PHPUnit\Framework\TestCase;
 use Test\Generated\MixedCache\MixedCacheRegistry;
+use Test\Support\GeneratedClasses;
 use Test\Support\SqliteAccess;
 
 final class Owner
@@ -71,18 +73,20 @@ final class CodegenMixedCollectionCacheTest extends TestCase
   <select id="posts" resultMap="Post">SELECT 11 AS id WHERE #{owner} = 1 /* posts */</select>
   <select id="tags" resultMap="Tag">SELECT 22 AS id WHERE #{owner} = 1 /* tags */</select>
   <select id="links" resultMap="Link">SELECT 33 AS id WHERE #{owner} = 1 /* links */</select>
-  <select id="postById" resultMap="Post">SELECT #{id} AS id /* postById */</select>
-  <select id="tagById" resultMap="Tag">SELECT #{id} AS id /* tagById */</select>
+  <select id="postById" resultMap="Post" lookup="cache">SELECT id FROM posts WHERE id = #{id} /* postById */</select>
+  <select id="tagById" resultMap="Tag" lookup="cache">SELECT id FROM tags WHERE id = #{id} /* tagById */</select>
 </mapper>
 XML);
-        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
     }
 
     public function testOnlyTheAvailableSourcesAreUsedForEachCollection(): void
     {
         $db = new PdoClient(new SqliteAccess([]));
+        $db->update('CREATE TABLE posts (id INTEGER PRIMARY KEY)');
+        $db->update('CREATE TABLE tags (id INTEGER PRIMARY KEY)');
+        $db->insert('INSERT INTO posts VALUES (11)');
+        $db->insert('INSERT INTO tags VALUES (22)');
         $clients = new ClientRegistry();
         $clients->register('default', static fn() => $db);
         $calls = $evictions = [];
@@ -97,7 +101,7 @@ XML);
         });
         $read = static function (int $id, array $expected) use ($clients, $cache, $logger, &$calls) {
             $calls = [];
-            $mapper = MixedCacheRegistry::create($clients, $cache, $logger);
+            $mapper = MixedCacheRegistry::create($clients, new SessionContext(), $cache, $logger);
             $owner = $mapper->load($id);
             self::assertSame($id === 1 ? [[11], [22], [33]] : [[], [], []], [
                 array_column($owner->posts, 'id'), array_column($owner->tags, 'id'), array_column($owner->links, 'id'),
@@ -132,6 +136,6 @@ XML);
         $cache = $this->createStub(L2CacheFactory::class);
         $cache->method('getEntityRegion')->willReturn((new ArrayL2CacheFactory(new RegionsConfiguration()))->getEntityRegion('posts'));
         $cache->method('getCollectionRegion')->willReturnMap([['z.shared', $shared], ['a.links', $other]]);
-        MixedCacheRegistry::create(new ClientRegistry(), $cache)->evictAllRegions();
+        MixedCacheRegistry::create(new ClientRegistry(), new SessionContext(), $cache)->evictAllRegions();
     }
 }

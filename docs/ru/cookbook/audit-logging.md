@@ -61,6 +61,7 @@ interface Tickets
 declare(strict_types=1);
 
 use App\Audit\AuditRegistry;
+use Archetype\Mapper\SessionContext;
 
 [$db, $clients] = require __DIR__ . '/users-db.php';
 $db->update('CREATE TABLE tickets (
@@ -68,7 +69,7 @@ $db->update('CREATE TABLE tickets (
     created_at TEXT NOT NULL, created_by INTEGER NOT NULL,
     updated_at TEXT NOT NULL, updated_by INTEGER NOT NULL
 )');
-$tickets = AuditRegistry::create($clients);
+$tickets = AuditRegistry::create($clients, new SessionContext());
 $tickets->open(15, 'new', 501);
 $tickets->changeStatus(15, 'in_progress', 610);
 $tickets->changeStatus(15, 'closed', 720);

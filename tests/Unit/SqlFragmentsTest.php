@@ -3,17 +3,53 @@ declare(strict_types=1);
 
 namespace Test\Unit;
 
-use Archetype\Codegen\Runtime\SqlClauses;
-use Archetype\Codegen\Runtime\SqlFragments;
+use Archetype\Sql\SqlClauses;
+use Archetype\Sql\SqlFragments;
 use PHPUnit\Framework\TestCase;
 
 final class SqlFragmentsTest extends TestCase
 {
+    public function testJoinPreservesATypeCastAcrossEmptyFragments(): void
+    {
+        self::assertSame(':id::int', SqlFragments::join([':id', ':', '', ':', 'int']));
+        self::assertSame(':id::int', SqlFragments::join([':id:', ':', 'int'], dialect: 'standard'));
+    }
+
+    public function testSqliteNamespaceMayBeginAtTheEndOfThePreviousFragment(): void
+    {
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('parameter');
+        SqlFragments::join([':id:', ':', 'int'], dialect: 'sqlite');
+    }
+
+    public function testDollarIsPartOfASqliteIdentifierAndAtStartsAMySqlSessionVariable(): void
+    {
+        self::assertSame('price$usd', SqlFragments::join(['price', '$', '', 'usd'], dialect: 'sqlite'));
+        self::assertSame('@amount', SqlFragments::join(['@', '', 'amount'], dialect: 'mysql'));
+    }
+
+    /** @dataProvider splitParameters */
+    public function testJoinRejectsAnExtensionAcrossMultipleFragments(array $parts, string $separator = ''): void
+    {
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('parameter');
+        SqlFragments::join($parts, $separator);
+    }
+
+    public static function splitParameters(): iterable
+    {
+        yield 'path' => [[':id', '.', '', 'name']];
+        yield 'separator' => [[':id', 'name'], '.'];
+        yield 'literal dollar' => [[':id', '${value}']];
+    }
+
     public static function fragments(): iterable
     {
         yield 'empty' => ['', ''];
         yield 'whitespace only' => [" \r\n\v\t\f ", ''];
         yield 'zero' => ["\t0\n", '0'];
+        yield 'mysql comment only' => [" # condition omitted", '', 'mysql'];
+        yield 'postgres xor' => ['a # b', 'a # b', 'standard'];
         yield 'dollar quoted literals' => [
             'SELECT   $$two  words$$,   $tag$he  said "hello"$tag$   AS   label',
             'SELECT $$two  words$$, $tag$he  said "hello"$tag$ AS label',

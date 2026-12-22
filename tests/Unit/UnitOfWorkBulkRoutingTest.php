@@ -5,8 +5,6 @@ namespace Test\Unit;
 
 use Archetype\Mapper\FlushOptions;
 use Archetype\Mapper\MapperRegistry;
-use Archetype\Mapper\SharedIdentityMap;
-use Archetype\Mapper\SharedSnapshotMap;
 use Archetype\Mapper\UnitOfWork;
 use Archetype\Mapper\WriteGraphMapper;
 use PHPUnit\Framework\TestCase;
@@ -77,9 +75,8 @@ final class UnitOfWorkBulkRoutingTest extends TestCase
 
     public function testPersistAllFallsBackToManagedBatchesWhenBulkIsNotUsed(): void
     {
-        $snapshotMap = new SharedSnapshotMap();
         $mapper = new BulkRouteTestMapper();
-        $registry = new MapperRegistry([BulkRouteEntity::class => $mapper], new SharedIdentityMap(), $snapshotMap);
+        $registry = new MapperRegistry([BulkRouteEntity::class => $mapper]);
         $tx = new RecordingTransactionExecutor();
         $uow = new UnitOfWork($registry, $tx);
 
@@ -96,9 +93,8 @@ final class UnitOfWorkBulkRoutingTest extends TestCase
 
     public function testPersistAllUsesBulkOperationAtThreshold(): void
     {
-        $snapshotMap = new SharedSnapshotMap();
         $mapper = new BulkRouteTestMapper();
-        $registry = new MapperRegistry([BulkRouteEntity::class => $mapper], new SharedIdentityMap(), $snapshotMap);
+        $registry = new MapperRegistry([BulkRouteEntity::class => $mapper]);
         $tx = new RecordingTransactionExecutor();
         $uow = new UnitOfWork($registry, $tx);
 
@@ -118,15 +114,14 @@ final class UnitOfWorkBulkRoutingTest extends TestCase
         $this->assertCount(2, $received);
         $this->assertSame([], $mapper->updated);
         $this->assertSame(['begin', 'commit'], $tx->events);
-        $this->assertNotNull($snapshotMap->get(BulkRouteEntity::class, '10'));
-        $this->assertNotNull($snapshotMap->get(BulkRouteEntity::class, '11'));
+        $this->assertNotNull($registry->getSnapshotMap()->get(BulkRouteEntity::class, '10'));
+        $this->assertNotNull($registry->getSnapshotMap()->get(BulkRouteEntity::class, '11'));
     }
 
     public function testPersistAllCanRunBulkWithoutTransactionEnvelope(): void
     {
-        $snapshotMap = new SharedSnapshotMap();
         $mapper = new BulkRouteTestMapper();
-        $registry = new MapperRegistry([BulkRouteEntity::class => $mapper], new SharedIdentityMap(), $snapshotMap);
+        $registry = new MapperRegistry([BulkRouteEntity::class => $mapper]);
         $tx = new RecordingTransactionExecutor();
         $uow = new UnitOfWork($registry, $tx);
 
@@ -147,15 +142,14 @@ final class UnitOfWorkBulkRoutingTest extends TestCase
 
     public function testRemoveAllUsesBulkOperationAndEvictsSnapshots(): void
     {
-        $snapshotMap = new SharedSnapshotMap();
         $mapper = new BulkRouteTestMapper();
-        $registry = new MapperRegistry([BulkRouteEntity::class => $mapper], new SharedIdentityMap(), $snapshotMap);
+        $registry = new MapperRegistry([BulkRouteEntity::class => $mapper]);
         $tx = new RecordingTransactionExecutor();
         $uow = new UnitOfWork($registry, $tx);
 
         $entity = new BulkRouteEntity(30);
         $uow->snapshot($entity);
-        $this->assertNotNull($snapshotMap->get(BulkRouteEntity::class, '30'));
+        $this->assertNotNull($registry->getSnapshotMap()->get(BulkRouteEntity::class, '30'));
 
         $calls = 0;
         $uow->removeAll(
@@ -170,14 +164,13 @@ final class UnitOfWorkBulkRoutingTest extends TestCase
         $this->assertSame(1, $calls);
         $this->assertSame([], $mapper->deleted);
         $this->assertSame(['begin', 'commit'], $tx->events);
-        $this->assertNull($snapshotMap->get(BulkRouteEntity::class, '30'));
+        $this->assertNull($registry->getSnapshotMap()->get(BulkRouteEntity::class, '30'));
     }
 
     public function testPersistAllRejectsInvalidThreshold(): void
     {
-        $snapshotMap = new SharedSnapshotMap();
         $mapper = new BulkRouteTestMapper();
-        $registry = new MapperRegistry([BulkRouteEntity::class => $mapper], new SharedIdentityMap(), $snapshotMap);
+        $registry = new MapperRegistry([BulkRouteEntity::class => $mapper]);
         $tx = new RecordingTransactionExecutor();
         $uow = new UnitOfWork($registry, $tx);
 
@@ -188,9 +181,8 @@ final class UnitOfWorkBulkRoutingTest extends TestCase
 
     public function testRemoveAllRejectsInvalidFlushEvery(): void
     {
-        $snapshotMap = new SharedSnapshotMap();
         $mapper = new BulkRouteTestMapper();
-        $registry = new MapperRegistry([BulkRouteEntity::class => $mapper], new SharedIdentityMap(), $snapshotMap);
+        $registry = new MapperRegistry([BulkRouteEntity::class => $mapper]);
         $tx = new RecordingTransactionExecutor();
         $uow = new UnitOfWork($registry, $tx);
 

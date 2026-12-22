@@ -85,6 +85,10 @@ final readonly class Money
 
 Внутри карты записи `#{price_amount}` получает значение из `price.amount`, а `#{price_currency}` — из `price.currency`. Отдельные свойства `price_amount` и `price_currency` у `Product` не нужны.
 
+В этом примере `ProductMap` ссылается на `updateProduct`. Для отслеживания изменений маппер включает в снимок вложенные поля с `write="update"` или `write="both"`. Оба сегмента каждого пути должны существовать в карте чтения. Если в `ProductWrite` указана цена с полем `minor`, а в `ProductMap` у цены есть только `amount` и `currency`, сборка остановится на ссылке `price` в `ProductWrite`. Проверьте названия свойств в обеих картах. Префиксы могут различаться.
+
+Для отдельного SQL-метода, который не участвует в обновлении графа, можно описать входное значение только в `writeMap`. При чтении пути `price.amount` маппер сначала получает `price`. Если значение равно `null`, он сразу передаёт `NULL`.
+
 ```php
 $product = $catalog->getProduct(7);
 $product->price = null;

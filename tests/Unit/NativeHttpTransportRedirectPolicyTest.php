@@ -9,6 +9,17 @@ use PHPUnit\Framework\TestCase;
 /** @group security */
 final class NativeHttpTransportRedirectPolicyTest extends TestCase
 {
+    public function testPerformerPreservesTextZeroAndCannotTurnFalseIntoAnEmptyBody(): void
+    {
+        $transport = new NativeHttpTransport(static fn() => ['statusCode' => 200, 'body' => '0']);
+        self::assertSame('0', $transport->postJson('https://example.test', [], '{}', 1.0)->body);
+
+        $failed = new NativeHttpTransport(static fn() => ['statusCode' => 200, 'body' => false]);
+        $this->expectException(\TypeError::class);
+        $this->expectExceptionMessage('$body');
+        $failed->postJson('https://example.test', [], '{}', 1.0);
+    }
+
     public function testCurlTransportDisablesRedirectFollowingAndHttpErrors(): void
     {
         $capturedUri = '';

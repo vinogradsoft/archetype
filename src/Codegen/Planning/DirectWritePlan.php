@@ -3,17 +3,22 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Planning;
 
-/** @internal Cache effects of direct DML, indexed by statement ID in emission order. */
+/** @internal Collection cache effects of one direct write, in emission order. */
 final readonly class DirectWritePlan
 {
     /**
-     * @param array<string, list<CrudEvictionPlan>> $owners
-     * @param array<string, list<RelationEvictionPlan|BatchEvictionPlan>> $relations
-     * @param array<string, list<CrudEvictionPlan>> $targets
+     * @param list<CrudEvictionPlan> $owners
+     * @param list<RelationEvictionPlan|BatchEvictionPlan> $relations
+     * @param list<CrudEvictionPlan> $targets
      */
     public function __construct(
         public array $owners,
         public array $relations,
         public array $targets,
     ) {}
+
+    public function isEmpty(): bool
+    {
+        return $this->owners === [] && $this->relations === [] && $this->targets === [];
+    }
 }

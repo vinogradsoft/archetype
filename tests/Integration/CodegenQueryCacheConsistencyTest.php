@@ -3,8 +3,13 @@ declare(strict_types=1);
 
 namespace Test\Integration;
 
+use Archetype\Cache\ArrayCacheStore;
 use Archetype\Cache\ArrayL2CacheFactory;
+use Archetype\Cache\L2CacheFactory;
+use Archetype\Cache\L2CacheDiagnostics;
 use Archetype\Cache\L2CacheLogger;
+use Archetype\Cache\L2CacheRuntime;
+use Archetype\Cache\Region;
 use Archetype\Cache\RegionsConfiguration;
 use Archetype\Cache\StatisticsCacheLogger;
 use Archetype\Codegen\Generator\StubGenerator;
@@ -13,9 +18,12 @@ use Archetype\Database\Client;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
 use Archetype\Database\TransactionExecutor;
+use Archetype\Database\TransactionHookExecutor;
+use Archetype\Mapper\SessionContext;
 use PHPUnit\Framework\TestCase;
 use Test\Integration\QueryCache\QueryCacheMapper;
 use Test\Integration\QueryCache\QueryCacheRegistry;
+use Test\Support\GeneratedClasses;
 use Test\Support\SqliteAccess;
 
 /** @requires extension pdo_sqlite */
@@ -43,9 +51,7 @@ final class CodegenQueryCacheConsistencyTest extends TestCase
 </mapper>
 XML;
         $mapping = (new MappingCompiler())->compileXml($xml);
-        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
     }
 
     protected function setUp(): void
@@ -68,13 +74,53 @@ XML;
 
     private function mapper(bool $shared = true): QueryCacheMapper
     {
-        return QueryCacheRegistry::create($this->clients, $shared ? $this->cache : null, $this->log);
+        return QueryCacheRegistry::create($this->clients, new SessionContext(), $shared ? $this->cache : null, $this->log);
     }
 
     public static function stores(): iterable
     {
         yield 'local' => [false];
         yield 'shared' => [true];
+    }
+
+    public function testZeroRegionLifetimeUsesTheStatementTtlAndPositiveLifetimeOverridesIt(): void
+    {
+        foreach ([0 => 300, 15 => 15] as $lifetime => $expected) {
+            $store = $this->createMock(Region::class);
+            $store->expects(self::once())->method('put')->with(self::anything(), self::anything(), $expected);
+            $factory = $this->createStub(L2CacheFactory::class);
+            $factory->method('getRegionsConfiguration')->willReturn(new RegionsConfiguration(90, ['names' => $lifetime]));
+            $factory->method('getQueryRevisions')->willReturn($this->cache->getQueryRevisions());
+            $factory->method('getQueryRegion')->willReturn($store);
+            $mapper = QueryCacheRegistry::create($this->clients, new SessionContext(), $factory, $this->log);
+            self::assertSame('original', $mapper->currentName(1));
+        }
+    }
+
+    public function testNumericRegionSurvivesGenerationCachingDiagnosticsAndEviction(): void
+    {
+        $xml = <<<'XML'
+<mapper namespace="Test\Integration\NumericCache">
+  <select id="currentName" resultType="string" cacheTtl="60" cacheRegion="0">SELECT name FROM people WHERE id = 1</select>
+</mapper>
+XML;
+        $mapping = (new MappingCompiler())->compileXml($xml);
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
+        $configuration = (new RegionsConfiguration(50))->withRegionLifetime('0', 15);
+        $cache = new ArrayL2CacheFactory($configuration);
+        $mapper = NumericCache\NumericCacheRegistry::create($this->clients, new SessionContext(), $cache, $this->log);
+        $runtime = new L2CacheRuntime(['0' => $mapper], $cache, $this->log);
+        self::assertSame(['0'], $runtime->names());
+        self::assertSame(['0'], $runtime->queryCacheRegions());
+        self::assertSame('original', $mapper->currentName());
+        $this->db->update("UPDATE people SET name = 'changed' WHERE id = 1");
+        self::assertSame('original', $mapper->currentName());
+        $summary = (new L2CacheDiagnostics($runtime, $cache, $this->log))->summary();
+        self::assertSame(1, $summary['regions']['0']['hits']);
+        self::assertSame(15, $summary['regions']['0']['lifetime']);
+        self::assertTrue($summary['regions']['0']['explicitLifetime']);
+        $runtime->evictQueryRegions(['0']);
+        self::assertSame('changed', $mapper->currentName());
     }
 
     /** @dataProvider stores */
@@ -211,18 +257,25 @@ XML;
         self::assertSame(1, $this->log->regionSummary('list')['hits']);
     }
 
-    public function testActiveTransactionWithoutCommitHooksRejectsWriteBeforeSql(): void
+    public static function incompleteTransactions(): iterable
     {
-        $tx = $this->createStub(TransactionExecutor::class);
+        yield 'no hooks' => [TransactionExecutor::class, 'transaction hooks'];
+        yield 'no scope' => [TransactionHookExecutor::class, 'outer transaction scope'];
+    }
+
+    /** @dataProvider incompleteTransactions */
+    public function testIncompleteTransactionRejectsWriteBeforeSql(string $type, string $reason): void
+    {
+        $tx = $this->createStub($type);
         $tx->method('getLevel')->willReturn(1);
         $client = $this->createMock(Client::class);
         $client->method('getTransactionManager')->willReturn($tx);
         $client->expects(self::never())->method('update');
         $clients = new ClientRegistry();
         $clients->register('default', static fn() => $client);
-        $mapper = QueryCacheRegistry::create($clients, $this->cache);
+        $mapper = QueryCacheRegistry::create($clients, new SessionContext(), $this->cache);
         $this->expectException(\LogicException::class);
-        $this->expectExceptionMessage('transaction hooks');
+        $this->expectExceptionMessage($reason);
         $mapper->rename('uncommitted');
     }
 
@@ -234,7 +287,7 @@ XML;
         $logger->method('put')->willReturnCallback(static function (string $region, string $storedKey) use (&$key): void {
             $key = $storedKey;
         });
-        $reader = QueryCacheRegistry::create($this->clients, $this->cache, $logger);
+        $reader = QueryCacheRegistry::create($this->clients, new SessionContext(), $this->cache, $logger);
         $writer = $shared ? $this->mapper() : $reader;
         $region = $this->cache->getQueryRegion('list');
         $rows = $reader->allNames();
@@ -255,7 +308,7 @@ XML;
         );
         $clients = new ClientRegistry();
         $clients->register('default', static fn() => $client);
-        $reader = QueryCacheRegistry::create($clients, $shared ? $this->cache : null);
+        $reader = QueryCacheRegistry::create($clients, new SessionContext(), $shared ? $this->cache : null);
         $first = $reader->allNames()[0]['name'];
         $first->value = 'modified';
         self::assertSame('original', $reader->allNames()[0]['name']->value);
@@ -321,6 +374,28 @@ XML;
         self::assertSame('published', $mapper->currentName(1));
     }
 
+    public function testLostAutocommitReplyCannotLeaveACommittedRowCached(): void
+    {
+        $reader = $this->mapper();
+        self::assertSame('original', $reader->currentName(1));
+        $client = $this->createMock(Client::class);
+        $client->method('getTransactionManager')->willReturn($this->db->getTransactionManager());
+        $client->expects(self::once())->method('update')->willReturnCallback(function (string $sql, array $bind): never {
+            $this->db->update($sql, $bind);
+            throw new \RuntimeException('Lost reply');
+        });
+        $clients = new ClientRegistry();
+        $clients->register('default', static fn() => $client);
+        $writer = QueryCacheRegistry::create($clients, new SessionContext(), $this->cache);
+        try {
+            $writer->rename('committed');
+            self::fail('The client error should reach the caller');
+        } catch (\RuntimeException $error) {
+            self::assertSame('Lost reply', $error->getMessage());
+        }
+        self::assertSame('committed', $reader->currentName(1));
+    }
+
     public function testFailingRegionLoggerDoesNotInterruptOtherInvalidations(): void
     {
         $reader = $this->mapper();
@@ -332,7 +407,7 @@ XML;
             $events[] = $region;
             throw new \RuntimeException('Sink unavailable');
         });
-        $writer = QueryCacheRegistry::create($this->clients, $this->cache, $logger);
+        $writer = QueryCacheRegistry::create($this->clients, new SessionContext(), $this->cache, $logger);
         self::assertSame(1, $writer->rename('updated'));
         self::assertSame('updated', $reader->currentName(1));
         self::assertSame([['name' => 'updated']], $reader->allNames());
@@ -345,7 +420,7 @@ XML;
         foreach (['hit', 'miss', 'put'] as $event) {
             $logger->expects(self::once())->method($event)->willThrowException(new \RuntimeException('Sink unavailable'));
         }
-        $reader = QueryCacheRegistry::create($this->clients, $this->cache, $logger);
+        $reader = QueryCacheRegistry::create($this->clients, new SessionContext(), $this->cache, $logger);
         self::assertSame('original', $reader->currentName(1));
         $this->db->update("UPDATE people SET name = 'outside the mapper'");
         self::assertSame('original', $reader->currentName(1));
@@ -405,13 +480,19 @@ XML;
         self::assertSame([['name' => 'last']], $mapper->allNames());
     }
 
-    public function testLosingOnlyTheTimestampCannotReviveAnOldEntry(): void
+    public function testLosingOnlyTheRevisionCannotReviveAnOldEntry(): void
     {
+        $store = new ArrayCacheStore();
+        $this->cache = new ArrayL2CacheFactory(new RegionsConfiguration(), 'app', $store);
         $reader = $this->mapper();
-        $reader->currentName(1);
-        $this->mapper()->rename('committed');
-        $this->cache->getTimestampRegion()->evict('names');
+        self::assertSame('original', $reader->currentName(1));
+        $this->db->update("UPDATE people SET name = 'committed' WHERE id = 1");
+        self::assertSame('original', $reader->currentName(1));
+        unset($store->queryRevisions['app']['names']);
+        $this->cache = new ArrayL2CacheFactory(new RegionsConfiguration(), 'app', $store);
+        self::assertSame('committed', $this->mapper()->currentName(1));
         self::assertSame('committed', $reader->currentName(1));
+        self::assertSame(2, $this->log->summary()['hits']);
     }
 }
 

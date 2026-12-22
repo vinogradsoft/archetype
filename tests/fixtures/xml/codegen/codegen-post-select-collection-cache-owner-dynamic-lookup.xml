@@ -42,7 +42,7 @@
     ORDER BY id
   </select>
 
-  <select id="findPostById" resultMap="PostMap">
+  <select id="findPostById" lookup="cache" resultMap="PostMap">
     SELECT
       p.id AS post_id,
       p.slug AS post_slug,

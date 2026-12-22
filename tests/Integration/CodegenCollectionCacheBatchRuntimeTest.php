@@ -5,18 +5,15 @@ namespace Test\Integration;
 
 require_once __DIR__ . '/Support/L2CacheFailureDoubles.php';
 
-use Archetype\Cache\RegionsConfiguration;
-use Archetype\Codegen\Generator\StubGenerator;
-use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\Runtime\MapperHelper;
 use Archetype\Database\Client;
-use Archetype\Database\ClientRegistry;
 use Archetype\Database\NoopTransactionExecutor;
 use Archetype\Database\TransactionExecutor;
 use PHPUnit\Framework\TestCase;
-use Test\Integration\Support\L2FailureFactory;
+use Test\Integration\Support\CollectionCacheFixture;
 use Test\Integration\Support\L2FailureRegion;
-use Test\Integration\Support\L2FailureTimestampRegion;
+use Test\Support\GeneratedClasses;
+use Test\Support\ProjectRoot;
 
 final class CodegenCollectionCacheBatchRuntimeTest extends TestCase
 {
@@ -24,11 +21,9 @@ final class CodegenCollectionCacheBatchRuntimeTest extends TestCase
     private const ENTITY_REGION = 'comments.entity';
     private const RELATION_ID = 'Archetype\\Codegen\\Post\\ExampleBatchCollectionCache\\Post::comments';
 
-    private static bool $generated = false;
-
     public static function setUpBeforeClass(): void
     {
-        self::ensureGenerated();
+        GeneratedClasses::loadXml(ProjectRoot::path('tests/fixtures/xml/codegen/codegen-post-select-collection-cache-batch.xml'));
     }
 
     public function testPendingForeignKeyEditCannotMoveCachedRowsToAnotherOwner(): void
@@ -114,53 +109,10 @@ final class CodegenCollectionCacheBatchRuntimeTest extends TestCase
         L2FailureRegion $collectionRegion,
         L2FailureRegion $entityRegion
     ): \Archetype\Codegen\Post\ExampleBatchCollectionCache\ExampleBatchCollectionCacheMapper {
-        $registry = new ClientRegistry();
-        $registry->register('default', static fn(): Client => $client);
-
-        return \Archetype\Codegen\Post\ExampleBatchCollectionCache\ExampleBatchCollectionCacheRegistry::create(
-            $registry,
-            new L2FailureFactory(
-                new RegionsConfiguration(0, [
-                    self::COLLECTION_REGION => 0,
-                    self::ENTITY_REGION => 0,
-                ]),
-                [self::ENTITY_REGION => $entityRegion],
-                [self::COLLECTION_REGION => $collectionRegion],
-                [],
-                new L2FailureTimestampRegion('timestamps')
-            )
+        return CollectionCacheFixture::mapper(
+            \Archetype\Codegen\Post\ExampleBatchCollectionCache\ExampleBatchCollectionCacheRegistry::create(...),
+            $client, $collectionRegion, $entityRegion,
         );
-    }
-
-    private static function ensureGenerated(): void
-    {
-        if (self::$generated) {
-            return;
-        }
-
-        $compiler = new MappingCompiler();
-        $generator = new StubGenerator();
-        $outDir = self::rootPath('var/generated');
-        $files = [];
-
-        $mapping = $compiler->compileFile(
-            self::rootPath('tests/fixtures/xml/codegen/codegen-post-select-collection-cache-batch.xml')
-        );
-        foreach ($generator->write($mapping, $outDir) as $file) {
-            $files[$file] = true;
-        }
-
-        foreach (array_keys($files) as $file) {
-            require_once $file;
-        }
-
-        self::$generated = true;
-    }
-
-    private static function rootPath(string $relative): string
-    {
-        $root = dirname(__DIR__, 2);
-        return rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $relative;
     }
 }
 

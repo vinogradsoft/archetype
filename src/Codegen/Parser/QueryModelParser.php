@@ -6,6 +6,7 @@ namespace Archetype\Codegen\Parser;
 use Archetype\Codegen\Ir\CriteriaFieldIr;
 use Archetype\Codegen\Ir\CriteriaIr;
 use Archetype\Codegen\Ir\CriteriaSortIr;
+use Archetype\Codegen\Ir\DuplicateDeclarationException;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\PaginationFieldIr;
 use Archetype\Codegen\Ir\PaginationIr;
@@ -13,7 +14,8 @@ use Archetype\Codegen\Ir\ProjectionAggregateIr;
 use Archetype\Codegen\Ir\ProjectionFieldIr;
 use Archetype\Codegen\Ir\ProjectionIr;
 use Archetype\Codegen\MappingException;
-use Archetype\Codegen\Runtime\SqlIdentifiers;
+use Archetype\Sql\SqlIdentifiers;
+use Archetype\Util\Identifier;
 use DOMElement;
 
 /** @internal */
@@ -24,7 +26,7 @@ final class QueryModelParser
     private function queryClassId(DOMElement $node): string
     {
         $id = $this->requireAttribute($node, 'id');
-        if (!$this->isValidIdentifier($id) || $this->isReservedPhpIdentifier($id)) {
+        if (!Identifier::isValid($id) || $this->isReservedPhpIdentifier($id)) {
             throw new MappingException("Invalid {$node->nodeName} id: {$id}");
         }
         return $id;
@@ -41,7 +43,7 @@ final class QueryModelParser
             if ($child->nodeName === 'field') {
                 $this->assertLeaf($child, ['name', 'column', 'ops']);
                 $name = $this->requireAttribute($child, 'name');
-                if (!$this->isValidIdentifier($name)) {
+                if (!Identifier::isValid($name)) {
                     throw new MappingException("Invalid criteria field name: {$name}");
                 }
                 $column = $this->requireAttribute($child, 'column');
@@ -72,18 +74,26 @@ final class QueryModelParser
                     $opsNormalized[] = $op;
                 }
                 $opsNormalized = array_values(array_unique($opsNormalized));
-                $criteria->addField(new CriteriaFieldIr($name, $column, $opsNormalized));
+                try {
+                    $criteria->addField(new CriteriaFieldIr($name, $column, $opsNormalized));
+                } catch (DuplicateDeclarationException $error) {
+                    throw $this->duplicateMember($child, $id, $name, $error);
+                }
                 continue;
             }
             if ($child->nodeName === 'sort') {
                 $this->assertLeaf($child, ['name', 'column']);
                 $name = $this->requireAttribute($child, 'name');
-                if (!$this->isValidIdentifier($name)) {
+                if (!Identifier::isValid($name)) {
                     throw new MappingException("Invalid criteria sort name: {$name}");
                 }
                 $column = $this->requireAttribute($child, 'column');
                 $this->assertSqlIdentifier($column, "criteria '{$id}' sort '{$name}'");
-                $criteria->addSort(new CriteriaSortIr($name, $column));
+                try {
+                    $criteria->addSort(new CriteriaSortIr($name, $column));
+                } catch (DuplicateDeclarationException $error) {
+                    throw $this->duplicateMember($child, $id, $name, $error);
+                }
                 continue;
             }
             throw new MappingException("Unsupported tag in criteria: <{$child->nodeName}>");
@@ -110,11 +120,11 @@ final class QueryModelParser
             $this->assertLeaf($child, ['name', 'column']);
             $kind = $tag === 'field' ? 'field' : 'aggregate';
             $name = $this->requireAttribute($child, 'name');
-            if (!$this->isValidIdentifier($name)) {
+            if (!Identifier::isValid($name)) {
                 throw new MappingException("Invalid projection {$kind} name: {$name}");
             }
             if (isset($fields[$name]) || isset($aggregates[$name])) {
-                throw new MappingException("Duplicate name '{$name}' in projection '{$id}'");
+                throw $this->elementError($child, "Duplicate name '{$name}' in projection '{$id}'", $name);
             }
             $column = trim($this->requireAttribute($child, 'column'));
             if ($column === '') {
@@ -157,15 +167,15 @@ final class QueryModelParser
             }
             $this->assertLeaf($child, ['name', 'column', 'dir']);
             $name = $this->requireAttribute($child, 'name');
-            if (!$this->isValidIdentifier($name)) {
+            if (!Identifier::isValid($name)) {
                 throw new MappingException("Invalid pagination field name: {$name}");
             }
             if (isset($fields[$name])) {
-                throw new MappingException("pagination '{$id}' has duplicate field name '{$name}'");
+                throw $this->elementError($child, "pagination '{$id}' has duplicate field name '{$name}'", $name);
             }
             $column = trim($this->requireAttribute($child, 'column'));
             if (isset($columns[$column])) {
-                throw new MappingException("pagination '{$id}' has duplicate column '{$column}'");
+                throw $this->elementError($child, "pagination '{$id}' has duplicate column '{$column}' for field '{$name}'", $name);
             }
             $columns[$column] = true;
             $this->assertSqlIdentifier($column, "pagination '{$id}' field '{$name}'");

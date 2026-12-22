@@ -86,9 +86,38 @@ jobs:
         if: matrix.php == '8.4'
         run: composer analyse --no-interaction
 
+      - name: Strict static analysis (PHPStan level 7)
+        if: matrix.php == '8.4'
+        run: composer analyse-strict --no-interaction
+
       - name: Check Composer dependencies
         if: matrix.php == '8.4'
         run: composer audit --no-interaction --format=plain
+
+  mutations:
+    name: Mutation tests (PHP 8.4)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      ARCHETYPE_MAPPER_FOREACH_EMPTY_BIND_ONLY: '1'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup PHP with PCOV
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          coverage: pcov
+          ini-values: memory_limit=512M
+          tools: composer:v2
+          extensions: curl, dom, pdo, pdo_sqlite, pdo_pgsql, pdo_mysql
+
+      - name: Install dependencies
+        run: composer install --no-interaction --prefer-dist --no-progress
+
+      - name: Test identity keys, mapper expressions, XML and local paths
+        run: composer test-mutations -- --no-progress --show-mutations
 
   e2e:
     name: PostgreSQL and ${{ matrix.database.image }} (PHP ${{ matrix.php }})
@@ -163,4 +192,6 @@ jobs:
           ARCHETYPE_TEST_MYSQL_USER: archetype
           ARCHETYPE_TEST_MYSQL_PASS: archetype
           ARCHETYPE_TEST_MYSQL_CHARSET: utf8mb4
-        run: composer test-e2e -- --fail-on-skipped
+        run: |
+          composer test -- tests/Seed --fail-on-skipped
+          composer test-e2e -- --fail-on-skipped

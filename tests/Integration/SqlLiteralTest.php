@@ -6,12 +6,15 @@ namespace Test\Integration;
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\MappingException;
+use Archetype\Codegen\Output\GenerationPublisher;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
-use Archetype\Database\SqlDialect;
 use Archetype\Diagnostics\SqlDiagnostics;
 use Archetype\Diagnostics\StatementExplanation;
+use Archetype\Mapper\SessionContext;
+use Archetype\Sql\SqlDialect;
 use PHPUnit\Framework\TestCase;
+use Test\Support\GeneratedClasses;
 use Test\Support\SqliteAccess;
 
 final class SqlLiteralTest extends TestCase
@@ -53,13 +56,14 @@ SELECT #{negative} AS a, #{digits} AS b, #{fraction} AS c, #{joined} AS d, #{spa
 <if test="n > 0 and n == 10 and n > 0.25">, 'yes' AS ok</if>
 XML;
         $mapping = (new MappingCompiler())->compileXml(self::xml($sql));
-        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
+        $generated = (new StubGenerator())->generate($mapping);
+        foreach (GenerationPublisher::publish($generated, dirname(__DIR__, 2) . '/var/generated')->paths as $file) {
             token_get_all(file_get_contents($file), TOKEN_PARSE);
             require_once $file;
         }
         $clients = new ClientRegistry();
         $clients->register('default', static fn() => new PdoClient(new SqliteAccess([])));
-        $mapper = \Test\Generated\Literals\LiteralsRegistry::create($clients);
+        $mapper = \Test\Generated\Literals\LiteralsRegistry::create($clients, new SessionContext());
         $row = $mapper->find(10)[0];
         self::assertSame(['-1', '08', '0.25', '1.23', '1.23', 'yes'], array_map('strval', array_values($row)));
     }
@@ -70,16 +74,14 @@ XML;
 SELECT 'C:\' AS path, #{id} AS n
 SQL, 'WindowsPath');
         $mapping = (new MappingCompiler())->compileXml($xml, dialect: SqlDialect::Sqlite);
-        $plan = $mapping->sql['find']->primary;
+        $plan = $mapping->statement('find')->sql->primary;
         self::assertSame(['id' => 'id'], $plan->bindings);
         self::assertStringContainsString(':id', $plan->sql);
-        $description = StatementExplanation::describe($mapping, $mapping->mapper->getStatement('find'));
+        $description = StatementExplanation::describe($mapping, 'find');
         self::assertSame(['id'], $description['parameters']);
         self::assertSame($plan->sql, $description['variants']['sqlite']['sql']);
         self::assertSame([['key' => 'id', 'source' => 'id']], $description['variants']['sqlite']['bindings']);
-        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $clients = new ClientRegistry();
         $db = new PdoClient(new SqliteAccess([]));
         $clients->register('default', static fn() => $db);
@@ -88,7 +90,7 @@ SQL, 'WindowsPath');
         $db->setLogger(static function (string $kind, string $sql, ?array $params) use (&$calls): void {
             $calls[] = [$sql, $params];
         });
-        $mapper = \Test\Generated\WindowsPath\WindowsPathRegistry::create($clients);
+        $mapper = \Test\Generated\WindowsPath\WindowsPathRegistry::create($clients, new SessionContext());
         $row = $mapper->find(7)[0];
         self::assertSame('C:\\', $row['path']);
         self::assertSame(7, (int)$row['n']);
@@ -108,12 +110,10 @@ SQL, 'WindowsPath');
 </mapper>
 XML;
         $mapping = (new MappingCompiler())->compileXml($xml, dialect: SqlDialect::Sqlite);
-        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $clients = new ClientRegistry();
         $clients->register('default', static fn() => new PdoClient(new SqliteAccess([])));
-        $mapper = \Test\Generated\QuotedBranch\QuotedBranchRegistry::create($clients);
+        $mapper = \Test\Generated\QuotedBranch\QuotedBranchRegistry::create($clients, new SessionContext());
         $row = $mapper->find(flag: true, user: ['id' => 7], items: [8])[0];
         self::assertSame(['C:\\', 'X:\\', '7', 'Z:\\', '8'], array_map('strval', array_values($row)));
     }
@@ -132,19 +132,19 @@ XML, 'DecimalPrecision');
             ini_set('precision', '2');
             $mapping = (new MappingCompiler())->compileXml($xml);
             $generator = new StubGenerator();
-            $files = $generator->generate($mapping);
+            $generated = $generator->generate($mapping);
+            $files = $generated->all();
             self::assertStringContainsString('0.1234567', $files['Test/Generated/DecimalPrecision/DecimalPrecisionDataAccess.php']);
         } finally {
             ini_set('serialize_precision', (string)$precision);
             ini_set('precision', (string)$display);
         }
-        self::assertSame($files, $generator->generate($mapping));
-        foreach ($generator->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
-            require_once $file;
-        }
+        self::assertSame($files, $generator->generate($mapping)->all());
+        GeneratedClasses::load($generated);
         $clients = new ClientRegistry();
         $clients->register('default', static fn() => new PdoClient(new SqliteAccess([])));
-        $row = \Test\Generated\DecimalPrecision\DecimalPrecisionRegistry::create($clients)->find(0.1234567)[0];
+        $mapper = \Test\Generated\DecimalPrecision\DecimalPrecisionRegistry::create($clients, new SessionContext());
+        $row = $mapper->find(0.1234567)[0];
         self::assertSame('yes', $row['exact']);
         self::assertSame(0.1234567, (float)$row['number']);
     }

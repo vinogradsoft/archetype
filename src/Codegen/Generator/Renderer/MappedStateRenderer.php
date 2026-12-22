@@ -4,32 +4,63 @@ declare(strict_types=1);
 namespace Archetype\Codegen\Generator\Renderer;
 
 use Archetype\Codegen\Generator\GeneratorContext;
-use Archetype\Codegen\Ir\EmbeddableMapIr;
+use Archetype\Codegen\Generator\MethodScope;
 use Archetype\Codegen\Ir\ResultMapIr;
-use Archetype\Codegen\Ir\StatementIr;
-use Archetype\Codegen\Php\GeneratedNames;
+use Archetype\Codegen\Planning\CompiledDml;
 use Archetype\Codegen\Planning\InsertKeyPlan;
-use Archetype\Codegen\Planning\MapperObjectPlan;
+use Archetype\Codegen\Planning\MappedPath;
+use Archetype\Codegen\Planning\PropertyAssignment;
+use Archetype\Codegen\Planning\PropertyReadKind;
 
 /** @internal Emit access to mapped object state for hydration, graph writes and cache keys. */
 final readonly class MappedStateRenderer
 {
-    public function __construct(private GeneratorContext $context, private MapperObjectPlan $objects) {}
+    public function __construct(private GeneratorContext $context) {}
 
-    public function renderMappedRead(
-        ResultMapIr|EmbeddableMapIr $map,
-        string $object,
-        string $property,
-        bool $typeKnown = true,
-    ): string {
-        $plan = $this->objects->forMap($map);
-        $access = $plan->properties[$property] ?? null;
-        return match (true) {
-            $access === null && $plan->useGettersForUnmappedReads => $object . '->' . GeneratedNames::getter($property) . '()',
-            $access?->getter !== null => "{$object}->{$access->getter}()",
-            $typeKnown && $access?->directRead => "({$object}->{$property} ?? null)",
-            default => $this->context->renderReflectionReadExpr($object, $property),
+    public function renderIdentityRead(ResultMapIr $map, string $object, string $property): string
+    {
+        return $this->renderSegment($this->context->mapping->objects->path($map, $property), $object);
+    }
+
+    public function renderSegment(MappedPath $read, string $object, bool $typeKnown = true): string
+    {
+        $property = $read->property;
+        return match ($read->access($typeKnown)) {
+            PropertyReadKind::Getter => "{$object}->{$read->method}()",
+            PropertyReadKind::Property => "({$object}->{$property} ?? null)",
+            // Untyped batch items must distinguish a missing field from an explicit null owner.
+            PropertyReadKind::Reflection => $typeKnown
+                ? $this->context->renderReflectionReadExpr($object, $property)
+                : "\\Archetype\\Codegen\\Runtime\\PropertyAccessHelper::readDeclared({$object}, " . var_export($property, true) . ')',
+            default => throw new \LogicException("Invalid mapped read for '{$property}'"),
         };
+    }
+
+    /** @return list<string> */
+    public static function renderAssignment(
+        MethodScope $scope,
+        PropertyAssignment $assignment,
+        string $object,
+        string $value,
+        string $indent = '',
+    ): array {
+        if ($assignment->setter === null) {
+            $name = var_export($assignment->property, true);
+            return ["{$indent}\\Archetype\\Codegen\\Runtime\\MapperHelper::assignKey({$object}, {$name}, {$value});"];
+        }
+        $lines = [];
+        if ($assignment->byReference) {
+            // Keep the original key for verification and never pass an expression by reference.
+            $argument = $scope->fresh('__assigned');
+            $lines[] = "{$indent}{$argument} = {$value};";
+            $value = $argument;
+        }
+        $lines[] = "{$indent}{$object}->{$assignment->setter}({$value});";
+        if ($assignment->byReference) {
+            // A setter can retain the reference. The next owner needs an independent value.
+            $lines[] = "{$indent}unset({$value});";
+        }
+        return $lines;
     }
 
     /**
@@ -39,30 +70,36 @@ final readonly class MappedStateRenderer
      * @return list<string>
      */
     public function renderKeyAssignment(
-        StatementIr $statement,
+        MethodScope $scope,
+        CompiledDml $statement,
         InsertKeyPlan $plan,
         string $object,
         ?string $value,
     ): array {
-        $property = $plan->property;
+        $property = $plan->assignment->property;
         $map = $plan->map;
-        $setter = $plan->setter;
-        $client = var_export($statement->getClient(), true);
+        $setter = $plan->assignment->setter;
+        $client = var_export($statement->client, true);
         $name = var_export($property, true);
-        $helper = '\\Archetype\\Codegen\\Runtime\\MapperHelper';
-        $args = "\$this->dataAccess->transactionExecutor({$client}), {$object}, {$name}";
-        if ($plan->rollbackGetter !== null) {
-            $args .= ', ' . var_export($plan->rollbackGetter, true) . ', ' . var_export($setter, true);
+        $tx = $scope->local('__keyTx');
+        $lines = [
+            "{$tx} = \$this->dataAccess->transactionExecutor({$client});",
+            "if ({$tx} instanceof \\Archetype\\Database\\TransactionHookExecutor && {$tx}->getLevel() > 0) {",
+        ];
+        if ($plan->rollbackGetter === null) {
+            $lines[] = "    \\Archetype\\Codegen\\Runtime\\MapperHelper::trackKeyProperty({$tx}, {$object}, {$name});";
+        } else {
+            $previous = $scope->fresh('__previousKey');
+            $lines[] = "    {$previous} = {$object}->{$plan->rollbackGetter}();";
+            $lines[] = "    {$tx}->addAfterRollbackCallback(static fn() => {$object}->{$setter}({$previous}));";
         }
-        $lines = ["{$helper}::trackKey({$args});"];
+        $lines[] = '}';
         if ($value !== null) {
-            $lines[] = $setter !== null
-                ? "{$object}->{$setter}({$value});"
-                : "{$helper}::assignKey({$object}, {$name}, {$value});";
+            array_push($lines, ...self::renderAssignment($scope, $plan->assignment, $object, $value));
             if ($plan->verify) {
                 $actual = match (true) {
                     $plan->rollbackGetter !== null => "{$object}->{$plan->rollbackGetter}()",
-                    $map !== null => $this->renderMappedRead($map, $object, $property),
+                    $map !== null => $this->renderIdentityRead($map, $object, $property),
                     default => $this->context->renderReflectionReadExpr($object, $property),
                 };
                 array_push($lines, ...$this->context->renderIdentityCheck($value, $actual, $property));
@@ -72,17 +109,17 @@ final readonly class MappedStateRenderer
     }
 
     /** @return list<string> */
-    public function renderIdentityKeyLines(ResultMapIr $map, string $entity): array
+    public function renderIdentityKeyLines(ResultMapIr $map, string $entity, MethodScope $scope = new MethodScope()): array
     {
         $lines = [];
         $parts = [];
         foreach ($map->getIdProperties() as $index => $property) {
-            $var = '$__keyPart' . $index;
-            $lines[] = $var . ' = ' . $this->renderMappedRead($map, $entity, $property) . ';';
+            $var = $scope->local('__keyPart' . $index);
+            $lines[] = $var . ' = ' . $this->renderIdentityRead($map, $entity, $property) . ';';
             $parts[] = $var;
         }
         if ($parts !== []) {
-            $lines[] = '$__key = ' . $this->context->renderKeyExpr($parts) . ';';
+            $lines[] = $scope->local('__key') . ' = ' . $this->context->renderKeyExpr($parts) . ';';
         }
         return $lines;
     }

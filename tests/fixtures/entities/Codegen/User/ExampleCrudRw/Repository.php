@@ -9,6 +9,8 @@ interface Repository
 
     public function updateUser(User $user): int;
 
+    public function updateVisibleUser(User $user): int;
+
     public function deleteUser(int $id): int;
 
     public function deleteBatch(array $users): int;

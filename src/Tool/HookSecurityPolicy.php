@@ -3,6 +3,8 @@ declare(strict_types=1);
 
 namespace Archetype\Tool;
 
+use Archetype\Util\LocalPath;
+
 final class HookSecurityPolicy
 {
     /** @var list<string> */
@@ -105,13 +107,9 @@ final class HookSecurityPolicy
                     ToolException::EXIT_INVALID_INPUT
                 );
             }
-            $repoReal = realpath($repoRootValue);
-            if ($repoReal !== false) {
-                $repoRootValue = $repoReal;
-            }
-            $repoRoot = rtrim($repoRootValue, DIRECTORY_SEPARATOR);
-            if ($repoRoot === '') {
-                $repoRoot = DIRECTORY_SEPARATOR;
+            $repoRoot = LocalPath::resolve($repoRootValue);
+            if ($repoRoot === false || !is_dir($repoRoot)) {
+                throw new ToolException('Cannot resolve schema hook repoRoot', ToolException::EXIT_INVALID_INPUT);
             }
         }
 
@@ -123,7 +121,7 @@ final class HookSecurityPolicy
             }
 
             $path = $this->resolveHookScriptPath($entry);
-            $real = realpath($path);
+            $real = LocalPath::resolve($path);
             if ($real === false || !is_dir($real)) {
                 throw new ToolException(
                     sprintf('Invalid --hook-allow-root directory not found: %s', $path),
@@ -135,7 +133,7 @@ final class HookSecurityPolicy
                 $real = DIRECTORY_SEPARATOR;
             }
 
-            if ($repoRoot !== null && !$this->isPathWithinRoot($real, $repoRoot)) {
+            if ($repoRoot !== null && !LocalPath::contains($repoRoot, $real)) {
                 throw new ToolException(
                     sprintf(
                         "Schema hook allow-root is outside repoRoot (policy=%s): %s",
@@ -181,26 +179,23 @@ final class HookSecurityPolicy
                 );
             }
             $path = $this->resolveHookScriptPath($entry);
-            if (!is_file($path)) {
+            $real = LocalPath::resolve($path);
+            if ($real === false || !is_file($real)) {
                 throw new ToolException(
                     sprintf('Schema %s hook script not found: %s', $stage, $path),
                     ToolException::EXIT_INVALID_INPUT
                 );
             }
-            if (!is_executable($path)) {
+            if (!is_executable($real)) {
                 throw new ToolException(
                     sprintf('Schema %s hook script is not executable: %s', $stage, $path),
                     ToolException::EXIT_INVALID_INPUT
                 );
             }
 
-            $real = realpath($path);
-            if ($real !== false) {
-                $path = $real;
-            }
-            $this->assertHookScriptAllowedByPolicy($path, $stage, $hookPolicy, $hookAllowedRoots);
+            $this->assertHookScriptAllowedByPolicy($real, $stage, $hookPolicy, $hookAllowedRoots);
 
-            $normalized[] = $path;
+            $normalized[] = $real;
         }
 
         return array_values(array_unique($normalized));
@@ -252,7 +247,7 @@ final class HookSecurityPolicy
         }
 
         foreach ($hookAllowedRoots as $root) {
-            if ($this->isPathWithinRoot($script, $root)) {
+            if (LocalPath::contains($root, $script)) {
                 return;
             }
         }
@@ -266,17 +261,6 @@ final class HookSecurityPolicy
             ),
             $exitCode
         );
-    }
-
-    private function isPathWithinRoot(string $path, string $root): bool
-    {
-        if ($path === $root) {
-            return true;
-        }
-        if ($root === DIRECTORY_SEPARATOR) {
-            return str_starts_with($path, DIRECTORY_SEPARATOR);
-        }
-        return str_starts_with($path, $root . DIRECTORY_SEPARATOR);
     }
 
     /**
@@ -303,13 +287,8 @@ final class HookSecurityPolicy
                 $exitCode
             );
         }
-        $repoRootReal = realpath($repoRoot);
-        if ($repoRootReal !== false) {
-            $repoRoot = $repoRootReal;
-        }
-        $repoRoot = rtrim($repoRoot, DIRECTORY_SEPARATOR);
-        $prefix = $repoRoot . DIRECTORY_SEPARATOR;
-        if (!str_starts_with($script, $prefix)) {
+        $repoRootReal = LocalPath::resolve($repoRoot);
+        if ($repoRootReal === false || !is_dir($repoRootReal) || !LocalPath::contains($repoRootReal, $script)) {
             throw new ToolException(
                 sprintf(
                     "Schema %s hook script is outside repoRoot (policy=%s): %s",
@@ -341,10 +320,10 @@ final class HookSecurityPolicy
         }
 
         if (function_exists('posix_geteuid')) {
-            $euid = (int)posix_geteuid();
+            $euid = posix_geteuid();
             if ($euid !== 0) {
                 $owner = @fileowner($script);
-                if ($owner !== false && (int)$owner !== $euid) {
+                if ($owner !== false && $owner !== $euid) {
                     throw new ToolException(
                         sprintf(
                             "Schema %s hook script must be owned by current user (policy=%s): %s",
@@ -458,7 +437,7 @@ final class HookSecurityPolicy
         }
 
         if ($tokens[0] === '-S') {
-            $expr = trim((string)($tokens[1] ?? ''));
+            $expr = trim($tokens[1] ?? '');
             if ($expr === '') {
                 return null;
             }
@@ -517,8 +496,7 @@ final class HookSecurityPolicy
         ?array $expectedSignature = null,
     ): string
     {
-        // Avoid stale realpath/stat cache after pre-hook mutates filesystem before post-hook stage.
-        clearstatcache(true, $script);
+        self::refreshHookFile($script);
 
         if (!is_file($script)) {
             throw new ToolException(
@@ -533,7 +511,7 @@ final class HookSecurityPolicy
             );
         }
 
-        $real = realpath($script);
+        $real = LocalPath::resolve($script);
         if ($real === false || !is_file($real) || !is_executable($real)) {
             throw new ToolException(
                 sprintf('Schema %s hook script could not be resolved before execution: %s', $stage, $script),
@@ -570,6 +548,15 @@ final class HookSecurityPolicy
         return $real;
     }
 
+    private static function refreshHookFile(string $file): void
+    {
+        if (!LocalPath::isLocal($file)) {
+            throw new ToolException('Expected a local hook script', ToolException::EXIT_HOOK);
+        }
+        // Earlier hooks may have changed both the path and the file since validation.
+        clearstatcache(true, $file);
+    }
+
     /**
      * Captures dev+ino+sha256 signature for anti-TOCTOU content pinning.
      *
@@ -577,7 +564,7 @@ final class HookSecurityPolicy
      */
     public function readHookScriptSignature(string $file, string $phase): array
     {
-        clearstatcache(true, $file);
+        self::refreshHookFile($file);
 
         if (!is_file($file) || !is_readable($file)) {
             throw new ToolException(
@@ -603,8 +590,8 @@ final class HookSecurityPolicy
         }
 
         return [
-            'dev' => (int)$stat['dev'],
-            'ino' => (int)$stat['ino'],
+            'dev' => $stat['dev'],
+            'ino' => $stat['ino'],
             'hash' => $hash,
         ];
     }
@@ -656,7 +643,10 @@ final class HookSecurityPolicy
 
     private function resolveHookScriptPath(string $path): string
     {
-        if ($path !== '' && ($path[0] === '/' || preg_match('/^[A-Za-z]:[\\\\\\/]/', $path) === 1)) {
+        if (!LocalPath::isLocal($path)) {
+            throw new ToolException('Expected a local schema hook path', ToolException::EXIT_INVALID_INPUT);
+        }
+        if (!LocalPath::isRelative($path)) {
             return $path;
         }
         $base = $this->repoRoot !== '' ? $this->repoRoot : getcwd();

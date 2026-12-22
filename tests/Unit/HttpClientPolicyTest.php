@@ -363,6 +363,11 @@ final class HttpClientPolicyTest extends TestCase
             HttpClientPolicy::productionViolation($headersNotArray)
         );
 
+        self::assertSame(
+            'headers must not contain empty header names',
+            HttpClientPolicy::productionViolation(['headers' => ['' => 'ok']] + $headersNotArray),
+        );
+
         $headersNonStringName = [
             'base_uri' => 'https://api.example.com',
             'strict_dns_resolution' => true,
@@ -427,6 +432,7 @@ final class HttpClientPolicyTest extends TestCase
             'host_allowlist' => ['api.example.com'],
         ];
 
+        HttpClientPolicy::assertProductionSafe($cfg, str_repeat('x', 128));
         $invalid = [
             '',
             ' profiles',

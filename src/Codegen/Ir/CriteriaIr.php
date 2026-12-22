@@ -32,7 +32,7 @@ final class CriteriaIr
         $this->assertMutable();
         $name = $field->getName();
         if (isset($this->fields[$name])) {
-            throw new \RuntimeException("Duplicate criteria field: {$name}");
+            throw new DuplicateDeclarationException('criteria', 'field', $name);
         }
         $this->fields[$name] = $field;
     }
@@ -42,7 +42,7 @@ final class CriteriaIr
         $this->assertMutable();
         $name = $sort->getName();
         if (isset($this->sorts[$name])) {
-            throw new \RuntimeException("Duplicate criteria sort: {$name}");
+            throw new DuplicateDeclarationException('criteria', 'sort', $name);
         }
         $this->sorts[$name] = $sort;
     }

@@ -3,6 +3,8 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Output;
 
+use Archetype\Util\LocalPath;
+
 /** @internal A manifest only attests to the files found on disk. It never supplies paths to delete. */
 final class GenerationManifest
 {
@@ -36,7 +38,7 @@ final class GenerationManifest
         }
 
         // Decoding is only useful for diagnostics. Do not load arbitrarily large, invalid manifests.
-        $json = @file_get_contents($manifest, false, null, 0, 4 * 1024 * 1024);
+        $json = LocalPath::read($manifest, 4 * 1024 * 1024);
         $recorded = json_decode((string)$json, true, 4)['files'] ?? null;
         if (is_array($recorded)) {
             foreach ($hashes as $name => $hash) {
@@ -79,7 +81,7 @@ final class GenerationManifest
             }
             if (is_dir($path)) {
                 self::scan($directory, $relative . '/', true, $hashes);
-            } elseif (str_ends_with($name, '.php')) {
+            } elseif (str_ends_with(strtolower($name), '.php')) {
                 $hashes[$relative] = OutputDirectory::hash($path);
             } else {
                 throw new OutputException("Unexpected file in managed output: {$path}");

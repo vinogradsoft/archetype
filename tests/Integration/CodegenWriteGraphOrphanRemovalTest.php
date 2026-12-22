@@ -11,8 +11,12 @@ use Archetype\Codegen\Runtime\MapperHelper;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
 use Archetype\Mapper\MapperRegistry;
+use Archetype\Mapper\SessionContext;
 use Archetype\Mapper\UnitOfWork;
 use PHPUnit\Framework\TestCase;
+use Test\Support\GeneratedClasses;
+use Test\Support\GeneratedClassSource;
+use Test\Support\ProjectRoot;
 use Test\Support\SqliteAccess;
 
 final class CodegenWriteGraphOrphanRemovalTest extends TestCase
@@ -33,17 +37,16 @@ final class CodegenWriteGraphOrphanRemovalTest extends TestCase
         string $ownerType,
         string $childType
     ): void {
-        $path = $this->rootPath("tests/fixtures/xml/write-graph/write-graph-orphan-removal-{$mode}.xml");
+        $path = ProjectRoot::path("tests/fixtures/xml/write-graph/write-graph-orphan-removal-{$mode}.xml");
         $mapping = (new MappingCompiler())->compileFile($path);
-        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $db = new PdoClient(new SqliteAccess([]));
         $db->update('CREATE TABLE projects (id INTEGER PRIMARY KEY, user_id INTEGER)');
         $db->insert('INSERT INTO projects VALUES (3, 1), (4, 2)');
         $clients = new ClientRegistry();
         $clients->register('default', static fn() => $db);
-        $registry = new MapperRegistry([$ownerType => $factory::create($clients)]);
+        $context = new SessionContext();
+        $registry = new MapperRegistry([$ownerType => $factory::create($clients, $context)], $context);
         $mapper = $registry->getMapper($ownerType);
         $owner = new $ownerType();
         $child = new $childType();
@@ -80,38 +83,18 @@ final class CodegenWriteGraphOrphanRemovalTest extends TestCase
     {
         $compiler = new MappingCompiler();
         $generator = new StubGenerator();
-        $path = $this->rootPath('tests/fixtures/xml/write-graph/write-graph-orphan-removal.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/write-graph/write-graph-orphan-removal.xml');
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
-        $files = $generator->generate($mapping);
+        $files = $generator->generate($mapping)->all();
 
         $mapperPath = 'Archetype/Codegen/Relations/ExampleOrphanRemoval/ExampleOrphanRemovalMapper.php';
         $this->assertArrayHasKey($mapperPath, $files);
-        $mapperCode = $files[$mapperPath];
+        $mapper = new GeneratedClassSource($files[$mapperPath], $mapping->symbols->mapper);
 
-        $orphanBlock = $this->extractMethodBlock($mapperCode, 'deleteUserProjectsOrphans');
+        $orphanBlock = $mapper->publicMethod('deleteUserProjectsOrphans');
         $this->assertStringContainsString('foreach ($items as $item)', $orphanBlock);
         $this->assertStringContainsString('$this->deleteProjectGraph($item);', $orphanBlock);
-    }
-
-    private function extractMethodBlock(string $code, string $method): string
-    {
-        $needle = "public function {$method}";
-        $start = strpos($code, $needle);
-        if ($start === false) {
-            $this->fail("Method not found: {$method}");
-        }
-        $next = strpos($code, "\n    public function ", $start + strlen($needle));
-        if ($next === false) {
-            return substr($code, $start);
-        }
-        return substr($code, $start, $next - $start);
-    }
-
-    private function rootPath(string $relative): string
-    {
-        $root = dirname(__DIR__, 2);
-        return rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $relative;
     }
 }

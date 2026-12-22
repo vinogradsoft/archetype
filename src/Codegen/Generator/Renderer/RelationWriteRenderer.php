@@ -5,37 +5,33 @@ namespace Archetype\Codegen\Generator\Renderer;
 
 use Archetype\Codegen\Generator\CodeWriter;
 use Archetype\Codegen\Generator\GeneratorContext;
-use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\RelationMapIr;
 use Archetype\Codegen\Ir\ResultMapIr;
-use Archetype\Codegen\Ir\StatementIr;
-use Archetype\Codegen\Php\GeneratedNames;
+use Archetype\Codegen\Planning\CascadeGuard;
 use Archetype\Codegen\Planning\LinkAction;
-use Archetype\Codegen\Planning\MapperReadPlan;
-use Archetype\Codegen\Planning\MapperWritePlan;
-use Archetype\Codegen\Planning\RelationQuery;
+use Archetype\Codegen\Planning\LinkUpdateStep;
+use Archetype\Codegen\Planning\MapWritePlan;
+use Archetype\Codegen\Planning\OwnedBatchWriteStep;
+use Archetype\Codegen\Planning\OwnedChildWriteStep;
+use Archetype\Codegen\Planning\RelationWritePlan;
 use Archetype\Codegen\Planning\RelationWriteStep;
+use Archetype\Codegen\Planning\RelationWriteTarget;
+use Archetype\Codegen\Planning\SnapshotAction;
 
-/** @internal Owned children, orphan removals and link table operations in planned order. */
+/**
+ * @internal Owned children, orphan removals and link table operations in planned order.
+ * @phpstan-import-type Step from RelationWritePlan
+ */
 final readonly class RelationWriteRenderer
 {
-    private const int DEFAULT_BATCH_CHUNK = 1000;
-
     public function __construct(
         private GeneratorContext $context,
         private MappedStateRenderer $access,
-        private MapperWritePlan $plan,
         private WriteStateRenderer $state,
-        private MapperReadPlan $reads,
     ) {}
 
-    private function batchChunkSize(RelationMapIr $relation): int
-    {
-        return $relation->getBatchChunk() ?? self::DEFAULT_BATCH_CHUNK;
-    }
-
     /**
-     * @return string[]
+     * @return list<string>
      */
     private function renderBatchChunkCall(
         string $itemsVar,
@@ -45,9 +41,9 @@ final readonly class RelationWriteRenderer
         int $indent = 0
     ): array {
         $pad = str_repeat('    ', $indent);
-        $chunkVar = '$__chunk' . $counter;
-        $countVar = '$__chunkCount' . $counter;
-        $itemVar = '$__chunkItem' . $counter;
+        $chunkVar = $this->state->scope->fresh('__chunk' . $counter);
+        $countVar = $this->state->scope->fresh('__chunkCount' . $counter);
+        $itemVar = $this->state->scope->fresh('__chunkItem' . $counter);
         $lines = [];
         $lines[] = "{$pad}if (is_iterable({$itemsVar})) {";
         $lines[] = "{$pad}    {$chunkVar} = [];";
@@ -68,36 +64,31 @@ final readonly class RelationWriteRenderer
         return $lines;
     }
 
-    /**
-     * @param array<string, true>|null $mask Known assignments for an updateBatch.
-     * @return string[]
-     */
+    /** @return list<string> */
     private function renderOwnedBatch(
-        MapperIr $mapper,
-        ResultMapIr $owner,
-        RelationMapIr $relation,
+        OwnedBatchWriteStep $step,
         string $items,
-        string $id,
         int $counter,
-        ?array $mask = null
     ): array {
-        $target = $mapper->relationTarget($relation);
-        $size = $this->batchChunkSize($relation);
-        $method = $this->plan->graph->dmlMethod($id);
-        if ($target === null || $target->getIdProperties() === []) {
-            return $this->renderBatchChunkCall($items, '$this->' . $method, $size, $counter);
+        $id = $step->statementId;
+        $statement = $this->context->mapping->dml($id);
+        $method = $step->method;
+        if ($step->snapshot === SnapshotAction::NONE) {
+            return $this->renderBatchChunkCall($items, '$this->' . $method, $step->chunkSize, $counter);
         }
-        $statement = $mapper->getStatement($id) ?? throw new \LogicException("Unknown batch statement '{$id}'");
-        $client = $statement->getClient();
-        $insert = $statement->getKind() === StatementIr::KIND_INSERT;
-        $save = $insert || $mask !== null;
+        $target = $step->target->map;
+        $client = $statement->client;
+        $insert = $step->snapshot === SnapshotAction::REPLACE;
+        $merge = $step->snapshot === SnapshotAction::MERGE;
+        $save = $insert || $merge;
         $lines = [
             '$__writeChunk = function (array $__items): void {',
             '    $__prepared = [];',
             '    foreach ($__items as $entity) {',
-            ...$this->renderChildGuard($mapper, $owner, $relation, '$entity', '        '),
+            ...$this->renderChildGuard($step->relation, $step->target, '$entity', '        '),
         ];
-        $prepare = $this->state->renderWriteIdentity($mapper, $target, '$entity', forUpdate: $mask !== null);
+        $state = $this->state->forClosure('__items');
+        $prepare = $state->renderWriteIdentity($target, '$entity', forUpdate: $merge);
         $tuple = '$__key';
         if ($save) {
             if ($insert) {
@@ -118,7 +109,7 @@ final readonly class RelationWriteRenderer
         $lines[] = '        if ($__key === null) {';
         $lines[] = "            throw new \\RuntimeException('Missing child identifier for {$id}');";
         $lines[] = '        }';
-        if ($statement->getKind() !== StatementIr::KIND_DELETE) {
+        if ($step->checkDuplicateIds) {
             $lines[] = '        if (isset($__prepared[$__key])) {';
             $lines[] = "            throw new \\RuntimeException('Duplicate child identifier for {$id}');";
             $lines[] = '        }';
@@ -126,50 +117,38 @@ final readonly class RelationWriteRenderer
         $lines[] = "        \$__prepared[\$__key] = [{$tuple}];";
         $lines[] = '    }';
         $lines[] = "    \$this->{$method}(\$__items);";
-        $lines[] = '    $__tx = ' . $this->state->transactionExpr($client) . ';';
+        $lines[] = '    $__tx = ' . $state->transactionExpr($client) . ';';
         $lines[] = "    foreach (\$__prepared as [{$tuple}]) {";
         $sync = $save
             ? array_merge(
-                $this->state->renderWriteKeyCheck($mapper, $target),
-                $this->state->renderStoredIdentity($mapper, $target, $client, $insert, $mask === null ? 'null' : $this->state->renderFieldMask($mask))
+                $state->renderWriteKeyCheck($target),
+                $state->renderStoredIdentity(
+                    $target, $client, $insert,
+                    $step->mask === null ? 'null' : WriteStateRenderer::renderFieldMask($step->mask),
+                ),
             )
-            : $this->state->renderIdentityEviction($target, $client);
+            : $state->renderIdentityEviction($target, $client);
         foreach ($sync as $line) {
             $lines[] = '        ' . $line;
         }
         $lines[] = '    }';
         $lines[] = '};';
-        return array_merge($lines, $this->renderBatchChunkCall($items, '$__writeChunk', $size, $counter));
+        return array_merge($lines, $this->renderBatchChunkCall($items, '$__writeChunk', $step->chunkSize, $counter));
     }
 
     public function renderOrphanRemovalMethod(
-        MapperIr $mapper,
-        ResultMapIr $ownerMap,
-        RelationMapIr $relation,
-        ?ResultMapIr $targetMap
+        string $methodName,
+        OwnedBatchWriteStep|OwnedChildWriteStep $step,
     ): string {
-        $methodName = GeneratedNames::orphanRemoval($ownerMap->getType(), $relation->getProperty());
-        $deleteBatchId = $relation->getDeleteBatchId();
-
-        $lines = [];
-        if ($deleteBatchId !== null) {
-            $lines = array_merge(
-                $lines,
-                $this->renderOwnedBatch($mapper, $ownerMap, $relation, '$items', $deleteBatchId, 1)
-            );
+        if ($step instanceof OwnedBatchWriteStep) {
+            $lines = $this->renderOwnedBatch($step, '$items', 1);
         } else {
-            if ($targetMap === null) {
-                throw new \RuntimeException(
-                    "Orphan removal for '{$relation->getProperty()}' requires delete or deleteBatch"
-                );
-            }
+            $lines = [];
             $lines[] = "foreach (\$items as \$item) {";
             $lines[] = "    if (\$item === null) {";
             $lines[] = "        continue;";
             $lines[] = "    }";
-            array_push($lines, ...$this->renderChildWrite(
-                $mapper, $ownerMap, $relation, $targetMap, StatementIr::KIND_DELETE, '$item', '    '
-            ));
+            array_push($lines, ...$this->renderChildWrite($step, '$item', '    '));
             $lines[] = "}";
         }
 
@@ -183,25 +162,17 @@ PHP;
     }
 
     public function renderOrphanRemovalByOwnerMethod(
-        MapperIr $mapper,
         ResultMapIr $ownerMap,
+        string $methodName,
         RelationWriteStep $step,
     ): string {
-        $relation = $step->relation;
-        $methodName = GeneratedNames::orphanRemoval($ownerMap->getType(), $relation->getProperty(), byOwner: true);
         $ownerType = '\\' . ltrim($ownerMap->getType(), '\\');
         $ownerVar = '$owner';
 
         $lines = array_merge(
-            $this->state->renderWriteIdentity($mapper, $ownerMap, $ownerVar),
-            $this->renderRelationStatementCall($mapper, $step, $ownerMap, $ownerVar)
+            $this->state->renderWriteIdentity($ownerMap, $ownerVar),
+            $this->renderRelationStatementLoop($ownerMap, $step, $ownerVar, 1)
         );
-        $target = $mapper->relationTarget($relation);
-        if ($target !== null && $target->getIdProperties() !== []) {
-            $client = $step->statement->getClient();
-            $lines[] = '$__tx = ' . $this->state->transactionExpr($client) . ';';
-            array_push($lines, ...$this->state->renderIdentityEviction($target, $client, null));
-        }
         $body = CodeWriter::fromLines($lines, baseIndent: 8);
         return <<<PHP
     public function {$methodName}({$ownerType} \$owner): void
@@ -212,48 +183,54 @@ PHP;
     }
 
     /**
-     * @param list<RelationMapIr> $relations
-     * @return string[]
+     * @param list<Step> $steps
+     * @return list<string>
      */
-    public function renderOwnedRelations(
-        MapperIr $mapper,
-        ResultMapIr $owner,
-        array $relations,
-        string $kind,
-    ): array {
+    public function renderSteps(MapWritePlan $write, array $steps, bool $partial = false): array
+    {
+        $owner = $write->map;
         $lines = [];
-        foreach ($relations as $index => $relation) {
-            $target = $mapper->relationTarget($relation)
-                ?? throw new \LogicException("Missing target for owned relation '{$relation->getProperty()}'");
-            $counter = $index + 1;
-            $relVar = '$__rel' . $counter;
-            $read = $this->state->renderReadExpr($mapper, $owner, '$entity', $relation->getProperty());
+        $counter = 0;
+        foreach ($steps as $step) {
+            if ($step instanceof CascadeGuard) {
+                $check = match ($step) {
+                    CascadeGuard::RequireFullUpdateFields => $partial ? [] : [WriteStateRenderer::requireLoaded($write->fields)],
+                    CascadeGuard::ReadOwnerKey => $this->state->renderWriteIdentity($owner, '$entity'),
+                    CascadeGuard::CheckOwnerKey => $this->state->renderWriteKeyCheck($owner),
+                };
+                array_push($lines, ...$check);
+                continue;
+            }
+            if ($step instanceof LinkUpdateStep) {
+                array_push($lines, ...$this->renderLinkUpdate($owner, $step));
+                continue;
+            }
+            ++$counter;
+            if ($step instanceof RelationWriteStep) {
+                array_push($lines, ...$this->renderRelationStatementLoop($owner, $step, '$entity', $counter));
+                continue;
+            }
+            $relation = $step->relation;
+            $relVar = $this->state->scope->fresh('__rel' . $counter);
+            $read = $this->state->renderReadExpr($owner, '$entity', $relation->getProperty());
             $lines[] = "{$relVar} = {$read};";
-            $batch = match ($kind) {
-                StatementIr::KIND_INSERT => $relation->getInsertBatchId(),
-                StatementIr::KIND_UPDATE => $relation->getUpdateBatchId(),
-                StatementIr::KIND_DELETE => $relation->getDeleteBatchId(),
-                default => throw new \LogicException("Unknown owned write '{$kind}'"),
-            };
-            if ($batch !== null) {
-                $mask = $kind === StatementIr::KIND_UPDATE
-                    ? $this->plan->operations[$owner->getId()]->relations->updateMasks[$relation->getProperty()] : null;
-                array_push($lines, ...$this->renderOwnedBatch($mapper, $owner, $relation, $relVar, $batch, $counter, $mask));
+            if ($step instanceof OwnedBatchWriteStep) {
+                array_push($lines, ...$this->renderOwnedBatch($step, $relVar, $counter));
                 continue;
             }
             if ($relation->getKind() === RelationMapIr::KIND_ASSOCIATION) {
                 $lines[] = "if ({$relVar} !== null) {";
-                array_push($lines, ...$this->renderChildWrite($mapper, $owner, $relation, $target, $kind, $relVar, '    '));
+                array_push($lines, ...$this->renderChildWrite($step, $relVar, '    '));
                 $lines[] = '}';
                 continue;
             }
-            $itemVar = '$__item' . $counter;
+            $itemVar = $this->state->scope->fresh('__item' . $counter);
             $lines[] = "if (is_iterable({$relVar})) {";
             $lines[] = "    foreach ({$relVar} as {$itemVar}) {";
             $lines[] = "        if ({$itemVar} === null) {";
             $lines[] = '            continue;';
             $lines[] = '        }';
-            array_push($lines, ...$this->renderChildWrite($mapper, $owner, $relation, $target, $kind, $itemVar, '        '));
+            array_push($lines, ...$this->renderChildWrite($step, $itemVar, '        '));
             $lines[] = '    }';
             $lines[] = '}';
         }
@@ -262,23 +239,19 @@ PHP;
 
     /** @return list<string> */
     private function renderChildGuard(
-        MapperIr $mapper,
-        ResultMapIr $owner,
         RelationMapIr $relation,
+        RelationWriteTarget $target,
         string $child,
-        string $pad = ''
+        string $pad = '',
     ): array {
-        $types = [];
-        foreach ($mapper->relationTargets($relation) as $map) {
-            $types[] = '\\' . ltrim($map->getType(), '\\') . '::class';
-        }
+        $types = array_map(static fn(string $type): string => '\\' . $type . '::class', $target->types);
         $invalid = count($types) === 1
             ? "{$child}::class !== {$types[0]}"
             : "!in_array({$child}::class, [" . implode(', ', $types) . '], true)';
         $lines = [];
         $branch = 'if';
-        if ($relation->isLazy() && $relation->getKind() === RelationMapIr::KIND_ASSOCIATION) {
-            $proxy = '\\' . $this->reads->lazy[RelationQuery::key($owner, $relation)]->proxyClass;
+        if ($target->lazyKey !== null) {
+            $proxy = '\\' . $this->context->mapping->lazy[$target->lazyKey]->proxyClass;
             $lines[] = "{$pad}if ({$child} instanceof {$proxy}) {";
             $lines[] = "{$pad}    {$child}->__lazyLoad();";
             $branch = '} elseif';
@@ -290,102 +263,37 @@ PHP;
     }
 
     /** @return list<string> */
-    private function renderChildWrite(
-        MapperIr $mapper,
-        ResultMapIr $owner,
-        RelationMapIr $relation,
-        ResultMapIr $target,
-        string $kind,
-        string $child,
-        string $pad
-    ): array {
-        $lines = $this->renderChildGuard($mapper, $owner, $relation, $child, $pad);
-        if ($target->hasDiscriminator()) {
-            $lines[] = "{$pad}\$this->{$kind}Graph({$child});";
-            return $lines;
-        }
-        $method = match ($kind) {
-            StatementIr::KIND_INSERT => $this->context->methods($target)->insertGraph,
-            StatementIr::KIND_UPDATE => $this->context->methods($target)->updateGraph,
-            StatementIr::KIND_DELETE => $this->context->methods($target)->deleteGraph,
-            default => throw new \LogicException("Unknown owned write '{$kind}'"),
-        };
-        $lines[] = "{$pad}\$this->{$method}({$child});";
+    private function renderChildWrite(OwnedChildWriteStep $step, string $child, string $pad): array
+    {
+        $lines = $this->renderChildGuard($step->relation, $step->target, $child, $pad);
+        $lines[] = "{$pad}\$this->{$step->method}({$child});";
         return $lines;
     }
 
-    /**
-     * @param RelationMapIr[] $relations
-     * @return string[]
-     */
-    public function renderDetachRelations(
-        MapperIr $mapper,
-        ResultMapIr $resultMap,
-        string $entityVar,
-        array $relations
-    ): array
+    /** @return string[] */
+    private function renderLinkUpdate(ResultMapIr $map, LinkUpdateStep $step): array
     {
-        $lines = [];
-        foreach ($relations as $index => $relation) {
-            $counter = $index + 1;
-            $batch = $relation->getDetachBatchId();
-            if ($batch !== null) {
-                $relVar = '$__rel' . $counter;
-                $lines[] = $relVar . ' = ' . $this->state->renderReadExpr($mapper, $resultMap, $entityVar, $relation->getProperty()) . ';';
-                array_push($lines, ...$this->renderOwnedBatch($mapper, $resultMap, $relation, $relVar, $batch, $counter));
-            } elseif (isset($this->plan->operations[$resultMap->getId()]->relations->detach[$relation->getProperty()])) {
-                $step = $this->plan->operations[$resultMap->getId()]->relations->detach[$relation->getProperty()];
-                array_push($lines, ...$this->renderRelationStatementLoop(
-                    $mapper, $resultMap, $step, $entityVar, $counter, 'detach',
-                ));
-            }
+        $operation = $step->operation;
+        $input = $this->state->scope->local('__links' . $step->position);
+        if ($step->action === LinkAction::ReadAndValidate) {
+            $target = $operation->target ?? throw new \LogicException('Missing link target');
+            $property = $operation->relation->getProperty();
+            $required = WriteStateRenderer::renderFieldMask([$property => true]);
+            $read = $this->state->renderReadExpr($map, '$entity', $property);
+            return [
+                "\$this->snapshotStore->requireLoaded(\$entity, {$required});",
+                ...$this->renderReplacementInput($operation->relation, $target, $read, $input),
+            ];
         }
-        return $lines;
-    }
-
-    /**
-     * @return string[]
-     */
-    public function renderLinkInsertRelations(MapperIr $mapper, ResultMapIr $resultMap, string $entityVar): array
-    {
-        $lines = [];
-        foreach ($this->plan->operations[$resultMap->getId()]->relations->links as $index => ['link' => $step]) {
-            array_push($lines, ...$this->renderRelationStatementLoop(
-                $mapper, $resultMap, $step, $entityVar, $index + 1, 'link',
-            ));
-        }
-        return $lines;
-    }
-
-    /** @return array{list<string>, list<string>} */
-    public function renderLinkUpdateRelations(MapperIr $mapper, ResultMapIr $map, string $owner): array
-    {
-        $prepare = $writes = [];
-        foreach ($this->plan->operations[$map->getId()]->relations->linkUpdates as $step) {
-            $operation = $step->operation;
-            $input = '$__links' . $step->position;
-            if ($step->action === LinkAction::ReadAndValidate) {
-                $target = $operation->target ?? throw new \LogicException('Missing link target');
-                $read = $this->state->renderReadExpr($mapper, $map, $owner, $operation->relation->getProperty());
-                array_push($prepare, ...$this->renderReplacementInput($mapper, $map, $operation->relation, $target, $read, $input));
-            } elseif ($step->action === LinkAction::UnlinkByOwner) {
-                array_push($writes, ...$this->renderRelationStatementCall($mapper, $operation, $map, $owner));
-                array_push($writes, ...$this->state->renderWriteKeyCheck($mapper, $map));
-            } else {
-                array_push($writes, ...$this->renderRelationStatementLoop(
-                    $mapper, $map, $operation, $owner, $step->position, 'link', $step->prepared ? $input : null,
-                ));
-            }
-        }
-        return [$prepare, $writes];
+        return $this->renderRelationStatementLoop(
+            $map, $operation, '$entity', $step->position, $step->prepared ? $input : null,
+        );
     }
 
     /** @return list<string> */
     private function renderReplacementInput(
-        MapperIr $mapper,
-        ResultMapIr $owner,
         RelationMapIr $relation,
-        ResultMapIr $target,
+        RelationWriteTarget $target,
         string $read,
         string $input
     ): array {
@@ -401,16 +309,16 @@ PHP;
         } else {
             $lines[] = "if ((\$__child = {$read}) !== null) {";
         }
-        foreach ($this->renderRelationTarget($mapper, $owner, $relation, $target, '$__child') as $line) {
+        foreach ($this->renderRelationTarget($relation, $target, '$__child') as $line) {
             $lines[] = '    ' . $line;
         }
-        $keyed = $target->getIdProperties() !== [];
+        $keyed = $target->map->getIdProperties() !== [];
         $lines[] = "    {$input}[] = " . ($keyed ? '[$__child, $__childKey];' : '$__child;');
         $lines[] = '}';
         if ($collection && $keyed) {
             // A generator can mutate an earlier object while advancing to the next item.
             $lines[] = "foreach ({$input} as [\$__child, \$__childKey]) {";
-            foreach ($this->renderRelationKeyCheck($mapper, $target, '$__child') as $line) {
+            foreach ($this->renderRelationKeyCheck($target->map, '$__child') as $line) {
                 $lines[] = '    ' . $line;
             }
             $lines[] = '}';
@@ -418,11 +326,11 @@ PHP;
         return $lines;
     }
 
-    private function relationKeyExpr(MapperIr $mapper, ResultMapIr $map, string $child): string
+    private function relationKeyExpr(ResultMapIr $map, string $child): string
     {
         $parts = [];
         foreach ($map->getIdProperties() as $id) {
-            $parts[] = $this->access->renderMappedRead($map, $child, $id);
+            $parts[] = $this->access->renderIdentityRead($map, $child, $id);
         }
         $value = count($parts) === 1 ? $parts[0] : '[' . implode(', ', $parts) . ']';
         return "\\Archetype\\Mapper\\IdentityKey::encode({$value})";
@@ -430,17 +338,15 @@ PHP;
 
     /** @return list<string> */
     private function renderRelationTarget(
-        MapperIr $mapper,
-        ResultMapIr $owner,
         RelationMapIr $relation,
-        ResultMapIr $target,
+        RelationWriteTarget $target,
         string $child
     ): array {
-        $lines = $this->renderChildGuard($mapper, $owner, $relation, $child);
+        $lines = $this->renderChildGuard($relation, $target, $child);
         $property = $relation->getProperty();
-        if ($target->getIdProperties() !== []) {
-            $identity = $this->context->identityTypeLiteral($target);
-            $lines[] = '$__childKey = ' . $this->relationKeyExpr($mapper, $target, $child) . ';';
+        if ($target->map->getIdProperties() !== []) {
+            $identity = $this->context->identityTypeLiteral($target->map);
+            $lines[] = '$__childKey = ' . $this->relationKeyExpr($target->map, $child) . ';';
             $lines[] = 'if ($__childKey === null) {';
             $lines[] = "    throw new \\UnexpectedValueException('Missing relation target identifier for {$property}');";
             $lines[] = '}';
@@ -450,9 +356,9 @@ PHP;
     }
 
     /** @return list<string> */
-    private function renderRelationKeyCheck(MapperIr $mapper, ResultMapIr $target, string $child): array
+    private function renderRelationKeyCheck(ResultMapIr $target, string $child): array
     {
-        $key = $this->relationKeyExpr($mapper, $target, $child);
+        $key = $this->relationKeyExpr($target, $child);
         return [
             "if (\$__childKey !== {$key}) {",
             "    throw new \\RuntimeException('Relation target identifier changed during write for ' . {$child}::class);",
@@ -463,41 +369,19 @@ PHP;
     /**
      * @return string[]
      */
-    public function renderLinkDeleteRelations(MapperIr $mapper, ResultMapIr $resultMap, string $entityVar): array
-    {
-        $lines = [];
-        $counter = 0;
-        foreach ($this->plan->operations[$resultMap->getId()]->relations->links as ['unlinkByOwner' => $byOwner, 'unlink' => $unlink]) {
-            if ($byOwner !== null) {
-                array_push($lines, ...$this->renderRelationStatementCall($mapper, $byOwner, $resultMap, $entityVar));
-            } elseif ($unlink !== null) {
-                array_push($lines, ...$this->renderRelationStatementLoop(
-                    $mapper, $resultMap, $unlink, $entityVar, ++$counter, 'unlink',
-                ));
-            }
-        }
-        return $lines;
-    }
-
-    /**
-     * @return string[]
-     */
     private function renderRelationStatementLoop(
-        MapperIr $mapper,
         ResultMapIr $ownerMap,
         RelationWriteStep $step,
         string $ownerVar,
         int $counter,
-        string $label,
         ?string $input = null
     ): array {
         $relation = $step->relation;
-        $target = $step->target;
-        $detach = $label === 'detach' && $target !== null && $target->getIdProperties() !== [];
-        $client = $step->statement->getClient();
+        $target = $step->target?->map;
+        $client = $this->context->mapping->dml($step->statementId)->client;
         if (!$step->needsChild) {
-            $lines = $this->renderRelationStatementCall($mapper, $step, $ownerMap, $ownerVar);
-            if ($detach) {
+            $lines = $this->renderRelationStatementCall($step, $ownerMap, $ownerVar);
+            if ($step->snapshot === SnapshotAction::EVICT_TYPE) {
                 $lines[] = '$__tx = ' . $this->state->transactionExpr($client) . ';';
                 array_push($lines, ...$this->state->renderIdentityEviction($target, $client, null));
             }
@@ -506,23 +390,24 @@ PHP;
         if ($target === null) {
             throw new \LogicException('Missing target for a planned relation argument');
         }
-        $relVar = '$__rel' . $counter;
+        $relVar = $this->state->scope->fresh('__rel' . $counter);
         $single = $input === null && $relation->getKind() === RelationMapIr::KIND_ASSOCIATION;
-        $childVar = $single ? $relVar : '$__item' . $counter;
-        [$lines, $args] = $this->renderRelationArguments($mapper, $step, $ownerMap, $ownerVar, $childVar, $counter);
-        $argsList = implode(', ', $args);
+        $childVar = $single ? $relVar : $this->state->scope->fresh('__item' . $counter);
+        [$lines, $perChild, $argsList] = $this->renderRelationArguments(
+            $step, $ownerMap, $ownerVar, $childVar, $counter,
+        );
         $method = $step->method;
         $call = [];
         if ($input !== null) {
             $item = $childVar;
             if ($target->getIdProperties() !== []) {
                 $item = "[{$childVar}, \$__childKey]";
-                $call = $this->renderRelationKeyCheck($mapper, $target, $childVar);
+                $call = $this->renderRelationKeyCheck($target, $childVar);
             }
             $lines[] = "foreach ({$input} as {$item}) {";
         } else {
-            $call = $this->renderRelationTarget($mapper, $ownerMap, $relation, $target, $childVar);
-            $lines[] = $relVar . ' = ' . $this->state->renderReadExpr($mapper, $ownerMap, $ownerVar, $relation->getProperty()) . ';';
+            $call = $this->renderRelationTarget($relation, $step->target, $childVar);
+            $lines[] = $relVar . ' = ' . $this->state->renderReadExpr($ownerMap, $ownerVar, $relation->getProperty()) . ';';
             if ($single) {
                 $lines[] = "if ({$relVar} !== null) {";
             } else {
@@ -533,12 +418,13 @@ PHP;
                 $lines[] = '        }';
             }
         }
+        array_push($call, ...$perChild);
         $call[] = "\$this->{$method}({$argsList});";
-        if ($detach) {
+        if ($step->snapshot === SnapshotAction::EVICT) {
             $call[] = '$__tx = ' . $this->state->transactionExpr($client) . ';';
             array_push($call, ...$this->state->renderIdentityEviction($target, $client, '$__childKey'));
         }
-        array_push($call, ...$this->state->renderWriteKeyCheck($mapper, $ownerMap));
+        array_push($call, ...$this->state->renderWriteKeyCheck($ownerMap));
         $nested = !$single && $input === null;
         $pad = $nested ? '        ' : '    ';
         foreach ($call as $line) {
@@ -553,37 +439,39 @@ PHP;
 
     /** @return string[] */
     private function renderRelationStatementCall(
-        MapperIr $mapper,
         RelationWriteStep $step,
         ResultMapIr $owner,
         string $ownerVar,
     ): array {
-        [, $args] = $this->renderRelationArguments($mapper, $step, $owner, $ownerVar);
-        $argsList = implode(', ', $args);
-        return ["\$this->{$step->method}({$argsList});"];
+        [, $setup, $argsList] = $this->renderRelationArguments($step, $owner, $ownerVar);
+        return [...$setup, "\$this->{$step->method}({$argsList});"];
     }
 
-    /** @return array{string[],string[]} Prepare owner arguments once outside the child loop. */
+    /** @return array{list<string>,list<string>,string} Before the loop, before each call, and the arguments. */
     private function renderRelationArguments(
-        MapperIr $mapper,
         RelationWriteStep $step,
         ResultMapIr $owner,
         string $ownerVar,
         ?string $childVar = null,
         int $counter = 0,
     ): array {
-        $setup = $args = [];
-        foreach ($step->arguments as ['child' => $child, 'property' => $property]) {
-            $map = $child ? $step->target : $owner;
+        $setup = $variables = $expressions = [];
+        foreach ($step->arguments as $name => ['child' => $child, 'property' => $property]) {
+            $map = $child ? $step->target->map : $owner;
             $object = $child ? $childVar : $ownerVar;
-            $value = $property === null ? $object : $this->state->renderReadExpr($mapper, $map, $object, $property);
+            $value = $property === null ? $object : $this->state->renderReadExpr($map, $object, $property);
             if (!$child && $childVar !== null) {
-                $var = '$__arg' . $counter . '_' . count($setup);
+                $var = $this->state->scope->fresh('__arg' . $counter . '_' . count($setup));
                 $setup[] = "{$var} = {$value};";
-                $value = $var;
+                $variables[$name] = $var;
+            } elseif ($property !== null) {
+                $expressions[$name] = $value;
+            } else {
+                $variables[$name] = $value;
             }
-            $args[] = $value;
         }
-        return [$setup, $args];
+        $parameters = $this->context->parameters($this->context->mapping->dml($step->statementId));
+        [$perCall, $args] = $parameters->graphArguments($this->state->scope, $variables, $expressions);
+        return [$setup, $perCall, $args];
     }
 }

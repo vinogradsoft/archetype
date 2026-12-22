@@ -21,14 +21,56 @@ final class MappedProperty
         return null;
     }
 
-    /** @param \ReflectionClass<object> $class */
-    public static function callableGetter(\ReflectionClass $class, string $name): bool
+    /**
+     * PHP cannot bind a closure to an internal class. Null grants only public access.
+     * @param \ReflectionClass<object> $class
+     * @return class-string|null
+     */
+    public static function bindingScope(\ReflectionClass $class): ?string
     {
+        return $class->isInternal() ? null : $class->getName();
+    }
+
+    /**
+     * Null means a valid call or one deferred to a concrete implementation or __call.
+     * @param \ReflectionClass<object> $class
+     */
+    public static function callError(
+        \ReflectionClass $class,
+        string $name,
+        int $arguments,
+        bool $bound = false,
+        bool $allowDynamic = true,
+    ): ?string {
         if (!$class->hasMethod($name)) {
-            return $class->hasMethod('__call');
+            return $allowDynamic && ($class->isInterface() || $class->hasMethod('__call')) ? null : 'does not exist';
         }
         $method = $class->getMethod($name);
-        return $method->isPublic() && !$method->isStatic() && $method->getNumberOfRequiredParameters() === 0;
+        $visible = $method->isPublic()
+            || ($bound && (!$method->isPrivate() || $method->getDeclaringClass()->getName() === $class->getName()));
+        if (!$visible) {
+            if ($allowDynamic && $class->hasMethod('__call')) {
+                return null;
+            }
+            return $bound ? "is not accessible from {$class->getName()}" : 'must be public';
+        }
+        if ($method->isStatic()) {
+            return 'must be an instance method';
+        }
+        if ($method->getNumberOfRequiredParameters() > $arguments
+            || (!$method->isVariadic() && $method->getNumberOfParameters() < $arguments)) {
+            return match ($arguments) {
+                0 => 'must be callable without arguments',
+                1 => 'must accept one argument',
+                default => "must accept {$arguments} arguments",
+            };
+        }
+        return null;
+    }
+
+    public static function readable(\ReflectionProperty $slot): bool
+    {
+        return !$slot->isStatic() && (!$slot->isVirtual() || $slot->hasHook(\PropertyHookType::Get));
     }
 
     /** @param \ReflectionClass<object> $class */
@@ -38,23 +80,39 @@ final class MappedProperty
         $default = 'get' . $suffix;
         // A declared isX() takes precedence over a synthetic getX().
         foreach ([$default, 'is' . $suffix] as $method) {
-            if ($class->hasMethod($method) && self::callableGetter($class, $method)) {
+            if ($class->hasMethod($method) && self::callError($class, $method, 0, allowDynamic: false) === null) {
                 return $method;
             }
         }
-        return !$class->hasMethod($default) && $class->hasMethod('__call') ? $default : null;
+        return $class->hasMethod('__call') && self::callError($class, $default, 0) === null ? $default : null;
     }
 
-    /** A typed property without a default cannot be restored by assigning null. */
-    public static function uninitialize(object $target, \ReflectionProperty $property): void
+    /** @param \ReflectionClass<object> $class */
+    public static function allowsDynamicProperties(\ReflectionClass $class): bool
+    {
+        do {
+            if ($class->getAttributes(\AllowDynamicProperties::class) !== []) {
+                return true;
+            }
+            $class = $class->getParentClass();
+        } while ($class !== false);
+        return false;
+    }
+
+    /**
+     * A typed property without a default cannot be restored by assigning null.
+     * @param \ReflectionClass<object> $scope
+     * @param literal-string $name
+     */
+    public static function uninitialize(object $target, \ReflectionClass $scope, string $name): void
     {
         $unset = \Closure::bind(
-            static function (object $object, string $name): void {
+            static function (object $object) use ($name): void {
                 unset($object->{$name});
             },
             null,
-            $property->getDeclaringClass()->getName()
+            self::bindingScope($scope)
         );
-        $unset($target, $property->getName());
+        $unset($target);
     }
 }

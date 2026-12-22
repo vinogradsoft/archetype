@@ -13,5 +13,5 @@ interface L2CacheFactory
 
     public function getQueryRegion(string $regionName): Region;
 
-    public function getTimestampRegion(string $regionName = 'timestamps'): TimestampRegion;
+    public function getQueryRevisions(): QueryRevisions;
 }

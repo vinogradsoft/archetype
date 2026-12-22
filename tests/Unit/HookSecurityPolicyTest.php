@@ -7,6 +7,7 @@ use Archetype\Tool\HookSecurityPolicy;
 use Archetype\Tool\ToolException;
 use PHPUnit\Framework\TestCase;
 
+/** @group security */
 final class HookSecurityPolicyTest extends TestCase
 {
     public function testNormalizeHookAllowedRootsRejectsPathOutsideRepoRoot(): void
@@ -119,6 +120,25 @@ final class HookSecurityPolicyTest extends TestCase
     {
         yield 'env launcher' => ['/usr/bin/env', ' sh'];
         yield 'direct shell' => ['/bin/sh', ''];
+    }
+
+    public function testSignatureAndRevalidationRequireLocalFileNames(): void
+    {
+        $policy = new HookSecurityPolicy(__DIR__);
+        foreach (['file://' . __FILE__, __FILE__ . "\0"] as $file) {
+            foreach ([
+                fn() => $policy->readHookScriptSignature($file, 'validation'),
+                fn() => $policy->revalidateHookScriptBeforeExecution($file, 'pre', 'any', []),
+            ] as $check) {
+                try {
+                    $check();
+                    self::fail('Expected a local hook script');
+                } catch (ToolException $error) {
+                    self::assertSame(ToolException::EXIT_HOOK, $error->exitCode());
+                    self::assertStringContainsString('local hook script', $error->getMessage());
+                }
+            }
+        }
     }
 
     public function testReadHookScriptSignatureReturnsDevInoHash(): void

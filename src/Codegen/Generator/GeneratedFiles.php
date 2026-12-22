@@ -6,7 +6,7 @@ namespace Archetype\Codegen\Generator;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Php\ClassPaths;
 
-/** @internal Collect every emitter's output before a PHP array key can overwrite another class. */
+/** Add each source separately so colliding paths are detected before one file can replace another. */
 final class GeneratedFiles
 {
     /** @var array<string, string> */
@@ -19,12 +19,16 @@ final class GeneratedFiles
         $this->paths = new ClassPaths();
     }
 
+    public function __clone(): void
+    {
+        $this->paths = clone $this->paths;
+    }
+
     /** @param array<string, string> $files */
     public function add(string $source, array $files): void
     {
-        foreach ($files as $relative => $contents) {
-            $path = $this->paths->claim($relative, $source);
-            $this->files[$path] = $contents;
+        foreach ($this->paths->claimAll(array_keys($files), $source) as $relative => $path) {
+            $this->files[$path] = $files[$relative];
         }
     }
 

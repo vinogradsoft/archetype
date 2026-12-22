@@ -14,10 +14,10 @@ use Archetype\E2E\User\User;
 use Archetype\Mapper\FlushOptions;
 use Archetype\Mapper\MapperRegistry;
 use Archetype\Mapper\OptimisticLockException;
-use Archetype\Mapper\SharedIdentityMap;
-use Archetype\Mapper\SharedSnapshotMap;
+use Archetype\Mapper\SessionContext;
 use Archetype\Mapper\UnitOfWork;
 use PHPUnit\Framework\TestCase;
+use Test\Support\GeneratedClasses;
 use Test\Support\SqliteAccess;
 
 interface SplitUpdateRepository
@@ -74,7 +74,7 @@ final class SqlContractTest extends TestCase
         $this->client->update('CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)');
         $this->client->insert("INSERT INTO users VALUES (1, 'Alice')");
         $mapper = $this->mapper('codegen/codegen-user-entity-cache');
-        $mapper->setIdentityMap($identity = new SharedIdentityMap());
+        $identity = $mapper->sessionContext()->identityMap;
         $this->queries = [];
 
         $user = $mapper->getUser(1);
@@ -121,8 +121,8 @@ final class SqlContractTest extends TestCase
     public function testRollbackDropsJoinedEntitiesEvenAfterReleasingASavepoint(): void
     {
         $mapper = $this->graphMapper();
-        $mapper->setIdentityMap($identity = new SharedIdentityMap());
-        $mapper->setSnapshotMap($snapshots = new SharedSnapshotMap());
+        $identity = $mapper->sessionContext()->identityMap;
+        $snapshots = $mapper->sessionContext()->snapshotMap;
         $tx = $this->client->getTransactionManager();
         $tx->beginTransaction();
         $tx->beginTransaction();
@@ -158,6 +158,44 @@ final class SqlContractTest extends TestCase
         self::assertSame(['select'], array_column($this->queries, 0));
     }
 
+    public function testForeachUsesTheSameBindingsForDirectAndChunkedReads(): void
+    {
+        $this->client->update('CREATE TABLE archetype_e2e_users_batch (id INTEGER PRIMARY KEY, username TEXT)');
+        $this->client->update('CREATE TABLE archetype_e2e_posts_batch (id INTEGER PRIMARY KEY, user_id INTEGER, title TEXT)');
+        $this->client->update('CREATE TABLE archetype_e2e_comments_batch (id INTEGER PRIMARY KEY, post_id INTEGER, user_id INTEGER, body TEXT)');
+        $this->client->insert("INSERT INTO archetype_e2e_users_batch VALUES (1,'a'),(2,'b'),(3,'c')");
+        $this->client->insert("INSERT INTO archetype_e2e_posts_batch VALUES (9,7,'post')");
+        $this->client->insert("INSERT INTO archetype_e2e_comments_batch VALUES (10,9,1,'A'),(11,9,2,'B'),(12,9,3,'C')");
+        $mapper = $this->mapper('e2e/e2e-post-comments-batch');
+        $calls = [];
+        $this->client->setLogger(static function (string $kind, string $sql, ?array $bindings) use (&$calls): void {
+            $calls[] = [$sql, $bindings];
+        });
+
+        $prefix = 'SELECT u.id AS user_id, u.username FROM archetype_e2e_users_batch u WHERE u.id IN ';
+        self::assertSame([], $mapper->findUsersByIds([]));
+        self::assertSame([[$prefix . '(NULL)', null]], $calls);
+        $calls = [];
+        $comments = $mapper->findPostsByUser(7)[0]->comments;
+        self::assertCount(3, $calls);
+        self::assertSame(['userId' => 7], $calls[0][1]);
+        self::assertCount(2, $calls[1][1]);
+        self::assertCount(1, $calls[2][1]);
+        self::assertEqualsCanonicalizing([1, 2, 3], [...array_values($calls[1][1]), ...array_values($calls[2][1])]);
+        $authors = array_column($comments, 'author', 'userId');
+        self::assertSame('b', $authors[2]->username);
+        foreach (array_slice($calls, 1) as [$sql, $bindings]) {
+            self::assertSame($prefix . '(:' . implode(',:', array_keys($bindings)) . ')', $sql);
+            $calls = [];
+            $users = $mapper->findUsersByIds(array_values($bindings));
+            self::assertSame([[$sql, $bindings]], $calls);
+            self::assertCount(count($bindings), $users);
+            foreach ($users as $user) {
+                self::assertSame($authors[$user->id], $user);
+            }
+        }
+    }
+
     public function testBatchReadResolvesTransactionIndependentlyOfChildCount(): void
     {
         $this->client->update('CREATE TABLE posts (id INTEGER PRIMARY KEY, user_id INTEGER, title TEXT)');
@@ -173,7 +211,7 @@ final class SqlContractTest extends TestCase
         });
         $this->clients->register('default', static fn() => $client);
         $mapper = $this->mapper('codegen/codegen-post-select-collection-cache-batch');
-        $mapper->setIdentityMap($identity = new SharedIdentityMap());
+        $identity = $mapper->sessionContext()->identityMap;
         $counts = [];
         foreach ([1, 32] as $size) {
             $tx->beginTransaction();
@@ -202,7 +240,7 @@ final class SqlContractTest extends TestCase
     public function testManagedStreamCannotPublishRowsAfterItsScopeWasReplaced(): void
     {
         $mapper = $this->streamMapper();
-        $mapper->setIdentityMap($identity = new SharedIdentityMap());
+        $identity = $mapper->sessionContext()->identityMap;
         $tx = $this->client->getTransactionManager();
         $tx->beginTransaction();
         $this->client->update("UPDATE users SET username = 'temporary'");
@@ -225,7 +263,7 @@ final class SqlContractTest extends TestCase
     public function testReadOnlyListAndStreamKeepTheIdentityMapEmpty(): void
     {
         $mapper = $this->streamMapper();
-        $mapper->setIdentityMap($identity = new SharedIdentityMap());
+        $identity = $mapper->sessionContext()->identityMap;
         $names = array_map(static fn(object $user) => MapperHelper::readKey($user, 'username'), $mapper->listUsersReadOnly());
         self::assertSame(['Alice', 'Bob'], $names);
         self::assertSame(['select'], array_column($this->queries, 0));
@@ -267,8 +305,8 @@ final class SqlContractTest extends TestCase
     public function testManagedStreamReleasesItsMapperAtEndOfIteration(): void
     {
         $mapper = $this->streamMapper();
-        $mapper->setIdentityMap($identity = new SharedIdentityMap());
-        $mapper->setSnapshotMap($snapshots = new SharedSnapshotMap());
+        $identity = $mapper->sessionContext()->identityMap;
+        $snapshots = $mapper->sessionContext()->snapshotMap;
         $first = $mapper->listUsersReadOnly()[0];
         $identity->put($first::class, '1', $first);
         $owner = \WeakReference::create($mapper);
@@ -350,7 +388,9 @@ final class SqlContractTest extends TestCase
     {
         $this->client->update('CREATE TABLE archetype_e2e_users (id INTEGER PRIMARY KEY, email TEXT, name TEXT)');
         $this->client->insert("INSERT INTO archetype_e2e_users VALUES (1, 'a@example.test', 'Alice')");
-        $registry = new MapperRegistry([User::class => $this->mapper('e2e/e2e-user')]);
+        $registry = new MapperRegistry([
+            User::class => fn(SessionContext $context) => $this->mapper('e2e/e2e-user', $context),
+        ]);
         $work = new UnitOfWork($registry, $this->client->getTransactionManager());
         $this->queries = [];
         $mapper = $registry->getMapper(User::class);
@@ -373,7 +413,9 @@ final class SqlContractTest extends TestCase
     {
         $this->client->update('CREATE TABLE archetype_e2e_users (id INTEGER PRIMARY KEY, email TEXT, name TEXT)');
         $this->client->insert("INSERT INTO archetype_e2e_users VALUES (1, 'a@example.test', 'A'), (2, 'b@example.test', 'B')");
-        $registry = new MapperRegistry([User::class => $this->mapper('e2e/e2e-user')]);
+        $registry = new MapperRegistry([
+            User::class => fn(SessionContext $context) => $this->mapper('e2e/e2e-user', $context),
+        ]);
         $tx = $this->client->getTransactionManager();
         $work = new UnitOfWork($registry, $tx);
         $work->setAutoDetectChanges(false);
@@ -443,14 +485,15 @@ final class SqlContractTest extends TestCase
               </update>
             </mapper>
             XML);
-        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $this->client->update('CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)');
         $this->client->update('CREATE TABLE contacts (id INTEGER PRIMARY KEY, email TEXT)');
         $this->client->insert("INSERT INTO users VALUES (1, 'old')");
         $this->client->insert("INSERT INTO contacts VALUES (1, 'old@example.test')");
-        $registry = new MapperRegistry([User::class => Generated\Split\SplitRegistry::create($this->clients)]);
+        $context = new SessionContext();
+        $registry = new MapperRegistry([
+            User::class => Generated\Split\SplitRegistry::create($this->clients, $context),
+        ], $context);
         $work = new UnitOfWork($registry, $this->client->getTransactionManager());
         $user = new User();
         $user->id = 1;
@@ -489,14 +532,12 @@ final class SqlContractTest extends TestCase
               </update>
             </mapper>
             XML);
-        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $this->client->update('CREATE TABLE records (id INTEGER PRIMARY KEY, rev INTEGER)');
         $this->client->insert('INSERT INTO records VALUES (1, 7)');
         $clients = new ClientRegistry();
         $clients->register('writer', fn() => $this->client);
-        $mapper = Generated\Revision\RevisionRegistry::create($clients);
+        $mapper = Generated\Revision\RevisionRegistry::create($clients, new SessionContext());
         $record = new RevisionedRecord();
         $tx = $this->client->getTransactionManager();
         $tx->beginTransaction();
@@ -643,7 +684,9 @@ final class SqlContractTest extends TestCase
         foreach (['id' => 1, 'name' => 'A', 'version' => 2] as $field => $value) {
             MapperHelper::assignKey($entity, $field, $value);
         }
-        $registry = new MapperRegistry([$entity::class => $this->mapper('examples/' . $fixture)]);
+        $registry = new MapperRegistry([
+            $entity::class => fn(SessionContext $context) => $this->mapper('examples/' . $fixture, $context),
+        ]);
         $work = new UnitOfWork($registry, $this->client->getTransactionManager());
         $work->snapshot($entity);
         return [$registry, $work, $entity];
@@ -653,7 +696,9 @@ final class SqlContractTest extends TestCase
     {
         $this->client->update('CREATE TABLE archetype_e2e_users (id INTEGER PRIMARY KEY, email TEXT, name TEXT)');
         $this->client->insert("INSERT INTO archetype_e2e_users VALUES (1, 'a@example.test', 'A'), (2, 'b@example.test', 'B')");
-        $registry = new MapperRegistry([User::class => $this->mapper('e2e/e2e-user')]);
+        $registry = new MapperRegistry([
+            User::class => fn(SessionContext $context) => $this->mapper('e2e/e2e-user', $context),
+        ]);
         $tx = $this->client->getTransactionManager();
         $work = new UnitOfWork($registry, $tx);
         $mapper = $registry->getMapper(User::class);
@@ -688,16 +733,14 @@ final class SqlContractTest extends TestCase
         self::assertSame($after, $this->client->select($read));
     }
 
-    private function mapper(string $fixture): object
+    private function mapper(string $fixture, SessionContext $context = new SessionContext()): object
     {
         $root = dirname(__DIR__, 2);
         $draft = (new MapperXmlParser())->parseDraft(file_get_contents($root . '/tests/fixtures/xml/' . $fixture . '.xml'));
         $draft->mapper->setClassPrefix('SqlContract');
         $mapping = (new MappingCompiler())->compileDraft($draft);
-        foreach ((new StubGenerator())->write($mapping, $root . '/var/generated') as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $registry = $mapping->mapper->getNamespace() . '\\SqlContractRegistry';
-        return $registry::create($this->clients);
+        return $registry::create($this->clients, $context);
     }
 }

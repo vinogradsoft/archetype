@@ -7,6 +7,7 @@ use Archetype\Codegen\Generator\Renderer\CacheDependencies;
 use Archetype\Codegen\Php\GeneratedNames;
 use Archetype\Codegen\Planning\MapperCachePlan;
 use Archetype\Database\ClientRegistryInterface;
+use Archetype\Mapper\SessionContext;
 
 final class RegistryGenerator
 {
@@ -32,14 +33,17 @@ final class RegistryGenerator
         $mapperArgs = CacheDependencies::arguments($cache->needsMapperCache());
         $body = <<<PHP
     public static function create(
-        ClientRegistryInterface \$clientRegistry{$cacheParameters},
+        ClientRegistryInterface \$clientRegistry,
+        SessionContext \$context{$cacheParameters},
     ): {$mapperShort}
     {
         \$dataAccess = new {$dataAccessShort}(\$clientRegistry{$dataAccessArgs});
         \$objectConstructor = new {$objectConstructorShort}();
-        return new {$mapperShort}(\$dataAccess, \$objectConstructor{$mapperArgs});
+        return new {$mapperShort}(\$dataAccess, \$objectConstructor, \$context{$mapperArgs});
     }
 PHP;
-        return $this->classes->render($namespace, $class, $body, imports: [ClientRegistryInterface::class]);
+        return $this->classes->render(
+            $namespace, $class, $body, imports: [ClientRegistryInterface::class, SessionContext::class],
+        );
     }
 }

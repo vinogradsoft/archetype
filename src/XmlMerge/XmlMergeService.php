@@ -4,7 +4,9 @@ declare(strict_types=1);
 namespace Archetype\XmlMerge;
 
 use Archetype\Codegen\MappingException;
+use Archetype\Codegen\Parser\MapperFactory;
 use Archetype\Codegen\Parser\MapperXmlDocument;
+use Archetype\Util\LocalPath;
 
 /** @phpstan-type ElementIndex array<string, array{type:string, nodes:non-empty-array<string,\DOMElement>}> */
 final class XmlMergeService
@@ -29,11 +31,13 @@ final class XmlMergeService
         $maxBytes = MapperXmlDocument::maxBytes();
         $fileSignatures = $this->captureXmlFileSignatures($files, $maxBytes);
 
-        /** @var array<string, array{doc:\DOMDocument, root:\DOMElement, index:ElementIndex}> $states */
+        /** @var array<array-key, array{doc:\DOMDocument, root:\DOMElement, index:ElementIndex}> $states */
         $states = [];
         $mapperKeyByFile = [];
         /** @var array<string, XmlMergeOrigin> $origins */
         $origins = [];
+        /** @var array<string, list<XmlMergeOrigin>> $repeatedOrigins */
+        $repeatedOrigins = [];
         /** @var list<XmlMergeConflict> $conflicts */
         $conflicts = [];
 
@@ -43,7 +47,7 @@ final class XmlMergeService
                 $root = MapperXmlDocument::root($xml, preserveCdata: true);
                 $children = MapperXmlDocument::elements($root);
             } catch (MappingException $error) {
-                throw new \RuntimeException("{$file}: " . $error->getMessage(), 0, $error);
+                throw new XmlInputException($file, $xml, $error);
             }
 
             $mapperKey = $this->mapperKey($root, $file);
@@ -63,8 +67,14 @@ final class XmlMergeService
                 ];
             }
 
-            $this->copyRootAttributes($root, $states[$mapperKey]['root']);
-            $origins[XmlMergeOrigin::key($mapperKey, 'mapper')] = new XmlMergeOrigin($mapperKey, 'mapper', null, $file);
+            $mergedRoot = $states[$mapperKey]['root'];
+            $this->copyRootAttributes($root, $mergedRoot);
+            // A fragment keyed by its interface can inherit an earlier namespace.
+            if ($root->hasAttribute('namespace') || !$mergedRoot->hasAttribute('namespace')) {
+                $origins[XmlMergeOrigin::key($mapperKey, 'mapper')] = new XmlMergeOrigin(
+                    $mapperKey, 'mapper', null, $file, line: $root->getLineNo(),
+                );
+            }
             foreach ($children as $incomingChild) {
                 $this->mergeChildNode(
                     $states[$mapperKey]['doc'],
@@ -74,6 +84,7 @@ final class XmlMergeService
                     $file,
                     $states[$mapperKey]['index'],
                     $origins,
+                    $repeatedOrigins,
                     $conflicts,
                 );
             }
@@ -91,7 +102,7 @@ final class XmlMergeService
         ksort($merged, \SORT_STRING);
         ksort($origins, \SORT_STRING);
 
-        $result = new XmlMergeResult($mapperKeyByFile, $merged, $origins, $conflicts);
+        $result = new XmlMergeResult($mapperKeyByFile, $merged, $origins, $conflicts, $repeatedOrigins);
         if ($failOnConflict && $result->hasConflicts()) {
             throw new XmlMergeException($result->conflicts);
         }
@@ -141,13 +152,16 @@ final class XmlMergeService
     /** @return array{dev:int,ino:int} */
     private function fileIdentity(string $file, string $phase, int $maxBytes): array
     {
+        if (!LocalPath::isLocal($file)) {
+            throw new \RuntimeException("Expected a local XML file ({$phase})");
+        }
         clearstatcache(true, $file);
 
         if (!is_file($file) || !is_readable($file)) {
             throw new \RuntimeException("XML file is not readable ({$phase}): {$file}");
         }
 
-        $real = realpath($file);
+        $real = LocalPath::resolve($file);
         if ($real === false || !is_file($real) || $real !== $file) {
             throw new \RuntimeException("XML file changed after validation: {$file}");
         }
@@ -165,7 +179,7 @@ final class XmlMergeService
 
     private function mapperKey(\DOMElement $root, string $file): string
     {
-        $namespace = MapperXmlDocument::normalizeNamespace($root->getAttribute('namespace'));
+        $namespace = MapperFactory::normalizeNamespace($root->getAttribute('namespace'));
         if ($namespace !== '') {
             return $namespace;
         }
@@ -227,6 +241,7 @@ final class XmlMergeService
     /**
      * @param ElementIndex $index
      * @param array<string, XmlMergeOrigin> $origins
+     * @param array<string, list<XmlMergeOrigin>> $repeatedOrigins
      * @param list<XmlMergeConflict> $conflicts
      */
     private function mergeChildNode(
@@ -237,6 +252,7 @@ final class XmlMergeService
         string $sourceFile,
         array &$index,
         array &$origins,
+        array &$repeatedOrigins,
         array &$conflicts
     ): void {
         $meta = $this->nodeMeta($incomingChild);
@@ -251,9 +267,16 @@ final class XmlMergeService
             $kind = $incomingChild->tagName;
             $id = $incomingChild->getAttribute('id');
             if ($id !== '' && in_array($kind, ['embeddableMap', 'propertyMap', 'writeMap', 'criteria', 'projection', 'pagination'], true)) {
-                $origins[XmlMergeOrigin::key($mapperKey, $kind, $id)] = new XmlMergeOrigin(
+                $key = XmlMergeOrigin::key($mapperKey, $kind, $id);
+                $origin = new XmlMergeOrigin(
                     $mapperKey, $kind, $id, $sourceFile, line: $incomingChild->getLineNo(),
+                    memberLines: $this->memberLines($incomingChild),
                 );
+                if (isset($origins[$key])) {
+                    $repeatedOrigins[$key] ??= [$origins[$key]];
+                    $repeatedOrigins[$key][] = $origin;
+                }
+                $origins[$key] = $origin;
             }
             $targetRoot->appendChild($imported);
             return;
@@ -299,6 +322,19 @@ final class XmlMergeService
         }
         $nodes[$key] = $imported;
         $index[$groupKey] = ['type' => $meta['type'], 'nodes' => $nodes];
-        $origins[$key] = new XmlMergeOrigin($mapperKey, $meta['kind'], $meta['id'], $sourceFile, $profile, $incomingChild->getLineNo());
+        $origins[$key] = new XmlMergeOrigin(
+            $mapperKey, $meta['kind'], $meta['id'], $sourceFile, $profile, $incomingChild->getLineNo(),
+            $meta['kind'] === 'resultMap' ? $this->memberLines($incomingChild) : [],
+        );
+    }
+
+    /** @return list<int> Serializing XML folds newlines between attributes but preserves element order. */
+    private function memberLines(\DOMElement $definition): array
+    {
+        $lines = [];
+        foreach ($definition->getElementsByTagName('*') as $member) {
+            $lines[] = $member->getLineNo();
+        }
+        return $lines;
     }
 }

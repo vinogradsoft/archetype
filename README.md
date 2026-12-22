@@ -1,6 +1,11 @@
 # Archetype
 
+> [!WARNING]
+> **Pre-release software.** Archetype is under active development. APIs, mappings and generated code can change between commits. Use a disposable database for evaluation. Avoid production data until a stable release.
+
 [English documentation](docs/en/index.md) · [Документация на русском](docs/ru/index.md) · [Contributing](CONTRIBUTING.md)
+
+Composer archives omit the guides. [Browse the documentation on GitHub](https://github.com/vinogradsoft/archetype/tree/main/docs) and select the revision shown by `composer show vinogradsoft/archetype` to match your installation.
 
 Archetype is an experimental Data Mapper ORM for PHP 8.4+. You write the SQL and the PHP interface you want to call. At build time, Archetype checks that the two agree and generates the PHP code that binds arguments, runs queries and builds objects.
 
@@ -36,15 +41,28 @@ Each method has a statement with the same name. The result map tells Archetype h
 </update>
 ```
 
-With the generated mapper and its unit of work connected to the same database, the application can edit the station directly.
+Create one `SessionContext` for the unit of work. It holds the managed objects and their original values from the first read. Here `$clients` contains the database client `$db`.
 
 ```php
+use App\Weather\Station;
+use App\Weather\WeatherRegistry;
+use Archetype\Mapper\MapperRegistry;
+use Archetype\Mapper\SessionContext;
+use Archetype\Mapper\UnitOfWork;
+
+$context = new SessionContext();
+$weather = WeatherRegistry::create($clients, $context);
+$mappers = new MapperRegistry([Station::class => $weather], $context);
+$work = new UnitOfWork($mappers, $db->getTransactionManager());
+
 $station = $weather->readStation('MSK-01');
 $station->temperature = 15;
 $work->flush();
 ```
 
 `readStation()` binds `'MSK-01'` to `#{code}`. The assignment changes the PHP object. When `flush()` detects the change, it uses `update="changeTemperature"` to find the SQL above. The `Station` class needs no database methods.
+
+When upgrading from a build that injected maps on first use, [migrate the factories and regenerate all classes together](docs/en/runtime.md#upgrade-to-sessioncontext).
 
 ## Try it locally
 
@@ -58,6 +76,8 @@ composer demo
 ```
 
 You should see `12` and then `15`. To see what `flush()` does, comment out just that line in [run.php](https://github.com/vinogradsoft/archetype-examples/blob/main/run.php) and run `composer demo` again. The second query now reads `12` from SQLite.
+
+The demo uses the revision in its own `composer.lock`. If you update it to a build that requires `SessionContext`, use the shared context shown above in `run.php` and rerun `composer demo` to regenerate the classes.
 
 Build the same application step by step [in English](docs/en/getting-started.md) or [на русском](docs/ru/tutorials/getting-started.md).
 
@@ -84,7 +104,7 @@ php bin/archetype codegen --in tests/fixtures/xml/e2e --out var/generated --dry-
 
 [`explain`](docs/en/cli.md#explain-a-mapper-statement) shows how a statement binds parameters, builds SQL and reads or writes objects. To remove obsolete classes on rebuild, use [`codegen --managed`](docs/en/cli.md#removing-obsolete-classes-on-rebuild) with a dedicated directory and the complete set of inputs.
 
-Archetype is under active development. Check the [changelog](CHANGELOG.md) before upgrading. Feedback is especially helpful when it includes the mapping, the SQL you expected and what happened instead. See [Contributing](CONTRIBUTING.md) for test instructions and [Security](SECURITY.md) for private reports.
+Check the [changelog](CHANGELOG.md) before upgrading. Feedback is especially helpful when it includes the mapping, the SQL you expected and what happened instead. See [Contributing](CONTRIBUTING.md) for test instructions and [Security](SECURITY.md) for private reports.
 
 ## Further reading
 

@@ -7,20 +7,12 @@ use Archetype\Tool\SchemaOptions;
 use Archetype\Tool\SchemaTool;
 use Archetype\Tool\ToolException;
 use PHPUnit\Framework\TestCase;
+use Test\Support\SchemaFixtures;
 
 /** @group security */
 final class SchemaToolJsonInputTest extends TestCase
 {
-    /** @var list<string> */
-    private array $files = [];
-
-    protected function tearDown(): void
-    {
-        foreach ($this->files as $path) {
-            unlink($path);
-        }
-        parent::tearDown();
-    }
+    use SchemaFixtures;
 
     public function testExplicitlyEmptySchemaCanDescribeTableRemoval(): void
     {
@@ -168,6 +160,19 @@ final class SchemaToolJsonInputTest extends TestCase
         }
     }
 
+    public function testMaximumIntegerLimitAllowsSmallSnapshotsAndPlans(): void
+    {
+        $this->withEnv('ARCHETYPE_SCHEMA_MAX_JSON_BYTES', (string)PHP_INT_MAX, function (): void {
+            $from = $this->writeFile('{"driver":"pgsql","tables":{}}');
+            $to = $this->writeFile('{"driver":"pgsql","tables":{"items":{"columns":{"id":{"type":"int","nullable":false}}}}}');
+            $path = $this->writeFile('');
+            $tool = new SchemaTool();
+            $tool->execute(new SchemaOptions(action: 'plan', from: $from, to: $to, out: $path));
+            $result = $tool->execute(new SchemaOptions(action: 'plan', verifyChain: $path));
+            self::assertTrue($result->planInfo['verified']);
+        });
+    }
+
     public function testSnapshotJsonSizeLimitRejectsLargeInputBeforeDecode(): void
     {
         $this->withEnv('ARCHETYPE_SCHEMA_MAX_JSON_BYTES', '100', function (): void {
@@ -196,34 +201,7 @@ final class SchemaToolJsonInputTest extends TestCase
     public function testManualApprovalPlanJsonSizeLimitRejectsLargeInput(): void
     {
         $this->withEnv('ARCHETYPE_SCHEMA_MAX_JSON_BYTES', '4096', function (): void {
-            $fromFile = $this->writeSnapshot([
-                'driver' => 'pgsql',
-                'tables' => [
-                    'users' => [
-                        'columns' => [
-                            'id' => ['type' => 'int', 'nullable' => false, 'default' => null],
-                            'name' => ['type' => 'text', 'nullable' => true, 'default' => null],
-                        ],
-                        'primaryKey' => ['id'],
-                        'foreignKeys' => [],
-                        'indexes' => [],
-                    ],
-                ],
-            ]);
-            $toFile = $this->writeSnapshot([
-                'driver' => 'pgsql',
-                'tables' => [
-                    'users' => [
-                        'columns' => [
-                            'id' => ['type' => 'int', 'nullable' => false, 'default' => null],
-                            'full_name' => ['type' => 'text', 'nullable' => true, 'default' => null],
-                        ],
-                        'primaryKey' => ['id'],
-                        'foreignKeys' => [],
-                        'indexes' => [],
-                    ],
-                ],
-            ]);
+            [$fromFile, $toFile] = $this->renameCandidateSnapshots();
 
             $planFile = $this->writeFile(str_repeat('x', 8192));
 
@@ -244,27 +222,6 @@ final class SchemaToolJsonInputTest extends TestCase
                 self::assertStringContainsString('Plan JSON is too large', $e->getMessage());
             }
         });
-    }
-
-    /**
-     * @param array<string,mixed> $snapshot
-     */
-    private function writeSnapshot(array $snapshot): string
-    {
-        return $this->writeFile((string)json_encode($snapshot));
-    }
-
-    private function writeFile(string $content): string
-    {
-        $file = tempnam(sys_get_temp_dir(), 'schema_json_');
-        if ($file === false) {
-            self::fail('Failed to create temp file');
-        }
-        $this->files[] = $file;
-        if (file_put_contents($file, $content) === false) {
-            self::fail('Failed to write temp file');
-        }
-        return $file;
     }
 
     /**

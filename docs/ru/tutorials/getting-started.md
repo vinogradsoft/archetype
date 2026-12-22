@@ -37,7 +37,7 @@ cd weather
 }
 ```
 
-Укажите Composer, где найти Archetype на GitHub. Вторая команда установит текущую версию ветки `main` и запишет идентификатор коммита в `composer.lock`.
+Archetype пока в разработке. Для примера используйте тестовые данные. Вторая команда выбирает ветку разработки `dev-main` и записывает идентификатор коммита в `composer.lock`. Предупреждение проекта при установке Composer показывает только в клоне самой библиотеки.
 
 ```sh
 composer config repositories.archetype vcs https://github.com/vinogradsoft/archetype
@@ -116,13 +116,15 @@ php vendor/bin/archetype diagnostics --in mappers --no-sql --strict
 php vendor/bin/archetype codegen --in mappers --out var/generated
 ```
 
-Обе команды работают с исходниками, поэтому таблица пока не нужна. Загляните в `var/generated/App/Weather/`. Оттуда скрипт ниже возьмёт `WeatherRegistry`, а в `WeatherDataAccess.php` можно найти ваш `SELECT`. Изменив интерфейс или маппинг, повторите генерацию.
+Обе команды работают с исходниками, поэтому таблица пока не нужна. Загляните в `var/generated/App/Weather/`. Оттуда скрипт ниже возьмёт `WeatherRegistry`, а в `WeatherDataAccess.php` можно найти ваш `SELECT`. В `WeatherObjectConstructor.php` найдите `new \App\Weather\Station()` и приведение `temperature` к `int`. После изменения интерфейса, маппинга или [конструктора модели](../reference/result-mapping.md#когда-вызывается-конструктор) повторите генерацию.
 
 ## Прочитайте и измените показание
 
 Сначала скрипт создаёт таблицу и одну запись со значением `12`. Клиент `$db` здесь один, потому что каждое новое соединение с `sqlite::memory:` получило бы собственную пустую базу.
 
 Обратите внимание на три соседние строки в конце скрипта. Присваивание меняет объект в памяти. Вызов `flush()` записывает новое значение в таблицу. Затем `clearManagedState()` убирает из маппера уже загруженные объекты, чтобы повторное чтение проверило именно содержимое таблицы.
+
+Передайте один `SessionContext` в `WeatherRegistry::create()` и `MapperRegistry`. Тогда `UnitOfWork` увидит станцию с первого чтения через `$weather`. Можно также [создавать маппер лениво](../reference/identity-map.md#как-разделить-одну-карту-между-мапперами).
 
 ### `run.php`
 
@@ -136,6 +138,7 @@ use Archetype\Database\AbstractPdoDatabaseAccess;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
 use Archetype\Mapper\MapperRegistry;
+use Archetype\Mapper\SessionContext;
 use Archetype\Mapper\UnitOfWork;
 
 require __DIR__ . '/vendor/autoload.php';
@@ -151,8 +154,9 @@ $db->update("INSERT INTO weather_stations VALUES ('MSK-01', 12)");
 
 $clients = new ClientRegistry();
 $clients->register('default', static fn() => $db);
-$mappers = new MapperRegistry([Station::class => WeatherRegistry::create($clients)]);
-$weather = $mappers->getMapper(Station::class);
+$context = new SessionContext();
+$weather = WeatherRegistry::create($clients, $context);
+$mappers = new MapperRegistry([Station::class => $weather], $context);
 $work = new UnitOfWork($mappers, $db->getTransactionManager());
 
 $station = $weather->readStation('MSK-01');
@@ -172,6 +176,12 @@ echo $weather->readStation('MSK-01')->temperature, PHP_EOL;
 ```
 
 **Попробуйте убрать только `$work->flush();`.** Оставьте очистку состояния и запустите скрипт ещё раз. Вы увидите `12` дважды. Объект успел измениться, но SQL для записи так и не выполнился. Верните строку с `flush()` перед следующим уроком.
+
+Теперь вставьте `$weather->changeTemperature($station);` перед `$work->flush();`.
+Вы снова увидите `12` и `15`. Прямой вызов записал температуру и обновил снимок
+станции. Поэтому `flush()` не повторил `UPDATE`. Для обычной правки достаточно
+одного `flush()`. Уберите дополнительную строку. Для других запросов проверьте
+[условия обновления снимка](../reference/identity-map.md#запись-и-сброс).
 
 Если PHP не нашёл `WeatherRegistry`, проверьте [пути PSR-4](../reference/installation.md#автозагрузка-сгенерированных-классов), выполните `composer dump-autoload` после их изменения и повторите генерацию. При ошибке `could not find driver` убедитесь, что в выводе `php -m` есть `pdo_sqlite`.
 

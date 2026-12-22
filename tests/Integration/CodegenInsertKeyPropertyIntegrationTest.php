@@ -10,8 +10,12 @@ use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
 use Archetype\Database\TransactionExecutor;
 use Archetype\Mapper\MapperRegistry;
+use Archetype\Mapper\SessionContext;
 use Archetype\Mapper\UnitOfWork;
 use PHPUnit\Framework\TestCase;
+use Test\Support\GeneratedClasses;
+use Test\Support\GeneratedClassSource;
+use Test\Support\ProjectRoot;
 use Test\Support\SqliteAccess;
 
 final class CodegenInsertKeyPropertyIntegrationTest extends TestCase
@@ -50,14 +54,13 @@ final class CodegenInsertKeyPropertyIntegrationTest extends TestCase
   </insert>
 </mapper>
 XML);
-        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $clients = new ClientRegistry();
         $clients->register('default', fn() => new PdoClient(new SqliteAccess([])));
         $clients->get('default')->update('CREATE TABLE tags (id INTEGER PRIMARY KEY, label TEXT UNIQUE)');
         $this->tx = $clients->get('default')->getTransactionManager();
-        return new \Test\Generated\Keys\KeysRepository(\Test\Generated\Keys\KeysRegistry::create($clients));
+        $mapper = \Test\Generated\Keys\KeysRegistry::create($clients, new SessionContext());
+        return new \Test\Generated\Keys\KeysRepository($mapper);
     }
 
     /** @requires extension pdo_sqlite */
@@ -74,15 +77,20 @@ XML);
   </insert>
 </mapper>
 XML);
-        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
-            require_once $file;
-        }
+        $state = $mapping->writes->operations['TagMap']->insert->insertState;
+        self::assertSame('id', $state->generatedProperty);
+        self::assertTrue($state->readIdentityAfter);
+        self::assertTrue($state->snapshotAfter);
+        self::assertNull($state->capture);
+        self::assertSame([], $state->snapshotPatch);
+        self::assertNull($state->assignedProperties);
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $db = new PdoClient(new SqliteAccess([]));
         $db->update('CREATE TABLE tags (id INTEGER PRIMARY KEY, label TEXT)');
         $clients = new ClientRegistry();
         $clients->register('default', static fn() => $db);
-        $mapper = \Test\Generated\HydratedTags\HydratedTagsRegistry::create($clients);
-        $registry = new MapperRegistry([KeyTag::class => $mapper]);
+        $mapper = \Test\Generated\HydratedTags\HydratedTagsRegistry::create($clients, new SessionContext());
+        $registry = new MapperRegistry([KeyTag::class => $mapper], $mapper->sessionContext());
         $work = new UnitOfWork($registry, $db->getTransactionManager());
         $tag = new KeyTag();
         $work->add($tag);
@@ -164,14 +172,17 @@ XML);
   <insert id="save" keyProperty="tag.id">INSERT INTO tags DEFAULT VALUES</insert>
 </mapper>
 XML);
-        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
-            require_once $file;
-        }
+        $output = (new StubGenerator())->generate($mapping);
+        $source = new GeneratedClassSource($output->all()['Test/Generated/SetterKeys/SetterKeysMapper.php'], $mapping->symbols->mapper);
+        $save = $source->publicMethod('save');
+        self::assertStringContainsString('$__previousKey = $tag->getId();', $save);
+        self::assertStringContainsString('addAfterRollbackCallback(static fn() => $tag->setId($__previousKey))', $save);
+        GeneratedClasses::load($output);
         $clients = new ClientRegistry();
         $clients->register('default', fn() => new PdoClient(new SqliteAccess([])));
         $clients->get('default')->update('CREATE TABLE tags (id INTEGER PRIMARY KEY)');
         $tx = $clients->get('default')->getTransactionManager();
-        $writer = \Test\Generated\SetterKeys\SetterKeysRegistry::create($clients);
+        $writer = \Test\Generated\SetterKeys\SetterKeysRegistry::create($clients, new SessionContext());
         $tx->beginTransaction();
         $tag = new SetterTag();
         $writer->save($tag);
@@ -191,14 +202,12 @@ XML);
   <insert id="save" keyProperty="tag.stored_id">INSERT INTO tags DEFAULT VALUES</insert>
 </mapper>
 XML);
-        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $clients = new ClientRegistry();
         $clients->register('default', fn() => new PdoClient(new SqliteAccess([])));
         $db = $clients->get('default');
         $db->update('CREATE TABLE tags (id INTEGER PRIMARY KEY)');
-        $writer = \Test\Generated\AliasedKeys\AliasedKeysRegistry::create($clients);
+        $writer = \Test\Generated\AliasedKeys\AliasedKeysRegistry::create($clients, new SessionContext());
         $tag = new SetterTag();
         $tag->setId(42);
         $tx = $db->getTransactionManager();
@@ -299,11 +308,11 @@ XML);
     {
         $compiler = new MappingCompiler();
         $generator = new StubGenerator();
-        $path = $this->rootPath('tests/fixtures/xml/insert/insert-keyproperty-lastinsert.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/insert/insert-keyproperty-lastinsert.xml');
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
-        $files = $generator->generate($mapping);
+        $files = $generator->generate($mapping)->all();
 
         $mapperPath = 'Archetype/Codegen/User/ExampleUserKey/ExampleUserKeyMapper.php';
         $dataAccessPath = 'Archetype/Codegen/User/ExampleUserKey/ExampleUserKeyDataAccess.php';
@@ -311,26 +320,21 @@ XML);
         $this->assertArrayHasKey($mapperPath, $files);
         $this->assertArrayHasKey($dataAccessPath, $files);
 
-        $mapperCode = $files[$mapperPath];
-        $dataAccessCode = $files[$dataAccessPath];
+        $mapper = new GeneratedClassSource($files[$mapperPath], $mapping->symbols->mapper);
+        $dataAccess = new GeneratedClassSource($files[$dataAccessPath], $mapping->symbols->dataAccess);
+        $insert = $mapper->publicMethod('insertUser');
 
-        $this->assertStringContainsString('function insertUser', $mapperCode);
-        $this->assertStringContainsString(': int', $mapperCode);
-        $this->assertStringContainsString('$result = $this->dataAccess->insertUser', $mapperCode);
-        $this->assertStringContainsString("\$value = \$result['lastInsertId'];", $mapperCode);
+        self::assertStringContainsString('): int', $insert);
+        self::assertStringContainsString('$result = $this->dataAccess->insertUser($user, $username, $uuid)', $insert);
+        self::assertStringContainsString("\$value = \$result['lastInsertId'];", $insert);
         $this->assertStringContainsString(
             '\\Archetype\\Codegen\\Runtime\\MapperHelper::assignKey($user, \'id\', $cast);',
-            $mapperCode
+            $insert
         );
-        $this->assertStringNotContainsString('private function assignKey', $mapperCode);
+        self::assertFalse($mapper->hasMethod('assignKey'));
 
-        $this->assertStringNotContainsString('__selectKeyForInsertUser', $dataAccessCode);
-    }
-
-    private function rootPath(string $relative): string
-    {
-        $root = dirname(__DIR__, 2);
-        return rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $relative;
+        self::assertFalse($dataAccess->hasMethod('__selectKeyForInsertUser'));
+        self::assertStringNotContainsString('__selectKeyForInsertUser(', $dataAccess->publicMethod('insertUser'));
     }
 }
 

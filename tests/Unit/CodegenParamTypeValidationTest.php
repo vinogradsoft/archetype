@@ -6,6 +6,7 @@ namespace Test\Unit;
 use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\MappingException;
 use PHPUnit\Framework\TestCase;
+use Test\Support\ProjectRoot;
 
 final class CodegenParamTypeValidationTest extends TestCase
 {
@@ -20,7 +21,7 @@ final class CodegenParamTypeValidationTest extends TestCase
             XML, ParameterValidationMethods::class);
 
         $statement = $mapper->getStatement('compare');
-        $signature = $statement->getMethodSignature();
+        $signature = $statement->signature;
         self::assertSame(['value', 'left', 'right', 'count', 'options'], $statement->getParamOrder());
         self::assertTrue($signature->parameters['left']->allowsNull);
         self::assertFalse($signature->parameters['right']->allowsNull);
@@ -41,7 +42,7 @@ final class CodegenParamTypeValidationTest extends TestCase
             XML;
         $parser = new MappingCompiler();
         $inferred = $parser->validateXml($xml)->getStatement('raw');
-        self::assertNull($inferred->getMethodSignature());
+        self::assertNull($inferred->signature);
         self::assertSame(['second', 'first'], $inferred->getParamOrder());
         self::assertSame('array', $inferred->getReturnType());
 
@@ -57,7 +58,7 @@ final class CodegenParamTypeValidationTest extends TestCase
         }
         self::assertSame(['first', 'second'], $declared->getParamOrder());
         self::assertNull($declared->getReturnType());
-        self::assertSame('array', $declared->getSelectResultType());
+        self::assertSame('array', $declared->select?->resultType);
         self::assertSame(["Return type 'mixed' for select is allowed but not recommended: raw"], $warnings);
     }
 
@@ -73,7 +74,9 @@ final class CodegenParamTypeValidationTest extends TestCase
             (new MappingCompiler())->validateXml($xml, ParameterValidationMethods::class);
             self::fail('A malformed method contract passed validation.');
         } catch (MappingException $error) {
-            self::assertSame($message, $error->getMessage());
+            self::assertSame($message, $error->description);
+            self::assertSame('find', $error->statementId);
+            self::assertSame(1, $error->xmlLine);
         }
     }
 
@@ -109,7 +112,7 @@ final class CodegenParamTypeValidationTest extends TestCase
     public function testRejectsUnionParamType(): void
     {
         $parser = new MappingCompiler();
-        $path = $this->rootPath('tests/fixtures/xml/params/invalid-union.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/params/invalid-union.xml');
 
         $this->assertFileExists($path);
         $this->expectException(MappingException::class);
@@ -119,7 +122,7 @@ final class CodegenParamTypeValidationTest extends TestCase
     public function testAllowsNullableParamType(): void
     {
         $parser = new MappingCompiler();
-        $path = $this->rootPath('tests/fixtures/xml/params/nullable-param.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/params/nullable-param.xml');
 
         $this->assertFileExists($path);
         $mapper = $parser->validateFile($path);
@@ -132,13 +135,7 @@ final class CodegenParamTypeValidationTest extends TestCase
         $statement = $mapper->getStatement('getUser');
         $this->assertNotNull($statement);
         $this->assertSame('Archetype\\Codegen\\User\\ExampleUser\\User', $statement->getReturnType());
-        $this->assertTrue($statement->returnAllowsNull());
-    }
-
-    private function rootPath(string $relative): string
-    {
-        $root = dirname(__DIR__, 2);
-        return rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $relative;
+        $this->assertTrue($statement->signature->returnType->allowsNull ?? false);
     }
 }
 

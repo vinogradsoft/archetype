@@ -50,7 +50,22 @@ final class TestExpressionParser
         $offset = $tokens->offset;
         $kind = ExpressionKind::from($tokens->token);
         $tokens->advance();
-        return SqlExpression::operation($kind, $offset, $left, $this->unary($tokens));
+        $right = $this->unary($tokens);
+        // A loose PHP comparison with null would drop predicates for values such as 0 and false.
+        $nullTest = match ($kind) {
+            ExpressionKind::Equal => ExpressionKind::IsNull,
+            ExpressionKind::NotEqual => ExpressionKind::IsNotNull,
+            default => null,
+        };
+        if ($nullTest !== null) {
+            if ($right->isNullLiteral()) {
+                return SqlExpression::operation($nullTest, $offset, $left);
+            }
+            if ($left->isNullLiteral()) {
+                return SqlExpression::operation($nullTest, $offset, $right);
+            }
+        }
+        return SqlExpression::operation($kind, $offset, $left, $right);
     }
 
     private function unary(ExpressionLexer $tokens): SqlExpression
@@ -66,12 +81,17 @@ final class TestExpressionParser
         if ($type !== '(' && $type !== '!') {
             throw $tokens->error('Unexpected token');
         }
+        $tokens->enterNesting();
         $tokens->advance();
         if ($type === '(') {
             $inner = $this->parseOr($tokens);
             $tokens->expect(')');
-            return SqlExpression::operation(ExpressionKind::Group, $offset, $inner);
+            $kind = ExpressionKind::Group;
+        } else {
+            $inner = $this->unary($tokens);
+            $kind = ExpressionKind::Not;
         }
-        return SqlExpression::operation(ExpressionKind::Not, $offset, $this->unary($tokens));
+        $tokens->leaveNesting();
+        return SqlExpression::operation($kind, $offset, $inner);
     }
 }

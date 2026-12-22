@@ -8,6 +8,7 @@
 !/.env.example
 /phpunit.xml
 /phpstan.neon
+/infection.json5
 
 # Generated code, caches and test output
 /var/
@@ -41,17 +42,12 @@ nbproject/
 /.agents/
 /.codex/
 /.codex-staging/
-CLAUDE.md
-AGENTS.md
-/WORK/
+# Share the root guide and keep checkout-specific instructions local.
+/AGENTS.override.md
 /__*/
 /_data/
 /docs/_*.md
 /docs/tmp/
 /docs/ru/_template.md
-*-audit/
+/*-audit/
 /docs/reference/*_RU.md
-/schema.json
-/schema-new.json
-perevod.md
-Dynamic_SQL.md

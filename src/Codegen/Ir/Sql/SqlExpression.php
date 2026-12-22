@@ -44,7 +44,8 @@ final readonly class SqlExpression
     {
         $valid = match ($kind) {
             ExpressionKind::Literal, ExpressionKind::Path => false,
-            ExpressionKind::Group, ExpressionKind::Not, ExpressionKind::Trim, ExpressionKind::Upper => count($operands) === 1,
+            ExpressionKind::Group, ExpressionKind::Not, ExpressionKind::IsNull, ExpressionKind::IsNotNull,
+            ExpressionKind::Trim, ExpressionKind::Upper => count($operands) === 1,
             ExpressionKind::Concat => count($operands) >= 2,
             default => count($operands) === 2,
         };
@@ -75,6 +76,21 @@ final readonly class SqlExpression
 
     public function getDirectParam(): ?string
     {
-        return $this->kind === ExpressionKind::Group ? $this->operands[0]->getDirectParam() : $this->path;
+        return $this->ungrouped()->path;
+    }
+
+    public function isNullLiteral(): bool
+    {
+        $expr = $this->ungrouped();
+        return $expr->kind === ExpressionKind::Literal && $expr->literal === null;
+    }
+
+    private function ungrouped(): self
+    {
+        $expr = $this;
+        while ($expr->kind === ExpressionKind::Group) {
+            $expr = $expr->operands[0];
+        }
+        return $expr;
     }
 }

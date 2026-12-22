@@ -25,13 +25,27 @@ final readonly class PhpMethodSignature
     /** @return array{string, string} */
     public static function parameters(\ReflectionMethod $method): array
     {
-        $parameters = [];
+        $names = array_map(static fn(\ReflectionParameter $p): string => $p->getName(), $method->getParameters());
+        return [self::declaration($method), self::arguments($names, $method->isVariadic())];
+    }
+
+    public static function declaration(\ReflectionMethod $method): string
+    {
+        return implode(', ', array_map(self::renderReflectionParam(...), $method->getParameters()));
+    }
+
+    /**
+     * @param string[] $names In declaration order.
+     * @param array<string, string> $variables Local variables to forward in place of particular inputs.
+     */
+    public static function arguments(array $names, bool $variadic, array $variables = []): string
+    {
         $arguments = [];
-        foreach ($method->getParameters() as $parameter) {
-            $parameters[] = self::renderReflectionParam($parameter);
-            $arguments[] = ($parameter->isVariadic() ? '...$' : '$') . $parameter->getName();
+        $last = $variadic ? array_key_last($names) : null;
+        foreach ($names as $index => $name) {
+            $arguments[] = ($index === $last ? '...' : '') . ($variables[$name] ?? '$' . $name);
         }
-        return [implode(', ', $parameters), implode(', ', $arguments)];
+        return implode(', ', $arguments);
     }
 
     private static function returnType(\ReflectionMethod $method): string
@@ -73,6 +87,9 @@ final readonly class PhpMethodSignature
             if (str_contains($constant, '::')) {
                 [$class, $member] = explode('::', $constant, 2);
                 $class = self::resolveClassName($class, $scope);
+                if (!class_exists($class) && !interface_exists($class, false)) {
+                    throw new \RuntimeException("Unknown class or interface for default constant {$class}::{$member}");
+                }
                 $ref = new \ReflectionClassConstant($class, $member);
                 if ($ref->isPrivate()) {
                     throw new \RuntimeException("Cannot reference private default constant {$class}::{$member} in generated code");
@@ -112,7 +129,7 @@ final readonly class PhpMethodSignature
         if ($scope !== null && strtolower($name) === 'self') {
             return $scope->getName();
         }
-        if ($scope !== null && strtolower($name) === 'parent' && ($parent = $scope->getParentClass())) {
+        if ($scope !== null && strtolower($name) === 'parent' && ($parent = $scope->getParentClass()) !== false) {
             return $parent->getName();
         }
         return ltrim($name, '\\');

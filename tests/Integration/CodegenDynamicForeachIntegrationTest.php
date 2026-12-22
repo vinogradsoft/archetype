@@ -8,8 +8,43 @@ use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\MappingException;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
+use Archetype\Mapper\SessionContext;
+use Archetype\Mapping\Delete;
+use Archetype\Mapping\Mapper;
+use Archetype\Mapping\Update;
+use Archetype\Query\RawExpression;
+use Archetype\Sql\SqlDialect;
 use PHPUnit\Framework\TestCase;
+use Test\Support\GeneratedClasses;
+use Test\Support\GeneratedClassSource;
+use Test\Support\ProjectRoot;
 use Test\Support\SqliteAccess;
+
+#[Mapper('Test\Generated\GuardAttributes')]
+interface GuardedWrites
+{
+    public const string FILTER = <<<'XML'
+<where>
+  <choose>
+    <when test="ids != null">
+      <foreach collection="ids" item="id" open="id IN (" separator="," close=")">
+        <if test="id != null">#{id}</if>
+      </foreach>
+    </when>
+    <otherwise>1=0</otherwise>
+  </choose>
+</where>
+XML;
+
+    #[Delete('DELETE FROM entries ' . self::FILTER)]
+    public function remove(?array $ids): int;
+
+    #[Update('UPDATE entries SET active=0 ' . self::FILTER)]
+    public function disable(?array $ids): int;
+
+    #[Update('UPDATE entries SET active=(SELECT 0 WHERE 1=1) <if test="id != null"><trim prefix="WHERE">id=#{id}</trim></if>')]
+    public function disableOne(?int $id): int;
+}
 
 final class CodegenDynamicForeachIntegrationTest extends TestCase
 {
@@ -72,9 +107,7 @@ final class CodegenDynamicForeachIntegrationTest extends TestCase
   </select>
 </mapper>
 XML);
-        foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
     }
 
     private function repository(): IterationMethods
@@ -83,14 +116,91 @@ XML);
         $clients->register('default', fn() => new PdoClient(new SqliteAccess([])));
         $db = $clients->get('default');
         $db->update('CREATE TABLE entries (id INTEGER PRIMARY KEY, bucket INTEGER, tenant_id INTEGER, label TEXT)');
-        $db->update("INSERT INTO entries VALUES (1, 10, 11, 'a'), (2, 10, 3, 'a'), (3, 20, 11, 'b')");
-        return new \Test\Generated\Iteration\IterationRepository(\Test\Generated\Iteration\IterationRegistry::create($clients));
+        $db->update("INSERT INTO entries VALUES (0, 10, 12, 'z'), (1, 10, 11, 'a'), (2, 10, 3, 'a'), (3, 20, 11, 'b')");
+        $mapper = \Test\Generated\Iteration\IterationRegistry::create($clients, new SessionContext());
+        return new \Test\Generated\Iteration\IterationRepository($mapper);
     }
 
     public function testLoopLocalCannotReplaceTheTenantParameter(): void
     {
         $rows = $this->repository()->byIds(11, [null, 1, 2, 3]);
         self::assertSame([1, 3], array_column($rows, 'id'));
+    }
+
+    public function testNullCheckKeepsZeroInLoop(): void
+    {
+        $rows = $this->repository()->byIds(12, [null, 0]);
+        self::assertSame([0], array_column($rows, 'id'));
+    }
+
+    public function testEmptyWritePredicateCannotRemoveAllRows(): void
+    {
+        $compiler = new MappingCompiler();
+        $filter = GuardedWrites::FILTER;
+        $xml = <<<XML
+<mapper namespace="Test\Generated\GuardXml" interface="Test\Integration\GuardedWrites">
+  <delete id="remove">DELETE FROM entries {$filter}</delete>
+  <update id="disable">UPDATE entries SET active=0 {$filter}</update>
+  <update id="disableOne">UPDATE entries SET active=(SELECT 0 WHERE 1=1)
+    <if test="id != null"><trim prefix="WHERE">id=#{id}</trim></if>
+  </update>
+</mapper>
+XML;
+        foreach ([$compiler->compileXml($xml), $compiler->compileAttributes(GuardedWrites::class)] as $mapping) {
+            GeneratedClasses::load((new StubGenerator())->generate($mapping));
+            $clients = new ClientRegistry();
+            $db = new PdoClient(new SqliteAccess([]));
+            $clients->register('default', static fn() => $db);
+            $db->update('CREATE TABLE entries (id INTEGER PRIMARY KEY, active INTEGER)');
+            $db->insert('INSERT INTO entries VALUES (0,1),(1,1),(2,1)');
+            $mapper = ($mapping->symbols->registry)::create($clients, new SessionContext());
+            $calls = [];
+            $db->setLogger(static function (string $kind, string $sql, ?array $args) use (&$calls): void {
+                $calls[] = [$sql, $args];
+            });
+            foreach ([['remove', []], ['disable', []], ['remove', [null]], ['disable', [null, null]], ['disableOne', null]] as [$method, $argument]) {
+                try {
+                    $mapper->{$method}($argument);
+                    self::fail('Empty predicate reached the database');
+                } catch (\RuntimeException $error) {
+                    self::assertStringContainsString('WHERE', $error->getMessage());
+                }
+            }
+            self::assertSame([], $calls);
+            self::assertSame(0, $mapper->remove(null));
+            self::assertSame(['DELETE FROM entries WHERE 1=0', null], $calls[0]);
+            self::assertSame(1, $mapper->remove([0]));
+            self::assertSame([0], array_values($calls[1][1]));
+            self::assertSame([1, 2], array_column($db->select('SELECT id FROM entries WHERE active=1 ORDER BY id'), 'id'));
+            self::assertSame(1, $mapper->disableOne(2));
+            $calls = [];
+            self::assertSame(1, $mapper->disable([null, 1, 42]));
+            self::assertCount(1, $calls);
+            self::assertSame([1, 42], array_values($calls[0][1]));
+            self::assertSame([], $db->select('SELECT id FROM entries WHERE active=1'));
+        }
+    }
+
+    public function testEmptyListReachesForeachFallbackInsideNullCheck(): void
+    {
+        $xml = file_get_contents(ProjectRoot::path('tests/fixtures/xml/codegen/codegen-user-foreach.xml'));
+        // Other fixtures generate a different mapper in the same namespace.
+        $mapping = (new MappingCompiler())->compileXml(str_replace(
+            'namespace="Archetype\Codegen\User\ExampleUser"', 'namespace="Test\Generated\EmptyIds"', $xml,
+        ));
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
+        $db = new PdoClient(new SqliteAccess([]));
+        $db->update('CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT, uuid TEXT)');
+        $db->insert("INSERT INTO users VALUES (1, 'one', 'a'), (2, 'two', 'b'), (3, 'three', 'c')");
+        $clients = new ClientRegistry();
+        $clients->register('default', static fn() => $db);
+        $mapper = \Test\Generated\EmptyIds\EmptyIdsRegistry::create($clients, new SessionContext());
+        $calls = [];
+        $db->setLogger(static function (string $kind, string $sql, ?array $bindings) use (&$calls): void {
+            $calls[] = [preg_replace('/\s+/', ' ', $sql), $bindings];
+        });
+        self::assertSame([], $mapper->findByIds([], null));
+        self::assertSame([['SELECT id, username, uuid FROM users WHERE id IN (NULL)', null]], $calls);
     }
 
     public function testBothLoopCountersParticipateInNestedBindings(): void
@@ -147,12 +257,10 @@ XML);
   </select>
 </mapper>
 XML);
-        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $clients = new ClientRegistry();
         $clients->register('default', fn() => new PdoClient(new SqliteAccess([])));
-        $query = \Test\Generated\Groups\GroupsRegistry::create($clients);
+        $query = \Test\Generated\Groups\GroupsRegistry::create($clients, new SessionContext());
         self::assertSame([['matched' => 1]], $query->find([7 => [], 8 => [8, 9], 10 => [10]]));
         self::assertSame([], $query->find([7 => [], 8 => [7]]));
     }
@@ -168,36 +276,126 @@ XML);
 XML);
     }
 
-    public function testForeachGeneratesRuntimeLoop(): void
+    public static function sqliteTargets(): iterable
     {
-        $compiler = new MappingCompiler();
-        $generator = new StubGenerator();
-        $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-user-foreach.xml');
+        yield 'automatic' => [null, 'Auto'];
+        yield 'fixed' => [SqlDialect::Sqlite, 'Fixed'];
+    }
 
-        $this->assertFileExists($path);
-        $mapping = $compiler->compileFile($path);
-        $files = $generator->generate($mapping);
+    /** @dataProvider sqliteTargets */
+    public function testOnlyActiveMarkersAreSplicedIntoTheLoop(?SqlDialect $target, string $name): void
+    {
+        $xml = <<<'XML'
+<mapper namespace="Test\Generated\LoopNAME">
+  <select id="valuesFor" resultType="array">
+    <bind name="delta" value="offset"/>
+    <foreach collection="ids" index="pos" item="scope__id" separator=" UNION ALL " empty="error">
+      SELECT ':scope__id  #{pos} ''Я''' AS label, #{scope.id} AS outer_id,
+             #{scope__id} + #{scope__id} AS twice, #{pos} + #{delta} AS n
+             /* :pos :scope.id */ , 1 AS [#{pos}]
+    </foreach>
+  </select>
+  <select id="nested" resultType="array" textSubstitution="raw">
+    <foreach collection="queries" item="q" index="id" separator=" UNION ALL ">
+      SELECT #{id} AS i, (${q}) AS n, '${q} :id' AS label
+    </foreach>
+  </select>
+</mapper>
+XML;
+        $mapping = (new MappingCompiler())->compileXml(str_replace('NAME', $name, $xml), dialect: $target);
+        $output = (new StubGenerator())->generate($mapping);
+        GeneratedClasses::load($output);
+        $db = new PdoClient(new SqliteAccess([]));
+        $calls = [];
+        $db->setLogger(static function (string $kind, string $sql, ?array $bindings) use (&$calls): void {
+            $calls[] = [$sql, $bindings];
+        });
+        $clients = new ClientRegistry();
+        $clients->register('default', static fn() => $db);
+        $mapper = ($mapping->symbols->registry)::create($clients, new SessionContext());
+        self::assertSame([
+            ['label' => ":scope__id  #{pos} 'Я'", 'outer_id' => 7, 'twice' => 6, 'n' => 9, '#{pos}' => 1],
+            ['label' => ":scope__id  #{pos} 'Я'", 'outer_id' => 7, 'twice' => 8, 'n' => 11, '#{pos}' => 1],
+        ], $mapper->valuesFor(ids: [0 => 3, 2 => 4], scope: (object)['id' => 7], offset: 9));
+        [$sql, $bindings] = $calls[0];
+        self::assertSame([3, 0, 7, 9, 4, 2], array_values($bindings));
+        self::assertSame(7, $bindings['scope__id']);
+        self::assertSame(2, substr_count($sql, '/* :pos :scope.id */'));
+        self::assertSame(2, substr_count($sql, ':scope__id AS outer_id'));
+        foreach ([3, 4] as $id) {
+            $key = array_search($id, $bindings, true);
+            self::assertStringContainsString(":{$key} + :{$key} AS twice", $sql);
+        }
+        self::assertSame([
+            ['i' => 1, 'n' => 8, 'label' => '${q} :id'],
+            ['i' => 2, 'n' => 6, 'label' => '${q} :id'],
+        ], $mapper->nested([
+            1 => new RawExpression('SELECT :id', ['id' => 8]),
+            2 => new RawExpression('SELECT :id + 1', ['id' => 5]),
+        ]));
+        self::assertSame([1, 8, 2, 5], array_values($calls[1][1]));
+        self::assertCount(2, $calls);
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('Empty collection');
+        $mapper->valuesFor(ids: [], scope: (object)['id' => 7], offset: 9);
+    }
 
-        $dataAccessPath = 'Archetype/Codegen/User/ExampleUser/ExampleUserDataAccess.php';
-        $this->assertArrayHasKey($dataAccessPath, $files);
+    public function testSiblingLoopsAndNestedFallbackRespectShadowing(): void
+    {
+        $mapping = (new MappingCompiler())->compileXml(<<<'XML'
+<mapper namespace="Test\Generated\LoopShadows">
+  <select id="pick" resultType="array">
+    <bind name="id" value="first"/>
+    SELECT #{id} AS n
+    <foreach collection="groups" index="id" item="group" open=" UNION ALL " separator=" UNION ALL ">
+      <foreach collection="group" item="id" separator=" UNION ALL " empty="SELECT #{id}">
+        <bind name="copy" value="id"/>
+        <if test="copy != null">SELECT #{copy}</if>
+      </foreach>
+      UNION ALL SELECT #{id}
+    </foreach>
+    <foreach collection="ids" item="id" open=" UNION ALL " separator=" UNION ALL ">
+      SELECT #{id} /* '--2 #{id}' */
+    </foreach>
+    UNION ALL SELECT #{id}
+  </select>
+</mapper>
+XML);
+        // The apparent dialect difference is inside a comment in every variant.
+        self::assertSame([], $mapping->select('pick')->sql->alternatives);
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
+        $clients = new ClientRegistry();
+        $clients->register('default', static fn() => new PdoClient(new SqliteAccess([])));
+        $mapper = ($mapping->symbols->registry)::create($clients, new SessionContext());
+        $rows = $mapper->pick(first: 7, groups: [10 => [null], 20 => [1, 2]], ids: [3, 4]);
+        self::assertSame([7, 10, 10, 1, 2, 20, 3, 4, 7], array_column($rows, 'n'));
+    }
 
-        $code = $files[$dataAccessPath];
-        $this->assertStringContainsString('applyTrim', $code);
-        $this->assertStringContainsString('foreach', $code);
-        $this->assertStringContainsString('SqlParameters::replaceParamKeys', $code);
-        $this->assertStringContainsString("__foreach_local_", $code);
-        $this->assertStringContainsString("Dynamic foreach bind key collision", $code);
+    public function testSimpleListNormalizesOnlyTheFinalStatement(): void
+    {
+        $path = ProjectRoot::path('tests/fixtures/xml/e2e/e2e-post-comments-batch.xml');
+        $mapping = (new MappingCompiler())->compileFile($path);
+        $files = (new StubGenerator())->generate($mapping)->all();
+        $class = $mapping->symbols->dataAccess;
+        $source = new GeneratedClassSource($files[str_replace('\\', '/', $class) . '.php'], $class);
+        $code = $source->publicMethod('findUsersByIds');
+        self::assertSame(1, substr_count($code, 'foreach ('));
+        self::assertSame(1, substr_count($code, '::normalizeSql('));
+        self::assertStringNotContainsString('replaceParamKeys', $code);
+        self::assertStringNotContainsString('SqlLexer', $code);
+        self::assertStringNotContainsString('providerCapabilities()', $code);
+        self::assertStringContainsString('Dynamic foreach bind key collision', $code);
     }
 
     public function testForeachMapGeneratesKeyValueLoop(): void
     {
         $compiler = new MappingCompiler();
         $generator = new StubGenerator();
-        $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-user-foreach-map.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/codegen/codegen-user-foreach-map.xml');
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
-        $files = $generator->generate($mapping);
+        $files = $generator->generate($mapping)->all();
 
         $dataAccessPath = 'Archetype/Codegen/User/ExampleUser/ExampleUserDataAccess.php';
         $this->assertArrayHasKey($dataAccessPath, $files);
@@ -211,11 +409,11 @@ XML);
     {
         $compiler = new MappingCompiler();
         $generator = new StubGenerator();
-        $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-user-foreach-empty-binds.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/codegen/codegen-user-foreach-empty-binds.xml');
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
-        $files = $generator->generate($mapping);
+        $files = $generator->generate($mapping)->all();
 
         $dataAccessPath = 'Archetype/Codegen/User/ExampleUser/ExampleUserDataAccess.php';
         $this->assertArrayHasKey($dataAccessPath, $files);
@@ -225,12 +423,6 @@ XML);
         $this->assertStringNotContainsString('(:user.id)', $code);
         $this->assertStringContainsString('(:fallbackId)', $code);
         $this->assertStringContainsString("['fallbackId'] = \$fallbackId", $code);
-    }
-
-    private function rootPath(string $relative): string
-    {
-        $root = dirname(__DIR__, 2);
-        return rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $relative;
     }
 }
 

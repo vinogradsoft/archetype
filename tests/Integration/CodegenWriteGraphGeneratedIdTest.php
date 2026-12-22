@@ -12,8 +12,12 @@ use Archetype\Database\Client;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
 use Archetype\Mapper\MapperRegistry;
+use Archetype\Mapper\SessionContext;
 use Archetype\Mapper\UnitOfWork;
 use PHPUnit\Framework\TestCase;
+use Test\Support\GeneratedClasses;
+use Test\Support\GeneratedClassSource;
+use Test\Support\ProjectRoot;
 use Test\Support\SqliteAccess;
 
 /** @requires extension pdo_sqlite */
@@ -25,15 +29,14 @@ final class CodegenWriteGraphGeneratedIdTest extends TestCase
 
     protected function setUp(): void
     {
-        $mapping = (new MappingCompiler())->compileFile($this->rootPath('tests/fixtures/xml/write-graph/write-graph-generated-id.xml'));
-        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
-            require_once $file;
-        }
+        $mapping = (new MappingCompiler())->compileFile(ProjectRoot::path('tests/fixtures/xml/write-graph/write-graph-generated-id.xml'));
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $clients = new ClientRegistry();
         $clients->register('default', fn() => new PdoClient(new SqliteAccess([])));
         $this->db = $clients->get('default');
         $this->db->update('CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT UNIQUE)');
-        $this->registry = new MapperRegistry([User::class => ExampleGeneratedIdRegistry::create($clients)]);
+        $context = new SessionContext();
+        $this->registry = new MapperRegistry([User::class => ExampleGeneratedIdRegistry::create($clients, $context)], $context);
         $this->work = new UnitOfWork($this->registry, $this->db->getTransactionManager());
     }
 
@@ -161,12 +164,10 @@ final class CodegenWriteGraphGeneratedIdTest extends TestCase
   <insert id="tryInsert">INSERT INTO users (email) VALUES (#{user.email}) ON CONFLICT DO NOTHING</insert>
 </mapper>
 XML);
-        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $clients = new ClientRegistry();
         $clients->register('default', fn() => $this->db);
-        $mapper = \Test\Generated\OptionalKey\OptionalKeyRegistry::create($clients);
+        $mapper = \Test\Generated\OptionalKey\OptionalKeyRegistry::create($clients, new SessionContext());
         $user = $this->user('duplicate');
         $this->db->insert("INSERT INTO users (email) VALUES ('duplicate')");
         $this->expectException(\RuntimeException::class);
@@ -178,46 +179,26 @@ XML);
     {
         $compiler = new MappingCompiler();
         $generator = new StubGenerator();
-        $path = $this->rootPath('tests/fixtures/xml/write-graph/write-graph-generated-id.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/write-graph/write-graph-generated-id.xml');
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
-        $files = $generator->generate($mapping);
+        $files = $generator->generate($mapping)->all();
 
         $mapperPath = 'Archetype/Codegen/User/ExampleGeneratedId/ExampleGeneratedIdMapper.php';
         $this->assertArrayHasKey($mapperPath, $files);
-        $mapperCode = $files[$mapperPath];
+        $mapper = new GeneratedClassSource($files[$mapperPath], $mapping->symbols->mapper);
 
-        $insertBlock = $this->extractMethodBlock($mapperCode, 'insertUserGraph');
-        $this->assertStringContainsString('$__insertResult = $this->insertUser(', $insertBlock);
+        $insertBlock = $mapper->publicMethod('insertUserGraph');
+        $this->assertStringContainsString('$__insertResult = $this->executeInsertUserDml(', $insertBlock);
         $this->assertStringContainsString(
             "\\Archetype\\Codegen\\Runtime\\MapperHelper::assignKey(\$entity, 'id', \$__insertResult);",
             $insertBlock
         );
         $this->assertStringContainsString('identityStore->put', $insertBlock);
 
-        $this->assertStringContainsString('function updateUserFields', $mapperCode);
-        $this->assertStringContainsString('function persistUserMissingId', $mapperCode);
-    }
-
-    private function extractMethodBlock(string $code, string $method): string
-    {
-        $needle = "public function {$method}";
-        $start = strpos($code, $needle);
-        if ($start === false) {
-            $this->fail("Method not found: {$method}");
-        }
-        $next = strpos($code, "\n    public function ", $start + strlen($needle));
-        if ($next === false) {
-            return substr($code, $start);
-        }
-        return substr($code, $start, $next - $start);
-    }
-
-    private function rootPath(string $relative): string
-    {
-        $root = dirname(__DIR__, 2);
-        return rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $relative;
+        self::assertStringContainsString('array $fields): array', $mapper->publicMethod('updateUserFields'));
+        self::assertStringContainsString("return 'insert';", $mapper->publicMethod('persistUserMissingId'));
     }
 }
 

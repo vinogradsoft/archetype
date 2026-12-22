@@ -6,6 +6,8 @@ namespace Test\Integration;
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
 use PHPUnit\Framework\TestCase;
+use Test\Support\GeneratedClassSource;
+use Test\Support\ProjectRoot;
 
 final class CodegenL2CacheApiIntegrationTest extends TestCase
 {
@@ -13,11 +15,11 @@ final class CodegenL2CacheApiIntegrationTest extends TestCase
     {
         $compiler = new MappingCompiler();
         $generator = new StubGenerator();
-        $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-user-cache.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/codegen/codegen-user-cache.xml');
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
-        $files = $generator->generate($mapping);
+        $files = $generator->generate($mapping)->all();
 
         $mapperPath = 'Archetype/Codegen/User/ExampleUser/ExampleUserMapper.php';
         $dataAccessPath = 'Archetype/Codegen/User/ExampleUser/ExampleUserDataAccess.php';
@@ -25,31 +27,35 @@ final class CodegenL2CacheApiIntegrationTest extends TestCase
         $this->assertArrayHasKey($dataAccessPath, $files);
 
         $mapperCode = $files[$mapperPath];
-        $dataAccessCode = $files[$dataAccessPath];
+        $mapper = new GeneratedClassSource($mapperCode, $mapping->symbols->mapper);
+        $dataAccess = new GeneratedClassSource($files[$dataAccessPath], $mapping->symbols->dataAccess);
 
         $this->assertStringContainsString('\\Archetype\\Cache\\L2CacheApi', $mapperCode);
         $this->assertStringNotContainsString('private readonly ?\\Archetype\\Cache\\L2CacheFactory $l2CacheFactory = null', $mapperCode);
-        $this->assertStringContainsString('public function queryCache(): \Archetype\Cache\QueryResultCache', $dataAccessCode);
+        self::assertStringStartsWith(
+            'public function queryCache(): \Archetype\Cache\QueryResultCache',
+            $dataAccess->publicMethod('queryCache')
+        );
 
-        $queryRegionsBlock = $this->extractMethodBlock($mapperCode, 'queryCacheRegions');
+        $queryRegionsBlock = $mapper->publicMethod('queryCacheRegions');
         $this->assertStringContainsString('return $this->dataAccess->queryCache()->regions;', $queryRegionsBlock);
 
-        $evictQueryRegionsBlock = $this->extractMethodBlock($mapperCode, 'evictQueryRegions');
+        $evictQueryRegionsBlock = $mapper->publicMethod('evictQueryRegions');
         $this->assertStringContainsString('$this->dataAccess->queryCache()->invalidate(regions: $regions);', $evictQueryRegionsBlock);
 
-        $containsEntityBlock = $this->extractMethodBlock($mapperCode, 'containsEntity');
+        $containsEntityBlock = $mapper->publicMethod('containsEntity');
         $this->assertStringContainsString('return false;', $containsEntityBlock);
 
-        $entityRegionsBlock = $this->extractMethodBlock($mapperCode, 'entityCacheRegions');
+        $entityRegionsBlock = $mapper->publicMethod('entityCacheRegions');
         $this->assertStringContainsString('return [];', $entityRegionsBlock);
 
-        $containsCollectionBlock = $this->extractMethodBlock($mapperCode, 'containsCollection');
+        $containsCollectionBlock = $mapper->publicMethod('containsCollection');
         $this->assertStringContainsString('return false;', $containsCollectionBlock);
 
-        $collectionRegionsBlock = $this->extractMethodBlock($mapperCode, 'collectionCacheRegions');
+        $collectionRegionsBlock = $mapper->publicMethod('collectionCacheRegions');
         $this->assertStringContainsString('return [];', $collectionRegionsBlock);
 
-        $evictAllRegionsBlock = $this->extractMethodBlock($mapperCode, 'evictAllRegions');
+        $evictAllRegionsBlock = $mapper->publicMethod('evictAllRegions');
         $this->assertStringContainsString('$this->evictQueryRegions();', $evictAllRegionsBlock);
     }
 
@@ -57,35 +63,42 @@ final class CodegenL2CacheApiIntegrationTest extends TestCase
     {
         $compiler = new MappingCompiler();
         $generator = new StubGenerator();
-        $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-user-entity-cache.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/codegen/codegen-user-entity-cache.xml');
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
-        $files = $generator->generate($mapping);
+        $files = $generator->generate($mapping)->all();
 
         $mapperPath = 'Archetype/Codegen/User/ExampleCrud/ExampleCrudMapper.php';
         $this->assertArrayHasKey($mapperPath, $files);
 
         $mapperCode = $files[$mapperPath];
+        $mapper = new GeneratedClassSource($mapperCode, $mapping->symbols->mapper);
         $this->assertStringContainsString('\\Archetype\\Cache\\L2CacheApi', $mapperCode);
-        $this->assertStringContainsString('private function l2EntityCacheNormalizeKey(string $type, array|int|string $id): ?string', $mapperCode);
-        $this->assertStringContainsString('private function l2EntityCacheEvictAllRegions(): void', $mapperCode);
+        self::assertStringStartsWith(
+            'private function l2EntityCacheNormalizeKey(string $type, array|int|string $id): ?string',
+            $mapper->privateMethod('l2EntityCacheNormalizeKey')
+        );
+        self::assertStringStartsWith(
+            'private function l2EntityCacheEvictAllRegions(): void',
+            $mapper->privateMethod('l2EntityCacheEvictAllRegions')
+        );
 
-        $containsEntityBlock = $this->extractMethodBlock($mapperCode, 'containsEntity');
+        $containsEntityBlock = $mapper->publicMethod('containsEntity');
         $this->assertStringContainsString('$type = ltrim($type, \'\\\\\');', $containsEntityBlock);
         $this->assertStringContainsString('$key = $this->l2EntityCacheNormalizeKey($type, $id);', $containsEntityBlock);
 
-        $evictEntityRegionBlock = $this->extractMethodBlock($mapperCode, 'evictEntityRegion');
+        $evictEntityRegionBlock = $mapper->publicMethod('evictEntityRegion');
         $this->assertStringContainsString('$this->l2EntityCacheEvictTypeRegion(ltrim($type, \'\\\\\'));', $evictEntityRegionBlock);
 
-        $entityRegionsBlock = $this->extractMethodBlock($mapperCode, 'entityCacheRegions');
+        $entityRegionsBlock = $mapper->publicMethod('entityCacheRegions');
         self::assertStringContainsString("return ['users.entity'];", $entityRegionsBlock);
         self::assertStringNotContainsString('sort(', $entityRegionsBlock);
 
-        $queryRegionsBlock = $this->extractMethodBlock($mapperCode, 'queryCacheRegions');
+        $queryRegionsBlock = $mapper->publicMethod('queryCacheRegions');
         $this->assertStringContainsString('return [];', $queryRegionsBlock);
 
-        $evictAllRegionsBlock = $this->extractMethodBlock($mapperCode, 'evictAllRegions');
+        $evictAllRegionsBlock = $mapper->publicMethod('evictAllRegions');
         $this->assertStringContainsString('$this->l2EntityCacheEvictAllRegions();', $evictAllRegionsBlock);
     }
 
@@ -93,54 +106,41 @@ final class CodegenL2CacheApiIntegrationTest extends TestCase
     {
         $compiler = new MappingCompiler();
         $generator = new StubGenerator();
-        $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-post-select-collection-cache.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/codegen/codegen-post-select-collection-cache.xml');
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
-        $files = $generator->generate($mapping);
+        $files = $generator->generate($mapping)->all();
 
         $mapperPath = 'Archetype/Codegen/Post/ExampleNestedCache/ExampleNestedCacheMapper.php';
         $this->assertArrayHasKey($mapperPath, $files);
 
         $mapperCode = $files[$mapperPath];
+        $mapper = new GeneratedClassSource($mapperCode, $mapping->symbols->mapper);
         $this->assertStringContainsString('\\Archetype\\Cache\\L2CacheApi', $mapperCode);
         $this->assertStringContainsString("'paramOrder' => [", $mapperCode);
         $this->assertStringContainsString("'postId',", $mapperCode);
-        $this->assertStringContainsString('private function l2CollectionCacheNormalizeKey(string $relationId, array $params): ?string', $mapperCode);
-        $this->assertStringContainsString('private function l2CollectionCacheEvictAllRegions(): void', $mapperCode);
+        self::assertStringStartsWith(
+            'private function l2CollectionCacheNormalizeKey(string $relationId, array $params): ?string',
+            $mapper->privateMethod('l2CollectionCacheNormalizeKey')
+        );
+        self::assertStringStartsWith(
+            'private function l2CollectionCacheEvictAllRegions(): void',
+            $mapper->privateMethod('l2CollectionCacheEvictAllRegions')
+        );
 
-        $containsCollectionBlock = $this->extractMethodBlock($mapperCode, 'containsCollection');
+        $containsCollectionBlock = $mapper->publicMethod('containsCollection');
         $this->assertStringContainsString('$relationId = trim($relationId);', $containsCollectionBlock);
         $this->assertStringContainsString('$key = $this->l2CollectionCacheNormalizeKey($relationId, $params);', $containsCollectionBlock);
 
-        $evictCollectionBlock = $this->extractMethodBlock($mapperCode, 'evictCollection');
+        $evictCollectionBlock = $mapper->publicMethod('evictCollection');
         $this->assertStringContainsString('$this->l2CollectionCacheEvict($relationId, $key);', $evictCollectionBlock);
 
-        $collectionRegionsBlock = $this->extractMethodBlock($mapperCode, 'collectionCacheRegions');
+        $collectionRegionsBlock = $mapper->publicMethod('collectionCacheRegions');
         self::assertStringContainsString("return ['posts.comments'];", $collectionRegionsBlock);
         self::assertStringNotContainsString('sort(', $collectionRegionsBlock);
 
-        $evictAllRegionsBlock = $this->extractMethodBlock($mapperCode, 'evictAllRegions');
+        $evictAllRegionsBlock = $mapper->publicMethod('evictAllRegions');
         $this->assertStringContainsString('$this->l2CollectionCacheEvictAllRegions();', $evictAllRegionsBlock);
-    }
-
-    private function extractMethodBlock(string $code, string $method): string
-    {
-        $needle = "public function {$method}";
-        $start = strpos($code, $needle);
-        if ($start === false) {
-            $this->fail("Method not found: {$method}");
-        }
-        $next = strpos($code, "\n    public function ", $start + strlen($needle));
-        if ($next === false) {
-            return substr($code, $start);
-        }
-        return substr($code, $start, $next - $start);
-    }
-
-    private function rootPath(string $relative): string
-    {
-        $root = dirname(__DIR__, 2);
-        return rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $relative;
     }
 }

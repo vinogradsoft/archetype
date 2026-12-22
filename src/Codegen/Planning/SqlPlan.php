@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Planning;
 
-use Archetype\Database\SqlDialect;
+use Archetype\Sql\SqlDialect;
 
 /** @internal Fixed targets and portable queries have exactly one variant. */
 final readonly class SqlPlan

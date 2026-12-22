@@ -45,7 +45,7 @@
     ORDER BY id
   </select>
 
-  <select id="getCommentById" resultMap="CommentMap">
+  <select id="getCommentById" lookup="cache" resultMap="CommentMap">
     SELECT id, post_id, body
     FROM comments
     WHERE id = #{id}

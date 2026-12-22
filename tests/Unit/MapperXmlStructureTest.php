@@ -131,6 +131,6 @@ XML);
   <select id="read" resultType="array">SELECT 1</select>
 </mapper>
 XML);
-        self::assertSame('SELECT 1', $mapping->sql['read']->primary->sql);
+        self::assertSame('SELECT 1', $mapping->statement('read')->sql->primary->sql);
     }
 }

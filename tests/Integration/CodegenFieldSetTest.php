@@ -3,12 +3,14 @@ declare(strict_types=1);
 
 namespace Test\Integration;
 
+use Archetype\Codegen\Generator\GeneratedFiles;
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\Parser\MapperXmlParser;
 use Archetype\Database\Client;
 use Archetype\Database\ClientRegistry;
 use PHPUnit\Framework\TestCase;
+use Test\Support\GeneratedClasses;
 
 final class FieldSetItem
 {
@@ -209,14 +211,14 @@ final class CodegenFieldSetTest extends TestCase
         );
         $draft->mapper->setClassPrefix($prefix);
         $mapping = (new MappingCompiler())->compileDraft($draft);
-        $generator = new StubGenerator();
-        $files = $generator->generate($mapping);
         $path = "Test/Integration/Generated/{$prefix}DataAccess.php";
-        [$file] = $generator->writeFiles([$path => $files[$path]], dirname(__DIR__, 2) . '/var/generated');
-        require_once $file;
+        $code = (new StubGenerator())->generate($mapping)->all()[$path];
+        $output = new GeneratedFiles();
+        $output->add($prefix, [$path => $code]);
+        GeneratedClasses::load($output);
         $registry = new ClientRegistry();
         $registry->register('default', static fn() => $client);
         $class = $mapping->mapper->getNamespace() . '\\' . $prefix . 'DataAccess';
-        return [new $class($registry), $files[$path]];
+        return [new $class($registry), $code];
     }
 }

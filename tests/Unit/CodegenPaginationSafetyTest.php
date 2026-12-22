@@ -6,16 +6,18 @@ namespace Test\Unit;
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\Pagination\ExamplePagination\UserPage;
+use Archetype\Codegen\Php\GeneratedNames;
 use PHPUnit\Framework\TestCase;
+use Test\Support\GeneratedClasses;
+use Test\Support\GeneratedClassSource;
+use Test\Support\ProjectRoot;
 
 final class CodegenPaginationSafetyTest extends TestCase
 {
     public function testOverflowDoesNotPartiallyChangeThePage(): void
     {
-        $mapping = (new MappingCompiler())->compileFile($this->rootPath('tests/fixtures/xml/codegen/codegen-pagination.xml'));
-        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
-            require_once $file;
-        }
+        $mapping = (new MappingCompiler())->compileFile(ProjectRoot::path('tests/fixtures/xml/codegen/codegen-pagination.xml'));
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $page = (new UserPage())->page(2, 10);
         try {
             $page->page(PHP_INT_MAX, 2);
@@ -29,55 +31,54 @@ final class CodegenPaginationSafetyTest extends TestCase
     public function testOffsetPaginationUsesIntLimitOffset(): void
     {
         $compiler = new MappingCompiler();
-        $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-pagination.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/codegen/codegen-pagination.xml');
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
 
         $generator = new StubGenerator();
-        $files = $generator->generate($mapping);
+        $files = $generator->generate($mapping)->all();
 
         $paginationPath = 'Archetype/Codegen/Pagination/ExamplePagination/UserPage.php';
         $this->assertArrayHasKey($paginationPath, $files);
 
-        $code = $files[$paginationPath];
-
-        $this->assertStringContainsString('public function limit(int $limit): self', $code);
-        $this->assertStringContainsString('public function offset(int $offset): self', $code);
-        $this->assertStringContainsString('\\Archetype\\Codegen\\Runtime\\SqlClauses::appendLimitClause($sql, $this->limit, $dialect)', $code);
-        $this->assertStringContainsString('\\Archetype\\Codegen\\Runtime\\SqlClauses::appendOffsetClause($sql, $this->offset, $dialect)', $code);
+        $class = GeneratedNames::queryClass($mapping->mapper->getNamespace(), 'UserPage');
+        $page = new GeneratedClassSource($files[$paginationPath], $class);
+        self::assertStringStartsWith('public function limit(int $limit): self', $page->publicMethod('limit'));
+        self::assertStringStartsWith('public function offset(int $offset): self', $page->publicMethod('offset'));
+        $apply = $page->publicMethod('apply');
+        self::assertStringContainsString(
+            '\\Archetype\\Sql\\SqlClauses::appendPageBounds($sql, $this->limit, $this->offset, $dialect)', $apply,
+        );
+        self::assertSame(1, substr_count($apply, '::appendPageBounds('));
     }
 
     public function testKeysetPaginationUsesBindValuesForCursor(): void
     {
         $compiler = new MappingCompiler();
-        $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-pagination-keyset.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/codegen/codegen-pagination-keyset.xml');
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
 
         $generator = new StubGenerator();
-        $files = $generator->generate($mapping);
+        $files = $generator->generate($mapping)->all();
 
         $paginationPath = 'Archetype/Codegen/Pagination/ExampleKeyset/UserKeyset.php';
         $this->assertArrayHasKey($paginationPath, $files);
 
-        $code = $files[$paginationPath];
+        $class = GeneratedNames::queryClass($mapping->mapper->getNamespace(), 'UserKeyset');
+        $page = new GeneratedClassSource($files[$paginationPath], $class);
+        $apply = $page->publicMethod('apply');
 
         // Keyset cursor comparisons must use placeholders, not string concat.
-        $this->assertStringContainsString("'created_at < :' . \$param;", $code);
-        $this->assertStringContainsString("\$bind[\$param] = \$this->cursor[", $code);
+        self::assertStringContainsString("'created_at < :' . \$param;", $apply);
+        self::assertStringContainsString("\$bind[\$param] = \$this->cursor[", $apply);
 
         // ORDER BY columns/dirs are metadata-derived.
-        $this->assertStringContainsString('\\Archetype\\Codegen\\Runtime\\SqlClauses::appendOrderByClauses($sql, [', $code);
-        $this->assertStringContainsString("'created_at DESC'", $code);
-        $this->assertStringContainsString("'id DESC'", $code);
-        $this->assertStringContainsString('\\Archetype\\Codegen\\Runtime\\SqlClauses::appendWhereClause($sql, implode(', $code);
-    }
-
-    private function rootPath(string $relative): string
-    {
-        $root = dirname(__DIR__, 2);
-        return rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $relative;
+        self::assertStringContainsString('\\Archetype\\Sql\\SqlClauses::appendOrderByClauses($sql, [', $apply);
+        self::assertStringContainsString("'created_at DESC'", $apply);
+        self::assertStringContainsString("'id DESC'", $apply);
+        self::assertStringContainsString('\\Archetype\\Sql\\SqlClauses::appendWhereClause($sql, implode(', $apply);
     }
 }

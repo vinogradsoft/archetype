@@ -3,18 +3,19 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Dialect;
 
+use Archetype\Codegen\Ir\SelectOptionsIr;
 use Archetype\Codegen\Ir\StatementIr;
-use Archetype\Codegen\Runtime\SqlClauses;
-use Archetype\Codegen\Runtime\SqlLexer;
-use Archetype\Codegen\Runtime\SqlScan;
-use Archetype\Database\SqlDialect;
+use Archetype\Sql\SqlClauses;
+use Archetype\Sql\SqlDialect;
+use Archetype\Sql\SqlLexer;
+use Archetype\Sql\SqlScan;
 
 /** @internal Compilation rules. The provider only needs the dialect and its live capabilities. */
 final readonly class SqlGrammar
 {
     private function __construct(
         public SqlDialect $dialect,
-        public string $upsert,
+        public UpsertDialect $upsert,
         private string $shareLock = 'FOR SHARE',
         private bool $locks = true,
         private bool $returning = true,
@@ -22,29 +23,35 @@ final readonly class SqlGrammar
 
     public static function forDialect(SqlDialect $dialect): self
     {
-        return match ($dialect) {
-            SqlDialect::PgSql => new self($dialect, 'pg'),
-            SqlDialect::MySql => new self($dialect, 'mysql', returning: false),
-            SqlDialect::MariaDb => new self($dialect, 'mysql', shareLock: 'LOCK IN SHARE MODE'),
-            SqlDialect::Sqlite => new self($dialect, 'pg', locks: false),
+        static $postgres = new PostgresUpsert();
+        static $mysql = new MySqlUpsert();
+        static $grammars = [];
+        return $grammars[$dialect->value] ??= match ($dialect) {
+            SqlDialect::PgSql => new self($dialect, $postgres),
+            SqlDialect::MySql => new self($dialect, $mysql, returning: false),
+            SqlDialect::MariaDb => new self($dialect, $mysql, shareLock: 'LOCK IN SHARE MODE'),
+            SqlDialect::Sqlite => new self($dialect, $postgres, locks: false),
         };
+    }
+
+    public function assertUpsert(string $name): void
+    {
+        if ($name !== $this->upsert->name) {
+            throw new \RuntimeException("Dialect '{$this->dialect->value}' requires upsert=\"{$this->upsert->name}\", got \"{$name}\"");
+        }
     }
 
     public function assertCompatible(StatementIr $statement, ?string $staticSql): void
     {
         $name = $this->dialect->value;
         $mode = $this->dialect->lexerMode();
-        $upsert = $statement->getUpsertDialect();
-        if ($upsert !== null && $upsert !== $this->upsert) {
-            throw new \RuntimeException("Dialect '{$name}' requires upsert=\"{$this->upsert}\", got \"{$upsert}\"");
-        }
-        if (!$this->locks && ($statement->getLockMode() !== null
+        if (!$this->locks && ($statement->select?->lockMode !== null
             || ($staticSql !== null && SqlClauses::hasTopLevelRowLock($staticSql, $mode)))
         ) {
             throw new \RuntimeException("Dialect '{$name}' does not support row locks");
         }
-        if (!$this->returning && $statement->getKind() !== StatementIr::KIND_SELECT
-            && ($statement->getReturning() !== null
+        if (!$this->returning && $statement->kind !== StatementIr::KIND_SELECT
+            && ($statement->insert?->returning !== null
                 || ($staticSql !== null && SqlClauses::hasTopLevelReturning($staticSql, $mode)))
         ) {
             throw new \RuntimeException("Dialect '{$name}' does not support RETURNING");
@@ -88,7 +95,11 @@ final readonly class SqlGrammar
      */
     private static function dollarLiteral(string $span): string
     {
-        $size = strpos($span, '$', 1) + 1;
+        $end = strpos($span, '$', 1);
+        if ($end === false) {
+            return $span;
+        }
+        $size = $end + 1;
         if (strlen($span) < 2 * $size || !str_ends_with($span, substr($span, 0, $size))) {
             return $span;
         }
@@ -101,18 +112,18 @@ final readonly class SqlGrammar
 
     public function lockClause(StatementIr $statement): ?string
     {
-        $mode = $statement->getLockMode();
+        $mode = $statement->select?->lockMode;
         if ($mode === null) {
             return null;
         }
-        $suffix = match ($statement->getLockWait()) {
+        $suffix = match ($statement->select->lockWait) {
             null => '',
-            StatementIr::LOCK_WAIT_NOWAIT => ' NOWAIT',
-            StatementIr::LOCK_WAIT_SKIP_LOCKED => ' SKIP LOCKED',
+            SelectOptionsIr::LOCK_WAIT_NOWAIT => ' NOWAIT',
+            SelectOptionsIr::LOCK_WAIT_SKIP_LOCKED => ' SKIP LOCKED',
         };
         return match ($mode) {
-            StatementIr::LOCK_UPDATE => 'FOR UPDATE' . $suffix,
-            StatementIr::LOCK_SHARE => $this->shareLock . $suffix,
+            SelectOptionsIr::LOCK_UPDATE => 'FOR UPDATE' . $suffix,
+            SelectOptionsIr::LOCK_SHARE => $this->shareLock . $suffix,
         };
     }
 }

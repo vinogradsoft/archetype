@@ -5,6 +5,7 @@ namespace Test\Integration;
 
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
+use Archetype\Codegen\Output\GenerationPublisher;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
 use Archetype\Policy\PolicyScopeProvider;
@@ -32,7 +33,8 @@ final class CodegenStaticSelectFiltersTest extends TestCase
         $xml = file_get_contents(__DIR__ . '/../fixtures/xml/codegen/codegen-static-filters.xml');
         $out = dirname(__DIR__, 2) . '/var/generated';
         $mapping = (new MappingCompiler())->compileXml($xml);
-        $files = (new StubGenerator())->write($mapping, $out);
+        $generated = (new StubGenerator())->generate($mapping);
+        $files = GenerationPublisher::publish($generated, $out)->paths;
         $file = $out . '/Test/Generated/StationFilters/StationFiltersDataAccess.php';
         self::assertContains($file, $files);
         $this->source = file_get_contents($file);
@@ -61,7 +63,7 @@ SQL);
         foreach (['dynamic', 'fragment'] as $method) {
             $code = $this->methodCode($method);
             self::assertSame(1, substr_count($code, 'appendWhereClause('));
-            $dialect = $method === 'fragment' ? ', $__syntax' : '';
+            $dialect = $method === 'fragment' ? ', dialect: $__syntax' : '';
             self::assertStringContainsString("appendWhereClause(\$sql, 'org_id = :orgId AND active = 1 AND deleted_at IS NULL'{$dialect})", $code);
         }
         foreach (['history', 'restricted'] as $method) {
@@ -78,7 +80,7 @@ SQL);
   </select>
 </mapper>
 XML);
-        $variant = $mapping->sql['filtered']->primary;
+        $variant = $mapping->statement('filtered')->sql->primary;
         self::assertSame(['(active = 1 OR active = 2) AND (id = :one OR id = :two)'], $variant->deferred->conditions);
         self::assertSame(['one' => 'one', 'two' => 'two'], $variant->bindings);
         self::assertSame([], $variant->filters);
@@ -105,7 +107,7 @@ XML);
               </select>
             </mapper>
             XML);
-        $files = (new StubGenerator())->generate($mapping);
+        $files = (new StubGenerator())->generate($mapping)->all();
         self::assertStringContainsString(
             'WHERE org_id = :scope__union AND active = 1',
             $files['Test/Generated/Filtered/FilteredDataAccess.php'],

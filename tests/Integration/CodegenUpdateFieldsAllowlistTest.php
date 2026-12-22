@@ -8,7 +8,11 @@ use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
 use Archetype\Database\Client;
 use Archetype\Database\ClientRegistry;
+use Archetype\Mapper\SessionContext;
 use PHPUnit\Framework\TestCase;
+use Test\Support\GeneratedClasses;
+use Test\Support\GeneratedClassSource;
+use Test\Support\ProjectRoot;
 
 final class CodegenUpdateFieldsAllowlistTest extends TestCase
 {
@@ -31,16 +35,14 @@ final class CodegenUpdateFieldsAllowlistTest extends TestCase
     public function testReadOnlyFieldsStayOutOfTheWriteMask(): void
     {
         $mapping = (new MappingCompiler())->compileXml(self::MASKED_UPDATE);
-        foreach ((new StubGenerator())->write($mapping, $this->rootPath('var/generated')) as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $client = $this->createMock(Client::class);
         $client->expects(self::once())->method('update')
             ->with('UPDATE users SET name = :user__name WHERE id = :user__id', ['user__name' => 'New', 'user__id' => 1])
             ->willReturn(['rowCount' => 1]);
         $clients = new ClientRegistry();
         $clients->register('default', static fn() => $client);
-        $mapper = Generated\OnlyName\OnlyNameRegistry::create($clients);
+        $mapper = Generated\OnlyName\OnlyNameRegistry::create($clients, new SessionContext());
         $user = new User();
         $user->id = 1;
         $user->name = 'New';
@@ -88,40 +90,20 @@ final class CodegenUpdateFieldsAllowlistTest extends TestCase
     {
         $compiler = new MappingCompiler();
         $generator = new StubGenerator();
-        $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-update-allowlist.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/codegen/codegen-update-allowlist.xml');
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
-        $files = $generator->generate($mapping);
+        $files = $generator->generate($mapping)->all();
 
         $mapperPath = 'Archetype/Codegen/Allowlist/ExampleAllowlist/ExampleAllowlistMapper.php';
         $this->assertArrayHasKey($mapperPath, $files);
-        $code = $files[$mapperPath];
+        $mapper = new GeneratedClassSource($files[$mapperPath], $mapping->symbols->mapper);
 
-        $block = $this->extractMethodBlock($code, 'updateUserFieldsAllowlist');
+        $block = $mapper->publicMethod('updateUserFieldsAllowlist');
         $this->assertStringContainsString("'name' => true", $block);
         $this->assertStringContainsString("'email' => true", $block);
         $this->assertStringNotContainsString('status', $block);
         $this->assertStringNotContainsString("'id' => true", $block);
-    }
-
-    private function extractMethodBlock(string $code, string $method): string
-    {
-        $needle = "public function {$method}";
-        $start = strpos($code, $needle);
-        if ($start === false) {
-            $this->fail("Method not found: {$method}");
-        }
-        $next = strpos($code, "\n    public function ", $start + strlen($needle));
-        if ($next === false) {
-            return substr($code, $start);
-        }
-        return substr($code, $start, $next - $start);
-    }
-
-    private function rootPath(string $relative): string
-    {
-        $root = dirname(__DIR__, 2);
-        return rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $relative;
     }
 }

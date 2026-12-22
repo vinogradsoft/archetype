@@ -12,6 +12,8 @@ use Archetype\Codegen\User\ExamplePropertyMap\Uuid;
 use Archetype\Database\Client;
 use Archetype\Database\ClientRegistry;
 use PHPUnit\Framework\TestCase;
+use Test\Support\GeneratedClasses;
+use Test\Support\ProjectRoot;
 
 final class CodegenPropertyMapIntegrationTest extends TestCase
 {
@@ -19,11 +21,12 @@ final class CodegenPropertyMapIntegrationTest extends TestCase
     {
         $compiler = new MappingCompiler();
         $generator = new StubGenerator();
-        $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-user-propertymap.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/codegen/codegen-user-propertymap.xml');
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
-        $files = $generator->generate($mapping);
+        $generated = $generator->generate($mapping);
+        $files = $generated->all();
 
         $dataAccessPath = 'Archetype/Codegen/User/ExamplePropertyMap/ExamplePropertyMapDataAccess.php';
         $this->assertArrayHasKey($dataAccessPath, $files);
@@ -32,13 +35,11 @@ final class CodegenPropertyMapIntegrationTest extends TestCase
 
         self::assertStringNotContainsString('PROPERTY_MAPS', $code);
         self::assertStringContainsString('ResultMapHelper::castValue(', $code);
-        $read = $mapping->bindings['selectByUser']->input('uuid')->read;
+        $read = $mapping->statement('selectByUser')->bindings->input('uuid')->read;
         self::assertSame('UserProps', $read->mapId);
         self::assertSame('class:' . Uuid::class . '::from', $read->field->getCast());
 
-        foreach ($generator->write($mapping, $this->rootPath('var/generated')) as $file) {
-            require_once $file;
-        }
+        GeneratedClasses::load($generated);
         $user = new User();
         MapperHelper::assignKey($user, 'id', 13);
         $db = $this->createMock(Client::class);
@@ -52,11 +53,5 @@ final class CodegenPropertyMapIntegrationTest extends TestCase
         $clients = new ClientRegistry();
         $clients->register('default', static fn() => $db);
         (new ExamplePropertyMapDataAccess($clients))->selectByUser($user);
-    }
-
-    private function rootPath(string $relative): string
-    {
-        $root = dirname(__DIR__, 2);
-        return rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $relative;
     }
 }

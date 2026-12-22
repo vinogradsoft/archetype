@@ -3,9 +3,11 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Planning;
 
-use Archetype\Codegen\Ir\MapperIr;
+use Archetype\Codegen\Analysis\MapColumns;
 use Archetype\Codegen\Ir\ResultMapIr;
 use Archetype\Codegen\Ir\StatementIr;
+use Archetype\Codegen\Ir\WriteMapIr;
+use Archetype\Codegen\Linking\LinkedMapping;
 
 /**
  * @internal Resolve key arguments against one statement signature and mapped type.
@@ -14,17 +16,16 @@ use Archetype\Codegen\Ir\StatementIr;
 final readonly class StatementKeyPlanner
 {
     private ?string $entity;
-    /** @var array<string, string> */
-    private array $writeColumns;
+    /** @var MapColumns<ResultMapIr> */
+    private MapColumns $read;
+    /** @var MapColumns<WriteMapIr>|null */
+    private ?MapColumns $write;
 
-    public function __construct(private MapperIr $mapper, private StatementIr $statement, private ResultMapIr $map)
+    public function __construct(LinkedMapping $linked, private StatementIr $statement, ResultMapIr $map)
     {
-        $type = ltrim($map->getType(), '\\');
-        $this->entity = $statement->getMethodSignature()?->firstParameterOfClass($type);
-        $id = $statement->getWriteMapId();
-        $write = $id !== null ? $mapper->getWriteMap($id) : null;
-        $this->writeColumns = $write !== null && ltrim($write->getType(), '\\') === $type
-            ? WriteMapColumnPlanner::properties($mapper, $write) : [];
+        $this->read = $linked->resultColumns[$map->getId()];
+        $this->write = $linked->writeFor($statement->id, $map);
+        $this->entity = $statement->signature?->firstParameterOfClass($this->read->type);
     }
 
     /**
@@ -50,11 +51,11 @@ final readonly class StatementKeyPlanner
             }
             if ($source === null && $column !== '') {
                 $source = $this->direct($column, '');
-                $write = $property !== '' ? $property : WriteMapPropertyMatcher::propertyForToken($this->writeColumns, $column);
+                $write = $property !== '' ? $property : WriteMapPropertyMatcher::propertyForToken($this->write->properties ?? [], $column);
                 if ($source === null && $write !== null) {
                     $source = $this->direct($write, '');
                     if ($source === null && $this->entity !== null) {
-                        $source = $this->source(KeySourceKind::WRITE_MAP_OBJECT_READ, $this->entity, $write);
+                        $source = $this->writeRead($this->entity, $write);
                     }
                 }
             }
@@ -66,19 +67,11 @@ final readonly class StatementKeyPlanner
         return new StatementKeyPlan($sources);
     }
 
-    public function lookup(LookupOldKeyPlan $lookup): ?StatementKeyPlan
-    {
-        return $this->current(
-            array_column($lookup->lookupArgs, 'paramName'),
-            array_column($lookup->lookupArgs, 'property', 'paramName'),
-        );
-    }
-
     /** An explicit entity owns its identity even if a scalar argument has the same name. */
     public function identity(): ?StatementKeyPlan
     {
-        $columns = $this->map->getIdColumns();
-        $properties = $this->map->getIdProperties();
+        $columns = $this->read->map->getIdColumns();
+        $properties = $this->read->map->getIdProperties();
         if ($columns === [] || count($columns) !== count($properties)) {
             return null;
         }
@@ -104,11 +97,11 @@ final readonly class StatementKeyPlanner
             $property = $input->property();
             if ($property === null) {
                 $source = $this->direct($input->root, '');
-            } elseif ($input->type?->className() === ltrim($this->map->getType(), '\\')
-                && ($this->map->findField($property) !== null || str_contains($property, '.'))) {
+            } elseif ($input->type?->className() === $this->read->type
+                && isset($this->read->byPath[$property])) {
                 $source = $this->direct($input->root, $property);
             } else {
-                $source = $this->source(KeySourceKind::WRITE_MAP_OBJECT_READ, $input->root, $property);
+                $source = $this->writeRead($input->root, $property);
             }
             if ($source === null) {
                 return null;
@@ -124,28 +117,36 @@ final readonly class StatementKeyPlanner
         if (str_contains($param, '.') || !in_array($param, $this->statement->getParamOrder(), true)) {
             return null;
         }
-        $class = $this->statement->getMethodSignature()?->parameterClass($param);
+        $class = $this->statement->signature?->parameterClass($param);
         if ($class === null) {
             return $this->source(KeySourceKind::SCALAR_PARAM, $param);
         }
-        return $class === ltrim($this->map->getType(), '\\') && $this->readable($property)
+        return $class === $this->read->type && $this->read->canReadPath($property)
             ? $this->source(KeySourceKind::RESULT_MAP_OBJECT_READ, $param, $property) : null;
     }
 
     /** @return Source|null */
     private function entityRead(string $property): ?array
     {
-        return $this->entity !== null && $this->readable($property)
+        return $this->entity !== null && $this->read->canReadPath($property)
             ? $this->source(KeySourceKind::RESULT_MAP_OBJECT_READ, $this->entity, $property) : null;
     }
 
-    private function readable(string $property): bool
+    /** @return Source|null Write-only keys read raw state, independently of SQL converters and inferred getters. */
+    private function writeRead(string $param, string $property): ?array
     {
-        if (!str_contains($property, '.')) {
-            return $property !== '';
+        $nested = $this->write->nested[$property] ?? null;
+        if ($nested !== null) {
+            $field = $nested->field;
+            $leaf = new MappedPath($nested->embedded->target, $field, $field->getProperty());
+            $path = new MappedPath($this->write->map, $field, $nested->embedded->property, leaf: $leaf);
+        } elseif (str_contains($property, '.')) {
+            return null;
+        } else {
+            $field = $this->write?->map->getFields()[$property] ?? null;
+            $path = new MappedPath($field === null ? null : $this->write->map, $field, $property);
         }
-        $ref = $this->map->findEmbeddable(explode('.', $property, 2)[0]);
-        return $ref !== null && $this->mapper->getEmbeddableMap($ref->getMapId()) !== null;
+        return $this->source(KeySourceKind::WRITE_MAP_OBJECT_READ, $param, $property) + ['writePath' => $path];
     }
 
     /** @return Source */

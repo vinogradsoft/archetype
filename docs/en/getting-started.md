@@ -37,7 +37,7 @@ Save the following file in `weather/`. Composer will look for application classe
 }
 ```
 
-Tell Composer to fetch Archetype from GitHub. The second command installs the current revision of `main` and records it in `composer.lock`.
+Archetype is under development. Use disposable data for this tutorial. The second command selects the development branch `dev-main` and records its current revision in `composer.lock`. Composer shows the project's installation warning only in a checkout of the library itself.
 
 ```sh
 composer config repositories.archetype vcs https://github.com/vinogradsoft/archetype
@@ -121,11 +121,13 @@ php vendor/bin/archetype diagnostics --in mappers --no-sql --strict
 php vendor/bin/archetype codegen --in mappers --out var/generated
 ```
 
-Neither command needs a database table. Open `var/generated/App/Weather/` to find the `WeatherRegistry` used below. You can also look for your `SELECT` in `WeatherDataAccess.php`. Repeat generation after changing a mapping or interface.
+Neither command needs a database table. Open `var/generated/App/Weather/` to find the `WeatherRegistry` used below and the `SELECT` in `WeatherDataAccess.php`. In `WeatherObjectConstructor.php`, look for `new \App\Weather\Station()` and the integer cast for `temperature`. Repeat generation after changing a mapping, an interface or a [model constructor](mapping.md#choose-how-to-construct-objects).
 
 ## Read, update and verify
 
 The same connection must serve all queries because the SQLite database lives on that connection. Clearing managed state after `flush()` makes the last call read the row back from SQLite.
+
+Pass the same `SessionContext` to `WeatherRegistry::create()` and `MapperRegistry`. The first read through `$weather` already tracks the station for `flush()`. You can also [create a mapper lazily](runtime.md#register-a-mapper-factory).
 
 ### `run.php`
 
@@ -139,6 +141,7 @@ use Archetype\Database\AbstractPdoDatabaseAccess;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
 use Archetype\Mapper\MapperRegistry;
+use Archetype\Mapper\SessionContext;
 use Archetype\Mapper\UnitOfWork;
 
 require __DIR__ . '/vendor/autoload.php';
@@ -154,8 +157,9 @@ $db->update("INSERT INTO weather_stations VALUES ('MSK-01', 12)");
 
 $clients = new ClientRegistry();
 $clients->register('default', static fn() => $db);
-$mappers = new MapperRegistry([Station::class => WeatherRegistry::create($clients)]);
-$weather = $mappers->getMapper(Station::class);
+$context = new SessionContext();
+$weather = WeatherRegistry::create($clients, $context);
+$mappers = new MapperRegistry([Station::class => $weather], $context);
 $work = new UnitOfWork($mappers, $db->getTransactionManager());
 
 $station = $weather->readStation('MSK-01');
@@ -175,6 +179,8 @@ Run `php run.php` and compare the output with these two readings.
 ```
 
 **Try removing just `$work->flush();`.** Leave the call to `clearManagedState()` in place. The next run prints `12` twice. The assignment changed the object, but the second read went back to SQLite and found the original row. Restore the call to `flush()` before continuing.
+
+Now insert `$weather->changeTemperature($station);` just before `$work->flush();`. The script prints `12` and `15` again. The direct call saves the temperature and updates the station's snapshot. The flush skips that edit, so SQLite receives one `UPDATE`. Remove the extra line. For ordinary edits, `flush()` alone is enough. See [when a direct call updates the snapshot](runtime.md#call-an-update-directly).
 
 If `WeatherRegistry` is missing, check the PSR-4 paths, run `composer dump-autoload` after changing them and repeat generation. A missing driver means that the CLI PHP binary needs PDO SQLite. The table disappears when the process exits.
 

@@ -50,10 +50,11 @@ interface Directory
 declare(strict_types=1);
 
 use App\Audience\AudienceRegistry;
+use Archetype\Mapper\SessionContext;
 use Archetype\Query\Query;
 
 [$db, $clients] = require __DIR__ . '/users-db.php';
-$directory = AudienceRegistry::create($clients);
+$directory = AudienceRegistry::create($clients, new SessionContext());
 
 $ids = Query::select('id')->from('users')->where('name LIKE ?', ['A%']);
 
@@ -92,7 +93,13 @@ interface BindableQuery extends \Stringable
 
 `__toString()` возвращает текст с именованными параметрами. `getBindParams()` возвращает их значения. При подстановке `${ids}` маппер присваивает параметрам собственные имена и передаёт их клиенту вместе с параметрами внешнего запроса. Даже если в двух подзапросах есть `:prefix`, их значения не перепутаются. Имена в строковых литералах и комментариях сохраняются.
 
-Объект нужно передавать целиком. Если заранее привести его к строке, значения параметров потеряются. Для своей реализации достаточно тех же двух методов. Например, вместо `$ids` из скрипта можно передать `new UsersByName('A%')`.
+Передавайте объект целиком. Если заранее привести его к строке, значения параметров потеряются. В режиме `raw` маппер отклоняет обычную строку с активным `:name` или `?` до вызова клиента. В самом маппинге пишите `#{name}`.
+
+Внутри `BindableQuery` используйте `:name` и передайте соответствующее значение через `getBindParams()`. Маппер проверяет наличие значения у каждого параметра подзапроса, даже если внешний запрос использует такое же имя. Явный `null` допустим. Ключи `name` и `:name` обозначают один параметр. Если передать оба или занять уже используемое имя после переименования, маппер остановится до выполнения SQL. `Query::raw('SELECT ?', [7])` сам создаёт именованную привязку.
+
+При подключении к SQLite маппер также отклоняет `@name`, `$name`, `#name` и суффиксы вида `:name::int` или `:name(arg)`. Для приведения типа можно использовать `new RawExpression('SELECT CAST(:amount AS INTEGER)', ['amount' => 7])`.
+
+Например, вместо `$ids` из скрипта можно передать `new UsersByName('A%')`.
 
 ```php
 use Archetype\Query\BindableQuery;

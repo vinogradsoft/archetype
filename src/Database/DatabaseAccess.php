@@ -14,7 +14,7 @@ interface DatabaseAccess
     /** @return array<int, mixed> */
     public function getOptions(): array;
 
-    /** @return array<int|string, mixed> */
+    /** @return array<int, mixed> */
     public function getAttributes(): array;
 
     public function getName(): string;

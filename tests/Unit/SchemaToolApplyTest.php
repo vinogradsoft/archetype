@@ -7,39 +7,16 @@ use Archetype\Tool\SchemaOptions;
 use Archetype\Tool\SchemaTool;
 use Archetype\Tool\ToolException;
 use PHPUnit\Framework\TestCase;
+use Test\Support\SchemaFixtures;
 
 /** @group security */
 final class SchemaToolApplyTest extends TestCase
 {
+    use SchemaFixtures;
+
     public function testApplyDryRunBuildsPlanWithoutDbConnection(): void
     {
-        $fromFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [
-                'users' => [
-                    'columns' => [
-                        'id' => ['type' => 'int', 'nullable' => false, 'default' => null],
-                    ],
-                    'primaryKey' => ['id'],
-                    'foreignKeys' => [],
-                    'indexes' => [],
-                ],
-            ],
-        ]);
-        $toFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [
-                'users' => [
-                    'columns' => [
-                        'id' => ['type' => 'int', 'nullable' => false, 'default' => null],
-                        'email' => ['type' => 'text', 'nullable' => true, 'default' => null],
-                    ],
-                    'primaryKey' => ['id'],
-                    'foreignKeys' => [],
-                    'indexes' => [],
-                ],
-            ],
-        ]);
+        [$fromFile, $toFile] = $this->addEmailSnapshots();
 
         $tool = new SchemaTool(dirname(__DIR__, 2));
         $result = $tool->execute(new SchemaOptions(
@@ -56,8 +33,7 @@ final class SchemaToolApplyTest extends TestCase
         self::assertSame('up', $result->direction);
         self::assertNotNull($result->sqlDiff);
         self::assertIsArray($result->applyInfo);
-        self::assertIsString($result->applyInfo['migrationId'] ?? null);
-        self::assertSame(40, strlen((string)($result->applyInfo['migrationId'] ?? '')));
+        self::assertSame('e10791756b42df5ce1d252cbff2fb41ab3e36b45', $result->applyInfo['migrationId']);
         self::assertSame('dry-run', $result->applyInfo['mode'] ?? null);
         self::assertFalse((bool)($result->applyInfo['forced'] ?? true));
         self::assertSame('auto', $result->applyInfo['policy']['txScope'] ?? null);
@@ -81,34 +57,7 @@ final class SchemaToolApplyTest extends TestCase
 
     public function testApplyFailsOnBreakingCompatibilityWhenCompatStrictEnabled(): void
     {
-        $fromFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [
-                'users' => [
-                    'columns' => [
-                        'id' => ['type' => 'int', 'nullable' => false, 'default' => null],
-                        'name' => ['type' => 'text', 'nullable' => true, 'default' => null],
-                    ],
-                    'primaryKey' => ['id'],
-                    'foreignKeys' => [],
-                    'indexes' => [],
-                ],
-            ],
-        ]);
-        $toFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [
-                'users' => [
-                    'columns' => [
-                        'id' => ['type' => 'int', 'nullable' => false, 'default' => null],
-                        'full_name' => ['type' => 'text', 'nullable' => true, 'default' => null],
-                    ],
-                    'primaryKey' => ['id'],
-                    'foreignKeys' => [],
-                    'indexes' => [],
-                ],
-            ],
-        ]);
+        [$fromFile, $toFile] = $this->renameCandidateSnapshots();
 
         $tool = new SchemaTool(dirname(__DIR__, 2));
 
@@ -130,37 +79,8 @@ final class SchemaToolApplyTest extends TestCase
 
     public function testApplyDryRunWritesReportArtifactWhenRequested(): void
     {
-        $fromFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [
-                'users' => [
-                    'columns' => [
-                        'id' => ['type' => 'int', 'nullable' => false, 'default' => null],
-                    ],
-                    'primaryKey' => ['id'],
-                    'foreignKeys' => [],
-                    'indexes' => [],
-                ],
-            ],
-        ]);
-        $toFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [
-                'users' => [
-                    'columns' => [
-                        'id' => ['type' => 'int', 'nullable' => false, 'default' => null],
-                        'email' => ['type' => 'text', 'nullable' => true, 'default' => null],
-                    ],
-                    'primaryKey' => ['id'],
-                    'foreignKeys' => [],
-                    'indexes' => [],
-                ],
-            ],
-        ]);
-        $reportFile = tempnam(sys_get_temp_dir(), 'schema_apply_report_');
-        if ($reportFile === false) {
-            $this->fail('Failed to create temp report file');
-        }
+        [$fromFile, $toFile] = $this->addEmailSnapshots();
+        $reportFile = $this->writeFile();
 
         $tool = new SchemaTool(dirname(__DIR__, 2));
         $result = $tool->execute(new SchemaOptions(
@@ -206,33 +126,7 @@ final class SchemaToolApplyTest extends TestCase
 
     public function testApplyPreflightOnlyReportsApplyDecisionForSafeDiff(): void
     {
-        $fromFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [
-                'users' => [
-                    'columns' => [
-                        'id' => ['type' => 'int', 'nullable' => false, 'default' => null],
-                    ],
-                    'primaryKey' => ['id'],
-                    'foreignKeys' => [],
-                    'indexes' => [],
-                ],
-            ],
-        ]);
-        $toFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [
-                'users' => [
-                    'columns' => [
-                        'id' => ['type' => 'int', 'nullable' => false, 'default' => null],
-                        'email' => ['type' => 'text', 'nullable' => true, 'default' => null],
-                    ],
-                    'primaryKey' => ['id'],
-                    'foreignKeys' => [],
-                    'indexes' => [],
-                ],
-            ],
-        ]);
+        [$fromFile, $toFile] = $this->addEmailSnapshots();
 
         $tool = new SchemaTool(dirname(__DIR__, 2));
         $result = $tool->execute(new SchemaOptions(
@@ -252,33 +146,7 @@ final class SchemaToolApplyTest extends TestCase
 
     public function testApplyRollbackDryRunUsesDownStatements(): void
     {
-        $fromFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [
-                'users' => [
-                    'columns' => [
-                        'id' => ['type' => 'int', 'nullable' => false, 'default' => null],
-                    ],
-                    'primaryKey' => ['id'],
-                    'foreignKeys' => [],
-                    'indexes' => [],
-                ],
-            ],
-        ]);
-        $toFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [
-                'users' => [
-                    'columns' => [
-                        'id' => ['type' => 'int', 'nullable' => false, 'default' => null],
-                        'email' => ['type' => 'text', 'nullable' => true, 'default' => null],
-                    ],
-                    'primaryKey' => ['id'],
-                    'foreignKeys' => [],
-                    'indexes' => [],
-                ],
-            ],
-        ]);
+        [$fromFile, $toFile] = $this->addEmailSnapshots();
 
         $tool = new SchemaTool(dirname(__DIR__, 2));
         $result = $tool->execute(new SchemaOptions(
@@ -293,6 +161,7 @@ final class SchemaToolApplyTest extends TestCase
         self::assertNotNull($result->sqlDiff);
         self::assertIsArray($result->applyInfo);
         self::assertSame('down', $result->applyInfo['direction'] ?? null);
+        self::assertSame('b00919f998d351a079b0e35b39f8d70a7167a969', $result->applyInfo['migrationId']);
         self::assertSame(
             count($result->sqlDiff['rollback'] ?? []),
             $result->executedStatements
@@ -301,34 +170,7 @@ final class SchemaToolApplyTest extends TestCase
 
     public function testApplyFailsOnManualZonesWithoutAllowManual(): void
     {
-        $fromFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [
-                'users' => [
-                    'columns' => [
-                        'id' => ['type' => 'int', 'nullable' => false, 'default' => null],
-                        'name' => ['type' => 'text', 'nullable' => true, 'default' => null],
-                    ],
-                    'primaryKey' => ['id'],
-                    'foreignKeys' => [],
-                    'indexes' => [],
-                ],
-            ],
-        ]);
-        $toFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [
-                'users' => [
-                    'columns' => [
-                        'id' => ['type' => 'int', 'nullable' => false, 'default' => null],
-                        'full_name' => ['type' => 'text', 'nullable' => true, 'default' => null],
-                    ],
-                    'primaryKey' => ['id'],
-                    'foreignKeys' => [],
-                    'indexes' => [],
-                ],
-            ],
-        ]);
+        [$fromFile, $toFile] = $this->renameCandidateSnapshots();
 
         $tool = new SchemaTool(dirname(__DIR__, 2));
 
@@ -365,10 +207,7 @@ final class SchemaToolApplyTest extends TestCase
     {
         [$fromFile, $toFile] = $this->renameCandidateSnapshots();
         $tool = new SchemaTool(dirname(__DIR__, 2));
-        $planFile = tempnam(sys_get_temp_dir(), 'schema_manual_plan_');
-        if ($planFile === false) {
-            $this->fail('Failed to create temp file');
-        }
+        $planFile = $this->writeFile();
 
         $tool->execute(new SchemaOptions(
             action: 'plan',
@@ -394,10 +233,7 @@ final class SchemaToolApplyTest extends TestCase
     {
         [$fromFile, $toFile] = $this->renameCandidateSnapshots();
         $tool = new SchemaTool(dirname(__DIR__, 2));
-        $planFile = tempnam(sys_get_temp_dir(), 'schema_manual_plan_');
-        if ($planFile === false) {
-            $this->fail('Failed to create temp file');
-        }
+        $planFile = $this->writeFile();
 
         $tool->execute(new SchemaOptions(
             action: 'plan',
@@ -430,44 +266,22 @@ final class SchemaToolApplyTest extends TestCase
         self::assertIsArray($result->applyInfo['manualApproval'] ?? null);
         self::assertTrue((bool)($result->applyInfo['manualApproval']['verified'] ?? false));
         self::assertSame($planFile, $result->applyInfo['manualApproval']['planPath'] ?? null);
+
+        // Merely passing a path must not silently disable the regular manual gate.
+        $preview = $tool->execute(new SchemaOptions(
+            'apply', from: $fromFile, to: $toFile, manualApprovalPlan: $planFile, preflightOnly: true
+        ));
+        self::assertSame('block', $preview->applyInfo['preflight']['decision']);
+        self::assertFalse($preview->applyInfo['preflight']['manualPolicy']['manualApproved']);
+        self::assertStringContainsString('--allow-manual', $preview->applyInfo['preflight']['reasons'][0]);
     }
 
     public function testApplyFailOnUnapprovedManualRejectsTruncatedManualStepsPlan(): void
     {
-        $fromFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [
-                'users' => [
-                    'columns' => [
-                        'id' => ['type' => 'int', 'nullable' => false, 'default' => null],
-                        'name' => ['type' => 'text', 'nullable' => true, 'default' => null],
-                    ],
-                    'primaryKey' => ['id'],
-                    'foreignKeys' => [],
-                    'indexes' => [],
-                ],
-            ],
-        ]);
-        $toFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [
-                'users' => [
-                    'columns' => [
-                        'id' => ['type' => 'int', 'nullable' => false, 'default' => null],
-                        'full_name' => ['type' => 'text', 'nullable' => true, 'default' => null],
-                    ],
-                    'primaryKey' => ['id'],
-                    'foreignKeys' => [],
-                    'indexes' => [],
-                ],
-            ],
-        ]);
+        [$fromFile, $toFile] = $this->renameCandidateSnapshots();
 
         $tool = new SchemaTool(dirname(__DIR__, 2));
-        $planFile = tempnam(sys_get_temp_dir(), 'schema_manual_plan_');
-        if ($planFile === false) {
-            $this->fail('Failed to create temp file');
-        }
+        $planFile = $this->writeFile();
 
         $tool->execute(new SchemaOptions(
             action: 'plan',
@@ -502,22 +316,8 @@ final class SchemaToolApplyTest extends TestCase
 
     public function testApplyDryRunNoChangesIsMarkedSkipped(): void
     {
-        $snapshot = [
-            'driver' => 'pgsql',
-            'tables' => [
-                'users' => [
-                    'columns' => [
-                        'id' => ['type' => 'int', 'nullable' => false, 'default' => null],
-                    ],
-                    'primaryKey' => ['id'],
-                    'foreignKeys' => [],
-                    'indexes' => [],
-                ],
-            ],
-        ];
-
-        $fromFile = $this->writeSnapshot($snapshot);
-        $toFile = $this->writeSnapshot($snapshot);
+        $fromFile = $this->usersSnapshot();
+        $toFile = $this->usersSnapshot();
 
         $tool = new SchemaTool(dirname(__DIR__, 2));
         $result = $tool->execute(new SchemaOptions(
@@ -535,33 +335,7 @@ final class SchemaToolApplyTest extends TestCase
 
     public function testApplyDryRunForceFlagIsExposedInApplyInfo(): void
     {
-        $fromFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [
-                'users' => [
-                    'columns' => [
-                        'id' => ['type' => 'int', 'nullable' => false, 'default' => null],
-                    ],
-                    'primaryKey' => ['id'],
-                    'foreignKeys' => [],
-                    'indexes' => [],
-                ],
-            ],
-        ]);
-        $toFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [
-                'users' => [
-                    'columns' => [
-                        'id' => ['type' => 'int', 'nullable' => false, 'default' => null],
-                        'email' => ['type' => 'text', 'nullable' => true, 'default' => null],
-                    ],
-                    'primaryKey' => ['id'],
-                    'foreignKeys' => [],
-                    'indexes' => [],
-                ],
-            ],
-        ]);
+        [$fromFile, $toFile] = $this->addEmailSnapshots();
 
         $tool = new SchemaTool(dirname(__DIR__, 2));
         $result = $tool->execute(new SchemaOptions(
@@ -646,34 +420,7 @@ final class SchemaToolApplyTest extends TestCase
 
     public function testApplyRollbackFailsWhenRollbackPolicyIsManualOnly(): void
     {
-        $fromFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [
-                'users' => [
-                    'columns' => [
-                        'id' => ['type' => 'int', 'nullable' => false, 'default' => null],
-                        'name' => ['type' => 'text', 'nullable' => true, 'default' => null],
-                    ],
-                    'primaryKey' => ['id'],
-                    'foreignKeys' => [],
-                    'indexes' => [],
-                ],
-            ],
-        ]);
-        $toFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [
-                'users' => [
-                    'columns' => [
-                        'id' => ['type' => 'int', 'nullable' => false, 'default' => null],
-                        'full_name' => ['type' => 'text', 'nullable' => true, 'default' => null],
-                    ],
-                    'primaryKey' => ['id'],
-                    'foreignKeys' => [],
-                    'indexes' => [],
-                ],
-            ],
-        ]);
+        [$fromFile, $toFile] = $this->renameCandidateSnapshots();
 
         $tool = new SchemaTool(dirname(__DIR__, 2));
 
@@ -691,34 +438,7 @@ final class SchemaToolApplyTest extends TestCase
 
     public function testApplyRollbackManualOnlyCanBeOverriddenWithAllowManual(): void
     {
-        $fromFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [
-                'users' => [
-                    'columns' => [
-                        'id' => ['type' => 'int', 'nullable' => false, 'default' => null],
-                        'name' => ['type' => 'text', 'nullable' => true, 'default' => null],
-                    ],
-                    'primaryKey' => ['id'],
-                    'foreignKeys' => [],
-                    'indexes' => [],
-                ],
-            ],
-        ]);
-        $toFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [
-                'users' => [
-                    'columns' => [
-                        'id' => ['type' => 'int', 'nullable' => false, 'default' => null],
-                        'full_name' => ['type' => 'text', 'nullable' => true, 'default' => null],
-                    ],
-                    'primaryKey' => ['id'],
-                    'foreignKeys' => [],
-                    'indexes' => [],
-                ],
-            ],
-        ]);
+        [$fromFile, $toFile] = $this->renameCandidateSnapshots();
 
         $tool = new SchemaTool(dirname(__DIR__, 2));
         $result = $tool->execute(new SchemaOptions(
@@ -736,25 +456,23 @@ final class SchemaToolApplyTest extends TestCase
         self::assertNotEmpty($result->applyInfo['rollbackPolicy']['reasons'] ?? []);
     }
 
+    public function testApplyPreservesZeroActorFromEnvironment(): void
+    {
+        $input = $this->writeSnapshot(['driver' => 'pgsql', 'tables' => []]);
+        $previous = getenv('ARCHETYPE_SCHEMA_ACTOR');
+        putenv('ARCHETYPE_SCHEMA_ACTOR=0');
+        try {
+            $result = (new SchemaTool())->execute(new SchemaOptions('apply', from: $input, to: $input, dryRun: true));
+            self::assertSame('0', $result->applyInfo['history']['actor']);
+            self::assertSame('0', $result->applyInfo['policy']['actor']);
+        } finally {
+            putenv($previous === false ? 'ARCHETYPE_SCHEMA_ACTOR' : 'ARCHETYPE_SCHEMA_ACTOR=' . $previous);
+        }
+    }
+
     public function testApplyActorOptionIsExposedInPolicy(): void
     {
-        $fromFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [],
-        ]);
-        $toFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [
-                'users' => [
-                    'columns' => [
-                        'id' => ['type' => 'int', 'nullable' => false, 'default' => null],
-                    ],
-                    'primaryKey' => ['id'],
-                    'foreignKeys' => [],
-                    'indexes' => [],
-                ],
-            ],
-        ]);
+        [$fromFile, $toFile] = $this->createUsersSnapshots();
 
         $tool = new SchemaTool(dirname(__DIR__, 2));
         $result = $tool->execute(new SchemaOptions(
@@ -762,7 +480,7 @@ final class SchemaToolApplyTest extends TestCase
             from: $fromFile,
             to: $toFile,
             dryRun: true,
-            actor: 'ci-bot'
+            actor: ' ci-bot '
         ));
 
         self::assertIsArray($result->applyInfo);
@@ -771,28 +489,9 @@ final class SchemaToolApplyTest extends TestCase
 
     public function testApplyDryRunExecutesPreAndPostHooks(): void
     {
-        $fromFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [],
-        ]);
-        $toFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [
-                'users' => [
-                    'columns' => [
-                        'id' => ['type' => 'int', 'nullable' => false, 'default' => null],
-                    ],
-                    'primaryKey' => ['id'],
-                    'foreignKeys' => [],
-                    'indexes' => [],
-                ],
-            ],
-        ]);
-        $prePayloadFile = tempnam(sys_get_temp_dir(), 'schema_pre_');
-        $postPayloadFile = tempnam(sys_get_temp_dir(), 'schema_post_');
-        if ($prePayloadFile === false || $postPayloadFile === false) {
-            self::fail('Failed to create temp payload files');
-        }
+        [$fromFile, $toFile] = $this->createUsersSnapshots();
+        $prePayloadFile = $this->writeFile();
+        $postPayloadFile = $this->writeFile();
 
         $preHook = $this->writeHookScript("#!/bin/sh\ncat > " . escapeshellarg($prePayloadFile) . "\n");
         $postHook = $this->writeHookScript("#!/bin/sh\ncat > " . escapeshellarg($postPayloadFile) . "\n");
@@ -827,23 +526,7 @@ final class SchemaToolApplyTest extends TestCase
 
     public function testApplyHookPolicyRepoRejectsHookOutsideRepoRoot(): void
     {
-        $fromFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [],
-        ]);
-        $toFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [
-                'users' => [
-                    'columns' => [
-                        'id' => ['type' => 'int', 'nullable' => false, 'default' => null],
-                    ],
-                    'primaryKey' => ['id'],
-                    'foreignKeys' => [],
-                    'indexes' => [],
-                ],
-            ],
-        ]);
+        [$fromFile, $toFile] = $this->createUsersSnapshots();
 
         $hook = $this->writeHookScript("#!/bin/sh\nexit 0\n");
         $tool = new SchemaTool(dirname(__DIR__, 2));
@@ -863,23 +546,7 @@ final class SchemaToolApplyTest extends TestCase
 
     public function testApplyHookPolicyRepoAllowsHookInsideRepoRoot(): void
     {
-        $fromFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [],
-        ]);
-        $toFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [
-                'users' => [
-                    'columns' => [
-                        'id' => ['type' => 'int', 'nullable' => false, 'default' => null],
-                    ],
-                    'primaryKey' => ['id'],
-                    'foreignKeys' => [],
-                    'indexes' => [],
-                ],
-            ],
-        ]);
+        [$fromFile, $toFile] = $this->createUsersSnapshots();
 
         $root = dirname(__DIR__, 2);
         $dir = $root . DIRECTORY_SEPARATOR . 'var' . DIRECTORY_SEPARATOR . 'hook-policy-test';
@@ -919,23 +586,7 @@ final class SchemaToolApplyTest extends TestCase
 
     public function testApplyHookAllowRootRejectsHookOutsideAllowedRoots(): void
     {
-        $fromFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [],
-        ]);
-        $toFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [
-                'users' => [
-                    'columns' => [
-                        'id' => ['type' => 'int', 'nullable' => false, 'default' => null],
-                    ],
-                    'primaryKey' => ['id'],
-                    'foreignKeys' => [],
-                    'indexes' => [],
-                ],
-            ],
-        ]);
+        [$fromFile, $toFile] = $this->createUsersSnapshots();
 
         $allowedRoot = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'schema-hook-allow-root-' . uniqid('', true);
         @mkdir($allowedRoot, 0775, true);
@@ -963,23 +614,7 @@ final class SchemaToolApplyTest extends TestCase
 
     public function testApplyHookAllowRootAllowsHookInsideAllowedRootAndReportsPolicy(): void
     {
-        $fromFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [],
-        ]);
-        $toFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [
-                'users' => [
-                    'columns' => [
-                        'id' => ['type' => 'int', 'nullable' => false, 'default' => null],
-                    ],
-                    'primaryKey' => ['id'],
-                    'foreignKeys' => [],
-                    'indexes' => [],
-                ],
-            ],
-        ]);
+        [$fromFile, $toFile] = $this->createUsersSnapshots();
 
         $allowedRoot = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'schema-hook-allow-root-' . uniqid('', true);
         if (!@mkdir($allowedRoot, 0775, true) && !is_dir($allowedRoot)) {
@@ -1020,23 +655,7 @@ final class SchemaToolApplyTest extends TestCase
 
     public function testApplyHookAllowRootRejectsDirectoryOutsideRepoRootForRepoPolicy(): void
     {
-        $fromFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [],
-        ]);
-        $toFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [
-                'users' => [
-                    'columns' => [
-                        'id' => ['type' => 'int', 'nullable' => false, 'default' => null],
-                    ],
-                    'primaryKey' => ['id'],
-                    'foreignKeys' => [],
-                    'indexes' => [],
-                ],
-            ],
-        ]);
+        [$fromFile, $toFile] = $this->createUsersSnapshots();
 
         $outsideRoot = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'schema-hook-outside-repo-' . uniqid('', true);
         if (!@mkdir($outsideRoot, 0775, true) && !is_dir($outsideRoot)) {
@@ -1063,23 +682,7 @@ final class SchemaToolApplyTest extends TestCase
 
     public function testApplyHookPolicyRepoStrictRejectsWorldWritableHook(): void
     {
-        $fromFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [],
-        ]);
-        $toFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [
-                'users' => [
-                    'columns' => [
-                        'id' => ['type' => 'int', 'nullable' => false, 'default' => null],
-                    ],
-                    'primaryKey' => ['id'],
-                    'foreignKeys' => [],
-                    'indexes' => [],
-                ],
-            ],
-        ]);
+        [$fromFile, $toFile] = $this->createUsersSnapshots();
 
         $root = dirname(__DIR__, 2);
         $dir = $root . DIRECTORY_SEPARATOR . 'var' . DIRECTORY_SEPARATOR . 'hook-policy-test';
@@ -1113,23 +716,7 @@ final class SchemaToolApplyTest extends TestCase
 
     public function testApplyHookPolicyRepoStrictRejectsDisallowedShebangInterpreter(): void
     {
-        $fromFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [],
-        ]);
-        $toFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [
-                'users' => [
-                    'columns' => [
-                        'id' => ['type' => 'int', 'nullable' => false, 'default' => null],
-                    ],
-                    'primaryKey' => ['id'],
-                    'foreignKeys' => [],
-                    'indexes' => [],
-                ],
-            ],
-        ]);
+        [$fromFile, $toFile] = $this->createUsersSnapshots();
 
         $root = dirname(__DIR__, 2);
         $dir = $root . DIRECTORY_SEPARATOR . 'var' . DIRECTORY_SEPARATOR . 'hook-policy-test';
@@ -1163,23 +750,7 @@ final class SchemaToolApplyTest extends TestCase
 
     public function testApplyHookPolicyRepoStrictRejectsDisallowedEnvInterpreter(): void
     {
-        $fromFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [],
-        ]);
-        $toFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [
-                'users' => [
-                    'columns' => [
-                        'id' => ['type' => 'int', 'nullable' => false, 'default' => null],
-                    ],
-                    'primaryKey' => ['id'],
-                    'foreignKeys' => [],
-                    'indexes' => [],
-                ],
-            ],
-        ]);
+        [$fromFile, $toFile] = $this->createUsersSnapshots();
 
         $root = dirname(__DIR__, 2);
         $dir = $root . DIRECTORY_SEPARATOR . 'var' . DIRECTORY_SEPARATOR . 'hook-policy-test';
@@ -1213,23 +784,7 @@ final class SchemaToolApplyTest extends TestCase
 
     public function testApplyHookPolicyRepoStrictRejectsEnvInterpreterPathCommand(): void
     {
-        $fromFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [],
-        ]);
-        $toFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [
-                'users' => [
-                    'columns' => [
-                        'id' => ['type' => 'int', 'nullable' => false, 'default' => null],
-                    ],
-                    'primaryKey' => ['id'],
-                    'foreignKeys' => [],
-                    'indexes' => [],
-                ],
-            ],
-        ]);
+        [$fromFile, $toFile] = $this->createUsersSnapshots();
 
         $root = dirname(__DIR__, 2);
         $dir = $root . DIRECTORY_SEPARATOR . 'var' . DIRECTORY_SEPARATOR . 'hook-policy-test';
@@ -1263,23 +818,7 @@ final class SchemaToolApplyTest extends TestCase
 
     public function testApplyHookPolicyRepoStrictRejectsEnvDashSInterpreterPathCommand(): void
     {
-        $fromFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [],
-        ]);
-        $toFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [
-                'users' => [
-                    'columns' => [
-                        'id' => ['type' => 'int', 'nullable' => false, 'default' => null],
-                    ],
-                    'primaryKey' => ['id'],
-                    'foreignKeys' => [],
-                    'indexes' => [],
-                ],
-            ],
-        ]);
+        [$fromFile, $toFile] = $this->createUsersSnapshots();
 
         $root = dirname(__DIR__, 2);
         $dir = $root . DIRECTORY_SEPARATOR . 'var' . DIRECTORY_SEPARATOR . 'hook-policy-test';
@@ -1313,23 +852,7 @@ final class SchemaToolApplyTest extends TestCase
 
     public function testApplyHookPolicyRepoStrictAllowsAllowedEnvInterpreter(): void
     {
-        $fromFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [],
-        ]);
-        $toFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [
-                'users' => [
-                    'columns' => [
-                        'id' => ['type' => 'int', 'nullable' => false, 'default' => null],
-                    ],
-                    'primaryKey' => ['id'],
-                    'foreignKeys' => [],
-                    'indexes' => [],
-                ],
-            ],
-        ]);
+        [$fromFile, $toFile] = $this->createUsersSnapshots();
 
         $root = dirname(__DIR__, 2);
         $dir = $root . DIRECTORY_SEPARATOR . 'var' . DIRECTORY_SEPARATOR . 'hook-policy-test';
@@ -1364,23 +887,7 @@ final class SchemaToolApplyTest extends TestCase
 
     public function testApplyHookPolicyRepoStrictSanitizesPathForEnvShebang(): void
     {
-        $fromFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [],
-        ]);
-        $toFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [
-                'users' => [
-                    'columns' => [
-                        'id' => ['type' => 'int', 'nullable' => false, 'default' => null],
-                    ],
-                    'primaryKey' => ['id'],
-                    'foreignKeys' => [],
-                    'indexes' => [],
-                ],
-            ],
-        ]);
+        [$fromFile, $toFile] = $this->createUsersSnapshots();
 
         $root = dirname(__DIR__, 2);
         $dir = $root . DIRECTORY_SEPARATOR . 'var' . DIRECTORY_SEPARATOR . 'hook-policy-test';
@@ -1435,23 +942,7 @@ final class SchemaToolApplyTest extends TestCase
 
     public function testApplyHookPolicyRepoStrictRejectsDangerousHookEnvVariable(): void
     {
-        $fromFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [],
-        ]);
-        $toFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [
-                'users' => [
-                    'columns' => [
-                        'id' => ['type' => 'int', 'nullable' => false, 'default' => null],
-                    ],
-                    'primaryKey' => ['id'],
-                    'foreignKeys' => [],
-                    'indexes' => [],
-                ],
-            ],
-        ]);
+        [$fromFile, $toFile] = $this->createUsersSnapshots();
 
         $root = dirname(__DIR__, 2);
         $dir = $root . DIRECTORY_SEPARATOR . 'var' . DIRECTORY_SEPARATOR . 'hook-policy-test';
@@ -1486,23 +977,7 @@ final class SchemaToolApplyTest extends TestCase
 
     public function testApplyHookPolicyRepoStrictRejectsPostHookSwapAfterValidation(): void
     {
-        $fromFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [],
-        ]);
-        $toFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [
-                'users' => [
-                    'columns' => [
-                        'id' => ['type' => 'int', 'nullable' => false, 'default' => null],
-                    ],
-                    'primaryKey' => ['id'],
-                    'foreignKeys' => [],
-                    'indexes' => [],
-                ],
-            ],
-        ]);
+        [$fromFile, $toFile] = $this->createUsersSnapshots();
 
         $root = dirname(__DIR__, 2);
         $dir = $root . DIRECTORY_SEPARATOR . 'var' . DIRECTORY_SEPARATOR . 'hook-race-test-' . uniqid('', true);
@@ -1565,23 +1040,7 @@ final class SchemaToolApplyTest extends TestCase
 
     public function testApplyHookContentMutationAfterValidationIsDetected(): void
     {
-        $fromFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [],
-        ]);
-        $toFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [
-                'users' => [
-                    'columns' => [
-                        'id' => ['type' => 'int', 'nullable' => false, 'default' => null],
-                    ],
-                    'primaryKey' => ['id'],
-                    'foreignKeys' => [],
-                    'indexes' => [],
-                ],
-            ],
-        ]);
+        [$fromFile, $toFile] = $this->createUsersSnapshots();
 
         // Post-hook: a simple script whose content the pre-hook will mutate.
         $postHook = $this->writeHookScript("#!/bin/sh\nexit 0\n");
@@ -1609,27 +1068,8 @@ final class SchemaToolApplyTest extends TestCase
 
     public function testApplyHookEnvIsolatedByDefault(): void
     {
-        $fromFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [],
-        ]);
-        $toFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [
-                'users' => [
-                    'columns' => [
-                        'id' => ['type' => 'int', 'nullable' => false, 'default' => null],
-                    ],
-                    'primaryKey' => ['id'],
-                    'foreignKeys' => [],
-                    'indexes' => [],
-                ],
-            ],
-        ]);
-        $captureFile = tempnam(sys_get_temp_dir(), 'schema_env_');
-        if ($captureFile === false) {
-            self::fail('Failed to create temp env payload file');
-        }
+        [$fromFile, $toFile] = $this->createUsersSnapshots();
+        $captureFile = $this->writeFile();
         $hook = $this->writeHookScript(
             "#!/bin/sh\nprintf '%s' \"\${ARCHETYPE_TEST_SECRET:-}\" > " . escapeshellarg($captureFile) . "\n"
         );
@@ -1658,27 +1098,8 @@ final class SchemaToolApplyTest extends TestCase
 
     public function testApplyHookEnvCanBeAllowlisted(): void
     {
-        $fromFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [],
-        ]);
-        $toFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [
-                'users' => [
-                    'columns' => [
-                        'id' => ['type' => 'int', 'nullable' => false, 'default' => null],
-                    ],
-                    'primaryKey' => ['id'],
-                    'foreignKeys' => [],
-                    'indexes' => [],
-                ],
-            ],
-        ]);
-        $captureFile = tempnam(sys_get_temp_dir(), 'schema_env_');
-        if ($captureFile === false) {
-            self::fail('Failed to create temp env payload file');
-        }
+        [$fromFile, $toFile] = $this->createUsersSnapshots();
+        $captureFile = $this->writeFile();
         $hook = $this->writeHookScript(
             "#!/bin/sh\nprintf '%s' \"\${ARCHETYPE_TEST_SECRET:-}\" > " . escapeshellarg($captureFile) . "\n"
         );
@@ -1708,23 +1129,7 @@ final class SchemaToolApplyTest extends TestCase
 
     public function testApplyFailsWhenHookScriptDoesNotExist(): void
     {
-        $fromFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [],
-        ]);
-        $toFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [
-                'users' => [
-                    'columns' => [
-                        'id' => ['type' => 'int', 'nullable' => false, 'default' => null],
-                    ],
-                    'primaryKey' => ['id'],
-                    'foreignKeys' => [],
-                    'indexes' => [],
-                ],
-            ],
-        ]);
+        [$fromFile, $toFile] = $this->createUsersSnapshots();
 
         $tool = new SchemaTool(dirname(__DIR__, 2));
         $this->expectException(ToolException::class);
@@ -1741,23 +1146,7 @@ final class SchemaToolApplyTest extends TestCase
 
     public function testApplyFailsWhenHookScriptReturnsNonZero(): void
     {
-        $fromFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [],
-        ]);
-        $toFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [
-                'users' => [
-                    'columns' => [
-                        'id' => ['type' => 'int', 'nullable' => false, 'default' => null],
-                    ],
-                    'primaryKey' => ['id'],
-                    'foreignKeys' => [],
-                    'indexes' => [],
-                ],
-            ],
-        ]);
+        [$fromFile, $toFile] = $this->createUsersSnapshots();
 
         $failingHook = $this->writeHookScript("#!/bin/sh\necho 'boom' 1>&2\nexit 7\n");
         $tool = new SchemaTool(dirname(__DIR__, 2));
@@ -1776,23 +1165,7 @@ final class SchemaToolApplyTest extends TestCase
 
     public function testApplyHookFailureCompactsHugeStderrOutput(): void
     {
-        $fromFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [],
-        ]);
-        $toFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [
-                'users' => [
-                    'columns' => [
-                        'id' => ['type' => 'int', 'nullable' => false, 'default' => null],
-                    ],
-                    'primaryKey' => ['id'],
-                    'foreignKeys' => [],
-                    'indexes' => [],
-                ],
-            ],
-        ]);
+        [$fromFile, $toFile] = $this->createUsersSnapshots();
 
         $failingHook = $this->writeHookScript(<<<'SH'
 #!/bin/sh
@@ -1826,23 +1199,7 @@ SH
 
     public function testApplyHookResultCompactsHugeStdoutOutput(): void
     {
-        $fromFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [],
-        ]);
-        $toFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [
-                'users' => [
-                    'columns' => [
-                        'id' => ['type' => 'int', 'nullable' => false, 'default' => null],
-                    ],
-                    'primaryKey' => ['id'],
-                    'foreignKeys' => [],
-                    'indexes' => [],
-                ],
-            ],
-        ]);
+        [$fromFile, $toFile] = $this->createUsersSnapshots();
 
         $hook = $this->writeHookScript(<<<'SH'
 #!/bin/sh
@@ -1875,23 +1232,7 @@ SH
 
     public function testApplyFailsWhenHookExceedsTimeout(): void
     {
-        $fromFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [],
-        ]);
-        $toFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [
-                'users' => [
-                    'columns' => [
-                        'id' => ['type' => 'int', 'nullable' => false, 'default' => null],
-                    ],
-                    'primaryKey' => ['id'],
-                    'foreignKeys' => [],
-                    'indexes' => [],
-                ],
-            ],
-        ]);
+        [$fromFile, $toFile] = $this->createUsersSnapshots();
 
         $hook = $this->writeHookScript(<<<'SH'
 #!/bin/sh
@@ -1913,25 +1254,100 @@ SH
         ));
     }
 
+    public function testHookClosingBothOutputStreamsStillHasADeadline(): void
+    {
+        $snapshot = $this->writeSnapshot(['driver' => 'pgsql', 'tables' => []]);
+        $hook = $this->writeHookScript(<<<'SH'
+#!/bin/sh
+exec 1>&- 2>&-
+exec sleep 2
+SH);
+        try {
+            (new SchemaTool())->execute(new SchemaOptions(
+                'apply', from: $snapshot, to: $snapshot, dryRun: true,
+                preHooks: [$hook], hookTimeoutSeconds: 1,
+            ));
+            self::fail('Closing stdout and stderr cannot disable the timeout.');
+        } catch (ToolException $error) {
+            self::assertSame(ToolException::EXIT_HOOK, $error->exitCode());
+            self::assertStringContainsString('Schema pre hook timed out after 1s', $error->getMessage());
+        } finally {
+            unlink($hook);
+            unlink($snapshot);
+        }
+    }
+
+    public function testHookStreamsHaveSeparateCaptureAndCleanedMessageLimits(): void
+    {
+        $snapshot = $this->writeSnapshot(['driver' => 'pgsql', 'tables' => []]);
+        $capture = $this->writeHookScript(<<<'SH'
+#!/bin/sh
+printf 'A%65535s' ' '
+printf 'B%65536s' ' ' >&2
+SH);
+        $clean = $this->writeHookScript(<<<'SH'
+#!/bin/sh
+printf 'C%506s\001\n\000Z' D
+printf 'E%507s\001\r\000Z' F >&2
+SH);
+        try {
+            $result = (new SchemaTool())->execute(new SchemaOptions(
+                'apply', from: $snapshot, to: $snapshot, dryRun: true, preHooks: [$capture, $clean],
+            ));
+            [$first, $second] = $result->applyInfo['hooks']['pre'];
+            self::assertSame('A', $first['stdout']);
+            self::assertSame('B...', $first['stderr']);
+            self::assertSame('C' . str_repeat(' ', 505) . 'D\n\0Z', $second['stdout']);
+            self::assertSame('E' . str_repeat(' ', 506) . 'F\r\0...', $second['stderr']);
+        } finally {
+            unlink($capture);
+            unlink($clean);
+            unlink($snapshot);
+        }
+    }
+
+    public function testMultipleHooksKeepIndependentTruncationAndStopBeforeReportOnFailure(): void
+    {
+        $snapshot = $this->writeSnapshot(['driver' => 'pgsql', 'tables' => []]);
+        $report = $snapshot . '.report';
+        $first = $this->writeHookScript(<<<'SH'
+#!/bin/sh
+printf '%70000s' ' '
+printf '%70000s' X >&2
+SH);
+        $fail = $this->writeHookScript(<<<'SH'
+#!/bin/sh
+printf 'one\ntwo\rthree\000end\001' >&2
+exit 7
+SH);
+        $last = $this->writeHookScript("#!/bin/sh\ntouch \"\$0.ran\"\n");
+        try {
+            $tool = new SchemaTool();
+            $result = $tool->execute(new SchemaOptions('apply', from: $snapshot, to: $snapshot, dryRun: true, preHooks: [$first]));
+            $entry = $result->applyInfo['hooks']['pre'][0];
+            self::assertSame('...', $entry['stdout']);
+            self::assertSame('...', $entry['stderr']);
+            $tool->execute(new SchemaOptions(
+                'apply', from: $snapshot, to: $snapshot, postHooks: [$fail, $last], reportOut: $report,
+            ));
+            self::fail('Expected the failed hook to stop post processing.');
+        } catch (ToolException $error) {
+            self::assertSame(ToolException::EXIT_HOOK, $error->exitCode());
+            self::assertSame("Schema post hook failed ({$fail}, exit=7): one\\ntwo\\rthree\\0end", $error->getMessage());
+            self::assertFileDoesNotExist($report);
+            self::assertFileDoesNotExist($last . '.ran');
+        } finally {
+            foreach ([$snapshot, $first, $fail, $last, $last . '.ran', $report] as $file) {
+                if (is_file($file)) {
+                    unlink($file);
+                }
+            }
+        }
+    }
+
     public function testApplyHookTimeoutCanBeDisabled(): void
     {
-        $fromFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [],
-        ]);
-        $toFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [
-                'users' => [
-                    'columns' => [
-                        'id' => ['type' => 'int', 'nullable' => false, 'default' => null],
-                    ],
-                    'primaryKey' => ['id'],
-                    'foreignKeys' => [],
-                    'indexes' => [],
-                ],
-            ],
-        ]);
+        [$fromFile, $toFile] = $this->createUsersSnapshots();
 
         $hook = $this->writeHookScript(<<<'SH'
 #!/bin/sh
@@ -1956,23 +1372,7 @@ SH
 
     public function testApplyHookPolicyRepoStrictRejectsDisabledTimeout(): void
     {
-        $fromFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [],
-        ]);
-        $toFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [
-                'users' => [
-                    'columns' => [
-                        'id' => ['type' => 'int', 'nullable' => false, 'default' => null],
-                    ],
-                    'primaryKey' => ['id'],
-                    'foreignKeys' => [],
-                    'indexes' => [],
-                ],
-            ],
-        ]);
+        [$fromFile, $toFile] = $this->createUsersSnapshots();
 
         $root = dirname(__DIR__, 2);
         $dir = $root . DIRECTORY_SEPARATOR . 'var' . DIRECTORY_SEPARATOR . 'hook-policy-test';
@@ -2004,70 +1404,5 @@ SH
             @unlink($hook);
             @rmdir($dir);
         }
-    }
-
-    /**
-     * @return array{0:string,1:string}
-     */
-    private function renameCandidateSnapshots(): array
-    {
-        $fromFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [
-                'users' => [
-                    'columns' => [
-                        'id' => ['type' => 'int', 'nullable' => false, 'default' => null],
-                        'name' => ['type' => 'text', 'nullable' => true, 'default' => null],
-                    ],
-                    'primaryKey' => ['id'],
-                    'foreignKeys' => [],
-                    'indexes' => [],
-                ],
-            ],
-        ]);
-        $toFile = $this->writeSnapshot([
-            'driver' => 'pgsql',
-            'tables' => [
-                'users' => [
-                    'columns' => [
-                        'id' => ['type' => 'int', 'nullable' => false, 'default' => null],
-                        'full_name' => ['type' => 'text', 'nullable' => true, 'default' => null],
-                    ],
-                    'primaryKey' => ['id'],
-                    'foreignKeys' => [],
-                    'indexes' => [],
-                ],
-            ],
-        ]);
-
-        return [$fromFile, $toFile];
-    }
-
-    /**
-     * @param array<string,mixed> $snapshot
-     */
-    private function writeSnapshot(array $snapshot): string
-    {
-        $file = tempnam(sys_get_temp_dir(), 'schema_');
-        if ($file === false) {
-            $this->fail('Failed to create temp file');
-        }
-        if (file_put_contents($file, (string)json_encode($snapshot)) === false) {
-            $this->fail('Failed to write snapshot file');
-        }
-        return $file;
-    }
-
-    private function writeHookScript(string $content): string
-    {
-        $file = tempnam(sys_get_temp_dir(), 'schema_hook_');
-        if ($file === false) {
-            self::fail('Failed to create hook script file');
-        }
-        if (file_put_contents($file, $content) === false) {
-            self::fail('Failed to write hook script file');
-        }
-        chmod($file, 0755);
-        return $file;
     }
 }

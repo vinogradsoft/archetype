@@ -4,6 +4,9 @@ declare(strict_types=1);
 namespace Archetype\Tool;
 
 use Archetype\Database\PdoClient;
+use Archetype\Sql\SqlBoundaries;
+use Archetype\Sql\SqlIdentifiers;
+use Archetype\Util\LocalPath;
 
 final class SeedTool
 {
@@ -14,6 +17,10 @@ final class SeedTool
         }
         if ($options->pattern === '') {
             $this->fail('pattern must not be empty');
+        }
+        if ($options->truncate && $options->schema !== null
+            && (trim($options->schema) === '' || str_contains($options->schema, "\0"))) {
+            $this->fail('Invalid schema for seed --truncate', ToolException::EXIT_INVALID_INPUT);
         }
 
         $files = $this->collectSqlFiles($options->inputPath, $options->pattern);
@@ -43,12 +50,8 @@ final class SeedTool
         $totalStatements = 0;
         $appliedFiles = [];
         foreach ($files as $file) {
-            $this->revalidateSqlFileBeforeExecution($file, $fileSignatures[$file] ?? null);
-            $sql = file_get_contents($file);
-            if ($sql === false) {
-                $this->fail('Failed to read file: ' . $file);
-            }
-            $statements = $this->splitSqlStatements($sql);
+            $sql = $this->revalidateSqlFileBeforeExecution($file, $fileSignatures[$file] ?? null);
+            $statements = $this->splitSqlStatements($sql, $driver);
             if ($statements === []) {
                 continue;
             }
@@ -72,23 +75,16 @@ final class SeedTool
      */
     private function collectSqlFiles(string $input, string $pattern): array
     {
-        if (is_file($input)) {
-            $real = realpath($input);
-            if ($real === false || !is_file($real)) {
-                $this->fail('Failed to resolve SQL file: ' . $input);
-            }
-            return [$real];
-        }
-        if (!is_dir($input)) {
+        $root = LocalPath::resolve($input);
+        if ($root === false) {
             $this->fail("Input not found: {$input}");
         }
-
-        $root = realpath($input);
-        if ($root === false || !is_dir($root)) {
+        if (is_file($root)) {
+            return [$root];
+        }
+        if (!is_dir($root)) {
             $this->fail("Input directory could not be resolved: {$input}");
         }
-        $root = rtrim($root, DIRECTORY_SEPARATOR);
-        $prefix = $root . DIRECTORY_SEPARATOR;
         $rootLen = strlen($root);
         $files = [];
         $iterator = new \RecursiveIteratorIterator(
@@ -99,11 +95,11 @@ final class SeedTool
                 continue;
             }
             $path = (string)$file->getPathname();
-            $real = realpath($path);
+            $real = LocalPath::resolve($path);
             if ($real === false || !is_file($real)) {
                 $this->fail('Failed to resolve SQL file: ' . $path);
             }
-            if ($real !== $root && !str_starts_with($real, $prefix)) {
+            if (!LocalPath::contains($root, $real)) {
                 $this->fail('SQL file escapes input root via symlink: ' . $path);
             }
 
@@ -129,7 +125,12 @@ final class SeedTool
     {
         $signatures = [];
         foreach ($files as $file) {
-            $signatures[$file] = $this->readSqlFileSignature($file, 'validation');
+            $identity = $this->sqlFileIdentity($file, 'validation');
+            $hash = @hash_file('sha256', $file);
+            if ($hash === false) {
+                $this->fail('Failed to hash SQL file: ' . $file);
+            }
+            $signatures[$file] = $identity + ['hash' => $hash];
         }
         return $signatures;
     }
@@ -137,32 +138,39 @@ final class SeedTool
     /**
      * @param array{dev:int,ino:int,hash:string}|null $expected
      */
-    private function revalidateSqlFileBeforeExecution(string $file, ?array $expected): void
+    private function revalidateSqlFileBeforeExecution(string $file, ?array $expected): string
     {
         if ($expected === null) {
             $this->fail('Missing SQL file validation state: ' . $file);
         }
 
-        $actual = $this->readSqlFileSignature($file, 'before execution');
-        if ($actual['dev'] !== $expected['dev']
-            || $actual['ino'] !== $expected['ino']
-            || $actual['hash'] !== $expected['hash']) {
+        $actual = $this->sqlFileIdentity($file, 'before execution');
+        if ($actual['dev'] !== $expected['dev'] || $actual['ino'] !== $expected['ino']) {
             $this->fail('SQL file changed after validation: ' . $file);
         }
+        // Execute the bytes we verified, without reopening the file after checking the digest.
+        $sql = LocalPath::read($file);
+        if ($sql === false) {
+            $this->fail('Failed to read file: ' . $file);
+        }
+        if (hash('sha256', $sql) !== $expected['hash']) {
+            $this->fail('SQL file changed after validation: ' . $file);
+        }
+        return $sql;
     }
 
     /**
-     * @return array{dev:int,ino:int,hash:string}
+     * @return array{dev:int,ino:int}
      */
-    private function readSqlFileSignature(string $file, string $phase): array
+    private function sqlFileIdentity(string $file, string $phase): array
     {
         clearstatcache(true, $file);
 
-        if (!is_file($file) || !is_readable($file)) {
+        if (!LocalPath::isLocal($file) || !is_file($file) || !is_readable($file)) {
             $this->fail('SQL file is not readable (' . $phase . '): ' . $file);
         }
 
-        $real = realpath($file);
+        $real = LocalPath::resolve($file);
         if ($real === false || !is_file($real) || $real !== $file) {
             $this->fail('SQL file changed after validation: ' . $file);
         }
@@ -172,87 +180,30 @@ final class SeedTool
             $this->fail('Failed to stat SQL file (' . $phase . '): ' . $file);
         }
 
-        $hash = hash_file('sha256', $file);
-        if ($hash === false) {
-            $this->fail('Failed to hash SQL file (' . $phase . '): ' . $file);
-        }
-
-        return [
-            'dev' => (int)$stat['dev'],
-            'ino' => (int)$stat['ino'],
-            'hash' => $hash,
-        ];
+        return ['dev' => $stat['dev'], 'ino' => $stat['ino']];
     }
 
     /**
+     * @param 'pgsql'|'mysql' $driver
      * @return list<string>
      */
-    private function splitSqlStatements(string $sql): array
+    private function splitSqlStatements(string $sql, string $driver): array
     {
-        $len = strlen($sql);
+        // Find separators in code, then execute the original bytes including whitespace and comments.
+        try {
+            $code = SqlBoundaries::codeMask($sql, $driver === 'pgsql' ? 'standard' : 'mysql', mapper: false);
+        } catch (\InvalidArgumentException $error) {
+            $this->fail($error->getMessage(), ToolException::EXIT_INVALID_INPUT);
+        }
         $statements = [];
-        $buffer = '';
-        $inSingle = false;
-        $inDouble = false;
-        $inBacktick = false;
-
-        for ($i = 0; $i < $len; $i++) {
-            $ch = $sql[$i];
-            $next = $sql[$i + 1] ?? '';
-
-            if (!$inSingle && !$inDouble && !$inBacktick) {
-                if ($ch === '-' && $next === '-') {
-                    $i += 2;
-                    while ($i < $len && $sql[$i] !== "\n") {
-                        $i++;
-                    }
-                    continue;
-                }
-                if ($ch === '/' && $next === '*') {
-                    $i += 2;
-                    while ($i < $len - 1 && !($sql[$i] === '*' && $sql[$i + 1] === '/')) {
-                        $i++;
-                    }
-                    $i++;
-                    continue;
-                }
+        $offset = 0;
+        foreach (explode(';', $code) as $part) {
+            $length = strlen($part);
+            if (trim($part) !== '') {
+                $statements[] = trim(substr($sql, $offset, $length));
             }
-
-            if ($ch === "'" && !$inDouble && !$inBacktick) {
-                if ($inSingle && $next === "'") {
-                    $buffer .= "''";
-                    $i++;
-                    continue;
-                }
-                $inSingle = !$inSingle;
-            } elseif ($ch === '"' && !$inSingle && !$inBacktick) {
-                if ($inDouble && $next === '"') {
-                    $buffer .= '""';
-                    $i++;
-                    continue;
-                }
-                $inDouble = !$inDouble;
-            } elseif ($ch === '`' && !$inSingle && !$inDouble) {
-                $inBacktick = !$inBacktick;
-            }
-
-            if ($ch === ';' && !$inSingle && !$inDouble && !$inBacktick) {
-                $stmt = trim($buffer);
-                if ($stmt !== '') {
-                    $statements[] = $stmt;
-                }
-                $buffer = '';
-                continue;
-            }
-
-            $buffer .= $ch;
+            $offset += $length + 1;
         }
-
-        $tail = trim($buffer);
-        if ($tail !== '') {
-            $statements[] = $tail;
-        }
-
         return $statements;
     }
 
@@ -262,41 +213,37 @@ final class SeedTool
             return;
         }
         $select = $driver === 'pgsql' ? 'SET search_path TO ' : 'USE ';
-        $client->update($select . $this->quoteIdent($schema, $driver));
+        $client->update($select . SqlIdentifiers::quoteName($driver, $schema));
     }
 
     private function truncateTables(PdoClient $client, string $driver, ?string $schema): void
     {
         if ($driver === 'pgsql') {
-            $dbSchema = $schema !== null && $schema !== '' ? $schema : 'public';
-            $rows = $client->select(
-                "SELECT tablename FROM pg_tables WHERE schemaname = :schema AND tablename NOT LIKE 'pg_%' AND tablename <> 'schema_migrations'",
-                ['schema' => $dbSchema]
-            );
-            $tables = [];
-            foreach ($rows as $row) {
-                $name = $row['tablename'] ?? null;
-                if (is_string($name) && $name !== '') {
-                    $tables[] = $name;
-                }
+            // SET search_path silently ignores missing or inaccessible schemas.
+            $selected = $client->select('SELECT pg_catalog.current_schema() AS selected_schema')[0]['selected_schema'] ?? null;
+            if (!is_string($selected) || ($schema !== null && $selected !== $schema)
+                || $selected === 'information_schema' || str_starts_with($selected, 'pg_')) {
+                $this->fail('seed --truncate requires an accessible, non-system PostgreSQL schema.', ToolException::EXIT_INVALID_INPUT);
             }
-            if ($tables !== []) {
-                $parts = array_map(
-                    fn(string $t): string => $this->quoteIdent($dbSchema, $driver) . '.' . $this->quoteIdent($t, $driver),
-                    $tables
-                );
-                $client->update('TRUNCATE TABLE ' . implode(', ', $parts) . ' RESTART IDENTITY CASCADE');
+            if ($schema === null) {
+                // Unqualified seed statements must not fall through to a later search_path entry.
+                $this->applySchema($client, $driver, $selected);
             }
+            (new PostgresSeedTruncator())->truncate($client, $selected);
             return;
         }
 
+        // Selecting table_name without an alias gives PDO a TABLE_NAME key on MySQL 8.
         $rows = $client->select(
             "SELECT table_name AS table_name FROM information_schema.tables WHERE table_schema = DATABASE() AND table_type = 'BASE TABLE'"
         );
         $tables = [];
         foreach ($rows as $row) {
             $name = $row['table_name'] ?? null;
-            if (is_string($name) && $name !== '' && $name !== 'schema_migrations') {
+            if (!is_string($name) || $name === '') {
+                $this->fail('Missing table_name in the seed --truncate table list.', ToolException::EXIT_DB);
+            }
+            if ($name !== 'schema_migrations') {
                 $tables[] = $name;
             }
         }
@@ -306,18 +253,11 @@ final class SeedTool
         $client->update('SET FOREIGN_KEY_CHECKS=0');
         try {
             foreach ($tables as $table) {
-                $client->update('TRUNCATE TABLE ' . $this->quoteIdent($table, $driver));
+                $client->update('TRUNCATE TABLE ' . SqlIdentifiers::quoteName($driver, $table));
             }
         } finally {
             $client->update('SET FOREIGN_KEY_CHECKS=1');
         }
-    }
-
-    private function quoteIdent(string $name, string $driver): string
-    {
-        $quote = $driver === 'pgsql' ? '"' : '`';
-        $escaped = str_replace($quote, $quote . $quote, $name);
-        return $quote . $escaped . $quote;
     }
 
     private function fail(string $message, int $code = 1): never

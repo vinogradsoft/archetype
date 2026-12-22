@@ -3,7 +3,9 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Output;
 
-/** @internal The same filesystem snapshot drives preview and publication. */
+use Archetype\Util\LocalPath;
+
+/** The same filesystem snapshot drives preview and publication. */
 final readonly class GenerationPlan
 {
     /**
@@ -20,7 +22,10 @@ final readonly class GenerationPlan
     ) {
     }
 
-    /** @param array<string,string> $files */
+    /**
+     * @internal
+     * @param array<string,string> $files
+     */
     public static function prepare(OutputDirectory $directory, array $files, bool $preview = false): self
     {
         if (!$directory->managed && OutputDirectory::exists($directory->manifest)) {
@@ -75,7 +80,7 @@ final readonly class GenerationPlan
                 OutputDirectory::checkFile($path);
                 // A plain preview only lists paths. For writes, compare at most one generated file's
                 // size plus a byte, so an unrelated large file cannot exhaust the compiler's memory.
-                if ($preview || @file_get_contents($path, false, null, 0, strlen($contents) + 1) === $contents) {
+                if ($preview || LocalPath::read($path, strlen($contents) + 1) === $contents) {
                     continue;
                 }
                 $backups[$path] = OutputDirectory::hash($path);

@@ -6,6 +6,8 @@ namespace Test\Integration;
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
 use PHPUnit\Framework\TestCase;
+use Test\Support\GeneratedClassSource;
+use Test\Support\ProjectRoot;
 
 final class CodegenWriteGraphLinkTest extends TestCase
 {
@@ -13,63 +15,43 @@ final class CodegenWriteGraphLinkTest extends TestCase
     {
         $compiler = new MappingCompiler();
         $generator = new StubGenerator();
-        $path = $this->rootPath('tests/fixtures/xml/write-graph/write-graph-link.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/write-graph/write-graph-link.xml');
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
-        $files = $generator->generate($mapping);
+        $files = $generator->generate($mapping)->all();
 
         $mapperPath = 'Archetype/Codegen/Relations/ExampleLink/ExampleLinkMapper.php';
         $this->assertArrayHasKey($mapperPath, $files);
-        $mapperCode = $files[$mapperPath];
+        $mapper = new GeneratedClassSource($files[$mapperPath], $mapping->symbols->mapper);
 
-        $insertBlock = $this->extractMethodBlock($mapperCode, 'insertUserGraph');
-        $this->assertStringContainsString('$this->insertUser(', $insertBlock);
-        $this->assertStringContainsString('$this->linkUserProject(', $insertBlock);
-        $insertPos = strpos($insertBlock, '$this->insertUser(');
-        $linkPos = strpos($insertBlock, '$this->linkUserProject(');
+        $insertBlock = $mapper->publicMethod('insertUserGraph');
+        $this->assertStringContainsString('$this->executeInsertUserDml(', $insertBlock);
+        $this->assertStringContainsString('$this->executeLinkUserProjectDml(', $insertBlock);
+        $insertPos = strpos($insertBlock, '$this->executeInsertUserDml(');
+        $linkPos = strpos($insertBlock, '$this->executeLinkUserProjectDml(');
         $this->assertNotFalse($insertPos);
         $this->assertNotFalse($linkPos);
         $this->assertLessThan($linkPos, $insertPos);
 
-        $updateBlock = $this->extractMethodBlock($mapperCode, 'updateUserGraph');
-        $this->assertStringContainsString('$this->unlinkUserProjects(', $updateBlock);
-        $this->assertStringContainsString('$this->linkUserProject(', $updateBlock);
+        $updateBlock = $mapper->publicMethod('updateUserGraph');
+        $this->assertStringContainsString('$this->executeUnlinkUserProjectsDml(', $updateBlock);
+        $this->assertStringContainsString('$this->executeLinkUserProjectDml(', $updateBlock);
         $this->assertStringNotContainsString('$this->unlinkUserProject(', $updateBlock);
-        $unlinkPos = strpos($updateBlock, '$this->unlinkUserProjects(');
-        $linkPos = strpos($updateBlock, '$this->linkUserProject(');
+        $unlinkPos = strpos($updateBlock, '$this->executeUnlinkUserProjectsDml(');
+        $linkPos = strpos($updateBlock, '$this->executeLinkUserProjectDml(');
         $this->assertNotFalse($unlinkPos);
         $this->assertNotFalse($linkPos);
         $this->assertLessThan($linkPos, $unlinkPos);
 
-        $deleteBlock = $this->extractMethodBlock($mapperCode, 'deleteUserGraph');
-        $this->assertStringContainsString('$this->unlinkUserProjects(', $deleteBlock);
+        $deleteBlock = $mapper->publicMethod('deleteUserGraph');
+        $this->assertStringContainsString('$this->executeUnlinkUserProjectsDml(', $deleteBlock);
         $this->assertStringContainsString('$this->dataAccess->deleteUser(', $deleteBlock);
         $this->assertStringNotContainsString('$this->unlinkUserProject(', $deleteBlock);
-        $unlinkPos = strpos($deleteBlock, '$this->unlinkUserProjects(');
+        $unlinkPos = strpos($deleteBlock, '$this->executeUnlinkUserProjectsDml(');
         $deletePos = strpos($deleteBlock, '$this->dataAccess->deleteUser(');
         $this->assertNotFalse($unlinkPos);
         $this->assertNotFalse($deletePos);
         $this->assertLessThan($deletePos, $unlinkPos);
-    }
-
-    private function extractMethodBlock(string $code, string $method): string
-    {
-        $needle = "public function {$method}";
-        $start = strpos($code, $needle);
-        if ($start === false) {
-            $this->fail("Method not found: {$method}");
-        }
-        $next = strpos($code, "\n    public function ", $start + strlen($needle));
-        if ($next === false) {
-            return substr($code, $start);
-        }
-        return substr($code, $start, $next - $start);
-    }
-
-    private function rootPath(string $relative): string
-    {
-        $root = dirname(__DIR__, 2);
-        return rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $relative;
     }
 }

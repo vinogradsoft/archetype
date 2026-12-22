@@ -7,13 +7,18 @@ use Archetype\Cache\ArrayL2CacheFactory;
 use Archetype\Cache\RegionsConfiguration;
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
+use Archetype\Codegen\Planning\BatchSelectPlan;
+use Archetype\Codegen\Planning\DirectSelectPlan;
 use Archetype\Database\Client;
 use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
+use Archetype\Diagnostics\StatementExplanation;
+use Archetype\Mapper\SessionContext;
 use PHPUnit\Framework\TestCase;
 use Test\Integration\BatchRead\BatchReadMapper;
 use Test\Integration\BatchRead\BatchReadRegistry;
 use Test\Integration\BatchRead\RemoteBatchRegistry;
+use Test\Support\GeneratedClasses;
 use Test\Support\SqliteAccess;
 
 /** @requires extension pdo_sqlite */
@@ -22,9 +27,7 @@ final class CodegenBatchRelationReadTest extends TestCase
     private ClientRegistry $clients;
     private ArrayL2CacheFactory $cache;
 
-    public static function setUpBeforeClass(): void
-    {
-        $xml = <<<'XML'
+    private const string XML = <<<'XML'
 <mapper namespace="Test\Integration\BatchRead" interface="Test\Integration\BatchReadRepository">
   <resultMap id="Note" type="Test\Integration\BatchReadNote">
     <id property="id" column="id"/>
@@ -59,7 +62,15 @@ final class CodegenBatchRelationReadTest extends TestCase
     <id property="id" column="seq"/>
     <collection property="children" column="{slot=slot,owner=owner_id}" select="forOwner"/>
   </resultMap>
+  <resultMap id="Pair" type="Test\Integration\BatchReadPair">
+    <id property="id" column="id"/>
+    <association property="first" resultMap="Single" columnPrefix="a_"/>
+    <association property="second" resultMap="Single" columnPrefix="b_"/>
+  </resultMap>
 
+  <select id="pair" resultMap="Pair">
+    SELECT 1 AS id, 1 AS a_seq, 1 AS a_owner_id, '01' AS a_slot, 2 AS b_seq, 1 AS b_owner_id, '1' AS b_slot
+  </select>
   <select id="parents" resultMap="Parent">
     SELECT seq, CAST(owner_id AS TEXT) AS owner_id, slot FROM parents ORDER BY seq
   </select>
@@ -91,15 +102,17 @@ final class CodegenBatchRelationReadTest extends TestCase
   </select>
 </mapper>
 XML;
+
+    public static function setUpBeforeClass(): void
+    {
+        $xml = self::XML;
         $remote = str_replace('<mapper ', '<mapper classPrefix="RemoteBatch" ', $xml);
         foreach (['single', 'parents', 'joined', 'streamed'] as $id) {
             $remote = str_replace("<select id=\"{$id}\"", "<select id=\"{$id}\" client=\"owners\"", $remote);
         }
         foreach ([$xml, $remote] as $mapping) {
             $mapping = (new MappingCompiler())->compileXml($mapping);
-            foreach ((new StubGenerator())->write($mapping, dirname(__DIR__, 2) . '/var/generated') as $file) {
-                require_once $file;
-            }
+            GeneratedClasses::load((new StubGenerator())->generate($mapping));
         }
     }
 
@@ -119,7 +132,71 @@ XML;
 
     private function mapper(): BatchReadMapper
     {
-        return BatchReadRegistry::create($this->clients, $this->cache);
+        return BatchReadRegistry::create($this->clients, new SessionContext(), $this->cache);
+    }
+
+    public function testTwoJoinedPathsShareTheLoadAndBindTheirOwnColumns(): void
+    {
+        $mapping = (new MappingCompiler())->compileXml(self::XML);
+        [$first, $second] = $mapping->select('pair')->relations->selects;
+        self::assertSame(['a_', 'b_'], [$first->prefix, $second->prefix]);
+        self::assertNotSame($first->id, $second->id);
+        self::assertInstanceOf(DirectSelectPlan::class, $first->load);
+        self::assertSame($first->load, $second->load);
+        self::assertSame($first->assignment, $second->assignment);
+        self::assertSame($first->load, $mapping->select('single')->relations->selects[0]->load);
+        self::assertSame(['owner' => 'owner_id', 'slot' => 'slot'], $first->load->columns);
+        self::assertSame(['owner' => 'int', 'slot' => 'string'], $first->load->argumentTypes);
+        $report = StatementExplanation::describe($mapping, 'pair')['read']['relations'];
+        self::assertSame(['first', 'first.children', 'second', 'second.children'], array_column($report, 'path'));
+        self::assertSame(['join', 'select', 'join', 'select'], array_column($report, 'load'));
+
+        $pair = $this->mapper()->pair();
+        self::assertSame([10], array_column($pair->first->children, 'id'));
+        self::assertSame([11], array_column($pair->second->children, 'id'));
+    }
+
+    public function testDistinctCompositeKeysUseThePlannedChunksAndSkipCacheHits(): void
+    {
+        $mapping = (new MappingCompiler())->compileXml(self::XML);
+        $load = $mapping->select('parents')->relations->selects[0]->load;
+        self::assertInstanceOf(BatchSelectPlan::class, $load);
+        self::assertTrue($load->composite);
+        self::assertSame('forOwner', $load->selectId);
+        self::assertSame('forOwners', $load->batchSelectId);
+        self::assertSame(2, $load->batchChunk);
+        $report = StatementExplanation::describe($mapping, 'parents')['read']['relations'][0];
+        self::assertSame('batch', $report['load']);
+        self::assertSame($load->batchSelectId, $report['batchSelect']);
+        self::assertSame($load->batchChunk, $report['batchChunk']);
+
+        $bindings = [];
+        $this->clients->get('default')->setLogger(static function (string $kind, string $sql, ?array $args) use (&$bindings): void {
+            if (str_contains($sql, 'FROM children')) {
+                $bindings[] = array_values($args);
+            }
+        });
+        $this->mapper()->single();
+        self::assertSame([[1, '01'], [1, '1'], [2, '1']], $bindings);
+        $bindings = [];
+        $this->mapper()->parents();
+        $chunks = [[1, '01', 1, '1'], [2, '1']];
+        self::assertSame([...$chunks, ...$chunks], $bindings);
+        $bindings = [];
+        $this->mapper()->parents();
+        self::assertSame($chunks, $bindings);
+
+        $this->mapper()->evictCollection(BatchReadParent::class . '::cached', ['owner' => 1, 'slot' => '01']);
+        $bindings = [];
+        $session = new SessionContext();
+        $parents = BatchReadRegistry::create($this->clients, $session, $this->cache)->parents();
+        self::assertSame([...$chunks, [1, '01']], $bindings);
+        self::assertSame([[10], [11], [20], [10], [], []], array_map(
+            static fn($parent) => array_column($parent->cached, 'id'), $parents,
+        ));
+        self::assertSame($parents[0]->cached[0], $parents[3]->cached[0]);
+        self::assertSame($parents[1]->children[0], $parents[1]->cached[0]);
+        self::assertSame(['id' => true, 'children' => true, 'cached' => true], $session->snapshotMap->loadedProperties($parents[0]));
     }
 
     public static function relationLoads(): iterable
@@ -158,7 +235,7 @@ XML;
         $owners->update('CREATE TABLE parents (seq INTEGER PRIMARY KEY, owner_id INTEGER, slot TEXT)');
         $owners->insert("INSERT INTO parents VALUES (1,1,'01')");
         $this->clients->register('owners', static fn() => $owners);
-        $mapper = RemoteBatchRegistry::create($this->clients, $this->cache);
+        $mapper = RemoteBatchRegistry::create($this->clients, new SessionContext(), $this->cache);
         $db = $this->clients->get('default');
         $tx = $db->getTransactionManager();
         $parent = $mapper->{$method}()[0];
@@ -210,6 +287,43 @@ XML;
         ));
     }
 
+    public function testMixedCollectionKeepsAllRowsAndValidatesBooleanArguments(): void
+    {
+        $warnings = [];
+        set_error_handler(static function (int $type, string $message) use (&$warnings): bool {
+            if ($type !== E_USER_WARNING || !str_starts_with($message, "Return type 'mixed'")) {
+                return false;
+            }
+            $warnings[] = $message;
+            return true;
+        });
+        try {
+            $mapping = (new MappingCompiler())->compileXml(<<<'XML'
+                <mapper namespace="Test\Integration" classPrefix="Flagged" interface="Test\Integration\FlaggedQueries">
+                  <resultMap id="Owner" type="Test\Integration\BatchSingleParent">
+                    <id property="id" column="id" cast="int"/>
+                    <collection property="children" column="flag" select="children"/>
+                  </resultMap>
+                  <resultMap id="Item" type="Test\Integration\BatchReadNote">
+                    <id property="id" column="id" cast="int"/>
+                  </resultMap>
+                  <select id="owner" resultMap="Owner">SELECT 1 AS id, CAST(#{flag} AS INTEGER) AS flag</select>
+                  <select id="children" resultMap="Item">SELECT id FROM children WHERE owner_id=#{flag} ORDER BY id</select>
+                </mapper>
+                XML);
+        } finally {
+            restore_error_handler();
+        }
+        self::assertCount(1, $warnings);
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
+        $mapper = FlaggedRegistry::create($this->clients, new SessionContext());
+        self::assertSame([10, 11], array_column($mapper->owner(1)->children, 'id'));
+        self::assertSame([], $mapper->owner(0)->children);
+        $this->expectException(\UnexpectedValueException::class);
+        $this->expectExceptionMessage('Expected boolean key');
+        $mapper->owner(2);
+    }
+
     public function testJoinedBatchDeduplicatesChildRowsWithinEachOwner(): void
     {
         $mapper = $this->mapper();
@@ -240,7 +354,7 @@ XML;
         $clients = new ClientRegistry();
         $clients->register('default', static fn() => $db);
 
-        $parents = BatchReadRegistry::create($clients)->streamed();
+        $parents = BatchReadRegistry::create($clients, new SessionContext())->streamed();
         self::assertSame([10, 11, 12], array_column($parents[0]->children, 'id'));
     }
 
@@ -258,10 +372,17 @@ XML;
     }
 }
 
+interface FlaggedQueries
+{
+    public function owner(int $flag): BatchSingleParent;
+    public function children(bool $flag): mixed;
+}
+
 interface BatchReadRepository
 {
     public const int FIRST_OWNER = 1;
 
+    public function pair(): BatchReadPair;
     public function parents(): array;
     public function single(): array;
     public function joined(): array;
@@ -277,6 +398,13 @@ class BatchReadParent
     public int $id;
     public array $children = [];
     public array $cached = [];
+}
+
+final class BatchReadPair
+{
+    public int $id;
+    public BatchSingleParent $first;
+    public BatchSingleParent $second;
 }
 
 final class BatchJoinedParent extends BatchReadParent {}

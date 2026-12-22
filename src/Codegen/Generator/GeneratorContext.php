@@ -3,35 +3,37 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Generator;
 
+use Archetype\Codegen\CompiledMapping;
 use Archetype\Codegen\Ir\ResultMapIr;
-use Archetype\Codegen\Ir\StatementIr;
+use Archetype\Codegen\Ir\ScalarType;
 use Archetype\Codegen\Php\MapperSymbols;
 use Archetype\Codegen\Php\ResultMapMethods;
+use Archetype\Codegen\Planning\CompiledStatement;
 
 final readonly class GeneratorContext
 {
-    public function __construct(public MapperSymbols $symbols) {}
+    public MapperSymbols $symbols;
+    /** @var array<string, StatementParameters> */
+    private array $parameters;
+
+    public function __construct(public CompiledMapping $mapping)
+    {
+        $this->symbols = $mapping->symbols;
+        $parameters = [];
+        foreach ($mapping->statements as $statement) {
+            $parameters[$statement->id] = new StatementParameters($statement->parameterOrder, $statement->signature);
+        }
+        $this->parameters = $parameters;
+    }
+
+    public function parameters(CompiledStatement $statement): StatementParameters
+    {
+        return $this->parameters[$statement->id];
+    }
 
     public function methods(ResultMapIr $map): ResultMapMethods
     {
         return $this->symbols->methods($map);
-    }
-
-    /** @return array{string, string} Parameter declarations and corresponding call arguments. */
-    public static function renderStatementParameters(StatementIr $statement): array
-    {
-        $signature = $statement->getMethodSignature();
-        if ($signature !== null) {
-            return $signature->syntax;
-        }
-
-        $parameters = [];
-        $arguments = [];
-        foreach ($statement->getParamOrder() as $name) {
-            $parameters[] = 'mixed $' . $name;
-            $arguments[] = '$' . $name;
-        }
-        return [implode(', ', $parameters), implode(', ', $arguments)];
     }
 
     public function identityTypeLiteral(ResultMapIr $resultMap): string
@@ -106,22 +108,16 @@ final readonly class GeneratorContext
         return "({$present} && {$part} !== '' && {$part} !== 0) ? ((string){$part}) : {$absent}";
     }
 
-    public function renderScalarCastExpr(string $valueExpr, string $type): string
+    public function renderScalarCastExpr(string $valueExpr, ?ScalarType $type): string
     {
-        return match ($type) {
-            'int' => "(int)({$valueExpr})",
-            'float' => "(float)({$valueExpr})",
-            'string' => "(string)({$valueExpr})",
-            'bool' => "(bool)({$valueExpr})",
-            default => $valueExpr,
-        };
+        return $type === null ? $valueExpr : "({$type->value})({$valueExpr})";
     }
 
-    public function renderReturnDecl(StatementIr $statement): string
+    public function renderReturnDecl(CompiledStatement $statement): string
     {
-        $type = $statement->getReturnType() ?? 'mixed';
-        $nullable = $statement->returnAllowsNull() && $type !== 'mixed' && $type !== 'null';
-        $qualifier = $statement->getMethodSignature()?->returnType->className() === null ? '' : '\\';
+        $type = $statement->returnType ?? 'mixed';
+        $nullable = $statement->allowsNull && $type !== 'mixed' && $type !== 'null';
+        $qualifier = $statement->signature?->returnType->className() === null ? '' : '\\';
         return ': ' . ($nullable ? '?' : '') . $qualifier . $type;
     }
 }

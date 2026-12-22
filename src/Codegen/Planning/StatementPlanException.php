@@ -12,4 +12,12 @@ final class StatementPlanException extends \RuntimeException
     {
         parent::__construct($message, previous: $previous);
     }
+
+    public static function collectionMutation(StatementIr $statement, string $relationId, string $context): self
+    {
+        return new self(
+            $statement,
+            "Cached collection relation '{$relationId}' requires deterministic collection-key invalidation for {$context}. Statement '{$statement->id}'."
+        );
+    }
 }

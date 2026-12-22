@@ -198,7 +198,7 @@ final class QueryLogger
         if ($this->sampleRate >= 1.0) {
             return true;
         }
-        return mt_rand() / mt_getrandmax() <= $this->sampleRate;
+        return $this->sampleRate > 0.0 && random_int(1, PHP_INT_MAX) <= $this->sampleRate * PHP_INT_MAX;
     }
 
     /**

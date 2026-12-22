@@ -4,7 +4,7 @@ declare(strict_types=1);
 namespace Test\Unit;
 
 use Archetype\Codegen\Generator\GeneratorContext;
-use Archetype\Codegen\Ir\ParamIr;
+use Archetype\Codegen\Generator\StatementParameters;
 use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\MappingException;
 use Archetype\Codegen\Parser\AttributeParser;
@@ -75,7 +75,7 @@ final class CodegenInterfaceValidationTest extends TestCase
             '<mapper namespace="Test\Queries"><select id="read" resultType="int">SELECT #{other.id}</select></mapper>',
             InheritedRelativeInput::class,
         );
-        $signature = $mapper->getStatement('read')->getMethodSignature();
+        $signature = $mapper->getStatement('read')->signature;
         self::assertSame(RelativeInput::class, $signature->parameterClass('other'));
     }
 
@@ -135,17 +135,24 @@ final class CodegenInterfaceValidationTest extends TestCase
     {
         $parser = new MappingCompiler();
         $xml = '<mapper namespace="Test\Demo"><select id="all" resultType="array">SELECT #{key}</select></mapper>';
-        $first = $parser->validateXml($xml, NumericKeys::class);
-        $second = $parser->validateXml($xml, TextKeys::class);
+        $first = $parser->compileXml($xml, NumericKeys::class);
+        $second = $parser->compileXml($xml, TextKeys::class);
         $plain = $parser->validateXml($xml);
         $statement = $plain->getStatement('all');
 
-        self::assertSame(['int $key', '$key'], GeneratorContext::renderStatementParameters($first->getStatement('all')));
-        self::assertSame(['mixed $key', '$key'], GeneratorContext::renderStatementParameters($statement));
-        self::assertSame(['string $key', '$key'], GeneratorContext::renderStatementParameters($second->getStatement('all')));
-        self::assertSame(['int $key', '$key'], GeneratorContext::renderStatementParameters($first->getStatement('all')));
-        $statement->addParam(new ParamIr('limit', 2));
-        self::assertSame(['mixed $key, mixed $limit', '$key, $limit'], GeneratorContext::renderStatementParameters($statement));
+        $numeric = (new GeneratorContext($first))->parameters($first->select('all'));
+        $implicit = new StatementParameters($statement->getParamOrder(), $statement->signature);
+        $text = (new GeneratorContext($second))->parameters($second->select('all'));
+        self::assertSame('int $key', $numeric->declaration);
+        self::assertSame('mixed $key', $implicit->declaration);
+        self::assertSame('string $key', $text->declaration);
+        self::assertSame('$key', $numeric->arguments);
+        $statement = $parser->validateXml(str_replace('#{key}', '#{key}, #{limit}', $xml))->getStatement('all');
+        $updated = new StatementParameters($statement->getParamOrder(), $statement->signature);
+        self::assertSame('mixed $key, mixed $limit', $updated->declaration);
+        self::assertSame('$key, $limit', $updated->arguments);
+        self::assertSame('$key', $implicit->arguments);
+        self::assertSame('$key', $text->arguments);
     }
 
     public static function unsupportedDefaults(): iterable
@@ -153,6 +160,7 @@ final class CodegenInterfaceValidationTest extends TestCase
         yield 'constructor' => ['options', 'SignatureCollection::options($options)'];
         yield 'nested constructor' => ['definitions', 'SignatureCollection::definitions($items)'];
         yield 'private class constant' => ['privateValue', 'SignatureCollection::HIDDEN'];
+        yield 'unavailable declaring class' => ['unknownValue', 'Unknown class or interface for default constant Test\Unit\MissingDefaults::START'];
     }
 
     /** @dataProvider unsupportedDefaults */
@@ -312,6 +320,7 @@ class SignatureCollection extends SignatureBase
     public function options(\stdClass $options = new \stdClass()): void {}
     public function definitions(array $items = [['entry' => new \stdClass()]]): void {}
     public function privateValue(int $initial = self::HIDDEN): void {}
+    public function unknownValue(int $initial = MissingDefaults::START): void {}
 }
 
 final class SignatureProxy extends SignatureCollection {}

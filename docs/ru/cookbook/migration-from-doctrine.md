@@ -77,11 +77,12 @@ interface Repository
 declare(strict_types=1);
 
 use App\DirectorySearch\DirectorySearchRegistry;
+use Archetype\Mapper\SessionContext;
 
 [$db, $clients] = require __DIR__ . '/users-db.php';
 $db->update('ALTER TABLE users ADD COLUMN active BOOLEAN NOT NULL DEFAULT TRUE');
 $db->update('UPDATE users SET active = FALSE WHERE id = 9');
-$users = DirectorySearchRegistry::create($clients);
+$users = DirectorySearchRegistry::create($clients, new SessionContext());
 
 foreach (['example.org', 'alex', 'maya', ''] as $part) {
     $ids = array_column($users->findActiveUsers($part), 'id');

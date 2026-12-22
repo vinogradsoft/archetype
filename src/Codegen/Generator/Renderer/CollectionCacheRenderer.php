@@ -32,7 +32,7 @@ class CollectionCacheRenderer
     {
         return <<<PHP
     /** @var array<string, array{
-     *   usage:string, region:string, client:string, idColumns:string[], paramOrder:string[], targetType?:string
+     *   usage:string, region:string, client:string, idColumns:string[], paramOrder:string[], targetType?:string, required?:array<string,true>
      * }>
      */
     private const L2_COLLECTION_CACHE_CONFIG = {$configLiteral};
@@ -64,7 +64,7 @@ PHP;
                 return null;
             }
             foreach ($idColumns as $column) {
-                if (!is_scalar($id[$column] ?? null)) {
+                if (!is_int($id[$column] ?? null) && !is_string($id[$column] ?? null)) {
                     return null;
                 }
             }
@@ -76,25 +76,30 @@ PHP;
 
     private function lookup(CollectionCacheReadPlan $plan): string
     {
-        $calls = [];
+        $multiple = count($plan->config) > 1;
+        $code = new CodeWriter(baseIndent: $multiple ? 16 : 12);
         foreach ($plan->lookups as $relationId => $lookup) {
+            if ($multiple) {
+                $code->raw('            if ($relationId === ' . var_export($relationId, true) . ') {');
+            }
             $args = [];
-            foreach ($lookup['paramOrder'] as $param) {
-                $column = var_export($lookup['paramColumns'][$param], true);
-                $args[] = '$id[' . $column . ']';
+            foreach ($lookup->arguments as $argument) {
+                $value = '$id[' . var_export($argument['column'], true) . ']';
+                $arg = '$arg' . count($args);
+                $code->line("{$arg} = {$value};");
+                $code->addLines(LookupRowRenderer::argument($argument['type'], $arg, 'return null;'));
+                $args[] = $arg;
             }
-            $calls[$relationId] = '$this->dataAccess->' . $lookup['statementId'] . '(' . implode(', ', $args) . ')';
+            $code->line('$rows = $this->dataAccess->' . $lookup->statementId . '(' . implode(', ', $args) . ');');
+            $code->line('$row = $rows[0] ?? null;');
+            $check = LookupRowRenderer::canHydrate($lookup, '$rows', '$row', $args);
+            $code->line("return {$check} ? \$row : null;");
+            if ($multiple) {
+                $code->raw('            }');
+            }
         }
-        if (count($plan->config) === 1) {
-            $call = reset($calls);
-        } else {
-            $lines = ['match ($relationId) {'];
-            foreach ($calls as $relationId => $expression) {
-                $lines[] = '                ' . var_export($relationId, true) . ' => ' . $expression . ',';
-            }
-            $lines[] = '                default => null,';
-            $lines[] = '            }';
-            $call = implode("\n", $lines);
+        if ($multiple) {
+            $code->raw('            return null;');
         }
 
         return <<<PHP
@@ -102,12 +107,10 @@ PHP;
     private function l2CollectionCacheLoadTargetRow(string \$relationId, array \$id): ?array
     {
         try {
-            \$rows = {$call};
+{$code->toString()}
         } catch (\\Throwable) {
             return null;
         }
-        \$row = is_array(\$rows) ? (\$rows[0] ?? null) : null;
-        return is_array(\$row) ? \$row : null;
     }
 PHP;
     }
@@ -136,6 +139,9 @@ PHP);
             $code->line($plan->allTargetsCached
                 ? '$row = ' . $load . ';'
                 : '$row = isset($config[\'targetType\']) ? ' . $load . ' : null;');
+            $code->line('if ($row !== null && array_diff_key($config[\'required\'], $row) !== []) {');
+            $code->line('    return null;');
+            $code->line('}');
             if ($plan->lookups === []) {
                 $code->line('if ($row === null) {');
                 $code->line('    return null;');
@@ -150,7 +156,7 @@ PHP);
         if ($plan->lookups !== []) {
             $code->raw(<<<'PHP'
             $row = $this->l2CollectionCacheLoadTargetRow($relationId, $id);
-            if ($row === null || \Archetype\Codegen\Runtime\MapperHelper::buildKey($row, $idColumns, '') !== $targetKey) {
+            if ($row === null) {
                 return null;
             }
 PHP);

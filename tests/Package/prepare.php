@@ -60,8 +60,20 @@ foreach ($guides as $guide) {
 }
 
 $crud = $root . '/docs/ru/tutorials/first-crud.md';
-copyExamples($crud, ['src/User/User.php', 'src/User/Repository.php', 'mappers/user.xml', 'crud.php']);
+copyExamples($crud, ['src/User/User.php', 'src/User/Repository.php', 'mappers/user.xml', 'users-db.php', 'crud.php']);
 file_put_contents('expected-crud.txt', codeBlocks($crud, 'text')[0]);
+
+foreach ([
+    ['reference/identity-map.md', 'identity', 0],
+    ['reference/unit-of-work.md', 'pending', 0],
+    ['tutorials/using-unit-of-work.md', 'changes', 0],
+    ['tutorials/using-unit-of-work.md', 'rollback', 1],
+    ['reference/events-dispatcher.md', 'events', 0],
+] as [$page, $script, $output]) {
+    $guide = $root . '/docs/ru/' . $page;
+    copyExamples($guide, [$script . '.php']);
+    file_put_contents("expected-{$script}.txt", codeBlocks($guide, 'text')[$output]);
+}
 
 $attributes = $root . '/docs/ru/reference/attribute-mapping.md';
 copyExamples($attributes, [
@@ -80,6 +92,11 @@ file_put_contents('run-with-stats.php', $run . phpSnippet($mapping, '\App\Stats\
 foreach (['en' => $mapping, 'ru' => $root . '/docs/ru/reference/xml-mapping-reference.md'] as $language => $guide) {
     copyExamples($guide, ['src/Blog/User.php', 'src/Blog/Post.php', 'src/Blog/Posts.php', 'posts.xml']);
     file_put_contents("run-with-posts-{$language}.php", $run . phpSnippet($guide, '\App\Blog\BlogRegistry::create'));
+}
+
+foreach (['en' => $mapping, 'ru' => $root . '/docs/ru/reference/architecture.md'] as $language => $guide) {
+    $example = phpSnippet($guide, 'GenerationPublisher::publish(');
+    file_put_contents("generate-{$language}.php", "<?php\nrequire __DIR__ . '/vendor/autoload.php';\n" . $example);
 }
 
 $runtime = $root . '/docs/en/runtime.md';

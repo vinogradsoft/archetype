@@ -12,8 +12,7 @@ use Archetype\Codegen\Ir\Sql\SqlSetNode;
 use Archetype\Codegen\Ir\Sql\SqlTextNode;
 use Archetype\Codegen\Ir\Sql\SqlTrimNode;
 use Archetype\Codegen\Ir\Sql\SqlWhereNode;
-use Archetype\Codegen\Runtime\SqlFragments;
-use Archetype\Codegen\Runtime\SqlLexer;
+use Archetype\Sql\SqlFragments;
 
 /**
  * @internal Static SQL stops at the first dynamic instruction. Validation retains all branches.
@@ -21,12 +20,16 @@ use Archetype\Codegen\Runtime\SqlLexer;
  */
 final class SqlTemplate extends SqlVisitor
 {
-    private function __construct(private readonly bool $validation) {}
+    /** @param 'portable'|'standard'|'mysql'|'sqlite'|null $mode */
+    private function __construct(private readonly bool $validation, private readonly ?string $mode = null) {}
 
-    /** @param SqlNode[] $nodes */
-    public static function staticSql(array $nodes): ?string
+    /**
+     * @param SqlNode[] $nodes
+     * @param 'portable'|'standard'|'mysql'|'sqlite'|null $mode
+     */
+    public static function staticSql(array $nodes, ?string $mode = null): ?string
     {
-        return (new self(false))->render($nodes);
+        return (new self(false, $mode))->render($nodes);
     }
 
     /** @param SqlNode[] $nodes */
@@ -49,8 +52,7 @@ final class SqlTemplate extends SqlVisitor
         if ($this->validation) {
             return $sql;
         }
-        // Until specialization, whitespace inside a literal in any variant is significant.
-        return SqlLexer::hasBackslashQuotes($sql) || str_contains($sql, '[') ? trim($sql) : SqlFragments::normalizeSql($sql);
+        return SqlFragments::normalizeTemplate($sql, $this->mode);
     }
 
     protected function text(SqlTextNode $node): string
@@ -95,7 +97,7 @@ final class SqlTemplate extends SqlVisitor
             return null;
         }
         if (!$this->validation || $node instanceof SqlTrimNode) {
-            $inner = SqlAlternatives::wrap($node, $inner);
+            $inner = SqlAlternatives::wrap($node, $inner, $this->mode ?? 'portable');
         }
         return $this->validation ? ' ' . $inner . ' ' : $inner;
     }
