@@ -42,9 +42,11 @@ final class BindExpressionParser
             'trim' => ExpressionKind::Trim,
             default => throw $tokens->error("Unsupported bind function: {$name}"),
         };
+        $tokens->enterNesting();
         $tokens->advance();
         $argument = $this->expression($tokens);
         $tokens->expect(')');
+        $tokens->leaveNesting();
         return SqlExpression::operation($kind, $offset, $argument);
     }
 }

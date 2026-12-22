@@ -10,6 +10,42 @@ use PHPUnit\Framework\TestCase;
 
 final class BindExpressionParserSafetyTest extends TestCase
 {
+    public function testCaseInsensitiveFunctionsAndAConcatenationAfterAPath(): void
+    {
+        $expression = (new BindExpressionParser())->parse("UpPer(trIM(person._code)).'!'");
+        self::assertSame(ExpressionKind::Concat, $expression->kind);
+        self::assertSame(ExpressionKind::Upper, $expression->operands[0]->kind);
+        self::assertSame(['person._code'], $expression->getParams());
+        self::assertSame('!', $expression->operands[1]->literal);
+    }
+
+    /** @dataProvider invalidTokens */
+    public function testReportsTheReasonForInvalidInput(string $input, string $reason): void
+    {
+        $this->expectException(MappingException::class);
+        $this->expectExceptionMessage($reason);
+        (new BindExpressionParser())->parse($input);
+    }
+
+    public static function invalidTokens(): iterable
+    {
+        yield ['x y', 'Unexpected token'];
+        yield ["'missing", 'Unterminated string'];
+        yield ['user.name.first', 'Property path is too deep for bind'];
+        yield ['x, y', "Unexpected character ','"];
+    }
+
+    /** @group security */
+    public function testFunctionNestingIsLimitedPerBranch(): void
+    {
+        $parser = new BindExpressionParser();
+        $nested = str_repeat('trim(', 64) . 'label' . str_repeat(')', 64);
+        self::assertSame(['label'], $parser->parse($nested . ' . ' . $nested)->getParams());
+        $this->expectException(MappingException::class);
+        $this->expectExceptionMessage('Nesting exceeds 64 levels in bind expression');
+        $parser->parse('upper(' . $nested . ')');
+    }
+
     public function testParsesNestedAllowedFunctions(): void
     {
         $parser = new BindExpressionParser();

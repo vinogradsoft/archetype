@@ -81,12 +81,17 @@ final class TestExpressionParser
         if ($type !== '(' && $type !== '!') {
             throw $tokens->error('Unexpected token');
         }
+        $tokens->enterNesting();
         $tokens->advance();
         if ($type === '(') {
             $inner = $this->parseOr($tokens);
             $tokens->expect(')');
-            return SqlExpression::operation(ExpressionKind::Group, $offset, $inner);
+            $kind = ExpressionKind::Group;
+        } else {
+            $inner = $this->unary($tokens);
+            $kind = ExpressionKind::Not;
         }
-        return SqlExpression::operation(ExpressionKind::Not, $offset, $this->unary($tokens));
+        $tokens->leaveNesting();
+        return SqlExpression::operation($kind, $offset, $inner);
     }
 }

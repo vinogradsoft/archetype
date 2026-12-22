@@ -11,6 +11,46 @@ use PHPUnit\Framework\TestCase;
 
 final class TestExpressionParserSafetyTest extends TestCase
 {
+    public function testKeywordsAreCaseInsensitiveButPathsKeepTheirSpelling(): void
+    {
+        $expression = (new TestExpressionParser())->parse('User._active AnD TrUe');
+        self::assertSame(ExpressionKind::And, $expression->kind);
+        self::assertSame(['User._active'], $expression->getParams());
+        self::assertTrue($expression->operands[1]->literal);
+    }
+
+    public function testSingleEqualsIsRejectedAtTheOperator(): void
+    {
+        $this->expectException(MappingException::class);
+        $this->expectExceptionMessage('Invalid "=" in test expression');
+        (new TestExpressionParser())->parse('flag = true');
+    }
+
+    /** @group security */
+    public function testNestingCountsOnlyActiveGroupsAndNegations(): void
+    {
+        $parser = new TestExpressionParser();
+        $nested = str_repeat('!(', 32) . 'flag' . str_repeat(')', 32);
+        self::assertSame(['flag'], $parser->parse($nested . ' or ' . $nested)->getParams());
+        $this->expectException(MappingException::class);
+        $this->expectExceptionMessage('Nesting exceeds 64 levels in test expression');
+        $parser->parse('!' . $nested);
+    }
+
+    public function testWhitespaceOnlyInputHasItsOwnDiagnostic(): void
+    {
+        $this->expectException(MappingException::class);
+        $this->expectExceptionMessage("Empty input in test expression '  ' at offset 2");
+        (new TestExpressionParser())->parse('  ');
+    }
+
+    public function testBooleanOperatorCannotStartAnOperand(): void
+    {
+        $this->expectException(MappingException::class);
+        $this->expectExceptionMessage("Unexpected token in test expression 'x or and y' at offset 5");
+        (new TestExpressionParser())->parse('x or and y');
+    }
+
     public function testParsesSimpleBooleanExpression(): void
     {
         $parser = new TestExpressionParser();
