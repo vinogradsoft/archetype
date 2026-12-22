@@ -2,6 +2,9 @@
 
 [Project overview](../../README.md) · [Русский](../ru/index.md)
 
+> [!WARNING]
+> Archetype is still in development. Try it with disposable data. APIs, mappings and generated code can change before the first stable release.
+
 Start with a question you can answer by running a few lines of PHP. If you read a temperature of `12`, set it to `15` and load the station again, which value comes back?
 
 [Run the weather station](https://github.com/vinogradsoft/archetype-examples) or [build it step by step](getting-started.md). Try it twice, once with `flush()` and once without it. Each run starts with a fresh SQLite table in memory.

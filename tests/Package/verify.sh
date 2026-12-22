@@ -90,6 +90,27 @@ php vendor/bin/archetype codegen --in mappers --out var/generated --dialect sqli
 printf '12\n15\n' > expected.txt
 php run.php > actual.txt
 diff -u expected.txt actual.txt
+php -r '
+    require "run.php";
+    $updates = 0;
+    $db->setLogger(static function (string $kind) use (&$updates): void {
+        if ($kind === "update") {
+            ++$updates;
+        }
+    });
+    $station = $weather->readStation("MSK-01");
+    $station->temperature = 18;
+    $weather->changeTemperature($station);
+    $work->flush();
+    if ($updates !== 1 || $weather->readStation("MSK-01") !== $station) {
+        throw new RuntimeException("The managed station should be written exactly once.");
+    }
+    $work->clearManagedState();
+    if ($weather->readStation("MSK-01")->temperature !== 18 || class_exists(Archetype\Codegen\MappingCompiler::class, false)) {
+        throw new RuntimeException("Expected the stored temperature without loading the compiler.");
+    }
+' > actual.txt
+diff -u expected.txt actual.txt
 php run-transaction.php > actual.txt
 diff -u expected.txt actual.txt
 

@@ -37,7 +37,7 @@ Save the following file in `weather/`. Composer will look for application classe
 }
 ```
 
-Tell Composer to fetch Archetype from GitHub. The second command installs the current revision of `main` and records it in `composer.lock`.
+Archetype is under development. Use disposable data for this tutorial. The second command selects the development branch `dev-main` and records its current revision in `composer.lock`. Composer shows the project's installation warning only in a checkout of the library itself.
 
 ```sh
 composer config repositories.archetype vcs https://github.com/vinogradsoft/archetype
@@ -121,7 +121,7 @@ php vendor/bin/archetype diagnostics --in mappers --no-sql --strict
 php vendor/bin/archetype codegen --in mappers --out var/generated
 ```
 
-Neither command needs a database table. Open `var/generated/App/Weather/` to find the `WeatherRegistry` used below. You can also look for your `SELECT` in `WeatherDataAccess.php`. Repeat generation after changing a mapping or interface.
+Neither command needs a database table. Open `var/generated/App/Weather/` to find the `WeatherRegistry` used below and the `SELECT` in `WeatherDataAccess.php`. In `WeatherObjectConstructor.php`, look for `new \App\Weather\Station()` and the integer cast for `temperature`. Repeat generation after changing a mapping, an interface or a [model constructor](mapping.md#choose-how-to-construct-objects).
 
 ## Read, update and verify
 
@@ -179,6 +179,8 @@ Run `php run.php` and compare the output with these two readings.
 ```
 
 **Try removing just `$work->flush();`.** Leave the call to `clearManagedState()` in place. The next run prints `12` twice. The assignment changed the object, but the second read went back to SQLite and found the original row. Restore the call to `flush()` before continuing.
+
+Now insert `$weather->changeTemperature($station);` just before `$work->flush();`. The script prints `12` and `15` again. The direct call saves the temperature and updates the station's snapshot. The flush skips that edit, so SQLite receives one `UPDATE`. Remove the extra line. For ordinary edits, `flush()` alone is enough. See [when a direct call updates the snapshot](runtime.md#call-an-update-directly).
 
 If `WeatherRegistry` is missing, check the PSR-4 paths, run `composer dump-autoload` after changing them and repeat generation. A missing driver means that the CLI PHP binary needs PDO SQLite. The table disappears when the process exits.
 

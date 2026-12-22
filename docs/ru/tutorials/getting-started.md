@@ -37,7 +37,7 @@ cd weather
 }
 ```
 
-Укажите Composer, где найти Archetype на GitHub. Вторая команда установит текущую версию ветки `main` и запишет идентификатор коммита в `composer.lock`.
+Archetype пока в разработке. Для примера используйте тестовые данные. Вторая команда выбирает ветку разработки `dev-main` и записывает идентификатор коммита в `composer.lock`. Предупреждение проекта при установке Composer показывает только в клоне самой библиотеки.
 
 ```sh
 composer config repositories.archetype vcs https://github.com/vinogradsoft/archetype
@@ -116,7 +116,7 @@ php vendor/bin/archetype diagnostics --in mappers --no-sql --strict
 php vendor/bin/archetype codegen --in mappers --out var/generated
 ```
 
-Обе команды работают с исходниками, поэтому таблица пока не нужна. Загляните в `var/generated/App/Weather/`. Оттуда скрипт ниже возьмёт `WeatherRegistry`, а в `WeatherDataAccess.php` можно найти ваш `SELECT`. Изменив интерфейс или маппинг, повторите генерацию.
+Обе команды работают с исходниками, поэтому таблица пока не нужна. Загляните в `var/generated/App/Weather/`. Оттуда скрипт ниже возьмёт `WeatherRegistry`, а в `WeatherDataAccess.php` можно найти ваш `SELECT`. В `WeatherObjectConstructor.php` найдите `new \App\Weather\Station()` и приведение `temperature` к `int`. После изменения интерфейса, маппинга или [конструктора модели](../reference/result-mapping.md#когда-вызывается-конструктор) повторите генерацию.
 
 ## Прочитайте и измените показание
 
@@ -176,6 +176,12 @@ echo $weather->readStation('MSK-01')->temperature, PHP_EOL;
 ```
 
 **Попробуйте убрать только `$work->flush();`.** Оставьте очистку состояния и запустите скрипт ещё раз. Вы увидите `12` дважды. Объект успел измениться, но SQL для записи так и не выполнился. Верните строку с `flush()` перед следующим уроком.
+
+Теперь вставьте `$weather->changeTemperature($station);` перед `$work->flush();`.
+Вы снова увидите `12` и `15`. Прямой вызов записал температуру и обновил снимок
+станции. Поэтому `flush()` не повторил `UPDATE`. Для обычной правки достаточно
+одного `flush()`. Уберите дополнительную строку. Для других запросов проверьте
+[условия обновления снимка](../reference/identity-map.md#запись-и-сброс).
 
 Если PHP не нашёл `WeatherRegistry`, проверьте [пути PSR-4](../reference/installation.md#автозагрузка-сгенерированных-классов), выполните `composer dump-autoload` после их изменения и повторите генерацию. При ошибке `could not find driver` убедитесь, что в выводе `php -m` есть `pdo_sqlite`.
 

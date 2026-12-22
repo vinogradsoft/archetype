@@ -8,7 +8,7 @@ The application calls `$weather->readStation('MSK-01')` and gets a `Station` wit
 
 Keep [`weather.xml`](getting-started.md#map-columns-and-write-sql) open and follow the method in four steps.
 
-1. **Find the method.** The `interface` attribute points to `App\Weather\Observations`, which Composer must be able to load. The statement `id="readStation"` matches the method name. The `namespace` attribute determines where the generated classes live.
+1. **Find the method.** The `interface` attribute points to `App\Weather\Observations`, which Composer must be able to load. Each part of the name starts with an ASCII letter or `_`. An interface name of `0` is invalid. The statement `id="readStation"` matches the method name. The `namespace` attribute determines where the generated classes live.
 2. **Bind the argument.** `#{code}` takes its value from the `$code` parameter. The driver receives `MSK-01` as a bound value.
 3. **Identify the row.** The select names `StationMap` as its result map. Its `<id>` entry takes `station_key` from the row and assigns it to `Station::$code`.
 4. **Fill in the other fields.** The `<result>` entry for `temperature` takes `degrees_c` and converts it to a PHP integer. If you alias that column in SQL, use the alias in the mapping.
@@ -31,9 +31,29 @@ Use bound values for data. Keep identifiers such as table names in the SQL. For 
 
 ### Keep SQL inside the right element
 
+Inside a `test` expression, parentheses and unary `!` each add one nesting level. In `bind`, each nested function call adds one level. Both allow up to 64 levels per branch. The compiler reports the offset of the first excess level. The XML schema cannot check the contents of these expressions.
+
+An explicit client name `"0"` selects that client in XML and PHP attributes. Regenerate affected mappers after upgrading. For `returning`, use `*` or a column name, optionally qualified. A `<selectKey>` accepts `order="AFTER"` and `resultType="int"` or `"string"`. The compiler rejects `0` in these attributes.
+
 A `<choose>` needs one or more `<when>` branches and may end with one `<otherwise>`. Put SQL and CDATA inside a branch. Only whitespace and XML comments may appear between branches or inside `<bind>` and `<include>`. Move a condition shared by every branch outside `<choose>`.
 
 Archetype joins adjacent text, CDATA and static includes before finding parameters. In `SELECT 'a<!-- note -->#{p}'`, the result is the literal string `a#{p}`. No argument is needed. Add spaces between SQL words yourself. Keep a quoted span or block comment within one branch and end a line comment with a newline before a dynamic tag.
+
+Write each input as `#{name}` in XML and PHP attributes. For example, change `SELECT :extra + #{id}` to `SELECT #{extra} + #{id}`. The compiler rejects an active `:name` even when another occurrence uses `#{name}`. Different branches may bind different values. Quoted text and comments can contain `:name`. In automatic mode the marker must be protected in every applicable dialect. For a SQLite identifier such as `[:extra]`, select `--dialect sqlite` or use double quotes.
+
+SQLite can silently read an unbound `@amount`, `$amount` or `#amount` as `NULL`. Write `SELECT #{amount} + #{tax}`. This check also applies in `auto` when SQLite is a possible target. A dollar sign inside a column name such as `price$usd` is part of the name. Keep the whole name in one fragment.
+
+If the SQL uses session variables or `#comment` in MySQL or MariaDB, [select the target](cli.md#targeting-one-database) with `--dialect mysql` or `--dialect mariadb`. For PostgreSQL dollar-quoted strings such as `$tag$value$tag$`, use `--dialect pg`. SQLite can read the entire string as a single parameter. An explicit `upsert="mysql"` already limits the insert syntax to MySQL and MariaDB.
+
+For driver names such as `:1`, choose a valid mapper input such as `#{value}`. PostgreSQL array slices such as `a[1:2]` remain valid. A `trim` override cannot remove the colon of a compiled parameter or a property from its path.
+
+Write `#{id} AS id` with a space and put the whole path inside the braces, as in `#{item.id}`. The compiler rejects `#{id}AS`, `:#{id}` and `#{item}.id` because the driver could see a different parameter. It also checks adjacent fragments. For example, `#{id}<if test="sort">ORDER BY id</if>` needs a space before `ORDER`. Keep separators in place even when a branch or an iteration produces no SQL. Use `<choose>` for mutually exclusive branches.
+
+Use `CAST(#{id} AS INTEGER)` for portable casts. When SQLite is a possible target, including in `auto`, the compiler rejects `#{id}::int` and `#{id}(arg)`. SQLite reads the suffix as part of the parameter name and can write `NULL` even when the update reports success.
+
+Mapper SQL rejects positional markers such as `?` and `?1`. Declare inputs with `#{name}`. For PostgreSQL casts such as `#{id}::int` and JSON operators select `--dialect pg`. Double a question mark in an operator for PDO, as in `payload ?? #{key}`. Question marks in strings and comments remain literal.
+
+The generated method checks boundaries that depend on `${…}` before sending SQL to the client. With `textSubstitution="raw"`, `#{id}${op}` accepts `+1` and rejects `suffix`, which would change `:id` into `:idsuffix`. Pass a [`BindableQuery`](../ru/reference/bindable-query.md) with its bindings when the fragment needs parameters. Each `:name` must have a value in that query's bindings, even if an outer argument has the same name. The keys `name` and `:name` refer to one binding. Duplicate keys and collisions after renaming fail before execution. `Query::raw('SELECT ?', [7])` converts the positional input to a named binding. Plain strings cannot contain active parameters. On SQLite the same check covers `@name`, `$name` and `#name`, including parameters created by joining pieces. These SQLite-specific forms also cannot carry a binding inside `BindableQuery`. Use only trusted SQL in `raw` mode.
 
 Use `-- ` followed by comment text for portability. In `SELECT 5 --2 + #{p}`, PostgreSQL and SQLite see a comment and return 5 with no binding. MySQL and MariaDB evaluate the arithmetic expression and return 17 when `p` is 10. The method signature covers both variants. The client receives only the bindings used by its SQL.
 
@@ -149,9 +169,24 @@ For example, with `tenantColumn="tenant_id"` and `tenantParam="tenant"`, the fil
 
 In XML and PHP attributes, `<if>` and `<when>` treat `x == null` as true only for `null`. The values `0`, `0.0`, `false`, `''` and `[]` all satisfy `x != null`. This also applies with the literal on the left or in parentheses, as in `null != x` or `x == (null)`. An empty list passes `ids != null`, so the enclosed `<foreach>` applies its `empty` rule. Use `test="active"` to test a flag and `test="name != null and name != ''"` to skip empty strings.
 
-Regenerate existing mappers to apply these checks. For a single-row update or delete, require the key and write `WHERE id = #{id}` unconditionally. With `<if test="id != null">`, a zero ID keeps the predicate, but a null ID still removes it and can leave the entire `<where>` block empty.
+Regenerate existing mappers to apply these checks. For a single-row update or delete, require the key and write `WHERE id = #{id}` unconditionally. For `UPDATE` and `DELETE` with `<where>` or `<trim prefix="WHERE">`, the mapper checks the outer `WHERE` before adding policy filters. If it disappeared, the call raises `RuntimeException` before execution. A `SELECT` may still omit the clause. Use `empty="error"` to reject empty lists, or `empty="1=0"` to match no rows when the loop supplies the entire predicate.
 
 Both `test` and `bind` use decimal literals. Use `0`, `10` or `0.25`. Quote an identifier such as `'010'` to keep its leading zeros. The compiler rejects `08`, `010`, an out-of-range integer or a trailing decimal point. In `bind`, `1 . 2` concatenates two values while `1.2` is one number. Double a single quote inside a string literal. A quoted `'user.id'` is text. Within `foreach`, local names shadow the outer scope and expire when the loop ends.
+
+### Bind a list of values
+
+```xml
+<select id="findUsersByIds" resultType="array">
+  SELECT id, username FROM users WHERE id IN
+  <foreach collection="ids" item="id" open="(" separator="," close=")" empty="null">
+    #{id}
+  </foreach>
+</select>
+```
+
+Each element gets a separate binding. Repeating `#{id}` in the same text fragment reuses that element's value. A nested loop can read outer values, and its `empty` expression runs in the enclosing scope. If the list is empty or every iteration is skipped, this example produces `IN (NULL)`. The default `empty="skip"` would leave the preceding `IN` without a list.
+
+Regenerate all mapper classes together. The compiler locates local parameters and text substitutions in advance. The generated PHP builds local names directly and formats each distinct text input once per fragment. An embedded query supplies its own SQL and bindings at execution time.
 
 ## Choose the shape of the result
 
@@ -218,7 +253,29 @@ Use only one statement attribute per method. You can add one `#[ResultMap]` alon
 
 ### Write SQL in an attribute
 
-Ordinary SQL in a PHP attribute can contain `id < #{limit}`, `mask & 1` and the literal `'<if>'`. An opening `if`, `choose`, `where`, `set`, `trim`, `foreach` or `bind` tag outside SQL quotes and comments makes the whole string an XML fragment. Follow XML escaping rules throughout that fragment, including in SQL literals. For example, write `<if test="limit != null">AND id &lt; #{limit}</if>`. Use `when` and `otherwise` inside `choose`. For dialect-specific quoting, select the same [target](cli.md) when checking and generating the mapper.
+Ordinary SQL in a PHP attribute can contain `id < #{limit}`, `code<trim (label)`, `mask & 1` and the literal `'<if>'`. An opening `if`, `choose`, `where`, `set`, `trim`, `foreach` or `bind` tag outside SQL quotes and comments makes the whole string an XML fragment. Follow XML escaping rules throughout that fragment, including in SQL literals. For example, write `<if test="limit != null">AND id &lt; #{limit}</if>`. Use `when` and `otherwise` inside `choose`. For dialect-specific quoting, select the same [target](cli.md) when checking and generating the mapper.
+
+## Choose how to construct objects
+
+With the default `constructor="none"`, loading a row bypasses the constructor. The compiler checks each mapped class, including embedded values and discriminator targets. It emits `new` without arguments for a known, instantiable user class with no declared or inherited constructor. Otherwise, it uses a cached `ReflectionClass` to bypass construction. Both paths keep the same property access rules.
+
+**Regenerate the mapper classes after changing constructors in a class, parent or trait.** Deploy them with the matching model classes. Stale code containing `new` could call a newly added constructor even in `none` mode.
+
+Use `constructor="auto"` to pass mapped values in constructor parameter order. It also accepts a class without a constructor. For `constructor="explicit"`, list the arguments in call order using `<arg property="..."/>` inside `<constructor>`. Both modes require the class at compile time and a public constructor if one is called.
+
+Use `stdClass` for a row with dynamic properties. For example, `read(string $id): ?\stdClass` can return an object with an integer `id` and a string `label` when both columns have values.
+
+```xml
+<resultMap id="Row" type="stdClass">
+  <id property="id" column="id" cast="int"/>
+  <result property="label" column="label" cast="string"/>
+</resultMap>
+<select id="read" resultMap="Row">SELECT id, label FROM reports WHERE id = #{id}</select>
+```
+
+Both `none` and `auto` support `stdClass`, including refilling an object and building a result from `RETURNING *`. Use distinct classes for unrelated entities whose IDs can overlap in one session. The identity map keys objects by class and ID.
+
+When a join replaces a link on a managed `stdClass` or `#[AllowDynamicProperties]` object, [rollback](runtime.md#what-happens-to-related-objects) restores its previous reference or explicit `null`. A newly created property is removed. This requires an actual property on the instance. A value exposed only through `__get` and `__set` has no such storage.
 
 ## Check property access
 
@@ -232,7 +289,8 @@ Even if `$name` is public, a missing `recordName()` raises `MappingException` du
 
 | Operation | Access at the call site |
 |---|---|
-| Construct without calling the constructor or refill an existing instance | The closure runs in the mapped class scope. It can call a private setter on that class or an inherited protected setter. A parent's private method is outside that scope. |
+| Bypass a user class constructor or refill an instance of that class | The closure runs in the mapped class scope. It can call a private setter on that class or an inherited protected setter. A parent's private method is outside that scope. |
+| Fill an instance of a PHP internal class such as `stdClass` | PHP forbids binding a closure to that class. Writes and reads for keys or snapshots need publicly accessible properties or methods. |
 | Call the constructor | Properties passed to the constructor need no setter on the first load. Any remaining setters must be public. |
 | Build an `embeddableMap` | The builder calls setters from outside the class, including when it bypasses the constructor. |
 | Read SQL arguments, identities and snapshots | The mapper calls getters from outside the class. An ID check after assignment can also call the getter inside the bound closure. |
@@ -247,11 +305,27 @@ The compiler leaves unknown types, methods supplied by concrete implementations 
 
 Regenerate the mapper classes together after changing accessors. For ID parameters passed by reference, the generated code keeps the original value for comparison. Changing the identity in a setter or constructor raises `UnexpectedValueException` before the mapper registers the object.
 
+### Track an embedded value
+
+Suppose `ProductMap` declares `update="updateProduct"`. The update's `writeMap` maps `price.amount` to `price_amount` through an `embeddable` with `columnPrefix="price_"`. Use `#{price_amount}` to bind the value and `fields.price_amount` to guard a partial update. A null `price` supplies SQL `NULL` without reading `amount`.
+
+For embedded fields with `write="update"` or `write="both"`, the graph snapshot needs both properties on the read side. The read prefix may differ. If the write map refers to `price.minor` while the read map declares only `price.amount`, compilation reports the write map, property and XML location. Align the PHP property names or use a separate SQL method outside the graph when the value is only an input. See the [complete product mapping](../../tests/fixtures/xml/codegen/codegen-embeddable.xml).
+
+## Convert column values
+
+For `int`, `float`, `string` and `bool`, generated field casts and scalar `resultType` queries use PHP casts directly. For example, `cast="bool"` converts the string `"false"` to `true`. Use `cast="strict:bool"` for textual boolean values. The XSD checks the spelling of casts and constructor modes. The compiler also checks reserved PHP class names and reports unsupported casts at the mapped property and XML line.
+
+When reading a field, a missing column is an error. A SQL `NULL` skips conversion. A custom converter uses `from()` when available and falls back to `to()`. When binding a `propertyMap` parameter, `to()` receives even a null value. The two directions keep separate converter instances and reuse them across calls. Keep request state out of converters.
+
+For `cast="enum:App\UserStatus"`, an invalid backing value raises `ValueError` with the enum name and input type. The message omits the value. This also applies to the built-in `::from` named explicitly through `enum:` or `class:`. An argument of the wrong type still raises `TypeError`. Application factories and converters keep their own exceptions, so review their messages and trace arguments before logging.
+
 ## Preserve the identity of a row
 
-Imagine a station with the code `001`. Casting it to an integer would make it indistinguishable from `1`. Archetype rejects the conversion with `UnexpectedValueException`. Converting the string `"1"` to the integer `1` is fine because the key stays the same. Use a string for identifiers with significant leading zeroes. For a composite key, select every key column. The same rule applies to each part.
+Imagine a station with the code `001`. Casting it to an integer would make it indistinguishable from `1`. Archetype rejects the conversion with `UnexpectedValueException`. Converting the string `"1"` to the integer `1` is fine because the key stays the same. Use a string for identifiers with significant leading zeroes. For a composite key, select every key column. The same rule applies to each part. Generated mappers order composite keys by PHP property name using case-sensitive string comparison. Declare the same ID properties for a type across the session. After regenerating, clear the affected L2 entity and collection regions.
 
 Use `cast="strict:int"` when the value must fit in a PHP integer. An out-of-range decimal string raises an exception. `strict:float` rejects non-finite results, nonzero values that round to zero and integer inputs that lose precision. Decimal fractions and exponent notation use normal floating-point precision. These conversions also apply to bound values in a `propertyMap`.
+
+A map with relations needs a complete root key in every returned row. A `null`, an empty string or an integer zero in the key raises `UnexpectedValueException`. A missing row can still produce `null`.
 
 ### When a join finds no related row
 
@@ -267,15 +341,29 @@ A row limit can split a collection assembled from the same result set, even insi
 
 Select one row per owner and load the children through a separate `select` or a batch query. Both offset and keyset pagination then apply to owners. A relation can still specify a `resultMap` for writes. If you previously used both `resultMap` and `select`, regenerate the mapper classes together to expose the available bounds on the criteria class.
 
+Regenerate criteria and pagination classes together when upgrading. Custom SQL modifiers can apply both bounds in one call to `SqlClauses::appendPageBounds($sql, $limit, $offset, $dialect)`. Pass `null` for an unused bound. An existing outer bound takes precedence. Keyset pages still reject `offset()`.
+
+A collection select returns all rows even if its return type is `mixed`. Prefer `array` or `iterable`. For a `bool` argument, the loader accepts booleans, `0`, `1`, `"0"` and `"1"`. A flat batch select preserves repeated rows, including duplicates from a SQL join. Use `DISTINCT` for unique rows. A map with nested relations groups rows by child ID.
+
 ### When a column selects the class
 
 A [discriminator](../ru/reference/inheritance-mapping.md) chooses a concrete class from a column value. Select that column even with `default="base"`. Integer `1` and string `"1"` choose the same case. The string `"01"` stays distinct.
 
-Each case must use the base map's ID properties and columns in the same order. When accessing mapped fields by reflection, the mapper uses the closest declaration, including a private field inherited from a parent.
+Each case must pair the same ID properties and columns as the base map. The mapper checks the discriminator on every returned row, even when it already holds that key. A conflicting class raises `LogicException` and preserves local edits. Joined and secondary relations declared on a case load only for that subtype. When accessing mapped fields by reflection, the mapper uses the closest declaration, including a private field inherited from a parent.
+
+### Custom collections
+
+With `<collection property="posts" resultMap="Post" columnPrefix="post_" collectionClass="App\Feed\PostList"/>`, make `PostList` autoloadable during full compilation and at runtime. The mapper constructs the class without arguments. Without `collectionClass` the result is an array.
+
+The compiler looks for `merge($items)`, then `add($item)`, then `set($key, $item)`. If none is callable, it uses indexed assignment through `ArrayAccess`. A public `__call()` can handle `merge`. Compilation fails if the selected method is static or cannot take the required number of arguments. The generated mapper skips the writer for empty results. Regenerate the mapper after changing the collection API.
+
+For parameters passed by reference, the mapper isolates each call to the writer or owner setter. When two owners share a batch lookup key, each gets a separate collection. The objects inside can still be shared.
 
 ### Lazy collections
 
 A lazy collection uses a separate select and a `collectionClass`. Choose an extensible, concrete, non-readonly class that can be constructed without arguments. Use `ArrayObject`, a subclass, or an instance method `public clear()` with no required arguments to reset a loaded collection. Public methods intercepted by the proxy must be overridable. Full compilation checks these requirements before emitting PHP. The proxy, loader and write methods use one plan. Inspect `proxy`, `loader` and `reload` with [`explain`](cli.md).
+
+A lazy association creates a proxy without running the entity constructor. Compute derived values in a method or load the association eagerly. Mapped properties and the back-reference must support reassignment after rollback. The compiler rejects `readonly` properties in these positions.
 
 ## Map a database-generated key
 
@@ -336,6 +424,8 @@ The compiler, database clients and query builder share the lexer and clause rule
 | `cache` | Query, entity and collection regions and row sources for cached IDs |
 | `writes` | The shared `graph` and `operations` for each result map |
 
+Use `$plan = $mapping->objects->results[$mapId]` for a result map. Read `$plan->columns` for ordered aliases, including embedded prefixes, and `$plan->embedded[$property]` for the resolved target and prefix. The target's hydration plan in `$mapping->objects->embedded` specifies when raw nulls produce a null object. For a tracked value, `$plan->paths['price.amount']` carries the source map, the first read, the optional `leaf` read and the terminal `field`. SQL inputs have separate access and conversion rules in `bindings`.
+
 Use `$mapping->statement($id)` for either kind of method. The typed lookups `select($id)` and `dml($id)` also check the operation. Each method has a client, profile, signature, parameter order, `bindings` and `sql`. The interface sets the argument order. SQL variants carry their own active bindings. A key query belongs to `$mapping->dml($id)->sql->selectKey` and has no separate entry in `statements`.
 
 For a read, `result` distinguishes one value, a list of values, raw rows, one entity and a list of entities. A `SELECT` with `resultType="array"` and a `mixed` return type returns a list of rows, including an empty list when nothing matches. An `INSERT` with `returning="*"`, no result map and a `?array` return type returns one row or `null`. The write plan also specifies the key source, assignments and cache effects.
@@ -352,15 +442,27 @@ When the insertion point depends on a dynamic branch, a `raw` substitution or a 
 
 For single-table inheritance, `$mapping->objects->discriminators[$baseId]` holds the column, the `useBase` fallback and the resolved maps. Use `cases` for value dispatch and `targets` for one pass per distinct map. For example, if both `dog` and `hound` select `DogMap`, the constructor accepts both values and the mapper emits one snapshot branch for `DogMap`.
 
+In `HydrationPlan`, `constructor === null` means bypassing the constructor and `[]` means calling with no arguments. Check `allocateWithReflection` for the allocation strategy and `bindHydrator` for whether the row hydrator runs in the mapped class scope. The generated `ref…()` accessor and `ResultMapMethods::$ref` are gone. For custom renderers, pass `HydratedProperty::$scalarCast` or `CompiledSelect::$scalarCast` to `GeneratorContext::renderScalarCastExpr()`. Its second argument is now a nullable `Archetype\Codegen\Ir\ScalarType`. A null target leaves the expression unchanged.
+
 For a writable relation, `$mapping->writes->graph->targets($owner, $relation)` returns the declared map and its distinct subtypes. `WriteOperationPlanner` prepares snapshot fields for all maps before planning the first cascade. Read `$mapping->writes->operations[$mapId]->relations` for the ordered steps before and after each owner write. `RelationWritePlanner` schedules reads and checks for all replacement collections before the first `unlinkByOwner` call. An owner-only orphan removal keeps the child target for eviction without loading the collection.
+
+The `insertBefore`, `insertAfter`, `updateBefore`, `updateAfter`, `deleteBefore` and `deleteAfter` lists include `CascadeGuard` checks and the link and detach steps. They replace the separate `links`, `linkUpdates` and `detach` lists. The owner plan exposes `fullUpdateMethod` and `partialUpdateMethod`. A relation-only update has no partial method. For inserts, `$write->insert->insertState` identifies the generated property, the key to capture, when to take the snapshot and which fields to read back after SQL.
+
+Both `unlinkByOwner` and `orphanRemovalByOwner` take only owner arguments. In `WHERE post_id = #{id}`, a scalar `$id` refers to the post even if the child also has an `id`. For an object argument use `#{post.id}`. A link can use `UPDATE` or `DELETE` for `unlinkByOwner`. An owned collection requires `DELETE` for `orphanRemovalByOwner`.
 
 For a batch update, look for an `OwnedBatchWriteStep` in `updateBefore` or `updateAfter`. The step records the statement ID, target, allowed types, chunk size, field mask and state change. With a known mask, `MERGE` advances just the fields written. With an unknown mask the statement still runs and `EVICT` removes the affected instances and snapshots. An owner-only operation can use `EVICT_TYPE` when individual keys are unknown. For direct statements, the L2 contract check returns a `DirectWritePlan` with the sources of the collection keys. Generated code performs these actions without loading the planners.
 
-For a cached collection, `StatementAnalyzer` identifies assigned columns and predicates that hold in every supported branch. `CollectionKeyResolver` maps these facts to PHP properties and database columns. The validator and write planner share the same analysis for each generated mapper. For a read, `SelectFilterPlanner` determines which filters can be applied after assigning parameter names at build time.
+For a [declared primary key read](runtime.md#declare-a-row-lookup-for-l2), `$mapping->select($id)->lookup` holds the linked method, map, client, profile, projection and parameter bindings. Read `bindings` in canonical ID order and `arguments` in interface order. Check `reuseIdentity` on the select to see whether a public call may skip SQL. An ordinary select has a null `lookup`.
+
+For a cached collection, `StatementAnalyzer` identifies assignment targets, their bindings and the predicates that hold in every supported branch. `CollectionKeyResolver` checks the SQL inputs against the mapped properties, including write aliases. Direct writes and graph writes share this analysis. For a read, `SelectFilterPlanner` determines which filters can be applied after assigning parameter names at build time.
+
+Both `$mapping->dml($id)->direct->targets` and `$mapping->writes->operations[$mapId]->update->evictions` contain `CrudEvictionPlan` entries. Direct writes list the owner side in `direct->owners`. Inspect `current`, `snapshotFields` and `recovery` for the key inputs. A recovery with `lookup` reads the previous row by ID. Otherwise the recovery uses the previous key bound in `WHERE`. A null `recovery` means the plan has no fallback. `guardFields` lists changes that require a complete snapshot in that case. `unchanged` lists components kept from the previous tuple during a move. `maskFields` records the actual `SET` conditions by key component. The generated methods use these inputs to schedule collection invalidation. Snapshot changes still depend on the outcome of the individual operation.
+
+`CollectionCacheMutationPlanner::planWriteGraphEmission()` takes statements in execution order. `planSingleRelation()` resolves a single relation mutation from the owner, the member or a lookup by ID. A batch move can require both the old and the new sets of keys.
 
 ### Check and extend a partial mapping
 
-Use `MapperXmlParser::parseDraft()` or `AttributeParser::parseDraft()` to start a `MapperDraft`. In this example XML supplies `byId`. A schema tool can inspect the input before the attribute supplies `countAll`.
+Use `MapperXmlParser::parseDraft()` or `AttributeParser::parseDraft()` to start a `MapperDraft`. If `collectInto()` rejects an attribute group, the draft keeps its original interface and statements. In this example XML supplies `byId`. A schema tool can inspect the input before the attribute supplies `countAll`.
 
 ```php
 namespace App;
@@ -395,6 +497,8 @@ $mapping = $compiler->compileDraft($draft);
 `collectInto()` reads `#[Mapper]` on the interface and falls back to the `default` client when the attribute is absent. If you previously passed a client name as the third argument, omit it to use the declaration. If your loader already has the definition, pass the `Archetype\Mapping\Mapper` object as the third argument. The parser then validates and uses that object without reading the attribute again.
 
 `validateDraft()` resolves references and checks the selected statements on an independent, sealed `MapperIr`. It allows interface methods without statements, but all references from the selected statements must resolve. The draft stays open even when a check fails. You can add definitions and check again. The earlier `$view` still contains only `byId`. The same read-only contract applies to the results of `validateFile()`, `validateXml()` and `validateAttributes()`.
+
+Import `Archetype\Sql\SqlDialect` and pass the same `dialect` to partial validation and compilation. For example, `$compiler->validateFile($path, dialect: SqlDialect::MySql)` and `$compiler->compileFile($path, dialect: SqlDialect::MySql)` both accept MySQL session variables. The same option is available on `validateXml()` and `validateAttributes()`. Omitting it selects `auto`.
 
 `compileDraft()` consumes the draft, including on a linking, validation or planning error. It requires a statement for every interface method and builds the plans used by `StubGenerator`. Start a fresh draft to retry or change the profile or dialect. Catch `Archetype\Codegen\MappingException` to inspect the statement or definition and the available source coordinates.
 
@@ -443,6 +547,8 @@ $files = $generator->generate($mapping)->all();
 ```
 
 `Archetype\Tool\CodegenTool` accepts the same `classes` and `collections` arguments. This replaces file-based template overrides. `AggregateOrderPlan` combines all compiled inputs before the shared writer renders `AggregateOrder`. During a preview or publication the publisher parses every generated PHP file with `PhpToken::tokenize(..., TOKEN_PARSE)`. An invalid custom fragment leaves the previous files and managed manifest intact.
+
+`GeneratedFiles::add()` checks every path in the group before changing the set. You can correct a collision and retry, or clone the set to build an independent variant. Managed output accepts only PHP files, with case-insensitive extensions, at preview and publication time.
 
 ## Check a change
 
