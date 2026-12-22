@@ -116,4 +116,6 @@ The script archives `HEAD`, installs the ZIP into a temporary application withou
 
 Push your branch to your fork and [open a pull request](https://docs.github.com/en/pull-requests/how-tos/create-pull-requests/creating-a-pull-request-from-a-fork). Select `vinogradsoft/archetype` as the base repository and `develop` as the base branch. Maintainers merge accumulated changes from `develop` into `main` separately.
 
+[CodeRabbit](.coderabbit.config.ts) automatically reviews pull requests targeting `develop` when they are ready for review. It skips the combined pull request from `develop` to `main`. CI runs on both.
+
 Describe the behavior change, any mapping or generation steps that consumers must repeat, and the checks you ran. Include a regression test for a fix. Keep unrelated formatting, local reports and generated output out of the patch.
