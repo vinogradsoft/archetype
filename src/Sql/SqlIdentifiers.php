@@ -8,6 +8,28 @@ final class SqlIdentifiers
     private const int MAX_IDENTIFIER_TEXT_PARAM_LENGTH = 8192;
     private const int MAX_IDENTIFIER_EXPR_DEPTH = 32;
 
+    /** @internal Decode one lexer token. A quoted dot is part of the name. */
+    public static function unquoteName(string $name): string
+    {
+        $quote = $name[0] ?? '';
+        return match ($quote) {
+            '"', '`' => str_replace($quote . $quote, $quote, substr($name, 1, -1)),
+            '[' => substr($name, 1, -1),
+            default => $name,
+        };
+    }
+
+    /** @internal Quote one name from schema metadata. A dot is part of the name. */
+    public static function quoteName(string $driver, string $name): string
+    {
+        $quote = match ($driver) {
+            'pgsql' => '"',
+            'mysql' => '`',
+            default => throw new \InvalidArgumentException("Unsupported schema SQL driver '{$driver}'."),
+        };
+        return $quote . str_replace($quote, $quote . $quote, $name) . $quote;
+    }
+
     /**
      * Validate and return a single identifier expression (safe for raw SQL).
      */

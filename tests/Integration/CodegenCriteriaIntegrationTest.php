@@ -6,14 +6,17 @@ namespace Test\Integration;
 use Archetype\Codegen\Criteria\ExampleCriteria\UserCriteria;
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
+use Archetype\Codegen\Php\GeneratedNames;
 use PHPUnit\Framework\TestCase;
 use Test\Support\GeneratedClasses;
+use Test\Support\GeneratedClassSource;
+use Test\Support\ProjectRoot;
 
 final class CodegenCriteriaIntegrationTest extends TestCase
 {
     private function criteria(): UserCriteria
     {
-        $mapping = (new MappingCompiler())->compileFile($this->rootPath('tests/fixtures/xml/codegen/codegen-criteria.xml'));
+        $mapping = (new MappingCompiler())->compileFile(ProjectRoot::path('tests/fixtures/xml/codegen/codegen-criteria.xml'));
         GeneratedClasses::load((new StubGenerator())->generate($mapping));
         return new UserCriteria();
     }
@@ -52,7 +55,7 @@ final class CodegenCriteriaIntegrationTest extends TestCase
     {
         $compiler = new MappingCompiler();
         $generator = new StubGenerator();
-        $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-criteria.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/codegen/codegen-criteria.xml');
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
@@ -62,36 +65,16 @@ final class CodegenCriteriaIntegrationTest extends TestCase
         $this->assertArrayHasKey($criteriaPath, $files);
         $criteriaCode = $files[$criteriaPath];
         $this->assertStringContainsString('final class UserCriteria', $criteriaCode);
-        $this->assertStringContainsString('function whereIdEq', $criteriaCode);
-        $this->assertStringContainsString('function whereEmailLike', $criteriaCode);
-        $this->assertStringContainsString('function orderByEmailDesc', $criteriaCode);
-        $this->assertStringContainsString('function limit', $criteriaCode);
-        $this->assertStringContainsString('function offset', $criteriaCode);
+        $criteriaClass = GeneratedNames::queryClass($mapping->mapper->getNamespace(), 'UserCriteria');
+        $criteria = new GeneratedClassSource($criteriaCode, $criteriaClass);
+        foreach (['whereIdEq', 'whereEmailLike', 'orderByEmailDesc', 'limit', 'offset'] as $method) {
+            self::assertTrue($criteria->hasMethod($method), $criteriaClass . '::' . $method);
+        }
 
         $dataAccessPath = 'Archetype/Codegen/Criteria/ExampleCriteria/ExampleCriteriaDataAccess.php';
         $this->assertArrayHasKey($dataAccessPath, $files);
-        $dataAccessCode = $files[$dataAccessPath];
-        $methodBlock = $this->extractMethodBlock($dataAccessCode, 'findUsers');
+        $dataAccess = new GeneratedClassSource($files[$dataAccessPath], $mapping->symbols->dataAccess);
+        $methodBlock = $dataAccess->publicMethod('findUsers');
         $this->assertStringContainsString('->apply($sql', $methodBlock);
-    }
-
-    private function extractMethodBlock(string $code, string $method): string
-    {
-        $needle = "public function {$method}";
-        $start = strpos($code, $needle);
-        if ($start === false) {
-            $this->fail("Method not found: {$method}");
-        }
-        $next = strpos($code, "\n    public function ", $start + strlen($needle));
-        if ($next === false) {
-            return substr($code, $start);
-        }
-        return substr($code, $start, $next - $start);
-    }
-
-    private function rootPath(string $relative): string
-    {
-        $root = dirname(__DIR__, 2);
-        return rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $relative;
     }
 }

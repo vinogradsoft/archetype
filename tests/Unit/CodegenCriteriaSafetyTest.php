@@ -5,14 +5,17 @@ namespace Test\Unit;
 
 use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
+use Archetype\Codegen\Php\GeneratedNames;
 use PHPUnit\Framework\TestCase;
+use Test\Support\GeneratedClassSource;
+use Test\Support\ProjectRoot;
 
 final class CodegenCriteriaSafetyTest extends TestCase
 {
     public function testCriteriaUsesBindValuesAndAllowlistedOperators(): void
     {
         $compiler = new MappingCompiler();
-        $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-criteria.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/codegen/codegen-criteria.xml');
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
@@ -23,41 +26,37 @@ final class CodegenCriteriaSafetyTest extends TestCase
         $criteriaPath = 'Archetype/Codegen/Criteria/ExampleCriteria/UserCriteria.php';
         $this->assertArrayHasKey($criteriaPath, $files);
 
-        $code = $files[$criteriaPath];
+        $class = GeneratedNames::queryClass($mapping->mapper->getNamespace(), 'UserCriteria');
+        $criteria = new GeneratedClassSource($files[$criteriaPath], $class);
+        $order = $criteria->publicMethod('orderByEmailAsc');
+        self::assertStringStartsWith('public function orderByEmailAsc(): self', $order);
+        self::assertStringContainsString("'email ASC'", $order);
 
-        // ORDER BY is fixed (metadata-derived), not user-provided text.
-        $this->assertStringContainsString("public function orderByEmailAsc(): self", $code);
-        $this->assertStringContainsString("'email ASC'", $code);
-
-        // LIMIT/OFFSET are int-only in generated API (strict_types=1).
-        $this->assertStringContainsString('public function limit(int $limit): self', $code);
-        $this->assertStringContainsString('public function offset(int $offset): self', $code);
-        $this->assertStringContainsString('\\Archetype\\Sql\\SqlClauses::appendLimitClause($sql, $this->limit, $dialect)', $code);
-        $this->assertStringContainsString('\\Archetype\\Sql\\SqlClauses::appendOffsetClause($sql, $this->offset, $dialect)', $code);
+        self::assertStringStartsWith('public function limit(int $limit): self', $criteria->publicMethod('limit'));
+        self::assertStringStartsWith('public function offset(int $offset): self', $criteria->publicMethod('offset'));
+        $apply = $criteria->publicMethod('apply');
+        self::assertStringContainsString(
+            '\\Archetype\\Sql\\SqlClauses::appendPageBounds($sql, $this->limit, $this->offset, $dialect)', $apply,
+        );
+        self::assertSame(1, substr_count($apply, '::appendPageBounds('));
 
         // IN list expands to placeholders and bind values; empty IN is safe (returns no rows).
-        $this->assertStringContainsString("\$clauses[] = '1=0';", $code);
-        $this->assertStringContainsString("\$placeholders[] = ':' . \$param;", $code);
-        $this->assertStringContainsString("\$bind[\$param] = \$value;", $code);
-        $this->assertStringContainsString(' IN (', $code);
+        self::assertStringContainsString("\$clauses[] = '1=0';", $apply);
+        self::assertStringContainsString("\$placeholders[] = ':' . \$param;", $apply);
+        self::assertStringContainsString("\$bind[\$param] = \$value;", $apply);
+        self::assertStringContainsString(' IN (', $apply);
 
         // SQL clause stitching uses top-level aware helper methods.
-        $this->assertStringContainsString('\\Archetype\\Sql\\SqlClauses::appendWhereClause(', $code);
-        $this->assertStringContainsString('\\Archetype\\Sql\\SqlClauses::appendOrderByClauses($sql, $this->orders, $dialect)', $code);
+        self::assertStringContainsString('\\Archetype\\Sql\\SqlClauses::appendWhereClause(', $apply);
+        self::assertStringContainsString('\\Archetype\\Sql\\SqlClauses::appendOrderByClauses($sql, $this->orders, $dialect)', $apply);
 
         // LIKE uses bind placeholders (no string concat of user input into SQL).
-        $this->assertStringContainsString("'like' => 'LIKE'", $code);
+        self::assertStringContainsString("'like' => 'LIKE'", $apply);
 
         // Defense-in-depth: unknown operator is rejected explicitly.
         $this->assertStringContainsString(
             "default => throw new \\RuntimeException('Unsupported criteria op: ' . \$op)",
-            $code
+            $apply
         );
-    }
-
-    private function rootPath(string $relative): string
-    {
-        $root = dirname(__DIR__, 2);
-        return rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $relative;
     }
 }

@@ -6,6 +6,57 @@ namespace Archetype\Sql;
 final class SqlFragments
 {
     /**
+     * Join fragments with runtime substitutions. Check the actual neighbours,
+     * including those exposed by empty substitutions, without rescanning the SQL.
+     * @internal
+     * @param list<string> $parts
+     * @param 'portable'|'standard'|'mysql'|'sqlite' $dialect
+     */
+    public static function join(
+        array $parts,
+        string $separator = '',
+        string $open = '',
+        string $close = '',
+        string $dialect = 'portable',
+    ): string {
+        $previous = $open;
+        foreach ($parts as $index => $part) {
+            if ($index !== 0 && $separator !== '') {
+                $previous = self::checkJoin($previous, $separator, $dialect);
+            }
+            if ($part !== '') {
+                $previous = self::checkJoin($previous, $part, $dialect);
+            }
+        }
+        if ($close !== '') {
+            self::checkJoin($previous, $close, $dialect);
+        }
+        return $open . implode($separator, $parts) . $close;
+    }
+
+    /** @param 'portable'|'standard'|'mysql'|'sqlite' $dialect */
+    private static function checkJoin(string $left, string $right, string $dialect): string
+    {
+        if ($left === '' || str_contains(SqlLexicalRules::AFTER_PARAMETER, $right[0])) {
+            return $right;
+        }
+        // Keep enough context for a path or cast split over three fragments.
+        if ($right === '.' && SqlLexer::trailingParameter($left) !== null) {
+            return $left . '.';
+        }
+        if (SqlLexer::parameterAtJoin($left, $right, $dialect) !== null) {
+            throw new \RuntimeException('Text substitution changes a SQL parameter. Separate the parameter from adjacent text');
+        }
+        if ($right === ':' && str_ends_with($left, ':')) {
+            return '::';
+        }
+        if ($right === '$') {
+            return $left[-1] . '$';
+        }
+        return $right;
+    }
+
+    /**
      * Preserve the contents of a potential literal until the target is known.
      * @param 'portable'|'standard'|'mysql'|'sqlite'|null $mode
      */
@@ -144,10 +195,14 @@ final class SqlFragments
             if ($token === '') {
                 continue;
             }
-            $boundary = preg_match('/\w$/', $token) ? '(?![\w$])' : '';
+        $boundary = preg_match('/\w$/', $token) === 1 ? '(?![\w$])' : '';
             $pattern = '/^' . preg_quote($token, '/') . $boundary . '/i';
             if (preg_match($pattern, $sql) === 1) {
-                $sql = ltrim(substr($sql, strlen($token)));
+                $rest = substr($sql, strlen($token));
+                if (str_ends_with($token, ':') && SqlLexer::parameterAtJoin($token, $rest) !== null) {
+                    throw new \InvalidArgumentException('prefixOverrides cannot remove the colon of a SQL parameter');
+                }
+                $sql = ltrim($rest);
                 break;
             }
         }
@@ -156,10 +211,14 @@ final class SqlFragments
             if ($token === '') {
                 continue;
             }
-            $boundary = preg_match('/^\w/', $token) ? '(?<![\w$.:])' : '';
+        $boundary = preg_match('/^\w/', $token) === 1 ? '(?<![\w$.:])' : '';
             $pattern = '/' . $boundary . preg_quote($token, '/') . '$/i';
             if (preg_match($pattern, $sql) === 1) {
-                $sql = rtrim(substr($sql, 0, -strlen($token)));
+                $rest = substr($sql, 0, -strlen($token));
+                if ($token[0] === '.' && SqlLexer::parameterAtJoin($rest, $token) !== null) {
+                    throw new \InvalidArgumentException('suffixOverrides cannot remove the property of a SQL parameter');
+                }
+                $sql = rtrim($rest);
                 break;
             }
         }

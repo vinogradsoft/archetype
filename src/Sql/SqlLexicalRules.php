@@ -8,6 +8,10 @@ final readonly class SqlLexicalRules
 {
     public const array MODES = ['standard', 'mysql', 'sqlite'];
 
+    // An opening parenthesis can extend a binding on SQLite, but is safe before one.
+    public const string AFTER_PARAMETER = " \t\r\n),=<>+-*/%";
+    public const string BEFORE_PARAMETER = self::AFTER_PARAMETER . '(';
+
     private function __construct(
         public bool $dashWithoutSpace = false,
         public bool $hashComments = false,
@@ -50,6 +54,13 @@ final readonly class SqlLexicalRules
     public static function variesOnSqlite(string $sql): bool
     {
         return str_contains($sql, '[');
+    }
+
+    /** Only scans for unbound inputs need to distinguish these prefixes. */
+    public static function mayHaveSqliteParameters(string $sql): bool
+    {
+        return str_contains($sql, '@') || str_contains($sql, '$')
+            || (str_contains($sql, '#') && preg_match('/#[^{]/', $sql) === 1);
     }
 
     /**

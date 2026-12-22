@@ -11,6 +11,31 @@ use PHPUnit\Framework\TestCase;
 
 final class SqlClausesTest extends TestCase
 {
+    public static function pageBounds(): iterable
+    {
+        yield 'both' => ['SELECT id FROM t;', 7, 3, 'SELECT id FROM t LIMIT 7 OFFSET 3', 'sqlite'];
+        yield 'offset alone' => ['SELECT 1', null, 4, 'SELECT 1 LIMIT ' . PHP_INT_MAX . ' OFFSET 4', 'mysql'];
+        yield 'existing limit' => ['SELECT 1 LIMIT 2', 7, 3, 'SELECT 1 LIMIT 2 OFFSET 3', 'standard'];
+        yield 'existing offset' => ['SELECT 1 OFFSET 2', 7, 3, 'SELECT 1 LIMIT 7 OFFSET 2', 'standard'];
+        yield 'explicit bounds' => ['SELECT 1 LIMIT 2, 4', 7, 3, 'SELECT 1 LIMIT 2, 4', 'mysql'];
+        yield 'fetch' => ['SELECT 1 FETCH NEXT 2 ROWS ONLY', 7, 3, 'SELECT 1 OFFSET 3 FETCH NEXT 2 ROWS ONLY', 'standard'];
+        yield 'lock' => ['SELECT 1 FOR UPDATE', -1, -2, 'SELECT 1 LIMIT 0 OFFSET 0 FOR UPDATE', 'standard'];
+        yield 'returning' => ['UPDATE t SET v = 1 RETURNING v', 7, 3, 'UPDATE t SET v = 1 LIMIT 7 OFFSET 3 RETURNING v', 'portable'];
+        yield 'line comment' => ["SELECT 1 # end\n", 1, null, "SELECT 1 # end\nLIMIT 1", 'mysql'];
+        yield 'both after a comment' => [
+            "SELECT id FROM t -- LIMIT 1\nFOR SHARE", 7, 3,
+            "SELECT id FROM t -- LIMIT 1\nLIMIT 7 OFFSET 3 FOR SHARE", 'standard',
+        ];
+        yield 'no bounds' => [" SELECT 1;\n", null, null, " SELECT 1;\n", 'sqlite'];
+    }
+
+    /** @dataProvider pageBounds */
+    public function testPageBoundsPreserveExplicitSql(
+        string $sql, ?int $limit, ?int $offset, string $expected, string $mode,
+    ): void {
+        self::assertSame($expected, SqlClauses::appendPageBounds($sql, $limit, $offset, $mode));
+    }
+
     public function testOffsetAsANameAndAsAPageBoundary(): void
     {
         foreach (['s.offset', 's .offset', "s.\t/* метка */\noffset", 'offset', 'id, offset',
@@ -43,7 +68,7 @@ final class SqlClausesTest extends TestCase
         $head = 'WITH sample AS (SELECT 1) SELECT s.offset FROM sample s';
         $sql = $head . ' ORDER BY s.offset FOR NO KEY UPDATE';
         $sql = SqlClauses::appendOrderByClauses($sql, ['s.limit']);
-        $sql = SqlClauses::appendOffsetClause(SqlClauses::appendLimitClause($sql, 3), 1);
+        $sql = SqlClauses::appendPageBounds($sql, 3, 1);
         self::assertSame($head . ' WHERE active ORDER BY s.offset, s.limit LIMIT 3 OFFSET 1 FOR NO KEY UPDATE',
             SqlClauses::appendWhereClause($sql, 'active'));
         $update = 'UPDATE samples SET offset = src.offset, v = src.returning';
@@ -120,7 +145,7 @@ SQL;
     {
         $this->expectException(\RuntimeException::class);
         $this->expectExceptionMessage('single statement');
-        SqlClauses::appendLimitClause('SELECT id FROM users; SELECT id FROM notes', 1);
+        SqlClauses::appendPageBounds('SELECT id FROM users; SELECT id FROM notes', 1);
     }
 
     public function testStatementGuardAlsoCoversTheTailAfterTheInsertionPoint(): void
@@ -368,8 +393,7 @@ SQL;
         self::assertTrue(SqlClauses::hasTopLevelRowLock($sql));
         $sql = SqlClauses::appendWhereClause($sql, 'active = 1');
         $sql = SqlClauses::appendOrderByClauses($sql, ['u.id']);
-        $sql = SqlClauses::appendLimitClause($sql, 5);
-        $sql = SqlClauses::appendOffsetClause($sql, 2);
+        $sql = SqlClauses::appendPageBounds($sql, 5, 2);
         self::assertSame(
             "SELECT u.id FROM users u WHERE u.id = :id AND active = 1 ORDER BY u.id LIMIT 5 OFFSET 2 {$lock}",
             $sql
@@ -380,7 +404,7 @@ SQL;
     {
         $sql = 'SELECT :where AS x, :limit AS y FROM users WHERE id = :offset FOR UPDATE';
         $sql = SqlClauses::appendWhereClause($sql, 'active = 1');
-        $sql = SqlClauses::appendLimitClause($sql, 3);
+        $sql = SqlClauses::appendPageBounds($sql, 3);
         self::assertSame('SELECT :where AS x, :limit AS y FROM users WHERE id = :offset AND active = 1 LIMIT 3 FOR UPDATE', $sql);
     }
 
@@ -395,15 +419,15 @@ SQL;
     public function testExplicitFetchAndCommaLimitKeepTheirRowBounds(): void
     {
         $sql = 'SELECT id FROM users ORDER BY id FETCH FIRST 5 ROWS ONLY';
-        self::assertSame($sql, SqlClauses::appendLimitClause($sql, 3));
+        self::assertSame($sql, SqlClauses::appendPageBounds($sql, 3));
         self::assertSame(
             'SELECT id FROM users ORDER BY id OFFSET 2 FETCH FIRST 5 ROWS ONLY',
-            SqlClauses::appendOffsetClause($sql, 2)
+            SqlClauses::appendPageBounds($sql, offset: 2)
         );
         $sql = 'SELECT id FROM users ORDER BY id LIMIT :skip, :take';
-        self::assertSame($sql, SqlClauses::appendOffsetClause($sql, 2));
+        self::assertSame($sql, SqlClauses::appendPageBounds($sql, offset: 2));
         $sql = "SELECT id FROM users LIMIT COALESCE(:size, 5) /* , */";
-        self::assertSame($sql . ' OFFSET 2', SqlClauses::appendOffsetClause($sql, 2));
+        self::assertSame($sql . ' OFFSET 2', SqlClauses::appendPageBounds($sql, offset: 2));
     }
 
     public function testAppendOrderByClausesIgnoresOrderByInSubquery(): void
@@ -432,9 +456,9 @@ SQL;
         );
     }
 
-    public function testAppendLimitClauseIgnoresLimitInSubquery(): void
+    public function testPageLimitIgnoresLimitInSubquery(): void
     {
-        $sql = SqlClauses::appendLimitClause(
+        $sql = SqlClauses::appendPageBounds(
             'SELECT * FROM (SELECT id FROM users LIMIT 5) t',
             10
         );
@@ -445,9 +469,9 @@ SQL;
         );
     }
 
-    public function testAppendLimitClauseInsertsBeforeTopLevelOffset(): void
+    public function testPageLimitInsertsBeforeTopLevelOffset(): void
     {
-        $sql = SqlClauses::appendLimitClause(
+        $sql = SqlClauses::appendPageBounds(
             'SELECT id FROM users ORDER BY id OFFSET 20',
             10
         );
@@ -458,11 +482,11 @@ SQL;
         );
     }
 
-    public function testAppendOffsetClauseInsertsBeforeForUpdate(): void
+    public function testPageOffsetInsertsBeforeForUpdate(): void
     {
-        $sql = SqlClauses::appendOffsetClause(
+        $sql = SqlClauses::appendPageBounds(
             'SELECT id FROM users ORDER BY id LIMIT 10 FOR UPDATE',
-            5
+            offset: 5
         );
 
         $this->assertSame(
@@ -471,11 +495,11 @@ SQL;
         );
     }
 
-    public function testAppendOffsetClauseIgnoresOffsetInSubquery(): void
+    public function testPageOffsetIgnoresOffsetInSubquery(): void
     {
-        $sql = SqlClauses::appendOffsetClause(
+        $sql = SqlClauses::appendPageBounds(
             'SELECT * FROM (SELECT id FROM users OFFSET 3) t',
-            7
+            offset: 7
         );
 
         $this->assertSame(

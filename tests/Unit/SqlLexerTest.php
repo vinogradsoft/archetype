@@ -11,6 +11,55 @@ use PHPUnit\Framework\TestCase;
 
 final class SqlLexerTest extends TestCase
 {
+    public function testDriverScansReportPositionalSlotsWithoutChangingNamedParameterPlans(): void
+    {
+        $sql = <<<'SQL'
+SELECT '?', "?2", `?`, /* ? */ ?, ?42, :id -- ?
+SQL;
+        foreach ([SqlScan::MapperParameters, SqlScan::RawParameters] as $view) {
+            foreach (SqlLexicalRules::MODES as $mode) {
+                $markers = [];
+                foreach (SqlLexer::scan($sql, $view, $mode) as $offset => $name) {
+                    $markers[] = $sql[$offset] . $name;
+                }
+                self::assertSame(['?', '?42', ':id'], $markers);
+            }
+            $pg = 'SELECT doc ?? :key, doc ??| ARRAY[:key], $$?$$, doc @?? :path, ???';
+            self::assertSame(['key', 'key', 'path', ''], iterator_to_array(SqlLexer::scan($pg, $view, 'standard'), false));
+            self::assertSame([], iterator_to_array(SqlLexer::scan('SELECT [?1], [??]', $view, 'sqlite')));
+            self::assertSame([], iterator_to_array(SqlLexer::scan("SELECT 1 # ?", $view, 'mysql')));
+        }
+        self::assertSame(['id'], iterator_to_array(SqlLexer::scan($sql, SqlScan::Parameters, 'sqlite'), false));
+    }
+
+    public function testOnlySqliteReadsAtAndDollarParameters(): void
+    {
+        $sql = <<<'SQL'
+SELECT @a, $b, @1, $имя, total$usd, сумма$руб, ${field}, "@x", 'it''s $y', `@k`,
+       /* @ignored */ 1 --$hidden
+SQL;
+        foreach ([SqlScan::MapperParameters, SqlScan::RawParameters] as $scan) {
+            self::assertSame(['a', 'b', '1', 'имя'], iterator_to_array(SqlLexer::scan($sql, $scan, 'sqlite'), false));
+            foreach (['standard', 'mysql', 'portable'] as $mode) {
+                self::assertSame([], iterator_to_array(SqlLexer::scan($sql, $scan, $mode)));
+            }
+        }
+        self::assertSame([], iterator_to_array(SqlLexer::scan('SELECT [$p], [@k]', SqlScan::MapperParameters, 'sqlite')));
+        self::assertSame(['name', '$', 'x'], iterator_to_array(SqlLexer::scan(
+            'SELECT #{id}, #name, :$, :x, 5 #2', SqlScan::MapperParameters, 'sqlite',
+        ), false));
+        self::assertSame([], iterator_to_array(SqlLexer::scan('SELECT $tag$@x :x $y$tag$', SqlScan::MapperParameters, 'standard')));
+        self::assertSame(['id'], iterator_to_array(SqlLexer::scan('SELECT @a, $b, :id', SqlScan::Parameters, 'sqlite'), false));
+    }
+
+    public function testUnboundNamesRespectTheSourceOfMySqlHashComments(): void
+    {
+        $sql = "SELECT #{id} + :extra\n, ':ignored', :1, :имя";
+        self::assertSame(['extra', '1', 'имя'], iterator_to_array(SqlLexer::scan($sql, SqlScan::MapperParameters, 'mysql'), false));
+        self::assertSame(['1', 'имя'], iterator_to_array(SqlLexer::scan($sql, SqlScan::RawParameters, 'mysql'), false));
+        self::assertSame([], iterator_to_array(SqlLexer::scan($sql, SqlScan::Parameters, 'mysql')));
+    }
+
     public function testTemplateScansCanBeSharedOnlyWithinTheAllowedModes(): void
     {
         $pg = ['standard', 'sqlite'];

@@ -3,7 +3,11 @@ declare(strict_types=1);
 
 namespace Archetype\Sql;
 
-/** @internal Byte offsets and boundaries of SQL code, excluding quoted text and comments. */
+/**
+ * @internal Boundaries of SQL code, excluding quoted text and comments.
+ * @phpstan-type Positions array{set:?int,from:?int,where:?int,group:?int,having:?int,window:?int,order:?int,limit:?int,offset:?int,
+ *     fetch:?int,lock:?int,returning:?int,conflict:?int,setOperator:?int,whereDisjunction:?int}
+ */
 final class SqlBoundaries
 {
     public const array DISJUNCTIONS = ['OR' => true, 'XOR' => true, '||' => true];
@@ -85,20 +89,35 @@ final class SqlBoundaries
 
     /**
      * Expose SQL boundaries without interpreting punctuation inside quotes or comments.
+     * A plain script has no mapper placeholders or special projection and grouping markers.
      * @param 'portable'|'standard'|'mysql'|'sqlite' $dialect
      */
-    public static function codeMask(string $sql, string $dialect = 'portable'): string
+    public static function codeMask(string $sql, string $dialect = 'portable', bool $mapper = true): string
     {
         $code = '';
         $start = 0;
-        foreach (SqlLexer::scan($sql, SqlScan::Spans, $dialect) as $offset => $span) {
-            // Preserve byte offsets. MySQL and MariaDB can execute versioned comments.
-            $comment = $span[0] === '#' || $span[0] === '-' || ($span[0] === '/' && $span !== SqlLexer::PROJECTION && $span !== SqlLexer::GROUP_BY
-                && !SqlLexer::isExecutableComment($span));
+        $mode = $mapper ? SqlScan::Spans : SqlScan::Statement;
+        foreach (SqlLexer::scan($sql, $mode, $dialect) as $offset => $span) {
+            if ($span === SqlLexer::AMBIGUOUS) {
+                throw new \InvalidArgumentException("Unterminated SQL quote or comment at byte {$offset}");
+            }
+            $comment = self::isComment($span, $dialect, $mapper);
             $code .= substr($sql, $start, $offset - $start) . str_repeat($comment ? ' ' : 'x', strlen($span));
             $start = $offset + strlen($span);
         }
         return $code . substr($sql, $start);
+    }
+
+    private static function isComment(string $span, string $dialect, bool $mapper): bool
+    {
+        if ($span[0] !== '/') {
+            return $span[0] === '#' || $span[0] === '-';
+        }
+        if ($mapper && ($span === SqlLexer::PROJECTION || $span === SqlLexer::GROUP_BY)) {
+            return false;
+        }
+        // Mappers can be shared across providers. A seed script has one known dialect.
+        return (!$mapper && $dialect !== 'mysql') || !SqlLexer::isExecutableComment($span);
     }
 
     /**
@@ -149,11 +168,15 @@ final class SqlBoundaries
 
     /**
      * @param 'portable'|'standard'|'mysql'|'sqlite' $dialect
-     * @return array{set:?int,from:?int,where:?int,group:?int,having:?int,window:?int,order:?int,limit:?int,offset:?int,
-     *     fetch:?int,lock:?int,returning:?int,conflict:?int,setOperator:?int,whereDisjunction:?int}
+     * @param iterable<int, string>|null $outerTokens Use the caller's token positions instead of byte offsets.
+     * @return Positions
      */
-    public static function clausePositions(string $sql, string $dialect = 'portable', ?string $operation = null): array
-    {
+    public static function clausePositions(
+        string $sql,
+        string $dialect = 'portable',
+        ?string $operation = null,
+        ?iterable $outerTokens = null,
+    ): array {
         $positions = [
             'set' => null, 'from' => null, 'where' => null, 'group' => null, 'having' => null,
             'window' => null, 'order' => null,
@@ -166,7 +189,7 @@ final class SqlBoundaries
         $operand = true;
         $previous = null;
         $projection = false;
-        foreach (SqlLexer::scan($sql, SqlScan::Tokens, $dialect) as $offset => $word) {
+        foreach ($outerTokens ?? SqlLexer::scan($sql, SqlScan::Tokens, $dialect) as $offset => $word) {
             $prev = $previous;
             $previous = $word;
             $expectsOperand = $operand;
@@ -176,7 +199,7 @@ final class SqlBoundaries
                 continue;
             }
             if ($word === SqlLexer::AMBIGUOUS && $operation !== null) {
-                throw new \RuntimeException("Cannot locate {$operation} in ambiguous {$dialect} SQL at byte {$offset}");
+                throw new AmbiguousSqlException("locate {$operation} in", $dialect, $offset);
             }
             if ($word === ';' && $operation !== null) {
                 // A second statement may follow the clause where the caller will split the SQL.
@@ -263,6 +286,21 @@ final class SqlBoundaries
             throw new \RuntimeException("Cannot locate WHERE without an outer SELECT, UPDATE or DELETE in {$dialect} SQL");
         }
         return $positions;
+    }
+
+    /** @param Positions $positions */
+    public static function endOfWhere(array $positions): ?int
+    {
+        return self::firstTopLevelPos([
+            $positions['group'], $positions['having'], $positions['window'], $positions['order'], $positions['limit'],
+            $positions['offset'], $positions['fetch'], $positions['lock'], $positions['returning'],
+        ]);
+    }
+
+    /** @param Positions $positions */
+    public static function endOfSet(array $positions): ?int
+    {
+        return self::firstTopLevelPos([$positions['from'], $positions['where'], self::endOfWhere($positions)]);
     }
 
     /**

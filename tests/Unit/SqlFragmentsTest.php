@@ -9,6 +9,40 @@ use PHPUnit\Framework\TestCase;
 
 final class SqlFragmentsTest extends TestCase
 {
+    public function testJoinPreservesATypeCastAcrossEmptyFragments(): void
+    {
+        self::assertSame(':id::int', SqlFragments::join([':id', ':', '', ':', 'int']));
+        self::assertSame(':id::int', SqlFragments::join([':id:', ':', 'int'], dialect: 'standard'));
+    }
+
+    public function testSqliteNamespaceMayBeginAtTheEndOfThePreviousFragment(): void
+    {
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('parameter');
+        SqlFragments::join([':id:', ':', 'int'], dialect: 'sqlite');
+    }
+
+    public function testDollarIsPartOfASqliteIdentifierAndAtStartsAMySqlSessionVariable(): void
+    {
+        self::assertSame('price$usd', SqlFragments::join(['price', '$', '', 'usd'], dialect: 'sqlite'));
+        self::assertSame('@amount', SqlFragments::join(['@', '', 'amount'], dialect: 'mysql'));
+    }
+
+    /** @dataProvider splitParameters */
+    public function testJoinRejectsAnExtensionAcrossMultipleFragments(array $parts, string $separator = ''): void
+    {
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('parameter');
+        SqlFragments::join($parts, $separator);
+    }
+
+    public static function splitParameters(): iterable
+    {
+        yield 'path' => [[':id', '.', '', 'name']];
+        yield 'separator' => [[':id', 'name'], '.'];
+        yield 'literal dollar' => [[':id', '${value}']];
+    }
+
     public static function fragments(): iterable
     {
         yield 'empty' => ['', ''];

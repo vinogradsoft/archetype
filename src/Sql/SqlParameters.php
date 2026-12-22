@@ -33,11 +33,20 @@ final class SqlParameters
      * @internal
      * @param array<string, mixed> $bind
      */
+    public static function hasBinding(string $name, array $bind): bool
+    {
+        return array_key_exists($name, $bind) || array_key_exists(':' . $name, $bind);
+    }
+
+    /**
+     * @internal
+     * @param array<string, mixed> $bind
+     */
     public static function availableParamName(string $base, array $bind): string
     {
         $name = $base;
         $suffix = 0;
-        while (array_key_exists($name, $bind) || array_key_exists(':' . $name, $bind)) {
+        while (self::hasBinding($name, $bind)) {
             $name = $base . '_' . ++$suffix;
         }
         return $name;
@@ -84,16 +93,27 @@ final class SqlParameters
      * @param array<string, string> $map
      * @param 'portable'|'standard'|'mysql'|'sqlite' $dialect
      */
-    public static function replaceParamKeys(string $sql, array $map, string $dialect = 'portable'): string
-    {
-        if ($sql === '' || $map === []) {
+    public static function replaceParamKeys(
+        string $sql,
+        array $map,
+        string $dialect = 'portable',
+        bool $requireBindings = false,
+    ): string {
+        if ($sql === '' || ($map === [] && !$requireBindings)) {
             return $sql;
         }
 
+        // Compiler passes can rename a subset of the paths. Embedded SQL must
+        // supply every binding itself, even if the outer query uses the same name.
+        $scan = $requireBindings ? SqlScan::RawParameters : SqlScan::Paths;
         $out = '';
         $start = 0;
-        foreach (SqlLexer::scan($sql, SqlScan::Paths, $dialect) as $offset => $name) {
+        foreach (SqlLexer::scan($sql, $scan, $dialect) as $offset => $name) {
             $end = $offset + 1 + strlen($name);
+            if ($requireBindings && ($sql[$offset] !== ':' || !isset($map[$name])
+                || ($dialect === 'sqlite' && SqlLexer::sqliteParameterSuffix($sql, $end)))) {
+                throw new \RuntimeException('Use :name and a matching binding for each subquery parameter');
+            }
             if (isset($map[$name])) {
                 $out .= substr($sql, $start, $offset - $start) . ':' . $map[$name];
                 $start = $end;

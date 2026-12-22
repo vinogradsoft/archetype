@@ -14,6 +14,11 @@ enum SqlScan
     case Comments;
     case Columns;
     case Parameters;
+    /** Driver parameters before the mapper replaces #{...}. */
+    case MapperParameters;
+    /** Driver parameters in SQL supplied at execution time. */
+    case RawParameters;
+    case TextParameters;
     case Paths;
     case Dml;
 
@@ -27,7 +32,9 @@ enum SqlScan
     public function skipCharacters(bool $brackets): ?string
     {
         return match ($this) {
-            self::Spans, self::Comments, self::Fragments, self::Statement => $brackets ? self::SPAN_START . '[' : self::SPAN_START,
+            self::Spans, self::Comments, self::Fragments, self::Statement, self::TextParameters =>
+                $brackets ? self::SPAN_START . '[' : self::SPAN_START,
+            self::MapperParameters, self::RawParameters => self::SPAN_START . ':@[]?',
             self::Parameters, self::Paths => $brackets ? self::SPAN_START . ':[' : self::SPAN_START . ':',
             default => null,
         };

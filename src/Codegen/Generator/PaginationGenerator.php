@@ -9,6 +9,29 @@ use Archetype\Codegen\Php\GeneratedNames;
 
 final class PaginationGenerator
 {
+    public const string LIMIT_METHOD = <<<'PHP'
+    public function limit(int $limit): self
+    {
+        $this->limit = max(0, $limit);
+        return $this;
+    }
+PHP;
+
+    public const string OFFSET_METHOD = <<<'PHP'
+    public function offset(int $offset): self
+    {
+        $this->offset = max(0, $offset);
+        return $this;
+    }
+PHP;
+
+    public const string APPLY_BOUNDS = <<<'PHP'
+
+        if ($this->limit !== null || $this->offset !== null) {
+            $sql = \Archetype\Sql\SqlClauses::appendPageBounds($sql, $this->limit, $this->offset, $dialect);
+        }
+PHP;
+
     public function __construct(
         private readonly PhpClassWriter $classes,
     ) {}
@@ -33,9 +56,9 @@ final class PaginationGenerator
 
         $bodyWriter = new CodeWriter();
         $bodyWriter->addBlock($this->renderPageMethod($pagination), 0);
-        $bodyWriter->addBlock($this->renderLimitMethod(), 2);
+        $bodyWriter->addBlock(self::LIMIT_METHOD, 2);
         if ($pagination->getMode() === PaginationIr::MODE_OFFSET) {
-            $bodyWriter->addBlock($this->renderOffsetMethod(), 2);
+            $bodyWriter->addBlock(self::OFFSET_METHOD, 2);
         } else {
             $bodyWriter->addBlock($this->renderOffsetNotSupportedMethod(), 2);
             $bodyWriter->addBlock($this->renderAfterMethod($pagination), 2);
@@ -86,31 +109,10 @@ PHP;
 PHP;
     }
 
-    private function renderLimitMethod(): string
-    {
-        return <<<PHP
-    public function limit(int \$limit): self
-    {
-        \$this->limit = max(0, \$limit);
-        return \$this;
-    }
-PHP;
-    }
-
-    private function renderOffsetMethod(): string
-    {
-        return <<<PHP
-    public function offset(int \$offset): self
-    {
-        \$this->offset = max(0, \$offset);
-        return \$this;
-    }
-PHP;
-    }
-
     private function renderApplyMethod(PaginationIr $pagination): string
     {
         if ($pagination->getMode() === PaginationIr::MODE_OFFSET) {
+            $bounds = self::APPLY_BOUNDS;
             return <<<PHP
     /**
      * @param array<string, mixed>|null \$bind
@@ -118,13 +120,7 @@ PHP;
      */
     public function apply(string \$sql, ?array \$bind = null, string \$dialect = 'portable'): array
     {
-        \$bind = \$bind ?? [];
-        if (\$this->limit !== null) {
-            \$sql = \\Archetype\\Sql\\SqlClauses::appendLimitClause(\$sql, \$this->limit, \$dialect);
-        }
-        if (\$this->offset !== null) {
-            \$sql = \\Archetype\\Sql\\SqlClauses::appendOffsetClause(\$sql, \$this->offset, \$dialect);
-        }
+        \$bind = \$bind ?? [];{$bounds}
         return ['sql' => \$sql, 'bind' => \$bind];
     }
 PHP;
@@ -184,7 +180,7 @@ PHP;
 
         \$sql = \\Archetype\\Sql\\SqlClauses::appendOrderByClauses(\$sql, {$orderBlock}, \$dialect);
         if (\$this->limit !== null) {
-            \$sql = \\Archetype\\Sql\\SqlClauses::appendLimitClause(\$sql, \$this->limit, \$dialect);
+            \$sql = \\Archetype\\Sql\\SqlClauses::appendPageBounds(\$sql, \$this->limit, null, \$dialect);
         }
 
         return ['sql' => \$sql, 'bind' => \$bind];

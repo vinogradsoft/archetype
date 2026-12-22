@@ -52,8 +52,8 @@ final class CriteriaGenerator
     private ?int $limit = null;
     private ?int $offset = null;
 PHP;
-            $methods[] = $this->renderLimitMethod();
-            $methods[] = $this->renderOffsetMethod();
+            $methods[] = PaginationGenerator::LIMIT_METHOD;
+            $methods[] = PaginationGenerator::OFFSET_METHOD;
         }
         $methods[] = $this->renderApplyMethod($plan->canPage, implode('|', $plan->pageTypes));
 
@@ -134,28 +134,6 @@ PHP;
 PHP;
     }
 
-    private function renderLimitMethod(): string
-    {
-        return <<<PHP
-    public function limit(int \$limit): self
-    {
-        \$this->limit = max(0, \$limit);
-        return \$this;
-    }
-PHP;
-    }
-
-    private function renderOffsetMethod(): string
-    {
-        return <<<PHP
-    public function offset(int \$offset): self
-    {
-        \$this->offset = max(0, \$offset);
-        return \$this;
-    }
-PHP;
-    }
-
     private function renderApplyMethod(bool $canPage, string $pageTypes): string
     {
         $argument = '';
@@ -179,15 +157,7 @@ PHP;
         }
 PHP;
         }
-        $bounds = $canPage ? <<<PHP
-
-        if (\$this->limit !== null) {
-            \$sql = \\Archetype\\Sql\\SqlClauses::appendLimitClause(\$sql, \$this->limit, \$dialect);
-        }
-        if (\$this->offset !== null) {
-            \$sql = \\Archetype\\Sql\\SqlClauses::appendOffsetClause(\$sql, \$this->offset, \$dialect);
-        }
-PHP : '';
+        $bounds = $canPage ? PaginationGenerator::APPLY_BOUNDS : '';
 
         return <<<PHP
     /**

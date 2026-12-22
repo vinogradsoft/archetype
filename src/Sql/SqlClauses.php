@@ -6,6 +6,53 @@ namespace Archetype\Sql;
 final class SqlClauses
 {
     /**
+     * @internal In a simple projection or equality these bare SQL values have
+     * the same lexical shape as an identifier. A qualifier disambiguates a column.
+     */
+    public static function isColumn(string $token, bool $qualified = false): bool
+    {
+        $name = strtoupper($token);
+        return SqlLexer::identifier($name) === $name && ($qualified || !in_array($name, [
+            'NULL', 'TRUE', 'FALSE', 'UNKNOWN', 'CURRENT_DATE', 'CURRENT_TIME', 'CURRENT_TIMESTAMP',
+            'LOCALTIME', 'LOCALTIMESTAMP', 'UTC_DATE', 'UTC_TIME', 'UTC_TIMESTAMP',
+            'USER', 'CURRENT_USER', 'SESSION_USER', 'SYSTEM_USER', 'CURRENT_ROLE', 'CURRENT_CATALOG', 'CURRENT_SCHEMA',
+        ], true));
+    }
+
+    /**
+     * @internal Only a complete list of simple bindings, without other predicates or expressions.
+     * @param list<string> $tokens
+     * @return array<string, string>|null
+     */
+    public static function boundEqualities(array $tokens, string $separator, ?string $qualifier = null): ?array
+    {
+        $pairs = $seen = [];
+        // Consume only complete "column = :binding" terms. Even a trailing AND is ambiguous.
+        $i = 0;
+        do {
+            $column = $tokens[$i++] ?? '';
+            $qualified = $column === $qualifier && ($tokens[$i] ?? '') === '.';
+            if ($qualified) {
+                ++$i;
+                $column = $tokens[$i++] ?? '';
+            }
+            $operator = $tokens[$i++] ?? '';
+            $binding = $tokens[$i++] ?? '';
+            $name = strtoupper($column);
+            if (isset($seen[$name]) || !self::isColumn($name, $qualified)
+                || $operator !== '=' || !str_starts_with($binding, ':') || $binding === ':') {
+                return null;
+            }
+            $seen[$name] = true;
+            $pairs[$column] = substr($binding, 1);
+            if (!isset($tokens[$i])) {
+                return $pairs;
+            }
+        } while (strtoupper($tokens[$i++]) === $separator);
+        return null;
+    }
+
+    /**
      * @return \Generator<int, string> Only complete, unquoted marker comments.
      * @param 'portable'|'standard'|'mysql'|'sqlite' $dialect
      */
@@ -101,11 +148,7 @@ final class SqlClauses
                 'Cannot append WHERE clause to top-level UNION/INTERSECT/EXCEPT query; apply filter in each branch'
             );
         }
-        $cut = SqlBoundaries::firstTopLevelPos([
-            $positions['group'], $positions['having'], $positions['window'], $positions['order'],
-            $positions['limit'],
-            $positions['offset'], $positions['fetch'], $positions['lock'], $positions['returning'],
-        ]);
+        $cut = SqlBoundaries::endOfWhere($positions);
         $head = $cut === null ? $sql : substr($sql, 0, $cut);
         $tail = $cut === null ? '' : substr($sql, $cut);
         $where = $positions['where'];
@@ -297,57 +340,48 @@ final class SqlClauses
         return $prefix . implode(', ', $normalized) . $tail;
     }
 
-    /** @param 'portable'|'standard'|'mysql'|'sqlite' $dialect */
-    public static function appendLimitClause(string $sql, int $limit, string $dialect = 'portable'): string
-    {
+    /**
+     * Fill only missing bounds in one scan. An explicit LIMIT or FETCH wins over the page size.
+     * @param 'portable'|'standard'|'mysql'|'sqlite' $dialect
+     */
+    public static function appendPageBounds(
+        string $sql,
+        ?int $limit = null,
+        ?int $offset = null,
+        string $dialect = 'portable',
+    ): string {
+        if ($limit === null && $offset === null) {
+            return $sql;
+        }
         $sql = trim($sql);
         if ($sql === '') {
             return $sql;
         }
-        $limit = max(0, $limit);
 
-        $positions = SqlBoundaries::clausePositions($sql, $dialect, 'LIMIT');
-        if ($positions['limit'] !== null || $positions['fetch'] !== null) {
-            return $sql;
-        }
-
-        $cut = SqlBoundaries::firstTopLevelPos([
-            $positions['offset'],
-            $positions['lock'],
-            $positions['returning'],
-        ]);
-        $head = $cut === null ? $sql : substr($sql, 0, $cut);
-        $tail = $cut === null ? '' : substr($sql, $cut);
-        $tail = $tail === '' ? '' : ' ' . ltrim($tail);
-
-        return SqlBoundaries::beforeClause($head, ' ', $dialect) . 'LIMIT ' . $limit . $tail;
-    }
-
-    /** @param 'portable'|'standard'|'mysql'|'sqlite' $dialect */
-    public static function appendOffsetClause(string $sql, int $offset, string $dialect = 'portable'): string
-    {
-        $sql = trim($sql);
-        if ($sql === '') {
-            return $sql;
-        }
-        $offset = max(0, $offset);
-
-        $positions = SqlBoundaries::clausePositions($sql, $dialect, 'OFFSET');
+        $positions = SqlBoundaries::clausePositions($sql, $dialect, $limit === null ? 'OFFSET' : 'LIMIT');
         if ($positions['offset'] !== null) {
+            $offset = null;
+        }
+        if ($positions['limit'] !== null || $positions['fetch'] !== null) {
+            $limit = null;
+        } elseif ($offset !== null) {
+            // MySQL and SQLite require a LIMIT before a standalone OFFSET.
+            $limit ??= PHP_INT_MAX;
+        }
+        if ($limit === null && $offset === null) {
             return $sql;
         }
 
         $cut = SqlBoundaries::firstTopLevelPos([
-            $positions['fetch'],
-            $positions['lock'],
-            $positions['returning'],
+            $positions['offset'], $positions['fetch'], $positions['lock'], $positions['returning'],
         ]);
         $head = $cut === null ? $sql : substr($sql, 0, $cut);
-        $tail = $cut === null ? '' : substr($sql, $cut);
-        $tail = $tail === '' ? '' : ' ' . ltrim($tail);
-
-        $limit = $positions['limit'] === null && $positions['fetch'] === null ? 'LIMIT ' . PHP_INT_MAX . ' ' : '';
-        return SqlBoundaries::beforeClause($head, ' ', $dialect) . $limit . 'OFFSET ' . $offset . $tail;
+        $tail = $cut === null ? '' : ' ' . substr($sql, $cut);
+        $bounds = $limit === null ? '' : 'LIMIT ' . max(0, $limit);
+        if ($offset !== null) {
+            $bounds .= ($bounds === '' ? '' : ' ') . 'OFFSET ' . max(0, $offset);
+        }
+        return SqlBoundaries::beforeClause($head, ' ', $dialect) . $bounds . $tail;
     }
 
     /** @param 'portable'|'standard'|'mysql'|'sqlite' $dialect */
@@ -363,11 +397,7 @@ final class SqlClauses
         if ($positions['set'] === null) {
             throw new \RuntimeException('Cannot append assignment without an outer UPDATE SET');
         }
-        $cut = SqlBoundaries::firstTopLevelPos([
-            $positions['from'], $positions['where'], $positions['group'], $positions['having'],
-            $positions['order'], $positions['limit'], $positions['offset'], $positions['fetch'],
-            $positions['lock'], $positions['returning'],
-        ]);
+        $cut = SqlBoundaries::endOfSet($positions);
         $head = $cut === null ? $sql : substr($sql, 0, $cut);
         $tail = $cut === null ? '' : ' ' . substr($sql, $cut);
         $head = SqlBoundaries::beforeClause($head, '', $dialect);
@@ -402,7 +432,7 @@ final class SqlClauses
         $start = 0;
         foreach (SqlLexer::scan($sql, SqlScan::Tokens, $dialect) as $offset => $token) {
             if ($token === SqlLexer::AMBIGUOUS) {
-                throw new \RuntimeException("Cannot apply INSERT policy to ambiguous {$dialect} SQL at byte {$offset}");
+                throw new AmbiguousSqlException('apply INSERT policy to', $dialect, $offset);
             }
             if ($tail) {
                 continue;
