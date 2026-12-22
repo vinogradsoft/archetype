@@ -37,14 +37,11 @@ final class XmlLoader
 
     public static function flags(bool $preserveCdata, bool $bigLines): int
     {
+        $noFlags = 0;
         // PHP 8.4 can also be built against libxml older than 2.13.
-        $flags = LIBXML_NONET | (defined('LIBXML_NO_XXE') ? LIBXML_NO_XXE : 0);
-        if (!$preserveCdata) {
-            $flags |= LIBXML_NOCDATA;
-        }
-        if ($bigLines) {
-            $flags |= LIBXML_BIGLINES;
-        }
-        return $flags;
+        return LIBXML_NONET
+            | (defined('LIBXML_NO_XXE') ? LIBXML_NO_XXE : $noFlags)
+            | ($preserveCdata ? $noFlags : LIBXML_NOCDATA)
+            | ($bigLines ? LIBXML_BIGLINES : $noFlags);
     }
 }

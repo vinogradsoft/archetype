@@ -36,7 +36,7 @@ final class CodegenXmlDoctypeTest extends TestCase
         foreach ([false, true] as $cdata) {
             foreach ([false, true] as $bigLines) {
                 $flags = XmlLoader::flags($cdata, $bigLines);
-                self::assertSame($required, $flags & $required);
+                self::assertSame($required, $flags & ~(LIBXML_NOCDATA | LIBXML_BIGLINES));
                 self::assertSame(!$cdata, (bool)($flags & LIBXML_NOCDATA));
                 self::assertSame($bigLines, (bool)($flags & LIBXML_BIGLINES));
                 self::assertSame(0, $flags & (LIBXML_NOENT | LIBXML_DTDLOAD | LIBXML_DTDATTR | LIBXML_DTDVALID | LIBXML_PARSEHUGE));
