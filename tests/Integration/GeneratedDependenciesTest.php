@@ -47,9 +47,9 @@ final class GeneratedDependenciesTest extends TestCase
                 SqlBoundaries::class => 'assertPortable',
                 SqlClauses::class => 'appendWhereClause',
                 SqlFragments::class => 'normalizeSql',
-                SqlParameters::class => 'replaceParamKeys',
-                QueryInterpolation::class => 'replaceTextParams',
+                QueryInterpolation::class => 'formatTextParams',
             ]);
+            self::assertArrayNotHasKey('replaceParamKeys', $generated->staticCalls()[SqlParameters::class] ?? []);
         } finally {
             $paths = new \RecursiveIteratorIterator(
                 new \RecursiveDirectoryIterator($out, \FilesystemIterator::SKIP_DOTS),

@@ -23,13 +23,17 @@ final class SqlAlternatives extends SqlVisitor
     // Bound work on independent conditions. Unknown is safer than dropping an alternative.
     private const int LIMIT = 32;
 
+    /** @param 'portable'|'standard'|'mysql'|'sqlite' $mode */
+    private function __construct(private readonly string $mode) {}
+
     /**
+     * @param 'portable'|'standard'|'mysql'|'sqlite' $mode
      * @param SqlNode[] $nodes
      * @return list<string>|null
      */
-    public static function expand(array $nodes): ?array
+    public static function expand(array $nodes, string $mode = 'portable'): ?array
     {
-        return (new self())->combinations($nodes);
+        return (new self($mode))->combinations($nodes);
     }
 
     /**
@@ -93,7 +97,7 @@ final class SqlAlternatives extends SqlVisitor
     protected function clause(SqlSetNode|SqlWhereNode|SqlTrimNode $node): ?array
     {
         $body = $this->combinations($node->getChildren());
-        return $body === null ? null : array_map(static fn(string $text): string => self::wrap($node, $text), $body);
+        return $body === null ? null : array_map(fn(string $text): string => self::wrap($node, $text, $this->mode), $body);
     }
 
     /** @param 'portable'|'standard'|'mysql'|'sqlite' $mode */

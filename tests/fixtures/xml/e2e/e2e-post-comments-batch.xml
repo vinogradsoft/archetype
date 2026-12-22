@@ -39,7 +39,7 @@
     SELECT u.id AS user_id, u.username
     FROM archetype_e2e_users_batch u
     WHERE u.id IN
-    <foreach collection="ids" item="id" open="(" close=")" separator=",">
+    <foreach collection="ids" item="id" open="(" close=")" separator="," empty="null">
       #{id}
     </foreach>
   </select>

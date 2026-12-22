@@ -158,6 +158,44 @@ final class SqlContractTest extends TestCase
         self::assertSame(['select'], array_column($this->queries, 0));
     }
 
+    public function testForeachUsesTheSameBindingsForDirectAndChunkedReads(): void
+    {
+        $this->client->update('CREATE TABLE archetype_e2e_users_batch (id INTEGER PRIMARY KEY, username TEXT)');
+        $this->client->update('CREATE TABLE archetype_e2e_posts_batch (id INTEGER PRIMARY KEY, user_id INTEGER, title TEXT)');
+        $this->client->update('CREATE TABLE archetype_e2e_comments_batch (id INTEGER PRIMARY KEY, post_id INTEGER, user_id INTEGER, body TEXT)');
+        $this->client->insert("INSERT INTO archetype_e2e_users_batch VALUES (1,'a'),(2,'b'),(3,'c')");
+        $this->client->insert("INSERT INTO archetype_e2e_posts_batch VALUES (9,7,'post')");
+        $this->client->insert("INSERT INTO archetype_e2e_comments_batch VALUES (10,9,1,'A'),(11,9,2,'B'),(12,9,3,'C')");
+        $mapper = $this->mapper('e2e/e2e-post-comments-batch');
+        $calls = [];
+        $this->client->setLogger(static function (string $kind, string $sql, ?array $bindings) use (&$calls): void {
+            $calls[] = [$sql, $bindings];
+        });
+
+        $prefix = 'SELECT u.id AS user_id, u.username FROM archetype_e2e_users_batch u WHERE u.id IN ';
+        self::assertSame([], $mapper->findUsersByIds([]));
+        self::assertSame([[$prefix . '(NULL)', null]], $calls);
+        $calls = [];
+        $comments = $mapper->findPostsByUser(7)[0]->comments;
+        self::assertCount(3, $calls);
+        self::assertSame(['userId' => 7], $calls[0][1]);
+        self::assertCount(2, $calls[1][1]);
+        self::assertCount(1, $calls[2][1]);
+        self::assertEqualsCanonicalizing([1, 2, 3], [...array_values($calls[1][1]), ...array_values($calls[2][1])]);
+        $authors = array_column($comments, 'author', 'userId');
+        self::assertSame('b', $authors[2]->username);
+        foreach (array_slice($calls, 1) as [$sql, $bindings]) {
+            self::assertSame($prefix . '(:' . implode(',:', array_keys($bindings)) . ')', $sql);
+            $calls = [];
+            $users = $mapper->findUsersByIds(array_values($bindings));
+            self::assertSame([[$sql, $bindings]], $calls);
+            self::assertCount(count($bindings), $users);
+            foreach ($users as $user) {
+                self::assertSame($authors[$user->id], $user);
+            }
+        }
+    }
+
     public function testBatchReadResolvesTransactionIndependentlyOfChildCount(): void
     {
         $this->client->update('CREATE TABLE posts (id INTEGER PRIMARY KEY, user_id INTEGER, title TEXT)');

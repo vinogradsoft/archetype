@@ -95,7 +95,11 @@ final readonly class SqlGrammar
      */
     private static function dollarLiteral(string $span): string
     {
-        $size = strpos($span, '$', 1) + 1;
+        $end = strpos($span, '$', 1);
+        if ($end === false) {
+            return $span;
+        }
+        $size = $end + 1;
         if (strlen($span) < 2 * $size || !str_ends_with($span, substr($span, 0, $size))) {
             return $span;
         }

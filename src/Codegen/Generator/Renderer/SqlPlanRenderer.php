@@ -104,15 +104,13 @@ final readonly class SqlPlanRenderer
             return [$renderer->renderDynamicSqlLines(), $context->bind];
         }
 
-        $lines = ["{$context->sql} = " . PhpLiteral::renderSqlNowdoc($variant->sql) . ';'];
         $bind = $this->renderBindings($variant, $context);
-        if ($variant->textParams !== [] && $statement->textSubstitution !== null) {
-            $lines[] = "{$context->bind} = " . ($bind === 'null' ? '[]' : $bind) . ';';
-            $textMap = $this->parameters->renderTextParamMap($variant->textParams, $context);
-            $dialect = $mode === null ? '' : ', dialect: ' . $mode;
-            $substitution = var_export($statement->textSubstitution, true);
-            $lines[] = "{$context->sql} = \\Archetype\\Query\\QueryInterpolation::replaceTextParams({$context->sql}, {$textMap}, {$substitution}, {$context->bind}{$dialect});";
+        if ($variant->template !== null) {
+            $lines = ["{$context->bind} = " . ($bind === 'null' ? '[]' : $bind) . ';'];
+            array_push($lines, ...$renderer->renderTemplate($variant->template));
             $bind = $context->bind;
+        } else {
+            $lines = ["{$context->sql} = " . PhpLiteral::renderSqlNowdoc($variant->sql) . ';'];
         }
         array_push($lines, ...$renderer->renderDeferred());
         array_push($lines, ...$renderer->renderFilters());

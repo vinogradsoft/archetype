@@ -7,7 +7,10 @@ use Archetype\Codegen\Analysis\SqlTree;
 use Archetype\Codegen\Dialect\SqlGrammar;
 use Archetype\Codegen\Ir\SelectKeyIr;
 use Archetype\Codegen\Ir\Sql\SqlNode;
+use Archetype\Codegen\Ir\Sql\SqlTrimNode;
+use Archetype\Codegen\Ir\Sql\SqlWhereNode;
 use Archetype\Codegen\Ir\StatementIr;
+use Archetype\Sql\AmbiguousSqlException;
 use Archetype\Sql\SqlClauses;
 use Archetype\Sql\SqlDialect;
 use Archetype\Sql\SqlFragments;
@@ -23,7 +26,14 @@ final class SqlPlanner
         try {
             return self::plan($statement, $target, $bindings, $statement->textSubstitution === 'raw');
         } catch (\RuntimeException $error) {
-            throw new StatementPlanException($statement, $error->getMessage() . " in '{$statement->id}'", $error);
+            $message = $error->getMessage() . " in '{$statement->id}'";
+            if ($target === null && $error instanceof AmbiguousSqlException) {
+                $message .= '. In auto mode the compiler checks every applicable dialect.';
+                $message .= $error->dialect === 'sqlite'
+                    ? ' For PostgreSQL syntax such as array slices, use --dialect pg'
+                    : ' Check the SQL or select the intended database with --dialect';
+            }
+            throw new StatementPlanException($statement, $message, $error);
         }
     }
 
@@ -66,7 +76,7 @@ final class SqlPlanner
                     continue;
                 }
                 $variant = self::variant($query, $params, $keys, $replacements, $inputs, $alternative, true, $raw, false);
-                if ($variant != $primary) {
+                if (!$variant->sameAs($primary)) {
                     $alternatives[$dialect->lexerMode()] = $variant;
                 }
             }
@@ -149,8 +159,13 @@ final class SqlPlanner
         $nodes = $statement?->sqlNodes;
         $sql = $query->sql;
         $textParams = $query->inputs->textParams;
+        $fragments = [];
+        if ($nodes !== null && ($specialize || $inputs->locals !== [] || $statement->textSubstitution !== null)) {
+            $planner = new SqlFragmentPlanner($dialect, $inputs, $keys, $specialize);
+            $nodes = $planner->specialize($nodes);
+            $fragments = $planner->fragments;
+        }
         if ($specialize && $nodes !== null) {
-            $nodes = (new SqlFragmentPlanner($dialect))->specialize($nodes);
             $textParams = [];
         } elseif ($specialize) {
             $sql = SqlGrammar::specializeSql($sql, $dialect);
@@ -223,7 +238,24 @@ final class SqlPlanner
         }
         $fields = $nodes !== null ? FieldSetPlanner::plan($statement, $inputs, $nodes, $dialect) : null;
         $checkRaw = $raw && !$fixed && ($deferred !== null || $runtime);
-        return new SqlVariant($sql, $bindings, $textParams, $nodes, $deferred, $filters, $mode, $fields, $checkRaw);
+        $requireWhere = $nodes !== null && in_array($statement->kind, [StatementIr::KIND_UPDATE, StatementIr::KIND_DELETE], true)
+            && self::hasWhere($nodes);
+        return new SqlVariant(
+            $sql, $bindings, $textParams, $nodes, $deferred, $filters, $mode, $fields, $checkRaw, $requireWhere,
+            $fragments, $nodes === null && $textParams !== [] ? new SqlTextFragment([$sql], $dialect) : null,
+        );
+    }
+
+    /** @param SqlNode[] $nodes */
+    private static function hasWhere(array $nodes): bool
+    {
+        foreach (SqlTree::nodes($nodes) as $node) {
+            if ($node instanceof SqlWhereNode
+                || ($node instanceof SqlTrimNode && strcasecmp(trim($node->getPrefix() ?? ''), 'WHERE') === 0)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

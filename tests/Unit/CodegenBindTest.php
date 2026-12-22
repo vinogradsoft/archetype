@@ -7,6 +7,8 @@ use Archetype\Codegen\Generator\StubGenerator;
 use Archetype\Codegen\MappingCompiler;
 use Archetype\Codegen\MappingException;
 use PHPUnit\Framework\TestCase;
+use Test\Support\GeneratedClassSource;
+use Test\Support\ProjectRoot;
 
 final class CodegenBindTest extends TestCase
 {
@@ -36,7 +38,7 @@ final class CodegenBindTest extends TestCase
     public function testBindIsParsedAndMakesDynamic(): void
     {
         $compiler = new MappingCompiler();
-        $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-user-bind.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/codegen/codegen-user-bind.xml');
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
@@ -58,7 +60,7 @@ final class CodegenBindTest extends TestCase
     public function testBindFunctionsAndReferenceGenerateCode(): void
     {
         $compiler = new MappingCompiler();
-        $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-user-bind-functions.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/codegen/codegen-user-bind-functions.xml');
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
@@ -77,10 +79,10 @@ final class CodegenBindTest extends TestCase
         $this->assertTrue($posBase < $posPattern);
     }
 
-    public function testForeachLocalParamRewriteUsesSqlParameters(): void
+    public function testForeachEmitsTheSameLocalKeyForTheMarkerAndBinding(): void
     {
         $compiler = new MappingCompiler();
-        $path = $this->rootPath('tests/fixtures/xml/codegen/codegen-user-foreach.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/codegen/codegen-user-foreach.xml');
 
         $this->assertFileExists($path);
         $mapping = $compiler->compileFile($path);
@@ -90,14 +92,12 @@ final class CodegenBindTest extends TestCase
         $path = 'Archetype/Codegen/User/ExampleUser/ExampleUserDataAccess.php';
 
         $this->assertArrayHasKey($path, $files);
-        $code = $files[$path];
-
-        $this->assertMatchesRegularExpression(
-            '/SqlParameters::replaceParamKeys\\(\\$sql\\d+, \\[\'id\' => \\$key\\d+\\]\\);/',
-            $code
-        );
+        $code = (new GeneratedClassSource($files[$path], $mapping->symbols->dataAccess))->publicMethod('findByIds');
+        self::assertStringContainsString('applyTrim', $code);
+        self::assertSame(1, preg_match('/\\[(\\$key\\d+)\\] = \\$__item\\d+;/', $code, $match));
+        self::assertStringContainsString(":' . " . $match[1], $code);
         $this->assertMatchesRegularExpression("/'__foreach_local_[0-9]+_' \\. \\\$__i[0-9]+;/", $code);
-        $this->assertStringContainsString("str_starts_with(\$k, '__foreach_local_')", $code);
+        self::assertStringContainsString('array_key_exists(' . $match[1] . ', ', $code);
         $this->assertStringContainsString("Dynamic foreach bind key collision", $code);
         $this->assertStringNotContainsString("preg_replace('/:id", $code);
     }
@@ -105,7 +105,7 @@ final class CodegenBindTest extends TestCase
     public function testBindInvalidNameFails(): void
     {
         $parser = new MappingCompiler();
-        $path = $this->rootPath('tests/fixtures/xml/bind/bind-invalid-name.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/bind/bind-invalid-name.xml');
 
         $this->assertFileExists($path);
         $this->expectException(MappingException::class);
@@ -115,7 +115,7 @@ final class CodegenBindTest extends TestCase
     public function testBindUnknownParamFails(): void
     {
         $parser = new MappingCompiler();
-        $path = $this->rootPath('tests/fixtures/xml/bind/bind-unknown-param.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/bind/bind-unknown-param.xml');
 
         $this->assertFileExists($path);
         $this->expectException(MappingException::class);
@@ -125,7 +125,7 @@ final class CodegenBindTest extends TestCase
     public function testBindNameCollisionFails(): void
     {
         $parser = new MappingCompiler();
-        $path = $this->rootPath('tests/fixtures/xml/bind/bind-name-collision.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/bind/bind-name-collision.xml');
 
         $this->assertFileExists($path);
         $this->expectException(MappingException::class);
@@ -135,7 +135,7 @@ final class CodegenBindTest extends TestCase
     public function testBindForwardReferenceFails(): void
     {
         $parser = new MappingCompiler();
-        $path = $this->rootPath('tests/fixtures/xml/bind/bind-forward-reference.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/bind/bind-forward-reference.xml');
 
         $this->assertFileExists($path);
         $this->expectException(MappingException::class);
@@ -145,16 +145,10 @@ final class CodegenBindTest extends TestCase
     public function testBindDuplicateFails(): void
     {
         $parser = new MappingCompiler();
-        $path = $this->rootPath('tests/fixtures/xml/bind/bind-duplicate.xml');
+        $path = ProjectRoot::path('tests/fixtures/xml/bind/bind-duplicate.xml');
 
         $this->assertFileExists($path);
         $this->expectException(MappingException::class);
         $parser->validateFile($path);
-    }
-
-    private function rootPath(string $relative): string
-    {
-        $root = dirname(__DIR__, 2);
-        return rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $relative;
     }
 }

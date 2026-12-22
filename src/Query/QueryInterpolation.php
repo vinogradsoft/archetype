@@ -4,9 +4,11 @@ declare(strict_types=1);
 namespace Archetype\Query;
 
 use Archetype\Sql\SqlBoundaries;
-use Archetype\Sql\SqlFragments;
 use Archetype\Sql\SqlIdentifiers;
+use Archetype\Sql\SqlLexer;
+use Archetype\Sql\SqlLexicalRules;
 use Archetype\Sql\SqlParameters;
+use Archetype\Sql\SqlScan;
 
 /** @internal Embeds query objects and their bindings for the query builder and generated SQL. */
 final class QueryInterpolation
@@ -25,55 +27,51 @@ final class QueryInterpolation
     ): string {
         $sql = (string)$query;
         $keys = [];
+        $pending = [];
         foreach ($query->getBindParams() as $key => $value) {
-            $name = ltrim($key, ':');
-            if (!preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/D', $name)) {
+            $name = str_starts_with($key, ':') ? substr($key, 1) : $key;
+            if (preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/D', $name) !== 1) {
                 throw new \InvalidArgumentException("Invalid subquery parameter '{$key}'");
             }
             $target = $prefix . $name;
-            if (array_key_exists($target, $bind)) {
-                throw new \RuntimeException("Subquery parameter '{$target}' is already bound");
+            if (isset($keys[$name]) || SqlParameters::hasBinding($target, $bind)) {
+                throw new \RuntimeException("Subquery parameter '{$target}' collides with an existing binding");
             }
             $keys[$name] = $target;
-            $bind[$target] = $value;
+            $pending[$target] = $value;
         }
-        return SqlBoundaries::beforeClause(SqlParameters::replaceParamKeys($sql, $keys, $dialect), '', $dialect);
+        $sql = SqlParameters::replaceParamKeys($sql, $keys, $dialect, requireBindings: true);
+        $sql = SqlBoundaries::beforeClause($sql, '', $dialect);
+        $bind += $pending;
+        return $sql;
     }
 
     /**
      * @param array<string, mixed> $params
      * @param array<string, mixed>|null $bind
      * @param 'portable'|'standard'|'mysql'|'sqlite' $dialect
+     * @return array<string, string> Formatted once per distinct name, in input order.
      */
-    public static function replaceTextParams(
-        string $sql,
+    public static function formatTextParams(
         array $params,
         string $mode,
         ?array &$bind = null,
         string $site = '0',
         string $dialect = 'portable',
-    ): string {
-        if ($params === []) {
-            return $sql;
-        }
-
-        $replacements = [];
-        $nested = [];
+    ): array {
+        $values = [];
+        // Keep all changes local until every nested query has been validated.
+        $bindings = $bind ?? [];
         $index = 0;
         foreach ($params as $name => $value) {
-            $replacements['${' . $name . '}'] = self::formatTextParam($value, $mode, $site, $index, $nested, $dialect);
+            $values[$name] = self::formatTextParam($value, $mode, $site, $index, $bindings, $dialect);
         }
-        $sql = SqlFragments::mapSqlCode($sql, static fn(string $part): string => strtr($part, $replacements), $dialect);
-        if ($nested !== []) {
-            if ($bind === null) {
-                throw new \InvalidArgumentException('A bind array is required for a parameterized subquery');
-            }
-            if (array_intersect_key($bind, $nested) !== []) {
-                throw new \RuntimeException('Subquery binding collides with an existing parameter');
-            }
-            $bind += $nested;
+        if ($bind !== null) {
+            $bind = $bindings;
+        } elseif ($bindings !== []) {
+            throw new \InvalidArgumentException('A bind array is required for a parameterized subquery');
         }
-        return $sql;
+        return $values;
     }
 
     /**
@@ -118,6 +116,11 @@ final class QueryInterpolation
             return SqlIdentifiers::identifier($value);
         } elseif ($mode !== 'raw') {
             throw new \RuntimeException("Unsupported text substitution mode: {$mode}");
+        }
+        if ((str_contains($value, ':') || str_contains($value, '?')
+            || ($dialect === 'sqlite' && SqlLexicalRules::mayHaveSqliteParameters($value)))
+            && SqlLexer::scan($value, SqlScan::RawParameters, $dialect)->valid()) {
+            throw new \RuntimeException('Use BindableQuery for a text substitution with SQL parameters');
         }
         return $value;
     }

@@ -7,6 +7,7 @@ use Archetype\Codegen\Generator\ParamContext;
 use Archetype\Codegen\Ir\Sql\ExpressionKind;
 use Archetype\Codegen\Ir\Sql\InputSource;
 use Archetype\Codegen\Ir\Sql\SqlExpression;
+use Archetype\Codegen\Planning\ParameterBinding;
 
 final class ParameterRenderer
 {
@@ -21,29 +22,15 @@ final class ParameterRenderer
         return $this->propertyAccess->render($value, $binding, $context->scope);
     }
 
-    /**
-     * @param string[] $placeholders
-     */
-    public function renderTextParamMap(array $placeholders, ParamContext $context): string
-    {
-        if ($placeholders === []) {
-            return '[]';
-        }
-        $placeholders = array_values(array_unique($placeholders));
-        $items = [];
-        foreach ($placeholders as $placeholder) {
-            $items[] = var_export($placeholder, true) . ' => ' . $this->renderParamValueExpr($placeholder, $context);
-        }
-        return '[' . implode(', ', $items) . ']';
-    }
-
     public function renderLocal(string $path, ParamContext $context, SqlRenderScope $scope): ?string
     {
         $binding = $context->bindings->locals[$scope->loop][$path] ?? null;
-        if ($binding === null) {
-            return null;
-        }
-        $value = $scope->variables[$binding->root] ?? throw new \LogicException("Missing variable for '{$path}'");
+        return $binding === null ? null : $this->renderLocalBinding($binding, $context, $scope);
+    }
+
+    public function renderLocalBinding(ParameterBinding $binding, ParamContext $context, SqlRenderScope $scope): string
+    {
+        $value = $scope->variables[$binding->root] ?? throw new \LogicException("Missing variable for '{$binding->path}'");
         return $this->propertyAccess->render($value, $binding, $context->scope);
     }
 

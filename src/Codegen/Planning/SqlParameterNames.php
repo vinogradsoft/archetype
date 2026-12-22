@@ -5,7 +5,6 @@ namespace Archetype\Codegen\Planning;
 
 use Archetype\Codegen\Ir\StatementIr;
 use Archetype\Sql\SqlDialect;
-use Archetype\Sql\SqlFragments;
 use Archetype\Sql\SqlLexer;
 use Archetype\Sql\SqlParameters;
 use Archetype\Sql\SqlScan;
@@ -32,15 +31,6 @@ final class SqlParameterNames
             $params[] = $audit;
         }
         return array_values(array_unique($params));
-    }
-
-    public static function root(string $name): string
-    {
-        $pos = strpos($name, '.');
-        if ($pos === false) {
-            return $name;
-        }
-        return substr($name, 0, $pos);
     }
 
     /**
@@ -113,13 +103,9 @@ final class SqlParameterNames
             return [];
         }
         $active = [];
-        SqlFragments::mapSqlCode($sql, static function (string $code) use (&$active): string {
-            if (preg_match_all('/\$\{(' . SqlLexer::PLACEHOLDER_NAME . ')\}/', $code, $matches) === false) {
-                throw new \RuntimeException('Cannot read text placeholders: ' . preg_last_error_msg());
-            }
-            $active += array_fill_keys($matches[1], true);
-            return $code;
-        }, $dialect->lexerMode());
+        foreach (SqlLexer::scan($sql, SqlScan::TextParameters, $dialect->lexerMode()) as $name) {
+            $active[$name] = true;
+        }
         return array_values(array_filter($inputs, static fn(string $name): bool => isset($active[$name])));
     }
 }

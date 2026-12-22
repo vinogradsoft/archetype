@@ -16,6 +16,7 @@ use Archetype\Codegen\Ir\Sql\SqlTextNode;
 use Archetype\Codegen\Ir\Sql\SqlTrimNode;
 use Archetype\Codegen\Ir\Sql\SqlWhereNode;
 use Archetype\Codegen\Planning\FieldSetPlan;
+use Archetype\Codegen\Planning\SqlTextFragment;
 use Archetype\Codegen\Planning\SqlParameterNames;
 use Archetype\Codegen\Planning\SqlVariant;
 use Archetype\Sql\SqlParameters;
@@ -32,6 +33,10 @@ final class SqlNodeRenderer extends SqlVisitor
     private int $dynamicVarIndex = 0;
     private SqlRenderScope $scope;
     private readonly string $dialectArg;
+    /** @var array<int, SqlTextFragment> */
+    private array $fragments = [];
+    /** @var array<string, true> PHP arrays that receive interpolated SQL. */
+    private array $interpolated = [];
 
     public function __construct(
         private readonly ParameterRenderer $parameters,
@@ -41,11 +46,17 @@ final class SqlNodeRenderer extends SqlVisitor
         private readonly ?string $textSubstitution,
         ?string $mode,
     ) {
-        $this->dialectArg = $mode === null ? '' : ', ' . $mode;
+        $this->dialectArg = $mode === null ? '' : ', dialect: ' . $mode;
+        // Index by node identity only after comparing dialect variants by value.
+        foreach ($variant->fragments as $fragment) {
+            if ($fragment->node !== null) {
+                $this->fragments[spl_object_id($fragment->node)] = $fragment;
+            }
+        }
     }
 
     /**
-     * @return string[]
+     * @return list<string>
      */
     public function renderDynamicSqlLines(): array
     {
@@ -63,17 +74,31 @@ final class SqlNodeRenderer extends SqlVisitor
         $update = $variant->fields?->update;
         if ($update === null) {
             $lines = array_merge($lines, $this->renderSqlNodes($nodes, $this->scope));
-            $lines[] = "{$sql} = \\Archetype\\Sql\\SqlFragments::normalizeSql(implode('', {$parts}){$this->dialectArg});";
+            $lines[] = $this->normalizeParts($sql, $parts);
             $lines[] = "if ({$sql} === '') {";
             $lines[] = "    throw new \\RuntimeException('Empty SQL for {$this->id}');";
             $lines[] = "}";
         } else {
             $lines = array_merge($lines, $this->renderFieldUpdate($update, $context));
         }
+        // An enclosing branch can skip the entire WHERE. Check before policy filters can mask its absence.
+        if ($variant->requireWhere) {
+            $lines[] = "if (\\Archetype\\Sql\\SqlBoundaries::clausePositions({$sql}{$this->dialectArg}, operation: 'WHERE')['where'] === null) {";
+            $lines[] = "    throw new \\RuntimeException('Empty dynamic WHERE for {$this->id}');";
+            $lines[] = "}";
+        }
         array_push($lines, ...$this->renderDeferred());
         $this->appendBindings($lines, array_values($variant->bindings), $context);
         array_push($lines, ...$this->renderFilters());
         return $lines;
+    }
+
+    private function normalizeParts(string $sql, string $parts, bool $single = false): string
+    {
+        $joined = !$single && isset($this->interpolated[$parts])
+            ? "\\Archetype\\Sql\\SqlFragments::join({$parts}{$this->dialectArg})"
+            : "implode('', {$parts})";
+        return "{$sql} = \\Archetype\\Sql\\SqlFragments::normalizeSql({$joined}{$this->dialectArg});";
     }
 
     /** @return list<string> */
@@ -88,7 +113,7 @@ final class SqlNodeRenderer extends SqlVisitor
         return $lines;
     }
 
-    /** @return string[] */
+    /** @return list<string> */
     public function renderDeferred(): array
     {
         $sql = $this->context->sql;
@@ -151,73 +176,96 @@ final class SqlNodeRenderer extends SqlVisitor
     protected function text(SqlTextNode $node): array
     {
         $scope = $this->scope;
-        $context = $this->context;
-        $bindVar = $scope->bind;
-        $partsVar = $scope->parts;
         $pad = str_repeat(' ', $scope->indent);
-        $textMode = $this->textSubstitution;
+        $fragment = $this->fragments[spl_object_id($node)] ?? null;
+        if ($fragment !== null) {
+            return $this->renderTemplate($fragment);
+        }
+        $sql = $this->mapSqlParams($node->getSql(), $node->getParams(), $this->context);
+        $lines = [$pad . "{$scope->parts}[] = " . PhpLiteral::renderSqlNowdoc($sql) . ';'];
+        $this->appendBindings($lines, $node->getParams(), $this->context, $scope->bind, $pad);
+        return $lines;
+    }
+
+    /** @return list<string> */
+    public function renderTemplate(SqlTextFragment $fragment): array
+    {
+        $context = $this->context;
+        $scope = $fragment->node === null ? null : $this->scope;
+        $pad = str_repeat(' ', $scope->indent ?? 0);
+        $bind = $scope->bind ?? $context->bind;
+        $target = $scope === null ? $context->sql : $context->scope->fresh('sql' . $this->nextDynamicIndex());
+        $values = $context->scope->local('__text');
         $lines = [];
-        $localParams = [];
-        $regularParams = [];
-        $textValues = [];
-        foreach ($node->getParams() as $param) {
-            $localInfo = $this->parameters->renderLocal($param, $context, $scope);
-            if ($localInfo !== null) {
-                $localParams[$param] = $localInfo;
-                continue;
+        $sql = $this->renderPieces($fragment, $values, $lines, $pad);
+        $this->appendBindings($lines, $fragment->params, $context, $bind, $pad);
+        $textParams = $fragment->node?->getTextParams() ?? $this->variant->textParams;
+        if ($textParams !== []) {
+            $items = [];
+            foreach (array_unique($textParams) as $name) {
+                $local = $scope === null ? null : $this->parameters->renderLocal($name, $context, $scope);
+                $expr = $local ?? $this->parameters->renderParamValueExpr($name, $context);
+                $items[] = var_export($name, true) . ' => ' . $expr;
             }
-            $regularParams[] = $param;
-        }
-        foreach ($node->getTextParams() as $param) {
-            $localInfo = $this->parameters->renderLocal($param, $context, $scope);
-            if ($localInfo !== null) {
-                $textValues[$param] = $localInfo;
-                continue;
+            $mode = var_export($this->textSubstitution, true);
+            $site = '';
+            if ($scope !== null) {
+                $this->interpolated[$scope->parts] = true;
+                $site = ', ' . var_export((string)$this->nextDynamicIndex(), true);
+                if ($scope->suffix !== '') {
+                    $site .= " . '_' . " . $scope->suffix;
+                }
             }
-            $textValues[$param] = $this->parameters->renderParamValueExpr($param, $context);
+            $args = '[' . implode(', ', $items) . ']';
+            $lines[] = $pad . "{$values} = \\Archetype\\Query\\QueryInterpolation::formatTextParams({$args}, {$mode}, {$bind}{$site}{$this->dialectArg});";
         }
-        $sql = PhpLiteral::renderSqlNowdoc($localParams === []
-            ? $this->mapSqlParams($node->getSql(), $regularParams, $context)
-            : $node->getSql());
-        $sqlVar = null;
-        if ($localParams === [] && $textValues === []) {
-            $lines[] = $pad . "{$partsVar}[] = {$sql};";
-        } else {
-            $sqlVar = $context->scope->fresh('sql' . $this->nextDynamicIndex());
-            $lines[] = $pad . "{$sqlVar} = {$sql};";
-        }
-        if ($localParams !== []) {
-            // Resolve the original tokens once. A flattened path such as scope__id
-            // can also be the name of a loop variable in this very fragment.
-            $keys = [];
-            foreach (SqlParameterNames::replacements($regularParams, $context->paramKeyMap) as $param => $key) {
-                $keys[$param] = var_export($key, true);
-            }
-            foreach ($localParams as $param => $value) {
-                $site = $this->nextDynamicIndex();
-                $keyVar = $context->scope->fresh('key' . $site);
-                $keys[$param] = $keyVar;
-                $keyBase = self::FOREACH_LOCAL_BIND_PREFIX . $site;
-                $lines[] = $pad . "{$keyVar} = '{$keyBase}_' . {$scope->suffix};";
-                $lines[] = $pad . "{$bindVar}[{$keyVar}] = {$value};";
-            }
-            $map = $this->renderExprMap($keys);
-            $lines[] = $pad . "{$sqlVar} = \\Archetype\\Sql\\SqlParameters::replaceParamKeys({$sqlVar}, {$map}{$this->dialectArg});";
-        }
-        $this->appendBindings($lines, $regularParams, $context, $bindVar, $pad);
-        if ($textValues !== [] && $textMode !== null) {
-            $textMapExpr = $this->renderExprMap($textValues);
-            $modeExpr = var_export($textMode, true);
-            $site = var_export((string)$this->nextDynamicIndex(), true);
-            if ($scope->suffix !== '') {
-                $site .= " . '_' . " . $scope->suffix;
-            }
-            $lines[] = $pad . "{$sqlVar} = \\Archetype\\Query\\QueryInterpolation::replaceTextParams({$sqlVar}, {$textMapExpr}, {$modeExpr}, {$bindVar}, {$site}{$this->dialectArg});";
-        }
-        if ($sqlVar !== null) {
-            $lines[] = $pad . "{$partsVar}[] = {$sqlVar};";
+        $lines[] = $pad . "{$target} = {$sql};";
+        if ($scope !== null) {
+            $lines[] = $pad . "{$scope->parts}[] = {$target};";
         }
         return $lines;
+    }
+
+    /** @param list<string> $lines */
+    private function renderPieces(SqlTextFragment $fragment, string $values, array &$lines, string $pad): string
+    {
+        $keys = [];
+        $pieces = [];
+        $chunk = [];
+        foreach ($fragment->parts as $part) {
+            if (is_string($part)) {
+                $chunk[] = var_export($part, true);
+                continue;
+            }
+            if (is_array($part)) {
+                // A loop key and its literal colon must stay in the same SQL token.
+                if ($chunk !== []) {
+                    $pieces[] = implode(' . ', $chunk);
+                    $chunk = [];
+                }
+                $pieces[] = $values . '[' . var_export($part['text'], true) . ']';
+                continue;
+            }
+            if (!isset($keys[$part->path])) {
+                $site = $this->nextDynamicIndex();
+                $key = $this->context->scope->fresh('key' . $site);
+                $keys[$part->path] = $key;
+                $base = self::FOREACH_LOCAL_BIND_PREFIX . $site;
+                $value = $this->parameters->renderLocalBinding($part, $this->context, $this->scope);
+                $lines[] = $pad . "{$key} = '{$base}_' . {$this->scope->suffix};";
+                if ($fragment->wholeItem) {
+                    array_push($lines, ...$this->guardLoopKey($key, $this->scope->bind, $pad, local: true));
+                }
+                $lines[] = $pad . "{$this->scope->bind}[{$key}] = {$value};";
+            }
+            $chunk[] = $keys[$part->path];
+        }
+        if ($chunk !== []) {
+            $pieces[] = implode(' . ', $chunk);
+        }
+        return $fragment->guardJoins
+            ? '\\Archetype\\Sql\\SqlFragments::join([' . implode(', ', $pieces) . ']' . $this->dialectArg . ')'
+            : implode(' . ', $pieces);
     }
 
     protected function bind(SqlBindNode $node): array
@@ -265,21 +313,6 @@ final class SqlNodeRenderer extends SqlVisitor
         return $lines;
     }
 
-    /**
-     * @param array<string, string> $values
-     */
-    private function renderExprMap(array $values): string
-    {
-        if ($values === []) {
-            return '[]';
-        }
-        $items = [];
-        foreach ($values as $key => $expr) {
-            $items[] = var_export($key, true) . ' => ' . $expr;
-        }
-        return '[' . implode(', ', $items) . ']';
-    }
-
     protected function clause(SqlWhereNode|SqlSetNode|SqlTrimNode $node): array
     {
         $scope = $this->scope;
@@ -301,7 +334,10 @@ final class SqlNodeRenderer extends SqlVisitor
         $lines = array_merge($lines, $parts === null
             ? $this->renderSqlNodes($node->getChildren(), $scope->clause($localParts, $localBind))
             : $this->renderFieldParts($parts, $context, $localParts, $localBind, $pad));
-        $lines[] = $pad . "{$localSql} = \\Archetype\\Sql\\SqlFragments::normalizeSql(implode('', {$localParts}){$this->dialectArg});";
+        if (isset($this->interpolated[$localParts])) {
+            $this->interpolated[$partsVar] = true;
+        }
+        $lines[] = $pad . $this->normalizeParts($localSql, $localParts);
         if ($node instanceof SqlTrimNode) {
             $prefix = var_export($node->getPrefix(), true);
             $suffix = var_export($node->getSuffix(), true);
@@ -325,7 +361,7 @@ final class SqlNodeRenderer extends SqlVisitor
 
     /**
      * @param FieldUpdate $plan
-     * @return string[]
+     * @return list<string>
      */
     private function renderFieldUpdate(array $plan, ParamContext $context): array
     {
@@ -347,7 +383,7 @@ final class SqlNodeRenderer extends SqlVisitor
 
     /**
      * @param FieldPart[] $parts
-     * @return string[]
+     * @return list<string>
      */
     private function renderFieldParts(
         array $parts,
@@ -372,7 +408,7 @@ final class SqlNodeRenderer extends SqlVisitor
     }
 
     /**
-     * @param string[] $lines
+     * @param list<string> $lines
      * @param string[] $params
      */
     private function appendBindings(
@@ -400,7 +436,6 @@ final class SqlNodeRenderer extends SqlVisitor
         $idx = $this->nextDynamicIndex();
         $names = $context->scope;
         $items = $names->fresh('items' . $idx);
-        $itemsBind = $names->fresh('bindItems' . $idx);
         $iterVar = $names->fresh('__i' . $idx);
         $collection = $node->getCollection();
         $collectionVar = $this->parameters->renderLocal($collection, $context, $scope)
@@ -409,27 +444,19 @@ final class SqlNodeRenderer extends SqlVisitor
         $itemVar = $names->fresh('__item' . $idx);
         $indexName = $node->getIndex();
         $indexVar = $names->fresh('__index' . $idx);
-        $innerParts = $names->fresh('parts' . $idx);
-        $innerBind = $names->fresh('bind' . $idx);
-        $innerSql = $names->fresh('sql' . $idx);
-        $joinedSql = $names->fresh('joined' . $idx);
+        $body = $node->getChildren();
+        $wholeItem = isset($body[0]) && ($this->fragments[spl_object_id($body[0])]->wholeItem ?? false);
+        $innerParts = $wholeItem ? $items : $names->fresh('parts' . $idx);
+        $innerBind = $wholeItem ? $bindVar : $names->fresh('bind' . $idx);
 
-        $separator = $node->getSeparator();
-        $separatorExpr = $separator !== null ? var_export($separator, true) : "''";
-        $joinExpr = $separator !== null && $separator !== ''
-            ? "implode({$separatorExpr}, {$items})"
-            : "implode('', {$items})";
-
-        $open = $node->getOpen();
-        $close = $node->getClose();
-        $openExpr = $open !== null ? var_export($open, true) : null;
-        $closeExpr = $close !== null ? var_export($close, true) : null;
+        $separator = var_export($node->getSeparator() ?? '', true);
+        $open = $node->getOpen() === null ? '' : var_export($node->getOpen(), true) . ' . ';
+        $close = $node->getClose() === null ? '' : ' . ' . var_export($node->getClose(), true);
         $emptyMode = $node->getEmptyMode();
         $emptySql = $node->getEmptySql();
 
         $lines = [];
         $lines[] = $pad . "{$items} = [];";
-        $lines[] = $pad . "{$itemsBind} = [];";
         $lines[] = $pad . "{$collectionTmp} = {$collectionVar} ?? [];";
         $lines[] = $pad . "{$iterVar} = 0;";
         if ($indexName !== null) {
@@ -438,44 +465,48 @@ final class SqlNodeRenderer extends SqlVisitor
             $lines[] = $pad . "foreach ({$collectionTmp} as {$itemVar}) {";
         }
         $lines[] = $pad . "    {$iterVar}++;";
-        $lines[] = $pad . "    {$innerParts} = [];";
-        $lines[] = $pad . "    {$innerBind} = [];";
+        if (!$wholeItem) {
+            $lines[] = $pad . "    {$innerParts} = [];";
+            $lines[] = $pad . "    {$innerBind} = [];";
+        }
 
         $iteration = $scope->iteration($node, $innerParts, $innerBind, $iterVar, $itemVar, $indexVar);
-        array_push($lines, ...$this->renderSqlNodes($node->getChildren(), $iteration));
-        $lines[] = $pad . "    {$innerSql} = \\Archetype\\Sql\\SqlFragments::normalizeSql(implode('', {$innerParts}){$this->dialectArg});";
-        $lines[] = $pad . "    if ({$innerSql} === '') {";
-        $lines[] = $pad . "        continue;";
-        $lines[] = $pad . "    }";
-        $lines[] = $pad . "    {$items}[] = {$innerSql};";
-        array_push($lines, ...$this->mergeLoopBindings($innerBind, $itemsBind, $pad));
+        array_push($lines, ...$this->renderSqlNodes($body, $iteration));
+        if (!$wholeItem) {
+            $innerSql = $names->fresh('sql' . $idx);
+            $single = count($body) === 1 && $body[0] instanceof SqlTextNode;
+            $lines[] = $pad . '    ' . $this->normalizeParts($innerSql, $innerParts, $single);
+            $lines[] = $pad . "    if ({$innerSql} === '') {";
+            $lines[] = $pad . "        continue;";
+            $lines[] = $pad . "    }";
+            $lines[] = $pad . "    {$items}[] = {$innerSql};";
+            $key = $names->local('k');
+            $value = $names->local('v');
+            $lines[] = $pad . "    foreach ({$innerBind} as {$key} => {$value}) {";
+            array_push($lines, ...$this->guardLoopKey($key, $bindVar, $pad . '        ', local: false));
+            $lines[] = $pad . "        {$bindVar}[{$key}] = {$value};";
+            $lines[] = $pad . "    }";
+        }
         $lines[] = $pad . "}";
 
         $lines[] = $pad . "if ({$items} !== []) {";
-        $lines[] = $pad . "    {$joinedSql} = {$joinExpr};";
-        if ($openExpr !== null) {
-            $lines[] = $pad . "    {$joinedSql} = {$openExpr} . {$joinedSql};";
+        if (isset($this->interpolated[$innerParts])) {
+            $this->interpolated[$partsVar] = true;
         }
-        if ($closeExpr !== null) {
-            $lines[] = $pad . "    {$joinedSql} .= {$closeExpr};";
+        if (isset($this->interpolated[$innerParts]) && SqlTextFragment::guardLoop($node)) {
+            $start = var_export($node->getOpen() ?? '', true);
+            $end = var_export($node->getClose() ?? '', true);
+            $lines[] = $pad . "    {$partsVar}[] = \\Archetype\\Sql\\SqlFragments::join({$items}, {$separator}, {$start}, {$end}{$this->dialectArg});";
+        } else {
+            $lines[] = $pad . "    {$partsVar}[] = {$open}implode({$separator}, {$items}){$close};";
         }
-        $lines[] = $pad . "    {$partsVar}[] = {$joinedSql};";
-        array_push($lines, ...$this->mergeLoopBindings($itemsBind, $bindVar, $pad));
         $lines[] = $pad . "}";
         if ($emptyMode !== '' && $emptyMode !== 'skip') {
             $lines[] = $pad . "else {";
             if ($emptyMode === 'error') {
                 $lines[] = $pad . "    throw new \\RuntimeException('Empty collection in foreach');";
             } elseif ($emptyMode === 'null') {
-                $emptyVar = $names->fresh('empty' . $idx);
-                $lines[] = $pad . "    {$emptyVar} = 'NULL';";
-                if ($openExpr !== null) {
-                    $lines[] = $pad . "    {$emptyVar} = {$openExpr} . {$emptyVar};";
-                }
-                if ($closeExpr !== null) {
-                    $lines[] = $pad . "    {$emptyVar} .= {$closeExpr};";
-                }
-                $lines[] = $pad . "    {$partsVar}[] = {$emptyVar};";
+                $lines[] = $pad . "    {$partsVar}[] = {$open}'NULL'{$close};";
             } else {
                 if ($emptySql === null) {
                     throw new \LogicException('Empty foreach SQL is missing');
@@ -489,18 +520,13 @@ final class SqlNodeRenderer extends SqlVisitor
     }
 
     /** @return list<string> */
-    private function mergeLoopBindings(string $source, string $target, string $pad): array
+    private function guardLoopKey(string $key, string $target, string $pad, bool $local): array
     {
-        $key = $this->context->scope->local('k');
-        $value = $this->context->scope->local('v');
-        $prefix = self::FOREACH_LOCAL_BIND_PREFIX;
+        $test = $local ? '' : "str_starts_with({$key}, '" . self::FOREACH_LOCAL_BIND_PREFIX . "') && ";
         return [
-            "{$pad}    foreach ({$source} as {$key} => {$value}) {",
-            "{$pad}        if (str_starts_with({$key}, '{$prefix}') && array_key_exists({$key}, {$target})) {",
-            "{$pad}            throw new \\RuntimeException(\"Dynamic foreach bind key collision: '{{$key}}'\");",
-            "{$pad}        }",
-            "{$pad}        {$target}[{$key}] = {$value};",
-            "{$pad}    }",
+            "{$pad}if ({$test}array_key_exists({$key}, {$target})) {",
+            "{$pad}    throw new \\RuntimeException(\"Dynamic foreach bind key collision: '{{$key}}'\");",
+            "{$pad}}",
         ];
     }
 

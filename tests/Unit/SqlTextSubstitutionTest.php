@@ -3,7 +3,9 @@ declare(strict_types=1);
 
 namespace Test\Unit;
 
+use Archetype\Codegen\Planning\SqlTextFragment;
 use Archetype\Query\QueryInterpolation;
+use Archetype\Sql\SqlDialect;
 use PHPUnit\Framework\TestCase;
 
 final class SqlTextSubstitutionTest extends TestCase
@@ -13,41 +15,40 @@ final class SqlTextSubstitutionTest extends TestCase
         $sql = <<<'SQL'
 SELECT '${field}', $$${field}$$, ${field} /* ${field} */ FROM items -- ${field}
 SQL;
-        self::assertSame(<<<'SQL'
-SELECT '${field}', $$${field}$$, name /* ${field} */ FROM items -- ${field}
-SQL, QueryInterpolation::replaceTextParams($sql, ['field' => 'name'], 'identifier'));
+        $template = new SqlTextFragment([$sql], SqlDialect::PgSql);
+        self::assertSame([
+            'SELECT \'${field}\', $$${field}$$, ',
+            ['text' => 'field'],
+            ' /* ${field} */ FROM items -- ${field}',
+        ], $template->parts);
+        self::assertFalse($template->guardJoins);
     }
 
     public function testIdentifierAllowsExtendedSyntax(): void
     {
-        $sql = 'SELECT * FROM users ORDER BY ${orderBy}';
-        $out = QueryInterpolation::replaceTextParams(
-            $sql,
+        $out = QueryInterpolation::formatTextParams(
             ['orderBy' => 'lower(name) ASC NULLS LAST, id'],
             'identifier'
         );
 
-        $this->assertSame('SELECT * FROM users ORDER BY lower(name) ASC NULLS LAST, id', $out);
+        $this->assertSame(['orderBy' => 'lower(name) ASC NULLS LAST, id'], $out);
     }
 
     public function testIdentifierAllowsAlias(): void
     {
-        $sql = 'SELECT ${cols} FROM users';
-        $out = QueryInterpolation::replaceTextParams(
-            $sql,
+        $out = QueryInterpolation::formatTextParams(
             ['cols' => 'id AS user_id, lower(username) AS user_name'],
             'identifier'
         );
 
-        $this->assertSame('SELECT id AS user_id, lower(username) AS user_name FROM users', $out);
+        $this->assertSame(['cols' => 'id AS user_id, lower(username) AS user_name'], $out);
     }
 
     public function testIdentifierRejectsInvalidToken(): void
     {
         $this->expectException(\RuntimeException::class);
 
-        QueryInterpolation::replaceTextParams(
-            'SELECT * FROM users ORDER BY ${orderBy}',
+        QueryInterpolation::formatTextParams(
             ['orderBy' => 'id; DROP TABLE users'],
             'identifier'
         );
@@ -57,8 +58,7 @@ SQL, QueryInterpolation::replaceTextParams($sql, ['field' => 'name'], 'identifie
     {
         $this->expectException(\RuntimeException::class);
 
-        QueryInterpolation::replaceTextParams(
-            'SELECT * FROM users ORDER BY ${orderBy}',
+        QueryInterpolation::formatTextParams(
             ['orderBy' => 'id -- comment'],
             'identifier'
         );
@@ -68,8 +68,7 @@ SQL, QueryInterpolation::replaceTextParams($sql, ['field' => 'name'], 'identifie
     {
         $this->expectException(\RuntimeException::class);
 
-        QueryInterpolation::replaceTextParams(
-            'SELECT * FROM users ORDER BY ${orderBy}',
+        QueryInterpolation::formatTextParams(
             ['orderBy' => 'id UNION SELECT password FROM users'],
             'identifier'
         );
@@ -79,8 +78,7 @@ SQL, QueryInterpolation::replaceTextParams($sql, ['field' => 'name'], 'identifie
     {
         $this->expectException(\RuntimeException::class);
 
-        QueryInterpolation::replaceTextParams(
-            'SELECT * FROM users ORDER BY ${orderBy}',
+        QueryInterpolation::formatTextParams(
             ['orderBy' => "lower('name')"],
             'identifier'
         );
@@ -90,8 +88,7 @@ SQL, QueryInterpolation::replaceTextParams($sql, ['field' => 'name'], 'identifie
     {
         $this->expectException(\RuntimeException::class);
 
-        QueryInterpolation::replaceTextParams(
-            'SELECT * FROM users ORDER BY ${orderBy}',
+        QueryInterpolation::formatTextParams(
             ['orderBy' => 'lower(name'],
             'identifier'
         );
@@ -106,8 +103,7 @@ SQL, QueryInterpolation::replaceTextParams($sql, ['field' => 'name'], 'identifie
             $expr = "lower({$expr})";
         }
 
-        QueryInterpolation::replaceTextParams(
-            'SELECT * FROM users ORDER BY ${orderBy}',
+        QueryInterpolation::formatTextParams(
             ['orderBy' => $expr],
             'identifier'
         );
@@ -117,8 +113,7 @@ SQL, QueryInterpolation::replaceTextParams($sql, ['field' => 'name'], 'identifie
     {
         $this->expectException(\RuntimeException::class);
 
-        QueryInterpolation::replaceTextParams(
-            'SELECT * FROM users ORDER BY ${orderBy}',
+        QueryInterpolation::formatTextParams(
             ['orderBy' => str_repeat('a', 9000)],
             'identifier'
         );
@@ -129,8 +124,7 @@ SQL, QueryInterpolation::replaceTextParams($sql, ['field' => 'name'], 'identifie
         $payload = "id; LEAK_MARKER_ABC123\nX-Injected: yes";
 
         try {
-            QueryInterpolation::replaceTextParams(
-                'SELECT * FROM users ORDER BY ${orderBy}',
+            QueryInterpolation::formatTextParams(
                 ['orderBy' => $payload],
                 'identifier'
             );

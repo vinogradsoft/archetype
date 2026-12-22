@@ -63,7 +63,7 @@ SQL);
         foreach (['dynamic', 'fragment'] as $method) {
             $code = $this->methodCode($method);
             self::assertSame(1, substr_count($code, 'appendWhereClause('));
-            $dialect = $method === 'fragment' ? ', $__syntax' : '';
+            $dialect = $method === 'fragment' ? ', dialect: $__syntax' : '';
             self::assertStringContainsString("appendWhereClause(\$sql, 'org_id = :orgId AND active = 1 AND deleted_at IS NULL'{$dialect})", $code);
         }
         foreach (['history', 'restricted'] as $method) {
