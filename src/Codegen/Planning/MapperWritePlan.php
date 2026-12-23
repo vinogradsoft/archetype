@@ -15,6 +15,8 @@ final readonly class MapperWritePlan
     public array $preflight;
     /** @var array<string, array<string, array<string, int|string>>> Statement, map and SQL name to ID position or snapshot field. */
     public array $graphKeys;
+    /** @var array<string, array<string, string>> Statement and SQL name to a converted key's input path. */
+    public array $convertedKeys;
 
     /**
      * @param array<string, MapWritePlan> $operations Indexed by resultMap ID.
@@ -25,7 +27,7 @@ final readonly class MapperWritePlan
         public array $operations,
         array $statements,
     ) {
-        $preflight = $keys = [];
+        $preflight = $keys = $collectionWrites = [];
         foreach (['insert', 'update', 'delete'] as $kind) {
             foreach ($operations as $id => $write) {
                 $operation = $write->{$kind};
@@ -38,6 +40,9 @@ final readonly class MapperWritePlan
                     if ($sources !== []) {
                         $keys[$statement->id][$id] = $sources;
                     }
+                    if ($operation->evictions !== []) {
+                        $collectionWrites[$statement->id] = true;
+                    }
                 }
             }
             foreach ($this->cascadeChecks($kind, $statements) as $id => $checks) {
@@ -46,6 +51,23 @@ final readonly class MapperWritePlan
         }
         $this->preflight = $preflight;
         $this->graphKeys = $keys;
+        $converted = [];
+        foreach ($statements as $statement) {
+            if (!$statement instanceof CompiledDml || $statement->keyInputs === []) {
+                continue;
+            }
+            // Collection writes can also prepare keys from an owner lookup or a WHERE fallback.
+            $collections = !$statement->direct->isEmpty() || isset($collectionWrites[$statement->id]);
+            foreach ($statement->keyInputs as $name => $input) {
+                if ($input->embedded !== null || !$input->read?->field?->hasConversion()) {
+                    continue;
+                }
+                if ($collections || array_any($keys[$statement->id] ?? [], static fn(array $map): bool => isset($map[$name]))) {
+                    $converted[$statement->id][$name] = $input->path;
+                }
+            }
+        }
+        $this->convertedKeys = $converted;
     }
 
     /** @return array<string, int|string> Only prepared values available before this statement. */

@@ -104,8 +104,9 @@ PHP;
             ? 'iterable' : 'array';
         $methodName = $statement->id;
         $parameters = $this->context->executionParameters($statement);
+        $convertedKeys = $this->context->mapping->writes->convertedKeys[$methodName] ?? [];
         $context = new ParamContext(
-            $parameters->scope($statement->bindNames), $statement->bindings, $plan->keys,
+            $parameters->scope($statement->bindNames), $statement->bindings, $plan->keys, $convertedKeys,
         );
         $client = var_export($statement->client, true);
         $lines = ["{$context->client} = \$this->clientRegistry->get({$client});"];
@@ -160,9 +161,17 @@ PHP;
             $expected = $context->scope->local('__expectedKeys');
             $key = $context->scope->fresh('__binding');
             $value = $context->scope->fresh('__expectedValue');
+            $actual = "{$bind}[{$key}]";
+            $cases = [];
+            foreach ($convertedKeys as $name => $path) {
+                $cases[] = var_export($name, true) . " => {$context->rawKey($path)} ?? null";
+            }
+            if ($cases !== []) {
+                $actual = "(match ({$key}) { " . implode(', ', $cases) . ", default => {$actual} })";
+            }
             $declaration .= ", array {$expected} = []";
             $lines[] = "foreach ({$expected} as {$key} => {$value}) {";
-            $lines[] = "    if (array_key_exists({$key}, {$bind} ?? []) && {$bind}[{$key}] !== {$value}) {";
+            $lines[] = "    if (array_key_exists({$key}, {$bind} ?? []) && {$actual} !== {$value}) {";
             $lines[] = "        throw new \\RuntimeException('Managed key changed before executing {$methodName}.');";
             $lines[] = '    }';
             $lines[] = '}';

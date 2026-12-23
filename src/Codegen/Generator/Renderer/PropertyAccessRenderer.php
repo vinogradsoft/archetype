@@ -27,12 +27,17 @@ final class PropertyAccessRenderer
         return $this->needsPropertyHelpers;
     }
 
-    public function render(string $value, ParameterBinding $binding, MethodScope $scope, ?string $shared = null): string
-    {
+    public function render(
+        string $value,
+        ParameterBinding $binding,
+        MethodScope $scope,
+        ?string $shared = null,
+        ?string $rawKey = null,
+    ): string {
         if ($binding->read === null) {
             return $value;
         }
-        $read = $this->read($value, $binding->read);
+        $read = $this->read($value, $binding->read, $rawKey);
         if ($binding->type?->allowsNull && $binding->read->kind !== PropertyReadKind::ArrayKey) {
             $read = "({$value} === null ? null : {$read})";
         }
@@ -48,7 +53,7 @@ final class PropertyAccessRenderer
         return $read;
     }
 
-    private function read(string $value, PropertyRead $read): string
+    private function read(string $value, PropertyRead $read, ?string $rawKey = null): string
     {
         $property = var_export($read->property, true);
         $expr = match ($read->kind) {
@@ -60,6 +65,10 @@ final class PropertyAccessRenderer
                 ? $this->context->renderReflectionReadExpr($value, $read->property)
                 : "\\Archetype\\Codegen\\Runtime\\PropertyAccessHelper::readDeclared({$value}, {$property})",
         };
+        if ($rawKey !== null) {
+            // Capture the actual input inside the lazy expression, before conversion.
+            $expr = "({$rawKey} = {$expr})";
+        }
         $converter = $read->field?->getConverter();
         $cast = $read->field?->getCast();
         if ($converter !== null) {

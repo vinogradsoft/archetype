@@ -142,6 +142,7 @@ In a Composer archive, [open the changelog on GitHub](https://github.com/vinogra
 
 ### Fixed
 
+- `UnitOfWork::flush()` now accepts unchanged object IDs converted to SQL parameters. Managed single writes check the input to the [key conversion](docs/en/mapping.md#bind-an-object-for-a-write) and still reject a substituted key before SQL. Regenerate mapper and data access classes together.
 - Cycles in owned relations now point to the closing property in the original XML, including after a merge.
 
 - **Regenerate mappers with [row filters](docs/en/mapping.md#filter-rows-for-each-organisation)** to apply the MySQL and MariaDB executable comment checks in automatic builds. Write the predicate as ordinary SQL. A policy binding can no longer replace an existing parameter through an extra colon.

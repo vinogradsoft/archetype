@@ -19,7 +19,9 @@ final class ParameterRenderer
     {
         $binding = $context->bindings->input($path);
         $value = $binding->source === InputSource::BulkItem ? $context->scope->local('__bulkItem') : '$' . $binding->root;
-        return $this->propertyAccess->render($value, $binding, $context->scope, $context->sharedValue($path));
+        return $this->propertyAccess->render(
+            $value, $binding, $context->scope, $context->sharedValue($path), $context->rawKey($path),
+        );
     }
 
     public function renderLocal(string $path, ParamContext $context, SqlRenderScope $scope): ?string

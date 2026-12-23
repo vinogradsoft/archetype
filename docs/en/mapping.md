@@ -211,6 +211,8 @@ On an input field, `converter` calls `to()`. A `secret="true"` field uses its co
 
 The first active use of a converted field supplies its value to repeated conditions, aliases and placeholders in the same SQL execution. This includes a converter result of `null`. A loop item has its own value on each iteration. An argument shared by all iterations keeps one value. Separate statements, including a key query, evaluate their inputs separately. Avoid relying on converter side effects.
 
+For a managed single-row write, the mapper checks a prepared ID or collection owner key against the input to `to()` or `cast`. For example, a getter can return the same ID object that the mapper captured, while the converter returns a string for SQL. Returning a different object at binding time stops the write before SQL. The check uses the original read and does not call the converter again.
+
 Regenerate the mapper and data access classes together. Check `inputs` in [`explain --json`](cli.md#explain-a-mapper-statement) for the argument type, resolved property and conversion.
 
 ## Filter rows for each organisation

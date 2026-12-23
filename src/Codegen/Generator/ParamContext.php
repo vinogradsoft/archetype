@@ -13,16 +13,33 @@ final readonly class ParamContext
     public string $bind;
     public string $syntax;
 
-    /** @param array<string, string> $paramKeyMap */
+    /** @var array<int|string, string> Raw input local by shared conversion slot or unshared path. */
+    private array $rawKeys;
+
+    /**
+     * @param array<string, string> $paramKeyMap
+     * @param array<string, string> $convertedKeys
+     */
     public function __construct(
         public MethodScope $scope,
         public ParameterBindingPlan $bindings,
         public array $paramKeyMap,
+        array $convertedKeys = [],
     ) {
         $this->client = $scope->fresh('client');
         $this->sql = $scope->fresh('sql');
         $this->bind = $scope->fresh('bind');
         $this->syntax = $scope->fresh('__syntax');
+        $raw = [];
+        foreach ($convertedKeys as $path) {
+            $raw[$bindings->conversions[0][$path] ?? $path] ??= $scope->fresh('__rawKey' . count($raw));
+        }
+        $this->rawKeys = $raw;
+    }
+
+    public function rawKey(string $path): ?string
+    {
+        return $this->rawKeys[$this->bindings->conversions[0][$path] ?? $path] ?? null;
     }
 
     public function conversion(int $slot): string

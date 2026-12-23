@@ -115,6 +115,49 @@ interface Entries
     public function change(Entry $entry): int;
 }
 
+final readonly class EntryId implements \Stringable
+{
+    public function __construct(public string $value) {}
+    public function __toString(): string { return $this->value; }
+}
+
+final class EntryIdConverter
+{
+    public static array $writes = [];
+
+    public function from(string $value): EntryId
+    {
+        return new EntryId($value);
+    }
+
+    public function to(EntryId $id): string
+    {
+        self::$writes[] = $id;
+        return strtoupper($id->value);
+    }
+}
+
+final class KeyedEntry
+{
+    public int $reads = 0;
+    public ?EntryId $override = null;
+
+    public function __construct(public EntryId $id, public string $label) {}
+
+    public function idForWrite(): EntryId
+    {
+        ++$this->reads;
+        return $this->override ?? $this->id;
+    }
+}
+
+interface KeyedEntries
+{
+    public function find(string $id): ?KeyedEntry;
+    public function save(KeyedEntry $entry): void;
+    public function change(KeyedEntry $entry): void;
+}
+
 #[Mapper(namespace: 'Test\Generated\HybridInput')]
 interface HybridWrites
 {
@@ -484,6 +527,122 @@ final class CodegenWriteInputTest extends TestCase
         self::assertSame([null], Secret::$calls);
         self::assertSame(['stored:null'], Secret::$reads);
         self::assertSame(['token' => 'stored:null'], $this->queries[1][1]);
+    }
+
+    /** @return array{KeyedEntries, UnitOfWork} */
+    private function keyedEntries(): array
+    {
+        EntryIdConverter::$writes = [];
+        $mapping = (new MappingCompiler())->compileXml(<<<'XML'
+            <mapper namespace="Test\Generated\KeyedInput" interface="Test\Integration\WriteInput\KeyedEntries">
+              <resultMap id="Row" type="Test\Integration\WriteInput\KeyedEntry" constructor="auto" insert="save" update="change">
+                <id column="stored" property="id" converter="Test\Integration\WriteInput\EntryIdConverter"/>
+                <result column="label" property="label"/>
+              </resultMap>
+              <propertyMap id="Fields" type="Test\Integration\WriteInput\KeyedEntry">
+                <property name="id" access="method" method="idForWrite" converter="Test\Integration\WriteInput\EntryIdConverter"/>
+              </propertyMap>
+              <writeMap id="Storage" type="Test\Integration\WriteInput\KeyedEntry">
+                <field property="id" column="stored"/>
+                <field property="label" column="label"/>
+              </writeMap>
+              <select id="find" resultMap="Row">SELECT stored, label FROM entries WHERE stored = #{id}</select>
+              <insert id="save" writeMap="Storage" writeParam="entry">
+                INSERT INTO entries (stored, label, raw) VALUES (#{entry.stored}, #{entry.label}, #{entry.id})
+              </insert>
+              <update id="change">
+                UPDATE entries SET label = #{entry.label} WHERE stored = #{entry.id}
+              </update>
+            </mapper>
+            XML);
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
+        $context = new SessionContext();
+        $mapper = $mapping->symbols->registry::create($this->clients, $context);
+        $registry = new MapperRegistry([KeyedEntry::class => $mapper], $context);
+        return [$mapper, new UnitOfWork($registry, $this->db->getTransactionManager())];
+    }
+
+    public function testManagedInsertChecksTheInputSharedByConvertedIdAliases(): void
+    {
+        [, $work] = $this->keyedEntries();
+        $entry = new KeyedEntry(new EntryId('a-1'), 'new');
+        $work->add($entry);
+        $work->flush();
+        $work->flush();
+
+        self::assertSame(1, $entry->reads);
+        self::assertSame([$entry->id], EntryIdConverter::$writes);
+        self::assertSame([
+            ['entry__stored' => 'A-1', 'entry__label' => 'new', 'entry__id' => 'A-1'],
+        ], array_column($this->queries, 1));
+        self::assertSame([['stored' => 'A-1', 'label' => 'new', 'raw' => 'A-1']], $this->db->select('SELECT stored, label, raw FROM entries'));
+    }
+
+    public function testManagedUpdateChecksTheHydratedIdBeforeConversion(): void
+    {
+        [$mapper, $work] = $this->keyedEntries();
+        $this->db->insert("INSERT INTO entries (stored, label) VALUES ('A-2', 'old')");
+        $entry = $mapper->find('A-2');
+        $entry->label = 'edited';
+        $this->queries = [];
+        $work->flush();
+        $work->flush();
+
+        self::assertSame(1, $entry->reads);
+        self::assertSame([$entry->id], EntryIdConverter::$writes);
+        self::assertSame([['entry__label' => 'edited', 'entry__id' => 'A-2']], array_column($this->queries, 1));
+        self::assertSame([['stored' => 'A-2', 'label' => 'edited']], $this->db->select('SELECT stored, label FROM entries'));
+    }
+
+    public function testConvertedIdSubstitutionAtBindingCannotRedirectManagedUpdate(): void
+    {
+        [$mapper, $work] = $this->keyedEntries();
+        $this->db->insert("INSERT INTO entries (stored, label) VALUES ('A-2', 'old'), ('A-3', 'other')");
+        $entry = $mapper->find('A-2');
+        $entry->label = 'edited';
+        $entry->override = new EntryId('A-3');
+        $this->queries = [];
+        try {
+            $work->flush();
+            self::fail('A different ID at binding must stop the write.');
+        } catch (\RuntimeException $error) {
+            self::assertSame('Managed key changed before executing change.', $error->getMessage());
+        }
+        self::assertSame(1, $entry->reads);
+        self::assertSame([], $this->queries);
+        self::assertSame(['old', 'other'], array_column($this->db->select('SELECT label FROM entries ORDER BY stored'), 'label'));
+    }
+
+    public function testManagedKeyCastCanFirstRunInAConditionUsingThePropertyAlias(): void
+    {
+        $mapper = $this->load((new MappingCompiler())->compileXml(<<<'XML'
+            <mapper namespace="Test\Generated\CastKey" interface="Test\Integration\WriteInput\Entries">
+              <resultMap id="Row" type="Test\Integration\WriteInput\Entry" update="change">
+                <id column="quantity" property="id" cast="int"/>
+                <result column="label" property="token"/>
+              </resultMap>
+              <propertyMap id="Fields" type="Test\Integration\WriteInput\Entry">
+                <property name="id" cast="string"/>
+              </propertyMap>
+              <writeMap id="Storage" type="Test\Integration\WriteInput\Entry">
+                <field property="id" column="quantity"/>
+                <field property="token" column="label"/>
+              </writeMap>
+              <select id="find" resultMap="Row">SELECT quantity, label FROM entries WHERE quantity = CAST(#{id} AS TEXT)</select>
+              <update id="change" writeMap="Storage" writeParam="entry">
+                UPDATE entries SET label = #{entry.token}
+                <where><if test="entry.id != null">quantity = #{entry.quantity}</if></where>
+              </update>
+            </mapper>
+            XML));
+        $this->db->insert("INSERT INTO entries (quantity, label) VALUES ('7', 'old')");
+        $entry = $mapper->find(7);
+        self::assertSame(7, $entry->id);
+        $entry->token = 'edited';
+        $this->queries = [];
+        $mapper->updateGraph($entry);
+        self::assertSame([['entry__token' => 'edited', 'entry__quantity' => '7']], array_column($this->queries, 1));
+        self::assertSame([['label' => 'edited']], $this->db->select('SELECT label FROM entries'));
     }
 
     public function testManagedWritesKeepDomainSnapshotsAndRestoreStateAfterRollback(): void
