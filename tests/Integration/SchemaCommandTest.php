@@ -58,19 +58,27 @@ final class SchemaCommandTest extends TestCase
         $args = ['--from' => $this->from, '--to' => $this->to];
         $diff = $this->tool->execute(new SchemaOptions('diff', from: $this->from, to: $this->to, sql: true));
         $sql = $diff->sqlDiff;
-        self::assertSame(['CREATE TABLE IF NOT EXISTS "notes" ("id" int NOT NULL, PRIMARY KEY ("id"))'], $sql['statements']);
-        self::assertSame(['DROP TABLE IF EXISTS "notes"'], $sql['rollback']);
+        self::assertSame(['CREATE TABLE IF NOT EXISTS "notes" ("id" int NOT NULL, PRIMARY KEY ("id"))'], $sql['up']['statements']);
+        self::assertSame(['DROP TABLE IF EXISTS "notes"'], $sql['down']['statements']);
         self::assertSame($sql, $this->json(['action' => 'diff', '--sql' => true] + $args));
         self::assertSame(0, $this->command->execute(['action' => 'diff', '--sql' => true, '--show-rollback' => true] + $args));
-        self::assertStringEndsWith($sql['statements'][0] . ";\n-- ROLLBACK\n" . $sql['rollback'][0] . ";\n", $this->command->getDisplay(true));
+        self::assertStringContainsString($sql['up']['statements'][0] . ";\n-- ROLLBACK\n-- RISK DOWN: manual", $this->command->getDisplay(true));
+        self::assertStringContainsString('-- MANUAL [destructive_drop_table]', $this->command->getDisplay());
+        self::assertStringEndsWith($sql['down']['statements'][0] . ";\n", $this->command->getDisplay(true));
 
         $plan = $this->root . '/plan.json';
         $payload = $this->json(['action' => 'plan', '--out' => $plan, '--pretty' => true] + $args);
         self::assertSame(['mode' => 'generate', 'verified' => false], $payload['planInfo']);
         $migration = $payload['plan']['migration'];
-        self::assertSame('m_bbcfd887c176', $migration['id']);
-        self::assertSame('bbcfd887c1764678e25c81ef0c65aa2de43e0877', $migration['checksum']);
-        self::assertSame(['up' => $sql['statements'], 'down' => $sql['rollback']], $migration['statements']);
+        self::assertSame('m_6b2638bff06a', $migration['id']);
+        self::assertSame('6b2638bff06a99071bf29b6cfc3e98691f53608d', $migration['checksum']);
+        self::assertSame('create_table', $migration['up']['risk']['steps'][0]['operation']);
+        self::assertSame('drop_table', $migration['down']['risk']['steps'][0]['operation']);
+        foreach (['up', 'down'] as $direction) {
+            $details = $migration[$direction];
+            unset($details['manualSteps']);
+            self::assertSame($sql[$direction], $details);
+        }
         $bytes = file_get_contents($plan);
         self::assertSame(json_encode($payload['plan'], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . PHP_EOL, $bytes);
         $verified = $this->tool->execute(new SchemaOptions('plan', out: $plan, from: $this->from, to: $this->to, verify: true));
@@ -120,9 +128,73 @@ final class SchemaCommandTest extends TestCase
         $args = ['--from' => $this->from, '--to' => $this->to, '--manual-approval-plan' => $plan, '--pre-hook' => ['missing']];
         $this->assertFailure(new SchemaOptions('apply', ...$options, schema: 'other'),
             ['--schema' => 'other'] + $args, 24, 'Manual approval plan schema mismatch; regenerate plan for current target');
-        file_put_contents($plan, '{"version":2}');
+        file_put_contents($plan, '{"version":1}');
         $this->assertFailure(new SchemaOptions('apply', ...$options, failOnUnapprovedManual: true),
-            ['--fail-on-unapproved-manual' => true] + $args, 24, 'Invalid plan version: expected 1');
+            ['--fail-on-unapproved-manual' => true] + $args, 24, 'Invalid plan version: expected 2. Regenerate the plan chain and review up and down separately.');
+    }
+
+    public function testRollbackReportsAndAuthorizesOnlyTheSelectedSteps(): void
+    {
+        $args = ['--from' => $this->from, '--to' => $this->to];
+        $plan = $this->root . '/plan.json';
+        $report = $this->root . '/report.json';
+        $document = $this->json(['action' => 'plan', '--out' => $plan, '--manual-strict' => true] + $args)['plan'];
+        $options = ['action' => 'apply', '--rollback' => true, '--report-out' => $report] + $args;
+        $preview = $this->json(['--preflight-only' => true, '--compat-strict' => true] + $options);
+        self::assertSame('block', $preview['apply']['preflight']['decision']);
+        self::assertSame('down', $preview['apply']['direction']);
+        self::assertSame('manual', $preview['apply']['preflight']['risk']);
+        self::assertSame($document['migration']['down']['statements'], $preview['sqlDiff']['down']['statements']);
+        $before = file_get_contents($report);
+        unset($preview['reportPath']);
+        self::assertSame($preview, json_decode($before, true, flags: JSON_THROW_ON_ERROR));
+        $approval = ['--fail-on-unapproved-manual' => true, '--manual-approval-plan' => $plan];
+        foreach ([
+            20 => ['--compat-strict' => true], 21 => ['--manual-strict' => true],
+            23 => [], 24 => $approval,
+        ] as $code => $flags) {
+            self::assertSame($code, $this->command->execute(['--json' => true] + $flags + $options));
+            $failure = json_decode($this->command->getDisplay(), true, flags: JSON_THROW_ON_ERROR);
+            self::assertSame($code, $failure['error']['code']);
+            self::assertSame($before, file_get_contents($report));
+        }
+        $document['migration']['down']['manualSteps'][0]['status'] = 'approved';
+        file_put_contents($plan, json_encode($document, JSON_THROW_ON_ERROR));
+        self::assertSame(0, $this->command->execute(['--dry-run' => true, '--show-rollback' => true] + $options + $approval));
+        $output = $this->command->getDisplay();
+        self::assertStringContainsString('-- RISK DOWN: manual', $output);
+        self::assertStringContainsString('-- BREAKING: Table dropped: notes', $output);
+        self::assertStringContainsString('-- MANUAL [destructive_drop_table]', $output);
+        self::assertStringNotContainsString('CREATE TABLE', $output);
+        self::assertStringNotContainsString('-- RISK UP', $output);
+        self::assertSame(1, substr_count($output, 'DROP TABLE IF EXISTS "notes";'));
+        $info = json_decode(file_get_contents($report), true, flags: JSON_THROW_ON_ERROR)['apply'];
+        self::assertSame('apply', $info['preflight']['decision']);
+        self::assertTrue($info['manualApproval']['verified']);
+        self::assertFalse($info['historyRecorded']);
+    }
+
+    public function testTemporaryConstraintChangesCannotWriteToTheHistoryTable(): void
+    {
+        $before = ['driver' => 'pgsql', 'tables' => [
+            'users' => ['columns' => ['id' => ['type' => 'int', 'nullable' => false]], 'primaryKey' => ['id']],
+            'schema_migrations' => [
+                'columns' => ['actor' => ['type' => 'int', 'nullable' => true]],
+                'foreignKeys' => ['actor_fk' => ['columns' => ['actor'], 'refTable' => 'users', 'refColumns' => ['id']]],
+            ],
+        ]];
+        $after = $before;
+        $after['tables']['users']['columns']['id']['type'] = 'bigint';
+        file_put_contents($this->from, json_encode($before, JSON_THROW_ON_ERROR));
+        file_put_contents($this->to, json_encode($after, JSON_THROW_ON_ERROR));
+        foreach ([false, true] as $rollback) {
+            $args = ['action' => 'apply', '--from' => $this->from, '--to' => $this->to,
+                '--rollback' => $rollback, '--allow-manual' => true, '--force' => true];
+            $report = $this->json(['--preflight-only' => true] + $args);
+            self::assertSame('block', $report['apply']['preflight']['decision']);
+            self::assertStringContainsString('schema_migrations', $report['apply']['preflight']['reasons'][0]);
+            self::assertSame(2, $this->command->execute(['--pre-hook' => ['missing']] + $args));
+        }
     }
 
     public function testEmptyApprovalPathCannotSilentlyDisableVerification(): void
@@ -160,7 +232,7 @@ final class SchemaCommandTest extends TestCase
         file_put_contents($this->to, json_encode($rollback ? $stored : $target, JSON_THROW_ON_ERROR));
         $args = ['--from' => $this->from, '--to' => $this->to, '--force' => true, '--allow-manual' => true, '--rollback' => $rollback];
         $plan = $this->json(['action' => 'plan', '--from' => $this->from, '--to' => $this->to]);
-        $statements = $plan['plan']['migration']['statements'][$rollback ? 'down' : 'up'];
+        $statements = $plan['plan']['migration'][$rollback ? 'down' : 'up']['statements'];
         self::assertStringContainsString($name, $statements[0]);
         $preview = $this->json(['action' => 'apply', '--preflight-only' => true] + $args);
         self::assertSame('block', $preview['apply']['preflight']['decision']);

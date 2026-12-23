@@ -276,6 +276,7 @@ final class ClientRegistryProvidersTest extends TestCase
     {
         foreach (['one', 'two'] as $name) {
             $transport = $this->createMock(HttpTransportInterface::class);
+            $transport->method('supportsIpPinning')->willReturn(true);
             $transport->expects(self::once())->method('postJson')
                 ->willReturn(new HttpTransportResponse(200, json_encode(['rows' => [['name' => $name]]], JSON_THROW_ON_ERROR)));
             $registry = new ClientRegistry($transport, static fn() => ['93.184.216.34']);

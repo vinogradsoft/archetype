@@ -20,7 +20,7 @@ final readonly class SqlPlan
         public ?self $selectKey = null,
         public ?string $lock = null,
         public array $lockOverrides = [],
-        // SQL introduced by a raw substitution is not known during compilation.
+        // Use the client syntax for raw substitutions and conditional executable comments.
         public bool $useClientSyntax = false,
     ) {}
 

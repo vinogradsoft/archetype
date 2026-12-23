@@ -59,7 +59,7 @@ final class NameCollisionValidator
                 $methods->register("statement execution helper for statement '{$id}'", $graph->dmlHelpers[$id]);
             }
         }
-        foreach (array_keys($features->relationRowSelects) as $id) {
+        foreach (array_keys($features->relationRowSelects + $features->depthSelects) as $id) {
             $methods->register("relation row hydrator for statement '{$id}'", GeneratedNames::relationHydrator($id));
         }
         $this->validateMapMethods($methods, $mapper, $graph, $symbols);

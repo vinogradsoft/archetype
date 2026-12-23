@@ -44,6 +44,29 @@ interface RenamedCommentRead extends CompetingCommentReads
     public function findCommentById(int $wanted): ?Comment;
 }
 
+final class LookupKeyComment
+{
+    public ?\Closure $onId = null;
+    public ?\Closure $onPrevious = null;
+    public int|string $id {
+        get => $this->onId === null ? $this->id : ($this->onId)($this->id);
+    }
+    public int $oldPostId = 1 {
+        get => $this->onPrevious === null ? $this->oldPostId : ($this->onPrevious)($this->oldPostId);
+    }
+    public int $postId;
+    public string $body;
+}
+
+interface LookupKeyComments
+{
+    public function findPostsByUser(int $userId): array;
+    public function findCommentsByPost(int $postId): array;
+    public function findCommentById(int $id): ?LookupKeyComment;
+    public function updateComment(LookupKeyComment $comment, array $fields): int;
+    public function deleteComment(LookupKeyComment $comment): int;
+}
+
 /** @requires extension pdo_sqlite */
 final class CodegenCollectionCacheLookupTest extends TestCase
 {
@@ -182,6 +205,99 @@ final class CodegenCollectionCacheLookupTest extends TestCase
     {
         yield 'direct' => ['updateComment'];
         yield 'graph' => ['updateGraph'];
+    }
+
+    /** @dataProvider writes */
+    public function testLookupOnlyOwnerUsesTheSameRawIdForTheWrite(string $method): void
+    {
+        $xml = str_replace(
+            [Comment::class . '"', 'cacheUsage="read_only"'],
+            [LookupKeyComment::class . '"', 'cacheUsage="read_write"'],
+            file_get_contents(self::FIXTURE),
+        );
+        $registry = $this->generate($xml, 'HookedId', LookupKeyComments::class);
+        self::assertSame([[10], [11], [12]], $this->lists($registry));
+        $comment = new LookupKeyComment();
+        $comment->id = '10';
+        $comment->postId = 10;
+        $comment->body = 'X';
+        $reads = 0;
+        $comment->onId = static function (string $id) use (&$reads): int|string {
+            return ++$reads === 1 ? $id : 12;
+        };
+        $this->queries = [];
+        $failure = null;
+        try {
+            $this->session($registry)->$method($comment, ['postId' => true]);
+        } catch (\RuntimeException $error) {
+            $failure = $error;
+        }
+        self::assertSame(['select'], array_column($this->queries, 0));
+        self::assertNotNull($failure);
+        self::assertStringContainsString('changed', $failure->getMessage());
+        self::assertSame(['id' => 10], $this->queries[0][2]);
+        self::assertSame([[10], [11], [12]], $this->lists($registry));
+
+        // The lookup method accepts int, while the entity and SQL can use a numeric string.
+        $comment->onId = null;
+        $this->queries = [];
+        $this->session($registry)->$method($comment, ['postId' => true]);
+        self::assertSame(['select', 'update'], array_column($this->queries, 0));
+        self::assertSame('10', $this->queries[1][2]['comment__id']);
+        self::assertSame([[], [10, 11], [12]], $this->lists($registry));
+    }
+
+    /** @dataProvider writes */
+    public function testPreviousOwnerInWhereIsCheckedOnlyWhenUsedForEviction(string $method): void
+    {
+        $xml = str_replace(
+            [
+                Comment::class . '"', 'cacheUsage="read_only"', '<result property="body"', 'SELECT id, body',
+                '<field property="body"', 'WHERE id = #{comment.id}',
+            ],
+            [
+                LookupKeyComment::class . '"', 'cacheUsage="read_write"',
+                '<result property="postId" column="post_id"/><result property="body"', 'SELECT id, post_id, body',
+                '<field property="oldPostId" column="old_post_id" write="never"/><field property="body"',
+                'WHERE id = #{comment.id} AND post_id = #{comment.oldPostId}',
+            ],
+            file_get_contents(self::FIXTURE),
+        );
+        $registry = $this->generate($xml, 'HookedWhere', LookupKeyComments::class);
+        self::assertSame([[10], [11], [12]], $this->lists($registry));
+        $comment = new LookupKeyComment();
+        $comment->id = 10;
+        $comment->postId = 10;
+        $comment->body = 'X';
+        $reads = 0;
+        $comment->onPrevious = static function (int $id) use (&$reads): int {
+            return ++$reads === 1 ? 20 : $id;
+        };
+        $this->queries = [];
+        $failure = null;
+        try {
+            $this->session($registry)->$method($comment, ['postId' => true]);
+        } catch (\RuntimeException $error) {
+            $failure = $error;
+        }
+        self::assertSame([], $this->queries);
+        self::assertNotNull($failure);
+        self::assertStringContainsString('changed', $failure->getMessage());
+        self::assertSame([[10], [11], [12]], $this->lists($registry));
+
+        $writer = $this->session($registry);
+        $loaded = $writer->findCommentById(10);
+        $loaded->postId = 10;
+        $loaded->onPrevious = static function (int $id) use (&$reads): int {
+            ++$reads;
+            return $id;
+        };
+        $reads = 0;
+        $this->queries = [];
+        $writer->$method($loaded, ['postId' => true]);
+        self::assertSame(['update'], array_column($this->queries, 0));
+        self::assertSame(1, $reads, 'A complete snapshot avoids reading the WHERE property for eviction.');
+        self::assertSame([[], [10, 11], [12]], $this->lists($registry));
     }
 
     /** @dataProvider writes */

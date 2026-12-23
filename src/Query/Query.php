@@ -4,8 +4,13 @@ declare(strict_types=1);
 namespace Archetype\Query;
 
 use Archetype\Database\Client;
+use Archetype\Database\ProviderCapabilitiesProvider;
+use Archetype\Sql\SqlBoundaries;
 use Archetype\Sql\SqlClauses;
-use Archetype\Sql\SqlFragments;
+use Archetype\Sql\SqlDialect;
+use Archetype\Sql\SqlLexer;
+use Archetype\Sql\SqlParameters;
+use Archetype\Sql\SqlScan;
 
 final class Query implements BindableQuery
 {
@@ -29,22 +34,28 @@ final class Query implements BindableQuery
     private int $subqueryIndex = 0;
     private ?string $unionSql = null;
 
-    private function __construct() {}
+    /** @var 'portable'|'standard'|'mysql'|'sqlite' */
+    private readonly string $mode;
 
-    public static function select(string $columns = '*'): self
+    private function __construct(public readonly ?SqlDialect $dialect = null)
     {
-        $q = new self();
-        $q->select = $columns;
+        $this->mode = $dialect?->lexerMode() ?? 'portable';
+    }
+
+    public static function select(string $columns = '*', ?SqlDialect $dialect = null): self
+    {
+        $q = new self($dialect);
+        $q->select = $q->clause($columns);
         return $q;
     }
 
     /**
      * @param list<mixed> $params
      */
-    public static function raw(string $sql, array $params = []): BindableQuery
+    public static function raw(string $sql, array $params = [], ?SqlDialect $dialect = null): BindableQuery
     {
-        [$sql, $bindings] = self::compilePositional($sql, $params, '__qbr');
-        return new RawExpression($sql, $bindings);
+        [$sql, $bindings] = self::compilePositional($sql, $params, '__qbr', $dialect?->lexerMode() ?? 'portable');
+        return new RawExpression($sql, $bindings, $dialect);
     }
 
     public static function union(BindableQuery ...$parts): self
@@ -63,10 +74,18 @@ final class Query implements BindableQuery
         if (count($parts) < 2) {
             throw new \RuntimeException("{$operator} requires at least 2 queries");
         }
-        $query = new self();
+        // A portable part can precede the one that fixes the syntax for the whole union.
+        $dialect = null;
+        foreach ($parts as $part) {
+            $dialect = $part->dialect;
+            if ($dialect !== null) {
+                break;
+            }
+        }
+        $query = new self($dialect);
         $selects = [];
         foreach (array_values($parts) as $i => $part) {
-            $sql = QueryInterpolation::embedQuery($part, "__qbu{$i}_", $query->bind);
+            $sql = QueryInterpolation::embedQuery($part, "__qbu{$i}_", $query->bind, $query->mode);
             // Derived tables keep ORDER BY and LIMIT local on all supported drivers.
             $selects[] = "SELECT * FROM ({$sql}) AS __u{$i}";
         }
@@ -77,14 +96,14 @@ final class Query implements BindableQuery
     public function from(string $table): self
     {
         $this->assertNotUnion('from');
-        $this->from = $table;
+        $this->from = $this->clause($table);
         return $this;
     }
 
     public function join(string $joinClause): self
     {
         $this->assertNotUnion('join');
-        $this->joins[] = $joinClause;
+        $this->joins[] = $this->clause($joinClause);
         return $this;
     }
 
@@ -94,8 +113,7 @@ final class Query implements BindableQuery
     public function where(string $condition, array $params = []): self
     {
         $this->assertNotUnion('where');
-        $replaced = $this->replacePositional($condition, $params);
-        $this->wheres[] = $replaced;
+        $this->wheres[] = $this->compileCondition($condition, $params);
         return $this;
     }
 
@@ -105,21 +123,20 @@ final class Query implements BindableQuery
     public function having(string $condition, array $params = []): self
     {
         $this->assertNotUnion('having');
-        $replaced = $this->replacePositional($condition, $params);
-        $this->havings[] = $replaced;
+        $this->havings[] = $this->compileCondition($condition, $params);
         return $this;
     }
 
     public function groupBy(string $columns): self
     {
         $this->assertNotUnion('groupBy');
-        $this->groupBy[] = $columns;
+        $this->groupBy[] = $this->clause($columns);
         return $this;
     }
 
     public function orderBy(string $columns): self
     {
-        $this->orderBy[] = $columns;
+        $this->orderBy[] = $this->clause($columns);
         return $this;
     }
 
@@ -169,7 +186,7 @@ final class Query implements BindableQuery
         }
 
         if ($this->wheres !== []) {
-            $sql .= ' WHERE ' . SqlClauses::joinConditions($this->wheres);
+            $sql .= ' WHERE ' . implode(' AND ', $this->wheres);
         }
 
         if ($this->groupBy !== []) {
@@ -177,7 +194,7 @@ final class Query implements BindableQuery
         }
 
         if ($this->havings !== []) {
-            $sql .= ' HAVING ' . SqlClauses::joinConditions($this->havings);
+            $sql .= ' HAVING ' . implode(' AND ', $this->havings);
         }
 
         return $sql;
@@ -204,6 +221,9 @@ final class Query implements BindableQuery
      */
     public function fetchAll(Client $client): array
     {
+        if ($this->dialect !== null && $client instanceof ProviderCapabilitiesProvider) {
+            QueryInterpolation::assertDialect($this, $client->providerCapabilities()->lexerMode);
+        }
         $bind = $this->getBindParams();
         return $client->select((string)$this, $bind !== [] ? $bind : null);
     }
@@ -229,55 +249,74 @@ final class Query implements BindableQuery
         return (int)reset($row);
     }
 
-    /**
-     * @param list<mixed> $params
-     */
-    private function replacePositional(string $condition, array $params): string
+    /** Projections, sources and sort keys have no binding argument. */
+    private function clause(string $sql): string
+    {
+        if (strpbrk($sql, SqlScan::DRIVER_START . ';') === false) {
+            return $sql;
+        }
+        foreach (SqlParameters::queryParameters($sql, $this->mode) as $_) {
+            throw new \RuntimeException('Query parameters belong in where(), having() or raw()');
+        }
+        return SqlBoundaries::beforeClause($sql, '', $this->mode);
+    }
+
+    /** @param list<mixed> $params */
+    private function compileCondition(string $condition, array $params): string
     {
         // Publish counters and values only after the whole condition has compiled.
-        [$sql, $bindings, $this->paramIndex, $this->subqueryIndex] = self::compilePositional(
-            $condition, $params, '__qb', $this->paramIndex, $this->subqueryIndex
+        [$sql, $bindings, $nextParam, $nextQuery] = self::compilePositional(
+            $condition, $params, '__qb', $this->mode, $this->paramIndex, $this->subqueryIndex
         );
+        $sql = SqlClauses::conjunct($sql, $this->mode);
+        $this->paramIndex = $nextParam;
+        $this->subqueryIndex = $nextQuery;
         $this->bind += $bindings;
         return $sql;
     }
 
     /**
      * @param list<mixed> $params
+     * @param 'portable'|'standard'|'mysql'|'sqlite' $mode
      * @return array{string, array<string, mixed>, int, int}
      */
     private static function compilePositional(
         string $sql,
         array $params,
         string $prefix,
+        string $mode,
         int $paramIndex = 0,
         int $subqueryIndex = 0
     ): array {
         $bindings = [];
+        $out = '';
+        $start = 0;
         $i = 0;
-        $replace = static function () use ($params, $prefix, &$i, &$bindings, &$paramIndex, &$subqueryIndex): string {
+        foreach (SqlParameters::queryParameters($sql, $mode) as $offset => $name) {
+            if ($sql[$offset] !== '?' || $name !== '') {
+                throw new \RuntimeException('Use ? for each positional parameter in Query');
+            }
             if (!array_key_exists($i, $params)) {
                 throw new \RuntimeException('Not enough bind parameters for SQL fragment');
             }
             $value = $params[$i++];
-            if ($value instanceof BindableQuery) {
-                return QueryInterpolation::embedQuery($value, '__qbs' . $subqueryIndex++ . '_', $bindings);
+            $out .= substr($sql, $start, $offset - $start);
+            $start = $offset + 1;
+            if (!SqlLexer::hasParameterBoundaries($sql, $offset, $start)) {
+                throw new \RuntimeException('Separate the positional parameter from adjacent text');
             }
-            $key = $prefix . $paramIndex++;
-            $bindings[$key] = $value;
-            return ':' . $key;
-        };
-        if (str_contains($sql, '?')) {
-            // PDO uses ?? for a literal question mark, e.g. a PostgreSQL JSON operator.
-            $sql = SqlFragments::mapSqlCode($sql, static fn(string $part): string =>
-                preg_replace_callback('/\?\?(*SKIP)(*F)|\?/', $replace, $part)
-                    ?? throw new \RuntimeException('Cannot parse query parameters: ' . preg_last_error_msg())
-            );
+            if ($value instanceof BindableQuery) {
+                $out .= QueryInterpolation::embedQuery($value, '__qbs' . $subqueryIndex++ . '_', $bindings, $mode);
+            } else {
+                $key = $prefix . $paramIndex++;
+                $bindings[$key] = $value;
+                $out .= ':' . $key;
+            }
         }
         if ($i !== count($params)) {
             throw new \RuntimeException('Too many bind parameters for SQL fragment');
         }
-        return [$sql, $bindings, $paramIndex, $subqueryIndex];
+        return [$start === 0 ? $sql : $out . substr($sql, $start), $bindings, $paramIndex, $subqueryIndex];
     }
 
     private function assertNotUnion(string $method): void

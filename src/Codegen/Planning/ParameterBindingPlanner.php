@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Archetype\Codegen\Planning;
 
 use Archetype\Codegen\Ir\MapperIr;
+use Archetype\Codegen\Ir\SignatureTypeIr;
 use Archetype\Codegen\Ir\Sql\InputSource;
 use Archetype\Codegen\Linking\LinkedStatement;
 
@@ -11,10 +12,21 @@ use Archetype\Codegen\Linking\LinkedStatement;
 final readonly class ParameterBindingPlanner
 {
     private PropertyReadPlanner $reads;
+    /** @var array<string, true> Fields that may be converted on an input whose class is unknown. */
+    private array $dynamicConversions;
 
     public function __construct(private MapperIr $mapper)
     {
         $this->reads = new PropertyReadPlanner($mapper);
+        $fields = [];
+        foreach ($mapper->defaultPropertyMapIds() as $id) {
+            foreach ($mapper->getPropertyMap($id)->getProperties() as $name => $field) {
+                if ($field->hasConversion()) {
+                    $fields[$name] = true;
+                }
+            }
+        }
+        $this->dynamicConversions = $fields;
     }
 
     public function plan(LinkedStatement $linked): ParameterBindingPlan
@@ -30,9 +42,13 @@ final readonly class ParameterBindingPlanner
         }
         $writeMap = $linked->writeMap;
         $writeParam = $statement->write?->writeParam;
+        $types = $signature->parameters ?? [];
+        if ($signature === null && $writeParam !== null) {
+            $types[$writeParam] = new SignatureTypeIr($writeMap->type, allowsNull: false, builtin: false);
+        }
         $inputs = [];
         foreach ($linked->paths as $path => [$root, $token]) {
-            $type = $signature->parameters[$root] ?? null;
+            $type = $types[$root] ?? null;
             if ($token === null) {
                 $inputs[$path] = new ParameterBinding($path, InputSource::Argument, $root, $type);
                 continue;
@@ -79,7 +95,7 @@ final readonly class ParameterBindingPlanner
             $inputs[$path] = new ParameterBinding($path, InputSource::Argument, $root, $type, $read, $embedded);
         }
         foreach ($statement->getParamOrder() as $name) {
-            $inputs[$name] ??= new ParameterBinding($name, InputSource::Argument, $name, $signature->parameters[$name] ?? null);
+            $inputs[$name] ??= new ParameterBinding($name, InputSource::Argument, $name, $types[$name] ?? null);
         }
         foreach ($statement->inputs->bindNames as $name) {
             $inputs[$name] = new ParameterBinding($name, InputSource::Bind, $name);
@@ -91,7 +107,51 @@ final readonly class ParameterBindingPlanner
                 $locals[$scope][$path] = self::local($path, $source);
             }
         }
-        return new ParameterBindingPlan($inputs, $locals, $linked->modifiers);
+        $conversions = $this->mapper->defaultPropertyMapIds() === [] ? []
+            : $this->sharedConversions($inputs, $statement->inputs->repeated);
+        return new ParameterBindingPlan($inputs, $locals, $linked->modifiers, $conversions);
+    }
+
+    /**
+     * A column alias and a property path can read the same field. Keep distinct SQL keys,
+     * sharing the converted value only within the lifetime of the argument or current item.
+     * @param array<string, ParameterBinding> $inputs
+     * @param array<int, array<string, true>> $repeated
+     * @return array<int, array<string, int>>
+     */
+    private function sharedConversions(array $inputs, array $repeated): array
+    {
+        $groups = $slots = [];
+        $index = 0;
+        foreach ($inputs as $path => $binding) {
+            $read = $binding->read;
+            if ($binding->source !== InputSource::Argument || $read === null) {
+                continue;
+            }
+            $dynamic = $read->kind === PropertyReadKind::Dynamic && $read->mapId === null
+                && isset($this->dynamicConversions[$read->property]);
+            if ($dynamic || $read->field?->hasConversion()) {
+                $groups[$binding->root . '.' . $read->property][] = $path;
+            }
+        }
+        foreach ($groups as $paths) {
+            if (count($paths) > 1 || isset($repeated[0][$paths[0]])) {
+                ++$index;
+                foreach ($paths as $path) {
+                    $slots[0][$path] = $index;
+                }
+            }
+        }
+        unset($repeated[0]);
+        foreach ($repeated as $scope => $items) {
+            foreach ($items as $path => $_) {
+                $property = explode('.', $path, 2)[1] ?? null;
+                if ($property !== null && isset($this->dynamicConversions[$property])) {
+                    $slots[$scope][$path] = ++$index;
+                }
+            }
+        }
+        return $slots;
     }
 
     private static function local(string $path, InputSource $source): ParameterBinding

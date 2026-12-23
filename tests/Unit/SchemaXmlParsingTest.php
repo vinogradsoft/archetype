@@ -4,7 +4,7 @@ declare(strict_types=1);
 namespace Test\Unit;
 
 use Archetype\Codegen\MappingCompiler;
-use Archetype\Codegen\Parser\MapperXmlDocument;
+use Archetype\Codegen\Parser\MapperXmlFile;
 use Archetype\Codegen\Parser\MapperXmlParser;
 use PHPUnit\Framework\TestCase;
 
@@ -18,7 +18,7 @@ final class SchemaXmlParsingTest extends TestCase
     public function testParsesBasicSchemaMapper(): void
     {
         $parser = new MapperXmlParser();
-        $draft = $parser->parseDraft(MapperXmlDocument::readFile(self::fixturesDir() . '/schema-basic.xml'));
+        $draft = $parser->parseDraft(MapperXmlFile::readFile(self::fixturesDir() . '/schema-basic.xml'));
         (new MappingCompiler())->validateDraft($draft);
         $schema = $draft->schema;
 
@@ -130,7 +130,7 @@ XML);
     public function testParsesMultiTableMapper(): void
     {
         $parser = new MapperXmlParser();
-        $draft = $parser->parseDraft(MapperXmlDocument::readFile(self::fixturesDir() . '/schema-multi-table.xml'));
+        $draft = $parser->parseDraft(MapperXmlFile::readFile(self::fixturesDir() . '/schema-multi-table.xml'));
         (new MappingCompiler())->validateDraft($draft);
         $schema = $draft->schema;
 
@@ -151,7 +151,7 @@ XML);
     public function testMapperWithoutSchemaMetadataYieldsEmptyRoot(): void
     {
         $parser = new MapperXmlParser();
-        $draft = $parser->parseDraft(MapperXmlDocument::readFile(self::fixturesDir() . '/schema-no-metadata.xml'));
+        $draft = $parser->parseDraft(MapperXmlFile::readFile(self::fixturesDir() . '/schema-no-metadata.xml'));
         (new MappingCompiler())->validateDraft($draft);
         $schema = $draft->schema;
 
@@ -238,7 +238,7 @@ XML;
     public function testSchemaDoesNotPolluteOrmIr(): void
     {
         $parser = new MapperXmlParser();
-        $draft = $parser->parseDraft(MapperXmlDocument::readFile(self::fixturesDir() . '/schema-basic.xml'));
+        $draft = $parser->parseDraft(MapperXmlFile::readFile(self::fixturesDir() . '/schema-basic.xml'));
         $mapper = (new MappingCompiler())->validateDraft($draft);
 
         // ORM IR should parse normally — resultMap exists
@@ -255,7 +255,7 @@ XML;
     public function testSchemaLivesOnItsDraftWhenParserIsReused(): void
     {
         $parser = new MapperXmlParser();
-        $first = $parser->parseDraft(MapperXmlDocument::readFile(self::fixturesDir() . '/schema-basic.xml'));
+        $first = $parser->parseDraft(MapperXmlFile::readFile(self::fixturesDir() . '/schema-basic.xml'));
         $second = $parser->parseDraft('<mapper namespace="Other"/>');
 
         self::assertTrue($second->schema->isEmpty());

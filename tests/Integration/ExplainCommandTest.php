@@ -106,6 +106,24 @@ XML);
         self::assertStringContainsString('returning', $text);
     }
 
+    public function testUpsertReportsTheConflictAndTheActualInvalidationPlans(): void
+    {
+        $path = self::FIXTURES . 'codegen/codegen-collection-upsert.xml';
+        $report = $this->report([$path], 'put', ['--dialect' => 'sqlite'])['write'];
+        self::assertSame('pg', $report['upsert']);
+        self::assertSame(['org_id', 'id'], $report['upsertConflict']);
+        self::assertSame(['post_id', 'body'], $report['upsertUpdate']);
+        self::assertTrue($report['writesOnConflict']);
+        self::assertSame(['comment__id', 'comment__orgId'], $report['entityEvictions'][0]['bindings']);
+        self::assertSame('upsert_region', $report['collectionEvictions'][0]['path']);
+        self::assertSame('UNCONFIRMED', $report['writeGraph'][0]['snapshot']);
+
+        $query = $this->mapping('<insert id="keep" upsert="mysql" upsertConflict="id">INSERT INTO t (id) VALUES (1)</insert>');
+        $keep = $this->report([$query], 'keep')['write'];
+        self::assertTrue($keep['writesOnConflict']);
+        self::assertFalse($keep['explicitConflictTarget']);
+    }
+
     public function testNestedCommentsReportTheChosenSqlOrTheMissingTarget(): void
     {
         $file = $this->mapping(<<<'XML'

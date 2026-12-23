@@ -190,7 +190,7 @@ XML;
     }
 
     /** @requires extension pdo_sqlite */
-    public function testOneEmbeddedReadPerSnapshotBindingAndCollectionKey(): void
+    public function testGraphReusesTheEmbeddedSnapshotForTheCollectionKey(): void
     {
         $compiler = new MappingCompiler();
         $short = $compiler->compileXml(<<<'XML'
@@ -257,8 +257,8 @@ XML;
         $item->reads = 0;
         $mask = ['price_amount' => true];
         self::assertSame($mask, $writer->updateGraph($item, $mask));
-        // One read each for the new key, SQL binding and the post-write snapshot.
-        self::assertSame([3, 3], [$item->reads, $price->reads]);
+        // One read for the snapshot and key, one for the confirmed SQL binding.
+        self::assertSame([2, 2], [$item->reads, $price->reads]);
         self::assertSame($original + ['price_amount' => 77], $session->snapshotMap->get(PricedItem::class, '1'));
         self::assertSame([false, false, true], array_map($contains, [34, 77, 99]));
         $select = 'SELECT id, name, price_amount AS shown_amount FROM products WHERE id = :id';

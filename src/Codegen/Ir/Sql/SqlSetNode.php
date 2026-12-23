@@ -23,4 +23,10 @@ final class SqlSetNode implements SqlNode
     {
         return $this->children;
     }
+
+    /** @param SqlNode[] $children */
+    public function withChildren(array $children): self
+    {
+        return new self($children);
+    }
 }

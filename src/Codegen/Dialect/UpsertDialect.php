@@ -3,6 +3,8 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Dialect;
 
+use Archetype\Codegen\Ir\UpsertIr;
+
 /** @internal Selected by the statement directive, independently of the connection provider. */
 abstract readonly class UpsertDialect
 {
@@ -12,9 +14,5 @@ abstract readonly class UpsertDialect
         public bool $supportsReturning,
     ) {}
 
-    /**
-     * @param non-empty-list<string> $conflict
-     * @param list<string> $updates
-     */
-    abstract public function clause(array $conflict, array $updates): string;
+    abstract public function clause(UpsertIr $upsert): string;
 }

@@ -13,11 +13,11 @@ final class SchemaManualSteps
      * @param list<array<string,mixed>> $manual
      * @return list<Step>
      */
-    public static function build(array $manual): array
+    public static function build(string $direction, array $manual): array
     {
         $steps = [];
         foreach ($manual as $index => $zone) {
-            $steps[] = self::step($index, $zone);
+            $steps[] = self::step(self::id($direction, $index), $zone);
         }
         return $steps;
     }
@@ -26,7 +26,7 @@ final class SchemaManualSteps
      * @param array<string,mixed> $zone
      * @return Step
      */
-    private static function step(int $index, array $zone): array
+    private static function step(string $id, array $zone): array
     {
         $type = $zone['type'];
         $table = $zone['table'] ?? '';
@@ -86,7 +86,7 @@ final class SchemaManualSteps
         }
 
         return [
-            'id' => self::id($index),
+            'id' => $id,
             'type' => $type,
             'title' => $title,
             'status' => 'pending',
@@ -111,70 +111,74 @@ final class SchemaManualSteps
         return $context;
     }
 
-    private static function id(int $index): string
+    private static function id(string $direction, int $index): string
     {
-        return sprintf('manual_%03d', $index + 1);
+        return sprintf('%s_manual_%03d', $direction, $index + 1);
     }
 
     /**
      * @param list<array<string,mixed>> $manual
      * @phpstan-assert list<Step> $steps
      */
-    public static function validate(mixed $steps, array $manual): void
+    public static function validate(string $direction, mixed $steps, array $manual): void
     {
-        self::assertShape($steps, $manual);
-        self::assertCoverage($steps, $manual);
+        self::assertShape($direction, $steps, $manual);
+        self::assertCoverage($direction, $steps, $manual);
     }
 
     /**
      * @param list<array<string,mixed>> $manual
      * @phpstan-assert list<Step> $steps
      */
-    private static function assertShape(mixed $steps, array $manual): void
+    private static function assertShape(string $direction, mixed $steps, array $manual): void
     {
+        $path = "migration.{$direction}.manualSteps";
         if (!is_array($steps) || !array_is_list($steps)) {
-            throw new ToolException('Invalid plan: migration.manualSteps must be list');
+            throw new ToolException("Invalid plan: {$path} must be list");
         }
 
         $manualTypes = array_fill_keys(array_column($manual, 'type'), true);
         foreach ($steps as $step) {
             if (!is_array($step)) {
-                throw new ToolException('Invalid plan: migration.manualSteps entries must be objects');
+                throw new ToolException("Invalid plan: {$path} entries must be objects");
             }
             $id = $step['id'] ?? null;
-            if (!is_string($id) || preg_match('/^manual_[0-9]{3,}$/D', $id) !== 1) {
-                throw new ToolException('Invalid plan: migration.manualSteps[].id must match manual_<nnn>');
+            if (!is_string($id) || preg_match('/^(?:up|down)_manual_[0-9]{3,}$/D', $id) !== 1) {
+                throw new ToolException("Invalid plan: {$path}[].id must match {$direction}_manual_<nnn>");
+            }
+            if (!str_starts_with($id, $direction . '_')) {
+                throw new ToolException("Invalid plan: {$path} contains a step for the wrong direction: {$id}");
             }
             $type = $step['type'] ?? null;
             if (!is_string($type) || $type === '') {
-                throw new ToolException('Invalid plan: migration.manualSteps[].type must be non-empty string');
+                throw new ToolException("Invalid plan: {$path}[].type must be non-empty string");
             }
             if ($manualTypes !== [] && !isset($manualTypes[$type])) {
-                throw new ToolException('Invalid plan: migration.manualSteps[].type not found in migration.manual');
+                throw new ToolException("Invalid plan: {$path}[].type not found in migration.{$direction}.manual");
             }
             $title = $step['title'] ?? null;
             if (!is_string($title) || $title === '') {
-                throw new ToolException('Invalid plan: migration.manualSteps[].title must be non-empty string');
+                throw new ToolException("Invalid plan: {$path}[].title must be non-empty string");
             }
             $status = $step['status'] ?? null;
             if (!is_string($status) || !in_array($status, ['pending', 'approved', 'done'], true)) {
-                throw new ToolException('Invalid plan: migration.manualSteps[].status must be pending|approved|done');
+                throw new ToolException("Invalid plan: {$path}[].status must be pending|approved|done");
             }
             $checklist = $step['checklist'] ?? null;
             if (!is_array($checklist) || !array_is_list($checklist)) {
-                throw new ToolException('Invalid plan: migration.manualSteps[].checklist must be list');
+                throw new ToolException("Invalid plan: {$path}[].checklist must be list");
             }
             foreach ($checklist as $item) {
                 if (!is_string($item) || trim($item) === '') {
-                    throw new ToolException('Invalid plan: migration.manualSteps[].checklist items must be non-empty strings');
+                    throw new ToolException("Invalid plan: {$path}[].checklist items must be non-empty strings");
                 }
             }
             if (($step['sourceMessage'] ?? null) !== null && !is_string($step['sourceMessage'])) {
-                throw new ToolException('Invalid plan: migration.manualSteps[].sourceMessage must be string');
+                throw new ToolException("Invalid plan: {$path}[].sourceMessage must be string");
             }
             $context = array_key_exists('context', $step) ? $step['context'] : [];
             if (!is_array($context) || array_any($context, static fn($value, $key) => is_int($key))) {
-                throw new ToolException('Invalid plan: migration.manualSteps[].context must be object');
+                throw new ToolException("Invalid plan: {$path}[].context must be object");
             }
         }
     }
@@ -183,14 +187,14 @@ final class SchemaManualSteps
      * @param list<Step> $steps
      * @param list<array<string,mixed>> $manual
      */
-    private static function assertCoverage(array $steps, array $manual): void
+    private static function assertCoverage(string $direction, array $steps, array $manual): void
     {
         if ($steps === [] && $manual !== []) {
-            throw new ToolException('Manual approval plan must contain non-empty migration.manualSteps');
+            throw new ToolException("Manual approval plan must contain non-empty migration.{$direction}.manualSteps");
         }
         $expected = [];
         foreach ($manual as $index => $zone) {
-            $expected[self::id($index)] = $zone;
+            $expected[self::id($direction, $index)] = $zone;
         }
         $seen = [];
         foreach ($steps as $step) {
@@ -214,8 +218,11 @@ final class SchemaManualSteps
         }
     }
 
-    /** @param list<Step> $steps */
-    public static function assertApproved(array $steps): void
+    /**
+     * @param list<Step> $steps
+     * @return list<string>
+     */
+    public static function pending(array $steps): array
     {
         $pending = [];
         foreach ($steps as $step) {
@@ -223,8 +230,6 @@ final class SchemaManualSteps
                 $pending[] = $step['id'];
             }
         }
-        if ($pending !== []) {
-            throw new ToolException('Manual steps are not approved: ' . implode(', ', $pending), ToolException::EXIT_APPROVAL_BLOCK);
-        }
+        return $pending;
     }
 }

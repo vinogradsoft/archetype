@@ -9,7 +9,6 @@ use Archetype\Codegen\Ir\Sql\SqlTextNode;
 use Archetype\Codegen\Ir\StatementIr;
 use Archetype\Sql\SqlDml;
 use Archetype\Sql\SqlFragments;
-use Archetype\Sql\SqlIdentifiers;
 use Archetype\Sql\SqlLexer;
 
 /** @internal One analyzer per mapper generation. Statements not used by a cached write cost nothing. */
@@ -122,48 +121,18 @@ final class StatementAnalyzer
     private function sql(string $sql, array $parameters): StatementAnalysis
     {
         $write = SqlDml::parse($sql, $this->mode);
-        if ($write === null || $write->kind === 'INSERT') {
+        if ($write === null) {
             return new StatementAnalysis(null, [], $parameters);
         }
-        $table = self::table($write);
+        $table = $write->simpleTable();
+        if ($write->kind === 'INSERT') {
+            return new StatementAnalysis($write->normalizedColumns(), [], $parameters, table: $table);
+        }
         $alias = SqlLexer::identifier(strtoupper($write->alias ?? $write->table));
         return new StatementAnalysis(
-            $write->kind === 'UPDATE' ? self::assignments($write) : null,
+            $write->kind === 'UPDATE' ? $write->normalizedColumns() : null,
             WhereBindings::resolve($write->where, $alias),
             $parameters, $write->setOffset, $write->whereOffset, table: $table,
         );
-    }
-
-    // A physical lookup can only address the simple names accepted by the read planner.
-    private static function table(SqlDml $write): ?string
-    {
-        $parts = [];
-        foreach ([$write->schema, $write->table] as $name) {
-            if ($name === null) {
-                continue;
-            }
-            if (SqlLexer::identifier(strtoupper($name)) === null) {
-                return null;
-            }
-            $parts[] = SqlIdentifiers::unquoteName($name);
-        }
-        return implode('.', $parts);
-    }
-
-    /** @return array<string, string|false>|null */
-    private static function assignments(SqlDml $write): ?array
-    {
-        if ($write->columns === null) {
-            return null;
-        }
-        $columns = [];
-        foreach ($write->columns as $raw => $path) {
-            $name = SqlLexer::identifier(strtoupper($raw));
-            if ($name === null) {
-                return null;
-            }
-            $columns[$name] = isset($columns[$name]) ? false : $path;
-        }
-        return $columns;
     }
 }

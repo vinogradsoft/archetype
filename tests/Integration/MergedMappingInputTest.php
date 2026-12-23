@@ -199,8 +199,10 @@ final class MergedMappingInputTest extends TestCase
         $direct = $schema->execute(new SchemaOptions('plan', from: $empty, toMapping: [self::WEATHER], json: true));
         $merged = $schema->execute(new SchemaOptions('plan', from: $empty, toMapping: [$export], json: true));
         $migration = $direct->plan['migration'];
-        self::assertStringContainsString('CREATE TABLE IF NOT EXISTS "stations"', $migration['statements']['up'][0]);
-        self::assertSame($migration['statements'], $merged->plan['migration']['statements']);
+        self::assertStringContainsString('CREATE TABLE IF NOT EXISTS "stations"', $migration['up']['statements'][0]);
+        foreach (['up', 'down'] as $direction) {
+            self::assertSame($migration[$direction], $merged->plan['migration'][$direction]);
+        }
         self::assertSame($migration['checksum'], $merged->plan['migration']['checksum']);
     }
 
@@ -289,6 +291,44 @@ XML;
             $this->expectException(ToolException::class);
             $this->expectExceptionMessage('exceeds max size');
             (new SchemaTool())->execute(new SchemaOptions('diff', fromMapping: [$input], toMapping: [$input]));
+        } finally {
+            putenv('ARCHETYPE_MAPPER_MAX_XML_BYTES' . ($previous === false ? '' : '=' . $previous));
+        }
+    }
+
+    public function testExpandedIncludeLimitUsesTheWinningDefinitionAcrossCommands(): void
+    {
+        $base = $this->dir . '/query.xml';
+        $override = $this->dir . '/filter.xml';
+        $out = $this->dir . '/out';
+        $uses = str_repeat('<include refid="term"/>', 8);
+        file_put_contents($base, <<<XML
+            <mapper namespace="Totals">
+              <sql id="term"> + 1</sql>
+              <select id="total" resultType="int">SELECT 0{$uses}</select>
+            </mapper>
+            XML);
+        $note = str_repeat('x', 140);
+        file_put_contents($override, <<<XML
+            <mapper namespace="Totals">
+
+              <sql id="term"> + 2 /*{$note}*/</sql>
+            </mapper>
+            XML);
+        $previous = getenv('ARCHETYPE_MAPPER_MAX_XML_BYTES');
+        try {
+            putenv('ARCHETYPE_MAPPER_MAX_XML_BYTES=1024');
+            $args = ['--in', $base, '--in', $override];
+            $report = json_decode($this->runCli(['diagnostics', ...$args, '--strict', '--no-sql', '--json'], 2), true, flags: JSON_THROW_ON_ERROR);
+            $message = substr($report['parse']['errors'][0], strlen('[parse] '));
+            foreach ([$override . ':3:', 'Expanded SQL includes exceed 1024 bytes', '<sql id="term">', '<select id="total">'] as $label) {
+                self::assertStringContainsString($label, $message);
+            }
+            self::assertStringContainsString($message, $this->runCli(['explain', ...$args, '--statement', 'total'], 1));
+            self::assertStringContainsString($message, $this->runCli(['codegen', ...$args, '--out', $out], 1));
+            self::assertDirectoryDoesNotExist($out);
+            $this->runCli(['codegen', '--in', $override, '--in', $base, '--out', $out]);
+            self::assertDirectoryExists($out);
         } finally {
             putenv('ARCHETYPE_MAPPER_MAX_XML_BYTES' . ($previous === false ? '' : '=' . $previous));
         }
@@ -796,6 +836,49 @@ XML);
         self::assertDirectoryDoesNotExist($out);
     }
 
+    public static function relationCycles(): iterable
+    {
+        yield 'secondary read' => ['', ['Owner.item', 'select item', 'Item.parent', 'select owner']];
+        yield 'ownership' => [' ownership="owned"', ['Cyclic owned relation: Owner -> Item -> Owner']];
+    }
+
+    /** @dataProvider relationCycles */
+    public function testRelationCyclePointsToTheClosingPropertyInTheOriginalFile(string $ownership, array $path): void
+    {
+        $base = $this->dir . '/base.xml';
+        $detail = $this->dir . '/detail.xml';
+        $out = $this->dir . '/out';
+        file_put_contents($base, <<<XML
+            <mapper namespace="App\Reads">
+              <resultMap id="Owner" type="App\Folder">
+                <id property="id" column="id"/>
+                <association property="item" select="item" column="id"{$ownership}/>
+              </resultMap>
+              <select id="owner" resultMap="Owner">SELECT id FROM folders WHERE id=#{id}</select>
+              <select id="item" resultMap="Item">SELECT id FROM items WHERE id=#{id}</select>
+            </mapper>
+            XML);
+        file_put_contents($detail, <<<XML
+            <mapper namespace="App\Reads">
+
+              <resultMap id="Item" type="App\Item">
+                <id property="id" column="id"/>
+
+                <association property="parent" select="owner" column="id"{$ownership}/>
+              </resultMap>
+            </mapper>
+            XML);
+        $args = ['--in', $base, '--in', $detail];
+        $report = json_decode($this->runCli(['diagnostics', ...$args, '--strict', '--no-sql', '--json'], 2), true, flags: JSON_THROW_ON_ERROR);
+        $message = substr($report['parse']['errors'][0], strlen('[parse] '));
+        foreach ([$detail . ':6:', ...$path] as $part) {
+            self::assertStringContainsString($part, $message);
+        }
+        self::assertStringContainsString($message, $this->runCli(['codegen', ...$args, '--out', $out], 1));
+        self::assertStringContainsString($message, $this->runCli(['explain', ...$args, '--statement', 'owner'], 1));
+        self::assertDirectoryDoesNotExist($out);
+    }
+
     public static function relationMutations(): iterable
     {
         yield 'one' => [TagLinks::class, 'ownership="link" link="attach"', '(#{wrong})', 'link'];
@@ -1024,7 +1107,9 @@ XML);
         self::assertSame([$before, $after], $migration['source']['toMapping']);
         $single = $this->runCli(['schema', 'plan', '--db', 'pg', '--json', '--from-mapping', $before, '--to-mapping', $after]);
         $expected = json_decode($single, true, flags: JSON_THROW_ON_ERROR)['plan']['migration'];
-        self::assertSame($expected['statements'], $migration['statements']);
+        foreach (['up', 'down'] as $direction) {
+            self::assertSame($expected[$direction], $migration[$direction]);
+        }
         self::assertSame($expected['checksum'], $migration['checksum']);
     }
 

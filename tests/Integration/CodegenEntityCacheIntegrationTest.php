@@ -68,21 +68,23 @@ final class CodegenEntityCacheIntegrationTest extends TestCase
         $this->assertStringContainsString('$this->l2EntityCacheStoreRow(\'Archetype\\\\Codegen\\\\User\\\\ExampleCrud\\\\User\', $__key, $row);', $getUserBlock);
 
         $insertGraphBlock = $mapper->publicMethod('insertUserGraph');
-        $this->assertStringContainsString('$__cacheTx = $this->dataAccess->transactionExecutor(\'default\');', $insertGraphBlock);
+        $this->assertStringContainsString('$__tx = $this->dataAccess->transactionExecutor(\'default\');', $insertGraphBlock);
+        $this->assertStringContainsString('$__cacheTx = \\Archetype\\Database\\TransactionScope::activeHooks($__tx);', $insertGraphBlock);
         $this->assertStringContainsString('$__cacheTx->addAfterCommitCallback(function () use ($__key): void {', $insertGraphBlock);
-        $this->assertStringNotContainsString('$__cacheRefreshRows = $this->dataAccess->', $insertGraphBlock);
+        $this->assertStringNotContainsString('$__cacheRefreshRows = ', $insertGraphBlock);
         $this->assertStringNotContainsString('l2EntityCacheStoreRow(', $insertGraphBlock);
         $this->assertStringContainsString('$this->l2EntityCacheEvict(\'Archetype\\\\Codegen\\\\User\\\\ExampleCrud\\\\User\', $__key);', $insertGraphBlock);
 
         $updateSelfBlock = $mapper->publicMethod('updateUserSelf');
-        $this->assertStringContainsString('$__cacheTx = $this->dataAccess->transactionExecutor(\'default\');', $updateSelfBlock);
+        $this->assertStringContainsString('$__tx = $this->dataAccess->transactionExecutor(\'default\');', $updateSelfBlock);
+        $this->assertStringContainsString('$__cacheTx = \\Archetype\\Database\\TransactionScope::activeHooks($__tx);', $updateSelfBlock);
         $this->assertStringContainsString('$__cacheTx->addAfterCommitCallback(function () use ($__key): void {', $updateSelfBlock);
-        $this->assertStringNotContainsString('$__cacheRefreshRows = $this->dataAccess->', $updateSelfBlock);
+        $this->assertStringNotContainsString('$__cacheRefreshRows = ', $updateSelfBlock);
         $this->assertStringNotContainsString('l2EntityCacheStoreRow(', $updateSelfBlock);
         $this->assertStringContainsString('$this->l2EntityCacheEvict(\'Archetype\\\\Codegen\\\\User\\\\ExampleCrud\\\\User\', $__key);', $updateSelfBlock);
 
         $deleteGraphBlock = $mapper->publicMethod('deleteUserGraph');
-        $this->assertStringContainsString('$this->l2EntityCacheEvict(\'Archetype\\\\Codegen\\\\User\\\\ExampleCrud\\\\User\', $__key);', $deleteGraphBlock);
+        $this->assertStringContainsString('$this->context->invalidateWrite(\'Archetype\\\\Codegen\\\\User\\\\ExampleCrud\\\\User\', $__key, $__tx);', $deleteGraphBlock);
 
         $this->assertStringContainsString(
             'return new ExampleCrudMapper($dataAccess, $objectConstructor, $context, $l2CacheFactory, $l2CacheLogger);',
@@ -143,9 +145,10 @@ final class CodegenEntityCacheIntegrationTest extends TestCase
         $this->assertStringContainsString('$__lookupKey = \Archetype\Mapper\IdentityKey::encode([$lineId, $orderId]);', $getOrderLineBlock);
 
         $updateSelfBlock = $mapper->publicMethod('updateOrderLineSelf');
-        $this->assertStringContainsString('$__cacheTx = $this->dataAccess->transactionExecutor(\'default\');', $updateSelfBlock);
+        $this->assertStringContainsString('$__tx = $this->dataAccess->transactionExecutor(\'default\');', $updateSelfBlock);
+        $this->assertStringContainsString('$__cacheTx = \\Archetype\\Database\\TransactionScope::activeHooks($__tx);', $updateSelfBlock);
         $this->assertStringContainsString('$__cacheTx->addAfterCommitCallback(function () use ($__key): void {', $updateSelfBlock);
-        $this->assertStringNotContainsString('$__cacheRefreshRows = $this->dataAccess->', $updateSelfBlock);
+        $this->assertStringNotContainsString('$__cacheRefreshRows = ', $updateSelfBlock);
         $this->assertStringNotContainsString('l2EntityCacheStoreRow(', $updateSelfBlock);
         $this->assertStringContainsString('$this->l2EntityCacheEvict(\'Archetype\\\\Codegen\\\\Composite\\\\ExampleComposite\\\\OrderLine\', $__key);', $updateSelfBlock);
     }
@@ -189,9 +192,10 @@ final class CodegenEntityCacheIntegrationTest extends TestCase
         $this->assertStringContainsString("'versionColumn' => 'version'", $mapperCode);
 
         $updateSelfBlock = $mapper->publicMethod('updateUserSelf');
-        $this->assertStringContainsString('$__cacheTx = $this->dataAccess->transactionExecutor(\'default\');', $updateSelfBlock);
+        $this->assertStringContainsString('$__tx = $this->dataAccess->transactionExecutor(\'default\');', $updateSelfBlock);
+        $this->assertStringContainsString('$__cacheTx = \\Archetype\\Database\\TransactionScope::activeHooks($__tx);', $updateSelfBlock);
         $this->assertStringContainsString('$__cacheTx->addAfterCommitCallback(function () use ($__key): void {', $updateSelfBlock);
-        $this->assertStringNotContainsString('$__cacheRefreshRows = $this->dataAccess->', $updateSelfBlock);
+        $this->assertStringNotContainsString('$__cacheRefreshRows = ', $updateSelfBlock);
         $this->assertStringNotContainsString('l2EntityCacheStoreRow(', $updateSelfBlock);
         $this->assertStringContainsString('$this->l2EntityCacheEvict(\'Archetype\\\\Codegen\\\\User\\\\ExampleOptimistic\\\\User\', $__key);', $updateSelfBlock);
     }
@@ -219,10 +223,11 @@ final class CodegenEntityCacheIntegrationTest extends TestCase
         );
 
         $updateSelfBlock = $mapper->publicMethod('updateUserSelf');
-        $this->assertStringContainsString('$__cacheTx = $this->dataAccess->transactionExecutor(\'default\');', $updateSelfBlock);
+        $this->assertStringContainsString('$__tx = $this->dataAccess->transactionExecutor(\'default\');', $updateSelfBlock);
+        $this->assertStringContainsString('$__cacheTx = \\Archetype\\Database\\TransactionScope::activeHooks($__tx);', $updateSelfBlock);
         $this->assertStringContainsString('$__cacheArg0 = \\Archetype\\Codegen\\Runtime\\MapperHelper::readKey($entity, \'id\');', $updateSelfBlock);
-        $this->assertStringContainsString('$__cacheTx->addAfterCommitCallback(function () use ($__key, $__cacheArg0): void {', $updateSelfBlock);
-        $this->assertStringContainsString('$__cacheRefreshRows = $this->dataAccess->getUser($__cacheArg0);', $updateSelfBlock);
+        $this->assertStringContainsString('$__cacheTx->addAfterCommitCallback(function () use ($__key, $__cacheArg0, $__tx): void {', $updateSelfBlock);
+        $this->assertStringContainsString('$__cacheRefreshRows = $__tx->getLevel() === 0 ? $this->dataAccess->getUser($__cacheArg0) : [];', $updateSelfBlock);
         $this->assertStringContainsString('$this->l2EntityCacheStoreRow(\'Archetype\\\\Codegen\\\\User\\\\ExampleCrudRw\\\\User\', $__key, $__cacheRefreshRow);', $updateSelfBlock);
     }
 }

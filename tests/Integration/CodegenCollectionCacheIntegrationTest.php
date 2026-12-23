@@ -71,7 +71,8 @@ final class CodegenCollectionCacheIntegrationTest extends TestCase
         self::assertStringContainsString('$this->objectConstructor->buildForComment($row)', $hydrate);
 
         $updatePostBlock = $mapper->publicMethod('updatePostSelf');
-        $this->assertStringContainsString('$__cacheTx = $this->dataAccess->transactionExecutor(\'default\');', $updatePostBlock);
+        $this->assertStringContainsString('$__tx = $this->dataAccess->transactionExecutor(\'default\');', $updatePostBlock);
+        $this->assertStringContainsString('$__cacheTx = \\Archetype\\Database\\TransactionScope::activeHooks($__tx);', $updatePostBlock);
         $this->assertStringContainsString('$__collectionSnapshot = $this->snapshotStore->get(\'Archetype\\\\Codegen\\\\Post\\\\ExampleNestedCache\\\\Post\', $__key);', $updatePostBlock);
         $this->assertStringContainsString(
             '$this->l2CollectionCacheEvict(\'Archetype\\\\Codegen\\\\Post\\\\ExampleNestedCache\\\\Post::comments\', $__colCacheKey1);',
@@ -93,7 +94,8 @@ final class CodegenCollectionCacheIntegrationTest extends TestCase
         $this->assertStringNotContainsString('l2CollectionCacheEvictRelationRegion(', $directUpdatePostBlock);
 
         $updateCommentBlock = $mapper->publicMethod('updateCommentSelf');
-        $this->assertStringContainsString('$__cacheTx = $this->dataAccess->transactionExecutor(\'default\');', $updateCommentBlock);
+        $this->assertStringContainsString('$__tx = $this->dataAccess->transactionExecutor(\'default\');', $updateCommentBlock);
+        $this->assertStringContainsString('$__cacheTx = \\Archetype\\Database\\TransactionScope::activeHooks($__tx);', $updateCommentBlock);
         $this->assertStringContainsString('$__collectionSnapshot = $this->snapshotStore->get(\'Archetype\\\\Codegen\\\\Post\\\\ExampleNestedCache\\\\Comment\', $__key);', $updateCommentBlock);
         $this->assertStringContainsString(
             '$this->l2CollectionCacheEvict(\'Archetype\\\\Codegen\\\\Post\\\\ExampleNestedCache\\\\Post::comments\', $__colCacheKey1);',
@@ -248,7 +250,10 @@ final class CodegenCollectionCacheIntegrationTest extends TestCase
         self::assertStringContainsString('return $this->executeInsertCommentDml($comment);', $insert);
         self::assertStringNotContainsString('l2CollectionCacheEvictRelationRegion(', $insert);
         $executeInsert = $mapper->privateMethod('executeInsertCommentDml');
-        self::assertStringContainsString('$this->dataAccess->insertComment($comment)', $executeInsert);
+        self::assertStringContainsString(
+            '$this->dataAccess->insertComment($comment, $__expectedKeys + [\'comment__postId\' => $__colCacheTargetArg1_0])',
+            $executeInsert,
+        );
 
         $updateSelf = $mapper->publicMethod('updateCommentSelf');
         self::assertStringNotContainsString('$__collectionSnapshot', $updateSelf);
@@ -909,13 +914,17 @@ final class CodegenCollectionCacheIntegrationTest extends TestCase
             $mapper->publicMethod('detachUserProject')
         );
         $byChild = $mapper->privateMethod('executeDetachUserProjectDml');
-        self::assertStringContainsString('$this->dataAccess->detachUserProject($user, $project)', $byChild);
+        self::assertStringContainsString(
+            '$this->dataAccess->detachUserProject($user, $project, [\'user__id\' => $__colCacheArg1_0])',
+            $byChild,
+        );
         self::assertOwnerEviction($byChild, $owner . '::projectsByProject', $id);
     }
 
     private static function assertOwnerEviction(string $body, string $relation, string $ownerKey): void
     {
-        self::assertStringContainsString('$__cacheTx = $this->dataAccess->transactionExecutor(\'default\');', $body);
+        self::assertStringContainsString('$__tx = $this->dataAccess->transactionExecutor(\'default\');', $body);
+        self::assertStringContainsString('$__cacheTx = \\Archetype\\Database\\TransactionScope::activeHooks($__tx);', $body);
         self::assertStringContainsString('$__colCacheArg1_0 = ' . $ownerKey . ';', $body);
         self::assertStringContainsString(
             '$this->l2CollectionCacheEvict(' . var_export($relation, true) . ', $__colCacheKey1);',
@@ -1035,19 +1044,15 @@ final class CodegenCollectionCacheIntegrationTest extends TestCase
         $this->assertStringContainsString('$__targetLookupRows1 = $this->dataAccess->findProjectById($__targetLookupArg1_0);', $updateBatchBlock);
         $this->assertStringContainsString('$__colCacheBatchTargetLookupArg1_0 = $__targetLookupRow1[\'user_id\'] ?? null;', $updateBatchBlock);
         $this->assertStringContainsString('$__colCacheBatchKeys1 = [];', $updateBatchBlock);
-        $this->assertStringContainsString('$__colCacheBatchOldKeys1 = [];', $updateBatchBlock);
         $this->assertStringContainsString('$__colCacheBatchResolvedKey1 = $__colCacheBatchTargetArg1_0 !== null ? $this->l2CollectionCacheKey(\'Archetype\\\\Codegen\\\\Relations\\\\ExampleUpdateBatchCache\\\\User::projects\', [\'userId\' => $__colCacheBatchTargetArg1_0]) : null;', $updateBatchBlock);
-        $this->assertStringContainsString('$__colCacheBatchResolvedOldKey1 = $__colCacheBatchTargetLookupArg1_0 !== null ? $this->l2CollectionCacheKey(\'Archetype\\\\Codegen\\\\Relations\\\\ExampleUpdateBatchCache\\\\User::projects\', [\'userId\' => $__colCacheBatchTargetLookupArg1_0]) : null;', $updateBatchBlock);
+        $this->assertStringContainsString('$__colCacheBatchResolvedKey1 = $__colCacheBatchTargetLookupArg1_0 !== null ? $this->l2CollectionCacheKey(\'Archetype\\\\Codegen\\\\Relations\\\\ExampleUpdateBatchCache\\\\User::projects\', [\'userId\' => $__colCacheBatchTargetLookupArg1_0]) : null;', $updateBatchBlock);
         self::assertStringContainsString(
             '$this->l2CollectionCacheEvict(\'Archetype\\\\Codegen\\\\Relations\\\\ExampleUpdateBatchCache\\\\User::projects\', $__colCacheBatchResolvedKey1);',
             $updateBatchBlock
         );
-        $this->assertStringContainsString('foreach ($__colCacheBatchOldKeys1 as $__colCacheBatchResolvedOldKey1) {', $updateBatchBlock);
-        $this->assertStringContainsString('if (!isset($__colCacheBatchKeys1[$__colCacheBatchResolvedOldKey1])) {', $updateBatchBlock);
-        $this->assertStringContainsString(
-            '$this->l2CollectionCacheEvict(\'Archetype\\\\Codegen\\\\Relations\\\\ExampleUpdateBatchCache\\\\User::projects\', $__colCacheBatchResolvedOldKey1);',
-            $updateBatchBlock
-        );
+        self::assertSame(2, substr_count($updateBatchBlock, '$__colCacheBatchKeys1[$__colCacheBatchResolvedKey1] = $__colCacheBatchResolvedKey1;'));
+        self::assertStringContainsString('function () use ($__colCacheBatchKeys1): void {', $updateBatchBlock);
+        self::assertStringNotContainsString('__colCacheByItem', $updateBatchBlock);
     }
 
     public function testDirectInsertBatchStatementUsesCurrentItemOwnerKey(): void

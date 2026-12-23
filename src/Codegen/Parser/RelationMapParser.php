@@ -37,6 +37,7 @@ final readonly class RelationMapParser
             'collectionClass',
             'backref',
             'lazy',
+            'maxDepth',
             'fetchProfile',
             'ownership',
             'deleteMode',
@@ -69,7 +70,7 @@ final readonly class RelationMapParser
         $column = $this->readOptionalAttribute($node, 'column');
         $selectBatchId = $this->readOptionalNonEmptyAttribute($node, 'selectBatchId');
         $batchParam = $this->readOptionalNonEmptyAttribute($node, 'batchParam');
-        $batchChunkRaw = $this->readOptionalNonEmptyAttribute($node, 'batchChunk');
+        $batchChunk = $this->parsePositiveIntAttribute($node, 'batchChunk');
         $insertBatchId = $this->readOptionalNonEmptyAttribute($node, 'insertBatch');
         $insertBatchParam = $this->readOptionalNonEmptyAttribute($node, 'insertBatchParam');
         $deleteBatchId = $this->readOptionalNonEmptyAttribute($node, 'deleteBatch');
@@ -93,7 +94,6 @@ final readonly class RelationMapParser
         $orphanRemovalByOwnerId = $this->readOptionalNonEmptyAttribute($node, 'orphanRemovalByOwner');
         $insertOrder = $this->readOptionalNonEmptyAttribute($node, 'insertOrder')
             ?? RelationMapIr::INSERT_ORDER_AFTER;
-        $batchChunk = $this->batchChunk($batchChunkRaw);
         foreach ([
             'batchParam' => $batchParam,
             'insertBatchParam' => $insertBatchParam,
@@ -143,6 +143,7 @@ final readonly class RelationMapParser
             collectionClass: $collectionClass,
             backref: $backref,
             lazy: $lazy,
+            maxDepth: $this->parsePositiveIntAttribute($node, 'maxDepth'),
             ownership: $ownership,
             deleteMode: $deleteMode,
             detachId: $detachId,
@@ -187,20 +188,6 @@ final readonly class RelationMapParser
         return in_array($this->fetchProfile, $profiles, true);
     }
 
-    private function batchChunk(?string $raw): ?int
-    {
-        if ($raw === null) {
-            return null;
-        }
-        if (!ctype_digit($raw)) {
-            throw new MappingException("Invalid batchChunk value: {$raw}");
-        }
-        if ((int)$raw <= 0) {
-            throw new MappingException('batchChunk must be a positive integer');
-        }
-        return (int)$raw;
-    }
-
     private function validateLoading(DOMElement $node, RelationMapIr $relation): void
     {
         $selectId = $relation->getSelectId();
@@ -232,6 +219,9 @@ final readonly class RelationMapParser
         }
         if ($relation->isLazy() && $selectId === null) {
             throw new MappingException('lazy is only allowed for association/collection with select');
+        }
+        if ($relation->getMaxDepth() !== null && ($selectId === null || $relation->isLazy())) {
+            throw $this->elementError($node, 'maxDepth requires an eager relation with select');
         }
         if ($relation->getCollectionClass() !== null && $kind !== RelationMapIr::KIND_COLLECTION) {
             throw new MappingException('collectionClass is only allowed for <collection>');

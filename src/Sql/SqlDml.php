@@ -26,6 +26,39 @@ final readonly class SqlDml
         public ?int $whereOffset = null,
     ) {}
 
+    // A physical lookup can only address the simple names accepted by the read planner.
+    public function simpleTable(): ?string
+    {
+        $parts = [];
+        foreach ([$this->schema, $this->table] as $name) {
+            if ($name === null) {
+                continue;
+            }
+            if (SqlLexer::identifier(strtoupper($name)) === null) {
+                return null;
+            }
+            $parts[] = SqlIdentifiers::unquoteName($name);
+        }
+        return implode('.', $parts);
+    }
+
+    /** @return array<string, string|false>|null */
+    public function normalizedColumns(): ?array
+    {
+        if ($this->columns === null) {
+            return null;
+        }
+        $columns = [];
+        foreach ($this->columns as $raw => $path) {
+            $name = SqlLexer::identifier(strtoupper($raw));
+            if ($name === null) {
+                return null;
+            }
+            $columns[$name] = isset($columns[$name]) ? false : $path;
+        }
+        return $columns;
+    }
+
     /** @param 'portable'|'standard'|'mysql'|'sqlite' $dialect */
     public static function parse(string $sql, string $dialect = 'portable'): ?self
     {
@@ -165,7 +198,7 @@ final readonly class SqlDml
     /**
      * @param list<string> $tokens
      * @param array<int, string> $names
-     * @return array<string, false>|null
+     * @return array<string, string|false>|null
      */
     private static function insertColumns(array $tokens, array $names, int $i): ?array
     {
@@ -181,7 +214,26 @@ final readonly class SqlDml
                 return null;
             }
         }
-        return in_array($tokens[$i] ?? '', ['VALUES', 'VALUE', 'DEFAULT', 'SELECT', 'WITH'], true) ? $columns : null;
+        if (!in_array($tokens[$i] ?? '', ['VALUES', 'VALUE', 'DEFAULT', 'SELECT', 'WITH'], true)) {
+            return null;
+        }
+        // Only one complete tuple of direct parameters can identify the inserted row.
+        if ($tokens[$i++] !== 'VALUES' || ($tokens[$i++] ?? '') !== '(') {
+            return $columns;
+        }
+        $bindings = [];
+        foreach ($columns as $column => $_) {
+            if ($bindings !== [] && ($tokens[$i++] ?? '') !== ',') {
+                return $columns;
+            }
+            $value = $tokens[$i++] ?? '';
+            if (!str_starts_with($value, ':') || $value === ':') {
+                return $columns;
+            }
+            $bindings[$column] = substr($value, 1);
+        }
+        return ($tokens[$i++] ?? '') === ')' && in_array($tokens[$i] ?? '', ['', 'ON', 'RETURNING'], true)
+            ? $bindings : $columns;
     }
 
     /**

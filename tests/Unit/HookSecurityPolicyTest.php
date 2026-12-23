@@ -6,6 +6,7 @@ namespace Test\Unit;
 use Archetype\Tool\HookSecurityPolicy;
 use Archetype\Tool\ToolException;
 use PHPUnit\Framework\TestCase;
+use Test\Support\HookMetadata;
 
 /** @group security */
 final class HookSecurityPolicyTest extends TestCase
@@ -120,6 +121,65 @@ final class HookSecurityPolicyTest extends TestCase
     {
         yield 'env launcher' => ['/usr/bin/env', ' sh'];
         yield 'direct shell' => ['/bin/sh', ''];
+    }
+
+    public static function strictMetadata(): iterable
+    {
+        yield 'own file' => [1001, 1001, 0755, null];
+        yield 'root owns file' => [0, 0, 0700, null];
+        yield 'different owner' => [1001, 1002, 0755, 'owned by current user'];
+        yield 'root requires its own file' => [0, 1001, 0755, 'owned by current user'];
+        yield 'root file as another user' => [1001, 0, 0755, 'owned by current user'];
+        yield 'missing POSIX' => [null, 1001, 0700, 'effective UID'];
+        yield 'no fileowner' => [1001, null, 0700, 'owner could not be read'];
+        yield 'no fileperms' => [1001, 1001, null, 'permissions could not be read'];
+        yield 'unknown owner' => [1001, false, 0755, 'owner could not be read'];
+        yield 'unknown owner as root' => [0, false, 0700, 'owner could not be read'];
+        yield 'missing permissions' => [1001, 1001, false, 'permissions could not be read'];
+        yield 'world writable' => [1001, 1001, 0757, 'world-writable'];
+        yield 'group writable' => [0, 0, 0770, 'group-writable'];
+    }
+
+    /**
+     * @runInSeparateProcess
+     * @preserveGlobalState disabled
+     * @dataProvider strictMetadata
+     */
+    public function testStrictOwnershipAndModeAtBothChecks(
+        ?int $euid, int|false|null $owner, int|false|null $mode, ?string $reason,
+    ): void {
+        require_once __DIR__ . '/../Support/HookMetadata.php';
+        HookMetadata::$effectiveUid = $euid;
+        HookMetadata::$owner = $owner;
+        HookMetadata::$permissions = $mode;
+        $path = tempnam(sys_get_temp_dir(), 'hook_metadata_');
+        self::assertNotFalse($path);
+        $script = realpath($path);
+        try {
+            self::assertNotFalse(file_put_contents($script, "#!/bin/sh\nexit 0\n"));
+            self::assertTrue(chmod($script, 0700));
+            $policy = new HookSecurityPolicy(dirname($script));
+            $signature = $policy->readHookScriptSignature($script, 'validation');
+            foreach (['any', 'repo', 'repo-strict'] as $modeName) {
+                $checks = [
+                    ToolException::EXIT_INVALID_INPUT => fn() => $policy->normalizeHookScripts([$script], 'pre', $modeName, [dirname($script)])[0],
+                    ToolException::EXIT_HOOK => fn() => $policy->revalidateHookScriptBeforeExecution($script, 'post', $modeName, [dirname($script)], $signature),
+                ];
+                foreach ($checks as $exit => $check) {
+                    $expected = $modeName === 'repo-strict' ? $reason : null;
+                    try {
+                        self::assertSame($script, $check());
+                        self::assertNull($expected, "Expected refusal at check {$exit}");
+                    } catch (ToolException $error) {
+                        self::assertNotNull($expected, $error->getMessage());
+                        self::assertStringContainsString($expected, $error->getMessage());
+                        self::assertSame($exit, $error->exitCode());
+                    }
+                }
+            }
+        } finally {
+            unlink($path);
+        }
     }
 
     public function testSignatureAndRevalidationRequireLocalFileNames(): void

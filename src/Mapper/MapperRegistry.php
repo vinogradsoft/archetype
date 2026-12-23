@@ -3,6 +3,8 @@ declare(strict_types=1);
 
 namespace Archetype\Mapper;
 
+use Archetype\Cache\SessionEntityCaches;
+
 class MapperRegistry
 {
     /** @var array<string, callable(SessionContext):mixed> Results are checked before caching. */
@@ -123,6 +125,12 @@ class MapperRegistry
     public function getSnapshotMap(): SharedSnapshotMap
     {
         return $this->context->snapshotMap;
+    }
+
+    /** @internal A manual write can affect a type cached by another mapper in the same session. */
+    public function getEntityCaches(): ?SessionEntityCaches
+    {
+        return $this->context->entityCaches;
     }
 
     /**

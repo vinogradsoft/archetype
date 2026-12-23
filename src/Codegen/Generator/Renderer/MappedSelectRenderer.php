@@ -51,7 +51,8 @@ final readonly class MappedSelectRenderer
             $guard = "                {$scope->local('__scope')}?->assertCurrent();\n";
         }
         $data = $scope->local('data');
-        if ($shareRows) {
+        $depths = $relations->depths ?? [];
+        if ($shareRows || $depths !== []) {
             $hydrate = GeneratedNames::relationHydrator($methodName);
             if ($statement->options->stream) {
                 $row = $scope->local('row');
@@ -73,8 +74,13 @@ PHP;
             // The shared hydrator has no repository arguments. Its parameters are generated here.
             $scope = new MethodScope();
             $txParam = $identityEnabled ? ', ?\\Archetype\\Database\\TransactionExecutor ' . $scope->local('__readTx') : '';
+            $depth = '';
+            foreach ($depths as $index) {
+                $depth .= ', int ' . $scope->local('__depth' . $index) . ' = 0';
+            }
+            $return = $shareRows ? ': array' : $returnDecl;
             $header .= $relations !== null
-                ? "\n\n    private function {$hydrate}(iterable {$scope->local('data')}): array\n    {"
+                ? "\n\n    private function {$hydrate}(iterable {$scope->local('data')}{$depth}){$return}\n    {"
                 : "\n\n    private function {$hydrate}(array {$scope->local('row')}{$txParam}): object\n    {";
         } elseif ($relations !== null || (!$statement->options->stream && $statement->result->isCollection())) {
             $header .= "\n        {$data} = {$source};";

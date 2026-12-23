@@ -8,6 +8,13 @@ final class SqlIdentifiers
     private const int MAX_IDENTIFIER_TEXT_PARAM_LENGTH = 8192;
     private const int MAX_IDENTIFIER_EXPR_DEPTH = 32;
 
+    /** @internal Strip the qualifier of an unquoted mapper column, e.g. tasks.org_id. */
+    public static function unqualifiedColumn(string $column): string
+    {
+        $dot = strrpos($column, '.');
+        return $dot === false ? $column : substr($column, $dot + 1);
+    }
+
     /** @internal Decode one lexer token. A quoted dot is part of the name. */
     public static function unquoteName(string $name): string
     {

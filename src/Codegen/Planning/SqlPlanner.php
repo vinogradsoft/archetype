@@ -52,14 +52,13 @@ final class SqlPlanner
         $selectKey = $key !== null && $key->sql !== '' && $key->keyFromParam === null
             ? self::plan($key, $target, $inputs, $allowRaw) : null;
 
-        $upsert = $statement?->insert?->upsertDialect;
+        $upsert = $statement?->insert?->upsert?->dialect;
         $base = $target ?? ($upsert === 'mysql' ? SqlDialect::MySql : SqlDialect::PgSql);
         $grammar = SqlGrammar::forDialect($base);
-        $sensitive = self::sensitiveDialects($query);
-        $raw = $allowRaw && self::acceptsSql($query);
+        [$sensitive, $runtimeSyntax] = self::syntax($query, $allowRaw);
         $primary = self::variant(
             $query, $params, $keys, $replacements, $inputs, $grammar,
-            $sensitive !== [] || $upsert !== null, $raw, $target !== null,
+            $sensitive !== [] || $upsert !== null, $runtimeSyntax, $target !== null,
         );
         if ($target !== null && $statement !== null) {
             $static = $primary->nodes === null && $primary->textParams === [];
@@ -75,7 +74,7 @@ final class SqlPlanner
                 if ($upsert !== null && $alternative->upsert->name !== $upsert) {
                     continue;
                 }
-                $variant = self::variant($query, $params, $keys, $replacements, $inputs, $alternative, true, $raw, false);
+                $variant = self::variant($query, $params, $keys, $replacements, $inputs, $alternative, true, $runtimeSyntax, false);
                 if (!$variant->sameAs($primary)) {
                     $alternatives[$dialect->lexerMode()] = $variant;
                 }
@@ -91,42 +90,40 @@ final class SqlPlanner
                 }
             }
         }
-        return new SqlPlan($keys, $primary, $alternatives, $selectKey, $lock, $overrides, $raw && $target === null);
+        return new SqlPlan($keys, $primary, $alternatives, $selectKey, $lock, $overrides, $runtimeSyntax && $target === null);
     }
 
-    private static function acceptsSql(StatementIr|SelectKeyIr $query): bool
+    /** @return \Generator<int, string> */
+    private static function sqlParts(StatementIr|SelectKeyIr $query): \Generator
     {
-        if ($query->inputs->textParams !== []) {
-            return true;
+        if ($query->sql !== '') {
+            yield $query->sql;
         }
-        // A foreach item may be the only text substitution, invisible in the method signature.
-        if ($query instanceof StatementIr && $query->isDynamic()) {
-            foreach (SqlTree::textNodes($query->sqlNodes ?? []) as $node) {
-                if ($node->getTextParams() !== []) {
-                    return true;
-                }
-            }
-        }
-        return false;
-    }
-
-    /** @return list<SqlDialect> One representative per distinct lexical interpretation. */
-    private static function sensitiveDialects(StatementIr|SelectKeyIr $query): array
-    {
-        $sql = $query->sql;
-        $mysql = SqlLexicalRules::variesOnMySql($sql);
-        $sqlite = SqlLexicalRules::variesOnSqlite($sql);
         if ($query instanceof StatementIr) {
-            foreach ($query->select->globalFilters ?? [] as $filter) {
-                $mysql = $mysql || SqlLexicalRules::variesOnMySql($filter);
-                $sqlite = $sqlite || SqlLexicalRules::variesOnSqlite($filter);
-            }
+            yield from $query->select->globalFilters ?? [];
             if ($query->isDynamic()) {
                 foreach (SqlTree::textNodes($query->sqlNodes ?? []) as $node) {
-                    $mysql = $mysql || SqlLexicalRules::variesOnMySql($node->getSql());
-                    $sqlite = $sqlite || SqlLexicalRules::variesOnSqlite($node->getSql());
+                    yield $node->getSql();
                 }
             }
+        }
+    }
+
+    /**
+     * @return array{list<SqlDialect>, bool} Distinct syntax to compile and whether the final SQL needs a known dialect.
+     */
+    private static function syntax(StatementIr|SelectKeyIr $query, bool $allowRaw): array
+    {
+        $mysql = $sqlite = false;
+        // The collector includes substitutions local to a foreach, absent from the method signature.
+        $runtime = $allowRaw && $query->inputs->hasText;
+        $compose = $query instanceof StatementIr
+            && ($query->isDynamic() || $query->inputs->hasText || $query->select?->hasRuntimeOptions());
+        foreach (self::sqlParts($query) as $sql) {
+            $mysql = $mysql || SqlLexicalRules::variesOnMySql($sql);
+            $sqlite = $sqlite || SqlLexicalRules::variesOnSqlite($sql);
+            // A conditional block can disappear. Check the actual SQL with the client's rules.
+            $runtime = $runtime || ($compose && $mysql && SqlLexer::hasExecutableComment($sql));
         }
         $choices = [];
         if ($mysql) {
@@ -135,7 +132,7 @@ final class SqlPlanner
         if ($sqlite) {
             $choices[] = SqlDialect::Sqlite;
         }
-        return $choices;
+        return [$choices, $runtime];
     }
 
     /**
@@ -151,7 +148,7 @@ final class SqlPlanner
         ParameterBindingPlan $inputs,
         SqlGrammar $grammar,
         bool $specialize,
-        bool $raw,
+        bool $runtimeSyntax,
         bool $fixed,
     ): SqlVariant {
         $dialect = $grammar->dialect;
@@ -174,12 +171,12 @@ final class SqlPlanner
         if ($replacements !== []) {
             $sql = SqlParameters::replaceParamKeys($sql, $replacements, $dialect->lexerMode());
         }
-        $insert = $statement?->insert;
-        if ($insert !== null && $insert->upsertConflictColumns !== []) {
+        $upsert = $statement?->insert?->upsert;
+        if ($upsert !== null) {
             $mode = $dialect->lexerMode();
             $sql = SqlClauses::appendConflictClause(
                 SqlFragments::normalizeSql($sql, $mode),
-                $grammar->upsert->clause($insert->upsertConflictColumns, $insert->upsertUpdateColumns),
+                $grammar->upsert->clause($upsert),
                 $mode,
             );
         }
@@ -188,9 +185,8 @@ final class SqlPlanner
             $params = [];
         }
         $deferred = null;
-        $filters = [];
         if ($statement !== null && SqlPolicyPlan::needed($statement)) {
-            [$sql, $deferred, $filters] = SqlPolicyPlan::prepare(
+            [$sql, $deferred] = SqlPolicyPlan::prepare(
                 $statement, $sql, $replacements, $dialect, $nodes === null && $textParams === [],
             );
             if ($nodes !== null) {
@@ -216,32 +212,32 @@ final class SqlPlanner
             // Implicit policy inputs can be the only surviving use of a parameter.
             $active = SqlParameterNames::paths($sql, $dialect);
             if ($deferred !== null) {
-                foreach ([$deferred->insert, $deferred->assignments, $deferred->conditions] as $clauses) {
+                if ($deferred->predicate !== null) {
+                    $active += SqlParameterNames::paths($deferred->predicate, $dialect);
+                }
+                foreach ([$deferred->insert, $deferred->assignments] as $clauses) {
                     foreach ($clauses as $clause) {
                         $active += SqlParameterNames::paths($clause, $dialect);
                     }
                 }
             }
-            foreach ($filters as $filter) {
-                $active += SqlParameterNames::paths($filter, $dialect);
-            }
             $bindings = array_intersect_key($bindings, $active);
         }
         $mode = 'portable';
         $runtime = $statement?->select?->hasRuntimeOptions();
-        if ($raw && $fixed) {
+        if ($runtimeSyntax && $fixed) {
             $mode = $dialect->lexerMode();
         } elseif (($specialize || ($fixed && $dialect === SqlDialect::PgSql))
-            && ($nodes !== null || $textParams !== [] || $deferred !== null || $filters !== [] || $runtime)
+            && ($nodes !== null || $textParams !== [] || $deferred !== null || $runtime)
         ) {
-            $mode = self::runtimeMode($dialect, $sql, $nodes, $deferred, $filters);
+            $mode = self::runtimeMode($dialect, $sql, $nodes, $deferred);
         }
         $fields = $nodes !== null ? FieldSetPlanner::plan($statement, $inputs, $nodes, $dialect) : null;
-        $checkRaw = $raw && !$fixed && ($deferred !== null || $runtime);
+        $checkPortable = $runtimeSyntax && !$fixed && ($deferred !== null || $runtime);
         $requireWhere = $nodes !== null && in_array($statement->kind, [StatementIr::KIND_UPDATE, StatementIr::KIND_DELETE], true)
             && self::hasWhere($nodes);
         return new SqlVariant(
-            $sql, $bindings, $textParams, $nodes, $deferred, $filters, $mode, $fields, $checkRaw, $requireWhere,
+            $sql, $bindings, $textParams, $nodes, $deferred, $mode, $fields, $checkPortable, $requireWhere,
             $fragments, $nodes === null && $textParams !== [] ? new SqlTextFragment([$sql], $dialect) : null,
         );
     }
@@ -261,7 +257,6 @@ final class SqlPlanner
     /**
      * Runtime SQL needs a dialect only if a protected span remains in a fragment.
      * @param SqlNode[]|null $nodes
-     * @param list<string> $filters
      * @return 'portable'|'standard'|'mysql'|'sqlite'
      */
     private static function runtimeMode(
@@ -269,7 +264,6 @@ final class SqlPlanner
         string $sql,
         ?array $nodes,
         ?SqlPolicyPlan $deferred,
-        array $filters,
     ): string {
         $mode = $dialect->lexerMode();
         $sensitive = match ($mode) {
@@ -277,9 +271,7 @@ final class SqlPlanner
             'mysql' => SqlLexicalRules::hasBackslashQuotes(...),
             'sqlite' => SqlLexicalRules::variesOnSqlite(...),
         };
-        if ($sensitive($sql) || array_any($filters, $sensitive)
-            || ($deferred !== null && array_any($deferred->conditions, $sensitive))
-        ) {
+        if ($sensitive($sql) || ($deferred?->predicate !== null && $sensitive($deferred->predicate))) {
             return $mode;
         }
         if ($nodes !== null) {

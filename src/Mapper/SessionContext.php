@@ -6,7 +6,6 @@ namespace Archetype\Mapper;
 use Archetype\Cache\L2CacheApi;
 use Archetype\Cache\SessionEntityCaches;
 use Archetype\Database\TransactionExecutor;
-use Archetype\Database\TransactionHookExecutor;
 use Archetype\Database\TransactionScope;
 
 /** One identity map and its change-tracking snapshots for a single session. */
@@ -40,17 +39,10 @@ final class SessionContext
         ($this->entityCaches ??= new SessionEntityCaches())->register($type, $mapper, $evict);
     }
 
-    private static function requireHooks(TransactionExecutor $tx): void
-    {
-        if (!$tx instanceof TransactionHookExecutor && $tx->getLevel() > 0) {
-            throw new \LogicException('Direct writes with managed state require transaction hooks.');
-        }
-    }
-
     /** @internal Check rollback support before sending any managed write to the client. */
     public function directWriteScope(string $type, ?string $key, TransactionExecutor $tx): TransactionScope
     {
-        self::requireHooks($tx);
+        TransactionScope::activeHooks($tx);
         $scope = new TransactionScope($tx);
         if ($scope->level > 0) {
             // A listener can commit before the client returns. Pin invalidation to the original scope.
@@ -83,6 +75,20 @@ final class SessionContext
         }
         $this->identityMap->remove($type, $key, $tx);
         $this->snapshotMap->remove($type, $key, $tx);
+    }
+
+    /** @internal Even an absent key needs rollback tracking if it can be reloaded in this transaction. */
+    public function needsWriteInvalidation(TransactionExecutor $tx): bool
+    {
+        return $this->entityCaches !== null || !$this->identityMap->isEmpty()
+            || !$this->snapshotMap->isEmpty() || $tx->getLevel() > 0;
+    }
+
+    /** @internal The statement changed a row without confirming a complete managed snapshot. */
+    public function invalidateWrite(string $type, ?string $key, TransactionExecutor $tx): void
+    {
+        $this->discardManaged($type, $key, $tx);
+        $this->entityCaches?->evictAfterCommit($type, $key, $tx);
     }
 
     /**
@@ -154,7 +160,7 @@ final class SessionContext
      * @internal Fallback for direct SQL without a proven key. Clear again after rollback
      * in case the application reloaded rows while the transaction was open.
      * @param list<string> $types Identity types mapped by the writer.
-     * @return (\Closure():void)|null
+     * @return (\Closure(bool=):void)|null Pass false if a batch did not attempt any changes.
      */
     public function prepareInvalidation(array $types, TransactionExecutor $tx): ?\Closure
     {
@@ -165,19 +171,64 @@ final class SessionContext
         if ($targets === []) {
             return null;
         }
-        self::requireHooks($tx);
+        $hooks = TransactionScope::activeHooks($tx);
+        $scope = $hooks?->getScopeId();
+        $keys = null;
+        if ($hooks !== null) {
+            foreach ($targets as $type => $_) {
+                $this->entityCaches?->reserve($type, $hooks, $keys);
+            }
+        }
         $clear = function () use ($targets): void {
             foreach ($targets as $type => $_) {
                 $this->discardManaged($type, null, null);
             }
         };
-        return function () use ($clear, $targets, $tx): void {
-            $clear();
-            if ($tx instanceof TransactionHookExecutor && $tx->getLevel() > 0) {
-                $tx->addAfterRollbackCallback($clear);
+        return function (bool $attempted = true) use ($clear, $targets, $tx, $hooks, $scope, &$keys): void {
+            if (!$attempted) {
+                $keys = [];
+                return;
             }
-            foreach ($targets as $type => $_) {
-                $this->entityCaches?->evictAfterCommit($type, null, $tx);
+            $clear();
+            if ($hooks === null) {
+                // Reading an input generator can start a transaction.
+                $hooks = TransactionScope::activeHooks($tx);
+                foreach ($targets as $type => $_) {
+                    $this->entityCaches?->evictAfterCommit($type, null, $hooks);
+                }
+            } elseif ($hooks->getScopeId() !== $scope) {
+                return;
+            }
+            $hooks?->addAfterRollbackCallback($clear);
+        };
+    }
+
+    /**
+     * @internal A graph batch knows the identity at each SQL position.
+     * @param list<string> $keys
+     * @return \Closure(array<int, true>):void Positions to discard, including an uncertain last call.
+     */
+    public function prepareBatchInvalidation(string $type, array $keys, TransactionExecutor $tx): \Closure
+    {
+        $hooks = TransactionScope::activeHooks($tx);
+        $scope = $hooks?->getScopeId();
+        if ($hooks !== null) {
+            $this->entityCaches?->reserve($type, $hooks, $keys);
+        }
+        return function (array $written) use ($type, &$keys, $hooks, $scope, $tx): void {
+            if ($written === []) {
+                $keys = [];
+                return;
+            }
+            if (count($keys) !== count($written)) {
+                $keys = array_intersect_key($keys, $written);
+            }
+            $journal = $hooks !== null && $hooks->getScopeId() !== $scope ? null : $tx;
+            foreach ($keys as $key) {
+                $this->discardManaged($type, $key, $journal);
+                if ($hooks === null) {
+                    $this->entityCaches?->evictAfterCommit($type, $key, null);
+                }
             }
         };
     }

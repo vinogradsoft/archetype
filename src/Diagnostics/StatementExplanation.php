@@ -167,6 +167,7 @@ final class StatementExplanation
                 'select' => $relation->selectId,
                 'batchSelect' => $batch?->batchSelectId,
                 'batchChunk' => $batch?->batchChunk,
+                'maxDepth' => $relation->maxDepth,
                 'client' => $relation->client,
                 'columns' => $relation->columns,
                 'collectionCache' => $relation->cacheId,
@@ -180,7 +181,18 @@ final class StatementExplanation
     {
         $id = $statement->id;
         $direct = $statement->direct;
+        $upsert = $statement->insert?->upsert;
+        $entities = [];
+        foreach ($direct->entityKeys as $type => $keys) {
+            $entities[] = self::present(['type' => $type, 'scope' => $keys === null ? 'type' : 'key', 'bindings' => $keys]);
+        }
         $evictions = [];
+        foreach ($direct->collectionKeys as $relation => $keys) {
+            $evictions[] = self::present([
+                'relation' => $relation, 'path' => $keys === null ? 'upsert_region' : 'upsert_key',
+                'bindings' => $keys,
+            ]);
+        }
         foreach (['owner' => $direct->owners, 'relation' => $direct->relations, 'target' => $direct->targets] as $side => $plans) {
             foreach ($plans as $plan) {
                 $evictions[] = self::present([
@@ -218,12 +230,17 @@ final class StatementExplanation
                 'masked' => $update->masked,
             ],
             'bulkParam' => $statement->bulkParam,
-            'upsert' => $statement->insert?->upsertDialect,
+            'upsert' => $upsert?->dialect,
+            'upsertConflict' => $upsert?->conflictColumns,
+            'upsertUpdate' => $upsert?->updateColumns,
+            'explicitConflictTarget' => $upsert?->explicitTarget,
+            'writesOnConflict' => $upsert?->writesOnConflict,
             'returning' => $statement->insert?->returning,
             'lastInsertId' => $statement->result === DmlResult::LastInsertId,
             'optimisticLock' => $statement->optimisticLock,
             'versionProperty' => $statement->versionProperty,
             'invalidateQueries' => $statement->invalidateQueries === [] ? $regions : $statement->invalidateQueries,
+            'entityEvictions' => $entities,
             'collectionEvictions' => $evictions,
             'writeGraph' => $graph,
         ]);

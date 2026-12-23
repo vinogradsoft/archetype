@@ -19,7 +19,7 @@ final class ParameterRenderer
     {
         $binding = $context->bindings->input($path);
         $value = $binding->source === InputSource::BulkItem ? $context->scope->local('__bulkItem') : '$' . $binding->root;
-        return $this->propertyAccess->render($value, $binding, $context->scope);
+        return $this->propertyAccess->render($value, $binding, $context->scope, $context->sharedValue($path));
     }
 
     public function renderLocal(string $path, ParamContext $context, SqlRenderScope $scope): ?string
@@ -31,7 +31,11 @@ final class ParameterRenderer
     public function renderLocalBinding(ParameterBinding $binding, ParamContext $context, SqlRenderScope $scope): string
     {
         $value = $scope->variables[$binding->root] ?? throw new \LogicException("Missing variable for '{$binding->path}'");
-        return $this->propertyAccess->render($value, $binding, $context->scope);
+        if ($binding->read === null) {
+            return $value;
+        }
+        $owner = $scope->items[$binding->root];
+        return $this->propertyAccess->render($value, $binding, $context->scope, $context->sharedValue($binding->path, $owner));
     }
 
     public function renderExpression(SqlExpression $expr, ParamContext $context, SqlRenderScope $scope): string

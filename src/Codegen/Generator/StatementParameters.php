@@ -5,6 +5,7 @@ namespace Archetype\Codegen\Generator;
 
 use Archetype\Codegen\Ir\MethodSignatureIr;
 use Archetype\Codegen\Php\PhpMethodSignature;
+use Archetype\Codegen\Planning\ParameterBindingPlan;
 
 /** @internal Immutable inputs shared by the generated methods for one statement. */
 final readonly class StatementParameters
@@ -13,10 +14,16 @@ final readonly class StatementParameters
     public string $arguments;
 
     /** @param string[] $names */
-    public function __construct(private array $names, private ?MethodSignatureIr $signature)
-    {
+    public function __construct(
+        private array $names,
+        private ?MethodSignatureIr $signature,
+        ?ParameterBindingPlan $bindings = null,
+    ) {
         $this->declaration = $this->signature->declaration
-            ?? implode(', ', array_map(static fn(string $name) => 'mixed $' . $name, $this->names));
+            ?? implode(', ', array_map(static function (string $name) use ($bindings): string {
+                $type = $bindings?->input($name)->type?->className();
+                return ($type === null ? 'mixed' : '\\' . $type) . ' $' . $name;
+            }, $names));
         $this->arguments = $this->forward([]);
     }
 

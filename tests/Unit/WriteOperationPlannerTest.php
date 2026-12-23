@@ -115,15 +115,17 @@ final class WriteOperationPlannerTest extends TestCase
         self::assertFalse($animal->checkSnapshot);
         self::assertTrue($dog->checkSnapshot);
         self::assertFalse($dog->checkRowCount);
-        self::assertNull($map->refresh);
+        self::assertNull($map->refreshFor($map->insert->client));
     }
 
     public function testReadWriteCacheUsesGraphHelperAndPrimaryKeyRefresh(): void
     {
         $map = $this->plan('codegen/codegen-user-entity-cache-readwrite', 'UserMap');
         self::assertSame('executeInsertUserDml', $map->insert->steps[0]->method);
-        self::assertSame('getUser', $map->refresh->statementId);
-        self::assertSame([['paramName' => 'id', 'property' => 'id', 'column' => 'id', 'type' => 'int']], $map->refresh->arguments);
+        $refresh = $map->refreshFor($map->insert->client);
+        self::assertSame($refresh, $map->refreshFor($map->update->client));
+        self::assertSame('getUser', $refresh->statementId);
+        self::assertSame([['paramName' => 'id', 'property' => 'id', 'column' => 'id', 'type' => 'int']], $refresh->arguments);
     }
 
     public function testGuardedUpdateKeepsTheCollectionMaskAndOldKeyFallback(): void
@@ -238,6 +240,29 @@ final class WriteOperationPlannerTest extends TestCase
         self::assertSame(BatchEmissionPath::SINGLE_LOOKUP, $delete->path);
         self::assertNull($delete->current);
         self::assertFalse($delete->requiresCurrentOwner());
+    }
+
+    public function testOnlyManagedPerItemCommandsPrepareKeyColumns(): void
+    {
+        $independent = $this->compile('codegen/codegen-bulk-upsert')->dml('updateUsersBulk');
+        self::assertSame('users', $independent->bulkParam);
+        self::assertNull($independent->trackedBulk);
+        $oneStatement = $this->compile('codegen/codegen-relation-update-batch-collection-cache')->dml('updateProjectsBatch');
+        self::assertNotEmpty($oneStatement->direct->relations);
+        self::assertNull($oneStatement->trackedBulk);
+
+        foreach ([null, ...SqlDialect::cases()] as $dialect) {
+            $mapping = (new MappingCompiler())->compileFile(__DIR__ . '/../fixtures/xml/examples/cache-writes.xml', dialect: $dialect);
+            $bulk = $mapping->dml('moveProjects')->trackedBulk;
+            self::assertNotNull($bulk);
+            self::assertSame('items', $bulk->parameter);
+            self::assertTrue($bulk->needsKeys);
+            self::assertSame([$bulk->lookupIds[0][0]], $bulk->bindings['items.id']);
+            self::assertSame($bulk->lookupIds[0], $bulk->graphIds['Project']);
+            self::assertSame([$bulk->owners[0][0]], $bulk->bindings['items.userId']);
+            self::assertNotSame($bulk->lookupIds[0][0], $bulk->owners[0][0]);
+            self::assertSame([], $bulk->bindings['items.name']);
+        }
     }
 
     public function testGraphPlansTheLinkArgumentsAndReadsChildrenBeforeReplacingLinks(): void

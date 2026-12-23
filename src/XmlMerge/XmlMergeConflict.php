@@ -21,7 +21,8 @@ final class XmlMergeConflict
 
     public function mergeKey(): string
     {
-        return XmlMergeOrigin::key($this->mapperKey, $this->entityKind, $this->entityId, $this->profile);
+        return $this->mapperKey . '|' . $this->entityKind . '|' . $this->entityId
+            . ($this->profile === null ? '' : '|' . $this->profile);
     }
 
     /**

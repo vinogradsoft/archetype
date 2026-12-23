@@ -22,6 +22,7 @@ interface Repository
 {
     public function tasks(int $tenantId): array;
     public function addTask(int $id, string $title, int $tenantId): void;
+    public function saveTask(int $id, string $title, int $tenantId): int;
     public function renameTask(int $id, string $title, int $tenantId): void;
     public function deleteTask(int $id, int $tenantId): void;
 }
@@ -36,6 +37,9 @@ interface Repository
     SELECT id, title FROM tasks ORDER BY id
   </select>
   <insert id="addTask">
+    INSERT INTO tasks (id, title) VALUES (#{id}, #{title})
+  </insert>
+  <insert id="saveTask" upsert="pg" upsertConflict="tenant_id,id" upsertUpdate="title" returning="id">
     INSERT INTO tasks (id, title) VALUES (#{id}, #{title})
   </insert>
   <update id="renameTask">
@@ -75,15 +79,15 @@ $db->update('CREATE TABLE tasks (
 )');
 $tasks = TasksRegistry::create($clients, new SessionContext());
 $tasks->addTask(7, 'Draft', 1);
-$tasks->addTask(7, 'Review', 2);
-$tasks->renameTask(7, 'Ready', 1);
+$tasks->saveTask(7, 'Review', 2);
+$tasks->saveTask(7, 'Ready', 1);
 echo $tasks->tasks(1)[0]['title'], PHP_EOL;
 echo $tasks->tasks(2)[0]['title'], PHP_EOL;
 $tasks->deleteTask(7, 1);
 echo count($tasks->tasks(1)), ' / ', count($tasks->tasks(2)), PHP_EOL;
 ```
 
-Запустите `php tasks.php`. Вторая строка показывает, что переименование не затронуло соседнюю компанию. После удаления у второй компании по-прежнему есть задача.
+Запустите `php tasks.php`. Первый вызов `saveTask()` вставляет задачу второй компании, второй обновляет заголовок в первой. Оба возвращают 7. После удаления у второй компании по-прежнему есть задача.
 
 ```text
 Ready
@@ -92,6 +96,19 @@ Review
 ```
 
 Здесь методы возвращают строки. Если возвращаете сущности, включите обе части ключа в `resultMap` либо разделяйте состояние мапперов по компаниям. Иначе объект с тем же локальным ID может уже находиться в [карте идентичности](../reference/identity-map.md). При загрузке связей учитывайте оба столбца и в условии соединения, и в [ключе пакетной загрузки](../reference/batch-select.md).
+
+## Выберите ключ для UPSERT
+
+В PostgreSQL и SQLite метод `saveTask()` выполняет одну команду. Для задачи первой компании она выглядит так.
+
+```sql
+INSERT INTO tasks (id, title, tenant_id) VALUES (:id, :title, :tenantId)
+ON CONFLICT (tenant_id, id) DO UPDATE SET title = EXCLUDED.title RETURNING id
+```
+
+Включите `tenant_id` в уникальный ключ таблицы и в `upsertConflict`. Для `DO UPDATE` компилятор проверяет наличие этой колонки в цели конфликта и запрещает её в `upsertUpdate`. Если убрать `upsertUpdate`, при конфликте БД пропустит строку. Для этого варианта объявите результат `?int`. Глобальная уникальность может раскрыть занятость значения в другой компании даже при `DO NOTHING`.
+
+В MySQL и MariaDB любой уникальный индекс может определить строку для обновления. При автоматическом ограничении компании компилятор отклоняет `upsert="mysql"`, включая самообновление с пустым списком. Используйте ограниченные компанией `UPDATE` и `INSERT` с обработкой одновременных записей в приложении. При самостоятельной реализации проверьте [все уникальные ключи и поведение при конфликте](../reference/xml-mapping-reference.md#пакетная-вставка-и-конфликты-ключей).
 
 ## Где нужна ручная проверка SQL
 

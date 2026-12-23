@@ -9,22 +9,53 @@ final readonly class TransactionScope
     public int $level;
     private ?int $id;
 
+    /** Check the writing connection before SQL. Only autocommit can publish inline. */
+    public static function activeHooks(TransactionExecutor $executor): ?TransactionHookExecutor
+    {
+        if ($executor->getLevel() === 0) {
+            return null;
+        }
+        if (!$executor instanceof TransactionHookExecutor) {
+            throw new \LogicException('Managed writes in an active transaction require transaction hooks.');
+        }
+        return $executor;
+    }
+
+    /** A single snapshot for several statements cannot follow independent commits. */
+    public static function sharedWriter(TransactionExecutor $first, TransactionExecutor ...$others): TransactionExecutor
+    {
+        foreach ($others as $other) {
+            if ($first !== $other && ($first->getLevel() > 0 || $other->getLevel() > 0)) {
+                throw new \LogicException('Statements for one managed identity require a common transaction executor.');
+            }
+        }
+        return $first;
+    }
+
     public function __construct(public TransactionExecutor $executor)
     {
         $this->level = $executor->getLevel();
-        $this->id = $executor->getScopeId($this->level);
-        if ($this->level > 0 && $this->id === null) {
-            throw new \LogicException('Missing ID for an active transaction level.');
+        $this->id = self::captureId($executor, $this->level);
+    }
+
+    /** Binding needs only the ID. No rollback or savepoint management. */
+    public static function captureId(TransactionExecutor $executor, ?int $level = null): ?int
+    {
+        $level ??= $executor->getLevel();
+        return $level === 0 ? null : ($executor->getScopeId($level)
+            ?? throw new \LogicException('Missing ID for an active transaction level.'));
+    }
+
+    public static function assertId(TransactionExecutor $executor, ?int $id, ?int $level = null): void
+    {
+        if ($executor->getScopeId($level) !== $id) {
+            throw new \LogicException('The transaction level changed or was replaced inside a managed operation.');
         }
     }
 
     public function assertCurrent(bool $allowNested = false): void
     {
-        // During hydration or graph writes a balanced savepoint may temporarily be above us.
-        $level = $allowNested ? $this->level : null;
-        if ($this->executor->getScopeId($level) !== $this->id) {
-            throw new \LogicException('The transaction level changed or was replaced inside a managed operation.');
-        }
+        self::assertId($this->executor, $this->id, $allowNested ? $this->level : null);
     }
 
     /** A driver can release a lock without changing the executor's stack. */

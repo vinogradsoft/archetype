@@ -13,7 +13,6 @@ final readonly class SqlVariant
      *     are the policy bindings. Conditional inputs stay on the corresponding text nodes.
      * @param string[] $textParams
      * @param SqlNode[]|null $nodes
-     * @param list<string> $filters Filters that require the assembled SQL.
      * @param 'portable'|'standard'|'mysql'|'sqlite' $lexerMode Rules still needed after specialization.
      * @param list<SqlTextFragment> $fragments Dynamic text nodes with local keys or substitutions.
      */
@@ -23,10 +22,9 @@ final readonly class SqlVariant
         public array $textParams = [],
         public ?array $nodes = null,
         public ?SqlPolicyPlan $deferred = null,
-        public array $filters = [],
         public string $lexerMode = 'portable',
         public ?FieldSetPlan $fields = null,
-        public bool $checkRawBoundaries = false,
+        public bool $checkPortableBoundaries = false,
         public bool $requireWhere = false,
         public array $fragments = [],
         public ?SqlTextFragment $template = null,
@@ -68,6 +66,6 @@ final readonly class SqlVariant
 
     public function isLiteral(): bool
     {
-        return $this->nodes === null && $this->textParams === [] && $this->deferred === null && $this->filters === [];
+        return $this->nodes === null && $this->textParams === [] && $this->deferred === null;
     }
 }

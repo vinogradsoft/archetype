@@ -15,6 +15,10 @@ final readonly class WriteGraph
     public bool $invalidatesLookups;
     /** @var array<string, string> Statement ID to private method used by graph writes. */
     public array $dmlHelpers;
+    /** @var array<string, list<ResultMapIr>> Keyed maps whose insert can resolve a conflict. */
+    public array $upsertTargets;
+    /** @var array<string, array<string, ResultMapIr>> Keyed children by batch statement and result map ID. */
+    public array $batchTargets;
     /** @var array<string, true> Result maps whose updates include relation writes. */
     public array $relationUpdates;
     /** @var array<string, true> Result maps that can run relation writes for a partial update. */
@@ -39,11 +43,17 @@ final readonly class WriteGraph
         $this->invalidatesLookups = $lookupWriteTargets !== [];
         $this->dmlHelpers = $this->invalidatesLookups ? self::dmlHelpers($mapper) : [];
         [$this->targets, $updates] = self::analyseRelations($mapper, $discriminators);
-        $partial = $items = $owners = $owned = [];
+        $partial = $items = $owners = $owned = $upserts = $batches = [];
         foreach ($mapper->getResultMaps() as $id => $map) {
+            $inserts = $map->getInsertIds();
             $statements = $map->getUpdateIds();
-            if ($map->getInsertIds() !== [] || $statements !== [] || $map->getDeleteIds() !== []) {
+            if ($inserts !== [] || $statements !== [] || $map->getDeleteIds() !== []) {
                 $writes = true;
+            }
+            foreach ($inserts as $insert) {
+                if ($mapper->getStatement($insert)?->insert?->upsert !== null && $map->getIdColumns() !== []) {
+                    $upserts[$insert][] = $map;
+                }
             }
             if (isset($updates[$id]) && $statements !== [] && array_all(
                 $statements,
@@ -62,6 +72,14 @@ final readonly class WriteGraph
                     continue;
                 }
                 $targets = $this->targets($map, $relation);
+                foreach ([
+                    $relation->getInsertBatchId(), $relation->getUpdateBatchId(),
+                    $relation->getDeleteBatchId(), $relation->getDetachBatchId(),
+                ] as $batch) {
+                    if ($batch !== null && isset($targets[0]) && $targets[0]->getIdProperties() !== []) {
+                        $batches[$batch][$targets[0]->getId()] = $targets[0];
+                    }
+                }
                 $before = $relation->getInsertOrder() === RelationMapIr::INSERT_ORDER_BEFORE;
                 if ($relation->getInsertBatchId() !== null || array_any($targets, static fn(ResultMapIr $t): bool => $t->getInsertIds() !== [])) {
                     $steps[$before ? 'insert_before' : 'insert_after'][] = $relation;
@@ -90,6 +108,8 @@ final readonly class WriteGraph
             $owned[$id] = $steps;
         }
         $this->enabled = $writes || $updates !== [] || $items !== [] || $owners !== [];
+        $this->upsertTargets = $upserts;
+        $this->batchTargets = $batches;
         $this->relationUpdates = $updates;
         $this->partialRelationUpdates = $partial;
         $this->orphanItems = $items;
@@ -147,7 +167,8 @@ final readonly class WriteGraph
                 }
             }
             foreach ($ids as $id) {
-                if ($id !== null) {
+                // UPSERT has the same invalidation plan for a graph and for a direct call.
+                if ($id !== null && $mapper->getStatement($id)?->insert?->upsert === null) {
                     $methods[$id] = 'execute' . ucfirst($id) . 'Dml';
                 }
             }

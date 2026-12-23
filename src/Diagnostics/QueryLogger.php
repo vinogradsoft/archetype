@@ -5,24 +5,6 @@ namespace Archetype\Diagnostics;
 
 final class QueryLogger
 {
-    private const string REDACTED_PLACEHOLDER = '<redacted>';
-    private const int DEFAULT_BIND_REDACTION_MAX_DEPTH = 6;
-    /** @var list<string> */
-    private const array DEFAULT_SENSITIVE_BIND_KEY_TOKENS = [
-        'password',
-        'passwd',
-        'pwd',
-        'secret',
-        'token',
-        'clientsecret',
-        'accesstoken',
-        'refreshtoken',
-        'idtoken',
-        'apikey',
-        'authorization',
-        'bearer',
-    ];
-
     private readonly \Closure $sink;
     private readonly int $sinkParamCount;
     private readonly bool $sinkVariadic;
@@ -72,6 +54,10 @@ final class QueryLogger
         $this->sinkVariadic = $ref->isVariadic();
     }
 
+    /**
+     * Omit bindings from the sink and both hooks unless the application supplies
+     * its own projection. SQL, trace context and EXPLAIN output pass through.
+     */
     public static function forProduction(
         callable $sink,
         ?float $slowThresholdMs = null,
@@ -96,7 +82,8 @@ final class QueryLogger
             traceHook: $traceHook,
             slowQueryHook: $slowQueryHook,
             explainProvider: $explainProvider,
-            bindRedactor: $bindRedactor ?? [self::class, 'redactBindValues']
+            // Final names cannot identify the sources of positional, loop or renamed values.
+            bindRedactor: $bindRedactor ?? static fn(?array $values): null => null,
         );
     }
 
@@ -156,23 +143,6 @@ final class QueryLogger
         ($this->sink)($kind, $sql, $bindForLog, $connection, $durationMs);
     }
 
-    /**
-     * Best-effort bind value redaction for production logging pipelines.
-     * Can be passed directly into QueryLogger constructor:
-     * bindRedactor: [QueryLogger::class, 'redactBindValues'].
-     *
-     * @param array<int|string,mixed>|null $bindValues
-     * @return array<int|string,mixed>|null
-     */
-    public static function redactBindValues(?array $bindValues): ?array
-    {
-        if ($bindValues === null) {
-            return null;
-        }
-
-        return self::redactBindArray($bindValues, 0, self::DEFAULT_BIND_REDACTION_MAX_DEPTH);
-    }
-
     public function isBindRedactionEnabled(): bool
     {
         return $this->bindRedactor !== null;
@@ -199,50 +169,6 @@ final class QueryLogger
             return true;
         }
         return $this->sampleRate > 0.0 && random_int(1, PHP_INT_MAX) <= $this->sampleRate * PHP_INT_MAX;
-    }
-
-    /**
-     * @param array<int|string,mixed> $values
-     * @return array<int|string,mixed>
-     */
-    private static function redactBindArray(array $values, int $depth, int $maxDepth): array
-    {
-        if ($depth >= $maxDepth) {
-            return $values;
-        }
-
-        $out = [];
-        foreach ($values as $key => $value) {
-            if (is_string($key) && self::isSensitiveBindKey($key)) {
-                $out[$key] = self::REDACTED_PLACEHOLDER;
-                continue;
-            }
-
-            if (is_array($value)) {
-                $out[$key] = self::redactBindArray($value, $depth + 1, $maxDepth);
-                continue;
-            }
-
-            $out[$key] = $value;
-        }
-
-        return $out;
-    }
-
-    private static function isSensitiveBindKey(string $key): bool
-    {
-        $normalized = preg_replace('/[^a-z0-9]/i', '', strtolower($key));
-        if (!is_string($normalized) || $normalized === '') {
-            return false;
-        }
-
-        foreach (self::DEFAULT_SENSITIVE_BIND_KEY_TOKENS as $token) {
-            if ($normalized === $token || str_ends_with($normalized, $token)) {
-                return true;
-            }
-        }
-
-        return false;
     }
 
     /** @return array<string, mixed> */
@@ -284,7 +210,8 @@ final class QueryLogger
             try {
                 $event['explain'] = ($this->explainProvider)($kind, $sql, $bindValues, $connection);
             } catch (\Throwable $e) {
-                $event['explain_error'] = $e->getMessage();
+                // A provider may quote the original parameters in its exception.
+                $event['explain_error'] = $this->bindRedactor === null ? $e->getMessage() : 'EXPLAIN failed';
             }
         }
 

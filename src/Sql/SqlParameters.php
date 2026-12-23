@@ -5,6 +5,21 @@ namespace Archetype\Sql;
 
 final class SqlParameters
 {
+    private const string BINDING_KEY = '/\G:?[' . SqlLexer::IDENTIFIER_START . '][' . SqlLexer::IDENTIFIER_CHARS . ']*\z/';
+
+    /**
+     * A public array key may spell the name with one leading colon. SQL tokens
+     * and mapper paths have their own grammar and must not be normalized here.
+     * @internal
+     */
+    public static function bindingName(int|string $key): ?string
+    {
+        if (!is_string($key) || preg_match(self::BINDING_KEY, $key) !== 1) {
+            return null;
+        }
+        return $key[0] === ':' ? substr($key, 1) : $key;
+    }
+
     /**
      * PDO_PGSQL can resume parameter numbering at the first inner closing marker.
      * Hide only nested delimiters from the driver. Keep byte offsets and newlines.
@@ -50,6 +65,30 @@ final class SqlParameters
             $name = $base . '_' . ++$suffix;
         }
         return $name;
+    }
+
+    /**
+     * @internal Inspect a complete query or builder argument before composing it with other SQL.
+     * @param 'portable'|'standard'|'mysql'|'sqlite' $dialect
+     * @return iterable<int, string>
+     */
+    public static function queryParameters(string $sql, string $dialect): iterable
+    {
+        // A plain expression ending in its only marker needs no lexical analysis.
+        $first = strcspn($sql, SqlScan::DRIVER_START);
+        if (!isset($sql[$first])) {
+            return [];
+        }
+        if ($sql[$first] === '?' && !isset($sql[$first + 1])) {
+            return [$first => ''];
+        }
+        if ($sql[$first] === ':' && preg_match(self::BINDING_KEY, $sql, offset: $first) === 1) {
+            return [$first => substr($sql, $first + 1)];
+        }
+        if ($dialect === 'portable') {
+            SqlBoundaries::assertPortable($sql, 'Query');
+        }
+        return SqlLexer::scan($sql, SqlScan::RawParameters, $dialect);
     }
 
     /**
@@ -105,13 +144,14 @@ final class SqlParameters
 
         // Compiler passes can rename a subset of the paths. Embedded SQL must
         // supply every binding itself, even if the outer query uses the same name.
-        $scan = $requireBindings ? SqlScan::RawParameters : SqlScan::Paths;
+        $parameters = $requireBindings
+            ? self::queryParameters($sql, $dialect)
+            : SqlLexer::scan($sql, SqlScan::Paths, $dialect);
         $out = '';
         $start = 0;
-        foreach (SqlLexer::scan($sql, $scan, $dialect) as $offset => $name) {
+        foreach ($parameters as $offset => $name) {
             $end = $offset + 1 + strlen($name);
-            if ($requireBindings && ($sql[$offset] !== ':' || !isset($map[$name])
-                || ($dialect === 'sqlite' && SqlLexer::sqliteParameterSuffix($sql, $end)))) {
+            if ($requireBindings && ($sql[$offset] !== ':' || !isset($map[$name]))) {
                 throw new \RuntimeException('Use :name and a matching binding for each subquery parameter');
             }
             if (isset($map[$name])) {

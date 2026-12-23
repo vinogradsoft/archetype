@@ -15,6 +15,7 @@ use Archetype\Codegen\Ir\UpdateOptionsIr;
 use Archetype\Codegen\Ir\WriteOptionsIr;
 use Archetype\Codegen\MappingException;
 use Archetype\Sql\SqlClauses;
+use Archetype\Sql\SqlIdentifiers;
 use Archetype\Util\Identifier;
 use DOMElement;
 
@@ -238,7 +239,7 @@ final class StatementBuilder
                 continue;
             }
             // Target columns are unqualified in INSERT lists and SET assignments.
-            $column = str_contains($column, '.') ? explode('.', $column, 2)[1] : $column;
+            $column = SqlIdentifiers::unqualifiedColumn($column);
             $key = strtolower($column);
             if (isset($seen[$key])) {
                 throw new MappingException("Duplicate policy column '{$column}' in '{$id}'");

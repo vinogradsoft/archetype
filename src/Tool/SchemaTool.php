@@ -6,7 +6,6 @@ namespace Archetype\Tool;
 use Archetype\Schema\SchemaCompatibilityChecker;
 use Archetype\Schema\SchemaDiffer;
 use Archetype\Schema\SchemaSqlGenerator;
-use Archetype\Schema\TableChanges;
 
 /** @phpstan-import-type SqlDiff from SchemaSqlGenerator */
 final class SchemaTool
@@ -39,13 +38,12 @@ final class SchemaTool
         if ($options->action === 'diff' && !$options->sql) {
             return $this->structuralDiff($options, $driver);
         }
-        if ($options->action === 'apply') {
-            $preflight = $this->preflight($options, $driver);
-            return (new SchemaApply($this->repoRoot))->run($preflight);
-        }
 
-        [$sql] = $this->generate($options, $driver);
-        SchemaPreflight::assertSql($options, $sql);
+        $sql = $this->generate($options, $driver);
+        if ($options->action === 'apply') {
+            return (new SchemaApply($this->repoRoot))->run(new SchemaPreflight($options, $sql));
+        }
+        SchemaPreflight::assertSql($options, $sql['up']);
         if ($options->action === 'plan') {
             return $this->plan($options, $sql);
         }
@@ -132,22 +130,15 @@ final class SchemaTool
         );
     }
 
-    /** @return array{SqlDiff, array<string, TableChanges>} */
+    /** @return SqlDiff */
     private function generate(SchemaOptions $options, ?string $driver): array
     {
         [$from, $to] = (new SchemaSnapshots())->load($options, $driver);
         try {
-            return (new SchemaSqlGenerator())->generateWithChanges($from, $to, $driver, $options->schema);
+            return (new SchemaSqlGenerator())->generate($from, $to, $driver, $options->schema);
         } catch (\InvalidArgumentException | \RuntimeException $error) {
             throw new ToolException($error->getMessage(), ToolException::EXIT_INVALID_INPUT, $error);
         }
-    }
-
-    private function preflight(SchemaOptions $options, ?string $driver): SchemaPreflight
-    {
-        [$sql, $tables] = $this->generate($options, $driver);
-        $diff = (new SchemaDiffer())->describe($tables);
-        return new SchemaPreflight($options, $sql, $diff['details']);
     }
 
     /** @param SqlDiff $sql */

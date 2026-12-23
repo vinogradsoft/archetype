@@ -147,6 +147,9 @@ trait MapperParserHelpers
         if ($value <= 0) {
             throw $this->elementError($node, "Attribute '{$name}' must be a positive integer in <{$node->nodeName}>");
         }
+        if ((string)$value !== ltrim($raw, '0')) {
+            throw $this->elementError($node, "Attribute '{$name}' exceeds PHP_INT_MAX in <{$node->nodeName}>");
+        }
         return $value;
     }
 

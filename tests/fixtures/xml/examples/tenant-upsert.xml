@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="App\Tags" tenantColumn="scoped_tags.org_id" tenantParam="org"
+        auditCreatedByColumn="created_by" auditUpdatedByColumn="updated_by" auditActorParam="actor">
+  <sql id="values">INSERT INTO scoped_tags (id, note) VALUES (#{id}, #{note})</sql>
+  <insert id="put" upsert="pg" upsertConflict="id,ORG_ID" upsertUpdate="note,updated_by" returning="id">
+    <include refid="values"/>
+  </insert>
+  <insert id="keep" upsert="pg" upsertConflict="note" returning="id">
+    <include refid="values"/>
+  </insert>
+  <insert id="pair" upsert="pg" upsertConflict="org_id,id" upsertUpdate="note">
+    INSERT INTO scoped_tags (id, note) VALUES (#{id}, #{note}), (#{other}, #{text})
+  </insert>
+  <insert id="many" upsert="pg" upsertConflict="org_id,id" upsertUpdate="note" bulkParam="items">
+    INSERT INTO scoped_tags (id, note) VALUES (#{items.id}, #{items.note})
+  </insert>
+</mapper>

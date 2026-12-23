@@ -10,39 +10,45 @@ use Archetype\Util\LocalPath;
 /**
  * @internal Decide whether the generated SQL can run, before preparing hooks or opening a writer.
  * @phpstan-import-type SqlDiff from SchemaSqlGenerator
- * @phpstan-type Compatibility array{breaking:array<int,array<string,mixed>>,warnings:array<int,array<string,mixed>>}
+ * @phpstan-import-type Direction from SchemaSqlGenerator
+ * @phpstan-import-type RollbackPolicy from SchemaSqlGenerator
+ * @phpstan-import-type Compatibility from SchemaCompatibilityChecker
  */
 final readonly class SchemaPreflight
 {
     public SchemaMigration $migration;
+    /** @var Direction */
+    public array $selected;
     /** @var array{required:bool,verified:bool,planPath:?string,approvedSteps:int,totalSteps:int} */
     public array $manualApproval;
     /** @var array<string,mixed> */
     public array $report;
 
-    /**
-     * @param SqlDiff $sql
-     * @param array<int,array<string,mixed>> $details
-     */
-    public function __construct(SchemaOptions $options, public array $sql, array $details)
+    /** @param SqlDiff $sql */
+    public function __construct(SchemaOptions $options, public array $sql)
     {
+        $this->selected = $selected = $sql[$options->direction];
         $this->migration = new SchemaMigration(
-            $options,
-            $sql['driver'],
-            $options->rollback ? $sql['rollback'] : $sql['statements']
+            $options, $sql['driver'], $selected['statements'], $sql[$options->oppositeDirection]['statements'],
         );
-        $compatibility = (new SchemaCompatibilityChecker())->analyze($details);
+        $compatibility = $selected['compatibility'];
         $breaking = self::compatibilityError($options, $compatibility);
         if (!$options->preflightOnly && $breaking !== null) {
             throw $breaking;
         }
 
         $approvalError = null;
-        $approved = null;
+        $approved = 0;
+        $total = count($selected['manual']);
+        $required = $options->failOnUnapprovedManual && $total > 0;
         $path = $options->manualApprovalPlan;
-        if ($path !== null || ($options->failOnUnapprovedManual && $sql['manual'] !== [])) {
+        if ($path !== null || $required) {
             try {
-                $approved = self::approve($path, $sql);
+                $pending = self::approvalPlan($path)->pendingSteps($sql, $options->direction);
+                $approved = $total - count($pending);
+                if ($pending !== []) {
+                    throw new ToolException('Manual steps are not approved: ' . implode(', ', $pending), ToolException::EXIT_APPROVAL_BLOCK);
+                }
             } catch (ToolException $error) {
                 $approvalError = $error->exitCode() === ToolException::EXIT_APPROVAL_BLOCK
                     ? $error
@@ -52,20 +58,20 @@ final readonly class SchemaPreflight
                 }
             }
         }
-        $required = $options->failOnUnapprovedManual && $sql['manual'] !== [];
-        $manualApproved = $required && $approved !== null;
+        $verified = $path !== null && $approvalError === null;
+        $manualApproved = $required && $verified;
         $this->manualApproval = [
             'required' => $required,
-            'verified' => $approved !== null,
-            'planPath' => $approved === null ? null : $path,
-            'approvedSteps' => $approved ?? 0,
-            'totalSteps' => $approved ?? 0,
+            'verified' => $verified,
+            'planPath' => $verified ? $path : null,
+            'approvedSteps' => $approved,
+            'totalSteps' => $total,
         ];
 
-        $history = self::historyError($sql['driver'], $details);
-        $strict = self::manualError($options, $sql);
-        $access = $options->allowManual || $manualApproved ? null : self::accessError($options, $sql);
-        $repeat = self::idempotencyError($options, $sql);
+        $history = self::historyError($sql['driver'], $selected['affectedTables']);
+        $strict = self::manualError($options, $selected);
+        $access = $options->allowManual || $manualApproved ? null : self::accessError($options, $selected, $sql['rollbackPolicy']);
+        $repeat = self::idempotencyError($options, $selected);
         $transaction = null;
         if (!$this->migration->supportsTransactionScope()) {
             $transaction = new ToolException(
@@ -88,18 +94,19 @@ final readonly class SchemaPreflight
         $this->report = [
             'decision' => $reasons === [] ? 'apply' : 'block',
             'reasons' => $reasons,
+            'risk' => $selected['risk']['overall'],
             'compatibility' => [
                 'breakingCount' => count($compatibility['breaking']),
                 'warningCount' => count($compatibility['warnings']),
                 'strict' => $options->compatStrict,
             ],
             'idempotency' => [
-                'idempotent' => $sql['idempotent'],
-                'warnings' => $sql['idempotencyWarnings'],
+                'idempotent' => $selected['idempotent'],
+                'warnings' => $selected['idempotencyWarnings'],
                 'strict' => $options->idempotentStrict,
             ],
             'manualPolicy' => [
-                'manualCount' => count($sql['manual']),
+                'manualCount' => $total,
                 'allowManual' => $options->allowManual,
                 'manualApproved' => $manualApproved,
                 'strict' => $options->manualStrict,
@@ -120,21 +127,21 @@ final readonly class SchemaPreflight
         return new ToolException("Breaking compatibility changes detected ({$count}): {$first}", ToolException::EXIT_COMPAT_BLOCK);
     }
 
-    /** @param SqlDiff $sql */
+    /** @param Direction $sql */
     public static function assertSql(SchemaOptions $options, array $sql): void
     {
-        $error = self::manualError($options, $sql) ?? self::idempotencyError($options, $sql);
+        $error = self::compatibilityError($options, $sql['compatibility'])
+            ?? self::manualError($options, $sql) ?? self::idempotencyError($options, $sql);
         if ($error !== null) {
             throw $error;
         }
     }
 
-    /** @param array<int,array<string,mixed>> $details */
-    private static function historyError(string $driver, array $details): ?ToolException
+    /** @param list<string> $tables */
+    private static function historyError(string $driver, array $tables): ?ToolException
     {
-        foreach ($details as $detail) {
+        foreach ($tables as $table) {
             // MySQL table names may be case insensitive. A file-only preview cannot query the server setting.
-            $table = (string)$detail['table'];
             if (($driver === 'mysql' ? strtolower($table) : $table) === SchemaMigrationHistory::TABLE) {
                 return new ToolException(
                     'Schema apply cannot change its own schema_migrations table.',
@@ -145,18 +152,22 @@ final readonly class SchemaPreflight
         return null;
     }
 
-    /** @param SqlDiff $sql */
+    /** @param Direction $sql */
     private static function manualError(SchemaOptions $options, array $sql): ?ToolException
     {
         if (!$options->manualStrict || $sql['manual'] === []) {
             return null;
         }
-        $first = $sql['manual'][0]['message'] ?? 'manual migration zones detected';
-        $count = count($sql['manual']);
-        return new ToolException("Manual migration zones detected ({$count}): {$first}", ToolException::EXIT_MANUAL_BLOCK);
+        return new ToolException('Manual migration zones detected ' . self::manualSummary($sql), ToolException::EXIT_MANUAL_BLOCK);
     }
 
-    /** @param SqlDiff $sql */
+    /** @param Direction $sql */
+    private static function manualSummary(array $sql): string
+    {
+        return '(' . count($sql['manual']) . '). ' . $sql['manual'][0]['message'];
+    }
+
+    /** @param Direction $sql */
     private static function idempotencyError(SchemaOptions $options, array $sql): ?ToolException
     {
         if (!$options->idempotentStrict || $sql['idempotent']) {
@@ -167,30 +178,33 @@ final readonly class SchemaPreflight
         return new ToolException("Non-idempotent SQL diff ({$count}): {$first}", ToolException::EXIT_IDEMPOTENCY_BLOCK);
     }
 
-    /** @param SqlDiff $sql */
-    private static function accessError(SchemaOptions $options, array $sql): ?ToolException
+    /**
+     * @param Direction $sql
+     * @param RollbackPolicy $policy
+     */
+    private static function accessError(SchemaOptions $options, array $sql, array $policy): ?ToolException
     {
-        if (!$options->rollback && $sql['manual'] !== []) {
-            $first = $sql['manual'][0]['message'] ?? 'manual migration zones detected';
-            $count = count($sql['manual']);
+        if ($options->direction === 'down' && $policy['mode'] === 'manual-only') {
+            $detail = implode(' ', $policy['reasons']);
+            $review = $sql['manual'] === []
+                ? 'Use --allow-manual after reviewing the forward migration.'
+                : $sql['manual'][0]['message'] . ' Approve the down steps with --fail-on-unapproved-manual and '
+                    . '--manual-approval-plan or use --allow-manual after review.';
             return new ToolException(
-                "Manual migration zones require explicit --allow-manual ({$count}): {$first}",
-                ToolException::EXIT_MANUAL_BLOCK
+                "Rollback is manual-only: {$detail} {$review}",
+                ToolException::EXIT_ROLLBACK_BLOCK
             );
         }
-        if ($options->rollback && $sql['rollbackPolicy']['mode'] === 'manual-only') {
-            $reasons = $sql['rollbackPolicy']['reasons'];
-            $detail = $reasons === [] ? 'manual review required' : implode(' | ', $reasons);
+        if ($sql['manual'] !== []) {
             return new ToolException(
-                "Rollback is manual-only: {$detail} (use --allow-manual to override).",
-                ToolException::EXIT_ROLLBACK_BLOCK
+                'Manual migration zones require explicit --allow-manual or approved up steps ' . self::manualSummary($sql),
+                ToolException::EXIT_MANUAL_BLOCK
             );
         }
         return null;
     }
 
-    /** @param SqlDiff $sql */
-    private static function approve(?string $path, array $sql): int
+    private static function approvalPlan(?string $path): SchemaPlan
     {
         if ($path === null) {
             throw new ToolException(
@@ -204,6 +218,6 @@ final readonly class SchemaPreflight
         if (!LocalPath::isLocal($path) || !is_file($path)) {
             throw new ToolException('Manual approval plan not found: ' . $path, ToolException::EXIT_APPROVAL_BLOCK);
         }
-        return SchemaPlan::load($path)->verifyApproval($sql);
+        return SchemaPlan::load($path);
     }
 }

@@ -165,10 +165,8 @@ final class ReturnTypeValidator
     {
         $type = $statement->getReturnType() ?? 'mixed';
         $kind = $statement->kind;
-        if ($statement->requiresLastInsertId() && $this->hasConflictUpdate($statement)) {
-            throw new MappingException(
-                "Insert '{$statement->id}' uses ON CONFLICT DO UPDATE. Specify returning to retrieve the affected key."
-            );
+        if ($statement->requiresLastInsertId()) {
+            $this->validateImplicitKey($statement);
         }
 
         if (in_array($type, ['mixed', 'void', 'bool', 'int'], true)
@@ -178,13 +176,22 @@ final class ReturnTypeValidator
         throw new MappingException("Unsupported return type for {$kind}: {$type}");
     }
 
-    private function hasConflictUpdate(StatementIr $statement): bool
+    private function validateImplicitKey(StatementIr $statement): void
     {
-        $insert = $statement->insert;
-        if ($insert?->upsertDialect !== null) {
-            return $insert->upsertDialect === 'pg' && $insert->upsertUpdateColumns !== [];
+        $upsert = $statement->insert?->upsert;
+        if ($upsert !== null && !$upsert->explicitTarget) {
+            throw new MappingException(
+                "Insert '{$statement->id}' uses ON DUPLICATE KEY UPDATE. lastInsertId cannot identify the affected row reliably. "
+                . 'Declare a bool or void result.'
+            );
         }
-        return SqlClauses::hasConflictUpdate($statement->sql, $this->dialect?->lexerMode() ?? 'standard');
+        $updates = $upsert->writesOnConflict
+            ?? SqlClauses::hasConflictUpdate($statement->sql, $this->dialect?->lexerMode() ?? 'standard');
+        if ($updates) {
+            throw new MappingException(
+                "Insert '{$statement->id}' uses ON CONFLICT DO UPDATE. Specify returning to retrieve the affected key."
+            );
+        }
     }
 
     private function validateSelectKey(StatementIr $statement, SelectKeyIr $key): void

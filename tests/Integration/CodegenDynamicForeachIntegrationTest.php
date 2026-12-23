@@ -340,6 +340,46 @@ XML;
         $mapper->valuesFor(ids: [], scope: (object)['id' => 7], offset: 9);
     }
 
+    public function testIncludedConditionBindsTheArgumentItemOrIndexAtEachUse(): void
+    {
+        $condition = '<if test="item != null"> + #{item}</if>';
+        $loop = '<foreach collection="values" item="item"><include refid="add"/></foreach>';
+        $xml = <<<XML
+            <mapper namespace="Test\Generated\IncludedScopes">
+              <sql id="add">{$condition}</sql>
+              <sql id="loop">{$loop}</sql>
+              <select id="sum" resultType="array">
+                SELECT 0 <include refid="add"/>
+                <include refid="loop"/><include refid="loop"/>
+                <foreach collection="other" item="unused" index="item"><include refid="add"/></foreach>
+                AS total
+              </select>
+            </mapper>
+            XML;
+        $compiler = new MappingCompiler();
+        $generator = new StubGenerator();
+        $mapping = $compiler->compileXml($xml);
+        self::assertCount(3, $mapping->mapper->getStatement('sum')->inputs->localInputs);
+        $files = $generator->generate($mapping);
+        $inline = str_replace(['<include refid="loop"/>', '<include refid="add"/>'], [$loop, $condition], $xml);
+        self::assertSame($generator->generate($compiler->compileXml($inline))->all(), $files->all());
+        GeneratedClasses::load($files);
+        $db = new PdoClient(new SqliteAccess([]));
+        $calls = [];
+        $db->setLogger(static function (string $kind, string $sql, ?array $bind) use (&$calls): void {
+            $calls[] = [$sql, $bind];
+        });
+        $clients = new ClientRegistry();
+        $clients->register('default', static fn() => $db);
+        $mapper = ($mapping->symbols->registry)::create($clients, new SessionContext());
+        self::assertSame([['total' => 38]], $mapper->sum(item: 10, values: [2, null, 3], other: [7 => 1, 11 => 2]));
+        self::assertSame([10, 2, 3, 2, 3, 7, 11], array_values($calls[0][1]));
+        self::assertSame(7, substr_count($calls[0][0], ':'));
+        self::assertSame([['total' => 0]], $mapper->sum(item: null, values: [], other: []));
+        self::assertSame(['SELECT 0 AS total', null], $calls[1]);
+        self::assertCount(2, $calls);
+    }
+
     public function testSiblingLoopsAndNestedFallbackRespectShadowing(): void
     {
         $mapping = (new MappingCompiler())->compileXml(<<<'XML'

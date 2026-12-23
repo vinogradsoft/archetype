@@ -3,13 +3,44 @@ declare(strict_types=1);
 
 namespace Test\Unit;
 
+use Archetype\Query\BindableQuery;
 use Archetype\Query\Query;
 use Archetype\Query\QueryInterpolation;
 use Archetype\Query\RawExpression;
+use Archetype\Sql\SqlDialect;
 use PHPUnit\Framework\TestCase;
 
 final class SqlBindableQueryTest extends TestCase
 {
+    public function testACustomQuerySuppliesItsDialectAndItsOwnBinding(): void
+    {
+        $query = new class implements BindableQuery {
+            public ?SqlDialect $dialect { get => SqlDialect::Sqlite; }
+
+            public function __toString(): string
+            {
+                return "SELECT :n AS id --don't bind :unused";
+            }
+
+            public function getBindParams(): array
+            {
+                return [':n' => 9];
+            }
+        };
+        $union = Query::unionAll(Query::raw('SELECT ? AS id', [4]), $query);
+        self::assertSame(SqlDialect::Sqlite, $union->dialect);
+        self::assertSame(['__qbu0___qbr0' => 4, '__qbu1_n' => 9], $union->getBindParams());
+        self::assertStringContainsString("SELECT :__qbu1_n AS id --don't bind :unused\n)", (string)$union);
+        $outer = ['existing' => null];
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('dialect');
+        try {
+            QueryInterpolation::embedQuery($query, 'q_', $outer, 'mysql');
+        } finally {
+            self::assertSame(['existing' => null], $outer);
+        }
+    }
+
     /** @dataProvider incompleteQueries */
     public function testAnIncompleteQueryCannotCaptureAnOuterValueOrPartiallyChangeBindings(RawExpression $query): void
     {
@@ -35,7 +66,8 @@ final class SqlBindableQueryTest extends TestCase
     public function testQueryBuilderConvertsPositionalInputsAndKeepsThePostgresOperator(): void
     {
         $bind = [];
-        $sql = QueryInterpolation::embedQuery(Query::raw('SELECT ?::jsonb ?? ?', ['{}', 'k']), 'q_', $bind, 'standard');
+        $query = Query::raw('SELECT ?::jsonb ?? ?', ['{}', 'k'], SqlDialect::PgSql);
+        $sql = QueryInterpolation::embedQuery($query, 'q_', $bind, 'standard');
         self::assertSame('SELECT :q___qbr0::jsonb ?? :q___qbr1', $sql);
         self::assertSame(['q___qbr0' => '{}', 'q___qbr1' => 'k'], $bind);
     }

@@ -26,16 +26,16 @@ final class XmlMergeTool
             $merged->mergedXml,
         );
 
-        $origins = array_map(
-            static fn($origin): array => [
+        $origins = [];
+        foreach ($merged->origins() as $origin) {
+            $origins[] = [
                 'mapperKey' => $origin->mapperKey,
                 'kind' => $origin->kind,
                 'id' => $origin->id,
                 ...($origin->profile === null ? [] : ['profile' => $origin->profile]),
                 'sourceFile' => $origin->sourceFile,
-            ],
-            array_values($merged->origins)
-        );
+            ];
+        }
         $conflicts = array_map(static fn($item): array => $item->toArray(), $merged->conflicts);
 
         $result = new XmlMergeResult(

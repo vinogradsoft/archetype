@@ -80,7 +80,7 @@ final class QueryLoggerPolicyTest extends TestCase
         $sink = static function (): void {
         };
         $queryLogger = QueryLogger::forProduction($sink);
-        $callable = [$queryLogger, 'redactBindValues'];
+        $callable = [$queryLogger, 'isBindRedactionEnabled'];
 
         self::assertFalse(QueryLoggerPolicy::isProductionSafe($callable));
         self::assertStringContainsString(

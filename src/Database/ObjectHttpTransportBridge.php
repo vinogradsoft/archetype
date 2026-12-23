@@ -15,8 +15,14 @@ final class ObjectHttpTransportBridge implements HttpTransportInterface
     ) {
         if (!method_exists($this->client, 'post')) {
             $class = ExceptionMessageSanitizer::sanitizeOneLine($this->client::class);
-            throw new \RuntimeException("HTTP bridge client '{$class}' must have post() method");
+            throw new InvalidHttpInput("HTTP bridge client '{$class}' must have post() method", 'http_client must have post() method');
         }
+    }
+
+    #[\Override]
+    public function supportsIpPinning(): bool
+    {
+        return false;
     }
 
     #[\Override]
@@ -24,12 +30,14 @@ final class ObjectHttpTransportBridge implements HttpTransportInterface
         string $uri,
         array $headers,
         string $jsonBody,
-        float $timeoutSeconds
+        float $timeoutSeconds,
+        ?array $pinnedIps = null,
     ): HttpTransportResponse {
         $normalizedHeaders = HttpHeaders::normalize($headers);
 
         return $this->post(
             uri: $uri,
+            pinnedIps: $pinnedIps,
             options: [
                 'headers' => $normalizedHeaders,
                 'body' => $jsonBody,
@@ -45,12 +53,14 @@ final class ObjectHttpTransportBridge implements HttpTransportInterface
         string $uri,
         array $headers,
         array $formParams,
-        float $timeoutSeconds
+        float $timeoutSeconds,
+        ?array $pinnedIps = null,
     ): HttpTransportResponse {
         $normalizedHeaders = HttpHeaders::normalize($headers);
 
         return $this->post(
             uri: $uri,
+            pinnedIps: $pinnedIps,
             options: [
                 'headers' => $normalizedHeaders,
                 'form_params' => $formParams,
@@ -63,9 +73,13 @@ final class ObjectHttpTransportBridge implements HttpTransportInterface
 
     /**
      * @param array<string,mixed> $options
+     * @param list<string>|null $pinnedIps
      */
-    private function post(string $uri, array $options): HttpTransportResponse
+    private function post(string $uri, array $options, ?array $pinnedIps): HttpTransportResponse
     {
+        if ($pinnedIps !== null) {
+            throw new InvalidHttpInput('HTTP bridge does not support IP pinning', 'transport does not support IP pinning');
+        }
         HttpSecurityValidator::transportEndpoint($uri, 'bridge');
 
         try {

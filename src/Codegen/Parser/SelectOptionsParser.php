@@ -208,6 +208,11 @@ final class SelectOptionsParser
         if ($syntax === null && SqlLexer::nestedCommentOffset($clause) !== null) {
             throw SqlTextProcessor::nestedCommentError();
         }
+        if (($syntax === null || $syntax->lexerMode() === 'mysql') && SqlLexer::hasExecutableComment($clause)) {
+            throw new MappingException(
+                "Cannot apply globalFilter with ambiguous mysql SQL in {$context}. Move executable comments into ordinary SQL."
+            );
+        }
         SqlTextProcessor::assertNoDriverParameters($clause, $syntax, context: "globalFilter in {$context}");
         if (SqlLexicalRules::hasVariableSpans($clause) || SqlLexicalRules::mayNest($clause)) {
             $modes = $syntax === null ? SqlLexicalRules::MODES : [$syntax->lexerMode()];

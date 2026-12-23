@@ -25,6 +25,106 @@ use Test\Support\SqliteAccess;
 
 final class CodegenTenantPolicyIntegrationTest extends TestCase
 {
+    /**
+     * @group security
+     * @dataProvider executableComments
+     */
+    public function testEveryApplicableDialectChecksTheOriginalPredicate(
+        string $query,
+        ?SqlDialect $target,
+    ): void {
+        $xml = <<<XML
+<mapper namespace="Test\\Generated\\ExecutableScope" tenantColumn="tenant_id" tenantParam="tenant">
+  {$query}
+</mapper>
+XML;
+        $this->expectException(MappingException::class);
+        $this->expectExceptionMessage('ambiguous mysql SQL');
+        (new MappingCompiler())->compileXml($xml, dialect: $target);
+    }
+
+    public static function executableComments(): iterable
+    {
+        foreach (['/*! OR id = 2 */', '/*M! OR id = 2 */'] as $comment) {
+            foreach ([null, SqlDialect::MySql, SqlDialect::MariaDb] as $target) {
+                $name = ($target?->value ?? 'auto') . ' ' . $comment;
+                yield "read $name" => [
+                    '<select id="read" resultType="array">SELECT id FROM samples WHERE id = #{id} ' . $comment . '</select>', $target,
+                ];
+                yield "write $name" => [
+                    '<update id="write">UPDATE samples SET n = #{value} WHERE id = #{id} ' . $comment . '</update>', $target,
+                ];
+                yield "filter $name" => [
+                    '<select id="read" resultType="array" globalFilter="id = 1 ' . $comment . '">SELECT id FROM samples</select>', $target,
+                ];
+                yield "filter after visible OR $name" => [
+                    '<select id="read" resultType="array" globalFilter="id = 1 OR id = 2 ' . $comment . '">SELECT id FROM samples</select>', $target,
+                ];
+                yield "only filter $name" => [
+                    '<select id="read" resultType="array" applyTenantScope="false" globalFilter="id = 1 ' . $comment
+                    . '">SELECT id FROM samples</select>', $target,
+                ];
+            }
+        }
+    }
+
+    public function testConditionalCommentRequiresKnownSyntaxOnlyWhenIncluded(): void
+    {
+        $mapping = (new MappingCompiler())->compileXml(<<<'XML'
+<mapper namespace="Test\Generated\ConditionalComment" tenantColumn="tenant_id" tenantParam="tenant">
+  <select id="read" resultType="array">
+    SELECT id FROM samples WHERE id = #{id}<if test="note"> /*M! OR id = 2 */</if>
+  </select>
+</mapper>
+XML);
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
+        $client = $this->createMock(Client::class);
+        $client->expects(self::once())->method('select')
+            ->with('SELECT id FROM samples WHERE id = :id AND tenant_id = :tenant', ['id' => 1, 'tenant' => 2])
+            ->willReturn([]);
+        $registry = new ClientRegistry();
+        $registry->register('default', static fn() => $client);
+        $access = new $mapping->symbols->dataAccess($registry);
+        self::assertSame([], $access->read(id: 1, tenant: 2, note: false));
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('ambiguous portable SQL');
+        $access->read(id: 1, tenant: 2, note: true);
+    }
+
+    public function testQuotedCommentMarkersDoNotRequireDialectSelection(): void
+    {
+        $mapping = (new MappingCompiler())->compileXml(<<<'XML'
+<mapper namespace="Test\Generated\QuotedPolicy" tenantColumn="tenant_id" tenantParam="tenant">
+  <select id="read" resultType="array">
+    SELECT id FROM samples WHERE label = '/*! OR id = 2 */' OR label = '/*M! OR id = 3 */'
+  </select>
+  <select id="filtered" resultType="array" globalFilter="label = '/*! OR id = 2 */'">
+    SELECT id FROM samples <if test="ordered">ORDER BY id</if>
+  </select>
+</mapper>
+XML);
+        $plan = $mapping->statement('read')->sql;
+        self::assertSame([], $plan->alternatives);
+        self::assertFalse($mapping->statement('filtered')->sql->useClientSyntax);
+        self::assertSame([], $mapping->statement('filtered')->sql->alternatives);
+        self::assertSame("SELECT id FROM samples WHERE (label = '/*! OR id = 2 */' OR label = '/*M! OR id = 3 */')"
+            . ' AND tenant_id = :tenant', $plan->primary->sql);
+    }
+
+    public function testFixedPostgresAndSqliteTreatTheSameFilterAsPlainComment(): void
+    {
+        foreach ([SqlDialect::PgSql, SqlDialect::Sqlite] as $target) {
+            $mapping = (new MappingCompiler())->compileXml(<<<'XML'
+<mapper namespace="Test\Generated\PlainComments" globalFilter="active = 1 /*! OR id = 2 */">
+  <select id="read" resultType="array">SELECT id FROM samples WHERE id = #{id}</select>
+</mapper>
+XML, dialect: $target);
+            $plan = $mapping->statement('read')->sql;
+            self::assertFalse($plan->useClientSyntax);
+            self::assertSame('SELECT id FROM samples WHERE id = :id AND active = 1 /*! OR id = 2 */', $plan->primary->sql);
+        }
+    }
+
     public function testOffsetColumnAndPaginationWithATenantFilter(): void
     {
         $clients = new ClientRegistry();
@@ -87,7 +187,8 @@ XML, dialect: SqlDialect::MySql);
         $clients = new ClientRegistry();
         $clients->register('default', static fn() => $client);
         $access = new $mapping->symbols->dataAccess($clients);
-        foreach (['WHERE (active', '/* open', '/*! WHERE active */', 'WHERE hidden = 1)'] as $suffix) {
+        foreach (['WHERE (active', '/* open', '/*! WHERE active */', 'WHERE hidden = 1)',
+            'WHERE id = 1 /*! OR id = 2 */', 'WHERE id = 1 /*M! OR id = 2 */'] as $suffix) {
             try {
                 $access->read(tenant: 2, suffix: $suffix);
                 self::fail('Expected a composition error');

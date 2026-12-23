@@ -7,24 +7,39 @@ namespace Archetype\Tool;
 final readonly class SchemaMigration
 {
     public string $id;
+    public ?string $oppositeId;
+    /** @var 'up'|'down' */
     public string $direction;
     public ?string $actor;
     public string $mode;
     public string $txScope;
     public bool $transactional;
 
-    /** @param list<string> $statements */
+    /**
+     * @param list<string> $statements
+     * @param list<string> $oppositeStatements SQL for the other direction of the same diff.
+     */
     public function __construct(
         public SchemaOptions $options,
         public string $driver,
         public array $statements,
+        array $oppositeStatements = [],
     ) {
         $this->txScope = SchemaApplyPolicy::transactionScope($options);
         $this->transactional = $driver === 'pgsql' && $this->txScope !== 'none';
-        $this->direction = $options->rollback ? 'down' : 'up';
-        $this->id = sha1($this->direction . "\n" . implode(";\n", $statements));
+        $this->direction = $options->direction;
+        $this->id = self::historyId($this->direction, $statements);
+        $this->oppositeId = $oppositeStatements === []
+            ? null
+            : self::historyId($options->oppositeDirection, $oppositeStatements);
         $this->actor = self::actor($options->actor);
         $this->mode = $options->preflightOnly ? 'preflight' : ($options->dryRun ? 'dry-run' : 'execute');
+    }
+
+    /** @param list<string> $statements */
+    private static function historyId(string $direction, array $statements): string
+    {
+        return sha1($direction . "\n" . implode(";\n", $statements));
     }
 
     public function supportsTransactionScope(): bool

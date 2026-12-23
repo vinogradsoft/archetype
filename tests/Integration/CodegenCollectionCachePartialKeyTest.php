@@ -67,6 +67,16 @@ XML;
             GeneratedClasses::load((new StubGenerator())->generate($mapping));
             self::$registries[$prefix] = $mapping->symbols->registry;
         }
+        $xml = strtr(sprintf(self::XML, 'BulkMove', BulkPartialKeyRepository::class, 'SET post_id = #{comment.postId}'), [
+            'cacheUsage="read_only"' => 'cacheUsage="read_write" resultMap="Comment" ownership="owned"
+                updateBatch="moveComments" updateBatchParam="items"',
+            '</mapper>' => '<update id="moveComments" bulkParam="items">
+                UPDATE comments SET post_id = #{items.postId} WHERE id = #{items.id}
+            </update></mapper>',
+        ]);
+        $mapping = (new MappingCompiler())->compileXml($xml);
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
+        self::$registries['BulkMove'] = $mapping->symbols->registry;
     }
 
     public function testIndependentConditionsCannotProveWhichCompositeKeyWasWritten(): void
@@ -94,6 +104,8 @@ XML;
                 }
             }
         }
+        yield 'batch statement' => ['BulkMove', null, false, false];
+        yield 'batch graph' => ['BulkMove', null, true, false];
     }
 
     /** @dataProvider writes */
@@ -133,7 +145,13 @@ XML;
         $db->setLogger(static function (string $kind) use (&$sql): void {
             $sql[] = $kind;
         });
-        if ($graph) {
+        if ($variant === 'BulkMove') {
+            $post = new PartialKeyPost();
+            $post->id = 1;
+            $post->tenantId = 7;
+            $post->comments = [$comment];
+            $graph ? $writer->updateGraph($post) : $writer->moveComments($post->comments);
+        } elseif ($graph) {
             $writer->updateGraph($comment, ...$args);
         } else {
             $writer->updateComment($comment, ...$args);
@@ -142,7 +160,8 @@ XML;
         self::assertSame([['tenant_id' => 7, 'post_id' => 2]], $db->select('SELECT tenant_id, post_id FROM comments'));
         self::assertSame(8, $comment->tenantId);
         $snapshot = $writer->sessionContext()->snapshotMap->get(PartialKeyComment::class, '10');
-        self::assertSame($managed ? ['tenantId' => 7, 'postId' => 2] : ($graph ? ['postId' => 2] : null), $snapshot);
+        $partial = $graph && $variant !== 'BulkMove' ? ['postId' => 2] : null;
+        self::assertSame($managed ? ['tenantId' => 7, 'postId' => 2] : $partial, $snapshot);
         self::assertSame(2, $logger->summary()['evictions']);
         self::assertFalse($reader->containsCollection($relation, $old));
         self::assertFalse($reader->containsCollection($relation, $new));
@@ -166,6 +185,11 @@ interface PartialKeyReads
 interface StaticPartialKeyRepository extends PartialKeyReads
 {
     public function updateComment(PartialKeyComment $comment): int;
+}
+
+interface BulkPartialKeyRepository extends StaticPartialKeyRepository
+{
+    public function moveComments(iterable $items): int;
 }
 
 interface PartialKeyRepository extends PartialKeyReads

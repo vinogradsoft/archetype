@@ -111,33 +111,50 @@ final readonly class CollectionKeyResolver
      */
     public function verifyWrite(
         StatementIr $statement,
-        CrudEvictionPlan $plan,
+        CrudEvictionPlan|BatchEvictionPlan $plan,
         array $columns,
         array $properties,
     ): void {
-        if ($statement->kind === StatementIr::KIND_INSERT) {
-            return;
+        $insert = $statement->kind === StatementIr::KIND_INSERT;
+        if ($plan instanceof BatchEvictionPlan) {
+            $identity = StatementKeyPlan::forEntity(
+                array_combine($plan->map->getIdColumns(), $plan->map->getIdProperties()), parameter: $plan->batchParam,
+            );
+            $current = $plan->current !== null && ($insert || $plan->mutationType === 'update_batch')
+                ? StatementKeyPlan::forEntity($plan->current->paramProperties, parameter: $plan->batchParam) : null;
+        } else {
+            if ($insert) {
+                return;
+            }
+            $identity = $plan->snapshotFields !== null ? $plan->identity : null;
+            $identity ??= $plan->lookup !== null ? $plan->recovery : null;
+            $current = $plan->current;
         }
-        $identity = $plan->snapshotFields !== null ? $plan->identity : null;
-        if ($identity !== null || $plan->lookup !== null) {
-            $this->verifyIdentity($statement, $plan->map, $plan->relationId, $identity ?? $plan->recovery);
+        if ($identity !== null) {
+            $this->verifyIdentity($statement, $plan->map, $plan->relationId, $identity);
         }
-        if ($statement->kind !== StatementIr::KIND_UPDATE || $plan->current === null) {
+        if ($current === null || $statement->kind === StatementIr::KIND_DELETE) {
             return;
         }
 
         $assignments = $this->analyzer->analyze($statement)->assignments;
-        foreach ($plan->current->paramSources as $source) {
+        foreach ($current->paramSources as $source) {
             $name = $source['paramName'];
             $property = $properties[$name] ?? null;
+            $found = false;
             foreach ($this->candidates($statement, $plan->map, $columns[$name], $property) as $column) {
                 $target = strtoupper($column);
+                $found = $found || isset($assignments[$target]);
                 if ($assignments === null || (isset($assignments[$target])
                     && !$this->matchesInput($statement, $source, $assignments[$target]))) {
+                    $clause = $insert ? 'INSERT' : 'SET';
                     throw StatementPlanException::collectionMutation(
-                        $statement, $plan->relationId, "SET column '{$column}' bound directly to the current key '{$name}'",
+                        $statement, $plan->relationId, "{$clause} column '{$column}' bound directly to the current key '{$name}'",
                     );
                 }
+            }
+            if ($insert && !$found) {
+                throw StatementPlanException::collectionMutation($statement, $plan->relationId, "INSERT missing key '{$name}'");
             }
         }
     }
@@ -157,6 +174,19 @@ final readonly class CollectionKeyResolver
             $alias = $argument['column'] ?? $source['paramName'];
             $property = $argument['property'] ?? $ids[$index];
             $column = $write->byPath[$property] ?? $lookup->columns[$alias] ?? $alias;
+            $assignment = $facts->assignments[strtoupper($column)] ?? null;
+            $insert = $statement->kind === StatementIr::KIND_INSERT;
+            if ($insert || ($statement->write?->bulkParam !== null && $assignment !== null)) {
+                if (!$this->matchesInput($statement, $source, $assignment ?? false)) {
+                    $clause = $insert ? 'INSERT' : 'SET';
+                    throw StatementPlanException::collectionMutation(
+                        $statement, $relationId, "{$clause} column '{$column}' bound directly to the ID '{$property}'",
+                    );
+                }
+            }
+            if ($insert) {
+                continue;
+            }
             $tokens = $facts->predicates[strtoupper($column)] ?? [];
             if ($tokens === [] && $write === null && $lookup === null && $property !== $alias) {
                 $tokens = $facts->predicates[strtoupper($property)] ?? [];
@@ -173,7 +203,8 @@ final readonly class CollectionKeyResolver
     private function matchesInput(StatementIr $statement, array $source, string|false $path): bool
     {
         $input = $path === false ? null : ($this->bindings[$statement->id]->inputs[$path] ?? null);
-        return $input?->source === InputSource::Argument
+        $kind = $source['sourceParam'] === $statement->write?->bulkParam ? InputSource::BulkItem : InputSource::Argument;
+        return $input?->source === $kind
             && $input->root === $source['sourceParam'] && $input->property() === $source['property'];
     }
 

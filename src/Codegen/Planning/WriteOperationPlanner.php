@@ -34,12 +34,6 @@ final readonly class WriteOperationPlanner
             $refresh = null;
             if ($linked->graph->enabled && $map->getCacheUsage() === ResultMapIr::CACHE_USAGE_READ_WRITE) {
                 $refresh = $linked->lookups[$map->getDiscriminatorRootId() ?? $id] ?? null;
-                foreach ([...$inserts, ...$updates[$id]] as $write) {
-                    if ($refresh?->client !== $write->client) {
-                        $refresh = null;
-                        break;
-                    }
-                }
             }
             $insert = $inserts === [] ? null : InsertKeyPlanner::forGraph($mapper, $map, $inserts, $fields[$id]);
             $methods = $linked->symbols->methods($map);
@@ -91,13 +85,11 @@ final readonly class WriteOperationPlanner
         }
         $mapper = $linked->mapper;
         $kind = $statements[0]->kind;
-        $client = $statements[0]->client;
+        $clients = [];
         $tracksIdentity = $map->getIdProperties() !== [];
         $steps = [];
         foreach ($statements as $index => $statement) {
-            if ($client !== $statement->client) {
-                $client = null;
-            }
+            $clients[$statement->client] = $statement->client;
             $id = $statement->id;
             $mask = $fields->masks[$id] ?? null;
             $viaMapper = WriteGraph::usesMapper($map, $statement);
@@ -118,16 +110,21 @@ final readonly class WriteOperationPlanner
                 version: $version,
             );
         }
-        $evictions = $this->mutations->planWriteGraphEmission($map, $cache, $statements, $insert);
+        $upsert = $insert !== null && array_any($statements, static fn(StatementIr $s) => $s->insert?->upsert !== null);
+        // The statement covers both outcomes, including keys assigned by RETURNING.
+        $evictions = $upsert ? [] : $this->mutations->planWriteGraphEmission($map, $cache, $statements, $insert);
         $collectionMask = $evictions !== [] && $fields !== null && $fields->masks !== []
             ? array_replace([], ...array_values($fields->masks)) : null;
         $singleRow = $tracksIdentity && $fields !== null && count($steps) === 1
             ? $this->updates->plan($map, $fields, $steps[0]) : null;
-        $snapshot = $tracksIdentity && $kind === StatementIr::KIND_DELETE
-            ? SnapshotAction::EVICT : SnapshotAction::forWrite($tracksIdentity, partial: $singleRow !== null);
+        $snapshot = match (true) {
+            $upsert && $tracksIdentity => SnapshotAction::UNCONFIRMED,
+            $tracksIdentity && $kind === StatementIr::KIND_DELETE => SnapshotAction::EVICT,
+            default => SnapshotAction::forWrite($tracksIdentity, partial: $singleRow !== null),
+        };
         $partial = $fields !== null && $fields->fullOnlyStatement === null;
         return new WriteOperationPlan(
-            $steps, $client, $snapshot,
+            $steps, array_values($clients), $snapshot,
             $partial ? SnapshotAction::forWrite($tracksIdentity, partial: true) : null,
             $evictions, $collectionMask, $partial ? $fields->optimisticVersion : null,
             $insert, $singleRow,

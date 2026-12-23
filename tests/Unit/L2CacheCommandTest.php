@@ -275,7 +275,7 @@ final class L2CacheCommandTest extends TestCase
     }
 
     /** @group security */
-    public function testConsoleEscapesAndLimitsMessagesAfterRemovingControlCharacters(): void
+    public function testConsoleEscapesControlsAndPreservesLiteralNames(): void
     {
         $name = "users\n<info>app</info>\x1b";
         $file = $this->writeBootstrap('console.php');
@@ -302,8 +302,13 @@ final class L2CacheCommandTest extends TestCase
             $tester = new CommandTester($app->find($command));
             $bad = "A\r\nB\0C\x1b" . str_repeat('x', 4200);
             self::assertSame($code, $tester->execute($options + [$option => $bad]));
-            $prefix = "Invalid {$option}, expected repo|any (got 'A\\r\\nB\\0C";
+            $prefix = "Invalid {$option}, expected repo|any (got 'A\\r\\nB\\0C\\x1B";
             self::assertSame(str_pad($prefix, 4096, 'x') . "...\n", $tester->getDisplay(true));
+
+            $prefix = "Invalid {$option}, expected repo|any (got '";
+            $value = str_repeat('x', 4095 - strlen($prefix));
+            self::assertSame($code, $tester->execute($options + [$option => $value . '🌦']));
+            self::assertSame($prefix . $value . "...\n", $tester->getDisplay(true));
         }
     }
 

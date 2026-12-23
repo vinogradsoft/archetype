@@ -55,19 +55,25 @@ final readonly class SqlExpression
         return new self($kind, $offset, array_values($operands));
     }
 
-    /** @return list<string> Paths in first-use order. */
+    /** @return list<string> Unique paths in first-use order. */
     public function getParams(): array
+    {
+        return array_values(array_unique($this->paths()));
+    }
+
+    /** @return list<string> All uses, including multiple reads within one expression. */
+    public function paths(): array
     {
         $paths = [];
         $this->collect($paths);
-        return array_keys($paths);
+        return $paths;
     }
 
-    /** @param array<string, true> $paths */
+    /** @param list<string> $paths */
     private function collect(array &$paths): void
     {
         if ($this->path !== null) {
-            $paths[$this->path] = true;
+            $paths[] = $this->path;
         }
         foreach ($this->operands as $operand) {
             $operand->collect($paths);

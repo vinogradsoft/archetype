@@ -11,6 +11,10 @@ use Archetype\Database\MySqlPdoAccess;
 use Archetype\Database\PdoClient;
 use Archetype\Database\PgSqlPdoAccess;
 use Archetype\Diagnostics\SchemaDiagnostics;
+use Archetype\Policy\PolicyScopeProvider;
+use Archetype\Policy\SqlPolicyScope;
+use Archetype\Query\Query;
+use Archetype\Query\RawExpression;
 use Archetype\Sql\SqlDialect;
 use PHPUnit\Framework\TestCase;
 use Test\Support\GeneratedClasses;
@@ -25,6 +29,159 @@ final class DbE2eSqlCompositionTest extends TestCase
             yield "{$driver} auto" => [$driver, false];
             yield "{$driver} fixed" => [$driver, true];
         }
+    }
+
+    /** @dataProvider engines */
+    public function testPolicyAndNestedQuerySupplyIndependentRepeatedBindings(string $driver, bool $fixed): void
+    {
+        $db = $this->client($driver);
+        $db->update('CREATE TEMPORARY TABLE samples (id INT PRIMARY KEY, tenant_id INT)');
+        $db->update('CREATE TEMPORARY TABLE candidates (id INT PRIMARY KEY)');
+        $db->insert('INSERT INTO samples VALUES (1, 2), (2, 1)');
+        $db->insert('INSERT INTO candidates VALUES (1), (2)');
+        $name = 'PolicyBindings' . $driver . ($fixed ? 'Fixed' : 'Auto');
+        $access = $this->access($db, $fixed ? $db->providerCapabilities()->dialect : null, <<<XML
+<mapper namespace="Test\\Generated\\{$name}" tenantColumn="tenant_id" tenantParam="owner">
+  <select id="read" policyScopeParam="scope" textSubstitution="raw" resultType="array">
+    SELECT id FROM samples WHERE id IN (\${ids}) ORDER BY id
+  </select>
+</mapper>
+XML);
+        $calls = [];
+        $db->setLogger(static function ($kind, $sql, $bind) use (&$calls): void {
+            $calls[] = [$sql, $bind];
+        });
+        $scope = $this->createStub(PolicyScopeProvider::class);
+        $scope->method('providePolicyScope')->willReturn(new SqlPolicyScope('id = :allow_id OR id = :allow_id', [':allow_id' => 2]));
+        $ids = new RawExpression('SELECT id FROM candidates WHERE id = :owner OR id = :owner', [':owner' => 2]);
+        $sql = 'SELECT id FROM samples WHERE id IN (SELECT id FROM candidates WHERE id = :__text_0_0_owner OR id = :__text_0_0_owner)'
+            . ' AND tenant_id = :owner AND (id = :allow_id OR id = :allow_id) ORDER BY id';
+        foreach ([1 => [2], 2 => []] as $owner => $expected) {
+            $rows = $access->read(owner: $owner, scope: $scope, ids: $ids);
+            self::assertSame($expected, array_map('intval', array_column($rows, 'id')));
+            self::assertSame([$sql, ['owner' => $owner, '__text_0_0_owner' => 2, 'allow_id' => 2]], end($calls));
+        }
+        foreach (['owner', ':owner', '::owner', ':__text_0_0_owner'] as $key) {
+            $invalid = $this->createStub(PolicyScopeProvider::class);
+            $invalid->method('providePolicyScope')->willReturnCallback(
+                static fn() => new SqlPolicyScope('id > 0', [$key => 2]),
+            );
+            try {
+                $access->read(owner: 1, scope: $invalid, ids: $ids);
+            } catch (\InvalidArgumentException|\RuntimeException $error) {
+                self::assertStringContainsString('Policy scope binding key', $error->getMessage());
+                self::assertCount(2, $calls);
+                continue;
+            }
+            self::fail('A policy replaced an active binding');
+        }
+    }
+
+    /** @dataProvider engines */
+    public function testFixedAndOptionalFiltersShareTheSameBindings(string $driver, bool $fixed): void
+    {
+        $db = $this->client($driver);
+        $db->update('CREATE TEMPORARY TABLE samples (id INT, tenant_id INT, deleted_at INT)');
+        $db->insert('INSERT INTO samples VALUES (1, 1, NULL), (2, 1, 3), (3, 1, NULL), (1, 2, NULL)');
+        $name = 'CombinedFilters' . $driver . ($fixed ? 'Fixed' : 'Auto');
+        $access = $this->access($db, $fixed ? $db->providerCapabilities()->dialect : null, <<<XML
+<mapper namespace="Test\\Generated\\{$name}" tenantColumn="tenant_id" tenantParam="owner"
+        globalFilter="id = #{range.id} OR id = 2" softDeleteColumn="deleted_at">
+  <select id="read" withDeletedParam="allRows" policyScopeParam="scope" resultType="array">
+    SELECT id FROM samples WHERE id >= #{range__id} ORDER BY id
+  </select>
+</mapper>
+XML);
+        $calls = [];
+        $db->setLogger(static function ($kind, $sql, $bind) use (&$calls): void {
+            $calls[] = [$sql, $bind];
+        });
+        $scope = $this->createStub(PolicyScopeProvider::class);
+        $scope->method('providePolicyScope')->willReturn(new SqlPolicyScope('id >= :start', [':start' => 1]));
+        $head = 'SELECT id FROM samples WHERE id >= :range__id AND tenant_id = :owner AND (id = :range__id_1 OR id = 2)';
+        foreach ([[false, 1, [1]], [true, 1, [1, 2]], [true, 3, [2, 3]]] as [$all, $id, $expected]) {
+            $rows = $access->read(owner: 1, range__id: 1, range: (object)['id' => $id], allRows: $all, scope: $scope);
+            self::assertSame($expected, array_map('intval', array_column($rows, 'id')));
+            self::assertSame([
+                $head . ($all ? '' : ' AND deleted_at IS NULL') . ' AND id >= :start ORDER BY id',
+                ['range__id' => 1, 'range__id_1' => $id, 'owner' => 1, 'start' => 1],
+            ], end($calls));
+        }
+        self::assertCount(3, $calls);
+    }
+
+    /** @dataProvider engines */
+    public function testDynamicPolicyUsesTheKnownDialectForCommentBoundaries(string $driver, bool $fixed): void
+    {
+        $db = $this->client($driver);
+        $db->update('CREATE TEMPORARY TABLE samples (id INT, tenant_id INT)');
+        $db->insert('INSERT INTO samples VALUES (1, 1), (2, 2)');
+        $name = 'DynamicComments' . $driver . ($fixed ? 'Fixed' : 'Auto');
+        $access = $this->access($db, $fixed ? $db->providerCapabilities()->dialect : null, <<<XML
+<mapper namespace="Test\\Generated\\{$name}" tenantColumn="tenant_id" tenantParam="owner">
+  <select id="read" resultType="array">
+    SELECT id FROM samples WHERE id = #{id}
+    <if test="includeNote"> /*! OR id = 2 */</if>
+    ORDER BY id
+  </select>
+</mapper>
+XML);
+        $calls = [];
+        $db->setLogger(static function ($kind, $sql, $bind) use (&$calls): void {
+            $calls[] = [$sql, $bind];
+        });
+        $values = ['id' => 1, 'owner' => 2];
+        $head = 'SELECT id FROM samples WHERE id = :id';
+        $tail = ' AND tenant_id = :owner ORDER BY id';
+        self::assertSame([], $access->read(id: 1, owner: 2, includeNote: false));
+        self::assertSame([[$head . $tail, $values]], $calls);
+        if ($driver === 'MYSQL') {
+            try {
+                $access->read(id: 1, owner: 2, includeNote: true);
+                self::fail('Expected an ambiguous comment to stop composition');
+            } catch (\RuntimeException $error) {
+                self::assertStringContainsString('ambiguous', $error->getMessage());
+                self::assertCount(1, $calls);
+            }
+            return;
+        }
+        self::assertSame([], $access->read(id: 1, owner: 2, includeNote: true));
+        self::assertSame([$head . ' /*! OR id = 2 */' . $tail, $values], $calls[1]);
+        self::assertCount(2, $calls);
+    }
+
+    /** @dataProvider engines */
+    public function testBuilderPredicatesMatchExplicitGroups(string $driver, bool $fixed): void
+    {
+        $db = $this->client($driver);
+        $db->update('CREATE TEMPORARY TABLE samples (id INT, tenant_id INT)');
+        $db->insert('INSERT INTO samples VALUES (1, 2), (2, 1), (2, 1), (3, 1)');
+        $mode = $fixed ? $db->providerCapabilities()->dialect : null;
+        $comment = !$fixed ? '-- ' : ($driver === 'MYSQL' ? '#' : '--');
+        $predicate = "id = ? {$comment}don't bind ?\n OR id = ?";
+        $reference = $db->select('SELECT id FROM samples WHERE (id = 1 OR id = 2) AND tenant_id = 1 ORDER BY id');
+        $groups = $db->select('SELECT id, COUNT(*) AS n FROM samples GROUP BY id, tenant_id'
+            . ' HAVING (id = 1 OR id = 2) AND tenant_id = 1 ORDER BY id');
+        self::assertCount(2, $reference);
+        self::assertSame([2], array_map('intval', array_column($groups, 'n')));
+        $calls = [];
+        $db->setLogger(static function ($kind, $sql, $bind) use (&$calls): void {
+            $calls[] = [$sql, $bind];
+        });
+        $select = Query::select('id', $mode)->from('samples')
+            ->where($predicate, [1, 2])->where("tenant_id = ? /* ? */ AND '?' = '?'", [1])->orderBy('id');
+        $group = Query::select('id, COUNT(*) AS n', $mode)->from('samples')->groupBy('id, tenant_id')
+            ->having($predicate, [1, 2])->having('tenant_id = ? -- tail', [1])->orderBy('id');
+        $nested = Query::select('id', $mode)->from('(SELECT 2 AS id) candidate')
+            ->where('id IN (?)', [$select])->where('id > ?', [0]);
+        self::assertSame($reference, $select->fetchAll($db));
+        self::assertSame($groups, $group->fetchAll($db));
+        self::assertSame([2], array_map('intval', array_column($nested->fetchAll($db), 'id')));
+        $bind = ['__qb0' => 1, '__qb1' => 2, '__qb2' => 1];
+        self::assertSame([
+            [(string)$select, $bind], [(string)$group, $bind],
+            [(string)$nested, ['__qbs0___qb0' => 1, '__qbs0___qb1' => 2, '__qbs0___qb2' => 1, '__qb0' => 0]],
+        ], $calls);
     }
 
     /** @dataProvider engines */
@@ -220,6 +377,17 @@ XML);
 XML);
         self::assertSame([['n' => 7, 'found' => 1, 'any_key' => 1, 'again' => 7]], $access->read(v: 7, key: 'a', cast: '::int'));
         self::assertSame([['n' => 8, 'found' => 0, 'any_key' => 1, 'again' => 8]], $access->read(v: 8, key: 'c', cast: '::int'));
+        $calls = [];
+        $db->setLogger(static function ($kind, $sql, $bind) use (&$calls): void {
+            $calls[] = [$sql, $bind];
+        });
+        $test = Query::raw('SELECT ?::jsonb ?? ?', ['{"a":1}', 'a'], SqlDialect::PgSql);
+        $query = Query::select('n', SqlDialect::PgSql)->from('(SELECT 7 AS n) t')->where('(?)', [$test]);
+        self::assertSame([['n' => 7]], $query->fetchAll($db));
+        self::assertSame([[
+            'SELECT n FROM (SELECT 7 AS n) t WHERE (SELECT :__qbs0___qbr0::jsonb ?? :__qbs0___qbr1)',
+            ['__qbs0___qbr0' => '{"a":1}', '__qbs0___qbr1' => 'a'],
+        ]], $calls);
     }
 
     public function testSessionVariablesRemainAvailableOnMySqlAndMariaDb(): void
@@ -254,6 +422,9 @@ XML);
 <mapper namespace="Test\Generated\PgSamples" tenantColumn="tenant_id" tenantParam="tenant">
   <select id="read" applyTenantScope="false" resultType="array">SELECT 5 /* a /* b */ #{ghost} */ + #{n} AS value</select>
   <select id="deep" applyTenantScope="false" resultType="array">SELECT 5 /* a /* b /* c */ */ WHERE :id ${field} */ + #{n}::int AS value</select>
+  <select id="either" resultType="array">
+    SELECT s.offset FROM samples s WHERE s.offset = #{id} /* a /* b */ don't */ OR s.offset = 11
+  </select>
   <select id="find" resultType="array">
     SELECT s.offset FROM samples s /* a /* b */ ORDER BY fake */
     <if test="threshold != null"> WHERE s.offset &gt; #{threshold}</if> ORDER BY s.offset
@@ -264,6 +435,9 @@ XML);
         self::assertSame(12, (int)$expected[0]['value']);
         self::assertSame($expected, $access->read(7));
         self::assertSame($expected, $access->deep(7));
+        $grouped = $db->select('SELECT s.offset FROM samples s WHERE (s.offset = 8 OR s.offset = 11) AND tenant_id = 3');
+        self::assertSame([11], array_map('intval', array_column($grouped, 'offset')));
+        self::assertSame($grouped, $access->either(id: 8, tenant: 3));
         foreach ([null, 5, 9] as $threshold) {
             $sql = 'SELECT s.offset FROM samples s WHERE tenant_id = 2'
                 . ($threshold === null ? '' : ' AND s.offset > :threshold') . ' ORDER BY s.offset';

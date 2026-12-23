@@ -4,12 +4,15 @@ declare(strict_types=1);
 namespace Archetype\Codegen\Planning;
 
 use Archetype\Codegen\Analysis\MapColumns;
+use Archetype\Codegen\Analysis\PrimaryKeyLookup;
 use Archetype\Codegen\Analysis\RelationQuery;
 use Archetype\Codegen\Ir\MapperIr;
 use Archetype\Codegen\Ir\RelationMapIr;
 use Archetype\Codegen\Ir\ResultMapIr;
 use Archetype\Codegen\Linking\LinkedMapping;
 use Archetype\Codegen\Php\GeneratedNames;
+use Archetype\Sql\SqlBoundaries;
+use Archetype\Sql\SqlBoundSelect;
 
 /**
  * @phpstan-import-type RelationConfig from CollectionCachePlan
@@ -36,6 +39,11 @@ final class L2CollectionCachePlanner
 
             // Distinct maps for one PHP type can share a cache but declare different writes.
             foreach ($this->relationMutationStatements($mapper, $relation) as $mutation) {
+                $columns = $mutation['batchParam'] === null
+                    ? ($config['targetKeyColumns'] ?? $config['paramColumns'])
+                    : CollectionCachePlan::forWrite(
+                        $config, CrudSide::TARGET, $linked->statements[$mutation['statementId']]->statement,
+                    )['paramColumns'];
                 $mutations[$mutation['statementId']][] = [
                     'relationId' => $relationId,
                     'ownerMapId' => $ownerMap->getId(),
@@ -43,7 +51,7 @@ final class L2CollectionCachePlanner
                     'mutationType' => $mutation['mutationType'],
                     'batchParam' => $mutation['batchParam'],
                     'paramOrder' => $config['paramOrder'],
-                    'paramColumns' => $config['paramColumns'],
+                    'paramColumns' => $columns,
                     'ownerProperties' => $config['ownerProperties'],
                     'targetProperties' => $config['targetProperties'],
                     'targetLookup' => $config['targetLookup'],
@@ -124,6 +132,7 @@ final class L2CollectionCachePlanner
         $paramOrder = array_keys($columns);
         $targetId = $targetResultMap->getId();
         $lookup = $linked->lookups[$targetId] ?? null;
+        [$physical, $aliases] = self::targetKeyColumns($query, $lookup) ?? [null, null];
         return [[
             'client' => $query->client,
             'relationId' => $query->cacheId,
@@ -136,12 +145,51 @@ final class L2CollectionCachePlanner
             'paramColumns' => $columns,
             'ownerProperties' => $this->resolveRelationKeyProperties($linked, $ownerMap, $columns),
             'ownerLookup' => $linked->lookups[$ownerMap->getId()] ?? null,
-            'targetProperties' => $this->resolveRelationKeyProperties($linked, $targetResultMap, $columns),
+            'targetProperties' => $this->resolveRelationKeyProperties($linked, $targetResultMap, $aliases ?? $physical ?? $columns),
             'targetLookup' => $lookup,
+            'targetKeyColumns' => $physical,
+            'targetKeyAliases' => $aliases,
             'targetColumns' => $lookup->required ?? MapColumns::rowNames(
                 $targetResultMap, $linked->discriminators[$targetId] ?? null, $linked->resultColumns, $linked->queries,
             ),
         ], $targetId];
+    }
+
+    /**
+     * The owner's id and the member's id may share a name. The loader predicate
+     * identifies which member column holds each part of the owner's key.
+     * @return array{array<string,string>, ?array<string,string>}|null Physical columns for DML and
+     *         aliases for hydration, both keyed by loader parameter in cache key order.
+     */
+    private static function targetKeyColumns(RelationQuery $query, ?PrimaryKeyLookup $lookup): ?array
+    {
+        $read = $query->select;
+        if ($query->batchSelect !== null || $read->isDynamic() || $read->textSubstitution !== null
+            || ($lookup !== null && $read->client !== $lookup->client) || SqlPolicyPlan::needed($read)) {
+            return null;
+        }
+        $sql = $read->sql;
+        $order = stripos($sql, 'order') === false ? null : SqlBoundaries::clausePositions($sql)['order'];
+        $select = SqlBoundSelect::parse($order === null ? $sql : substr($sql, 0, $order));
+        if ($select === null || ($lookup !== null && $select->table !== $lookup->table)
+            || count($select->predicates) !== count($query->columns)) {
+            return null;
+        }
+        $columns = array_flip($select->predicates);
+        if (array_diff_key($query->columns, $columns) !== []) {
+            return null;
+        }
+        $physical = array_replace($query->columns, $columns);
+        $projection = $lookup === null ? array_flip($select->columns ?? []) : [];
+        $aliases = [];
+        foreach ($physical as $param => $column) {
+            $alias = $lookup === null ? ($projection[$column] ?? $column) : $lookup->outputFor($column, null);
+            if ($alias === null) {
+                return [$physical, null];
+            }
+            $aliases[$param] = $alias;
+        }
+        return [$physical, $aliases];
     }
 
     /**

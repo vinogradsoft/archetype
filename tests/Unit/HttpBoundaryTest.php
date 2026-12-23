@@ -246,8 +246,8 @@ final class HttpBoundaryTest extends TestCase
             public function getStatusCode(): int { return 200; }
             public function getBody(): string { return '[]'; }
         };
-        $config = ['headers' => $headers, 'http_client' => $legacy] + self::CONFIG;
-        self::assertNull(HttpClientPolicy::productionViolation($config));
+        self::assertNull(HttpClientPolicy::productionViolation(['headers' => $headers] + self::CONFIG));
+        $config = ['headers' => $headers, 'http_client' => $legacy, 'allow_private_network' => true, 'base_uri' => self::URI];
         self::assertSame([], $this->factory()->create('api', $config)->select('SELECT 1'));
         self::assertSame($expected + ['Content-Type' => 'application/json', 'Accept' => 'application/json'], $legacy->options['headers']);
         $native = new NativeHttpTransport(static function (string $uri, array $options): array {

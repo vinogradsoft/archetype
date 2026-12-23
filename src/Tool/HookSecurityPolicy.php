@@ -304,37 +304,24 @@ final class HookSecurityPolicy
             return;
         }
 
-        $perms = @fileperms($script);
-        if ($perms === false) {
-            throw new ToolException(
-                sprintf("Schema %s hook script permissions could not be read: %s", $stage, $script),
-                $exitCode
-            );
+        $perms = function_exists('fileperms') ? @fileperms($script) : false;
+        $problem = match (true) {
+            $perms === false => 'permissions could not be read',
+            ($perms & 0o002) !== 0 => 'must not be world-writable',
+            ($perms & 0o020) !== 0 => 'must not be group-writable',
+            !function_exists('posix_geteuid') => 'requires POSIX effective UID information',
+            default => null,
+        };
+        if ($problem === null) {
+            $owner = function_exists('fileowner') ? @fileowner($script) : false;
+            $problem = match (true) {
+                $owner === false => 'owner could not be read',
+                $owner !== posix_geteuid() => 'must be owned by current user',
+                default => null,
+            };
         }
-        $mode = $perms & 0o777;
-        if (($mode & 0o002) !== 0) {
-            throw new ToolException(
-                sprintf("Schema %s hook script must not be world-writable (policy=%s): %s", $stage, $hookPolicy, $script),
-                $exitCode
-            );
-        }
-
-        if (function_exists('posix_geteuid')) {
-            $euid = posix_geteuid();
-            if ($euid !== 0) {
-                $owner = @fileowner($script);
-                if ($owner !== false && $owner !== $euid) {
-                    throw new ToolException(
-                        sprintf(
-                            "Schema %s hook script must be owned by current user (policy=%s): %s",
-                            $stage,
-                            $hookPolicy,
-                            $script
-                        ),
-                        $exitCode
-                    );
-                }
-            }
+        if ($problem !== null) {
+            throw new ToolException("Schema {$stage} hook script {$problem} (policy={$hookPolicy}): {$script}", $exitCode);
         }
 
         $this->assertHookShebangAllowedForStrictPolicy($script, $stage, $hookPolicy, $exitCode);

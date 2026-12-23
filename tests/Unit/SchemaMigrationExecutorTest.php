@@ -18,6 +18,7 @@ final class SchemaMigrationExecutorTest extends TestCase
     private SchemaTestTransaction $tx;
     private array $executed = [];
     private array $history = [];
+    private array $opposite = [];
     private array $statusWrites = [];
     private array $failures = [];
     private array $unchanged = [];
@@ -36,7 +37,11 @@ final class SchemaMigrationExecutorTest extends TestCase
             }
             self::assertStringContainsString('FROM schema_migrations', $sql);
             $this->statusReads++;
-            return $this->history === [] ? [] : [$this->history];
+            $rows = $this->history === [] ? [] : [$this->history + ['direction' => 'up']];
+            if ($this->opposite !== []) {
+                array_unshift($rows, $this->opposite + ['direction' => 'down']);
+            }
+            return $rows;
         });
         $this->client->method('insert')->willReturnCallback(function (string $sql, array $values): array {
             self::assertStringContainsString('INSERT INTO schema_migrations', $sql);
@@ -79,7 +84,7 @@ final class SchemaMigrationExecutorTest extends TestCase
     {
         $options = new SchemaOptions('apply', txScope: $scope, lockTimeoutSeconds: 0, stopOnError: $stop,
             retryAttempts: $retry, retryBaseDelayMs: 1, force: $force);
-        $migration = new SchemaMigration($options, 'pgsql', ['one', 'two', 'three']);
+        $migration = new SchemaMigration($options, 'pgsql', ['one', 'two', 'three'], ['undo']);
         return (new SchemaMigrationExecutor($this->client))->execute($migration);
     }
 
@@ -306,13 +311,70 @@ final class SchemaMigrationExecutorTest extends TestCase
         self::assertSame([], $this->tx->events);
     }
 
-    public function testACompetingClaimCannotSilentlyStartAnotherAttempt(): void
+    public static function competingClaims(): iterable
     {
-        $this->history = ['status' => 'failed'];
+        yield 'retry of a failed row' => ['pgsql', 'failed', false];
+        yield 'PostgreSQL counts matched rows' => ['pgsql', 'running', true];
+        yield 'MySQL would have changed the status' => ['mysql', 'failed', true];
+    }
+
+    /** @dataProvider competingClaims */
+    public function testACompetingClaimCannotSilentlyStartAnotherAttempt(string $driver, string $previous, bool $force): void
+    {
+        $this->history = ['status' => $previous];
         $this->unchanged['running'] = ['status' => 'running'];
-        self::assertStringContainsString('history changed', $this->failure()->getMessage());
+        $migration = new SchemaMigration(new SchemaOptions('apply', force: $force), $driver, ['one']);
+        try {
+            (new SchemaMigrationExecutor($this->client))->execute($migration);
+            self::fail('A zero row count must reject the stale claim.');
+        } catch (ToolException $failure) {
+            self::assertSame(ToolException::EXIT_DB, $failure->exitCode());
+            self::assertStringContainsString('history changed', $failure->getMessage());
+        }
+        self::assertSame(1, $this->statusReads);
         self::assertSame([], $this->executed);
         self::assertSame([], $this->tx->events);
+    }
+
+    public function testFailedOrUnconfirmedRollbackDoesNotReactivateASuccessfulMigration(): void
+    {
+        $this->history = ['status' => 'success', 'success_id' => 'first'];
+        $this->opposite = ['status' => 'failed'];
+        self::assertNull($this->execute());
+        foreach (['running', 'unknown'] as $status) {
+            $this->opposite = ['status' => $status];
+            self::assertStringContainsString($status, $this->failure()->getMessage());
+        }
+        self::assertSame([], $this->executed);
+        self::assertSame([], $this->statusWrites);
+    }
+
+    public function testOnlyTheInverseOfTheObservedSuccessCanReactivateIt(): void
+    {
+        $this->history = ['status' => 'success', 'success_id' => 'first'];
+        $this->opposite = ['status' => 'success', 'success_id' => 'second', 'reverses_id' => 'first'];
+        self::assertSame('success', $this->execute()['status']);
+        $third = $this->history['success_id'];
+        self::assertNotSame('first', $third);
+        self::assertSame('second', $this->history['reverses_id']);
+        self::assertNull($this->execute());
+
+        // The same rollback SQL was later used with a different forward migration.
+        $this->opposite = ['status' => 'success', 'success_id' => 'another', 'reverses_id' => 'unrelated'];
+        self::assertStringContainsString('--force', $this->failure()->getMessage());
+        self::assertSame(['one', 'two', 'three'], $this->executed);
+    }
+
+    public function testUnlinkedLegacySuccessesRequireReviewBeforeRunningEitherDirection(): void
+    {
+        $this->history = ['status' => 'SUCCESS'];
+        $this->opposite = ['status' => 'success'];
+        self::assertStringContainsString('order', $this->failure()->getMessage());
+        self::assertSame([], $this->executed);
+        self::assertSame([], $this->statusWrites);
+        self::assertSame('success', $this->execute(force: true)['status']);
+        self::assertNotEmpty($this->history['reverses_id']);
+        self::assertNull($this->execute());
     }
 
     public function testMissingFinalRowDoesNotTriggerRollbackOrReplay(): void

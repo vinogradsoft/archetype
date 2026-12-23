@@ -12,6 +12,7 @@ use Archetype\Codegen\Ir\ResultMapIr;
 use Archetype\Codegen\Ir\StatementIr;
 use Archetype\Codegen\Ir\WriteMapIr;
 use Archetype\Codegen\Linking\LinkedMapping;
+use Archetype\Codegen\Linking\LinkedStatement;
 use Archetype\Codegen\MappingException;
 
 final class MapperValidator
@@ -30,6 +31,8 @@ final class MapperValidator
         $this->validateMapper($linked);
         InterfaceParamValidator::validate($linked);
         (new RelationStatementValidator())->validate($linked);
+        $this->validateRelationGraph($linked);
+        $this->validateRelationColumnCollisions($linked);
         (new ReturnTypeValidator($linked->dialect))->validate($linked);
         $this->validateLookupScope($linked);
         if ($requireAllMethods) {
@@ -76,23 +79,31 @@ final class MapperValidator
         $selects = new SelectContractValidator($linked->dialect);
         $selects->validateDefinitions($linked);
 
-        foreach ($mapper->getWriteMaps() as $writeMap) {
-            $propertyMapId = $writeMap->getPropertyMapId();
-            if ($propertyMapId !== null && $mapper->getPropertyMap($propertyMapId) === null) {
-                throw new MappingException("Unknown propertyMap id: {$propertyMapId}");
-            }
-        }
-
         foreach ($linked->resultColumns as $columns) {
             $this->validateColumns($columns);
         }
-        foreach ($linked->writeColumns as $columns) {
+        foreach ($linked->writeColumns as $id => $columns) {
+            $propertyMapId = $columns->map->getPropertyMapId();
+            if ($propertyMapId !== null) {
+                $properties = $mapper->getPropertyMap($propertyMapId);
+                if ($properties === null) {
+                    throw (new MappingException("Unknown propertyMap id: {$propertyMapId}"))->inDefinition('writeMap', $id);
+                }
+                if (ltrim($properties->getType(), '\\') !== $columns->type) {
+                    throw (new MappingException(
+                        "propertyMap '{$propertyMapId}' must match writeMap '{$id}' type '{$columns->type}'"
+                    ))->inDefinition('writeMap', $id);
+                }
+            }
             $this->validateColumns($columns);
         }
 
         foreach ($linked->statements as $method) {
             try {
                 $policies->validateBindings($method->statement);
+                if ($method->writeMap !== null && $mapper->getInterface() === null) {
+                    $this->validateGeneratedWriteParam($method);
+                }
                 if ($method->statement->select !== null) {
                     $selects->validateStatement($linked->features, $method);
                 } elseif ($method->statement->insert !== null) {
@@ -104,6 +115,28 @@ final class MapperValidator
         }
         $policies->validateResultCacheEvictRegions($mapper, $linked->features->queryRegions);
         $this->validateResultMaps($linked);
+    }
+
+    /** Without a signature, bare names are arguments and a bulk item is not the collection itself. */
+    private function validateGeneratedWriteParam(LinkedStatement $method): void
+    {
+        $statement = $method->statement;
+        $write = $statement->write;
+        $name = $write->writeParam;
+        if ($name === null || !array_any($method->paths, static fn(array $path): bool => $path[0] === $name && $path[1] !== null)) {
+            $param = $name === null ? 'writeParam' : "writeParam '{$name}'";
+            throw new MappingException(
+                "Without an interface, writeMap '{$write->writeMapId}' requires an object path for {$param}. "
+                . 'Use writeParam="item" with a path such as #{item.field}.'
+            );
+        }
+        if ($name === $write->bulkParam || isset($statement->inputs->foreachCollections[$name])
+            || in_array($name, $statement->inputs->params, true)
+            || in_array($name, $statement->insert->selectKey->inputs->params ?? [], true)) {
+            throw new MappingException(
+                "Object writeParam '{$name}' for writeMap '{$write->writeMapId}' cannot be a collection or scalar SQL binding."
+            );
+        }
     }
 
     private function validateResultMaps(LinkedMapping $linked): void
@@ -165,8 +198,6 @@ final class MapperValidator
         $this->validateRelationDetachLinks($mapper);
         $this->validateRelationLinkStatements($mapper, $graph);
         $this->validateOwnedRelationGraph($mapper, $graph);
-        $this->validateRelationGraph($mapper);
-        $this->validateRelationColumnCollisions($linked);
     }
 
     private function isNonConcreteType(string $type): bool
@@ -373,17 +404,19 @@ final class MapperValidator
         }
     }
 
-    private function validateRelationGraph(MapperIr $mapper): void
+    private function validateRelationGraph(LinkedMapping $linked): void
     {
-        foreach ($mapper->getResultMaps() as $resultMap) {
-            $this->validateRelationGraphRecursive($mapper, $resultMap, []);
+        $active = $done = [];
+        foreach ($linked->features->relationMaps as $id => $_) {
+            $this->checkReadPath($linked, $id, $active, $done);
         }
     }
 
     private function validateOwnedRelationGraph(MapperIr $mapper, WriteGraph $graph): void
     {
+        $active = $done = [];
         foreach ($mapper->getResultMaps() as $resultMap) {
-            $this->validateOwnedRelationGraphRecursive($graph, $resultMap, []);
+            $this->checkOwnedPath($graph, $resultMap, $active, $done);
         }
     }
 
@@ -400,42 +433,63 @@ final class MapperValidator
     }
 
     /**
-     * @param string[] $path
+     * Every invocation for a map expands the same relations, even when L1 returns an existing instance.
+     * Removing explicitly bounded transitions must leave a DAG. Check their targets as roots too.
+     * @param array<string, string> $active Map ID to the outgoing step on this path.
+     * @param array<string, true> $done
      */
-    private function validateRelationGraphRecursive(MapperIr $mapper, ResultMapIr $resultMap, array $path): void
+    private function checkReadPath(LinkedMapping $linked, string $id, array &$active, array &$done): void
     {
-        $id = $resultMap->getId();
-        if (in_array($id, $path, true)) {
-            $path[] = $id;
-            throw new MappingException('Cyclic resultMap relation: ' . implode(' -> ', $path));
+        if (isset($done[$id])) {
+            return;
         }
-
-        $path[] = $id;
-        foreach ($this->joinedRelations($mapper, $resultMap) as [, $target]) {
-            $this->validateRelationGraphRecursive($mapper, $target, $path);
+        foreach ($linked->readRelations($id) as [$owner, $relation, $query]) {
+            $target = $query === null ? $relation->getJoinedResultMapId() : $query->eagerMapId;
+            if ($target === null || isset($done[$target]) || ($query !== null && $relation->getMaxDepth() !== null)) {
+                continue;
+            }
+            $load = $query === null ? 'JOIN' : ($query->batchSelect === null ? 'select ' : 'batch ') . $query->source->id;
+            $case = $id === $owner->getId() ? '' : "{$id} case ";
+            $active[$id] = "{$case}{$owner->getId()}.{$relation->getProperty()} [{$load}]";
+            if (isset($active[$target])) {
+                $path = implode(' -> ', [...$active, $target]);
+                throw (new MappingException(
+                    "Cyclic resultMap relation: {$path}. Use backref for an existing owner or bound a recursive select with maxDepth."
+                ))->inDefinition('resultMap', $owner->getId(), property: $relation->getProperty());
+            }
+            $this->checkReadPath($linked, $target, $active, $done);
+            unset($active[$id]);
         }
+        $done[$id] = true;
     }
 
     /**
-     * @param string[] $path
+     * Ownership follows write targets, including discriminator cases, regardless of read boundaries.
+     * @param array<string, true> $active
+     * @param array<string, true> $done
      */
-    private function validateOwnedRelationGraphRecursive(WriteGraph $graph, ResultMapIr $resultMap, array $path): void
+    private function checkOwnedPath(WriteGraph $graph, ResultMapIr $resultMap, array &$active, array &$done): void
     {
         $id = $resultMap->getId();
-        if (in_array($id, $path, true)) {
-            $path[] = $id;
-            throw new MappingException('Cyclic owned relation: ' . implode(' -> ', $path));
+        if (isset($done[$id])) {
+            return;
         }
-        $path[] = $id;
-
-        foreach (array_merge($resultMap->getAssociations(), $resultMap->getCollections()) as $relation) {
+        $active[$id] = true;
+        foreach ([...$resultMap->getAssociations(), ...$resultMap->getCollections()] as $relation) {
             if ($relation->getOwnership() !== RelationMapIr::OWNERSHIP_OWNED) {
                 continue;
             }
             foreach ($graph->targets($resultMap, $relation) as $target) {
-                $this->validateOwnedRelationGraphRecursive($graph, $target, $path);
+                if (isset($active[$target->getId()])) {
+                    $path = implode(' -> ', [...array_keys($active), $target->getId()]);
+                    throw (new MappingException("Cyclic owned relation: {$path}"))
+                        ->inDefinition('resultMap', $id, property: $relation->getProperty());
+                }
+                $this->checkOwnedPath($graph, $target, $active, $done);
             }
         }
+        unset($active[$id]);
+        $done[$id] = true;
     }
 
     private function validateRelationColumnCollisions(LinkedMapping $linked): void

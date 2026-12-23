@@ -26,7 +26,8 @@ final class CodegenPolicyScopeIntegrationTest extends TestCase
 
         $dataAccess = new GeneratedClassSource($files[$dataAccessPath], $mapping->symbols->dataAccess);
         $methodBlock = $dataAccess->publicMethod('findVisiblePosts');
-        $this->assertStringContainsString("appendWhereClause(\$sql, 'status = \\'published\\'')", $methodBlock);
+        $this->assertStringContainsString("FROM posts WHERE status = 'published'", $methodBlock);
+        $this->assertSame(1, substr_count($methodBlock, 'appendWhereClause('));
         $this->assertStringContainsString('$__policyScope = $scope->providePolicyScope();', $methodBlock);
         $this->assertStringContainsString('appendWhereClause($sql, $__policyWhere)', $methodBlock);
         $this->assertStringContainsString('foreach ($__policyBind as $__k => $__v)', $methodBlock);

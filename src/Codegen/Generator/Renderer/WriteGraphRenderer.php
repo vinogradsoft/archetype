@@ -36,6 +36,47 @@ final readonly class WriteGraphRenderer
         return new RelationWriteRenderer($this->context, $this->access, $state);
     }
 
+    /**
+     * @param string[] $setup
+     * @return string[]
+     */
+    private function prepareOperation(
+        WriteStateRenderer $state,
+        ResultMapIr $map,
+        WriteOperationPlan $operation,
+        array $setup,
+    ): array {
+        if (!$operation->managesState()) {
+            return $setup;
+        }
+        $publish = $operation->evictions !== [] || ($map->hasCache() && $operation->snapshot !== SnapshotAction::EVICT);
+        if ($setup !== [] && array_any($operation->steps, fn(GraphWriteStep $step): bool =>
+            $this->context->mapping->dml($step->statementId)->guardBindings
+        )) {
+            $setup = WriteStateRenderer::guardSetup($state->scope, '$__tx', $setup);
+        }
+        return [...$state->prepareWrite(self::writer($operation->clients), $publish), ...$setup];
+    }
+
+    /** @param non-empty-list<string> $clients */
+    private static function writer(array $clients): string
+    {
+        $executors = array_map(WriteStateRenderer::transactionExpr(...), $clients);
+        return count($executors) === 1 ? $executors[0]
+            : '\\Archetype\\Database\\TransactionScope::sharedWriter(' . implode(', ', $executors) . ')';
+    }
+
+    /** @return list<string> */
+    private function checkCascade(ResultMapIr $map, string $kind): array
+    {
+        $lines = [];
+        foreach ($this->plan->preflight[$map->getId()][$kind] ?? [] as $clients) {
+            $tx = self::writer($clients);
+            $lines[] = "\\Archetype\\Database\\TransactionScope::activeHooks({$tx});";
+        }
+        return $lines;
+    }
+
     /** @return array{string[], string[]} */
     private function collectionEvictions(
         WriteStateRenderer $state,
@@ -46,10 +87,7 @@ final readonly class WriteGraphRenderer
         if ($operation->evictions === []) {
             return [[], []];
         }
-        $collections = new CollectionMutationRenderer(
-            $this->context, $this->access, $this->l2CacheSyncRenderer, $state->scope,
-        );
-        return $collections->renderGraph($map, $operation, $fields);
+        return $state->collections()->renderGraph($map, $operation, $fields);
     }
 
     /** @return list<string> */
@@ -110,7 +148,6 @@ final readonly class WriteGraphRenderer
         $entityType = '\\' . ltrim($resultMap->getType(), '\\');
         $entityVar = '$entity';
         $identityTypeLiteral = $this->context->identityTypeLiteral($resultMap);
-        $cacheSyncClient = $operation->client;
 
         $lines = [];
         $captureKey = $insert->capture !== null;
@@ -123,13 +160,19 @@ final readonly class WriteGraphRenderer
         } else {
             $lines = $state->renderWriteIdentity($resultMap, $entityVar);
         }
-        array_push($lines, ...$relations->renderSteps($write, $write->relations->insertBefore));
+        $setup = [
+            ...$this->checkCascade($resultMap, 'insert'),
+            ...$relations->renderSteps($write, $write->relations->insertBefore),
+        ];
 
         $snapshot = $this->context->methods($resultMap)->snapshot;
         $captureSnapshot = "\$__writeSnapshot = \$this->{$snapshot}({$entityVar});";
-        if ($operation->snapshot === SnapshotAction::REPLACE && !$insert->snapshotAfter) {
-            $lines[] = $captureSnapshot;
+        $needsSnapshot = $operation->snapshot === SnapshotAction::REPLACE
+            || array_any($operation->steps, static fn(GraphWriteStep $step): bool => $step->checkSnapshot);
+        if ($needsSnapshot && !$insert->snapshotAfter) {
+            $setup[] = $captureSnapshot;
         }
+        array_push($lines, ...$this->prepareOperation($state, $resultMap, $operation, $setup));
         $call = $this->renderStatementCall($state, $first, $resultMap, $entityVar, $captureKey ? '$__insertResult' : null);
         $lines = array_merge($lines, $call);
 
@@ -150,10 +193,10 @@ final readonly class WriteGraphRenderer
         } else {
             array_push($lines, ...$state->renderWriteKeyCheck($resultMap));
         }
-        if ($insert->snapshotAfter) {
+        if ($needsSnapshot && $insert->snapshotAfter) {
             $lines[] = $captureSnapshot;
         }
-        foreach ($insert->snapshotPatch as $key => $path) {
+        foreach ($needsSnapshot ? $insert->snapshotPatch : [] as $key => $path) {
             $lines[] = '$__writeSnapshot[' . var_export($key, true) . '] = '
                 . $state->renderReadExpr($resultMap, $entityVar, $path) . ';';
         }
@@ -166,11 +209,12 @@ final readonly class WriteGraphRenderer
         }
         if ($operation->snapshot === SnapshotAction::REPLACE) {
             $lines[] = "if (\$__key !== null) {";
-            $lines[] = '    $__tx = ' . $state->transactionExpr($statement->client) . ';';
-            foreach ($state->renderStoredIdentity($resultMap, $cacheSyncClient, insert: true) as $line) {
+            foreach ($state->renderStoredIdentity($resultMap, $operation->client, insert: true) as $line) {
                 $lines[] = '    ' . $line;
             }
             $lines[] = "}";
+        } elseif ($operation->snapshot === SnapshotAction::UNCONFIRMED) {
+            $lines[] = '$this->snapshotStore->recordGraphWrite($entity, $__key, []);';
         }
 
         array_push($lines, ...$relations->renderSteps($write, $write->relations->insertAfter));
@@ -209,6 +253,7 @@ PHP;
             $lines[] = '    return [];';
             $lines[] = '}';
         }
+        array_push($lines, ...$this->checkCascade($map, 'update'));
         array_push($lines, ...$relations->renderSteps($write, $owned->updateBefore, $partial));
         if ($partial) {
             $update = $this->context->methods($map)->updateFields;
@@ -273,7 +318,7 @@ PHP;
         [$collectionCacheSetup, $collectionCacheAction] = $this->collectionEvictions(
             $state, $resultMap, $operation, $collectionFieldsVar,
         );
-        $lines = array_merge($lines, $collectionCacheSetup);
+        array_push($lines, ...$this->prepareOperation($state, $resultMap, $operation, $collectionCacheSetup));
 
         array_push($lines, ...$this->updateSteps($state, $resultMap, $operation, partial: false));
         $lines = array_merge($lines, $collectionCacheAction);
@@ -326,7 +371,7 @@ PHP;
         [$collectionCacheSetup, $collectionCacheAction] = $this->collectionEvictions(
             $state, $resultMap, $operation, '$fields',
         );
-        $lines = array_merge($lines, $collectionCacheSetup);
+        array_push($lines, ...$this->prepareOperation($state, $resultMap, $operation, $collectionCacheSetup));
 
         array_push($lines, ...$this->updateSteps($state, $resultMap, $operation, partial: true));
         $lines = array_merge($lines, $collectionCacheAction);
@@ -401,22 +446,21 @@ PHP;
         $entityType = '\\' . ltrim($resultMap->getType(), '\\');
         $entityVar = '$entity';
         $lines = $state->renderWriteIdentity($resultMap, $entityVar);
-        array_push($lines, ...$relations->renderSteps($write, $write->relations->deleteBefore));
-        $client = $operation->client;
         [$collectionCacheSetup, $collectionCacheAction] = $this->collectionEvictions(
             $state, $resultMap, $operation,
         );
-        $lines = array_merge($lines, $collectionCacheSetup);
+        array_push($lines, ...$this->prepareOperation($state, $resultMap, $operation, [
+            ...$this->checkCascade($resultMap, 'delete'),
+            ...$relations->renderSteps($write, $write->relations->deleteBefore),
+            ...$collectionCacheSetup,
+        ]));
         foreach ($operation->steps as $step) {
             array_push($lines, ...$this->renderStatementCall($state, $step, $resultMap, $entityVar));
             array_push($lines, ...$state->renderWriteKeyCheck($resultMap));
         }
         if ($operation->snapshot === SnapshotAction::EVICT) {
             $lines[] = "if (\$__key !== null) {";
-            $lines[] = '    $__tx = ' . $state->transactionExpr($client) . ';';
-            foreach ($state->renderIdentityEviction($resultMap, $client) as $line) {
-                $lines[] = '    ' . $line;
-            }
+            $lines[] = '    ' . $state->renderIdentityEviction($resultMap);
             $lines[] = "}";
         }
         array_push($lines, ...$relations->renderSteps($write, $write->relations->deleteAfter), ...$collectionCacheAction);
@@ -454,10 +498,14 @@ PHP;
         [$setup, $argsList] = $parameters->graphArguments($state->scope, $variables, $expressions);
         $target = $step->viaMapper ? '$this' : '$this->dataAccess';
         $call = "{$target}->{$step->method}";
+        $expected = $statement->keyInputs !== [] && (!$step->viaMapper
+            || ($statement->helper !== null && isset($this->plan->graphKeys[$statement->id])))
+            ? $state->collections()->expectedKeys($statement, $resultMap, $step->arguments) : '';
         if ($statement->singleRow !== null) {
-            $argsList .= ', ' . $state->updateArguments($statement->singleRow);
+            $argsList .= ', ' . $state->updateArguments($statement->singleRow) . $expected;
             return [...$setup, "\$__affected = {$call}({$argsList})['rowCount'];"];
         }
+        $argsList .= $expected;
         $assign = $result === null ? '' : "{$result} = ";
         return [...$setup, "{$assign}{$call}({$argsList});"];
     }

@@ -28,7 +28,13 @@ final class QueueHttpTransport implements HttpTransportInterface
     }
 
     #[\Override]
-    public function postJson(string $uri, array $headers, string $jsonBody, float $timeoutSeconds): HttpTransportResponse
+    public function supportsIpPinning(): bool
+    {
+        return true;
+    }
+
+    #[\Override]
+    public function postJson(string $uri, array $headers, string $jsonBody, float $timeoutSeconds, ?array $pinnedIps = null): HttpTransportResponse
     {
         $this->calls[] = [
             'kind' => 'json',
@@ -36,12 +42,13 @@ final class QueueHttpTransport implements HttpTransportInterface
             'headers' => $headers,
             'body' => $jsonBody,
             'timeout' => $timeoutSeconds,
+            'pinnedIps' => $pinnedIps,
         ];
         return $this->shift();
     }
 
     #[\Override]
-    public function postForm(string $uri, array $headers, array $formParams, float $timeoutSeconds): HttpTransportResponse
+    public function postForm(string $uri, array $headers, array $formParams, float $timeoutSeconds, ?array $pinnedIps = null): HttpTransportResponse
     {
         $this->calls[] = [
             'kind' => 'form',
@@ -49,6 +56,7 @@ final class QueueHttpTransport implements HttpTransportInterface
             'headers' => $headers,
             'form' => $formParams,
             'timeout' => $timeoutSeconds,
+            'pinnedIps' => $pinnedIps,
         ];
         return $this->shift();
     }
@@ -107,6 +115,11 @@ final class LegacyCaptureHttpClient
 /** @group security */
 final class HttpOAuth2FlowTest extends TestCase
 {
+    private static function registry(?QueueHttpTransport $transport = null): ClientRegistry
+    {
+        return new ClientRegistry($transport ?? new QueueHttpTransport([]), static fn(): array => ['93.184.216.34']);
+    }
+
     public function testClientCredentialsTokenIsFetchedAndUsedForSelect(): void
     {
         $transport = new QueueHttpTransport([
@@ -114,7 +127,7 @@ final class HttpOAuth2FlowTest extends TestCase
             new HttpTransportResponse(200, '{"rows":[{"id":1}]}'),
         ]);
 
-        $registry = new ClientRegistry($transport);
+        $registry = self::registry($transport);
         $registry->registerHttp('profiles', [
             'base_uri' => 'https://api.example.test',
             'oauth' => [
@@ -133,6 +146,7 @@ final class HttpOAuth2FlowTest extends TestCase
 
         $tokenReq = $transport->calls[0];
         self::assertSame('form', $tokenReq['kind']);
+        self::assertSame(['93.184.216.34'], $tokenReq['pinnedIps']);
         self::assertSame('https://auth.example.test/oauth/token', $tokenReq['uri']);
         self::assertSame('client_credentials', $tokenReq['form']['grant_type'] ?? null);
         self::assertSame('cid', $tokenReq['form']['client_id'] ?? null);
@@ -142,6 +156,7 @@ final class HttpOAuth2FlowTest extends TestCase
 
         $selectReq = $transport->calls[1];
         self::assertSame('json', $selectReq['kind']);
+        self::assertSame(['93.184.216.34'], $selectReq['pinnedIps']);
         self::assertSame('https://api.example.test/select', $selectReq['uri']);
         self::assertSame('Bearer token-v1', $selectReq['headers']['Authorization'] ?? null);
     }
@@ -155,7 +170,7 @@ final class HttpOAuth2FlowTest extends TestCase
             new HttpTransportResponse(200, '{"rows":[{"id":2}]}'),
         ]);
 
-        $registry = new ClientRegistry($transport);
+        $registry = self::registry($transport);
         $registry->registerHttp('profiles', [
             'base_uri' => 'https://api.example.test',
             'oauth' => [
@@ -178,6 +193,38 @@ final class HttpOAuth2FlowTest extends TestCase
         self::assertSame('https://api.example.test/select', $secondSelect['uri']);
     }
 
+    public function testUnauthorizedWithoutProviderDoesNotRepeatTheRequest(): void
+    {
+        $transport = new QueueHttpTransport([new HttpTransportResponse(401, '{}')]);
+        $registry = self::registry($transport);
+        $registry->registerHttp('profiles', ['base_uri' => 'https://api.example.test']);
+
+        self::assertSame([], $registry->get('profiles')->select('SELECT 1'));
+        self::assertSame(['json'], array_column($transport->calls, 'kind'));
+    }
+
+    public function testRepeatedUnauthorizedRefreshesOnlyOnceForTheAttempt(): void
+    {
+        $transport = new QueueHttpTransport([
+            new HttpTransportResponse(200, '{"access_token":"token-v1","expires_in":3600}'),
+            new HttpTransportResponse(401, '{}'),
+            new HttpTransportResponse(200, '{"access_token":"token-v2","expires_in":3600}'),
+            new HttpTransportResponse(401, '{}'),
+        ]);
+        $registry = self::registry($transport);
+        $registry->registerHttp('profiles', [
+            'base_uri' => 'https://api.example.test',
+            'oauth' => [
+                'token_url' => 'https://auth.example.test/oauth/token',
+                'client_id' => 'cid',
+                'client_secret' => 'csecret',
+            ],
+        ]);
+
+        self::assertSame([], $registry->get('profiles')->select('SELECT 1'));
+        self::assertSame(['form', 'json', 'form', 'json'], array_column($transport->calls, 'kind'));
+    }
+
     public function testOauthTokenEndpointErrorDoesNotLeakResponseBodyInExceptionMessage(): void
     {
         $marker = 'supersecret-marker';
@@ -185,7 +232,7 @@ final class HttpOAuth2FlowTest extends TestCase
             new HttpTransportResponse(400, '{"error":"invalid_client","error_description":"' . $marker . '"}'),
         ]);
 
-        $registry = new ClientRegistry($transport);
+        $registry = self::registry($transport);
         $registry->registerHttp('profiles', [
             'base_uri' => 'https://api.example.test',
             'oauth' => [
@@ -221,7 +268,7 @@ final class HttpOAuth2FlowTest extends TestCase
             ),
         ]);
 
-        $registry = new ClientRegistry($transport);
+        $registry = self::registry($transport);
         $registry->registerHttp('profiles', [
             'base_uri' => 'https://api.example.test',
             'oauth' => [
@@ -257,7 +304,7 @@ final class HttpOAuth2FlowTest extends TestCase
             new HttpTransportResponse(400, '{"error":"invalid_client","error_description":"' . $marker . '"}'),
         ]);
 
-        $registry = new ClientRegistry($transport);
+        $registry = self::registry($transport);
         $registry->registerHttp('profiles', [
             'base_uri' => 'https://api.example.test',
             'oauth' => [
@@ -298,7 +345,7 @@ final class HttpOAuth2FlowTest extends TestCase
             ),
         ]);
 
-        $registry = new ClientRegistry($transport);
+        $registry = self::registry($transport);
         $registry->registerHttp('profiles', [
             'base_uri' => 'https://api.example.test',
             'oauth' => [
@@ -349,7 +396,7 @@ final class HttpOAuth2FlowTest extends TestCase
             new \RuntimeException("connect failed: {$tokenUrl} (Authorization: Bearer {$token})"),
         ]);
 
-        $registry = new ClientRegistry($transport);
+        $registry = self::registry($transport);
         $registry->registerHttp('profiles', [
             'base_uri' => 'https://api.example.test',
             'oauth' => [
@@ -381,7 +428,7 @@ final class HttpOAuth2FlowTest extends TestCase
             new HttpTransportResponse(200, '{"rows":[{"id":1}]}'),
         ]);
 
-        $registry = new ClientRegistry($transport);
+        $registry = self::registry($transport);
         $registry->registerHttp('profiles', [
             'base_uri' => 'https://api.example.test',
             'oauth' => [
@@ -409,7 +456,7 @@ final class HttpOAuth2FlowTest extends TestCase
             new HttpTransportResponse(200, '{"rows":[{"id":1}]}'),
         ]);
 
-        $registry = new ClientRegistry($transport);
+        $registry = self::registry($transport);
         $registry->registerHttp('profiles', [
             'base_uri' => 'https://api.example.test',
             'headers' => [
@@ -424,7 +471,7 @@ final class HttpOAuth2FlowTest extends TestCase
 
     public function testHeadersMustBeArrayWhenProvided(): void
     {
-        $registry = new ClientRegistry(new QueueHttpTransport([]));
+        $registry = self::registry();
         $registry->registerHttp('profiles', [
             'base_uri' => 'https://api.example.test',
             'headers' => 'X-Test: ok',
@@ -439,7 +486,7 @@ final class HttpOAuth2FlowTest extends TestCase
 
     public function testHeaderNameMustBeValidAtClientBootstrap(): void
     {
-        $registry = new ClientRegistry(new QueueHttpTransport([]));
+        $registry = self::registry();
         $registry->registerHttp('profiles', [
             'base_uri' => 'https://api.example.test',
             'headers' => [
@@ -456,7 +503,7 @@ final class HttpOAuth2FlowTest extends TestCase
 
     public function testHeaderNameRejectsLeadingOrTrailingWhitespaceAtClientBootstrap(): void
     {
-        $registry = new ClientRegistry(new QueueHttpTransport([]));
+        $registry = self::registry();
         $registry->registerHttp('profiles', [
             'base_uri' => 'https://api.example.test',
             'headers' => [
@@ -473,7 +520,7 @@ final class HttpOAuth2FlowTest extends TestCase
 
     public function testHeaderValueMustBeScalarAtClientBootstrap(): void
     {
-        $registry = new ClientRegistry(new QueueHttpTransport([]));
+        $registry = self::registry();
         $registry->registerHttp('profiles', [
             'base_uri' => 'https://api.example.test',
             'headers' => [
@@ -490,7 +537,7 @@ final class HttpOAuth2FlowTest extends TestCase
 
     public function testPrivateIpBaseUriIsRejectedByDefault(): void
     {
-        $registry = new ClientRegistry(new QueueHttpTransport([]));
+        $registry = self::registry();
         $registry->registerHttp('private-api', [
             'base_uri' => 'http://10.20.30.40',
         ]);
@@ -505,7 +552,7 @@ final class HttpOAuth2FlowTest extends TestCase
         $transport = new QueueHttpTransport([
             new HttpTransportResponse(200, '{"rows":[{"id":10}]}'),
         ]);
-        $registry = new ClientRegistry($transport);
+        $registry = self::registry($transport);
         $registry->registerHttp('private-api', [
             'base_uri' => 'http://10.20.30.40',
             'allow_private_network' => true,
@@ -516,15 +563,23 @@ final class HttpOAuth2FlowTest extends TestCase
         self::assertSame('http://10.20.30.40/select', $transport->calls[0]['uri'] ?? null);
     }
 
-    public function testLoopbackBaseUriIsRejectedByDefault(): void
+    public static function loopbackHosts(): iterable
     {
-        $registry = new ClientRegistry(new QueueHttpTransport([]));
+        yield ['localhost'];
+        yield ['127.0.0.1'];
+        yield ['127.000.000.001'];
+    }
+
+    /** @dataProvider loopbackHosts */
+    public function testLoopbackBaseUriIsRejectedByDefault(string $host): void
+    {
+        $registry = new ClientRegistry(dnsResolver: static fn() => self::fail('Unexpected DNS lookup'));
         $registry->registerHttp('loopback-api', [
-            'base_uri' => 'http://127.0.0.1',
+            'base_uri' => 'http://' . $host,
         ]);
 
         $this->expectException(\RuntimeException::class);
-        $this->expectExceptionMessage("base_uri points to private/reserved IP");
+        $this->expectExceptionMessage("base_uri points to private/reserved IP '{$host}'");
         $registry->get('loopback-api');
     }
 
@@ -543,7 +598,7 @@ final class HttpOAuth2FlowTest extends TestCase
 
     public function testNumericEncodedPrivateBaseUriIsRejectedByDefault(): void
     {
-        $registry = new ClientRegistry(new QueueHttpTransport([]));
+        $registry = self::registry();
         $registry->registerHttp('private-api', [
             'base_uri' => 'http://169090600',
         ]);
@@ -555,7 +610,7 @@ final class HttpOAuth2FlowTest extends TestCase
 
     public function testHexEncodedPrivateBaseUriIsRejectedByDefault(): void
     {
-        $registry = new ClientRegistry(new QueueHttpTransport([]));
+        $registry = self::registry();
         $registry->registerHttp('private-api', [
             'base_uri' => 'http://0x7f000001',
         ]);
@@ -567,7 +622,7 @@ final class HttpOAuth2FlowTest extends TestCase
 
     public function testDottedHexEncodedPrivateBaseUriIsRejectedByDefault(): void
     {
-        $registry = new ClientRegistry(new QueueHttpTransport([]));
+        $registry = self::registry();
         $registry->registerHttp('private-api', [
             'base_uri' => 'http://0x7f.0x0.0x0.0x1',
         ]);
@@ -579,7 +634,7 @@ final class HttpOAuth2FlowTest extends TestCase
 
     public function testPercentEncodedHostInBaseUriIsRejected(): void
     {
-        $registry = new ClientRegistry(new QueueHttpTransport([]));
+        $registry = self::registry();
         $registry->registerHttp('private-api', [
             'base_uri' => 'http://%31%32%37.0.0.1',
         ]);
@@ -605,7 +660,7 @@ final class HttpOAuth2FlowTest extends TestCase
 
     public function testBaseUriRejectsNonCanonicalWhitespaceShape(): void
     {
-        $registry = new ClientRegistry(new QueueHttpTransport([]));
+        $registry = self::registry();
         $registry->registerHttp('profiles', [
             'base_uri' => ' https://api.example.test',
         ]);
@@ -619,7 +674,7 @@ final class HttpOAuth2FlowTest extends TestCase
 
     public function testOauthMustBeArrayWhenProvided(): void
     {
-        $registry = new ClientRegistry(new QueueHttpTransport([]));
+        $registry = self::registry();
         $registry->registerHttp('profiles', [
             'base_uri' => 'https://api.example.test',
             'oauth' => 'invalid',
@@ -634,7 +689,7 @@ final class HttpOAuth2FlowTest extends TestCase
 
     public function testOauthClientIdIsRequired(): void
     {
-        $registry = new ClientRegistry(new QueueHttpTransport([]));
+        $registry = self::registry();
         $registry->registerHttp('profiles', [
             'base_uri' => 'https://api.example.test',
             'oauth' => [
@@ -652,7 +707,7 @@ final class HttpOAuth2FlowTest extends TestCase
 
     public function testOauthClientSecretRejectsNonCanonicalWhitespaceShape(): void
     {
-        $registry = new ClientRegistry(new QueueHttpTransport([]));
+        $registry = self::registry();
         $registry->registerHttp('profiles', [
             'base_uri' => 'https://api.example.test',
             'oauth' => [
@@ -671,7 +726,7 @@ final class HttpOAuth2FlowTest extends TestCase
 
     public function testOauthExtraFormMustBeArrayWhenProvided(): void
     {
-        $registry = new ClientRegistry(new QueueHttpTransport([]));
+        $registry = self::registry();
         $registry->registerHttp('profiles', [
             'base_uri' => 'https://api.example.test',
             'oauth' => [
@@ -691,7 +746,7 @@ final class HttpOAuth2FlowTest extends TestCase
 
     public function testStrictDnsResolutionRejectsMalformedBooleanFlag(): void
     {
-        $registry = new ClientRegistry(new QueueHttpTransport([]));
+        $registry = self::registry();
         $registry->registerHttp('profiles', [
             'base_uri' => 'https://api.example.test',
             'strict_dns_resolution' => 'maybe',
@@ -706,7 +761,7 @@ final class HttpOAuth2FlowTest extends TestCase
 
     public function testAllowPrivateNetworkRejectsMalformedBooleanFlag(): void
     {
-        $registry = new ClientRegistry(new QueueHttpTransport([]));
+        $registry = self::registry();
         $registry->registerHttp('profiles', [
             'base_uri' => 'https://api.example.test',
             'allow_private_network' => ['unexpected' => true],
@@ -721,7 +776,7 @@ final class HttpOAuth2FlowTest extends TestCase
 
     public function testHostAllowlistRejectsUnexpectedHost(): void
     {
-        $registry = new ClientRegistry(new QueueHttpTransport([]));
+        $registry = self::registry();
         $registry->registerHttp('profiles', [
             'base_uri' => 'https://api.example.test',
             'host_allowlist' => ['allowed.example.test'],
@@ -734,7 +789,7 @@ final class HttpOAuth2FlowTest extends TestCase
 
     public function testHostAllowlistRejectsNonCanonicalWhitespaceEntries(): void
     {
-        $registry = new ClientRegistry(new QueueHttpTransport([]));
+        $registry = self::registry();
         $registry->registerHttp('profiles', [
             'base_uri' => 'https://api.example.test',
             'host_allowlist' => [' api.example.test'],
@@ -747,7 +802,7 @@ final class HttpOAuth2FlowTest extends TestCase
 
     public function testHostAllowlistRejectsControlCharacterEntries(): void
     {
-        $registry = new ClientRegistry(new QueueHttpTransport([]));
+        $registry = self::registry();
         $registry->registerHttp('profiles', [
             'base_uri' => 'https://api.example.test',
             'host_allowlist' => ["api.example\n.test"],
@@ -761,7 +816,7 @@ final class HttpOAuth2FlowTest extends TestCase
 
     public function testHostAllowlistCsvRejectsNonCanonicalWhitespaceEntries(): void
     {
-        $registry = new ClientRegistry(new QueueHttpTransport([]));
+        $registry = self::registry();
         $registry->registerHttp('profiles', [
             'base_uri' => 'https://api.example.test',
             'host_allowlist' => 'api.example.test, auth.example.test',
@@ -780,6 +835,7 @@ final class HttpOAuth2FlowTest extends TestCase
         $registry->registerHttp('profiles', [
             'base_uri' => 'https://api.example.test',
             'http_client' => $legacy,
+            'allow_private_network' => true,
         ]);
 
         $rows = $registry->get('profiles')->select('SELECT 1');
@@ -898,7 +954,7 @@ final class HttpOAuth2FlowTest extends TestCase
 
     public function testPrivateOauthTokenUrlIsRejectedByDefault(): void
     {
-        $registry = new ClientRegistry(new QueueHttpTransport([]));
+        $registry = self::registry();
         $registry->registerHttp('profiles', [
             'base_uri' => 'https://api.example.test',
             'oauth' => [
@@ -915,7 +971,7 @@ final class HttpOAuth2FlowTest extends TestCase
 
     public function testNumericEncodedPrivateOauthTokenUrlIsRejectedByDefault(): void
     {
-        $registry = new ClientRegistry(new QueueHttpTransport([]));
+        $registry = self::registry();
         $registry->registerHttp('profiles', [
             'base_uri' => 'https://api.example.test',
             'oauth' => [
@@ -932,7 +988,7 @@ final class HttpOAuth2FlowTest extends TestCase
 
     public function testHexEncodedPrivateOauthTokenUrlIsRejectedByDefault(): void
     {
-        $registry = new ClientRegistry(new QueueHttpTransport([]));
+        $registry = self::registry();
         $registry->registerHttp('profiles', [
             'base_uri' => 'https://api.example.test',
             'oauth' => [
@@ -949,7 +1005,7 @@ final class HttpOAuth2FlowTest extends TestCase
 
     public function testPercentEncodedHostInOauthTokenUrlIsRejected(): void
     {
-        $registry = new ClientRegistry(new QueueHttpTransport([]));
+        $registry = self::registry();
         $registry->registerHttp('profiles', [
             'base_uri' => 'https://api.example.test',
             'oauth' => [
@@ -985,7 +1041,7 @@ final class HttpOAuth2FlowTest extends TestCase
 
     public function testOauthIncludeErrorBodyRejectsMalformedBooleanFlag(): void
     {
-        $registry = new ClientRegistry(new QueueHttpTransport([]));
+        $registry = self::registry();
         $registry->registerHttp('profiles', [
             'base_uri' => 'https://api.example.test',
             'oauth' => [
@@ -1005,7 +1061,7 @@ final class HttpOAuth2FlowTest extends TestCase
 
     public function testOauthTokenUrlRejectsControlCharacterShape(): void
     {
-        $registry = new ClientRegistry(new QueueHttpTransport([]));
+        $registry = self::registry();
         $registry->registerHttp('profiles', [
             'base_uri' => 'https://api.example.test',
             'oauth' => [

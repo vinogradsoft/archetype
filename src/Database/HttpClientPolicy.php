@@ -75,6 +75,9 @@ final class HttpClientPolicy
             return $violation;
         }
 
+        if (isset($httpCfg['transport']) || isset($httpCfg['http_client'])) {
+            HttpClientFactory::transport($httpCfg, requirePinning: true);
+        }
         if (!isset($httpCfg['oauth'])) {
             return null;
         }

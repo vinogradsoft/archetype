@@ -7,6 +7,8 @@ namespace Archetype\Sql;
 final readonly class SqlLexicalRules
 {
     public const array MODES = ['standard', 'mysql', 'sqlite'];
+    private const string MYSQL_EXECUTABLE = '/*!';
+    private const string MARIADB_EXECUTABLE = '/*M!';
 
     // An opening parenthesis can extend a binding on SQLite, but is safe before one.
     public const string AFTER_PARAMETER = " \t\r\n),=<>+-*/%";
@@ -48,7 +50,18 @@ final readonly class SqlLexicalRules
     public static function variesOnMySql(string $sql): bool
     {
         return str_contains($sql, '--') || str_contains($sql, '#') || self::hasBackslashQuotes($sql)
+            || self::mayHaveExecutableComment($sql)
             || (str_contains($sql, '$') && preg_match('/\$(?:[a-zA-Z_]\w*)?\$/', $sql) === 1);
+    }
+
+    public static function mayHaveExecutableComment(string $sql): bool
+    {
+        return str_contains($sql, self::MYSQL_EXECUTABLE) || str_contains($sql, self::MARIADB_EXECUTABLE);
+    }
+
+    public static function isExecutableComment(string $span): bool
+    {
+        return str_starts_with($span, self::MYSQL_EXECUTABLE) || str_starts_with($span, self::MARIADB_EXECUTABLE);
     }
 
     public static function variesOnSqlite(string $sql): bool
@@ -84,6 +97,6 @@ final readonly class SqlLexicalRules
         return self::variesOnSqlite($sql) || self::hasBackslashQuotes($sql)
             || ((str_contains($sql, '--') || str_contains($sql, '#'))
                 && (strpbrk($sql, "\r\n") !== false || str_contains($sql, '/*'))
-                && preg_match('/--\S|#(?!\{)/', $sql) === 1 && strpbrk($sql, "'\"`/$") !== false);
+                && strpbrk($sql, SqlScan::QUOTE_OR_BLOCK) !== false && preg_match('/--\S|#(?!\{)/', $sql) === 1);
     }
 }

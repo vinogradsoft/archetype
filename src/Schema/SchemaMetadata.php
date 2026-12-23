@@ -4,6 +4,8 @@ declare(strict_types=1);
 namespace Archetype\Schema;
 
 use Archetype\Database\Client;
+use Archetype\Database\PdoClient;
+use Archetype\Sql\SqlDialect;
 
 /**
  * @internal Shared catalog reads. Explicit result names also work with uppercase MySQL metadata keys.
@@ -50,14 +52,21 @@ final class SchemaMetadata
     }
 
     /** @return array<string,ColumnDefinition> */
-    public static function columnDefinitions(Client $client, string $driver, string $schema, string $table): array
+    public static function columnDefinitions(PdoClient $client, string $driver, string $schema, string $table): array
     {
         $columns = [];
+        $mariaDb = $driver === 'mysql' && $client->providerCapabilities()->dialect === SqlDialect::MariaDb;
         foreach (self::columns($client, $driver, $schema, $table, definitions: true) as $row) {
-            $columns[(string)$row['column_name']] = [
-                'type' => (string)$row['column_type'],
+            $column = (string)$row['column_name'];
+            $type = (string)$row['column_type'];
+            $default = $row['column_default'];
+            if ($driver === 'mysql') {
+                $default = MySqlDefault::fromCatalog($default, $type, $row['extra'], $mariaDb, "{$table}.{$column}");
+            }
+            $columns[$column] = [
+                'type' => $type,
                 'nullable' => $row['is_nullable'] === 'YES',
-                'default' => $row['column_default'],
+                'default' => $default,
             ];
         }
         return $columns;
@@ -81,10 +90,7 @@ final class SchemaMetadata
                     . ' JOIN pg_catalog.pg_class t ON t.relnamespace = n.oid AND t.relname = c.table_name'
                     . ' JOIN pg_catalog.pg_attribute a ON a.attrelid = t.oid AND a.attnum = c.ordinal_position';
             } else {
-                // MariaDB quotes string defaults. Its unquoted NULL represents SQL NULL.
-                $select .= ', c.column_type AS column_type, '
-                    . "CASE WHEN version() LIKE '%MariaDB%' AND c.column_default = 'NULL' THEN NULL "
-                    . 'ELSE c.column_default END AS column_default';
+                $select .= ', c.column_type AS column_type, c.column_default AS column_default, c.extra AS extra';
             }
         }
 

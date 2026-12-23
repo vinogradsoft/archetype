@@ -45,7 +45,7 @@ final class DiagnosticsCommand extends MappingCommand
 
         if ($list && !$json) {
             foreach ($result->files as $file) {
-                $output->writeln($file, OutputInterface::OUTPUT_RAW);
+                $this->writeLine($output, $file);
             }
         }
 
@@ -122,7 +122,8 @@ final class DiagnosticsCommand extends MappingCommand
                 $hitRatio = (float)($stats['hitRatio'] ?? 0.0);
                 $status = $enabled ? 'on' : 'off';
                 $ratio = number_format($hitRatio, 3, '.', '');
-                $output->writeln(
+                $this->writeLine(
+                    $output,
                     "    - {$name}: {$status}, cap={$capacity}, size={$size}, hits={$hits}, misses={$misses}, evictions={$evictions}, ratio={$ratio}"
                 );
                 if (!$enabled) {
@@ -144,9 +145,9 @@ final class DiagnosticsCommand extends MappingCommand
                 $line = "    - {$name}: status={$status}, mode={$mode}, strict=" . ($strict ? 'true' : 'false') . ", driver={$driver}";
                 $detail = $cap['detail'] ?? null;
                 if (is_string($detail) && $detail !== '') {
-                    $line .= ', detail=' . $this->sanitizeConsoleMessage($detail);
+                    $line .= ', detail=' . ConsoleText::message($detail);
                 }
-                $output->writeln($line);
+                $this->writeLine($output, $line);
             }
         }
 
@@ -166,7 +167,7 @@ final class DiagnosticsCommand extends MappingCommand
                     ($cap['stream'] ?? false) === true ? 'on' : 'off',
                     ($cap['bulk'] ?? false) === true ? 'on' : 'off'
                 );
-                $output->writeln($line);
+                $this->writeLine($output, $line);
             }
         }
 
@@ -180,7 +181,7 @@ final class DiagnosticsCommand extends MappingCommand
                 $supports = is_bool($supportsRaw)
                     ? ($supportsRaw ? 'on' : 'off')
                     : 'unknown';
-                $output->writeln(sprintf(
+                $this->writeLine($output, sprintf(
                     '    - %s: name=%s, tx=%s, level=%d',
                     $name,
                     (string)($tx['name'] ?? 'n/a'),

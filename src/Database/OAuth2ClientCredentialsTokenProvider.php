@@ -7,9 +7,7 @@ final class OAuth2ClientCredentialsTokenProvider implements TokenProvider
 {
     private ?string $accessToken = null;
     private int $expiresAt = 0; // unix time
-    private const LEEWAY = 60;  
-    /** @var null|callable(string):void */
-    private $endpointValidator = null;
+    private const int LEEWAY = 60;
     private bool $includeErrorBodyInException = false;
 
     /**
@@ -22,11 +20,10 @@ final class OAuth2ClientCredentialsTokenProvider implements TokenProvider
         private readonly string $clientId,
         private readonly string $clientSecret,
         private readonly array $extraForm = [],
-        ?callable $endpointValidator = null,
+        private readonly ?HttpSecurityValidator $endpointValidator = null,
         bool $includeErrorBodyInException = false,
     )
     {
-        $this->endpointValidator = $endpointValidator;
         $this->includeErrorBodyInException = $includeErrorBodyInException;
     }
 
@@ -48,7 +45,7 @@ final class OAuth2ClientCredentialsTokenProvider implements TokenProvider
     #[\Override]
     public function refresh(): void
     {
-        $this->assertEndpointAllowed($this->tokenUrl);
+        $ips = $this->endpointValidator?->requestIps('oauth.token_url', $this->tokenUrl);
 
         try {
             $resp = $this->http->postForm(
@@ -59,7 +56,8 @@ final class OAuth2ClientCredentialsTokenProvider implements TokenProvider
                     'client_id' => $this->clientId,
                     'client_secret' => $this->clientSecret,
                 ] + $this->extraForm,
-                5.0
+                5.0,
+                $ips,
             );
         } catch (\Throwable $e) {
             $safeMessage = ExceptionMessageSanitizer::requestError($e->getMessage(), $this->tokenUrl);
@@ -95,14 +93,6 @@ final class OAuth2ClientCredentialsTokenProvider implements TokenProvider
 
         $this->accessToken = $token;
         $this->expiresAt = time() + $ttl;
-    }
-
-    private function assertEndpointAllowed(string $uri): void
-    {
-        if ($this->endpointValidator === null) {
-            return;
-        }
-        ($this->endpointValidator)($uri);
     }
 
     private function tryExtractOAuthErrorCode(string $body): ?string

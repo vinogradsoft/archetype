@@ -121,9 +121,14 @@ XML;
         $mapping = (new MappingCompiler())->compileXml($xml);
         $read = $mapping->statement('getUser');
         self::assertFalse($read->reuseIdentity);
-        self::assertSame($read->lookup, $mapping->writes->operations['UserMap']->refresh);
+        $plan = $mapping->writes->operations['UserMap'];
+        self::assertSame($read->lookup, $plan->refreshFor($plan->insert->client));
+        self::assertNull($plan->refreshFor('other'));
+        self::assertNull($plan->refreshFor(null));
         $other = (new MappingCompiler())->compileXml(str_replace('lookup="cache"', 'lookup="cache" client="replica"', $xml));
-        self::assertNull($other->writes->operations['UserMap']->refresh);
+        $replica = $other->writes->operations['UserMap'];
+        self::assertNull($replica->refreshFor($replica->insert->client));
+        self::assertNull($replica->refreshFor($replica->update->client));
     }
 
     public function testCacheLookupNeedsACompleteUnfilteredKey(): void

@@ -51,7 +51,8 @@ final class RelationMapIr
         private readonly ?string $updateBatchParam = null,
         private readonly ?int $batchChunk = null,
         private readonly ?string $cacheUsage = null,
-        private readonly ?string $cacheRegion = null
+        private readonly ?string $cacheRegion = null,
+        private readonly ?int $maxDepth = null,
     ) {}
 
     public function getKind(): string
@@ -126,6 +127,11 @@ final class RelationMapIr
     public function isLazy(): bool
     {
         return $this->lazy;
+    }
+
+    public function getMaxDepth(): ?int
+    {
+        return $this->maxDepth;
     }
 
     public function getOwnership(): string

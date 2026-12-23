@@ -30,7 +30,7 @@ final class SchemaSqlGeneratorFragmentGuardFuzzTest extends TestCase
     {
         $result = $this->generateForType($driver, $type);
 
-        $this->assertNotEmpty($result['statements']);
+        $this->assertNotEmpty($result['up']['statements']);
     }
 
     /**
@@ -51,7 +51,7 @@ final class SchemaSqlGeneratorFragmentGuardFuzzTest extends TestCase
     {
         $result = $this->generateForDefault('pgsql', $default);
 
-        $this->assertNotEmpty($result['statements']);
+        $this->assertNotEmpty($result['up']['statements']);
     }
 
     /**
@@ -72,7 +72,7 @@ final class SchemaSqlGeneratorFragmentGuardFuzzTest extends TestCase
     {
         $result = $this->generateForDefault('mysql', $default);
 
-        $this->assertNotEmpty($result['statements']);
+        $this->assertNotEmpty($result['up']['statements']);
     }
 
     /**
@@ -88,6 +88,9 @@ final class SchemaSqlGeneratorFragmentGuardFuzzTest extends TestCase
         yield 'clause after a closing group' => ['pgsql', 'numeric(10,2)USING (id)'];
         yield 'mismatched bounds' => ['pgsql', 'int[2)'];
         yield 'unfinished enum' => ['mysql', "enum('a','b)"];
+        yield 'mode-dependent enum literal' => ['mysql', "enum('east\\new','west')"];
+        yield 'dollar quoting belongs to PostgreSQL' => ['mysql', 'int $tag$region$tag$'];
+        yield 'dollar tag attached to a name' => ['pgsql', 'cost$tag$one,two$tag$'];
         yield 'mysql line comment' => ['mysql', 'int # column type'];
         yield 'comment still disallowed inside type' => ['mysql', "enum('a/*b*/')"];
     }
@@ -103,6 +106,7 @@ final class SchemaSqlGeneratorFragmentGuardFuzzTest extends TestCase
         yield 'array type nested bracket comma' => ['pgsql', 'int[2]'];
         yield 'quoted type' => ['pgsql', '"A""B,USING"'];
         yield 'hash in enum literal' => ['mysql', "enum('#a','b')"];
+        yield 'literal apostrophe in enum' => ['mysql', "enum('O''Brien','other')"];
     }
 
     /**
@@ -132,6 +136,7 @@ final class SchemaSqlGeneratorFragmentGuardFuzzTest extends TestCase
         yield 'tagged string with punctuation' => ['$body$a,b (]) $other$ $body$::text'];
         yield 'array of calls' => ["ARRAY[concat(')', 'x'), 'a,b']"];
         yield 'escape string' => ["E'it\\'s, ok'"];
+        yield 'repeated non-tag dollar signs' => [str_repeat('cost$1 + ', 4096) . 'cost$2'];
     }
 
     /**
@@ -144,6 +149,8 @@ final class SchemaSqlGeneratorFragmentGuardFuzzTest extends TestCase
         yield 'mysql line comment' => ['NOW() # default'];
         yield 'unclosed call' => ['(NOW()'];
         yield 'clause next to function' => ['NOW()ON UPDATE CURRENT_TIMESTAMP'];
+        yield 'mode-dependent SQL expression' => ["concat('station\\north', 'zone')"];
+        yield 'dollar quoted fragment' => ['concat($tag$value$tag$)'];
     }
 
     /**

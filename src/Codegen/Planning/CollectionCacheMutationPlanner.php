@@ -82,6 +82,7 @@ final readonly class CollectionCacheMutationPlanner
                 if ($assigned !== null && array_intersect($assigned, $this->keyProperties($config, $side) ?? []) === []) {
                     continue;
                 }
+                $config = CollectionCachePlan::forWrite($config, $side, $statements[0]);
                 $plans[] = $this->planGraphRelation($map, $config, $side, $statements);
             }
         }
@@ -149,6 +150,51 @@ final readonly class CollectionCacheMutationPlanner
         ) ?? $this->failWriteGraphMutation($map, $id, "{$side->value} write-graph {$mutationKind} without deterministic old-key source");
     }
 
+    /** @param RelationMutation $binding */
+    public function planBatchRelation(
+        StatementIr $statement,
+        ResultMapIr $target,
+        array $binding,
+        string $param,
+    ): BatchEvictionPlan {
+        $kind = $binding['mutationType'];
+        $order = $binding['paramOrder'];
+        $properties = $binding['targetProperties'];
+        $current = $this->planCurrentKey($target, $order, $properties);
+        $lookup = null;
+        if ($kind !== 'insert_batch') {
+            $lookup = $this->planLookupOldRecovery(
+                [$statement], $target, $order, $binding['paramColumns'], $properties, $binding['targetLookup'],
+            );
+        }
+        $path = $this->planBatchEmission(
+            $statement, $target, $binding, $current !== null, $lookup !== null, $kind,
+        );
+        $unchanged = [];
+        if ($statement->write?->bulkParam !== null && $path === BatchEmissionPath::UPDATE_DUAL) {
+            // Static per-item SQL may write just one part of a composite owner.
+            $writes = $this->keys->keyWrites(
+                $target, [$statement], $order, $binding['paramColumns'], $properties, $binding['relationId'],
+            );
+            if ($writes === []) {
+                $path = BatchEmissionPath::UPDATE_STABLE_LOOKUP;
+            } elseif (count($writes) < count($order)) {
+                $unchanged = array_values(array_diff($order, array_keys($writes)));
+                $current = new CurrentKeyPlan(array_intersect_key($current->paramProperties, $writes));
+            }
+        }
+        $plan = new BatchEvictionPlan(
+            $binding['relationId'], $target, $order, $param, $kind, $path,
+            $path->usesCurrent() ? $current : null,
+            $path->usesLookup() ? $lookup : null,
+            $unchanged,
+        );
+        if ($statement->write?->bulkParam !== null) {
+            $this->keys->verifyWrite($statement, $plan, $binding['paramColumns'], $properties ?? []);
+        }
+        return $plan;
+    }
+
     /** @param BatchConfig $config */
     public function planBatchEmission(
         StatementIr $statement,
@@ -174,13 +220,11 @@ final readonly class CollectionCacheMutationPlanner
             );
         }
 
-        // update_batch: check key stability for single-source paths
-        $stableKey = $this->resolveBatchKeyStability($statement, $resultMap, $config);
-
         // Exact branch priority: dual > stable-current > stable-lookup > fail
         if ($currentResolved && $lookupResolved) {
             return BatchEmissionPath::UPDATE_DUAL;
         }
+        $stableKey = $this->resolveBatchKeyStability($statement, $resultMap, $config);
         if ($stableKey && $currentResolved) {
             return BatchEmissionPath::UPDATE_STABLE_CURRENT;
         }

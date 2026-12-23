@@ -37,12 +37,12 @@ final readonly class L2CollectionCacheContractValidator
     /** @return list<CrudEvictionPlan> */
     private function crud(StatementIr $statement, CollectionCachePlan $cache, CrudSide $side): array
     {
-        $statements = $side === CrudSide::OWNER ? $cache->ownerCrudByStatement : $cache->targetCrudByStatement;
         $plans = [];
-        foreach ($statements[$statement->id] ?? [] as ['relationId' => $relationId, 'mapId' => $mapId]) {
+        foreach ($cache->crudFor($statement->id, $side) as ['relationId' => $relationId, 'mapId' => $mapId]) {
             $map = $this->linked->resultColumns[$mapId]->map
                 ?? throw new \RuntimeException("Unknown {$side->value} resultMap id: {$mapId}");
-            $plans[] = $this->eviction($statement, $map, $side, $cache->relations[$relationId]);
+            $config = CollectionCachePlan::forWrite($cache->relations[$relationId], $side, $statement);
+            $plans[] = $this->eviction($statement, $map, $side, $config);
         }
         return $plans;
     }
@@ -109,36 +109,9 @@ final readonly class L2CollectionCacheContractValidator
             if ($target === null) {
                 throw StatementPlanException::collectionMutation($statement, $id, "relation mutation '{$kind}' key recovery");
             }
-            return $this->batch($statement, $target, $binding, $batch);
+            return $this->mutations->planBatchRelation($statement, $target, $binding, $batch);
         }
 
         return $this->mutations->planSingleRelation($statement, $binding, $owner, $target);
-    }
-
-    /** @param RelationMutation $binding */
-    private function batch(
-        StatementIr $statement,
-        ResultMapIr $target,
-        array $binding,
-        string $param,
-    ): BatchEvictionPlan {
-        $kind = $binding['mutationType'];
-        $order = $binding['paramOrder'];
-        $properties = $binding['targetProperties'];
-        $current = $this->mutations->planCurrentKey($target, $order, $properties);
-        $lookup = null;
-        if ($kind !== 'link' && $kind !== 'insert_batch') {
-            $lookup = $this->mutations->planLookupOldRecovery(
-                [$statement], $target, $order, $binding['paramColumns'], $properties, $binding['targetLookup'],
-            );
-        }
-        $path = $this->mutations->planBatchEmission(
-            $statement, $target, $binding, $current !== null, $lookup !== null, $kind,
-        );
-        return new BatchEvictionPlan(
-            $binding['relationId'], $target, $order, $param, $kind, $path,
-            $path->usesCurrent() ? $current : null,
-            $path->usesLookup() ? $lookup : null,
-        );
     }
 }

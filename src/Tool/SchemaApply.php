@@ -13,7 +13,7 @@ final readonly class SchemaApply
     public function run(SchemaPreflight $preflight): SchemaResult
     {
         $migration = $preflight->migration;
-        $sql = $preflight->sql;
+        $selected = $preflight->selected;
         $options = $migration->options;
         $direction = $migration->direction;
         $mode = $migration->mode;
@@ -23,8 +23,8 @@ final readonly class SchemaApply
         $details = [
             'migrationId' => $migrationId,
             'statementsTotal' => $executedStatements,
-            'manualCount' => count($sql['manual']),
-            'idempotent' => $sql['idempotent'],
+            'manualCount' => count($selected['manual']),
+            'idempotent' => $selected['idempotent'],
         ];
         $hookPayload = [
             'direction' => $direction,
@@ -47,12 +47,24 @@ final readonly class SchemaApply
         $errors = $execution['errors'] ?? [];
         $failedStatements = count($errors);
         $applied = $historyRecorded && $errors === [];
-        $post = $hooks->run('post', $hookPayload + [
-            'applied' => $applied,
-            'skipped' => $skipped,
-            'historyRecorded' => $historyRecorded,
-            'failedStatements' => $failedStatements,
-        ]);
+        $historyStatus = $execution['status'] ?? ($alreadyApplied ? 'success' : null);
+        try {
+            $post = $hooks->run('post', $hookPayload + [
+                'applied' => $applied,
+                'skipped' => $skipped,
+                'historyRecorded' => $historyRecorded,
+                'failedStatements' => $failedStatements,
+            ]);
+        } catch (ToolException $error) {
+            if ($historyStatus === null) {
+                throw $error;
+            }
+            // The hook runs after the history write. A hook error must not suggest retrying the DDL.
+            $context = $alreadyApplied ? 'already recorded as success, skipped' : "recorded as {$historyStatus}";
+            throw new ToolException(
+                "Migration {$migrationId} {$context}. " . $error->getMessage(), $error->exitCode(), $error,
+            );
+        }
 
         $applyInfo = [
             'mode' => $mode,
@@ -63,7 +75,7 @@ final readonly class SchemaApply
             'forced' => $options->force,
             'historyRecorded' => $historyRecorded,
             'history' => [
-                'status' => $execution['status'] ?? ($alreadyApplied ? 'success' : null),
+                'status' => $historyStatus,
                 'startedAt' => $execution['startedAt'] ?? null,
                 'finishedAt' => $execution['finishedAt'] ?? null,
                 'error' => $execution['error'] ?? null,
@@ -72,7 +84,7 @@ final readonly class SchemaApply
             ],
             'failedStatements' => $failedStatements,
             'errors' => $errors,
-            'rollbackPolicy' => $sql['rollbackPolicy'],
+            'rollbackPolicy' => $preflight->sql['rollbackPolicy'],
             'manualApproval' => $preflight->manualApproval,
             'preflight' => $preflight->report,
             'hooks' => ['pre' => $pre, 'post' => $post],
@@ -95,7 +107,7 @@ final readonly class SchemaApply
         $reportPath = $options->reportOut === '' ? null : $options->reportOut;
         $result = new SchemaResult(
             action: 'apply',
-            sqlDiff: $sql,
+            sqlDiff: $preflight->sql,
             json: $options->json,
             pretty: $options->pretty,
             showRollback: $options->showRollback,

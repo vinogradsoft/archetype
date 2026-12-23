@@ -12,15 +12,16 @@ final class HttpSecurityValidatorTest extends TestCase
     public function testMalformedResolverResultCannotBecomeAnEmptyIpList(): void
     {
         $validator = new HttpSecurityValidator(static fn() => false);
-        $this->expectException(\TypeError::class);
-        $validator->validateHttpEndpoint('profiles', 'base_uri', 'https://api.example.test', false, false, []);
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('DNS resolution failed');
+        $validator->validateHttpEndpoint('base_uri', 'https://api.example.test');
     }
 
     public function testResolverMayReturnSparseKeysButAllAddressesAreChecked(): void
     {
         $ips = [2 => ' 8.8.8.8 ', 5 => '8.8.8.8', 9 => '2001:4860:4860::8888'];
         $validator = new HttpSecurityValidator(static fn(string $host): array => $ips);
-        $endpoint = ['profiles', 'base_uri', 'https://api.example.test', false, true, []];
+        $endpoint = ['base_uri', 'https://api.example.test'];
         self::assertSame(['8.8.8.8', '2001:4860:4860::8888'], $validator->validateHttpEndpoint(...$endpoint));
 
         $mixed = new HttpSecurityValidator(static fn(string $host): array => $ips + [15 => '127.0.0.1']);
@@ -35,12 +36,8 @@ final class HttpSecurityValidatorTest extends TestCase
 
         try {
             $validator->validateHttpEndpoint(
-                clientName: 'profiles',
                 endpointName: 'base_uri',
                 uri: 'ftp://user:pass@api.example.test/path?token=secret#frag',
-                allowPrivateNetwork: false,
-                strictDnsResolution: false,
-                hostAllowlist: []
             );
             self::fail('Expected exception.');
         } catch (\RuntimeException $e) {
@@ -53,18 +50,14 @@ final class HttpSecurityValidatorTest extends TestCase
 
     public function testStrictDnsResolutionUsesInjectedResolver(): void
     {
-        $validator = new HttpSecurityValidator(static fn(string $host): array => []);
+        $validator = new HttpSecurityValidator(static fn(string $host): array => [], strictDnsResolution: true);
 
         $this->expectException(\RuntimeException::class);
         $this->expectExceptionMessage("host 'api.example.test' could not be resolved under strict_dns_resolution");
 
         $validator->validateHttpEndpoint(
-            clientName: 'profiles',
             endpointName: 'base_uri',
             uri: 'https://api.example.test',
-            allowPrivateNetwork: false,
-            strictDnsResolution: true,
-            hostAllowlist: []
         );
     }
 

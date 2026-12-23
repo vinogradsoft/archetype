@@ -27,7 +27,7 @@ final class PropertyAccessRenderer
         return $this->needsPropertyHelpers;
     }
 
-    public function render(string $value, ParameterBinding $binding, MethodScope $scope): string
+    public function render(string $value, ParameterBinding $binding, MethodScope $scope, ?string $shared = null): string
     {
         if ($binding->read === null) {
             return $value;
@@ -35,6 +35,10 @@ final class PropertyAccessRenderer
         $read = $this->read($value, $binding->read);
         if ($binding->type?->allowsNull && $binding->read->kind !== PropertyReadKind::ArrayKey) {
             $read = "({$value} === null ? null : {$read})";
+        }
+        if ($shared !== null) {
+            // The first active expression computes the value. A converter can legitimately return null.
+            $read = "({$shared} ??= [{$read}])[0]";
         }
         if ($binding->embedded !== null) {
             $embedded = $scope->local('__embedded');
@@ -47,13 +51,8 @@ final class PropertyAccessRenderer
     private function read(string $value, PropertyRead $read): string
     {
         $property = var_export($read->property, true);
-        if ($read->kind === PropertyReadKind::Dynamic) {
-            $this->needsPropertyHelpers = true;
-            $id = $read->mapId !== null ? var_export($read->mapId, true) : 'null';
-            return "\\Archetype\\Codegen\\Runtime\\PropertyAccessHelper::readProperty({$value}, {$property}, {$id}, "
-                . 'self::PROPERTY_MAPS, self::PROPERTY_MAP_TYPE_INDEX)';
-        }
         $expr = match ($read->kind) {
+            PropertyReadKind::Dynamic => $this->dynamicRead($value, $property, $read),
             PropertyReadKind::ArrayKey => "({$value}[{$property}] ?? null)",
             PropertyReadKind::Getter => "{$value}->{$read->method}()",
             PropertyReadKind::Property => "{$value}->{$read->property}",
@@ -72,10 +71,25 @@ final class PropertyAccessRenderer
         return $expr;
     }
 
+    private function dynamicRead(string $value, string $property, PropertyRead $read): string
+    {
+        $helper = '\Archetype\Codegen\Runtime\PropertyAccessHelper';
+        if ($read->dynamicAccess !== null) {
+            $access = var_export($read->dynamicAccess, true);
+            $method = $read->field?->getMethod();
+            $args = $method === null ? '' : ', ' . var_export($method, true);
+            return "{$helper}::readObject({$value}, {$property}, {$access}{$args})";
+        }
+        $this->needsPropertyHelpers = $this->context->mapping->mapper->defaultPropertyMapIds() !== [];
+        $maps = $this->needsPropertyHelpers ? ', self::PROPERTY_MAPS' : '';
+        return "{$helper}::readProperty({$value}, {$property}{$maps})";
+    }
+
     public function renderPropertyHelpers(MapperIr $mapper): string
     {
         $maps = [];
-        foreach ($mapper->getPropertyMaps() as $map) {
+        foreach ($mapper->defaultPropertyMapIds() as $type => $id) {
+            $map = $mapper->getPropertyMap($id);
             $properties = [];
             foreach ($map->getProperties() as $name => $prop) {
                 $properties[$name] = [
@@ -85,19 +99,13 @@ final class PropertyAccessRenderer
                     'cast' => $prop->getCast(),
                 ];
             }
-            $maps[$map->getId()] = [
-                'type' => $map->getType(),
+            $maps[$type] = [
                 'access' => $map->getAccess(),
                 'properties' => $properties,
             ];
         }
 
         $mapsExpr = PhpLiteral::renderArrayLiteral($maps, 4);
-        $typeIndexExpr = PhpLiteral::renderArrayLiteral($mapper->defaultPropertyMapIds(), 4);
-
-        return <<<PHP
-    private const PROPERTY_MAPS = {$mapsExpr};
-    private const PROPERTY_MAP_TYPE_INDEX = {$typeIndexExpr};
-PHP;
+        return "    private const PROPERTY_MAPS = {$mapsExpr};";
     }
 }

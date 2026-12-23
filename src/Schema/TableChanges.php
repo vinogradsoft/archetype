@@ -43,8 +43,12 @@ final readonly class TableChanges
     public static function between(?string $driver, array $from, array $to): array
     {
         $same = $from === $to;
-        $from = SchemaSnapshot::resolveKeys($from);
-        $to = $same ? $from : SchemaSnapshot::resolveKeys($to);
+        $from = SchemaSnapshot::resolve($driver, $from);
+        // Equal inputs need validation once, but no per-table operations in either direction.
+        if ($same) {
+            return [];
+        }
+        $to = SchemaSnapshot::resolve($driver, $to);
         $changes = [];
         foreach (self::names($from, $to) as $table) {
             $changes[$table] = self::compare($driver, $from[$table] ?? null, $to[$table] ?? null);
@@ -137,7 +141,9 @@ final readonly class TableChanges
         if ($from['nullable'] !== $to['nullable']) {
             $fields['nullable'] = true;
         }
-        if (($from['default'] ?? null) !== ($to['default'] ?? null)) {
+        // The MySQL catalogs cannot distinguish DEFAULT NULL on a nullable column from no clause.
+        $implicit = $driver === 'mysql' ? 'NULL' : null;
+        if (($from['default'] ?? $implicit) !== ($to['default'] ?? $implicit)) {
             $fields['default'] = true;
         }
         return $fields;

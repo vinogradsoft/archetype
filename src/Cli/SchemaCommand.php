@@ -3,16 +3,19 @@ declare(strict_types=1);
 
 namespace Archetype\Cli;
 
+use Archetype\Schema\SchemaSqlGenerator;
 use Archetype\Tool\SchemaOptions;
 use Archetype\Tool\SchemaResult;
 use Archetype\Tool\SchemaTool;
 use Archetype\Tool\ToolException;
 use Symfony\Component\Console\Command\Command;
+use Symfony\Component\Console\Formatter\OutputFormatter;
 use Symfony\Component\Console\Input\InputArgument;
 use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Input\InputOption;
 use Symfony\Component\Console\Output\OutputInterface;
 
+/** @phpstan-import-type Direction from SchemaSqlGenerator */
 final class SchemaCommand extends ScriptCommand
 {
     protected function configure(): void
@@ -32,15 +35,15 @@ final class SchemaCommand extends ScriptCommand
             ->addOption('pretty', null, InputOption::VALUE_NONE, 'Pretty-print JSON output')
             ->addOption('json', null, InputOption::VALUE_NONE, 'Print the result as JSON')
             ->addOption('sql', null, InputOption::VALUE_NONE, 'Emit SQL diff')
-            ->addOption('compat-strict', null, InputOption::VALUE_NONE, 'Fail when breaking compatibility changes are detected')
-            ->addOption('manual-strict', null, InputOption::VALUE_NONE, 'Fail when manual migration zones are detected in SQL diff')
-            ->addOption('idempotent-strict', null, InputOption::VALUE_NONE, 'Fail when SQL diff contains non-idempotent statements')
-            ->addOption('show-rollback', null, InputOption::VALUE_NONE, 'Print rollback SQL section for --sql mode')
+            ->addOption('compat-strict', null, InputOption::VALUE_NONE, 'Reject breaking changes in the selected direction')
+            ->addOption('manual-strict', null, InputOption::VALUE_NONE, 'Reject manual steps in the selected direction')
+            ->addOption('idempotent-strict', null, InputOption::VALUE_NONE, 'Reject non-idempotent SQL in the selected direction')
+            ->addOption('show-rollback', null, InputOption::VALUE_NONE, 'Show down checks and SQL after the up direction')
             ->addOption('dry-run', null, InputOption::VALUE_NONE, 'Skip migration SQL and history writes. Database inputs, hooks and report output still run.')
             ->addOption('preflight-only', null, InputOption::VALUE_NONE, 'Apply mode: build preflight decision/report without execution or hard-fail')
-            ->addOption('rollback', null, InputOption::VALUE_NONE, 'Apply rollback (down) SQL in apply mode')
+            ->addOption('rollback', null, InputOption::VALUE_NONE, 'Check and execute the down direction in apply mode')
             ->addOption('allow-manual', null, InputOption::VALUE_NONE, 'Allow apply even when manual migration zones are detected')
-            ->addOption('fail-on-unapproved-manual', null, InputOption::VALUE_NONE, 'In apply mode, block execution when manual zones are not explicitly approved in plan')
+            ->addOption('fail-on-unapproved-manual', null, InputOption::VALUE_NONE, 'Require approval for the selected direction\'s manual steps in apply mode')
             ->addOption('manual-approval-plan', null, InputOption::VALUE_REQUIRED, 'Validate a reviewed plan. Pair with --fail-on-unapproved-manual to authorize its approved steps.')
             ->addOption('force', null, InputOption::VALUE_NONE, 'Reapply after checking the database and any success, running or unknown history entry')
             ->addOption('verify', null, InputOption::VALUE_NONE, 'Validate the saved plan and compare its checksum and ID with the current diff')
@@ -56,7 +59,7 @@ final class SchemaCommand extends ScriptCommand
             ->addOption('hook-env', null, InputOption::VALUE_REQUIRED | InputOption::VALUE_IS_ARRAY, 'Extra env var names to pass into schema hooks')
             ->addOption('hook-policy', null, InputOption::VALUE_REQUIRED, 'Hook security policy: any|repo|repo-strict', 'any')
             ->addOption('hook-allow-root', null, InputOption::VALUE_REQUIRED | InputOption::VALUE_IS_ARRAY, 'Hook allowlist root directory (repeatable, optional)')
-            ->addOption('hook-timeout', null, InputOption::VALUE_REQUIRED, 'Hook timeout in seconds (0 disables timeout)', '300')
+            ->addOption('hook-timeout', null, InputOption::VALUE_REQUIRED, 'Hook timeout in seconds (repo-strict requires a positive value, otherwise 0 disables it)', '300')
             ->addOption('report-out', null, InputOption::VALUE_REQUIRED, 'For apply: write JSON report artifact (apply-report.json)')
             ->addOption('from-mapping', null, InputOption::VALUE_REQUIRED | InputOption::VALUE_IS_ARRAY, 'Source mapping XML file or directory. Repeat in merge order.')
             ->addOption('to-mapping', null, InputOption::VALUE_REQUIRED | InputOption::VALUE_IS_ARRAY, 'Target mapping XML file or directory. Repeat in merge order.');
@@ -148,7 +151,7 @@ final class SchemaCommand extends ScriptCommand
             return;
         }
         if ($result->action === 'export') {
-            $output->writeln('Exported schema to ' . (string)$result->outPath);
+            $this->writeLine($output, 'Exported schema to ' . (string)$result->outPath);
             return;
         }
         if ($result->action === 'plan') {
@@ -173,55 +176,57 @@ final class SchemaCommand extends ScriptCommand
             return;
         }
         $sql = $result->sqlDiff;
-        $statements = $result->action === 'apply' && $result->direction === 'down'
-            ? $sql['rollback']
-            : $sql['statements'];
+        $this->writeLine($output, '-- ROLLBACK POLICY: ' . $sql['rollbackPolicy']['mode']);
+        foreach ($sql['rollbackPolicy']['reasons'] as $reason) {
+            $output->writeln('-- ROLLBACK REASON: ' . ConsoleText::message($reason), OutputInterface::OUTPUT_RAW);
+        }
+        if ($result->action === 'apply' && is_array($result->applyInfo['preflight'] ?? null)) {
+            $preflight = $result->applyInfo['preflight'];
+            $decision = (string)($preflight['decision'] ?? 'apply');
+            $output->writeln('-- PREFLIGHT: ' . ConsoleText::message($decision), OutputInterface::OUTPUT_RAW);
+            foreach ((array)($preflight['reasons'] ?? []) as $reason) {
+                $output->writeln('-- PREFLIGHT REASON: ' . ConsoleText::message((string)$reason), OutputInterface::OUTPUT_RAW);
+            }
+        }
+        $this->renderDirection($output, $result->direction, $sql[$result->direction]);
+        if ($result->showRollback && $result->direction === 'up' && $sql['down']['statements'] !== []) {
+            $output->writeln('-- ROLLBACK');
+            $this->renderDirection($output, 'down', $sql['down']);
+        }
+        if ($result->action === 'apply') {
+            $this->renderApplyOutcome($output, $result);
+        }
+    }
+
+    /** @param Direction $sql */
+    private function renderDirection(OutputInterface $output, string $direction, array $sql): void
+    {
+        $risk = $sql['risk'];
+        $this->writeLine($output, sprintf(
+            '-- RISK %s: %s (safe=%d, recheck=%d, manual=%d)',
+            strtoupper($direction),
+            $risk['overall'],
+            $risk['summary']['safe'],
+            $risk['summary']['recheck'],
+            $risk['summary']['manual']
+        ));
+        foreach ($sql['compatibility']['breaking'] as $change) {
+            $output->writeln('-- BREAKING: ' . ConsoleText::message($change['message']), OutputInterface::OUTPUT_RAW);
+        }
+        foreach ($sql['compatibility']['warnings'] as $change) {
+            $output->writeln('-- WARN: ' . ConsoleText::message($change['message']), OutputInterface::OUTPUT_RAW);
+        }
+        $output->writeln('-- IDEMPOTENT: ' . ($sql['idempotent'] ? 'yes' : 'no'));
         foreach ($sql['idempotencyWarnings'] as $warning) {
-            $output->writeln('-- IDEMPOTENCY: ' . $this->sanitizeConsoleMessage($warning));
+            $output->writeln('-- IDEMPOTENCY: ' . ConsoleText::message($warning), OutputInterface::OUTPUT_RAW);
         }
         foreach ($sql['manual'] as $entry) {
             $message = (string)($entry['message'] ?? 'manual migration zone');
             $type = (string)($entry['type'] ?? 'manual');
-            $output->writeln('-- MANUAL [' . $this->sanitizeConsoleMessage($type) . ']: ' . $this->sanitizeConsoleMessage($message));
+            $output->writeln('-- MANUAL [' . ConsoleText::message($type) . ']: ' . ConsoleText::message($message), OutputInterface::OUTPUT_RAW);
         }
-        $output->writeln('-- ROLLBACK POLICY: ' . $sql['rollbackPolicy']['mode']);
-        foreach ($sql['rollbackPolicy']['reasons'] as $reason) {
-            $output->writeln('-- ROLLBACK REASON: ' . $this->sanitizeConsoleMessage($reason));
-        }
-        foreach (['up', 'down'] as $dir) {
-            $risk = $sql['risk'][$dir];
-            $output->writeln(sprintf(
-                '-- RISK %s: %s (safe=%d, recheck=%d, manual=%d)',
-                strtoupper($dir),
-                $this->sanitizeConsoleMessage($risk['overall']),
-                $risk['summary']['safe'],
-                $risk['summary']['recheck'],
-                $risk['summary']['manual']
-            ));
-        }
-        $output->writeln('-- IDEMPOTENT: ' . ($sql['idempotent'] ? 'yes' : 'no'));
-        if ($result->action === 'apply' && is_array($result->applyInfo['preflight'] ?? null)) {
-            $preflight = $result->applyInfo['preflight'];
-            $decision = (string)($preflight['decision'] ?? 'apply');
-            $output->writeln('-- PREFLIGHT: ' . $this->sanitizeConsoleMessage($decision));
-            foreach ((array)($preflight['reasons'] ?? []) as $reason) {
-                $output->writeln('-- PREFLIGHT REASON: ' . $this->sanitizeConsoleMessage((string)$reason));
-            }
-        }
-        foreach ($statements as $statement) {
-            $output->writeln($statement . ';');
-        }
-        if ($result->showRollback) {
-            $rollback = $sql['rollback'];
-            if ($rollback !== []) {
-                $output->writeln('-- ROLLBACK');
-                foreach ($rollback as $statement) {
-                    $output->writeln($statement . ';');
-                }
-            }
-        }
-        if ($result->action === 'apply') {
-            $this->renderApplyOutcome($output, $result);
+        foreach ($sql['statements'] as $statement) {
+            $output->writeln(ConsoleText::sql($statement, '  ') . ';', OutputInterface::OUTPUT_RAW);
         }
     }
 
@@ -267,7 +272,7 @@ final class SchemaCommand extends ScriptCommand
             ));
         }
         if ($result->applyReportPath !== null) {
-            $output->writeln('Apply report written to ' . $result->applyReportPath);
+            $this->writeLine($output, 'Apply report written to ' . $result->applyReportPath);
         }
     }
 
@@ -284,7 +289,7 @@ final class SchemaCommand extends ScriptCommand
         $limit = (int)($payload['limit'] ?? 0);
         $summary = is_array($payload['summary'] ?? null) ? $payload['summary'] : [];
         $rows = is_array($payload['rows'] ?? null) ? $payload['rows'] : [];
-        $output->writeln(sprintf(
+        $this->writeLine($output, sprintf(
             'Schema status: driver=%s table=%s limit=%d',
             $driver,
             $tableExists ? 'present' : 'missing',
@@ -295,7 +300,7 @@ final class SchemaCommand extends ScriptCommand
             return;
         }
 
-        $output->writeln(sprintf(
+        $this->writeLine($output, sprintf(
             'Summary: total=%d success=%d failed=%d running=%d other=%d',
             (int)($summary['total'] ?? 0),
             (int)($summary['success'] ?? 0),
@@ -305,7 +310,7 @@ final class SchemaCommand extends ScriptCommand
         ));
         $lastAppliedAt = $summary['lastAppliedAt'] ?? null;
         if (is_string($lastAppliedAt) && $lastAppliedAt !== '') {
-            $output->writeln('Last applied at: ' . $lastAppliedAt);
+            $this->writeLine($output, 'Last applied at: ' . $lastAppliedAt);
         }
         if ($rows === []) {
             $output->writeln('No migration history entries.');
@@ -321,7 +326,7 @@ final class SchemaCommand extends ScriptCommand
             $statements = (int)($entry['statementsCount'] ?? 0);
             $actor = (string)($entry['actor'] ?? '-');
             $appliedAt = (string)($entry['appliedAt'] ?? '');
-            $output->writeln(sprintf(
+            $this->writeLine($output, sprintf(
                 '[%s] %s migration=%s statements=%d actor=%s appliedAt=%s',
                 $status,
                 $direction,
@@ -332,7 +337,7 @@ final class SchemaCommand extends ScriptCommand
             ));
             $error = (string)($entry['error'] ?? '');
             if ($error !== '') {
-                $output->writeln('  error: ' . $this->sanitizeConsoleMessage($error));
+                $output->writeln('  error: ' . ConsoleText::message($error), OutputInterface::OUTPUT_RAW);
             }
         }
     }
@@ -350,11 +355,11 @@ final class SchemaCommand extends ScriptCommand
             return;
         }
         if (($result->planInfo['mode'] ?? null) === 'verify') {
-            $output->writeln('Migration plan verified: ' . $result->outPath);
+            $this->writeLine($output, 'Migration plan verified: ' . $result->outPath);
             return;
         }
         if (($result->planInfo['mode'] ?? null) === 'verify-chain') {
-            $output->writeln(sprintf(
+            $this->writeLine($output, sprintf(
                 'Migration chain verified: %d file(s), baseline=%s, head=%s',
                 (int)($result->planInfo['filesTotal'] ?? 0),
                 (string)($result->planInfo['baseline'] ?? ''),
@@ -362,7 +367,7 @@ final class SchemaCommand extends ScriptCommand
             ));
             return;
         }
-        $output->writeln('Migration plan written to ' . $result->outPath);
+        $this->writeLine($output, 'Migration plan written to ' . $result->outPath);
     }
 
     private function renderStructuralDiff(OutputInterface $output, SchemaResult $result): void
@@ -382,7 +387,7 @@ final class SchemaCommand extends ScriptCommand
             return;
         }
         foreach ($changes as $line) {
-            $output->writeln((string)$line);
+            $this->writeLine($output, (string)$line);
         }
 
         $compatibility = $result->compatibility;
@@ -391,11 +396,11 @@ final class SchemaCommand extends ScriptCommand
             $warnings = $compatibility['warnings'] ?? [];
             foreach ($breaking as $entry) {
                 $msg = is_array($entry) ? (string)($entry['message'] ?? 'breaking change') : (string)$entry;
-                $output->writeln('<error>BREAKING: ' . $this->sanitizeConsoleMessage($msg) . '</error>');
+                $output->writeln('<error>BREAKING: ' . OutputFormatter::escape(ConsoleText::message($msg)) . '</error>');
             }
             foreach ($warnings as $entry) {
                 $msg = is_array($entry) ? (string)($entry['message'] ?? 'compatibility warning') : (string)$entry;
-                $output->writeln('<comment>WARN: ' . $this->sanitizeConsoleMessage($msg) . '</comment>');
+                $output->writeln('<comment>WARN: ' . OutputFormatter::escape(ConsoleText::message($msg)) . '</comment>');
             }
         }
     }

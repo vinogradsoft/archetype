@@ -14,6 +14,7 @@ final class SchemaResult
      * @param array<string, mixed>|null $compatibility
      * @param array<string, mixed>|null $plan
      * @param array<string, mixed>|null $status
+     * @param 'up'|'down' $direction
      */
     public function __construct(
         public readonly string $action,

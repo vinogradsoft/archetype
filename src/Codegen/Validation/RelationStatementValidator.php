@@ -196,6 +196,12 @@ final class RelationStatementValidator
                             "{$operation} statement '{$id}' must reference {$article} <{$expected}> statement"
                         );
                     }
+                    if ($operation === 'insertBatch' && $statement->insert?->upsert !== null) {
+                        throw (new MappingException(
+                            "insertBatch '{$id}' cannot confirm individual children of '{$relation->getProperty()}' after UPSERT. "
+                            . 'Use a separate insert for each child.'
+                        ))->inStatement($statement);
+                    }
                     if ($operation === 'insertBatch' && array_any(
                         $linked->graph->targets($resultMap, $relation),
                         static fn(ResultMapIr $target): bool => $target->getIdStrategy() === ResultMapIr::ID_STRATEGY_GENERATED

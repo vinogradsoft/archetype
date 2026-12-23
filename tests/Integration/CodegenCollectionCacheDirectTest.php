@@ -221,6 +221,45 @@ final class CodegenCollectionCacheDirectTest extends TestCase
         }
     }
 
+    public function testLinkUpsertCanMoveAProjectFromAnotherUser(): void
+    {
+        $xml = file_get_contents(__DIR__ . '/../fixtures/xml/codegen/codegen-relation-link-collection-cache.xml');
+        $mapping = (new MappingCompiler())->compileXml(strtr($xml, [
+            '<mapper ' => '<mapper classPrefix="MoveLink" ',
+            'cacheUsage="read_only"' => 'cacheUsage="read_write"',
+            '<insert id="linkUserProject">' => '<insert id="linkUserProject" returning="project_id"'
+                . ' upsert="pg" upsertConflict="project_id" upsertUpdate="user_id">',
+        ]));
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
+        $this->db->update('CREATE TABLE user_projects (user_id INTEGER, project_id INTEGER PRIMARY KEY)');
+        $this->db->insert('INSERT INTO user_projects VALUES (8, 42)');
+        $registry = $mapping->symbols->registry;
+        $relation = LinkUser::class . '::projects';
+        $this->cacheProjectLists($registry, $relation);
+        $mapper = $registry::create($this->clients, new SessionContext(), $this->cache, $this->logger);
+        $user = new LinkUser();
+        $project = new LinkProject();
+        MapperHelper::assignKey($user, 'id', 7);
+        MapperHelper::assignKey($project, 'id', 42);
+        MapperHelper::assignKey($user, 'projects', [$project]);
+        $tx = $this->db->getTransactionManager();
+        $tx->beginTransaction();
+        self::assertSame(42, $mapper->linkUserProject($user, $project));
+        self::assertTrue($tx->rollBack());
+        self::assertTrue($mapper->containsCollection($relation, ['userId' => 8]));
+        $tx->beginTransaction();
+        $this->recordQueries();
+        $mapper->updateGraph($user);
+        self::assertSame(['delete', 'insert'], array_column($this->queries, 0));
+        self::assertSame(0, $this->logger->summary()['regionEvictions']);
+        self::assertTrue($tx->commit());
+        self::assertSame([['user_id' => 7, 'project_id' => 42]], $this->db->select('SELECT * FROM user_projects'));
+        self::assertSame(1, $this->logger->summary()['regionEvictions']);
+        foreach ([7, 8] as $id) {
+            self::assertFalse($mapper->containsCollection($relation, ['userId' => $id]));
+        }
+    }
+
     public function testLinkAndUnlinkEvictTheRespectiveUserLists(): void
     {
         $this->db->update('CREATE TABLE user_projects (user_id INTEGER, project_id INTEGER)');

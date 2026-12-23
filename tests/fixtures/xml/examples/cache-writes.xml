@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\Codegen\Relations\ExampleUpdateBatchCache" classPrefix="CacheWrites"
+        interface="Archetype\Codegen\Relations\ExampleUpdateBatchCache\CacheWrites">
+  <resultMap id="Project" type="Archetype\Codegen\Relations\ExampleUpdateBatchCache\Project"
+             insert="insertProject" update="updateProject" delete="deleteProject"
+             cacheUsage="read_write" cacheRegion="projects.entity">
+    <id property="id" column="id"/>
+    <result property="userId" column="user_id"/>
+    <result property="name" column="name"/>
+  </resultMap>
+  <resultMap id="User" type="Archetype\Codegen\Relations\ExampleUpdateBatchCache\User" insert="insertUser">
+    <id property="id" column="user_id"/>
+    <collection property="projects" resultMap="Project" select="projects" column="{userId=user_id}"
+                ownership="owned" orphanRemoval="true" orphanRemovalByOwner="deleteProjectsByUser"
+                updateBatch="moveProjects" updateBatchParam="items" batchChunk="3"
+                cacheUsage="read_write" cacheRegion="projects.lists"/>
+  </resultMap>
+
+  <select id="users" resultMap="User">
+    SELECT id AS user_id FROM cache_users ORDER BY id
+  </select>
+  <select id="projects" resultMap="Project">
+    SELECT id, user_id, name FROM cache_projects WHERE user_id = #{userId} ORDER BY id
+  </select>
+  <select id="project" resultMap="Project" lookup="primaryKey">
+    SELECT id, user_id, name FROM cache_projects WHERE id = #{id}
+  </select>
+  <select id="owner" resultType="int" cacheTtl="120" cacheRegion="projects.owner">
+    SELECT user_id FROM cache_projects WHERE id = #{id}
+  </select>
+
+  <insert id="insertUser">
+    INSERT INTO cache_users (id) VALUES (#{user.id})
+  </insert>
+  <insert id="insertProject">
+    INSERT INTO cache_projects (id, user_id, name) VALUES (#{project.id}, #{project.userId}, #{project.name})
+  </insert>
+  <update id="updateProject">
+    UPDATE cache_projects
+    <set>
+      <if test="fields.userId">user_id = #{project.userId},</if>
+      <if test="fields.name">name = #{project.name},</if>
+    </set>
+    WHERE id = #{project.id}
+  </update>
+  <update id="moveProjects" bulkParam="items">
+    UPDATE cache_projects SET user_id = #{items.userId}, name = #{items.name} WHERE id = #{items.id}
+  </update>
+  <delete id="deleteProject">
+    DELETE FROM cache_projects WHERE id = #{id}
+  </delete>
+  <delete id="deleteProjectsByUser">
+    DELETE FROM cache_projects WHERE user_id = #{id}
+  </delete>
+</mapper>

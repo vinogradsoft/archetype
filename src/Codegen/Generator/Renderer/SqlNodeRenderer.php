@@ -89,7 +89,6 @@ final class SqlNodeRenderer extends SqlVisitor
         }
         array_push($lines, ...$this->renderDeferred());
         $this->appendBindings($lines, array_values($variant->bindings), $context);
-        array_push($lines, ...$this->renderFilters());
         return $lines;
     }
 
@@ -102,23 +101,11 @@ final class SqlNodeRenderer extends SqlVisitor
     }
 
     /** @return list<string> */
-    public function renderFilters(): array
-    {
-        $sql = $this->context->sql;
-        $lines = [];
-        foreach ($this->variant->filters as $filter) {
-            $clause = var_export($filter, true);
-            $lines[] = "{$sql} = \\Archetype\\Sql\\SqlClauses::appendWhereClause({$sql}, {$clause}{$this->dialectArg});";
-        }
-        return $lines;
-    }
-
-    /** @return list<string> */
     public function renderDeferred(): array
     {
         $sql = $this->context->sql;
         $lines = [];
-        if ($this->variant->checkRawBoundaries) {
+        if ($this->variant->checkPortableBoundaries) {
             $lines[] = "if ({$this->context->syntax} === 'portable') {";
             $lines[] = "    \\Archetype\\Sql\\SqlBoundaries::assertPortable({$sql}, '{$this->id}');";
             $lines[] = '}';
@@ -135,9 +122,9 @@ final class SqlNodeRenderer extends SqlVisitor
             $assignmentExpr = var_export($assignment, true);
             $lines[] = "{$sql} = \\Archetype\\Sql\\SqlClauses::appendSetAssignment({$sql}, {$assignmentExpr}{$this->dialectArg});";
         }
-        foreach ($policy->conditions as $condition) {
-            $clause = var_export($condition, true);
-            $lines[] = "{$sql} = \\Archetype\\Sql\\SqlClauses::appendWhereClause({$sql}, {$clause}{$this->dialectArg});";
+        if ($policy->predicate !== null) {
+            $clause = var_export($policy->predicate, true);
+            $lines[] = "{$sql} = \\Archetype\\Sql\\SqlClauses::appendConjunct({$sql}, {$clause}{$this->dialectArg});";
         }
         if ($policy->returning !== null) {
             $columns = var_export($policy->returning, true);
@@ -465,6 +452,9 @@ final class SqlNodeRenderer extends SqlVisitor
             $lines[] = $pad . "foreach ({$collectionTmp} as {$itemVar}) {";
         }
         $lines[] = $pad . "    {$iterVar}++;";
+        foreach ($context->bindings->conversions[$node->scope] ?? [] as $slot) {
+            $lines[] = $pad . "    unset({$context->conversion($slot)});";
+        }
         if (!$wholeItem) {
             $lines[] = $pad . "    {$innerParts} = [];";
             $lines[] = $pad . "    {$innerBind} = [];";

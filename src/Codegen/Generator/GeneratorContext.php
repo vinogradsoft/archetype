@@ -8,6 +8,7 @@ use Archetype\Codegen\Ir\ResultMapIr;
 use Archetype\Codegen\Ir\ScalarType;
 use Archetype\Codegen\Php\MapperSymbols;
 use Archetype\Codegen\Php\ResultMapMethods;
+use Archetype\Codegen\Planning\CompiledDml;
 use Archetype\Codegen\Planning\CompiledStatement;
 
 final readonly class GeneratorContext
@@ -21,13 +22,27 @@ final readonly class GeneratorContext
         $this->symbols = $mapping->symbols;
         $parameters = [];
         foreach ($mapping->statements as $statement) {
-            $parameters[$statement->id] = new StatementParameters($statement->parameterOrder, $statement->signature);
+            $parameters[$statement->id] = new StatementParameters(
+                $statement->parameterOrder, $statement->signature, $statement->bindings,
+            );
         }
         $this->parameters = $parameters;
     }
 
     public function parameters(CompiledStatement $statement): StatementParameters
     {
+        return $this->parameters[$statement->id];
+    }
+
+    /**
+     * A variadic input is already an array in the public method. Keep the
+     * internal argument positional so progress can follow it by reference.
+     */
+    public function executionParameters(CompiledStatement $statement): StatementParameters
+    {
+        if ($statement instanceof CompiledDml && $statement->trackedBulk !== null && $statement->signature?->variadic) {
+            return new StatementParameters($statement->parameterOrder, null);
+        }
         return $this->parameters[$statement->id];
     }
 

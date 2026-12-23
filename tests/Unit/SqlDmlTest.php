@@ -23,6 +23,13 @@ final class SqlDmlTest extends TestCase
         yield 'insert' => ['INSERT INTO t ("a,b", "a.b", "N""ote") VALUES (1, 2, 3) RETURNING id',
             ['"a,b"' => false, '"a.b"' => false, '"N""ote"' => false]];
         yield 'insert-select' => ['INSERT INTO t (note) SELECT v FROM x WHERE a = 1', ['note' => false]];
+        yield 'one tuple' => [
+            'INSERT INTO t (org, x) VALUES (:actor.org, /* x */ :key) ON CONFLICT (org, x) DO NOTHING RETURNING x',
+            ['org' => 'actor.org', 'x' => 'key'],
+        ];
+        yield 'multiple tuples' => ['INSERT INTO t (x) VALUES (:a), (:b)', ['x' => false]];
+        yield 'computed tuple' => ['INSERT INTO t (x) VALUES (:a + 1)', ['x' => false]];
+        yield 'duplicate column' => ['INSERT INTO t (x, x) VALUES (:a, :b)', ['x' => false]];
         yield 'defaults' => ['INSERT INTO t DEFAULT VALUES', []];
         yield 'delete' => ['DELETE FROM t USING logs l WHERE t.id = l.id RETURNING id, note;', []];
         yield 'array and dollar quote' => [

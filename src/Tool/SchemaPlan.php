@@ -3,24 +3,34 @@ declare(strict_types=1);
 
 namespace Archetype\Tool;
 
+use Archetype\Schema\SchemaCompatibilityChecker;
+use Archetype\Schema\SchemaOperation;
 use Archetype\Schema\SchemaSqlGenerator;
 use Archetype\Util\LocalPath;
 
 /**
- * @internal A generated or validated v1 plan. Only a plan's chain identity includes prev.
+ * @internal A generated or validated v2 plan. Only a plan's chain identity includes prev.
  * @phpstan-import-type SqlDiff from SchemaSqlGenerator
+ * @phpstan-import-type Direction from SchemaSqlGenerator
+ * @phpstan-import-type Assessment from SchemaOperation
  * @phpstan-import-type Step from SchemaManualSteps
+ * @phpstan-import-type Compatibility from SchemaCompatibilityChecker
+ * @phpstan-import-type RollbackPolicy from SchemaSqlGenerator
+ * @phpstan-type DirectionContent array{
+ *     statements:list<string>,operations:list<string>,affectedTables:list<string>,compatibility:Compatibility,manual:list<array<string,mixed>>
+ * }
  * @phpstan-type Content array{
- *     driver:string,schema:string,up:list<string>,down:list<string>,
- *     manual:list<array<string,mixed>>,rollbackPolicy:array{mode:string,reasons:list<string>}
+ *     driver:string,schema:string,up:DirectionContent,down:DirectionContent,rollbackPolicy:RollbackPolicy
  * }
  */
 final readonly class SchemaPlan
 {
+    private const int VERSION = 2;
+
     /**
      * @param array<string,mixed> $document
      * @param Content $content
-     * @param list<Step> $steps
+     * @param array{up:list<Step>,down:list<Step>} $steps
      */
     private function __construct(
         public array $document,
@@ -39,9 +49,12 @@ final readonly class SchemaPlan
         $content = self::fromDiff($sql);
         $checksum = self::checksum($content, $prev);
         $id = self::id($checksum);
-        $steps = SchemaManualSteps::build($sql['manual']);
+        $steps = [
+            'up' => SchemaManualSteps::build('up', $sql['up']['manual']),
+            'down' => SchemaManualSteps::build('down', $sql['down']['manual']),
+        ];
         $document = [
-            'version' => 1,
+            'version' => self::VERSION,
             'kind' => 'schema-migration-plan',
             'migration' => [
                 'id' => $id,
@@ -56,13 +69,9 @@ final readonly class SchemaPlan
                     'fromMapping' => $options->fromMapping,
                     'toMapping' => $options->toMapping,
                 ],
-                'statements' => ['up' => $sql['statements'], 'down' => $sql['rollback']],
-                'manual' => $sql['manual'],
-                'manualSteps' => $steps,
+                'up' => $sql['up'] + ['manualSteps' => $steps['up']],
+                'down' => $sql['down'] + ['manualSteps' => $steps['down']],
                 'rollbackPolicy' => $sql['rollbackPolicy'],
-                'risk' => $sql['risk'],
-                'idempotent' => $sql['idempotent'],
-                'idempotencyWarnings' => $sql['idempotencyWarnings'],
                 'generatedAt' => gmdate(DATE_ATOM),
                 'metadata' => ['tool' => 'archetype', 'command' => 'schema plan'],
             ],
@@ -77,8 +86,11 @@ final readonly class SchemaPlan
         if (!is_array($plan)) {
             throw new ToolException('Invalid plan JSON: ' . $path, ToolException::EXIT_INVALID_INPUT);
         }
-        if (($plan['version'] ?? null) !== 1) {
-            throw new ToolException('Invalid plan version: expected 1');
+        if (($plan['version'] ?? null) !== self::VERSION) {
+            throw new ToolException(
+                'Invalid plan version: expected ' . self::VERSION . '. Regenerate the plan chain and review up and down separately.',
+                ToolException::EXIT_INVALID_INPUT
+            );
         }
         if (($plan['kind'] ?? null) !== 'schema-migration-plan') {
             throw new ToolException('Invalid plan kind: expected schema-migration-plan');
@@ -95,17 +107,7 @@ final readonly class SchemaPlan
         if (!is_string($id) || preg_match('/^m_[a-f0-9]{12}$/D', $id) !== 1) {
             throw new ToolException('Invalid plan id format: expected m_<12 hex>');
         }
-        $statements = $migration['statements'] ?? null;
-        if (!is_array($statements)) {
-            throw new ToolException('Invalid plan: missing migration.statements');
-        }
         $prev = self::previous($migration['prev'] ?? null);
-        $up = self::strings($statements['up'] ?? null, 'migration.statements.up');
-        $down = self::strings($statements['down'] ?? null, 'migration.statements.down');
-        $manual = self::manual($migration['manual'] ?? null);
-        $steps = $migration['manualSteps'] ?? null;
-        SchemaManualSteps::validate($steps, $manual);
-        $rollback = self::rollbackPolicy($migration['rollbackPolicy'] ?? null);
         $driver = $migration['driver'] ?? null;
         $schema = $migration['schema'] ?? null;
         if (!in_array($driver, ['pgsql', 'mysql'], true)) {
@@ -114,7 +116,17 @@ final readonly class SchemaPlan
         if (!is_string($schema)) {
             throw new ToolException('Invalid plan: migration.schema must be a string');
         }
-        $content = self::content($driver, $schema, $up, $down, $manual, $rollback);
+        [$up, $upSteps] = self::readDirection($migration['up'] ?? null, 'up', $driver);
+        [$down, $downSteps] = self::readDirection($migration['down'] ?? null, 'down', $driver);
+        $rollback = SchemaSqlGenerator::rollbackPolicy($up, $down);
+        $saved = $migration['rollbackPolicy'] ?? null;
+        if (($saved['mode'] ?? null) !== $rollback['mode']) {
+            throw new ToolException('Invalid rollbackPolicy.mode: expected ' . $rollback['mode']);
+        }
+        if (self::canonical($saved) !== self::canonical($rollback)) {
+            throw new ToolException('Invalid rollbackPolicy: does not match migration directions');
+        }
+        $content = self::content($driver, $schema, $up, $down, $rollback);
         $expectedChecksum = self::checksum($content, $prev);
         if ($expectedChecksum !== $checksum) {
             throw new ToolException("Plan checksum mismatch: expected {$expectedChecksum}, got {$checksum}");
@@ -123,8 +135,7 @@ final readonly class SchemaPlan
         if ($expectedId !== $id) {
             throw new ToolException("Plan id mismatch: expected {$expectedId}, got {$id}");
         }
-        self::checkAssessment($migration, $up, $down);
-        return new self($plan, $id, $checksum, $prev, $content, $steps);
+        return new self($plan, $id, $checksum, $prev, $content, ['up' => $upSteps, 'down' => $downSteps]);
     }
 
     public function verify(string $path): self
@@ -142,8 +153,12 @@ final readonly class SchemaPlan
         return $existing;
     }
 
-    /** @param SqlDiff $sql */
-    public function verifyApproval(array $sql): int
+    /**
+     * @param SqlDiff $sql
+     * @param 'up'|'down' $direction
+     * @return list<string>
+     */
+    public function pendingSteps(array $sql, string $direction): array
     {
         foreach (['driver', 'schema'] as $field) {
             if ($this->content[$field] !== $sql[$field]) {
@@ -159,8 +174,7 @@ final readonly class SchemaPlan
                 ToolException::EXIT_APPROVAL_BLOCK
             );
         }
-        SchemaManualSteps::assertApproved($this->steps);
-        return count($this->steps);
+        return SchemaManualSteps::pending($this->steps[$direction]);
     }
 
     private static function previous(mixed $prev): ?string
@@ -188,35 +202,46 @@ final readonly class SchemaPlan
      */
     private static function fromDiff(array $sql): array
     {
-        return self::content(
-            $sql['driver'], $sql['schema'], $sql['statements'], $sql['rollback'], $sql['manual'], $sql['rollbackPolicy']
-        );
+        return self::content($sql['driver'], $sql['schema'], $sql['up'], $sql['down'], $sql['rollbackPolicy']);
     }
 
     /**
-     * @param list<string> $up
-     * @param list<string> $down
-     * @param list<array<string,mixed>> $manual
-     * @param array{mode:string,reasons:list<string>} $rollback
+     * Only derived assessments and the editable checklist are outside the checksum.
+     * @param Direction $up
+     * @param Direction $down
+     * @param RollbackPolicy $rollback
      * @return Content
      */
-    private static function content(string $driver, string $schema, array $up, array $down, array $manual, array $rollback): array
+    private static function content(string $driver, string $schema, array $up, array $down, array $rollback): array
     {
         return [
             'driver' => $driver,
             'schema' => $schema,
-            'up' => $up,
-            'down' => $down,
-            'manual' => self::canonical($manual),
-            'rollbackPolicy' => self::canonical($rollback),
+            'up' => self::directionContent($up),
+            'down' => self::directionContent($down),
+            'rollbackPolicy' => $rollback,
+        ];
+    }
+
+    /**
+     * @param Direction $direction
+     * @return DirectionContent
+     */
+    private static function directionContent(array $direction): array
+    {
+        return [
+            'statements' => $direction['statements'],
+            'operations' => array_column($direction['risk']['steps'], 'operation'),
+            'affectedTables' => $direction['affectedTables'],
+            'compatibility' => self::canonical($direction['compatibility']),
+            'manual' => self::canonical($direction['manual']),
         ];
     }
 
     /** @param Content $content */
     private static function checksum(array $content, ?string $prev): string
     {
-        // The order of these JSON keys is part of the v1 file format.
-        $payload = ['driver' => $content['driver'], 'schema' => $content['schema'], 'prev' => $prev] + $content;
+        $payload = ['version' => self::VERSION, 'prev' => $prev] + $content;
         $json = json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
         if ($json === false) {
             throw new ToolException('Failed to build migration plan checksum');
@@ -251,98 +276,109 @@ final readonly class SchemaPlan
         return $values;
     }
 
+    /**
+     * @param 'up'|'down' $direction
+     * @return array{Direction,list<Step>}
+     */
+    private static function readDirection(mixed $data, string $direction, string $driver): array
+    {
+        $path = "migration.{$direction}";
+        if (!is_array($data)) {
+            throw new ToolException("Invalid plan: missing {$path}");
+        }
+        $statements = self::strings($data['statements'] ?? null, "{$path}.statements");
+        $affected = self::strings($data['affectedTables'] ?? null, "{$path}.affectedTables");
+        $manual = self::manual($data['manual'] ?? null, "{$path}.manual");
+        $steps = $data['manualSteps'] ?? null;
+        SchemaManualSteps::validate($direction, $steps, $manual);
+        return [[
+            ...self::readAssessment($data, $direction, $driver, $statements),
+            'affectedTables' => $affected,
+            'compatibility' => self::compatibility($data['compatibility'] ?? null, "{$path}.compatibility"),
+            'manual' => $manual,
+        ], $steps];
+    }
+
+    /** @return Compatibility */
+    private static function compatibility(mixed $data, string $path): array
+    {
+        foreach (['breaking' => 'breaking', 'warnings' => 'warning'] as $key => $level) {
+            $entries = $data[$key] ?? null;
+            if (!is_array($entries) || !array_is_list($entries)) {
+                throw new ToolException("Invalid plan: {$path}.{$key} must be a list");
+            }
+            foreach ($entries as $entry) {
+                if (!is_array($entry) || ($entry['level'] ?? null) !== $level || !is_string($entry['rule'] ?? null)
+                    || !is_string($entry['message'] ?? null) || !is_array($entry['detail'] ?? null)) {
+                    throw new ToolException("Invalid plan: invalid entry in {$path}.{$key}");
+                }
+            }
+        }
+        return ['breaking' => $data['breaking'], 'warnings' => $data['warnings']];
+    }
+
     /** @return list<array<string,mixed>> */
-    private static function manual(mixed $zones): array
+    private static function manual(mixed $zones, string $path): array
     {
         if (!is_array($zones) || !array_is_list($zones)) {
-            throw new ToolException('Invalid plan: migration.manual must be array of manual zones');
+            throw new ToolException("Invalid plan: {$path} must be array of manual zones");
         }
         foreach ($zones as $zone) {
             if (!is_array($zone) || !is_string($zone['type'] ?? null) || $zone['type'] === '') {
-                throw new ToolException('Invalid plan: migration.manual entries must have a type');
+                throw new ToolException("Invalid plan: {$path} entries must have a type");
             }
             foreach (['table', 'column', 'message'] as $field) {
                 if (array_key_exists($field, $zone) && !is_string($zone[$field])) {
-                    throw new ToolException("Invalid plan: migration.manual[].{$field} must be a string");
+                    throw new ToolException("Invalid plan: {$path}[].{$field} must be a string");
                 }
             }
             foreach (['added', 'dropped'] as $field) {
                 if (array_key_exists($field, $zone)) {
-                    self::strings($zone[$field], "migration.manual[].{$field}");
+                    self::strings($zone[$field], "{$path}[].{$field}");
                 }
             }
         }
         return $zones;
     }
 
-    /** @return array{mode:string,reasons:list<string>} */
-    private static function rollbackPolicy(mixed $value): array
-    {
-        if (!is_array($value)) {
-            throw new ToolException('Invalid rollbackPolicy: expected object');
-        }
-        $mode = is_string($value['mode'] ?? null) ? strtolower($value['mode']) : '';
-        if (!in_array($mode, ['auto', 'manual-only'], true)) {
-            throw new ToolException('Invalid rollbackPolicy.mode: expected auto|manual-only');
-        }
-        $raw = $value['reasons'] ?? [];
-        if (!is_array($raw) || !array_is_list($raw)) {
-            throw new ToolException('Invalid rollbackPolicy.reasons: expected list');
-        }
-        $reasons = [];
-        foreach ($raw as $reason) {
-            if (!is_string($reason)) {
-                throw new ToolException('Invalid rollbackPolicy.reasons: expected list of strings');
-            }
-            $reason = trim($reason);
-            if ($reason !== '') {
-                $reasons[] = $reason;
-            }
-        }
-        if ($mode === 'auto' && $reasons !== []) {
-            throw new ToolException('Invalid rollbackPolicy: auto mode must not contain reasons');
-        }
-        if ($mode === 'manual-only' && $reasons === []) {
-            throw new ToolException('Invalid rollbackPolicy: manual-only mode requires reasons');
-        }
-        return ['mode' => $mode, 'reasons' => array_values(array_unique($reasons))];
-    }
-
     /**
-     * The assessment is derived from SQL and is deliberately outside the v1 checksum.
-     * @param array<string,mixed> $migration
-     * @param list<string> $up
-     * @param list<string> $down
+     * @param array<string,mixed> $data
+     * @param list<string> $statements
+     * @return Assessment
      */
-    private static function checkAssessment(array $migration, array $up, array $down): void
+    private static function readAssessment(array $data, string $direction, string $driver, array $statements): array
     {
-        $expected = (new SchemaSqlGenerator())->assessStatements($up, $down);
-        $risk = $migration['risk'] ?? null;
-        if (!is_array($risk)) {
-            throw new ToolException('Invalid risk payload: expected object');
+        $risk = $data['risk'] ?? null;
+        if (!is_array($risk) || !is_array($risk['summary'] ?? null)) {
+            throw new ToolException("Invalid risk payload for {$direction}: expected object with summary");
         }
-        foreach ($expected['risk'] as $direction => $assessment) {
-            $actual = $risk[$direction] ?? null;
-            if (!is_array($actual)) {
-                throw new ToolException("Invalid risk payload for {$direction}: expected object");
+        $steps = $risk['steps'] ?? null;
+        if (!is_array($steps) || !array_is_list($steps) || count($steps) !== count($statements)) {
+            throw new ToolException("Invalid risk payload for {$direction}: expected one step per statement");
+        }
+        $operations = [];
+        foreach ($statements as $i => $statement) {
+            $name = $steps[$i]['operation'] ?? null;
+            $operation = is_string($name) ? SchemaOperation::tryFrom($name) : null;
+            if ($operation === null) {
+                throw new ToolException("Invalid risk payload for {$direction}: unknown operation at step " . ($i + 1));
             }
-            $summary = $actual['summary'] ?? null;
-            if (!is_array($summary)) {
-                throw new ToolException("Invalid risk payload for {$direction}: summary must be object");
+            $operations[] = [$operation, $statement];
+        }
+        $expected = SchemaOperation::assess($driver, $operations);
+        foreach ($expected['risk']['summary'] as $level => $_) {
+            if (!is_int($risk['summary'][$level] ?? null) || $risk['summary'][$level] < 0) {
+                throw new ToolException("Invalid risk payload for {$direction}: summary values must be >= 0");
             }
-            foreach ($assessment['summary'] as $level => $_) {
-                if (!is_int($summary[$level] ?? null) || $summary[$level] < 0) {
-                    throw new ToolException("Invalid risk payload for {$direction}: summary values must be >= 0");
-                }
-            }
-            if ($actual !== $assessment && self::canonical($actual) !== self::canonical($assessment)) {
-                throw new ToolException("Invalid risk payload for {$direction}: assessment does not match migration statements");
-            }
+        }
+        if ($risk !== $expected['risk'] && self::canonical($risk) !== self::canonical($expected['risk'])) {
+            throw new ToolException("Invalid risk payload for {$direction}: assessment does not match migration statements");
         }
         foreach (['idempotent', 'idempotencyWarnings'] as $field) {
-            if (($migration[$field] ?? null) !== $expected[$field]) {
-                throw new ToolException("Invalid plan: migration.{$field} does not match migration statements");
+            if (($data[$field] ?? null) !== $expected[$field]) {
+                throw new ToolException("Invalid plan: migration.{$direction}.{$field} does not match migration statements");
             }
         }
+        return $expected;
     }
 }

@@ -33,8 +33,12 @@ final class SqlInputCollector extends SqlVisitor
         'params' => [], 'textParams' => [], 'testParams' => [], 'foreachCollections' => [],
         'localInputs' => [], 'bindNames' => [], 'bindParams' => [], 'hasText' => false,
     ];
-    /** @var array<string, 'bind'|'loopBind'|'index'|array{collection:?string}> */
+    /** @var array<string, 'bind'|'loopBind'|'index'|array{collection:?string, scope:int}> */
     private array $locals = [];
+    /** @var array<int, array<string, true>> */
+    private array $seen = [];
+    /** @var array<int, array<string, true>> */
+    private array $repeated = [];
     private int $scope = 0;
 
     /**
@@ -61,6 +65,7 @@ final class SqlInputCollector extends SqlVisitor
         }
 
         foreach ($filterParams as $name) {
+            $collector->recordUse(0, $name);
             $inputs['params'][$name] = true;
         }
         return new SqlInputsIr(
@@ -72,6 +77,7 @@ final class SqlInputCollector extends SqlVisitor
             bindNames: array_keys($inputs['bindNames']),
             bindParams: array_keys($inputs['bindParams']),
             hasText: $inputs['hasText'],
+            repeated: $collector->repeated,
         );
     }
 
@@ -104,7 +110,7 @@ final class SqlInputCollector extends SqlVisitor
         if (isset($this->locals[$name])) {
             throw new MappingException("Bind '{$name}' collides with a foreach variable");
         }
-        $this->collectReferences($node->getExpr()->getParams(), 'bindParams');
+        $this->collectReferences($node->getExpr()->paths(), 'bindParams');
         $this->inputs['bindNames'][$name] = true;
         $this->locals[$name] = $this->scope === 0 ? 'bind' : 'loopBind';
         return null;
@@ -112,7 +118,7 @@ final class SqlInputCollector extends SqlVisitor
 
     protected function condition(SqlIfNode $node): null
     {
-        $this->collectReferences($node->getTest()->getParams(), 'testParams');
+        $this->collectReferences($node->getTest()->paths(), 'testParams');
         $this->block($node->getChildren());
         return null;
     }
@@ -120,7 +126,7 @@ final class SqlInputCollector extends SqlVisitor
     protected function choice(SqlChooseNode $node): null
     {
         foreach ($node->getWhens() as $when) {
-            $this->collectReferences($when->getTest()->getParams(), 'testParams');
+            $this->collectReferences($when->getTest()->paths(), 'testParams');
             $this->block($when->getChildren());
         }
         $this->block($node->getOtherwise() ?? []);
@@ -144,7 +150,9 @@ final class SqlInputCollector extends SqlVisitor
         $outer = $this->locals;
         $scope = $this->scope;
         $this->scope = $node->scope;
-        $this->locals[$node->getItem()] = ['collection' => isset($outer[$collection]) ? null : $collection];
+        $this->locals[$node->getItem()] = [
+            'collection' => isset($outer[$collection]) ? null : $collection, 'scope' => $node->scope,
+        ];
         if ($node->getIndex() !== null) {
             $this->locals[$node->getIndex()] = 'index';
         }
@@ -171,25 +179,38 @@ final class SqlInputCollector extends SqlVisitor
         foreach ($names as $name) {
             $parts = explode('.', $name, 2);
             $root = $parts[0];
-            if (!isset($this->locals[$root])) {
+            $local = $this->locals[$root] ?? null;
+            if ($local === null) {
+                $this->recordUse(0, $name);
                 $this->inputs[$kind][$name] = true;
                 continue;
             }
-            if ($this->locals[$root] !== 'bind') {
-                $this->inputs['localInputs'][$this->scope][$name] = match ($this->locals[$root]) {
+            if ($local !== 'bind') {
+                $this->inputs['localInputs'][$this->scope][$name] = match ($local) {
                     'loopBind' => InputSource::Bind,
                     'index' => InputSource::Index,
                     default => InputSource::Item,
                 };
             }
-            if (is_array($this->locals[$root])) {
-                $collection = $this->locals[$root]['collection'];
+            if (is_array($local)) {
+                $this->recordUse($local['scope'], $name);
+                $collection = $local['collection'];
                 if ($collection !== null && $kind === 'params') {
                     $this->inputs['foreachCollections'][$collection][$name] = $parts[1] ?? null;
                 }
             } elseif ($name !== $root) {
                 throw new MappingException("Property paths are only allowed for foreach item: {$name}");
             }
+        }
+    }
+
+    /** An outer value in a loop can be read many times even at a single lexical site. */
+    private function recordUse(int $owner, string $path): void
+    {
+        if ($owner !== $this->scope || isset($this->seen[$owner][$path])) {
+            $this->repeated[$owner][$path] = true;
+        } else {
+            $this->seen[$owner][$path] = true;
         }
     }
 }

@@ -7,7 +7,10 @@ namespace Archetype\Database;
  * Minimal HTTP transport contract used by HttpClient and OAuth2 token flows.
  *
  * Security/behavior contract for implementations:
- * - MUST NOT follow redirects (or must revalidate redirect targets against the same endpoint policy).
+ * - MUST NOT follow redirects.
+ * - With pinned IPs, connect only to an address in this request's non-empty list or fail
+ *   before sending. Keep the original host for HTTP and TLS. No independent DNS lookup,
+ *   proxy resolution or connection reuse outside this list. Only null delegates resolution.
  * - MUST return response body even for non-2xx responses (caller decides retry/error policy).
  * - MUST respect timeoutSeconds.
  * - MUST accept only absolute http(s) URIs; non-http(s) schemes should fail-fast.
@@ -18,24 +21,31 @@ namespace Archetype\Database;
  */
 interface HttpTransportInterface
 {
+    /** Report support for both request types without performing I/O. */
+    public function supportsIpPinning(): bool;
+
     /**
      * @param array<string,string> $headers
+     * @param list<string>|null $pinnedIps
      */
     public function postJson(
         string $uri,
         array $headers,
         string $jsonBody,
-        float $timeoutSeconds
+        float $timeoutSeconds,
+        ?array $pinnedIps = null,
     ): HttpTransportResponse;
 
     /**
      * @param array<string,string> $headers
+     * @param list<string>|null $pinnedIps
      * @param array<string,mixed> $formParams
      */
     public function postForm(
         string $uri,
         array $headers,
         array $formParams,
-        float $timeoutSeconds
+        float $timeoutSeconds,
+        ?array $pinnedIps = null,
     ): HttpTransportResponse;
 }

@@ -12,6 +12,8 @@ final readonly class MapperFeatures
 {
     /** @var array<string, true> Secondary selects whose rows are also consumed by relation loaders. */
     public array $relationRowSelects;
+    /** @var array<string, array<string, int>> Select ID to counters for reachable recursive declarations. */
+    public array $depthSelects;
     /** @var array<string, true> Selects that supply a list even when the interface declares mixed. */
     public array $collectionSelects;
     /** @var array<string, list<ResultMapIr>> Maps contributing relations, including discriminator cases. */
@@ -86,21 +88,10 @@ final readonly class MapperFeatures
                 }
             }
         }
-        // Propagate through inline associations once, including shared subgraphs and cycles before validation.
-        $pending = array_keys($joined);
-        while ($pending !== []) {
-            $target = array_pop($pending);
-            foreach ($parents[$target] ?? [] as $parent) {
-                if (!isset($joined[$parent])) {
-                    $joined[$parent] = true;
-                    $pending[] = $parent;
-                }
-            }
-        }
-        $this->joinedCollections = $joined;
+        $this->joinedCollections = self::includeParents($joined, $parents);
         $this->relationMaps = $relationMaps;
-        $collections = [];
-        foreach ($queries as $query) {
+        $collections = $bounded = [];
+        foreach ($queries as $key => $query) {
             if ($query->relation->getKind() === RelationMapIr::KIND_COLLECTION) {
                 $collections[$query->select->id] = true;
             }
@@ -108,17 +99,92 @@ final readonly class MapperFeatures
                 $collections[$query->batchSelect->id] = true;
             }
             if ($query->batchSelect !== null || $query->cacheId !== null) {
-                $secondary[($query->batchSelect ?? $query->select)->id] = true;
+                $secondary[$query->source->id] = true;
+            }
+            if ($query->relation->getMaxDepth() !== null && $query->eagerMapId !== null) {
+                $bounded[$query->parent->getId()][$key] = $query->eagerMapId;
             }
         }
         sort($regions, SORT_STRING);
         $this->relationRowSelects = $secondary;
+        $this->depthSelects = $bounded === [] ? [] : self::depthSelects($mapper, $queries, $joined, $parents, $bounded);
         $this->collectionSelects = $collections;
         $this->trackedSelects = $tracked;
         $this->lookupWriteTargets = $writes ? $targets : [];
         $this->queryRegions = $regions;
         $this->mappedCache = $cache;
         $this->transactionAccess = $transactions || $cache || $tracked !== [] || $this->lookupWriteTargets !== [];
+    }
+
+    /**
+     * @param array<string, RelationQuery> $queries
+     * @param array<string, true> $joined Maps that join a collection.
+     * @param array<string, list<string>> $parents Joined associations and discriminator cases.
+     * @param array<string, array<string, string>> $bounded Owner to bounded relation keys and their target IDs.
+     * @return array<string, array<string, int>>
+     */
+    private static function depthSelects(
+        MapperIr $mapper, array $queries, array $joined, array $parents, array $bounded,
+    ): array {
+        // Unlike pagination, depth also crosses joined collections and nested eager selects.
+        foreach ($joined as $id => $_) {
+            foreach ($mapper->getResultMap($id)->getCollections() as $relation) {
+                if (($target = $relation->getJoinedResultMapId()) !== null) {
+                    $parents[$target][] = $id;
+                }
+            }
+        }
+        foreach ($queries as $query) {
+            if ($query->eagerMapId !== null) {
+                $parents[$query->eagerMapId][] = $query->parent->getId();
+            }
+        }
+        $counters = [];
+        $index = 0;
+        foreach ($bounded as $owner => $targets) {
+            $ancestors = self::includeParents([$owner => true], $parents);
+            foreach ($targets as $key => $target) {
+                // If its rows cannot reach this owner, the declaration cannot repeat on a path.
+                if (!isset($ancestors[$target])) {
+                    continue;
+                }
+                ++$index;
+                foreach ($ancestors as $id => $_) {
+                    $counters[$id][$key] = $index;
+                }
+            }
+        }
+        $depth = [];
+        // Only methods called as secondary reads need to accept counters from a caller.
+        foreach ($queries as $query) {
+            if ($query->eagerMapId !== null && isset($counters[$query->eagerMapId])) {
+                $depth[$query->source->id] = $counters[$query->eagerMapId];
+            }
+        }
+        return $depth;
+    }
+
+    /**
+     * @param array<string, true> $maps
+     * @param array<string, list<string>> $parents
+     * @return array<string, true>
+     */
+    private static function includeParents(array $maps, array $parents): array
+    {
+        if ($maps === [] || $parents === []) {
+            return $maps;
+        }
+        $pending = array_keys($maps);
+        while ($pending !== []) {
+            $target = array_pop($pending);
+            foreach ($parents[$target] ?? [] as $parent) {
+                if (!isset($maps[$parent])) {
+                    $maps[$parent] = true;
+                    $pending[] = $parent;
+                }
+            }
+        }
+        return $maps;
     }
 
     public function canPage(string $resultMapId): bool

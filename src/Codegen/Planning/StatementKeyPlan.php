@@ -23,14 +23,20 @@ final readonly class StatementKeyPlan
         return new self($arguments, $lookup);
     }
 
-    /** @param array<string, string> $properties In call order, keyed by parameter name. */
-    public static function forEntity(array $properties, ?LookupOldKeyPlan $lookup = null): self
-    {
+    /**
+     * @param array<string, string> $properties In call order, keyed by parameter name.
+     * @param string|GraphArgument::ENTITY $parameter An item parameter or the graph entity.
+     */
+    public static function forEntity(
+        array $properties,
+        ?LookupOldKeyPlan $lookup = null,
+        string|GraphArgument $parameter = GraphArgument::ENTITY,
+    ): self {
         $sources = [];
         foreach ($properties as $name => $property) {
             $sources[] = [
                 'paramName' => $name, 'sourceKind' => KeySourceKind::RESULT_MAP_OBJECT_READ,
-                'sourceParam' => GraphArgument::ENTITY, 'property' => $property,
+                'sourceParam' => $parameter, 'property' => $property,
             ];
         }
         return new self($sources, $lookup);

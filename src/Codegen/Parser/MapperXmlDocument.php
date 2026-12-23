@@ -4,7 +4,6 @@ declare(strict_types=1);
 namespace Archetype\Codegen\Parser;
 
 use Archetype\Codegen\MappingException;
-use Archetype\Util\LocalPath;
 
 /** @internal XML input rules shared by the merger and the mapping parser. */
 final class MapperXmlDocument
@@ -14,27 +13,6 @@ final class MapperXmlDocument
     {
         $limit = (int)getenv('ARCHETYPE_MAPPER_MAX_XML_BYTES');
         return $limit > 0 ? $limit : 10_485_760;
-    }
-
-    public static function readFile(string $path): string
-    {
-        $file = LocalPath::resolve($path);
-        if ($file === false || !is_file($file)) {
-            throw new MappingException("Failed to read XML file: {$path}");
-        }
-        $limit = self::maxBytes();
-        $size = @filesize($file);
-        if ($size !== false && $size > $limit) {
-            throw new MappingException("Mapper XML exceeds max size ({$size} bytes > {$limit} bytes): {$path}");
-        }
-        $xml = LocalPath::read($file, min($limit, PHP_INT_MAX - 1) + 1);
-        if ($xml === false) {
-            throw new MappingException("Failed to read XML file: {$path}");
-        }
-        if (strlen($xml) > $limit) {
-            throw new MappingException("Mapper XML exceeds max size ({$limit} bytes): {$path}");
-        }
-        return $xml;
     }
 
     public static function root(string $xml, bool $preserveCdata = false): \DOMElement

@@ -85,7 +85,7 @@ final readonly class SingleRowUpdatePlanner
         }
         // Check every independent SET part once, without enumerating the possible masks.
         $folded = $variant->fields?->update;
-        if ($folded === null || $variant->deferred !== null || $variant->filters !== [] || $variant->bindings !== []) {
+        if ($folded === null || $variant->deferred !== null || $variant->bindings !== []) {
             return null;
         }
         $parts = $folded['parts'];
@@ -127,7 +127,7 @@ final readonly class SingleRowUpdatePlanner
             $read = $input?->read;
             if ($read === null || $input->root !== $entity || $input->embedded !== null
                 || !in_array($read->kind, [PropertyReadKind::Property, PropertyReadKind::Reflection], true)
-                || $read->field?->getConverter() !== null || $read->field?->getCast() !== null) {
+                || $read->field?->hasConversion()) {
                 return null;
             }
             $property = $read->property;

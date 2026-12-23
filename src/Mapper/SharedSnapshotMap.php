@@ -205,35 +205,51 @@ final class SharedSnapshotMap
         }
         $this->replace($id, $snapshot);
         if ($writtenEntity !== null && $this->writeCaptures !== []) {
-            $capture = $this->writeCaptures[array_key_last($this->writeCaptures)];
-            $previous = $capture[$writtenEntity] ?? null;
-            if ($previous !== null && $previous['key'] === $key) {
-                if ($previous['fields'] === null) {
+            $this->recordGraphWrite($writtenEntity, $key, $writtenFields, $transaction);
+        }
+    }
+
+    /**
+     * @internal A graph can own the operation without confirming any fields (an empty mask).
+     * @param array<string, bool>|null $writtenFields
+     */
+    public function recordGraphWrite(
+        object $writtenEntity,
+        ?string $key,
+        ?array $writtenFields,
+        ?TransactionExecutor $transaction = null,
+    ): void {
+        if ($key === null || $this->writeCaptures === []) {
+            return;
+        }
+        $capture = $this->writeCaptures[array_key_last($this->writeCaptures)];
+        $previous = $capture[$writtenEntity] ?? null;
+        if ($previous !== null && $previous['key'] === $key) {
+            if ($previous['fields'] === null) {
+                return;
+            }
+            if ($writtenFields !== null) {
+                $writtenFields += $previous['fields'];
+            }
+        }
+        $capture[$writtenEntity] = ['key' => $key, 'fields' => $writtenFields];
+        $tx = $transaction ?? $this->writeScope?->executor;
+        if ($tx instanceof TransactionHookExecutor && $tx->getLevel() > 0) {
+            // A savepoint can roll back and the surrounding callback can keep going.
+            $writes = \WeakReference::create($capture);
+            $target = \WeakReference::create($writtenEntity);
+            $tx->addAfterRollbackCallback(static function () use ($writes, $target, $previous): void {
+                $recorded = $writes->get();
+                $entity = $target->get();
+                if ($recorded === null || $entity === null) {
                     return;
                 }
-                if ($writtenFields !== null) {
-                    $writtenFields += $previous['fields'];
+                if ($previous === null) {
+                    unset($recorded[$entity]);
+                } else {
+                    $recorded[$entity] = $previous;
                 }
-            }
-            $capture[$writtenEntity] = ['key' => $key, 'fields' => $writtenFields];
-            $tx = $transaction ?? $this->writeScope?->executor;
-            if ($tx instanceof TransactionHookExecutor && $tx->getLevel() > 0) {
-                // A savepoint can roll back and the surrounding callback can keep going.
-                $writes = \WeakReference::create($capture);
-                $target = \WeakReference::create($writtenEntity);
-                $tx->addAfterRollbackCallback(static function () use ($writes, $target, $previous): void {
-                    $recorded = $writes->get();
-                    $entity = $target->get();
-                    if ($recorded === null || $entity === null) {
-                        return;
-                    }
-                    if ($previous === null) {
-                        unset($recorded[$entity]);
-                    } else {
-                        $recorded[$entity] = $previous;
-                    }
-                });
-            }
+            });
         }
     }
 

@@ -21,7 +21,14 @@ final readonly class CompiledDml extends CompiledStatement
     public ?ResultMapIr $map;
     public ?string $keyType;
     public ?string $bulkParam;
+    /** Null keeps standalone bulk writes streaming, without per-row bookkeeping. */
+    public ?BulkWritePlan $trackedBulk;
+    /** Ordinary managed writes need a scope check only around application accessors. */
+    public bool $guardBindings;
+    /** @var array<string, ParameterBinding> SQL names that can read a prepared object key again. */
+    public array $keyInputs;
     public bool $checkRowCount;
+    public bool $captureBindings;
     public bool $invalidatesLookups;
     public ?string $helper;
     /** @var string[]|null Null disables invalidation, an empty list invalidates all regions. */
@@ -67,10 +74,27 @@ final readonly class CompiledDml extends CompiledStatement
         };
         $write = $statement->write;
         $this->bulkParam = $write->bulkParam;
-        $this->checkRowCount = $singleRow !== null || ($this->kind !== self::INSERT && !$direct->isEmpty());
-        $this->invalidatesLookups = $singleRow === null && $graph->invalidatesLookups;
+        $this->captureBindings = $singleRow !== null || $direct->needsBindings;
+        $this->checkRowCount = $singleRow !== null || $direct->hasUpsertEffects
+            || ($this->kind !== self::INSERT && !$direct->isEmpty());
+        $this->invalidatesLookups = $singleRow === null && $direct->entityKeys === [] && $graph->invalidatesLookups;
         $this->helper = $graph->dmlHelpers[$this->id] ?? null;
+        $this->trackedBulk = $this->bulkParam !== null && (!$direct->isEmpty() || $this->helper !== null)
+            ? new BulkWritePlan($this->bulkParam, $sql, $direct, $graph->batchTargets[$this->id] ?? []) : null;
         $this->invalidateQueries = $cache->needsQueryCache() && $write->cacheEvict ? $write->cacheEvictRegions : null;
+        $this->guardBindings = $this->bulkParam === null
+            && ($this->invalidatesLookups || $singleRow !== null || !$direct->isEmpty() || $this->invalidateQueries !== null)
+            && $bindings->canInvokeApplication();
+        $keysByInput = [];
+        if ($this->guardBindings && !$direct->hasUpsertEffects && (!$direct->isEmpty() || $this->invalidatesLookups)) {
+            foreach ($sql->keys as $path => $key) {
+                $input = $bindings->inputs[$path] ?? null;
+                if ($input?->read !== null && $input->type?->className() !== null) {
+                    $keysByInput[$key] = $input;
+                }
+            }
+        }
+        $this->keyInputs = $keysByInput;
         $this->writeMap = $write->writeMapId;
         $this->writeParam = $write->writeParam;
         $this->optimisticLock = $statement->update->optimisticLock ?? false;

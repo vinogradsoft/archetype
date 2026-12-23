@@ -6,6 +6,7 @@ namespace Archetype\Cache;
 use Archetype\Database\Client;
 use Archetype\Database\TransactionExecutor;
 use Archetype\Database\TransactionHookExecutor;
+use Archetype\Database\TransactionScope;
 
 /**
  * @internal Cache of database rows owned by one generated data access class.
@@ -116,7 +117,8 @@ final class QueryResultCache
     public function beforeWrite(TransactionExecutor $transaction, array $regions = []): ?\Closure
     {
         $targets = $regions === [] ? $this->regions : $regions;
-        if ($transaction->getLevel() === 0) {
+        $transaction = TransactionScope::activeHooks($transaction);
+        if ($transaction === null) {
             $reserved = [];
             foreach ($targets as $region) {
                 $reserved[$region] = $this->revisions->beginInvalidation($region);
@@ -127,10 +129,6 @@ final class QueryResultCache
                 }
             };
         }
-        if (!$transaction instanceof TransactionHookExecutor) {
-            throw new \LogicException('Query cache invalidation requires transaction hooks.');
-        }
-
         // A synchronization callback may already have opened another transaction
         // on this executor. Within one root scope a callback survives a released
         // savepoint, but disappears when the savepoint is rolled back.

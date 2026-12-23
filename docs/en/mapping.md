@@ -37,6 +37,8 @@ An explicit client name `"0"` selects that client in XML and PHP attributes. Reg
 
 A `<choose>` needs one or more `<when>` branches and may end with one `<otherwise>`. Put SQL and CDATA inside a branch. Only whitespace and XML comments may appear between branches or inside `<bind>` and `<include>`. Move a condition shared by every branch outside `<choose>`.
 
+An `<include refid="..."/>` inserts the contents of a mapper-level `<sql id="...">` at the point of use. Supply any spaces needed between tokens. You can include the same fragment inside and outside a `<foreach>`. Each occurrence uses its own surrounding arguments, items and indexes. Nested references must be acyclic. Repeated copies count towards the [expanded SQL limit](cli.md#xml-include-size).
+
 Archetype joins adjacent text, CDATA and static includes before finding parameters. In `SELECT 'a<!-- note -->#{p}'`, the result is the literal string `a#{p}`. No argument is needed. Add spaces between SQL words yourself. Keep a quoted span or block comment within one branch and end a line comment with a newline before a dynamic tag.
 
 Write each input as `#{name}` in XML and PHP attributes. For example, change `SELECT :extra + #{id}` to `SELECT #{extra} + #{id}`. The compiler rejects an active `:name` even when another occurrence uses `#{name}`. Different branches may bind different values. Quoted text and comments can contain `:name`. In automatic mode the marker must be protected in every applicable dialect. For a SQLite identifier such as `[:extra]`, select `--dialect sqlite` or use double quotes.
@@ -58,6 +60,30 @@ The generated method checks boundaries that depend on `${…}` before sending SQ
 Use `-- ` followed by comment text for portability. In `SELECT 5 --2 + #{p}`, PostgreSQL and SQLite see a comment and return 5 with no binding. MySQL and MariaDB evaluate the arithmetic expression and return 17 when `p` is 10. The method signature covers both variants. The client receives only the bindings used by its SQL.
 
 With `--dialect pg`, `SELECT 5 /* a /* b */ #{ghost} */ + #{n}` takes just `n`. PostgreSQL closes the outer block at the second `*/`. The compiler checks for a missing closing delimiter even when there are no parameters. The same rules protect text inside the comment when a generated method adds a filter. For mixed connections, use a single block such as `/* a and b */`. Automatic compilation reports nested comments before checking the method signature.
+
+## Build a query in PHP
+
+Use `Query::select()` or `Query::raw()` for SQL that the application assembles outside the mapper. Supply one value or `BindableQuery` per `?` in `where()`, `having()` or `raw()`. Keep the projection, sources, joins and sort and group keys free of parameters. Choose those fragments from trusted application code.
+
+```php
+use Archetype\Query\Query;
+use Archetype\Sql\SqlDialect;
+
+$ids = Query::select('id', dialect: SqlDialect::Sqlite)
+    ->from('stations')
+    ->where("id = ? --first candidate\n OR id = ?", [1, 2])
+    ->where('org_id = ?', [7]);
+
+$rows = $ids->fetchAll($db);
+```
+
+The organisation filter applies to both alternatives. Each call to `where()` or `having()` prepares one complete predicate. The builder groups top-level alternatives and ends line comments before adding `AND` or another clause. Casting to a string, fetching rows and embedding the query preserve the conditions and parameter order.
+
+Without `dialect:`, use portable syntax such as `-- note`, `/* note */` and `CAST(? AS INTEGER)`. The builder rejects ambiguous quotes, comments and parameter forms before execution. For `--note` on SQLite or PostgreSQL, `#` comments on MySQL or MariaDB, or PostgreSQL dollar quotes and JSON operators, set the dialect when building the query. For example, `Query::raw('SELECT ?::jsonb ?? ?', ['{}', 'id'], dialect: SqlDialect::PgSql)` uses the PDO escape for a literal question mark. Use an unnumbered `?` for each value.
+
+Set the same syntax on the outer builder when embedding dialect-specific SQL. `union()` and `unionAll()` use the first explicit dialect among their parts. A known conflict with another part, a parent query or a client's reported syntax raises an exception. MySQL and MariaDB share lexical rules. An unknown client syntax leaves the choice of a compatible connection to the application.
+
+If you implement `BindableQuery`, add a readable `?SqlDialect $dialect` property. Return the dialect used to build the SQL. A portable implementation can use `public ?\Archetype\Sql\SqlDialect $dialect { get => null; }`. For an existing statement and its named values, you can also use `new \Archetype\Query\RawExpression('SELECT :id', ['id' => 7])`.
 
 ## Pass an object to a query
 
@@ -153,15 +179,55 @@ For a nested collection, `<collection property="posts" column="id" select="getPo
 
 Run `php vendor/bin/archetype explain --in posts.xml --statement getPostsByUser --json` to inspect the accessor in `inputs` and the driver parameter in `variants`.
 
+## Bind an object for a write
+
+The [stock example](../../tests/fixtures/xml/examples/write-argument.xml) has no PHP interface. The generated `store(\stdClass $row)` accepts an object. For `$mapper->store((object) ['units' => '0'])` the driver gets integer `0` under `:row__quantity`.
+
+```xml
+<mapper namespace="App\Stock">
+  <propertyMap id="Fields" type="stdClass">
+    <property name="units" cast="strict:int"/>
+  </propertyMap>
+  <writeMap id="Stock" type="stdClass" propertyMap="Fields">
+    <field property="units" column="quantity"/>
+  </writeMap>
+  <insert id="store" writeMap="Stock" writeParam="row">
+    INSERT INTO stock (quantity) VALUES (#{row.quantity})
+  </insert>
+</mapper>
+```
+
+For `insert`, `update` and `delete`, `writeParam` names the object argument. With an interface the compiler can infer it from one parameter matching `writeMap.type`. Without an interface, specify `writeParam` and use a member path such as `#{row.quantity}`. A bare `#{quantity}` is a separate argument in that case. Keep collection inputs and scalar bindings separate from the mapped object.
+
+| Input | Rule before SQL |
+|---|---|
+| Explicit `writeMap.propertyMap` | The two maps must name the same type. An array or an unrelated object fails the generated type check, even if a condition skips every field. |
+| Object without an explicit property map | The first `propertyMap` for the declared class applies. For a free argument or a loop item the mapper uses the actual class. |
+| Free array in a method without an interface, a `foreach` item or a bulk item | The key must exist. Its value, including `null`, passes through unchanged. To require a conversion, pass the mapped object. |
+| Missing member | The compiler reports a missing property on a known class. Dynamic access checks the instance before binding. |
+| Nullable object parameter in an interface | A null object supplies SQL `NULL` without reading a member. A present object with a null member still runs the field conversion. |
+
+On an input field, `converter` calls `to()`. A `secret="true"` field uses its converter or the mapper's `secretConverter`. A `cast` also receives `null`, so `strict:int` rejects a null member. On a result field SQL `NULL` skips conversion. Non-null results prefer `from()` and fall back to `to()`. Define rules in both directions when you need both.
+
+The first active use of a converted field supplies its value to repeated conditions, aliases and placeholders in the same SQL execution. This includes a converter result of `null`. A loop item has its own value on each iteration. An argument shared by all iterations keeps one value. Separate statements, including a key query, evaluate their inputs separately. Avoid relying on converter side effects.
+
+Regenerate the mapper and data access classes together. Check `inputs` in [`explain --json`](cli.md#explain-a-mapper-statement) for the argument type, resolved property and conversion.
+
 ## Filter rows for each organisation
 
 Suppose the stations table also has `org_id`, `active` and `deleted_at` columns. Set `tenantColumn="org_id"`, `tenantParam="orgId"`, `globalFilter="active = 1"` and `softDeleteColumn="deleted_at"` on the mapper. Pass the organisation ID to each scoped method.
 
-For a static select, code generation adds `org_id = :orgId AND active = 1 AND deleted_at IS NULL` before the outer sort and limit. Each call binds its own `orgId`. A name such as `#{scope.union}` refers to the argument's property even when the property name matches a SQL keyword. If a select uses dynamic nodes, text substitution, `withDeletedParam` or `policyScopeParam`, the generated method applies the global and soft-delete filters at execution time.
+For a static select, the compiler inserts `org_id = :orgId AND active = 1 AND deleted_at IS NULL` before the outer sort and limit. Each call binds its own `orgId`. A name such as `#{scope.union}` refers to the argument's property even when the property name matches a SQL keyword.
 
-For a dynamic select, the compiler combines fixed conditions and puts parentheses around alternatives joined by `OR`. Once the method has assembled the SQL, it inserts the combined predicate in one pass. It evaluates any optional scope separately for each call.
+With `policyScopeParam`, those fixed filters stay in the template. The method adds the provider's predicate at each call. With `withDeletedParam`, only the soft-delete check becomes optional. For example, passing `true` includes deleted stations while keeping the organisation and activity filters.
+
+For dynamic SQL or a text substitution, the compiler combines the fixed conditions and groups alternatives joined by `OR`. Once the method has assembled the SQL, it locates the outer `WHERE` and inserts the prepared predicate in one pass. It then applies any optional filters.
 
 Pass a comment-free predicate to `SqlPolicyScope`. A scope can run on any connection, so `--note` and `#` outside quoted text count as possible comments. For `textSubstitution="raw"`, use trusted SQL only. Set `ProviderCapabilities::$dialect` on custom clients or compile for a fixed target. If the dialect is unknown and providers disagree on where a quote or comment ends, the generated method stops before sending a query that needs a filter.
+
+A provider can return `new SqlPolicyScope('region_id = :region', [':region' => 3])`. The scope strips one optional leading colon and checks [binding names](runtime.md#pdo-settings-and-bindings). A predicate may refer to a value the method already binds. Omit that key from the scope. Supplying `orgId` or `:orgId` would conflict with the tenant input, even if one value were `null`. The key `::orgId` is invalid. Embedded queries have their own bindings and receive a distinct prefix.
+
+Regenerate mappers that add row filters, especially those built in `auto` mode. Move executable conditions into ordinary SQL. In `auto`, `mysql` and `mariadb`, the compiler rejects executable comments (`/*! … */` and `/*M! … */`) in `globalFilter` or where they prevent adding a static filter. If a dynamic branch supplies such a comment, the method uses the selected dialect or the client's syntax. PostgreSQL and SQLite treat it as an ordinary block comment. For MySQL, MariaDB or unknown syntax, the method stops before sending an ambiguous query.
 
 For example, with `tenantColumn="tenant_id"` and `tenantParam="tenant"`, the filter in `SELECT s.offset FROM samples s ORDER BY s.offset LIMIT 1 OFFSET 0` goes immediately before `ORDER BY`. Both references to `s.offset` still name the column. Keep each mapped operation to one statement. An unfinished comment, unbalanced parentheses or a MySQL executable comment can make the insertion point ambiguous. In that case the operation fails before execution.
 
@@ -345,6 +411,47 @@ Regenerate criteria and pagination classes together when upgrading. Custom SQL m
 
 A collection select returns all rows even if its return type is `mixed`. Prefer `array` or `iterable`. For a `bool` argument, the loader accepts booleans, `0`, `1`, `"0"` and `"1"`. A flat batch select preserves repeated rows, including duplicates from a SQL join. Use `DISTINCT` for unique rows. A map with nested relations groups rows by child ID.
 
+### Continue a keyset page
+
+Use non-null columns and a unique final ordering. For example, the [post cursor](../../tests/fixtures/xml/codegen/codegen-pagination-mixed.xml) sorts by `author_id ASC, status DESC, title ASC, id DESC`. To continue, pass the last row's values under the **field names** from the mapping. Here the SQL alias `author` lets you pass the row directly.
+
+```php
+use Archetype\Codegen\Pagination\Mixed\PostOrder;
+
+$sql = 'SELECT author_id AS author, status, title, id FROM posts';
+$page = (new PostOrder())->limit(20);
+$query = $page->apply($sql);
+$rows = $db->select($query['sql'], $query['bind']);
+if ($rows !== []) {
+    $query = $page->after(end($rows))->apply($sql);
+    $next = $db->select($query['sql'], $query['bind']);
+}
+```
+
+Leave the outer ordering and bounds to the page. Use `after([])` to start again. Regenerate the pagination classes when upgrading. For three or more fields the generated predicate groups comparisons and may use fewer bindings. The four-field example uses eight distinct placeholders on subsequent pages. Use the SQL and bindings returned together by `apply()`. The numbering of `__page` parameters can change.
+
+### Bound a recursive read
+
+Use `backref` when a child should point to the owner already being assembled. Two paths may call the same query and share an object by ID. The identity map and the collection cache can both supply data that still needs its relations loaded.
+
+The compiler follows joined maps, discriminator cases and eager selects for the chosen SQL and fetch profiles within each mapper. A batch follows `selectBatchId` when present, otherwise `select`. Changing the database client does not end the path. A lazy relation starts a separate read when accessed, subject to the [proxy requirements](#lazy-collections).
+
+Each cycle needs an explicit bound on at least one eager select. An unbounded cycle reports the path and the closing property. For example, [a parent chain](../../tests/fixtures/xml/examples/ancestor-read.xml) can revisit the same map with a different key each time.
+
+```xml
+<resultMap id="Node" type="App\Tree\Node">
+  <id property="id" column="id"/>
+  <association property="parent" select="item" column="parent_id" maxDepth="2"/>
+</resultMap>
+<select id="item" resultMap="Node">
+  SELECT id, parent_id FROM nodes WHERE id = #{id}
+</select>
+```
+
+With `item(int $id): ?Node`, a row, its parent and its grandparent fit this limit if the grandparent's `parent_id` is `NULL`. A non-null key at the limit raises `RuntimeException` before the next query or cache lookup. This also applies when the database would return no rows. No partial tree is returned.
+
+`maxDepth` is a positive integer for an eager `association` or `collection` with `select`, including batches. It counts traversals of **that declaration on the active path**. Siblings, batch chunks and separate public calls do not consume each other's depth. It does not bound the total rows or queries. Choose a small domain limit and test the deepest valid path. A join-only cycle must be removed from the mapping.
+
 ### When a column selects the class
 
 A [discriminator](../ru/reference/inheritance-mapping.md) chooses a concrete class from a column value. Select that column even with `default="base"`. Integer `1` and string `"1"` choose the same case. The string `"01"` stays distinct.
@@ -371,15 +478,56 @@ When inserting a graph with `idStrategy="generated"`, leave the ID unset. The fi
 
 For a direct insert that can skip a row, declare a nullable key result. To assign a key to an argument, use a concrete, non-nullable object parameter. Provide a writable instance property or a getter and setter that can restore the previous value. See [retrieving an inserted key](runtime.md#retrieve-the-inserted-key) for a PostgreSQL example.
 
+## Write one statement per item
+
+Use `bulkParam` on a static XML `insert`, `update` or `delete` to send one command for each item in an array or iterable. A `<foreach>` inside a statement builds a single SQL string. Neither form starts a transaction. In the [complete mapping](../../tests/fixtures/xml/examples/cache-writes.xml) the method accepts `iterable $items`.
+
+```xml
+<update id="moveProjects" bulkParam="items">
+  UPDATE cache_projects SET user_id = #{items.userId}, name = #{items.name} WHERE id = #{items.id}
+</update>
+```
+
+For a cached child collection, bind every ID component directly in `WHERE` and every changed owner component directly in `SET`. An expression such as `#{items.userId} + 1` can affect a different list and fails compilation. For `insertBatch` with `bulkParam`, list the columns including the ID and owner key and bind the item fields directly in a single `VALUES` tuple.
+
+For managed child batches the mapper consumes a one-shot input once, checks the collection keys and prepares the active bindings before the first write. Keep IDs and owner keys stable for [single writes](runtime.md#loading-collections) and batches. A getter that changes the transaction or savepoint during binding can abort the batch. Memory use grows with the number of items and bound fields in the chunk. Use `batchChunk` for graph writes and bound the input of a direct call yourself. See [what happens when the second command fails](runtime.md#if-a-batch-stops-partway-through).
+
 ## Choose an UPSERT dialect
 
 Set `upsert="pg"` for PostgreSQL and SQLite or `upsert="mysql"` for MySQL and MariaDB on a static `<insert>`. Each statement selects its own conflict syntax. Use profiles for alternate versions of one method. The client checks UPSERT support at runtime.
 
 With `--dialect auto`, the compiler considers only the databases that accept the chosen conflict syntax. For example, SQLite treats `[#{note}]` as a column name, while PostgreSQL binds `idx` in `items[#{idx}]`. The compiler preserves the original text until it can identify the active parameters for each variant. A fixed target such as `--dialect sqlite` produces a single variant and rejects an incompatible directive in the selected profile.
 
-Supply the conflict columns in `upsertConflict` and the columns to update in `upsertUpdate`. Omit `upsertUpdate` or set it to `""` to keep existing values on conflict. PostgreSQL and SQLite use `DO NOTHING`. MySQL and MariaDB assign the first conflict column to itself, which can still fire update triggers. Those servers use their unique indexes to detect conflicts.
+The XML directive needs one outer `INSERT`. List simple unquoted column names separated by commas. Supply at least one column in `upsertConflict`. Repeated names count once, ignoring case. Keep dynamic nodes, `${...}`, `selectKey`, `keyProperty`, `keyFromParam`, SQLite `INSERT OR ...` and hand-written conflict clauses out of this statement. In a mapper that also uses PHP attributes, put the directive on the XML statement.
 
-Use `returning="id"` with `pg` to retrieve the affected key. A skipped row needs a nullable return type. Keep dynamic nodes, `${...}`, `selectKey`, `keyProperty`, `keyFromParam` and explicit conflict clauses out of inserts using the directive. Write the complete SQL yourself when you need different behavior.
+### Protect a tenant on conflict
+
+Suppose `scoped_tags` has a primary key on `(org_id, id)`. A method `put(int $id, string $note, int $org, int $actor): int` can keep the creator and record the last editor.
+
+```xml
+<mapper namespace="App\Tags" tenantColumn="org_id" tenantParam="org"
+        auditCreatedByColumn="created_by" auditUpdatedByColumn="updated_by" auditActorParam="actor">
+  <insert id="put" upsert="pg" upsertConflict="org_id,id" upsertUpdate="note,updated_by" returning="id">
+    INSERT INTO scoped_tags (id, note) VALUES (#{id}, #{note})
+  </insert>
+</mapper>
+```
+
+Pass the tenant authorized by your application. The mapper adds `org_id` and both audit values to each proposed row. On conflict only the columns in `upsertUpdate` take their proposed values. Here two tenants can each write tag 7. Editing tenant 1's tag leaves its `created_by` and tenant 2's row unchanged.
+
+| Directive | Effect of a conflict | Rule with automatic tenant scope |
+| --- | --- | --- |
+| `pg` with `upsertUpdate` | `ON CONFLICT (...) DO UPDATE` copies the listed columns | Include the tenant column in `upsertConflict` and leave it out of `upsertUpdate`. |
+| `pg` with an empty or omitted list | `DO NOTHING` skips the row | A global target is allowed. A skip can disclose that a value exists in another tenant. Use a tenant-specific unique key when existence is private. |
+| `mysql` with either form | Any applicable unique index can select the row. An empty list assigns the first conflict column to itself and can fire update triggers. | Compilation fails even for self-assignment. Use a tenant-scoped update and insert with appropriate transaction and retry handling. |
+
+The database must enforce the matching unique key. Use a non-null tenant column, consistent comparisons for tenant IDs and no triggers or SQLite constraint-level `ON CONFLICT REPLACE` rules that can change another row. A collision on an unrelated unique key can fail the statement. The compiler does not inspect the live schema.
+
+For insert policies, provide the column list and one `VALUES` source, optionally with multiple tuples. The compiler rejects an outer `UNION`, `EXCEPT` or `INTERSECT` after `VALUES` because it cannot apply the policy to every source.
+
+With `applyTenantScope="false"` or no tenant policy, supply the tenant yourself. For MySQL and MariaDB, `upsertConflict` cannot select an index. In a shared table include the tenant in **every** applicable unique key, keep it immutable and ensure all matches identify the same row. For SQL you write yourself, including an explicit conflict clause, the application owns the conflict behavior. Adding the tenant to `VALUES` alone does not constrain a custom update.
+
+Use `returning="id"` with `pg` to retrieve the affected key. A skipped row needs a nullable return type. The `mysql` directive rejects implicit `int` and `string` keys because `lastInsertId` cannot reliably identify the affected row. Use `void` or `bool`. A boolean reports whether the driver counted any rows. It cannot distinguish insert, update and self-assignment. See [runtime effects](runtime.md#write-a-mapped-upsert) for managed objects and cached collections.
 
 ## Integrate with the compiler
 
@@ -434,7 +582,7 @@ For each path in `$read->relations?->selects ?? []`, set `$load = $path->load`. 
 
 Read `$mapping->criteria[$id]->canPage` to check whether the generated class offers row bounds. Its `pageTypes` list contains the distinct offset page types accepted by `apply()`, in the order of the selected statements. Keyset pages apply separately.
 
-`StatementIr::$sql` holds the template. The `insert` options store `upsert` and `returning` separately. For the SQL and active bindings that a SQLite client will receive, use `$variant = $mapping->dml($id)->sql->forDialect(SqlDialect::Sqlite)` and read `$variant->sql` and `$variant->bindings`. The compiler places the conflict clause before an explicit SQL `RETURNING` or a final semicolon. If you use `returning="id"`, omit `RETURNING` from the SQL.
+`StatementIr::$sql` holds the template. Read `$statement->insert?->upsert` for the optional `UpsertIr` with `dialect`, `conflictColumns` and `updateColumns`. It replaces the three separate options. `explicitTarget` tells you whether the server uses the named conflict target. `writesOnConflict` includes MySQL self-assignment. For the SQL and active bindings that a SQLite client will receive, use `$variant = $mapping->dml($id)->sql->forDialect(SqlDialect::Sqlite)` and read `$variant->sql` and `$variant->bindings`. The compiler places the conflict clause before an explicit SQL `RETURNING` or a final semicolon. If you use `returning="id"`, omit `RETURNING` from the SQL.
 
 The compiler can also append `RETURNING` to a template such as `INSERT INTO tags (${columns}) VALUES (#{id})` when `columns` is a validated identifier list and no insert policy changes that list.
 
@@ -454,7 +602,7 @@ For a batch update, look for an `OwnedBatchWriteStep` in `updateBefore` or `upda
 
 For a [declared primary key read](runtime.md#declare-a-row-lookup-for-l2), `$mapping->select($id)->lookup` holds the linked method, map, client, profile, projection and parameter bindings. Read `bindings` in canonical ID order and `arguments` in interface order. Check `reuseIdentity` on the select to see whether a public call may skip SQL. An ordinary select has a null `lookup`.
 
-For a cached collection, `StatementAnalyzer` identifies assignment targets, their bindings and the predicates that hold in every supported branch. `CollectionKeyResolver` checks the SQL inputs against the mapped properties, including write aliases. Direct writes and graph writes share this analysis. For a read, `SelectFilterPlanner` determines which filters can be applied after assigning parameter names at build time.
+For a cached collection, `StatementAnalyzer` identifies assignment targets, their bindings and the predicates that hold in every supported branch. `CollectionKeyResolver` checks the SQL inputs against the mapped properties, including write aliases. Direct writes and graph writes share this analysis. For a read, `SqlPolicyPlan` combines fixed filters after the compiler assigns parameter names. Read the prepared SQL from `$variant->sql`. A predicate that still needs the assembled query appears in `$variant->deferred?->predicate`.
 
 Both `$mapping->dml($id)->direct->targets` and `$mapping->writes->operations[$mapId]->update->evictions` contain `CrudEvictionPlan` entries. Direct writes list the owner side in `direct->owners`. Inspect `current`, `snapshotFields` and `recovery` for the key inputs. A recovery with `lookup` reads the previous row by ID. Otherwise the recovery uses the previous key bound in `WHERE`. A null `recovery` means the plan has no fallback. `guardFields` lists changes that require a complete snapshot in that case. `unchanged` lists components kept from the previous tuple during a move. `maskFields` records the actual `SET` conditions by key component. The generated methods use these inputs to schedule collection invalidation. Snapshot changes still depend on the outcome of the individual operation.
 
@@ -552,4 +700,6 @@ $files = $generator->generate($mapping)->all();
 
 ## Check a change
 
-Use the [XML schema](../../resources/xsd/mapper-v1.xsd) for editor completion. After changing a statement, a column alias or a PHP signature, [check the mapping and regenerate](cli.md). Deploy the generated classes with the application. If the database schema also changes, review and apply the migration separately.
+Use the [XML schema](../../resources/xsd/mapper-v1.xsd) for editor completion. It checks local syntax, including write modes, property access, duplicate fields and relation options. `maxDepth`, `batchChunk` and `cacheTtl` take positive decimal integers up to `PHP_INT_MAX`. The schema uses the 64-bit upper bound.
+
+The PHP compiler validates mappings independently. It checks combinations such as `lazy` with `maxDepth` or `converter` with `cast` and resolves references across files, PHP interfaces and selected profiles. After changing a statement, a column alias or a PHP signature, [check the mapping and regenerate](cli.md). Deploy the generated classes with the application. If the database schema also changes, review and apply the migration separately.

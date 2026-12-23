@@ -55,31 +55,31 @@ final class ExplainCommand extends MappingCommand
         if ($report['requestedProfile'] !== null && $report['requestedProfile'] !== $report['profile']) {
             $profile .= ' (fallback for ' . $report['requestedProfile'] . ')';
         }
-        $lines = [
+        $lines = array_map(ConsoleText::line(...), [
             strtoupper($report['kind']) . "  {$report['mapper']}::{$report['statement']}(" . implode(', ', $report['parameters']) . ')',
             "Source  {$source['type']}  {$source['file']}",
             "Client  {$report['client']}    Dialect  {$report['dialect']}    Profile  {$profile}"
                 . ($report['fetchProfile'] === null ? '' : '    Fetch  ' . $report['fetchProfile']),
             "Result  {$report['result']}    Return type  " . ($report['returnType'] ?? 'implicit')
                 . ($report['allowsNull'] === true ? ' (nullable)' : ''),
-        ];
+        ]);
         foreach ($report['warnings'] as $warning) {
-            $lines[] = 'Warning  ' . $this->sanitizeConsoleMessage($warning);
+            $lines[] = 'Warning  ' . ConsoleText::message($warning);
         }
         if ($report['textSubstitution'] !== null) {
-            $lines[] = 'Text substitution  ' . $report['textSubstitution'];
+            $lines[] = 'Text substitution  ' . ConsoleText::line($report['textSubstitution']);
         }
         foreach (['variants' => 'SQL', 'selectKey' => 'selectKey'] as $key => $title) {
             $variants = $key === 'variants' ? $report[$key] : ($report[$key]['variants'] ?? []);
             foreach ($variants as $label => $variant) {
                 $lines[] = '';
-                $lines[] = "{$title} [{$label}]" . (isset($variant['runtime']) ? '  ' . $variant['runtime'] : '');
+                $lines[] = ConsoleText::line("{$title} [{$label}]" . (isset($variant['runtime']) ? '  ' . $variant['runtime'] : ''));
                 if ($variant['sql'] !== null) {
-                    $lines[] = '  ' . str_replace("\n", "\n  ", trim($variant['sql']));
+                    $lines[] = '  ' . ConsoleText::sql(trim($variant['sql']), '  ');
                     unset($variant['lock']);
                 }
                 foreach ($variant['bindings'] as $binding) {
-                    $lines[] = "  :{$binding['key']} <- {$binding['source']}";
+                    $lines[] = ConsoleText::line("  :{$binding['key']} <- {$binding['source']}");
                 }
                 unset($variant['bindings'], $variant['sql'], $variant['runtime']);
                 array_push($lines, ...self::details($variant));
@@ -110,24 +110,26 @@ final class ExplainCommand extends MappingCommand
             if ($value === null || $value === [] || $value === '' || ($value === false && $key !== 'tracksIdentity')) {
                 continue;
             }
-            $label = is_int($key) ? '-' : $key;
+            $label = is_int($key) ? '-' : ConsoleText::line($key);
             if (is_array($value)) {
                 if (array_is_list($value) && array_all($value, static fn(mixed $item): bool => is_string($item))) {
-                    $lines[] = "{$indent}{$label}  " . implode(', ', $value);
+                    $lines[] = "{$indent}{$label}  " . ConsoleText::line(implode(', ', $value));
                     continue;
                 }
                 if (is_int($key) && isset($value['kind'])) {
                     if ($value['kind'] === 'text' && trim($value['template']) === '') {
                         continue;
                     }
-                    $label .= ' ' . $value['kind'];
+                    $label .= ' ' . ConsoleText::line($value['kind']);
                     unset($value['kind']);
                 }
                 $lines[] = $indent . $label;
                 array_push($lines, ...self::details($value, $indent . '  '));
             } else {
-                $text = is_bool($value) ? ($value ? 'yes' : 'no') : trim((string)$value);
-                $lines[] = "{$indent}{$label}  " . str_replace("\n", "\n" . $indent . '  ', $text);
+                $text = is_bool($value) ? ($value ? 'yes' : 'no') : (string)$value;
+                $lines[] = "{$indent}{$label}  " . ($key === 'template'
+                    ? ConsoleText::sql(trim($text), $indent . '  ')
+                    : ConsoleText::line($text));
             }
         }
         return $lines;

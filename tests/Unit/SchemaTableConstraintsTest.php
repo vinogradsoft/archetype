@@ -39,14 +39,14 @@ final class SchemaTableConstraintsTest extends TestCase
             'CREATE TABLE IF NOT EXISTS "notes" ("id" integer NOT NULL, "station_id" integer NOT NULL, PRIMARY KEY ("id"))',
             'CREATE INDEX "ix_notes_station" ON "notes" ("station_id")',
             'ALTER TABLE "notes" ADD CONSTRAINT "fk_notes_station" FOREIGN KEY ("station_id") REFERENCES "stations" ("id")',
-        ]), $sql['statements']);
-        self::assertSame(["DROP TABLE IF EXISTS {$quote}notes{$quote}"], $sql['rollback']);
-        self::assertSame($sql['statements'], $generator->generate($to, $from)['rollback']);
-        self::assertSame(['safe' => 1, 'recheck' => 2, 'manual' => 0], $sql['risk']['up']['summary']);
-        self::assertFalse($sql['idempotent']);
-        self::assertCount(2, $sql['idempotencyWarnings']);
-        self::assertSame('manual', $sql['risk']['down']['overall']);
-        self::assertSame([], $generator->generate($to, $to)['statements']);
+        ]), $sql['up']['statements']);
+        self::assertSame(["DROP TABLE IF EXISTS {$quote}notes{$quote}"], $sql['down']['statements']);
+        self::assertSame($sql['up']['statements'], $generator->generate($to, $from)['down']['statements']);
+        self::assertSame(['safe' => 1, 'recheck' => 2, 'manual' => 0], $sql['up']['risk']['summary']);
+        self::assertFalse($sql['up']['idempotent']);
+        self::assertCount(2, $sql['up']['idempotencyWarnings']);
+        self::assertSame('manual', $sql['down']['risk']['overall']);
+        self::assertSame([], $generator->generate($to, $to)['up']['statements']);
 
         $both = $generator->generate(['tables' => []], $to);
         $guard = $driver === 'pgsql' ? 'IF EXISTS ' : '';
@@ -54,7 +54,7 @@ final class SchemaTableConstraintsTest extends TestCase
             'ALTER TABLE ' . $guard . '"notes" ' . $drop . ' "fk_notes_station"',
             'DROP TABLE IF EXISTS "notes"',
             'DROP TABLE IF EXISTS "stations"',
-        ]), $both['rollback']);
+        ]), $both['down']['statements']);
     }
 
     /** @dataProvider drivers */
@@ -64,8 +64,8 @@ final class SchemaTableConstraintsTest extends TestCase
         $to = ['tables' => ['new_stations' => self::STATIONS, 'notes' => self::NOTES]];
         $to['tables']['notes']['foreignKeys']['fk_notes_station']['refTable'] = 'new_stations';
         $sql = (new SchemaSqlGenerator())->generate($from, $to);
-        foreach (['statements' => ['stations', 'new_stations'], 'rollback' => ['new_stations', 'stations']] as $key => [$old, $new]) {
-            $steps = $sql[$key];
+        foreach (['up' => ['stations', 'new_stations'], 'down' => ['new_stations', 'stations']] as $key => [$old, $new]) {
+            $steps = $sql[$key]['statements'];
             self::assertCount(4, $steps);
             self::assertSame("ALTER TABLE {$q}notes{$q} {$drop} {$q}fk_notes_station{$q}", $steps[0]);
             self::assertSame("DROP TABLE IF EXISTS {$q}{$old}{$q}", $steps[1]);
@@ -86,16 +86,16 @@ final class SchemaTableConstraintsTest extends TestCase
         $differ = new SchemaDiffer();
         $generator = new SchemaSqlGenerator();
         self::assertSame([], $differ->diff($from, $to)['changes']);
-        self::assertSame([], $generator->generate($from, $to)['statements']);
+        self::assertSame([], $generator->generate($from, $to)['up']['statements']);
 
         $fk['onDelete'] = 'cascade';
         $fk['onUpdate'] = 'set  null';
         self::assertCount(2, $differ->diff($from, $to)['changes']);
         $sql = $generator->generate($from, $to);
-        self::assertSame("ALTER TABLE {$q}notes{$q} {$drop} {$q}fk_notes_station{$q}", $sql['statements'][0]);
-        self::assertStringEndsWith(' ON UPDATE SET NULL ON DELETE CASCADE', $sql['statements'][1]);
-        self::assertSame($sql['statements'][0], $sql['rollback'][0]);
-        self::assertStringEndsWith("REFERENCES {$q}stations{$q} ({$q}id{$q})", $sql['rollback'][1]);
+        self::assertSame("ALTER TABLE {$q}notes{$q} {$drop} {$q}fk_notes_station{$q}", $sql['up']['statements'][0]);
+        self::assertStringEndsWith(' ON UPDATE SET NULL ON DELETE CASCADE', $sql['up']['statements'][1]);
+        self::assertSame($sql['up']['statements'][0], $sql['down']['statements'][0]);
+        self::assertStringEndsWith("REFERENCES {$q}stations{$q} ({$q}id{$q})", $sql['down']['statements'][1]);
     }
 
     public function testInnoDbUsesTheLongestSupportingIndexForOverlappingForeignKeys(): void
@@ -112,17 +112,17 @@ final class SchemaTableConstraintsTest extends TestCase
         $to = ['tables' => ['stations' => $stations, 'notes' => $notes]];
         $generator = new SchemaSqlGenerator();
         $sql = $generator->generate($from, $to);
-        self::assertCount(4, $sql['statements']);
-        self::assertSame('CREATE INDEX `fk_pair` ON `notes` (`station_id`, `id`)', $sql['statements'][1]);
+        self::assertCount(4, $sql['up']['statements']);
+        self::assertSame('CREATE INDEX `fk_pair` ON `notes` (`station_id`, `id`)', $sql['up']['statements'][1]);
         $exported = $to;
         $exported['tables']['notes']['indexes']['fk_pair'] = ['columns' => ['station_id', 'id'], 'unique' => false];
-        self::assertSame([], $generator->generate($exported, $to, 'mysql')['statements']);
+        self::assertSame([], $generator->generate($exported, $to, 'mysql')['up']['statements']);
 
         $to['tables']['notes']['primaryKey'] = ['station_id', 'id'];
-        self::assertCount(3, $generator->generate($from, $to)['statements']);
+        self::assertCount(3, $generator->generate($from, $to)['up']['statements']);
         $to['tables']['notes']['primaryKey'] = ['id', 'station_id'];
-        self::assertCount(4, $generator->generate($from, $to)['statements']);
-        self::assertCount(3, $generator->generate(['tables' => $from['tables']], $to, 'pgsql')['statements']);
+        self::assertCount(4, $generator->generate($from, $to)['up']['statements']);
+        self::assertCount(3, $generator->generate(['tables' => $from['tables']], $to, 'pgsql')['up']['statements']);
     }
 
     public function testOnlyTheAffectedForeignKeyIsRebuiltWithItsSupportingIndex(): void
@@ -139,11 +139,11 @@ final class SchemaTableConstraintsTest extends TestCase
             'DROP INDEX `ix_notes_station` ON `notes`',
             'CREATE UNIQUE INDEX `ix_notes_station` ON `notes` (`station_id`)',
             'ALTER TABLE `notes` ADD CONSTRAINT `fk_notes_station` FOREIGN KEY (`station_id`) REFERENCES `stations` (`id`)',
-        ], $sql['statements']);
+        ], $sql['up']['statements']);
         self::assertSame(['~ index notes.ix_notes_station'], (new SchemaDiffer())->diff($from, $to)['changes']);
 
         $from['driver'] = $to['driver'] = 'pgsql';
-        self::assertCount(2, (new SchemaSqlGenerator())->generate($from, $to)['statements']);
+        self::assertCount(2, (new SchemaSqlGenerator())->generate($from, $to)['up']['statements']);
     }
 
     public function testNewIndexesAreSortedByNameAndPreserveColumnOrder(): void
@@ -153,9 +153,9 @@ final class SchemaTableConstraintsTest extends TestCase
         $from = ['driver' => 'pgsql', 'tables' => []];
         $to = ['tables' => ['stations' => self::STATIONS, 'notes' => $notes]];
         $sql = (new SchemaSqlGenerator())->generate($from, $to);
-        self::assertSame('CREATE UNIQUE INDEX "by_station" ON "notes" ("station_id", "id")', $sql['statements'][2]);
-        self::assertSame('CREATE INDEX "ix_notes_station" ON "notes" ("station_id")', $sql['statements'][3]);
-        self::assertStringStartsWith('ALTER TABLE "notes" ADD CONSTRAINT', $sql['statements'][4]);
+        self::assertSame('CREATE UNIQUE INDEX "by_station" ON "notes" ("station_id", "id")', $sql['up']['statements'][2]);
+        self::assertSame('CREATE INDEX "ix_notes_station" ON "notes" ("station_id")', $sql['up']['statements'][3]);
+        self::assertStringStartsWith('ALTER TABLE "notes" ADD CONSTRAINT', $sql['up']['statements'][4]);
 
         $to['tables'] = array_reverse($to['tables']);
         $to['tables']['notes']['indexes'] = array_reverse($notes['indexes']);

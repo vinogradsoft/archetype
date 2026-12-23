@@ -35,7 +35,7 @@ final class MappedReads
                     $this->operation($map, $write);
                 }
             }
-            foreach ($plan->refresh->arguments ?? [] as $argument) {
+            foreach ($plan->refreshSource->arguments ?? [] as $argument) {
                 $this->add($map, $argument['property']);
             }
             if ($map->hasRelations()) {

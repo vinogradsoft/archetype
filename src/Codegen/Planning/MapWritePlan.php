@@ -18,11 +18,17 @@ final readonly class MapWritePlan
         public ?WriteOperationPlan $insert,
         public ?WriteOperationPlan $update,
         public ?WriteOperationPlan $delete,
-        public ?PrimaryKeyLookup $refresh,
+        public ?PrimaryKeyLookup $refreshSource,
         /** Dispatch may skip the graph wrapper only when the operation has no cascades. */
         public ?string $fullUpdateMethod,
         public ?string $partialUpdateMethod,
     ) {
         $this->fields = $update?->singleRow === null ? $fields : $fields->forSingleRow($update->singleRow);
+    }
+
+    /** An owned batch may use a different client from the child's own statements. */
+    public function refreshFor(?string $writer): ?PrimaryKeyLookup
+    {
+        return $this->refreshSource?->client === $writer ? $this->refreshSource : null;
     }
 }

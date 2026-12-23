@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Archetype\Codegen\Generator;
 
 use Archetype\Codegen\Ir\MapperIr;
+use Archetype\Codegen\Ir\PaginationFieldIr;
 use Archetype\Codegen\Ir\PaginationIr;
 use Archetype\Codegen\Php\GeneratedNames;
 
@@ -57,24 +58,29 @@ PHP;
         $bodyWriter = new CodeWriter();
         $bodyWriter->addBlock($this->renderPageMethod($pagination), 0);
         $bodyWriter->addBlock(self::LIMIT_METHOD, 2);
+        $props = "    private ?int \$limit = null;\n";
         if ($pagination->getMode() === PaginationIr::MODE_OFFSET) {
+            $props .= "    private ?int \$offset = null;\n";
             $bodyWriter->addBlock(self::OFFSET_METHOD, 2);
         } else {
             $bodyWriter->addBlock($this->renderOffsetNotSupportedMethod(), 2);
-            $bodyWriter->addBlock($this->renderAfterMethod($pagination), 2);
+            $bodyWriter->addBlock($this->renderAfterMethod(), 2);
+            $names = [];
             foreach ($pagination->getFields() as $field) {
+                $names[$field->getName()] = true;
                 $bodyWriter->addBlock($this->renderAfterFieldMethod($field->getName()), 2);
             }
+            $allowed = PhpLiteral::renderArrayLiteral($names, 4);
+            $props = "    private const array FIELDS = {$allowed};\n\n" . $props . <<<'PHP'
+    /** @var array<string, mixed> */
+    private array $cursor = [];
+
+PHP;
         }
         $bodyWriter->addBlock($this->renderApplyMethod($pagination), 2);
         $body = $bodyWriter->toString();
 
-        $props = $pagination->getMode() === PaginationIr::MODE_KEYSET
-            ? "    /** @var array<string, mixed> */\n    private array \$cursor = [];\n"
-            : "    private ?int \$offset = null;\n";
-
         $body = <<<PHP
-    private ?int \$limit = null;
 {$props}
 
 {$body}
@@ -126,36 +132,9 @@ PHP;
 PHP;
         }
 
-        $fields = $pagination->getFields();
-        $fieldNames = array_map(static fn($field): string => $field->getName(), $fields);
-        $fieldNamesExport = PhpLiteral::renderArrayLiteral($fieldNames, 8);
-
-        $counter = 0;
-        $clauses = [];
-        $fieldCount = count($fields);
-        for ($i = 0; $i < $fieldCount; $i++) {
-            $parts = [];
-            for ($j = 0; $j <= $i; $j++) {
-                $field = $fields[$j];
-                $nameKey = var_export($field->getName(), true);
-                $operator = $j < $i ? '=' : ($field->getDir() === 'ASC' ? '>' : '<');
-                $comparison = var_export($field->getColumn() . ' ' . $operator . ' :', true);
-                $param = '__page' . $counter++;
-                $parts[] = "\$param = \\Archetype\\Sql\\SqlParameters::availableParamName('{$param}', \$bind);";
-                $parts[] = "\$bind[\$param] = \$this->cursor[{$nameKey}];";
-                $parts[] = "\$andParts[] = {$comparison} . \$param;";
-            }
-            $block = implode("\n            ", $parts);
-            $clauses[] = <<<PHP
-            \$andParts = [];
-            {$block}
-            \$orParts[] = '(' . implode(' AND ', \$andParts) . ')';
-PHP;
-        }
-        $clausesBlock = implode("\n", $clauses);
-
-        $orders = array_map(static fn($field): string => $field->getColumn() . ' ' . $field->getDir(), $fields);
-        $orderBlock = PhpLiteral::renderArrayLiteral($orders, 8);
+        $predicate = $this->renderCursorPredicate($pagination);
+        $orders = array_map(static fn($field): string => $field->getColumn() . ' ' . $field->getDir(), $pagination->getFields());
+        $order = var_export(implode(', ', $orders), true);
 
         return <<<PHP
     /**
@@ -165,43 +144,87 @@ PHP;
     public function apply(string \$sql, ?array \$bind = null, string \$dialect = 'portable'): array
     {
         \$bind = \$bind ?? [];
-        \\Archetype\\Sql\\SqlClauses::assertKeysetSource(\$sql, \$dialect);
+        \$predicate = null;
         if (\$this->cursor !== []) {
-            \$required = {$fieldNamesExport};
-            foreach (\$required as \$name) {
+            foreach (self::FIELDS as \$name => \$_) {
                 if (!array_key_exists(\$name, \$this->cursor)) {
                     throw new \\RuntimeException('Missing cursor value for keyset field: ' . \$name);
                 }
             }
-            \$orParts = [];
-{$clausesBlock}
-            \$sql = \\Archetype\\Sql\\SqlClauses::appendWhereClause(\$sql, implode(' OR ', \$orParts), \$dialect);
+{$predicate}
         }
-
-        \$sql = \\Archetype\\Sql\\SqlClauses::appendOrderByClauses(\$sql, {$orderBlock}, \$dialect);
-        if (\$this->limit !== null) {
-            \$sql = \\Archetype\\Sql\\SqlClauses::appendPageBounds(\$sql, \$this->limit, null, \$dialect);
-        }
-
+        \$sql = \\Archetype\\Sql\\SqlClauses::applyKeyset(\$sql, \$predicate, {$order}, \$this->limit, \$dialect);
         return ['sql' => \$sql, 'bind' => \$bind];
     }
 PHP;
     }
 
-    private function renderAfterMethod(PaginationIr $pagination): string
+    private function renderCursorPredicate(PaginationIr $pagination): string
     {
-        $allowed = array_map(static fn($field): string => $field->getName(), $pagination->getFields());
-        $allowedExpr = PhpLiteral::renderArrayLiteral($allowed, 8);
+        $code = new CodeWriter(baseIndent: 12);
+        $sql = '';
+        $position = 0;
+        foreach ($this->cursorTokens($pagination->getFields()) as $token) {
+            if (is_string($token)) {
+                $sql .= $token;
+                continue;
+            }
+            $key = var_export($token->getName(), true);
+            $literal = var_export($sql, true);
+            $sql = '';
+            $assign = $position === 0 ? '=' : '.=';
+            $param = '__page' . $position++;
+            $code->line("\$param = \\Archetype\\Sql\\SqlParameters::availableParamName('{$param}', \$bind);");
+            $code->line("\$bind[\$param] = \$this->cursor[{$key}];");
+            $code->line("\$predicate {$assign} {$literal} . \$param;");
+        }
+        $code->line("\$predicate .= " . var_export($sql, true) . ';');
+        return $code->toString();
+    }
 
+    /**
+     * A key follows the cursor if its first half follows, or ties and the second half follows.
+     * Splitting in half keeps SQL nesting logarithmic. Every occurrence needs its own PDO name.
+     * @param list<PaginationFieldIr> $fields
+     * @return \Generator<int, string|PaginationFieldIr> SQL literals interleaved with cursor bindings.
+     */
+    private function cursorTokens(array $fields, bool $groupSingle = true): \Generator
+    {
+        $middle = intdiv(count($fields), 2);
+        if ($middle === 0) {
+            $field = $fields[0] ?? throw new \LogicException('Keyset requires at least one field');
+            yield ($groupSingle ? '(' : '') . $field->getColumn()
+                . ($field->getDir() === PaginationFieldIr::DIR_ASC ? ' > :' : ' < :');
+            yield $field;
+            if ($groupSingle) {
+                yield ')';
+            }
+            return;
+        }
+
+        $left = array_slice($fields, 0, $middle);
+        yield '(';
+        yield from $this->cursorTokens($left);
+        yield ' OR (';
+        foreach ($left as $field) {
+            yield $field->getColumn() . ' = :';
+            yield $field;
+            yield ' AND ';
+        }
+        yield from $this->cursorTokens(array_slice($fields, $middle), groupSingle: false);
+        yield '))';
+    }
+
+    private function renderAfterMethod(): string
+    {
         return <<<PHP
     /**
      * @param array<string, mixed> \$cursor
      */
     public function after(array \$cursor): self
     {
-        \$allowed = {$allowedExpr};
         foreach (\$cursor as \$key => \$value) {
-            if (!in_array(\$key, \$allowed, true)) {
+            if (!isset(self::FIELDS[\$key])) {
                 throw new \\RuntimeException('Unknown keyset field: ' . \$key);
             }
             if (\$value === null) {

@@ -3,6 +3,8 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Dialect;
 
+use Archetype\Codegen\Ir\UpsertIr;
+
 /** @internal MySQL and MariaDB use the unique indexes of the target table. */
 final readonly class MySqlUpsert extends UpsertDialect
 {
@@ -11,11 +13,12 @@ final readonly class MySqlUpsert extends UpsertDialect
         parent::__construct('mysql', supportsReturning: false);
     }
 
-    public function clause(array $conflict, array $updates): string
+    public function clause(UpsertIr $upsert): string
     {
-        $assignments = $updates === []
-            ? ["{$conflict[0]} = {$conflict[0]}"]
-            : array_map(static fn(string $column): string => "{$column} = VALUES({$column})", $updates);
+        $first = $upsert->conflictColumns[0];
+        $assignments = $upsert->updateColumns === []
+            ? ["{$first} = {$first}"]
+            : array_map(static fn(string $column): string => "{$column} = VALUES({$column})", $upsert->updateColumns);
         return 'ON DUPLICATE KEY UPDATE ' . implode(', ', $assignments);
     }
 }

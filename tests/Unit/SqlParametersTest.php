@@ -3,11 +3,25 @@ declare(strict_types=1);
 
 namespace Test\Unit;
 
+use Archetype\Sql\SqlLexer;
+use Archetype\Sql\SqlLexicalRules;
 use Archetype\Sql\SqlParameters;
+use Archetype\Sql\SqlScan;
 use PHPUnit\Framework\TestCase;
 
 final class SqlParametersTest extends TestCase
 {
+    public function testTerminalMarkersHaveTheSameOffsetsAsTheFullScan(): void
+    {
+        foreach (['portable', ...SqlLexicalRules::MODES] as $mode) {
+            foreach (['id = ?', '?', ':_', 'SELECT :__qbr0', 'SELECT имя = :Value_2', 'SELECT :p + :p',
+                'SELECT 3', 'SELECT /* :id */ :id', "SELECT '?' AS label, ?"] as $sql) {
+                self::assertSame(iterator_to_array(SqlLexer::scan($sql, SqlScan::RawParameters, $mode)),
+                    iterator_to_array(SqlParameters::queryParameters($sql, $mode)), $sql);
+            }
+        }
+    }
+
     public function testOnePassRenamingPreservesTheMarkersThatPdoMustPlan(): void
     {
         $sql = "SELECT 'имя :p', :item.id, :p, :item.id, :p__dup2 # :item.id";

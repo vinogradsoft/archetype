@@ -16,6 +16,7 @@ final readonly class SqlInputsIr
      * @param array<int, array<string, InputSource>> $localInputs Foreach scope => referenced local paths.
      * @param list<string> $bindNames
      * @param list<string> $bindParams
+     * @param array<int, array<string, true>> $repeated Paths used more than once per argument (0) or foreach item.
      */
     public function __construct(
         public array $params = [],
@@ -26,5 +27,6 @@ final readonly class SqlInputsIr
         public array $bindNames = [],
         public array $bindParams = [],
         public bool $hasText = false,
+        public array $repeated = [],
     ) {}
 }

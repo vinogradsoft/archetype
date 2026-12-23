@@ -10,6 +10,7 @@ use Archetype\Codegen\Analysis\PrimaryKeyLookup;
 use Archetype\Codegen\Analysis\RelationQuery;
 use Archetype\Codegen\Analysis\WriteGraph;
 use Archetype\Codegen\Ir\MapperIr;
+use Archetype\Codegen\Ir\RelationMapIr;
 use Archetype\Codegen\Ir\ResultMapIr;
 use Archetype\Codegen\Ir\WriteMapIr;
 use Archetype\Codegen\Php\MapperSymbols;
@@ -41,6 +42,20 @@ final readonly class LinkedMapping
     ) {
         if (!$mapper->isSealed()) {
             throw new \LogicException('A linked mapping requires a sealed mapper.');
+        }
+    }
+
+    /**
+     * The declarations a row can activate, including the selected discriminator case.
+     * @return \Generator<int, array{ResultMapIr, RelationMapIr, ?RelationQuery}>
+     */
+    public function readRelations(string $mapId): \Generator
+    {
+        foreach ($this->features->relationMaps[$mapId] ?? [] as $owner) {
+            foreach ([...$owner->getAssociations(), ...$owner->getCollections()] as $relation) {
+                $query = $relation->getSelectId() === null ? null : $this->queries[RelationQuery::key($owner, $relation)];
+                yield [$owner, $relation, $query];
+            }
         }
     }
 

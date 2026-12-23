@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\Codegen\Relations\Tree" interface="Archetype\Codegen\Relations\Tree\TreeQueries">
+  <resultMap id="Node" type="Archetype\Codegen\Relations\Tree\Node">
+    <id property="id" column="id"/>
+    <association property="parent" select="item" column="parent_id" maxDepth="2"/>
+  </resultMap>
+  <select id="item" resultMap="Node">
+    SELECT id, parent_id FROM nodes WHERE id = #{id}
+  </select>
+  <select id="leaves" resultMap="Node">
+    SELECT id, parent_id FROM nodes WHERE id IN (3,4) ORDER BY id DESC
+  </select>
+</mapper>

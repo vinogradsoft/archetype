@@ -73,4 +73,13 @@ final class SqlForeachNode implements SqlNode
     {
         return $this->children;
     }
+
+    /** @param SqlNode[] $children */
+    public function withBody(array $children, ?SqlTextNode $emptySql, int $scope): self
+    {
+        return new self(
+            $this->collection, $this->item, $this->index, $this->open, $this->close, $this->separator,
+            $this->emptyMode, $emptySql, $children, $scope,
+        );
+    }
 }

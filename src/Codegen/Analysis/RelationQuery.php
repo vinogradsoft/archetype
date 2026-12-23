@@ -10,6 +10,10 @@ use Archetype\Codegen\Ir\StatementIr;
 /** @internal One linked secondary read, independent of the path used to reach its owner. */
 final readonly class RelationQuery
 {
+    /** The statement supplying rows. A separate batch method supersedes the single-key method. */
+    public StatementIr $source;
+    /** Rebuilding objects from cached rows still enters this map. A proxy ends the current traversal. */
+    public ?string $eagerMapId;
     public string $client;
     public string $property;
     public ?string $cacheId;
@@ -23,7 +27,9 @@ final readonly class RelationQuery
         public ?ResultMapIr $target,
         public array $columns,
     ) {
-        $this->client = ($batchSelect ?? $select)->client;
+        $this->source = $batchSelect ?? $select;
+        $this->eagerMapId = $relation->isLazy() ? null : $target?->getId();
+        $this->client = $this->source->client;
         $this->property = $relation->getProperty();
         $this->cacheId = $relation->hasCache() ? $relation->relationId($parent->getType()) : null;
     }

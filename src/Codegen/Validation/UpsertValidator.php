@@ -6,9 +6,11 @@ namespace Archetype\Codegen\Validation;
 use Archetype\Codegen\Dialect\SqlGrammar;
 use Archetype\Codegen\Dialect\UpsertDialectResolver;
 use Archetype\Codegen\Ir\StatementIr;
+use Archetype\Codegen\Ir\UpsertIr;
 use Archetype\Codegen\MappingException;
 use Archetype\Sql\SqlClauses;
 use Archetype\Sql\SqlDialect;
+use Archetype\Sql\SqlIdentifiers;
 use Archetype\Sql\SqlLexicalRules;
 
 /** @internal Check the selected declaration on partial and complete mappings without rewriting its template. */
@@ -17,10 +19,10 @@ final class UpsertValidator
     public static function validate(StatementIr $statement, ?SqlDialect $target): void
     {
         $insert = $statement->insert;
-        if ($insert?->upsertDialect === null) {
+        if ($insert?->upsert === null) {
             return;
         }
-        $name = $insert->upsertDialect;
+        $name = $insert->upsert->dialect;
         $upsert = UpsertDialectResolver::resolve($name);
         if ($upsert === null || $upsert->name !== $name) {
             throw new MappingException("Unsupported upsert dialect '{$name}'");
@@ -32,6 +34,7 @@ final class UpsertValidator
             if ($target !== null) {
                 SqlGrammar::forDialect($target)->assertUpsert($name);
             }
+            self::validateTenant($statement, $insert->upsert);
             $modes = UpsertDialectResolver::lexerModes($name, $target);
             foreach (SqlLexicalRules::distinctModes($statement->sql, $modes) as $mode) {
                 $returning = SqlClauses::conflictInsertionPoint($statement->sql, $mode);
@@ -41,6 +44,30 @@ final class UpsertValidator
             }
         } catch (\RuntimeException $error) {
             throw new MappingException($error->getMessage() . " in '{$statement->id}'", previous: $error);
+        }
+    }
+
+    private static function validateTenant(StatementIr $statement, UpsertIr $upsert): void
+    {
+        if ($statement->tenantColumn === null && $statement->tenantParam === null) {
+            return;
+        }
+        $column = SqlIdentifiers::unqualifiedColumn($statement->tenantColumn ?? '');
+        if ($column === '' || $statement->tenantParam === null
+            || ($statement->insert->policyValues[$column] ?? null) !== ':' . $statement->tenantParam) {
+            throw new \RuntimeException("UPSERT must bind tenantColumn '{$column}' to tenantParam in VALUES");
+        }
+        if (!$upsert->explicitTarget) {
+            throw new \RuntimeException(
+                "Tenant scope '{$column}' cannot use upsert=\"mysql\": any unique index can select the row, "
+                . 'even for a self-assignment. Use a tenant-scoped UPDATE and INSERT.'
+            );
+        }
+        if ($upsert->updates($column)) {
+            throw new \RuntimeException("Remove tenantColumn '{$column}' from upsertUpdate");
+        }
+        if (!$upsert->confinesWriteTo($column)) {
+            throw new \RuntimeException("ON CONFLICT DO UPDATE requires tenantColumn '{$column}' in upsertConflict");
         }
     }
 }

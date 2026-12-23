@@ -14,6 +14,26 @@ final class SchemaToolManualApprovalFuzzTest extends TestCase
 {
     use SchemaFixtures;
 
+    public function testExplicitApprovalPathIsCheckedEvenWithNoManualSteps(): void
+    {
+        [$from, $to] = $this->createUsersSnapshots();
+        $missing = $from . '.absent';
+        $tool = new SchemaTool();
+        foreach (['  ' => 'Missing value for --manual-approval-plan', $missing => 'Manual approval plan not found: ' . $missing] as $path => $message) {
+            $preview = $tool->execute(new SchemaOptions(
+                'apply', from: $from, to: $to, manualApprovalPlan: $path, preflightOnly: true,
+            ));
+            self::assertSame([$message], $preview->applyInfo['preflight']['reasons']);
+            try {
+                $tool->execute(new SchemaOptions('apply', from: $from, to: $to, manualApprovalPlan: $path, preHooks: ['absent']));
+                self::fail('Expected the approval file to be checked before hooks.');
+            } catch (ToolException $error) {
+                self::assertSame(24, $error->exitCode());
+                self::assertSame($message, $error->getMessage());
+            }
+        }
+    }
+
     public function testPreflightListsEveryBlockerButExecutionStopsAtTheFirstFailedCheck(): void
     {
         [$from, $to] = $this->renameCandidateSnapshots('public');
@@ -27,9 +47,9 @@ final class SchemaToolManualApprovalFuzzTest extends TestCase
         self::assertSame([
             'Breaking compatibility changes detected (1): Column dropped: users.name',
             'Non-idempotent SQL diff (1): Statement #1 is not idempotent: ALTER TABLE "users" ADD COLUMN "full_name" text NULL',
-            'Manual migration zones detected (2): Dropping column is destructive; verify data migration or archival.',
+            'Manual migration zones detected (2). Dropping column is destructive. Verify migration or archival of users.name.',
             'Missing --manual-approval-plan for --fail-on-unapproved-manual',
-            'Manual migration zones require explicit --allow-manual (2): Dropping column is destructive; verify data migration or archival.',
+            'Manual migration zones require explicit --allow-manual or approved up steps (2). Dropping column is destructive. Verify migration or archival of users.name.',
         ], $reasons);
         foreach ([
             [20, 0, 'compatStrict', false],
@@ -57,15 +77,16 @@ final class SchemaToolManualApprovalFuzzTest extends TestCase
         $tool = new SchemaTool();
         $plan = $this->writeFile();
         $current = $tool->execute(new SchemaOptions('plan', from: $from, to: $to, json: true))->plan;
-        self::assertSame('bd666e7a9f69ae299fddd3a6bd8bf1df06b8be49', $current['migration']['checksum']);
+        self::assertSame('0ded592eac20fd76eb21739dda90e48d59760911', $current['migration']['checksum']);
         $prev = 'm_abcdef123456';
         $linked = $tool->execute(new SchemaOptions('plan', from: $from, to: $to, prev: $prev, json: true))->plan;
-        self::assertSame('1485bb38120667a909a841cc150879e77b5226a8', $linked['migration']['checksum']);
+        self::assertSame('6b0a98cdd42d21497de42037567ca6759114a838', $linked['migration']['checksum']);
         $migration = &$linked['migration'];
-        $migration['manual'][1] = array_reverse($migration['manual'][1], true);
+        $migration['up']['manual'][1] = array_reverse($migration['up']['manual'][1], true);
+        $migration['down']['risk']['steps'][0] = array_reverse($migration['down']['risk']['steps'][0], true);
         $migration['rollbackPolicy'] = array_reverse($migration['rollbackPolicy'], true);
-        $migration['manualSteps'][0]['status'] = 'done';
-        $migration['manualSteps'][1]['status'] = 'approved';
+        $migration['up']['manualSteps'][0]['status'] = 'done';
+        $migration['up']['manualSteps'][1]['status'] = 'approved';
         file_put_contents($plan, json_encode($linked, JSON_THROW_ON_ERROR));
         $verified = $tool->execute(new SchemaOptions('plan', out: $plan, from: $from, to: $to, prev: $prev, verify: true));
         self::assertSame($linked, $verified->plan);
@@ -85,20 +106,29 @@ final class SchemaToolManualApprovalFuzzTest extends TestCase
         $tool = new SchemaTool();
         $plan = $this->writeFile();
         $document = $tool->execute(new SchemaOptions('plan', from: $from, to: $to, json: true))->plan;
-        foreach ($document['migration']['manualSteps'] as &$step) {
+        foreach ($document['migration']['up']['manualSteps'] as &$step) {
             $step['status'] = 'approved';
         }
         unset($step);
         if ($change === 'checksum') {
-            $document['migration']['statements']['down'] = [];
+            // This operation has the same risk and idempotency as adding a column.
+            $document['migration']['down']['risk']['steps'][0]['operation'] = 'create_index';
+        } elseif ($change === 'missing SQL') {
+            $document['migration']['down']['statements'] = [];
         } elseif ($change === 'sql') {
             $input = json_decode(file_get_contents($to), true);
             $input['tables']['users']['columns']['full_name']['type'] = 'varchar(40)';
             file_put_contents($to, json_encode($input, JSON_THROW_ON_ERROR));
+        } elseif ($change === 'driver') {
+            foreach ([$from, $to] as $snapshot) {
+                $input = json_decode(file_get_contents($snapshot), true, flags: JSON_THROW_ON_ERROR);
+                $input['driver'] = 'mysql';
+                file_put_contents($snapshot, json_encode($input, JSON_THROW_ON_ERROR));
+            }
         } elseif ($change === 'no manual') {
             $to = $from;
         } elseif ($change === 'context') {
-            $document['migration']['manualSteps'][0]['context']['column'] = 'unrelated';
+            $document['migration']['up']['manualSteps'][0]['context']['column'] = 'unrelated';
         }
         file_put_contents($plan, json_encode($document, JSON_THROW_ON_ERROR));
         $options = ['from' => $from, 'to' => $to, 'schema' => $change === 'schema' ? 'tenant' : null,
@@ -114,9 +144,11 @@ final class SchemaToolManualApprovalFuzzTest extends TestCase
     public static function staleApprovals(): iterable
     {
         yield ['schema', 'schema mismatch'];
+        yield ['driver', 'driver mismatch'];
         yield ['sql', 'does not match current schema diff'];
         yield ['no manual', 'does not match current schema diff'];
         yield ['checksum', 'Plan checksum mismatch'];
+        yield ['missing SQL', 'Invalid risk payload for down: expected one step per statement'];
         yield ['context', 'Manual approval plan must cover all manual steps'];
     }
 
@@ -165,8 +197,8 @@ final class SchemaToolManualApprovalFuzzTest extends TestCase
 
         $plan = json_decode((string)file_get_contents($planFile), true);
         self::assertIsArray($plan);
-        self::assertIsArray($plan['migration']['manualSteps'] ?? null);
-        self::assertGreaterThan(1, count((array)$plan['migration']['manualSteps']));
+        self::assertIsArray($plan['migration']['up']['manualSteps'] ?? null);
+        self::assertGreaterThan(1, count((array)$plan['migration']['up']['manualSteps']));
 
         $this->mutateManualStepsByCase($plan, $case);
         file_put_contents($planFile, (string)json_encode($plan));
@@ -199,8 +231,8 @@ final class SchemaToolManualApprovalFuzzTest extends TestCase
 
         $plan = json_decode((string)file_get_contents($planFile), true);
         self::assertIsArray($plan);
-        self::assertIsArray($plan['migration']['manualSteps'] ?? null);
-        foreach ($plan['migration']['manualSteps'] as &$step) {
+        self::assertIsArray($plan['migration']['up']['manualSteps'] ?? null);
+        foreach ($plan['migration']['up']['manualSteps'] as &$step) {
             if (is_array($step)) {
                 $step['status'] = 'done';
             }
@@ -227,14 +259,14 @@ final class SchemaToolManualApprovalFuzzTest extends TestCase
      */
     public static function invalidManualStepsMutationProvider(): iterable
     {
-        yield 'unknown status' => ['status_unknown', 'Invalid plan: migration.manualSteps[].status must be pending|approved|done'];
-        yield 'missing status' => ['status_missing', 'Invalid plan: migration.manualSteps[].status must be pending|approved|done'];
+        yield 'unknown status' => ['status_unknown', 'Invalid plan: migration.up.manualSteps[].status must be pending|approved|done'];
+        yield 'missing status' => ['status_missing', 'Invalid plan: migration.up.manualSteps[].status must be pending|approved|done'];
         yield 'duplicate id' => ['duplicate_id', 'duplicate step id'];
         yield 'truncated list' => ['truncated', 'Manual approval plan must cover all manual steps'];
-        yield 'type mismatch' => ['type_mismatch', 'Invalid plan: migration.manualSteps[].type not found in migration.manual'];
-        yield 'missing id' => ['missing_id', 'Invalid plan: migration.manualSteps[].id must match manual_<nnn>'];
+        yield 'type mismatch' => ['type_mismatch', 'Invalid plan: migration.up.manualSteps[].type not found in migration.up.manual'];
+        yield 'missing id' => ['missing_id', 'Invalid plan: migration.up.manualSteps[].id must match up_manual_<nnn>'];
         yield 'extra step' => ['extra_step', 'Manual approval plan must cover all manual steps'];
-        yield 'non-object step' => ['non_object_step', 'Invalid plan: migration.manualSteps entries must be objects'];
+        yield 'non-object step' => ['non_object_step', 'Invalid plan: migration.up.manualSteps entries must be objects'];
     }
 
     /**
@@ -242,7 +274,7 @@ final class SchemaToolManualApprovalFuzzTest extends TestCase
      */
     private function mutateManualStepsByCase(array &$plan, string $case): void
     {
-        $steps = $plan['migration']['manualSteps'] ?? null;
+        $steps = $plan['migration']['up']['manualSteps'] ?? null;
         if (!is_array($steps) || !array_is_list($steps) || $steps === [] || !is_array($steps[0] ?? null)) {
             $this->fail('Expected non-empty manualSteps list for mutation.');
         }
@@ -265,7 +297,7 @@ final class SchemaToolManualApprovalFuzzTest extends TestCase
                 if (!is_array($steps[1] ?? null)) {
                     $this->fail('Expected second manual step for duplicate_id case.');
                 }
-                $steps[1]['id'] = (string)($steps[0]['id'] ?? 'manual_001');
+                $steps[1]['id'] = (string)($steps[0]['id'] ?? 'up_manual_001');
                 break;
             case 'truncated':
                 $steps = [$steps[0]];
@@ -278,7 +310,7 @@ final class SchemaToolManualApprovalFuzzTest extends TestCase
                 break;
             case 'extra_step':
                 $extra = $steps[0];
-                $extra['id'] = 'manual_999';
+                $extra['id'] = 'up_manual_999';
                 $extra['status'] = 'approved';
                 $steps[] = $extra;
                 break;
@@ -289,6 +321,6 @@ final class SchemaToolManualApprovalFuzzTest extends TestCase
                 $this->fail('Unknown mutation case: ' . $case);
         }
 
-        $plan['migration']['manualSteps'] = $steps;
+        $plan['migration']['up']['manualSteps'] = $steps;
     }
 }

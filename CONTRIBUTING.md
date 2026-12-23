@@ -46,7 +46,7 @@ Keep `Archetype\Sql` independent of all other project namespaces. Both `Database
 
 ## Static analysis and mutation testing
 
-`composer analyse` checks `src/` at PHPStan level 6 with selected [strict rules](https://github.com/phpstan/phpstan-strict-rules) and [disallowed calls](https://github.com/spaze/phpstan-disallowed-calls). The rules in [phpstan.neon.dist](phpstan.neon.dist) keep file access and XML parsing in reviewed methods. Read existing files through `LocalPath::read()`. Check paths collected under a root with `LocalPath::contains()` after resolving both names. Parse mapper XML through `XmlLoader`.
+`composer analyse` checks `src/` at PHPStan level 6 with selected [strict rules](https://github.com/phpstan/phpstan-strict-rules) and [disallowed calls](https://github.com/spaze/phpstan-disallowed-calls). The rules in [phpstan.neon.dist](phpstan.neon.dist) keep file access and XML parsing in reviewed methods. Check paths collected under a root with `LocalPath::contains()` after resolving both names. Use `LocalPath::read()` for ordinary local files. Read mapper XML through `MapperXmlFile` so identity checks, hashing and bounded reads use the opened file. Parse the checked bytes through `XmlLoader`.
 
 Run `composer analyse-strict` to check all of `src/` at level 7 with every strict rule enabled. CI requires both profiles to pass on PHP 8.4. For a focused check, use `composer analyse-strict -- src/Util/LocalPath.php`. Review each finding against the contract. A short ternary can discard a client named `"0"`.
 

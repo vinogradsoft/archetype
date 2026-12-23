@@ -65,8 +65,8 @@ final class L2CacheCommand extends ScriptCommand
         }
 
         $output->writeln('L2 cache:');
-        $output->writeln('  Bootstrap: ' . $this->sanitizeConsoleMessage($result->bootstrapPath), OutputInterface::OUTPUT_RAW);
-        $names = array_map($this->sanitizeConsoleMessage(...), $result->selectedCaches);
+        $output->writeln('  Bootstrap: ' . ConsoleText::message($result->bootstrapPath), OutputInterface::OUTPUT_RAW);
+        $names = array_map(ConsoleText::message(...), $result->selectedCaches);
         $output->writeln('  Selected caches: ' . implode(', ', $names), OutputInterface::OUTPUT_RAW);
 
         if ($options->list) {
@@ -79,8 +79,8 @@ final class L2CacheCommand extends ScriptCommand
         if ($result->hasActions()) {
             $output->writeln('  Actions:');
             foreach ($result->actions as $action) {
-                $kind = $this->sanitizeConsoleMessage($action['kind']);
-                $target = $this->sanitizeConsoleMessage($action['target']);
+                $kind = ConsoleText::message($action['kind']);
+                $target = ConsoleText::message($action['target']);
                 $output->writeln("    - {$kind}: {$target}", OutputInterface::OUTPUT_RAW);
             }
         }
@@ -125,8 +125,8 @@ final class L2CacheCommand extends ScriptCommand
             $kindList = is_array($kinds) ? implode(',', array_map('strval', $kinds)) : '';
             $output->writeln(sprintf(
                 '    - %s: kinds=%s, lifetime=%d, explicit=%s, %s',
-                $this->sanitizeConsoleMessage((string)$regionName),
-                $this->sanitizeConsoleMessage($kindList),
+                ConsoleText::message((string)$regionName),
+                ConsoleText::message($kindList),
                 (int)($region['lifetime'] ?? 0),
                 ($region['explicitLifetime'] ?? false) === true ? 'true' : 'false',
                 self::counters($region),

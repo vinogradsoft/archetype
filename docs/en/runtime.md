@@ -57,7 +57,9 @@ If a mapper reads `name` and `address` but only assigns `name`, changing `addres
 
 Zero affected rows leave the snapshot unchanged. The next automatic `flush()` can retry the edit. Some drivers also return zero when values already match. Use graph writes with `optimisticLock` to detect version conflicts. If the declared ID matches multiple rows, the mapper evicts the key and a graph write also throws `RuntimeException`. A normal `flush()` rolls back its transaction. An exception after SQL cannot undo an autocommitted statement. If a successful update lacks a usable identity key, the mapper clears the type. Avoid triggers or implicit conversions that change the stored value if you rely on the bound value as your snapshot.
 
-For **other direct SQL**, finish pending edits with `flush()` or `updateGraph()` first. A direct insert, delete or unrecognised update clears objects and snapshots for types mapped by the writer with a primary key lookup registered in the same session, even on failure. Rollback clears these types again. Commit evicts their registered L2 entity regions. Without a lookup, an old snapshot can cause a repeated write. Once the queue is empty, use `clearManagedState()`, evict affected caches as needed and reload.
+For **other direct SQL**, finish pending edits with `flush()` or `updateGraph()` first. Outside the [mapped UPSERT case](#write-a-mapped-upsert), a direct insert, delete or unrecognised update clears objects and snapshots for types mapped by the writer with a primary key lookup registered in the same session, even on failure. Rollback clears these types again. Commit evicts their registered L2 entity regions. Without a lookup, an old snapshot can cause a repeated write. Once the queue is empty, use `clearManagedState()`, evict affected caches as needed and reload.
+
+A [managed batch](#if-a-batch-stops-partway-through) with `bulkParam` skips this type-wide cleanup when preparation fails before dispatch or all commands report zero rows. The graph knows the child IDs and can discard individual entries. An interrupted insert chunk leaves the proposed snapshots unconfirmed.
 
 Use `TransactionHookExecutor` for direct managed writes in a transaction. A confirmed single-row update invalidates its key in registered entity regions after the outer commit. A graph update also evicts that key in neighbouring mappers. Even zero affected rows invalidate the entity key because the row may have disappeared. A direct call schedules eviction before SQL in an active transaction. If you catch an error and commit anyway, the next lookup can miss the cache. Rolling back a savepoint cancels its cache changes and restores the earlier snapshot. Your PHP object keeps its edited values.
 
@@ -153,6 +155,8 @@ Use `withTransaction()` with transactional clients only. The coordinator rejects
 
 Inside a multi-client bulk operation, map changes made by a generated mapper follow the query connection's savepoint. Rolling it back restores those entries immediately. Bulk synchronization skips changes already applied by the mapper.
 
+When several statements write **one managed identity** and any participating connection has an active transaction, they must share one transaction executor. A single snapshot cannot follow independent commits. Separate children can still use different clients. A graph checks the executors needed by later cascade steps before sending an earlier write.
+
 For applications that already control the transaction boundary, check [transaction scopes](../ru/reference/transactions.md) and [flush options](../ru/reference/unit-of-work.md). For concurrent updates, see [optimistic locking](../ru/reference/optimistic-locking.md).
 
 ## Retrieve the inserted key
@@ -175,6 +179,14 @@ For a key without a backing property, the generated mapper calls the getter to s
 
 If a generated key maps to a backed property with PHP hooks, declare a default value such as `= null` on a nullable ID. PHP cannot unset a hooked property on rollback. The generator rejects this mapping without a declared default, even if the constructor normally assigns the key.
 
+## Write a mapped UPSERT
+
+When a `resultMap` names an [UPSERT](mapping.md#choose-an-upsert-dialect) as its `insert`, direct mapper calls and graph inserts share the same invalidation plan. Finish unrelated edits of the same type first. A conflict can select a different row or copy only some fields. After a positive row count the mapper discards the affected identity and snapshot. If it cannot prove the key, it detaches the **whole type** in that session, including any unsaved edits. Reload to obtain a managed object. Even `returning="*"` with `assignToParam` can populate the argument without attaching it. A skipped `DO NOTHING` leaves the previous snapshot in place. Local edits to a managed object can still be pending.
+
+No preliminary `SELECT` runs. A lookup by the proposed ID could find a different row from the one selected by a unique index. The compiler uses the actual bound key only for a single row when a compatible lookup establishes the physical columns and both outcomes preserve that key. Otherwise it evicts the corresponding registered entity regions. Use canonical keys that match database equality and do not rely on implicit conversions or triggers to rewrite them.
+
+Use a single mapper call per child if a conflict is possible. `insertBatch` cannot confirm the outcome for each child. A per-item `bulkParam` UPSERT is supported for independent statements without mapped identities or cached collections to invalidate. A single static multi-row `VALUES` statement has one result and may require broader eviction.
+
 ## Write a graph
 
 A graph write can save an owner together with its children. For example, changing an order might replace its links to products and update the quantities on the order lines. Decide which records the owner controls before choosing the [relation mapping](../ru/reference/association-mapping.md).
@@ -196,6 +208,8 @@ When deleting an owner with `deleteMode="detach"`, a statement taking a child re
 An owned `insertBatch` needs assigned keys for all variants. The mapper records child identities and snapshots per chunk. For a direct `CASE id WHEN … THEN … END` update over the same IDs, it advances only the mapped fields that the statement assigns.
 
 When the compiler cannot identify the assignments, the mapper evicts the affected children. Reload them before editing them again. If an evicted child also has an automatic update pending, the unit of work rejects that flush to protect the database result. An explicit update remains an explicit request.
+
+For a [per-item batch](mapping.md#write-one-statement-per-item), `batchChunk` bounds the input, prepared bindings and cache keys held for each invocation. A direct call takes its entire input as one chunk. Pass smaller groups to limit memory.
 
 ## Flush a queue or write a batch
 
@@ -221,7 +235,11 @@ When a bulk callback is selected, the ORM drains the earlier queue and rechecks 
 
 The callback may queue future work. Calling `flush()`, `persistAll()`, `removeAll()` or `transactional()` again on the same unit of work during a write throws. A failed callback or rolled-back commit restores the queue as it stood at callback entry. An exception after commit preserves queued work. In autocommit mode, successful statements can remain committed if a later check fails.
 
-If the bulk callback calls a graph mapper, `persistAll()` keeps that mapper's snapshot, including the mask of a partial update. Rolling back a savepoint removes the writes made within it. For custom bulk SQL, write each submitted object in full and leave its properties equal to the stored values when the callback returns. The ORM uses these properties for its snapshot.
+If the bulk callback calls a graph mapper, `persistAll()` keeps that mapper's snapshot, including the mask of a partial update. A graph UPSERT leaves the proposed state unconfirmed, so `persistAll()` skips creating a snapshot from the input. Rolling back a savepoint removes the writes made within it. For custom bulk SQL, write each submitted object in full and leave its properties equal to the stored values when the callback returns. The ORM uses these properties for its snapshot.
+
+The ORM cannot tell which commands in arbitrary callback SQL succeeded. Use one transaction and let exceptions leave the callback. On success the unit of work schedules entity region eviction on its executor for each type with a custom write. This includes regions registered by other mappers in the same session. In an active transaction the executor must support hooks before the callback starts. Arrange collection and query invalidation after commit for your own SQL.
+
+When the graph handles every object of a type in `persistAll()`, the graph controls the cache changes for that type. For example, a skipped UPSERT leaves an existing managed object and its cached row in place. A custom write for another object of that type still triggers region eviction.
 
 ## Connect to a server database
 
@@ -238,6 +256,10 @@ When replacing a connection to the same data source, register the new factory ou
 Use integer PDO attribute keys in both `db_options` and `db_attributes`, for example `['db_options' => [PDO::ATTR_TIMEOUT => 5]]`. The client passes options to the constructor and applies attributes after connecting. A non-array value other than `null` or a string key such as `'timeout'` raises `InvalidArgumentException` before the connection factory runs. Omitting a setting or passing `null` uses the defaults.
 
 `PdoClient` requires `PDO::ERRMODE_EXCEPTION` and `PDO::FETCH_ASSOC`. It binds integers, booleans and nulls using their native PDO types. An explicit binding is a pair such as `[$id, PDO::PARAM_INT]`. A stream is read from its current position into memory once per execution. Repeated occurrences of that parameter receive the same bytes. The client clears binary bindings before returning a statement to the cache.
+
+For named SQL parameters, `PdoClient`, `SqlPolicyScope` and embedded `BindableQuery` objects accept the same case-sensitive keys. Use an ASCII letter or underscore first, then ASCII letters, digits or underscores. One leading colon is optional. Use `['id' => 7]` or `[':id' => 7]` for `:id`, even if the marker occurs twice. Passing both keys, a blank key, `::id`, `:1` or `user.id` raises an exception. Keep property paths such as `#{user.id}` in the mapping.
+
+Direct PDO client calls also accept a zero-based list for positional SQL, for example `$db->select('SELECT ? AS a, ? AS b', [7, null])`. Keep named and positional inputs separate. For [queries built in PHP](mapping.md#build-a-query-in-php), the builder converts positional values to named parameters before embedding.
 
 ## Lock a row
 
@@ -331,6 +353,10 @@ Query and collection reads bypass the cache while their client has an open trans
 
 Writes finish invalidating query regions after the outer commit. Rolling back a savepoint cancels invalidations requested within that scope. A custom executor must implement `TransactionHookExecutor` for transactional writes that invalidate queries. In autocommit mode, a failed `bulkParam` operation can leave earlier items committed. The mapper also invalidates after an exception from a single write because a client can lose the reply after commit. Use a transaction on one connection when the entire batch must succeed or roll back together.
 
+For both direct and graph writes, the **writing client's executor** needs `TransactionHookExecutor` in an active transaction when managed state or cache synchronization depends on completion. The mapper throws `LogicException` before the first change if hooks are missing. Preparatory reads can still run. `FlushOptions::withoutTransaction()` leaves any existing transaction in effect. Autocommit and statements without managed state or cache invalidation can still use a plain `TransactionExecutor`.
+
+After commit, a `read_write` graph refresh uses a designated lookup on the client that wrote the row, including the actual `insertBatch` client. If no such lookup exists or an earlier synchronization callback has already started a new transaction, the mapper evicts the key. It also evicts the key in neighbouring entity caches registered in the same session.
+
 ### Declare a row lookup for L2
 
 Mark one select per result map in each active SQL profile. A method name or a parameter named `id` never selects a lookup.
@@ -365,6 +391,8 @@ For an internal lookup with an `int` argument, a string such as `"10"` must surv
 
 To cache a collection, use `cacheUsage` on a `collection` with a secondary `select`. The single and batch selects must use the same result map and cannot stream or lock rows. See the [L2 reference](../ru/reference/l2-cache.md) for configuration.
 
+In `column="{postId=id}"`, `id` belongs to the post. For a loader with `WHERE post_id = #{postId}`, the mapper invalidates lists using the comment's `post_id`. A more complex loader, for example one with additional filters, may leave the column ambiguous when both maps use `id`. If compilation rejects the write, select `id AS post_id` on posts, map `<id property="id" column="post_id"/>` on the post and use `column="{postId=post_id}"` on the collection.
+
 For a cached collection, pass objects with initialized keys to batch methods. A move checks all old rows before capturing the new owner keys. A null owner on one side of the move skips just that side. When the current key is the only evidence of an existing owner, a missing or null component stops the batch before SQL changes any row. A commit evicts each affected list once per batch.
 
 Moving a comment from post 42 to post 43 invalidates both lists. Include `postId` in the comment's `resultMap` so the mapper can recover the previous owner from a complete snapshot without another query. A property declared only in a `writeMap` may still hold its PHP default after a read.
@@ -385,13 +413,75 @@ Only columns assigned by `SET` contribute new values to a composite key. This al
 
 A [confirmed direct update](#call-an-update-directly) records the new owner of a managed comment. The next move can reuse it. When the mapper cannot confirm the move, it discards stale owner data. A subsequent move may need a fresh read, an explicit previous key or a lookup.
 
+Keep IDs and owner keys stable throughout a write. A lookup for the previous owner reuses the ID used to find the snapshot. Without a snapshot, the mapper keeps the original ID before adapting it to the lookup method's parameter type.
+
+When preparing SQL can invoke application code, the mapper checks the prepared object keys against the active bindings. This includes `oldPostId` when the mapper used the `WHERE` clause to recover the previous owner. A mismatch stops that command before dispatch. For example, a getter returning `9` at binding time after the mapper prepared a move to post `8` aborts the move. If the mask updates only the comment text, the unsaved `postId` does not participate in this check.
+
 Both a direct delete and a graph delete use a complete member snapshot when available, even if the in-memory object already refers to a different owner. This avoids a lookup before the delete. When a direct delete lacks both a current key and a complete snapshot and both fallback sources are available, deleting the owner uses the `WHERE` value and deleting a member uses the lookup.
 
 On one client with transaction hooks, collection invalidations run after the outer commit. Rolling back a savepoint restores the previous snapshot and cancels invalidations scheduled in that scope. In autocommit mode, invalidation follows the write immediately. A direct update or delete that affects zero rows leaves the lists cached.
 
+### If a batch stops partway through
+
+In the [project mapping](../../tests/fixtures/xml/examples/cache-writes.xml), `moveProjects` is both a direct method and the graph's `updateBatch`. Project 41 starts with owner 7 and project 42 with owner 8. Use the client registry `$clients` with a single `default` connection and a shared L2 factory `$cache`.
+
+```php
+use Archetype\Codegen\Relations\ExampleUpdateBatchCache\CacheWritesRegistry;
+use Archetype\Mapper\SessionContext;
+
+$writer = CacheWritesRegistry::create($clients, new SessionContext(), $cache);
+$first = $writer->project(41);
+$second = $writer->project(42);
+$first->userId = 8;
+$second->userId = 7;
+
+$changed = $clients->withTransaction(
+    ['default'],
+    static fn(): int => $writer->moveProjects([$first, $second]),
+);
+
+$reader = CacheWritesRegistry::create($clients, new SessionContext(), $cache);
+echo $changed, ' ', $reader->project(41)->userId, ' ', $reader->project(42)->userId, PHP_EOL;
+```
+
+The output is `2 8 7`. The move itself issues two old-owner lookups followed by two updates. Each list is evicted once for the chunk. If the second update violates a unique constraint, let the exception leave `withTransaction()`. Rollback cancels both moves and the cache changes. Read the rows in a fresh session. The PHP objects still hold your proposed values.
+
+In autocommit, the first move survives that error. Both its old and new lists are invalidated before the exception reaches the caller. Between statements in the same chunk a reader may still see the old lists. If your application owns the transaction and the database permits a partial commit, invalidation follows that commit.
+
+The mapper includes changed positions and the last attempted call if the client lost its reply. Confirmed zero-row results and unsent items contribute no list keys. The query region has a separate revision and can change even when all statements report zero rows.
+
+Before the first write, the mapper checks the IDs used to look up previous owners and the new collection keys against their corresponding SQL bindings. A graph uses the original child IDs for this check even when collection caching is off. A mismatch, for example from a getter that changes its result, stops the whole chunk. Keep the transaction and savepoint unchanged while the mapper prepares cache keys and SQL bindings. A property hook that switches scopes during these reads can also stop a single managed write before SQL.
+
+**Upgrade** by regenerating the mapper and data access classes together. Switch all writers, then evict any entity and collection regions that may still hold earlier data.
+
+For a [mapped UPSERT](#write-a-mapped-upsert) that moves a comment from post 1 to post 2, a fresh session must reload both lists after commit. If the prior owner is uncertain, the mapper evicts the collection region, including other lists that share it. Even a body-only edit can affect ordering in the actual owner's list.
+
+A proven stable owner or a new row with `DO NOTHING` can use just the bound collection key. For a member write the compiler checks the collection loader's equality predicates, such as `comments.post_id = #{postId}`, against the physical columns of the lookup. Both posts and comments can have an `id` column. A matching name alone gives no evidence about membership. Batch loaders, joins and ambiguous keys use region eviction. A skipped row schedules no collection eviction. Inspect `entityEvictions` and `collectionEvictions` in `explain --json`. Regenerate the mappers and evict previously affected regions after all workers switch.
+
 For flat, uncached batch selects, `stream="true"` lets the mapper consume rows as they arrive. The resulting objects still occupy memory. `batchChunk` limits parent keys per query. Nested mappings combine rows across chunks before assembling the graph.
 
 ### Logging SQL and cache operations
+
+`QueryLogger::forProduction($sink, slowThresholdMs: 50.0)` passes `null` for the bindings to `sink`, `traceHook` and `slowQueryHook` by default. This covers every value, including positional inputs, generated names, repeated parameters, loop items and subqueries. The database still receives the original bindings. The N+1 detector can still count distinct sets of values.
+
+To log a count, supply a projection. This callback receives the original bindings once per event and replaces the default. The application is responsible for the contents of the array it returns. Returning `null` omits the bindings.
+
+```php
+use Archetype\Diagnostics\QueryLogger;
+use Archetype\Diagnostics\QueryLoggerPolicy;
+
+$logger = QueryLogger::forProduction(
+    $sink,
+    slowThresholdMs: 50.0,
+    bindRedactor: static fn(?array $bind): array => ['count' => count($bind ?? [])],
+);
+QueryLoggerPolicy::assertProductionSafe($logger);
+$db->setLogger($logger);
+```
+
+`new QueryLogger($sink)` exposes the original bindings by default. Replace calls to the removed `QueryLogger::redactBindValues()` with the production factory or your own `bindRedactor`. The policy accepts logging disabled or a `QueryLogger` with a configured redactor. It cannot inspect the callback's output.
+
+SQL literals, trace context and returned execution plans can contain values. Review them separately. A configured `explainProvider` receives the original bindings. With redaction enabled, its exception text is replaced by `EXPLAIN failed` in `explain_error`. The default `info` level sends slow queries to the sink when a threshold is set. For every query, set `minLevel: 'debug'` and keep `sampleRate: 1.0`.
 
 SQL and cache loggers are diagnostic observers. Their exceptions cannot turn a completed write into a failure or hide the database exception. Monitor the log sink separately.
 
@@ -420,9 +510,38 @@ HTTP flags accept booleans, numeric 0 and 1 and the strings `0`, `1`, `false`, `
 
 Both built-in transports require an absolute HTTP or HTTPS URI with a host. The client and transports check header names and reject CR, LF and NUL in values. After a 401 response, the client checks the refreshed Authorization header before sending it. For `/update` and `/delete`, the client uses `rowCount`, then `affected`, then zero. A `rowCount` of zero wins.
 
-If you supply a `curlPerformer` to `NativeHttpTransport`, return an integer `statusCode` and a string `body`. Throw on transfer failure. A custom `dnsResolver` for `HttpSecurityValidator` must return an array of IP address strings. Return `[]` if no addresses were resolved. Passing `false` as the body or the resolver result raises `TypeError`.
-
 Archetype's error messages omit user information, the query string and the fragment from the request URI. They also escape line breaks. Keep credentials out of paths. A third-party exception in the cause chain can contain its own unfiltered text.
+
+### Address selection for API and OAuth
+
+`registerHttp()` stores a factory. The first `get('orders')` checks the endpoints and the selected transport. Each POST, including retries, may connect only to an IP approved for that attempt when pinning is required. The client checks the gateway before fetching or refreshing a token. It checks `oauth.token_url` separately before each token request. If either check fails, the client sends neither POST for that attempt.
+
+| `allow_private_network` | `strict_dns_resolution` | First `get()` | Each POST |
+| --- | --- | --- | --- |
+| `false` | `false` (default) | Allow an empty DNS answer. Reject any private or reserved address. | Require a nonempty checked list and pin it. |
+| `false` | `true` | Require a nonempty list without private or reserved addresses. | Apply the same rule and pin the result. |
+| `true` | `false` | Check the URI and host only. | Delegate address selection to the transport. |
+| `true` | `true` | Require an address. Private networks are allowed. | Require and pin a nonempty list, including for internal hosts. |
+
+Every row enforces a configured nonempty `host_allowlist` for both hosts. A known numeric address bypasses DNS and still follows the address policy. The private-network check rejects `localhost` and checks each IP with PHP's `FILTER_FLAG_NO_PRIV_RANGE` and `FILTER_FLAG_NO_RES_RANGE`. A single disallowed answer rejects the whole set. Production also requires `strict_dns_resolution=true`, `allow_private_network=false` and `oauth.include_error_body_in_exception=false`.
+
+The registry chooses the first applicable transport below. `HttpClientPolicy::assertProductionSafe()` can check an explicit transport's declared capability without resolving DNS. Only the registry knows its shared client. Treat that declaration and the implementation of external I/O as part of your application's trust boundary.
+
+| Source in selection order | Connection guarantee |
+| --- | --- |
+| `transport` implementing `HttpTransportInterface` | Receives the checked IPs on each call. A pinned mode requires `supportsIpPinning()` to return `true`. |
+| `http_client` with `post()` | `ObjectHttpTransportBridge` requires delegated address selection. |
+| `new ClientRegistry(sharedHttp: $client)` | An interface implementation follows the `transport` rule. Other objects use the bridge. |
+| No supplied client | `NativeHttpTransport` sets [`CURLOPT_RESOLVE`](https://curl.se/libcurl/c/CURLOPT_RESOLVE.html) for the original host and port and [disables proxy selection](https://curl.se/libcurl/c/CURLOPT_PROXY.html) on pinned requests. These rules also apply to a supplied native transport. |
+
+The bridge requests `allow_redirects=false` and `http_errors=false`. The supplied object must honor those options, timeouts and TLS verification. A generic `post()` interface cannot guarantee the peer address. A bridge or a transport with unavailable pinning fails at client creation in every pinned mode.
+
+### Upgrading HTTP integrations
+
+- If an empty DNS answer used to fall through to the HTTP library, make the name resolvable before the first call. For a custom lookup, pass `dnsResolver: $resolver` to `ClientRegistry`. Return an array of IP strings or `[]` for no answer. A thrown exception or invalid answer, including `false`, raises a sanitized `RuntimeException` even in non-strict mode when the resolver runs.
+- To keep address checks, remove an incompatible `http_client` or shared client, or select `'transport' => new \Archetype\Database\NativeHttpTransport()` explicitly. Review network access if your deployment relies on a proxy. Enabling private access changes the security policy.
+- Implement `supportsIpPinning(): bool` and add a fifth parameter `?array $pinnedIps = null` to both `postJson()` and `postForm()`. Only `null` delegates resolution. Reject an empty or unsupported list before sending. Keep the original Host and TLS server name, prohibit redirects and never let a proxy, another lookup or a pooled connection select an address outside the list. A custom `curlPerformer` must honor all options and return an integer `statusCode` and string `body`. A `false` body raises `TypeError`.
+- For low-level use, replace the native `resolveProvider` and per-request callbacks with one `HttpSecurityValidator` configured at construction for both `HttpClient` and `OAuth2ClientCredentialsTokenProvider`. Use `validateHttpEndpoint($field, $uri)` at setup and `requestIps($field, $uri)` for a send. Direct calls without a validator or without pinned IPs leave the corresponding policy to the caller.
 
 ## Register a client factory
 

@@ -25,12 +25,10 @@ final class XmlMergeOrigin
         return $this->line > 0 ? $this->line + $offset : null;
     }
 
-    public static function key(
-        string $mapperKey,
-        string $kind,
-        ?string $id = null,
-        ?string $profile = null,
-    ): string {
-        return $mapperKey . '|' . $kind . ($id === null ? '' : '|' . $id) . ($profile === null ? '' : '|' . $profile);
+    /** @internal The mapper is already the outer index. XML cannot contain NUL, even before name validation. */
+    public static function localKey(string $kind, ?string $id = null, ?string $profile = null): string
+    {
+        // Keep the report's lexical order, distinguishing a literal pipe from the profile separator.
+        return $kind . ($id === null ? '' : '|' . $id) . ($profile === null ? '' : "|\0" . $profile);
     }
 }

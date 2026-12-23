@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Archetype\Codegen\Planning;
 
+use Archetype\Codegen\Dialect\SqlGrammar;
 use Archetype\Codegen\Ir\StatementIr;
 use Archetype\Sql\SqlClauses;
 use Archetype\Sql\SqlDialect;
@@ -16,12 +17,11 @@ final readonly class SqlPolicyPlan
     /**
      * @param array<string, string> $insert
      * @param string[] $assignments
-     * @param string[] $conditions
      */
     private function __construct(
         public array $insert = [],
         public array $assignments = [],
-        public array $conditions = [],
+        public ?string $predicate = null,
         public ?string $returning = null,
     ) {}
 
@@ -35,7 +35,7 @@ final readonly class SqlPolicyPlan
 
     /**
      * @param array<string, string> $keys
-     * @return array{string, ?self, list<string>} SQL, deferred policy and filters before an optional scope.
+     * @return array{string, ?self} SQL and the policy that still needs the assembled statement.
      */
     public static function prepare(
         StatementIr $statement,
@@ -44,27 +44,11 @@ final readonly class SqlPolicyPlan
         SqlDialect $dialect,
         bool $static,
     ): array {
-        $policy = self::writeAndTenant($statement, $keys);
-        $filters = SelectFilterPlanner::unconditionalClauses($statement, $keys, $dialect);
+        $policy = self::forStatement($statement, $keys, $dialect);
         if ($static || $policy->canFinishInsert($statement, $sql, $dialect)) {
-            $sql = $policy->apply($sql, $dialect);
-            if (SelectFilterPlanner::canPrecompute($statement)) {
-                foreach ($filters as $filter) {
-                    $sql = SqlClauses::appendWhereClause($sql, $filter, $dialect->lexerMode());
-                }
-                $filters = [];
-            }
-            return [$sql, null, $filters];
+            return [$policy->apply($sql, $dialect), null];
         }
-
-        if ($filters === []) {
-            return [$sql, $policy, []];
-        }
-        // Group fixed predicates now. Locate WHERE and the trailing clauses only
-        // once after a dynamic SELECT body or a text substitution becomes known.
-        $conditions = [...$policy->conditions, ...$filters];
-        $predicate = count($conditions) === 1 ? $conditions[0] : SqlClauses::joinConditions($conditions, $dialect->lexerMode());
-        return [$sql, new self(conditions: [$predicate]), []];
+        return [$sql, $policy];
     }
 
     private function canFinishInsert(StatementIr $statement, string $sql, SqlDialect $dialect): bool
@@ -88,7 +72,7 @@ final readonly class SqlPolicyPlan
     }
 
     /** @param array<string, string> $keys */
-    private static function writeAndTenant(StatementIr $statement, array $keys): self
+    private static function forStatement(StatementIr $statement, array $keys, SqlDialect $dialect): self
     {
         $replace = static fn(string $sql): string => SqlParameters::replaceParamKeys($sql, $keys);
         if ($statement->kind === StatementIr::KIND_INSERT) {
@@ -99,9 +83,23 @@ final readonly class SqlPolicyPlan
         }
         $column = $statement->tenantColumn;
         $param = $statement->tenantParam;
+        $conditions = $column !== null && $param !== null ? [$column . ' = :' . ($keys[$param] ?? $param)] : [];
+        // Optional soft deletion and provider scopes always follow the fixed predicates.
+        // Locate WHERE only once, even when the body must be assembled at runtime.
+        foreach ($statement->select->globalFilters ?? [] as $filter) {
+            $filter = trim(SqlGrammar::specializeSql($filter, $dialect));
+            if ($filter === '') {
+                throw new \RuntimeException("Empty globalFilter for '{$statement->id}' with {$dialect->value} comments");
+            }
+            $conditions[] = SqlParameters::replaceParamKeys($filter, $keys, $dialect->lexerMode());
+        }
+        $deleted = $statement->select?->softDeleteColumn;
+        if ($deleted !== null && $statement->select->withDeletedParam === null) {
+            $conditions[] = $deleted . ' IS NULL';
+        }
         return new self(
             assignments: array_map($replace, $statement->update->auditAssignments ?? []),
-            conditions: $column !== null && $param !== null ? [$column . ' = :' . ($keys[$param] ?? $param)] : [],
+            predicate: $conditions === [] ? null : SqlClauses::joinConditions($conditions, $dialect->lexerMode()),
         );
     }
 
@@ -113,8 +111,8 @@ final readonly class SqlPolicyPlan
         foreach ($this->assignments as $assignment) {
             $sql = SqlClauses::appendSetAssignment($sql, $assignment, $dialect->lexerMode());
         }
-        foreach ($this->conditions as $condition) {
-            $sql = SqlClauses::appendWhereClause($sql, $condition, $dialect->lexerMode());
+        if ($this->predicate !== null) {
+            $sql = SqlClauses::appendConjunct($sql, $this->predicate, $dialect->lexerMode());
         }
         // INSERT policies extend VALUES. Any static UPSERT clause is already part of the SQL.
         return $this->returning === null

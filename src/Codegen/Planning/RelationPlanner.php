@@ -57,7 +57,10 @@ final class RelationPlanner
         // Finish fetching all locked rows before refreshing any managed instance.
         $refresh = $statement->select?->lockMode !== null;
         if ($refresh || $joined === [] || $selects !== [] || $statement->select?->resultCacheTtl !== null || isset($this->secondary[$method])) {
-            return new RelationPlan($root, $joined, $selects, [], [], $refresh, $statement->client);
+            return new RelationPlan(
+                $root, $joined, $selects, [], [], $refresh, $statement->client,
+                $this->mapping->features->depthSelects[$method] ?? [],
+            );
         }
 
         // Until the final fetch, paths of the same type share objects through their local indexes.
@@ -82,7 +85,7 @@ final class RelationPlanner
     {
         $this->relationNodeIndex = 0;
         $this->selectRelationIndex = 0;
-        return $this->roots[$resultMap->getId()] ??= $this->buildRelationNode($resultMap, '', [], null);
+        return $this->roots[$resultMap->getId()] ??= $this->buildRelationNode($resultMap, '', null);
     }
 
     /**
@@ -100,13 +103,9 @@ final class RelationPlanner
         }
     }
 
-    /**
-     * @param string[] $path
-     */
     private function buildRelationNode(
         ResultMapIr $resultMap,
         string $prefix,
-        array $path,
         ?RelationMapIr $relation,
         ?ResultMapIr $parent = null,
         ?string $ownerType = null,
@@ -121,32 +120,20 @@ final class RelationPlanner
         }
 
         $currentId = $resultMap->getId();
-        if (in_array($currentId, $path, true)) {
-            $path[] = $currentId;
-            throw new \RuntimeException('Cyclic resultMap relation: ' . implode(' -> ', $path));
-        }
-        $path[] = $currentId;
-
         $selectRelations = [];
         $children = [];
-        foreach ($this->mapping->features->relationMaps[$currentId] ?? [] as $owner) {
+        foreach ($this->mapping->readRelations($currentId) as [$owner, $childRelation, $query]) {
             $case = $owner === $resultMap ? null : $owner->getType();
-            foreach ([...$owner->getAssociations(), ...$owner->getCollections()] as $childRelation) {
-                if ($childRelation->getSelectId() !== null) {
-                    $key = RelationQuery::key($owner, $childRelation);
-                    $property = $this->assignment($owner, $childRelation);
-                    $load = $this->loads[$key] ??= $this->eagerLoad($this->mapping->queries[$key]);
-                    $selectRelations[] = new RelationSelect(++$this->selectRelationIndex, $prefix, $load, $property, $case);
-                    continue;
-                }
-                $resultMapId = $childRelation->getJoinedResultMapId();
-                if ($resultMapId === null) {
-                    continue;
-                }
-                $target = $this->mapping->resultColumns[$resultMapId]->map;
-                $childPrefix = $prefix . ($childRelation->getColumnPrefix() ?? '');
-                $children[] = $this->buildRelationNode($target, $childPrefix, $path, $childRelation, $owner, $case);
+            if ($query !== null) {
+                $key = RelationQuery::key($owner, $childRelation);
+                $property = $this->assignment($owner, $childRelation);
+                $load = $this->loads[$key] ??= $this->eagerLoad($query);
+                $selectRelations[] = new RelationSelect(++$this->selectRelationIndex, $prefix, $load, $property, $case);
+                continue;
             }
+            $target = $this->mapping->resultColumns[$childRelation->getJoinedResultMapId()]->map;
+            $childPrefix = $prefix . ($childRelation->getColumnPrefix() ?? '');
+            $children[] = $this->buildRelationNode($target, $childPrefix, $childRelation, $owner, $case);
         }
 
         return new RelationNode(

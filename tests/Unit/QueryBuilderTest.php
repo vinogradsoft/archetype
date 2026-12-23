@@ -8,11 +8,224 @@ use Archetype\Database\PdoClient;
 use Archetype\Query\BindableQuery;
 use Archetype\Query\Query;
 use Archetype\Query\RawExpression;
+use Archetype\Sql\SqlDialect;
 use PHPUnit\Framework\TestCase;
 use Test\Support\SqliteAccess;
 
 final class QueryBuilderTest extends TestCase
 {
+    /**
+     * @group security
+     * @dataProvider conditionKinds
+     */
+    public function testSqliteConditionsKeepTheSameBoundariesWhenEmbedded(string $method): void
+    {
+        $client = new PdoClient(new SqliteAccess([]));
+        $client->update('CREATE TABLE items (id INT, tenant INT)');
+        $client->insert('INSERT INTO items VALUES (1, 2), (2, 1), (2, 1), (3, 1)');
+        $aggregate = $method === 'having';
+        $columns = $aggregate ? 'id, COUNT(*) AS n' : 'id';
+        $group = $aggregate ? ' GROUP BY id, tenant' : '';
+        $head = "SELECT {$columns} FROM items{$group} " . strtoupper($method) . ' ';
+        $expected = $client->select($head . '(id = 1 OR id = 2) AND tenant = 1');
+        self::assertSame($aggregate ? [['id' => 2, 'n' => 2]] : [['id' => 2], ['id' => 2]], $expected);
+        $queries = [];
+        $client->setLogger(static function ($kind, $sql, $bind) use (&$queries): void {
+            $queries[] = [$sql, $bind];
+        });
+        $query = Query::select($columns, SqlDialect::Sqlite)->from('items');
+        if ($aggregate) {
+            $query->groupBy('id, tenant');
+        }
+        $query->$method("id = ? --don't count this line\n OR id = 2", [1])->$method('tenant = ?', [1]);
+        self::assertSame($expected, $query->fetchAll($client));
+        self::assertSame([[(string)$query, ['__qb0' => 1, '__qb1' => 1]]], $queries);
+
+        $outer = Query::select('id', SqlDialect::Sqlite)->from('items')
+            ->where('id IN (SELECT id FROM (?) nested_items)', [$query])->where('id > ?', [0]);
+        self::assertSame([['id' => 2], ['id' => 2]], $outer->fetchAll($client));
+        self::assertCount(2, $queries);
+        self::assertSame([(string)$outer, ['__qbs0___qb0' => 1, '__qbs0___qb1' => 1, '__qb0' => 0]], $queries[1]);
+    }
+
+    public static function conditionKinds(): iterable
+    {
+        yield ['where'];
+        yield ['having'];
+    }
+
+    /** @group security */
+    public function testAmbiguousInputRequiresADialectBeforeModifyingTheBuilder(): void
+    {
+        $query = Query::select('id')->from('items')->where('id > ?', [0]);
+        $before = (string)$query;
+        foreach (["id = ? --note'\n OR id = 2", "id = ? #hidden\n OR id = 2", 'id = ? /* a /* b */ OR c */'] as $sql) {
+            try {
+                $query->where($sql, [1]);
+            } catch (\RuntimeException $error) {
+                self::assertStringContainsString('dialect', $error->getMessage());
+                self::assertSame($before, (string)$query);
+                self::assertSame(['__qb0' => 0], $query->getBindParams());
+                continue;
+            }
+            self::fail('Accepted ambiguous SQL');
+        }
+    }
+
+    public function testLineCommentsAndQuotedQuestionMarksDoNotConsumeTheNextBinding(): void
+    {
+        $client = new PdoClient(new SqliteAccess([]));
+        $query = Query::select('id', SqlDialect::Sqlite)->from('(SELECT 2 AS id) items')
+            ->where("id = ? --don't bind ?\n OR id = ?", [1, 2])
+            ->where("('?' = '?' OR id = ?) /* ? */ --next", [3])
+            ->orderBy('id')->limit(1);
+        self::assertSame(['__qb0' => 1, '__qb1' => 2, '__qb2' => 3, '__qbL' => 1], $query->getBindParams());
+        self::assertSame([['id' => 2]], $query->fetchAll($client));
+    }
+
+    public function testOneConditionCanBeRenderedAndThenExtended(): void
+    {
+        $client = new PdoClient(new SqliteAccess([]));
+        $client->update('CREATE TABLE items (id INT, tenant INT)');
+        $client->insert('INSERT INTO items VALUES (1, 2), (2, 1), (3, 1)');
+        $query = Query::select('id')->from('items')->where('id = ? OR id = ?', [1, 2])->orderBy('id');
+        self::assertSame('SELECT id FROM items WHERE (id = :__qb0 OR id = :__qb1) ORDER BY id', (string)$query);
+        self::assertSame($client->select('SELECT id FROM items WHERE id = 1 OR id = 2 ORDER BY id'), $query->fetchAll($client));
+        $query->where("(tenant = ? AND 'OR' = 'OR') /* OR */", [1]);
+        self::assertSame("SELECT id FROM items WHERE (id = :__qb0 OR id = :__qb1) AND (tenant = :__qb2 AND 'OR' = 'OR') /* OR */ ORDER BY id",
+            (string)$query);
+        self::assertSame(['__qb0' => 1, '__qb1' => 2, '__qb2' => 1], $query->getBindParams());
+        self::assertSame([['id' => 2]], $query->fetchAll($client));
+    }
+
+    /** @group security */
+    public function testLineCommentsCannotHideTheFollowingClause(): void
+    {
+        $db = new PdoClient(new SqliteAccess([]));
+        $db->update('CREATE TABLE items (id INT, tenant INT)');
+        $db->insert('INSERT INTO items VALUES (1, 2), (2, 1), (3, 1)');
+        $query = Query::select('id -- field')->from('items -- source')
+            ->where('tenant = 1 -- first')->where('id >= 2 -- second')
+            ->groupBy('id -- group')->having('id < 3 -- tail')->orderBy('id -- ordering')->limit(1);
+        self::assertSame([['id' => 2]], $query->fetchAll($db));
+        self::assertSame([['id' => 2]], Query::select('id')->from('items -- rows')->where('tenant = 1')
+            ->orderBy('id')->limit(1)->fetchAll($db));
+        self::assertSame([['id' => 2]], Query::select('a.id')->from('items a')
+            ->join('JOIN items b ON a.id = b.id -- pairs')->where('a.tenant = 1')
+            ->groupBy('a.id -- groups')->having('a.id = 2')->fetchAll($db));
+    }
+
+    /** @group security */
+    public function testIncompleteAndExecutableCommentsFailBeforeTheClientCall(): void
+    {
+        $client = $this->createMock(Client::class);
+        $client->expects(self::never())->method('select');
+        foreach ([
+            fn() => Query::select()->from('items')->where('id = 1 /*')->where('tenant = 1'),
+            fn() => Query::select()->from('items /*')->where('tenant = 1'),
+            fn() => Query::select()->from('items')->where('id IN (?)', [new RawExpression('SELECT 1 /*')]),
+            fn() => Query::select()->from('items')->where("id = 'text"),
+            fn() => Query::select()->from('items')->where('id = 1 /*! OR id = 2 */')->where('tenant = 1'),
+            fn() => Query::select()->from('items')->having('COUNT(*) > 1 /*! + ? */'),
+            fn() => Query::select()->from('items /*! IGNORE INDEX (i) */'),
+            fn() => Query::select('*', SqlDialect::MariaDb)->from('items')->where('id = 1 /*M! + ? */'),
+        ] as $build) {
+            try {
+                $build()->fetchAll($client);
+            } catch (\RuntimeException $error) {
+                self::assertStringContainsString('ambiguous', $error->getMessage());
+                continue;
+            }
+            self::fail('Expected an ambiguous SQL error');
+        }
+    }
+
+    public function testPositionalMarkersMustStayIndependent(): void
+    {
+        foreach (['id = ?1', 'id = ?suffix', 'id = ? AND tenant = :__qb0', 'id = ?(suffix)', 'id = ? AND tenant = @id'] as $sql) {
+            $query = Query::select('id', SqlDialect::Sqlite)->from('items');
+            try {
+                $query->where($sql, [2]);
+            } catch (\RuntimeException $error) {
+                self::assertStringContainsString('parameter', $error->getMessage());
+                self::assertSame([], $query->getBindParams());
+                self::assertSame('SELECT id FROM items', (string)$query);
+                continue;
+            }
+            self::fail('Expected invalid marker to fail');
+        }
+    }
+
+    /** @group security */
+    public function testPortableQueriesRejectDriverSpecificParametersBeforeRendering(): void
+    {
+        foreach ([
+            fn() => Query::select('id')->from('items')->where('id = @id'),
+            fn() => Query::select('id')->from('items')->having('id = $id'),
+            fn() => Query::raw('SELECT ?::int', [1]),
+            fn() => Query::raw("SELECT doc ?? 'key'"),
+            fn() => Query::raw('SELECT ?(key)', [1]),
+            fn() => Query::select('id')->from('items')->where('id = ?suffix', [Query::raw('?', [1])]),
+            fn() => Query::select('id')->from('items')->where('id IN (?)', [new RawExpression('SELECT :id::int', ['id' => 1])]),
+            fn() => Query::select(':__qb0')->from('items')->where('id = ?', [1]),
+            fn() => Query::select('id')->from('items')->orderBy(':__qbL')->limit(1),
+        ] as $build) {
+            try {
+                $build();
+            } catch (\RuntimeException $error) {
+                self::assertStringContainsString('parameter', $error->getMessage());
+                continue;
+            }
+            self::fail('Expected an unsupported parameter');
+        }
+    }
+
+    public function testAUnionUsesTheDialectOfItsPartsForEveryProjection(): void
+    {
+        $db = new PdoClient(new SqliteAccess([]));
+        $sql = "SELECT ? AS id --don't bind ?\n";
+        $query = Query::unionAll(
+            new RawExpression("SELECT :id AS id --don't bind :other", [':id' => 1]),
+            Query::raw($sql, [2], SqlDialect::Sqlite),
+            Query::select('id', SqlDialect::Sqlite)->from('(SELECT 3 AS id) t')->where('id = ?', [3]),
+        )->orderBy('[id]');
+        self::assertSame([1, 2, 3], array_column($query->fetchAll($db), 'id'));
+        self::assertSame(['__qbu0_id' => 1, '__qbu1___qbr0' => 2, '__qbu2___qb0' => 3], $query->getBindParams());
+        $nested = Query::select('id', SqlDialect::Sqlite)->from('(SELECT 2 AS id) t')->where('id IN (?)', [$query]);
+        self::assertSame([['id' => 2]], $nested->fetchAll($db));
+    }
+
+    public function testConflictingSyntaxFailsBeforeExecutionOrEmbedding(): void
+    {
+        $db = new PdoClient(new SqliteAccess([]));
+        $calls = 0;
+        $db->setLogger(static function () use (&$calls): void { ++$calls; });
+        $pg = Query::select('id', SqlDialect::PgSql)->from('(SELECT 1 AS id) t');
+        $sqlite = Query::select('id', SqlDialect::Sqlite)->from('(SELECT 2 AS id) t');
+        foreach ([
+            fn() => $pg->fetchAll($db),
+            fn() => Query::union($pg, $sqlite),
+            fn() => $sqlite->where('id IN (?)', [$pg]),
+            fn() => $sqlite->where('id IN (?)', [Query::raw('SELECT ?', [1], SqlDialect::MySql)]),
+        ] as $operation) {
+            try {
+                $operation();
+            } catch (\RuntimeException $error) {
+                self::assertStringContainsString('dialect', $error->getMessage());
+                self::assertSame(0, $calls);
+                self::assertSame('SELECT id FROM (SELECT 2 AS id) t', (string)$sqlite);
+                self::assertSame([], $sqlite->getBindParams());
+                continue;
+            }
+            self::fail('Expected incompatible query dialects');
+        }
+        $compatible = Query::union(
+            Query::raw('SELECT ? AS n', [1], SqlDialect::MariaDb),
+            Query::raw('SELECT ? AS n', [2], SqlDialect::MySql),
+        );
+        self::assertSame(['__qbu0___qbr0' => 1, '__qbu1___qbr0' => 2], $compatible->getBindParams());
+    }
+
     public function testOffsetWithoutAnExplicitLimitWorksOnSqlite(): void
     {
         $client = new PdoClient(new SqliteAccess([]));
@@ -57,9 +270,9 @@ final class QueryBuilderTest extends TestCase
         $condition = <<<'SQL'
 label = '?' AND other = $$?$$ AND id = ? /* ? */ AND data ?? 'id'
 SQL;
-        $raw = Query::raw($condition, [7]);
+        $raw = Query::raw($condition, [7], SqlDialect::PgSql);
         self::assertSame(str_replace('id = ?', 'id = :__qbr0', $condition), (string)$raw);
-        $query = Query::select('id')->from('items')->where($condition, [9]);
+        $query = Query::select('id', SqlDialect::PgSql)->from('items')->where($condition, [9]);
         self::assertSame('SELECT id FROM items WHERE ' . str_replace('id = ?', 'id = :__qb0', $condition), (string)$query);
         self::assertSame(['__qb0' => 9], $query->getBindParams());
     }

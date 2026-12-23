@@ -21,6 +21,8 @@ use Archetype\Database\ClientRegistry;
 use Archetype\Database\PdoClient;
 use Archetype\Mapper\SessionContext;
 use PHPUnit\Framework\TestCase;
+use Test\Support\CachePublication;
+use Test\Support\CollectionUpsert;
 use Test\Support\GeneratedClasses;
 use Test\Support\SqliteAccess;
 
@@ -143,6 +145,39 @@ final class L2CacheBackendCompatibilityIntegrationTest extends TestCase
     {
         yield 'Redis' => [\Redis::class, RedisL2CacheFactory::class];
         yield 'Memcached' => [\Memcached::class, MemcachedL2CacheFactory::class];
+    }
+
+    /** @dataProvider sharedBackends */
+    public function testCollectionUpsertAcrossIndependentConnections(string $backend, string $factory): void
+    {
+        $clients = new ClientRegistry();
+        $clients->register('default', static fn() => new PdoClient(new SqliteAccess([])));
+        CollectionUpsert::seed($clients);
+        $namespace = $this->namespace('upsert');
+        CollectionUpsert::checkAlternateKey(
+            $clients,
+            $this->connectedFactory($backend, $factory, $namespace),
+            $this->connectedFactory($backend, $factory, $namespace),
+        );
+    }
+
+    /** @dataProvider sharedBackends */
+    public function testPublicationAcrossIndependentConnections(string $backend, string $factory): void
+    {
+        $registry = CachePublication::registry();
+        foreach (CachePublication::scenarios() as $index => [$operation, $finish]) {
+            $access = new SqliteAccess([], 'sqlite:' . $this->revisions . "/test-{$index}.db");
+            $db = new PdoClient($access);
+            CachePublication::seed($db);
+            $namespace = $this->namespace("publication-{$index}");
+            $case = new CachePublication(
+                $db, new PdoClient($access),
+                $this->connectedFactory($backend, $factory, $namespace),
+                $this->connectedFactory($backend, $factory, $namespace),
+                $registry,
+            );
+            $case->check($operation, $finish);
+        }
     }
 
     /** @dataProvider sharedBackends */

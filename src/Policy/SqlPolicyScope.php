@@ -5,6 +5,7 @@ namespace Archetype\Policy;
 
 use Archetype\Sql\SqlLexer;
 use Archetype\Sql\SqlLexicalRules;
+use Archetype\Sql\SqlParameters;
 use Archetype\Sql\SqlScan;
 
 final class SqlPolicyScope
@@ -34,7 +35,8 @@ final class SqlPolicyScope
 
         $normalizedBindings = [];
         foreach ($bindings as $key => $value) {
-            $normalizedKey = self::normalizeBindingKey($key);
+            $normalizedKey = SqlParameters::bindingName($key)
+                ?? throw new \InvalidArgumentException('Policy scope binding key must be a non-empty string of the form name or :name');
             if (array_key_exists($normalizedKey, $normalizedBindings)) {
                 throw new \InvalidArgumentException("Policy scope binding key '{$normalizedKey}' collides after normalization");
             }
@@ -59,18 +61,6 @@ final class SqlPolicyScope
     public function getBindings(): array
     {
         return $this->bindings;
-    }
-
-    private static function normalizeBindingKey(int|string $key): string
-    {
-        if (!is_string($key) || $key === '') {
-            throw new \InvalidArgumentException('Policy scope binding key must be a non-empty string');
-        }
-        $normalizedKey = $key[0] === ':' ? substr($key, 1) : $key;
-        if ($normalizedKey === '') {
-            throw new \InvalidArgumentException('Policy scope binding key must not be ":"');
-        }
-        return $normalizedKey;
     }
 
     private static function containsSqlCommentToken(string $sql): bool

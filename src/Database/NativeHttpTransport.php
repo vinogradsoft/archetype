@@ -10,23 +10,18 @@ final class NativeHttpTransport implements HttpTransportInterface
      */
     private \Closure $curlPerformer;
 
-    /**
-     * @var null|\Closure(string,int):list<string>
-     */
-    private ?\Closure $resolveProvider;
-
-    /**
-     * @param null|callable(string,array<int,mixed>):array{statusCode:int,body:string} $curlPerformer
-     * @param null|callable(string,int):list<string> $resolveProvider Returns validated IPs for CURLOPT_RESOLVE pinning.
-     */
-    public function __construct(?callable $curlPerformer = null, ?callable $resolveProvider = null)
+    /** @param null|callable(string,array<int,mixed>):array{statusCode:int,body:string} $curlPerformer */
+    public function __construct(?callable $curlPerformer = null)
     {
         $this->curlPerformer = $curlPerformer !== null
             ? \Closure::fromCallable($curlPerformer)
-            : \Closure::fromCallable([$this, 'performCurlRequest']);
-        $this->resolveProvider = $resolveProvider !== null
-            ? \Closure::fromCallable($resolveProvider)
-            : null;
+            : $this->performCurlRequest(...);
+    }
+
+    #[\Override]
+    public function supportsIpPinning(): bool
+    {
+        return true;
     }
 
     #[\Override]
@@ -34,13 +29,15 @@ final class NativeHttpTransport implements HttpTransportInterface
         string $uri,
         array $headers,
         string $jsonBody,
-        float $timeoutSeconds
+        float $timeoutSeconds,
+        ?array $pinnedIps = null,
     ): HttpTransportResponse {
         return $this->request(
             uri: $uri,
             headers: $headers,
             body: $jsonBody,
-            timeoutSeconds: $timeoutSeconds
+            timeoutSeconds: $timeoutSeconds,
+            pinnedIps: $pinnedIps,
         );
     }
 
@@ -49,28 +46,38 @@ final class NativeHttpTransport implements HttpTransportInterface
         string $uri,
         array $headers,
         array $formParams,
-        float $timeoutSeconds
+        float $timeoutSeconds,
+        ?array $pinnedIps = null,
     ): HttpTransportResponse {
         return $this->request(
             uri: $uri,
             headers: $headers,
             body: http_build_query($formParams, '', '&', PHP_QUERY_RFC3986),
-            timeoutSeconds: $timeoutSeconds
+            timeoutSeconds: $timeoutSeconds,
+            pinnedIps: $pinnedIps,
         );
     }
 
     /**
      * @param array<string,string> $headers
+     * @param list<string>|null $pinnedIps
      */
     private function request(
         string $uri,
         array $headers,
         string $body,
-        float $timeoutSeconds
+        float $timeoutSeconds,
+        ?array $pinnedIps,
     ): HttpTransportResponse {
         $endpoint = HttpSecurityValidator::transportEndpoint($uri, 'native');
-        $resolveEntries = $this->buildResolveEntries($endpoint);
-        $options = $this->buildCurlOptions($headers, $body, $timeoutSeconds, $resolveEntries);
+        $options = $this->buildCurlOptions($headers, $body, $timeoutSeconds);
+        if ($pinnedIps !== null) {
+            // A proxy could resolve the hostname independently of CURLOPT_RESOLVE.
+            $options[CURLOPT_PROXY] = '';
+            $host = strtolower($endpoint['host']);
+            $port = $endpoint['port'] ?? (strtolower($endpoint['scheme']) === 'https' ? 443 : 80);
+            $options[CURLOPT_RESOLVE] = [self::resolveEntry($host, $port, $pinnedIps)];
+        }
 
         try {
             $result = ($this->curlPerformer)($uri, $options);
@@ -86,10 +93,9 @@ final class NativeHttpTransport implements HttpTransportInterface
 
     /**
      * @param array<string,string> $headers
-     * @param list<string> $resolveEntries CURLOPT_RESOLVE entries (e.g. ["host:port:ip1,ip2"])
      * @return array<int,mixed>
      */
-    private function buildCurlOptions(array $headers, string $body, float $timeoutSeconds, array $resolveEntries = []): array
+    private function buildCurlOptions(array $headers, string $body, float $timeoutSeconds): array
     {
         $timeoutMs = max(1, (int)ceil($timeoutSeconds * 1000));
         $curlHeaders = [];
@@ -112,10 +118,6 @@ final class NativeHttpTransport implements HttpTransportInterface
             CURLOPT_SSL_VERIFYHOST => 2,
         ];
 
-        if ($resolveEntries !== []) {
-            $options[CURLOPT_RESOLVE] = $resolveEntries;
-        }
-
         $protocolMask = 0;
         if (defined('CURLPROTO_HTTP')) {
             $protocolMask |= CURLPROTO_HTTP;
@@ -133,32 +135,19 @@ final class NativeHttpTransport implements HttpTransportInterface
         return $options;
     }
 
-    /**
-     * Builds CURLOPT_RESOLVE entries from the resolve provider for DNS pinning.
-     *
-     * @param array{scheme:string,host:string,port?:int,...} $parts
-     * @return list<string> Entries like ["host:port:ip1,ip2"], or empty if pinning is not applicable.
-     */
-    private function buildResolveEntries(array $parts): array
+    /** @param list<string> $ips */
+    private static function resolveEntry(string $host, int $port, array $ips): string
     {
-        if ($this->resolveProvider === null) {
-            return [];
+        if ($ips === [] || !HttpSecurityValidator::isValidHost($host)
+            || (filter_var($host, FILTER_VALIDATE_IP) !== false && $ips !== [$host])) {
+            throw new InvalidHttpInput('Invalid pinned HTTP destination', 'invalid pinned HTTP destination');
         }
-
-        $host = strtolower($parts['host']);
-        // IP literal — no DNS to rebind, skip pinning.
-        if (filter_var($host, FILTER_VALIDATE_IP) !== false) {
-            return [];
+        foreach ($ips as $ip) {
+            if (filter_var($ip, FILTER_VALIDATE_IP) === false) {
+                throw new InvalidHttpInput('Invalid pinned HTTP address', 'invalid pinned HTTP address');
+            }
         }
-
-        $port = $parts['port'] ?? (strtolower($parts['scheme']) === 'https' ? 443 : 80);
-
-        $ips = ($this->resolveProvider)($host, $port);
-        if ($ips === []) {
-            return [];
-        }
-
-        return [$host . ':' . $port . ':' . implode(',', $ips)];
+        return $host . ':' . $port . ':' . implode(',', $ips);
     }
 
     /**

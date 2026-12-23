@@ -28,15 +28,18 @@ final class CodegenSoftDeletePolicyIntegrationTest extends TestCase
         $findUsers = $dataAccess->publicMethod('findUsers');
         $this->assertStringContainsString('if ($withDeleted !== true)', $findUsers);
         $this->assertStringContainsString("appendWhereClause(\$sql, 'deleted_at IS NULL')", $findUsers);
-        $this->assertStringContainsString("appendWhereClause(\$sql, 'tenant_id = 42')", $findUsers);
+        $this->assertStringContainsString('FROM users WHERE tenant_id = 42 ORDER BY id', $findUsers);
+        $this->assertSame(1, substr_count($findUsers, 'appendWhereClause('));
 
         $findUsersForTenant = $dataAccess->publicMethod('findUsersForTenant');
-        $this->assertStringContainsString("appendWhereClause(\$sql, 'tenant_id = :tenantId')", $findUsersForTenant);
+        $this->assertStringContainsString('FROM users WHERE tenant_id = :tenantId ORDER BY id', $findUsersForTenant);
+        $this->assertSame(1, substr_count($findUsersForTenant, 'appendWhereClause('));
         $this->assertStringContainsString("'tenantId' => \$tenantId", $findUsersForTenant);
         $this->assertStringContainsString('if ($withDeleted !== true)', $findUsersForTenant);
 
         $findUsersForScope = $dataAccess->publicMethod('findUsersForScope');
-        $this->assertStringContainsString("appendWhereClause(\$sql, 'tenant_id = :scope__tenantId')", $findUsersForScope);
+        $this->assertStringContainsString('FROM users WHERE tenant_id = :scope__tenantId ORDER BY id', $findUsersForScope);
+        $this->assertSame(1, substr_count($findUsersForScope, 'appendWhereClause('));
         $this->assertStringContainsString("'scope__tenantId' => \$scope->tenantId", $findUsersForScope);
         $this->assertStringContainsString('if ($withDeleted !== true)', $findUsersForScope);
 

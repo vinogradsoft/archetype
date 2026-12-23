@@ -81,9 +81,11 @@ final readonly class RelationWriteRenderer
         $insert = $step->snapshot === SnapshotAction::REPLACE;
         $merge = $step->snapshot === SnapshotAction::MERGE;
         $save = $insert || $merge;
+        $columns = $statement->trackedBulk->graphIds[$target->getId()] ?? [];
         $lines = [
             '$__writeChunk = function (array $__items): void {',
             '    $__prepared = [];',
+            ...($columns === [] ? [] : ['    $__bulkKeys = [];']),
             '    foreach ($__items as $entity) {',
             ...$this->renderChildGuard($step->relation, $step->target, '$entity', '        '),
         ];
@@ -114,24 +116,69 @@ final readonly class RelationWriteRenderer
             $lines[] = "            throw new \\RuntimeException('Duplicate child identifier for {$id}');";
             $lines[] = '        }';
         }
-        $lines[] = "        \$__prepared[\$__key] = [{$tuple}];";
-        $lines[] = '    }';
-        $lines[] = "    \$this->{$method}(\$__items);";
-        $lines[] = '    $__tx = ' . $state->transactionExpr($client) . ';';
-        $lines[] = "    foreach (\$__prepared as [{$tuple}]) {";
-        $sync = $save
-            ? array_merge(
-                $state->renderWriteKeyCheck($target),
-                $state->renderStoredIdentity(
-                    $target, $client, $insert,
-                    $step->mask === null ? 'null' : WriteStateRenderer::renderFieldMask($step->mask),
-                ),
-            )
-            : $state->renderIdentityEviction($target, $client);
-        foreach ($sync as $line) {
-            $lines[] = '        ' . $line;
+        foreach ($columns as $part => $slot) {
+            $lines[] = "        \$__bulkKeys[{$slot}][] = \$__keyPart{$part};";
         }
+        // Repeated DELETE inputs still occupy separate SQL positions.
+        $bulk = $statement->trackedBulk !== null;
+        $offset = $bulk && !$step->checkDuplicateIds ? '' : '$__key';
+        $value = $bulk && !$save ? '$__key' : "[{$tuple}]";
+        $lines[] = "        \$__prepared[{$offset}] = {$value};";
         $lines[] = '    }';
+        $executor = WriteStateRenderer::transactionExpr($client);
+        $pad = '    ';
+        if ($bulk) {
+            $type = $this->context->identityTypeLiteral($target);
+            $keys = $save ? 'array_column($__prepared, 0)' : 'array_values($__prepared)';
+            $lines[] = "    \$__tx = {$executor};";
+            $lines[] = "    \$__invalidate = \$this->context->prepareBatchInvalidation({$type}, {$keys}, \$__tx);";
+            $lines[] = '    $__written = [];';
+            $lines[] = '    try {';
+            $arguments = $columns === [] ? '' : ', $__bulkKeys';
+            $lines[] = "        \$this->{$method}(\$__items, \$__written{$arguments});";
+            if ($save) {
+                if ($target->hasCache()) {
+                    $lines[] = '        $__cacheTx = \\Archetype\\Database\\TransactionScope::activeHooks($__tx);';
+                }
+                $lines[] = '        $__position = 0;';
+            }
+            $pad .= '    ';
+        } else {
+            foreach ($state->prepareWrite($executor, $save && $target->hasCache()) as $line) {
+                $lines[] = '    ' . $line;
+            }
+            $lines[] = "    \$this->{$method}(\$__items);";
+        }
+        if (!$bulk || $save) {
+            $lines[] = "{$pad}foreach (\$__prepared as [{$tuple}]) {";
+            if ($bulk) {
+                $lines[] = '            if (!isset($__written[$__position++])) {';
+                $lines[] = '                continue;';
+                $lines[] = '            }';
+            }
+            $sync = $save
+                ? array_merge(
+                    $state->renderWriteKeyCheck($target),
+                    $state->renderStoredIdentity(
+                        $target, $client, $insert,
+                        $step->mask === null ? 'null' : WriteStateRenderer::renderFieldMask($step->mask),
+                    ),
+                )
+                : [$state->renderIdentityEviction($target)];
+            foreach ($sync as $line) {
+                $lines[] = $pad . '    ' . $line;
+            }
+            $lines[] = $pad . '}';
+        }
+        if ($bulk) {
+            if ($save) {
+                // A confirmed snapshot supersedes the failure-path invalidation.
+                $lines[] = '        $__written = [];';
+            }
+            $lines[] = '    } finally {';
+            $lines[] = '        $__invalidate($__written);';
+            $lines[] = '    }';
+        }
         $lines[] = '};';
         return array_merge($lines, $this->renderBatchChunkCall($items, '$__writeChunk', $step->chunkSize, $counter));
     }
@@ -379,11 +426,13 @@ PHP;
         $relation = $step->relation;
         $target = $step->target?->map;
         $client = $this->context->mapping->dml($step->statementId)->client;
+        $prepare = $step->snapshot === SnapshotAction::NONE ? [] : $this->state->prepareWrite(
+            WriteStateRenderer::transactionExpr($client), false, '__relationTx',
+        );
         if (!$step->needsChild) {
-            $lines = $this->renderRelationStatementCall($step, $ownerMap, $ownerVar);
+            $lines = [...$prepare, ...$this->renderRelationStatementCall($step, $ownerMap, $ownerVar)];
             if ($step->snapshot === SnapshotAction::EVICT_TYPE) {
-                $lines[] = '$__tx = ' . $this->state->transactionExpr($client) . ';';
-                array_push($lines, ...$this->state->renderIdentityEviction($target, $client, null));
+                $lines[] = $this->state->renderIdentityEviction($target, 'null', '$__relationTx');
             }
             return $lines;
         }
@@ -418,11 +467,10 @@ PHP;
                 $lines[] = '        }';
             }
         }
-        array_push($call, ...$perChild);
+        array_push($call, ...$perChild, ...$prepare);
         $call[] = "\$this->{$method}({$argsList});";
         if ($step->snapshot === SnapshotAction::EVICT) {
-            $call[] = '$__tx = ' . $this->state->transactionExpr($client) . ';';
-            array_push($call, ...$this->state->renderIdentityEviction($target, $client, '$__childKey'));
+            $call[] = $this->state->renderIdentityEviction($target, '$__childKey', '$__relationTx');
         }
         array_push($call, ...$this->state->renderWriteKeyCheck($ownerMap));
         $nested = !$single && $input === null;

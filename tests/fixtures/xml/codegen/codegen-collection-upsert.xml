@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="Archetype\Codegen\Post\Upsert" interface="Archetype\Codegen\Post\Upsert\Repository">
+  <resultMap id="CommentMap" type="Archetype\Codegen\Post\Upsert\Comment" insert="put" update="updateComment">
+    <id property="orgId" column="org_id"/>
+    <id property="id" column="id"/>
+    <result property="postId" column="post_id"/>
+    <result property="body" column="body"/>
+  </resultMap>
+
+  <resultMap id="PostMap" type="Archetype\Codegen\Post\Upsert\Post">
+    <id property="orgId" column="org_id"/>
+    <id property="id" column="post_id"/>
+    <collection property="comments" select="byPost" column="{orgId=org_id, postId=post_id}"
+                cacheUsage="read_write" cacheRegion="upsert.comments"/>
+  </resultMap>
+
+  <select id="posts" resultMap="PostMap">
+    SELECT org_id, id AS post_id FROM posts WHERE org_id = #{orgId} ORDER BY id
+  </select>
+  <select id="byPost" resultMap="CommentMap">
+    SELECT org_id, id, post_id, body FROM comments
+    WHERE org_id = #{orgId} AND post_id = #{postId} ORDER BY id
+  </select>
+  <select id="byId" lookup="cache" resultMap="CommentMap">
+    SELECT org_id, id, post_id, body FROM comments WHERE org_id = #{orgId} AND id = #{id}
+  </select>
+
+  <insert id="put" upsert="pg" upsertConflict="org_id,id" upsertUpdate="post_id,body">
+    INSERT INTO comments (org_id, id, post_id, body)
+    VALUES (#{comment.orgId}, #{comment.id}, #{comment.postId}, #{comment.body})
+  </insert>
+  <update id="updateComment">
+    UPDATE comments SET post_id = #{comment.postId}, body = #{comment.body}
+    WHERE org_id = #{comment.orgId} AND id = #{comment.id}
+  </update>
+</mapper>

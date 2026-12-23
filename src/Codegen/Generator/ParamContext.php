@@ -24,4 +24,15 @@ final readonly class ParamContext
         $this->bind = $scope->fresh('bind');
         $this->syntax = $scope->fresh('__syntax');
     }
+
+    public function conversion(int $slot): string
+    {
+        return $this->scope->local('__converted' . $slot);
+    }
+
+    public function sharedValue(string $path, int $owner = 0): ?string
+    {
+        $slot = $this->bindings->conversions[$owner][$path] ?? null;
+        return $slot === null ? null : $this->conversion($slot);
+    }
 }

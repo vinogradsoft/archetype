@@ -11,11 +11,11 @@ namespace Archetype\Sql;
 final class SqlBoundaries
 {
     public const array DISJUNCTIONS = ['OR' => true, 'XOR' => true, '||' => true];
+    public const array SET_OPERATORS = ['UNION' => 'setOperator', 'INTERSECT' => 'setOperator', 'EXCEPT' => 'setOperator'];
     private const array STATEMENTS = ['SELECT' => true, 'UPDATE' => true, 'INSERT' => true, 'DELETE' => true];
     private const array CLAUSES = [
         'WHERE' => 'where', 'LIMIT' => 'limit', 'HAVING' => 'having', 'RETURNING' => 'returning',
-        'UNION' => 'setOperator', 'INTERSECT' => 'setOperator', 'EXCEPT' => 'setOperator',
-    ];
+    ] + self::SET_OPERATORS;
     private const array PHRASES = [
         'GROUP' => true, 'ORDER' => true, 'FOR' => true, 'LOCK' => true, 'FETCH' => true,
         'FOR NO' => true, 'FOR NO KEY' => true, 'FOR KEY' => true, 'LOCK IN' => true,
@@ -63,8 +63,11 @@ final class SqlBoundaries
     /** Only needed for SQL supplied by the caller when the client gives us no syntax. */
     public static function assertPortable(string $sql, string $statement): void
     {
-        if (!SqlLexicalRules::hasVariableSpans($sql) && !SqlLexicalRules::mayNest($sql)
-            && !str_contains($sql, '--') && !str_contains($sql, '#')) {
+        // All profiles recognize "-- ". Keep checking for incomplete quotes and blocks.
+        if (!SqlLexicalRules::variesOnSqlite($sql) && !SqlLexicalRules::hasBackslashQuotes($sql)
+            && !SqlLexicalRules::mayNest($sql) && !str_contains($sql, '#')
+            && (!str_contains($sql, '--')
+                || (strpbrk($sql, SqlScan::QUOTE_OR_BLOCK) === false && preg_match('/--\S/', $sql) === 0))) {
             return;
         }
         $others = [
@@ -117,7 +120,7 @@ final class SqlBoundaries
             return false;
         }
         // Mappers can be shared across providers. A seed script has one known dialect.
-        return (!$mapper && $dialect !== 'mysql') || !SqlLexer::isExecutableComment($span);
+        return (!$mapper && $dialect !== 'mysql') || !SqlLexicalRules::isExecutableComment($span);
     }
 
     /**
@@ -201,6 +204,10 @@ final class SqlBoundaries
             if ($word === SqlLexer::AMBIGUOUS && $operation !== null) {
                 throw new AmbiguousSqlException("locate {$operation} in", $dialect, $offset);
             }
+            if ($operation === 'ON CONFLICT' && $prev === 'INSERT' && $word === 'OR') {
+                // SQLite can apply a second conflict algorithm to an unrelated unique index.
+                throw new \RuntimeException('upsert cannot be combined with INSERT OR conflict resolution');
+            }
             if ($word === ';' && $operation !== null) {
                 // A second statement may follow the clause where the caller will split the SQL.
                 self::statementBody($sql, $dialect);
@@ -279,8 +286,8 @@ final class SqlBoundaries
                 $positions['group'] ??= $offset;
             }
         }
-        if ($operation === 'ON CONFLICT' && $previous === null) {
-            throw new \RuntimeException('Empty SQL');
+        if ($operation === 'ON CONFLICT' && $statement !== 'INSERT') {
+            throw new \RuntimeException($previous === null ? 'Empty SQL' : 'upsert requires an outer INSERT');
         }
         if ($operation === 'WHERE' && $positions['setOperator'] === null && ($statement === null || $statement === 'INSERT')) {
             throw new \RuntimeException("Cannot locate WHERE without an outer SELECT, UPDATE or DELETE in {$dialect} SQL");

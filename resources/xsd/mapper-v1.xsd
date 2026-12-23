@@ -6,15 +6,53 @@
     </xs:restriction>
   </xs:simpleType>
 
+  <xs:simpleType name="identifierTokenType">
+    <xs:restriction base="identifierType">
+      <xs:whiteSpace value="collapse"/>
+    </xs:restriction>
+  </xs:simpleType>
+
   <xs:simpleType name="mapperNamespaceType">
     <xs:restriction base="xs:token">
       <xs:pattern value="\\*[A-Za-z_][A-Za-z0-9_]*(\\[A-Za-z_][A-Za-z0-9_]*)*\\*"/>
     </xs:restriction>
   </xs:simpleType>
 
-  <xs:simpleType name="mapperInterfaceType">
+  <xs:simpleType name="classNameType">
     <xs:restriction base="xs:string">
-      <xs:pattern value="(\\*[A-Za-z_][A-Za-z0-9_]*(\\[A-Za-z_][A-Za-z0-9_]*)*)?"/>
+      <xs:pattern value="\\*[A-Za-z_][A-Za-z0-9_]*(\\[A-Za-z_][A-Za-z0-9_]*)*"/>
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:simpleType name="classReferenceType">
+    <xs:restriction base="classNameType">
+      <xs:whiteSpace value="collapse"/>
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:simpleType name="mapperInterfaceType">
+    <xs:union memberTypes="classNameType">
+      <xs:simpleType>
+        <xs:restriction base="xs:string">
+          <xs:length value="0"/>
+        </xs:restriction>
+      </xs:simpleType>
+    </xs:union>
+  </xs:simpleType>
+  <xs:simpleType name="optionalIdentifierType">
+    <xs:union memberTypes="identifierTokenType whitespaceOnly"/>
+  </xs:simpleType>
+  <xs:simpleType name="nonEmptyType">
+    <xs:restriction base="xs:token">
+      <xs:minLength value="1"/>
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:simpleType name="literalType">
+    <xs:restriction base="xs:string">
+      <xs:minLength value="1"/>
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:simpleType name="policyColumnType">
+    <xs:restriction base="xs:token">
+      <xs:pattern value="[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)?"/>
     </xs:restriction>
   </xs:simpleType>
 
@@ -22,6 +60,22 @@
     <xs:restriction base="xs:token">
       <xs:pattern value="[pP][gG]|[pP][oO][sS][tT][gG][rR][eE][sS]([qQ][lL])?|[mM][yY][sS][qQ][lL]|[mM][aA][rR][iI][aA][dD][bB]"/>
     </xs:restriction>
+  </xs:simpleType>
+
+  <xs:simpleType name="upsertColumnsType">
+    <xs:restriction base="xs:token">
+      <xs:pattern value="[A-Za-z_][A-Za-z0-9_]*( ?, ?[A-Za-z_][A-Za-z0-9_]*)*"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <xs:simpleType name="upsertUpdateType">
+    <xs:union memberTypes="upsertColumnsType">
+      <xs:simpleType>
+        <xs:restriction base="xs:token">
+          <xs:length value="0"/>
+        </xs:restriction>
+      </xs:simpleType>
+    </xs:union>
   </xs:simpleType>
 
   <xs:simpleType name="returningType">
@@ -62,6 +116,35 @@
     </xs:restriction>
   </xs:simpleType>
 
+  <xs:simpleType name="readAccessType">
+    <xs:restriction base="xs:token">
+      <xs:enumeration value="reflection"/>
+      <xs:enumeration value="getter"/>
+      <xs:enumeration value="mixed"/>
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:simpleType name="writeAccessType">
+    <xs:restriction base="xs:token">
+      <xs:enumeration value="reflection"/>
+      <xs:enumeration value="setter"/>
+      <xs:enumeration value="mixed"/>
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:simpleType name="assignType">
+    <xs:restriction base="writeAccessType">
+      <xs:enumeration value="reflection"/>
+      <xs:enumeration value="setter"/>
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:attributeGroup name="access">
+    <xs:attribute name="readAccess" type="readAccessType"/>
+    <xs:attribute name="writeAccess" type="writeAccessType"/>
+  </xs:attributeGroup>
+  <xs:attributeGroup name="hydration">
+    <xs:attributeGroup ref="access"/>
+    <xs:attribute name="constructor" type="constructorModeType"/>
+  </xs:attributeGroup>
+
   <xs:simpleType name="selectKeyResultType">
     <xs:restriction base="xs:token">
       <xs:pattern value="(int|string)?"/>
@@ -69,15 +152,13 @@
   </xs:simpleType>
 
   <xs:simpleType name="boolTextType">
-    <xs:restriction base="xs:string">
-      <xs:enumeration value="true"/>
-      <xs:enumeration value="false"/>
+    <xs:restriction base="xs:token">
+      <xs:pattern value="0|1|[tT][rR][uU][eE]|[fF][aA][lL][sS][eE]"/>
     </xs:restriction>
   </xs:simpleType>
 
-  <xs:complexType name="LooseNodeType" mixed="true">
-    <xs:choice minOccurs="0" maxOccurs="unbounded">
-      <xs:element ref="sql"/>
+  <xs:group name="sqlParts">
+    <xs:choice>
       <xs:element ref="include"/>
       <xs:element ref="bind"/>
       <xs:element ref="if"/>
@@ -86,9 +167,11 @@
       <xs:element ref="set"/>
       <xs:element ref="trim"/>
       <xs:element ref="foreach"/>
-      <xs:element ref="selectKey"/>
-      <xs:any namespace="##other" processContents="lax"/>
     </xs:choice>
+  </xs:group>
+
+  <xs:complexType name="LooseNodeType" mixed="true">
+    <xs:group ref="sqlParts" minOccurs="0" maxOccurs="unbounded"/>
     <xs:anyAttribute processContents="lax"/>
   </xs:complexType>
 
@@ -111,68 +194,197 @@
       </xs:choice>
       <xs:attribute name="namespace" type="mapperNamespaceType" use="required"/>
       <xs:attribute name="interface" type="mapperInterfaceType"/>
-      <xs:attribute name="name" type="identifierType"/>
-      <xs:attribute name="classPrefix" type="identifierType"/>
-      <xs:attribute name="constructor" type="constructorModeType"/>
-      <xs:attribute name="globalFilter" type="xs:string"/>
-      <xs:attribute name="tenantColumn" type="xs:string"/>
-      <xs:attribute name="tenantParam" type="identifierType"/>
-      <xs:attribute name="softDeleteColumn" type="xs:string"/>
-      <xs:attribute name="auditActorParam" type="identifierType"/>
-      <xs:attribute name="auditCreatedAtColumn" type="xs:string"/>
-      <xs:attribute name="auditUpdatedAtColumn" type="xs:string"/>
-      <xs:attribute name="auditCreatedByColumn" type="xs:string"/>
-      <xs:attribute name="auditUpdatedByColumn" type="xs:string"/>
-      <xs:attribute name="secretConverter" type="xs:string"/>
-      <xs:anyAttribute processContents="lax"/>
+      <xs:attribute name="name" type="identifierTokenType"/>
+      <xs:attribute name="classPrefix" type="identifierTokenType"/>
+      <xs:attributeGroup ref="hydration"/>
+      <xs:attribute name="assign" type="assignType"/>
+      <xs:attribute name="globalFilter" type="nonEmptyType"/>
+      <xs:attribute name="tenantColumn" type="policyColumnType"/>
+      <xs:attribute name="tenantParam" type="identifierTokenType"/>
+      <xs:attribute name="softDeleteColumn" type="policyColumnType"/>
+      <xs:attribute name="auditActorParam" type="identifierTokenType"/>
+      <xs:attribute name="auditCreatedAtColumn" type="policyColumnType"/>
+      <xs:attribute name="auditUpdatedAtColumn" type="policyColumnType"/>
+      <xs:attribute name="auditCreatedByColumn" type="policyColumnType"/>
+      <xs:attribute name="auditUpdatedByColumn" type="policyColumnType"/>
+      <xs:attribute name="secretConverter" type="classReferenceType"/>
+      <xs:attribute name="textSubstitution" type="textSubstitutionType"/>
     </xs:complexType>
+    <xs:unique name="propertyMapId">
+      <xs:selector xpath="propertyMap"/>
+      <xs:field xpath="@id"/>
+    </xs:unique>
+    <xs:unique name="writeMapId">
+      <xs:selector xpath="writeMap"/>
+      <xs:field xpath="@id"/>
+    </xs:unique>
+    <xs:unique name="resultMapId">
+      <xs:selector xpath="resultMap"/>
+      <xs:field xpath="@id"/>
+    </xs:unique>
+    <xs:unique name="embeddableMapId">
+      <xs:selector xpath="embeddableMap"/>
+      <xs:field xpath="@id"/>
+    </xs:unique>
   </xs:element>
+
+  <xs:simpleType name="identifierListType">
+    <xs:restriction base="xs:token">
+      <xs:pattern value="(, ?)*[A-Za-z_][A-Za-z0-9_]*( ?, ?([A-Za-z_][A-Za-z0-9_]*)?)*"/>
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:simpleType name="writeOperationsType">
+    <!-- Empty entries are ignored, even when the entire list consists of commas. -->
+    <xs:union memberTypes="identifierListType">
+      <xs:simpleType>
+        <xs:restriction base="xs:token">
+          <xs:pattern value=",( ?,)*"/>
+        </xs:restriction>
+      </xs:simpleType>
+    </xs:union>
+  </xs:simpleType>
+  <xs:group name="resultMembers">
+    <xs:choice>
+      <xs:element ref="id"/>
+      <xs:element ref="result"/>
+      <xs:element ref="association"/>
+      <xs:element ref="collection"/>
+      <xs:element ref="embeddable"/>
+      <xs:element name="index">
+        <xs:complexType>
+          <xs:attribute name="columns" type="nonEmptyType" use="required"/>
+          <xs:attribute name="unique" type="boolTextType"/>
+          <xs:attribute name="name" type="nonEmptyType"/>
+        </xs:complexType>
+      </xs:element>
+      <xs:any namespace="##other" processContents="lax"/>
+    </xs:choice>
+  </xs:group>
+  <xs:group name="constructorAndMembers">
+    <xs:sequence>
+      <xs:element ref="constructor"/>
+      <xs:group ref="resultMembers" minOccurs="0" maxOccurs="unbounded"/>
+    </xs:sequence>
+  </xs:group>
+  <xs:group name="discriminatorAndMembers">
+    <xs:sequence>
+      <xs:element ref="discriminator"/>
+      <xs:group ref="resultMembers" minOccurs="0" maxOccurs="unbounded"/>
+    </xs:sequence>
+  </xs:group>
 
   <xs:element name="resultMap">
     <xs:complexType>
-      <xs:choice minOccurs="0" maxOccurs="unbounded">
-        <xs:element ref="constructor"/>
-        <xs:element ref="id"/>
-        <xs:element ref="result"/>
-        <xs:element ref="association"/>
-        <xs:element ref="collection"/>
-        <xs:element ref="embeddable"/>
-        <xs:element ref="discriminator"/>
-        <xs:element name="index">
-          <xs:complexType>
-            <xs:attribute name="columns" type="xs:string" use="required"/>
-            <xs:attribute name="unique" type="xs:boolean"/>
-            <xs:attribute name="name" type="xs:string"/>
-          </xs:complexType>
-        </xs:element>
-        <xs:any namespace="##other" processContents="lax"/>
-      </xs:choice>
+      <!-- At most one constructor and discriminator, in either order, anywhere among fields. -->
+      <xs:sequence>
+        <xs:group ref="resultMembers" minOccurs="0" maxOccurs="unbounded"/>
+        <xs:choice minOccurs="0">
+          <xs:sequence>
+            <xs:group ref="constructorAndMembers"/>
+            <xs:group ref="discriminatorAndMembers" minOccurs="0"/>
+          </xs:sequence>
+          <xs:sequence>
+            <xs:group ref="discriminatorAndMembers"/>
+            <xs:group ref="constructorAndMembers" minOccurs="0"/>
+          </xs:sequence>
+        </xs:choice>
+      </xs:sequence>
       <xs:attribute name="id" type="identifierType" use="required"/>
-      <xs:attribute name="type" type="xs:string" use="required"/>
-      <xs:attribute name="idStrategy" type="xs:string"/>
-      <xs:attribute name="constructor" type="constructorModeType"/>
-      <xs:attribute name="insert" type="xs:string"/>
-      <xs:attribute name="update" type="xs:string"/>
-      <xs:attribute name="delete" type="xs:string"/>
-      <xs:anyAttribute processContents="lax"/>
+      <xs:attribute name="type" type="classNameType" use="required"/>
+      <xs:attribute name="table" type="nonEmptyType"/>
+      <xs:attribute name="idStrategy">
+        <xs:simpleType>
+          <xs:restriction base="xs:token">
+            <xs:enumeration value="assigned"/>
+            <xs:enumeration value="generated"/>
+          </xs:restriction>
+        </xs:simpleType>
+      </xs:attribute>
+      <xs:attribute name="persistMissingId">
+        <xs:simpleType>
+          <xs:restriction base="xs:token">
+            <xs:enumeration value="error"/>
+            <xs:enumeration value="insert"/>
+          </xs:restriction>
+        </xs:simpleType>
+      </xs:attribute>
+      <xs:attributeGroup ref="rowCache"/>
+      <xs:attributeGroup ref="hydration"/>
+      <xs:attribute name="assign" type="assignType"/>
+      <xs:attribute name="insert" type="writeOperationsType"/>
+      <xs:attribute name="update" type="writeOperationsType"/>
+      <xs:attribute name="delete" type="writeOperationsType"/>
     </xs:complexType>
+    <!-- Constructor arguments must be declared on this map. Relations can depend on fetchProfile. -->
+    <xs:key name="resultProperty">
+      <xs:selector xpath="id | result | embeddable"/>
+      <xs:field xpath="@property"/>
+    </xs:key>
+    <xs:keyref name="constructorResultProperty" refer="resultProperty">
+      <xs:selector xpath="constructor/arg"/>
+      <xs:field xpath="@property"/>
+    </xs:keyref>
+    <xs:unique name="resultColumn">
+      <xs:selector xpath="id | result"/>
+      <xs:field xpath="@column"/>
+    </xs:unique>
   </xs:element>
+
+  <xs:group name="embeddedMembers">
+    <xs:choice>
+      <xs:element name="result">
+        <xs:complexType>
+          <xs:attributeGroup ref="resultField"/>
+          <xs:attribute name="required" type="boolTextType"/>
+        </xs:complexType>
+      </xs:element>
+      <xs:any namespace="##other" processContents="lax"/>
+    </xs:choice>
+  </xs:group>
 
   <xs:element name="embeddableMap">
     <xs:complexType>
-      <xs:choice minOccurs="0" maxOccurs="unbounded">
-        <xs:element ref="constructor"/>
-        <xs:element ref="result"/>
-        <xs:any namespace="##other" processContents="lax"/>
-      </xs:choice>
+      <xs:sequence>
+        <xs:group ref="embeddedMembers" minOccurs="0" maxOccurs="unbounded"/>
+        <xs:sequence minOccurs="0">
+          <xs:element ref="constructor"/>
+          <xs:group ref="embeddedMembers" minOccurs="0" maxOccurs="unbounded"/>
+        </xs:sequence>
+      </xs:sequence>
       <xs:attribute name="id" type="identifierType" use="required"/>
-      <xs:attribute name="type" type="xs:string" use="required"/>
-      <xs:attribute name="constructor" type="constructorModeType"/>
+      <xs:attribute name="type" type="classNameType" use="required"/>
+      <xs:attributeGroup ref="hydration"/>
       <xs:attribute name="nullIfAll" type="boolTextType"/>
       <xs:attribute name="nullIfAny" type="boolTextType"/>
-      <xs:anyAttribute processContents="lax"/>
     </xs:complexType>
+    <xs:key name="embeddedProperty">
+      <xs:selector xpath="result"/>
+      <xs:field xpath="@property"/>
+    </xs:key>
+    <xs:keyref name="constructorEmbeddedProperty" refer="embeddedProperty">
+      <xs:selector xpath="constructor/arg"/>
+      <xs:field xpath="@property"/>
+    </xs:keyref>
+    <xs:unique name="embeddedColumn">
+      <xs:selector xpath="result"/>
+      <xs:field xpath="@column"/>
+    </xs:unique>
   </xs:element>
+
+  <xs:simpleType name="propertyAccessType">
+    <xs:restriction base="xs:token">
+      <xs:enumeration value="auto"/>
+      <xs:enumeration value="getter"/>
+      <xs:enumeration value="property"/>
+      <xs:enumeration value="reflection"/>
+      <xs:enumeration value="method"/>
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:attributeGroup name="conversion">
+    <xs:attribute name="converter" type="classReferenceType"/>
+    <xs:attribute name="cast" type="fieldCastType"/>
+    <xs:attribute name="secret" type="boolTextType"/>
+  </xs:attributeGroup>
 
   <xs:element name="propertyMap">
     <xs:complexType>
@@ -180,31 +392,62 @@
         <xs:element name="property" minOccurs="0" maxOccurs="unbounded">
           <xs:complexType>
             <xs:attribute name="name" type="identifierType" use="required"/>
-            <xs:attribute name="access" type="xs:string"/>
-            <xs:attribute name="method" type="identifierType"/>
-            <xs:attribute name="converter" type="xs:string"/>
-            <xs:attribute name="cast" type="fieldCastType"/>
-            <xs:attribute name="secret" type="xs:boolean"/>
+            <xs:attribute name="access" type="propertyAccessType"/>
+            <xs:attribute name="method" type="identifierTokenType"/>
+            <xs:attributeGroup ref="conversion"/>
           </xs:complexType>
         </xs:element>
       </xs:sequence>
       <xs:attribute name="id" type="identifierType" use="required"/>
-      <xs:attribute name="type" type="xs:string" use="required"/>
-      <xs:attribute name="access" type="xs:string"/>
+      <xs:attribute name="type" type="classNameType" use="required"/>
+      <xs:attribute name="access" type="propertyAccessType"/>
     </xs:complexType>
+    <xs:unique name="propertyName">
+      <xs:selector xpath="property"/>
+      <xs:field xpath="@name"/>
+    </xs:unique>
   </xs:element>
+
+  <xs:simpleType name="writeModeType">
+    <xs:restriction base="xs:token">
+      <xs:enumeration value="insert"/>
+      <xs:enumeration value="update"/>
+      <xs:enumeration value="both"/>
+      <xs:enumeration value="never"/>
+    </xs:restriction>
+  </xs:simpleType>
 
   <xs:element name="writeMap">
     <xs:complexType>
       <xs:choice minOccurs="0" maxOccurs="unbounded">
-        <xs:element ref="field"/>
-        <xs:element ref="embeddable"/>
-        <xs:any namespace="##other" processContents="lax"/>
+        <xs:element name="field">
+          <xs:complexType>
+            <xs:attribute name="property" type="identifierType" use="required"/>
+            <xs:attribute name="column" type="identifierType" use="required"/>
+            <xs:attribute name="write" type="writeModeType"/>
+          </xs:complexType>
+        </xs:element>
+        <xs:element name="embeddable">
+          <xs:complexType>
+            <xs:attribute name="property" type="identifierType" use="required"/>
+            <xs:attribute name="map" type="identifierType" use="required"/>
+            <xs:attribute name="columnPrefix" type="xs:string"/>
+            <xs:attribute name="write" type="writeModeType"/>
+          </xs:complexType>
+        </xs:element>
       </xs:choice>
       <xs:attribute name="id" type="identifierType" use="required"/>
-      <xs:attribute name="type" type="xs:string" use="required"/>
-      <xs:anyAttribute processContents="lax"/>
+      <xs:attribute name="type" type="classNameType" use="required"/>
+      <xs:attribute name="propertyMap" type="identifierTokenType"/>
     </xs:complexType>
+    <xs:unique name="writeProperty">
+      <xs:selector xpath="field | embeddable"/>
+      <xs:field xpath="@property"/>
+    </xs:unique>
+    <xs:unique name="writeColumn">
+      <xs:selector xpath="field"/>
+      <xs:field xpath="@column"/>
+    </xs:unique>
   </xs:element>
 
   <xs:element name="criteria">
@@ -252,67 +495,144 @@
     </xs:complexType>
   </xs:element>
 
+  <xs:simpleType name="textSubstitutionType">
+    <xs:restriction base="xs:token">
+      <xs:enumeration value="none"/>
+      <xs:enumeration value="identifier"/>
+      <xs:enumeration value="raw"/>
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:attributeGroup name="statement">
+    <xs:attribute name="id" type="identifierType" use="required"/>
+    <xs:attribute name="client" type="xs:string"/>
+    <xs:attribute name="profile" type="identifierTokenType"/>
+    <xs:attribute name="textSubstitution" type="textSubstitutionType"/>
+    <xs:attribute name="applyTenantScope" type="boolTextType"/>
+  </xs:attributeGroup>
+
+  <xs:simpleType name="lockModeType">
+    <xs:restriction base="xs:token">
+      <xs:pattern value="[uU][pP][dD][aA][tT][eE]|[sS][hH][aA][rR][eE]"/>
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:simpleType name="lockWaitType">
+    <xs:restriction base="xs:string">
+      <xs:pattern value="\s*([nN][oO][wW][aA][iI][tT]|[sS][kK][iI][pP][ _\-][lL][oO][cC][kK][eE][dD])\s*"/>
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:simpleType name="cacheModeType">
+    <xs:restriction base="xs:token">
+      <xs:pattern value="([mM][oO][dD][eE][_\-])?([nN][oO][rR][mM][aA][lL]|[gG][eE][tT]|[pP][uU][tT]|[rR][eE][fF][rR][eE][sS][hH])"/>
+    </xs:restriction>
+  </xs:simpleType>
+
   <xs:element name="select">
     <xs:complexType mixed="true">
-      <xs:complexContent>
-        <xs:extension base="LooseNodeType">
-          <xs:attribute name="id" type="identifierType" use="required"/>
-          <xs:attribute name="resultMap" type="identifierType"/>
-          <xs:attribute name="resultType" type="selectResultType"/>
-          <xs:attribute name="lookup" type="selectLookupType"/>
-          <xs:attribute name="criteria" type="identifierType"/>
-          <xs:attribute name="projection" type="identifierType"/>
-          <xs:attribute name="pagination" type="identifierType"/>
-          <xs:attribute name="policyScopeParam" type="identifierType"/>
-          <xs:attribute name="lock" type="xs:string"/>
-          <xs:attribute name="lockWait" type="xs:string"/>
-          <xs:attribute name="stream" type="boolTextType"/>
-          <xs:attribute name="cacheTtl" type="xs:string"/>
-        </xs:extension>
-      </xs:complexContent>
+      <xs:group ref="sqlParts" minOccurs="0" maxOccurs="unbounded"/>
+      <xs:attributeGroup ref="statement"/>
+      <xs:attribute name="resultMap" type="identifierType"/>
+      <xs:attribute name="resultType" type="selectResultType"/>
+      <xs:attribute name="lookup" type="selectLookupType"/>
+      <xs:attribute name="criteria" type="identifierTokenType"/>
+      <xs:attribute name="projection" type="identifierTokenType"/>
+      <xs:attribute name="pagination" type="identifierTokenType"/>
+      <xs:attribute name="policyScopeParam" type="identifierTokenType"/>
+      <xs:attribute name="lock" type="lockModeType"/>
+      <xs:attribute name="lockWait" type="lockWaitType"/>
+      <xs:attribute name="stream" type="boolTextType"/>
+      <xs:attribute name="readOnly" type="boolTextType"/>
+      <xs:attribute name="noIdentity" type="boolTextType"/>
+      <xs:attribute name="cacheTtl" type="positiveLimitType"/>
+      <xs:attribute name="cacheRegion" type="nonEmptyType"/>
+      <xs:attribute name="cacheMode" type="cacheModeType"/>
+      <xs:attribute name="softDelete" type="boolTextType"/>
+      <xs:attribute name="withDeletedParam" type="identifierTokenType"/>
+      <xs:attribute name="globalFilter" type="nonEmptyType"/>
+      <xs:attribute name="applyGlobalFilter" type="boolTextType"/>
     </xs:complexType>
+    <xs:unique name="selectBindName">
+      <xs:selector xpath=".//bind"/>
+      <xs:field xpath="@name"/>
+    </xs:unique>
   </xs:element>
+
+  <xs:attributeGroup name="writeStatement">
+    <xs:attributeGroup ref="statement"/>
+    <xs:attribute name="writeMap" type="identifierTokenType"/>
+    <xs:attribute name="writeParam" type="identifierTokenType">
+      <xs:annotation>
+        <xs:documentation>Object argument for writeMap. Required without a PHP interface. Use a path such as #{item.field}.</xs:documentation>
+      </xs:annotation>
+    </xs:attribute>
+    <xs:attribute name="bulkParam" type="identifierTokenType"/>
+    <xs:attribute name="cacheEvict" type="boolTextType"/>
+    <xs:attribute name="cacheEvictRegions" type="nonEmptyType"/>
+  </xs:attributeGroup>
+
+  <xs:simpleType name="keyPropertyType">
+    <xs:restriction base="xs:token">
+      <xs:pattern value="([A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)?)?"/>
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:attributeGroup name="insertKey">
+    <xs:attribute name="keyProperty" type="keyPropertyType"/>
+    <xs:attribute name="keyFromParam" type="optionalIdentifierType"/>
+  </xs:attributeGroup>
 
   <xs:element name="insert">
     <xs:complexType mixed="true">
-      <xs:complexContent>
-        <xs:extension base="LooseNodeType">
-          <xs:attribute name="id" type="identifierType" use="required"/>
-          <xs:attribute name="writeMap" type="identifierType"/>
-          <xs:attribute name="bulk" type="boolTextType"/>
-          <xs:attribute name="upsert" type="upsertDialectType"/>
-          <xs:attribute name="upsertConflict" type="xs:string"/>
-          <xs:attribute name="upsertUpdate" type="xs:string"/>
-          <xs:attribute name="returning" type="returningType"/>
-          <xs:anyAttribute processContents="lax"/>
-        </xs:extension>
-      </xs:complexContent>
+      <xs:sequence>
+        <xs:group ref="sqlParts" minOccurs="0" maxOccurs="unbounded"/>
+        <xs:sequence minOccurs="0">
+          <xs:element ref="selectKey"/>
+          <xs:group ref="sqlParts" minOccurs="0" maxOccurs="unbounded"/>
+        </xs:sequence>
+      </xs:sequence>
+      <xs:attributeGroup ref="writeStatement"/>
+      <xs:attributeGroup ref="insertKey"/>
+      <xs:attribute name="assignToParam" type="identifierTokenType"/>
+      <xs:attribute name="resultMap" type="identifierType"/>
+      <xs:attribute name="upsert" type="upsertDialectType"/>
+      <xs:attribute name="upsertConflict" type="upsertColumnsType">
+        <xs:annotation>
+          <xs:documentation>ON CONFLICT target. Include the tenant column for scoped updates. MySQL checks every unique index and cannot use automatic tenant scope.</xs:documentation>
+        </xs:annotation>
+      </xs:attribute>
+      <xs:attribute name="upsertUpdate" type="upsertUpdateType">
+        <xs:annotation>
+          <xs:documentation>Columns copied on conflict. Omit or leave empty for DO NOTHING or MySQL self-assignment.</xs:documentation>
+        </xs:annotation>
+      </xs:attribute>
+      <xs:attribute name="returning" type="returningType"/>
     </xs:complexType>
+    <xs:unique name="insertBindName">
+      <xs:selector xpath=".//bind"/>
+      <xs:field xpath="@name"/>
+    </xs:unique>
   </xs:element>
 
   <xs:element name="update">
     <xs:complexType mixed="true">
-      <xs:complexContent>
-        <xs:extension base="LooseNodeType">
-          <xs:attribute name="id" type="identifierType" use="required"/>
-          <xs:attribute name="writeMap" type="identifierType"/>
-          <xs:attribute name="bulk" type="boolTextType"/>
-          <xs:anyAttribute processContents="lax"/>
-        </xs:extension>
-      </xs:complexContent>
+      <xs:group ref="sqlParts" minOccurs="0" maxOccurs="unbounded"/>
+      <xs:attributeGroup ref="writeStatement"/>
+      <xs:attribute name="optimisticLock" type="boolTextType"/>
+      <xs:attribute name="versionProperty" type="identifierTokenType"/>
     </xs:complexType>
+    <xs:unique name="updateBindName">
+      <xs:selector xpath=".//bind"/>
+      <xs:field xpath="@name"/>
+    </xs:unique>
   </xs:element>
 
   <xs:element name="delete">
     <xs:complexType mixed="true">
-      <xs:complexContent>
-        <xs:extension base="LooseNodeType">
-          <xs:attribute name="id" type="identifierType" use="required"/>
-          <xs:attribute name="bulk" type="boolTextType"/>
-          <xs:anyAttribute processContents="lax"/>
-        </xs:extension>
-      </xs:complexContent>
+      <xs:group ref="sqlParts" minOccurs="0" maxOccurs="unbounded"/>
+      <xs:attributeGroup ref="writeStatement"/>
     </xs:complexType>
+    <xs:unique name="deleteBindName">
+      <xs:selector xpath=".//bind"/>
+      <xs:field xpath="@name"/>
+    </xs:unique>
   </xs:element>
 
   <xs:element name="sql">
@@ -325,26 +645,25 @@
     </xs:complexType>
   </xs:element>
 
-  <xs:element name="id">
-    <xs:complexType>
-      <xs:attribute name="property" type="identifierType" use="required"/>
-      <xs:attribute name="column" type="xs:string" use="required"/>
-      <xs:attribute name="cast" type="fieldCastType"/>
-      <xs:attribute name="converter" type="xs:string"/>
-      <xs:anyAttribute processContents="lax"/>
-    </xs:complexType>
-  </xs:element>
-
-  <xs:element name="result">
-    <xs:complexType>
-      <xs:attribute name="property" type="identifierType" use="required"/>
-      <xs:attribute name="column" type="xs:string" use="required"/>
-      <xs:attribute name="cast" type="fieldCastType"/>
-      <xs:attribute name="converter" type="xs:string"/>
-      <xs:attribute name="required" type="boolTextType"/>
-      <xs:anyAttribute processContents="lax"/>
-    </xs:complexType>
-  </xs:element>
+  <xs:attributeGroup name="resultField">
+    <xs:attribute name="property" type="identifierType" use="required"/>
+    <xs:attribute name="column" type="literalType" use="required"/>
+    <xs:attributeGroup ref="conversion"/>
+    <xs:attributeGroup ref="access"/>
+    <xs:attribute name="assign" type="writeAccessType"/>
+    <xs:attribute name="getter" type="identifierTokenType"/>
+    <xs:attribute name="setter" type="identifierTokenType"/>
+  </xs:attributeGroup>
+  <xs:complexType name="mappedColumnType">
+    <xs:attributeGroup ref="resultField"/>
+    <!-- PHP checks these options only on maps with a table declaration. -->
+    <xs:attribute name="dbType" type="xs:string"/>
+    <xs:attribute name="nullable" type="xs:string"/>
+    <xs:attribute name="default" type="xs:string"/>
+    <xs:attribute name="generated" type="xs:string"/>
+  </xs:complexType>
+  <xs:element name="id" type="mappedColumnType"/>
+  <xs:element name="result" type="mappedColumnType"/>
 
   <xs:element name="field">
     <xs:complexType>
@@ -366,31 +685,97 @@
     </xs:complexType>
   </xs:element>
 
+  <xs:simpleType name="positiveLimitType">
+    <xs:restriction base="xs:positiveInteger">
+      <xs:maxInclusive value="9223372036854775807"/>
+      <xs:pattern value="[0-9]+"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <xs:simpleType name="relationColumnType">
+    <xs:restriction base="xs:token">
+      <xs:pattern value="([A-Za-z_][A-Za-z0-9_]*|\{ ?[A-Za-z_][A-Za-z0-9_]* ?= ?[A-Za-z_][A-Za-z0-9_]*( ?, ?[A-Za-z_][A-Za-z0-9_]* ?= ?[A-Za-z_][A-Za-z0-9_]*)* ?\})?"/>
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:simpleType name="cacheUsageType">
+    <xs:restriction base="xs:string">
+      <xs:pattern value="\s*([cC][aA][cC][hH][eE][ _\-])?([rR][eE][aA][dD][ _\-][oO][nN][lL][yY]|([nN][oO][nN][sS][tT][rR][iI][cC][tT][ _\-])?[rR][eE][aA][dD][ _\-][wW][rR][iI][tT][eE])\s*"/>
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:attributeGroup name="rowCache">
+    <xs:attribute name="cacheUsage" type="cacheUsageType"/>
+    <xs:attribute name="cacheRegion" type="nonEmptyType"/>
+  </xs:attributeGroup>
+  <xs:attributeGroup name="relation">
+    <xs:attribute name="property" type="identifierType" use="required"/>
+    <xs:attribute name="resultMap" type="optionalIdentifierType"/>
+    <xs:attribute name="select" type="optionalIdentifierType"/>
+    <xs:attribute name="column" type="relationColumnType"/>
+    <xs:attribute name="columnPrefix" type="xs:string"/>
+    <xs:attribute name="fetchProfile" type="identifierListType"/>
+    <xs:attribute name="backref" type="identifierTokenType"/>
+    <xs:attribute name="lazy" type="boolTextType"/>
+    <xs:attribute name="batch" type="boolTextType"/>
+    <xs:attribute name="selectBatchId" type="identifierTokenType"/>
+    <xs:attribute name="batchParam" type="identifierTokenType"/>
+    <xs:attribute name="maxDepth" type="positiveLimitType">
+      <xs:annotation>
+        <xs:documentation>Maximum number of traversals of this eager select on one active path. The next traversal raises an exception before loading rows.</xs:documentation>
+      </xs:annotation>
+    </xs:attribute>
+    <xs:attribute name="batchChunk" type="positiveLimitType"/>
+    <xs:attribute name="ownership">
+      <xs:simpleType>
+        <xs:restriction base="xs:token">
+          <xs:enumeration value="reference"/>
+          <xs:enumeration value="owned"/>
+          <xs:enumeration value="link"/>
+        </xs:restriction>
+      </xs:simpleType>
+    </xs:attribute>
+    <xs:attribute name="deleteMode">
+      <xs:simpleType>
+        <xs:restriction base="xs:token">
+          <xs:enumeration value="cascade"/>
+          <xs:enumeration value="detach"/>
+        </xs:restriction>
+      </xs:simpleType>
+    </xs:attribute>
+    <xs:attribute name="insertOrder">
+      <xs:simpleType>
+        <xs:restriction base="xs:token">
+          <xs:enumeration value="before"/>
+          <xs:enumeration value="after"/>
+        </xs:restriction>
+      </xs:simpleType>
+    </xs:attribute>
+    <xs:attribute name="detach" type="identifierTokenType"/>
+    <xs:attribute name="link" type="identifierTokenType"/>
+    <xs:attribute name="unlink" type="identifierTokenType"/>
+    <xs:attribute name="unlinkByOwner" type="identifierTokenType"/>
+  </xs:attributeGroup>
+
   <xs:element name="association">
     <xs:complexType>
-      <xs:attribute name="property" type="identifierType" use="required"/>
-      <xs:attribute name="resultMap" type="identifierType"/>
-      <xs:attribute name="select" type="identifierType"/>
-      <xs:attribute name="column" type="xs:string"/>
-      <xs:attribute name="columnPrefix" type="xs:string"/>
-      <xs:anyAttribute processContents="lax"/>
+      <xs:attributeGroup ref="relation"/>
     </xs:complexType>
   </xs:element>
 
   <xs:element name="collection">
     <xs:complexType>
-      <xs:attribute name="property" type="identifierType" use="required"/>
-      <xs:attribute name="resultMap" type="identifierType"/>
-      <xs:attribute name="select" type="identifierType"/>
-      <xs:attribute name="column" type="xs:string"/>
-      <xs:attribute name="columnPrefix" type="xs:string"/>
-      <xs:attribute name="ownership" type="xs:string"/>
-      <xs:attribute name="deleteMode" type="xs:string"/>
+      <xs:attributeGroup ref="relation"/>
+      <xs:attributeGroup ref="rowCache"/>
+      <xs:attribute name="collectionClass" type="classReferenceType"/>
       <xs:attribute name="orphanRemoval" type="boolTextType"/>
-      <xs:attribute name="link" type="identifierType"/>
-      <xs:attribute name="unlink" type="identifierType"/>
-      <xs:attribute name="unlinkByOwner" type="identifierType"/>
-      <xs:anyAttribute processContents="lax"/>
+      <xs:attribute name="orphanRemovalByOwner" type="identifierTokenType"/>
+      <xs:attribute name="insertBatch" type="identifierTokenType"/>
+      <xs:attribute name="insertBatchParam" type="identifierTokenType"/>
+      <xs:attribute name="updateBatch" type="identifierTokenType"/>
+      <xs:attribute name="updateBatchParam" type="identifierTokenType"/>
+      <xs:attribute name="deleteBatch" type="identifierTokenType"/>
+      <xs:attribute name="deleteBatchParam" type="identifierTokenType"/>
+      <xs:attribute name="detachBatch" type="identifierTokenType"/>
+      <xs:attribute name="detachBatchParam" type="identifierTokenType"/>
     </xs:complexType>
   </xs:element>
 
@@ -399,7 +784,6 @@
       <xs:attribute name="property" type="identifierType" use="required"/>
       <xs:attribute name="map" type="identifierType" use="required"/>
       <xs:attribute name="columnPrefix" type="xs:string"/>
-      <xs:anyAttribute processContents="lax"/>
     </xs:complexType>
   </xs:element>
 
@@ -409,33 +793,44 @@
         <xs:element ref="arg"/>
         <xs:any namespace="##other" processContents="lax"/>
       </xs:choice>
-      <xs:anyAttribute processContents="lax"/>
     </xs:complexType>
+    <xs:unique name="constructorArgument">
+      <xs:selector xpath="arg"/>
+      <xs:field xpath="@property"/>
+    </xs:unique>
   </xs:element>
 
   <xs:element name="arg">
     <xs:complexType>
       <xs:attribute name="property" type="identifierType" use="required"/>
-      <xs:anyAttribute processContents="lax"/>
     </xs:complexType>
   </xs:element>
 
   <xs:element name="discriminator">
     <xs:complexType>
-      <xs:choice minOccurs="0" maxOccurs="unbounded">
-        <xs:element ref="case"/>
-      </xs:choice>
-      <xs:attribute name="column" type="xs:string" use="required"/>
-      <xs:attribute name="default" type="xs:string"/>
-      <xs:anyAttribute processContents="lax"/>
+      <xs:sequence>
+        <xs:element ref="case" maxOccurs="unbounded"/>
+      </xs:sequence>
+      <xs:attribute name="column" type="identifierType" use="required"/>
+      <xs:attribute name="default">
+        <xs:simpleType>
+          <xs:restriction base="xs:token">
+            <xs:enumeration value="base"/>
+            <xs:enumeration value="error"/>
+          </xs:restriction>
+        </xs:simpleType>
+      </xs:attribute>
     </xs:complexType>
+    <xs:unique name="caseValue">
+      <xs:selector xpath="case"/>
+      <xs:field xpath="@value"/>
+    </xs:unique>
   </xs:element>
 
   <xs:element name="case">
     <xs:complexType>
-      <xs:attribute name="value" type="xs:string" use="required"/>
+      <xs:attribute name="value" type="literalType" use="required"/>
       <xs:attribute name="resultMap" type="identifierType" use="required"/>
-      <xs:anyAttribute processContents="lax"/>
     </xs:complexType>
   </xs:element>
 
@@ -529,14 +924,12 @@
 
   <xs:element name="selectKey">
     <xs:complexType mixed="true">
-      <xs:complexContent>
-        <xs:extension base="LooseNodeType">
-          <xs:attribute name="keyProperty" type="xs:string"/>
-          <xs:attribute name="resultType" type="selectKeyResultType"/>
-          <xs:attribute name="order" type="selectKeyOrderType"/>
-          <xs:anyAttribute processContents="lax"/>
-        </xs:extension>
-      </xs:complexContent>
+      <xs:sequence>
+        <xs:element ref="include" minOccurs="0" maxOccurs="unbounded"/>
+      </xs:sequence>
+      <xs:attributeGroup ref="insertKey"/>
+      <xs:attribute name="resultType" type="selectKeyResultType"/>
+      <xs:attribute name="order" type="selectKeyOrderType"/>
     </xs:complexType>
   </xs:element>
 </xs:schema>

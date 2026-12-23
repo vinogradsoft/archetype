@@ -4,7 +4,6 @@ declare(strict_types=1);
 namespace Archetype\Mapper;
 
 use Archetype\Cache\L2CacheApi;
-use Archetype\Database\TransactionHookExecutor;
 use Archetype\Database\TransactionScope;
 
 /**
@@ -115,6 +114,17 @@ final readonly class WriteBatch
     /** @param callable(array<object>):mixed $operation */
     public function execute(TransactionScope $scope, callable $operation): void
     {
+        // Only the caller knows the SQL in this callback. Its enclosing scope owns
+        // the region evictions, even when no generated graph method is called.
+        $writers = array_filter($this->mappers, static fn(WriteGraphMapper $mapper): bool =>
+            $mapper instanceof L2CacheApi && $mapper->entityCacheRegions() !== []
+        );
+        $registered = $this->queue->registry->getEntityCaches();
+        $cacheable = $writers !== [] || ($registered !== null && array_any(
+            $this->items,
+            fn(object $item): bool => $registered->regionMappers($this->mappers[$item::class]->identityType($item)) !== [],
+        ));
+        $hooks = $cacheable ? TransactionScope::activeHooks($scope->executor) : null;
         // Commit hooks from a previous flush may already have scheduled work.
         $this->queue->pending = clone $this->queue->pending;
         $input = array_values($this->items);
@@ -123,54 +133,68 @@ final readonly class WriteBatch
         );
         $scope->assertCurrent();
         $ids = $this->validate(allowAssignedIds: !$this->deleted);
-        $this->syncBulkState($scope, $ids, $written);
+        $regions = $this->syncBulkState($ids, $written, $writers);
+        foreach ($regions as $type => $targets) {
+            if ($targets === []) {
+                continue;
+            }
+            $evict = static function () use ($targets, $type): void {
+                foreach ($targets as $mapper) {
+                    $mapper->evictEntityRegion($type);
+                }
+            };
+            if ($hooks !== null) {
+                $hooks->addAfterCommitCallback($evict, synchronize: true);
+            } else {
+                $evict();
+            }
+        }
     }
 
     /**
      * @param array<string, ?string> $ids
      * @param \WeakMap<object, GraphWrite> $written
+     * @param array<string, L2CacheApi> $writers
+     * @return array<string, array<int, L2CacheApi>> Regions for types with writes outside the graph.
      */
-    private function syncBulkState(TransactionScope $scope, array $ids, \WeakMap $written): void
+    private function syncBulkState(array $ids, \WeakMap $written, array $writers): array
     {
         $deleted = $this->deleted;
         $mappers = $this->mappers;
         $identity = $this->queue->registry->getIdentityMap();
         $snapshots = $this->queue->registry->getSnapshotMap();
+        $registered = $this->queue->registry->getEntityCaches();
         $regions = [];
         foreach ($this->items as $original => $entity) {
+            $key = $ids[$original];
+            // A graph owns the identity, snapshot and L2 effects even when
+            // the operation recorded an empty mask (e.g. DO NOTHING).
+            if (!$deleted && $key !== null && ($written[$entity]['key'] ?? null) === $key) {
+                continue;
+            }
             $mapper = $mappers[$entity::class];
             $type = $mapper->identityType($entity);
-            $key = $ids[$original];
+            $regions[$type] ??= $registered?->regionMappers($type) ?? [];
+            // Application mappers may expose L2 without registering in SessionContext.
+            if (isset($writers[$entity::class])) {
+                $regions[$type][spl_object_id($mapper)] = $writers[$entity::class];
+            }
             if ($key !== null) {
-                // A graph operation in the callback may already own the change on
-                // a participant. Do not journal it again on the coordinator.
                 $managed = $identity->get($type, $key);
                 if ($managed !== null && ($deleted || $managed !== $entity)) {
                     $identity->remove($type, $key);
                 }
                 if ($deleted && $snapshots->get($type, $key) !== null) {
                     $snapshots->remove($type, $key);
-                } elseif (!$deleted && ($written[$entity]['key'] ?? null) !== $key) {
+                } elseif (!$deleted) {
                     $snapshot = $mapper->snapshotEntity($entity);
                     if ($snapshots->get($type, $key) !== $snapshot) {
                         $snapshots->put($type, $key, $snapshot);
                     }
                 }
             }
-            if ($mapper instanceof L2CacheApi) {
-                $regions[$type] = $mapper;
-            }
         }
 
-        // A custom bulk callback has no generated graph hooks or column-keyed IDs.
-        $tx = $scope->executor;
-        foreach ($regions as $type => $mapper) {
-            $evict = static fn() => $mapper->evictEntityRegion($type);
-            if ($tx instanceof TransactionHookExecutor && $tx->getLevel() > 0) {
-                $tx->addAfterCommitCallback($evict, synchronize: true);
-            } else {
-                $evict();
-            }
-        }
+        return $regions;
     }
 }

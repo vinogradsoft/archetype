@@ -71,14 +71,16 @@ final class CodegenPaginationSafetyTest extends TestCase
         $page = new GeneratedClassSource($files[$paginationPath], $class);
         $apply = $page->publicMethod('apply');
 
-        // Keyset cursor comparisons must use placeholders, not string concat.
-        self::assertStringContainsString("'created_at < :' . \$param;", $apply);
-        self::assertStringContainsString("\$bind[\$param] = \$this->cursor[", $apply);
+        // Cursor values go through bindings even when a placeholder name is already in use.
+        self::assertStringContainsString("created_at < :' . \$param", $apply);
+        self::assertStringContainsString("created_at = :' . \$param", $apply);
+        self::assertStringContainsString("id < :' . \$param", $apply);
+        self::assertSame(3, substr_count($apply, 'SqlParameters::availableParamName('));
+        self::assertSame(3, substr_count($apply, '$bind[$param] = $this->cursor['));
 
-        // ORDER BY columns/dirs are metadata-derived.
-        self::assertStringContainsString('\\Archetype\\Sql\\SqlClauses::appendOrderByClauses($sql, [', $apply);
-        self::assertStringContainsString("'created_at DESC'", $apply);
-        self::assertStringContainsString("'id DESC'", $apply);
-        self::assertStringContainsString('\\Archetype\\Sql\\SqlClauses::appendWhereClause($sql, implode(', $apply);
+        self::assertStringContainsString(
+            "SqlClauses::applyKeyset(\$sql, \$predicate, 'created_at DESC, id DESC', \$this->limit, \$dialect)",
+            $apply,
+        );
     }
 }

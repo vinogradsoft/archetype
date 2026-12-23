@@ -50,7 +50,7 @@ final class SchemaToolApplyTest extends TestCase
         self::assertFalse((bool)($result->applyInfo['preflight']['idempotency']['strict'] ?? true));
         self::assertFalse((bool)($result->applyInfo['preflight']['manualPolicy']['strict'] ?? true));
         self::assertSame(
-            count($result->sqlDiff['statements'] ?? []),
+            count($result->sqlDiff['up']['statements'] ?? []),
             $result->executedStatements
         );
     }
@@ -149,12 +149,35 @@ final class SchemaToolApplyTest extends TestCase
         [$fromFile, $toFile] = $this->addEmailSnapshots();
 
         $tool = new SchemaTool(dirname(__DIR__, 2));
+        $blocked = $tool->execute(new SchemaOptions(
+            'apply', from: $fromFile, to: $toFile, preflightOnly: true, rollback: true,
+            compatStrict: true, manualStrict: true, idempotentStrict: true, failOnUnapprovedManual: true,
+        ));
+        $report = $blocked->applyInfo['preflight'];
+        self::assertSame('block', $report['decision']);
+        self::assertSame(1, $report['compatibility']['breakingCount']);
+        self::assertSame(1, $report['manualPolicy']['manualCount']);
+        self::assertSame(['idempotent' => true, 'warnings' => [], 'strict' => true], $report['idempotency']);
+        self::assertStringContainsString('Column dropped: users.email', $report['reasons'][0]);
+        self::assertStringContainsString('Dropping column is destructive', $report['reasons'][1]);
+        self::assertStringContainsString('--manual-approval-plan', $report['reasons'][2]);
+        self::assertTrue($blocked->applyInfo['manualApproval']['required']);
+        self::assertSame(1, $blocked->applyInfo['manualApproval']['totalSteps']);
+        self::assertFalse($blocked->applyInfo['historyRecorded']);
+        self::assertTrue($blocked->skipped);
+        self::assertSame(0, $blocked->applyInfo['policy']['attempts']);
+
+        $hook = $this->writeHookScript("#!/bin/sh\ncat\n");
         $result = $tool->execute(new SchemaOptions(
             action: 'apply',
             from: $fromFile,
             to: $toFile,
             dryRun: true,
-            rollback: true
+            rollback: true,
+            allowManual: true,
+            idempotentStrict: true,
+            preHooks: [$hook],
+            postHooks: [$hook],
         ));
 
         self::assertSame('down', $result->direction);
@@ -162,10 +185,278 @@ final class SchemaToolApplyTest extends TestCase
         self::assertIsArray($result->applyInfo);
         self::assertSame('down', $result->applyInfo['direction'] ?? null);
         self::assertSame('b00919f998d351a079b0e35b39f8d70a7167a969', $result->applyInfo['migrationId']);
-        self::assertSame(
-            count($result->sqlDiff['rollback'] ?? []),
-            $result->executedStatements
-        );
+        self::assertSame(['ALTER TABLE "users" DROP COLUMN IF EXISTS "email"'], $result->sqlDiff['down']['statements']);
+        self::assertSame(1, $result->executedStatements);
+        self::assertSame('apply', $result->applyInfo['preflight']['decision']);
+        self::assertSame([], $result->applyInfo['preflight']['reasons']);
+        self::assertSame('manual', $result->applyInfo['preflight']['risk']);
+        self::assertSame(1, $result->applyInfo['manualCount']);
+        self::assertTrue($result->applyInfo['idempotent']);
+        self::assertFalse($result->applyInfo['historyRecorded']);
+        self::assertFalse($result->applied);
+        foreach ($result->applyInfo['hooks'] as $hooks) {
+            $payload = json_decode($hooks[0]['stdout'], true, flags: JSON_THROW_ON_ERROR);
+            self::assertSame('down', $payload['direction']);
+            self::assertSame(1, $payload['manualCount']);
+            self::assertTrue($payload['idempotent']);
+        }
+    }
+
+    /** @dataProvider rollbackChecks */
+    public function testRollbackChecksAgreeBeforeHooksOrExecution(array $flags, int $code, string $reason): void
+    {
+        [$empty, $users] = $this->createUsersSnapshots();
+        $options = ['from' => $empty, 'to' => $users, 'rollback' => true, 'force' => true] + $flags;
+        $tool = new SchemaTool();
+        $check = $tool->execute(new SchemaOptions('apply', ...$options, preflightOnly: true));
+        self::assertSame('block', $check->applyInfo['preflight']['decision']);
+        self::assertSame(1, $check->applyInfo['preflight']['compatibility']['breakingCount']);
+        self::assertStringContainsString($reason, $check->applyInfo['preflight']['reasons'][0]);
+        if ($code === 23) {
+            self::assertStringContainsString('backup plan for users.', $check->applyInfo['preflight']['reasons'][0]);
+            self::assertStringContainsString('Approve the down steps', $check->applyInfo['preflight']['reasons'][0]);
+        }
+        self::assertFalse($check->applyInfo['historyRecorded']);
+        $report = $this->writeFile('untouched');
+        foreach ([true, false] as $dryRun) {
+            try {
+                $tool->execute(new SchemaOptions(
+                    'apply', ...$options, dryRun: $dryRun, preHooks: ['missing'], reportOut: $report,
+                ));
+                self::fail('Expected rollback to stop before the missing hook.');
+            } catch (ToolException $error) {
+                self::assertSame($code, $error->exitCode());
+                self::assertSame($check->applyInfo['preflight']['reasons'][0], $error->getMessage());
+                self::assertSame('untouched', file_get_contents($report));
+            }
+        }
+    }
+
+    public static function rollbackChecks(): iterable
+    {
+        yield 'default' => [[], 23, 'Rollback is manual-only'];
+        yield 'compatibility' => [['compatStrict' => true, 'allowManual' => true], 20, 'Table dropped: users'];
+        yield 'manual' => [['manualStrict' => true, 'allowManual' => true], 21, 'Dropping table is destructive'];
+        yield 'approval' => [['failOnUnapprovedManual' => true, 'allowManual' => true], 24, '--manual-approval-plan'];
+        yield 'all' => [[
+            'compatStrict' => true, 'manualStrict' => true, 'idempotentStrict' => true, 'failOnUnapprovedManual' => true,
+        ], 20, 'Table dropped: users'];
+    }
+
+    public function testHistoryNameAndPrecedenceUseTheSelectedDriver(): void
+    {
+        $tool = new SchemaTool();
+        foreach (['mysql', 'pgsql'] as $driver) {
+            $from = $this->writeSnapshot(['driver' => $driver, 'tables' => []]);
+            $to = $this->writeSnapshot(['driver' => $driver, 'tables' => [
+                'SCHEMA_MIGRATIONS' => ['columns' => ['id' => ['type' => 'int', 'nullable' => false]]],
+            ]]);
+            $options = ['from' => $from, 'to' => $to, 'rollback' => true, 'manualStrict' => true];
+            $check = $tool->execute(new SchemaOptions('apply', ...$options, preflightOnly: true));
+            self::assertFalse($check->applyInfo['preflight']['manualPolicy']['allowManual']);
+            self::assertSame(0, $check->applyInfo['manualApproval']['approvedSteps']);
+            try {
+                $tool->execute(new SchemaOptions('apply', ...$options, dryRun: true));
+                self::fail('This rollback must be rejected.');
+            } catch (ToolException $error) {
+                self::assertSame($driver === 'mysql' ? 2 : 21, $error->exitCode());
+                self::assertContains($error->getMessage(), $check->applyInfo['preflight']['reasons']);
+            }
+        }
+    }
+
+    public function testSqlChecksHaveDeterministicPrecedence(): void
+    {
+        [$from, $to] = $this->renameCandidateSnapshots();
+        $tool = new SchemaTool();
+        foreach (['diff', 'plan'] as $action) {
+            foreach ([true, false] as $compat) {
+                try {
+                    $tool->execute(new SchemaOptions(
+                        $action, from: $from, to: $to, sql: true, json: true,
+                        compatStrict: $compat, manualStrict: true, idempotentStrict: true,
+                    ));
+                    self::fail('The strict checks must reject this rename candidate.');
+                } catch (ToolException $error) {
+                    self::assertSame($compat ? 20 : 21, $error->exitCode());
+                }
+            }
+        }
+    }
+
+    public function testRestoringDroppedColumnRequiresReviewAndChecksTheAddStatementForRepeatability(): void
+    {
+        [$to, $from] = $this->addEmailSnapshots();
+        $tool = new SchemaTool();
+        $options = ['from' => $from, 'to' => $to, 'rollback' => true, 'compatStrict' => true, 'manualStrict' => true];
+        $preview = $tool->execute(new SchemaOptions('apply', ...$options, preflightOnly: true));
+        $report = $preview->applyInfo['preflight'];
+        self::assertSame(0, $report['compatibility']['breakingCount']);
+        self::assertSame(0, $report['manualPolicy']['manualCount']);
+        self::assertSame('block', $report['decision']);
+        self::assertCount(1, $report['reasons']);
+        self::assertStringContainsString('Forward diff contains manual migration zones', $report['reasons'][0]);
+        self::assertFalse($report['idempotency']['idempotent']);
+        self::assertStringContainsString('ADD COLUMN "email"', $report['idempotency']['warnings'][0]);
+        $file = $this->writeFile();
+        $plan = $tool->execute(new SchemaOptions('plan', from: $from, to: $to, out: $file))->plan;
+        self::assertSame([], $plan['migration']['down']['manualSteps']);
+        $plan['migration']['up']['manualSteps'][0]['status'] = 'approved';
+        file_put_contents($file, json_encode($plan, JSON_THROW_ON_ERROR));
+        $reviewed = $tool->execute(new SchemaOptions(
+            'apply', ...$options, preflightOnly: true, manualApprovalPlan: $file, failOnUnapprovedManual: true,
+        ));
+        self::assertSame($report, $reviewed->applyInfo['preflight']);
+        self::assertSame([
+            'required' => false, 'verified' => true, 'planPath' => $file, 'approvedSteps' => 0, 'totalSteps' => 0,
+        ], $reviewed->applyInfo['manualApproval']);
+        $ok = $tool->execute(new SchemaOptions('apply', ...$options, dryRun: true, allowManual: true));
+        self::assertSame('apply', $ok->applyInfo['preflight']['decision']);
+        foreach ([true, false] as $dryRun) {
+            try {
+                $tool->execute(new SchemaOptions(
+                    'apply', ...$options, allowManual: true, idempotentStrict: true, dryRun: $dryRun, preHooks: ['missing'],
+                ));
+                self::fail('The unguarded ADD COLUMN must fail idempotent-strict.');
+            } catch (ToolException $error) {
+                self::assertSame(22, $error->exitCode());
+                self::assertStringContainsString('ADD COLUMN "email"', $error->getMessage());
+            }
+        }
+    }
+
+    public function testPartialApprovalCountsOnlyCompletedStepsInTheSelectedDirection(): void
+    {
+        [$from, $to] = $this->renameCandidateSnapshots();
+        $tool = new SchemaTool();
+        $path = $this->writeFile();
+        $plan = $tool->execute(new SchemaOptions('plan', from: $from, to: $to, out: $path))->plan;
+        $plan['migration']['down']['manualSteps'][0]['status'] = 'done';
+        file_put_contents($path, json_encode($plan, JSON_THROW_ON_ERROR));
+        $options = [
+            'from' => $from, 'to' => $to, 'rollback' => true, 'allowManual' => true,
+            'manualApprovalPlan' => $path, 'failOnUnapprovedManual' => true,
+        ];
+        $review = $tool->execute(new SchemaOptions('apply', ...$options, preflightOnly: true))->applyInfo;
+        self::assertSame('block', $review['preflight']['decision']);
+        self::assertSame(['Manual steps are not approved: down_manual_002'], $review['preflight']['reasons']);
+        self::assertSame([
+            'required' => true, 'verified' => false, 'planPath' => null, 'approvedSteps' => 1, 'totalSteps' => 2,
+        ], $review['manualApproval']);
+        $plan['migration']['down']['manualSteps'][1]['status'] = 'approved';
+        file_put_contents($path, json_encode($plan, JSON_THROW_ON_ERROR));
+        $strict = $tool->execute(new SchemaOptions(
+            'apply', ...$options, preflightOnly: true, compatStrict: true, manualStrict: true, idempotentStrict: true,
+        ))->applyInfo;
+        self::assertSame(2, $strict['manualApproval']['approvedSteps']);
+        self::assertTrue($strict['preflight']['manualPolicy']['manualApproved']);
+        self::assertSame('block', $strict['preflight']['decision']);
+        self::assertCount(3, $strict['preflight']['reasons']);
+        self::assertStringContainsString('users.full_name', $strict['preflight']['reasons'][0]);
+        self::assertStringContainsString('ADD COLUMN "name"', $strict['preflight']['reasons'][1]);
+        self::assertStringContainsString('Manual migration zones detected', $strict['preflight']['reasons'][2]);
+    }
+
+    /** @dataProvider transitions */
+    public function testTheSameTransitionHasTheSameFactsInEitherDirection(
+        string $driver,
+        array $a,
+        array $b,
+        int $breaking,
+        int $warnings,
+        array $manual,
+        bool $idempotent,
+    ): void {
+        $from = $this->writeSnapshot(['driver' => $driver, 'tables' => $a]);
+        $to = $this->writeSnapshot(['driver' => $driver, 'tables' => $b]);
+        $tool = new SchemaTool();
+        $forward = $tool->execute(new SchemaOptions('apply', from: $from, to: $to, preflightOnly: true));
+        $rollback = $tool->execute(new SchemaOptions('apply', from: $to, to: $from, preflightOnly: true, rollback: true));
+        foreach ([$forward, $rollback] as $result) {
+            $info = $result->applyInfo;
+            $report = $info['preflight'];
+            self::assertSame($breaking, $report['compatibility']['breakingCount']);
+            self::assertSame($warnings, $report['compatibility']['warningCount']);
+            self::assertSame(count($manual), $info['manualCount']);
+            self::assertSame($idempotent, $info['idempotent']);
+            self::assertFalse($info['historyRecorded']);
+            self::assertSame(0, $info['policy']['attempts']);
+            $direction = $result->sqlDiff[$result->direction];
+            self::assertSame($manual, array_column($direction['manual'], 'type'));
+            self::assertSame($direction['risk']['overall'], $report['risk']);
+            self::assertSame($direction['idempotencyWarnings'], $report['idempotency']['warnings']);
+            self::assertSame($direction['statements'], array_column($direction['risk']['steps'], 'statement'));
+            self::assertSame(count($direction['statements']), $result->executedStatements);
+            $preview = $tool->execute(new SchemaOptions(
+                'apply', from: $result === $forward ? $from : $to, to: $result === $forward ? $to : $from,
+                rollback: $result === $rollback, dryRun: true, allowManual: true,
+            ));
+            self::assertSame('apply', $preview->applyInfo['preflight']['decision']);
+            self::assertSame($direction['statements'] === [], $preview->skipped);
+            self::assertFalse($preview->applyInfo['historyRecorded']);
+        }
+        self::assertNotSame($forward->applyInfo['migrationId'], $rollback->applyInfo['migrationId']);
+        self::assertSame($forward->sqlDiff['up'], $rollback->sqlDiff['down']);
+        self::assertSame($forward->sqlDiff['down'], $rollback->sqlDiff['up']);
+        $diff = $tool->execute(new SchemaOptions('diff', from: $from, to: $to));
+        self::assertSame($diff->compatibility, $forward->sqlDiff['up']['compatibility']);
+    }
+
+    public static function transitions(): iterable
+    {
+        $id = ['id' => ['type' => 'int', 'nullable' => false]];
+        $base = ['notes' => ['columns' => $id]];
+        $optional = ['notes' => ['columns' => $id + ['body' => ['type' => 'varchar(30)', 'nullable' => true]]]];
+        $required = $wide = $optional;
+        $required['notes']['columns']['body']['nullable'] = false;
+        $wide['notes']['columns']['body']['type'] = 'varchar(80)';
+        foreach (['pgsql', 'mysql'] as $driver) {
+            yield "$driver add table" => [$driver, [], $base, 0, 0, [], true];
+            yield "$driver drop table" => [$driver, $base, [], 1, 0, ['destructive_drop_table'], true];
+            yield "$driver add column" => [$driver, $base, $optional, 0, 0, [], false];
+            yield "$driver drop column" => [$driver, $optional, $base, 1, 0, ['destructive_drop_column'], $driver === 'pgsql'];
+            yield "$driver tighten" => [$driver, $optional, $required, 1, 0, ['backfill_required'], false];
+            yield "$driver loosen" => [$driver, $required, $optional, 0, 1, [], false];
+            yield "$driver change type" => [$driver, $optional, $wide, 1, 0, ['data_migration_required'], false];
+            yield "$driver unchanged" => [$driver, $base, $base, 0, 0, [], true];
+        }
+    }
+
+    public function testApprovalOfOneDirectionCannotApproveTheOtherEvenWhenTheColumnIsTheSame(): void
+    {
+        $from = $this->usersSnapshot();
+        $to = $this->writeSnapshot(['driver' => 'pgsql', 'tables' => ['users' => [
+            'primaryKey' => ['id'], 'columns' => ['id' => ['type' => 'bigint', 'nullable' => false]],
+        ]]]);
+        $tool = new SchemaTool();
+        $path = $this->writeFile();
+        $plan = $tool->execute(new SchemaOptions('plan', from: $from, to: $to, out: $path))->plan;
+        $options = ['from' => $from, 'to' => $to, 'manualApprovalPlan' => $path, 'failOnUnapprovedManual' => true];
+        foreach (['up' => false, 'down' => true] as $direction => $rollback) {
+            $other = $rollback ? 'up' : 'down';
+            $plan['migration'][$direction]['manualSteps'][0]['status'] = 'approved';
+            $plan['migration'][$other]['manualSteps'][0]['status'] = 'pending';
+            file_put_contents($path, json_encode($plan, JSON_THROW_ON_ERROR));
+            $allowed = $tool->execute(new SchemaOptions('apply', ...$options, rollback: $rollback, dryRun: true));
+            self::assertTrue($allowed->applyInfo['manualApproval']['verified']);
+            self::assertSame(1, $allowed->applyInfo['manualApproval']['approvedSteps']);
+            self::assertSame('apply', $allowed->applyInfo['preflight']['decision']);
+            $blocked = $tool->execute(new SchemaOptions('apply', ...$options, rollback: !$rollback, preflightOnly: true));
+            self::assertSame('block', $blocked->applyInfo['preflight']['decision']);
+            self::assertStringContainsString($other . '_manual_001', $blocked->applyInfo['preflight']['reasons'][0]);
+            self::assertSame(0, $blocked->applyInfo['manualApproval']['approvedSteps']);
+            self::assertSame(1, $blocked->applyInfo['manualApproval']['totalSteps']);
+            $copy = $plan;
+            $copy['migration'][$other]['manualSteps'] = $plan['migration'][$direction]['manualSteps'];
+            file_put_contents($path, json_encode($copy, JSON_THROW_ON_ERROR));
+            try {
+                $tool->execute(new SchemaOptions('apply', ...$options, rollback: !$rollback, preHooks: ['missing']));
+                self::fail('A step copied to another direction must be rejected.');
+            } catch (ToolException $error) {
+                self::assertSame(24, $error->exitCode());
+                self::assertStringContainsString($other, $error->getMessage());
+            }
+        }
     }
 
     public function testApplyFailsOnManualZonesWithoutAllowManual(): void
@@ -244,8 +535,8 @@ final class SchemaToolApplyTest extends TestCase
 
         $planData = json_decode((string)file_get_contents($planFile), true);
         self::assertIsArray($planData);
-        self::assertIsArray($planData['migration']['manualSteps'] ?? null);
-        foreach ($planData['migration']['manualSteps'] as &$step) {
+        self::assertIsArray($planData['migration']['up']['manualSteps'] ?? null);
+        foreach ($planData['migration']['up']['manualSteps'] as &$step) {
             if (is_array($step)) {
                 $step['status'] = 'approved';
             }
@@ -292,13 +583,13 @@ final class SchemaToolApplyTest extends TestCase
 
         $planData = json_decode((string)file_get_contents($planFile), true);
         self::assertIsArray($planData);
-        self::assertIsArray($planData['migration']['manualSteps'] ?? null);
-        self::assertGreaterThan(1, count((array)$planData['migration']['manualSteps']));
+        self::assertIsArray($planData['migration']['up']['manualSteps'] ?? null);
+        self::assertGreaterThan(1, count((array)$planData['migration']['up']['manualSteps']));
 
-        $first = $planData['migration']['manualSteps'][0] ?? null;
+        $first = $planData['migration']['up']['manualSteps'][0] ?? null;
         self::assertIsArray($first);
         $first['status'] = 'approved';
-        $planData['migration']['manualSteps'] = [$first];
+        $planData['migration']['up']['manualSteps'] = [$first];
         file_put_contents($planFile, (string)json_encode($planData));
 
         $this->expectException(ToolException::class);
