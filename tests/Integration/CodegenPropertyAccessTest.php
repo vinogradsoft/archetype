@@ -41,6 +41,29 @@ final class ConstructedPerson extends ReviewPerson
     }
 }
 
+final class NamedProjection
+{
+    public int $id;
+    public string $name { get => $this->text; }
+    private string $text;
+
+    public function __construct(string $name)
+    {
+        $this->text = $name;
+    }
+}
+
+interface PartialPeople
+{
+    public function read(): array;
+}
+
+final class ReviewAssignment
+{
+    public int $id;
+    public ConstructedPerson $reviewer;
+}
+
 class PersonWithProtectedSetter extends ReviewPerson
 {
     public int $calls = 0;
@@ -223,6 +246,7 @@ final class CodegenPropertyAccessTest extends TestCase
     public static function inaccessibleInternalProperties(): iterable
     {
         yield 'protected write with public getter' => [\Exception::class, 'message', 'none', 'readAccess="getter"', 'write'];
+        yield 'protected write on completion' => [\Exception::class, 'message', 'explicit', 'readAccess="getter"', 'write'];
         yield 'protected read after construction' => [\Exception::class, 'message', 'explicit', '', 'read'];
         yield 'public readonly property' => [\Deprecated::class, 'message', 'none', '', 'write'];
         yield 'private parent property' => [ReportFailure::class, 'previous', 'none', 'readAccess="getter"', 'write'];
@@ -233,7 +257,7 @@ final class CodegenPropertyAccessTest extends TestCase
         string $type, string $property, string $mode, string $access, string $operation,
     ): void {
         try {
-            (new MappingCompiler())->compileXml($this->failureXml($type, $property, $mode, $access));
+            (new MappingCompiler())->compileXml($this->failureXml($type, $property, $mode, $access, $operation === 'read'));
             self::fail('A closure cannot access this internal property');
         } catch (MappingException $error) {
             self::assertSame('Failure', $error->definitionId);
@@ -248,15 +272,16 @@ final class CodegenPropertyAccessTest extends TestCase
     {
         $db = new PdoClient(new SqliteAccess([]));
         foreach (['explicit' => \Exception::class, 'none' => ReportFailure::class] as $mode => $type) {
-            $xml = $this->failureXml($type, 'message', $mode, 'readAccess="getter"');
+            $xml = $this->failureXml($type, 'message', $mode, 'readAccess="getter"', $mode === 'explicit');
             $failure = $this->mapper($xml, $db)->read()[0];
             self::assertSame($type, $failure::class);
             self::assertSame('failed', $failure->getMessage());
         }
     }
 
-    private function failureXml(string $type, string $property, string $mode, string $access): string
+    private function failureXml(string $type, string $property, string $mode, string $access, bool $detached): string
     {
+        $options = $detached ? 'noIdentity="true"' : '';
         $constructor = $mode === 'explicit' ? '<constructor><arg property="message"/></constructor>' : '';
         return <<<XML
             <mapper namespace="Test\Access" classPrefix="Internal{$mode}" interface="Test\Integration\FailureRepo">
@@ -264,7 +289,7 @@ final class CodegenPropertyAccessTest extends TestCase
                 {$constructor}
                 <id property="{$property}" column="message" {$access}/>
               </resultMap>
-              <select id="read" resultMap="Failure">SELECT 'failed' AS message</select>
+              <select id="read" resultMap="Failure" {$options}>SELECT 'failed' AS message</select>
             </mapper>
             XML;
     }
@@ -276,14 +301,98 @@ final class CodegenPropertyAccessTest extends TestCase
         (new MappingCompiler())->compileXml($this->xml(ChildPerson::class, 'constructor="auto"'));
     }
 
-    public function testConstructorConsumesTheValueButRefreshNeedsTheSetter(): void
+    public function testDetachedConstructorDoesNotNeedASetterButLockedRefreshDoes(): void
     {
-        $person = $this->read($this->xml(ConstructedPerson::class, 'constructor="auto"'));
+        $person = $this->read($this->xml(ConstructedPerson::class, 'constructor="auto"', 'noIdentity="true"'));
         self::assertSame('TEST', $person->name);
 
         $this->expectException(MappingException::class);
         $this->expectExceptionMessage('ConstructedPerson::recordName()');
         (new MappingCompiler())->compileXml($this->xml(ConstructedPerson::class, 'constructor="auto"', 'lock="update"'));
+    }
+
+    private function fullRead(string $type, string $mode, string $write): string
+    {
+        $args = $mode === 'explicit' ? '<constructor><arg property="name"/></constructor>' : '';
+        return <<<XML
+            <mapper namespace="Test\Access" classPrefix="Complete{$mode}" interface="Test\Integration\PartialPeople">
+              <resultMap id="Full" type="{$type}" constructor="{$mode}">
+                {$args}
+                <id property="id" column="id"/>
+                <result property="name" column="name" {$write}/>
+              </resultMap>
+              <select id="read" resultMap="Full">SELECT 3 AS id, 'Ann' AS name</select>
+            </mapper>
+            XML;
+    }
+
+    public static function partialConstructors(): iterable
+    {
+        foreach (['auto', 'explicit'] as $mode) {
+            yield "{$mode} missing setter" => [$mode, ConstructedPerson::class,
+                'writeAccess="setter" setter="recordName"', 'ConstructedPerson::recordName()'];
+            yield "{$mode} get-only" => [$mode, NamedProjection::class, '', 'NamedProjection::$name'];
+        }
+    }
+
+    /** @dataProvider partialConstructors */
+    public function testTrackedReadsRequireWritableConstructorFieldsEvenWithoutALock(
+        string $mode, string $type, string $write, string $message,
+    ): void {
+        try {
+            (new MappingCompiler())->compileXml($this->fullRead($type, $mode, $write));
+        } catch (MappingException $error) {
+            self::assertSame('Full', $error->definitionId);
+            self::assertSame('name', $error->definitionProperty);
+            self::assertStringContainsString($message, $error->getMessage());
+            return;
+        }
+        self::fail('Identity completion would write an inaccessible field');
+    }
+
+    public function testJoinedReadChecksConstructorFieldsOfTheManagedChild(): void
+    {
+        $this->expectException(MappingException::class);
+        $this->expectExceptionMessage('ConstructedPerson::recordName() does not exist');
+        (new MappingCompiler())->compileXml(<<<'XML'
+            <mapper namespace="Test\Access" classPrefix="Joined" interface="Test\Integration\PartialPeople">
+              <resultMap id="Assignment" type="Test\Integration\ReviewAssignment">
+                <id property="id" column="id"/>
+                <association property="reviewer" resultMap="Reviewer" columnPrefix="r_"/>
+              </resultMap>
+              <resultMap id="Reviewer" type="Test\Integration\ConstructedPerson" constructor="auto">
+                <id property="id" column="id"/>
+                <result property="name" column="name" writeAccess="setter" setter="recordName"/>
+              </resultMap>
+              <select id="read" resultMap="Assignment">SELECT 1 AS id, 3 AS r_id, 'Ann' AS r_name</select>
+            </mapper>
+            XML);
+    }
+
+    public function testNonLockingCompletionUsesTheBoundSetterOnlyForMissingFields(): void
+    {
+        foreach (['auto', 'explicit'] as $mode) {
+            $db = new PdoClient(new SqliteAccess([]));
+            $session = new SessionContext();
+            $narrow = $this->mapper(<<<XML
+                <mapper namespace="Test\Access" classPrefix="Narrow{$mode}" interface="Test\Integration\PartialPeople">
+                  <resultMap id="IdOnly" type="Test\Integration\RefreshPerson">
+                    <id property="id" column="id"/>
+                  </resultMap>
+                  <select id="read" resultMap="IdOnly">SELECT 3 AS id</select>
+                </mapper>
+                XML, $db, $session);
+            $xml = $this->fullRead(RefreshPerson::class, $mode, 'writeAccess="setter" setter="recordName"');
+            $mapper = $this->mapper($xml, $db, $session);
+            $person = $narrow->read()[0];
+            self::assertSame([], $person->events);
+            self::assertSame($person, $mapper->read()[0]);
+            self::assertSame('Ann', $person->name);
+            $person->name = 'edited';
+            self::assertSame($person, $mapper->read()[0]);
+            self::assertSame('edited', $person->name);
+            self::assertSame(['set'], $person->events);
+        }
     }
 
     public function testRefreshUsesTheBoundSetterOnceAndSnapshotsEachReadOnce(): void
@@ -367,13 +476,13 @@ final class CodegenPropertyAccessTest extends TestCase
         return $person;
     }
 
-    private function mapper(string $xml, Client $client): object
+    private function mapper(string $xml, Client $client, SessionContext $session = new SessionContext()): object
     {
         $mapping = (new MappingCompiler())->compileXml($xml);
         GeneratedClasses::load((new StubGenerator())->generate($mapping));
         $clients = new ClientRegistry();
         $clients->register('default', static fn() => $client);
         $registry = $mapping->symbols->registry;
-        return $registry::create($clients, new SessionContext());
+        return $registry::create($clients, $session);
     }
 }

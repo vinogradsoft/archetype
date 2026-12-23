@@ -105,12 +105,12 @@ final class HttpBoundaryTest extends TestCase
         }
     }
 
-    public function testInvalidPortKeepsTheLocationWithoutExposingTheCredentialsOrQuery(): void
+    public function testInvalidPortOmitsTheUnparseableLocation(): void
     {
         $config = ['base_uri' => 'https://user:password@api.example.test:invalid/db?extra=value#data'] + self::CONFIG;
         self::assertSame('base_uri must be absolute https URI in production', HttpClientPolicy::productionViolation($config));
         self::assertSame(
-            "Http client 'api' base_uri is invalid URI: https://<redacted>@api.example.test:invalid/db",
+            "Http client 'api' base_uri is invalid URI: <redacted>",
             $this->failure(fn() => $this->factory()->create('api', $config)),
         );
     }

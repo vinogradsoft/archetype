@@ -93,6 +93,37 @@ final class FileQueryRevisionsTest extends TestCase
         $revisions->beginInvalidation('users');
     }
 
+    /** @group security */
+    public function testDirectoryPermissionsAreRecheckedBeforeEachOpen(): void
+    {
+        $revision = $this->writer->current('users');
+        $path = $this->revisionFile();
+        $before = file_get_contents($path);
+        foreach ([0770, 0702] as $mode) {
+            chmod($this->dir, $mode);
+            try {
+                $this->writer->beginInvalidation('users');
+            } catch (\RuntimeException $error) {
+                self::assertStringContainsString('private', $error->getMessage());
+                self::assertSame($before, file_get_contents($path));
+                continue;
+            } finally {
+                chmod($this->dir, 0700);
+            }
+            self::fail('Expected a private directory');
+        }
+        self::assertSame($revision, $this->reader->current('users'));
+    }
+
+    /** @group security */
+    public function testLinkedRevisionRootIsRejectedEvenWithATrailingDot(): void
+    {
+        $alias = $this->dir . '/alias';
+        symlink($this->dir, $alias);
+        $this->expectException(\RuntimeException::class);
+        (new FileQueryRevisions($alias . '/.', 'app'))->current('users');
+    }
+
     public static function commitOrder(): iterable
     {
         yield 'commit finishes first' => [true];

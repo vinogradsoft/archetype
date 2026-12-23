@@ -165,6 +165,11 @@ final readonly class HttpSecurityValidator
 
     public static function isValidHost(string $host): bool
     {
+        // A numeric name with a root dot can be interpreted as an IP by the transport
+        // even when the resolver treats it as a distinct DNS name.
+        if (str_ends_with($host, '.') && preg_match('/^(?:(?:0x[0-9a-f]+|[0-9]+)\.)+\z/', $host) === 1) {
+            return false;
+        }
         return filter_var($host, FILTER_VALIDATE_IP) !== false || preg_match('/^[a-z0-9.-]+\z/', $host) === 1;
     }
 
@@ -232,9 +237,29 @@ final readonly class HttpSecurityValidator
     private function isPrivateOrReserved(string $host): bool
     {
         // Preserve direct loopback rejection even for padded octets outside FILTER_VALIDATE_IP.
-        return $host === 'localhost' || preg_match('/^127(?:\.\d{1,3}){3}\z/', $host) === 1
-            || (filter_var($host, FILTER_VALIDATE_IP) !== false
-                && filter_var($host, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false);
+        if ($host === 'localhost' || preg_match('/^127(?:\.\d{1,3}){3}\z/', $host) === 1) {
+            return true;
+        }
+        if (filter_var($host, FILTER_VALIDATE_IP) === false) {
+            return false;
+        }
+        $flags = FILTER_FLAG_GLOBAL_RANGE | FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE;
+        if (filter_var($host, FILTER_VALIDATE_IP, $flags) === false) {
+            return true;
+        }
+        $bytes = inet_pton($host);
+        if ($bytes === false) {
+            return true;
+        }
+        if (strlen($bytes) === 4) {
+            // Exclude multicast and the deprecated 6to4 relay prefix.
+            return ord($bytes[0]) >= 224 || str_starts_with($bytes, "\xc0\x58\x63");
+        }
+
+        // Only global unicast (2000::/3). This also excludes NAT64 and mapped IPv4.
+        // PHP's global-range filter can still accept the 3fff::/20 documentation block.
+        return (ord($bytes[0]) & 0xe0) !== 0x20
+            || (str_starts_with($bytes, "\x3f\xff") && ord($bytes[2]) < 0x10);
     }
 
     /**

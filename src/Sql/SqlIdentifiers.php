@@ -6,7 +6,6 @@ namespace Archetype\Sql;
 final class SqlIdentifiers
 {
     private const int MAX_IDENTIFIER_TEXT_PARAM_LENGTH = 8192;
-    private const int MAX_IDENTIFIER_EXPR_DEPTH = 32;
 
     /** @internal Strip the qualifier of an unquoted mapper column, e.g. tasks.org_id. */
     public static function unqualifiedColumn(string $column): string
@@ -37,51 +36,41 @@ final class SqlIdentifiers
         return $quote . str_replace($quote, $quote . $quote, $name) . $quote;
     }
 
-    /**
-     * Validate and return a single identifier expression (safe for raw SQL).
-     */
+    /** One unquoted name, optionally qualified. */
     public static function identifier(string|\Stringable $value): string
     {
-        if (is_object($value)) {
-            $value = (string)$value;
+        $name = trim((string)$value, " \t\r\n");
+        if (strlen($name) > self::MAX_IDENTIFIER_TEXT_PARAM_LENGTH) {
+            throw self::invalidIdentifierListException($name);
         }
-        $value = trim($value);
-        self::assertIdentifierList($value);
-        return $value;
+        foreach (explode('.', $name) as $part) {
+            self::assertName($part);
+        }
+        return $name;
     }
 
-    /**
-     * Validate and return a comma-separated identifier list (safe for raw SQL).
-     * @param string|\Stringable|array<array-key, string|\Stringable> $value
-     */
+    /** @param string|\Stringable|array<array-key, string|\Stringable> $value */
     public static function identifierList(string|\Stringable|array $value): string
     {
-        if (is_array($value)) {
-            $parts = [];
-            foreach ($value as $item) {
-                $parts[] = self::identifier($item);
-            }
-            return implode(', ', $parts);
-        }
-        return self::identifier($value);
+        return self::formatList($value, aliases: false, ordering: false);
     }
 
-    /**
-     * Alias for identifierList, useful for ORDER BY.
-     * @param string|\Stringable|array<array-key, string|\Stringable> $value
-     */
+    /** @param string|\Stringable|array<array-key, string|\Stringable> $value */
     public static function orderBy(string|\Stringable|array $value): string
     {
-        return self::identifierList($value);
+        return self::formatList($value, aliases: false, ordering: true);
     }
 
-    /**
-     * Alias for identifierList, useful for SELECT lists.
-     * @param string|\Stringable|array<array-key, string|\Stringable> $value
-     */
+    /** @param string|\Stringable|array<array-key, string|\Stringable> $value */
     public static function selectList(string|\Stringable|array $value): string
     {
-        return self::identifierList($value);
+        return self::formatList($value, aliases: true, ordering: false);
+    }
+
+    /** @internal A text placeholder may carry one list of names, projections or sort keys. */
+    public static function textList(mixed $value): string
+    {
+        return self::formatList($value, aliases: true, ordering: true);
     }
 
     /**
@@ -127,149 +116,64 @@ final class SqlIdentifiers
             $parts[] = self::resolveIdentifierAllowlistKey($resolvedKey, $resolvedAllowlist, $context);
         }
 
-        return implode(', ', $parts);
+        return self::textList($parts);
     }
 
-    private static function assertIdentifierList(string $value): void
+    private static function formatList(mixed $value, bool $aliases, bool $ordering): string
     {
-        $len = strlen($value);
-        if ($len > self::MAX_IDENTIFIER_TEXT_PARAM_LENGTH) {
-            throw self::invalidIdentifierListException($value);
-        }
-        $pos = 0;
-        self::skipIdentifierWhitespace($value, $pos, $len);
-        if ($pos >= $len) {
-            throw self::invalidIdentifierListException($value);
+        $list = '';
+        foreach (is_array($value) ? $value : [$value] as $item) {
+            if (!self::isStringable($item)) {
+                throw self::invalidIdentifierListException($list);
+            }
+            $part = trim((string)$item, " \t\r\n");
+            if ($part === '' || strlen($list) + strlen($part) + ($list === '' ? 0 : 2) > self::MAX_IDENTIFIER_TEXT_PARAM_LENGTH) {
+                throw self::invalidIdentifierListException($part);
+            }
+            $list .= ($list === '' ? '' : ', ') . $part;
         }
 
-        while (true) {
-            self::parseIdentifierExpr($value, $pos, $len, 0);
-            self::skipIdentifierWhitespace($value, $pos, $len);
-            if ($pos >= $len) {
-                return;
+        foreach (explode(',', $list) as $field) {
+            $tokens = preg_split('/[ \t\r\n]+/', trim($field, " \t\r\n"));
+            if ($tokens === false) {
+                throw self::invalidIdentifierListException($list);
             }
-            if ($value[$pos] === ',') {
-                $pos++;
-                self::skipIdentifierWhitespace($value, $pos, $len);
-                if ($pos >= $len) {
-                    throw self::invalidIdentifierListException($value);
-                }
+            self::identifier($tokens[0]);
+            if (count($tokens) === 1) {
                 continue;
             }
-            throw self::invalidIdentifierListException($value);
-        }
-    }
-
-    private static function parseIdentifierExpr(string $value, int &$pos, int $len, int $depth): void
-    {
-        self::parseSelectableExpr($value, $pos, $len, $depth);
-        self::skipIdentifierWhitespace($value, $pos, $len);
-        if (self::tryIdentifierKeyword($value, $pos, $len, 'AS')) {
-            self::skipIdentifierWhitespace($value, $pos, $len);
-            self::parseIdentifier($value, $pos, $len);
-            return;
-        }
-
-        $hasOrder = false;
-        if (self::tryIdentifierKeyword($value, $pos, $len, 'ASC')) {
-            $hasOrder = true;
-        } elseif (self::tryIdentifierKeyword($value, $pos, $len, 'DESC')) {
-            $hasOrder = true;
-        }
-        self::skipIdentifierWhitespace($value, $pos, $len);
-        if (self::tryIdentifierKeyword($value, $pos, $len, 'NULLS')) {
-            self::skipIdentifierWhitespace($value, $pos, $len);
-            if (
-                !self::tryIdentifierKeyword($value, $pos, $len, 'FIRST')
-                && !self::tryIdentifierKeyword($value, $pos, $len, 'LAST')
-            ) {
-                throw self::invalidIdentifierListException($value);
+            if ($aliases && count($tokens) === 3 && strcasecmp($tokens[1], 'AS') === 0) {
+                self::assertName($tokens[2]);
+                $ordering = false;
+                continue;
             }
-        } elseif ($hasOrder) {
-            return;
-        }
-    }
-
-    private static function parseSelectableExpr(string $value, int &$pos, int $len, int $depth): void
-    {
-        if ($depth > self::MAX_IDENTIFIER_EXPR_DEPTH) {
-            throw self::invalidIdentifierListException($value);
-        }
-        self::parseQualifiedName($value, $pos, $len);
-        self::skipIdentifierWhitespace($value, $pos, $len);
-        if ($pos < $len && $value[$pos] === '(') {
-            $pos++;
-            self::skipIdentifierWhitespace($value, $pos, $len);
-            if ($pos < $len && $value[$pos] === ')') {
-                $pos++;
-                return;
+            $suffix = strtoupper(implode(' ', array_slice($tokens, 1)));
+            if (!$ordering || !in_array($suffix, [
+                'ASC', 'DESC', 'NULLS FIRST', 'NULLS LAST',
+                'ASC NULLS FIRST', 'ASC NULLS LAST', 'DESC NULLS FIRST', 'DESC NULLS LAST',
+            ], true)) {
+                throw self::invalidIdentifierListException($list);
             }
-            while (true) {
-                self::skipIdentifierWhitespace($value, $pos, $len);
-                if ($pos >= $len) {
-                    throw self::invalidIdentifierListException($value);
-                }
-                if ($value[$pos] === '*') {
-                    $pos++;
-                } elseif (self::isNumberStart($value[$pos])) {
-                    self::parseNumberLiteral($value, $pos, $len);
-                } else {
-                    self::parseSelectableExpr($value, $pos, $len, $depth + 1);
-                }
-                self::skipIdentifierWhitespace($value, $pos, $len);
-                if ($pos >= $len) {
-                    throw self::invalidIdentifierListException($value);
-                }
-                if ($value[$pos] === ',') {
-                    $pos++;
-                    continue;
-                }
-                if ($value[$pos] === ')') {
-                    $pos++;
-                    break;
-                }
-                throw self::invalidIdentifierListException($value);
-            }
+            $aliases = false;
         }
+        return $list;
     }
 
-    private static function parseQualifiedName(string $value, int &$pos, int $len): void
+    private static function assertName(string $name): void
     {
-        self::parseIdentifier($value, $pos, $len);
-        while ($pos < $len && $value[$pos] === '.') {
-            $pos++;
-            self::parseIdentifier($value, $pos, $len);
-        }
-    }
-
-    private static function parseIdentifier(string $value, int &$pos, int $len): void
-    {
-        if ($pos >= $len || !str_contains(SqlLexer::IDENTIFIER_START, $value[$pos])) {
-            throw self::invalidIdentifierListException($value);
-        }
-        $pos += strspn($value, SqlLexer::IDENTIFIER_CHARS, $pos);
-    }
-
-    private static function parseNumberLiteral(string $value, int &$pos, int $len): void
-    {
-        if ($pos < $len && ($value[$pos] === '+' || $value[$pos] === '-')) {
-            $pos++;
-        }
-        $digitsStart = $pos;
-        while ($pos < $len && ctype_digit($value[$pos])) {
-            $pos++;
-        }
-        $hasDigits = $pos > $digitsStart;
-        if ($pos < $len && $value[$pos] === '.') {
-            $pos++;
-            $fractionStart = $pos;
-            while ($pos < $len && ctype_digit($value[$pos])) {
-                $pos++;
-            }
-            $hasDigits = $hasDigits || $pos > $fractionStart;
-        }
-        if (!$hasDigits) {
-            throw self::invalidIdentifierListException($value);
+        if ($name === '' || !str_contains(SqlLexer::IDENTIFIER_START, $name[0])
+            || strspn($name, SqlLexer::IDENTIFIER_CHARS) !== strlen($name)
+            || in_array(strtoupper($name), [
+                'AND', 'OR', 'XOR', 'NOT', 'IS', 'IN', 'LIKE', 'ILIKE', 'BETWEEN', 'EXISTS', 'REGEXP', 'RLIKE',
+                'GLOB', 'MATCH', 'ESCAPE', 'COLLATE', 'DIV', 'MOD', 'ANY', 'SOME', 'ALL', 'DISTINCT',
+                'CASE', 'WHEN', 'THEN', 'ELSE', 'END', 'AS', 'ASC', 'DESC', 'NULLS', 'FIRST', 'LAST',
+                'SELECT', 'FROM', 'WHERE', 'JOIN', 'ON', 'USING', 'GROUP', 'BY', 'HAVING', 'ORDER',
+                'UNION', 'INTERSECT', 'EXCEPT', 'LIMIT', 'OFFSET', 'FETCH', 'FOR', 'WITH', 'INTO',
+                'INSERT', 'UPDATE', 'SET', 'DELETE', 'RETURNING', 'VALUES', 'DEFAULT', 'TABLE',
+                'TRUE', 'FALSE', 'NULL', 'UNKNOWN', 'CURRENT_DATE', 'CURRENT_TIME', 'CURRENT_TIMESTAMP',
+                'CURRENT_USER', 'SESSION_USER', 'SYSTEM_USER', 'LOCALTIME', 'LOCALTIMESTAMP',
+            ], true)) {
+            throw self::invalidIdentifierListException($name);
         }
     }
 
@@ -314,7 +218,7 @@ final class SqlIdentifiers
             if (!self::isStringable($fragment)) {
                 throw new \RuntimeException("{$context} allowlist fragment for key '{$allowlistKey}' must be stringable");
             }
-            $normalized[$allowlistKey] = self::identifier($fragment);
+            $normalized[$allowlistKey] = self::textList($fragment);
         }
 
         return $normalized;
@@ -342,34 +246,5 @@ final class SqlIdentifiers
             throw new \RuntimeException("Unknown {$context} allowlist key (len=" . strlen($key) . ')');
         }
         return $allowlist[$key];
-    }
-
-    private static function skipIdentifierWhitespace(string $value, int &$pos, int $len): void
-    {
-        while ($pos < $len && ctype_space($value[$pos])) {
-            $pos++;
-        }
-    }
-
-    private static function tryIdentifierKeyword(string $value, int &$pos, int $len, string $keyword): bool
-    {
-        $kwLen = strlen($keyword);
-        if ($pos + $kwLen > $len) {
-            return false;
-        }
-        if (substr_compare($value, $keyword, $pos, $kwLen, true) !== 0) {
-            return false;
-        }
-        $next = $pos + $kwLen;
-        if ($next < $len && str_contains(SqlLexer::IDENTIFIER_CHARS, $value[$next])) {
-            return false;
-        }
-        $pos = $next;
-        return true;
-    }
-
-    private static function isNumberStart(string $ch): bool
-    {
-        return ($ch >= '0' && $ch <= '9') || $ch === '+' || $ch === '-';
     }
 }

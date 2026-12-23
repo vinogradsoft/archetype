@@ -166,6 +166,8 @@ The command writes no classes and opens no database connection. It shows the map
 
 ## Inspect an XML merge
 
+Use a real directory for `--out` in `xml:merge` and `codegen`. Both commands reject a linked output root, including names ending in `/` or `/.`.
+
 `codegen` and `diagnostics` merge XML in memory. To inspect the merged XML and trace a query back to its source, pass the same inputs to `xml:merge` and export to a separate directory.
 
 ```sh

@@ -8,9 +8,10 @@ use Archetype\Cache\ArrayL2CacheFactory;
 use Archetype\Cache\ConcurrentRegion;
 use Archetype\Cache\L2CacheFactory;
 use Archetype\Cache\Lock;
-use Archetype\Cache\MemcachedConcurrentRegion;
 use Archetype\Cache\MemcachedL2CacheFactory;
+use Archetype\Cache\MemcachedMetaClient;
 use Archetype\Cache\RedisL2CacheFactory;
+use Archetype\Cache\RedisRegion;
 use Archetype\Cache\RegionKeySpace;
 use Archetype\Cache\RegionPersister;
 use Archetype\Cache\RegionsConfiguration;
@@ -102,28 +103,31 @@ final class L2CacheBackendCompatibilityIntegrationTest extends TestCase
         $this->assertCanonicalBackendSemantics($factory);
     }
 
-    public static function casTokens(): iterable
+    /**
+     * @group security
+     * @requires extension redis
+     */
+    public function testRedisFactoryRefusesAutomaticDeserialization(): void
     {
-        yield 'unsigned' => ['18446744073709551615'];
-        yield 'integer' => [PHP_INT_MAX];
-        yield 'float' => [42.0];
+        $redis = new \Redis();
+        $redis->setOption(\Redis::OPT_SERIALIZER, \Redis::SERIALIZER_PHP);
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('SERIALIZER_NONE');
+        new RedisL2CacheFactory($redis, new RegionsConfiguration());
     }
 
     /**
-     * @requires extension memcached
-     * @dataProvider casTokens
+     * @group security
+     * @requires extension redis
      */
-    public function testUnlockPassesTheOriginalTokenAndKeepsTheLockOnCasFailure(string|int|float $token): void
+    public function testRedisRegionChecksTheSharedClientAgainBeforeReading(): void
     {
-        $client = $this->createMock(\Memcached::class);
-        $client->expects(self::once())->method('get')->with(self::anything(), null, \Memcached::GET_EXTENDED)
-            ->willReturn(['value' => '1:owner', 'cas' => $token]);
-        $client->method('getResultCode')->willReturn(\Memcached::RES_SUCCESS);
-        $client->expects(self::once())->method('cas')->with(self::identicalTo($token), self::anything(), '__released__', 1)
-            ->willReturn(false);
-        $client->expects(self::never())->method('delete');
-        $region = new MemcachedConcurrentRegion($client, 'users', 'entity');
-        $region->unlock('item', new Lock('1:owner'));
+        $redis = new \Redis();
+        $region = new RedisRegion($redis, 'users', 'entity');
+        $redis->setOption(\Redis::OPT_SERIALIZER, \Redis::SERIALIZER_PHP);
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('SERIALIZER_NONE');
+        $region->get('item');
     }
 
     public function testMemcachedBackendImplementsCanonicalRegionSemantics(): void
@@ -144,7 +148,7 @@ final class L2CacheBackendCompatibilityIntegrationTest extends TestCase
     public static function sharedBackends(): iterable
     {
         yield 'Redis' => [\Redis::class, RedisL2CacheFactory::class];
-        yield 'Memcached' => [\Memcached::class, MemcachedL2CacheFactory::class];
+        yield 'Memcached' => [MemcachedMetaClient::class, MemcachedL2CacheFactory::class];
     }
 
     /** @dataProvider sharedBackends */
@@ -438,7 +442,7 @@ final class L2CacheBackendCompatibilityIntegrationTest extends TestCase
         $this->assertEntryFormat($factory, $backend, $namespace);
     }
 
-    private function assertEntryFormat(L2CacheFactory $factory, \Redis|\Memcached $backend, string $namespace): void
+    private function assertEntryFormat(L2CacheFactory $factory, \Redis|MemcachedMetaClient $backend, string $namespace): void
     {
         $space = new RegionKeySpace('query', 'entries', $namespace);
         $region = $factory->getQueryRegion('entries');
@@ -450,7 +454,7 @@ final class L2CacheBackendCompatibilityIntegrationTest extends TestCase
                 $backend->set($key, $bytes);
                 self::assertSame($value, $region->get('item'));
                 $region->evict('item');
-                self::assertFalse($backend->get($key));
+                self::assertSame($backend instanceof \Redis ? false : null, $backend->get($key));
                 $region->put('item', $value, 30);
                 self::assertSame($bytes, $backend->get($key));
             }
@@ -751,36 +755,23 @@ final class L2CacheBackendCompatibilityIntegrationTest extends TestCase
         return $redis;
     }
 
-    private function connectMemcached(?\Memcached $memcached = null): \Memcached
+    private function connectMemcached(?MemcachedMetaClient $memcached = null): MemcachedMetaClient
     {
-        if (!class_exists(\Memcached::class)) {
-            $this->markTestSkipped('ext-memcached is not available.');
-        }
-
-        $memcached ??= new \Memcached();
+        $memcached ??= new MemcachedMetaClient();
         $host = (string)(getenv('ARCHETYPE_TEST_MEMCACHED_HOST') ?: 'memcached');
         $port = (int)(getenv('ARCHETYPE_TEST_MEMCACHED_PORT') ?: 11211);
-
+        $memcached->addServer($host, $port);
+        $key = $this->namespace('memcached-probe');
         try {
-            if ($memcached->addServer($host, $port) !== true) {
-                $this->markTestSkipped("Memcached backend is not reachable at {$host}:{$port}.");
+            $memcached->set($key, 'ok', 5);
+        } catch (\RuntimeException $e) {
+            if (getenv('ARCHETYPE_TEST_MEMCACHED_HOST') !== false) {
+                throw $e;
             }
-
-            $probeKey = $this->namespace('memcached-probe');
-            if ($memcached->set($probeKey, 'ok', 5) !== true) {
-                $this->markTestSkipped('Memcached backend is not available: set() probe failed.');
-            }
-
-            $value = $memcached->get($probeKey);
-            if ($memcached->getResultCode() !== \Memcached::RES_SUCCESS || $value !== 'ok') {
-                $this->markTestSkipped('Memcached backend is not available: get() probe failed.');
-            }
-
-            $memcached->delete($probeKey);
-        } catch (\Throwable $e) {
             $this->markTestSkipped('Memcached backend is not available: ' . $e->getMessage());
         }
-
+        self::assertSame('ok', $memcached->get($key));
+        $memcached->delete($key);
         return $memcached;
     }
 

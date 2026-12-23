@@ -19,6 +19,45 @@ use Test\Support\SqliteAccess;
 
 final class CodegenTextSubstitutionIntegrationTest extends TestCase
 {
+    /**
+     * @group security
+     * @dataProvider targets
+     */
+    public function testIdentifierExpressionsAreRejectedBeforeExecutingSql(?SqlDialect $dialect): void
+    {
+        $namespace = 'Test\Generated\NamedColumn' . ($dialect?->value ?? 'Auto');
+        $mapping = (new MappingCompiler())->compileXml(str_replace('Test\Names', $namespace, <<<'XML'
+<mapper namespace="Test\Names" textSubstitution="identifier">
+  <select id="byName" resultType="array">
+    SELECT name FROM users WHERE id = #{id} ORDER BY ${sort}
+  </select>
+</mapper>
+XML), dialect: $dialect);
+        GeneratedClasses::load((new StubGenerator())->generate($mapping));
+        $db = new PdoClient(new SqliteAccess([]));
+        $db->update('CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)');
+        $db->insert("INSERT INTO users VALUES (1, 'Ada')");
+        $clients = new ClientRegistry();
+        $clients->register('default', static fn() => $db);
+        $access = new ($mapping->symbols->dataAccess)($clients);
+        $log = [];
+        $db->setLogger(static function ($type, $sql, $bind) use (&$log): void {
+            $log[] = [$sql, $bind];
+        });
+        self::assertSame([['name' => 'Ada']], $access->byName(id: 1, sort: 'users.name DESC, id'));
+        self::assertSame([['SELECT name FROM users WHERE id = :id ORDER BY users.name DESC, id', ['id' => 1]]], $log);
+        foreach (['length(name)', ['name', 'lower(name)'], 'CASE', 'name DESC, id AS k', []] as $sort) {
+            try {
+                $access->byName(id: 1, sort: $sort);
+            } catch (\RuntimeException $error) {
+                self::assertStringContainsString('Invalid identifier list', $error->getMessage());
+                self::assertCount(1, $log);
+                continue;
+            }
+            self::fail('Expected invalid identifier');
+        }
+    }
+
     /** @dataProvider targets */
     public function testSqliteUpdatesBindBothOccurrencesOrLeaveTheRowAlone(?SqlDialect $dialect): void
     {

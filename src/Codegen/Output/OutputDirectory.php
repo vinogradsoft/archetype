@@ -21,12 +21,8 @@ final readonly class OutputDirectory
     {
         clearstatcache(true);
         $this->managed = $managedInputs !== null;
-        $root = rtrim($directory, DIRECTORY_SEPARATOR);
-        while (str_ends_with($root, DIRECTORY_SEPARATOR . '.')) {
-            $root = rtrim(substr($root, 0, -2), DIRECTORY_SEPARATOR);
-        }
-        $this->root = $root;
-        if ($this->root === '' || !LocalPath::isLocal($directory) || str_contains($directory, '://')
+        $this->root = LocalPath::directoryEntry($directory);
+        if (!LocalPath::isLocal($this->root) || !LocalPath::isLocal($directory) || str_contains($directory, '://')
             || is_link($this->root)
         ) {
             throw new OutputException("Unsafe codegen output directory: {$directory}");

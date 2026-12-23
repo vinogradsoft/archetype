@@ -7,7 +7,7 @@ In a Composer archive, [open the changelog on GitHub](https://github.com/vinogra
 ### Added
 
 - Source checkouts display a development warning after Composer installs or updates dependencies with scripts enabled.
-- CI now requires both [PHPStan profiles](CONTRIBUTING.md#static-analysis-and-mutation-testing) and the focused Infection suite on PHP 8.4. For local analysis, enable `ext-memcached` in CLI PHP so PHPStan can read the installed API.
+- CI now requires both [PHPStan profiles](CONTRIBUTING.md#static-analysis-and-mutation-testing) and the focused Infection suite on PHP 8.4.
 - When an explicit mapping file looks like PHP and XML parsing fails, [`codegen` and `explain`](docs/en/cli.md#where-the-generator-looks-for-files) suggest passing the directory of an autoloadable mapper. XML-only commands explain their input requirement.
 - `explain --json` shows how a statement such as `getPostsByUser(User $user)` resolves `#{user.id}`. See [object parameters](docs/en/mapping.md#pass-an-object-to-a-query) for a complete example.
 - Register a lazy `ClientFactoryProvider` with a callable that takes the client name and settings. Custom providers can accept `ClientRegistrarInterface` and built-in providers accept `BuiltInClientRegistrarInterface`.
@@ -20,6 +20,11 @@ In a Composer archive, [open the changelog on GitHub](https://github.com/vinogra
 
 ### Changed
 
+- **Regenerate mappers together with the runtime.** [Managed keys](docs/en/runtime.md#understand-a-managed-object) require integer, string or null ID columns before conversion. The compiler validates constructor fields that a later read can fill into an existing object. Use `noIdentity="true"` for constructor-only projections.
+- [Identifier substitutions](docs/en/mapping.md) accept names, projection aliases or ordering. Put function calls in the mapper SQL. `SqlIdentifiers::identifier()` now accepts exactly one name.
+- **Update [shared cache setup](docs/en/runtime.md#share-query-results-across-processes).** Pass `MemcachedMetaClient` instead of `\Memcached` and use a fresh namespace. Use `Redis::SERIALIZER_NONE` for Redis. Shared query revisions require an owner-controlled directory and `posix_geteuid()`.
+- [HTTP endpoint checks](docs/en/runtime.md#address-selection-for-api-and-oauth) apply the public address policy to literal IPs and every DNS answer for API and OAuth requests. Ambiguous URI locations are omitted from diagnostics.
+- `xml:merge` and `codegen` apply the same checks to output directory names with trailing separators or dot components.
 - [Schema migration history](docs/en/cli.md#check-history-and-recover-from-errors) now links successful executions in opposite directions. After a rollback, apply the same migration again without `--force`. Repeating the active direction still skips the SQL. The first real apply with SQL adds `success_id` and `reverses_id` to existing history tables. Refresh snapshots that include the table. If two old successes have no link, check the live schema before explicitly reapplying the required direction.
 - **Update custom [HTTP transports](docs/en/runtime.md#upgrading-http-integrations).** Add `supportsIpPinning(): bool` and a fifth parameter `?array $pinnedIps = null` to both POST methods. The default configuration allows an empty DNS answer during setup but now requires checked addresses before each API or OAuth request. Native pinned calls disable proxies. Strict DNS also pins internal hosts when private access is enabled. A legacy `post()` bridge requires explicit delegation.
 - [Strict migration hooks](docs/en/cli.md#migration-hook-policies) require a verifiable owner matching the effective UID, including root, and reject group or other write access. Check POSIX support and file permissions before upgrading. Post-hook errors identify an already recorded migration.

@@ -197,61 +197,12 @@ final class QueryModelParser
         $mapper->addPagination(new PaginationIr($id, $mode, array_values($fields)));
     }
 
-    private function assertSqlIdentifier(string $value, string $context, string $name = 'column'): void
+    private function assertSqlIdentifier(string $value, string $context): void
     {
-        $trimmed = trim($value);
-        if ($trimmed === '') {
-            throw new MappingException("Invalid {$name} '{$value}' in {$context}");
-        }
-
-        // SQL fragments in these "safe overlays" must be identifiers (or safe identifier expressions),
-        // not arbitrary SQL. Validate with the same allowlist as textSubstitution=identifier.
         try {
-            SqlIdentifiers::identifier($trimmed);
-        } catch (\RuntimeException $e) {
-            throw new MappingException("Invalid {$name} '{$value}' in {$context}");
-        }
-
-        // Disallow lists / aliasing / ordering: this is a single column/expression slot.
-        $len = strlen($trimmed);
-        $depth = 0;
-        for ($i = 0; $i < $len; $i++) {
-            $ch = $trimmed[$i];
-            if ($ch === '(') {
-                $depth++;
-                continue;
-            }
-            if ($ch === ')') {
-                $depth--;
-                if ($depth < 0) {
-                    throw new MappingException("Invalid {$name} '{$value}' in {$context}");
-                }
-                continue;
-            }
-
-            if ($depth !== 0) {
-                continue;
-            }
-
-            if ($ch === ',') {
-                throw new MappingException("Invalid {$name} '{$value}' in {$context}");
-            }
-            if (ctype_space($ch)) {
-                $j = $i;
-                while ($j < $len && ctype_space($trimmed[$j])) {
-                    $j++;
-                }
-                // Only allow whitespace between function name and '(' (SqlIdentifiers grammar allows this).
-                if ($j < $len && $trimmed[$j] === '(') {
-                    $i = $j - 1;
-                    continue;
-                }
-                throw new MappingException("Invalid {$name} '{$value}' in {$context}");
-            }
-        }
-
-        if ($depth !== 0) {
-            throw new MappingException("Invalid {$name} '{$value}' in {$context}");
+            SqlIdentifiers::identifier($value);
+        } catch (\RuntimeException) {
+            throw new MappingException("Invalid column '{$value}' in {$context}");
         }
     }
 }

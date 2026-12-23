@@ -64,7 +64,7 @@ PHP;
                 return null;
             }
             foreach ($idColumns as $column) {
-                if (!is_int($id[$column] ?? null) && !is_string($id[$column] ?? null)) {
+                if (\Archetype\Mapper\IdentityKey::column($id[$column] ?? null, strict: false) === null) {
                     return null;
                 }
             }
@@ -265,7 +265,7 @@ PHP);
         foreach ($rows as $row) {
             $id = [];
             foreach ($config['idColumns'] as $column) {
-                if (!is_scalar($row[$column] ?? null)) {
+                if (\Archetype\Mapper\IdentityKey::column($row[$column] ?? null, strict: false) === null) {
                     return;
                 }
                 $id[$column] = $row[$column];

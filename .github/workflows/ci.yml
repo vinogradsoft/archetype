@@ -43,7 +43,7 @@ jobs:
           php-version: ${{ matrix.php }}
           coverage: none
           tools: composer:v2
-          extensions: curl, dom, pdo, pdo_sqlite, pdo_pgsql, pdo_mysql, opcache, redis, memcached
+          extensions: curl, dom, pdo, pdo_sqlite, pdo_pgsql, pdo_mysql, opcache, posix, redis
 
       - name: Validate composer config
         run: composer validate --strict --no-check-lock

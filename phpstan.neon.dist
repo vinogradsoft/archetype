@@ -1,5 +1,4 @@
 includes:
-    - tests/Support/phpstan-memcached.php
     - vendor/phpstan/phpstan-strict-rules/rules.neon
     - vendor/spaze/phpstan-disallowed-calls/extension.neon
     - vendor/spaze/phpstan-disallowed-calls/disallowed-execution-calls.neon

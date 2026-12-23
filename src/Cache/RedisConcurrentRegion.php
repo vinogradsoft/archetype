@@ -52,6 +52,7 @@ final class RedisConcurrentRegion extends RedisRegion implements ConcurrentRegio
     #[\Override]
     public function unlock(string $key, Lock $lock): void
     {
+        self::requireRawValues($this->redis);
         $version = $lock->regionVersion();
         if ($version === null) {
             return;

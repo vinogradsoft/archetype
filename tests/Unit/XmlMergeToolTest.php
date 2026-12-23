@@ -252,6 +252,17 @@ final class XmlMergeToolTest extends TestCase
         $this->assertRejected(new XmlMergeOptions([$this->input], $this->input), $this->input);
     }
 
+    /** @group security */
+    public function testLinkedOutputRootCannotBeSpelledWithTrailingDotComponents(): void
+    {
+        mkdir($this->out, 0700);
+        $alias = $this->dir . '/alias';
+        symlink($this->out, $alias);
+        foreach (['/', '/.', '/././/'] as $suffix) {
+            $this->assertRejected(new XmlMergeOptions([$this->input], $alias . $suffix), 'linked XML export');
+        }
+    }
+
     public function testOverlappingInputsUseEachResolvedFileOnceAtItsLastPosition(): void
     {
         $a = $this->input . '/a.xml';

@@ -35,6 +35,8 @@ Suppose you read `MSK-01` twice before calling `flush()`. Between the two reads,
 - The **snapshot** still records `12`, the value originally read. With automatic change detection, `flush()` sees the difference and calls the update named by `StationMap`.
 - The **database** holds `12` until the update runs. In the tutorial, `clearManagedState()` makes the final lookup build a fresh object from the stored row. A [scalar query](mapping.md#declare-a-query-with-php-attributes) can also show you the database value.
 
+Each ID column used for an identity key must contain an integer, a string or `null`. The mapper checks the raw column before a lookup and throws `UnexpectedValueException` for booleans, floats, arrays, resources and objects. Normalize the column in SQL or in your database client. The integer `1` and the string `'1'` denote the same key. The string `'001'` remains distinct. In the domain model an ID converter may return a `Stringable` value object whose string form preserves the key.
+
 Keep the ID stable after loading or scheduling an object. A `null`, an empty string or the integer `0` in any ID component means the key is missing. The string `'0'` is valid. During automatic change detection, `flush()` checks each writable object's type and ID against its managed key. The snapshot map uses that key to compare the current values with the original ones. If the snapshot is missing, the unit of work schedules a full update.
 
 The session records which properties each read supplied. If a join loads only `id` and `name`, an untouched PHP default for `address` cannot trigger an update. A full update that needs `address` fails with `LogicException` until you load it. A wider read, including `lookup="primaryKey"`, fetches missing fields into the same object and preserves edits to loaded fields.
@@ -316,13 +318,17 @@ A query with `cacheTtl` caches rows by client name, region, SQL and bound values
 
 Bindings and result rows containing streams or objects bypass caching. An entity cache hit must match the requested ID and the row metadata. A collection stores ordered IDs. A hit does not renew the lifetime of its target entities. If a target disappears, the mapper rebuilds the list.
 
-Redis and Memcached keep the same serialized `['v' => $value]` envelope. Decoding disables PHP class instantiation with `allowed_classes => false`. A missing entry, a broken envelope or a stored `null` gives `null` at the region API. `false` and `0` remain distinct values. This change requires no cache flush.
+Redis and Memcached keep the same serialized `['v' => $value]` envelope. Decoding disables PHP class instantiation with `allowed_classes => false`. A missing entry, a broken envelope or a stored `null` gives `null` at the region API. `false` and `0` remain distinct values. Treat each cache as a trusted internal service. Restrict write access and use a separate namespace per application, environment and tenant. A writer can replace cached rows or membership even when objects cannot be instantiated.
 
 Region lists and diagnostics trim names, drop blanks, merge duplicates and sort as strings. For example, `"0"`, `"10"` and `"2"` appear in that order. A blank name in a lifetime setting or a statistics event is an error. A rejected event leaves both the totals and the per-region counters unchanged.
 
 ### Share query results across processes
 
 For Redis or Memcached, pass the absolute path of a private writable directory as `queryRevisionDirectory` when the mapper caches query results. Create it outside the generated tree. Every reader, writer and CLI bootstrap sharing a namespace must see **the same files**. Entity and collection caching alone needs no directory.
+
+Use a real directory owned by the effective user of the application and CLI. On POSIX, create it with mode `0700` under a trusted parent and enable `ext-posix`. Shared query caching requires `posix_geteuid()` and rejects group or other write access. Each revision file must be a regular file owned by that user with exactly one link. If the directory or file cannot be verified, reads bypass the cache and writes that require invalidation stop before SQL.
+
+Configure the Redis client with `Redis::SERIALIZER_NONE` and leave it unchanged while the cache is in use.
 
 ```php
 $factory = new \Archetype\Cache\RedisL2CacheFactory(
@@ -333,7 +339,22 @@ $factory = new \Archetype\Cache\RedisL2CacheFactory(
 );
 ```
 
-Use the same arguments with `MemcachedL2CacheFactory` and a configured `Memcached` client. On a single host a shared `tmpfs` keeps this check in memory. Across hosts, require coherent file contents, atomic append, `flock` across processes and working data synchronization. Separate container filesystems break this guarantee. Keep the directory mounted for the lifetime of the workers. Never restore older revision files alongside live cache entries.
+For Memcached, replace `new \Memcached()` with `MemcachedMetaClient`. It speaks the [Meta text protocol](https://docs.memcached.org/protocols/meta/) over TCP and needs a server with CAS enabled. Configure a private endpoint or a trusted proxy. The built-in client has no SASL, TLS or compression options. It rejects nonzero item flags and preserves CAS tokens as decimal strings.
+
+```php
+$cache = new \Archetype\Cache\MemcachedMetaClient(timeoutMs: 1000, maxItemBytes: 1_048_576);
+$cache->addServer('memcached', 11211);
+$factory = new \Archetype\Cache\MemcachedL2CacheFactory(
+    $cache,
+    new \Archetype\Cache\RegionsConfiguration(defaultLifetime: 60),
+    namespace: 'directory:production:meta',
+    queryRevisionDirectory: '/run/myapp/query-revisions',
+);
+```
+
+Call `addServer()` once per endpoint before the first operation. Every worker and CLI process must use the same list in the same order. The client distributes keys by hash across this list and reconnects on the next operation after an I/O error. During migration stop the old writers and use a fresh namespace, especially if keys were compressed, prefixed or distributed by `libmemcached`. Change namespaces when changing the server list.
+
+On a single host a shared `tmpfs` keeps this check in memory. Across hosts, require coherent file contents, atomic append, `flock` across processes and working data synchronization. Separate container filesystems break this guarantee. Keep the directory mounted for the lifetime of the workers. Never restore older revision files alongside live cache entries.
 
 A cache hit reads one revision file and requires no SQL. Before a write, the mapper records invalidation for each affected region with a live revision. Synchronizing the record on disk can add write latency. While the writer holds the region, other readers use SQL and skip cache publication. After commit the first reader establishes a fresh revision. A late query result keeps the revision captured before its `SELECT`. A normal rollback can restore the previous revision. Overlapping writes may cause an extra miss.
 
@@ -523,7 +544,9 @@ Archetype's error messages omit user information, the query string and the fragm
 | `true` | `false` | Check the URI and host only. | Delegate address selection to the transport. |
 | `true` | `true` | Require an address. Private networks are allowed. | Require and pin a nonempty list, including for internal hosts. |
 
-Every row enforces a configured nonempty `host_allowlist` for both hosts. A known numeric address bypasses DNS and still follows the address policy. The private-network check rejects `localhost` and checks each IP with PHP's `FILTER_FLAG_NO_PRIV_RANGE` and `FILTER_FLAG_NO_RES_RANGE`. A single disallowed answer rejects the whole set. Production also requires `strict_dns_resolution=true`, `allow_private_network=false` and `oauth.include_error_body_in_exception=false`.
+Every row enforces a configured nonempty `host_allowlist` for both hosts. A known numeric address bypasses DNS and still follows the address policy. A numeric host with a final dot is invalid. With private networks disabled, the client rejects `localhost` and checks each address with `FILTER_FLAG_GLOBAL_RANGE` and PHP's private and reserved range filters. The policy also excludes multicast, shared address space, translation prefixes such as NAT64 and documentation ranges. It accepts only global unicast IPv6 addresses in `2000::/3`. A single disallowed answer rejects the whole set. Production also requires `strict_dns_resolution=true`, `allow_private_network=false` and `oauth.include_error_body_in_exception=false`.
+
+Endpoint and transport errors omit credentials, query strings and fragments. An unparseable URI, a missing authority or an ambiguous `@` in the path produces `<redacted>`.
 
 The registry chooses the first applicable transport below. `HttpClientPolicy::assertProductionSafe()` can check an explicit transport's declared capability without resolving DNS. Only the registry knows its shared client. Treat that declaration and the implementation of external I/O as part of your application's trust boundary.
 

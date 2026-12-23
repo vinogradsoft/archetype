@@ -96,6 +96,9 @@ final class QueryInterpolation
         if ($mode === 'none') {
             throw new \RuntimeException('Text substitution is disabled');
         }
+        if ($mode === 'identifier') {
+            return SqlIdentifiers::textList($value);
+        }
         if (is_array($value)) {
             $parts = [];
             foreach ($value as $item) {
@@ -119,9 +122,7 @@ final class QueryInterpolation
             $value = (string)$value;
         }
 
-        if ($mode === 'identifier') {
-            return SqlIdentifiers::identifier($value);
-        } elseif ($mode !== 'raw') {
+        if ($mode !== 'raw') {
             throw new \RuntimeException("Unsupported text substitution mode: {$mode}");
         }
         if ((str_contains($value, ':') || str_contains($value, '?')

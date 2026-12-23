@@ -71,7 +71,7 @@ final class HydrationPlanner
         $mapId = $map->getId();
         $reads = $columns === null ? ($required->embedded[$mapId] ?? []) : ($required->results[$mapId] ?? []);
         $build = $columns === null ? isset($targets->embedded[$mapId]) : isset($targets->build[$mapId]);
-        $refresh = $columns !== null && isset($targets->refresh[$mapId]);
+        $hydrateExisting = $columns !== null && isset($targets->hydrateExisting[$mapId]);
         $embedded = $columns->embedded ?? [];
         $access = new PropertyAccessPlanner($map);
         $class = $access->class;
@@ -93,7 +93,7 @@ final class HydrationPlanner
                 && ($slot?->isPrivate() || $slot?->isPrivateSet());
             $position = $parameters[$property] ?? null;
             $afterConstruction = $build && $position === null;
-            if ($afterConstruction || $refresh) {
+            if ($afterConstruction || $hydrateExisting) {
                 // Builders and writes to private parent slots happen outside the hydrator's scope.
                 $bound = $bindHydrator && !$privateParent && (!$afterConstruction || $constructor === null);
                 $access->checkWrite($write, bound: $bound, slot: $slot);
@@ -102,7 +102,7 @@ final class HydrationPlanner
             if (isset($reads[$property]) || $id) {
                 $paths[$property] = $access->mappedRead(
                     $mapper, $property, $slot, $field,
-                    alsoBound: $bindHydrator && $id && ($refresh || ($build && $constructor === null)),
+                    alsoBound: $bindHydrator && $id && ($hydrateExisting || ($build && $constructor === null)),
                 );
             }
             $preserve = $id && ($write->byReference

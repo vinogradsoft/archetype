@@ -6,10 +6,67 @@ namespace Test\Unit;
 use Archetype\Codegen\Planning\SqlTextFragment;
 use Archetype\Query\QueryInterpolation;
 use Archetype\Sql\SqlDialect;
+use Archetype\Sql\SqlIdentifiers;
 use PHPUnit\Framework\TestCase;
 
+/** @group security */
 final class SqlTextSubstitutionTest extends TestCase
 {
+    public static function notNames(): iterable
+    {
+        foreach (['id, name', 'id AS other', 'id DESC', 'id NULLS FIRST', 'lower(name)',
+            'users.count(*)', 'OR', 'cAsE', 't.select', 'CURRENT_TIMESTAMP', 'true', "id\0"] as $name) {
+            yield [$name];
+        }
+    }
+
+    /** @dataProvider notNames */
+    public function testOneNameCannotContainAnExpressionOrList(string $name): void
+    {
+        $this->expectException(\RuntimeException::class);
+        SqlIdentifiers::identifier($name);
+    }
+
+    public static function invalidFragments(): iterable
+    {
+        yield ['identifierList', 'id asc'];
+        yield ['orderBy', 'id AS other'];
+        yield ['orderBy', 'lower(name) DESC'];
+        yield ['selectList', 'name NULLS LAST'];
+        yield ['selectList', 'name AS select'];
+        yield ['selectList', 'upper(name)'];
+        yield ['selectList', []];
+        yield ['identifierList', ['id', 'or']];
+    }
+
+    /** @dataProvider invalidFragments */
+    public function testEachListHasItsOwnGrammar(string $method, string|array $value): void
+    {
+        $this->expectException(\RuntimeException::class);
+        SqlIdentifiers::$method($value);
+    }
+
+    public function testPlainAndQualifiedNamesAndAllowlistedLists(): void
+    {
+        self::assertSame('u._name2', SqlIdentifiers::identifier(' u._name2 '));
+        self::assertSame('u.name AS login, id', SqlIdentifiers::selectList(['u.name AS login', 'id']));
+        $order = SqlIdentifiers::identifierFromAllowlist('name', ['name' => 'u.name DESC NULLS LAST, id']);
+        self::assertSame(['cols' => 'u.name AS login, id', 'sort' => $order],
+            QueryInterpolation::formatTextParams(['cols' => ['u.name AS login', 'id'], 'sort' => $order], 'identifier'));
+    }
+
+    public function testCombinedListCannotExceedTheTextLimit(): void
+    {
+        $this->expectException(\RuntimeException::class);
+        QueryInterpolation::formatTextParams(['cols' => array_fill(0, 4, str_repeat('a', 2048))], 'identifier');
+    }
+
+    public function testAllowlistAlsoChecksFunctionExpressions(): void
+    {
+        $this->expectException(\RuntimeException::class);
+        SqlIdentifiers::identifierFromAllowlist('login', ['login' => 'lower(name)']);
+    }
+
     public function testSubstitutionSkipsLiteralsAndCommentsEvenWhenTheNameMatches(): void
     {
         $sql = <<<'SQL'
@@ -24,24 +81,24 @@ SQL;
         self::assertFalse($template->guardJoins);
     }
 
-    public function testIdentifierAllowsExtendedSyntax(): void
+    public function testIdentifierAllowsOrdering(): void
     {
         $out = QueryInterpolation::formatTextParams(
-            ['orderBy' => 'lower(name) ASC NULLS LAST, id'],
+            ['orderBy' => 'u.name ASC NULLS LAST, id'],
             'identifier'
         );
 
-        $this->assertSame(['orderBy' => 'lower(name) ASC NULLS LAST, id'], $out);
+        $this->assertSame(['orderBy' => 'u.name ASC NULLS LAST, id'], $out);
     }
 
     public function testIdentifierAllowsAlias(): void
     {
         $out = QueryInterpolation::formatTextParams(
-            ['cols' => 'id AS user_id, lower(username) AS user_name'],
+            ['cols' => 'id AS user_id, username AS user_name'],
             'identifier'
         );
 
-        $this->assertSame(['cols' => 'id AS user_id, lower(username) AS user_name'], $out);
+        $this->assertSame(['cols' => 'id AS user_id, username AS user_name'], $out);
     }
 
     public function testIdentifierRejectsInvalidToken(): void

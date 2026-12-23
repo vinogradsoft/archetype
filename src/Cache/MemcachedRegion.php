@@ -8,7 +8,7 @@ class MemcachedRegion implements Region
     protected readonly RegionKeySpace $keySpace;
 
     public function __construct(
-        protected readonly \Memcached $memcached,
+        protected readonly MemcachedMetaClient $memcached,
         protected readonly string $name,
         string $kind,
         string $namespace = 'archetype:l2'
@@ -33,19 +33,7 @@ class MemcachedRegion implements Region
     public function put(string $key, mixed $value, int $lifetime): void
     {
         $version = $this->currentVersion();
-        if (!$this->memcached->set(
-            $this->keySpace->entryKey($version, $key),
-            RegionCodec::encode($value),
-            $this->expiration($lifetime),
-        )) {
-            throw new \RuntimeException("Failed to store Memcached entry in '{$this->name}'.");
-        }
-    }
-
-    protected function expiration(int $lifetime): int
-    {
-        // Above 30 days Memcached expects an absolute Unix timestamp.
-        return $lifetime > 30 * 86400 ? time() + $lifetime : max(0, $lifetime);
+        $this->memcached->set($this->keySpace->entryKey($version, $key), RegionCodec::encode($value), $lifetime);
     }
 
     #[\Override]
@@ -58,23 +46,21 @@ class MemcachedRegion implements Region
     #[\Override]
     public function evictAll(): void
     {
-        if (!$this->memcached->set($this->keySpace->versionKey(), RegionKeySpace::newVersion())) {
-            throw new \RuntimeException("Failed to evict Memcached region '{$this->name}'.");
-        }
+        $this->memcached->set($this->keySpace->versionKey(), RegionKeySpace::newVersion());
     }
 
     protected function currentVersion(): string
     {
         $key = $this->keySpace->versionKey();
         $version = $this->memcached->get($key);
-        if ($this->memcached->getResultCode() === \Memcached::RES_NOTFOUND) {
+        if ($version === null) {
             $candidate = RegionKeySpace::newVersion();
-            if ($this->memcached->add($key, $candidate)) {
+            if ($this->memcached->set($key, $candidate, onlyIfAbsent: true)) {
                 return $candidate;
             }
             $version = $this->memcached->get($key);
         }
-        if (!is_string($version) || $version === '') {
+        if ($version === null || $version === '') {
             throw new \RuntimeException("Missing Memcached region version for '{$this->name}'.");
         }
         return $version;

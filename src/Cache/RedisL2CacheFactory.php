@@ -25,6 +25,7 @@ final class RedisL2CacheFactory implements L2CacheFactory
         private readonly int $lockRetryDelayUs = 1000,
         private readonly ?string $queryRevisionDirectory = null,
     ) {
+        RedisRegion::requireRawValues($redis);
     }
 
     #[\Override]

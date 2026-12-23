@@ -31,6 +31,28 @@ final class CodegenXsdHintTest extends TestCase
         (new MappingCompiler())->compileXml($invalid);
     }
 
+    public static function queryColumns(): iterable
+    {
+        yield 'qualified' => ['<criteria id="C" resultMap="M"><field name="id" column="db.t.id" ops="eq"/></criteria>', true];
+        yield 'expression' => ['<criteria id="C" resultMap="M"><field name="n" column="lower(name)" ops="eq"/></criteria>', false];
+        yield 'ordered' => ['<criteria id="C" resultMap="M"><sort name="n" column="name DESC"/></criteria>', false];
+        yield 'list' => ['<pagination id="P" mode="keyset"><field name="id" column="id, t.id"/></pagination>', false];
+        yield 'projection' => ['<projection id="P"><field name="n" column="t.name AS n"/></projection>', false];
+        yield 'count' => ['<projection id="P"><count name="n" column="*"/></projection>', true];
+        yield 'count name' => ['<projection id="P"><count name="n" column="t.id"/></projection>', true];
+        yield 'sum' => ['<projection id="P"><sum name="n" column="*"/></projection>', false];
+    }
+
+    public function testOnlyTheCompilerChecksOperatorWordsInQueryColumns(): void
+    {
+        $xml = '<mapper namespace="Probe"><criteria id="C" resultMap="M"><sort name="n" column="oR"/></criteria></mapper>';
+        // The editor hints cover spelling. SQL clause and operator words are maintained in SqlIdentifiers.
+        $this->assertSchema($xml, true);
+        $this->expectException(MappingException::class);
+        $this->expectExceptionMessage('Invalid column');
+        (new MapperXmlParser())->parseDraft($xml);
+    }
+
     public static function namespaces(): iterable
     {
         yield 'one segment' => ['Reports', 'Reports'];
@@ -475,6 +497,7 @@ XML;
      * @dataProvider resultMapSyntax
      * @dataProvider bindingSyntax
      * @dataProvider relationSyntax
+     * @dataProvider queryColumns
      */
     public function testLocalBindingAndRelationSyntaxMatchesPhp(string $body, bool $accepted): void
     {

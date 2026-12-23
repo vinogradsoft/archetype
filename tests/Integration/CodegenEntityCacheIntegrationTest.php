@@ -63,7 +63,7 @@ final class CodegenEntityCacheIntegrationTest extends TestCase
         );
 
         $getUserBlock = $mapper->publicMethod('getUser');
-        $this->assertStringContainsString('$__lookupKey = ($id !== null && $id !== \'\' && $id !== 0) ? ((string)$id) : null;', $getUserBlock);
+        $this->assertStringContainsString('$__lookupKey = \Archetype\Mapper\IdentityKey::component($id);', $getUserBlock);
         $this->assertStringContainsString('$__cachedRow = $this->l2EntityCacheLoadRow(\'Archetype\\\\Codegen\\\\User\\\\ExampleCrud\\\\User\', $__lookupKey);', $getUserBlock);
         $this->assertStringContainsString('$this->l2EntityCacheStoreRow(\'Archetype\\\\Codegen\\\\User\\\\ExampleCrud\\\\User\', $__key, $row);', $getUserBlock);
 

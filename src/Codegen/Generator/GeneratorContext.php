@@ -97,30 +97,21 @@ final readonly class GeneratorContext
             $error = var_export('Missing column: ' . $prefix . $column, true);
             // Only check for a missing alias when the fast path has no usable key.
             $absent = "(array_key_exists({$name}, {$rowVar}) ? null : throw new \\RuntimeException({$error}))";
-            if (count($columns) === 1) {
-                return $this->renderScalarKey($part, "isset({$part})", $absent);
-            }
             $parts[] = "{$part} ?? {$absent}";
         }
-        return $this->renderKeyExpr($parts);
+        return $this->renderKeyExpr($parts, raw: true);
     }
 
     /** @param list<string> $parts PHP expressions in ID column order. */
-    public function renderKeyExpr(array $parts): string
+    public function renderKeyExpr(array $parts, bool $raw = false): string
     {
         if ($parts === []) {
             return 'null';
         }
-        if (count($parts) === 1) {
-            $part = $parts[0];
-            return $this->renderScalarKey($part, "{$part} !== null", 'null');
-        }
-        return '\\Archetype\\Mapper\\IdentityKey::encode([' . implode(', ', $parts) . '])';
-    }
-
-    private function renderScalarKey(string $part, string $present, string $absent): string
-    {
-        return "({$present} && {$part} !== '' && {$part} !== 0) ? ((string){$part}) : {$absent}";
+        $single = count($parts) === 1;
+        $method = $raw ? ($single ? 'column' : 'columns') : ($single ? 'component' : 'encode');
+        $value = $single ? $parts[0] : '[' . implode(', ', $parts) . ']';
+        return "\\Archetype\\Mapper\\IdentityKey::{$method}({$value})";
     }
 
     public function renderScalarCastExpr(string $valueExpr, ?ScalarType $type): string

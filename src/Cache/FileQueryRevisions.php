@@ -17,10 +17,12 @@ final readonly class FileQueryRevisions implements QueryRevisions
     private const int RECORD_BYTES = 1 + 2 * RegionKeySpace::VERSION_BYTES;
     private const int COMPACT_AT = 64 * self::RECORD_BYTES;
     private string $prefix;
+    private string $directory;
 
-    public function __construct(private string $directory, string $namespace)
+    public function __construct(string $directory, string $namespace)
     {
-        if (!LocalPath::isAbsolute($directory)) {
+        $this->directory = LocalPath::directoryEntry($directory);
+        if (!LocalPath::isAbsolute($directory) || !LocalPath::isAbsolute($this->directory)) {
             throw new \InvalidArgumentException('Expected an absolute local path for queryRevisionDirectory.');
         }
         $this->prefix = serialize(RegionKeySpace::requireName($namespace));
@@ -146,11 +148,16 @@ final readonly class FileQueryRevisions implements QueryRevisions
     /** @return resource */
     private function open(string $key)
     {
-        $root = LocalPath::resolve($this->directory);
-        if ($root === false || !is_dir($root)) {
+        clearstatcache(true, $this->directory);
+        $directory = @lstat($this->directory);
+        if ($directory === false || ($directory['mode'] & 0170000) !== 0040000) {
             throw new \RuntimeException('Shared query revision directory is unavailable.');
         }
-        $path = $root . DIRECTORY_SEPARATOR . hash('sha256', $this->prefix . RegionKeySpace::requireName($key)) . '.revision';
+        if (!function_exists('posix_geteuid') || $directory['uid'] !== posix_geteuid()
+            || ($directory['mode'] & 0022) !== 0) {
+            throw new \RuntimeException('Expected a private query revision directory owned by the current user.');
+        }
+        $path = $this->directory . DIRECTORY_SEPARATOR . hash('sha256', $this->prefix . RegionKeySpace::requireName($key)) . '.revision';
         clearstatcache(true, $path);
         if (is_link($path) || (file_exists($path) && !is_file($path))) {
             throw new \RuntimeException('Expected a regular, unlinked query revision file.');
@@ -159,8 +166,14 @@ final readonly class FileQueryRevisions implements QueryRevisions
         if ($file === false) {
             throw new \RuntimeException('Cannot open the shared query revision file.');
         }
+        // Opening for append preserves concurrent writers. Verify the name again before any I/O.
         $stat = fstat($file);
-        if ($stat === false || $stat['nlink'] !== 1 || ($stat['mode'] & 0170000) !== 0100000) {
+        clearstatcache(true, $path);
+        $entry = @lstat($path);
+        if ($stat === false || $entry === false
+            || ($stat['mode'] & 0170000) !== 0100000 || ($entry['mode'] & 0170000) !== 0100000
+            || $stat['nlink'] !== 1 || $entry['nlink'] !== 1 || $stat['uid'] !== $directory['uid']
+            || $stat['dev'] !== $entry['dev'] || $stat['ino'] !== $entry['ino']) {
             fclose($file);
             throw new \RuntimeException('Expected a private regular query revision file.');
         }

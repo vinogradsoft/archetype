@@ -14,6 +14,18 @@ use PHPUnit\Framework\TestCase;
 /** @group security */
 final class LocalPathTest extends TestCase
 {
+    public function testDirectoryEntryStripsOnlyNativeTrailingSeparatorsAndDotComponents(): void
+    {
+        self::assertSame('dir' . DIRECTORY_SEPARATOR . 'leaf.', LocalPath::directoryEntry('dir/leaf.'));
+        self::assertSame('', LocalPath::directoryEntry('/.'));
+        self::assertSame('leaf', LocalPath::directoryEntry('leaf//.//./'));
+        self::assertSame('leaf.', LocalPath::directoryEntry('leaf./'));
+        self::assertSame('..', LocalPath::directoryEntry('../.'));
+        self::assertSame('.', LocalPath::directoryEntry('./'));
+        self::assertSame('dir' . DIRECTORY_SEPARATOR . 'leaf', LocalPath::directoryEntry('dir/leaf'));
+        self::assertSame(DIRECTORY_SEPARATOR === '/' ? 'leaf\\.' : 'leaf', LocalPath::directoryEntry('leaf\\./'));
+    }
+
     /** @dataProvider invalidNames */
     public function testRejectsNonLocalNamesBeforeFilesystemAccess(string $name): void
     {

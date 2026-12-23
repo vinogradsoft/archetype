@@ -246,6 +246,8 @@ final class CodegenLazyReloadTest extends TestCase
             self::XML,
         );
         $xml = str_replace('<id property="id"', '<id writeAccess="reflection" property="id"', $xml);
+        // Isolate the proxy's assignment from completion of a managed SELECT.
+        $xml = str_replace('<select id="featured"', '<select id="featured" noIdentity="true"', $xml);
         $compiler = new MappingCompiler();
         $eager = str_replace('column="id" lazy="true"/>', 'column="id"/>', $xml);
         self::assertSame(['title'], $compiler->compileXml($eager)->objects->results['Featured']->constructor);

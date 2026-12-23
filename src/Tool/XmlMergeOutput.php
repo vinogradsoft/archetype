@@ -86,7 +86,8 @@ final readonly class XmlMergeOutput
 
     private static function directory(string $path): string
     {
-        if (is_link(rtrim($path, DIRECTORY_SEPARATOR))) {
+        clearstatcache(true);
+        if (is_link(LocalPath::directoryEntry($path))) {
             throw new ToolException("Refusing a linked XML export directory: {$path}", ToolException::EXIT_INVALID_INPUT);
         }
         if (!is_dir($path) && !@mkdir($path, 0775, true) && !is_dir($path)) {

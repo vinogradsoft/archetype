@@ -76,7 +76,7 @@ PHP;
             return null;
         }
         foreach ($config['idColumns'] as $column) {
-            if (!is_scalar($row[$column] ?? null) || ($id[$column] ?? null) !== $row[$column]) {
+            if (\Archetype\Mapper\IdentityKey::column($row[$column] ?? null, strict: false) === null || ($id[$column] ?? null) !== $row[$column]) {
                 return null;
             }
         }
