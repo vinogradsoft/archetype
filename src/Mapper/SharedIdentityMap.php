@@ -22,6 +22,9 @@ final class SharedIdentityMap
     /** @var \WeakMap<object, true>|null A pending write can outlive the identity entry it references. */
     private ?\WeakMap $discarded = null;
 
+    /** @internal An empty map can still restore identities on rollback. Only clear() cancels those restorations. */
+    public private(set) bool $cleared = false;
+
     public function get(string $type, ?string $key): ?object
     {
         if ($key === null) {
@@ -40,6 +43,7 @@ final class SharedIdentityMap
         if ($transaction !== null || $this->writeScope !== null) {
             $this->recordChange($id, $transaction);
         }
+        $this->cleared = false;
         $this->replace($id, $entity);
     }
 
@@ -165,6 +169,7 @@ final class SharedIdentityMap
         $this->clearEntries();
         $this->members = null;
         $this->discarded = null;
+        $this->cleared = true;
     }
 
     /** @return array<string, object> */

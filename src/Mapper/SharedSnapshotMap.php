@@ -31,15 +31,9 @@ final class SharedSnapshotMap
     public function clear(): void
     {
         $this->clearEntries();
-        $loaded = $this->loaded;
-        $this->loaded = null;
-        // Clearing snapshots alone must not make a managed partial object safe for a full update.
-        if ($loaded !== null) {
-            foreach ($this->identities?->get()?->getAll() ?? [] as $entity) {
-                if (isset($loaded[$entity])) {
-                    $this->recordLoaded($entity, $loaded[$entity]);
-                }
-            }
+        // A deleted object can return on rollback. Its projection must survive a snapshot-only clear.
+        if ($this->identities?->get()?->cleared !== false) {
+            $this->loaded = null;
         }
     }
 
@@ -67,20 +61,23 @@ final class SharedSnapshotMap
         if ($tx === null && $source === null) {
             return;
         }
+        // The relation follows the object's lifetime, independent of snapshot entry rollbacks.
+        $projections = \WeakReference::create($this->loaded);
         $target = \WeakReference::create($entity);
-        $forget = static function (self $store) use ($target, $property): void {
+        $forget = static function () use ($projections, $target, $property): void {
+            $loaded = $projections->get();
             $owner = $target->get();
-            if ($owner !== null && isset($store->loaded[$owner])) {
-                $loaded = $store->loaded[$owner];
-                unset($loaded[$property]);
-                $store->loaded[$owner] = $loaded;
+            if ($owner !== null && isset($loaded[$owner])) {
+                $properties = $loaded[$owner];
+                unset($properties[$property]);
+                $loaded[$owner] = $properties;
             }
         };
-        if ($tx !== null) {
-            $this->discardWhen($tx, $forget);
+        if ($tx instanceof TransactionHookExecutor && $tx->getLevel() > 0) {
+            $tx->addAfterRollbackCallback($forget);
         }
-        if ($source !== null && $source !== $tx) {
-            $this->discardWhen($source, $forget);
+        if ($source !== $tx && $source instanceof TransactionHookExecutor && $source->getLevel() > 0) {
+            $source->addAfterRollbackCallback($forget);
         }
     }
 

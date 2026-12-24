@@ -38,6 +38,13 @@ interface OrderQueries
     public function removeUser(int $id): int;
 }
 
+interface OrderMaintenance
+{
+    public function readOrder(int $id): DirectoryOrder;
+    public function readUser(int $id): DirectoryUser;
+    public function deleteUser(DirectoryUser $user): int;
+}
+
 interface DirectoryQueries
 {
     public function lookup(int $id): ?DirectoryUser;
@@ -123,6 +130,17 @@ final class CodegenSharedSessionTest extends TestCase
                 </mapper>
                 XML)));
         }
+        GeneratedClasses::load($generator->generate($compiler->compileXml(<<<XML
+            <mapper namespace="Test\Integration" classPrefix="OrderMaintenance" interface="Test\Integration\OrderMaintenance">
+              <resultMap id="User" type="Test\Integration\DirectoryUser" delete="deleteUser">{$fields}</resultMap>
+              <resultMap id="Order" type="Test\Integration\DirectoryOrder">
+                <id property="id" column="id" cast="int"/>
+              </resultMap>
+              <select id="readOrder" resultMap="Order">SELECT id FROM orders WHERE id=#{id}</select>
+              <select id="readUser" resultMap="User">SELECT id, name FROM users WHERE id=#{id}</select>
+              <delete id="deleteUser">DELETE FROM users WHERE id=#{user.id}</delete>
+            </mapper>
+            XML)));
         GeneratedClasses::load($generator->generate($compiler->compileXml(<<<XML
             <mapper namespace="Test\Integration" classPrefix="DirectoryEdits">
               <resultMap id="User" type="Test\Integration\DirectoryUser" update="save">
@@ -215,6 +233,51 @@ final class CodegenSharedSessionTest extends TestCase
         $this->expectException(\LogicException::class);
         $this->expectExceptionMessage('address');
         $users->save($user);
+    }
+
+    /** @group security */
+    public function testSnapshotClearDuringDeleteKeepsTheProjectionAfterRollback(): void
+    {
+        [, $users, $work] = $this->mappers();
+        $maintenance = OrderMaintenanceRegistry::create($this->clients, $this->context);
+        $work->clearManagedState();
+        $user = $maintenance->readUser(1);
+        $tx = $this->db->getTransactionManager();
+        $tx->beginTransaction();
+        $maintenance->deleteGraph($user);
+        self::assertSame([], $this->context->identityMap->getAll());
+        $this->context->snapshotMap->clear();
+        $tx->rollBack();
+
+        self::assertSame($user, $this->context->identityMap->get(DirectoryUser::class, '1'));
+        self::assertNull($this->context->snapshotMap->get(DirectoryUser::class, '1'));
+        $user->name = 'Grace';
+        try {
+            $users->save($user);
+            self::fail('A restored partial object cannot supply the missing address.');
+        } catch (\LogicException $error) {
+            self::assertStringContainsString('address', $error->getMessage());
+        }
+        self::assertSame(['name' => 'Ada', 'address' => 'First Street'], $this->db->select('SELECT name, address FROM users')[0]);
+    }
+
+    /** @group security */
+    public function testSnapshotClearDoesNotCancelRollbackOfALoadedRelation(): void
+    {
+        [$orders] = $this->mappers();
+        $maintenance = OrderMaintenanceRegistry::create($this->clients, $this->context);
+        $order = $maintenance->readOrder(11);
+        $snapshots = $this->context->snapshotMap;
+        self::assertFalse($snapshots->covers($order, ['user' => true]));
+        $tx = $this->db->getTransactionManager();
+        $tx->beginTransaction();
+        self::assertSame($order, $orders->read(11));
+        self::assertSame(1, $order->user->id);
+        self::assertTrue($snapshots->covers($order, ['user' => true]));
+        $snapshots->clear();
+        $tx->rollBack();
+        self::assertFalse(isset($order->user));
+        self::assertSame(['id' => true], $snapshots->loadedProperties($order));
     }
 
     public function testPartialObjectCannotOverwriteAnUnloadedField(): void

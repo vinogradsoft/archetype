@@ -88,7 +88,9 @@ By default, `persist()` rejects an entity with a missing ID before changing the 
 
 Try calling `clear()` immediately before `flush()` in the original script. The final reading is still `15`. Although the queue is empty, change detection still sees the edit. Replace that first `clear()` with `clearManagedState()` and the final reading is `12`. In a worker, finish pending work before clearing managed state between jobs.
 
-If you keep an object after `clearManagedState()`, `attach()` takes its current values as the new baseline. Load missing fields before detaching a partial object if you intend to reattach it for a full update. Clearing only the snapshots leaves the loaded-field checks in place for objects still in the identity map.
+If you keep an object after `clearManagedState()`, `attach()` takes its current values as the new baseline. Load missing fields before detaching a partial object if you intend to reattach it for a full update.
+
+Clearing only the snapshots preserves the checks for unloaded fields, even when a rollback restores a deleted object. If the rollback undoes a newly loaded relation, the mapper also removes its loaded flag.
 
 ## Use a transaction
 
