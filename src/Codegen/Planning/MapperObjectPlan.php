@@ -23,6 +23,16 @@ final readonly class MapperObjectPlan
         public array $untrackedRefresh,
     ) {}
 
+    /** @return list<string> Slots a constructor or setter may have initialized on any concrete target. */
+    public function initialProperties(ResultMapIr $map): array
+    {
+        $properties = $this->results[$map->getId()]->initialProperties;
+        foreach ($this->discriminators[$map->getId()]->targets ?? [] as $target) {
+            $properties = array_merge($properties, $this->results[$target->getId()]->initialProperties);
+        }
+        return array_values(array_unique($properties));
+    }
+
     public function path(ResultMapIr $map, string $path): MappedPath
     {
         return $this->results[$map->getId()]->paths[$path]

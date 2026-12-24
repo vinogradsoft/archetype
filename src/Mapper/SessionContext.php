@@ -151,6 +151,9 @@ final class SessionContext
             // A graph can leave only a snapshot. Forget the affected fields in that case,
             // retaining independent evidence such as an explicitly null collection owner.
             $this->snapshotMap->put($type, $key, $tracked === null ? [] : $values, $fields, $tx);
+            if ($tracked !== null) {
+                $this->snapshotMap->recordWritten($tracked, $values, $fields, $tx);
+            }
             return;
         }
         $this->discardManaged($type, $key, $tx);
@@ -237,8 +240,8 @@ final class SessionContext
      * @internal Complete a narrower read without replacing the object or accepting pending edits as clean.
      * @param array<string, true> $properties
      * @param array<string, mixed> $row
-     * @param \Closure(object, array<string, mixed>, string, array<string, true>):void $hydrate
-     * @param \Closure(object):array<string, mixed> $snapshot
+     * @param \Closure(object, array<string, mixed>, string, array<string, true>):array<string, mixed> $hydrate
+     * @param callable(object):array<string, mixed> $snapshot
      */
     public function completeRead(
         string $type,
@@ -248,14 +251,18 @@ final class SessionContext
         array $row,
         string $prefix,
         \Closure $hydrate,
-        \Closure $snapshot,
+        callable $snapshot,
         ?TransactionScope $scope,
     ): void {
         $original = $this->snapshotMap->get($type, $key)
             ?? throw new \LogicException("Cannot complete a partial read of {$type} without a snapshot.");
         try {
-            $hydrate($entity, $row, $prefix, $this->snapshotMap->loadedProperties($entity));
-            $updated = $original + $snapshot($entity);
+            $known = $this->snapshotMap->projection($entity) ?? [];
+            $missing = array_diff_key($properties, $known);
+            $edits = $this->snapshotMap->unloadedEdits($entity, $missing);
+            $values = $hydrate($entity, $row, $prefix, $known + $edits);
+            // Retain earlier baselines, replace attach defaults and compare skipped edits to the actual row.
+            $updated = array_diff_key($original, $missing) + array_intersect_key($values, $edits) + $snapshot($entity);
             $scope?->assertCurrent();
         } catch (\Throwable $error) {
             $this->identityMap->discard($type, $key, $entity);
@@ -267,7 +274,7 @@ final class SessionContext
             $this->snapshotMap->discard($type, $key, $scope->executor);
         }
         $this->snapshotMap->put($type, $key, $updated);
-        $this->snapshotMap->recordLoaded($entity, $properties);
+        $this->snapshotMap->recordLoaded($entity, $properties, $snapshot);
     }
 
     // A shallow clone would create a second owner of the same maps.

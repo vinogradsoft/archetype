@@ -17,6 +17,8 @@ final readonly class MapperWritePlan
     public array $graphKeys;
     /** @var array<string, array<string, string>> Statement and SQL name to a converted key's input path. */
     public array $convertedKeys;
+    /** @var array<string, array<string, true>> Writable properties a narrower reader may have omitted, by class. */
+    public array $updateFields;
 
     /**
      * @param array<string, MapWritePlan> $operations Indexed by resultMap ID.
@@ -27,6 +29,14 @@ final readonly class MapperWritePlan
         public array $operations,
         array $statements,
     ) {
+        $updateFields = [];
+        foreach ($operations as $write) {
+            if ($write->update !== null && $write->fields->required !== []) {
+                $type = ltrim($write->map->getType(), '\\');
+                $updateFields[$type] = ($updateFields[$type] ?? []) + $write->fields->required;
+            }
+        }
+        $this->updateFields = $updateFields;
         $preflight = $keys = $collectionWrites = [];
         foreach (['insert', 'update', 'delete'] as $kind) {
             foreach ($operations as $id => $write) {

@@ -41,7 +41,9 @@ The identity and snapshot maps use encoded keys. A single ID containing `:` gain
 
 Keep the ID stable after loading or scheduling an object. A `null`, an empty string or the integer `0` in any ID component means the key is missing. The string `'0'` is valid. During automatic change detection, `flush()` checks each writable object's type and ID against its managed key. The snapshot map uses that key to compare the current values with the original ones. If the snapshot is missing, the unit of work schedules a full update.
 
-The session records which properties each read supplied. If a join loads only `id` and `name`, an untouched PHP default for `address` cannot trigger an update. A full update that needs `address` fails with `LogicException` until you load it. A wider read, including `lookup="primaryKey"`, fetches missing fields into the same object and preserves edits to loaded fields.
+The session records which properties each read supplied. If a join loads only `id` and `name`, leaving `address` at its PHP default does not trigger an update. A full update that would write that default throws `LogicException` before SQL runs. Load the missing fields first, for example with a wider `lookup="primaryKey"`.
+
+If you assign a different scalar value to `address`, a wider read keeps your edit on the same object and uses the database value for change detection. You can also flush the edit directly when the writer has all the values it needs. To intentionally write the initial value, load the field first. Assigning the same value is indistinguishable from leaving it untouched.
 
 A second instance with the same key cannot join a queued write. If you explicitly update a detached copy, the mapper evicts the previous managed instance. Read the object again before making further edits.
 
@@ -82,13 +84,13 @@ For explicit writes, use the same `UnitOfWork` that tracks your objects. Suppose
 | `remove($entity)` | Schedule a deletion or cancel a pending insert of the same instance |
 | `flush()` | Detect changes, execute pending writes and clear the completed queue |
 | `clear()` | Discard the pending queue while keeping managed objects and snapshots |
-| `clearManagedState()` | Discard the queue, shared identity map, snapshots and tracking of loaded properties |
+| `clearManagedState()` | Discard the queue, shared identity map and snapshots |
 
 By default, `persist()` rejects an entity with a missing ID before changing the queue. To schedule an insert instead, map an insert statement and set both `idStrategy="generated"` and `persistMissingId="insert"` on the result map. The database assigns the ID during `flush()`.
 
 Try calling `clear()` immediately before `flush()` in the original script. The final reading is still `15`. Although the queue is empty, change detection still sees the edit. Replace that first `clear()` with `clearManagedState()` and the final reading is `12`. In a worker, finish pending work before clearing managed state between jobs.
 
-If you keep an object after `clearManagedState()`, `attach()` takes its current values as the new baseline. Load missing fields before detaching a partial object if you intend to reattach it for a full update.
+If you keep an object after `clearManagedState()`, `attach()` takes its current values as the new baseline. Within the same session, a retained partial object stays partial across `attach()` and `merge()`. A full update still checks for missing fields. The session uses weak references so that this protection ends when you release the object.
 
 Clearing only the snapshots preserves the checks for unloaded fields, even when a rollback restores a deleted object. If the rollback undoes a newly loaded relation, the mapper also removes its loaded flag.
 
@@ -200,6 +202,8 @@ Use a single mapper call per child if a conflict is possible. `insertBatch` cann
 A graph write can save an owner together with its children. For example, changing an order might replace its links to products and update the quantities on the order lines. Decide which records the owner controls before choosing the [relation mapping](../ru/reference/association-mapping.md).
 
 ### Choose the update for each object
+
+When using automatic change detection, register the writer for every managed class you edit, including children saved through the owner. One mapper can serve both classes, for example `[User::class => $writer, Project::class => $writer]`. A cascade that saves the detected changes covers those fields for the current flush.
 
 Map each concrete class that participates in a write. A relation accepts its declared type and the variants listed in its discriminator. The concrete map selects the SQL for each write. All variants share the root identity space and its entity cache. After commit, a subtype write evicts the affected key or refreshes it through the root lookup for `read_write`.
 
@@ -642,7 +646,9 @@ The registry caches the result only after checking its context. A factory that r
 
 For a custom mapper that tracks objects, implement `Archetype\Mapper\ManagedMapper`. Store the supplied context in a readonly property, return it from `sessionContext(): SessionContext` and use its `identityMap` and `snapshotMap`. Objects without managed state can register directly without implementing this interface.
 
-During automatic change detection, the registry skips unrelated classes and read-only mappers. A registered factory that throws or returns an invalid value stops the flush before the write begins. Correct the factory and repeat the flush.
+Register a `WriteGraphMapper` for each class you intend to change. An explicit operation such as `persist()` or `remove()` requires a writer when you schedule it. Before writing the batch, `flush()` checks queued operations and automatically detected edits. A missing or read-only mapper raises `RuntimeException` with the class name. A failing mapper factory also stops the flush. Pending operations remain available for retry.
+
+Unchanged objects loaded by another mapper can share the session without a writer in this registry. The automatic check compares tracked fields with the snapshot and checks edits to omitted scalar fields known to writers in the session. If you clear the snapshot of a managed object loaded by a generated mapper, the full update requires a writer. With `setAutoDetectChanges(false)`, only explicitly scheduled operations are checked.
 
 Generated methods resolve default constants in the scope that declared the method. Use accessible constants or enum cases in repository and lazy class signatures. Pass objects explicitly if the default would require a `new` expression.
 

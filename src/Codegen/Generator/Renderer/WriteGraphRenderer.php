@@ -414,7 +414,7 @@ PHP;
             $targetType = '\\' . ltrim($target->getType(), '\\');
             $snapshot = $this->context->methods($target)->snapshot;
             $lines[] = "if (\$entity::class === {$targetType}::class) {";
-            $lines[] = "    return \$this->{$snapshot}(\$entity);";
+            $lines[] = "    return self::{$snapshot}(\$entity);";
             $lines[] = "}";
         }
         if ($properties === []) {
@@ -430,7 +430,7 @@ PHP;
 
         $body = CodeWriter::fromLines($lines, baseIndent: 8);
         return <<<PHP
-    public function {$methodName}({$entityType} \$entity): array
+    public static function {$methodName}({$entityType} \$entity): array
     {
 {$body}
     }

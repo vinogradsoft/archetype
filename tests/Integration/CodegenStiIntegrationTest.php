@@ -130,7 +130,7 @@ final class CodegenStiIntegrationTest extends TestCase
         $files = $generated->all();
         $mapper = new GeneratedClassSource($files['Archetype/Codegen/Sti/ExampleSti/AliasAnimalMapper.php'], $mapping->symbols->mapper);
         $snapshot = $mapper->publicMethod('snapshotAnimal');
-        self::assertSame(1, substr_count($snapshot, 'return $this->snapshotDog($entity);'));
+        self::assertSame(1, substr_count($snapshot, 'return self::snapshotDog($entity);'));
         foreach (GenerationPublisher::publish($generated, ProjectRoot::path('var/generated'))->paths as $file) {
             if (str_ends_with($file, 'ObjectConstructor.php')) {
                 require_once $file;

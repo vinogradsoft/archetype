@@ -19,7 +19,7 @@ final class CodegenContractSnapshotTest extends TestCase
             'v1-user-mapper' => [
                 'tests/fixtures/xml/domain/user.xml',
                 'Archetype/V1/User/UserMapper.php',
-                '913201c808f178a44cddad9ea3ab12fc5b097afad3507f705a5f824a0d01107a',
+                'efd4761a7bef101363c9ab4a80d2fff4efb0cf4641dbd7de4adbbc459fb6033c',
             ],
             'v1-user-data-access' => [
                 'tests/fixtures/xml/domain/user.xml',
@@ -29,17 +29,17 @@ final class CodegenContractSnapshotTest extends TestCase
             'v1-post-mapper' => [
                 'tests/fixtures/xml/domain/post.xml',
                 'Archetype/V1/Post/PostMapper.php',
-                'e827a6c32351e77de7abeabd179f6fc7c72c629215ad9a0014981b5e2c528515',
+                '8ca6c0482b392e7ce65185b37a6b1e3d501609ba8e727b2fec096882f87bffcb',
             ],
             'v1-comment-mapper' => [
                 'tests/fixtures/xml/domain/comment.xml',
                 'Archetype/V1/Comment/CommentMapper.php',
-                'bb3e2d2b0469f152382a492b9ac6f0a54c087d496a2ac7644f5447ff9f7acbb6',
+                'bdb54e1a702d15affd6f3a05713a2de23dee3abc645ce9ae241e688e0ae3e5fe',
             ],
             'criteria-mapper' => [
                 'tests/fixtures/xml/codegen/codegen-criteria.xml',
                 'Archetype/Codegen/Criteria/ExampleCriteria/ExampleCriteriaMapper.php',
-                '62ff24cab2de64a05520ff46519259a86a9d4a42b0c3c5e45315bbd9042871fe',
+                'e84382a2c2c1236c7613e8029cdae78ee138f15db59830683283512a794d36c2',
             ],
             'soft-delete-data-access' => [
                 'tests/fixtures/xml/codegen/codegen-soft-delete-policy.xml',

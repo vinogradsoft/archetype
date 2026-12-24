@@ -81,6 +81,7 @@ final class HydrationPlanner
             || !$class->isInstantiable() || $class->getConstructor() !== null);
         $bindHydrator = $columns !== null && ($class === null || MappedProperty::bindingScope($class) !== null);
         $parameters = array_flip($constructor ?? []);
+        $customInitialization = $constructor !== null;
         $properties = $paths = [];
         $fields = $map->getFields();
         foreach ([...$fields, ...$embedded] as $member) {
@@ -89,6 +90,7 @@ final class HydrationPlanner
             $slot = $class === null ? null : MappedProperty::find($class, $property);
             $owner = $slot?->getDeclaringClass()->getName();
             $write = PropertyAccessPlanner::field($mapper, $map, $property);
+            $customInitialization = $customInitialization || $write->setter !== null || $slot?->hasHooks() || $slot === null;
             $privateParent = $write->setter === null && $owner !== $class?->getName()
                 && ($slot?->isPrivate() || $slot?->isPrivateSet());
             $position = $parameters[$property] ?? null;
@@ -127,8 +129,23 @@ final class HydrationPlanner
             }
         }
         $aliases = $columns?->names() ?? array_map(static fn(FieldMapIr $field): string => $field->getColumn(), $fields);
+        $initial = [];
+        if ($customInitialization && $columns !== null && $build && $class !== null) {
+            // Plain hydration leaves all other slots at their PHP defaults. A constructor or
+            // setter may establish different initial values before the application sees the object.
+            do {
+                foreach ($class->getProperties() as $slot) {
+                    $name = $slot->getName();
+                    if (!$slot->isStatic() && !$slot->isVirtual() && !isset($properties[$name])) {
+                        $initial[$name] = true;
+                    }
+                }
+                $class = $class->getParentClass();
+            } while ($class !== false);
+        }
         return new HydrationPlan(
             $map, $embedded, $aliases, $constructor, $allocateWithReflection, $bindHydrator, $properties, $paths,
+            array_keys($initial),
         );
     }
 

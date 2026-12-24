@@ -6,6 +6,7 @@ namespace Archetype\Codegen\Generator\Renderer;
 use Archetype\Codegen\Generator\CodeWriter;
 use Archetype\Codegen\Generator\GeneratorContext;
 use Archetype\Codegen\Generator\MethodScope;
+use Archetype\Codegen\Generator\PhpLiteral;
 use Archetype\Codegen\Ir\ResultMapIr;
 use Archetype\Codegen\Planning\CompiledSelect;
 
@@ -89,11 +90,12 @@ final class IdentityMapRenderer
         $type = $this->context->identityTypeLiteral($map);
         $properties = $this->readProperties($map, $entity);
         $methods = $this->context->methods($map);
+        $reader = $this->snapshotReader($methods->snapshot);
         return [
             ...$checks,
             "if (!{$mapper}->snapshotStore->covers({$entity}, {$properties})) {",
             "    {$mapper}->context->completeRead({$type}, {$key}, {$entity}, {$properties}, {$row}, {$prefix},",
-            "        {$mapper}->objectConstructor->{$methods->hydrate}(...), {$mapper}->{$methods->snapshot}(...), {$scope->local('__scope')});",
+            "        {$mapper}->objectConstructor->{$methods->hydrate}(...), {$reader}, {$scope->local('__scope')});",
             "}",
         ];
     }
@@ -122,15 +124,26 @@ final class IdentityMapRenderer
             $value = $newSnapshot;
         }
         $transaction = $scope?->local('__readTx') ?? 'null';
+        $properties = 'null';
+        $extra = '';
         if (!$attached) {
             $properties = $this->readProperties($map, $entity);
-            $checks[] = "{$pad}{$mapper}->snapshotStore->recordLoaded({$entity}, {$properties});";
+            $initial = $this->context->mapping->objects->initialProperties($map);
+            $extra = $initial === [] ? '' : ', ' . PhpLiteral::renderStringList($initial);
         }
+        $reader = $this->snapshotReader($snapshot);
+        $projection = "['fields' => {$properties}, 'reader' => {$reader}]";
         return [
             ...$checks,
             "{$pad}{$mapper}->snapshotStore->put({$type}, {$key}, {$value}, null, {$transaction});",
+            "{$pad}{$mapper}->snapshotStore->recordRead({$entity}, {$projection}{$extra});",
             "{$pad}{$mapper}->identityStore->put({$type}, {$key}, {$entity}, {$transaction});",
         ];
+    }
+
+    private function snapshotReader(string $method): string
+    {
+        return "[\\{$this->context->symbols->mapper}::class, '{$method}']";
     }
 
     /** @return list<string> */

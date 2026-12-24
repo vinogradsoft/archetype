@@ -147,7 +147,9 @@ In a Composer archive, [open the changelog on GitHub](https://github.com/vinogra
 
 ### Fixed
 
-- **Regenerate mapper, data access and object constructor classes together.** [Object IDs](docs/en/mapping.md#preserve-the-identity-of-a-row) must preserve the database key through conversion and assignment. Single IDs containing `:` now have distinct keys from composite IDs. `clearManagedState()` forgets which fields were loaded before an object was detached.
+- **Regenerate mapper, data access and object constructor classes together.** [Object IDs](docs/en/mapping.md#preserve-the-identity-of-a-row) must preserve the database key through conversion and assignment. Single IDs containing `:` now have distinct keys from composite IDs.
+- Reattaching a partial object in the same session after `clearManagedState()` keeps its unread fields protected. Wider reads preserve local scalar edits and record the original database values. Rolling back a write restores the previous field coverage.
+- `flush()` reports a missing or read-only [mapper](docs/en/runtime.md#register-a-mapper-factory) before executing queued writes or automatically detected changes. Unchanged objects from other mappers can still share the session.
 - Clearing snapshots alone keeps unloaded fields protected when a rollback restores a deleted object. Rolling back a newly loaded relation also clears its loaded flag.
 - [L2 entity reads](docs/en/runtime.md#declare-a-row-lookup-for-l2) now verify the source projection and all required columns. The built-in entity regions use a new key space. Clear affected entity and collection regions when upgrading.
 - [Object parameters](docs/en/mapping.md#bind-an-object-for-a-write) inherit default `propertyMap` conversions from parent classes and interfaces, including for `foreach` and bulk items. Ambiguous inherited maps report an error.

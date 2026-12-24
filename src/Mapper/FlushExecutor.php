@@ -28,15 +28,18 @@ final class FlushExecutor
         $unchecked = $pending->count();
         $snapshots = $this->queue->registry->getSnapshotMap();
         foreach ($this->queue->registry->getIdentityMap()->getAll() as $key => $entity) {
-            $mapper = $this->mapper($entity, required: false);
+            $scheduled = $pending->scheduled($key);
+            $mapper = $this->mapper($entity, required: $scheduled === $entity);
             if ($mapper === null) {
-                continue;
+                if (!$snapshots->hasChangesWithoutMapper($key, $entity)) {
+                    continue;
+                }
+                $mapper = $this->mapper($entity);
             }
             $idKey = IdentityKey::encode($mapper->extractId($entity));
             if ($idKey === null || $mapper->identityType($entity) . ':' . $idKey !== $key) {
                 throw new \RuntimeException('Managed entity identifier changed for ' . $entity::class);
             }
-            $scheduled = $pending->scheduled($key);
             if ($scheduled !== null) {
                 if ($scheduled === $entity) {
                     $unchecked--;
